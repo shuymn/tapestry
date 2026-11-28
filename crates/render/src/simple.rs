@@ -1218,7 +1218,7 @@ const fn judgment_text(j: Judgment) -> (&'static [u8], Rgba) {
 #[cfg(test)]
 mod tests {
     use bms_model::ChartBuilder;
-    use eval::{GaugeState, NoteHold, Tally};
+    use eval::{GaugeState, NoteHold};
     use game::PlayView;
 
     use skin_model::{FrameReadouts, Gain, LaneView};
@@ -1247,36 +1247,8 @@ mod tests {
 
     fn view() -> PlayView {
         PlayView {
-            generation: 0,
-            origin: None,
-            finalized: None,
-            tally: Tally {
-                counts: rules::PerJudgment {
-                    perfect: 0,
-                    great: 0,
-                    good: 0,
-                    bad: 0,
-                    poor: 0,
-                },
-                ex_score: 0,
-                bp: 0,
-                combo: 0,
-                max_combo: 0,
-                empty_poor: 0,
-                ..Default::default()
-            },
-            gauges: Vec::new(),
-            notes: NoteFacts::default(),
-            input: eval::InputFacts::NONE,
-            complete: false,
             playing: true,
-            closing: None,
-            fading: None,
-            #[cfg(feature = "dev-tools")]
-            stopped: false,
-            events: 0,
-            offsets: game::OffsetRing::EMPTY,
-            judge_bins: game::JudgeBins::boxed(),
+            ..PlayView::blank(game::JudgeBins::boxed())
         }
     }
 
