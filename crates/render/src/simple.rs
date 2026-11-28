@@ -1272,6 +1272,8 @@ mod tests {
             playing: true,
             closing: None,
             fading: None,
+            #[cfg(feature = "dev-tools")]
+            stopped: false,
             events: 0,
             offsets: game::OffsetRing::EMPTY,
             judge_bins: game::JudgeBins::boxed(),

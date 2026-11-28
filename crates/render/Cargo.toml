@@ -17,7 +17,13 @@ default = []
 # injected into the text preparation's wait for the GPU.
 # The run record's present stamps (`Renderer::present_stamps`) read the
 # host counter.
-dev-tools = ["skin-model/dev-tools", "windows/Win32_System_Performance"]
+# The play view's dev-tools facts (`game::PlayView::stopped`), which
+# the tests' views set.
+dev-tools = [
+    "game/dev-tools",
+    "skin-model/dev-tools",
+    "windows/Win32_System_Performance",
+]
 
 [dependencies]
 bms-model.workspace = true

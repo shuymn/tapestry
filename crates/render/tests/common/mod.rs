@@ -176,6 +176,8 @@ pub fn view(combo: u32, ex_score: u32) -> PlayView {
         playing: true,
         closing: None,
         fading: None,
+        #[cfg(feature = "dev-tools")]
+        stopped: false,
         events: 31,
         offsets: game::OffsetRing::EMPTY,
         judge_bins: game::JudgeBins::boxed(),

@@ -242,6 +242,10 @@ pub struct Logic<'a, R = SourceReader> {
     closing: Option<TimeUs>,
     /// Where the play's fade-out started ([`PlayView::fading`]).
     fading: Option<TimeUs>,
+    /// Whether the play left its playing phase ([`PlayView::stopped`],
+    /// dev-tools).
+    #[cfg(feature = "dev-tools")]
+    stopped: bool,
     finalized: Option<TimeUs>,
     overflowed: bool,
     aborted: Option<AbortCause>,
@@ -337,6 +341,8 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             playing: false,
             closing: None,
             fading: None,
+            #[cfg(feature = "dev-tools")]
+            stopped: false,
             events: 0,
             offsets: OffsetRing::EMPTY,
             judge_bins: JudgeBins::boxed(),
@@ -370,6 +376,8 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             playing: false,
             closing: None,
             fading: None,
+            #[cfg(feature = "dev-tools")]
+            stopped: false,
             finalized: None,
             overflowed: false,
             aborted: None,
@@ -674,6 +682,10 @@ impl<'a, R: SourceRead> Logic<'a, R> {
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn stop_playing(&mut self) {
         self.playing = false;
+        #[cfg(feature = "dev-tools")]
+        {
+            self.stopped = true;
+        }
         self.publish_view();
     }
 
@@ -686,6 +698,10 @@ impl<'a, R: SourceRead> Logic<'a, R> {
     pub fn enter_closing(&mut self, at: TimeUs) {
         self.playing = false;
         self.closing = Some(at);
+        #[cfg(feature = "dev-tools")]
+        {
+            self.stopped = true;
+        }
         self.publish_view();
     }
 
@@ -765,6 +781,8 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             playing: self.playing,
             closing: self.closing,
             fading: self.fading,
+            #[cfg(feature = "dev-tools")]
+            stopped: self.stopped,
             events: self.emitted,
             offsets: self.offsets,
             judge_bins: self.judge_bins.clone(),
@@ -876,6 +894,10 @@ impl<'a, R: SourceRead> Logic<'a, R> {
         self.playing = false;
         self.closing = None;
         self.fading = None;
+        #[cfg(feature = "dev-tools")]
+        {
+            self.stopped = false;
+        }
         self.finalized = None;
         self.overflowed = false;
         self.aborted = None;
@@ -933,6 +955,10 @@ impl<'a, R: SourceRead> Logic<'a, R> {
         v.playing = self.playing;
         v.closing = self.closing;
         v.fading = self.fading;
+        #[cfg(feature = "dev-tools")]
+        {
+            v.stopped = self.stopped;
+        }
         v.events = self.emitted;
         v.offsets = self.offsets;
         // As the note facts: copied only into a buffer holding older

@@ -61,6 +61,15 @@ pub struct PlayView {
     /// timer's start; `None` before it, in Closing and in a practice
     /// round, which never fade out.
     pub fading: Option<TimeUs>,
+    /// Whether the play left its playing phase (dev-tools): set by
+    /// [`crate::Logic::stop_playing`] and [`crate::Logic::enter_closing`],
+    /// whichever way it stopped (a stop, the completion, a failure),
+    /// cleared by a rearm. A view with neither this nor
+    /// [`playing`](Self::playing) is READY's, though a frame drawn with
+    /// it may be past the chart's start: the step entering playing had
+    /// not published yet.
+    #[cfg(feature = "dev-tools")]
+    pub stopped: bool,
     /// The number of events this candidate emitted so far: its effects
     /// with a lower sequence number are the ones this view includes.
     pub events: u64,
@@ -459,6 +468,8 @@ mod tests {
             playing: false,
             closing: None,
             fading: None,
+            #[cfg(feature = "dev-tools")]
+            stopped: false,
             events: 0,
             offsets: super::OffsetRing::EMPTY,
             judge_bins: crate::JudgeBins::boxed(),
