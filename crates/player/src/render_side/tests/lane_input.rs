@@ -982,3 +982,94 @@ fn tail_presses_reach_both_skins_and_the_audio() {
     let _ = link.finish(clock.now());
     link.exit();
 }
+
+/// A frame past the play's start drawn with a view the logic step
+/// published before it entered playing is READY's in the transition
+/// record, not the tail's: the render thread acquires the view before it
+/// reads the frame's clock, so it may hold READY's last view past the
+/// start until the step entering playing publishes. The same frames turn
+/// to the tail once the play stopped.
+// Revert: `play_phase` takes a view neither playing nor complete past
+// the start for the tail -> the first span is `Tail`.
+#[cfg(feature = "dev-tools")]
+#[test]
+fn a_ready_view_past_the_start_records_ready() {
+    use crate::dev::transitions::{Record, Transitions};
+    use crate::measure::State;
+    let chart = ChartBuilder::new(150_000)
+        .tap(lane(1), TimeUs(100 * MS))
+        .build()
+        .unwrap();
+    let rule = rules::tapestry();
+    let mut device = device();
+    device.sources.truncate(1);
+    let (_writer, reader) = input::source_queue(64);
+    let (mut logic, side) = Logic::<SourceReader>::new(
+        &chart,
+        &rule,
+        &device,
+        &InputStart::default(),
+        vec![reader],
+        LogicConfig {
+            inputs: 64,
+            effects: 1,
+        },
+        Vec::new(),
+    )
+    .unwrap();
+    let book = Transitions::with_capacity(64);
+    let frames = crate::dev::scenario::ScenarioFrames::recording(
+        crate::dev::scenario::Captures::of(Vec::new()),
+        book.clone(),
+    );
+    let clock = QpcClock::start();
+    let (seen, make) = screen(None, clock);
+    let shared = Arc::new(chart.clone());
+    let link = spawn(
+        make,
+        Some(Arc::clone(&shared)),
+        None,
+        clock,
+        view(),
+        measure(clock),
+        Box::new(frames),
+    )
+    .unwrap();
+    // The play's chart time 0 a little behind the clock: every frame is
+    // past the start, its view READY's (neither playing nor stopped).
+    link.send(RenderMsg::Play {
+        state_origin: TimeUs(0),
+        side,
+        gauge: 0,
+        measure: play_measure(TimeUs(clock.now().0 - 400)),
+    });
+    let frames_after = |n: usize| {
+        let drawn = seen.lock().unwrap().len();
+        assert!(wait_until(|| seen.lock().unwrap().len() >= drawn + n));
+    };
+    frames_after(3);
+    assert!(
+        seen.lock().unwrap().iter().all(|(_, c)| c.now.0 >= 0),
+        "every frame past the start"
+    );
+    logic.stop_playing();
+    frames_after(3);
+    let _ = link.finish(clock.now());
+    link.exit();
+    let records = book.records();
+    let states: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Span(s)
+                if matches!(
+                    s.stage.state,
+                    State::Ready | State::Play | State::Tail | State::Closing
+                ) =>
+            {
+                Some(s.stage.state)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states, [State::Ready, State::Tail], "{records:?}");
+}
