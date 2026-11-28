@@ -503,6 +503,9 @@ pub struct ViewStamp {
     pub complete: bool,
     /// Where it entered Closing, once it has.
     pub closing: Option<TimeUs>,
+    /// Whether its play had left the playing phase
+    /// ([`game::PlayView::stopped`]).
+    pub stopped: bool,
     /// Its attempt's READY on the chart's axis, its opening and its end;
     /// `None` before an attempt is committed.
     pub ready: Option<(TimeUs, TimeUs)>,
@@ -734,7 +737,10 @@ pub struct HoldStamp {
 
 /// The play state a frame at chart time `t` with view `v` drew: READY
 /// before the attempt's start, Closing once it began, the tail once the
-/// evaluation completed or nothing plays, the play otherwise (dev-tools).
+/// evaluation completed or the play stopped, the play otherwise
+/// (dev-tools). A view neither playing nor stopped past the start is
+/// still READY's: the frame acquired it before the step entering playing
+/// published, the render thread reading its clock after its acquisition.
 #[cfg(feature = "dev-tools")]
 #[must_use]
 pub fn play_phase(t: TimeUs, v: &ViewStamp) -> State {
@@ -742,8 +748,9 @@ pub fn play_phase(t: TimeUs, v: &ViewStamp) -> State {
     match (v.closing.is_some(), v.complete, v.playing, before_play) {
         (true, ..) => State::Closing,
         (false, _, true, false) => State::Play,
-        (false, true, ..) | (false, false, false, false) => State::Tail,
-        (false, false, _, true) => State::Ready,
+        (false, true, ..) => State::Tail,
+        (false, false, false, false) if v.stopped => State::Tail,
+        (false, false, false, false) | (false, false, _, true) => State::Ready,
     }
 }
 

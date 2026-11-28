@@ -10580,6 +10580,7 @@ impl Run {
                             playing: view.playing,
                             complete: view.complete,
                             closing: view.closing,
+                            stopped: view.stopped,
                             ready: self.ready,
                             tally: view.tally,
                             shown_gauge: *gauge,
@@ -29453,6 +29454,7 @@ mod screen_kind_tests {
             playing: !complete,
             complete,
             closing,
+            stopped: complete || closing.is_some(),
             ready: Some((TimeUs(-2_500_000), TimeUs(0))),
             tally: eval::Tally::default(),
             shown_gauge: 0,
@@ -29499,6 +29501,19 @@ mod screen_kind_tests {
         // play from it.
         assert_eq!(of(&play, at(-1, view(false, None))).0, State::Ready);
         assert_eq!(of(&play, at(0, view(false, None))).0, State::Play);
+        // READY's last view, acquired before the step entering playing
+        // published and drawn 400 µs past the start: still READY; once the
+        // play stopped, the tail.
+        let lagging = crate::measure::ViewStamp {
+            playing: false,
+            ..view(false, None)
+        };
+        assert_eq!(of(&play, at(400, lagging)).0, State::Ready);
+        let stopped = crate::measure::ViewStamp {
+            stopped: true,
+            ..lagging
+        };
+        assert_eq!(of(&play, at(400, stopped)).0, State::Tail);
         assert_eq!(of(&play, at(9_000_000, view(true, None))).0, State::Tail);
         assert_eq!(
             of(&play, at(800_000, view(false, Some(TimeUs(600_000))))).0,

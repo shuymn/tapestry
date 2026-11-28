@@ -61,6 +61,15 @@ pub struct PlayView {
     /// timer's start; `None` before it, in Closing and in a practice
     /// round, which never fade out.
     pub fading: Option<TimeUs>,
+    /// Whether the play left its playing phase (dev-tools): set by
+    /// [`crate::Logic::stop_playing`] and [`crate::Logic::enter_closing`],
+    /// whichever way it stopped (a stop, the completion, a failure),
+    /// cleared by a rearm. A view with neither this nor
+    /// [`playing`](Self::playing) is READY's, though a frame drawn with
+    /// it may be past the chart's start: the step entering playing had
+    /// not published yet.
+    #[cfg(feature = "dev-tools")]
+    pub stopped: bool,
     /// The number of events this candidate emitted so far: its effects
     /// with a lower sequence number are the ones this view includes.
     pub events: u64,
@@ -72,6 +81,37 @@ pub struct PlayView {
     /// before the play starts and copied when the buffer's revision is
     /// stale, so no effect's loss loses a count.
     pub judge_bins: Box<JudgeBins>,
+}
+
+impl PlayView {
+    /// A view of candidate 0 before anything is judged or published: no
+    /// origin, a zero tally, no gauges, not playing, every fact at its
+    /// start (the dev-tools ones included) and `judge_bins` as its bins.
+    /// Views built outside this crate take their other fields from it
+    /// (`PlayView { playing: true, ..PlayView::blank(bins) }`), so a field
+    /// only some of this crate's features carry is set here, under its own
+    /// cfg. It allocates nothing itself.
+    #[must_use]
+    pub fn blank(judge_bins: Box<JudgeBins>) -> Self {
+        Self {
+            generation: 0,
+            origin: None,
+            finalized: None,
+            tally: Tally::default(),
+            gauges: Vec::new(),
+            notes: NoteFacts::default(),
+            input: InputFacts::NONE,
+            complete: false,
+            playing: false,
+            closing: None,
+            fading: None,
+            #[cfg(feature = "dev-tools")]
+            stopped: false,
+            events: 0,
+            offsets: OffsetRing::EMPTY,
+            judge_bins,
+        }
+    }
 }
 
 /// How many judgment offsets an [`OffsetRing`] keeps.
@@ -412,8 +452,7 @@ pub fn render_link(
 #[cfg(test)]
 mod tests {
     use bms_model::TimeUs;
-    use eval::{InputFacts, JudgeEvent, JudgeEventKind, NoteFacts, Tally};
-    use rules::PerJudgment;
+    use eval::{JudgeEvent, JudgeEventKind};
 
     use super::{PlayView, ViewWriter, render_link};
     use crate::logic::EventSink;
@@ -433,36 +472,7 @@ mod tests {
 
     /// A play view before anything is judged.
     fn fresh() -> PlayView {
-        PlayView {
-            generation: 0,
-            origin: None,
-            finalized: None,
-            tally: Tally {
-                counts: PerJudgment {
-                    perfect: 0,
-                    great: 0,
-                    good: 0,
-                    bad: 0,
-                    poor: 0,
-                },
-                ex_score: 0,
-                bp: 0,
-                combo: 0,
-                max_combo: 0,
-                empty_poor: 0,
-                ..Default::default()
-            },
-            gauges: Vec::new(),
-            notes: NoteFacts::default(),
-            input: InputFacts::NONE,
-            complete: false,
-            playing: false,
-            closing: None,
-            fading: None,
-            events: 0,
-            offsets: super::OffsetRing::EMPTY,
-            judge_bins: crate::JudgeBins::boxed(),
-        }
+        PlayView::blank(crate::JudgeBins::boxed())
     }
 
     /// Publishes a view of candidate `generation` with `events` emitted,

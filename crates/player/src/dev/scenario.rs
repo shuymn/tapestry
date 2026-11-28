@@ -3065,8 +3065,8 @@ fn display_list_lines(list: &skin_model::DisplayList, drawn: &Drawn<'_>) -> Resu
 }
 
 /// The play phase a frame's sidecar names: one decision over the acquired
-/// view's Closing, completion and playing flag and the frame's time against
-/// where play starts, the inputs the screens draw from.
+/// view's Closing, completion, playing and stopped flags and the frame's
+/// time against where play starts, the inputs the screens draw from.
 ///
 /// It names the lifecycle state the frame was drawn in, not a promise about
 /// its pixels: timers and the built-in screen's READY text follow the frame's
@@ -3075,7 +3075,9 @@ fn display_list_lines(list: &skin_model::DisplayList, drawn: &Drawn<'_>) -> Resu
 /// round completed there rings out without its notes). A quit during READY
 /// stays `ready`: no field says it, and it draws as READY. The views a
 /// playing flag before play starts would need do not occur, the lifecycle
-/// raising it only from the chart's start.
+/// raising it only from the chart's start. A view neither playing nor
+/// stopped past play's start is `ready`: the frame acquired it before the
+/// step entering playing published, its clock read after its acquisition.
 fn phase(drawn: &Drawn<'_>) -> &'static str {
     let (Some(t), Some(v)) = (drawn.play, drawn.view) else {
         return match drawn.screen {
@@ -4224,37 +4226,43 @@ pub(crate) mod tests {
     }
 
     /// Every combination of what `phase` decides from, for a full play and
-    /// a round starting later in the chart, each with what is drawn in it.
+    /// a round starting later in the chart, each with what is drawn in it:
+    /// the stopped flag as the lifecycle sets it, and both ways where it
+    /// decides.
     #[test]
     fn a_phase_is_one_decision_over_its_inputs() {
-        // Closing, complete, playing, before play starts; the phase; why.
+        // Closing, complete, playing, stopped, before play starts; the
+        // phase; why.
         #[rustfmt::skip]
-        const TABLE: [(bool, bool, bool, bool, &str, &str); 16] = [
-            (true, false, false, true, "closing", "the failed timer runs from the view's Closing"),
-            (true, false, false, false, "closing", "the failed timer runs from the view's Closing"),
-            (true, false, true, true, "closing", "Closing comes first, whatever the rest"),
-            (true, false, true, false, "closing", "Closing comes first, whatever the rest"),
-            (true, true, false, true, "closing", "Closing comes first, whatever the rest"),
-            (true, true, false, false, "closing", "Closing comes first, whatever the rest"),
-            (true, true, true, true, "closing", "Closing comes first, whatever the rest"),
-            (true, true, true, false, "closing", "Closing comes first, whatever the rest"),
-            (false, false, false, true, "ready", "READY's timers and text run; a quit in READY too"),
-            (false, false, false, false, "tail", "stopped past play's start, the play timer on"),
-            (false, false, true, true, "ready", "does not occur; the timers still read READY"),
-            (false, false, true, false, "play", "the last-note timer takes the playing flag"),
-            (false, true, false, true, "tail", "a round rings out without notes"),
-            (false, true, false, false, "tail", "the audio tail or a round's ring-out"),
-            (false, true, true, true, "tail", "does not occur; complete rings a round out"),
-            (false, true, true, false, "play", "the completing step still enters playing"),
+        const TABLE: [(bool, bool, bool, bool, bool, &str, &str); 18] = [
+            (true, false, false, true, true, "closing", "the failed timer runs from the view's Closing"),
+            (true, false, false, true, false, "closing", "the failed timer runs from the view's Closing"),
+            (true, false, true, false, true, "closing", "Closing comes first, whatever the rest"),
+            (true, false, true, false, false, "closing", "Closing comes first, whatever the rest"),
+            (true, true, false, true, true, "closing", "Closing comes first, whatever the rest"),
+            (true, true, false, true, false, "closing", "Closing comes first, whatever the rest"),
+            (true, true, true, false, true, "closing", "Closing comes first, whatever the rest"),
+            (true, true, true, false, false, "closing", "Closing comes first, whatever the rest"),
+            (false, false, false, false, true, "ready", "READY's timers and text run"),
+            (false, false, false, true, true, "ready", "a quit in READY: it draws as READY"),
+            (false, false, false, false, false, "ready", "the step entering playing has not run: the view is still READY's"),
+            (false, false, false, true, false, "tail", "stopped past play's start"),
+            (false, false, true, false, true, "ready", "does not occur; the timers still read READY"),
+            (false, false, true, false, false, "play", "the last-note timer takes the playing flag"),
+            (false, true, false, true, true, "tail", "a round rings out without notes"),
+            (false, true, false, true, false, "tail", "the audio tail or a round's ring-out"),
+            (false, true, true, false, true, "tail", "does not occur; complete rings a round out"),
+            (false, true, true, false, false, "play", "the completing step still enters playing"),
         ];
         for (ready, start) in [(-1_000_000, 0), (-200_000, 2_000_000)] {
-            for (closing, complete, playing, before, want, why) in TABLE {
+            for (closing, complete, playing, stopped, before, want, why) in TABLE {
                 let mut d = drawn(1, 0);
                 d.play = Some(TimeUs(if before { start - 10_000 } else { start }));
                 d.view = Some(crate::measure::ViewStamp {
                     closing: closing.then_some(TimeUs(1)),
                     complete,
                     playing,
+                    stopped,
                     // Never read: a negative input offset moves it anywhere.
                     finalized: Some(TimeUs(start + 9_000)),
                     ready: Some((TimeUs(ready), TimeUs(start))),
@@ -5173,6 +5181,7 @@ pub(crate) mod tests {
             playing: true,
             complete: false,
             closing: None,
+            stopped: false,
             ready: Some((TimeUs(-1_000_000), TimeUs(0))),
             tally: eval::Tally::default(),
             shown_gauge: 0,

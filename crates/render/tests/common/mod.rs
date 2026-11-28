@@ -147,9 +147,6 @@ pub fn prepare_section(r: &mut Renderer, chart: &Chart, section: &Section) {
 
 pub fn view(combo: u32, ex_score: u32) -> PlayView {
     PlayView {
-        generation: 0,
-        origin: None,
-        finalized: None,
         tally: Tally {
             counts: PerJudgment {
                 perfect: 3,
@@ -170,15 +167,9 @@ pub fn view(combo: u32, ex_score: u32) -> PlayView {
             reference: GaugeValue(GaugeValue::PERCENT * 71),
             failed_at: None,
         }],
-        notes: NoteFacts::default(),
-        input: eval::InputFacts::NONE,
-        complete: false,
         playing: true,
-        closing: None,
-        fading: None,
         events: 31,
-        offsets: game::OffsetRing::EMPTY,
-        judge_bins: game::JudgeBins::boxed(),
+        ..PlayView::blank(game::JudgeBins::boxed())
     }
 }
 
