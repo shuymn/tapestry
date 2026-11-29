@@ -2225,6 +2225,7 @@ impl PlayerRig<'_> {
     /// ends the run ([`Rig::input_failure`]).
     pub(crate) fn enter_scene(&mut self) {
         self.next_window_scene();
+        self.controls.enter_pad(input::PadMeaning::None);
         if let Some((driver, mut pump)) = self.adjustments() {
             let _ = driver.scene_changed(&mut pump);
         }
@@ -2235,6 +2236,7 @@ impl PlayerRig<'_> {
     /// ([`game::AdjustDriver::enter_attempt`]).
     pub(crate) fn enter_attempt(&mut self) {
         self.next_window_scene();
+        self.controls.enter_pad(input::PadMeaning::Leave);
         if let Some((driver, mut pump)) = self.adjustments() {
             let _ = driver.enter_attempt(None, &mut pump);
         }
@@ -3407,6 +3409,11 @@ impl Rig for PlayerRig<'_> {
             crate::dev::loop_probe::opened(p_open, 0);
             Self::print_lua("open");
         }
+        if opened.is_ok() {
+            // Recording opened: READY is another meaning of START and
+            // SELECT, and a hold from Preparing ends.
+            self.controls.enter_pad(input::PadMeaning::Play);
+        }
         opened
     }
 
@@ -3423,6 +3430,9 @@ impl Rig for PlayerRig<'_> {
         if std::mem::take(&mut self.loading_script) {
             self.input.loading_script(self.clock.now());
         }
+        // The loading state, Arrange and Preparing are one meaning of
+        // START and SELECT: a retry's or a round's preparation starts it.
+        self.controls.enter_pad(input::PadMeaning::Leave);
         if let Some(e) = self.adjustments_failure() {
             return Err(e);
         }
@@ -3481,6 +3491,10 @@ impl Rig for PlayerRig<'_> {
         if opened.is_some() {
             // Recording opened: acceptance with it.
             self.accepted_focus = None;
+            // READY is another meaning of START and SELECT: a hold from
+            // Preparing ends. A deferred opening keeps the hold that
+            // deferred it.
+            self.controls.enter_pad(input::PadMeaning::Play);
         }
         #[cfg(feature = "dev-tools")]
         if opened.is_some() {
@@ -3726,6 +3740,7 @@ impl Rig for PlayerRig<'_> {
     /// "State Model", system sounds, Closing).
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn closing_began(&mut self) {
+        self.controls.enter_pad(input::PadMeaning::Closing);
         if let Some(sounds) = self.system_sounds.as_mut() {
             sounds.start(&mut self.audio.control, audio::SystemKind::PlayStop, None);
         }
@@ -3829,11 +3844,13 @@ impl Rig for PlayerRig<'_> {
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn seal_audio(&mut self) {
+        self.controls.enter_pad(input::PadMeaning::Tail);
         self.audio.control.seal();
     }
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn ring_out(&mut self, fade_at: TimeUs, end_at: TimeUs) {
+        self.controls.enter_pad(input::PadMeaning::Tail);
         self.audio.control.ring_out(fade_at, end_at);
     }
 

@@ -42,6 +42,7 @@ use eval::ControlId;
 
 use crate::activity::{ActivityRecord, Ingress, SectionValue};
 use crate::hid::{HidProduct, wrapped};
+use crate::pad::{PadHold, PadPost, PadScene};
 use crate::sources::DeviceKind;
 
 /// Observations the queue holds.
@@ -707,6 +708,9 @@ pub struct AdjustmentTap {
     /// The latest time stamp the tap was given: what a recount or an
     /// unverified state is stamped with.
     seen_at: TimeUs,
+    /// START and SELECT as the controller's session commands (design.md
+    /// "Controller Play Loop"), by the panels' roles.
+    pad: PadHold,
 }
 
 /// The logic thread's end of the tap.
@@ -779,6 +783,7 @@ pub fn adjustment_queue(
             activity: None,
             written: SectionValue::default(),
             seen_at: TimeUs(i64::MIN),
+            pad: PadHold::new(),
         },
         AdjustmentReceiver {
             queue: consumer,
@@ -824,8 +829,39 @@ impl AdjustmentTap {
     /// Numbers `start` and `select` (a bit each) are START's and SELECT's
     /// controls, whose holding the panels' level publishes
     /// ([`publish_panels`](Self::publish_panels)).
-    pub const fn set_panel_roles(&mut self, start: u128, select: u128) {
+    pub fn set_panel_roles(&mut self, start: u128, select: u128) {
         self.panel_roles = [start, select];
+        let levels = self.role_levels();
+        self.pad.levels(levels);
+    }
+
+    /// Whether START and SELECT are held now, by any device that reaches
+    /// the tap.
+    fn role_levels(&self) -> [bool; 2] {
+        let held = self.held_set();
+        self.panel_roles.map(|bits| held & bits != 0)
+    }
+
+    /// Reads what START and SELECT mean, and the quit hold time, from
+    /// `scene` from now on (design.md "Controller Play Loop"): the keys
+    /// held now are held into it.
+    pub fn set_pad_scene(&mut self, scene: PadScene) {
+        self.pad.set_scene(scene);
+        let levels = self.role_levels();
+        self.pad.levels(levels);
+    }
+
+    /// The controller's session command decided by `now` on the
+    /// presentation clock, taken: the hold's quit once its deadline has
+    /// passed, or a single press's at its release.
+    pub fn take_pad(&mut self, now: TimeUs) -> Option<PadPost> {
+        self.pad.take(now)
+    }
+
+    /// The hold ends with nothing posted and the keys held now need fresh
+    /// presses: a device that reaches the tap is removed.
+    pub(crate) fn interrupt_pad(&mut self) {
+        self.pad.interrupt();
     }
 
     /// Numbers `tuning` (a bit each) are the tuning controls: START,
@@ -1001,8 +1037,9 @@ impl AdjustmentTap {
         self.focused = focused;
         if lost {
             // The tuning controls held now are disarmed, and the record
-            // drops them at the loss.
+            // drops them at the loss; a hold to quit ends, posting nothing.
             self.publish_activity(None, Change::Loss, None);
+            self.pad.interrupt();
         }
         if lost || back {
             // What was derived from the focus before is resolved now: the
@@ -1073,6 +1110,13 @@ impl AdjustmentTap {
         if self.active && (owners_changed || self.held_set() != before) {
             self.owed.push(Marker::Recovery { lost: false });
         }
+        // A role held or released without its own event, or a change of
+        // the devices reaching the tap, ends a hold with nothing posted.
+        let levels = self.role_levels();
+        self.pad.levels(levels);
+        if owners_changed {
+            self.pad.interrupt();
+        }
         // Writes the record too, held as recounted.
         self.set_unverified(unverified);
     }
@@ -1083,6 +1127,7 @@ impl AdjustmentTap {
     /// followed by [`TapEvent::Cancelled`].
     pub(crate) fn button(&mut self, n: u8, was: bool, now: bool, at: TimeUs, foreground: bool) {
         let latched = self.latched & (1_u128 << (n & 127)) != 0;
+        let roles_before = self.role_levels();
         let Some(h) = self.holders.get_mut(usize::from(n)) else {
             return;
         };
@@ -1108,6 +1153,16 @@ impl AdjustmentTap {
         }
         if let Some(generation) = self.store_latch() {
             self.cancelled = Some(generation);
+        }
+        // START's and SELECT's levels, as the session commands count them:
+        // a press is fresh only in the foreground with focus in.
+        let roles_after = self.role_levels();
+        for (role, (was, now)) in roles_before.into_iter().zip(roles_after).enumerate() {
+            match (was, now) {
+                (false, true) => self.pad.press(role, at, foreground && self.focused),
+                (true, false) => self.pad.release(role, at),
+                _ => {}
+            }
         }
         self.seen_at = self.seen_at.max(at);
         // Written before the event is queued, so before any marker after
@@ -1231,13 +1286,21 @@ impl AdjustmentTap {
     /// ([`AdjustmentReceiver::owed`]).
     #[must_use]
     pub fn next_due(&self) -> Option<TimeUs> {
-        // Nothing is due while focus is away (no tick is taken then) or
-        // while the tap owes a send the queue has no room for.
-        if !self.active || !self.focused || !self.owed.is_empty() {
-            return None;
-        }
-        let closing = self.unclosed.map(|t| TimeUs(t.0.saturating_add(1)));
-        match (closing, self.next_repeat()) {
+        // The hold to quit's deadline, whatever is owed; a focus loss
+        // ends the hold.
+        let pad = self.pad.due().filter(|_| self.focused);
+        // Nothing else is due while focus is away (no tick is taken then)
+        // or while the tap owes a send the queue has no room for.
+        let tick = if !self.active || !self.focused || !self.owed.is_empty() {
+            None
+        } else {
+            let closing = self.unclosed.map(|t| TimeUs(t.0.saturating_add(1)));
+            match (closing, self.next_repeat()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
+        };
+        match (tick, pad) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
@@ -1634,5 +1697,100 @@ mod owed_tests {
         let mut rx = rx.into_inner();
         assert!(!rx.owed(), "the recheck sent it");
         assert_eq!(rx.pop().map(|o| o.event), Some(TapEvent::Fence(1)));
+    }
+}
+
+#[cfg(test)]
+mod pad_tests {
+    use bms_model::TimeUs;
+
+    use super::{
+        AdjustmentBindings, AdjustmentReceiver, AdjustmentTap, TapControl, adjustment_queue,
+    };
+    use crate::pad::{PadCommand, PadMeaning, PadScene};
+    use crate::sources::DeviceKind;
+
+    /// START is key 18 (number 0), SELECT key 17 (number 1), as the
+    /// panels' roles.
+    fn tap(meaning: PadMeaning) -> (AdjustmentTap, PadScene, AdjustmentReceiver) {
+        let bindings = AdjustmentBindings {
+            controls: vec![
+                (TapControl::Key(eval::ControlId(18)), 0),
+                (TapControl::Key(eval::ControlId(17)), 1),
+            ],
+            latched: 0b11,
+            ..AdjustmentBindings::default()
+        };
+        let (mut tap, receiver) = adjustment_queue(bindings).unwrap();
+        tap.set_active(true);
+        tap.set_panel_roles(0b01, 0b10);
+        let scene = PadScene::new();
+        scene.enter(meaning);
+        tap.set_pad_scene(scene.clone());
+        (tap, scene, receiver)
+    }
+
+    /// The hold's deadline is one of the tap's deadlines, so the input
+    /// thread's wait wakes for it, and the quit is posted stamped with it.
+    #[test]
+    fn the_hold_is_a_deadline_of_the_tap() {
+        let (mut tap, scene, _rx) = tap(PadMeaning::Play);
+        tap.button(0, false, true, TimeUs(1_000), true);
+        tap.button(1, false, true, TimeUs(3_000), true);
+        // The tick closing the presses' group comes first.
+        assert_eq!(tap.next_due(), Some(TimeUs(3_001)));
+        tap.tick(TimeUs(3_001));
+        assert_eq!(tap.next_due(), Some(TimeUs(1_003_000)));
+        assert_eq!(tap.take_pad(TimeUs(1_002_999)), None);
+        let post = tap.take_pad(TimeUs(1_003_000)).unwrap();
+        assert_eq!(post.command, PadCommand::Quit);
+        assert_eq!(post.at, TimeUs(1_003_000));
+        assert_eq!(post.generation, scene.read().0);
+    }
+
+    /// A focus loss ends the hold with nothing posted, and the keys held
+    /// across it act no more.
+    #[test]
+    fn a_focus_loss_ends_the_hold() {
+        let (mut tap, _, _rx) = tap(PadMeaning::Tail);
+        tap.button(0, false, true, TimeUs(0), true);
+        tap.button(1, false, true, TimeUs(0), true);
+        tap.set_focus(false, 1);
+        tap.set_focus(true, 1);
+        assert_eq!(tap.next_due(), None);
+        assert_eq!(tap.take_pad(TimeUs(5_000_000)), None);
+        tap.button(1, true, false, TimeUs(5_000_001), true);
+        assert_eq!(tap.take_pad(TimeUs(5_000_002)), None);
+    }
+
+    /// A change of the devices reaching the tap ends the hold, posting
+    /// nothing, even with the held roles the same.
+    #[test]
+    fn an_ownership_change_ends_the_hold() {
+        let (mut tap, _, _rx) = tap(PadMeaning::Play);
+        tap.button(0, false, true, TimeUs(0), true);
+        tap.button(1, false, true, TimeUs(0), true);
+        let held = [
+            (DeviceKind::Keyboard, None, eval::ControlId(18)),
+            (DeviceKind::Keyboard, None, eval::ControlId(17)),
+        ];
+        tap.recount(held.into_iter(), false, true);
+        assert_eq!(tap.take_pad(TimeUs(5_000_000)), None);
+    }
+
+    /// Another binding of START pressed while START is held is no fresh
+    /// press, and a background press is none either.
+    #[test]
+    fn only_a_foreground_press_from_released_is_fresh() {
+        let (mut tap, _, _rx) = tap(PadMeaning::Closing);
+        tap.button(0, false, true, TimeUs(0), false);
+        tap.button(0, true, false, TimeUs(10), true);
+        assert_eq!(tap.take_pad(TimeUs(20)), None, "background press");
+        tap.button(0, false, true, TimeUs(30), true);
+        tap.button(0, true, false, TimeUs(40), true);
+        assert_eq!(
+            tap.take_pad(TimeUs(50)).map(|p| p.command),
+            Some(PadCommand::Retry)
+        );
     }
 }

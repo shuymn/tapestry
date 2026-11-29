@@ -962,6 +962,69 @@ fn reevaluation_matches_live_summary() {
     assert_eq!(one.displayed_gauge, GaugeIndex(0));
 }
 
+/// START and SELECT held together over notes (design.md "Controller Play
+/// Loop", hold to quit): the holds are recorded physical input with no
+/// lane binding, so the live result is the one without them, and the
+/// record holding them re-evaluates to it.
+#[test]
+fn start_and_select_holds_change_no_result() {
+    let (_dir, root) = temp_root();
+    let notes: Vec<(u8, i64)> = (0..20)
+        .map(|i| ((i % 7) as u8 + 1, 1_000 + i * 150))
+        .collect();
+    let chart = taps(&notes);
+    let events = Events::default();
+    let keys = DeviceSettings::default().keyboard;
+    let (start, select) = (
+        ControlId(keys.start.unwrap()),
+        ControlId(keys.select.unwrap()),
+    );
+    let role = |at: i64, control: ControlId, value: i32| {
+        item(
+            at,
+            Action::Packet(Packet {
+                device: DeviceId(0),
+                control,
+                value,
+                background: false,
+            }),
+        )
+    };
+    let mut plain = vec![connect(0)];
+    for &(n, t) in &notes {
+        plain.push(key(t * MS + 4 * MS, 0, n, 1));
+        plain.push(key(t * MS + 44 * MS, 0, n, 0));
+    }
+    let mut held = plain.clone();
+    // Two holds of both, each well past the default quit hold time, the
+    // first released before the second starts; lane presses go on under
+    // them.
+    for (from, to) in [(1_100, 2_300), (2_400, 3_900)] {
+        held.push(role(from * MS, start, 1));
+        held.push(role(from * MS + 30 * MS, select, 1));
+        held.push(role(to * MS, select, 0));
+        held.push(role(to * MS + 20 * MS, start, 0));
+    }
+    held.sort_by_key(|i| i.at);
+    let mut s = session(&root, &chart, &events);
+    let without = s.play(script(plain, &[])).unwrap();
+    let with = s.play(script(held, &[])).unwrap();
+    assert_eq!(with.end, PlayEnd::Completed);
+    assert_eq!(with.tally, without.tally);
+    let recorded = with.record.as_ref().unwrap();
+    let roles = recorded
+        .events
+        .iter()
+        .filter(|e| {
+            matches!(e.kind, InputKind::Control { control, .. } if control == start || control == select)
+        })
+        .count();
+    assert_eq!(roles, 8, "every press and release of both is recorded");
+    let result = with.result.as_ref().unwrap();
+    assert!(result.matches_live);
+    assert_eq!(result.evaluation.as_ref().unwrap().tally, without.tally);
+}
+
 /// FAST and SLOW through the whole path: a live play with presses on both
 /// sides of their notes, its saved file decoded and re-evaluated as
 /// played, gives the live stream, totals and final gauges; a preset with
