@@ -3475,7 +3475,7 @@ fn cim_texel(code: u32, pixels: &[u8], i: usize) -> [u8; 4] {
         u8::try_from((((v >> shift) & max) * 255 + max / 2) / max).expect("a byte")
     };
     match code {
-        1 => [s[0], s[0], s[0], 255],
+        1 => [0, 0, 0, s[0]],
         2 => [s[0], s[0], s[0], s[1]],
         3 => [s[0], s[1], s[2], 255],
         4 => [s[0], s[1], s[2], s[3]],

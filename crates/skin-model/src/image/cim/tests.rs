@@ -70,12 +70,12 @@ type Conversion = (CimFormat, u32, Vec<u8>, Vec<[u8; 4]>);
 #[test]
 fn each_format_converts_to_rgba8() {
     let cases: [Conversion; 6] = [
-        // One byte, drawn as an opaque grey, as a one-channel PNG is.
+        // One byte, the alpha: zero RGB with it.
         (
             CimFormat::Alpha,
             1,
-            vec![0x00, 0x80],
-            vec![[0, 0, 0, 255], [0x80, 0x80, 0x80, 255]],
+            vec![0x00, 0x80, 0xFF],
+            vec![[0, 0, 0, 0], [0, 0, 0, 0x80], [0, 0, 0, 255]],
         ),
         (
             CimFormat::LuminanceAlpha,

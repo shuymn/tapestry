@@ -761,12 +761,12 @@ fn mouse_rects_drop_or_refuse() {
     );
 }
 
-/// A `.cim` file of a `w`×`h` RGBA8888 image of `pixels`: one zlib
-/// stream of a single stored block holding the big-endian header and the
-/// pixels.
-fn stored_cim(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
+/// A `.cim` file of a `w`×`h` image of `pixels` in format `code`: one
+/// zlib stream of a single stored block holding the big-endian header and
+/// the pixels.
+fn stored_cim(w: u32, h: u32, code: u32, pixels: &[u8]) -> Vec<u8> {
     let mut raw = Vec::new();
-    for v in [w, h, 4] {
+    for v in [w, h, code] {
         raw.extend_from_slice(&v.to_be_bytes());
     }
     raw.extend_from_slice(pixels);
@@ -806,7 +806,7 @@ fn a_cim_source_draws_its_pixels() {
             }
         })
         .collect();
-    common::write(dir.path(), "c.cim", &stored_cim(4, 2, &pixels));
+    common::write(dir.path(), "c.cim", &stored_cim(4, 2, 4, &pixels));
     let imported = common::import_dir(dir.path()).unwrap();
     assert!(imported.report.notes.is_empty(), "{:?}", imported.report);
     let atlas = imported
@@ -818,4 +818,42 @@ fn a_cim_source_draws_its_pixels() {
     let q = quads[0];
     let at = |fu| common::play::texel_at(&atlas, &q, fu, 0.5);
     assert_eq!((at(0.25), at(0.75)), ([255, 0, 0, 255], [0, 0, 255, 255]));
+}
+
+/// An alpha-format `.cim` draws as black at its stored alpha: blended
+/// premultiplied over a non-black background, a transparent texel leaves
+/// the background, a partly transparent one darkens it by its alpha, and
+/// an opaque one is black.
+// Covers: T02
+#[test]
+fn an_alpha_cim_draws_over_the_background_by_its_alpha() {
+    let json = common::hd(
+        r#""source": [{"id": "c", "path": "c.cim"}],
+           "image": [{"id": "i", "src": "c", "w": 4, "h": 1}],
+           "destination": [{"id": "i", "dst": [{"w": 40, "h": 10}]}]"#,
+    );
+    let dir = common::skin(&[("s.json", &json)]);
+    let alphas = [0_u8, 64, 191, 255];
+    common::write(dir.path(), "c.cim", &stored_cim(4, 1, 1, &alphas));
+    let imported = common::import_dir(dir.path()).unwrap();
+    assert!(imported.report.notes.is_empty(), "{:?}", imported.report);
+    let atlas = imported
+        .skin
+        .atlas(skin_model::Variant::Lo, common::play::LIMITS, &|| false)
+        .unwrap();
+    let quads = Drawn::new(imported.skin, 100).frame(0, &[]);
+    assert_eq!(quads.len(), 1);
+    let q = quads[0];
+    let background = [200.0_f32, 120.0, 40.0];
+    for (i, &a) in alphas.iter().enumerate() {
+        let fu = (i as f32 + 0.5) / 4.0;
+        let src = common::play::texel_at(&atlas, &q, fu, 0.5);
+        assert_eq!(src, [0, 0, 0, a], "texel {i}");
+        // Premultiplied over, as the renderer blends an alpha quad.
+        let cover = f32::from(src[3]) / 255.0;
+        let drawn: [f32; 3] =
+            std::array::from_fn(|c| f32::from(src[c]) + background[c] * (1.0 - cover));
+        let want = background.map(|b| b * (1.0 - f32::from(a) / 255.0));
+        assert_eq!(drawn, want, "texel {i}");
+    }
 }

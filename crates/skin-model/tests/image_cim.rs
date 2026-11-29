@@ -58,6 +58,23 @@ fn a_skin_draws_a_cim_image() {
     }
 }
 
+/// An alpha-format image keeps its alpha through the atlas: zero RGB,
+/// premultiplied as it is, each texel's alpha as stored.
+// Covers: T02
+#[test]
+fn an_alpha_cim_keeps_its_alpha_in_the_atlas() {
+    let d = dir();
+    write(d.path(), "a.cim", &cim(4, 1, 1, &[0, 64, 128, 255]));
+    let sheet = load_files(d.path(), &["a.cim"]).unwrap();
+    let a = atlas(&sheet);
+    let ([l, t, ..], page) = content(&a, 0, 1);
+    let got: Vec<[u8; 4]> = (0..4).map(|x| texel(&a, page, 0, l + x, t)).collect();
+    assert_eq!(
+        got,
+        [[0, 0, 0, 0], [0, 0, 0, 64], [0, 0, 0, 128], [0, 0, 0, 255]]
+    );
+}
+
 #[test]
 fn a_cim_name_is_read_in_any_case() {
     let d = dir();

@@ -42,7 +42,7 @@ pub(crate) fn names(name: &std::path::Path) -> bool {
 /// A pixel format, by its code in the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CimFormat {
-    /// 1: one byte a texel, drawn as an opaque grey.
+    /// 1: one byte a texel, its alpha: zero RGB with that alpha.
     Alpha,
     /// 2: luminance, then alpha.
     LuminanceAlpha,
@@ -87,7 +87,7 @@ impl CimFormat {
         let at = |i: usize| src.get(i).copied().unwrap_or(0);
         let wide = || u16::from_le_bytes([at(0), at(1)]);
         match self {
-            Self::Alpha => [at(0), at(0), at(0), u8::MAX],
+            Self::Alpha => [0, 0, 0, at(0)],
             Self::LuminanceAlpha => [at(0), at(0), at(0), at(1)],
             Self::Rgb888 => [at(0), at(1), at(2), u8::MAX],
             Self::Rgba8888 => [at(0), at(1), at(2), at(3)],
