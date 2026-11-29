@@ -599,6 +599,9 @@ pub(crate) fn image_index(id: i32) -> Option<Class<&'static str>> {
         // hi-speed index and the covers' switches.
         12 => Bridge("settings.order"),
         40 => Bridge("settings.gauge"),
+        // The lane option as the option panels leave it, numbered as the
+        // play's (0 OFF to 4 S-RANDOM).
+        42 => Bridge("settings.lane_option"),
         55 => Bridge("settings.fix_hispeed"),
         // The covers' switches, the hi-speed auto adjustment and the judge
         // algorithm read the selected bar's play config in the source: a
@@ -623,12 +626,12 @@ pub(crate) fn image_index(id: i32) -> Option<Class<&'static str>> {
         // (`IntegerPropertyFactory.java:1112`; `PlayerConfig.java:175`).
         341 => Bridge("0"),
         // Truthful constants, at the source's value for what tapestry has
-        // or lacks: only 7-key charts are listed (`BEAT_7K`), no lane
+        // or lacks: only 7-key charts are listed (`BEAT_7K`), no other lane
         // option, display-timing auto adjustment or assist option exists,
         // and long notes are LN. Index 72, the BGA setting, is the
         // session's ([`crate::import::property::index_in`]).
         11 => Bridge("2"),
-        42 | 43 | 54 | 75 | 301..=308 => Bridge("0"),
+        43 | 54 | 75 | 301..=308 => Bridge("0"),
         // No image-index property on selection: the source's image draws
         // its entry 0.
         15 | 16 | 19 | 77 | 315..=318 => Bridge("0"),
@@ -798,7 +801,8 @@ mod tests {
         (15, 16, C::K(0)),
         (19, 19, C::K(0)),
         (40, 40, C::N),
-        (42, 43, C::K(0)),
+        (42, 42, C::N),
+        (43, 43, C::K(0)),
         (54, 54, C::K(0)),
         (55, 55, C::N),
         (75, 75, C::K(0)),

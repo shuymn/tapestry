@@ -265,6 +265,7 @@ pub fn context_with(
         play_level: None,
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
+        lane_option: 0,
     }
 }
 
@@ -696,6 +697,8 @@ pub struct Loader {
     pub adjusting: bool,
     /// Whether the attempt being loaded is autoplay: by default not.
     pub autoplay: bool,
+    /// The lane option the chart is loaded with: by default OFF, 0.
+    pub lane_option: u8,
     /// The turntable angle each frame gives: by default 0.
     pub turntable: i32,
     /// The display offset each frame gives: by default 0.
@@ -729,6 +732,7 @@ impl Loader {
             percent: 0,
             adjusting: false,
             autoplay: false,
+            lane_option: 0,
             turntable: 0,
             display_offset: TimeUs(0),
             fix_hispeed: 0,
@@ -762,6 +766,7 @@ impl Loader {
             fix_hispeed: self.fix_hispeed,
             gauge: self.gauge,
             play_level: self.play_level,
+            lane_option: self.lane_option,
         };
         self.skin
             .build_loading(&mut self.loading, &frame, &self.uvs, &mut self.batch)

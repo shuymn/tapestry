@@ -216,6 +216,11 @@ pub struct SelectionSettings {
     /// The BGA setting as it stands (design.md "Rendering and Skins", BGA
     /// setting).
     pub bga: SelectionBga,
+    /// The lane option as the option panels leave it (design.md "Lane
+    /// Options"), numbered as play's
+    /// [`PlayContext::lane_option`](crate::PlayContext::lane_option); a
+    /// larger value reads as 4.
+    pub lane_option: u8,
 }
 
 /// The BGA setting a selection skin shows: `[bga] mode` as the option

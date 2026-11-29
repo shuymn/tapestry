@@ -44,6 +44,8 @@ pub const RANK_TWENTY_SEVENTHS: [u32; 8] = [24, 21, 18, 15, 12, 9, 6, 0];
 /// The largest `settings.fix_hispeed`: 4, Floating from the minimum
 /// tempo.
 pub const FIX_HISPEED_MAX: i32 = 4;
+/// The largest `lane_option`: 4, S-RANDOM.
+pub const LANE_OPTION_MAX: i32 = 4;
 /// The largest `app.fps`: the presents in one second that the player's
 /// ring of present instants holds.
 pub const FPS_MAX: i32 = 1_024;
@@ -320,6 +322,7 @@ pub static PLAY: Schema = Schema {
         flag("chart.main_bpm_valid", T),
         int("chart.length_ms", i32::MAX, T),
         count("chart.notes", T),
+        int("lane_option", LANE_OPTION_MAX, T),
     ],
     timers: &[
         timer("ready", E),
@@ -665,8 +668,13 @@ pub mod field {
     /// The whole chart's taps and long notes, in every attempt, a practice
     /// round's too, where `notes` is the attempt's targets.
     pub const CHART_NOTES: u16 = 154;
+    /// The lane option the attempt's chart was arranged by (design.md
+    /// "Lane Options"): 0 OFF, 1 MIRROR, 2 RANDOM, 3 R-RANDOM, 4 S-RANDOM,
+    /// the same in every attempt of a load. While loading, the one the
+    /// chart is loaded with.
+    pub const LANE_OPTION: u16 = 155;
     /// The number of fields.
-    pub const COUNT: usize = 155;
+    pub const COUNT: usize = 156;
 
     /// The `rank.current.K` slot, `k` below 8.
     #[must_use]
@@ -1175,7 +1183,12 @@ mod tests {
                 T
             ))
         );
-        assert_eq!(field::COUNT, 155);
+        assert_eq!(slot("lane_option"), Some(field::LANE_OPTION));
+        assert_eq!(
+            PLAY.field("lane_option").map(|(_, f)| (f.ty, f.export)),
+            Some((FieldTy::Int { lo: 0, hi: 4 }, T))
+        );
+        assert_eq!(field::COUNT, 156);
     }
 
     #[test]

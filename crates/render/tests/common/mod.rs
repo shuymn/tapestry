@@ -104,6 +104,7 @@ pub fn context(gauges: &[GaugeDesc], counted: bool) -> PlayContext<'_> {
         play_level: None,
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
+        lane_option: 0,
     }
 }
 
@@ -291,6 +292,7 @@ pub const fn loading_frame(lifetime: u64, now: TimeUs, since: TimeUs) -> Loading
         gauge: None,
         text: 0,
         play_level: None,
+        lane_option: 0,
     }
 }
 

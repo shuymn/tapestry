@@ -117,6 +117,7 @@ pub fn chart() -> ResultChart {
             back: false,
         },
         target: 0,
+        lane_option: 0,
     }
 }
 

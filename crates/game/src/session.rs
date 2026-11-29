@@ -1706,6 +1706,7 @@ impl Loaded {
             profile: Some(Arc::clone(&self.profile)),
             main: self.main,
             speed: self.config.speed,
+            transform: self.parts.transform.id(),
             ..Attempt::new(
                 if self.ahead {
                     self.attempt + 1

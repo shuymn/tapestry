@@ -2520,11 +2520,12 @@ pub(crate) fn take_escape(
 
 /// The chart chosen, `chart`, as the loading state's and the decision
 /// screen's lines name it: from its library entry, the chosen preset and
-/// the session.
+/// the session, with the lane option `lane_option` it is loaded with.
 pub(crate) fn loading_text(
     sel: &Selection,
     chart: &std::path::Path,
     autoplay: bool,
+    lane_option: game::LaneOptionSetting,
 ) -> LoadingText {
     let entry = sel.screen.selected().filter(|e| e.path == chart);
     let header = entry.map(|e| &e.header);
@@ -2541,6 +2542,7 @@ pub(crate) fn loading_text(
         preset: sel.screen.preset().to_owned(),
         practice: sel.practicing,
         autoplay,
+        lane_option: lane_option.index(),
         chart: entry.map_or_else(ChosenChart::default, chosen_chart),
     }
 }
@@ -2849,8 +2851,8 @@ impl PlayerRig<'_> {
 
     /// Gives the select screen's updates the settings a skin shows
     /// (docs/stage3.md §3, Selection): the play options in force, the
-    /// chosen preset's displayed gauge, the BGA setting as the option
-    /// panels leave it and the settings keys' values.
+    /// chosen preset's displayed gauge, the BGA setting and the lane option
+    /// as the option panels leave them and the settings keys' values.
     fn feed_settings(&mut self) {
         let options = self
             .adjust
@@ -2899,7 +2901,11 @@ impl PlayerRig<'_> {
                 sel.screen.order_view(),
                 tuning,
             )
-            .map(|s| skin_model::SelectionSettings { bga, ..s });
+            .map(|s| skin_model::SelectionSettings {
+                bga,
+                lane_option: choices.lane_option.index(),
+                ..s
+            });
         }
     }
 
@@ -3705,7 +3711,7 @@ impl PlayerRig<'_> {
         let Some(chart) = sel.screen.selected().map(|e| e.path.clone()) else {
             return;
         };
-        let page = loading_text(sel, &chart, self.autoplay);
+        let page = loading_text(sel, &chart, self.autoplay, self.files.choices().lane_option);
         let gauge = sel
             .screen
             .bests_preset()
@@ -4261,7 +4267,7 @@ impl AppRig for PlayerRig<'_> {
             return;
         };
         sel.chosen_difficulty = chosen_difficulty(sel, chart);
-        let page = loading_text(sel, chart, self.autoplay);
+        let page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
         println!("load: the play screen loads {}", file_name(chart));
         let gauge = sel
             .screen
@@ -4398,7 +4404,7 @@ impl AppRig for PlayerRig<'_> {
             return d;
         };
         sel.chosen_difficulty = chosen_difficulty(sel, chart);
-        let page = loading_text(sel, chart, self.autoplay);
+        let page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
         println!("decision: {} chosen", file_name(chart));
         let shown = page.decision();
         // What the choice claimed for this lifetime, from its choice.
@@ -6341,6 +6347,9 @@ pub(crate) mod tests {
                     page(rig)
                 );
             }
+            // A skin shows it too, numbered as its image index 42 reads it.
+            let shown = rig.selection.as_ref().unwrap().feed.settings.unwrap();
+            assert_eq!(shown.lane_option, 4);
             // Panel 3: key 1 steps `[bga] mode` and key 5 `on_failure`.
             panel_key(&mut set, 0x11, 1);
             send(Some(2), 1);

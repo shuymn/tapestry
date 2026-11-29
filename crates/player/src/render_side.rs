@@ -7096,7 +7096,7 @@ pub(crate) fn loading_frame_of(
             TimeUs(0),
         ),
     };
-    let (since, percent, gauge, play_level, text, autoplay) = match update {
+    let (since, percent, gauge, play_level, text, autoplay, lane_option) = match update {
         Some(u) => (
             u.origin,
             i32::from(u.percent),
@@ -7104,8 +7104,9 @@ pub(crate) fn loading_frame_of(
             u.chart.play_level,
             u.revision,
             u.autoplay,
+            u.lane_option,
         ),
-        None => (now, 0, None, None, 0, false),
+        None => (now, 0, None, None, 0, false, 0),
     };
     let (difficulty, bga, length) = update.map_or((None, None, None), |u| {
         (u.chart.difficulty, u.chart.bga, u.chart.length_us)
@@ -7128,6 +7129,7 @@ pub(crate) fn loading_frame_of(
         gauge,
         play_level,
         autoplay,
+        lane_option,
         text,
         app,
     }
@@ -25797,6 +25799,7 @@ pub(crate) mod tests {
             play_to_end: false,
             assignment: None,
             bga: Default::default(),
+            lane_option: 0,
         };
         for (us, ms) in [
             (-15_600, -15),

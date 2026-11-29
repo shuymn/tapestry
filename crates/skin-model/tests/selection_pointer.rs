@@ -213,6 +213,7 @@ fn the_panel_runs_volume_targets_hit_exact_quarters() {
         play_to_end: false,
         assignment: None,
         bga: Default::default(),
+        lane_option: 0,
     };
     fx.skin
         .update_selection_settings(&mut fx.sel, &settings)

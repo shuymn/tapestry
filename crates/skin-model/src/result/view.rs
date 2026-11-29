@@ -144,6 +144,10 @@ pub struct ResultChart {
     /// (design.md "Personal Bests", Target): the same in every view and
     /// under every status, 0 in a practice round.
     pub target: u32,
+    /// The lane option the play was arranged by, numbered as play's
+    /// [`PlayContext::lane_option`](crate::PlayContext::lane_option): the
+    /// same in every view and under every status.
+    pub lane_option: u8,
 }
 
 /// Whether a chart's stage file and back image are images: each `true`

@@ -374,6 +374,7 @@ fn settings(ms: i64) -> SelectionSettings {
             index: u8::try_from(k % 3).unwrap(),
             shown: k % 3 == 0,
         },
+        lane_option: u8::try_from(k % 5).unwrap(),
     }
 }
 

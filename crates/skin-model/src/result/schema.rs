@@ -12,7 +12,7 @@
 #![deny(clippy::float_arithmetic, clippy::float_cmp)]
 
 use crate::JUDGE_CLASS_MAX;
-use crate::play::schema::{FPS_MAX, YEAR_MAX};
+use crate::play::schema::{FPS_MAX, LANE_OPTION_MAX, YEAR_MAX};
 use crate::schema::{Export, Field, FieldTy, Schema, TimerDef};
 
 /// The largest magnitude a shown value reads: one inside `i32::MIN` and
@@ -156,6 +156,7 @@ pub static RESULT: Schema = Schema {
         value("player.notes"),
         value("target.ex"),
         value("target.rate_bp"),
+        int("lane_option", 0, LANE_OPTION_MAX),
     ],
     timers: &[timer("screen"), timer("fadeout")],
     enums: &[],
@@ -307,8 +308,12 @@ pub mod field {
     /// the rate is filled only while [`CHART_NOTES_VALID`].
     pub const TARGET_EX: u16 = PLAYER_NOTES + 1;
     pub const TARGET_RATE_BP: u16 = PLAYER_NOTES + 2;
+    /// The lane option the play was arranged by
+    /// ([`ResultChart::lane_option`](crate::ResultChart::lane_option)),
+    /// numbered as play's `lane_option`, under every status.
+    pub const LANE_OPTION: u16 = TARGET_RATE_BP + 1;
     /// The number of fields.
-    pub const COUNT: usize = TARGET_RATE_BP as usize + 1;
+    pub const COUNT: usize = LANE_OPTION as usize + 1;
 }
 
 /// The built-in timer slots of [`RESULT`]; `when` timers follow from

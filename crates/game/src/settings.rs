@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use ::audio::{AudioEngine, Channel};
 use bms_model::{Lane, TimeUs};
-use chart_transform::LaneOption;
+use chart_transform::{LaneOption, TransformId};
 use eval::{
     AxisBinding, AxisMode, Binding, ControlId, DeviceProfile, ScratchSettings, SourceProfile,
 };
@@ -1029,6 +1029,28 @@ impl LaneOptionSetting {
             Self::RRandom => "r-random",
             Self::SRandom => "s-random",
         }
+    }
+
+    /// Its position in [`ALL`](Self::ALL), the panel's order, by which a
+    /// skin numbers the options: 0 OFF to 4 S-RANDOM.
+    #[must_use]
+    pub const fn index(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Mirror => 1,
+            Self::Random => 2,
+            Self::RRandom => 3,
+            Self::SRandom => 4,
+        }
+    }
+
+    /// The setting whose option is the transform `id`, at its version;
+    /// `None` for another transform.
+    #[must_use]
+    pub fn of(id: TransformId) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.option().transform_id() == id)
     }
 }
 

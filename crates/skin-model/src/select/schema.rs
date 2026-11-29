@@ -6,7 +6,7 @@
 #![deny(clippy::float_arithmetic, clippy::float_cmp)]
 
 use crate::JUDGE_CLASS_MAX;
-use crate::play::schema::{FPS_MAX, YEAR_MAX};
+use crate::play::schema::{FPS_MAX, LANE_OPTION_MAX, YEAR_MAX};
 use crate::schema::{Export, Field, FieldTy, Schema, TimerDef};
 
 /// The largest value an integer field reads: one below `i32::MAX`, which a
@@ -155,6 +155,7 @@ pub static SELECTION: Schema = Schema {
         int("settings.volume_background", 0, 100),
         int("settings.bga", 0, 2),
         flag("settings.bga_shown"),
+        int("settings.lane_option", 0, LANE_OPTION_MAX),
         int("app.fps", 0, FPS_MAX),
         int("clock.year", 0, YEAR_MAX),
         int("clock.month", 0, 12),
@@ -363,13 +364,17 @@ pub mod field {
     /// session (options 40 and 41).
     pub const SETTINGS_BGA: u16 = SETTINGS_VOLUME_BACKGROUND + 1;
     pub const SETTINGS_BGA_SHOWN: u16 = SETTINGS_BGA + 1;
+    /// The lane option the next chart chosen plays with, as the option
+    /// panels leave it (design.md "Lane Options"), numbered as play's
+    /// `lane_option`.
+    pub const SETTINGS_LANE_OPTION: u16 = SETTINGS_BGA_SHOWN + 1;
     /// The application's readouts of the frame
     /// ([`SelectionFrame::app`](crate::SelectionFrame::app)), as play's
     /// fields of the same names, after the settings: the frames presented
     /// in the last second, the local year, month (1 to 12), day, 24-hour
     /// hour, minute and second, then the uptime's whole hours (unwrapped),
     /// its minutes within the hour and its seconds within the minute.
-    pub const APP_FPS: u16 = SETTINGS_BGA_SHOWN + 1;
+    pub const APP_FPS: u16 = SETTINGS_LANE_OPTION + 1;
     pub const CLOCK_YEAR: u16 = APP_FPS + 1;
     pub const CLOCK_SECOND: u16 = APP_FPS + 6;
     pub const APP_UPTIME_H: u16 = APP_FPS + 7;
@@ -485,6 +490,7 @@ mod tests {
             ),
             (field::SETTINGS_BGA, "settings.bga"),
             (field::SETTINGS_BGA_SHOWN, "settings.bga_shown"),
+            (field::SETTINGS_LANE_OPTION, "settings.lane_option"),
             (field::APP_FPS, "app.fps"),
             (field::CLOCK_YEAR, "clock.year"),
             (field::CLOCK_SECOND, "clock.second"),

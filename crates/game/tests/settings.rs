@@ -1948,6 +1948,25 @@ fn lane_option_reads_off_by_default_and_round_trips() {
     assert_eq!(Settings::load(&root).unwrap().player, s.player);
 }
 
+/// A skin numbers the lane options in the panel's order, and each is found
+/// again from the transform it records; another transform is none of them.
+#[test]
+fn lane_options_number_in_the_panel_order_and_come_back_from_their_transform() {
+    for (n, s) in LaneOptionSetting::ALL.into_iter().enumerate() {
+        assert_eq!(usize::from(s.index()), n, "{s:?}");
+        assert_eq!(
+            LaneOptionSetting::of(s.option().transform_id()),
+            Some(s),
+            "{s:?}"
+        );
+    }
+    let later = chart_transform::TransformId {
+        id: "random",
+        version: 2,
+    };
+    assert_eq!(LaneOptionSetting::of(later), None);
+}
+
 /// The session's BGA answer (design.md "Differences from the source", BGA
 /// setting): `on` shows the BGA, autoplay or not; `off` hides it, autoplay
 /// or not; `autoplay` shows it only in an autoplay session. `expand` is

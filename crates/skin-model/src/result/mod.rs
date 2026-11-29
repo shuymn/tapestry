@@ -550,6 +550,10 @@ fn fields(view: &ResultView) -> [i32; field::COUNT] {
         set(field::TARGET_RATE_BP, rate_bp(c.target, notes));
     }
     set(field::TARGET_EX, value(u64::from(c.target)));
+    set(
+        field::LANE_OPTION,
+        i32::from(c.lane_option).min(crate::LANE_OPTION_MAX),
+    );
     if let Some(k) = c.judge_class.filter(|&k| i32::from(k) <= JUDGE_CLASS_MAX) {
         set(field::CHART_JUDGE_CLASS, i32::from(k));
         set(field::CHART_JUDGE_CLASS_VALID, 1);

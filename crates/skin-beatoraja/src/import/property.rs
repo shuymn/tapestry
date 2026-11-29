@@ -946,7 +946,8 @@ pub(crate) enum IndexProp {
     LiftEnabled,
     HiddenEnabled,
     /// `option_1p` (42, `IntegerPropertyFactory.java:1136-1143`): the lane
-    /// option, 0 (OFF), as tapestry applies none.
+    /// option the attempt's chart was arranged by, read from `lane_option`
+    /// (0 OFF, 1 MIRROR, 2 RANDOM, 3 R-RANDOM, 4 S-RANDOM).
     RandomOption,
     /// `hsfix` (55, `IntegerPropertyFactory.java:1161-1186`): the speed
     /// policy's hi-speed fix, 0 Classic and Floating 1 to 4 by its
@@ -1000,7 +1001,8 @@ impl IndexProp {
             Self::CoverEnabled => "if cover.enabled then 1 else 0",
             Self::LiftEnabled => "if lift.enabled then 1 else 0",
             Self::HiddenEnabled => "if hidden.enabled then 1 else 0",
-            Self::RandomOption | Self::AutoAdjust => "0",
+            Self::RandomOption => "lane_option",
+            Self::AutoAdjust => "0",
             Self::FixHispeed => "settings.fix_hispeed",
             Self::LaneJudge(n) => LANE_JUDGES.get(usize::from(n))?,
             Self::Selection(src) => src,
