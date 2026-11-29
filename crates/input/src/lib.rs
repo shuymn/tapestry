@@ -47,6 +47,7 @@ mod capture;
 mod gate;
 pub mod hid;
 mod menu;
+pub mod pad;
 mod queue;
 pub mod raw;
 mod scripted;
@@ -74,6 +75,7 @@ pub use gate::{Admit, DeviceId, FocusGate, FocusLatch, Packet};
 pub use menu::{
     MENU_QUEUE, MenuAction, MenuBindings, MenuEvent, MenuReceiver, MenuTap, menu_queue,
 };
+pub use pad::{PadCommand, PadMeaning, PadPost, PadScene};
 pub use queue::{Overflow, SourceReader, SourceWriter, source_queue};
 pub use scripted::{Action, ScriptItem, ScriptedInput, declared_axes};
 pub use sources::{

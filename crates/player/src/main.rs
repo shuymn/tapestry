@@ -881,6 +881,7 @@ fn controls(s: &Settings, clock: QpcClock) -> Arc<Controls> {
     let tuning = LiveTuning::new(Tuning::of(s)).with_loaded_volumes(&s.device);
     let controls = Controls::with_tuning(clock, Arc::new(tuning));
     controls.quit_leaves();
+    controls.set_quit_hold(s.player.controls.quit_hold_us());
     controls.set_game(std::thread::current());
     Arc::new(controls)
 }

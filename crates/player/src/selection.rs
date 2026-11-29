@@ -4588,6 +4588,9 @@ impl AppRig for PlayerRig<'_> {
         }
         self.begin_loading_epoch();
         self.controls.open_epoch();
+        // The loading state is shown: START and SELECT held to quit cancel
+        // the load from here (design.md "Controller Play Loop").
+        self.controls.enter_pad(input::PadMeaning::Leave);
         self.controls.next_scene();
         game::StepOutcome::Stepped
     }

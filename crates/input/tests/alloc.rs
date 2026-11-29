@@ -229,6 +229,7 @@ fn batches_do_not_allocate() {
     assert!(looped > 2_000, "{looped}");
     assert_eq!(ALLOCS.load(Ordering::Relaxed), 0);
     menu_does_not_allocate();
+    pad_does_not_allocate();
 }
 
 /// The controller's menu on the input thread: buttons, axis steps with
@@ -372,5 +373,100 @@ fn menu_does_not_allocate() {
     assert!(menu.dropped() > 1_000, "{}", menu.dropped());
     let activity = record.read().unwrap().input;
     assert!(activity.revision > 1_000, "{activity:?}");
+    assert_eq!(ALLOCS.load(Ordering::Relaxed), 0);
+}
+
+/// START and SELECT as session commands (design.md "Controller Play
+/// Loop"): holds that reach their deadline, holds released early, single
+/// presses in a meaning that posts them, a change of meaning, a focus loss
+/// and the holding keyboard's removal, each wake taking what was decided.
+/// The set, the tap and the scene are made outside the counted section.
+fn pad_does_not_allocate() {
+    let start = ControlId(0x12);
+    let select = ControlId(0x11);
+    let mut set = SourceSet::new(SourceConfig {
+        max_devices: 2,
+        max_sources: 2,
+        max_held: 4,
+        queue_capacity: 4,
+        max_arrivals: 1,
+    })
+    .unwrap();
+    let keyboard = DeviceId(40);
+    let (mut adjust, mut rx) = input::adjustment_queue(input::AdjustmentBindings {
+        controls: vec![
+            (input::TapControl::Key(start), 0),
+            (input::TapControl::Key(select), 1),
+        ],
+        latched: 0b11,
+        ..input::AdjustmentBindings::default()
+    })
+    .unwrap();
+    adjust.set_active(true);
+    adjust.set_panel_roles(0b01, 0b10);
+    let scene = input::PadScene::new();
+    scene.set_hold(200_000);
+    adjust.set_pad_scene(scene.clone());
+    set.set_adjustment(adjust);
+    let focus = input::PresentationFocus::new();
+    set.set_presentation_focus(focus.clone());
+    let key = |control, value| Packet {
+        device: keyboard,
+        control,
+        value,
+        background: false,
+    };
+    let mut posts = 0_u64;
+
+    TRACK.with(|t| t.set(true));
+    for round in 0..2_i64 {
+        let base = round * 1_000_000_000;
+        set.begin_batch(TimeUs(base));
+        set.connect(keyboard, DeviceKind::Keyboard);
+        set.end_batch(TimeUs(base));
+        for i in 0..500_i64 {
+            let t = base + 1 + i * 1_000_000;
+            scene.enter(match i % 4 {
+                0 => input::PadMeaning::Play,
+                1 => input::PadMeaning::Closing,
+                2 => input::PadMeaning::Tail,
+                _ => input::PadMeaning::Leave,
+            });
+            // Both held; released early every third time.
+            set.begin_batch(TimeUs(t));
+            set.packet(&key(start, 1));
+            set.packet(&key(select, 1));
+            set.end_batch(TimeUs(t));
+            let late = if i % 3 == 0 { 100_000 } else { 300_000 };
+            set.tick_presentation(TimeUs(t + late));
+            posts += u64::from(set.take_pad(TimeUs(t + late)).is_some());
+            set.begin_batch(TimeUs(t + 400_000));
+            set.packet(&key(start, 0));
+            set.packet(&key(select, 0));
+            set.end_batch(TimeUs(t + 400_000));
+            // One alone.
+            set.begin_batch(TimeUs(t + 500_000));
+            set.packet(&key(select, 1));
+            set.end_batch(TimeUs(t + 500_000));
+            if i % 10 == 0 {
+                focus.set(false);
+                focus.set(true);
+            }
+            set.begin_batch(TimeUs(t + 600_000));
+            set.packet(&key(select, 0));
+            set.end_batch(TimeUs(t + 600_000));
+            posts += u64::from(set.take_pad(TimeUs(t + 600_000)).is_some());
+            while rx.pop().is_some() {}
+        }
+        // Removed while holding START.
+        set.begin_batch(TimeUs(base + 900_000_000));
+        set.packet(&key(start, 1));
+        set.disconnect(keyboard);
+        set.end_batch(TimeUs(base + 900_000_000));
+        assert!(set.take_pad(TimeUs(base + 999_000_000)).is_none());
+        while rx.pop().is_some() {}
+    }
+    TRACK.with(|t| t.set(false));
+    assert!(posts > 500, "{posts}");
     assert_eq!(ALLOCS.load(Ordering::Relaxed), 0);
 }

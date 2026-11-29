@@ -569,6 +569,18 @@ impl SourceSet {
         }
     }
 
+    /// The controller's session command decided by `now` on the batch
+    /// clock ([`AdjustmentTap::take_pad`]), the presentation focus sampled
+    /// first, so a focus loss seen now ends a hold before its deadline
+    /// posts.
+    pub fn take_pad(&mut self, now: TimeUs) -> Option<crate::PadPost> {
+        let (focused, losses) = self.focus.read();
+        let at = self.presentation_time(now);
+        let tap = self.adjust.as_mut()?;
+        tap.set_focus(focused, losses);
+        tap.take_pad(at)
+    }
+
     /// When the input thread is next due a wake, on the presentation clock:
     /// the tap's next tick ([`AdjustmentTap::next_due`]), or the deadline
     /// set with [`set_wake_at`](Self::set_wake_at), whichever is sooner.
@@ -958,7 +970,9 @@ impl SourceSet {
         if let Some(tap) = &mut self.adjust
             && removed.adjusts
         {
-            // What it held is released.
+            // What it held is released; a hold to quit, or a START or
+            // SELECT pressed alone, ends with nothing posted.
+            tap.interrupt_pad();
             for &(c, _) in &removed.held {
                 if let Some(n) = tap.number(removed.kind, removed.product, c) {
                     tap.button(n, true, false, at, true);
