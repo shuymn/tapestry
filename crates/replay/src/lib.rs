@@ -109,9 +109,9 @@ use sha2::{Digest, Sha256};
 pub use error::{DecodeError, Section};
 pub use record::{
     Arrival, BuildProvenance, CancelReason, CancelledOpening, ChartRecord, DeviceKind,
-    DeviceRecord, EndStatus, Incomplete, InitialGauge, PASSTHROUGH, PlayRecord, PlayType, Practice,
-    PresetRecord, ReadyHistory, ReceiveMethod, SourceRecord, Status, TransformId, TransformRecord,
-    Versions, WakePolicy,
+    DeviceRecord, EndStatus, Incomplete, InitialGauge, PlayRecord, PlayType, Practice,
+    PresetRecord, ReadyHistory, ReceiveMethod, SourceRecord, Status, TransformRecord, Versions,
+    WakePolicy,
 };
 pub use record::{
     CLASSIC_HISPEED_X100, CLASSIC_STEP_X100, CoverRecord, FLOATING_STEP_X100, GREEN_TARGET,

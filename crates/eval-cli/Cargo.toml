@@ -16,6 +16,7 @@ rules.workspace = true
 rules-toml.workspace = true
 
 [dev-dependencies]
+chart-transform.workspace = true
 eval.workspace = true
 tempfile.workspace = true
 

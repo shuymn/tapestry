@@ -81,6 +81,7 @@ pub const CRATE_ROOT_LINES: &[(&str, &[&str])] = &[
     ("crates/eval/src/lib.rs", &[CAST_LINE, DISALLOWED_LINE]),
     ("crates/rules/src/lib.rs", &[CAST_LINE]),
     ("crates/bms-parser/src/lib.rs", &[CAST_LINE]),
+    ("crates/chart-transform/src/lib.rs", &[CAST_LINE]),
     ("crates/skin-model/src/lib.rs", &[CAST_LINE]),
     ("crates/skin-beatoraja/src/lib.rs", &[CAST_LINE]),
     ("crates/test-device/src/lib.rs", &[CAST_LINE]),

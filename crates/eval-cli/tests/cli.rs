@@ -6,12 +6,13 @@ use std::process::{Command, Output};
 
 use bms_model::{Lane, TimeUs};
 use bms_parser::{LoadOptions, load_bms};
+use chart_transform::{ChartTransform as _, LaneOption};
 use eval::{
     Binding, ControlId, InputKind, InputStart, PhysicalInputEvent, SourceId, SourceProfile,
 };
 use replay::{
-    BuildProvenance, ChartRecord, DeviceKind, DeviceRecord, EndStatus, Incomplete, PASSTHROUGH,
-    PlayRecord, PlayType, PresetRecord, ReceiveMethod, SourceRecord, Status, Versions,
+    BuildProvenance, ChartRecord, DeviceKind, DeviceRecord, EndStatus, Incomplete, PlayRecord,
+    PlayType, PresetRecord, ReceiveMethod, SourceRecord, Status, TransformRecord, Versions,
 };
 use rules::{RulePreset, Window};
 use tempfile::TempDir;
@@ -69,7 +70,7 @@ fn played_with(chart: &str, seed: u64) -> PlayRecord {
         chart: ChartRecord {
             identity: chart.identity,
             random_seed: seed,
-            transform: PASSTHROUGH.record(),
+            transform: TransformRecord::from(chart_transform::PASSTHROUGH),
         },
         preset: PresetRecord::of(&rules::tapestry()),
         session_policy: "default".to_owned(),
@@ -187,6 +188,65 @@ fn prints_as_played_and_what_if() {
         stdout(&o),
         format!("play.tprl | recorded preset | as played | {TAPESTRY_TOTALS}\n")
     );
+}
+
+/// `played(CHART)` under `option` with `seed`, each press moved to the
+/// key the option gave its note, as a session records it.
+fn played_under(option: LaneOption, seed: u64) -> PlayRecord {
+    let mut record = played_with(CHART, seed);
+    let dir = tempfile::tempdir().unwrap();
+    let opts = LoadOptions {
+        seed,
+        ..LoadOptions::default()
+    };
+    let chart = option.apply(
+        load_bms(CHART.as_bytes(), dir.path(), &opts).unwrap().chart,
+        seed,
+    );
+    for event in &mut record.events {
+        // Each press and its release, 50 ms later, go to its note's key.
+        let at = event.received.0;
+        let key = chart
+            .lanes
+            .iter()
+            .position(|l| l.iter().any(|n| (0..=50 * MS).contains(&(at - n.time.0))))
+            .unwrap();
+        if let InputKind::Control { control, .. } = &mut event.kind {
+            *control = ControlId(u32::try_from(key).unwrap());
+        }
+    }
+    record.chart.transform = TransformRecord::from(option.id());
+    record
+}
+
+#[test]
+fn verifies_a_record_of_each_lane_option() {
+    let dir = folder();
+    let mut names = Vec::new();
+    for option in LaneOption::ALL {
+        for seed in [0, 5] {
+            let name = format!("{}-{seed}.tprl", option.id().id);
+            save(dir.path(), &name, &played_under(option, seed));
+            names.push(name);
+        }
+    }
+    let mut unknown = played_under(LaneOption::Mirror, 0);
+    unknown.chart.transform.version = 2;
+    save(dir.path(), "unknown.tprl", &unknown);
+    let mut args = vec!["--chart", "chart.bms"];
+    args.extend(names.iter().map(String::as_str));
+    args.push("unknown.tprl");
+    let o = run(dir.path(), &args);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    let mut expected: String = names
+        .iter()
+        .map(|name| format!("{name} | recorded preset | as played | {TAPESTRY_TOTALS}\n"))
+        .collect();
+    expected.push_str(
+        "unknown.tprl | recorded preset | refused: the record's chart transform \"mirror\" \
+         version 2 is unknown\n",
+    );
+    assert_eq!(stdout(&o), expected);
 }
 
 #[test]

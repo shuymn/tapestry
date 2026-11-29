@@ -9,7 +9,8 @@
 //! nothing to evaluate), the evaluator version, the recorded preset copy,
 //! the loader version, the
 //! load with the recorded seed and speed, the resolved-chart hash, the
-//! played-chart hash, and the chart transform. [`load_recorded_chart`]
+//! played-chart hash, and the chart transform, which is then applied to
+//! the loaded chart with the record's seed. [`load_recorded_chart`]
 //! runs every check and [`evaluate_record`] the first three again, so each
 //! entry point refuses in that order on its own. The chart file's SHA-256
 //! is not compared: an edited file that resolves to the same chart, at
@@ -26,7 +27,9 @@ use eval::{
 };
 use rules::{CanonicalError, Implementation, RulePreset};
 
-use crate::{EndStatus, PASSTHROUGH, PlayRecord, preset_hash};
+use chart_transform::{ChartTransform as _, LaneOption};
+
+use crate::{EndStatus, PlayRecord, preset_hash};
 
 /// Why a record was refused, in the order the checks run.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -56,7 +59,8 @@ pub enum VerifyError {
     /// at the record's speed are not the ones the play was judged on.
     #[error("the chart plays at the record's speed otherwise than the record's")]
     PlayedChartMismatch,
-    /// The record names a chart transform this build does not know.
+    /// The record names a chart transform, or a version of its rules, this
+    /// build does not know.
     #[error("the record's chart transform {id:?} version {version} is unknown")]
     UnknownTransform {
         /// The transform's id.
@@ -211,7 +215,8 @@ pub fn admit(
 }
 
 /// Loads the record's chart from its file `bytes`, sounds resolving inside
-/// `dir`, and returns it as the play evaluated it.
+/// `dir`, and returns it as the play evaluated it: the recorded transform
+/// (a [`LaneOption`]) applied to it with the record's seed.
 ///
 /// # Errors
 ///
@@ -247,14 +252,15 @@ pub fn load_recorded_chart(
     if loaded.chart.identity.played_hash != recorded.identity.played_hash {
         return Err(VerifyError::PlayedChartMismatch);
     }
-    // The pass-through returns the chart unchanged.
-    if !PASSTHROUGH.is(&recorded.transform) {
+    // The transform rebuilds the play's layout from the loaded chart and the
+    // record's seed (design.md "Lane Options", Recorded).
+    let Some(transform) = LaneOption::of(&recorded.transform.id, recorded.transform.version) else {
         return Err(VerifyError::UnknownTransform {
             id: recorded.transform.id.clone(),
             version: recorded.transform.version,
         });
-    }
-    Ok(loaded.chart)
+    };
+    Ok(transform.apply(loaded.chart, recorded.random_seed))
 }
 
 /// Evaluates the record's input on `chart` (from [`load_recorded_chart`])

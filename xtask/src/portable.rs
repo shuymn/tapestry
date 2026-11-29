@@ -21,6 +21,7 @@ const REQUIRED_PORTABLE: &[&str] = &[
     "rules",
     "rules-toml",
     "eval",
+    "chart-transform",
     "replay",
     "input",
     "audio",
