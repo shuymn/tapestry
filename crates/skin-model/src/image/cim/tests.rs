@@ -31,6 +31,30 @@ fn texels(image: &RgbaImage) -> Vec<[u8; 4]> {
     image.pixels().map(|p| p.0).collect()
 }
 
+/// A zlib stream of `content` whose first `pad` encoded bytes (after the
+/// 2-byte zlib header) are empty stored blocks, so that nothing of the
+/// content inflates before them; `pad` is a multiple of 5.
+pub(crate) fn padded(content: &[u8], pad: usize) -> Vec<u8> {
+    assert_eq!(pad % 5, 0);
+    let len = u16::try_from(content.len()).unwrap();
+    let mut out = vec![0x78, 0x01];
+    for _ in 0..pad / 5 {
+        // A stored block, not final, of no bytes.
+        out.extend_from_slice(&[0x00, 0x00, 0x00, 0xFF, 0xFF]);
+    }
+    out.push(0x01);
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&(!len).to_le_bytes());
+    out.extend_from_slice(content);
+    let (mut a, mut b) = (1_u32, 0_u32);
+    for &x in content {
+        a = (a + u32::from(x)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    out
+}
+
 fn refusal(bytes: Vec<u8>, expect: CimHeader) -> DecodeError {
     decode(bytes, expect).unwrap_err()
 }
@@ -278,4 +302,27 @@ fn only_cim_names_are_read_by_it() {
     assert!(!names(Path::new("b.png")));
     assert!(!names(Path::new("cim")));
     assert!(!names(Path::new("b.cim.png")));
+}
+
+// Covers: T08
+#[test]
+fn a_header_past_the_prefix_is_refused_on_reload_too() {
+    let rgb = header(2, 1, CimFormat::Rgb888);
+    let raw = content(2, 1, 3, &[1, 2, 3, 4, 5, 6]);
+    let prefix = usize::try_from(HEADER_BYTES).unwrap();
+    // The header's last byte is within the prefix: read whole.
+    let within = padded(&raw, (prefix - 2 - 5 - 12) / 5 * 5);
+    assert!(decode(within, rgb).is_ok());
+    // The header inflates only past the prefix: refused before any pixel
+    // memory, at admission and at reload alike.
+    let past = padded(&raw, prefix / 5 * 5 + 5);
+    assert!(matches!(
+        Inflater::new(&past).header(false),
+        Err(DecodeError::HeaderTooLarge)
+    ));
+    assert!(matches!(
+        Inflater::new(&past[..prefix]).header(true),
+        Err(DecodeError::HeaderTooLarge)
+    ));
+    assert!(matches!(refusal(past, rgb), DecodeError::HeaderTooLarge));
 }

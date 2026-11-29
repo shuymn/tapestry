@@ -5,8 +5,9 @@
 //!
 //! It is one more format on the skin images' one path: admission's header
 //! read ([`header`]) and the atlas's decode ([`decode`]) inflate the
-//! header through the same function ([`Inflater::header`]) and check it
-//! before any pixel memory. The pixels are inflated into a buffer of
+//! header through the same function ([`Inflater::header`]), from at most
+//! the file's first [`HEADER_BYTES`], and check it before any pixel
+//! memory. The pixels are inflated into a buffer of
 //! exactly the length the header implies and the stream is stopped there:
 //! a stream that ends short, runs past it, or carries bytes after its end
 //! refuses the image for its reason ([`CimError`]). The working memory is
@@ -156,6 +157,9 @@ struct Inflater<'a> {
     state: Box<InflateState>,
     input: &'a [u8],
     used: usize,
+    /// Where the input the inflater may read ends: the header's prefix
+    /// while the header is read, then the whole input.
+    end: usize,
     ended: bool,
 }
 
@@ -165,6 +169,7 @@ impl<'a> Inflater<'a> {
             state: InflateState::new_boxed(DataFormat::Zlib),
             input,
             used: 0,
+            end: input.len(),
             ended: false,
         }
     }
@@ -177,7 +182,7 @@ impl<'a> Inflater<'a> {
             if self.ended {
                 return Ok(Fill::Ended);
             }
-            let input = self.input.get(self.used..).unwrap_or_default();
+            let input = self.input.get(self.used..self.end).unwrap_or_default();
             let output = out.get_mut(written..).unwrap_or_default();
             let r = inflate(&mut self.state, input, output, MZFlush::None);
             self.used = self.used.saturating_add(r.bytes_consumed);
@@ -195,12 +200,22 @@ impl<'a> Inflater<'a> {
         Ok(Fill::Full)
     }
 
-    /// The header, inflated into a fixed buffer and its format code
-    /// checked. With `more`, the input is a prefix of the file, and a
-    /// header past it is [`DecodeError::HeaderTooLarge`].
+    /// The header, inflated into a fixed buffer from at most the first
+    /// [`HEADER_BYTES`] of the input, and its format code checked. With
+    /// `more`, the input is itself a prefix of the file. A header that
+    /// needs more than that prefix is [`DecodeError::HeaderTooLarge`],
+    /// whether admission or the atlas's reload reads it.
     fn header(&mut self, more: bool) -> Result<CimHeader, DecodeError> {
+        let prefix = self
+            .input
+            .len()
+            .min(usize::try_from(HEADER_BYTES).unwrap_or(usize::MAX));
+        let more = more || self.input.len() > prefix;
+        self.end = prefix;
         let mut raw = [0_u8; HEADER_LEN];
-        match self.fill(&mut raw).map_err(DecodeError::Cim)? {
+        let filled = self.fill(&mut raw).map_err(DecodeError::Cim)?;
+        self.end = self.input.len();
+        match filled {
             Fill::Full => {}
             Fill::Starved if more => return Err(DecodeError::HeaderTooLarge),
             Fill::Starved | Fill::Ended => return Err(DecodeError::Cim(CimError::Short)),

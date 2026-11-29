@@ -243,3 +243,55 @@ fn a_cim_s_hi_version_is_twice_its_size() {
         AdmitError::File(ImageError::HiSizeMismatch { file: 0 })
     ));
 }
+
+/// A zlib stream of `raw` whose first `pad` encoded bytes after its
+/// 2-byte header are empty stored blocks (`pad` a multiple of 5), so no
+/// byte of `raw` inflates before them.
+fn padded(raw: &[u8], pad: usize) -> Vec<u8> {
+    let len = u16::try_from(raw.len()).unwrap();
+    let mut out = vec![0x78, 0x01];
+    for _ in 0..pad / 5 {
+        out.extend_from_slice(&[0x00, 0x00, 0x00, 0xFF, 0xFF]);
+    }
+    out.push(0x01);
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&(!len).to_le_bytes());
+    out.extend_from_slice(raw);
+    let (mut a, mut b) = (1_u32, 0_u32);
+    for &x in raw {
+        a = (a + u32::from(x)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    out
+}
+
+/// Admission reads a header from at most the file's first 1 MiB, and so
+/// does the atlas's reload: a file rewritten after admission whose header
+/// matches but completes only past that prefix is refused before any
+/// pixel memory.
+// Covers: T08
+#[test]
+fn a_reload_reads_the_header_from_the_same_prefix() {
+    let d = dir();
+    let mut raw = Vec::new();
+    for v in [2_u32, 1, 3] {
+        raw.extend_from_slice(&v.to_be_bytes());
+    }
+    raw.extend_from_slice(&ramp(2, 1));
+    write(d.path(), "a.cim", &compress_to_vec_zlib(&raw, 6));
+    let sheet = load_files(d.path(), &["a.cim"]).unwrap();
+    let prefix = usize::try_from(skin_model::HEADER_BYTES).unwrap();
+    write(d.path(), "a.cim", &padded(&raw, prefix / 5 * 5 + 5));
+    let e = sheet.atlas(Variant::Lo, LIMITS, &|| false).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            skin_model::AtlasError::Image(ImageError::HeaderTooLarge { at: AT0 })
+        ),
+        "{e:?}"
+    );
+    // Admission refuses the same file the same way.
+    let e = load_files(d.path(), &["a.cim"]).unwrap_err();
+    assert!(matches!(e, ImageError::HeaderTooLarge { at: AT0 }), "{e:?}");
+}
