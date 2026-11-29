@@ -1572,6 +1572,41 @@ fn prep_refused_before_choice_disables_kind_with_notice() {
     rig.link.exit();
 }
 
+/// A decision skin refused at runtime (its preparation refused after its
+/// installation) is the reason of every later choice for the run: before
+/// the refusal a choice with no ready labels reads `labels-not-ready`,
+/// after it `skin-refused`, and still after a rebuild resets the label
+/// book to healthy, since nothing installs the kind again.
+#[test]
+fn a_skin_refused_at_runtime_stays_the_reason_of_later_choices() {
+    use crate::measure::DecisionBuiltIn as Why;
+    let dir = skin_dir();
+    let rig = Rig::new(&dir);
+    let ours = want("b", "B").unwrap().strings;
+    let revision = labels_revision(&labels("B"));
+    assert_eq!(
+        why_built_in(&rig, "b", Some((revision, &ours))),
+        Err(Why::LabelsNotReady)
+    );
+    rig.seen.refuse_settle.store(true, Ordering::Release);
+    rig.cursor(1, "a", "A");
+    assert!(wait_until(|| rig.seen.removed.load(Ordering::Acquire) > 0));
+    assert!(rig.link.take_decision_refusal().is_some(), "no notice");
+    rig.seen.refuse_settle.store(false, Ordering::Release);
+    assert_eq!(
+        why_built_in(&rig, "b", Some((revision, &ours))),
+        Err(Why::SkinRefused)
+    );
+    lock(&rig.book).reset();
+    assert!(lock(&rig.book).healthy());
+    assert_eq!(
+        why_built_in(&rig, "b", Some((revision, &ours))),
+        Err(Why::SkinRefused)
+    );
+    assert_eq!(why_built_in(&rig, "b", None), Err(Why::SkinRefused));
+    rig.link.exit();
+}
+
 /// A poll failure while a preparation settles is the device's: the screen
 /// is built again, and nothing is refused.
 #[test]
