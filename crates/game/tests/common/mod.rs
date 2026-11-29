@@ -296,6 +296,7 @@ impl game::ChartIngest for Built {
             profile: bms_model::ChartProfile::of(&self.0, &[]),
             chart: self.0.clone(),
             warnings: Vec::new(),
+            seeded: false,
         })
     }
 }

@@ -7414,6 +7414,7 @@ impl game::ChartIngest for CountedIngest {
             profile: bms_model::ChartProfile::of(&chart, &[]),
             chart,
             warnings: Vec::new(),
+            seeded: false,
         })
     }
 }

@@ -39,6 +39,16 @@ const RANDOM: &str = "#PLAYER 1\n#TITLE random\n#BPM 120\n#WAV01 a.wav\n\
                       #RANDOM 2\n#IF 1\n#00111:0001000000000000\n#ENDIF\n\
                       #IF 2\n#00112:0000010000000000\n#ENDIF\n";
 
+/// [`KEYS`] with key 1's note in the branch a `#SETRANDOM` fixes, and
+/// another in the branch it leaves: the seed draws nothing.
+const FIXED: &str = "#PLAYER 1\n#TITLE fixed\n#BPM 120\n#WAV01 a.wav\n\
+                     #SETRANDOM 2\n#IF 1\n#00111:0001000000000000\n#ENDIF\n\
+                     #IF 2\n#00111:0100000000000000\n#ENDIF\n#ENDRANDOM\n\
+                     #00112:0001000000000000\n\
+                     #00113:0000010000000000\n#00114:0000000100000000\n\
+                     #00115:0000000001000000\n#00118:0000000000010000\n\
+                     #00119:0000000000000100\n";
+
 /// The seed of the choice ([`SessionConfig::seed`]).
 const CHOICE: u64 = 7;
 /// The first retry's seed; each later retry's is one more.
@@ -238,7 +248,7 @@ fn practice_rounds_keep_their_seed() {
     assert_eq!(counts.taken.load(Ordering::Relaxed), 0);
 }
 
-/// Provisional: a chart with `#RANDOM` keeps its draw on a retry, its
+/// Provisional: a chart a `#RANDOM` drew keeps its draw on a retry, its
 /// branches and arrangement with it.
 #[test]
 fn a_random_chart_keeps_its_draw_on_a_retry() {
@@ -342,4 +352,38 @@ fn each_options_plays_record_their_draw_and_verify() {
             );
         }
     }
+}
+
+/// A chart whose branches only `#SETRANDOM` fixes resolves alike whatever
+/// the seed, so each retry draws its arrangement anew, as a chart without
+/// branches does, and each attempt's record verifies on its own.
+#[test]
+fn a_fixed_branch_chart_draws_anew_on_each_retry() {
+    let (_dir, root) = temp_root();
+    let path = write_chart(&root, FIXED);
+    let counts = Counts::default();
+    let loaded = load(&root, &path, LaneOptionSetting::Random, &counts);
+    assert_eq!(loaded.chart().identity.random_results, vec![2]);
+    let audio = steady_audio(loaded.chart());
+    let mut s: Session<Out> = loaded.start(audio, SourceSet::new(common::sources()).unwrap());
+    let mut seen = Vec::new();
+    for seed in [CHOICE, RETRY, RETRY + 1] {
+        let played = expected(&path, FIXED, LaneOption::Random, seed);
+        let report = s.play(perfect_on(&played)).unwrap();
+        assert_eq!(
+            count_judged(&report.live, Judgment::Perfect),
+            7,
+            "seed {seed}"
+        );
+        let record = verifies(&report, &path, &played);
+        assert_eq!(record.chart.random_seed, seed);
+        assert_eq!(record.chart.identity.random_results, vec![2]);
+        assert!(
+            !seen.contains(&played.lanes),
+            "seed {seed} drew an earlier arrangement"
+        );
+        seen.push(played.lanes);
+    }
+    assert_eq!(counts.taken.load(Ordering::Relaxed), 2);
+    assert_eq!(counts.ingests.load(Ordering::Relaxed), 1);
 }

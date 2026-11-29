@@ -434,6 +434,10 @@ pub struct Loaded {
     /// attempt's transform starts from (design.md "Seeds per Attempt");
     /// `None` under the pass-through, whose output is `chart` itself.
     ingested: Option<Chart>,
+    /// The seed chose how the chart resolved
+    /// ([`Ingested::seeded`](crate::Ingested::seeded)): a retry keeps its
+    /// draw.
+    seeded: bool,
     /// The seed `chart` was drawn with: the choice's, then each retry's.
     seed: u64,
     /// Whether the coming attempt's draw is made: at the load (the
@@ -533,6 +537,8 @@ pub(crate) struct ReadChart {
     chart: Chart,
     /// The chart before the transform; `None` under the pass-through.
     ingested: Option<Chart>,
+    /// [`Ingested::seeded`](crate::Ingested::seeded).
+    seeded: bool,
     record: ChartRecord,
     labels: ChartLabels,
     profile: ChartProfile,
@@ -702,6 +708,7 @@ impl PendingLoad {
             Ok(ReadChart {
                 chart,
                 ingested,
+                seeded,
                 record: chart_record,
                 labels,
                 profile,
@@ -723,6 +730,7 @@ impl PendingLoad {
                     seed: chart_record.random_seed,
                     chart,
                     ingested,
+                    seeded,
                     drawn: true,
                     draws: 0,
                     rearranged: false,
@@ -972,6 +980,7 @@ impl Loaded {
         Ok(ReadChart {
             chart,
             ingested: untransformed,
+            seeded: ingested.seeded,
             record: chart_record,
             labels: ingested.labels,
             profile: ingested.profile,
@@ -1033,6 +1042,7 @@ impl Loaded {
         (self.finish_anchor, self.finish) = finish_of(&read.chart, self.config.autoplay.is_some());
         self.chart = read.chart;
         self.ingested = read.ingested;
+        self.seeded = read.seeded;
         self.seed = read.record.random_seed;
         self.chart_record = read.record;
         self.labels = read.labels;
@@ -1428,13 +1438,15 @@ impl Loaded {
     /// the draw its page was read with; a retry takes a new seed from
     /// [`Parts::seeds`] and applies the transform to the ingested chart
     /// with it, never to a previous arrangement, so the record's seed alone
-    /// reproduces it. Nothing is read again: a chart without `#RANDOM`
-    /// keeps its ingestion. Whether the chart changed, which the rig then
-    /// takes ([`take_rearranged`](Self::take_rearranged)).
+    /// reproduces it. Nothing is read again: a chart the seed did not
+    /// resolve ([`Ingested::seeded`](crate::Ingested::seeded)), one whose
+    /// branches only `#SETRANDOM` fixes included, keeps its ingestion.
+    /// Whether the chart changed, which the rig then takes
+    /// ([`take_rearranged`](Self::take_rearranged)).
     ///
-    /// Provisional (design.md "Seeds per Attempt"): a chart with `#RANDOM`
-    /// keeps its draw on a retry, its seed and so
-    /// its branches and arrangement.
+    /// Provisional (design.md "Seeds per Attempt"): a chart a `#RANDOM`
+    /// drew keeps its draw on a retry, its seed and so its branches and
+    /// arrangement.
     ///
     /// # Errors
     ///
@@ -1446,7 +1458,7 @@ impl Loaded {
             return Ok(false);
         }
         self.drawn = true;
-        if self.practice.is_some() || !self.chart.identity.random_results.is_empty() {
+        if self.practice.is_some() || self.seeded {
             return Ok(false);
         }
         let seed = self.parts.seeds.take();

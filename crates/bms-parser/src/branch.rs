@@ -61,6 +61,9 @@ pub struct Branches {
     warned_orphan: bool,
     /// Every `#RANDOM` and `#SETRANDOM` value, in order.
     pub results: Vec<u32>,
+    /// A `#RANDOM` drew a value from the seed; `#SETRANDOM` alone draws
+    /// none.
+    pub seeded: bool,
 }
 
 impl Branches {
@@ -72,6 +75,7 @@ impl Branches {
             warned_stacked: false,
             warned_orphan: false,
             results: Vec::new(),
+            seeded: false,
         }
     }
 
@@ -103,6 +107,7 @@ impl Branches {
                 let what = if random { "#RANDOM" } else { "#SETRANDOM" };
                 let n = positive_integer(value, line, what)?;
                 let v = if random { self.rng.draw(n) } else { n };
+                self.seeded |= random;
                 self.randoms.push(self.results.len());
                 self.results.push(v);
             }
@@ -155,15 +160,15 @@ impl Branches {
     }
 
     /// Ends the file: an `#IF` still open is a warning; an open `#RANDOM`
-    /// is normal.
-    pub fn finish(self, warnings: &mut Vec<Warning>) -> Vec<u32> {
+    /// is normal. The values, and whether the seed drew any.
+    pub fn finish(self, warnings: &mut Vec<Warning>) -> (Vec<u32>, bool) {
         if !self.flags.is_empty() {
             warnings.push(Warning {
                 line: None,
                 kind: WarningKind::UnclosedIf,
             });
         }
-        self.results
+        (self.results, self.seeded)
     }
 }
 
