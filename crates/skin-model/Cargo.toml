@@ -18,6 +18,8 @@ bms-model.workspace = true
 etagere.workspace = true
 eval.workspace = true
 image.workspace = true
+# The `.cim` skin image reader's inflater (src/image/cim.rs).
+miniz_oxide.workspace = true
 png.workspace = true
 rules.workspace = true
 thiserror.workspace = true

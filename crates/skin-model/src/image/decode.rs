@@ -1,6 +1,7 @@
 //! Capped reads, image headers and decoding: a whole PNG through `png`, a
 //! whole JPEG or BMP through `image`, or an oversized PNG in bands of rows
-//! through `png`.
+//! through `png`; a skin's `.cim` image has its own reader
+//! ([`super::cim`]).
 //!
 //! No decoder is handed a file: bytes are read here, with every read
 //! bounded, into an owned buffer the decoder then takes over.
@@ -17,6 +18,7 @@ use image::{
     Limits, RgbaImage,
 };
 
+use super::cim::{CimError, CimFormat};
 use super::{HEADER_BYTES, MAX_IMAGE_TEXELS, MAX_SIDE, MAX_STREAMED_TEXELS, Unbanded};
 
 /// The most a decoder may allocate while reading a header (chunk buffers
@@ -45,6 +47,9 @@ pub(crate) enum Mode {
     /// In bands of [`BAND_ROWS`] rows: a non-interlaced, non-animated PNG
     /// past [`MAX_IMAGE_TEXELS`], with the header fields admission read.
     Banded(PngHeader),
+    /// Whole, by the `.cim` reader ([`super::cim`]): at most
+    /// [`MAX_IMAGE_TEXELS`], with the pixel format admission read.
+    Cim(CimFormat),
 }
 
 /// A PNG header's fields that decide how its rows decode.
@@ -82,6 +87,8 @@ pub(crate) enum DecodeError {
     Refused,
     Image(ImageError),
     Png(png::DecodingError),
+    /// A `.cim` file's stream or pixel format.
+    Cim(CimError),
     Io(io::Error),
 }
 
@@ -222,7 +229,7 @@ fn to_usize(n: u64) -> io::Result<usize> {
 
 /// An I/O error of a read, [`DecodeError::Refused`] for a buffer the
 /// allocator refused.
-fn io_error(e: io::Error) -> DecodeError {
+pub(crate) fn io_error(e: io::Error) -> DecodeError {
     if e.kind() == io::ErrorKind::OutOfMemory {
         DecodeError::Refused
     } else {
@@ -640,7 +647,7 @@ fn image_whole(
 
 /// `n` zero bytes, [`DecodeError::Refused`] when the allocator refuses
 /// them.
-fn zeroed(n: u64) -> Result<Vec<u8>, DecodeError> {
+pub(crate) fn zeroed(n: u64) -> Result<Vec<u8>, DecodeError> {
     let n = usize::try_from(n).map_err(|_| DecodeError::Refused)?;
     let mut v = Vec::new();
     v.try_reserve_exact(n).map_err(|_| DecodeError::Refused)?;

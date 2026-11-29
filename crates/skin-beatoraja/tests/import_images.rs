@@ -760,3 +760,62 @@ fn mouse_rects_drop_or_refuse() {
         "{e:?}"
     );
 }
+
+/// A `.cim` file of a `w`×`h` RGBA8888 image of `pixels`: one zlib
+/// stream of a single stored block holding the big-endian header and the
+/// pixels.
+fn stored_cim(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for v in [w, h, 4] {
+        raw.extend_from_slice(&v.to_be_bytes());
+    }
+    raw.extend_from_slice(pixels);
+    let len = u16::try_from(raw.len()).unwrap();
+    let mut out = vec![0x78, 0x01, 0x01];
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&(!len).to_le_bytes());
+    out.extend_from_slice(&raw);
+    // Adler-32 of the content.
+    let (mut a, mut b) = (1_u32, 0_u32);
+    for &x in &raw {
+        a = (a + u32::from(x)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    out
+}
+
+/// A skin whose source is a `.cim` file imports it as any image file and
+/// draws its pixels.
+// Covers: T02
+#[test]
+fn a_cim_source_draws_its_pixels() {
+    let json = common::hd(
+        r#""source": [{"id": "c", "path": "c.cim"}],
+           "image": [{"id": "i", "src": "c", "w": 4, "h": 2}],
+           "destination": [{"id": "i", "dst": [{"w": 40, "h": 20}]}]"#,
+    );
+    let dir = common::skin(&[("s.json", &json)]);
+    // Left half red, right half blue, all opaque.
+    let pixels: Vec<u8> = (0..8)
+        .flat_map(|i| {
+            if i % 4 < 2 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        })
+        .collect();
+    common::write(dir.path(), "c.cim", &stored_cim(4, 2, &pixels));
+    let imported = common::import_dir(dir.path()).unwrap();
+    assert!(imported.report.notes.is_empty(), "{:?}", imported.report);
+    let atlas = imported
+        .skin
+        .atlas(skin_model::Variant::Lo, common::play::LIMITS, &|| false)
+        .unwrap();
+    let quads = Drawn::new(imported.skin, 100).frame(0, &[]);
+    assert_eq!(quads.len(), 1);
+    let q = quads[0];
+    let at = |fu| common::play::texel_at(&atlas, &q, fu, 0.5);
+    assert_eq!((at(0.25), at(0.75)), ([255, 0, 0, 255], [0, 0, 255, 255]));
+}
