@@ -1860,6 +1860,7 @@ fn the_selected_charts_class_reads_before_the_settings() {
         covers_on: [false; 3],
         play_to_end: false,
         assignment: None,
+        bga: Default::default(),
     };
     fx.skin
         .update_selection_settings(&mut fx.sel, &settings)

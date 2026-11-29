@@ -314,6 +314,13 @@ pub trait AppRig: LoadingRig {
     fn take_preset_step(&mut self) -> Option<PresetStep> {
         None
     }
+    /// Before a chosen chart loads: the values the select screen's option
+    /// panels edit (design.md "Input", option panels) are written into
+    /// `player` as the select screen holds them, so the chart's parts and
+    /// its attempts are prepared with them. Nothing by default.
+    fn panel_settings(&mut self, player: &mut PlayerSettings) {
+        let _ = player;
+    }
     /// When the select screen next has work of its own without input
     /// (the cursor's rest coming due, or a job of its images waiting to
     /// begin): the idle wait on the select screen ends there at the
@@ -729,6 +736,7 @@ impl App {
         rig: &mut R,
     ) -> Result<(SessionConfig, Parts), Refused<R::BankError>> {
         let mut config = self.config.clone();
+        rig.panel_settings(&mut self.settings.player);
         #[cfg_attr(
             not(feature = "dev-tools"),
             expect(unused_mut, reason = "the hook changes them")
@@ -736,8 +744,6 @@ impl App {
         let mut parts = (self.parts)(&self.settings);
         #[cfg(feature = "dev-tools")]
         rig.configure(&mut config, &mut parts);
-        #[cfg(not(feature = "dev-tools"))]
-        let _ = rig;
         if practice {
             // An autoplay session plays whole charts only.
             if config.autoplay.is_some() {

@@ -940,6 +940,7 @@ fn settings(
         covers_on,
         play_to_end: false,
         assignment: None,
+        bga: Default::default(),
     }
 }
 
@@ -977,8 +978,8 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
             .map(|(&id, &k)| (id, k))
             .collect()
     };
-    // The truthful constants: 7-key (2), every other 0, the BGA setting
-    // (72) among them as `on`, the default.
+    // The truthful constants: 7-key (2), every other 0; and the BGA
+    // setting (72), `on` in these settings.
     let mut want_constants: BTreeMap<i32, u8> = [
         11, 15, 16, 19, 42, 43, 54, 72, 75, 77, 301, 302, 303, 304, 305, 306, 307, 308, 315, 316,
         317, 318, 341,
@@ -1824,29 +1825,37 @@ fn bga_skin() -> String {
 
 /// Through the production path, image index 72 shows the BGA setting (0
 /// `on`, 1 `autoplay`, 2 `off`) and options 40 and 41 follow it, autoplay
-/// or not, on every row; 171 holds on a chart row whose chart has a BGA
-/// and 170 on one without, and neither on a folder row, whatever the
-/// setting.
+/// or not, on every row, as the settings give it each frame whatever the
+/// import's setting: the option panels change it while selection shows
+/// (design.md "Rendering and Skins", BGA setting). 171 holds on a chart
+/// row whose chart has a BGA and 170 on one without, and neither on a
+/// folder row, whatever the setting.
 #[test]
 fn selection_72_170_171_follow_setting_and_chart() {
     use skin_beatoraja::{Bga, BgaMode};
     let d = folder(&bga_skin());
-    for (mode, autoplay, index, shown) in [
-        (BgaMode::On, false, 0, true),
-        (BgaMode::Autoplay, true, 1, true),
-        (BgaMode::Autoplay, false, 1, false),
-        (BgaMode::Off, true, 2, false),
-    ] {
-        let at = format!("{mode:?} {autoplay}");
-        let i = common::selection::import_selection_with(d.path(), |c| {
-            c.bga = Bga {
-                mode,
-                autoplay,
-                ..Bga::default()
-            };
-        })
-        .unwrap();
-        let mut s = Sel::new(i.skin);
+    let i = common::selection::import_selection_with(d.path(), |c| {
+        c.bga = Bga {
+            mode: BgaMode::Off,
+            ..Bga::default()
+        };
+    })
+    .unwrap();
+    let mut s = Sel::new(i.skin);
+    for (index, shown) in [(0, true), (1, true), (1, false), (2, false)] {
+        let at = format!("{index} {shown}");
+        let set = skin_model::SelectionSettings {
+            bga: skin_model::SelectionBga { index, shown },
+            ..settings(
+                0,
+                1.0,
+                skin_model::SpeedView::Classic,
+                skin_model::SelectionOrder::Title,
+                None,
+                [false; 3],
+            )
+        };
+        s.skin.update_selection_settings(&mut s.sel, &set).unwrap();
         for (row, flag) in [
             ("chart with BGA", Some(true)),
             ("chart without", Some(false)),

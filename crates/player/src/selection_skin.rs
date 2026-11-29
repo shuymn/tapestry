@@ -197,6 +197,22 @@ pub fn live_settings(s: &SelectionSettings, tuning: &LiveTuning) -> SelectionSet
     }
 }
 
+/// The BGA setting `bga` as a selection skin shows it (design.md
+/// "Rendering and Skins", BGA setting): image index 72's number, the
+/// source's (`Config.java:153-155` at `0.8.9`), and whether a play shows
+/// the BGA.
+#[must_use]
+pub const fn bga_view(bga: game::BgaSession) -> skin_model::SelectionBga {
+    skin_model::SelectionBga {
+        index: match bga.settings.mode {
+            game::BgaMode::On => 0,
+            game::BgaMode::Autoplay => 1,
+            game::BgaMode::Off => 2,
+        },
+        shown: bga.shown(),
+    }
+}
+
 /// The settings a selection skin shows, as the game thread knows them
 /// (docs/stage3.md §3, Selection): the play options in force (`options`,
 /// none before any), the chosen `preset`'s gauge shown for the settings'
@@ -246,6 +262,7 @@ pub fn settings_of(
         covers_on: [covers.sudden.on, covers.lift.on, covers.hidden.on],
         play_to_end: on_failure == game::FailureAction::PlayToEnd,
         assignment: preset.map(|p| p.assignment),
+        bga: Default::default(),
     };
     Some(live_settings(&s, tuning))
 }
@@ -1195,7 +1212,7 @@ mod tests {
         };
         feed.enter(TimeUs(0));
         let mut screen = SelectScreen::new(Vec::new());
-        screen.input(MenuInput::Key(MenuKey::Right));
+        screen.input(MenuInput::Key(MenuKey::Order));
         let page = screen.page("");
         let u = feed.update(&screen, page, TimeUs(0));
         assert_eq!(u.settings.unwrap().order, SelectionOrder::Artist);

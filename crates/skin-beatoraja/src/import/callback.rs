@@ -484,7 +484,7 @@ impl Lower<'_> {
             // is bridged yet: named with its id.
             "event_index" if play => {
                 let id = id.ok_or_else(unmapped)?;
-                match property::index_in(self.kind, id, self.bga) {
+                match property::index_in(self.kind, id) {
                     p @ IndexProp::FixHispeed => {
                         let src = p.selector().ok_or_else(unmapped)?;
                         self.out.deviates |= p.deviates();
@@ -501,7 +501,7 @@ impl Lower<'_> {
             // or an image set's `ref` reads it: -1 (nothing) to 10.
             "event_index" => {
                 let id = id.ok_or_else(unmapped)?;
-                match property::index_in(self.kind, id, self.bga) {
+                match property::index_in(self.kind, id) {
                     IndexProp::Selection(src) => {
                         if self.kind == ScreenKind::Result
                             && let Role::Essential(p) =

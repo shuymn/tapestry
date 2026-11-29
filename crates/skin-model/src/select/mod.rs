@@ -643,6 +643,8 @@ impl Selection {
             field::SETTINGS_VOLUME_BACKGROUND,
             s.background_volume.number.clamp(0, 100),
         );
+        set(field::SETTINGS_BGA, i32::from(s.bga.index.min(2)));
+        set(field::SETTINGS_BGA_SHOWN, i32::from(s.bga.shown));
         self.system_volume = Some(s.system_volume.ratio);
         self.key_volume = Some(s.key_volume.ratio);
         self.background_volume = Some(s.background_volume.ratio);

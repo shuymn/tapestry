@@ -25700,6 +25700,7 @@ pub(crate) mod tests {
             covers_on: [false; 3],
             play_to_end: false,
             assignment: None,
+            bga: Default::default(),
         };
         for (us, ms) in [
             (-15_600, -15),

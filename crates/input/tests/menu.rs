@@ -32,7 +32,7 @@ fn bindings() -> MenuBindings {
     MenuBindings {
         product: PAD,
         controls: vec![
-            (CONFIRM, MenuAction::Press(MenuEvent::Confirm)),
+            (CONFIRM, MenuAction::Press(MenuEvent::Key(1))),
             (UP, MenuAction::Press(MenuEvent::Up)),
             (X, turn),
             (WHEEL, turn),
@@ -133,7 +133,7 @@ fn a_bound_button_press_sends_its_event() {
     let (mut set, mut rx) = set(&[(10, PAD)]);
     send(&mut set, &[packet(10, CONFIRM, 1), packet(10, CONFIRM, 0)]);
     send(&mut set, &[packet(10, UP, 1), packet(10, ControlId(2), 1)]);
-    assert_eq!(events(&mut rx), [MenuEvent::Confirm, MenuEvent::Up]);
+    assert_eq!(events(&mut rx), [MenuEvent::Key(1), MenuEvent::Up]);
     assert!(set.menu_mut().unwrap().take_sent());
     assert!(!set.menu_mut().unwrap().take_sent());
 }
@@ -239,7 +239,7 @@ fn only_the_first_unit_of_the_model_sends() {
     set.disconnect(DeviceId(10));
     set.end_batch(TimeUs(3));
     send(&mut set, &[packet(11, CONFIRM, 0), packet(11, CONFIRM, 1)]);
-    assert_eq!(events(&mut rx), [MenuEvent::Confirm]);
+    assert_eq!(events(&mut rx), [MenuEvent::Key(1)]);
 }
 
 /// Inactive, the menu sends nothing and forgets the movement counted, so
@@ -289,7 +289,7 @@ fn open_recording_sends_nothing() {
     assert!(readers[0].pop().is_some());
     set.close_recording();
     send(&mut set, &[packet(10, CONFIRM, 0), packet(10, CONFIRM, 1)]);
-    assert_eq!(events(&mut rx), [MenuEvent::Confirm]);
+    assert_eq!(events(&mut rx), [MenuEvent::Key(1)]);
 }
 
 /// A full queue drops and counts the events past it, and takes events
@@ -304,7 +304,7 @@ fn a_full_queue_drops_and_counts() {
     assert_eq!(rx.dropped(), 3);
     assert_eq!(events(&mut rx).len(), MENU_QUEUE);
     send(&mut set, &[packet(10, CONFIRM, 1)]);
-    assert_eq!(events(&mut rx), [MenuEvent::Confirm]);
+    assert_eq!(events(&mut rx), [MenuEvent::Key(1)]);
     assert_eq!(rx.dropped(), 3);
 }
 

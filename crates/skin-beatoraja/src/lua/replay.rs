@@ -625,7 +625,7 @@ impl ReferenceVm {
     /// null `ref` does (`SkinImage.java:123-125`).
     #[must_use]
     pub fn index_property(&self, id: i32) -> Option<i32> {
-        let p = index_in(ScreenKind::Play, id, self.pass.bga());
+        let p = index_in(ScreenKind::Play, id);
         let src = p.selector()?;
         let mut g = self.pass.replay.borrow_mut();
         g.as_mut()?.eval(src, Ty::Int)
@@ -804,7 +804,7 @@ pub(super) fn answer(
         }
         // The image index the play's callbacks bridge: the hi-speed fix.
         "event_index" => match arg(args).and_then(|n| i32::try_from(n).ok()) {
-            Some(id) if index_in(ScreenKind::Play, id, pass.bga()) == IndexProp::FixHispeed => {
+            Some(id) if index_in(ScreenKind::Play, id) == IndexProp::FixHispeed => {
                 match IndexProp::FixHispeed.selector() {
                     Some(src) => int(f, None, src, i64::from(id), 0),
                     None => Err(unanswered()),

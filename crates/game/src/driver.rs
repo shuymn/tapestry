@@ -772,6 +772,25 @@ impl AdjustDriver {
         Ok(())
     }
 
+    /// Replaces the settings between attempts (the select screen's option
+    /// panels, design.md "Input", option panels) and publishes them: the
+    /// next attachment prepares from them and [`options`](Self::options)
+    /// saves them. Refused, changing nothing, while an attempt is attached
+    /// and not yet prepared, as [`set_cover_on`](Self::set_cover_on) is.
+    /// Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CoverRefused::Attached`] while an attempt is pending.
+    pub fn set_options(&mut self, options: PlayOptions) -> Result<(), CoverRefused> {
+        if self.has_pending() {
+            return Err(CoverRefused::Attached);
+        }
+        self.reducer.set_options(options);
+        self.reducer.publish(&mut self.writer);
+        Ok(())
+    }
+
     /// The latest state, as the next snapshot will publish it.
     #[must_use]
     pub fn snapshot(&self) -> PresentationSnapshot {

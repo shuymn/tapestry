@@ -36,18 +36,28 @@ pub const MENU_QUEUE: usize = 64;
 /// What a menu control does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuEvent {
-    /// Confirm the line under the cursor.
-    Confirm,
-    /// Go back.
-    Back,
-    /// The white key 7's own event: the select screen chooses the next
-    /// play preset with it, and the other menus take it as
-    /// [`Confirm`](Self::Confirm).
-    Extra,
+    /// Lane key `n` (1 to 7) was pressed: what it does is each menu's
+    /// (the white keys, odd, confirm and the black keys, even, go back on
+    /// most; the select screen's option panels tell each key apart).
+    Key(u8),
     /// Move the cursor up one line.
     Up,
     /// Move the cursor down one line.
     Down,
+}
+
+impl MenuEvent {
+    /// Whether it is a white key's press: keys 1, 3, 5 and 7.
+    #[must_use]
+    pub const fn is_white(self) -> bool {
+        matches!(self, Self::Key(n) if n % 2 == 1)
+    }
+
+    /// Whether it is a black key's press: keys 2, 4 and 6.
+    #[must_use]
+    pub const fn is_black(self) -> bool {
+        matches!(self, Self::Key(n) if n % 2 == 0)
+    }
 }
 
 /// What one bound control sends.

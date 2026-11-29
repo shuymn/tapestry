@@ -82,6 +82,10 @@ pub enum Label {
     On,
     Off,
     PracticeHelp,
+    /// An option panel's items with no `player.toml` key: the panels'
+    /// cover target and the list's order.
+    PanelCoverTarget,
+    PanelOrder,
     /// A target's name (design.md "Personal Bests", Target): the game's
     /// vocabulary, the same in every language.
     Target(game::ScoreTarget),
@@ -133,6 +137,16 @@ pub enum Message<'a> {
     PracticeLeadInValue { seconds: &'a str },
     /// The initial gauge row's label, with the gauge's id or `-`.
     PracticeGauge { gauge: &'a str },
+    /// An option panel's heading, of panel 0 to 2 (design.md "Input",
+    /// option panels).
+    PanelTitle { panel: usize },
+    /// An option panel's line: the controls that edit `item`, and its
+    /// `value` (data: a `player.toml` key and value, or a name).
+    PanelItem {
+        controls: &'a [game::PanelControl],
+        item: &'a str,
+        value: &'a str,
+    },
 }
 
 impl Label {
@@ -222,7 +236,7 @@ mod ja {
             Label::NoCharts => "譜面がありません (device.toml の [library] roots)",
             Label::NotFound => "見つかりません",
             Label::SelectHelp => {
-                "↑↓ 選択  Enter 決定  Esc 戻る  P 練習  Tab 検索  ←→ 並び順  F11/F12 プリセット  F1-F8 設定  ウィンドウを閉じて終了"
+                "↑↓ 選択  Enter/→ 決定  Esc/← 戻る  P 練習  Tab 検索  2 並び順  F11/F12 プリセット  F1-F8 設定  ウィンドウを閉じて終了"
             }
             Label::Scanning => "スキャン中",
             Label::NoRoots => "device.toml に [library] roots がありません",
@@ -253,6 +267,8 @@ mod ja {
             Label::PracticeHelp => {
                 "↑↓ 選択  ←→ 変更  Enter 編集・開始  Esc 戻る  ウィンドウを閉じて終了"
             }
+            Label::PanelCoverTarget => "カバー対象",
+            Label::PanelOrder => "並び順",
             Label::Target(t) => target(t),
         }
     }
@@ -331,6 +347,33 @@ mod ja {
             Message::PracticeToEnd { to } => write!(out, "{to} (最後まで)"),
             Message::PracticeLeadInValue { seconds } => write!(out, "{seconds} 秒"),
             Message::PracticeGauge { gauge } => write!(out, "初期ゲージ ({gauge})"),
+            Message::PanelTitle { panel } => {
+                let held = match panel {
+                    0 => "START",
+                    1 => "SELECT",
+                    _ => "START+SELECT",
+                };
+                write!(out, "オプションパネル {} ({held})", panel + 1)
+            }
+            Message::PanelItem {
+                controls,
+                item,
+                value,
+            } => {
+                out.push_str("  ");
+                for (i, c) in controls.iter().enumerate() {
+                    if i > 0 {
+                        out.push('/');
+                    }
+                    let _ = match *c {
+                        game::PanelControl::Key(n) if n % 2 == 1 => write!(out, "白{n}"),
+                        game::PanelControl::Key(n) => write!(out, "黒{n}"),
+                        game::PanelControl::Down => write!(out, "皿↓"),
+                        game::PanelControl::Up => write!(out, "皿↑"),
+                    };
+                }
+                write!(out, "  {item}: {value}")
+            }
         };
     }
 }

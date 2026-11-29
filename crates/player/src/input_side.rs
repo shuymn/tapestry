@@ -2768,19 +2768,19 @@ mod menu_tests {
     }
 
     /// Idle and focused, every bound control of the configured controller
-    /// becomes its menu event, in order: the white keys 1, 3 and 5 confirm,
-    /// key 7 sends its own event, the black keys go back, and the scratch axis scrolls a line per press
+    /// becomes its menu event, in order: each lane key its own, and the
+    /// scratch axis scrolls a line per press
     /// threshold (2), higher values down; an unbound button sends nothing.
     /// The game thread is woken for them.
     #[test]
     fn menu_events_from_bound_controls() {
-        use MenuEvent::{Back, Confirm, Down, Extra, Up};
+        use MenuEvent::{Down, Key, Up};
         let mut rig = Rig::new();
         rig.idle();
         assert!(rig.unparks(&presses(&[1, 2, 3, 4, 5, 6, 7, 9])));
         assert_eq!(
             rig.events(),
-            [Confirm, Back, Confirm, Back, Confirm, Back, Extra]
+            [Key(1), Key(2), Key(3), Key(4), Key(5), Key(6), Key(7)]
         );
         let turns: Reports<'_> = &[
             (&[], Some(100)),
@@ -2855,7 +2855,7 @@ mod menu_tests {
         assert_eq!(rig.events(), []);
         rig.idle();
         rig.batch(&press, false);
-        assert_eq!(rig.events(), [MenuEvent::Confirm]);
+        assert_eq!(rig.events(), [MenuEvent::Key(1)]);
     }
 
     /// A packet received in the background never reaches the menu, nor
@@ -2876,7 +2876,7 @@ mod menu_tests {
         rig.controls.focus(true);
         rig.wake();
         rig.batch(&press, false);
-        assert_eq!(rig.events(), [MenuEvent::Confirm]);
+        assert_eq!(rig.events(), [MenuEvent::Key(1)]);
     }
 }
 
@@ -4320,7 +4320,7 @@ mod panel_tests {
         };
         let stale = pad.pop_stamped();
         assert!(
-            stale.is_some_and(|(e, _, _, at)| e == input::MenuEvent::Back && at.0 < deadline.0),
+            stale.is_some_and(|(e, _, _, at)| e.is_black() && at.0 < deadline.0),
             "the Back before T was observed: {stale:?}"
         );
         assert!(
@@ -4402,7 +4402,7 @@ mod panel_tests {
         }
         r.batch(&presses, false);
         assert!(r.menu.dropped() > 0, "overflowed");
-        assert_eq!(r.menu.pop_panel(), Some((MenuEvent::Confirm, Some(0))));
+        assert_eq!(r.menu.pop_panel(), Some((MenuEvent::Key(1), Some(0))));
         assert_eq!(r.look(50_000), [t(50), None, None]);
         r.batch(&[key(E, 0)], false);
         assert_eq!(r.look(60_000), [None; 3]);

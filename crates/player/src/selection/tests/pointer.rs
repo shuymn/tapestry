@@ -179,6 +179,7 @@ fn shown() -> skin_model::SelectionSettings {
         covers_on: [false; 3],
         play_to_end: false,
         assignment: None,
+        bga: Default::default(),
     }
 }
 
@@ -707,9 +708,9 @@ fn the_wheel_moves_a_row_a_notch_but_not_under_a_panel() {
     });
 }
 
-/// P5: event 12 steps the order as Right for the left button and Left for
-/// the right one (click type 0); event 15 on a folder does nothing, and
-/// 315 on a chart opens its practice.
+/// P5: event 12 steps the order to the next for the left button and to the
+/// previous for the right one (click type 0); event 15 on a folder does
+/// nothing, and 315 on a chart opens its practice.
 #[test]
 fn the_order_play_and_practice_buttons_act() {
     let dir = tempfile::tempdir().unwrap();
@@ -719,11 +720,11 @@ fn the_order_play_and_practice_buttons_act() {
         assert_eq!(sel_of(rig).screen.order(), 0);
         w.click(c, ORDER, Button::Left);
         act(rig, screens);
-        assert_eq!(log(rig), [(Press(Key(MenuKey::Right)), 0)]);
+        assert_eq!(log(rig), [(Press(Key(MenuKey::Order)), 0)]);
         assert_eq!(sel_of(rig).screen.order(), 1);
         w.click(c, ORDER, Button::Right);
         act(rig, screens);
-        assert_eq!(log(rig), [(Press(Key(MenuKey::Left)), 0)]);
+        assert_eq!(log(rig), [(Press(Key(MenuKey::OrderBack)), 0)]);
         assert_eq!(sel_of(rig).screen.order(), 0);
         // Folder f under the cursor.
         w.key(MenuKey::Down);
@@ -968,7 +969,7 @@ fn another_button_on_a_row_or_a_right_press_goes_back() {
         assert_eq!(place(rig), f);
         w.click(c, ORDER, Button::Right);
         act(rig, screens);
-        assert_eq!(log(rig), [(Press(Key(MenuKey::Left)), 0)]);
+        assert_eq!(log(rig), [(Press(Key(MenuKey::OrderBack)), 0)]);
         assert_eq!(sel_of(rig).screen.order(), 3);
     });
 }
@@ -1158,7 +1159,7 @@ fn under_a_panel_only_the_order_button_and_the_covers_act() {
         // The order steps.
         w.click(c, ORDER, Button::Left);
         act(rig, screens);
-        assert_eq!(log(rig), [(Press(Key(MenuKey::Right)), 1)]);
+        assert_eq!(log(rig), [(Press(Key(MenuKey::Order)), 1)]);
         assert_eq!(sel_of(rig).screen.order(), 1);
         // 331 over row 2: LIFT on, no move.
         w.click(c, COVER_ON_ROW, Button::Left);
@@ -1571,7 +1572,7 @@ fn the_pointer_keeps_its_order_and_its_bounds() {
         let l = log(rig);
         let steps = l
             .iter()
-            .filter(|(d, _)| *d == Press(Key(MenuKey::Right)))
+            .filter(|(d, _)| *d == Press(Key(MenuKey::Order)))
             .count();
         let drags: Vec<usize> = (0..l.len())
             .filter(|&i| matches!(l[i].0, Drag(_)))
@@ -2313,7 +2314,7 @@ fn the_wheel_sounds_a_row_a_notch() {
         assert_eq!(took(&probe), [0, 0], "a click and two sliders");
         w.click(c, ORDER, Button::Left);
         act(rig, screens);
-        assert_eq!(log(rig), [(Press(Key(MenuKey::Right)), 0)]);
+        assert_eq!(log(rig), [(Press(Key(MenuKey::Order)), 0)]);
         assert_eq!(took(&probe), [0, 1], "the order button");
         w.click(c, COVER_ON_ROW, Button::Left);
         act(rig, screens);

@@ -5,14 +5,16 @@
 //! from them ([`MenuPage`]).
 //!
 //! The keyboard's input comes through winit: the navigation keys move the
-//! cursor, Enter enters a folder or chooses a chart, Escape and Backspace go
-//! back one place, F11 and F12 step the play preset, which the game
-//! thread's flow applies, Tab gives the search box focus, and text typed
-//! or committed through the IME goes into the search box only while it
-//! has focus. The keyboard's lane keys type nothing into the list. The
-//! controller's bound lane controls come from the input thread as menu
-//! events ([`menu_bindings`]) and act as the keys they stand for
-//! ([`event_key`]). Everything here runs on menus, where allocation is
+//! cursor, Enter and Right enter a folder or choose a chart, Escape,
+//! Backspace and Left go back one place, the top-row `2` steps the order,
+//! F11 and F12 step the play preset, which the game thread's flow applies,
+//! Tab gives the search box focus, and text typed or committed through
+//! the IME goes into the search box only while it has focus. The
+//! keyboard's lane keys type nothing into the list. The controller's bound
+//! lane controls come from the input thread as menu events
+//! ([`menu_bindings`]) and act as the keys they stand for ([`event_key`]),
+//! or, under an open option panel, as that panel's controls
+//! ([`panel_control`]). Everything here runs on menus, where allocation is
 //! allowed.
 
 use std::collections::{HashMap, VecDeque};
@@ -57,10 +59,16 @@ pub enum MenuKey {
     PageDown,
     Home,
     End,
-    /// The previous order.
+    /// Leaves the place for its parent, as Escape does; the practice page
+    /// steps a value down with it.
     Left,
-    /// The next order.
+    /// Acts on the row under the cursor, as Enter does; the practice page
+    /// steps a value up with it.
     Right,
+    /// The top-row `2`: the next order.
+    Order,
+    /// The previous order (the order button's negative argument).
+    OrderBack,
     Enter,
     Tab,
     /// The first press of Backspace.
@@ -71,6 +79,9 @@ pub enum MenuKey {
     Escape,
     /// P: the practice screen of the chart under the cursor.
     Practice,
+    /// The controller's white key 3: practice on a chart row, as P does,
+    /// and Enter on any other row.
+    PracticeOrEnter,
     /// F11: the previous play preset.
     PrevPreset,
     /// F12: the next play preset.
@@ -114,16 +125,15 @@ impl MenuInput {
     }
 }
 
-/// What a controller's bound lane control does on the select screen
-/// (design.md "Input"), the one table of it: the white keys 1, 3 and 5
-/// confirm, the white key 7 sends its own event (the next play preset
-/// there), the black keys 2, 4 and 6 go back, and the scratch scrolls: an
-/// axis one line per press threshold of movement, toward higher values
+/// What a controller's bound lane control sends on the menus (design.md
+/// "Input"), the one table of it: each lane key its own event, which each
+/// menu reads ([`event_key`], [`panel_control`]), and the scratch scrolls:
+/// an axis one line per press threshold of movement, toward higher values
 /// down and lower values up (the other way round when `reversed`), and a
 /// scratch of two buttons up for the first bound and down for the second,
 /// a line per press.
 fn lane_menu(lane: u8, axis: bool, nth_scratch: usize, reversed: bool) -> Option<MenuAction> {
-    use input::MenuEvent::{Back, Confirm, Down, Extra, Up};
+    use input::MenuEvent::{Down, Key, Up};
     Some(match (lane, axis) {
         (0, true) => {
             let (forward, backward) = if reversed { (Up, Down) } else { (Down, Up) };
@@ -131,9 +141,7 @@ fn lane_menu(lane: u8, axis: bool, nth_scratch: usize, reversed: bool) -> Option
         }
         (0, false) if nth_scratch == 0 => MenuAction::Press(Up),
         (0, false) if nth_scratch == 1 => MenuAction::Press(Down),
-        (1 | 3 | 5, _) => MenuAction::Press(Confirm),
-        (7, _) => MenuAction::Press(Extra),
-        (2 | 4 | 6, _) => MenuAction::Press(Back),
+        (1..=7, _) => MenuAction::Press(Key(lane)),
         _ => return None,
     })
 }
@@ -173,15 +181,40 @@ pub fn menu_bindings(
     })
 }
 
-/// The select screen's key for a controller's menu event: key 7 chooses
-/// the next play preset, as F12 does.
+/// The select screen's key for a controller's menu event with no panel
+/// open (design.md "Controller Play Loop", selection): the white keys 1
+/// and 5 confirm, the white key 3 practises on a chart row and confirms on
+/// any other, the white key 7 chooses the next play preset, as F12 does,
+/// and the black keys go back.
 pub const fn event_key(event: MenuEvent) -> MenuKey {
     match event {
-        MenuEvent::Confirm => MenuKey::Enter,
-        MenuEvent::Extra => MenuKey::NextPreset,
-        MenuEvent::Back => MenuKey::Escape,
+        MenuEvent::Key(3) => MenuKey::PracticeOrEnter,
+        MenuEvent::Key(7) => MenuKey::NextPreset,
+        MenuEvent::Key(n) if n % 2 == 0 => MenuKey::Escape,
+        MenuEvent::Key(_) => MenuKey::Enter,
         MenuEvent::Up => MenuKey::Up,
         MenuEvent::Down => MenuKey::Down,
+    }
+}
+
+/// The option panel's control a controller's menu event is (design.md
+/// "Input", option panels): its lane key, or the scratch's line.
+pub const fn panel_control(event: MenuEvent) -> game::PanelControl {
+    match event {
+        MenuEvent::Key(n) => game::PanelControl::Key(n),
+        MenuEvent::Up => game::PanelControl::Up,
+        MenuEvent::Down => game::PanelControl::Down,
+    }
+}
+
+/// The option panel's control window key `key` is, if any: Up and Down
+/// act as the scratch's up and down steps (design.md "Input", option
+/// panels).
+pub const fn key_panel_control(key: MenuKey) -> Option<game::PanelControl> {
+    match key {
+        MenuKey::Up => Some(game::PanelControl::Up),
+        MenuKey::Down => Some(game::PanelControl::Down),
+        _ => None,
     }
 }
 
@@ -190,12 +223,10 @@ pub const fn event_key(event: MenuEvent) -> MenuKey {
 /// hold the song list (`MusicSelectInputProcessor.java` at 0.8.9): the
 /// list's own input runs only with no panel open (`bar.input()`, `:290`),
 /// so under any panel nothing moves the list, chooses, practises, opens
-/// or leaves a folder or pages (`:115`, `:205`, `:242`; under panel 1 the
-/// reference's Up and Down change an option's target, `:163-202`, which
-/// tapestry's display-only panels leave out); the order, the search box
-/// and the presets act as without a panel (the order is the reference's
-/// sort key, taken before the panels, `:90`; the presets are tapestry's
-/// own).
+/// or leaves a folder or pages (`:115`, `:205`, `:242`); Up and Down are
+/// the panel's ([`key_panel_control`]); the order key, the search box and
+/// the presets act as without a panel (the order is the reference's sort
+/// key, taken before the panels, `:90`; the presets are tapestry's own).
 #[must_use]
 pub const fn acts_under_panel(key: MenuKey, panel: Option<usize>) -> bool {
     match (panel, key) {
@@ -208,16 +239,19 @@ pub const fn acts_under_panel(key: MenuKey, panel: Option<usize>) -> bool {
             | MenuKey::PageDown
             | MenuKey::Home
             | MenuKey::End
+            | MenuKey::Left
+            | MenuKey::Right
             | MenuKey::Enter
             | MenuKey::Backspace
             | MenuKey::BackspaceHeld
             | MenuKey::Escape
-            | MenuKey::Practice,
+            | MenuKey::Practice
+            | MenuKey::PracticeOrEnter,
         ) => false,
         (
             Some(_),
-            MenuKey::Left
-            | MenuKey::Right
+            MenuKey::Order
+            | MenuKey::OrderBack
             | MenuKey::Tab
             | MenuKey::PrevPreset
             | MenuKey::NextPreset,
@@ -243,8 +277,8 @@ pub const fn result_event(event: MenuEvent) -> game::MenuCommand {
     match event {
         MenuEvent::Up => game::MenuCommand::PrevPreset,
         MenuEvent::Down => game::MenuCommand::NextPreset,
-        MenuEvent::Confirm | MenuEvent::Extra => game::MenuCommand::Retry,
-        MenuEvent::Back => game::MenuCommand::Back,
+        MenuEvent::Key(n) if n % 2 == 0 => game::MenuCommand::Back,
+        MenuEvent::Key(_) => game::MenuCommand::Retry,
     }
 }
 
@@ -801,6 +835,13 @@ impl SelectScreen {
         }
     }
 
+    /// The name of the order the list is in.
+    pub fn order_label(&self) -> Label {
+        SORTS
+            .get(self.sort)
+            .map_or(Label::SortTitle, |&(_, label)| label)
+    }
+
     /// Whether the search box has focus.
     pub const fn searching(&self) -> bool {
         self.searching
@@ -1269,9 +1310,9 @@ impl SelectScreen {
             MenuKey::PageDown => page(true),
             MenuKey::Home => Some((0, false)),
             MenuKey::End => Some((last, false)),
-            MenuKey::Left | MenuKey::Right => {
+            MenuKey::Order | MenuKey::OrderBack => {
                 let n = SORTS.len();
-                self.sort = if key == MenuKey::Right {
+                self.sort = if key == MenuKey::Order {
                     (self.sort + 1) % n
                 } else {
                     (self.sort + n - 1) % n
@@ -1284,7 +1325,7 @@ impl SelectScreen {
                 self.searching = true;
                 return Acted::Focus(true);
             }
-            MenuKey::Enter | MenuKey::Practice => {
+            MenuKey::Enter | MenuKey::Right | MenuKey::Practice | MenuKey::PracticeOrEnter => {
                 let acted = self.act_on_row(key);
                 if acted == Acted::Search {
                     // Source: SF-012
@@ -1294,7 +1335,7 @@ impl SelectScreen {
             }
             MenuKey::PrevPreset => return Acted::Preset(game::PresetStep::Prev),
             MenuKey::NextPreset => return Acted::Preset(game::PresetStep::Next),
-            MenuKey::Backspace | MenuKey::Escape => {
+            MenuKey::Backspace | MenuKey::Escape | MenuKey::Left => {
                 let left = self.stack.len();
                 let acted = self.back();
                 if self.stack.len() < left {
@@ -1399,23 +1440,26 @@ impl SelectScreen {
         self.more.then(|| Message::ListCut { limit: LIMIT }.text())
     }
 
-    /// Enter or P on the row under the cursor: a chart is chosen or practiced;
-    /// Enter enters a folder or the all-chart list.
+    /// Enter (or Right), P, or the controller's white key 3 on the row
+    /// under the cursor: a chart is chosen, or practiced with P and the
+    /// white key 3; every key but P enters a folder or the all-chart list.
     fn act_on_row(&mut self, key: MenuKey) -> Acted {
-        match (self.row_at_cursor(), key) {
-            (Some(Row::Chart(i)), _) => {
+        let practice = matches!(key, MenuKey::Practice | MenuKey::PracticeOrEnter);
+        let enters = key != MenuKey::Practice;
+        match self.row_at_cursor() {
+            Some(Row::Chart(i)) => {
                 let Some(path) = self.entries.get(i).map(|e| e.path.clone()) else {
                     return Acted::Nothing;
                 };
                 self.clear_notice();
-                if key == MenuKey::Practice {
+                if practice {
                     Acted::Practice(path)
                 } else {
                     Acted::Choose(path)
                 }
             }
-            (Some(Row::All), MenuKey::Enter) => self.enter(Place::All),
-            (Some(Row::Folder(i)), MenuKey::Enter) => {
+            Some(Row::All) if enters => self.enter(Place::All),
+            Some(Row::Folder(i)) if enters => {
                 let Some(row) = self.folders.get(i) else {
                     return Acted::Nothing;
                 };
@@ -1856,6 +1900,172 @@ impl SelectScreen {
     }
 }
 
+/// What an option panel shows of its items (design.md "Input", option
+/// panels): their values, the chosen preset's displayed gauge by its id
+/// (none without a preset), and the order's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelView {
+    pub values: game::PanelValues,
+    pub gauge: Option<String>,
+    pub order: Label,
+}
+
+/// The built-in page's lines for option panel `panel` (0 to 2): its
+/// heading, then each item of its table with the controls that edit it
+/// and its value, as `player.toml` writes it (design.md "Input", option
+/// panels). The lane option, not built yet, shows OFF.
+#[must_use]
+pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
+    use game::PanelControl::{Down, Key, Up};
+    let o = v.values.options;
+    let h = o.hispeed();
+    let covers = o.covers();
+    let on = |b: bool| if b { "on" } else { "off" };
+    let cover_name = |k: game::CoverKind| match k {
+        game::CoverKind::Sudden => "SUDDEN+",
+        game::CoverKind::Lift => "LIFT",
+        game::CoverKind::Hidden => "HIDDEN+",
+    };
+    let cover_key = |k: game::CoverKind| match k {
+        game::CoverKind::Sudden => "[covers] sudden",
+        game::CoverKind::Lift => "[covers] lift",
+        game::CoverKind::Hidden => "[covers] hidden",
+    };
+    let rows: Vec<(&[game::PanelControl], &str, String)> = match panel {
+        0 => vec![
+            (&[Key(1), Key(2)], "lane_option", "OFF".to_owned()),
+            (
+                &[Key(3), Key(4)],
+                "displayed_gauge",
+                v.gauge.clone().unwrap_or_else(|| "-".to_owned()),
+            ),
+            (
+                &[Key(5)],
+                "[hispeed] mode",
+                match h.mode {
+                    game::SpeedMode::Floating => "floating",
+                    game::SpeedMode::Classic => "classic",
+                }
+                .to_owned(),
+            ),
+            (
+                &[Key(6)],
+                "[hispeed] reference",
+                match h.reference {
+                    game::HiSpeedReference::Start => "start",
+                    game::HiSpeedReference::Maximum => "max",
+                    game::HiSpeedReference::Main => "main",
+                    game::HiSpeedReference::Minimum => "min",
+                }
+                .to_owned(),
+            ),
+            (
+                &[Key(7)],
+                Label::PanelOrder.text(),
+                v.order.text().to_owned(),
+            ),
+            (
+                &[Down, Up],
+                "target",
+                Label::Target(v.values.target).text().to_owned(),
+            ),
+        ],
+        1 => vec![
+            (
+                &[Key(1)],
+                "[covers] sudden_on",
+                on(covers.sudden.on).to_owned(),
+            ),
+            (&[Key(3)], "[covers] lift_on", on(covers.lift.on).to_owned()),
+            (
+                &[Key(5)],
+                "[covers] hidden_on",
+                on(covers.hidden.on).to_owned(),
+            ),
+            (
+                &[Key(2), Key(4)],
+                Label::PanelCoverTarget.text(),
+                cover_name(v.values.cover).to_owned(),
+            ),
+            (
+                &[Down, Up],
+                cover_key(v.values.cover),
+                covers.get(v.values.cover).amount.to_string(),
+            ),
+            (
+                &[Key(6), Key(7)],
+                "[hispeed] green_target",
+                h.green_target.to_string(),
+            ),
+        ],
+        _ => vec![
+            (
+                &[Key(1), Key(2)],
+                "[bga] mode",
+                match v.values.bga.mode {
+                    game::BgaMode::On => "on",
+                    game::BgaMode::Autoplay => "autoplay",
+                    game::BgaMode::Off => "off",
+                }
+                .to_owned(),
+            ),
+            (
+                &[Key(3), Key(4)],
+                "[bga] expand",
+                match v.values.bga.expand {
+                    game::BgaExpand::Full => "full",
+                    game::BgaExpand::KeepAspect => "keep-aspect",
+                    game::BgaExpand::Off => "off",
+                }
+                .to_owned(),
+            ),
+            (
+                &[Key(5)],
+                "on_failure",
+                match v.values.on_failure {
+                    game::FailureAction::Close => "close",
+                    game::FailureAction::PlayToEnd => "play-to-end",
+                }
+                .to_owned(),
+            ),
+        ],
+    };
+    std::iter::once(Message::PanelTitle { panel }.text())
+        .chain(rows.iter().map(|(controls, item, value)| {
+            Message::PanelItem {
+                controls,
+                item,
+                value,
+            }
+            .text()
+        }))
+        .collect()
+}
+
+/// `page` with the list's lines given to `lines` (an open panel's,
+/// [`panel_lines`]): the title, the search line, the notice and the keys
+/// stay.
+#[must_use]
+pub fn with_panel(mut page: MenuPage, lines: Vec<String>) -> MenuPage {
+    let list = 3..PAGE_LINES - 1;
+    for (slot, text) in page
+        .lines
+        .get_mut(list.clone())
+        .into_iter()
+        .flatten()
+        .zip(lines.into_iter().map(Some).chain(std::iter::repeat(None)))
+    {
+        *slot = MenuLine {
+            text: text.unwrap_or_default(),
+            style: LineStyle::Chart,
+        };
+    }
+    if page.caret.is_some_and(|c| list.contains(&c.line)) {
+        page.caret = None;
+    }
+    page
+}
+
 /// The player's strings a selection skin draws, in the chosen language
 /// (docs/stage3.md S10-09d, #176 C10): the results' name holds no query,
 /// which a skin reads as data; and the names of `target`, the chosen
@@ -2165,9 +2375,13 @@ mod tests {
         for (event, command) in [
             (MenuEvent::Up, PrevPreset),
             (MenuEvent::Down, NextPreset),
-            (MenuEvent::Confirm, Retry),
-            (MenuEvent::Extra, Retry),
-            (MenuEvent::Back, Back),
+            (MenuEvent::Key(1), Retry),
+            (MenuEvent::Key(2), Back),
+            (MenuEvent::Key(3), Retry),
+            (MenuEvent::Key(4), Back),
+            (MenuEvent::Key(5), Retry),
+            (MenuEvent::Key(6), Back),
+            (MenuEvent::Key(7), Retry),
         ] {
             assert_eq!(super::result_event(event), command, "{event:?}");
         }
@@ -2200,7 +2414,7 @@ mod tests {
         use input::hid::{HidProduct, axis_control};
         use input::{MenuAction, MenuEvent};
 
-        use super::{event_key, menu_bindings};
+        use super::menu_bindings;
 
         let product = HidProduct {
             vendor_id: 1,
@@ -2230,11 +2444,9 @@ mod tests {
         );
         let scratch = game::ScratchConfig::default();
         let press = |e| MenuAction::Press(e);
-        let (c, k) = (MenuEvent::Confirm, MenuEvent::Back);
-        let mut want: Vec<(ControlId, MenuAction)> = [c, k, c, k, c, k, MenuEvent::Extra]
-            .into_iter()
+        let mut want: Vec<(ControlId, MenuAction)> = (1..=7)
             .zip(11..)
-            .map(|(e, n)| (ControlId(n), press(e)))
+            .map(|(k, n)| (ControlId(n), press(MenuEvent::Key(k))))
             .collect();
         want.push((
             ControlId(x),
@@ -2270,7 +2482,7 @@ mod tests {
         assert_eq!(
             b.controls,
             [
-                (ControlId(11), press(c)),
+                (ControlId(11), press(MenuEvent::Key(1))),
                 (ControlId(20), press(MenuEvent::Up)),
                 (ControlId(21), press(MenuEvent::Down)),
             ]
@@ -2283,11 +2495,48 @@ mod tests {
             b.controls
         );
         assert_eq!(menu_bindings(&config, None, &scratch), None);
-        assert_eq!(event_key(MenuEvent::Confirm), MenuKey::Enter);
-        assert_eq!(event_key(MenuEvent::Back), MenuKey::Escape);
+    }
+
+    /// With no panel open the white keys 1 and 5 confirm, the white key 3
+    /// practises on a chart row and confirms on any other, the white key 7
+    /// steps the preset and the black keys go back (design.md "Controller
+    /// Play Loop", selection); under a panel each key and the scratch are
+    /// its own control, and the window's Up and Down the scratch's steps
+    /// (design.md "Input", option panels).
+    #[test]
+    fn controller_events_map_to_keys_and_panel_controls() {
+        use game::PanelControl;
+        use input::MenuEvent;
+
+        use super::{event_key, key_panel_control, panel_control};
+
+        for (n, key) in [
+            (1, MenuKey::Enter),
+            (2, MenuKey::Escape),
+            (3, MenuKey::PracticeOrEnter),
+            (4, MenuKey::Escape),
+            (5, MenuKey::Enter),
+            (6, MenuKey::Escape),
+            (7, MenuKey::NextPreset),
+        ] {
+            assert_eq!(event_key(MenuEvent::Key(n)), key, "key {n}");
+            assert_eq!(panel_control(MenuEvent::Key(n)), PanelControl::Key(n));
+        }
         assert_eq!(event_key(MenuEvent::Up), MenuKey::Up);
         assert_eq!(event_key(MenuEvent::Down), MenuKey::Down);
-        assert_eq!(event_key(MenuEvent::Extra), MenuKey::NextPreset);
+        assert_eq!(panel_control(MenuEvent::Up), PanelControl::Up);
+        assert_eq!(panel_control(MenuEvent::Down), PanelControl::Down);
+        assert_eq!(key_panel_control(MenuKey::Up), Some(PanelControl::Up));
+        assert_eq!(key_panel_control(MenuKey::Down), Some(PanelControl::Down));
+        for key in [
+            MenuKey::Left,
+            MenuKey::Right,
+            MenuKey::Enter,
+            MenuKey::PageDown,
+            MenuKey::Order,
+        ] {
+            assert_eq!(key_panel_control(key), None, "{key:?}");
+        }
     }
 
     /// The navigation keys move the cursor around the list, Enter chooses
@@ -2310,15 +2559,113 @@ mod tests {
         );
         assert_eq!(s.input(key(MenuKey::Home)), Acted::Changed);
         assert_eq!(s.search().sort, Sort::Title);
-        assert_eq!(s.input(key(MenuKey::Right)), Acted::Search);
+        assert_eq!(s.input(key(MenuKey::Order)), Acted::Search);
         assert_eq!(s.search().sort, Sort::Artist);
-        assert_eq!(s.input(key(MenuKey::Left)), Acted::Search);
-        assert_eq!(s.input(key(MenuKey::Left)), Acted::Search);
+        assert_eq!(s.input(key(MenuKey::OrderBack)), Acted::Search);
+        assert_eq!(s.input(key(MenuKey::OrderBack)), Acted::Search);
         assert_eq!(s.search().sort, Sort::Modified);
         assert!(s.search().by_folder);
         // At Top, Back has nowhere to go.
         assert_eq!(s.input(key(MenuKey::Backspace)), Acted::Nothing);
         assert_eq!(s.input(key(MenuKey::Escape)), Acted::Nothing);
+    }
+
+    /// Right acts as Enter and Left as Escape (design.md "Controller Play
+    /// Loop", selection): Right enters the "all charts" row and chooses a
+    /// chart, Left leaves the place and does nothing at Top. The
+    /// controller's white key 3 enters a row that is no chart, as Enter
+    /// does, and practises a chart, as P does, which on the other row does
+    /// nothing.
+    #[test]
+    fn the_arrows_walk_the_places_and_key_3_practises_a_chart() {
+        let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
+        let charts: Vec<ChartEntry> = (0..2)
+            .map(|i| entry(&format!(r"C:\charts\{i}.bms"), "t"))
+            .collect();
+        s.set_top(
+            library::Level {
+                charts,
+                ..library::Level::default()
+            },
+            2,
+        );
+        assert_eq!(s.cursor(), 0, "on the all-charts row");
+        assert_eq!(s.input(key(MenuKey::Left)), Acted::Nothing, "Top stays");
+        assert_eq!(s.input(key(MenuKey::Practice)), Acted::Nothing);
+        for enter in [MenuKey::Right, MenuKey::PracticeOrEnter] {
+            assert_eq!(s.input(key(enter)), Acted::Search, "{enter:?} enters");
+            assert!(matches!(s.list_query(), super::ListQuery::Search(_)));
+            assert_eq!(s.input(key(MenuKey::Left)), Acted::Search, "and leaves");
+            assert!(matches!(s.list_query(), super::ListQuery::Top { .. }));
+        }
+        assert!(s.move_to(1));
+        let chart = PathBuf::from(r"C:\charts\0.bms");
+        assert_eq!(s.input(key(MenuKey::Right)), Acted::Choose(chart.clone()));
+        assert_eq!(
+            s.input(key(MenuKey::PracticeOrEnter)),
+            Acted::Practice(chart)
+        );
+    }
+
+    /// The built-in page lists the open panel's items with the controls
+    /// that edit them and their values, in place of the list; the title,
+    /// the search line, the notice and the keys stay.
+    #[test]
+    fn the_built_in_page_lists_the_open_panels_items() {
+        let view = super::PanelView {
+            values: game::PanelValues {
+                options: game::PlayOptions::default(),
+                gauge: 0,
+                gauges: 2,
+                target: game::ScoreTarget::Max,
+                on_failure: game::FailureAction::Close,
+                bga: game::BgaSettings::default(),
+                cover: game::CoverKind::Lift,
+            },
+            gauge: Some("normal".to_owned()),
+            order: crate::ui_text::Label::SortArtist,
+        };
+        assert_eq!(
+            super::panel_lines(0, &view),
+            [
+                "オプションパネル 1 (START)",
+                "  白1/黒2  lane_option: OFF",
+                "  白3/黒4  displayed_gauge: normal",
+                "  白5  [hispeed] mode: floating",
+                "  黒6  [hispeed] reference: start",
+                "  白7  並び順: アーティスト",
+                "  皿↓/皿↑  target: MAX",
+            ]
+        );
+        assert_eq!(
+            super::panel_lines(1, &view),
+            [
+                "オプションパネル 2 (SELECT)",
+                "  白1  [covers] sudden_on: off",
+                "  白3  [covers] lift_on: off",
+                "  白5  [covers] hidden_on: off",
+                "  黒2/黒4  カバー対象: LIFT",
+                "  皿↓/皿↑  [covers] lift: 0",
+                "  黒6/白7  [hispeed] green_target: 300",
+            ]
+        );
+        assert_eq!(
+            super::panel_lines(2, &view),
+            [
+                "オプションパネル 3 (START+SELECT)",
+                "  白1/黒2  [bga] mode: on",
+                "  白3/黒4  [bga] expand: keep-aspect",
+                "  白5  on_failure: close",
+            ]
+        );
+        let s = screen();
+        let plain = s.page("");
+        let page = super::with_panel(s.page(""), super::panel_lines(2, &view));
+        assert_eq!(page.lines.len(), plain.lines.len());
+        assert_eq!(page.lines[..3], plain.lines[..3]);
+        assert_eq!(page.lines.last(), plain.lines.last());
+        assert_eq!(page.lines[3].text, "オプションパネル 3 (START+SELECT)");
+        assert_eq!(page.lines[7].text, "");
     }
 
     /// P picks the chart under the cursor for practice; while the search
@@ -2721,10 +3068,10 @@ mod tests {
         );
         assert_eq!(
             page.lines[super::PAGE_LINES - 1].text,
-            "↑↓ 選択  Enter 決定  Esc 戻る  P 練習  Tab 検索  ←→ 並び順  F11/F12 プリセット  F1-F8 設定  ウィンドウを閉じて終了"
+            "↑↓ 選択  Enter/→ 決定  Esc/← 戻る  P 練習  Tab 検索  2 並び順  F11/F12 プリセット  F1-F8 設定  ウィンドウを閉じて終了"
         );
         for order in ["アーティスト", "レベル", "更新日", "タイトル"] {
-            s.input(key(MenuKey::Right));
+            s.input(key(MenuKey::Order));
             assert_eq!(
                 s.page("").lines[0].text,
                 format!("曲選択  0 譜面  並び順: {order}  プリセット: 自作  ")

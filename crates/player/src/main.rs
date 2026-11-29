@@ -2303,6 +2303,9 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
         search_pending: false,
         preset_steps: std::collections::VecDeque::new(),
         covers_turned: [false; 3],
+        panel_edits: Vec::new(),
+        panel_cover: game::CoverKind::Sudden,
+        panel_view: None,
         volumes_set: [None; 3],
         #[cfg(feature = "dev-tools")]
         act_origin: crate::dev::present_shot::VolumeOrigin::Other,

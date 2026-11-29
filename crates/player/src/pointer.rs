@@ -1050,13 +1050,13 @@ pub fn resolve_drag(drag: &DragCommand, facts: &Facts) -> PointerAct {
     }
 }
 
-/// The order button: a step as Right for a positive argument and Left for
-/// a negative one.
+/// The order button: the next order, as the order key `2`, for a positive
+/// argument and the previous one for a negative one.
 const fn order(arg: i8) -> PointerAct {
     if arg > 0 {
-        PointerAct::Key(MenuKey::Right)
+        PointerAct::Key(MenuKey::Order)
     } else if arg < 0 {
-        PointerAct::Key(MenuKey::Left)
+        PointerAct::Key(MenuKey::OrderBack)
     } else {
         PointerAct::Nothing
     }
@@ -1614,8 +1614,11 @@ mod tests {
         let f = facts();
         let l = press(Button::Left);
         let action = |event, arg| Some(PointerHit::Action { event, arg });
-        assert_eq!(act(l, action(12, 1), &f), PointerAct::Key(MenuKey::Right));
-        assert_eq!(act(l, action(12, -1), &f), PointerAct::Key(MenuKey::Left));
+        assert_eq!(act(l, action(12, 1), &f), PointerAct::Key(MenuKey::Order));
+        assert_eq!(
+            act(l, action(12, -1), &f),
+            PointerAct::Key(MenuKey::OrderBack)
+        );
         // 15 and 315 on a folder do nothing; on the drawn chart they act.
         assert_eq!(act(l, action(15, 1), &f), PointerAct::Nothing);
         let on_chart = Facts { cursor: 2, ..f };
@@ -1760,7 +1763,7 @@ mod tests {
             ),
             Resolved {
                 unfocus: false,
-                act: PointerAct::Key(MenuKey::Left)
+                act: PointerAct::Key(MenuKey::OrderBack)
             }
         );
         for hit in [row(3, RowRefKind::Chart, Button::Left), SEARCH, None] {
@@ -1792,7 +1795,7 @@ mod tests {
             resolve(l, inside, Some(built(7)), &searching, kinds),
             Resolved {
                 unfocus: false,
-                act: PointerAct::Key(MenuKey::Right)
+                act: PointerAct::Key(MenuKey::Order)
             }
         );
         // A row outside the bounds: the focus goes, then the row acts.
@@ -1834,7 +1837,7 @@ mod tests {
             unfocus: false,
             act,
         };
-        let right = PointerAct::Key(MenuKey::Right);
+        let right = PointerAct::Key(MenuKey::Order);
         assert_eq!(
             resolved(at(order, 0b10), &on_box(Some(0))),
             unfocused(right)

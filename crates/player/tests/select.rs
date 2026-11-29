@@ -1140,7 +1140,7 @@ fn a_language_changed_after_startup_is_not_read() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let help = "dev: select page: ↑↓ 選択  Enter 決定  Esc 戻る  P 練習  Tab 検索  ←→ 並び順  F11/F12 プリセット  F1-F8 設定  ウィンドウを閉じて終了";
+    let help = "dev: select page: ↑↓ 選択  Enter/→ 決定  Esc/← 戻る  P 練習  Tab 検索  2 並び順  F11/F12 プリセット  F1-F8 設定  ウィンドウを閉じて終了";
     let mut stdout = String::new();
     let mut edited_at = None;
     for line in BufReader::new(child.stdout.take().unwrap()).lines() {

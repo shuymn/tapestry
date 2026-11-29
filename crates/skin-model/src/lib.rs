@@ -233,8 +233,8 @@ pub use select::{Selection, SelectionError, SelectionFrame, SelectionTimers};
 pub use selection::{
     BestPlay, ChartGraphs, ChartLabels, FolderId, MAX_VISIBLE_ROWS, OwnLamp, PlayerTotals, Ratio,
     RowFeatures, RowKey, RowKind, RowScore, RowView, SelectedBest, SelectedChart, SelectedInfo,
-    SelectionLabels, SelectionOrder, SelectionPlace, SelectionSettings, SelectionView,
-    SpeedReference, SpeedView, VolumeReading,
+    SelectionBga, SelectionLabels, SelectionOrder, SelectionPlace, SelectionSettings,
+    SelectionView, SpeedReference, SpeedView, VolumeReading,
 };
 pub use skin::{
     DecisionDefs, ElementDef, LoadError, MAX_COORD, MAX_ELEMENTS, MAX_SKIN_KEYS, MAX_WHEN_TIMERS,

@@ -298,8 +298,8 @@ mod tests {
         let (tap, receiver) = input::menu_queue(MenuBindings {
             product,
             controls: vec![
-                (ControlId(1), MenuAction::Press(MenuEvent::Confirm)),
-                (ControlId(2), MenuAction::Press(MenuEvent::Back)),
+                (ControlId(1), MenuAction::Press(MenuEvent::Key(1))),
+                (ControlId(2), MenuAction::Press(MenuEvent::Key(2))),
             ],
             step: 2,
             relative: None,
