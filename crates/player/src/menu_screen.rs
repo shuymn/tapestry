@@ -382,6 +382,13 @@ pub struct MenuScreen {
     strip_underline: Option<[f32; 4]>,
     /// What the selection skin's text and the strip were prepared for.
     selection_key: Option<SelectionKey>,
+    /// The entry whose rows and text were prepared ahead of it and
+    /// attached to its state (design.md "Load Pipeline", Selection's own
+    /// frame): its first frame prepares the strip alone.
+    adopted: Option<SelectionKey>,
+    /// The fallback page was not laid out for the selection prepared: a
+    /// refusal lays it out before drawing it.
+    page_owed: bool,
     /// The caret's area of the fallback page prepared with the selection
     /// skin, sent when a refusal draws the page.
     page_caret: Option<[f32; 4]>,
@@ -759,6 +766,8 @@ impl MenuScreen {
             strip_staged: 0,
             strip_underline: None,
             selection_key: None,
+            adopted: None,
+            page_owed: false,
             page_caret: None,
             result_strip: [(None, 0), (None, 0), (None, 0)],
             owed_strip: [None, None, None],
@@ -980,8 +989,18 @@ impl MenuScreen {
             return Ok(Ok(()));
         }
         self.selection_key = None;
-        self.page_caret = self.prepare_page(&u.page, LEFT, TOP)?;
         let notice = logic.script_stop.map(crate::screens::ScriptStop::notice);
+        // The entry prepared ahead of it: its rows and text are attached
+        // to its state, so the strip alone is laid out, and the fallback
+        // page only if a refusal draws it.
+        if self.adopted.take() == Some(key) && !self.stale {
+            self.prepare_strip(&u.strip, notice)?;
+            self.page_owed = true;
+            self.selection_key = Some(key);
+            return Ok(Ok(()));
+        }
+        self.page_owed = false;
+        self.page_caret = self.prepare_page(&u.page, LEFT, TOP)?;
         self.prepare_strip(&u.strip, notice)?;
         let skin = Arc::clone(logic.bundle.skin());
         #[cfg(all(test, feature = "dev-tools"))]
@@ -2648,8 +2667,12 @@ impl Screen for MenuScreen {
         };
         if refused.is_some() {
             // The page prepared with the update draws, its caret with it
-            // in place of the strip's.
+            // in place of the strip's: laid out now when the selection was
+            // prepared ahead without it.
             self.selection_key = None;
+            if std::mem::take(&mut self.page_owed) {
+                self.page_caret = self.prepare_page(&u.page, LEFT, TOP)?;
+            }
             self.send(self.page_caret);
             let timing = self.menu_frame(&u.page, false)?;
             self.movies_presented(&timing);
@@ -2702,6 +2725,56 @@ impl Screen for MenuScreen {
     #[cfg(all(test, feature = "dev-tools"))]
     fn selection_views(&self) -> u64 {
         self.selection_views
+    }
+
+    fn begin_selection_prefetch(
+        &mut self,
+        update: &SelectionUpdate,
+        logic: &mut SelectionLogic,
+    ) -> bool {
+        let installed = self
+            .renderer
+            .selection_bundle()
+            .is_some_and(|b| Arc::ptr_eq(b, &logic.bundle));
+        if !installed {
+            return false;
+        }
+        let skin = Arc::clone(logic.bundle.skin());
+        if skin
+            .update_selection(&mut logic.sel, &update.view, &update.labels)
+            .is_err()
+        {
+            return false;
+        }
+        self.renderer
+            .begin_selection_text(&logic.sel, &logic.bundle)
+    }
+
+    fn selection_prefetch_ready(&self) -> bool {
+        self.renderer.selection_text_ready()
+    }
+
+    fn adopt_selection_prefetch(
+        &mut self,
+        update: &SelectionUpdate,
+        logic: &mut SelectionLogic,
+    ) -> bool {
+        self.adopted = None;
+        if !self.renderer.adopt_selection_text(&mut logic.sel) {
+            return false;
+        }
+        self.adopted = Some(SelectionKey {
+            device: self.renderer.device_generation(),
+            target: self.renderer.target(),
+            lifetime: update.lifetime,
+            revision: update.revision,
+            state: logic.id,
+        });
+        true
+    }
+
+    fn cancel_selection_prefetch(&mut self) {
+        self.renderer.cancel_selection_text();
     }
 
     /// A new size invalidates the text prepared: the page shown, or the

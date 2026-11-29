@@ -35,6 +35,7 @@ fn update_of(lifetime: u64, revision: u64, view: SelectionView) -> SelectionUpda
         },
         settings: None,
         cursor_chart: crate::chart_currency::CursorChart::Pending,
+        prefetched: None,
     }
 }
 
@@ -524,5 +525,7 @@ fn the_select_screens_frames_are_reported_once_per_visit() {
 
 #[cfg(feature = "dev-tools")]
 mod images;
+#[cfg(feature = "dev-tools")]
+mod prefetch;
 #[cfg(feature = "dev-tools")]
 mod warp;

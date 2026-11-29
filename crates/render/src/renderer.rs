@@ -1244,6 +1244,30 @@ enum StagingTextStep {
     Deferred,
 }
 
+/// The select screen's text for its next entry in the uploader's hand
+/// (design.md "Load Pipeline", Selection's own frame): the selection
+/// installation's text elements' requests, then its rows', placed in that
+/// installation's cache at their first steps and written by the
+/// boundaries' steps, the rows' placement holding the elements' lines;
+/// its answer kept until the entry adopts it
+/// ([`Renderer::adopt_selection_text`]) or it is cancelled.
+struct SelectionTextUp {
+    /// The installation's bundle the requests are of.
+    bundle: Arc<SkinBundle>,
+    /// The target they were laid out for.
+    target: [u32; 2],
+    texts: Vec<skin_model::TextRequest>,
+    rows: Vec<skin_model::TextRequest>,
+    /// The text elements' table and lines once published, while the rows
+    /// step.
+    texts_done: Option<(TextTable, Holder)>,
+    /// Placed and stepping; `None` before each part's first step.
+    upload: Option<text_upload::TextUpload>,
+    /// Its end: the elements' and the rows' tables and their lines, or
+    /// why it failed.
+    done: Option<Result<(TextTable, TextTable, Holder), RenderError>>,
+}
+
 /// What one band of the chart-image publication came to
 /// ([`Renderer::write_chart_band`]).
 enum ChartBand {
@@ -2013,6 +2037,9 @@ pub struct Renderer {
     /// A result view's text in the uploader's hand
     /// ([`begin_result_text`](Self::begin_result_text)).
     result_text_up: Option<ResultTextUp>,
+    /// The select screen's text for its next entry in the uploader's
+    /// hand ([`begin_selection_text`](Self::begin_selection_text)).
+    selection_text_up: Option<SelectionTextUp>,
     /// Tests and development builds: atlas arrays uploaded so far.
     #[cfg(any(test, feature = "dev-tools"))]
     atlas_uploads: u64,
@@ -2145,6 +2172,11 @@ pub struct Renderer {
     /// Development builds: the lines it rasterized.
     #[cfg(feature = "dev-tools")]
     selection_rasterized: usize,
+    /// Development builds: the select screen's next entries whose text
+    /// the uploader's steps published
+    /// ([`begin_selection_text`](Self::begin_selection_text)).
+    #[cfg(feature = "dev-tools")]
+    selection_prefetched: u64,
     /// Development builds: the next selection frame, or text preparation,
     /// is refused as a skin refuses one.
     #[cfg(feature = "dev-tools")]
@@ -2380,6 +2412,7 @@ impl Renderer {
             result_disabled: false,
             staged_result_text: None,
             result_text_up: None,
+            selection_text_up: None,
             #[cfg(any(test, feature = "dev-tools"))]
             atlas_uploads: 0,
             #[cfg(any(test, feature = "dev-tools"))]
@@ -2437,6 +2470,8 @@ impl Renderer {
             selection_requests: Vec::new(),
             #[cfg(feature = "dev-tools")]
             selection_rasterized: 0,
+            #[cfg(feature = "dev-tools")]
+            selection_prefetched: 0,
             #[cfg(feature = "dev-tools")]
             selection_faults: (false, false),
             #[cfg(any(test, feature = "dev-tools"))]
@@ -7241,6 +7276,17 @@ impl Renderer {
                     steps = self.step_done(steps);
                     continue;
                 }
+                // The select screen's next entry's text, last of all.
+                if !staging_only && !self.pages_steps() && self.selection_text_steps() {
+                    match self.selection_text_step(past) {
+                        ResultTextStep::Stepped => {
+                            steps = self.step_done(steps);
+                            continue;
+                        }
+                        ResultTextStep::Again | ResultTextStep::Ended => continue,
+                        ResultTextStep::Deferred => {}
+                    }
+                }
                 break;
             };
             let (array, gpu) = (&self.bga, &self.gpu);
@@ -7321,6 +7367,7 @@ impl Renderer {
             || self.pages_steps()
             || self.pages_report.is_some()
             || self.result_text_steps()
+            || self.selection_text_steps()
     }
 
     /// Whether the staging has pages to write or its last step's
@@ -9700,6 +9747,10 @@ impl Renderer {
     /// ([`RenderError::is_refusal`]), or the device failing while it is
     /// waited for.
     pub fn prepare_selection_text(&mut self, sel: &mut Selection) -> Result<(), RenderError> {
+        // No other preparation places in the cache while a next entry's
+        // lines are unpublished there: they would be found as hits,
+        // unwritten.
+        self.cancel_selection_text();
         let target = self.target();
         #[cfg(feature = "dev-tools")]
         if std::mem::take(&mut self.selection_faults.1) {
@@ -9791,6 +9842,259 @@ impl Renderer {
         }
         skin.attach_selection_bitmap_text(sel);
         Ok(())
+    }
+
+    /// [`prepare_selection_text`](Self::prepare_selection_text) ahead of
+    /// the select screen's next entry, in the uploader's steps (design.md
+    /// "Load Pipeline", Selection's own frame): `sel`'s requests, as its
+    /// last view and labels left them, are taken in hand for the selection
+    /// installation, `bundle`; the boundaries place and write them a band
+    /// a step, waiting for no GPU work, and
+    /// [`adopt_selection_text`](Self::adopt_selection_text) attaches them
+    /// at the entry. A text in hand before is cancelled. Returns whether
+    /// it was taken: not when `bundle` is not the selection installation.
+    /// Allocates.
+    pub fn begin_selection_text(&mut self, sel: &Selection, bundle: &Arc<SkinBundle>) -> bool {
+        self.cancel_selection_text();
+        let installed = self
+            .selection_bundle()
+            .is_some_and(|b| Arc::ptr_eq(b, bundle));
+        if !installed {
+            return false;
+        }
+        let target = self.target();
+        let skin = bundle.skin();
+        let mut up = SelectionTextUp {
+            bundle: Arc::clone(bundle),
+            target,
+            texts: Vec::new(),
+            rows: Vec::new(),
+            texts_done: None,
+            upload: None,
+            done: None,
+        };
+        if bundle.text_producer().is_some() {
+            let requests = skin.selection_text_requests(sel, target, &Layout::AUTHOR);
+            up.texts = requests.texts;
+            up.rows = requests.rows;
+        } else {
+            let empty = |n: usize| TextTable::new(vec![None; n]);
+            up.done = Some(Ok((
+                empty(skin.text_slots()),
+                empty(skin.song_list_slots()),
+                Holder::default(),
+            )));
+        }
+        self.selection_text_up = Some(up);
+        true
+    }
+
+    /// Whether the select screen's next entry's text in hand has ended,
+    /// published.
+    #[must_use]
+    pub fn selection_text_ready(&self) -> bool {
+        self.selection_text_up
+            .as_ref()
+            .is_some_and(|u| matches!(u.done, Some(Ok(_))))
+    }
+
+    /// The select screen's next entry's text taken by
+    /// [`begin_selection_text`](Self::begin_selection_text), once it ended
+    /// published, attached to `sel` with its bitmap-font lines in place of
+    /// the lines the selection drew, which are let go: `sel` must be the
+    /// state it was taken from. Returns whether it was attached: not while
+    /// it steps or after it failed, nor once the selection installation or
+    /// the target is another than it was taken for, and it is dropped
+    /// then.
+    pub fn adopt_selection_text(&mut self, sel: &mut Selection) -> bool {
+        let target = self.target();
+        let ready = self.selection_text_up.as_ref().is_some_and(|u| {
+            matches!(u.done, Some(Ok(_)))
+                && u.target == target
+                && self
+                    .selection_bundle()
+                    .is_some_and(|b| Arc::ptr_eq(b, &u.bundle))
+        });
+        if !ready {
+            self.cancel_selection_text();
+            return false;
+        }
+        let Some(SelectionTextUp {
+            bundle,
+            done: Some(Ok((texts, rows, holder))),
+            #[cfg(feature = "dev-tools")]
+                texts: asked,
+            #[cfg(feature = "dev-tools")]
+                rows: asked_rows,
+            ..
+        }) = self.selection_text_up.take()
+        else {
+            return false;
+        };
+        // What this selection's text asks for, none of it rasterized now.
+        #[cfg(feature = "dev-tools")]
+        {
+            self.selection_requests = asked
+                .into_iter()
+                .chain(asked_rows)
+                .map(|r| r.text)
+                .collect();
+            self.selection_rasterized = 0;
+        }
+        let Some(Some(slot)) =
+            Self::screen(ScreenKind::Selection).and_then(|i| self.screens.get_mut(i))
+        else {
+            return false;
+        };
+        let skin = bundle.skin();
+        if skin.attach_selection_text(sel, texts, rows).is_err() {
+            return false;
+        }
+        skin.attach_selection_bitmap_text(sel);
+        slot.text = holder;
+        true
+    }
+
+    /// Drops the select screen's next entry's text in hand: lines still
+    /// unpublished are released in the selection installation's cache
+    /// when that installation is still the one they were placed for;
+    /// published ones are let go.
+    pub fn cancel_selection_text(&mut self) {
+        let Some(up) = self.selection_text_up.take() else {
+            return;
+        };
+        let Some(u) = up.upload else {
+            return;
+        };
+        if let Some(Some(slot)) =
+            Self::screen(ScreenKind::Selection).and_then(|i| self.screens.get_mut(i))
+            && Arc::ptr_eq(slot.installation.bundle(), &up.bundle)
+        {
+            u.abort(&mut slot.resources.text_cache);
+        }
+    }
+
+    /// Whether the select screen's next entry's text is in hand and not
+    /// ended.
+    fn selection_text_steps(&self) -> bool {
+        self.selection_text_up
+            .as_ref()
+            .is_some_and(|u| u.done.is_none())
+    }
+
+    /// One step of the select screen's next entry's text in hand, its last
+    /// step's completion seen by the caller: each part placed at its first
+    /// step (the elements', then the rows', which hold the elements'
+    /// lines), then written a band at a time, then published.
+    fn selection_text_step(&mut self, gate: &mut dyn crate::UploadGate) -> ResultTextStep {
+        let target = self.target();
+        let Some(up) = self.selection_text_up.as_mut().filter(|u| u.done.is_none()) else {
+            return ResultTextStep::Ended;
+        };
+        let bundle = Arc::clone(&up.bundle);
+        let slot = Self::screen(ScreenKind::Selection)
+            .and_then(|i| self.screens.get_mut(i))
+            .and_then(Option::as_mut)
+            .filter(|s| Arc::ptr_eq(s.installation.bundle(), &bundle));
+        // Its installation replaced, or the target changed: it ends as
+        // changed, its lines released where they were placed.
+        let (
+            Some(producer),
+            Some(Slot {
+                resources, text, ..
+            }),
+        ) = (bundle.text_producer(), slot)
+        else {
+            up.upload = None;
+            up.texts_done = None;
+            up.done = Some(Err(RenderError::ChartChanged));
+            return ResultTextStep::Ended;
+        };
+        if up.target != target {
+            if let Some(u) = up.upload.take() {
+                u.abort(&mut resources.text_cache);
+            }
+            up.texts_done = None;
+            up.done = Some(Err(RenderError::ChartChanged));
+            return ResultTextStep::Ended;
+        }
+        let skin = bundle.skin();
+        let held: Vec<&Holder> = match &up.texts_done {
+            Some((_, h)) => vec![&*text, h],
+            None => vec![&*text],
+        };
+        if up.upload.is_none() {
+            let (requests, slots) = if up.texts_done.is_some() {
+                (&up.rows, skin.song_list_slots())
+            } else {
+                (&up.texts, skin.text_slots())
+            };
+            up.upload = Some(text_upload::TextUpload::begin(
+                &mut resources.text_cache,
+                &mut self.text_scratch,
+                producer.as_ref(),
+                bundle.text_scope(),
+                &held,
+                requests,
+                slots,
+            ));
+        }
+        let Some(u) = up.upload.as_mut() else {
+            return ResultTextStep::Ended;
+        };
+        if !u.written() {
+            let before = u.report().upload_bytes;
+            let step = u.write_step(
+                &self.gpu,
+                &resources.atlas,
+                &mut self.text_scratch,
+                producer.as_ref(),
+                gate,
+                crate::Payload::Staging,
+            );
+            return match step {
+                Ok(Some(index)) => {
+                    let staged = u.report().upload_bytes - before;
+                    self.step = Some(crate::upload::InFlight::register(
+                        &self.gpu,
+                        index,
+                        staged,
+                        crate::Payload::Staging,
+                    ));
+                    ResultTextStep::Stepped
+                }
+                Ok(None) => ResultTextStep::Again,
+                Err(_) => ResultTextStep::Deferred,
+            };
+        }
+        // Written, its last step's completion seen: this part published.
+        let Some(u) = up.upload.take() else {
+            return ResultTextStep::Ended;
+        };
+        let finished = u.finish(&mut resources.text_cache, &held);
+        drop(held);
+        match finished {
+            Err(e) => {
+                up.texts_done = None;
+                up.done = Some(Err(e));
+                ResultTextStep::Ended
+            }
+            Ok((table, holder, _)) => match up.texts_done.take() {
+                None => {
+                    up.texts_done = Some((table, holder));
+                    ResultTextStep::Again
+                }
+                Some((texts, mut lines)) => {
+                    lines.extend(holder);
+                    up.done = Some(Ok((texts, table, lines)));
+                    #[cfg(feature = "dev-tools")]
+                    {
+                        self.selection_prefetched = self.selection_prefetched.saturating_add(1);
+                    }
+                    ResultTextStep::Ended
+                }
+            },
+        }
     }
 
     /// The app's share of a selection frame: the selection installation's
@@ -9939,6 +10243,15 @@ impl Renderer {
     #[must_use]
     pub fn selection_requests(&self) -> (&[String], usize) {
         (&self.selection_requests, self.selection_rasterized)
+    }
+
+    /// Development builds: how many of the select screen's next entries'
+    /// text the uploader's steps published
+    /// ([`begin_selection_text`](Self::begin_selection_text)).
+    #[cfg(feature = "dev-tools")]
+    #[must_use]
+    pub const fn selection_prefetched(&self) -> u64 {
+        self.selection_prefetched
     }
 
     /// The result screen's committed bundle, if any: what its frames draw

@@ -1188,6 +1188,38 @@ pub trait Screen: Send {
     fn selection_views(&self) -> u64 {
         0
     }
+    /// Prepares the select screen's next entry ahead of it (design.md
+    /// "Load Pipeline", Selection's own frame): `logic`, a fresh state of
+    /// the selection installation, takes `update`'s rows and labels, and
+    /// its text is taken in the uploader's hand, replacing any there.
+    /// Whether it was taken; the default takes nothing.
+    fn begin_selection_prefetch(
+        &mut self,
+        update: &SelectionUpdate,
+        logic: &mut SelectionLogic,
+    ) -> bool {
+        let _ = (update, logic);
+        false
+    }
+    /// Whether the prepared entry's text was published.
+    fn selection_prefetch_ready(&self) -> bool {
+        false
+    }
+    /// The prepared entry's text attached to `logic`, the state it was
+    /// prepared on, for `update`, the entry's first: its next frame draws
+    /// them without building the rows or the text again. Whether it was;
+    /// not while it steps, nor once its installation or target changed
+    /// (it is dropped then).
+    fn adopt_selection_prefetch(
+        &mut self,
+        update: &SelectionUpdate,
+        logic: &mut SelectionLogic,
+    ) -> bool {
+        let _ = (update, logic);
+        false
+    }
+    /// Drops the prepared entry's text.
+    fn cancel_selection_prefetch(&mut self) {}
     /// Draws the play screen while a chart loads before READY:
     /// the skin's loading frame `frame`, then, over the simple skin's
     /// frame only, `page`, the load's lines, in a pass of their own, laid
@@ -1823,6 +1855,10 @@ pub enum RenderMsg {
     /// ([`RenderLink::show_selection`]), if it is newer than the one held
     /// and its lifetime current.
     SelectionChanged,
+    /// Prepare the select screen's next entry from the update in the
+    /// prefetch slot ([`RenderLink::prefetch_selection`]): its rows, its
+    /// skin's state and its text, in the uploader's steps.
+    SelectionPrefetch,
     /// Draw the result screen from the newest presentation in the slot
     /// ([`RenderLink::show_result`]), if its lifetime is current.
     ResultChanged,
@@ -2391,6 +2427,13 @@ struct Shared {
     packing: Mutex<Option<(skin_model::AtlasLimits, [u32; 2])>>,
     /// The select screen's newest update and its current lifetime.
     selection: Mutex<SelectionSlot>,
+    /// The select screen's next entry to prepare, with its number, until
+    /// the render thread takes it ([`RenderLink::prefetch_selection`]).
+    selection_prefetch: Mutex<Option<(u64, SelectionUpdate)>>,
+    /// The number of the prepared entry whose text was last published
+    /// (tests).
+    #[cfg(test)]
+    prefetch_ready: AtomicU64,
     /// Why the selection skin was refused at runtime, until the game
     /// thread takes it for its notice ([`RenderLink::take_selection_refusal`]).
     selection_refused: Mutex<Option<String>>,
@@ -2765,6 +2808,9 @@ impl Shared {
             declaration_expired: AtomicBool::new(false),
             packing: Mutex::new(None),
             selection: Mutex::new(SelectionSlot::default()),
+            selection_prefetch: Mutex::new(None),
+            #[cfg(test)]
+            prefetch_ready: AtomicU64::new(0),
             selection_refused: Mutex::new(None),
             labels: render::LabelBook::shared([1_920, 1_080]),
             prepared: Arc::default(),
@@ -3795,6 +3841,31 @@ impl RenderLink {
         if slot.offer(update) {
             self.send(RenderMsg::SelectionChanged);
         }
+    }
+
+    /// Prepares the select screen's next entry, `update` numbered `id`,
+    /// while the result shows (design.md "Load Pipeline", Selection's own
+    /// frame): its rows and text are made ready on the selection
+    /// installation in the uploader's steps, and the entry's first update
+    /// draws them without building them when it names `id`
+    /// ([`SelectionUpdate::prefetched`]). It replaces one not yet taken;
+    /// one taken before goes. The render thread prepares nothing under
+    /// READY's cutoff or in play, and drops it when another screen than
+    /// selection comes next.
+    pub fn prefetch_selection(&self, id: u64, update: SelectionUpdate) {
+        *self
+            .shared
+            .selection_prefetch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((id, update));
+        self.send(RenderMsg::SelectionPrefetch);
+    }
+
+    /// The number of the prepared entry whose text was last published
+    /// (tests), 0 before any.
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub(crate) fn prefetch_ready(&self) -> u64 {
+        self.shared.prefetch_ready.load(Ordering::SeqCst)
     }
 
     /// Why the selection skin was refused at runtime, once: the select
@@ -6823,6 +6894,7 @@ pub fn spawn_until(
                 loading_stats: crate::dev::MenuStats::default(),
                 selection: None,
                 selection_states: 0,
+                prefetch: None,
                 scripts: thread_scripts,
                 result: None,
                 result_disabled: None,
@@ -7963,6 +8035,16 @@ struct ShownSelection {
     logic: Option<SelectionLogic>,
 }
 
+/// The select screen's next entry prepared ahead of it (design.md "Load
+/// Pipeline", Selection's own frame): its number, and the skin's state its
+/// rows were given to, whose text the screen holds in the uploader's hand.
+struct Prefetched {
+    id: u64,
+    logic: SelectionLogic,
+    /// Its text was published.
+    ready: bool,
+}
+
 /// The selection's chart-image pool on the render thread (design.md
 /// "Rendering and Skins", chart images). The renderer keeps the slots'
 /// records; this keeps the live generation mirrored for the game thread,
@@ -9009,6 +9091,10 @@ struct Run {
     selection: Option<ShownSelection>,
     /// The selection skin states made so far: each takes the next number.
     selection_states: u64,
+    /// The select screen's next entry being prepared, or prepared, while
+    /// the result shows (design.md "Load Pipeline", Selection's own
+    /// frame).
+    prefetch: Option<Prefetched>,
     /// The screens' runtimes, shared with the game thread.
     scripts: Scripts,
     /// The result screen's presentations, while its lifetime is current.
@@ -9074,6 +9160,17 @@ impl Run {
         let Some(update) = taken else {
             return;
         };
+        // A new lifetime's first update takes the entry prepared for it,
+        // or lets it go.
+        let entry = self
+            .selection
+            .as_ref()
+            .is_none_or(|s| update.lifetime > s.update.lifetime);
+        let mut adopted = if entry {
+            self.adopt_prefetch(&update)
+        } else {
+            None
+        };
         match &mut self.selection {
             Some(shown) if !update.newer_than(&shown.update) => {}
             Some(shown) if shown.update.lifetime == update.lifetime => {
@@ -9085,7 +9182,7 @@ impl Run {
                 *other = Some(ShownSelection {
                     update,
                     changed: true,
-                    logic: None,
+                    logic: adopted.take(),
                 });
                 self.pool.took_update = true;
                 // A selection entry: the pool regrows to what the other
@@ -9095,6 +9192,106 @@ impl Run {
             }
         }
         self.want_decision_labels();
+    }
+
+    /// The prepared entry for `update`, a new lifetime's first, taken off
+    /// the screen with its skin state (design.md "Load Pipeline",
+    /// Selection's own frame): only when the update names it, its text is
+    /// published, and the selection installation and the target are the
+    /// ones it was prepared on; otherwise it goes, and the entry builds as
+    /// before.
+    fn adopt_prefetch(&mut self, update: &SelectionUpdate) -> Option<SelectionLogic> {
+        let prefetched = self.prefetch.take()?;
+        let screen = self.screen.as_mut()?;
+        let mut logic = prefetched.logic;
+        let current = update.prefetched == Some(prefetched.id)
+            && self
+                .committed
+                .get(ScreenKind::Selection)
+                .is_some_and(|i| Arc::ptr_eq(i.bundle(), &logic.bundle));
+        if !current || !screen.adopt_selection_prefetch(update, &mut logic) {
+            screen.cancel_selection_prefetch();
+            #[cfg(feature = "dev-tools")]
+            println!(
+                "dev: selection: entry {} built, its preparation {} not used",
+                update.lifetime, prefetched.id
+            );
+            return None;
+        }
+        #[cfg(feature = "dev-tools")]
+        println!(
+            "dev: selection: entry {} drawn as prepared ({})",
+            update.lifetime, prefetched.id
+        );
+        let script = self
+            .scripts
+            .slot(ScreenKind::Selection, Arc::as_ptr(&logic.bundle).addr());
+        Some(logic.with_script(script))
+    }
+
+    /// Takes the select screen's next entry to prepare from its slot
+    /// (design.md "Load Pipeline", Selection's own frame): one prepared
+    /// before goes, and under READY's cutoff, in play, or without a screen
+    /// or a selection installation nothing is prepared. Otherwise a fresh
+    /// state of the installation takes the update's rows and the screen
+    /// takes its text in the uploader's hand.
+    fn take_prefetch(&mut self, mode: &Mode) {
+        let taken = self
+            .shared
+            .selection_prefetch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.drop_prefetch();
+        let Some((id, update)) = taken else {
+            return;
+        };
+        if self.cut_off || matches!(mode, Mode::Play { .. }) {
+            return;
+        }
+        let (Some(screen), Some(installed)) = (
+            self.screen.as_mut(),
+            self.committed.get(ScreenKind::Selection),
+        ) else {
+            return;
+        };
+        self.selection_states = self.selection_states.saturating_add(1);
+        let mut logic = SelectionLogic::new(installed.bundle(), self.selection_states);
+        if screen.begin_selection_prefetch(&update, &mut logic) {
+            self.prefetch = Some(Prefetched {
+                id,
+                logic,
+                ready: false,
+            });
+        }
+    }
+
+    /// The prepared entry goes, its text in the uploader's hand dropped.
+    fn drop_prefetch(&mut self) {
+        if self.prefetch.take().is_some()
+            && let Some(s) = self.screen.as_mut()
+        {
+            s.cancel_selection_prefetch();
+        }
+    }
+
+    /// Notes the prepared entry's text published, once (tests and
+    /// development builds).
+    fn note_prefetch(&mut self) {
+        let Some(p) = self.prefetch.as_mut().filter(|p| !p.ready) else {
+            return;
+        };
+        if self
+            .screen
+            .as_ref()
+            .is_some_and(|s| s.selection_prefetch_ready())
+        {
+            p.ready = true;
+            #[cfg(test)]
+            self.shared.prefetch_ready.store(p.id, Ordering::SeqCst);
+            #[cfg(feature = "dev-tools")]
+            println!("dev: selection: entry {} prepared", p.id);
+        }
     }
 
     /// The selection skin's state for `shown`'s lifetime on the committed
@@ -9275,6 +9472,21 @@ impl Run {
             if Self::ends_result_hold(&msg) {
                 self.result_hold = None;
                 self.interim = false;
+            }
+            // Another screen than selection, or an attempt, comes next:
+            // the entry prepared for selection goes.
+            if self.prefetch.is_some()
+                && matches!(
+                    msg,
+                    Ok(RenderMsg::Load { .. }
+                        | RenderMsg::PrepareAttempt { .. }
+                        | RenderMsg::Menu(_)
+                        | RenderMsg::Decision { .. }
+                        | RenderMsg::PracticePage(_)
+                        | RenderMsg::Loading(_))
+                )
+            {
+                self.drop_prefetch();
             }
             self.allow_destruction(&mode);
             // A menu page is left: its frames are reported; and the
@@ -9505,6 +9717,7 @@ impl Run {
                         }
                     }
                 }
+                Ok(RenderMsg::SelectionPrefetch) => self.take_prefetch(&mode),
                 Ok(RenderMsg::SelectionChanged) => {
                     self.clear_decision();
                     self.take_selection();
@@ -12890,6 +13103,9 @@ impl Run {
             self.heavy_op(mode, held, regrow, destroy_ok);
         }
         self.upload_boundary(mode, held);
+        if self.prefetch.is_some() {
+            self.note_prefetch();
+        }
         #[cfg(all(test, feature = "dev-tools"))]
         let published_from = crate::alloc_count::this_thread();
         if !self.cut_off {
@@ -16383,6 +16599,8 @@ impl Run {
     fn drop_screen(&mut self) {
         self.reconcile_result();
         self.keep_page_font();
+        // The prepared entry's text was the dropped renderer's.
+        self.prefetch = None;
         self.screen = None;
         self.image.changed();
         self.screen_dropped();
@@ -18141,6 +18359,7 @@ pub(crate) mod tests {
             events: crate::selection_skin::SelectionEvents::default(),
             settings: None,
             cursor_chart: crate::chart_currency::CursorChart::Pending,
+            prefetched: None,
         }
     }
 

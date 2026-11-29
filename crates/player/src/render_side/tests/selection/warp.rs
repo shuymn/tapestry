@@ -301,6 +301,42 @@ impl Screen for Lossy {
     fn selection_views(&self) -> u64 {
         self.menu.selection_views()
     }
+    fn begin_selection_prefetch(
+        &mut self,
+        update: &crate::selection_skin::SelectionUpdate,
+        logic: &mut crate::selection_skin::SelectionLogic,
+    ) -> bool {
+        self.menu.begin_selection_prefetch(update, logic)
+    }
+    fn selection_prefetch_ready(&self) -> bool {
+        self.menu.selection_prefetch_ready()
+    }
+    fn adopt_selection_prefetch(
+        &mut self,
+        update: &crate::selection_skin::SelectionUpdate,
+        logic: &mut crate::selection_skin::SelectionLogic,
+    ) -> bool {
+        self.menu.adopt_selection_prefetch(update, logic)
+    }
+    fn cancel_selection_prefetch(&mut self) {
+        self.menu.cancel_selection_prefetch();
+    }
+    fn upload_boundary(
+        &mut self,
+        past: &mut dyn render::UploadGate,
+        slice: std::time::Duration,
+    ) -> render::Uploaded {
+        self.menu.upload_boundary(past, slice)
+    }
+    fn upload_state(&self) -> render::UploadState {
+        self.menu.upload_state()
+    }
+    fn upload_waited(&self) -> bool {
+        self.menu.upload_waited()
+    }
+    fn wait_step(&mut self, timeout: std::time::Duration) -> Result<bool, render::RenderError> {
+        self.menu.wait_step(timeout)
+    }
     fn resize(&mut self, width: u32, height: u32) {
         self.menu.resize(width, height);
     }

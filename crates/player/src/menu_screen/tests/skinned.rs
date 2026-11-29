@@ -1199,3 +1199,128 @@ fn selection_previews_dealloc_alloc() {
     drop(kept);
     assert!(watched_freed(), "the watched allocation's free");
 }
+
+/// Steps the uploader's boundaries until the prepared entry's text is
+/// published.
+fn publish_prefetch(screen: &mut MenuScreen) {
+    let begun = Instant::now();
+    while !screen.selection_prefetch_ready() {
+        assert!(
+            begun.elapsed() < Duration::from_secs(120),
+            "never published"
+        );
+        let _ = screen.renderer.upload_boundary();
+    }
+}
+
+/// The first update of selection lifetime `lifetime`, its rows `view`.
+fn entry_of(view: SelectionView, lifetime: u64) -> SelectionUpdate {
+    let mut feed = SkinFeed::default();
+    feed.enter(TimeUs(0));
+    let mut u = update(&mut feed, &SelectScreen::new(Vec::new()), 0);
+    u.lifetime = lifetime;
+    u.view = view;
+    u
+}
+
+/// What a selection frame of `u` built at the entry, as before the
+/// preparation, draws on a fresh screen: its pixels and the lines its
+/// text asked for.
+fn built_entry(u: &SelectionUpdate) -> (Vec<u8>, Vec<String>) {
+    let (_dir, mut screen, mut logic, _) = skinned();
+    assert!(drawn(&mut screen, &mut logic, u, true, 0) > 0);
+    assert_eq!(screen.selection_views(), 1, "a view taken at the entry");
+    let (asked, rasterized) = screen.renderer.selection_requests();
+    assert!(rasterized > 0, "the rows' lines rasterized at the entry");
+    let asked = asked.to_vec();
+    (screen.read_back().unwrap().2, asked)
+}
+
+/// The select screen's entry prepared while the result showed (design.md
+/// "Load Pipeline", Selection's own frame) draws its first frame without
+/// building its rows or its text, on a screen that never drew selection
+/// (a zero-dwell choice): the frame takes no view, rasterizes no line,
+/// asks for the lines a frame built at the entry asks for, and draws the
+/// same picture. Built at the entry, as before, the same frame takes a
+/// view and rasterizes the rows' lines ([`built_entry`]).
+#[test]
+fn a_prepared_entry_draws_without_building_its_rows_or_text() {
+    let u = entry_of(rows_at(10, 40), 1);
+    let (picture, lines) = built_entry(&u);
+    let (_dir, mut screen, logic, _) = skinned();
+    let mut ahead = SelectionLogic::new(&logic.bundle, 2);
+    assert!(screen.begin_selection_prefetch(&u, &mut ahead));
+    publish_prefetch(&mut screen);
+    assert!(screen.adopt_selection_prefetch(&u, &mut ahead));
+    assert!(drawn(&mut screen, &mut ahead, &u, true, 0) > 0);
+    assert_eq!(screen.selection_views(), 0, "no view taken at the entry");
+    let (asked, rasterized) = screen.renderer.selection_requests();
+    assert_eq!(rasterized, 0, "no line rasterized at the entry");
+    assert_eq!(asked, lines);
+    assert!(screen.read_back().unwrap().2 == picture, "another picture");
+    // The next update builds as before, over the adopted state.
+    let mut next = u.clone();
+    next.revision += 1;
+    next.view = rows_at(11, 40);
+    drawn(&mut screen, &mut ahead, &next, true, 0);
+    assert_eq!(screen.selection_views(), 1);
+}
+
+/// A prepared entry whose installation or target changed, or whose text
+/// is still stepping, is not taken: the entry builds as before, drawing
+/// its rows as a frame built at the entry does.
+#[test]
+fn a_prepared_entry_of_another_installation_or_target_is_built_again() {
+    let u = entry_of(rows_at(10, 40), 1);
+    let (picture, lines) = built_entry(&u);
+    type Change = fn(&mut MenuScreen);
+    let changes: [(&str, Change); 3] = [
+        ("installation", |screen| {
+            publish_prefetch(screen);
+            let dir = crate::selection_skin::fixture();
+            let b = crate::selection_skin::fixture_bundle(&screen.renderer, dir.path(), "s.json");
+            let token = screen
+                .renderer
+                .install(ScreenKind::Selection, &b, 2)
+                .unwrap();
+            screen.renderer.commit(token).unwrap();
+        }),
+        ("target", |screen| {
+            publish_prefetch(screen);
+            screen.resize(1_280, 720);
+            screen.resize(1_920, 1_080);
+            screen.resize(1_600, 900);
+        }),
+        ("stepping", |screen| {
+            // One step written, its completion held unseen.
+            screen.renderer.delay_steps(Some(Duration::from_secs(600)));
+            let _ = screen.renderer.upload_boundary();
+            assert!(screen.renderer.step_in_flight());
+            assert!(!screen.selection_prefetch_ready());
+        }),
+    ];
+    for (what, change) in changes {
+        let (_dir, mut screen, logic, _) = skinned();
+        let mut ahead = SelectionLogic::new(&logic.bundle, 2);
+        assert!(screen.begin_selection_prefetch(&u, &mut ahead), "{what}");
+        change(&mut screen);
+        assert!(!screen.adopt_selection_prefetch(&u, &mut ahead), "{what}");
+        assert!(!screen.selection_prefetch_ready(), "{what}: dropped");
+        screen.renderer.delay_steps(None);
+        if what == "installation" {
+            // The new installation's own state draws.
+            let b = screen.renderer.selection_bundle().unwrap().clone();
+            ahead = SelectionLogic::new(&b, 3);
+        }
+        if what == "target" {
+            screen.resize(1_920, 1_080);
+        }
+        assert!(drawn(&mut screen, &mut ahead, &u, true, 0) > 0, "{what}");
+        assert_eq!(screen.selection_views(), 1, "{what}: built at the entry");
+        let (asked, _) = screen.renderer.selection_requests();
+        assert_eq!(asked, lines, "{what}");
+        if what != "installation" {
+            assert!(screen.read_back().unwrap().2 == picture, "{what}");
+        }
+    }
+}

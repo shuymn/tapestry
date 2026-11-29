@@ -440,6 +440,8 @@ pub struct Selection {
     pub rest: CursorRest,
     /// The cursor's preview graphs, read from the library.
     pub graphs: crate::preview_graphs::GraphCache,
+    /// The next entry's rows, prepared while a result shows.
+    pub prefetch: EntryPrefetch,
     /// What the load's decodes report (tests).
     #[cfg(test)]
     pub decodes: Option<Arc<Decodes>>,
@@ -460,6 +462,18 @@ pub struct Selection {
 /// How long the cursor rests on a chart before its images are asked for
 /// (SC1).
 pub(crate) const REST: TimeUs = TimeUs(150_000);
+
+/// The select screen's next entry prepared while a result shows (design.md
+/// "Load Pipeline", Selection's own frame): numbered, with the rows and
+/// labels it was built from, which are its generation: the place and the
+/// cursor selection returns to, and the list and its bests as read then.
+#[derive(Debug, Default)]
+pub struct EntryPrefetch {
+    /// The entries prepared so far: each takes the next number.
+    made: u64,
+    /// The one sent last, until the next entry's first update is.
+    sent: Option<(u64, skin_model::SelectionView, skin_model::SelectionLabels)>,
+}
 
 /// The cursor's chart as its image request names it: the chart row's
 /// path and the names the library keeps for it. A row that is no chart, a
@@ -1309,7 +1323,48 @@ impl Selection {
                 }
             }
             self.rest.list_revision = self.feed.list_revision;
+            self.prefetched(&mut update);
             render.show_selection(update);
+        }
+    }
+
+    /// The first update of the next entry into selection, built at `now`
+    /// as that entry builds it, numbered (design.md "Load Pipeline",
+    /// Selection's own frame): the entry's own steps on a lifetime of its
+    /// own, the list and its bests read anew, its rows the place and the
+    /// cursor selection returns to. Kept as its generation, which the
+    /// entry's first update is compared with ([`prefetched`]
+    /// (Self::prefetched)). None without a selection skin, whose rows are
+    /// all it prepares.
+    pub(crate) fn prefetch_entry(
+        &mut self,
+        now: TimeUs,
+    ) -> Option<(u64, crate::selection_skin::SelectionUpdate)> {
+        self.feed.window?;
+        let mut entry = self.feed.clone();
+        entry.enter(now);
+        let kept = std::mem::replace(&mut self.feed, entry);
+        self.refresh();
+        let shelf = self.shelf.status();
+        let page = self.screen.page(&shelf);
+        let update = self.update_of(page, now);
+        self.feed = kept;
+        self.prefetch.made = self.prefetch.made.saturating_add(1);
+        let id = self.prefetch.made;
+        self.prefetch.sent = Some((id, update.view.clone(), update.labels.clone()));
+        Some((id, update))
+    }
+
+    /// Marks `update` as the prepared entry's when it is the entry's first
+    /// and of the generation the entry was prepared from: the same rows
+    /// (the place, the cursor, the list and its bests) and labels. The
+    /// prepared entry is the first update's to take or let go.
+    fn prefetched(&mut self, update: &mut crate::selection_skin::SelectionUpdate) {
+        let Some((id, view, labels)) = self.prefetch.sent.take() else {
+            return;
+        };
+        if update.revision == 1 && update.view == view && update.labels == labels {
+            update.prefetched = Some(id);
         }
     }
 
@@ -3330,10 +3385,15 @@ impl PlayerRig<'_> {
         }
     }
 
-    /// A result shows: the scan goes on, and a scripted step for it runs.
+    /// A result shows: the scan goes on, the select screen's next entry is
+    /// prepared (design.md "Load Pipeline", Selection's own frame), and a
+    /// scripted step for it runs.
     pub(crate) fn result_shown(&mut self) {
         if let Some(sel) = &mut self.selection {
             sel.shelf.release();
+            if let Some((id, update)) = sel.prefetch_entry(self.clock.now()) {
+                self.render.prefetch_selection(id, update);
+            }
         }
         #[cfg(feature = "dev-tools")]
         self.poll_result_script();
@@ -5489,6 +5549,7 @@ pub(crate) mod tests {
             page: crate::page_jobs::PageJobs::new(Arc::new(crate::priority::Unchanged)),
             rest: crate::selection::CursorRest::default(),
             graphs: crate::preview_graphs::GraphCache::default(),
+            prefetch: crate::selection::EntryPrefetch::default(),
             decodes: None,
             after_bank: None,
             unload_fault: None,
@@ -8148,6 +8209,117 @@ pub(crate) mod tests {
         assert_eq!(line(&sel), format!("    {lamp:11}     2 ☆-   A  / Z"));
     }
 
+    /// The first update of the entry into selection at `now`, as the entry
+    /// builds it, marked when it is the prepared entry's.
+    fn entry_update(sel: &mut Selection, now: TimeUs) -> crate::selection_skin::SelectionUpdate {
+        sel.entered(now);
+        let shelf = sel.shelf.status();
+        let page = sel.screen.page(&shelf);
+        let mut update = sel.update_of(page, now);
+        sel.prefetched(&mut update);
+        update
+    }
+
+    /// The entry prepared while a result shows is the entry's only while
+    /// its generation holds (design.md "Load Pipeline", Selection's own
+    /// frame): with nothing changed the entry's first update names it, its
+    /// lifetime, revision and rows the prepared ones, and a later update
+    /// does not; the place selection returns to moved, a scan pass listing
+    /// another chart, or the bests read anew showing a play counted
+    /// meanwhile each leave the first update unmarked, its rows the current
+    /// ones. Without a selection skin nothing is prepared.
+    #[test]
+    fn a_prepared_entry_is_the_entrys_only_while_its_generation_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut sel, roots) = tree(dir.path(), &[&["a.bms", "b.bms"]]);
+        let preset = rules::tapestry();
+        sel.screen.set_bests_preset(Some(preset.clone()));
+        assert_eq!(sel.prefetch_entry(TimeUs(1)), None, "no skin, nothing");
+        sel.feed.window = Some((3, 7));
+        sel.entered(TimeUs(1));
+        // Nothing changed.
+        let (id, prepared) = sel.prefetch_entry(TimeUs(2)).unwrap();
+        let u = entry_update(&mut sel, TimeUs(3));
+        assert_eq!(u.prefetched, Some(id));
+        assert_eq!(
+            (u.lifetime, u.revision, &u.view),
+            (prepared.lifetime, prepared.revision, &prepared.view)
+        );
+        let shelf = sel.shelf.status();
+        let mut later = sel.update_of(sel.screen.page(&shelf), TimeUs(3));
+        sel.prefetched(&mut later);
+        assert_eq!(later.prefetched, None);
+        // The place moved.
+        let (_, prepared) = sel.prefetch_entry(TimeUs(4)).unwrap();
+        keys(&mut sel, &[MenuKey::Down]);
+        let u = entry_update(&mut sel, TimeUs(5));
+        assert_eq!(u.prefetched, None, "the place");
+        let at_cursor = |v: &skin_model::SelectionView| v.rows[v.cursor.unwrap()].key.clone();
+        assert_ne!(at_cursor(&u.view), at_cursor(&prepared.view));
+        // A scan pass lists another chart.
+        let (_, prepared) = sel.prefetch_entry(TimeUs(6)).unwrap();
+        write_chart(&roots[0], "c.bms");
+        settle(&mut sel);
+        let u = entry_update(&mut sel, TimeUs(7));
+        assert_eq!(u.prefetched, None, "the list");
+        let titles = |v: &skin_model::SelectionView| {
+            v.rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>()
+        };
+        assert!(
+            titles(&u.view).contains(&"c".to_owned()),
+            "{:?}",
+            titles(&u.view)
+        );
+        assert!(!titles(&prepared.view).contains(&"c".to_owned()));
+        // The bests: a play counted while the result showed.
+        let (_, prepared) = sel.prefetch_entry(TimeUs(8)).unwrap();
+        let chart = sel.screen.selected().unwrap().sha256;
+        sel.shelf
+            .best_writer()
+            .unwrap()
+            .ingest(&counted(&preset, chart))
+            .unwrap();
+        let u = entry_update(&mut sel, TimeUs(9));
+        assert_eq!(u.prefetched, None, "the bests");
+        let cursor = |v: &skin_model::SelectionView| v.rows[v.cursor.unwrap()].score;
+        assert_ne!(cursor(&u.view), cursor(&prepared.view));
+    }
+
+    /// A play of `chart` on `preset` counted with an EX score of 2 and a
+    /// clear.
+    fn counted(preset: &rules::RulePreset, chart: [u8; 32]) -> library::Contribution {
+        library::Contribution {
+            key: library::Key {
+                preset_sha256: replay::preset_hash(preset),
+                ln_mode: library::LN_MODE,
+                chart_sha256: chart,
+            },
+            id: library::PlayId {
+                path: "ab/1-1.tprl".to_owned(),
+                body_sha256: [7; 32],
+                size: 1,
+                mtime_ns: 1,
+            },
+            best: Some(library::Best {
+                ex: 2,
+                bp: 0,
+                cleared: vec![0b1],
+                full_combo: false,
+                play: library::Breakdown {
+                    body_sha256: [7; 32],
+                    ex: 2,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            progress: None,
+            clear: true,
+            ineligible: None,
+            sums: library::Sums::default(),
+            kind: library::PlayKind::Normal,
+        }
+    }
+
     /// C11: the select screen's totals are read again from the library on
     /// each entry, each commit of a catch-up and each preset change, to a
     /// preset or to none, through the rig's production calls: a play
@@ -8755,6 +8927,7 @@ pub(crate) mod tests {
             page: crate::page_jobs::PageJobs::new(Arc::new(crate::priority::Unchanged)),
             rest: crate::selection::CursorRest::default(),
             graphs: crate::preview_graphs::GraphCache::default(),
+            prefetch: crate::selection::EntryPrefetch::default(),
             decodes: None,
             after_bank: None,
             unload_fault: None,

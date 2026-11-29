@@ -69,6 +69,12 @@ pub struct SelectionUpdate {
     /// chart images): the frame that displays this update draws them from
     /// the pool slot it names while that slot's generation is live.
     pub cursor_chart: crate::chart_currency::CursorChart,
+    /// The prepared entry ([`RenderLink::prefetch_selection`]
+    /// (crate::render_side::RenderLink::prefetch_selection)) whose rows
+    /// and text this update, its lifetime's first, may draw: set only when
+    /// the update is of that entry's generation (design.md "Load
+    /// Pipeline", Selection's own frame).
+    pub prefetched: Option<u64>,
 }
 
 impl SelectionUpdate {
@@ -397,7 +403,7 @@ type ChangeKey = (
 /// The select screen's updates as the game thread makes them: the
 /// lifetime and its numbers, the timers' starts, and the installed
 /// skin's song list, which the view is made for.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SkinFeed {
     /// The current lifetime, 0 before the first entry.
     pub lifetime: u64,
@@ -518,6 +524,8 @@ impl SkinFeed {
             // The select screen sets the cursor row's value as it sends the
             // update ([`crate::selection::Selection::show`]).
             cursor_chart: crate::chart_currency::CursorChart::Pending,
+            // And whether it is the prepared entry's.
+            prefetched: None,
         }
     }
 }
@@ -1233,6 +1241,7 @@ mod tests {
             events: SelectionEvents::default(),
             settings: None,
             cursor_chart: crate::chart_currency::CursorChart::Pending,
+            prefetched: None,
         };
         let mut slot = SelectionSlot::default();
         assert!(!slot.offer(update(1, 1)));
