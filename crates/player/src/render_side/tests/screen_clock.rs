@@ -606,6 +606,7 @@ fn decision_shown(rig: &Rig, lifetime: u64) {
             origin: rig.clock.now(),
             timing: skin_model::DecisionTiming::default(),
             slot: None,
+            built_in: None,
         }),
     );
     assert!(wait_until(

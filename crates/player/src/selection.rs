@@ -4139,12 +4139,33 @@ impl AppRig for PlayerRig<'_> {
             .and_then(|s| s.screen.selected())
             .filter(|e| e.path == *chart)
             .map(|e| decision_labels(&e.header));
+        #[cfg(not(feature = "dev-tools"))]
         let pinned = labels.and_then(|l| {
             let strings = crate::decision_side::decision_strings(&l);
             let revision = crate::decision_side::labels_revision(&l);
             self.render
                 .pin_decision(chart, revision, &strings, lifetime.0)
         });
+        // The same pin, and why the built-in presentation draws when it
+        // does, told in the pin's lock (dev-tools: the decision screen's
+        // record says it).
+        #[cfg(feature = "dev-tools")]
+        let (pinned, built_in) = {
+            let wanted = labels.map(|l| {
+                (
+                    crate::decision_side::labels_revision(&l),
+                    crate::decision_side::decision_strings(&l),
+                )
+            });
+            match self.render.pin_decision_or_why(
+                chart,
+                wanted.as_ref().map(|(r, s)| (*r, s)),
+                lifetime.0,
+            ) {
+                Ok(p) => (Some(p), None),
+                Err(why) => (None, Some(why)),
+            }
+        };
         // A scenario's choice that must pin the decision skin's labels
         // (`decision = "skin"`) fails its step when it did not (dev-tools).
         #[cfg(feature = "dev-tools")]
@@ -4184,6 +4205,8 @@ impl AppRig for PlayerRig<'_> {
             origin: TimeUs(0),
             timing,
             slot,
+            #[cfg(feature = "dev-tools")]
+            built_in,
         });
         Some(shown)
     }

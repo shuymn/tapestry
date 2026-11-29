@@ -1691,6 +1691,10 @@ fn a_decision_skin_screen_allocates_nothing() {
     assert!(r.skin_allocates_nothing(), "{r:?}");
     assert!(r.builds >= 3 && r.skin_frames >= 3, "{r:?}");
     assert_eq!(r.presentation(), "skin");
+    // The skin's line has no reason of a built-in choice.
+    assert_eq!(r.built_in, None, "{r:?}");
+    let skin = format!("dev: decision {}: skin, builds ", r.lifetime);
+    assert!(r.line().starts_with(&skin), "{}", r.line());
     assert!(
         stamps.iter().all(|s| *s == DecisionDrawnAs::Skin),
         "{stamps:?}"
@@ -1967,6 +1971,9 @@ fn a_refused_allocating_build_is_counted() {
     assert_eq!(r.builds, 2, "{r:?}");
     assert_eq!(r.fell_back, Some(DecisionFallback::Refused));
     assert_eq!(r.presentation(), "fallback:refused");
+    // A takeover's line has no reason of a built-in choice.
+    let fallback = format!("dev: decision {}: fallback:refused, builds ", r.lifetime);
+    assert!(r.line().starts_with(&fallback), "{}", r.line());
     assert_eq!(stamps.first(), Some(&DecisionDrawnAs::Skin), "{stamps:?}");
     assert!(stamps.len() >= 2, "{stamps:?}");
     assert!(
@@ -2225,6 +2232,18 @@ fn a_choice_without_the_option_does_not_wait() {
     assert!(ran.failure.is_none(), "{:?}", ran.failure);
     let r = ran.records.first().expect("the decision screen left");
     assert!(!r.skin, "{r:?}");
+    // Chosen with the labels' work held: none ready at the choice.
+    assert_eq!(
+        r.built_in,
+        Some(crate::measure::DecisionBuiltIn::LabelsNotReady),
+        "{r:?}"
+    );
+    let line = r.line();
+    let built_in = format!(
+        "dev: decision {}: built-in, at the choice labels-not-ready, builds ",
+        r.lifetime
+    );
+    assert!(line.starts_with(&built_in), "{line}");
 }
 
 /// Captures of the decision axis at each of `ms`, written under `dir`,

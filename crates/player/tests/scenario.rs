@@ -4202,10 +4202,19 @@ fn a_saved_play_s_measure_carries_its_decision_screen() {
     let n = |key: &str| d.get(key).and_then(toml::Value::as_integer).unwrap();
     let presentation = d.get("presentation").and_then(toml::Value::as_str).unwrap();
     let app = int(&first, "allocations", "decision_app").expect("decision_app");
+    // The built-in presentation chosen at the choice says why, as its own
+    // item after the presentation; the measure file does not carry it.
+    let why = if presentation == "built-in" {
+        let item = left.split(", ").nth(1).unwrap_or_default();
+        assert!(item.starts_with("at the choice "), "{left}");
+        format!(", {item}")
+    } else {
+        String::new()
+    };
     assert_eq!(
         left,
         format!(
-            "dev: decision {}: {presentation}, builds {}, skin frames {}, page frames {}, after its end {}, app allocations {app}",
+            "dev: decision {}: {presentation}{why}, builds {}, skin frames {}, page frames {}, after its end {}, app allocations {app}",
             n("lifetime"),
             n("builds"),
             n("skin_frames"),

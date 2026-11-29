@@ -812,6 +812,49 @@ impl DecisionFallback {
     }
 }
 
+/// Why the choice drew the built-in decision presentation (dev-tools):
+/// none is configured, the skin refused, or no ready preparation of the
+/// chosen chart's labels to pin at the choice (design.md "Play
+/// Lifecycle", the decision screen), told apart in the lock the pin was
+/// attempted under ([`crate::render_side::RenderLink::pin_decision_or_why`]).
+#[cfg(feature = "dev-tools")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecisionBuiltIn {
+    /// No decision skin is configured: no installation, so no label is
+    /// ever prepared.
+    NoDecisionSkin,
+    /// The decision skin was refused for the run: at startup (its import
+    /// or its build), or later (a refused frame, preparation or restore),
+    /// after which no label slot is pinned.
+    SkinRefused,
+    /// The choice has no labels for the chart: no selection, or the
+    /// cursor's entry is not the chosen chart.
+    NoLabels,
+    /// No label slot is ready with the chart's labels of this revision.
+    LabelsNotReady,
+    /// The ready slot of this revision was prepared from other strings
+    /// (equal digests of other labels).
+    LabelsOtherStrings,
+    /// The label book is not healthy (the device was seen lost).
+    DeviceUnhealthy,
+}
+
+#[cfg(feature = "dev-tools")]
+impl DecisionBuiltIn {
+    /// Its name in a report.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NoDecisionSkin => "no-decision-skin",
+            Self::SkinRefused => "skin-refused",
+            Self::NoLabels => "no-labels",
+            Self::LabelsNotReady => "labels-not-ready",
+            Self::LabelsOtherStrings => "labels-other-strings",
+            Self::DeviceUnhealthy => "device-unhealthy",
+        }
+    }
+}
+
 /// One decision screen as the render thread drew it, from the message
 /// that showed it to the one that left it (dev-tools: design.md "Scope of
 /// No Allocation"): which presentation was chosen and whether it fell
@@ -826,6 +869,9 @@ pub struct DecisionRecord {
     pub skin: bool,
     /// Why a skin-chosen screen fell back, once it did.
     pub fell_back: Option<DecisionFallback>,
+    /// Why the built-in presentation was chosen at the choice, when it
+    /// was and the choice said why.
+    pub built_in: Option<DecisionBuiltIn>,
     /// Whether its label content went after its lifetime ended.
     pub ended: bool,
     /// The skin's builds: each frame that found its labels and called
@@ -851,6 +897,7 @@ impl DecisionRecord {
             lifetime,
             skin,
             fell_back: None,
+            built_in: None,
             ended: false,
             builds: 0,
             app: 0,
@@ -883,11 +930,17 @@ impl DecisionRecord {
             && self.app == 0
     }
 
-    /// The development line printed when the render thread leaves it.
+    /// The development line printed when the render thread leaves it:
+    /// its presentation, then, for the built-in presentation chosen at the
+    /// choice, why (`at the choice <reason>`) as an item of its own.
     #[must_use]
     pub fn line(&self) -> String {
+        let (at, why) = match (self.skin, self.built_in) {
+            (false, Some(why)) => (", at the choice ", why.name()),
+            _ => ("", ""),
+        };
         format!(
-            "dev: decision {}: {}, builds {}, skin frames {}, page frames {}, after its end {}, app allocations {}",
+            "dev: decision {}: {}{at}{why}, builds {}, skin frames {}, page frames {}, after its end {}, app allocations {}",
             self.lifetime,
             self.presentation(),
             self.builds,
@@ -1781,6 +1834,45 @@ mod tests {
         assert_eq!(shown[10], "UNDERRUNS 1 DEFERRED 2 STOLEN 3");
         assert_eq!(shown[11], "LOAD RETRY 85 MS");
         assert_eq!(shown[12], "ALLOC IN 0 LOGIC 1 AUDIO 2 RENDER 3");
+    }
+
+    /// The decision screen's line names why the built-in presentation was
+    /// chosen at the choice, as its own item after the presentation, which
+    /// stays `built-in` up to the first comma; a skin's line and a
+    /// fallback's have no such item.
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn the_decision_line_names_the_built_in_choice_s_reason() {
+        use super::{DecisionBuiltIn, DecisionFallback, DecisionRecord};
+        let tail = "builds 0, skin frames 0, page frames 3, after its end 0, app allocations 0";
+        let mut built_in = DecisionRecord::new(1, false);
+        built_in.page_frames = 3;
+        built_in.built_in = Some(DecisionBuiltIn::LabelsNotReady);
+        let line = built_in.line();
+        assert_eq!(
+            line,
+            format!("dev: decision 1: built-in, at the choice labels-not-ready, {tail}")
+        );
+        let presentation = line["dev: decision 1: ".len()..].split(',').next();
+        assert_eq!(presentation, Some("built-in"));
+        for (why, name) in [
+            (DecisionBuiltIn::NoDecisionSkin, "no-decision-skin"),
+            (DecisionBuiltIn::SkinRefused, "skin-refused"),
+            (DecisionBuiltIn::NoLabels, "no-labels"),
+            (DecisionBuiltIn::LabelsNotReady, "labels-not-ready"),
+            (DecisionBuiltIn::LabelsOtherStrings, "labels-other-strings"),
+            (DecisionBuiltIn::DeviceUnhealthy, "device-unhealthy"),
+        ] {
+            assert_eq!(why.name(), name);
+        }
+        let mut skin = DecisionRecord::new(2, true);
+        skin.page_frames = 3;
+        assert_eq!(skin.line(), format!("dev: decision 2: skin, {tail}"));
+        skin.fell_back = Some(DecisionFallback::TakenOver);
+        assert_eq!(
+            skin.line(),
+            format!("dev: decision 2: fallback:taken-over, {tail}")
+        );
     }
 }
 
