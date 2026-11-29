@@ -3008,6 +3008,12 @@ impl PngKind {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The texels [`PngSpec::samples`] generated on this thread.
+    static SAMPLED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The input of `skin_png`, read from its bytes: what to generate.
 ///
 /// Bytes: the format (one of [`PngKind::ALL`]); the width, two bytes; the
@@ -3081,6 +3087,8 @@ impl PngSpec {
     /// The native samples of texel `(x, y)`: up to four channels, a
     /// palette index, or a grey bit.
     fn samples(&self, x: u32, y: u32) -> [u16; 4] {
+        #[cfg(test)]
+        SAMPLED.with(|n| n.set(n.get() + 1));
         let (bx, by) = (x / 64, y / 64);
         let b = |k: usize| self.byte(bx, by, k);
         let wide = |k: usize| u16::from_le_bytes([b(2 * k), b(2 * k + 1)]);
@@ -3203,9 +3211,15 @@ impl PngSpec {
         let mut header = enc.write_header().expect("a PNG header");
         {
             let mut stream = header.stream_writer().expect("a PNG stream");
+            // A row depends on its block row alone (`samples`), so it is
+            // generated once per 64 rows: a file past the full-decode cap
+            // has over 12 Mi texels, too many to generate one by one
+            // within the fuzzer's time limit.
             let mut row = Vec::new();
             for y in 0..self.h {
-                self.row(y, &mut row);
+                if y % 64 == 0 {
+                    self.row(y, &mut row);
+                }
                 std::io::Write::write_all(&mut stream, &row).expect("a row");
             }
             stream.finish().expect("the image data");
