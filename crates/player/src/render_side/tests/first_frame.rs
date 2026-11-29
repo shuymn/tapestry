@@ -333,7 +333,7 @@ fn first_shown(link: &super::super::RenderLink) -> Option<(u64, TimeUs)> {
 #[test]
 fn the_hold_counts_from_the_showing() {
     let (_chart, _screens, link, _extent) = rig(NEVER);
-    link.begin_loading_held(&chosen("One"), None);
+    link.begin_loading_held(&chosen("One"), None, None);
     let lifetime = link.loading_lifetime();
     // Held unshown for a while.
     std::thread::sleep(Duration::from_millis(50));
@@ -350,7 +350,7 @@ fn the_hold_counts_from_the_showing() {
 
     show_page(&link);
     let began = link.clock.now();
-    link.begin_loading(&chosen("Two"), None);
+    link.begin_loading(&chosen("Two"), None, None);
     let lifetime = link.loading_lifetime();
     link.loading()
         .report(LoadInput::Stage(Stage::Chart), Some(one_line("two")));
@@ -1040,7 +1040,7 @@ fn page_text_keeps_the_span() {
 /// A held lifetime of chart "T" published, nothing of it drawn, and its
 /// early request sent: the lifetime and the request's ticket.
 fn held_early(link: &super::super::RenderLink) -> (u64, super::super::PendingAttempt) {
-    link.begin_loading_held(&chosen("T"), None);
+    link.begin_loading_held(&chosen("T"), None, None);
     link.loading().show(one_line("loading"));
     let lifetime = link.loading_lifetime();
     (lifetime, link.early_sender().begin_early(bundle()))

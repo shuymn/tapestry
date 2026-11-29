@@ -1189,9 +1189,11 @@ pub trait Screen: Send {
         0
     }
     /// Draws the play screen while a chart loads before READY:
-    /// the skin's loading frame `frame`, then `page`, the load's lines,
-    /// over it in a pass of their own, laid out again when `changed`
-    /// (design.md "Play Lifecycle"). `update` is the loading lifetime's
+    /// the skin's loading frame `frame`, then, over the simple skin's
+    /// frame only, `page`, the load's lines, in a pass of their own, laid
+    /// out again when `changed` (design.md "Play Lifecycle"; a declarative
+    /// skin's frame has no engine text over it, "Rendering and Skins",
+    /// loading state). `update` is the loading lifetime's
     /// newest state, which `frame` was built from; `None` before the
     /// lifetime published one. The default draws the lines as a menu
     /// page.
@@ -3513,6 +3515,7 @@ impl LoadingSink {
                     self.clock.now(),
                     &LoadingText::default(),
                     None,
+                    None,
                 ));
             }
         }
@@ -4991,25 +4994,37 @@ impl RenderLink {
     /// A loading lifetime begins (a chart chosen to play, a practice
     /// Start): its origin is stamped now on the loading clock, once, and
     /// its state starts for the chart and preset `text` names with the
-    /// shown gauge's descriptor `gauge`. A lifetime begun before and not
+    /// shown gauge's descriptor `gauge` and the adjustments' `settings`, so
+    /// its first publication carries them all. A lifetime begun before and not
     /// ended ends first, so each beginning has a lifetime of its own.
     /// Its lines and state are then shown through [`loading`](Self::loading).
-    pub fn begin_loading(&self, text: &LoadingText, gauge: Option<skin_model::LoadingGauge>) {
-        self.begin_lifetime(text, gauge, false);
+    pub fn begin_loading(
+        &self,
+        text: &LoadingText,
+        gauge: Option<skin_model::LoadingGauge>,
+        settings: Option<game::adjustment::PresentationSnapshot>,
+    ) {
+        self.begin_lifetime(text, gauge, settings, false);
     }
 
     /// [`begin_loading`](Self::begin_loading), held: made at a choice, its
     /// reports kept and nothing drawn until
     /// [`reveal_loading`](Self::reveal_loading) at the decision screen's
     /// deadline (design.md "Play Lifecycle", the decision screen).
-    pub fn begin_loading_held(&self, text: &LoadingText, gauge: Option<skin_model::LoadingGauge>) {
-        self.begin_lifetime(text, gauge, true);
+    pub fn begin_loading_held(
+        &self,
+        text: &LoadingText,
+        gauge: Option<skin_model::LoadingGauge>,
+        settings: Option<game::adjustment::PresentationSnapshot>,
+    ) {
+        self.begin_lifetime(text, gauge, settings, true);
     }
 
     fn begin_lifetime(
         &self,
         text: &LoadingText,
         gauge: Option<skin_model::LoadingGauge>,
+        settings: Option<game::adjustment::PresentationSnapshot>,
         held: bool,
     ) {
         let mut producer = self.shared.producer();
@@ -5026,6 +5041,7 @@ impl RenderLink {
             self.clock.now(),
             text,
             gauge,
+            settings,
         ));
     }
 
@@ -7021,10 +7037,11 @@ fn take_loading(
 /// (design.md "Rendering and Skins", loading state): its origin, progress,
 /// gauge descriptor and text revision from the lifetime's newest state
 /// `update`; the author's layout, and the covers, `adjusting`, display
-/// offset and hi-speed fix of the adjustments' newest `snapshot` (every
-/// cover 0 and off, no offset and Classic without one), no gain, which a
-/// loading frame has none of; the application's readouts `app`. Without a
-/// state yet it is the lifetime's first moment: from `now`, nothing
+/// offset and hi-speed fix of the adjustments' newest `snapshot`, else of
+/// the settings `update` carries from the lifetime's first update (every
+/// cover 0 and off, no offset and Classic without either), no gain, which
+/// a loading frame has none of; the application's readouts `app`. Without
+/// a state yet it is the lifetime's first moment: from `now`, nothing
 /// loaded. Allocates nothing.
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 pub(crate) fn loading_frame_of(
@@ -7035,7 +7052,8 @@ pub(crate) fn loading_frame_of(
     turntable: i32,
     app: skin_model::AppReadouts,
 ) -> LoadingFrame<'static> {
-    let (lanes, readouts, display_offset) = match snapshot {
+    let settings = snapshot.or_else(|| update.and_then(|u| u.settings.as_ref()));
+    let (lanes, readouts, display_offset) = match settings {
         Some(s) => {
             let (lanes, readouts) =
                 render::presentation::frame(s, None, None, Speed::NORMAL, false);
@@ -20001,7 +20019,7 @@ pub(crate) mod tests {
     #[test]
     fn the_minimum_counts_from_this_lifetimes_first_presented_frame() {
         let (link, _seen) = held_loading();
-        link.begin_loading(&chosen("One"), None);
+        link.begin_loading(&chosen("One"), None, None);
         let lifetime = link.loading_lifetime();
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
@@ -20037,7 +20055,7 @@ pub(crate) mod tests {
     #[test]
     fn a_held_lifetime_is_drawn_from_its_reveal() {
         let (link, seen) = held_loading();
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         let lifetime = link.loading_lifetime();
         let made = link.clock.now();
         link.loading()
@@ -20077,7 +20095,7 @@ pub(crate) mod tests {
     fn an_armed_reveal_draws_the_held_lifetime_at_its_deadline() {
         let (link, seen) = held_loading();
         link.show_decision(one_line("decision"), None);
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         let lifetime = link.loading_lifetime();
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
@@ -20128,7 +20146,7 @@ pub(crate) mod tests {
     fn a_refusal_before_the_deadline_withdraws_the_armed_reveal() {
         let (link, seen) = held_loading();
         link.show_decision(one_line("decision"), None);
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
         let at = TimeUs(link.clock.now().0 + 30_000);
@@ -20154,7 +20172,7 @@ pub(crate) mod tests {
     fn a_step_after_the_render_threads_reveal_touches_nothing() {
         let (link, _seen) = held_loading();
         link.show_decision(one_line("decision"), None);
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         let lifetime = link.loading_lifetime();
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
@@ -20198,7 +20216,7 @@ pub(crate) mod tests {
     fn a_closed_word_arms_nothing() {
         let (link, seen) = held_loading();
         link.show_decision(one_line("decision"), None);
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         let first = link.loading_lifetime();
         let soon = TimeUs(link.clock.now().0 + 60_000_000);
         link.arm_reveal(soon, soon);
@@ -20211,7 +20229,7 @@ pub(crate) mod tests {
             "the close left the job running"
         );
         // A later arm, after the close.
-        link.begin_loading_held(&chosen("Two"), None);
+        link.begin_loading_held(&chosen("Two"), None, None);
         let second = link.loading_lifetime();
         assert_ne!(first, second);
         let at = TimeUs(link.clock.now().0 + 30_000);
@@ -20242,7 +20260,7 @@ pub(crate) mod tests {
     fn a_refusal_before_the_games_step_shows_nothing() {
         let (link, seen) = held_loading();
         link.show_decision(one_line("decision"), None);
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         let lifetime = link.loading_lifetime();
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
@@ -20270,7 +20288,7 @@ pub(crate) mod tests {
     fn a_stale_lifetime_neither_cancels_nor_reveals_the_next() {
         let (link, _seen) = held_loading();
         link.show_decision(one_line("decision"), None);
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         let first = link.loading_lifetime();
         let far = TimeUs(link.clock.now().0 + 60_000_000);
         link.arm_reveal(far, far);
@@ -20281,7 +20299,7 @@ pub(crate) mod tests {
         assert!(stale_cancel.is_cancelled());
         // The next decision lifetime.
         link.show_decision(one_line("decision"), None);
-        link.begin_loading_held(&chosen("Two"), None);
+        link.begin_loading_held(&chosen("Two"), None, None);
         let second = link.loading_lifetime();
         assert_ne!(first, second);
         link.arm_reveal(far, far);
@@ -20312,7 +20330,7 @@ pub(crate) mod tests {
     fn an_armed_reveal_is_taken_with_no_screen() {
         let (link, seen, fault) = faulted_loading();
         link.show_decision(one_line("decision"), None);
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         let lifetime = link.loading_lifetime();
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
@@ -20347,7 +20365,7 @@ pub(crate) mod tests {
     fn an_armed_reveal_is_taken_while_no_frame_is_granted() {
         let (link, seen, fault) = faulted_loading();
         link.show_decision(one_line("decision"), None);
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         let lifetime = link.loading_lifetime();
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
@@ -20380,7 +20398,7 @@ pub(crate) mod tests {
             let (mut link, seen) = held_loading();
             link.set_timeouts(Duration::from_secs(2), Duration::from_secs(60));
             link.show_decision(one_line("decision"), None);
-            link.begin_loading_held(&chosen("One"), None);
+            link.begin_loading_held(&chosen("One"), None, None);
             let lifetime = link.loading_lifetime();
             link.shared.reveal_paused.store(true, Ordering::SeqCst);
             let at = TimeUs(link.clock.now().0 + 60_000_000);
@@ -20431,7 +20449,7 @@ pub(crate) mod tests {
         let (mut link, seen) = held_loading();
         link.set_timeouts(Duration::from_secs(2), Duration::from_secs(60));
         link.show_decision(one_line("decision"), None);
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         let lifetime = link.loading_lifetime();
         link.shared.reveal_paused.store(true, Ordering::SeqCst);
         let at = TimeUs(link.clock.now().0 + 60_000_000);
@@ -20466,7 +20484,7 @@ pub(crate) mod tests {
     fn a_refuser_withdraws_only_its_own_lifetimes_reveal() {
         let (link, _seen) = held_loading();
         link.show_decision(one_line("decision"), None);
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         let lifetime = link.loading_lifetime();
         link.arm_reveal(TimeUs(link.clock.now().0 + 60_000_000), link.clock.now());
         assert!(link.reveal_order(lifetime + 1).refuse());
@@ -20490,7 +20508,7 @@ pub(crate) mod tests {
     fn nothing_is_armed_without_a_held_lifetime() {
         let (link, _seen) = held_loading();
         link.show_decision(one_line("decision"), None);
-        link.begin_loading(&chosen("One"), None);
+        link.begin_loading(&chosen("One"), None, None);
         link.arm_reveal(link.clock.now(), link.clock.now());
         assert_eq!(
             link.shared.reveal.load(Ordering::Acquire),
@@ -20517,7 +20535,7 @@ pub(crate) mod tests {
         let armed = |link: &super::RenderLink| {
             let gate = EarlyGate::<u32>::new(None);
             link.show_decision(one_line("decision"), None);
-            link.begin_loading_held(&chosen("One"), None);
+            link.begin_loading_held(&chosen("One"), None, None);
             let at = TimeUs(link.clock.now().0 + 60_000_000);
             link.set_reveal_clock(Some(TimeUs(at.0 - 1)));
             link.arm_reveal(at, TimeUs(at.0 + 1_000_000));
@@ -20596,13 +20614,13 @@ pub(crate) mod tests {
     #[test]
     fn an_older_lifetimes_frame_does_not_start_the_minimum() {
         let (link, _seen) = held_loading();
-        link.begin_loading(&chosen("One"), None);
+        link.begin_loading(&chosen("One"), None, None);
         let old = link.loading_lifetime();
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
         assert!(wait_until(|| link.loading_ack_held()));
         // The next lifetime begins while the old frame is held.
-        link.begin_loading(&chosen("Two"), None);
+        link.begin_loading(&chosen("Two"), None, None);
         let new = link.loading_lifetime();
         assert_ne!(old, new);
         link.loading()
@@ -20759,7 +20777,7 @@ pub(crate) mod tests {
         use crate::alloc_count::{this_thread, this_thread_frees};
 
         let (_chart, _screens, link) = pending_link();
-        link.begin_loading_held(&chosen("T"), None);
+        link.begin_loading_held(&chosen("T"), None, None);
         link.loading().show(one_line("loading"));
         let lifetime = link.loading_lifetime();
         let (before, freed) = (this_thread(), this_thread_frees());
@@ -20840,7 +20858,7 @@ pub(crate) mod tests {
         let link = spawn_empty(make);
         let drawn =
             |what: &dyn Fn(&Seen) -> bool| wait_until(|| seen.lock().unwrap().iter().any(what));
-        link.begin_loading(&chosen("One"), None);
+        link.begin_loading(&chosen("One"), None, None);
         let sink = link.loading();
         sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
         assert!(drawn(&|(l, _, _)| l == "A"));
@@ -20860,7 +20878,7 @@ pub(crate) mod tests {
         // The old lifetime's sink after loading ended, then the next one's.
         link.clear_loading();
         sink.report(LoadInput::Stage(Stage::Loudness), Some(one_line("stale")));
-        link.begin_loading(&chosen("Two"), None);
+        link.begin_loading(&chosen("Two"), None, None);
         let next = link.loading();
         next.report(LoadInput::Stage(Stage::Chart), Some(one_line("C")));
         assert!(drawn(&|(l, _, _)| l == "C"));
@@ -24079,7 +24097,7 @@ pub(crate) mod tests {
         fn loading(
             &mut self,
             _page: &crate::menu_screen::MenuPage,
-            _update: Option<&LoadingUpdate>,
+            update: Option<&LoadingUpdate>,
             _changed: bool,
             frame: &render::LoadingFrame<'_>,
         ) -> Result<Result<FrameTiming, skin_model::BuildError>, RenderError> {
@@ -24091,6 +24109,11 @@ pub(crate) mod tests {
                 self.device,
                 frame.lifetime,
                 frame.load.since,
+            ));
+            self.shared.loading_seen.lock().unwrap().push((
+                frame.lifetime,
+                update.map(|u| u.settings),
+                frame.covers,
             ));
             while self.shared.stall.load(Ordering::Acquire) {
                 self.shared.stalled.store(true, Ordering::Release);
@@ -24284,6 +24307,15 @@ pub(crate) mod tests {
         }
     }
 
+    /// One loading frame an [`Installer`] drew: its lifetime, the
+    /// settings its update carried (`None` without an update) and the
+    /// stored covers it gave the skin.
+    pub(crate) type LoadingSeen = (
+        u64,
+        Option<Option<game::adjustment::PresentationSnapshot>>,
+        skin_model::CoverSettings,
+    );
+
     /// The shared state of the [`Installer`]s a render thread builds,
     /// their devices numbered from 1.
     #[derive(Clone, Default)]
@@ -24391,6 +24423,10 @@ pub(crate) mod tests {
         fail_restore: Arc<std::sync::Mutex<Option<ScreenKind>>>,
         /// Each loading frame's device, lifetime and origin.
         origins: Arc<std::sync::Mutex<Vec<(u64, u64, TimeUs)>>>,
+        /// Each loading frame a skin drew: its lifetime, the settings its
+        /// update carried (`None` without an update) and the stored covers
+        /// it gave the skin.
+        pub(crate) loading_seen: Arc<std::sync::Mutex<Vec<LoadingSeen>>>,
         /// The play bundle the screen built last installed, by a commit or
         /// a restore; a screen built again starts with none.
         play: Arc<std::sync::Mutex<Option<Arc<render::SkinBundle>>>>,
@@ -25090,7 +25126,7 @@ pub(crate) mod tests {
     #[test]
     fn a_commit_before_any_staged_frame_declares_at_the_commit() {
         let (chart, screens, link) = pending_link();
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         assert_eq!(
             specialized(
                 &link,
@@ -25348,7 +25384,7 @@ pub(crate) mod tests {
     fn a_timed_out_commit_declares_its_loading_time_from_the_receipt() {
         let (chart, _screens, mut link) = pending_link();
         // Held: no loading frame draws the staging before the commit.
-        link.begin_loading_held(&chosen("One"), None);
+        link.begin_loading_held(&chosen("One"), None, None);
         let declared = bundle_declaring(None, Some(TimeUs(3_000_000)));
         assert_eq!(
             specialized(&link, &chart, &declared).unwrap(),
@@ -25442,7 +25478,7 @@ pub(crate) mod tests {
                 },
                 ..LoadingText::default()
             };
-            crate::loading_state::LifetimeState::new(lifetime, TimeUs(0), &text, None)
+            crate::loading_state::LifetimeState::new(lifetime, TimeUs(0), &text, None, None)
                 .apply(LoadInput::Stage(Stage::Chart))
         };
         let level = |lifetime, u: Option<&LoadingUpdate>| {
@@ -25475,7 +25511,7 @@ pub(crate) mod tests {
                 },
                 ..LoadingText::default()
             };
-            crate::loading_state::LifetimeState::new(lifetime, TimeUs(0), &text, None)
+            crate::loading_state::LifetimeState::new(lifetime, TimeUs(0), &text, None, None)
                 .apply(LoadInput::Stage(Stage::Chart))
         };
         let read = |lifetime, u: Option<&LoadingUpdate>| {
@@ -25510,7 +25546,7 @@ pub(crate) mod tests {
                 },
                 ..LoadingText::default()
             };
-            crate::loading_state::LifetimeState::new(lifetime, TimeUs(0), &text, None)
+            crate::loading_state::LifetimeState::new(lifetime, TimeUs(0), &text, None, None)
                 .apply(LoadInput::Stage(Stage::Chart))
         };
         let read = |lifetime, u: Option<&LoadingUpdate>| {
@@ -25548,7 +25584,7 @@ pub(crate) mod tests {
                     chart,
                     ..LoadingText::default()
                 };
-                crate::loading_state::LifetimeState::new(1, TimeUs(0), &text, None)
+                crate::loading_state::LifetimeState::new(1, TimeUs(0), &text, None, None)
                     .apply(LoadInput::Stage(Stage::Chart))
             });
             let frame = super::loading_frame_of(
@@ -25601,7 +25637,7 @@ pub(crate) mod tests {
                 },
                 ..LoadingText::default()
             };
-            crate::loading_state::LifetimeState::new(1, TimeUs(0), &text, None)
+            crate::loading_state::LifetimeState::new(1, TimeUs(0), &text, None, None)
                 .apply(LoadInput::Stage(Stage::Chart))
         };
         let updates = [
@@ -25647,7 +25683,7 @@ pub(crate) mod tests {
                 autoplay,
                 ..LoadingText::default()
             };
-            crate::loading_state::LifetimeState::new(1, TimeUs(0), &text, None)
+            crate::loading_state::LifetimeState::new(1, TimeUs(0), &text, None, None)
                 .apply(LoadInput::Stage(Stage::Chart))
         };
         let autoplay = |u: Option<&LoadingUpdate>| {
@@ -25748,6 +25784,79 @@ pub(crate) mod tests {
         )
         .model();
         assert_eq!((f.display_offset, f.fix_hispeed), (TimeUs(0), 0));
+    }
+
+    /// A lifetime's first update carries the adjustments' settings, so a
+    /// loading frame drawn from it with no snapshot of its own gives the
+    /// skin the stored covers and their switches, the adjustment mode, the
+    /// display offset and the hi-speed fix, none of them left at its
+    /// default; the adjustments' newest snapshot, when the render thread
+    /// has one, is newer and replaces them.
+    #[test]
+    fn a_loading_frame_reads_the_first_updates_settings() {
+        use game::adjustment::PresentationSnapshot;
+        let snapshot = |sudden: u16, display_offset_us| PresentationSnapshot {
+            options: game::PlayOptions::new(
+                game::HiSpeedSettings {
+                    reference: game::HiSpeedReference::Main,
+                    ..game::HiSpeedSettings::default()
+                },
+                game::Covers {
+                    sudden: game::Cover {
+                        amount: sudden,
+                        on: true,
+                    },
+                    lift: game::Cover {
+                        amount: 150,
+                        on: false,
+                    },
+                    hidden: game::Cover {
+                        amount: 0,
+                        on: false,
+                    },
+                },
+            )
+            .unwrap(),
+            hispeed: None,
+            target: None,
+            display_offset_us,
+            adjusting: true,
+            generation: 0,
+            sequence: 1,
+            epoch: 0,
+            scratch: game::ScratchInput::NONE,
+        };
+        let stored = snapshot(300, 4_000);
+        let first = crate::loading_state::LifetimeState::new(
+            1,
+            TimeUs(0),
+            &LoadingText::default(),
+            None,
+            Some(stored),
+        )
+        .apply(LoadInput::Stage(Stage::Chart));
+        assert_eq!((first.seq, first.settings), (1, Some(stored)));
+        let frame = |live: Option<&PresentationSnapshot>| {
+            super::loading_frame_of(
+                1,
+                TimeUs(1_000),
+                Some(&first),
+                live,
+                0,
+                skin_model::AppReadouts::LAUNCH,
+            )
+            .model()
+        };
+        let f = frame(None);
+        assert_eq!(f.covers, render::cover_settings(&stored));
+        assert_eq!((f.covers.cover, f.covers.lift), (300, 150));
+        assert!(f.covers.cover_enabled && !f.covers.lift_enabled && f.covers.adjusting);
+        assert_eq!(f.lanes.cover, 300, "the effective lane cover");
+        assert_eq!((f.display_offset, f.fix_hispeed), (TimeUs(4_000), 3));
+        let live = snapshot(500, -2_000);
+        let f = frame(Some(&live));
+        assert_eq!(f.covers.cover, 500);
+        assert_eq!(f.display_offset, TimeUs(-2_000));
     }
 
     /// Counts the frames the render thread finished.
@@ -28443,14 +28552,14 @@ pub(crate) mod tests {
             Preparation::Ready
         );
 
-        link.begin_loading(&chosen_by("A", Some("a")), None);
+        link.begin_loading(&chosen_by("A", Some("a")), None, None);
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
         let a_end = rec.until(0, |s| s.red.is_some_and(|r| r.artist));
         link.end_loading().unwrap();
 
         let gauge = crate::loading_state::shown_gauge(&rules::tapestry(), 0);
-        link.begin_loading(&chosen("B"), gauge);
+        link.begin_loading(&chosen("B"), gauge, None);
         let sink = link.loading();
         sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("B")));
         let four = Stage::Sounds { done: 4, files: 9 };
@@ -28540,7 +28649,7 @@ pub(crate) mod tests {
     #[test]
     fn a_lifetimes_descriptor_and_chart_text_change_in_place() {
         let (link, rec, text, _dir) = bridge_recording();
-        link.begin_loading(&chosen_by("T", Some("x")), None);
+        link.begin_loading(&chosen_by("T", Some("x")), None, None);
         let sink = link.loading();
         sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("T")));
         let shown = rec.until(0, |s| s.red.is_some_and(|r| r.title && r.artist));
@@ -28650,7 +28759,7 @@ pub(crate) mod tests {
     #[test]
     fn a_new_size_never_draws_a_dropped_field() {
         let (link, rec, _text, _dir) = bridge_recording();
-        link.begin_loading(&chosen_by("T", Some("x")), None);
+        link.begin_loading(&chosen_by("T", Some("x")), None, None);
         let sink = link.loading();
         sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("T")));
         let shown = rec.until(0, |s| s.red.is_some_and(|r| r.title && r.artist));
@@ -28693,9 +28802,9 @@ pub(crate) mod tests {
             ("V", "z", true),
         ] {
             if held {
-                link.begin_loading_held(&chosen_by(title, Some(artist)), None);
+                link.begin_loading_held(&chosen_by(title, Some(artist)), None, None);
             } else {
-                link.begin_loading(&chosen_by(title, Some(artist)), None);
+                link.begin_loading(&chosen_by(title, Some(artist)), None, None);
             }
             let lifetime = link.loading_lifetime();
             if held {
@@ -28726,7 +28835,7 @@ pub(crate) mod tests {
     #[test]
     fn a_request_back_to_the_installed_text_after_a_clear_is_prepared_again() {
         let (link, rec, _text, _dir) = bridge_recording();
-        link.begin_loading(&chosen_by("T", Some("x")), None);
+        link.begin_loading(&chosen_by("T", Some("x")), None, None);
         let sink = link.loading();
         sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("T")));
         let shown = rec.until(0, |s| s.red.is_some_and(|r| r.title && r.artist));
@@ -28817,7 +28926,7 @@ pub(crate) mod tests {
             Preparation::Ready
         );
         rec.hold_up.store(true, Ordering::Release);
-        link.begin_loading(&chosen_by("T", Some("x")), None);
+        link.begin_loading(&chosen_by("T", Some("x")), None, None);
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("T")));
         // The hold ends at its bound: the pending presentation is drawn.
@@ -28843,7 +28952,7 @@ pub(crate) mod tests {
     #[test]
     fn a_refused_revision_is_laid_out_again_by_the_next() {
         let (link, rec, text, _dir) = bridge_recording();
-        link.begin_loading(&chosen_by("T", Some("x")), None);
+        link.begin_loading(&chosen_by("T", Some("x")), None, None);
         let sink = link.loading();
         sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("T")));
         let shown = rec.until(0, |s| s.red.is_some_and(|r| r.title && r.artist));
@@ -28900,7 +29009,7 @@ pub(crate) mod tests {
     #[test]
     fn restore_clears_before_build() {
         let (link, rec, _text, _dir) = bridge_recording();
-        link.begin_loading(&chosen_by("T", Some("x")), None);
+        link.begin_loading(&chosen_by("T", Some("x")), None, None);
         let sink = link.loading();
         sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("T")));
         let shown = rec.until(0, |s| s.red.is_some_and(|r| r.title && r.artist));
@@ -28955,7 +29064,7 @@ pub(crate) mod tests {
     #[test]
     fn a_device_failure_preparing_loading_text_drops_the_screen() {
         let (link, rec, _text, _dir) = bridge_recording();
-        link.begin_loading(&chosen_by("T", Some("x")), None);
+        link.begin_loading(&chosen_by("T", Some("x")), None, None);
         let sink = link.loading();
         sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("T")));
         let shown = rec.until(0, |s| s.red.is_some_and(|r| r.title && r.artist));
@@ -28988,7 +29097,7 @@ pub(crate) mod tests {
     #[test]
     fn a_refusal_is_forgotten_once_text_installs() {
         let (link, rec, text, _dir) = bridge_recording();
-        link.begin_loading(&chosen_by("T", Some("x")), None);
+        link.begin_loading(&chosen_by("T", Some("x")), None, None);
         let sink = link.loading();
         sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("T")));
         let shown = rec.until(0, |s| s.red.is_some_and(|r| r.title && r.artist));
@@ -29044,7 +29153,7 @@ pub(crate) mod tests {
             Preparation::Ready
         );
 
-        link.begin_loading(&chosen("A"), None);
+        link.begin_loading(&chosen("A"), None, None);
         let sink = link.loading();
         sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
         let shown = rec.until(0, |s| s.red.is_some_and(|r| r.title));
@@ -29098,7 +29207,7 @@ pub(crate) mod tests {
         sink.report(LoadInput::Ready, Some(one_line("late")));
         sink.report(LoadInput::BankComplete, None);
         // The next lifetime, ready through the attempt's commit.
-        link.begin_loading(&chosen("B"), None);
+        link.begin_loading(&chosen("B"), None, None);
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("B")));
         let next = rec.until(switched, |s| {
@@ -29179,7 +29288,7 @@ pub(crate) mod tests {
         use super::LoadingSlot;
 
         let text = chosen("C");
-        let mut state = crate::loading_state::LifetimeState::new(0, TimeUs(5), &text, None);
+        let mut state = crate::loading_state::LifetimeState::new(0, TimeUs(5), &text, None, None);
         let mut slot = LoadingSlot::default();
         let four = state.apply(LoadInput::Stage(Stage::Sounds { done: 4, files: 9 }));
         let bank = state.apply(LoadInput::BankComplete);
@@ -29224,7 +29333,7 @@ pub(crate) mod tests {
         use super::{Mode, take_loading};
 
         let text = chosen("C");
-        let mut state = crate::loading_state::LifetimeState::new(0, TimeUs(5), &text, None);
+        let mut state = crate::loading_state::LifetimeState::new(0, TimeUs(5), &text, None, None);
         let one = Box::new(state.apply(LoadInput::Stage(Stage::Chart)));
         let two = Box::new(state.apply(LoadInput::BankComplete));
         let mode = take_loading(Mode::Idle, 0, Some(Box::new(one_line("A"))), Some(two));

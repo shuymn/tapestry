@@ -1173,11 +1173,14 @@ impl MenuScreen {
     }
 
     /// The skin's loading frame `frame` of the installation `on` names, the
-    /// installed one or a staging before its commit, then the lines over
-    /// it ([`Screen::loading`]). The chosen chart's text is brought to the
-    /// lifetime's state `update` for that installation
+    /// installed one or a staging before its commit, then, over the simple
+    /// skin's frame only, the lines ([`Screen::loading`],
+    /// [`render::Renderer::loading_lines`]). The chosen chart's text is
+    /// brought to the lifetime's state `update` for that installation
     /// ([`chosen_text`](Self::chosen_text)) and the lines are laid out
-    /// before the frame is built, outside its work.
+    /// before the frame is built, outside its work; a declarative skin's
+    /// frame lays out none, and a page changed meanwhile is laid out when
+    /// lines are drawn next.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn loading_on(
         &mut self,
@@ -1198,11 +1201,19 @@ impl MenuScreen {
             self.renderer.enter_loading_on(on, frame.lifetime);
         }
         self.loading_movies(frame);
-        if changed || self.stale || self.text.is_none() {
-            self.prepare(page, LOADING_LEFT, LOADING_TOP)?;
-        }
-        let Some(text) = &self.text else {
-            return Err(RenderError::OtherRenderersText);
+        let text = if self.renderer.loading_lines(on) {
+            if changed || self.stale || self.text.is_none() {
+                self.prepare(page, LOADING_LEFT, LOADING_TOP)?;
+            }
+            let Some(text) = &self.text else {
+                return Err(RenderError::OtherRenderersText);
+            };
+            Some(text)
+        } else {
+            // The skin shows the load itself: no lines are laid out, and
+            // the next page drawn with lines is laid out afresh.
+            self.stale |= changed;
+            None
         };
         let timing = self.renderer.loading_frame_on(on, frame, text);
         match &timing {

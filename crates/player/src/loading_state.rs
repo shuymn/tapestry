@@ -14,6 +14,7 @@
 use std::sync::Arc;
 
 use bms_model::TimeUs;
+use game::adjustment::PresentationSnapshot;
 use rules::RulePreset;
 use skin_model::{GaugeDesc, LoadingGauge};
 
@@ -59,6 +60,11 @@ pub struct LoadingUpdate {
     pub gauge: Option<LoadingGauge>,
     /// The chosen chart's fields, each `None` while unavailable.
     pub chart: Arc<ChosenChart>,
+    /// The settings a skin's loading frame reads (the stored covers and
+    /// their switches, the adjustment mode, the display offset and the
+    /// hi-speed fix), as the adjustments held them when the lifetime
+    /// began; `None` without adjustments.
+    pub settings: Option<PresentationSnapshot>,
     /// The revision of `chart`, from 1: it changes whenever the fields
     /// do.
     pub revision: u64,
@@ -84,6 +90,7 @@ pub struct LifetimeState {
     ready: bool,
     gauge: Option<LoadingGauge>,
     chart: Arc<ChosenChart>,
+    settings: Option<PresentationSnapshot>,
     revision: u64,
     preset: String,
     practice: bool,
@@ -93,13 +100,15 @@ pub struct LifetimeState {
 impl LifetimeState {
     /// The state of lifetime `lifetime` begun at `origin` on the loading
     /// clock, for the chart and preset `text` names, with the shown
-    /// gauge's descriptor `gauge`: reading the chart, progress 0, the
-    /// chart's fields at revision 1, nothing published yet.
+    /// gauge's descriptor `gauge` and the adjustments' `settings`: reading
+    /// the chart, progress 0, the chart's fields at revision 1, nothing
+    /// published yet, so its first publication carries all of them.
     pub fn new(
         lifetime: u64,
         origin: TimeUs,
         text: &LoadingText,
         gauge: Option<LoadingGauge>,
+        settings: Option<PresentationSnapshot>,
     ) -> Self {
         Self {
             lifetime,
@@ -111,6 +120,7 @@ impl LifetimeState {
             ready: false,
             gauge,
             chart: Arc::new(text.chart.clone()),
+            settings,
             revision: 1,
             preset: text.preset.clone(),
             practice: text.practice,
@@ -172,6 +182,7 @@ impl LifetimeState {
             percent: self.percent(),
             gauge: self.gauge,
             chart: Arc::clone(&self.chart),
+            settings: self.settings,
             revision: self.revision,
             preset: self.preset.clone(),
             practice: self.practice,
@@ -227,7 +238,7 @@ mod tests {
             },
             ..LoadingText::default()
         };
-        LifetimeState::new(3, TimeUs(1_000), &text, None)
+        LifetimeState::new(3, TimeUs(1_000), &text, None, None)
     }
 
     /// The progress starts at 0; an unknown count of sounds and the
@@ -264,6 +275,28 @@ mod tests {
         assert_eq!(percent(&mut empty, LoadInput::Stage(Stage::Loudness)), 90);
         assert_eq!(percent(&mut empty, LoadInput::Stage(Stage::Screen)), 90);
         assert_eq!(percent(&mut empty, LoadInput::Ready), 100);
+    }
+
+    /// A lifetime's first publication carries the settings it began with,
+    /// and every later one keeps them, a restart's included.
+    #[test]
+    fn the_first_publication_carries_the_settings() {
+        let text = LoadingText::default();
+        let settings = game::adjustment::Adjustment::new(
+            game::PlayOptions::default(),
+            game::adjustment::ControlRoles::default(),
+            TimeUs(0),
+            12_000,
+        )
+        .snapshot();
+        let mut s = LifetimeState::new(1, TimeUs(0), &text, None, Some(settings));
+        let first = s.apply(LoadInput::Stage(Stage::Chart));
+        assert_eq!((first.seq, first.settings), (1, Some(settings)));
+        assert_eq!(s.apply(LoadInput::BankComplete).settings, Some(settings));
+        assert_eq!(s.restart(TimeUs(5)).settings, Some(settings));
+        let none = LifetimeState::new(2, TimeUs(0), &text, None, None)
+            .apply(LoadInput::Stage(Stage::Chart));
+        assert_eq!(none.settings, None);
     }
 
     /// Every publication carries the whole state under the next number:

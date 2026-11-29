@@ -3078,7 +3078,8 @@ fn pend_play(rig: &Rig) {
 /// A held loading lifetime of chart `title` begun and published, nothing
 /// of it drawn: its number.
 fn begin_held(rig: &Rig, title: &str) -> u64 {
-    rig.link.begin_loading_held(&super::chosen(title), None);
+    rig.link
+        .begin_loading_held(&super::chosen(title), None, None);
     rig.link.loading().show(one_line("loading"));
     rig.link.loading_lifetime()
 }

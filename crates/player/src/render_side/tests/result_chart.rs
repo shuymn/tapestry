@@ -1111,7 +1111,7 @@ fn a_retry_behind_an_outro_releases_the_result_only_at_the_reveal() {
     let _ = first_with(&rig, 0);
     let atlas = rig.link.result_status().installed;
     assert_eq!(atlas, Some(skin.atlas_id()));
-    rig.link.begin_loading_held(&super::chosen("T"), None);
+    rig.link.begin_loading_held(&super::chosen("T"), None, None);
     rig.link.loading().show(super::one_line("loading"));
     let end = TimeUs(rig.link.clock.now().0 + 2_000_000);
     rig.link.arm_reveal(end, rig.link.clock.now());
@@ -1189,7 +1189,7 @@ fn a_retry_staged_after_its_reveal_is_admitted_at_once() {
         &Overlay::default(),
     );
     let _ = first_with(&rig, 0);
-    rig.link.begin_loading_held(&super::chosen("T"), None);
+    rig.link.begin_loading_held(&super::chosen("T"), None, None);
     rig.link.loading().show(super::one_line("loading"));
     let end = TimeUs(rig.link.clock.now().0 + 100_000);
     rig.link.arm_reveal(end, rig.link.clock.now());

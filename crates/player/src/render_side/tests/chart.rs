@@ -288,7 +288,7 @@ fn a_new_generation_hides_the_last_table_from_the_next_loading_frame() {
     let r = rig();
     let w = worker_with_a_set(&r.link);
     answered(&w, &r.link, None);
-    r.link.begin_loading(&chosen("A"), None);
+    r.link.begin_loading(&chosen("A"), None, None);
     r.link.loading().show(one_line("A"));
     let a = r.link.loading_lifetime();
     assert!(wait_until(|| {
@@ -301,7 +301,7 @@ fn a_new_generation_hides_the_last_table_from_the_next_loading_frame() {
     }));
     // The next choice: the generation first, then its lifetime.
     w.renew();
-    r.link.begin_loading(&chosen("B"), None);
+    r.link.begin_loading(&chosen("B"), None, None);
     r.link.loading().show(one_line("B"));
     let b = r.link.loading_lifetime();
     assert!(wait_until(|| {
