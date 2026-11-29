@@ -11,6 +11,7 @@ publish.workspace = true
 audio.workspace = true
 bms-model.workspace = true
 bms-parser.workspace = true
+chart-transform.workspace = true
 eval.workspace = true
 input.workspace = true
 replay.workspace = true

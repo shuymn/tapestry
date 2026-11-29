@@ -1,5 +1,6 @@
 use bms_model::{Lane, Speed, TimeUs};
 use bms_parser::{LOADER_VERSION, LoadError, LoadOptions, load_bms};
+use chart_transform::{ChartTransform as _, LaneOption, PASSTHROUGH};
 use eval::{
     Binding, ControlId, InputKind, InputStart, PhysicalInputEvent, SourceId, SourceProfile,
 };
@@ -12,8 +13,8 @@ use super::{
 };
 use crate::{
     BuildProvenance, ChartRecord, DecodeError, DecodeLimits, DeviceKind, DeviceRecord, EndStatus,
-    Incomplete, PASSTHROUGH, PlayRecord, PlayType, PresetRecord, ReceiveMethod, SourceRecord,
-    Status, TransformRecord, Versions, decode, encode,
+    Incomplete, PlayRecord, PlayType, PresetRecord, ReceiveMethod, SourceRecord, Status,
+    TransformRecord, Versions, decode, encode,
 };
 
 /// Taps on key 1 at 2 s and 4 s (120 BPM, a measure is 2 s).
@@ -64,7 +65,7 @@ fn played_from(text: &str, seed: u64, offset: i64) -> (TempDir, PlayRecord) {
         chart: ChartRecord {
             identity: chart.identity,
             random_seed: seed,
-            transform: PASSTHROUGH.record(),
+            transform: TransformRecord::from(PASSTHROUGH),
         },
         preset: PresetRecord::of(&rules::tapestry()),
         session_policy: "default".to_owned(),
@@ -314,7 +315,7 @@ fn refuses_a_chart_that_does_not_load() {
     let (dir, mut record) = played();
     // Before the resolved-chart hash and the transform.
     record.chart.identity.resolved_hash[0] ^= 1;
-    record.chart.transform.id = "mirror".to_owned();
+    record.chart.transform.id = "flip".to_owned();
     let refused = load_recorded_chart(&record, UNLOADABLE, dir.path());
     assert!(
         matches!(
@@ -336,7 +337,7 @@ fn refuses_another_resolved_chart() {
     );
     // Before the transform.
     let mut other = record;
-    other.chart.transform.id = "mirror".to_owned();
+    other.chart.transform.id = "flip".to_owned();
     assert_eq!(
         load_recorded_chart(&other, moved.as_bytes(), dir.path()),
         Err(VerifyError::ResolvedChartMismatch)
@@ -346,7 +347,13 @@ fn refuses_another_resolved_chart() {
 #[test]
 fn refuses_an_unknown_transform() {
     let (dir, record) = played();
-    for (id, version) in [("mirror", 1), ("passthrough", 2), ("passthrough", 0)] {
+    for (id, version) in [
+        ("flip", 1),
+        ("mirror", 2),
+        ("s-random", 0),
+        ("passthrough", 2),
+        ("passthrough", 0),
+    ] {
         let mut other = record.clone();
         other.chart.transform = TransformRecord {
             id: id.to_owned(),
@@ -360,6 +367,62 @@ fn refuses_an_unknown_transform() {
             })
         );
     }
+}
+
+/// Taps on key 1 at 2 s, key 2 at 4 s, and keys 1 and 3 at 6 s.
+const KEYS_CHART: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00311:01\n#00313:01\n";
+
+/// A play of `KEYS_CHART` under `option` with `seed`, hitting every note
+/// of the transformed chart on time with the key of its lane: what a
+/// session records, its chart transformed with the attempt's seed.
+fn played_under(option: LaneOption, seed: u64) -> (TempDir, PlayRecord, bms_model::Chart) {
+    let (dir, mut record) = played_from(KEYS_CHART, seed, 0);
+    let loaded = load_bms(
+        KEYS_CHART.as_bytes(),
+        dir.path(),
+        &LoadOptions {
+            seed,
+            ..LoadOptions::default()
+        },
+    )
+    .unwrap()
+    .chart;
+    let chart = option.apply(loaded, seed);
+    let mut events = Vec::new();
+    for (n, notes) in chart.lanes.iter().enumerate().skip(1) {
+        for note in notes {
+            let n = u32::try_from(n).unwrap();
+            events.push(key(n, note.time.0, 1));
+            events.push(key(n, note.time.0 + 50 * MS, 0));
+        }
+    }
+    events.sort_by_key(|e| e.received);
+    record.events = events;
+    record.chart.transform = TransformRecord::from(option.id());
+    record.status.finalized = TimeUs(6_180 * MS);
+    (dir, record, chart)
+}
+
+#[test]
+fn a_lane_option_s_record_verifies_on_its_transformed_chart() {
+    for option in LaneOption::ALL {
+        for seed in [0, 1, 7, u64::MAX] {
+            let (dir, record, played) = played_under(option, seed);
+            let chart = load_recorded_chart(&record, KEYS_CHART.as_bytes(), dir.path()).unwrap();
+            assert_eq!(chart, played, "{option:?} seed {seed}");
+            let r = evaluate_record(&record, &chart, None).unwrap();
+            assert!(r.as_played);
+            assert_eq!(
+                r.evaluation.tally.counts.perfect, 4,
+                "{option:?} seed {seed}"
+            );
+        }
+    }
+    // MIRROR moves key 1's notes to key 7: the untransformed chart would
+    // miss every press.
+    let (_, _, mirrored) = played_under(LaneOption::Mirror, 0);
+    assert_eq!(mirrored.lanes[7].len(), 2);
+    assert!(mirrored.lanes[1].is_empty());
 }
 
 #[test]
@@ -411,9 +474,9 @@ fn verify_errors_say_what_was_refused() {
         (
             VerifyError::UnknownTransform {
                 id: "mirror".to_owned(),
-                version: 1,
+                version: 2,
             },
-            "the record's chart transform \"mirror\" version 1 is unknown",
+            "the record's chart transform \"mirror\" version 2 is unknown",
         ),
     ];
     for (e, message) in cases {

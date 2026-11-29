@@ -37,8 +37,13 @@ pub fn baseline() -> Vec<Crate> {
              rules = { path = \"../rules\" }\n",
         ),
         lib(
+            "chart-transform",
+            "[dependencies]\nbms-model = { path = \"../bms-model\" }\n",
+        ),
+        lib(
             "replay",
             "[dependencies]\nbms-model = { path = \"../bms-model\" }\n\
+             chart-transform = { path = \"../chart-transform\" }\n\
              eval = { path = \"../eval\" }\n\
              rules = { path = \"../rules\" }\n",
         ),
@@ -56,6 +61,7 @@ pub fn baseline() -> Vec<Crate> {
             "[dependencies]\naudio = { path = \"../audio\" }\n\
              bms-model = { path = \"../bms-model\" }\n\
              bms-parser = { path = \"../bms-parser\" }\n\
+             chart-transform = { path = \"../chart-transform\" }\n\
              eval = { path = \"../eval\" }\n\
              input = { path = \"../input\" }\n\
              replay = { path = \"../replay\" }\n\

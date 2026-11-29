@@ -27,4 +27,4 @@ A BMS player for Windows, written in Rust.
 
 ## License
 
-Chart loading, rule presets, the evaluator, and the replay format (`bms-model`, `bms-parser`, `rules`, `rules-toml`, `eval`, `replay`, `eval-cli`, `xtask`) are licensed under MIT OR Apache-2.0. The rest of the game, including the player, is licensed under GPL-3.0-or-later with an additional permission. See [COPYRIGHT](COPYRIGHT).
+Chart loading, rule presets, the evaluator, and the replay format (`bms-model`, `bms-parser`, `rules`, `rules-toml`, `eval`, `chart-transform`, `replay`, `eval-cli`, `xtask`) are licensed under MIT OR Apache-2.0. The rest of the game, including the player, is licensed under GPL-3.0-or-later with an additional permission. See [COPYRIGHT](COPYRIGHT).

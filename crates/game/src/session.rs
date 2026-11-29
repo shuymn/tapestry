@@ -26,8 +26,8 @@ use input::hid::is_axis;
 use input::{Arrival as InputArrival, DeviceKind, InputAdapter, ScriptedInput, SourceSet};
 use replay::{
     Arrival, BuildProvenance, ChartRecord, DeviceRecord, EndStatus, Incomplete, PlayRecord,
-    PlayType, PresetRecord, ReadyHistory, ReceiveMethod, SourceRecord, Status, Versions,
-    WakePolicy,
+    PlayType, PresetRecord, ReadyHistory, ReceiveMethod, SourceRecord, Status, TransformRecord,
+    Versions, WakePolicy,
 };
 use rules::{GaugeKind, GaugeValue, RulePreset};
 
@@ -916,7 +916,7 @@ impl Loaded {
         let chart_record = ChartRecord {
             identity,
             random_seed: seed,
-            transform: transform.id().record(),
+            transform: TransformRecord::from(transform.id()),
         };
         Ok(ReadChart {
             chart,

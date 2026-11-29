@@ -392,6 +392,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "chart-transform"
+version = "0.0.0"
+dependencies = [
+ "bms-model",
+ "proptest",
+]
+
+[[package]]
 name = "ciborium"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -776,6 +784,7 @@ version = "0.0.0"
 dependencies = [
  "bms-model",
  "bms-parser",
+ "chart-transform",
  "eval",
  "lexopt",
  "replay",
@@ -954,6 +963,7 @@ dependencies = [
  "audio",
  "bms-model",
  "bms-parser",
+ "chart-transform",
  "eval",
  "input",
  "proptest",
@@ -2250,6 +2260,7 @@ version = "0.0.0"
 dependencies = [
  "bms-model",
  "bms-parser",
+ "chart-transform",
  "eval",
  "proptest",
  "rules",

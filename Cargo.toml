@@ -17,6 +17,7 @@ rules = { path = "crates/rules" }
 rules-toml = { path = "crates/rules-toml" }
 eval = { path = "crates/eval" }
 bms-parser = { path = "crates/bms-parser" }
+chart-transform = { path = "crates/chart-transform" }
 replay = { path = "crates/replay" }
 input = { path = "crates/input" }
 game = { path = "crates/game" }

@@ -71,6 +71,7 @@ pub const LICENSES: &[(&str, &str)] = &[
     ("rules", PERMISSIVE),
     ("rules-toml", PERMISSIVE),
     ("eval", PERMISSIVE),
+    ("chart-transform", PERMISSIVE),
     ("replay", PERMISSIVE),
     ("eval-cli", PERMISSIVE),
     ("xtask", PERMISSIVE),

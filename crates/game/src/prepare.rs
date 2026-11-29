@@ -5,7 +5,7 @@ use std::path::Path;
 
 use bms_model::{Chart, ChartProfile, Speed};
 use bms_parser::{LoadError, LoadOptions, WarningKind};
-pub use replay::TransformId;
+pub use chart_transform::{ChartTransform, Passthrough, TransformId};
 
 /// A chart read by an ingestion adapter, in the common chart model.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,39 +149,5 @@ impl ChartIngest for BmsIngest {
                 .map(|w| format!("{w:?}"))
                 .collect(),
         })
-    }
-}
-
-/// The chart transformation extension point: changes the resolved chart
-/// before evaluation (later RANDOM or MIRROR options). Any randomness comes
-/// from `seed`, which is recorded. A note moved in time moves its display
-/// positions with it, and its anchors name timeline rows at its new time
-/// and positions: a transform that moves notes builds the timeline rows
-/// they need, since rows are never reconstructed from the result. The
-/// session validates the output ([`Chart::validate`] and
-/// [`Chart::validate_presentation_links`]) and refuses a chart that breaks
-/// an invariant; play then admits it only if it can be presented at its
-/// speed ([`Chart::validate_presentation`]).
-///
-/// Called on a load's worker thread, as ingestion is, so a transform is
-/// `Sync`.
-pub trait ChartTransform: Sync {
-    /// Which transform this is.
-    fn id(&self) -> TransformId;
-    /// The transformed chart.
-    fn apply(&self, chart: Chart, seed: u64) -> Chart;
-}
-
-/// Returns the chart unchanged.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Passthrough;
-
-impl ChartTransform for Passthrough {
-    fn id(&self) -> TransformId {
-        replay::PASSTHROUGH
-    }
-
-    fn apply(&self, chart: Chart, _seed: u64) -> Chart {
-        chart
     }
 }

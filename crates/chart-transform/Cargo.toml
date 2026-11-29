@@ -1,0 +1,17 @@
+[package]
+name = "chart-transform"
+version = "0.0.0"
+description = "Chart transforms applied before evaluation: the interface, its id, and the lane options."
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bms-model.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

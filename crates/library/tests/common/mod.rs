@@ -17,8 +17,8 @@ use library::{
     Contribution, Ingested, LN_MODE, Library, PlayId, ScanOptions, ScanReport, Score, Verified,
 };
 use replay::{
-    BuildProvenance, ChartRecord, DeviceKind, DeviceRecord, EndStatus, Incomplete, PASSTHROUGH,
-    PlayRecord, PlayType, PresetRecord, ReceiveMethod, SourceRecord, Status, Versions,
+    BuildProvenance, ChartRecord, DeviceKind, DeviceRecord, EndStatus, Incomplete, PlayRecord,
+    PlayType, PresetRecord, ReceiveMethod, SourceRecord, Status, TransformRecord, Versions,
 };
 
 pub const MS: i64 = 1_000;
@@ -232,7 +232,10 @@ pub fn record_of(text: &str, seed: u64, events: Vec<PhysicalInputEvent>) -> Play
         chart: ChartRecord {
             identity: chart.identity,
             random_seed: seed,
-            transform: PASSTHROUGH.record(),
+            transform: TransformRecord {
+                id: "passthrough".to_owned(),
+                version: 1,
+            },
         },
         preset: PresetRecord::of(&rules::tapestry()),
         session_policy: "default".to_owned(),
