@@ -3011,6 +3011,18 @@ impl Rig for PlayerRig<'_> {
     fn end_loading(&mut self) -> Result<(), ScreenError> {
         #[cfg(feature = "dev-tools")]
         crate::dev::loop_probe::mark("g:end_loading", 0);
+        // The decision screen ended where its held lifetime was revealed,
+        // read before the end drops the lifetime's origin: the render
+        // thread's armed reveal comes before the game thread's own stamp,
+        // and before the lifetime's first loading frame.
+        #[cfg(feature = "dev-tools")]
+        if let Some(at) = self
+            .render
+            .loading_ack()
+            .and_then(|(lifetime, _)| self.render.revealed_at(lifetime))
+        {
+            crate::dev::stage_at("decision_end", Some(at));
+        }
         #[cfg(test)]
         self.opening_gates.ending();
         let loading = self
@@ -3624,13 +3636,7 @@ impl Rig for PlayerRig<'_> {
         let ready_state_at = TimeUs(origin.0 - self.lead_in.0);
         self.ready_state_at = Some(ready_state_at);
         #[cfg(feature = "dev-tools")]
-        if let Some((lifetime, ack)) = self.render.loading_ack() {
-            // The decision screen ended where its held lifetime was
-            // revealed, whichever thread revealed it: the render thread's
-            // armed reveal comes before the game thread's own stamp.
-            if let Some(at) = self.render.revealed_at(lifetime) {
-                crate::dev::stage_at("decision_end", Some(at));
-            }
+        if let Some((_, ack)) = self.render.loading_ack() {
             let end = game::minimum_ends(ack, self.render.loading_loadend());
             crate::dev::stage_at("minimum_end", Some(end));
         }
