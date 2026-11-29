@@ -771,6 +771,7 @@ fn draw_skin(imported: &Imported, seed: &[u8]) -> Vec<usize> {
     }];
     let ctx = PlayContext {
         autoplay: false,
+        lane_option: 0,
         gauges: &gauges,
         attempt: Attempt::Full {
             lead_in: TimeUs(0),
@@ -1083,6 +1084,7 @@ fn gauge_probes(
         }];
         let ctx = PlayContext {
             autoplay: false,
+            lane_option: 0,
             gauges: &descs,
             attempt: Attempt::Full {
                 lead_in: TimeUs(0),
@@ -1172,6 +1174,7 @@ pub fn judged_rects(imported: &Imported, full: bool) -> Vec<[f32; 4]> {
     }];
     let ctx = PlayContext {
         autoplay: false,
+        lane_option: 0,
         gauges: &gauges,
         attempt: Attempt::Full {
             lead_in: TimeUs(0),
@@ -1449,6 +1452,7 @@ fn loading_probes(
             display_offset: TimeUs(0),
             fix_hispeed: 0,
             autoplay: false,
+            lane_option: 0,
             now: TimeUs(ms * 1_000),
             load: LoadState {
                 since: TimeUs(0),
@@ -1475,6 +1479,7 @@ fn loading_probes(
         display_offset: TimeUs(0),
         fix_hispeed: 0,
         autoplay: false,
+        lane_option: 0,
         now: TimeUs(6_000_000),
         load: LoadState {
             since: TimeUs(0),
@@ -1803,6 +1808,7 @@ fn choice_probes(
     }];
     let ctx = PlayContext {
         autoplay: false,
+        lane_option: 0,
         gauges: &descs,
         attempt: Attempt::Full {
             lead_in: TimeUs(0),
@@ -1926,6 +1932,7 @@ fn rate_and_kind_probes(
     for counted in [false, true] {
         let ctx = PlayContext {
             autoplay: false,
+            lane_option: 0,
             gauges: &descs,
             attempt: Attempt::Full {
                 lead_in: TimeUs(0),
@@ -2230,6 +2237,7 @@ fn readout_probes(
     for (finish, range) in finishes.into_iter().flat_map(|f| ranges.map(|r| (f, r))) {
         let ctx = PlayContext {
             autoplay: false,
+            lane_option: 0,
             gauges: &descs,
             attempt: Attempt::Full {
                 lead_in: TimeUs(0),
@@ -4155,6 +4163,7 @@ pub fn present(data: &[u8]) -> Option<usize> {
     }];
     let ctx = PlayContext {
         autoplay: false,
+        lane_option: 0,
         gauges: &gauges,
         attempt: Attempt::Full {
             lead_in: TimeUs(0),
