@@ -104,6 +104,13 @@ fn barrier_held(event: Event) -> Ended {
                     controls.command(game::Command::Quit);
                 }
                 if event == Event::DeadlineThenHold {
+                    // The step opens the ingress before it publishes the
+                    // loading state's meaning: the presses wait for the
+                    // step committed, under the watch's lock the step
+                    // holds throughout, so they come after the reveal.
+                    until("the step committed", || {
+                        controls.with_watched(|d| d.is_some_and(game::Decision::stepped))
+                    });
                     // The tap's hold over the scene the step published:
                     // both pressed after the reveal, the wake at the
                     // deadline posting what it decided.
