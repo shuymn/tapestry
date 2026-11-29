@@ -386,6 +386,29 @@ fn the_final_readiness_stamps_the_attempts_epoch() {
     });
 }
 
+/// A choice's loading lifetime, through to recording past READY, gives
+/// its skin the settings from its first loading frame (design.md
+/// "Rendering and Skins", loading state): that frame's update is the
+/// lifetime's first, carrying the adjustments' settings (LIFT and HIDDEN
+/// on), and the stored covers the frame gives the skin are theirs.
+#[test]
+fn the_first_loading_frame_reads_the_lifetimes_settings() {
+    let (_dir, mut loaded) = plain();
+    on_loading(&mut loaded, None, false, |rig, side, loaded| {
+        let ended = open_with(loaded, rig, side, || side.quit_the_play(1));
+        assert!(matches!(ended, Ok(Leave::Back)), "{ended:?}");
+        let seen = side.screens.loading_seen.lock().unwrap();
+        let (_, update, covers) = *seen.first().expect("a loading frame");
+        let settings = update
+            .expect("the first frame's update")
+            .expect("its settings");
+        let stored = settings.options.covers();
+        assert!(!stored.sudden.on && stored.lift.on && stored.hidden.on);
+        assert!(!covers.cover_enabled && covers.lift_enabled && covers.hidden_enabled);
+        assert_eq!(covers, render::cover_settings(&settings));
+    });
+}
+
 /// The play skin committed out of the loading state prepares the play's
 /// best and target, set before the preparation begun at load-ready, the
 /// preset and screen unchanged so that preparation is the one committed

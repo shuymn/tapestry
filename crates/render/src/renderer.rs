@@ -8531,26 +8531,39 @@ impl Renderer {
         self.draw(start, None, Projection::fixed(self.target()))
     }
 
+    /// Whether a loading frame drawn `on` has the load's lines over it
+    /// (design.md "Rendering and Skins", loading state): only the simple
+    /// skin's, the installed play skin with no declarative installation. A
+    /// declarative skin's frames, staged or installed, show the load
+    /// through the skin's own loading texts, numbers and `load.percent`,
+    /// with no engine text over them.
+    #[must_use]
+    pub const fn loading_lines(&self, on: LoadingOn) -> bool {
+        matches!(on, LoadingOn::Installed) && self.installed.is_none()
+    }
+
     /// Draws the play screen while a chart loads before READY, as
     /// [`frame`](Self::frame) draws: the skin's loading frame `f`
     /// ([`enter_loading`](Self::enter_loading), then
-    /// [`build_loading`](Self::build_loading)), then in a pass of its own
-    /// the text last prepared on `text`, the load's lines. Before
-    /// recording opens only: no play frame draws text this way.
+    /// [`build_loading`](Self::build_loading)), then, over the simple
+    /// skin's frame only ([`loading_lines`](Self::loading_lines)), the
+    /// text last prepared on `text`, the load's lines, in a pass of its
+    /// own; a declarative skin's frame draws no text pass, whatever `text`
+    /// is. Before recording opens only: no play frame draws text this way.
     ///
     /// # Errors
     ///
     /// The outer error as [`menu_frame`](Self::menu_frame): the device or
-    /// the surface failed. The inner one is the skin's refusal of the
-    /// loading frame: nothing of it, its lines included, is drawn or
-    /// submitted, the renderer stays usable, and no loading frame of that
-    /// lifetime is built again.
+    /// the surface failed, or `text` is another renderer's. The inner one
+    /// is the skin's refusal of the loading frame: nothing of it, its
+    /// lines included, is drawn or submitted, the renderer stays usable,
+    /// and no loading frame of that lifetime is built again.
     pub fn loading_frame(
         &mut self,
         f: &LoadingFrame<'_>,
-        text: &MenuText,
+        text: Option<&MenuText>,
     ) -> Result<Result<FrameTiming, BuildError>, RenderError> {
-        if text.owner() != self.id {
+        if text.is_some_and(|t| t.owner() != self.id) {
             return Err(RenderError::OtherRenderersText);
         }
         let start = Instant::now();
@@ -8558,15 +8571,16 @@ impl Renderer {
         if let Err(e) = self.build_loading(f) {
             return Ok(Err(e));
         }
+        let text = text.filter(|_| self.loading_lines(LoadingOn::Installed));
         let projection = self.staging.projection();
-        self.draw(start, Some(text), projection).map(Ok)
+        self.draw(start, text, projection).map(Ok)
     }
 
     /// [`loading_frame`](Self::loading_frame) of the installation `on`
     /// names: for a staging, its skin's loading frame built into its own
     /// staging (or the installed one, for the installed bundle restaged)
     /// against its chart images' key, and drawn from its resources, before
-    /// its commit. Allocates nothing.
+    /// its commit, with no text pass. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -8577,12 +8591,12 @@ impl Renderer {
         &mut self,
         on: LoadingOn,
         f: &LoadingFrame<'_>,
-        text: &MenuText,
+        text: Option<&MenuText>,
     ) -> Result<Result<FrameTiming, BuildError>, RenderError> {
         let LoadingOn::Staged(_) = on else {
             return self.loading_frame(f, text);
         };
-        if text.owner() != self.id {
+        if text.is_some_and(|t| t.owner() != self.id) {
             return Err(RenderError::OtherRenderersText);
         }
         let start = Instant::now();
@@ -8593,7 +8607,7 @@ impl Renderer {
             Some(PendingRes::Own(r)) => (r.staging.projection(), Draw::Pending),
             _ => (self.staging.projection(), Draw::Play),
         };
-        self.draw_on(start, &[text], projection, draw).map(Ok)
+        self.draw_on(start, &[], projection, draw).map(Ok)
     }
 
     /// The app's share of a loading frame of the installation `on` names

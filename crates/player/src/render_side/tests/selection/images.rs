@@ -343,7 +343,7 @@ fn a_slot_written_before_a_play_draws_after_it() {
     assert_eq!(write(&r.link, g, 0, &set), Ok(()));
     r.link.leave_selection();
     r.link
-        .begin_loading(&crate::render_side::tests::chosen("A"), None);
+        .begin_loading(&crate::render_side::tests::chosen("A"), None, None);
     assert_eq!(
         write(&r.link, g, 1, &set),
         Err(render::PoolWriteError::Stale)

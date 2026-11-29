@@ -479,7 +479,7 @@ fn staged_loading_lines_move_with_the_commit() {
     let on = render::LoadingOn::Staged(staged);
     let staged_frame = |r: &mut Renderer| {
         let f = common::loading_frame(1, TimeUs(0), TimeUs(0));
-        let t = r.loading_frame_on(on, &f, &menu).unwrap().unwrap();
+        let t = r.loading_frame_on(on, &f, Some(&menu)).unwrap().unwrap();
         assert!(t.presented());
         read_back(r)
     };
@@ -528,7 +528,10 @@ fn a_reused_specialization_draws_with_no_upload() {
     assert_eq!(r.loading_text_key_on(on), r.loading_text_key());
     let lifetime_2 = common::loading_frame(2, TimeUs(0), TimeUs(0));
     let staged = |r: &mut Renderer| {
-        let t = r.loading_frame_on(on, &lifetime_2, &menu).unwrap().unwrap();
+        let t = r
+            .loading_frame_on(on, &lifetime_2, Some(&menu))
+            .unwrap()
+            .unwrap();
         assert!(t.presented());
         read_back(r)
     };

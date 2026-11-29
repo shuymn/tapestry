@@ -38,14 +38,14 @@ fn glyphs(s: &Shot) -> [[u8; 3]; 4] {
 #[test]
 fn a_stalled_load_draws_only_its_own_bitmap_text() {
     let (link, rec, _dir) = imported_recording();
-    link.begin_loading(&chosen_by("A", Some("D")), None);
+    link.begin_loading(&chosen_by("A", Some("D")), None, None);
     link.loading()
         .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
     let a = [colour('A'), colour('D'), BLACK, colour('A')];
     let a_end = rec.until(0, |s| s.glyphs == Some(a));
     link.end_loading().unwrap();
 
-    link.begin_loading(&chosen("B"), None);
+    link.begin_loading(&chosen("B"), None, None);
     let sink = link.loading();
     sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("B")));
     let four = Stage::Sounds { done: 4, files: 9 };
@@ -95,7 +95,7 @@ fn changed_fields_and_a_cancelled_load_draw_only_current_bitmap_text() {
     let (_other_dir, other) =
         crate::render_json::bundle(&crate::render_common::offscreen(1_920, 1_080));
     let [a, b, c, d, e] = ['A', 'B', 'C', 'D', 'E'].map(colour);
-    link.begin_loading(&chosen_by("A", Some("D")), None);
+    link.begin_loading(&chosen_by("A", Some("D")), None, None);
     let sink = link.loading();
     sink.report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
     let shown = rec.until(0, |s| s.glyphs == Some([a, d, BLACK, a]));
@@ -122,7 +122,7 @@ fn changed_fields_and_a_cancelled_load_draw_only_current_bitmap_text() {
     });
     // Cancelled; chart C, with no artist, chosen at once.
     link.clear_loading();
-    link.begin_loading(&chosen("C"), None);
+    link.begin_loading(&chosen("C"), None, None);
     link.loading()
         .report(LoadInput::Stage(Stage::Chart), Some(one_line("C")));
     let next = rec.until(moved, |s| s.glyphs.is_some_and(|g| g[0] == c));

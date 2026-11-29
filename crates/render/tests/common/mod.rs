@@ -308,7 +308,7 @@ pub fn read_back(r: &Renderer) -> Vec<u8> {
 /// Draws loading frame `f` with `text` and reads it back.
 #[track_caller]
 pub fn loading(r: &mut Renderer, text: &MenuText, f: &LoadingFrame<'_>) -> Vec<u8> {
-    let timing = r.loading_frame(f, text).unwrap().unwrap();
+    let timing = r.loading_frame(f, Some(text)).unwrap().unwrap();
     assert!(timing.presented());
     read_back(r)
 }

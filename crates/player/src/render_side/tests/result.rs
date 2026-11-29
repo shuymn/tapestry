@@ -2802,7 +2802,7 @@ fn arm_retry(p: &mut crate::play::PlayerRig<'_>, length: i64) -> TimeUs {
     assert!(matches!(p.begin_outro(at, None), game::Outro::Begun(_)));
     p.accept_leaving(game::MenuCommand::Retry);
     let end = TimeUs(at.0 + length);
-    p.render.begin_loading_held(&super::chosen("T"), None);
+    p.render.begin_loading_held(&super::chosen("T"), None, None);
     p.render.loading().show(super::one_line("loading"));
     p.render.arm_reveal(end, p.now());
     end

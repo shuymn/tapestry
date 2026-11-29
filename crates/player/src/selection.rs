@@ -2545,6 +2545,17 @@ pub(crate) fn loading_text(
     }
 }
 
+/// The settings a loading lifetime's first update carries (design.md
+/// "Rendering and Skins", loading state): the latest state of the
+/// adjustments `adjust`, with the stored covers and their switches, the
+/// adjustment mode, the display offset and the hi-speed fix; `None`
+/// without adjustments.
+fn loading_settings(
+    adjust: Option<&game::AdjustDriver>,
+) -> Option<game::adjustment::PresentationSnapshot> {
+    adjust.map(game::AdjustDriver::snapshot)
+}
+
 /// The chart chosen, `chart`, with the difficulty its library entry
 /// stores, when it is the listed one ([`Selection::chosen_difficulty`]).
 fn chosen_difficulty(sel: &Selection, chart: &std::path::Path) -> Option<(std::path::PathBuf, u8)> {
@@ -3696,7 +3707,8 @@ impl PlayerRig<'_> {
             .screen
             .bests_preset()
             .and_then(|p| crate::play::loading_gauge(p, self.gauge));
-        self.render.begin_loading_held(&page, gauge);
+        self.render
+            .begin_loading_held(&page, gauge, loading_settings(self.adjust.as_ref()));
         self.controls
             .set_reveal_withdraw(self.render.reveal_withdrawer());
         if self.controls.quitting() {
@@ -4249,7 +4261,8 @@ impl AppRig for PlayerRig<'_> {
             .screen
             .bests_preset()
             .and_then(|p| crate::play::loading_gauge(p, self.gauge));
-        self.render.begin_loading(&page, gauge);
+        self.render
+            .begin_loading(&page, gauge, loading_settings(self.adjust.as_ref()));
         show_stage(&self.render, Some(&page), Stage::Chart);
         sel.loading = Some(page);
     }
@@ -4421,7 +4434,8 @@ impl AppRig for PlayerRig<'_> {
                 .screen
                 .bests_preset()
                 .and_then(|p| crate::play::loading_gauge(p, self.gauge));
-            self.render.begin_loading_held(&page, gauge);
+            self.render
+                .begin_loading_held(&page, gauge, loading_settings(self.adjust.as_ref()));
             // A close withdraws an armed reveal whether or not this thread
             // looks again before the shutdown's waits: installed first, then
             // the quit latch read before the arm, so a close either finds

@@ -18,7 +18,7 @@ use crate::render_side::{Answered, AttemptSkin, CutoffPhase, Extent, PendingAtte
 fn held() -> (Arc<Chart>, Installers, RenderLink, u64) {
     let (chart, screens, link) = pending_link();
     screens.texts.lock().unwrap().reserve(64);
-    link.begin_loading_held(&chosen("T"), None);
+    link.begin_loading_held(&chosen("T"), None, None);
     link.loading().show(one_line("loading"));
     let lifetime = link.loading_lifetime();
     link.show_decision(one_line("page"), None);

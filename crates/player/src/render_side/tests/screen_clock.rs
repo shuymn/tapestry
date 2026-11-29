@@ -68,7 +68,7 @@ impl Rig {
 
     /// A loading lifetime begins: its origin on the clock.
     fn begin(&self) -> TimeUs {
-        self.link.begin_loading(&chosen("T"), None);
+        self.link.begin_loading(&chosen("T"), None, None);
         self.origin()
     }
 
@@ -292,7 +292,7 @@ fn a_device_recovery_while_paused_keeps_the_pending_origin() {
 #[test]
 fn a_held_lifetime_s_screen_starts_at_its_reveal() {
     let rig = Rig::new(Some(LOADEND));
-    rig.link.begin_loading_held(&chosen("T"), None);
+    rig.link.begin_loading_held(&chosen("T"), None, None);
     let t = rig.origin();
     rig.play_state(1);
     gap();

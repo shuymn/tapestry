@@ -124,6 +124,68 @@ fn the_simple_skins_loading_frame_is_unchanged() {
     assert_eq!(px(80, 500), BLACK);
 }
 
+/// A white square of menu text at (1 300, 300), standing for the load's
+/// lines, prepared on `r`.
+fn square_lines(r: &Renderer) -> MenuText {
+    let mut fonts = render::text::Fonts::runtime().unwrap();
+    let square = render::text::TextBlock::new(
+        &mut fonts,
+        "■",
+        render::text::TextStyle {
+            left: 1_300.0,
+            top: 300.0,
+            size: 200.0,
+            color: [255, 255, 255, 255],
+        },
+    );
+    let mut text = MenuText::new(r);
+    text.prepare(r, &mut fonts, &[&square]).unwrap();
+    text
+}
+
+/// How many pixels of the square's area are white: the lines drawn.
+fn lines_lit(pixels: &[u8]) -> usize {
+    (250..650)
+        .flat_map(|y| (1_250..1_650).map(move |x| (x, y)))
+        .filter(|&p| common::rgb_at(pixels, 1_920, p).iter().all(|&c| c > 200))
+        .count()
+}
+
+/// The load's lines draw only over the simple skin's loading frame
+/// (design.md "Rendering and Skins", loading state): a declarative skin's
+/// frame, installed or staged before its commit, has no text pass, even
+/// when the caller hands the lines.
+#[test]
+fn the_loads_lines_draw_only_over_the_simple_skin() {
+    let chart = chart();
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = offscreen(1_920, 1_080);
+    let text = square_lines(&r);
+    assert!(r.loading_lines(LoadingOn::Installed));
+    let simple = loading(&mut r, &text, &frame_at(1, 0));
+    assert!(lines_lit(&simple) > 1_000, "the simple skin's lines");
+
+    let (a, _) = bundle(&r, dir.path(), &loader());
+    install(&mut r, &a, 1);
+    assert!(!r.loading_lines(LoadingOn::Installed));
+    let installed = loading(&mut r, &text, &frame_at(1, 16));
+    assert_eq!(at(&installed, BACKGROUND), RED, "the skin drew");
+    assert_eq!(lines_lit(&installed), 0, "no lines over the installed skin");
+
+    let (b, _) = bundle(&r, dir.path(), &loader());
+    let token = stage(&mut r, &b, &chart, 2).unwrap();
+    let on = LoadingOn::Staged(token);
+    assert!(!r.loading_lines(on));
+    let t = r
+        .loading_frame_on(on, &frame_at(1, 32), Some(&text))
+        .unwrap()
+        .unwrap();
+    assert!(t.presented());
+    let staged = read_back(&r);
+    assert_eq!(at(&staged, BACKGROUND), RED, "the staging drew");
+    assert_eq!(lines_lit(&staged), 0, "no lines over the staged skin");
+}
+
 /// A loading skin that pushes a green quad over the left half, then
 /// refuses while `refuse` is set, counting its builds.
 struct Refusing {
@@ -183,13 +245,13 @@ fn a_refused_loading_frame_submits_nothing() {
     r.menu_frame(|_| {}, &text).unwrap();
     assert_eq!(common::rgb_at(&read_back(&r), 1_920, (480, 540)), BLACK);
     refuse.store(true, Ordering::SeqCst);
-    let refused = r.loading_frame(&frame_at(1, 16), &text).unwrap();
+    let refused = r.loading_frame(&frame_at(1, 16), Some(&text)).unwrap();
     assert_eq!(refused, Err(BuildError::InvalidReadouts));
     assert_eq!(r.loading_refused(1), Some(BuildError::InvalidReadouts));
     assert_eq!(common::rgb_at(&read_back(&r), 1_920, (480, 540)), BLACK);
     assert_eq!(builds.load(Ordering::SeqCst), 2);
     refuse.store(false, Ordering::SeqCst);
-    let again = r.loading_frame(&frame_at(1, 32), &text).unwrap();
+    let again = r.loading_frame(&frame_at(1, 32), Some(&text)).unwrap();
     assert_eq!(again, Err(BuildError::InvalidReadouts));
     assert_eq!(builds.load(Ordering::SeqCst), 2, "not built again");
     let p = loading(&mut r, &text, &frame_at(2, 48));
@@ -216,7 +278,7 @@ fn a_new_lifetime_draws_after_a_refused_one() {
     bad.covers.cover_enabled = true;
     bad.covers.cover = 100;
     assert_eq!(
-        r.loading_frame(&bad, &text).unwrap(),
+        r.loading_frame(&bad, Some(&text)).unwrap(),
         Err(BuildError::InvalidReadouts)
     );
     let presentation = r.installation(ScreenKind::Play).unwrap().loading().clone();
@@ -224,7 +286,7 @@ fn a_new_lifetime_draws_after_a_refused_one() {
     let token = stage(&mut r, &a, &chart, 2).unwrap();
     r.commit(token).unwrap();
     assert_eq!(
-        r.loading_frame(&frame_at(1, 16), &text).unwrap(),
+        r.loading_frame(&frame_at(1, 16), Some(&text)).unwrap(),
         Err(BuildError::InvalidReadouts),
         "the same lifetime and installation stay refused"
     );
@@ -538,13 +600,19 @@ fn loading_frames_follow_resize_and_minimize() {
     let (a, _) = bundle(&r, dir.path(), &loader());
     install(&mut r, &a, 1);
     r.resize(960, 540);
-    let timing = r.loading_frame(&frame_at(1, 0), &text).unwrap().unwrap();
+    let timing = r
+        .loading_frame(&frame_at(1, 0), Some(&text))
+        .unwrap()
+        .unwrap();
     assert!(timing.presented());
     let p = read_back(&r);
     assert_eq!(common::rgb_at(&p, 960, (25, 475)), RED);
     assert_eq!(common::rgb_at(&p, 960, (25, 425)), BLACK);
     r.resize(0, 0);
-    let timing = r.loading_frame(&frame_at(1, 16), &text).unwrap().unwrap();
+    let timing = r
+        .loading_frame(&frame_at(1, 16), Some(&text))
+        .unwrap()
+        .unwrap();
     assert_eq!(timing.outcome, render::FrameOutcome::Invisible, "minimized");
     assert!(timing.sprites > 0, "built while minimized");
     r.resize(1_920, 1_080);
@@ -577,7 +645,7 @@ fn a_staged_loading_frame_follows_a_resize() {
     let on = LoadingOn::Staged(token);
     let p = {
         let t = r
-            .loading_frame_on(on, &frame_at(1, 0), &text)
+            .loading_frame_on(on, &frame_at(1, 0), Some(&text))
             .unwrap()
             .unwrap();
         assert!(t.presented());
@@ -590,7 +658,7 @@ fn a_staged_loading_frame_follows_a_resize() {
     );
     r.resize(960, 720);
     let t = r
-        .loading_frame_on(on, &frame_at(1, 16), &text)
+        .loading_frame_on(on, &frame_at(1, 16), Some(&text))
         .unwrap()
         .unwrap();
     assert!(t.presented());
@@ -600,7 +668,7 @@ fn a_staged_loading_frame_follows_a_resize() {
     // A token no longer staged draws nothing.
     r.discard();
     assert!(matches!(
-        r.loading_frame_on(on, &frame_at(1, 32), &text),
+        r.loading_frame_on(on, &frame_at(1, 32), Some(&text)),
         Err(RenderError::NotStaged)
     ));
 }
@@ -1103,7 +1171,7 @@ fn loading_frames_draw_the_movies_on_either_installation() {
     let (b, _) = bundle(&r, dir.path(), &look);
     let token = stage(&mut r, &b, &chart, 2).unwrap();
     let t = r
-        .loading_frame_on(LoadingOn::Staged(token), &frame_at(3, 0), &text)
+        .loading_frame_on(LoadingOn::Staged(token), &frame_at(3, 0), Some(&text))
         .unwrap()
         .unwrap();
     assert!(t.presented());
@@ -1146,7 +1214,7 @@ fn the_staged_text_follows_the_staging_s_adoption() {
     let token = r.staged().expect("the adopted staging");
     assert_eq!(token.request, 3);
     let t = r
-        .loading_frame_on(LoadingOn::Staged(token), &frame_at(1, 0), &text)
+        .loading_frame_on(LoadingOn::Staged(token), &frame_at(1, 0), Some(&text))
         .unwrap()
         .unwrap();
     assert!(t.presented());
