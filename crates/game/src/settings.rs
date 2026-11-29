@@ -383,9 +383,13 @@ pub const PREV_PRESET_KEY: u32 = 0x57;
 /// keep key too, on its own screen.
 pub const NEXT_PRESET_KEY: u32 = crate::keys::KEEP_KEY;
 
+/// The top-row `2`: steps the select screen's order (design.md "Play
+/// Lifecycle", Selection, other keys).
+pub const ORDER_KEY: u32 = 0x03;
+
 /// What the game reserves keyboard key `code` (a scan code) for, if
-/// anything: the settings keys, the overlay key, the preset keys and the
-/// key config's keep key are never bound.
+/// anything: the settings keys, the overlay key, the preset keys, the
+/// order key and the key config's keep key are never bound.
 #[must_use]
 pub fn reserved_key(code: u32) -> Option<&'static str> {
     if code == NEXT_PRESET_KEY {
@@ -396,6 +400,9 @@ pub fn reserved_key(code: u32) -> Option<&'static str> {
     }
     if code == OVERLAY_KEY {
         return Some("the measurement overlay");
+    }
+    if code == ORDER_KEY {
+        return Some("the select screen's order");
     }
     if SPEED_KEYS.contains(&code) {
         return Some("hi-speed");

@@ -212,6 +212,7 @@ fn the_panel_runs_volume_targets_hit_exact_quarters() {
         covers_on: [false; 3],
         play_to_end: false,
         assignment: None,
+        bga: Default::default(),
     };
     fx.skin
         .update_selection_settings(&mut fx.sel, &settings)

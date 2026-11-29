@@ -752,8 +752,8 @@ impl Delivered {
     }
 }
 
-/// `device.toml` and `player.toml` as the settings keys and the select
-/// screen's preset leave them.
+/// `device.toml` and `player.toml` as the settings keys, the select
+/// screen's preset and its option panels leave them.
 #[derive(Debug)]
 pub struct SettingsFiles {
     root: DataRoot,
@@ -767,6 +767,45 @@ pub struct SettingsFiles {
     /// The play adjustments' settings as the reducer last left them,
     /// written with the rest; as loaded until set.
     options: Option<game::PlayOptions>,
+    /// The values the option panels edit beside the play options (the
+    /// displayed gauge, `on_failure`, `target` and `[bga]`), written with
+    /// the rest; as loaded until set.
+    choices: PanelChoices,
+}
+
+/// What `player.toml` holds of the option panels' items beside the play
+/// options (design.md "Input", option panels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelChoices {
+    /// `displayed_gauge`.
+    pub gauge: usize,
+    /// `on_failure`.
+    pub on_failure: game::FailureAction,
+    /// `target`.
+    pub target: game::ScoreTarget,
+    /// `[bga]`.
+    pub bga: game::BgaSettings,
+}
+
+impl PanelChoices {
+    /// The choices `player` holds.
+    #[must_use]
+    pub const fn of(player: &game::PlayerSettings) -> Self {
+        Self {
+            gauge: player.displayed_gauge,
+            on_failure: player.on_failure,
+            target: player.target,
+            bga: player.bga,
+        }
+    }
+
+    /// Stores them into `player`.
+    pub const fn apply_to(self, player: &mut game::PlayerSettings) {
+        player.displayed_gauge = self.gauge;
+        player.on_failure = self.on_failure;
+        player.target = self.target;
+        player.bga = self.bga;
+    }
 }
 
 impl SettingsFiles {
@@ -775,6 +814,7 @@ impl SettingsFiles {
         Self {
             root,
             preset: loaded.player.preset.clone(),
+            choices: PanelChoices::of(&loaded.player),
             written: loaded,
             player_error: None,
             options: None,
@@ -800,16 +840,27 @@ impl SettingsFiles {
         &self.root
     }
 
-    /// The failure handling `player.toml` holds, read at startup and
-    /// written back as read.
+    /// The failure handling `player.toml` is to hold.
     pub const fn on_failure(&self) -> game::FailureAction {
-        self.written.player.on_failure
+        self.choices.on_failure
     }
 
-    /// The target setting `player.toml` holds, read at startup and written
-    /// back as read.
+    /// The target setting `player.toml` is to hold.
     pub const fn target(&self) -> game::ScoreTarget {
-        self.written.player.target
+        self.choices.target
+    }
+
+    /// The option panels' items beside the play options that
+    /// `player.toml` is to hold.
+    pub const fn choices(&self) -> PanelChoices {
+        self.choices
+    }
+
+    /// The option panels' items beside the play options `player.toml` is
+    /// to hold from now on, written at the next write (design.md
+    /// "Settings Files").
+    pub const fn set_choices(&mut self, choices: PanelChoices) {
+        self.choices = choices;
     }
 
     /// The play preset `player.toml` is to hold.
@@ -858,6 +909,7 @@ impl SettingsFiles {
         if let Some(options) = &self.options {
             next.player.set_options(options);
         }
+        self.choices.apply_to(&mut next.player);
         let mut wrote = Vec::new();
         if next.device != self.written.device {
             let path = self.root.device_settings();
@@ -1324,6 +1376,59 @@ mod tests {
             game::Settings::load(&root).unwrap().player.on_failure,
             game::FailureAction::PlayToEnd
         );
+    }
+
+    /// Every value the option panels edit round-trips through
+    /// `player.toml` (design.md "Input", option panels): set in the files,
+    /// written at the next write, and read back by the same validation as
+    /// at startup, each the value set; an unchanged set writes nothing.
+    #[test]
+    fn the_panels_values_round_trip_through_player_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = game::DataRoot::new(dir.path().to_owned());
+        let loaded = game::Settings {
+            device: game::DeviceSettings::default(),
+            player: game::PlayerSettings::default(),
+        };
+        let mut files = SettingsFiles::new(root.clone(), loaded.clone());
+        let t = Tuning::of(&loaded);
+        let mut options = files.play_options().unwrap();
+        let mut h = options.hispeed();
+        h.mode = game::SpeedMode::Classic;
+        h.reference = game::HiSpeedReference::Minimum;
+        h.green_target = 1234;
+        options.set_hispeed(h).unwrap();
+        let mut c = options.covers();
+        c.sudden = game::Cover {
+            amount: 120,
+            on: true,
+        };
+        c.lift = game::Cover {
+            amount: 40,
+            on: false,
+        };
+        c.hidden = game::Cover {
+            amount: 990,
+            on: true,
+        };
+        options.set_covers(c).unwrap();
+        let choices = super::PanelChoices {
+            gauge: 2,
+            on_failure: game::FailureAction::PlayToEnd,
+            target: game::ScoreTarget::AaPlus,
+            bga: game::BgaSettings {
+                mode: game::BgaMode::Off,
+                expand: game::BgaExpand::Full,
+            },
+        };
+        files.set_options(options);
+        files.set_choices(choices);
+        assert_eq!(files.choices(), choices);
+        assert_eq!(files.write(t, 2), ["player.toml"]);
+        let read = game::Settings::load(&root).unwrap().player;
+        assert_eq!(read.options().unwrap(), options);
+        assert_eq!(super::PanelChoices::of(&read), choices);
+        assert!(files.write(t, 2).is_empty(), "nothing changed");
     }
 
     /// Only a changed file is written, and one that cannot be written is

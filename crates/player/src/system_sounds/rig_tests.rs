@@ -1262,7 +1262,7 @@ fn a_look_requests_its_cues() {
             MenuKey::Down,
             MenuKey::Down,
             MenuKey::Down,
-            MenuKey::Right,
+            MenuKey::Order,
             MenuKey::NextPreset,
         ] {
             press(rig, key);

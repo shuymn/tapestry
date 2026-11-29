@@ -1,0 +1,509 @@
+//! The select screen's option panels (design.md "Input", **Option
+//! panels**): which item each control of an open panel edits, and the
+//! step it takes. The table is tapestry's own and the same with every
+//! selection skin and with the built-in page; a skin only draws the
+//! values. Every value is an integer or a choice, so the reducer is exact
+//! on every platform.
+
+use crate::bests::ScoreTarget;
+use crate::hispeed::{CoverKind, GREEN_TARGETS, HiSpeedReference, PlayOptions, SpeedMode};
+use crate::policy::FailureAction;
+use crate::settings::{BgaExpand, BgaMode, BgaSettings};
+
+/// A control of an open panel: a lane key's fresh press, or one line of
+/// the scratch (the keyboard's Up and Down act as its up and down steps).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelControl {
+    /// Lane key 1 to 7: the white keys are odd, the black keys even.
+    Key(u8),
+    /// The scratch's down step: toward the next value.
+    Down,
+    /// The scratch's up step: toward the previous value.
+    Up,
+}
+
+/// Toward the next value of an item, or the previous.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Next,
+    Prev,
+}
+
+/// What a control of an open panel does ([`edit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelEdit {
+    /// `lane_option` ("Lane Options"), which does not exist yet: the
+    /// step changes nothing until it does.
+    LaneOption(Step),
+    /// The displayed gauge, around the chosen preset's gauges.
+    Gauge(Step),
+    /// `[hispeed] mode`: Floating ↔ Classic.
+    SpeedMode,
+    /// `[hispeed] reference`: the next of start, max, main, min.
+    Reference,
+    /// The list's order: the next, as the order key does. The select
+    /// screen's own, not a stored setting.
+    Order,
+    /// `target`, clamped at `"a-"` and `"next"`.
+    Target(Step),
+    /// A cover's switch, its amount kept.
+    CoverOn(CoverKind),
+    /// The panel's cover target, around SUDDEN+, LIFT, HIDDEN+.
+    CoverTarget(Step),
+    /// The targeted cover's amount: +10 ‰ for [`Step::Next`], −10 ‰ for
+    /// [`Step::Prev`], clamped to 0 and 1000.
+    CoverAmount(Step),
+    /// `[hispeed] green_target`: +10 for [`Step::Next`], −10 for
+    /// [`Step::Prev`], clamped to 1 and 6000.
+    GreenTarget(Step),
+    /// `[bga] mode`, around on, autoplay, off.
+    BgaMode(Step),
+    /// `[bga] expand`, around full, keep-aspect, off.
+    BgaExpand(Step),
+    /// `on_failure`: close ↔ play-to-end.
+    OnFailure,
+}
+
+/// The panels: 0 is START's, 1 SELECT's, 2 both held.
+pub const PANELS: usize = 3;
+
+/// What `control` does under `panel` (0 to 2), or `None` where the table
+/// leaves it empty (design.md "Input", Option panels).
+#[must_use]
+pub const fn edit(panel: usize, control: PanelControl) -> Option<PanelEdit> {
+    use PanelControl::{Down, Key, Up};
+    use PanelEdit as E;
+    use Step::{Next, Prev};
+    Some(match (panel, control) {
+        (0, Key(1)) => E::LaneOption(Next),
+        (0, Key(2)) => E::LaneOption(Prev),
+        (0, Key(3)) => E::Gauge(Next),
+        (0, Key(4)) => E::Gauge(Prev),
+        (0, Key(5)) => E::SpeedMode,
+        (0, Key(6)) => E::Reference,
+        (0, Key(7)) => E::Order,
+        (0, Down) => E::Target(Next),
+        (0, Up) => E::Target(Prev),
+        (1, Key(1)) => E::CoverOn(CoverKind::Sudden),
+        (1, Key(3)) => E::CoverOn(CoverKind::Lift),
+        (1, Key(5)) => E::CoverOn(CoverKind::Hidden),
+        (1, Key(2)) => E::CoverTarget(Prev),
+        (1, Key(4)) => E::CoverTarget(Next),
+        (1, Down) => E::CoverAmount(Next),
+        (1, Up) => E::CoverAmount(Prev),
+        (1, Key(6)) => E::GreenTarget(Prev),
+        (1, Key(7)) => E::GreenTarget(Next),
+        (2, Key(1)) => E::BgaMode(Next),
+        (2, Key(2)) => E::BgaMode(Prev),
+        (2, Key(3)) => E::BgaExpand(Next),
+        (2, Key(4)) => E::BgaExpand(Prev),
+        (2, Key(5)) => E::OnFailure,
+        _ => return None,
+    })
+}
+
+/// The values the panels edit, as the select screen holds them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelValues {
+    /// `[hispeed]` and `[covers]`, through their validated store.
+    pub options: PlayOptions,
+    /// The displayed gauge, by its index in a preset.
+    pub gauge: usize,
+    /// How many gauges the chosen preset has; none without one.
+    pub gauges: usize,
+    /// `target`.
+    pub target: ScoreTarget,
+    /// `on_failure`.
+    pub on_failure: FailureAction,
+    /// `[bga]`.
+    pub bga: BgaSettings,
+    /// The panel's cover target: SUDDEN+ at each entry into selection.
+    pub cover: CoverKind,
+}
+
+/// `items` stepped once from `at` toward `step`, wrapping at both ends.
+fn wrap<T: Copy + PartialEq>(items: &[T], at: T, step: Step) -> T {
+    let n = items.len();
+    let i = items.iter().position(|&v| v == at).unwrap_or(0);
+    let j = match step {
+        Step::Next => (i + 1) % n,
+        Step::Prev => (i + n - 1) % n,
+    };
+    items.get(j).copied().unwrap_or(at)
+}
+
+impl PanelValues {
+    /// Applies `edit`; whether a value changed. A step at a clamped end, a
+    /// value the store refuses, and an item that does not exist yet
+    /// change nothing. [`PanelEdit::Order`] is the select screen's and
+    /// changes nothing here.
+    pub fn apply(&mut self, edit: PanelEdit) -> bool {
+        let before = *self;
+        match edit {
+            PanelEdit::LaneOption(_) | PanelEdit::Order => {}
+            PanelEdit::Gauge(step) => {
+                if self.gauges > 0 {
+                    // An index the preset does not have shows its first.
+                    let at = if self.gauge < self.gauges {
+                        self.gauge
+                    } else {
+                        0
+                    };
+                    self.gauge = match step {
+                        Step::Next => (at + 1) % self.gauges,
+                        Step::Prev => (at + self.gauges - 1) % self.gauges,
+                    };
+                }
+            }
+            PanelEdit::SpeedMode => self.hispeed(|h| {
+                h.mode = match h.mode {
+                    SpeedMode::Floating => SpeedMode::Classic,
+                    SpeedMode::Classic => SpeedMode::Floating,
+                };
+            }),
+            PanelEdit::Reference => self.hispeed(|h| {
+                h.reference = wrap(
+                    &[
+                        HiSpeedReference::Start,
+                        HiSpeedReference::Maximum,
+                        HiSpeedReference::Main,
+                        HiSpeedReference::Minimum,
+                    ],
+                    h.reference,
+                    Step::Next,
+                );
+            }),
+            PanelEdit::Target(step) => {
+                let all = ScoreTarget::ALL;
+                if let Some(i) = all.iter().position(|&t| t == self.target) {
+                    let j = match step {
+                        Step::Next => i + 1,
+                        Step::Prev => i.wrapping_sub(1),
+                    };
+                    if let Some(&t) = all.get(j) {
+                        self.target = t;
+                    }
+                }
+            }
+            PanelEdit::CoverOn(kind) => self.covers(|c| {
+                let cover = c.get_mut(kind);
+                cover.on = !cover.on;
+            }),
+            PanelEdit::CoverTarget(step) => {
+                self.cover = wrap(
+                    &[CoverKind::Sudden, CoverKind::Lift, CoverKind::Hidden],
+                    self.cover,
+                    step,
+                );
+            }
+            PanelEdit::CoverAmount(step) => {
+                let kind = self.cover;
+                self.covers(|c| {
+                    let cover = c.get_mut(kind);
+                    cover.amount = match step {
+                        Step::Next => cover.amount.saturating_add(10).min(1000),
+                        Step::Prev => cover.amount.saturating_sub(10),
+                    };
+                });
+            }
+            PanelEdit::GreenTarget(step) => self.hispeed(|h| {
+                let (min, max) = GREEN_TARGETS;
+                h.green_target = match step {
+                    Step::Next => h.green_target.saturating_add(10).min(max),
+                    Step::Prev => h.green_target.saturating_sub(10).max(min),
+                };
+            }),
+            PanelEdit::BgaMode(step) => {
+                self.bga.mode = wrap(
+                    &[BgaMode::On, BgaMode::Autoplay, BgaMode::Off],
+                    self.bga.mode,
+                    step,
+                );
+            }
+            PanelEdit::BgaExpand(step) => {
+                self.bga.expand = wrap(
+                    &[BgaExpand::Full, BgaExpand::KeepAspect, BgaExpand::Off],
+                    self.bga.expand,
+                    step,
+                );
+            }
+            PanelEdit::OnFailure => {
+                self.on_failure = match self.on_failure {
+                    FailureAction::Close => FailureAction::PlayToEnd,
+                    FailureAction::PlayToEnd => FailureAction::Close,
+                };
+            }
+        }
+        *self != before
+    }
+
+    /// `f` applied to the speed settings, through the store: a value it
+    /// refuses changes nothing.
+    fn hispeed(&mut self, f: impl FnOnce(&mut crate::hispeed::HiSpeedSettings)) {
+        let mut h = self.options.hispeed();
+        f(&mut h);
+        let _ = self.options.set_hispeed(h);
+    }
+
+    /// `f` applied to the covers, through the store.
+    fn covers(&mut self, f: impl FnOnce(&mut crate::hispeed::Covers)) {
+        let mut c = self.options.covers();
+        f(&mut c);
+        let _ = self.options.set_covers(c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PanelControl, PanelEdit, PanelValues, Step, edit};
+    use crate::bests::ScoreTarget;
+    use crate::hispeed::{CoverKind, HiSpeedReference, PlayOptions, SpeedMode};
+    use crate::policy::FailureAction;
+    use crate::settings::{BgaExpand, BgaMode, BgaSettings};
+
+    fn values() -> PanelValues {
+        PanelValues {
+            options: PlayOptions::default(),
+            gauge: 0,
+            gauges: 3,
+            target: ScoreTarget::Max,
+            on_failure: FailureAction::Close,
+            bga: BgaSettings::default(),
+            cover: CoverKind::Sudden,
+        }
+    }
+
+    /// Every cell of the three tables, and the empty ones.
+    #[test]
+    fn each_control_edits_its_tables_item() {
+        use PanelControl::{Down, Key, Up};
+        use PanelEdit as E;
+        use Step::{Next, Prev};
+        let table: [[Option<PanelEdit>; 9]; 3] = [
+            [
+                Some(E::LaneOption(Next)),
+                Some(E::LaneOption(Prev)),
+                Some(E::Gauge(Next)),
+                Some(E::Gauge(Prev)),
+                Some(E::SpeedMode),
+                Some(E::Reference),
+                Some(E::Order),
+                Some(E::Target(Next)),
+                Some(E::Target(Prev)),
+            ],
+            [
+                Some(E::CoverOn(CoverKind::Sudden)),
+                Some(E::CoverTarget(Prev)),
+                Some(E::CoverOn(CoverKind::Lift)),
+                Some(E::CoverTarget(Next)),
+                Some(E::CoverOn(CoverKind::Hidden)),
+                Some(E::GreenTarget(Prev)),
+                Some(E::GreenTarget(Next)),
+                Some(E::CoverAmount(Next)),
+                Some(E::CoverAmount(Prev)),
+            ],
+            [
+                Some(E::BgaMode(Next)),
+                Some(E::BgaMode(Prev)),
+                Some(E::BgaExpand(Next)),
+                Some(E::BgaExpand(Prev)),
+                Some(E::OnFailure),
+                None,
+                None,
+                None,
+                None,
+            ],
+        ];
+        let controls = [
+            Key(1),
+            Key(2),
+            Key(3),
+            Key(4),
+            Key(5),
+            Key(6),
+            Key(7),
+            Down,
+            Up,
+        ];
+        for (panel, row) in table.iter().enumerate() {
+            for (control, want) in controls.iter().zip(row) {
+                assert_eq!(edit(panel, *control), *want, "panel {panel} {control:?}");
+            }
+            // No key 0 or 8, and no fourth panel.
+            assert_eq!(edit(panel, Key(0)), None);
+            assert_eq!(edit(panel, Key(8)), None);
+        }
+        for control in controls {
+            assert_eq!(edit(3, control), None);
+        }
+    }
+
+    /// An empty cell, the lane option (not built yet) and the order change
+    /// no stored value.
+    #[test]
+    fn the_inert_edits_change_nothing() {
+        let mut v = values();
+        for e in [
+            PanelEdit::LaneOption(Step::Next),
+            PanelEdit::LaneOption(Step::Prev),
+            PanelEdit::Order,
+        ] {
+            assert!(!v.apply(e));
+            assert_eq!(v, values());
+        }
+    }
+
+    #[test]
+    fn the_gauge_wraps_around_the_presets_gauges() {
+        let mut v = values();
+        assert!(v.apply(PanelEdit::Gauge(Step::Prev)));
+        assert_eq!(v.gauge, 2, "wraps from the first to the last");
+        assert!(v.apply(PanelEdit::Gauge(Step::Next)));
+        assert_eq!(v.gauge, 0, "and back");
+        // An index the preset does not have steps from its first.
+        v.gauge = 7;
+        assert!(v.apply(PanelEdit::Gauge(Step::Next)));
+        assert_eq!(v.gauge, 1);
+        // Without a preset nothing steps.
+        v.gauges = 0;
+        assert!(!v.apply(PanelEdit::Gauge(Step::Next)));
+    }
+
+    #[test]
+    fn the_speed_mode_and_reference_cycle() {
+        let mut v = values();
+        assert!(v.apply(PanelEdit::SpeedMode));
+        assert_eq!(v.options.hispeed().mode, SpeedMode::Classic);
+        assert!(v.apply(PanelEdit::SpeedMode));
+        assert_eq!(v.options.hispeed().mode, SpeedMode::Floating);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            assert!(v.apply(PanelEdit::Reference));
+            seen.push(v.options.hispeed().reference);
+        }
+        assert_eq!(
+            seen,
+            [
+                HiSpeedReference::Maximum,
+                HiSpeedReference::Main,
+                HiSpeedReference::Minimum,
+                HiSpeedReference::Start,
+            ],
+            "wraps from min to start"
+        );
+    }
+
+    #[test]
+    fn the_target_is_clamped_at_both_ends() {
+        let mut v = values();
+        assert!(v.apply(PanelEdit::Target(Step::Next)));
+        assert_eq!(v.target, ScoreTarget::Next);
+        assert!(!v.apply(PanelEdit::Target(Step::Next)), "clamped at next");
+        assert_eq!(v.target, ScoreTarget::Next);
+        v.target = ScoreTarget::A;
+        assert!(v.apply(PanelEdit::Target(Step::Prev)));
+        assert_eq!(v.target, ScoreTarget::AMinus);
+        assert!(!v.apply(PanelEdit::Target(Step::Prev)), "clamped at a-");
+        assert_eq!(v.target, ScoreTarget::AMinus);
+    }
+
+    #[test]
+    fn the_cover_switches_keep_their_amounts() {
+        let mut v = values();
+        let mut covers = v.options.covers();
+        covers.lift.amount = 250;
+        v.options.set_covers(covers).unwrap();
+        for kind in [CoverKind::Sudden, CoverKind::Lift, CoverKind::Hidden] {
+            let before = v.options.covers().get(kind);
+            assert!(v.apply(PanelEdit::CoverOn(kind)));
+            let after = v.options.covers().get(kind);
+            assert_eq!((after.on, after.amount), (!before.on, before.amount));
+            assert!(v.apply(PanelEdit::CoverOn(kind)));
+            assert_eq!(v.options.covers().get(kind), before);
+        }
+    }
+
+    #[test]
+    fn the_cover_target_wraps_and_aims_the_amount() {
+        let mut v = values();
+        assert!(v.apply(PanelEdit::CoverTarget(Step::Prev)));
+        assert_eq!(v.cover, CoverKind::Hidden, "wraps from SUDDEN+");
+        assert!(v.apply(PanelEdit::CoverTarget(Step::Next)));
+        assert_eq!(v.cover, CoverKind::Sudden);
+        assert!(v.apply(PanelEdit::CoverTarget(Step::Next)));
+        assert_eq!(v.cover, CoverKind::Lift);
+        // The amount steps whether the switch is on or off.
+        assert!(!v.options.covers().lift.on);
+        assert!(v.apply(PanelEdit::CoverAmount(Step::Next)));
+        assert_eq!(v.options.covers().lift.amount, 10);
+        assert_eq!(v.options.covers().sudden.amount, 0);
+        assert!(v.apply(PanelEdit::CoverAmount(Step::Prev)));
+        assert!(!v.apply(PanelEdit::CoverAmount(Step::Prev)), "clamped at 0");
+        assert_eq!(v.options.covers().lift.amount, 0);
+        let mut covers = v.options.covers();
+        covers.lift.amount = 995;
+        v.options.set_covers(covers).unwrap();
+        assert!(v.apply(PanelEdit::CoverAmount(Step::Next)));
+        assert_eq!(
+            v.options.covers().lift.amount,
+            1000,
+            "a step past reaches it"
+        );
+        assert!(
+            !v.apply(PanelEdit::CoverAmount(Step::Next)),
+            "clamped at 1000"
+        );
+    }
+
+    #[test]
+    fn the_green_target_is_clamped_to_its_range() {
+        let mut v = values();
+        assert!(v.apply(PanelEdit::GreenTarget(Step::Next)));
+        assert_eq!(v.options.hispeed().green_target, 310);
+        assert!(v.apply(PanelEdit::GreenTarget(Step::Prev)));
+        assert_eq!(v.options.hispeed().green_target, 300);
+        let mut h = v.options.hispeed();
+        h.green_target = 5;
+        v.options.set_hispeed(h).unwrap();
+        assert!(v.apply(PanelEdit::GreenTarget(Step::Prev)));
+        assert_eq!(v.options.hispeed().green_target, 1);
+        assert!(!v.apply(PanelEdit::GreenTarget(Step::Prev)), "clamped at 1");
+        h.green_target = 5995;
+        v.options.set_hispeed(h).unwrap();
+        assert!(v.apply(PanelEdit::GreenTarget(Step::Next)));
+        assert_eq!(v.options.hispeed().green_target, 6000);
+        assert!(
+            !v.apply(PanelEdit::GreenTarget(Step::Next)),
+            "clamped at 6000"
+        );
+    }
+
+    #[test]
+    fn the_bga_and_failure_settings_cycle() {
+        let mut v = values();
+        let mut modes = Vec::new();
+        for _ in 0..3 {
+            assert!(v.apply(PanelEdit::BgaMode(Step::Next)));
+            modes.push(v.bga.mode);
+        }
+        assert_eq!(modes, [BgaMode::Autoplay, BgaMode::Off, BgaMode::On]);
+        assert!(v.apply(PanelEdit::BgaMode(Step::Prev)));
+        assert_eq!(v.bga.mode, BgaMode::Off, "wraps back from on");
+        let mut expands = Vec::new();
+        for _ in 0..3 {
+            assert!(v.apply(PanelEdit::BgaExpand(Step::Next)));
+            expands.push(v.bga.expand);
+        }
+        assert_eq!(
+            expands,
+            [BgaExpand::Off, BgaExpand::Full, BgaExpand::KeepAspect],
+            "wraps from off to full"
+        );
+        assert!(v.apply(PanelEdit::BgaExpand(Step::Prev)));
+        assert_eq!(v.bga.expand, BgaExpand::Full);
+        assert!(v.apply(PanelEdit::OnFailure));
+        assert_eq!(v.on_failure, FailureAction::PlayToEnd);
+        assert!(v.apply(PanelEdit::OnFailure));
+        assert_eq!(v.on_failure, FailureAction::Close);
+    }
+}

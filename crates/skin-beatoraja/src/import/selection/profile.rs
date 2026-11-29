@@ -506,6 +506,10 @@ pub(crate) fn option(id: i32) -> Option<Class<SelOption>> {
         21 => Expr("on(panel1)"),
         22 => Expr("on(panel2)"),
         23 => Expr("on(panel3)"),
+        // The BGA setting as the option panels leave it, read each frame
+        // (`BooleanPropertyFactory.java:392-393` at `0.8.9`).
+        40 => Expr("!settings.bga_shown"),
+        41 => Expr("settings.bga_shown"),
         // The selected row's lamp (docs/stage3.md S10-09d, D7): 100 no
         // play, 101 failed, 1101 the assist-easy gauge's clear, 102 easy,
         // 103 normal, 104 hard, 1102 ex-hard, 105 a full combo; 1100,
@@ -830,6 +834,7 @@ mod tests {
         (1, 2),
         (5, 5),
         (21, 23),
+        (40, 41),
         (100, 105),
         (160, 164),
         (170, 171),
@@ -930,7 +935,7 @@ mod tests {
         }
         let n = OPTION_N.iter().flat_map(|&(a, b)| a..=b);
         let d = OPTION_D.iter().flat_map(|&(a, b, _)| a..=b);
-        assert_eq!(n.clone().count() + d.clone().count(), 98);
+        assert_eq!(n.clone().count() + d.clone().count(), 100);
         for id in 0..=3_000 {
             let class = option(id);
             if n.clone().any(|i| i == id) {

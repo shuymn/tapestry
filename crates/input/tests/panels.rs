@@ -73,7 +73,7 @@ fn rig() -> (SourceSet, PanelLevel, MenuReceiver) {
     let (menu, receiver) = menu_queue(MenuBindings {
         product: PRODUCT,
         controls: vec![
-            (WHITE, MenuAction::Press(MenuEvent::Confirm)),
+            (WHITE, MenuAction::Press(MenuEvent::Key(1))),
             (SCRATCH, MenuAction::Press(MenuEvent::Down)),
         ],
         step: 1,
@@ -187,10 +187,10 @@ fn a_menu_event_carries_the_panel_of_its_packet() {
     assert_eq!(
         events,
         [
-            (MenuEvent::Confirm, None),
+            (MenuEvent::Key(1), None),
             (MenuEvent::Down, Some(0)),
-            (MenuEvent::Confirm, Some(2)),
-            (MenuEvent::Confirm, None),
+            (MenuEvent::Key(1), Some(2)),
+            (MenuEvent::Key(1), None),
         ]
     );
 }

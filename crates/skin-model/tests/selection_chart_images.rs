@@ -210,6 +210,7 @@ fn the_image_fields_read_before_the_settings() {
         covers_on: [true, false, false],
         play_to_end: false,
         assignment: None,
+        bga: Default::default(),
     };
     fx.view(&view(vec![chart("a")], Some(0)));
     fx.skin

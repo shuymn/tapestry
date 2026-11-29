@@ -743,6 +743,14 @@ impl Adjustment {
         self.options.set_covers(covers)
     }
 
+    /// Replaces the settings from outside the controls (the select
+    /// screen's option panels, between attempts, design.md "Input", option
+    /// panels): `H` and the rest stay, and the next attachment prepares
+    /// from them. Allocates nothing.
+    pub const fn set_options(&mut self, options: PlayOptions) {
+        self.options = options;
+    }
+
     /// The scratch directions the next snapshot publishes.
     pub const fn set_scratch(&mut self, scratch: crate::turntable::ScratchInput) {
         self.scratch = scratch;

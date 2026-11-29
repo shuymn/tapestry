@@ -1593,6 +1593,7 @@ fn menu_key(key: PhysicalKey, repeat: bool) -> Option<MenuKey> {
         KeyCode::Tab => (MenuKey::Tab, false),
         KeyCode::Escape => (MenuKey::Escape, false),
         KeyCode::KeyP => (MenuKey::Practice, false),
+        KeyCode::Digit2 => (MenuKey::Order, false),
         KeyCode::F11 => (MenuKey::PrevPreset, false),
         KeyCode::F12 => (MenuKey::NextPreset, false),
         _ => return None,
@@ -2512,14 +2513,16 @@ mod tests {
         assert_eq!(super::menu_key(p, true), None);
     }
 
-    /// F11 and F12 step the play preset, on their first press only; they
-    /// are the keys the game reserves for it, so no binding takes them.
+    /// F11 and F12 step the play preset and the top-row `2` the order, on
+    /// their first press only; they are keys the game reserves, so no
+    /// binding takes them, and the numpad's `2` is another key.
     #[test]
-    fn f11_and_f12_step_the_preset_on_their_first_press() {
+    fn the_preset_and_order_keys_act_on_their_first_press() {
         use crate::select::MenuKey;
         for (code, key, raw) in [
             (KeyCode::F11, MenuKey::PrevPreset, game::PREV_PRESET_KEY),
             (KeyCode::F12, MenuKey::NextPreset, game::NEXT_PRESET_KEY),
+            (KeyCode::Digit2, MenuKey::Order, game::ORDER_KEY),
         ] {
             let pressed = PhysicalKey::Code(code);
             assert_eq!(super::menu_key(pressed, false), Some(key));
@@ -2527,6 +2530,10 @@ mod tests {
             assert_eq!(window_key(raw), pressed);
             assert!(game::reserved_key(raw).is_some());
         }
+        assert_eq!(
+            super::menu_key(PhysicalKey::Code(KeyCode::Numpad2), false),
+            None
+        );
     }
 
     /// Backspace is one press and then its repeats, which only the search box

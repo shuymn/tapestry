@@ -33,8 +33,8 @@ pub const fn practice_event(event: MenuEvent) -> PracticeInput {
     match event {
         MenuEvent::Up => PracticeInput::Up,
         MenuEvent::Down => PracticeInput::Down,
-        MenuEvent::Confirm | MenuEvent::Extra => PracticeInput::Confirm,
-        MenuEvent::Back => PracticeInput::Back,
+        MenuEvent::Key(n) if n % 2 == 0 => PracticeInput::Back,
+        MenuEvent::Key(_) => PracticeInput::Confirm,
     }
 }
 
@@ -278,6 +278,9 @@ mod tests {
             (MenuKey::Home, None),
             (MenuKey::End, None),
             (MenuKey::Practice, None),
+            (MenuKey::PracticeOrEnter, None),
+            (MenuKey::Order, None),
+            (MenuKey::OrderBack, None),
             (MenuKey::PrevPreset, None),
             (MenuKey::NextPreset, None),
         ] {
@@ -286,9 +289,13 @@ mod tests {
         for (event, input) in [
             (MenuEvent::Up, Up),
             (MenuEvent::Down, Down),
-            (MenuEvent::Confirm, Confirm),
-            (MenuEvent::Extra, Confirm),
-            (MenuEvent::Back, Back),
+            (MenuEvent::Key(1), Confirm),
+            (MenuEvent::Key(2), Back),
+            (MenuEvent::Key(3), Confirm),
+            (MenuEvent::Key(4), Back),
+            (MenuEvent::Key(5), Confirm),
+            (MenuEvent::Key(6), Back),
+            (MenuEvent::Key(7), Confirm),
         ] {
             assert_eq!(practice_event(event), input, "{event:?}");
         }

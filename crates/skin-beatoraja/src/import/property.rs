@@ -1030,11 +1030,11 @@ impl IndexProp {
 /// selection or result profile's ([`selection::profile::image_index`],
 /// [`super::result::profile::image_index`]), an id
 /// outside it unsupported where the factory knows it and selecting entry
-/// 0 where it does not. Selection's 72 is the BGA setting `bga`'s index
-/// ([`super::Bga`]), fixed for the session.
-pub(crate) fn index_in(kind: ScreenKind, id: i32, bga: super::Bga) -> IndexProp {
+/// 0 where it does not. Selection's 72 is the BGA setting's index as the
+/// option panels leave it (`settings.bga`), read each frame.
+pub(crate) fn index_in(kind: ScreenKind, id: i32) -> IndexProp {
     if kind == ScreenKind::Selection && id == BGA_SETTING {
-        return IndexProp::Selection(bga.index());
+        return IndexProp::Selection("settings.bga");
     }
     let class = match kind {
         ScreenKind::Selection => selection::profile::image_index(id),

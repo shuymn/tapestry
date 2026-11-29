@@ -358,6 +358,7 @@ fn volume_slider_over_a_row(ty: i32, source: RatioSource) {
                 covers_on: [false; 3],
                 play_to_end: false,
                 assignment: None,
+                bga: Default::default(),
             },
         )
         .unwrap();

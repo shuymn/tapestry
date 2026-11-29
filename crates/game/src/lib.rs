@@ -31,6 +31,7 @@ mod keys;
 pub mod live;
 mod logic;
 pub mod opening;
+mod panels;
 mod policy;
 mod practice;
 mod practice_screen;
@@ -112,6 +113,9 @@ pub use opening::{
     AcceptanceRevision, LOADING_FLOOR, LoadingOpener, LoadingRig, QUIET, Revalidated,
     TuningSnapshot, load_and_open, loading_minimum, minimum_ends, poll_until, wait_slice,
 };
+pub use panels::{
+    PANELS, PanelControl, PanelEdit, PanelValues, Step as PanelStep, edit as panel_edit,
+};
 pub use policy::{
     DefaultPolicy, FailureAction, GaugeIndex, NoSessionEvents, SessionEvent, SessionEventSink,
     SessionPolicy,
@@ -176,7 +180,7 @@ pub use session::{
 pub use settings::{
     BgaExpand, BgaMode, BgaSession, BgaSettings, ControllerDevice, CoverSettings,
     DEVICE_SETTINGS_VERSION, DataRoot, DeviceSettings, DeviceSettingsError, KeyConfig, KeyError,
-    LaneKey, Language, LibrarySettings, NEXT_PRESET_KEY, OVERLAY_KEY, PREV_PRESET_KEY,
+    LaneKey, Language, LibrarySettings, NEXT_PRESET_KEY, ORDER_KEY, OVERLAY_KEY, PREV_PRESET_KEY,
     PlayerSettings, PlayerSettingsError, Role, ScratchConfig, SettingsError, SettingsFile,
     SkinChoice, SkinChoices, load_settings, reserved_key, save_settings, volume_key,
 };

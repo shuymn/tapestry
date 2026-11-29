@@ -129,16 +129,6 @@ impl Bga {
             BgaMode::Off => false,
         }
     }
-
-    /// Selection's image index 72: the mode in the source's numbering,
-    /// 0 on, 1 autoplay, 2 off (`Config.java:153-155` at `0.8.9`).
-    pub(crate) const fn index(self) -> &'static str {
-        match self.mode {
-            BgaMode::On => "0",
-            BgaMode::Autoplay => "1",
-            BgaMode::Off => "2",
-        }
-    }
 }
 
 /// A user offset: reference pixels (the source at a 1920×1080 window),

@@ -340,9 +340,10 @@ const COURSE_STAGES: [i32; 5] = [280, 281, 282, 283, 289];
 const CONSTANT: i32 = 400;
 
 /// `bgaoff` and `bgaon` (`BooleanPropertyFactory.java:392-393`): the BGA
-/// setting, a constant of the session on every screen ([`Bga::shown`]).
-/// Static outside selection (`:219`), so on play a part under the one that
-/// does not hold is removed at installation.
+/// setting ([`Bga::shown`]), a constant of the import on every screen but
+/// selection, which reads it live (`settings.bga_shown`). Static outside
+/// selection (`:219`), so on play a part under the one that does not hold
+/// is removed at installation.
 pub(crate) const BGA_OFF: i32 = 40;
 pub(crate) const BGA_ON: i32 = 41;
 
@@ -602,10 +603,13 @@ pub(crate) fn numeric_in(kind: ScreenKind, op: i32, items: &BTreeMap<i32, bool>,
 /// negation, so neither the option nor its negation holds on a view
 /// without the value. The decision's judgment class is a load-time
 /// fact; the decision schema has no field for it, so a frame condition on
-/// it is unsupported. The BGA setting is `bga`'s on every screen.
+/// it is unsupported. The BGA setting is `bga`'s on every screen but
+/// selection, whose profile reads it live.
 fn profile_cond(kind: ScreenKind, id: i32, negative: bool, bga: Bga) -> Cond {
     use super::result::profile::{self as result, ResOption};
-    if let Some(on) = bga_setting(id, bga) {
+    if kind != ScreenKind::Selection
+        && let Some(on) = bga_setting(id, bga)
+    {
         return Cond::Fold(on != negative);
     }
     let guard = match result::option_guard(id) {
@@ -1064,15 +1068,21 @@ mod tests {
         assert_eq!(numeric(300, &items), Cond::Unsupported(300));
     }
 
-    /// The BGA setting folds options 40 and 41 on every screen, by number,
-    /// sign and name, from the setting alone: shown with `on`, with
-    /// `autoplay` in an autoplay session; hidden with `off`, autoplay or
-    /// not, and with `autoplay` otherwise. It wins over items declared with
-    /// its numbers and the opposite values.
+    /// The BGA setting folds options 40 and 41 on every screen but
+    /// selection, by number, sign and name, from the setting alone: shown
+    /// with `on`, with `autoplay` in an autoplay session; hidden with `off`,
+    /// autoplay or not, and with `autoplay` otherwise. It wins over items
+    /// declared with its numbers and the opposite values. Selection reads
+    /// the setting as the option panels leave it, each frame
+    /// (`settings.bga_shown`), whatever the import's.
     #[test]
     fn the_bga_setting_folds_options_40_and_41() {
         use super::super::BgaMode::{Autoplay, Off, On};
         let items = BTreeMap::from([(40, true), (41, false)]);
+        let live = |src: &str| Cond::Expr {
+            src: src.to_owned(),
+            display_deviation: false,
+        };
         for (mode, autoplay, shown) in [
             (On, false, true),
             (Off, true, false),
@@ -1085,12 +1095,7 @@ mod tests {
                 ..Bga::default()
             };
             let at = format!("{mode:?} {autoplay}");
-            for kind in [
-                ScreenKind::Play,
-                ScreenKind::Selection,
-                ScreenKind::Decision,
-                ScreenKind::Result,
-            ] {
+            for kind in [ScreenKind::Play, ScreenKind::Decision, ScreenKind::Result] {
                 for (op, holds) in [(40, !shown), (-40, shown), (41, shown), (-41, !shown)] {
                     assert_eq!(
                         super::numeric_in(kind, op, &items, bga),
@@ -1112,6 +1117,24 @@ mod tests {
                     );
                 }
             }
+            let sel = ScreenKind::Selection;
+            for (op, src) in [
+                (40, "!settings.bga_shown"),
+                (-40, "!(!settings.bga_shown)"),
+                (41, "settings.bga_shown"),
+                (-41, "!(settings.bga_shown)"),
+            ] {
+                assert_eq!(
+                    super::numeric_in(sel, op, &items, bga),
+                    live(src),
+                    "{at} {op}"
+                );
+            }
+            assert_eq!(
+                super::named_in(sel, "!bgaon", bga),
+                Some(live("!(settings.bga_shown)")),
+                "{at}"
+            );
         }
     }
 

@@ -400,6 +400,16 @@ pub struct Selection {
     /// odd number of times since the rig last took them
     /// ([`PlayerRig::turn_covers`]).
     pub covers_turned: [bool; 3],
+    /// The option panels' edits taken since the rig last applied them
+    /// ([`PlayerRig::edit_panels`]), in order.
+    pub panel_edits: Vec<game::PanelEdit>,
+    /// The panels' cover target (design.md "Input", option panels): SUDDEN+
+    /// at each entry, kept while selection shows.
+    pub panel_cover: game::CoverKind,
+    /// What the option panels show of their items, as the rig last fed
+    /// them ([`PlayerRig::feed_settings`]): the built-in page lists the
+    /// open panel's.
+    pub panel_view: Option<crate::select::PanelView>,
     /// The volumes the skin's sliders set since the last look, by
     /// [`game::Channel::index`]: the newest percent of each.
     pub volumes_set: [Option<u32>; 3],
@@ -852,11 +862,31 @@ impl Selection {
                 continue;
             };
             let shown = self.shown_panel();
+            // Under a panel its controls edit its items: the window's Up
+            // and Down under the panel shown, a controller's event under
+            // the one open as it was sent.
+            let control = match &input {
+                MenuInput::Key(key) => shown.zip(crate::select::key_panel_control(*key)),
+                MenuInput::Pad { event, panel } => panel
+                    .filter(|_| !self.screen.searching())
+                    .map(|p| (p, crate::select::panel_control(*event))),
+                _ => None,
+            };
+            let input = match control {
+                Some((panel, control)) => match game::panel_edit(panel, control) {
+                    // The order steps as the order key does.
+                    Some(game::PanelEdit::Order) => MenuInput::Key(MenuKey::Order),
+                    Some(edit) => {
+                        self.panel_edits.push(edit);
+                        continue;
+                    }
+                    None => continue,
+                },
+                None => input,
+            };
             let acts = match input {
                 MenuInput::Key(key) => crate::select::acts_under_panel(key, shown),
-                MenuInput::Pad { panel, .. } => shown
-                    .or(panel.filter(|_| !self.screen.searching()))
-                    .is_none(),
+                MenuInput::Pad { .. } => shown.is_none(),
                 MenuInput::Text(_) | MenuInput::Preedit(_) => true,
                 // The pointer's are taken as batches above.
                 MenuInput::Pointer { .. } | MenuInput::Wheel { .. } => false,
@@ -1079,7 +1109,10 @@ impl Selection {
             MenuInput::Text(_)
                 | MenuInput::Preedit(_)
                 | MenuInput::Key(
-                    MenuKey::Left | MenuKey::Right | MenuKey::Backspace | MenuKey::BackspaceHeld
+                    MenuKey::Order
+                        | MenuKey::OrderBack
+                        | MenuKey::Backspace
+                        | MenuKey::BackspaceHeld
                 )
         );
         if self.search_pending && !edit {
@@ -1222,7 +1255,11 @@ impl Selection {
         if self.dirty {
             self.dirty = false;
             let shelf = self.shelf.status();
-            let page = self.screen.page(status.unwrap_or(&shelf));
+            let mut page = self.screen.page(status.unwrap_or(&shelf));
+            // An open panel lists its items in place of the list.
+            if let (Some(panel), Some(view)) = (self.shown_panel(), &self.panel_view) {
+                page = crate::select::with_panel(page, crate::select::panel_lines(panel, view));
+            }
             // Where the cursor shows, for a script's checks (dev-tools).
             #[cfg(feature = "dev-tools")]
             if self.script.is_some()
@@ -2476,7 +2513,7 @@ pub(crate) fn take_escape(
     let escape = menu.is_some_and(|m| m.take_escape(deadline));
     let mut back = false;
     while let Some((event, _, _, at)) = pad.pop_stamped() {
-        back |= event == input::MenuEvent::Back && at.0 >= deadline.0;
+        back |= event.is_black() && at.0 >= deadline.0;
     }
     quit || escape || back
 }
@@ -2801,7 +2838,8 @@ impl PlayerRig<'_> {
 
     /// Gives the select screen's updates the settings a skin shows
     /// (docs/stage3.md §3, Selection): the play options in force, the
-    /// chosen preset's displayed gauge and the settings keys' values.
+    /// chosen preset's displayed gauge, the BGA setting as the option
+    /// panels leave it and the settings keys' values.
     fn feed_settings(&mut self) {
         let options = self
             .adjust
@@ -2812,7 +2850,34 @@ impl PlayerRig<'_> {
         let gauge = self.gauge;
         let on_failure = self.files.on_failure();
         let target = self.files.target();
+        let bga = crate::selection_skin::bga_view(self.bga_session);
+        let choices = self.files.choices();
+        let cover = self.selection.as_ref().map(|s| s.panel_cover);
         if let Some(sel) = &mut self.selection {
+            sel.panel_view = options.zip(cover).map(|(options, cover)| {
+                let preset = sel.screen.bests_preset();
+                crate::select::PanelView {
+                    values: game::PanelValues {
+                        options,
+                        gauge: choices.gauge,
+                        gauges: preset.map_or(0, |p| p.gauges.len()),
+                        target: choices.target,
+                        on_failure: choices.on_failure,
+                        bga: choices.bga,
+                        cover,
+                    },
+                    gauge: preset.and_then(|p| {
+                        let policy = game::DefaultPolicy {
+                            displayed: choices.gauge,
+                            on_failure: choices.on_failure,
+                        };
+                        p.gauges
+                            .get(game::resolve_displayed(&policy, p).0)
+                            .map(|g| g.id.clone())
+                    }),
+                    order: sel.screen.order_label(),
+                }
+            });
             sel.feed.target = target;
             sel.feed.settings = crate::selection_skin::settings_of(
                 options,
@@ -2821,7 +2886,8 @@ impl PlayerRig<'_> {
                 on_failure,
                 sel.screen.order_view(),
                 tuning,
-            );
+            )
+            .map(|s| skin_model::SelectionSettings { bga, ..s });
         }
     }
 
@@ -2869,6 +2935,79 @@ impl PlayerRig<'_> {
                 None => changed += 1,
             }
         }
+        self.feed_settings();
+        if let Some(sel) = &mut self.selection {
+            sel.dirty = true;
+            // Source: SF-012
+            sel.cues.add(audio::SystemKind::OptionChange, changed);
+        }
+    }
+
+    /// Applies the option panels' edits the look took, in order (design.md
+    /// "Input", option panels), through the store the files are read
+    /// through: the play options in the driver, or in the options
+    /// `player.toml` is to hold where there is none; the displayed gauge,
+    /// `on_failure`, `target` and `[bga]` in the files, the rig's gauge and
+    /// its BGA setting, from which the next chart's attempts are prepared;
+    /// each written at the next settings write (design.md "Settings
+    /// Files"). Then the next update shows them. Each edit that changed a
+    /// value sounds `o-change`; one at a clamped end, or one the store
+    /// refuses, nothing.
+    fn edit_panels(&mut self) {
+        let Some(sel) = &mut self.selection else {
+            return;
+        };
+        if sel.panel_edits.is_empty() {
+            return;
+        }
+        let edits = std::mem::take(&mut sel.panel_edits);
+        // Startup refuses options out of range, so there are some.
+        let Some(options) = self
+            .adjust
+            .as_ref()
+            .map(game::AdjustDriver::options)
+            .or_else(|| self.files.play_options())
+        else {
+            return;
+        };
+        let choices = self.files.choices();
+        let mut values = game::PanelValues {
+            options,
+            gauge: choices.gauge,
+            gauges: sel.screen.bests_preset().map_or(0, |p| p.gauges.len()),
+            target: choices.target,
+            on_failure: choices.on_failure,
+            bga: choices.bga,
+            cover: sel.panel_cover,
+        };
+        let mut changed = 0;
+        for edit in edits {
+            let before = values;
+            if !values.apply(edit) {
+                continue;
+            }
+            if values.options != before.options
+                && let Some(driver) = &mut self.adjust
+                && let Err(why) = driver.set_options(values.options)
+            {
+                log::warn!("select: the panel's {edit:?} changed nothing: {why}");
+                values = before;
+                continue;
+            }
+            changed += 1;
+        }
+        if self.adjust.is_none() && values.options != options {
+            self.files.set_options(values.options);
+        }
+        self.files.set_choices(crate::tuning::PanelChoices {
+            gauge: values.gauge,
+            on_failure: values.on_failure,
+            target: values.target,
+            bga: values.bga,
+        });
+        self.gauge = values.gauge;
+        self.bga_session.settings = values.bga;
+        sel.panel_cover = values.cover;
         self.feed_settings();
         if let Some(sel) = &mut self.selection {
             sel.dirty = true;
@@ -2989,6 +3128,7 @@ impl PlayerRig<'_> {
         // The switches the skin turned and the volumes its sliders set,
         // shown with this look's update.
         self.turn_covers();
+        self.edit_panels();
         self.set_volumes();
         // The cue sounds of the look's input, the choice's included.
         self.play_cues();
@@ -4836,6 +4976,21 @@ impl AppRig for PlayerRig<'_> {
         self.selection.as_mut()?.preset_steps.pop_front()
     }
 
+    /// The panels' values as the files are to hold them: the chosen
+    /// chart's parts (its policy's gauge and failure handling) and its
+    /// attempts (the target, the play options) are prepared with them.
+    fn panel_settings(&mut self, player: &mut game::PlayerSettings) {
+        self.files.choices().apply_to(player);
+        let options = self
+            .adjust
+            .as_ref()
+            .map(game::AdjustDriver::options)
+            .or_else(|| self.files.play_options());
+        if let Some(options) = options {
+            player.set_options(&options);
+        }
+    }
+
     /// The cursor's rest coming due, while it has not asked; else, while
     /// the worker waits on something (a deferred request, a read, a pool
     /// write's answer, a check, or a value to send), a slice from now, so
@@ -4879,6 +5034,8 @@ impl Selection {
         // last visit left open is the feed's, not the baseline).
         // Source: SF-012
         self.cues.entered();
+        self.panel_edits.clear();
+        self.panel_cover = game::CoverKind::Sudden;
         self.loading = None;
         self.screen.end_composition();
         self.shelf.release();
@@ -5304,6 +5461,9 @@ pub(crate) mod tests {
             search_pending: false,
             preset_steps: std::collections::VecDeque::new(),
             covers_turned: [false; 3],
+            panel_edits: Vec::new(),
+            panel_cover: game::CoverKind::Sudden,
+            panel_view: None,
             volumes_set: [None; 3],
             #[cfg(feature = "dev-tools")]
             act_origin: crate::dev::present_shot::VolumeOrigin::Other,
@@ -5351,7 +5511,7 @@ pub(crate) mod tests {
     fn an_order_change_is_searched_before_the_keys_after_it() {
         let dir = tempfile::tempdir().unwrap();
         let mut sel = selection(dir.path());
-        for key in [MenuKey::Right, MenuKey::Down, MenuKey::Enter] {
+        for key in [MenuKey::Order, MenuKey::Down, MenuKey::Enter] {
             sel.menu.push(MenuInput::Key(key));
         }
         let chosen = sel.drain(&mut Pad::default()).expect("Enter chooses");
@@ -5378,7 +5538,7 @@ pub(crate) mod tests {
         let (tap, pad) = input::menu_queue(MenuBindings {
             product,
             controls: vec![
-                (ControlId(1), MenuAction::Press(MenuEvent::Confirm)),
+                (ControlId(1), MenuAction::Press(MenuEvent::Key(1))),
                 (ControlId(2), MenuAction::Press(MenuEvent::Down)),
             ],
             step: 2,
@@ -5425,7 +5585,7 @@ pub(crate) mod tests {
         let mut sel = selection(dir.path());
         let (mut tap, receiver) = input::menu_queue(MenuBindings {
             product: controller_product(),
-            controls: vec![(ControlId(1), MenuAction::Press(MenuEvent::Confirm))],
+            controls: vec![(ControlId(1), MenuAction::Press(MenuEvent::Key(1)))],
             step: 1,
             relative: None,
             wrap: None,
@@ -5505,25 +5665,38 @@ pub(crate) mod tests {
 
     /// Under a panel the select screen's list takes no input, as the
     /// reference's option panels hold it (`MusicSelectInputProcessor.java`
-    /// at 0.8.9, `bar.input()` only with none open, `:290`): under every
-    /// panel Up, Down, the scratch and every other controller key do
-    /// nothing, and nothing chooses, practises, goes back or pages; the
-    /// order, the search box and the presets act as without one.
+    /// at 0.8.9, `bar.input()` only with none open, `:290`): nothing
+    /// moves, chooses, practises, goes back or pages. The panel's controls
+    /// edit its items instead (design.md "Input", option panels): each
+    /// controller key and the scratch under the panel open as it was sent,
+    /// the window's Up and Down as the scratch's steps under the panel
+    /// shown, a cell the table leaves empty nothing, and each press once,
+    /// its release nothing. The order key, the search box and the presets
+    /// act as without a panel.
     #[test]
-    fn keys_under_a_panel_act_as_the_panels_let_them() {
+    fn keys_under_a_panel_edit_its_items() {
         use eval::ControlId;
+        use game::CoverKind;
+        use game::PanelEdit as E;
+        use game::PanelStep::{Next, Prev};
         use input::{MenuAction, MenuBindings, MenuEvent};
         let dir = tempfile::tempdir().unwrap();
         let mut sel = selection(dir.path());
         let (mut set, level) = panel_keys();
         let (mut pad_tap, receiver) = input::menu_queue(MenuBindings {
             product: controller_product(),
-            controls: vec![
-                (ControlId(1), MenuAction::Press(MenuEvent::Confirm)),
-                (ControlId(2), MenuAction::Press(MenuEvent::Down)),
-                (ControlId(3), MenuAction::Press(MenuEvent::Back)),
-                (ControlId(7), MenuAction::Press(MenuEvent::Extra)),
-            ],
+            controls: (1..=7)
+                .map(|k| {
+                    (
+                        ControlId(u32::from(k)),
+                        MenuAction::Press(MenuEvent::Key(k)),
+                    )
+                })
+                .chain([
+                    (ControlId(8), MenuAction::Press(MenuEvent::Down)),
+                    (ControlId(9), MenuAction::Press(MenuEvent::Up)),
+                ])
+                .collect(),
             step: 1,
             relative: None,
             wrap: None,
@@ -5533,51 +5706,77 @@ pub(crate) mod tests {
             receiver: Some(receiver),
             dropped: 0,
         };
-        // A controller press sent while `panel` is open.
-        let mut send = |panel: Option<usize>, control: u32| {
+        // A controller press and its release sent while `panel` is open.
+        let mut send = |panel: Option<usize>, control: u8| {
             pad_tap.set_panel(panel);
-            pad_tap.offer(
-                &input::Packet {
-                    device: input::DeviceId(7),
-                    control: ControlId(control),
-                    value: 1,
-                    background: false,
-                },
-                None,
-                bms_model::TimeUs(0),
-            );
+            for value in [1, 0] {
+                pad_tap.offer(
+                    &input::Packet {
+                        device: input::DeviceId(7),
+                        control: ControlId(u32::from(control)),
+                        value,
+                        background: false,
+                    },
+                    None,
+                    bms_model::TimeUs(0),
+                );
+            }
         };
         sel.feed.enter(TimeUs(0));
         let look = |sel: &mut Selection, set: &mut input::SourceSet, code, value| {
             panel_key(set, code, value);
             sel.panels(Some(&level), TimeUs(1));
         };
-        // Panel 1: Down, Up, Enter, P, Escape, Backspace, Page Down and
-        // End do nothing; the scratch, the white keys, the black keys and
-        // key 7 do nothing.
+        // The cursor's row, whatever the order.
+        let cursor = |sel: &Selection| {
+            sel.screen
+                .view(0, 0, false)
+                .rows
+                .first()
+                .map(|r| r.key.clone())
+        };
+        let before = cursor(&sel);
+        // Panel 1: every key and the scratch; Down and Up as the scratch;
+        // the list's keys do nothing.
         look(&mut sel, &mut set, 0x12, 1);
         assert_eq!(sel.feed.panel(), Some(0));
-        let cursor = |sel: &Selection| sel.screen.view(0, 0, false);
-        let before = cursor(&sel);
         for key in [
-            MenuKey::Down,
             MenuKey::Down,
             MenuKey::Up,
             MenuKey::Enter,
             MenuKey::Practice,
+            MenuKey::PracticeOrEnter,
             MenuKey::Escape,
             MenuKey::Backspace,
+            MenuKey::Left,
+            MenuKey::Right,
             MenuKey::PageDown,
             MenuKey::End,
         ] {
             sel.menu.push(MenuInput::Key(key));
         }
-        for control in [1, 2, 3, 7] {
+        for control in 1..=9 {
             send(Some(0), control);
         }
         assert_eq!(sel.drain(&mut pad), None);
         assert_eq!(cursor(&sel), before, "nothing moved the list");
         assert!(sel.preset_steps.is_empty(), "key 7 stepped no preset");
+        assert_eq!(sel.screen.order(), 1, "key 7 stepped the order");
+        assert_eq!(
+            std::mem::take(&mut sel.panel_edits),
+            [
+                E::Target(Next),
+                E::Target(Prev),
+                E::LaneOption(Next),
+                E::LaneOption(Prev),
+                E::Gauge(Next),
+                E::Gauge(Prev),
+                E::SpeedMode,
+                E::Reference,
+                E::Target(Next),
+                E::Target(Prev),
+            ]
+        );
         // Tab and the presets act: into the search box and out, and F12.
         keys(&mut sel, &[MenuKey::Tab]);
         assert!(sel.screen.searching());
@@ -5585,30 +5784,65 @@ pub(crate) mod tests {
         assert!(!sel.screen.searching());
         assert_eq!(sel.preset_steps.len(), 1, "F12 stepped the preset");
         sel.preset_steps.clear();
-        // Panel 3 (both) and panel 2 (SELECT): nothing moves; the order
-        // still changes, and back.
-        look(&mut sel, &mut set, 0x11, 1);
-        assert_eq!(sel.feed.panel(), Some(2));
-        keys(&mut sel, &[MenuKey::Up, MenuKey::Home, MenuKey::Right]);
-        assert_eq!(sel.screen.order(), 1, "the next order");
-        keys(&mut sel, &[MenuKey::Left, MenuKey::Enter]);
-        assert_eq!(sel.screen.order(), 0);
-        send(Some(2), 2);
-        assert_eq!(sel.drain(&mut pad), None);
-        assert_eq!(cursor(&sel), before, "nothing moved the list");
+        // Panel 2 (SELECT).
         look(&mut sel, &mut set, 0x12, 0);
+        look(&mut sel, &mut set, 0x11, 1);
         assert_eq!(sel.feed.panel(), Some(1));
-        assert_eq!(keys(&mut sel, &[MenuKey::Up, MenuKey::Enter]), None);
+        keys(&mut sel, &[MenuKey::Down, MenuKey::Up]);
+        for control in 1..=9 {
+            send(Some(1), control);
+        }
+        assert_eq!(sel.drain(&mut pad), None);
+        assert_eq!(
+            std::mem::take(&mut sel.panel_edits),
+            [
+                E::CoverAmount(Next),
+                E::CoverAmount(Prev),
+                E::CoverOn(CoverKind::Sudden),
+                E::CoverTarget(Prev),
+                E::CoverOn(CoverKind::Lift),
+                E::CoverTarget(Next),
+                E::CoverOn(CoverKind::Hidden),
+                E::GreenTarget(Prev),
+                E::GreenTarget(Next),
+                E::CoverAmount(Next),
+                E::CoverAmount(Prev),
+            ]
+        );
+        // Panel 3 (both): keys 6 and 7 and the scratch are empty; the
+        // order key still steps the order, and back.
+        look(&mut sel, &mut set, 0x12, 1);
+        assert_eq!(sel.feed.panel(), Some(2));
+        keys(&mut sel, &[MenuKey::Down, MenuKey::Up, MenuKey::Order]);
+        assert_eq!(sel.screen.order(), 2, "the next order");
+        keys(&mut sel, &[MenuKey::OrderBack]);
+        for control in 1..=9 {
+            send(Some(2), control);
+        }
+        assert_eq!(sel.drain(&mut pad), None);
+        assert_eq!(sel.screen.order(), 1);
+        assert_eq!(
+            std::mem::take(&mut sel.panel_edits),
+            [
+                E::BgaMode(Next),
+                E::BgaMode(Prev),
+                E::BgaExpand(Next),
+                E::BgaExpand(Prev),
+                E::OnFailure,
+            ]
+        );
         assert_eq!(cursor(&sel), before, "nothing moved the list");
         // Closed: Enter chooses A, where the cursor stayed.
+        look(&mut sel, &mut set, 0x12, 0);
         look(&mut sel, &mut set, 0x11, 0);
         assert_eq!(sel.feed.panel(), None);
         let chosen = keys(&mut sel, &[MenuKey::Enter]).expect("Enter chooses");
         assert_eq!(played(chosen).file_name().unwrap(), "a.bms");
-        // A controller event sent under a panel stays held back once it
-        // closed; one sent after acts.
+        // A controller event sent under a panel edits it once it closed,
+        // and chooses nothing; one sent with none acts on the list.
         send(Some(1), 1);
         assert_eq!(sel.drain(&mut pad), None);
+        assert_eq!(sel.panel_edits, [E::CoverOn(CoverKind::Sudden)]);
         send(None, 1);
         assert!(sel.drain(&mut pad).is_some());
     }
@@ -5805,7 +6039,7 @@ pub(crate) mod tests {
         assert_eq!(sel.screen.selectable(), 6, "Top again");
         assert_eq!(took(&mut sel), [0; 6], "a query cleared");
         // The order and the preset.
-        keys(&mut sel, &[MenuKey::Right, MenuKey::Left]);
+        keys(&mut sel, &[MenuKey::Order, MenuKey::OrderBack]);
         assert_eq!(took(&mut sel), [0, 0, 0, 0, 0, 2], "two order steps");
         keys(&mut sel, &[MenuKey::NextPreset]);
         assert_eq!(sel.preset_steps.len(), 1);
@@ -5961,8 +6195,8 @@ pub(crate) mod tests {
             let (mut pad_tap, receiver) = input::menu_queue(input::MenuBindings {
                 product: controller_product(),
                 controls: vec![
-                    (ControlId(1), input::MenuAction::Press(MenuEvent::Confirm)),
-                    (ControlId(2), input::MenuAction::Press(MenuEvent::Back)),
+                    (ControlId(1), input::MenuAction::Press(MenuEvent::Key(1))),
+                    (ControlId(2), input::MenuAction::Press(MenuEvent::Key(2))),
                 ],
                 step: 1,
                 relative: None,
@@ -5993,6 +6227,140 @@ pub(crate) mod tests {
             send(None, 1);
             let (chosen, _, _) = look(rig, &[]);
             assert!(chosen.is_none(), "Confirm under panel 1 chose");
+        });
+    }
+
+    /// Through the rig's look (design.md "Input", option panels): START
+    /// held opens panel 1, whose controls edit the speed mode, the
+    /// reference and the target, and SELECT and START together panel 3,
+    /// whose keys edit `[bga]` and `on_failure`; each change shows at
+    /// once (the built-in page lists the open panel's items, a skin reads
+    /// the live BGA setting), the panels closed choose nothing, and the
+    /// values reach the next chart's settings and `player.toml` at the next
+    /// settings write. Each change sounds `o-change`; a step at a clamped
+    /// end, none.
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn a_panel_edit_shows_and_persists() {
+        use eval::ControlId;
+        use game::AppRig as _;
+        use input::MenuEvent;
+        let dir = tempfile::tempdir().unwrap();
+        let sel = selection(dir.path());
+        let (mut set, level) = panel_keys();
+        crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
+            rig.adjust = None;
+            rig.panels = Some(level.clone());
+            rig.selection = Some(sel);
+            rig.entered_selection();
+            let (mut pad_tap, receiver) = input::menu_queue(input::MenuBindings {
+                product: controller_product(),
+                controls: (1..=7)
+                    .map(|k| {
+                        (
+                            ControlId(u32::from(k)),
+                            input::MenuAction::Press(MenuEvent::Key(k)),
+                        )
+                    })
+                    .collect(),
+                step: 1,
+                relative: None,
+                wrap: None,
+            });
+            pad_tap.set_active(true);
+            rig.result_input.pad = Pad {
+                receiver: Some(receiver),
+                dropped: 0,
+            };
+            let mut send = |panel: Option<usize>, control: u8| {
+                pad_tap.set_panel(panel);
+                pad_tap.offer(
+                    &input::Packet {
+                        device: input::DeviceId(7),
+                        control: ControlId(u32::from(control)),
+                        value: 1,
+                        background: false,
+                    },
+                    None,
+                    bms_model::TimeUs(0),
+                );
+            };
+            let menu = Arc::clone(&rig.selection.as_ref().unwrap().menu);
+            let look = |rig: &mut crate::play::PlayerRig<'_>, keys: &[MenuKey]| {
+                for &k in keys {
+                    menu.push(MenuInput::Key(k));
+                }
+                rig.look()
+            };
+            // Panel 1: key 5 toggles the mode, key 6 steps the reference,
+            // Down steps the target, as the scratch's down step.
+            panel_key(&mut set, 0x12, 1);
+            send(Some(0), 5);
+            send(Some(0), 6);
+            assert!(look(rig, &[MenuKey::Down]).is_none());
+            let h = rig.files.play_options().unwrap().hispeed();
+            assert_eq!(h.mode, game::SpeedMode::Classic);
+            assert_eq!(h.reference, game::HiSpeedReference::Maximum);
+            assert_eq!(rig.files.target(), game::ScoreTarget::Next);
+            let page = |rig: &crate::play::PlayerRig<'_>| {
+                let sel = rig.selection.as_ref().unwrap();
+                let view = sel.panel_view.as_ref().unwrap();
+                crate::select::panel_lines(sel.feed.panel().unwrap(), view)
+            };
+            assert!(
+                page(rig)
+                    .iter()
+                    .any(|l| l.ends_with("[hispeed] mode: classic")),
+                "{:?}",
+                page(rig)
+            );
+            // Panel 3: key 1 steps `[bga] mode` and key 5 `on_failure`.
+            panel_key(&mut set, 0x11, 1);
+            send(Some(2), 1);
+            send(Some(2), 5);
+            assert!(look(rig, &[]).is_none());
+            assert_eq!(rig.files.choices().bga.mode, game::BgaMode::Autoplay);
+            assert_eq!(rig.bga_session.settings.mode, game::BgaMode::Autoplay);
+            assert_eq!(rig.files.on_failure(), game::FailureAction::PlayToEnd);
+            let shown = rig.selection.as_ref().unwrap().feed.settings.unwrap();
+            assert_eq!(
+                shown.bga,
+                skin_model::SelectionBga {
+                    index: 1,
+                    shown: rig.autoplay,
+                }
+            );
+            assert!(shown.play_to_end);
+            // Closed: nothing chose; not written until the next write.
+            panel_key(&mut set, 0x12, 0);
+            panel_key(&mut set, 0x11, 0);
+            assert!(look(rig, &[]).is_none());
+            assert_eq!(rig.selection.as_ref().unwrap().feed.panel(), None);
+            let mut next = game::PlayerSettings::default();
+            rig.panel_settings(&mut next);
+            assert_eq!(next.target, game::ScoreTarget::Next);
+            assert_eq!(next.on_failure, game::FailureAction::PlayToEnd);
+            assert_eq!(next.bga.mode, game::BgaMode::Autoplay);
+            assert_eq!(next.hispeed.mode, game::SpeedMode::Classic);
+            let path = rig.files.root().player_settings();
+            assert!(!path.exists(), "written at the next settings write");
+            rig.persist();
+            let written: game::PlayerSettings = game::load_settings(&path).unwrap();
+            assert_eq!(written.target, game::ScoreTarget::Next);
+            assert_eq!(written.on_failure, game::FailureAction::PlayToEnd);
+            assert_eq!(written.bga.mode, game::BgaMode::Autoplay);
+            assert_eq!(written.hispeed.mode, game::SpeedMode::Classic);
+            assert_eq!(written.hispeed.reference, game::HiSpeedReference::Maximum);
+            // A change sounds `o-change`; a step at a clamped end none.
+            let sel = rig.selection.as_mut().unwrap();
+            sel.panel_edits = vec![
+                game::PanelEdit::Target(game::PanelStep::Next),
+                game::PanelEdit::Target(game::PanelStep::Prev),
+            ];
+            rig.edit_panels();
+            let sel = rig.selection.as_mut().unwrap();
+            assert_eq!(took(sel), [0, 0, 0, 0, 0, 1]);
+            assert_eq!(rig.files.target(), game::ScoreTarget::Max);
         });
     }
 
@@ -6631,7 +6999,7 @@ pub(crate) mod tests {
         let controls = crate::controls::Controls::new(input::QpcClock::start());
         let (mut tap, receiver) = input::menu_queue(MenuBindings {
             product: controller_product(),
-            controls: vec![(ControlId(3), MenuAction::Press(MenuEvent::Back))],
+            controls: vec![(ControlId(3), MenuAction::Press(MenuEvent::Key(2)))],
             step: 1,
             relative: None,
             wrap: None,
@@ -8359,6 +8727,9 @@ pub(crate) mod tests {
             search_pending: false,
             preset_steps: std::collections::VecDeque::new(),
             covers_turned: [false; 3],
+            panel_edits: Vec::new(),
+            panel_cover: game::CoverKind::Sudden,
+            panel_view: None,
             volumes_set: [None; 3],
             #[cfg(feature = "dev-tools")]
             act_origin: crate::dev::present_shot::VolumeOrigin::Other,
@@ -9175,9 +9546,9 @@ pub(crate) mod tests {
         for back in [
             MenuKey::Escape,
             MenuKey::Backspace,
-            crate::select::event_key(input::MenuEvent::Back),
+            crate::select::event_key(input::MenuEvent::Key(2)),
         ] {
-            let enter = crate::select::event_key(input::MenuEvent::Confirm);
+            let enter = crate::select::event_key(input::MenuEvent::Key(1));
             keys(&mut sel, &[enter]);
             assert_eq!(list(&sel), [">b", "c"]);
             keys(&mut sel, &[MenuKey::Down]);
@@ -9507,7 +9878,7 @@ pub(crate) mod tests {
         assert_eq!(by_title[0], folder_row("a", 1));
         assert_eq!(by_title[1], folder_row("b", 1));
         assert!(by_title[2].contains(" m "), "{by_title:?}");
-        keys(&mut sel, &[MenuKey::Right]);
+        keys(&mut sel, &[MenuKey::Order]);
         let by_artist = names(&sel);
         assert_eq!(by_artist[..2], by_title[..2]);
         assert!(by_artist[2].contains(" n "), "{by_artist:?}");

@@ -2102,6 +2102,7 @@ fn speed_settings(floating: bool) -> skin_model::SelectionSettings {
         covers_on: [false; 3],
         play_to_end: false,
         assignment: None,
+        bga: Default::default(),
     }
 }
 

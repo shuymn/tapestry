@@ -370,6 +370,10 @@ fn settings(ms: i64) -> SelectionSettings {
             Some(rules::Assignment::ComboPriority),
             Some(rules::Assignment::NearestTiesEarlier),
         ][usize::try_from(k % 3).unwrap()],
+        bga: skin_model::SelectionBga {
+            index: u8::try_from(k % 3).unwrap(),
+            shown: k % 3 == 0,
+        },
     }
 }
 

@@ -213,6 +213,29 @@ pub struct SelectionSettings {
     pub play_to_end: bool,
     /// The chosen preset's press assignment; `None` without a preset.
     pub assignment: Option<rules::Assignment>,
+    /// The BGA setting as it stands (design.md "Rendering and Skins", BGA
+    /// setting).
+    pub bga: SelectionBga,
+}
+
+/// The BGA setting a selection skin shows: `[bga] mode` as the option
+/// panels leave it, with the session's autoplay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectionBga {
+    /// Image index 72: 0 on, 1 autoplay, 2 off.
+    pub index: u8,
+    /// Whether a play shows the BGA: option 41 holds, and 40 does not.
+    pub shown: bool,
+}
+
+impl Default for SelectionBga {
+    /// `on`, the default setting: every play shows it.
+    fn default() -> Self {
+        Self {
+            index: 0,
+            shown: true,
+        }
+    }
 }
 
 /// Where selection is.
