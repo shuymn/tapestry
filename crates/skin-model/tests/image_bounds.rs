@@ -602,6 +602,80 @@ fn one_file_decodes_within_its_bound_at(padded: bool) {
     }
 }
 
+/// A `.cim` stream of a `w`×`h` image in format `code` with `pixels`.
+fn cim(w: u32, h: u32, code: u32, pixels: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(12 + pixels.len());
+    for v in [w, h, code] {
+        raw.extend_from_slice(&v.to_be_bytes());
+    }
+    raw.extend_from_slice(pixels);
+    miniz_oxide::deflate::compress_to_vec_zlib(&raw, 1)
+}
+
+// Covers: T08
+#[test]
+fn a_cim_header_is_checked_before_pixels() {
+    let d = dir();
+    let root = d.path();
+    // Headers alone, with no pixels behind them: admission reads none.
+    write(root, "cap.cim", &cim(4_096, 3_072, 4, &[]));
+    load_small(root, &["cap.cim"]).unwrap();
+    write(root, "big.cim", &cim(4_096, 3_073, 4, &[]));
+    let err = load_small(root, &["big.cim"]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ImageError::TooManyTexels {
+                at: AT0,
+                cap: TexelCap::FullDecode(Unbanded::Format)
+            }
+        ),
+        "{err:?}"
+    );
+    write(root, "wide.cim", &cim(16_385, 1, 4, &[]));
+    let err = load_small(root, &["wide.cim"]).unwrap_err();
+    assert!(
+        matches!(err, ImageError::TooWide { at: AT0, .. }),
+        "{err:?}"
+    );
+}
+
+/// A `.cim` at the texel cap in RGB888, the widest format with a copy:
+/// while it inflates, its encoded bytes beside its 3 B a texel pixels; then
+/// the pixels beside their RGBA8 copy, 7 B a texel, with the encoded
+/// bytes freed. The inflater's state (its window included) is within the
+/// 1 MiB margin.
+// Covers: T08
+#[test]
+fn a_cim_decodes_within_its_bound() {
+    let d = dir();
+    let (w, h) = (4_096_u32, 3_072_u32);
+    let texels = i64::from(w) * i64::from(h);
+    assert_eq!(u64::from(w) * u64::from(h), MAX_IMAGE_TEXELS);
+    let pixels = vec![0x40_u8; usize::try_from(texels * 3).unwrap()];
+    write(d.path(), "deep.cim", &cim(w, h, 3, &pixels));
+    drop(pixels);
+    let encoded =
+        i64::try_from(std::fs::metadata(d.path().join("deep.cim")).unwrap().len()).unwrap();
+    let corner = ImageDef {
+        rect: Some([0, 0, 8, 8]),
+        ..whole(0)
+    };
+    let sheet = load(d.path(), vec![file("deep.cim")], vec![corner]).unwrap();
+    let (atlas, peak) = measure(|| sheet.atlas(Variant::Lo, LIMITS, &|| false).unwrap());
+    assert_eq!(atlas.side(), 256);
+    let pages = page_bytes(1, 256);
+    let file = (encoded + 3 * texels).max(7 * texels);
+    assert!(
+        peak <= pages + file + MIB,
+        "peak {peak}, bound {}",
+        pages + file + MIB
+    );
+    // The conversion ran beside the pixels.
+    assert!(peak >= 7 * texels, "peak {peak}");
+    assert_eq!(texel(&atlas, 0, 0, 1, 1), [0x40, 0x40, 0x40, 255]);
+}
+
 /// Writes a `w`×`h` 8-bit RGBA PNG at `path`, row by row, texel `(x, y)`
 /// the colour `texel` gives; each row filtered against the one above, so
 /// rows that repeat compress to almost nothing.

@@ -10,8 +10,8 @@ use skin_beatoraja::{Header, ImportError, Imported, NoteKind, Rule, Syntax, Usag
 use skin_model::ScreenKind;
 
 use crate::{
-    RawSummary, SEEDED_BYTES, bms_load, draw, preset_canonical, raw_input, replay_body,
-    replay_file, seeded_readouts, seeds, skin_fnt, skin_json, skin_lua, skin_png,
+    CimOutcome, RawSummary, SEEDED_BYTES, bms_load, draw, preset_canonical, raw_input, replay_body,
+    replay_file, seeded_readouts, seeds, skin_cim, skin_fnt, skin_json, skin_lua, skin_png,
 };
 
 /// The BGA seeds reach a cell at each step, every BMP variant they build,
@@ -1693,6 +1693,63 @@ fn skin_png_seeds_build_or_fail_as_built() {
             );
         }
         assert_eq!(o.cancelled, name.starts_with("cancelled"), "{name}");
+    }
+}
+
+#[test]
+fn skin_cim_seeds_build_or_fail_as_built() {
+    use skin_model::{AtlasError, CimError, ImageError, TexelCap, Unbanded};
+    let seeds = seeds::skin_cims();
+    let formats = [
+        "alpha",
+        "luminance_alpha",
+        "rgb888",
+        "rgba8888",
+        "rgb565",
+        "rgba4444",
+    ];
+    let mut names = formats.to_vec();
+    names.extend([
+        "cut", "trailing", "overrun", "short", "raw", "format", "wide", "texels",
+    ]);
+    assert_names(&seeds, &names);
+    let at_build = |o: &CimOutcome| match &o.built {
+        Some(Err(AtlasError::Image(ImageError::Cim { why, .. }))) => Some(*why),
+        _ => None,
+    };
+    let at_admission = |o: &CimOutcome| match &o.admitted {
+        Err(ImageError::Cim { why, .. }) => Some(*why),
+        _ => None,
+    };
+    for (name, bytes) in seeds {
+        // `skin_cim` checks every texel of its cell.
+        let o = skin_cim(&bytes);
+        match name {
+            n if formats.contains(&n) => {
+                assert_eq!(o.admitted.as_ref().ok(), Some(&[40, 36]), "{name}");
+                assert!(matches!(o.built, Some(Ok(()))), "{name}: {o:?}");
+            }
+            "cut" | "short" => assert_eq!(at_build(&o), Some(CimError::Short), "{name}"),
+            "trailing" => assert_eq!(at_build(&o), Some(CimError::Trailing), "{name}"),
+            "overrun" => assert_eq!(at_build(&o), Some(CimError::Overrun), "{name}"),
+            "raw" => assert_eq!(at_admission(&o), Some(CimError::Zlib), "{name}"),
+            "format" => assert_eq!(at_admission(&o), Some(CimError::Format(7)), "{name}"),
+            "wide" => assert!(
+                matches!(o.admitted, Err(ImageError::TooWide { .. })),
+                "{name}: {o:?}"
+            ),
+            "texels" => assert!(
+                matches!(
+                    o.admitted,
+                    Err(ImageError::TooManyTexels {
+                        cap: TexelCap::FullDecode(Unbanded::Format),
+                        ..
+                    })
+                ),
+                "{name}: {o:?}"
+            ),
+            _ => unreachable!("{name}"),
+        }
     }
 }
 

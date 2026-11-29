@@ -11,6 +11,7 @@
 #[cfg(test)]
 mod band_tests;
 pub(crate) mod builder;
+pub(crate) mod cim;
 pub(crate) mod decode;
 pub(crate) mod fnt;
 pub(crate) mod font;
@@ -32,6 +33,7 @@ use crate::atlas::pack::{PackError, Work};
 use crate::quad::Filter;
 use crate::skin::TimerRef;
 use crate::track::MAX_KEY_US;
+pub use cim::CimError;
 use decode::{DecodeError, Halt, Mode};
 use path::PathError;
 use source::{FileSource, HeaderFail};
@@ -185,7 +187,7 @@ pub enum Unbanded {
     Interlaced,
     /// An animated PNG.
     Animated,
-    /// A JPEG or BMP.
+    /// A JPEG, BMP or `.cim` image.
     Format,
 }
 
@@ -194,7 +196,7 @@ impl fmt::Display for Unbanded {
         f.write_str(match self {
             Self::Interlaced => "as an interlaced PNG",
             Self::Animated => "as an animated PNG",
-            Self::Format => "as a JPEG or BMP",
+            Self::Format => "as a JPEG, BMP or CIM image",
         })
     }
 }
@@ -285,6 +287,10 @@ pub enum ImageError {
         #[source]
         source: ::png::DecodingError,
     },
+    /// A `.cim` file's stream ended short, ran past its pixels, carried
+    /// bytes after its end or was corrupt, or its pixel format is unknown.
+    #[error("{at}: {why}")]
+    Cim { at: FileAt, why: CimError },
     #[error("{at}")]
     Io {
         at: FileAt,
@@ -314,6 +320,7 @@ impl ImageError {
             DecodeError::DecoderLimit => Self::DecoderLimit { at },
             DecodeError::Image(source) => Self::Decode { at, source },
             DecodeError::Png(source) => Self::Png { at, source },
+            DecodeError::Cim(why) => Self::Cim { at, why },
             DecodeError::Io(source) => Self::Io { at, source },
             DecodeError::Refused => Self::Io {
                 at,

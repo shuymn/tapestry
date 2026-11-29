@@ -25,6 +25,7 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::cim::{self, CimError, CimHeader};
 use super::decode::{self, Bands, DecodeError, Mode, Probe};
 use super::font::{FontError, MAX_TOTAL_FONT_BYTES};
 use super::path::{self, PathError};
@@ -45,6 +46,7 @@ enum Failed {
     Changed,
     HeaderChanged,
     DecoderLimit,
+    Cim(CimError),
 }
 
 impl Failed {
@@ -66,6 +68,7 @@ impl Failed {
             DecodeError::Changed => Some(Self::Changed),
             DecodeError::HeaderChanged => Some(Self::HeaderChanged),
             DecodeError::DecoderLimit => Some(Self::DecoderLimit),
+            &DecodeError::Cim(why) => Some(Self::Cim(why)),
             DecodeError::Image(_)
             | DecodeError::Png(_)
             | DecodeError::Io(_)
@@ -85,6 +88,7 @@ impl Failed {
             ImageError::DimensionsChanged { .. } => Some(Self::Changed),
             ImageError::HeaderChanged { .. } => Some(Self::HeaderChanged),
             ImageError::DecoderLimit { .. } => Some(Self::DecoderLimit),
+            &ImageError::Cim { why, .. } => Some(Self::Cim(why)),
             _ => None,
         }
     }
@@ -110,6 +114,7 @@ impl Failed {
                 Self::Changed => DecodeError::Changed,
                 Self::HeaderChanged => DecodeError::HeaderChanged,
                 Self::DecoderLimit => DecodeError::DecoderLimit,
+                Self::Cim(why) => DecodeError::Cim(why),
                 _ => DecodeError::Unsupported,
             }),
         }
@@ -440,7 +445,7 @@ impl FileSource {
     }
 
     /// The header of the file at `canonical` ([`decode::header`] on the
-    /// opened file).
+    /// opened file, or [`cim::header`] for a `.cim` name).
     pub(crate) fn header(&self, canonical: &Path) -> Result<Probe, HeaderFail> {
         let cache = self.cache_holding(canonical);
         let key = cache.map(|_| ContentKey::Header(canonical.to_path_buf()));
@@ -451,7 +456,14 @@ impl FileSource {
         self.count(|c| c.headers += 1);
         let r = path::open(canonical)
             .map_err(HeaderFail::Path)
-            .and_then(|(mut file, len)| decode::header(&mut file, len).map_err(HeaderFail::Decode));
+            .and_then(|(mut file, len)| {
+                if cim::names(canonical) {
+                    cim::header(&mut file, len)
+                } else {
+                    decode::header(&mut file, len)
+                }
+                .map_err(HeaderFail::Decode)
+            });
         if let (Some(c), Some(key)) = (cache, key) {
             let recorded = match &r {
                 Ok(p) => Some(Ok(*p)),
@@ -686,6 +698,13 @@ impl FileSource {
             Mode::Banded(header) => decode::banded(bytes, dims, header, cancel, bands)
                 .map(|()| None)
                 .map_err(|h| Stop::halt(at, h)),
+            Mode::Cim(format) => {
+                #[cfg(any(test, feature = "dev-tools"))]
+                crate::dev::whole_decode();
+                cim::decode(bytes, CimHeader { dims, format })
+                    .map(Some)
+                    .map_err(|e| Stop::Image(ImageError::decode(at, e)))
+            }
         }
     }
 }

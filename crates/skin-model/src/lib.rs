@@ -169,9 +169,9 @@ pub use image::path::{Entry, FileId, Listing, MAX_LINK_HOPS, Root, RootError};
 pub use image::source::SourceCounts;
 pub use image::source::{CacheBounds, CacheUsage, FileSource, ResourceCache};
 pub use image::{
-    CycleDef, FileAt, FileDef, GRID_CELL, HEADER_BYTES, ImageDef, ImageError, MAX_FILE_BYTES,
-    MAX_FILES, MAX_IMAGE_FRAMES, MAX_IMAGE_TEXELS, MAX_IMAGES, MAX_PATH_BYTES, MAX_SIDE,
-    MAX_SKIN_FRAMES, MAX_STREAMED_TEXELS, MAX_TOTAL_FILE_BYTES, MAX_TOTAL_TEXELS, Sheet,
+    CimError, CycleDef, FileAt, FileDef, GRID_CELL, HEADER_BYTES, ImageDef, ImageError,
+    MAX_FILE_BYTES, MAX_FILES, MAX_IMAGE_FRAMES, MAX_IMAGE_TEXELS, MAX_IMAGES, MAX_PATH_BYTES,
+    MAX_SIDE, MAX_SKIN_FRAMES, MAX_STREAMED_TEXELS, MAX_TOTAL_FILE_BYTES, MAX_TOTAL_TEXELS, Sheet,
     SolidImageDef, TexelCap, Unbanded,
 };
 pub use layout::{

@@ -31,6 +31,7 @@ pub fn all() -> Vec<(&'static str, Vec<Seed>)> {
         ("skin_lua", skin_luas()),
         ("skin_fnt", skin_fnts()),
         ("skin_png", skin_pngs()),
+        ("skin_cim", skin_cims()),
         ("present", presents()),
         ("bga_images", bga_images()),
         ("ring_bytes", rings()),
@@ -2345,6 +2346,58 @@ fn png_spec(kind: u8, width: u16, height: u8, cancel_at: u8, flags: u8) -> Vec<u
         3, 200, 17, 255, 0, 128, 129, 64, 1, 254, 77, 9, 33, 190, 5, 250,
     ]);
     v
+}
+
+/// A `skin_cim` input: `content` wrapped as `wrap` says.
+fn cim_seed(wrap: crate::CimWrap, content: &[u8]) -> Vec<u8> {
+    [&[wrap.byte()][..], content].concat()
+}
+
+/// `skin_cim` seeds: each format small and whole (each 40×36, past one
+/// cell of 32 so the cell is cut from it); streams cut short, past their
+/// pixels, with a byte after them and short of their pixels; a file that
+/// is no zlib stream; an unknown format; and headers past the side and
+/// full-decode texel caps.
+#[must_use]
+pub fn skin_cims() -> Vec<Seed> {
+    use crate::{CimWrap, cim_content};
+    let (w, h) = (40_u32, 36_u32);
+    let samples = |n: usize| -> Vec<u8> {
+        (0..w * h * u32::try_from(n).expect("a size"))
+            .map(|i| u8::try_from((i * 37 + i / 7) % 256).expect("a byte"))
+            .collect()
+    };
+    let whole =
+        |code: u32, n: usize| cim_seed(CimWrap::Zlib, &cim_content(w, h, code, &samples(n)));
+    let rgb = cim_content(w, h, 3, &samples(3));
+    vec![
+        ("alpha", whole(1, 1)),
+        ("luminance_alpha", whole(2, 2)),
+        ("rgb888", whole(3, 3)),
+        ("rgba8888", whole(4, 4)),
+        ("rgb565", whole(5, 2)),
+        ("rgba4444", whole(6, 2)),
+        ("cut", cim_seed(CimWrap::Cut, &rgb)),
+        ("trailing", cim_seed(CimWrap::Trailing, &rgb)),
+        (
+            "overrun",
+            cim_seed(CimWrap::Zlib, &[&rgb[..], &[0]].concat()),
+        ),
+        ("short", cim_seed(CimWrap::Zlib, &rgb[..rgb.len() - 1])),
+        ("raw", cim_seed(CimWrap::Raw, &rgb)),
+        (
+            "format",
+            cim_seed(CimWrap::Zlib, &cim_content(1, 1, 7, &[0; 4])),
+        ),
+        (
+            "wide",
+            cim_seed(CimWrap::Zlib, &cim_content(16_385, 1, 1, &[])),
+        ),
+        (
+            "texels",
+            cim_seed(CimWrap::Zlib, &cim_content(4_096, 3_073, 1, &[])),
+        ),
+    ]
 }
 
 /// `skin_png` seeds: each format small and decoded whole; files past the

@@ -1010,6 +1010,36 @@ mod tests {
         assert_eq!(reads(), before);
     }
 
+    // Covers: T08
+    #[test]
+    fn a_cim_s_bytes_are_charged_before_its_header_is_inflated() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut raw = Vec::new();
+        for v in [2_u32, 2, 4] {
+            raw.extend_from_slice(&v.to_be_bytes());
+        }
+        raw.extend_from_slice(&[9; 16]);
+        let bytes = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+        let len = u64::try_from(bytes.len()).unwrap();
+        std::fs::write(dir.path().join("a.cim"), &bytes).unwrap();
+        let mut b = builder(dir.path());
+        // One byte short of room in the variant's cumulative encoded bytes:
+        // refused before its header is read.
+        b.lo_bytes.sum = b.lo_bytes.cap - len + 1;
+        let before = reads();
+        let e = b.admit_file(file("a.cim")).unwrap_err();
+        assert!(matches!(
+            e,
+            AdmitError::Limit(ImageError::TotalBytesTooLarge { .. })
+        ));
+        assert_eq!(reads(), before);
+        // With room, its file bytes are charged as any image file's.
+        b.lo_bytes.sum = b.lo_bytes.cap - len;
+        b.admit_file(file("a.cim")).unwrap();
+        assert_eq!(b.lo_bytes.sum, b.lo_bytes.cap);
+        assert_eq!(reads(), before + 1);
+    }
+
     #[test]
     fn each_image_refusal_keeps_nothing() {
         let dir = tempfile::tempdir().unwrap();

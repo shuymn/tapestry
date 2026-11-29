@@ -3397,6 +3397,238 @@ pub fn skin_png(data: &[u8]) -> PngOutcome {
     }
 }
 
+/// A folder for `skin_cim`'s file, rewritten by each input.
+fn cim_dir() -> &'static Path {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    DIR.get_or_init(|| {
+        tempfile::Builder::new()
+            .prefix("tapestry-fuzz-cim-")
+            .tempdir()
+            .expect("create an image folder")
+    })
+    .path()
+}
+
+/// How `skin_cim` makes its file from the input after its first byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CimWrap {
+    /// The bytes are the file.
+    Raw,
+    /// The bytes are the stream's content, compressed as one zlib stream.
+    Zlib,
+    /// As [`Self::Zlib`], its last byte cut off.
+    Cut,
+    /// As [`Self::Zlib`], one byte after the stream.
+    Trailing,
+}
+
+impl CimWrap {
+    fn of(b: u8) -> Self {
+        match b % 4 {
+            0 => Self::Raw,
+            1 => Self::Zlib,
+            2 => Self::Cut,
+            _ => Self::Trailing,
+        }
+    }
+
+    /// The input byte that picks it.
+    #[must_use]
+    pub fn byte(self) -> u8 {
+        match self {
+            Self::Raw => 0,
+            Self::Zlib => 1,
+            Self::Cut => 2,
+            Self::Trailing => 3,
+        }
+    }
+}
+
+/// A `.cim` stream's content: its big-endian header, then `pixels`.
+#[must_use]
+pub fn cim_content(w: u32, h: u32, code: u32, pixels: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + pixels.len());
+    for v in [w, h, code] {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    out.extend_from_slice(pixels);
+    out
+}
+
+/// The bytes of a texel of format `code`, or `None` for an unknown code.
+fn cim_bytes(code: u32) -> Option<usize> {
+    [0, 1, 2, 3, 4, 2, 2]
+        .get(usize::try_from(code).ok()?)
+        .copied()
+        .filter(|&n| n > 0)
+}
+
+/// The straight RGBA of texel `i` of `pixels` in format `code`, computed
+/// on its own from the format's definition (design.md "Libraries",
+/// images).
+fn cim_texel(code: u32, pixels: &[u8], i: usize) -> [u8; 4] {
+    let n = cim_bytes(code).expect("a known format");
+    let s = &pixels[i * n..(i + 1) * n];
+    let wide = |shift: u32, bits: u32| {
+        let v = u32::from(u16::from_le_bytes([s[0], s[1]]));
+        let max = (1 << bits) - 1;
+        u8::try_from((((v >> shift) & max) * 255 + max / 2) / max).expect("a byte")
+    };
+    match code {
+        1 => [0, 0, 0, s[0]],
+        2 => [s[0], s[0], s[0], s[1]],
+        3 => [s[0], s[1], s[2], 255],
+        4 => [s[0], s[1], s[2], s[3]],
+        5 => [wide(11, 5), wide(5, 6), wide(0, 5), 255],
+        _ => [wide(12, 4), wide(8, 4), wide(4, 4), wide(0, 4)],
+    }
+}
+
+/// What [`skin_cim`] saw.
+#[derive(Debug)]
+pub struct CimOutcome {
+    /// How the file was made.
+    pub wrap: CimWrap,
+    /// Admission: the file's dimensions, or why it was refused.
+    pub admitted: Result<[u32; 2], skin_model::ImageError>,
+    /// The atlas build of its top-left cell, once admitted.
+    pub built: Option<Result<(), skin_model::AtlasError>>,
+}
+
+/// Target `skin_cim`: a skin image `a.cim` made from the input (its first
+/// byte picks a [`CimWrap`]: the rest as the file, or as the content of
+/// one zlib stream, whole, cut short by a byte, or with a byte after it),
+/// admitted with `skin_model::SheetBuilder::admit_file` and, once
+/// admitted, built into an atlas of its top-left cell of at most 32×32:
+/// the one decode entry admission and the atlas's reload call. A whole
+/// stream whose content is a header of a known format and exactly its
+/// pixels must build, every texel of the cell the colour an independent
+/// reference computes, premultiplied; a stream cut short, past its pixels
+/// or with a byte after it must not build.
+///
+/// # Panics
+///
+/// If admission or the build disagrees with the content, or a texel
+/// differs.
+#[must_use]
+pub fn skin_cim(data: &[u8]) -> CimOutcome {
+    use skin_model::{
+        AdmitError, AtlasError, AtlasLimits, FileDef, Filter, ImageDef, Root, SheetBuilder, Variant,
+    };
+    const LIMITS: AtlasLimits = AtlasLimits {
+        max_side: 256,
+        max_layers: 2,
+        reserved_layers: 1,
+    };
+    let (wrap, content) = match data.split_first() {
+        Some((&b, rest)) => (CimWrap::of(b), rest),
+        None => (CimWrap::Raw, data),
+    };
+    let file = match wrap {
+        CimWrap::Raw => content.to_vec(),
+        CimWrap::Zlib => miniz_oxide::deflate::compress_to_vec_zlib(content, 1),
+        CimWrap::Cut => {
+            let mut z = miniz_oxide::deflate::compress_to_vec_zlib(content, 1);
+            z.pop();
+            z
+        }
+        CimWrap::Trailing => {
+            let mut z = miniz_oxide::deflate::compress_to_vec_zlib(content, 1);
+            z.push(0);
+            z
+        }
+    };
+    let dir = cim_dir();
+    std::fs::write(dir.join("a.cim"), &file).expect("write the image");
+    let root = Root::new(dir).expect("the image folder");
+    let mut b = SheetBuilder::new(&root);
+    let index = match b.admit_file(FileDef {
+        path: "a.cim".into(),
+        hi: None,
+    }) {
+        Ok(i) => i,
+        Err(AdmitError::File(e)) => {
+            return CimOutcome {
+                wrap,
+                admitted: Err(e),
+                built: None,
+            };
+        }
+        Err(e) => panic!("one file met a limit of many: {e:?}"),
+    };
+    let [w, h] = b.file_dims(index).expect("an admitted file");
+    // The content's own header, read here.
+    let field = |i: usize| {
+        content
+            .get(i * 4..i * 4 + 4)
+            .map(|b| u32::from_be_bytes(b.try_into().expect("four bytes")))
+    };
+    if wrap != CimWrap::Raw {
+        assert_eq!(
+            (field(0), field(1)),
+            (Some(w), Some(h)),
+            "the admitted size"
+        );
+    }
+    let (cw, ch) = (w.min(32), h.min(32));
+    b.add_image(ImageDef {
+        file: index,
+        rect: Some([0, 0, cw, ch]),
+        grid: [1, 1],
+        cycle: None,
+        filter: Filter::Nearest,
+    })
+    .expect("a cell inside its file");
+    let sheet = b.finish();
+    let built = sheet.atlas(Variant::Lo, LIMITS, &|| false);
+    let code = field(2).unwrap_or(0);
+    let texels = usize::try_from(u64::from(w) * u64::from(h)).expect("a size");
+    let exact = cim_bytes(code).is_some_and(|n| content.len() == 12 + texels * n);
+    match &built {
+        Ok(atlas) => {
+            assert!(
+                wrap == CimWrap::Raw || (wrap == CimWrap::Zlib && exact),
+                "built from a {wrap:?} stream of {} content bytes",
+                content.len()
+            );
+            if wrap == CimWrap::Zlib {
+                let side = usize::try_from(atlas.side()).expect("a side");
+                let f = atlas.uvs().frames()[0];
+                let page = atlas.pages()[usize::from(f.layer) - 1]
+                    .level(0)
+                    .expect("level 0");
+                let to = |v: f32| (v * side as f32) as usize;
+                let (u, v) = (to(f.uv[0]), to(f.uv[1]));
+                let (w, cw, ch) = (w as usize, cw as usize, ch as usize);
+                for y in 0..ch {
+                    for x in 0..cw {
+                        let [r, g, b, a] = cim_texel(code, &content[12..], y * w + x);
+                        let pre = |c: u8| {
+                            u8::try_from((u16::from(c) * u16::from(a) + 127) / 255).expect("a byte")
+                        };
+                        let at = ((v + y) * side + u + x) * 4;
+                        assert!(
+                            page[at..at + 4] == [pre(r), pre(g), pre(b), a],
+                            "texel ({x}, {y}) of format {code}"
+                        );
+                    }
+                }
+            }
+        }
+        // A whole stream of a known format and exactly its pixels builds
+        // unless its cell meets a limit of the atlas.
+        Err(AtlasError::Image(e)) if wrap == CimWrap::Zlib => {
+            assert!(!exact, "a whole stream of exactly its pixels failed: {e}");
+        }
+        Err(_) => {}
+    }
+    CimOutcome {
+        wrap,
+        admitted: Ok([w, h]),
+        built: Some(built.map(|_| ())),
+    }
+}
+
 /// Target `skin_fnt`: a bitmap `.fnt` file's bytes, parsed with one
 /// file's caps.
 ///
