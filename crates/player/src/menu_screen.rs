@@ -2747,7 +2747,7 @@ impl Screen for MenuScreen {
             return false;
         }
         self.renderer
-            .begin_selection_text(&logic.sel, &logic.bundle)
+            .begin_selection_text(&mut logic.sel, &logic.bundle)
     }
 
     fn selection_prefetch_ready(&self) -> bool {

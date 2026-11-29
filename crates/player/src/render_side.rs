@@ -9201,20 +9201,39 @@ impl Run {
     /// ones it was prepared on; otherwise it goes, and the entry builds as
     /// before.
     fn adopt_prefetch(&mut self, update: &SelectionUpdate) -> Option<SelectionLogic> {
-        let prefetched = self.prefetch.take()?;
+        let Some(prefetched) = self.prefetch.take() else {
+            #[cfg(feature = "dev-tools")]
+            if let Some(id) = update.prefetched {
+                println!(
+                    "dev: selection: entry {} built: it names prepared entry {id}, none held",
+                    update.lifetime
+                );
+            }
+            return None;
+        };
         let screen = self.screen.as_mut()?;
         let mut logic = prefetched.logic;
-        let current = update.prefetched == Some(prefetched.id)
-            && self
-                .committed
-                .get(ScreenKind::Selection)
-                .is_some_and(|i| Arc::ptr_eq(i.bundle(), &logic.bundle));
-        if !current || !screen.adopt_selection_prefetch(update, &mut logic) {
+        let named = update.prefetched == Some(prefetched.id);
+        let installed = self
+            .committed
+            .get(ScreenKind::Selection)
+            .is_some_and(|i| Arc::ptr_eq(i.bundle(), &logic.bundle));
+        if !named || !installed || !screen.adopt_selection_prefetch(update, &mut logic) {
             screen.cancel_selection_prefetch();
             #[cfg(feature = "dev-tools")]
             println!(
-                "dev: selection: entry {} built, its preparation {} not used",
-                update.lifetime, prefetched.id
+                "dev: selection: entry {} built, its preparation {} not used: {}",
+                update.lifetime,
+                prefetched.id,
+                if !named {
+                    "not named"
+                } else if !installed {
+                    "another installation"
+                } else if !prefetched.ready {
+                    "its text unpublished"
+                } else {
+                    "the screen refused it"
+                }
             );
             return None;
         }
@@ -9230,7 +9249,8 @@ impl Run {
     }
 
     /// Takes the select screen's next entry to prepare from its slot
-    /// (design.md "Load Pipeline", Selection's own frame): one prepared
+    /// (design.md "Load Pipeline", Selection's own frame): with none there
+    /// (an earlier notice took it) nothing changes; otherwise one prepared
     /// before goes, and under READY's cutoff, in play, or without a screen
     /// or a selection installation nothing is prepared. Otherwise a fresh
     /// state of the installation takes the update's rows and the screen
@@ -9242,27 +9262,45 @@ impl Run {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        self.drop_prefetch();
+        // A notice whose update an earlier one took is inert: that
+        // update's preparation stays.
         let Some((id, update)) = taken else {
             return;
         };
+        self.drop_prefetch();
         if self.cut_off || matches!(mode, Mode::Play { .. }) {
+            #[cfg(feature = "dev-tools")]
+            println!(
+                "dev: selection: entry {id} not begun: {}",
+                if self.cut_off {
+                    "READY's cutoff"
+                } else {
+                    "in play"
+                }
+            );
             return;
         }
         let (Some(screen), Some(installed)) = (
             self.screen.as_mut(),
             self.committed.get(ScreenKind::Selection),
         ) else {
+            #[cfg(feature = "dev-tools")]
+            println!("dev: selection: entry {id} not begun: no screen or selection installation");
             return;
         };
         self.selection_states = self.selection_states.saturating_add(1);
         let mut logic = SelectionLogic::new(installed.bundle(), self.selection_states);
         if screen.begin_selection_prefetch(&update, &mut logic) {
+            #[cfg(feature = "dev-tools")]
+            println!("dev: selection: entry {id} begun");
             self.prefetch = Some(Prefetched {
                 id,
                 logic,
                 ready: false,
             });
+        } else {
+            #[cfg(feature = "dev-tools")]
+            println!("dev: selection: entry {id} not begun: the screen refused it");
         }
     }
 

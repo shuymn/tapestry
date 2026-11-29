@@ -1324,3 +1324,44 @@ fn a_prepared_entry_of_another_installation_or_target_is_built_again() {
         }
     }
 }
+
+/// An entry prepared on a skin drawing its text in a bitmap font has its
+/// bitmap-font lines laid out with the preparation, during the result:
+/// adopting it and drawing its first frame lay out none, and that frame
+/// draws the glyphs and the picture a frame built at the entry draws.
+#[test]
+fn a_prepared_bitmap_font_entry_lays_out_nothing_at_the_entry() {
+    let mut view = rows_at(3, 7);
+    for (i, r) in view.rows.iter_mut().enumerate() {
+        r.title = format!("title {i}");
+    }
+    let u = entry_of(view, 1);
+    // Built at the entry, as before.
+    let fixture = crate::selection_skin::bitmap_fixture;
+    let (_d, mut built, mut logic, _) = skinned_with(warp(), fixture(), "s.json");
+    let quads = drawn(&mut built, &mut logic, &u, true, 0);
+    assert_eq!(built.renderer.selection_bitmap_layouts(), 1);
+    let picture = built.read_back().unwrap().2;
+    // Its glyphs are drawn: untitled rows draw fewer quads.
+    let mut untitled = u.clone();
+    untitled.revision += 1;
+    for r in &mut untitled.view.rows {
+        r.title.clear();
+    }
+    assert!(drawn(&mut built, &mut logic, &untitled, true, 0) < quads);
+    // Prepared during the result.
+    let (_d, mut screen, logic, _) = skinned_with(warp(), fixture(), "s.json");
+    let mut ahead = SelectionLogic::new(&logic.bundle, 2);
+    assert!(screen.begin_selection_prefetch(&u, &mut ahead));
+    assert_eq!(screen.renderer.selection_bitmap_layouts(), 1);
+    publish_prefetch(&mut screen);
+    assert!(screen.adopt_selection_prefetch(&u, &mut ahead));
+    assert_eq!(drawn(&mut screen, &mut ahead, &u, true, 0), quads);
+    assert_eq!(
+        screen.renderer.selection_bitmap_layouts(),
+        1,
+        "nothing laid out at the entry"
+    );
+    assert_eq!(screen.selection_views(), 0);
+    assert!(screen.read_back().unwrap().2 == picture, "another picture");
+}

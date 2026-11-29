@@ -471,8 +471,14 @@ pub(crate) const REST: TimeUs = TimeUs(150_000);
 pub struct EntryPrefetch {
     /// The entries prepared so far: each takes the next number.
     made: u64,
-    /// The one sent last, until the next entry's first update is.
-    sent: Option<(u64, skin_model::SelectionView, skin_model::SelectionLabels)>,
+    /// The one sent last, with the lifetime it was built for, until an
+    /// update of another lifetime or of other rows is sent.
+    sent: Option<(
+        u64,
+        u64,
+        skin_model::SelectionView,
+        skin_model::SelectionLabels,
+    )>,
 }
 
 /// The cursor's chart as its image request names it: the chart row's
@@ -1332,10 +1338,13 @@ impl Selection {
     /// as that entry builds it, numbered (design.md "Load Pipeline",
     /// Selection's own frame): the entry's own steps on a lifetime of its
     /// own, the list and its bests read anew, its rows the place and the
-    /// cursor selection returns to. Kept as its generation, which the
-    /// entry's first update is compared with ([`prefetched`]
-    /// (Self::prefetched)). None without a selection skin, whose rows are
-    /// all it prepares.
+    /// cursor selection returns to. All of it on copies of the feed and
+    /// the screen: the live place, cursor and saved places stay as the
+    /// choice left them, so the entry restores its list from them
+    /// ("Play Lifecycle", Selection, the cursor) whatever a scan pass did
+    /// meanwhile. Kept as its generation, which the entry's first update
+    /// is compared with ([`prefetched`](Self::prefetched)). None without a
+    /// selection skin, whose rows are all it prepares.
     pub(crate) fn prefetch_entry(
         &mut self,
         now: TimeUs,
@@ -1343,29 +1352,63 @@ impl Selection {
         self.feed.window?;
         let mut entry = self.feed.clone();
         entry.enter(now);
-        let kept = std::mem::replace(&mut self.feed, entry);
+        let feed = std::mem::replace(&mut self.feed, entry);
+        let copy = self.screen.clone();
+        let screen = std::mem::replace(&mut self.screen, copy);
+        let (search_pending, dirty) = (self.search_pending, self.dirty);
         self.refresh();
         let shelf = self.shelf.status();
         let page = self.screen.page(&shelf);
         let update = self.update_of(page, now);
-        self.feed = kept;
+        self.feed = feed;
+        self.screen = screen;
+        (self.search_pending, self.dirty) = (search_pending, dirty);
         self.prefetch.made = self.prefetch.made.saturating_add(1);
         let id = self.prefetch.made;
-        self.prefetch.sent = Some((id, update.view.clone(), update.labels.clone()));
+        self.prefetch.sent = Some((
+            id,
+            update.lifetime,
+            update.view.clone(),
+            update.labels.clone(),
+        ));
         Some((id, update))
     }
 
-    /// Marks `update` as the prepared entry's when it is the entry's first
-    /// and of the generation the entry was prepared from: the same rows
-    /// (the place, the cursor, the list and its bests) and labels. The
-    /// prepared entry is the first update's to take or let go.
+    /// Marks `update` as the prepared entry's when it is of the entry it
+    /// was prepared for and of the generation it was prepared from: the
+    /// same rows (the place, the cursor, the list and its bests) and
+    /// labels. Every such update of the entry names it, so the render
+    /// thread's first take of the entry does whichever revision it is; the
+    /// first update that is not lets it go. The prepared entry is the
+    /// render thread's first take's to adopt or let go.
     fn prefetched(&mut self, update: &mut crate::selection_skin::SelectionUpdate) {
-        let Some((id, view, labels)) = self.prefetch.sent.take() else {
+        let Some((id, lifetime, view, labels)) = &self.prefetch.sent else {
             return;
         };
-        if update.revision == 1 && update.view == view && update.labels == labels {
+        let id = *id;
+        if update.lifetime == *lifetime && update.view == *view && update.labels == *labels {
             update.prefetched = Some(id);
+            #[cfg(feature = "dev-tools")]
+            println!(
+                "dev: selection: entry {} revision {} names prepared entry {id}",
+                update.lifetime, update.revision
+            );
+            return;
         }
+        #[cfg(feature = "dev-tools")]
+        println!(
+            "dev: selection: entry {} revision {} names no prepared entry ({id}'s {} differ)",
+            update.lifetime,
+            update.revision,
+            if update.lifetime != *lifetime {
+                "lifetime"
+            } else if update.view != *view {
+                "rows"
+            } else {
+                "labels"
+            }
+        );
+        self.prefetch.sent = None;
     }
 
     /// The update of the screen showing `page` at `now`
@@ -3391,8 +3434,19 @@ impl PlayerRig<'_> {
     pub(crate) fn result_shown(&mut self) {
         if let Some(sel) = &mut self.selection {
             sel.shelf.release();
-            if let Some((id, update)) = sel.prefetch_entry(self.clock.now()) {
-                self.render.prefetch_selection(id, update);
+            match sel.prefetch_entry(self.clock.now()) {
+                Some((id, update)) => {
+                    #[cfg(feature = "dev-tools")]
+                    println!(
+                        "dev: selection: entry {id} prepared for lifetime {}",
+                        update.lifetime
+                    );
+                    self.render.prefetch_selection(id, update);
+                }
+                #[cfg(feature = "dev-tools")]
+                None => println!("dev: selection: no entry prepared: no selection skin's list"),
+                #[cfg(not(feature = "dev-tools"))]
+                None => {}
             }
         }
         #[cfg(feature = "dev-tools")]
@@ -8223,8 +8277,8 @@ pub(crate) mod tests {
     /// The entry prepared while a result shows is the entry's only while
     /// its generation holds (design.md "Load Pipeline", Selection's own
     /// frame): with nothing changed the entry's first update names it, its
-    /// lifetime, revision and rows the prepared ones, and a later update
-    /// does not; the place selection returns to moved, a scan pass listing
+    /// lifetime, revision and rows the prepared ones, and so does a later
+    /// update with the same rows until one with other rows; the place selection returns to moved, a scan pass listing
     /// another chart, or the bests read anew showing a play counted
     /// meanwhile each leave the first update unmarked, its rows the current
     /// ones. Without a selection skin nothing is prepared.
@@ -8245,10 +8299,22 @@ pub(crate) mod tests {
             (u.lifetime, u.revision, &u.view),
             (prepared.lifetime, prepared.revision, &prepared.view)
         );
+        // A later update of the entry with the same rows names it too,
+        // for the render thread's first take of the entry; one with other
+        // rows does not, nor any after it.
         let shelf = sel.shelf.status();
         let mut later = sel.update_of(sel.screen.page(&shelf), TimeUs(3));
         sel.prefetched(&mut later);
-        assert_eq!(later.prefetched, None);
+        assert_eq!(later.prefetched, Some(id));
+        keys(&mut sel, &[MenuKey::Down]);
+        let mut moved = sel.update_of(sel.screen.page(&shelf), TimeUs(3));
+        sel.prefetched(&mut moved);
+        assert_eq!(moved.prefetched, None);
+        keys(&mut sel, &[MenuKey::Up]);
+        let mut back = sel.update_of(sel.screen.page(&shelf), TimeUs(3));
+        assert_eq!(back.view, prepared.view);
+        sel.prefetched(&mut back);
+        assert_eq!(back.prefetched, None);
         // The place moved.
         let (_, prepared) = sel.prefetch_entry(TimeUs(4)).unwrap();
         keys(&mut sel, &[MenuKey::Down]);
@@ -8283,6 +8349,65 @@ pub(crate) mod tests {
         assert_eq!(u.prefetched, None, "the bests");
         let cursor = |v: &skin_model::SelectionView| v.rows[v.cursor.unwrap()].score;
         assert_ne!(cursor(&u.view), cursor(&prepared.view));
+    }
+
+    /// Waits until two scan passes have completed after now, reading
+    /// nothing into the screen: the library changes as a pass during a
+    /// result changes it.
+    fn scanned(sel: &mut Selection) {
+        let target = sel.shelf.passes() + 2;
+        let begun = Instant::now();
+        while sel.shelf.passes() < target {
+            assert!(
+                begun.elapsed() < Duration::from_secs(600),
+                "the scan stopped passing"
+            );
+            sel.shelf.poll(Instant::now());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Preparing the entry moves nothing of the live place, cursor or
+    /// saved places (design.md "Play Lifecycle", Selection, the cursor): a
+    /// scan pass that removed the cursor's chart before the entry was
+    /// prepared, and listed it again before the entry, leaves the entry's
+    /// cursor on it, while the prepared entry, whose cursor left the
+    /// removed row, is not the entry's.
+    #[test]
+    fn preparing_the_entry_leaves_the_live_place_and_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut sel, roots) = tree(dir.path(), &[&["a.bms", "b.bms", "c.bms"]]);
+        sel.feed.window = Some((3, 7));
+        sel.entered(TimeUs(1));
+        let name = |sel: &Selection| {
+            sel.screen
+                .selected()
+                .and_then(|c| c.path.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+        };
+        for _ in 0..8 {
+            if name(&sel).as_deref() == Some("b.bms") {
+                break;
+            }
+            keys(&mut sel, &[MenuKey::Down]);
+        }
+        assert_eq!(name(&sel).as_deref(), Some("b.bms"));
+        std::fs::remove_file(roots[0].join("b.bms")).unwrap();
+        scanned(&mut sel);
+        let (_, prepared) = sel.prefetch_entry(TimeUs(2)).unwrap();
+        let at_cursor = |v: &skin_model::SelectionView| v.rows[v.cursor.unwrap()].title.clone();
+        assert_ne!(at_cursor(&prepared.view), "b");
+        assert_eq!(name(&sel).as_deref(), Some("b.bms"), "the live cursor");
+        write_chart(&roots[0], "b.bms");
+        scanned(&mut sel);
+        let u = entry_update(&mut sel, TimeUs(3));
+        assert_eq!(
+            name(&sel).as_deref(),
+            Some("b.bms"),
+            "restored at the entry"
+        );
+        assert_eq!(at_cursor(&u.view), "b");
+        assert_eq!(u.prefetched, None);
     }
 
     /// A play of `chart` on `preset` counted with an EX score of 2 and a

@@ -713,7 +713,7 @@ pub enum ListQuery<'a> {
 }
 
 /// The select screen.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SelectScreen {
     /// The place, and those it was entered from, each as the cursor left it.
     place: Place,

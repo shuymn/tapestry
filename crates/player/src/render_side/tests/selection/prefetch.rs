@@ -178,3 +178,22 @@ fn a_zero_dwell_return_from_the_result_draws_the_prepared_entry() {
         });
     }
 }
+
+/// Two notices taken in one drain, as two result views shown while the
+/// render thread is busy leave them: the first takes the newest update,
+/// and the second, finding the slot empty, changes nothing, so the entry
+/// still draws the update the first took as prepared.
+#[test]
+fn a_notice_finding_no_update_keeps_the_preparation() {
+    let (_dir, link, entries) = skinned_link();
+    *link.shared.selection_prefetch.lock().unwrap() = Some((7, entry(1, None)));
+    link.send(RenderMsg::SelectionPrefetch);
+    link.send(RenderMsg::SelectionPrefetch);
+    assert!(link.fence(std::time::Duration::from_secs(60)));
+    assert!(wait_until(|| link.prefetch_ready() == 7));
+    link.enter_selection(1);
+    link.show_selection(entry(1, Some(7)));
+    let first = entries.first(1);
+    assert_eq!((first.views, first.rasterized), (0, 0), "{first:?}");
+    link.exit();
+}

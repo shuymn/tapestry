@@ -2258,3 +2258,103 @@ fn the_runs_end_bounds_a_withdrawn_layouts_wait() {
         );
     }
 }
+
+/// A Lua selection skin in `dir` drawing the chart list's rows and their
+/// titles in a bitmap font of the glyphs `a` and `b`.
+fn write_list_skin(dir: &Path) {
+    write_blue_skin(dir);
+    let glyph = |id: u32| {
+        format!(
+            "char id={id} x=0 y=0 width=16 height=16 xoffset=0 yoffset=0 xadvance=16 \
+             page=0 chnl=15\n"
+        )
+    };
+    fs::write(
+        dir.join("f.fnt"),
+        format!(
+            "info face=\"t\" size=16 padding=0,0,0,0\n\
+             common lineHeight=16 base=16 scaleW=16 scaleH=16 pages=1\n\
+             page id=0 file=\"blue.png\"\nchars count=2\n{}{}",
+            glyph(97),
+            glyph(98)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("select.luaskin"),
+        "local skin = { type = 5, name = \"list\", w = 1920, h = 1080 }\n\
+         if not skin_config then return skin end\n\
+         skin.source = { { id = \"b\", path = \"blue.png\" } }\n\
+         skin.font = { { id = \"f\", path = \"f.fnt\" } }\n\
+         skin.image = { { id = \"b\", src = \"b\", x = 0, y = 0, w = 8, h = 8 } }\n\
+         skin.imageset = { { id = \"set\", images = { \"b\", \"b\", \"b\", \"b\", \"b\", \"b\" } } }\n\
+         skin.text = { { id = \"t\", font = \"f\", size = 30, ref = 10 } }\n\
+         local function slots()\n\
+           local s = {}\n\
+           for i = 0, 6 do\n\
+             s[#s + 1] = { id = \"set\", dst = { { x = 1000, y = 900 - i * 100, w = 800, h = 80 } } }\n\
+           end\n\
+           return s\n\
+         end\n\
+         skin.songlist = { id = \"list\", center = 3, liston = slots(), listoff = slots(),\n\
+           text = { { id = \"t\", dst = { { x = 10, y = 10, w = 700, h = 40 } } } } }\n\
+         skin.destination = { { id = \"list\", dst = { { x = 0, y = 0, w = 0, h = 0 } } } }\n\
+         return skin\n",
+    )
+    .unwrap();
+}
+
+/// A chart chosen before any selection frame, its result shown by autoplay
+/// and back at once (no dwell on the result), with a selection skin and a
+/// result skin installed (issue #760): the result's show prepares the
+/// selection's next entry, and the entry draws it as prepared, whichever
+/// of its updates the render thread takes first.
+#[test]
+fn a_return_from_an_autoplay_result_draws_the_prepared_entry() {
+    let fx = fixture();
+    write_notes(&fx.library, "a", "a.bms", "ab", 8_000, 4);
+    let select = fx.appdata.join("select");
+    write_list_skin(&select);
+    let result = fx.appdata.join("result");
+    write_blue_skin(&result);
+    fs::write(
+        result.join("result.luaskin"),
+        "local skin = { type = 7, name = \"r\", w = 1920, h = 1080 }\n\
+         if not skin_config then return skin end\n\
+         skin.source = { { id = \"b\", path = \"blue.png\" } }\n\
+         skin.image = { { id = \"b\", src = \"b\", x = 0, y = 0, w = 16, h = 16 } }\n\
+         skin.value = { { id = \"ex\", src = \"b\", x = 0, y = 0, w = 10, h = 1, divx = 10, \
+           digit = 4, ref = 71 } }\n\
+         skin.destination = { { id = \"b\", op = { 90 }, dst = { { x = 0, y = 0, w = 16, h = 16 } } },\n\
+           { id = \"ex\", dst = { { x = 0, y = 100, w = 4, h = 8 } } } }\n\
+         return skin\n",
+    )
+    .unwrap();
+    let root = DataRoot::new(fx.appdata.join("tapestry"));
+    fs::write(
+        root.player_settings(),
+        format!(
+            "[skins.selection]\nroot = '{}'\nentry = 'select.luaskin'\n\
+             [skins.result]\nroot = '{}'\nentry = 'result.luaskin'\n",
+            select.display(),
+            result.display()
+        ),
+    )
+    .unwrap();
+    let (_, stdout) = run(&fx, "pick=a.bms,enter,drawn,back,sleep=3000,close", &[]);
+    assert_eq!(
+        lines(&stdout, "skin:"),
+        ["skin: selection: installed", "skin: result: installed"],
+        "{stdout}"
+    );
+    assert_eq!(
+        lines(&stdout, "dev: selection: entry 1 prepared for lifetime 2").len(),
+        1,
+        "{stdout}"
+    );
+    assert_eq!(
+        lines(&stdout, "dev: selection: entry 2 drawn as prepared (1)").len(),
+        1,
+        "{stdout}"
+    );
+}

@@ -2177,6 +2177,10 @@ pub struct Renderer {
     /// ([`begin_selection_text`](Self::begin_selection_text)).
     #[cfg(feature = "dev-tools")]
     selection_prefetched: u64,
+    /// Development builds: the selection states whose lines in bitmap
+    /// fonts were laid out, at a preparation or ahead of an entry.
+    #[cfg(feature = "dev-tools")]
+    selection_bitmap_layouts: u64,
     /// Development builds: the next selection frame, or text preparation,
     /// is refused as a skin refuses one.
     #[cfg(feature = "dev-tools")]
@@ -2472,6 +2476,8 @@ impl Renderer {
             selection_rasterized: 0,
             #[cfg(feature = "dev-tools")]
             selection_prefetched: 0,
+            #[cfg(feature = "dev-tools")]
+            selection_bitmap_layouts: 0,
             #[cfg(feature = "dev-tools")]
             selection_faults: (false, false),
             #[cfg(any(test, feature = "dev-tools"))]
@@ -9841,26 +9847,36 @@ impl Renderer {
             slot.text = Holder::default();
         }
         skin.attach_selection_bitmap_text(sel);
+        #[cfg(feature = "dev-tools")]
+        {
+            self.selection_bitmap_layouts = self.selection_bitmap_layouts.saturating_add(1);
+        }
         Ok(())
     }
 
     /// [`prepare_selection_text`](Self::prepare_selection_text) ahead of
     /// the select screen's next entry, in the uploader's steps (design.md
-    /// "Load Pipeline", Selection's own frame): `sel`'s requests, as its
-    /// last view and labels left them, are taken in hand for the selection
-    /// installation, `bundle`; the boundaries place and write them a band
-    /// a step, waiting for no GPU work, and
+    /// "Load Pipeline", Selection's own frame): `sel`'s lines in bitmap
+    /// fonts are laid out on it now, and its requests, as its last view and
+    /// labels left them, are taken in hand for the selection installation,
+    /// `bundle`; the boundaries place and write them a band a step, waiting
+    /// for no GPU work, and
     /// [`adopt_selection_text`](Self::adopt_selection_text) attaches them
     /// at the entry. A text in hand before is cancelled. Returns whether
     /// it was taken: not when `bundle` is not the selection installation.
     /// Allocates.
-    pub fn begin_selection_text(&mut self, sel: &Selection, bundle: &Arc<SkinBundle>) -> bool {
+    pub fn begin_selection_text(&mut self, sel: &mut Selection, bundle: &Arc<SkinBundle>) -> bool {
         self.cancel_selection_text();
         let installed = self
             .selection_bundle()
             .is_some_and(|b| Arc::ptr_eq(b, bundle));
         if !installed {
             return false;
+        }
+        bundle.skin().attach_selection_bitmap_text(sel);
+        #[cfg(feature = "dev-tools")]
+        {
+            self.selection_bitmap_layouts = self.selection_bitmap_layouts.saturating_add(1);
         }
         let target = self.target();
         let skin = bundle.skin();
@@ -9900,9 +9916,9 @@ impl Renderer {
 
     /// The select screen's next entry's text taken by
     /// [`begin_selection_text`](Self::begin_selection_text), once it ended
-    /// published, attached to `sel` with its bitmap-font lines in place of
-    /// the lines the selection drew, which are let go: `sel` must be the
-    /// state it was taken from. Returns whether it was attached: not while
+    /// published, attached to `sel` in place of the lines the selection
+    /// drew, which are let go: `sel` must be the state it was taken from,
+    /// whose lines in bitmap fonts were laid out then. Returns whether it was attached: not while
     /// it steps or after it failed, nor once the selection installation or
     /// the target is another than it was taken for, and it is dropped
     /// then.
@@ -9950,7 +9966,6 @@ impl Renderer {
         if skin.attach_selection_text(sel, texts, rows).is_err() {
             return false;
         }
-        skin.attach_selection_bitmap_text(sel);
         slot.text = holder;
         true
     }
@@ -10252,6 +10267,16 @@ impl Renderer {
     #[must_use]
     pub const fn selection_prefetched(&self) -> u64 {
         self.selection_prefetched
+    }
+
+    /// Development builds: how many selection states had their lines in
+    /// bitmap fonts laid out, by
+    /// [`prepare_selection_text`](Self::prepare_selection_text) or ahead of
+    /// an entry by [`begin_selection_text`](Self::begin_selection_text).
+    #[cfg(feature = "dev-tools")]
+    #[must_use]
+    pub const fn selection_bitmap_layouts(&self) -> u64 {
+        self.selection_bitmap_layouts
     }
 
     /// The result screen's committed bundle, if any: what its frames draw
