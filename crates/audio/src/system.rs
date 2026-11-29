@@ -30,12 +30,12 @@ use crate::CHANNELS;
 use crate::bank::Sound;
 
 /// The one-shot part of the system voices, shared by every kind without a
-/// reserved voice ([`RESERVED_KINDS`]): a start that finds them all
-/// sounding is dropped and counted, and never ends or restarts a sounding
-/// voice, so a held scroll or a burst never cuts a sound already playing
+/// voice of its own ([`RESERVED_KINDS`], [`SystemKind::restarts`]): a start
+/// that finds them all sounding is dropped and counted, and never ends or
+/// restarts a sounding voice, so a burst never cuts a sound already playing
 /// and what is heard does not depend on which voice started first.
-/// Provisional: 32 voices hold a scroll sound started at every 50 ms key
-/// repeat for 1.6 s.
+/// Provisional: 32 voices hold a one-shot started at every 50 ms key repeat
+/// for 1.6 s.
 pub const SYSTEM_VOICES: usize = 32;
 /// The kinds with one reserved voice each, apart from the one-shot part and
 /// taken by no other kind, so a burst of one-shots never refuses or cuts
@@ -51,6 +51,9 @@ pub const RESERVED_KINDS: [SystemKind; 4] = [
     SystemKind::Fail,
     SystemKind::Decide,
 ];
+/// The least time between two restarts of selection's scroll voice where
+/// they sound ([`SystemKind::restarts`]), in µs: a bound tuned by playing.
+pub const RESTART_FLOOR_US: u64 = 20_000;
 /// Entries of a producer's start ring. Provisional.
 pub const SYSTEM_STARTS: usize = 64;
 /// Entries of the install ring: one pick's install and the empty install of
@@ -156,6 +159,15 @@ impl SystemKind {
     /// Its reserved voice's place in [`RESERVED_KINDS`], if it has one.
     fn reserved(self) -> Option<usize> {
         RESERVED_KINDS.iter().position(|&k| k == self)
+    }
+
+    /// Whether its starts restart one voice of its own instead of
+    /// overlapping: selection's scroll, so a fast scratch spin is heard as
+    /// one sound retriggered at a bounded rate, not as a pile of voices.
+    /// Its starts take the start ring's shared places, as a one-shot's do.
+    #[must_use]
+    pub const fn restarts(self) -> bool {
+        matches!(self, Self::Scratch)
     }
 }
 
@@ -392,6 +404,120 @@ impl Voice {
     };
 }
 
+/// The voice of the kind whose starts restart it ([`SystemKind::restarts`]):
+/// a start restarts it from its first frame, cutting the sound before at
+/// that frame, once at least the floor's frames have passed since the last
+/// restart; an earlier start waits, and starts meanwhile join it, until
+/// the first frame the floor allows. It cuts no other voice.
+#[derive(Clone, Copy, Debug)]
+struct Restarting {
+    voice: Voice,
+    /// The least output frames between two restarts: [`RESTART_FLOOR_US`]
+    /// at the output's rate, rounded up.
+    floor: u64,
+    /// Output frames from the last restart to the next block's first
+    /// frame, saturating; at least the floor before the first.
+    since: u64,
+    /// The restart waiting for the floor: the latest start that joined it.
+    waiting: Option<Voice>,
+}
+
+impl Restarting {
+    fn new(rate: u32) -> Self {
+        Self {
+            voice: Voice::IDLE,
+            floor: (u64::from(rate) * RESTART_FLOOR_US).div_ceil(1_000_000),
+            since: u64::MAX,
+            waiting: None,
+        }
+    }
+
+    /// A start, resolved to `v`: it sounds from the next block's first
+    /// frame when the floor allows, and otherwise waits.
+    const fn start(&mut self, v: Voice) {
+        if self.since >= self.floor {
+            self.voice = v;
+            self.since = 0;
+            self.waiting = None;
+        } else {
+            self.waiting = Some(v);
+        }
+    }
+
+    /// The frame of a block of `frames` where the waiting restart sounds.
+    fn due(&self, frames: usize) -> Option<usize> {
+        self.waiting?;
+        let at = usize::try_from(self.floor.saturating_sub(self.since)).ok()?;
+        (at < frames).then_some(at)
+    }
+
+    /// Adds the voice to `block`, restarting it at the frame the floor
+    /// allows when a restart waits, and counts the block's frames.
+    fn mix(
+        &mut self,
+        generations: [Option<&SystemGeneration>; 2],
+        block: &mut [[f32; CHANNELS]],
+        volume: f32,
+    ) {
+        let split = self
+            .due(block.len())
+            .and_then(|at| block.split_at_mut_checked(at));
+        let Some((before, after)) = split else {
+            mix_voice(&mut self.voice, generations, block, volume);
+            let frames = u64::try_from(block.len()).unwrap_or(u64::MAX);
+            self.since = self.since.saturating_add(frames);
+            return;
+        };
+        mix_voice(&mut self.voice, generations, before, volume);
+        if let Some(v) = self.waiting.take() {
+            self.voice = v;
+        }
+        mix_voice(&mut self.voice, generations, after, volume);
+        self.since = u64::try_from(after.len()).unwrap_or(u64::MAX);
+    }
+}
+
+/// Adds `v`, when it sounds, to `block` at `volume`, from the one of
+/// `generations` it plays from; a voice whose sound is gone, or that ends,
+/// falls silent.
+fn mix_voice(
+    v: &mut Voice,
+    generations: [Option<&SystemGeneration>; 2],
+    block: &mut [[f32; CHANNELS]],
+    volume: f32,
+) {
+    if !v.active {
+        return;
+    }
+    let sound = generations
+        .into_iter()
+        .flatten()
+        .find(|g| g.id() == v.generation)
+        .and_then(|g| g.stored(v.sound));
+    let Some(sound) = sound.filter(|s| s.frames() > 0) else {
+        v.active = false;
+        return;
+    };
+    let frames = sound.frames();
+    for frame in block {
+        if v.pos >= frames {
+            if !v.looped {
+                break;
+            }
+            v.pos = 0;
+        }
+        let at = usize::try_from(v.pos).unwrap_or(usize::MAX);
+        let (l, r) = sound.frame(at);
+        for (x, s) in frame.iter_mut().zip([l, r]) {
+            *x += s * volume;
+        }
+        v.pos += 1;
+    }
+    if !v.looped && v.pos >= frames {
+        v.active = false;
+    }
+}
+
 /// The decision tone's partials: frequency in Hz and weight.
 const TONE_PARTIALS: [(f32, f32); 2] = [(880.0, 0.6), (1_320.0, 0.4)];
 /// The decision tone's length, its attack and its level before the system
@@ -476,6 +602,8 @@ pub struct SystemVoices {
     voices: [Voice; SYSTEM_VOICES],
     /// One voice per reserved kind, in [`RESERVED_KINDS`] order.
     reserved: [Voice; RESERVED_KINDS.len()],
+    /// The voice selection's scroll restarts.
+    restarting: Restarting,
     current: Option<SystemGeneration>,
     /// The replaced generation a voice still plays from.
     retired: Option<SystemGeneration>,
@@ -520,6 +648,7 @@ impl SystemVoices {
         Self {
             voices: [Voice::IDLE; SYSTEM_VOICES],
             reserved: [Voice::IDLE; RESERVED_KINDS.len()],
+            restarting: Restarting::new(rate),
             current: None,
             retired: None,
             pending: None,
@@ -533,7 +662,7 @@ impl SystemVoices {
         }
     }
 
-    /// Voices sounding, the reserved ones included.
+    /// Voices sounding, the reserved ones and the restarted one included.
     #[must_use]
     pub fn sounding(&self) -> usize {
         self.every().filter(|v| v.active).count()
@@ -545,13 +674,26 @@ impl SystemVoices {
         self.reserved.iter().filter(|v| v.active).count()
     }
 
-    /// Every voice: the one-shot part, then the reserved ones.
+    /// Whether a restart of selection's scroll voice waits for the floor.
+    #[must_use]
+    pub const fn restart_waiting(&self) -> bool {
+        self.restarting.waiting.is_some()
+    }
+
+    /// Every voice: the one-shot part, the reserved ones, then the
+    /// restarted one.
     fn every(&self) -> impl Iterator<Item = &Voice> {
-        self.voices.iter().chain(&self.reserved)
+        self.voices
+            .iter()
+            .chain(&self.reserved)
+            .chain(std::iter::once(&self.restarting.voice))
     }
 
     fn every_mut(&mut self) -> impl Iterator<Item = &mut Voice> {
-        self.voices.iter_mut().chain(&mut self.reserved)
+        self.voices
+            .iter_mut()
+            .chain(&mut self.reserved)
+            .chain(std::iter::once(&mut self.restarting.voice))
     }
 
     /// The current generation's id.
@@ -734,8 +876,8 @@ impl SystemVoices {
         None
     }
 
-    /// Ends every voice, and discards the waiting loop, started below its
-    /// kind's stop.
+    /// Ends every voice, and discards the waiting loop and the waiting
+    /// restart, started below its kind's stop.
     fn stop_below(&mut self, stops: &[u64; SYSTEM_KINDS]) {
         for v in self.every_mut().filter(|v| v.active) {
             if stopped(stops, v.kind, v.seq) {
@@ -744,6 +886,10 @@ impl SystemVoices {
         }
         if self.pending.is_some_and(|p| stopped(stops, p.kind, p.seq)) {
             self.pending = None;
+        }
+        let waiting = &mut self.restarting.waiting;
+        if waiting.is_some_and(|w| stopped(stops, w.kind, w.seq)) {
+            *waiting = None;
         }
     }
 
@@ -825,9 +971,11 @@ impl SystemVoices {
 
     /// Starts `s` from the current generation, in its kind's reserved voice
     /// or one of the one-shot part's, dropped and counted when that voice
-    /// sounds or the part is full. When the generation has no sound for the
-    /// kind, its built-in sound plays ([`SystemKind::built_in`]: the tone,
-    /// which takes no voice), and a kind with none is silent.
+    /// sounds or the part is full; a kind whose starts restart its voice
+    /// ([`SystemKind::restarts`]) restarts it, or waits for the floor, and
+    /// is never dropped. When the generation has no sound for the kind, its
+    /// built-in sound plays ([`SystemKind::built_in`]: the tone, which
+    /// takes no voice), and a kind with none is silent.
     fn play(&mut self, s: SystemStart) {
         let found = self
             .current
@@ -840,15 +988,7 @@ impl SystemVoices {
             }
             return;
         };
-        let free = match s.kind.reserved() {
-            Some(at) => self.reserved.get_mut(at).filter(|v| !v.active),
-            None => self.voices.iter_mut().find(|v| !v.active),
-        };
-        let Some(v) = free else {
-            self.refused += 1;
-            return;
-        };
-        *v = Voice {
+        let started = Voice {
             active: true,
             kind: s.kind,
             generation,
@@ -857,10 +997,25 @@ impl SystemVoices {
             looped: s.looped,
             seq: s.seq,
         };
+        if s.kind.restarts() {
+            self.restarting.start(started);
+            return;
+        }
+        let free = match s.kind.reserved() {
+            Some(at) => self.reserved.get_mut(at).filter(|v| !v.active),
+            None => self.voices.iter_mut().find(|v| !v.active),
+        };
+        let Some(v) = free else {
+            self.refused += 1;
+            return;
+        };
+        *v = started;
     }
 
+    /// Whether a voice, or the waiting restart, plays from generation `id`.
     fn has_voice(&self, id: GenId) -> bool {
         self.every().any(|v| v.active && v.generation == id)
+            || self.restarting.waiting.is_some_and(|w| w.generation == id)
     }
 
     /// What an install, empty or not, would send back now: the empty
@@ -893,6 +1048,7 @@ impl SystemVoices {
             for v in self.every_mut() {
                 v.active = false;
             }
+            self.restarting.waiting = None;
         }
         let old = self.current.replace(generation);
         let (old_back, old_kept) = if back.current {
@@ -941,6 +1097,7 @@ impl SystemVoices {
         for v in self.every_mut() {
             v.active = false;
         }
+        self.restarting.waiting = None;
         if self.pending.take().is_some() {
             self.refused += 1;
         }
@@ -951,50 +1108,35 @@ impl SystemVoices {
 
     /// Adds the voices and the tone at `volume` to the interleaved block
     /// `buf` (the chart's output) and clamps the sum once, to full scale;
-    /// leaves `buf` untouched when nothing sounds.
+    /// leaves `buf` untouched when nothing sounds. A restart waiting for
+    /// the floor sounds at the block's frame the floor allows.
     pub fn mix_into(&mut self, buf: &mut [f32], volume: f32) {
         let _stepping = Stepping::enter();
-        if !self.tone.sounding() && !self.every().any(|v| v.active) {
-            return;
-        }
+        let (block, _) = buf.as_chunks_mut::<CHANNELS>();
+        let sounds = self.tone.sounding()
+            || self.restarting.due(block.len()).is_some()
+            || self.every().any(|v| v.active);
         let Self {
             voices,
             reserved,
+            restarting,
             current,
             retired,
+            tone,
             ..
         } = self;
-        for v in voices.iter_mut().chain(reserved).filter(|v| v.active) {
-            let sound = [current.as_ref(), retired.as_ref()]
-                .into_iter()
-                .flatten()
-                .find(|g| g.id() == v.generation)
-                .and_then(|g| g.stored(v.sound));
-            let Some(sound) = sound.filter(|s| s.frames() > 0) else {
-                v.active = false;
-                continue;
-            };
-            let frames = sound.frames();
-            for frame in buf.as_chunks_mut::<CHANNELS>().0 {
-                if v.pos >= frames {
-                    if !v.looped {
-                        break;
-                    }
-                    v.pos = 0;
-                }
-                let at = usize::try_from(v.pos).unwrap_or(usize::MAX);
-                let (l, r) = sound.frame(at);
-                for (x, s) in frame.iter_mut().zip([l, r]) {
-                    *x += s * volume;
-                }
-                v.pos += 1;
-            }
-            if !v.looped && v.pos >= frames {
-                v.active = false;
-            }
+        let generations = [current.as_ref(), retired.as_ref()];
+        if !sounds {
+            // Counts the block's frames.
+            restarting.mix(generations, block, volume);
+            return;
         }
-        for frame in buf.as_chunks_mut::<CHANNELS>().0 {
-            let tone = self.tone.next(volume);
+        for v in voices.iter_mut().chain(reserved) {
+            mix_voice(v, generations, block, volume);
+        }
+        restarting.mix(generations, block, volume);
+        for frame in block {
+            let tone = tone.next(volume);
             for x in frame {
                 *x = tone.map_or(*x, |s| *x + s).clamp(-1.0, 1.0);
             }
