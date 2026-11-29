@@ -1612,7 +1612,15 @@ pub fn startup(
                 }
                 started.play = Some(Message::SkinUnusable { why: &why }.text());
             }
-            Shown::Refused(why) => notices.push(notice(kind, &why)),
+            Shown::Refused(why) => {
+                // No installation reached the render thread: the choice's
+                // built-in presentation is the refusal's (dev-tools).
+                #[cfg(feature = "dev-tools")]
+                if kind == ScreenKind::Decision {
+                    render.note_decision_refused();
+                }
+                notices.push(notice(kind, &why));
+            }
         }
     }
     if !notices.is_empty() {

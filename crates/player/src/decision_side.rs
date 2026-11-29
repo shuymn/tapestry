@@ -39,6 +39,10 @@ pub struct ShownDecision {
     pub timing: DecisionTiming,
     /// The pinned slot and its generation.
     pub slot: Option<(usize, Gen)>,
+    /// Why the choice drew the built-in presentation, when it did
+    /// (dev-tools: the decision screen's record says it).
+    #[cfg(feature = "dev-tools")]
+    pub built_in: Option<crate::measure::DecisionBuiltIn>,
 }
 
 /// The chart a decision preparation is asked for: the cursor's chart, its

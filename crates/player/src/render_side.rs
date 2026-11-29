@@ -2404,6 +2404,12 @@ struct Shared {
     /// Why the decision skin was refused for the run, until the game
     /// thread takes it for its notice ([`RenderLink::take_decision_refusal`]).
     decision_refused: Mutex<Option<String>>,
+    /// Whether a decision skin is installed or was refused for the run,
+    /// written and read under the label book's lock, so the choice's
+    /// reason for the built-in presentation is the one of its pin attempt
+    /// (dev-tools: [`RenderLink::pin_decision_or_why`]).
+    #[cfg(feature = "dev-tools")]
+    decision_skin: Mutex<DecisionSkin>,
     /// What wakes the game thread.
     game_wake: GameWake,
     /// The takeovers produced, each counted at its wake (tests).
@@ -2762,6 +2768,8 @@ impl Shared {
             prepared: Arc::default(),
             decision_takeover: Mutex::new(None),
             decision_refused: Mutex::new(None),
+            #[cfg(feature = "dev-tools")]
+            decision_skin: Mutex::new(DecisionSkin::None),
             game_wake: GameWake::default(),
             #[cfg(test)]
             takeovers_woken: AtomicU64::new(0),
@@ -3043,6 +3051,20 @@ impl Shared {
 }
 
 impl Shared {
+    /// The decision skin's state is `to`, under the label book's lock
+    /// (`_book`, which the caller holds), unless it was refused for the
+    /// run (dev-tools).
+    #[cfg(feature = "dev-tools")]
+    fn note_decision_skin(&self, _book: &render::LabelBook, to: DecisionSkin) {
+        let mut skin = self
+            .decision_skin
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *skin != DecisionSkin::Refused {
+            *skin = to;
+        }
+    }
+
     /// Latches the screen's failure and wakes the game thread, so a game
     /// waiting on the render thread (the startup's outcome, READY) sees it
     /// at once rather than at its bound.
@@ -5192,7 +5214,10 @@ impl RenderLink {
     /// preparation; its slot, generation and the skin's timing. None, with
     /// nothing changed, when none is ready, the ready slot of that
     /// revision was prepared from other strings (equal digests of other
-    /// labels), or the device is not healthy.
+    /// labels), or the device is not healthy. A dev-tools build's choice
+    /// pins through [`pin_decision_or_why`](Self::pin_decision_or_why),
+    /// the same pin with its reason.
+    #[cfg(any(test, not(feature = "dev-tools")))]
     pub fn pin_decision(
         &self,
         chart: &std::path::Path,
@@ -5201,11 +5226,92 @@ impl RenderLink {
         lifetime: u64,
     ) -> Option<(usize, render::Gen, skin_model::DecisionTiming)> {
         let mut book = render::lock(&self.shared.labels);
-        let (slot, generation) = ready_slot(&book, chart, revision)?;
-        if !crate::decision_side::prepared_holds(&self.shared.prepared, slot, generation, strings) {
-            return None;
+        pin_ready(
+            &mut book,
+            &self.shared.prepared,
+            chart,
+            revision,
+            strings,
+            lifetime,
+        )
+    }
+
+    /// The choice of `chart` as [`pin_decision`](Self::pin_decision) makes
+    /// it, its `labels` (their revision and strings) pinned in the same
+    /// way, `None` pinning nothing (the choice has no labels for the
+    /// chart); else why the built-in presentation draws, told under the
+    /// lock the pin was attempted in, by its cause: none configured, the
+    /// skin refused, or no ready preparation of the chosen chart's labels
+    /// to pin (design.md "Play Lifecycle", the decision screen;
+    /// dev-tools). Allocates nothing.
+    #[cfg(feature = "dev-tools")]
+    pub fn pin_decision_or_why(
+        &self,
+        chart: &std::path::Path,
+        labels: Option<(u64, &skin_model::DecisionStrings)>,
+        lifetime: u64,
+    ) -> Result<(usize, render::Gen, skin_model::DecisionTiming), crate::measure::DecisionBuiltIn>
+    {
+        use crate::measure::DecisionBuiltIn as Why;
+        let mut book = render::lock(&self.shared.labels);
+        if let Some((revision, strings)) = labels
+            && let Some(pinned) = pin_ready(
+                &mut book,
+                &self.shared.prepared,
+                chart,
+                revision,
+                strings,
+                lifetime,
+            )
+        {
+            return Ok(pinned);
         }
-        book.pin(chart, revision, lifetime)
+        // Not pinned: why, under the same lock. The installation's state
+        // first, the cause whatever the slots hold: no installation
+        // prepares no labels, and a refusal marks the book unhealthy until
+        // a rebuild resets it.
+        match *self
+            .shared
+            .decision_skin
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            DecisionSkin::None => return Err(Why::NoDecisionSkin),
+            DecisionSkin::Refused => return Err(Why::SkinRefused),
+            DecisionSkin::Installed => {}
+        }
+        let Some((revision, strings)) = labels else {
+            return Err(Why::NoLabels);
+        };
+        if !book.healthy() {
+            return Err(Why::DeviceUnhealthy);
+        }
+        // On a healthy device a ready slot holding these strings pins in
+        // this lock, so the first ready slot either holds other strings or
+        // there is none.
+        match ready_slot(&book, chart, revision) {
+            Some((slot, generation))
+                if !crate::decision_side::prepared_holds(
+                    &self.shared.prepared,
+                    slot,
+                    generation,
+                    strings,
+                ) =>
+            {
+                Err(Why::LabelsOtherStrings)
+            }
+            _ => Err(Why::LabelsNotReady),
+        }
+    }
+
+    /// The decision skin was refused at startup, by its import or its
+    /// selection, so no installation reached the render thread
+    /// (dev-tools: [`pin_decision_or_why`](Self::pin_decision_or_why)
+    /// names it).
+    #[cfg(feature = "dev-tools")]
+    pub fn note_decision_refused(&self) {
+        let book = render::lock(&self.shared.labels);
+        self.shared.note_decision_skin(&book, DecisionSkin::Refused);
     }
 
     /// Whether [`pin_decision`](Self::pin_decision) would pin a slot for
@@ -5702,6 +5808,38 @@ impl crate::result_present::Publish for RenderLink {
     fn origin(&self) -> Option<TimeUs> {
         self.presented_origin()
     }
+}
+
+/// The choice's pin in `book`, held locked: the ready slot of `chart`'s
+/// labels at `revision` pinned under `lifetime` when `prepared` holds
+/// `strings` for it and the device is healthy
+/// ([`RenderLink::pin_decision`]).
+fn pin_ready(
+    book: &mut render::LabelBook,
+    prepared: &crate::decision_side::PreparedStrings,
+    chart: &std::path::Path,
+    revision: u64,
+    strings: &skin_model::DecisionStrings,
+    lifetime: u64,
+) -> Option<(usize, render::Gen, skin_model::DecisionTiming)> {
+    let (slot, generation) = ready_slot(book, chart, revision)?;
+    if !crate::decision_side::prepared_holds(prepared, slot, generation, strings) {
+        return None;
+    }
+    book.pin(chart, revision, lifetime)
+}
+
+/// Whether the render thread holds a decision skin's installation, or the
+/// kind was refused for the run (dev-tools).
+#[cfg(feature = "dev-tools")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DecisionSkin {
+    /// None installed: none configured, or it was removed.
+    None,
+    /// One committed.
+    Installed,
+    /// Refused for the run: nothing installs it again.
+    Refused,
 }
 
 /// The slot [`LabelBook::pin`](render::LabelBook::pin) takes for `chart`'s
@@ -9262,7 +9400,10 @@ impl Run {
                         // leads no play.
                         self.pending_decision = None;
                         self.decision_record = shown.map(|s| {
-                            crate::measure::DecisionRecord::new(s.lifetime, s.slot.is_some())
+                            let mut r =
+                                crate::measure::DecisionRecord::new(s.lifetime, s.slot.is_some());
+                            r.built_in = s.built_in;
+                            r
                         });
                     }
                     self.decision = Some(page.clone());
@@ -14575,6 +14716,12 @@ impl Run {
                     self.play_selection = request;
                 }
                 if kind == ScreenKind::Decision {
+                    #[cfg(feature = "dev-tools")]
+                    {
+                        let book = render::lock(&self.shared.labels);
+                        self.shared
+                            .note_decision_skin(&book, DecisionSkin::Installed);
+                    }
                     self.ensure_decision();
                 }
                 Ok(Preparation::Ready)
@@ -14782,6 +14929,12 @@ impl Run {
             self.decision_side = None;
         }
         commits.committed = commits.committed.max(request);
+        #[cfg(feature = "dev-tools")]
+        if kind == ScreenKind::Decision {
+            drop(commits);
+            let book = render::lock(&self.shared.labels);
+            self.shared.note_decision_skin(&book, DecisionSkin::None);
+        }
         Ok(Preparation::Ready)
     }
 
@@ -14997,12 +15150,13 @@ impl Run {
         self.decision_screen = None;
     }
 
-    /// The decision screen drawn is left (dev-tools): its record reported
-    /// on stdout and to the frame sink, after every frame of it, and kept
-    /// for the next play's figures.
+    /// The decision screen drawn is left (dev-tools): its record, with the
+    /// clock it was left on, reported on stdout and to the frame sink,
+    /// after every frame of it, and kept for the next play's figures.
     #[cfg(feature = "dev-tools")]
     fn leave_decision(&mut self) {
-        if let Some(r) = self.decision_record.take() {
+        if let Some(mut r) = self.decision_record.take() {
+            r.left = Some((self.clock.origin(), self.clock.now()));
             println!("{}", r.line());
             self.frames.decision_left(&r);
             self.pending_decision = Some(r);
@@ -15191,6 +15345,8 @@ impl Run {
         let active = {
             let mut book = render::lock(&self.shared.labels);
             book.set_unhealthy();
+            #[cfg(feature = "dev-tools")]
+            self.shared.note_decision_skin(&book, DecisionSkin::Refused);
             book.active()
         };
         if let Some(side) = &mut self.decision_side {

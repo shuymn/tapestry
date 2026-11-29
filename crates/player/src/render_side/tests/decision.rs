@@ -895,6 +895,7 @@ impl Rig {
             origin: self.link.clock.now(),
             timing,
             slot: Some((slot, generation)),
+            built_in: None,
         };
         self.link.leave_selection();
         self.link.show_decision(one_line("page"), Some(shown));
@@ -965,6 +966,7 @@ fn decision_frame_timers_at_0_2499_2500_2999() {
             input: TimeUs(500_000),
         },
         slot: Some((0, 1)),
+        built_in: None,
     };
     let at = |ms: i64| TimeUs(origin.0 + ms * 1_000);
     for (ms, fadeout) in [
@@ -1389,6 +1391,101 @@ fn readiness_checks_the_slot_the_pin_takes() {
     assert_eq!((slot, generation), (0, 1));
 }
 
+/// The choice's built-in presentation, by its cause, told under the lock
+/// its pin was attempted in (design.md "Play Lifecycle", the decision
+/// screen: none configured, the skin refused, or no ready preparation of
+/// the chosen chart's labels to pin at the choice): `chart` chosen under
+/// lifetime 1 with `labels`, their revision and strings.
+fn why_built_in(
+    rig: &Rig,
+    chart: &str,
+    labels: Option<(u64, &skin_model::DecisionStrings)>,
+) -> Result<(usize, u64, DecisionTiming), crate::measure::DecisionBuiltIn> {
+    rig.link.pin_decision_or_why(Path::new(chart), labels, 1)
+}
+
+/// With no decision installation the choice's reason is that none is
+/// configured, whatever its labels.
+#[test]
+fn no_installation_is_the_no_decision_skin_reason() {
+    use crate::measure::DecisionBuiltIn as Why;
+    let rig = Rig::bare(crate::warp_turn::take(), input::QpcClock::start());
+    let ours = want("a", "A").unwrap().strings;
+    let revision = labels_revision(&labels("A"));
+    assert_eq!(
+        why_built_in(&rig, "a", Some((revision, &ours))),
+        Err(Why::NoDecisionSkin)
+    );
+    assert_eq!(why_built_in(&rig, "a", None), Err(Why::NoDecisionSkin));
+    rig.link.exit();
+}
+
+/// A decision skin refused on the render thread (its rows misfit at the
+/// target) leaves the choice the skin's refusal as its reason, not the
+/// unhealthy book the refusal leaves.
+#[test]
+fn a_refused_installation_is_the_skin_refused_reason() {
+    use crate::measure::DecisionBuiltIn as Why;
+    let dir = decision_folder(
+        &[(
+            "ttf.ttf",
+            crate::font_support::build(&crate::font_support::latin("Skin")),
+        )],
+        &[ttf()],
+        &[
+            text("f", 256, Value::Ref(10), [0, 0, 100, 256]),
+            text("f", 256, Value::Ref(11), [0, 300, 100, 256]),
+            text("f", 256, Value::Ref(16), [0, 600, 100, 256]),
+        ],
+    );
+    let rig = Rig::new(&dir);
+    assert!(rig.link.take_decision_refusal().is_some(), "refused");
+    assert!(!lock(&rig.book).healthy());
+    let ours = want("a", "A").unwrap().strings;
+    let revision = labels_revision(&labels("A"));
+    assert_eq!(
+        why_built_in(&rig, "a", Some((revision, &ours))),
+        Err(Why::SkinRefused)
+    );
+    rig.link.exit();
+}
+
+/// An installed decision skin: no labels at the choice, none ready, a
+/// ready slot of the revision prepared from other strings (equal digests
+/// of other labels), and an unhealthy book are each their own reason; the
+/// chart's own labels pin.
+#[test]
+fn each_unpinned_choice_names_its_reason() {
+    use crate::measure::DecisionBuiltIn as Why;
+    let dir = skin_dir();
+    let rig = Rig::new(&dir);
+    let revision = labels_revision(&labels("A"));
+    let ours = want("a", "A").unwrap().strings;
+    let others = want("a", "B").unwrap().strings;
+    assert_eq!(why_built_in(&rig, "a", None), Err(Why::NoLabels));
+    assert_eq!(
+        why_built_in(&rig, "a", Some((revision, &ours))),
+        Err(Why::LabelsNotReady)
+    );
+    rig.prepared("a", "A");
+    assert_eq!(
+        why_built_in(&rig, "a", Some((revision, &others))),
+        Err(Why::LabelsOtherStrings)
+    );
+    assert_eq!(
+        why_built_in(&rig, "a", Some((revision ^ 1, &ours))),
+        Err(Why::LabelsNotReady)
+    );
+    // Nothing was pinned by those: the chart's own labels pin.
+    assert!(why_built_in(&rig, "a", Some((revision, &ours))).is_ok());
+    lock(&rig.book).set_unhealthy();
+    assert_eq!(
+        why_built_in(&rig, "a", Some((revision, &ours))),
+        Err(Why::DeviceUnhealthy)
+    );
+    rig.link.exit();
+}
+
 /// R0.1 (C12): each key part's own event re-schedules without a cursor
 /// move: a scan replacing the chart under the cursor (same labels, another
 /// path), a scan updating its labels (same path), a resize, a rebuild;
@@ -1472,6 +1569,41 @@ fn prep_refused_before_choice_disables_kind_with_notice() {
     assert!(rig.link.fence(Duration::from_secs(60)));
     assert!(rig.link.fence(Duration::from_secs(60)));
     assert!(!ready(&lock(&rig.book), "b", "B"));
+    rig.link.exit();
+}
+
+/// A decision skin refused at runtime (its preparation refused after its
+/// installation) is the reason of every later choice for the run: before
+/// the refusal a choice with no ready labels reads `labels-not-ready`,
+/// after it `skin-refused`, and still after a rebuild resets the label
+/// book to healthy, since nothing installs the kind again.
+#[test]
+fn a_skin_refused_at_runtime_stays_the_reason_of_later_choices() {
+    use crate::measure::DecisionBuiltIn as Why;
+    let dir = skin_dir();
+    let rig = Rig::new(&dir);
+    let ours = want("b", "B").unwrap().strings;
+    let revision = labels_revision(&labels("B"));
+    assert_eq!(
+        why_built_in(&rig, "b", Some((revision, &ours))),
+        Err(Why::LabelsNotReady)
+    );
+    rig.seen.refuse_settle.store(true, Ordering::Release);
+    rig.cursor(1, "a", "A");
+    assert!(wait_until(|| rig.seen.removed.load(Ordering::Acquire) > 0));
+    assert!(rig.link.take_decision_refusal().is_some(), "no notice");
+    rig.seen.refuse_settle.store(false, Ordering::Release);
+    assert_eq!(
+        why_built_in(&rig, "b", Some((revision, &ours))),
+        Err(Why::SkinRefused)
+    );
+    lock(&rig.book).reset();
+    assert!(lock(&rig.book).healthy());
+    assert_eq!(
+        why_built_in(&rig, "b", Some((revision, &ours))),
+        Err(Why::SkinRefused)
+    );
+    assert_eq!(why_built_in(&rig, "b", None), Err(Why::SkinRefused));
     rig.link.exit();
 }
 
@@ -1893,6 +2025,7 @@ fn decision_frame_alloc() {
         origin: TimeUs(7_000_000),
         timing,
         slot: Some((slot, generation)),
+        built_in: None,
     };
     let mut dec = side.bundle().skin().prepare_decision();
     let control = this_thread();
@@ -1939,6 +2072,7 @@ fn decision_builtin_frame_alloc() {
         origin: TimeUs(0),
         timing,
         slot: Some((slot, generation)),
+        built_in: None,
     };
     let builtin = ShownDecision {
         slot: None,
@@ -1999,6 +2133,7 @@ fn a_build_fault_skips_an_ended_frame_alloc() {
         origin: TimeUs(0),
         timing,
         slot: Some((slot, generation)),
+        built_in: None,
     };
     let ended = ShownDecision {
         slot: Some((slot, generation + 1)),
@@ -2486,6 +2621,7 @@ fn delayed_entry_after_another_refusal_draws_the_pin() {
         origin: rig.link.clock.now(),
         timing,
         slot: Some((slot, generation)),
+        built_in: None,
     };
     let from = rig.seen.len();
     rig.link.leave_selection();

@@ -822,3 +822,46 @@ fn a_lua_decision_skin_installs_or_is_refused_when_pending() {
         assert!(log.is_empty(), "{read}: {log:?}");
     }
 }
+
+/// A decision skin refused at startup (its import here) reaches no render
+/// thread, and the choice's built-in presentation names the refusal; with
+/// none configured it names that (design.md "Play Lifecycle", the
+/// decision screen; dev-tools).
+#[cfg(feature = "dev-tools")]
+#[test]
+fn a_decision_skin_refused_at_startup_is_the_choice_s_reason() {
+    use crate::measure::DecisionBuiltIn;
+    let _serial = serial();
+    let chart = std::path::Path::new("a");
+    for (kinds, why) in [
+        (&[ScreenKind::Decision][..], DecisionBuiltIn::SkinRefused),
+        (&[ScreenKind::Result][..], DecisionBuiltIn::NoDecisionSkin),
+    ] {
+        let screens = Installers::default();
+        let link = screens.spawn_bare();
+        let (_dir, choices) = skins(kinds);
+        let builds = Builds::default();
+        let build = builds.of(|kind, choice, session, target, cancel| {
+            if kind == ScreenKind::Decision {
+                KindOutcome::Refused("the skin cannot be read".to_owned())
+            } else {
+                bundled(kind, choice, session, target, cancel)
+            }
+        });
+        startup(
+            &link,
+            &choices,
+            Launch::Selection,
+            crate::imports::SkinSession::default(),
+            &build,
+            || false,
+        )
+        .unwrap();
+        assert_eq!(
+            link.pin_decision_or_why(chart, None, 1),
+            Err(why),
+            "{kinds:?}"
+        );
+        link.exit();
+    }
+}
