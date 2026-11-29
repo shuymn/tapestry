@@ -15150,12 +15150,13 @@ impl Run {
         self.decision_screen = None;
     }
 
-    /// The decision screen drawn is left (dev-tools): its record reported
-    /// on stdout and to the frame sink, after every frame of it, and kept
-    /// for the next play's figures.
+    /// The decision screen drawn is left (dev-tools): its record, with the
+    /// clock it was left on, reported on stdout and to the frame sink,
+    /// after every frame of it, and kept for the next play's figures.
     #[cfg(feature = "dev-tools")]
     fn leave_decision(&mut self) {
-        if let Some(r) = self.decision_record.take() {
+        if let Some(mut r) = self.decision_record.take() {
+            r.left = Some((self.clock.origin(), self.clock.now()));
             println!("{}", r.line());
             self.frames.decision_left(&r);
             self.pending_decision = Some(r);

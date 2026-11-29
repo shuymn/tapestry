@@ -1000,6 +1000,9 @@ struct Ran {
     /// Each saved play's figures and its measure file's text, when the
     /// run saves its plays.
     measured: Vec<(crate::measure::Figures, String)>,
+    /// The run's clock: its origin on the host counter and its time once
+    /// the run had ended.
+    clock: (i64, TimeUs),
 }
 
 /// What a run starts with beyond its set: the decision faults the first
@@ -1332,6 +1335,7 @@ fn run_with(
         stamps,
         failure,
         measured,
+        clock: (clock.origin(), clock.now()),
     }
 }
 
@@ -2244,6 +2248,16 @@ fn a_choice_without_the_option_does_not_wait() {
         r.lifetime
     );
     assert!(line.starts_with(&built_in), "{line}");
+    // Left on the run's own clock, at a time inside the run.
+    let (origin, ended) = ran.clock;
+    let (left_origin, left_at) = r.left.expect("the screen was left");
+    assert_eq!(left_origin, origin, "{r:?}");
+    assert!(
+        TimeUs(0) < left_at && left_at <= ended,
+        "{r:?}, ended {ended:?}"
+    );
+    let left = format!(", clock origin {origin}, left at {}", left_at.0);
+    assert!(line.ends_with(&left), "{line}");
 }
 
 /// Captures of the decision axis at each of `ms`, written under `dir`,

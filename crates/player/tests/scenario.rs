@@ -4202,6 +4202,17 @@ fn a_saved_play_s_measure_carries_its_decision_screen() {
     let n = |key: &str| d.get(key).and_then(toml::Value::as_integer).unwrap();
     let presentation = d.get("presentation").and_then(toml::Value::as_str).unwrap();
     let app = int(&first, "allocations", "decision_app").expect("decision_app");
+    // The line ends with the clock the screen was left on, which the
+    // measure file does not carry: the clock's origin on the host counter
+    // and the time on it.
+    let (left, clock) = left
+        .rsplit_once(", clock origin ")
+        .unwrap_or_else(|| panic!("the clock it was left on: {left}"));
+    let (origin, at) = clock
+        .split_once(", left at ")
+        .unwrap_or_else(|| panic!("the time it was left at: {left}"));
+    let (origin, at): (i64, i64) = (origin.parse().unwrap(), at.parse().unwrap());
+    assert!(origin > 0 && at > 0, "{left}");
     // The built-in presentation chosen at the choice says why, as its own
     // item after the presentation; the measure file does not carry it.
     let why = if presentation == "built-in" {

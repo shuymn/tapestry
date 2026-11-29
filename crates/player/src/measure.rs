@@ -886,6 +886,10 @@ pub struct DecisionRecord {
     pub page_frames: u64,
     /// Presented frames drawn after its content went.
     pub ended_frames: u64,
+    /// The clock the render thread left it on, once it did: the clock's
+    /// origin on the host counter (a windowed run's record names it as
+    /// `qpc-origin`) and the time on the clock it was left at.
+    pub left: Option<(i64, TimeUs)>,
 }
 
 #[cfg(feature = "dev-tools")]
@@ -904,6 +908,7 @@ impl DecisionRecord {
             skin_frames: 0,
             page_frames: 0,
             ended_frames: 0,
+            left: None,
         }
     }
 
@@ -932,15 +937,20 @@ impl DecisionRecord {
 
     /// The development line printed when the render thread leaves it:
     /// its presentation, then, for the built-in presentation chosen at the
-    /// choice, why (`at the choice <reason>`) as an item of its own.
+    /// choice, why (`at the choice <reason>`) as an item of its own; last,
+    /// once it was left, the clock it was left on (`clock origin <qpc>,
+    /// left at <µs>`), which binds the line to its run's record.
     #[must_use]
     pub fn line(&self) -> String {
         let (at, why) = match (self.skin, self.built_in) {
             (false, Some(why)) => (", at the choice ", why.name()),
             _ => ("", ""),
         };
+        let left = self.left.map_or_else(String::new, |(origin, at)| {
+            format!(", clock origin {origin}, left at {}", at.0)
+        });
         format!(
-            "dev: decision {}: {}{at}{why}, builds {}, skin frames {}, page frames {}, after its end {}, app allocations {}",
+            "dev: decision {}: {}{at}{why}, builds {}, skin frames {}, page frames {}, after its end {}, app allocations {}{left}",
             self.lifetime,
             self.presentation(),
             self.builds,
@@ -1872,6 +1882,14 @@ mod tests {
         assert_eq!(
             skin.line(),
             format!("dev: decision 2: fallback:taken-over, {tail}")
+        );
+        // Once left, the clock it was left on ends the line.
+        built_in.left = Some((123_456_789, bms_model::TimeUs(4_500_000)));
+        assert_eq!(
+            built_in.line(),
+            format!(
+                "dev: decision 1: built-in, at the choice labels-not-ready, {tail}, clock origin 123456789, left at 4500000"
+            )
         );
     }
 }
