@@ -90,7 +90,7 @@ use crate::restore::RestoreError;
 use crate::result_screen::ResultScreen;
 use crate::session::{
     ClosingReport, Command, Loaded, MenuCommand, PlayEnd, PlayOutcome, PlayReport, PlayStart,
-    RECORDING_MEMORY, Settings,
+    RECORDING_MEMORY, SessionError, Settings,
 };
 use crate::sound::{AudioQueue, audio_link_at};
 use crate::{GateStorage, HistoryRecorder};
@@ -248,6 +248,19 @@ pub trait Rig {
     ///
     /// Why the screen cannot draw, which ends the run.
     fn prepare_screen(&mut self) -> Result<(), Self::ScreenError>;
+    /// A retry's draw changed the chart (design.md "Seeds per Attempt",
+    /// Arrange): the screen draws [`Loaded::chart`] from now on, prepared
+    /// before the attempt's preparation begins, and an autoplay session's
+    /// generated input follows it. Nothing by default, for rigs that read
+    /// the chart at each play.
+    ///
+    /// # Errors
+    ///
+    /// Why the screen cannot draw, which ends the run.
+    fn arranged(&mut self, loaded: &Loaded) -> Result<(), Self::ScreenError> {
+        let _ = loaded;
+        Ok(())
+    }
     /// Begins preparing the screen for the attempt [`Loaded::attempt`]
     /// describes, with what `key` holds (design.md "Play Lifecycle",
     /// preparing each attempt), and returns at once: its subjobs run until
@@ -1290,6 +1303,15 @@ enum Admit {
 /// How the plays of a chart are left: closing the window ends the run,
 /// anything else leaves the chart; a known input-thread failure ends the
 /// run with its cause.
+/// Why a retry's draw is refused (design.md "State Model", Arrange): the
+/// attempt returns to where the chart was chosen with the reason.
+fn draw_refused(e: &SessionError) -> PreparationRefusal {
+    PreparationRefusal {
+        location: None,
+        reason: crate::Chain(e).to_string(),
+    }
+}
+
 /// A retry the flow takes up: outside practice the next play state
 /// begins; within a practice session the play state stays, as the
 /// source's practice stays in its play state across rounds
@@ -1909,6 +1931,16 @@ fn ready_to_commit<R: Rig>(
 /// preparation begun reuse-only when the rig proves the reuse.
 fn outro_retry<R: Rig>(loaded: &mut Loaded, rig: &mut R, end: TimeUs) -> OutroPrep {
     rig.retry_outro_began(end);
+    // The retry's draw, taken at the retry. One that changed the chart is
+    // given to the screen after the outro, with its preparation.
+    match loaded.arrange() {
+        Ok(false) => {}
+        Ok(true) => {
+            loaded.prepare_score();
+            return OutroPrep::None;
+        }
+        Err(e) => return OutroPrep::Refused(draw_refused(&e)),
+    }
     loaded.prepare_score();
     if !rig.outro_reuse(loaded) {
         return OutroPrep::None;
@@ -2228,6 +2260,15 @@ fn ready_standard<R: Rig>(
     // The device first, for the play and the menus alike; it prepares no
     // attempt.
     rig.prepare_screen().map_err(LiveError::Screen)?;
+    // Arrange: a retry's draw, unless the outro took it, and the screen's
+    // chart when it changed.
+    if let Err(e) = loaded.arrange() {
+        drop_carried(rig, outro.as_ref());
+        return Err(refused(rig, LiveError::Preparation(draw_refused(&e))));
+    }
+    if loaded.take_rearranged() {
+        rig.arranged(loaded).map_err(LiveError::Screen)?;
+    }
     rig.before_play(loaded.settings_mut());
     // The play preset is refreshed here, so the attempt is prepared with
     // it, whatever a result screen viewed.

@@ -3083,6 +3083,36 @@ impl Rig for PlayerRig<'_> {
         }
     }
 
+    /// A retry's draw arranged the chart anew (design.md "Seeds per
+    /// Attempt", Arrange): the render thread prepares the screen's chart
+    /// for it before the attempt's preparation, and autoplay's generated
+    /// input follows it, sent between plays as a chart's is.
+    fn arranged(&mut self, loaded: &Loaded) -> Result<(), ScreenError> {
+        self.render
+            .rearrange(Arc::new(loaded.chart().clone()), loaded.section().cloned())?;
+        // The arrangement moves notes between keys only, so a chart
+        // autoplay played is one it plays.
+        if self.autoplay
+            && let Ok(made) = loaded.autoplay()
+        {
+            let capacity = made.queue_capacity();
+            let feed = (
+                input::AutoplayInput::new(made.events),
+                capacity,
+                made.recorded,
+            );
+            #[cfg(feature = "dev-tools")]
+            let feed = self.scenario_input(Some(feed));
+            #[cfg(not(feature = "dev-tools"))]
+            let feed = Some(feed);
+            if let Some((input, capacity, recorded)) = feed {
+                self.input.feed(input, capacity);
+                self.recorded.keyboard = recorded;
+            }
+        }
+        Ok(())
+    }
+
     /// The attempt's preparation begun (design.md "Play Lifecycle",
     /// preparing each attempt): a pending play skin's specialization
     /// started, or, without one, the result skin's image stage, or the

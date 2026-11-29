@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use ::audio::{AudioEngine, Channel};
 use bms_model::{Lane, TimeUs};
+use chart_transform::LaneOption;
 use eval::{
     AxisBinding, AxisMode, Binding, ControlId, DeviceProfile, ScratchSettings, SourceProfile,
 };
@@ -934,6 +935,11 @@ pub struct PlayerSettings {
     /// (design.md "Settings Files"); declared before the tables, so it is
     /// written before them.
     pub target: ScoreTarget,
+    /// The lane option every attempt from the next chart chosen is
+    /// arranged with, `"off"` by default (design.md "Lane Options",
+    /// choosing it); declared before the tables, so it is written before
+    /// them.
+    pub lane_option: LaneOptionSetting,
     /// The speed settings, `[hispeed]` (design.md "Play Adjustments").
     pub hispeed: HiSpeedSettings,
     /// The lane covers, `[covers]`.
@@ -962,11 +968,66 @@ impl Default for PlayerSettings {
             on_failure: FailureAction::Close,
             language: Language::Ja,
             target: ScoreTarget::Max,
+            lane_option: LaneOptionSetting::Off,
             hispeed: HiSpeedSettings::default(),
             covers: CoverSettings::default(),
             skins: SkinChoices::default(),
             sounds: SoundSettings::default(),
             bga: BgaSettings::default(),
+        }
+    }
+}
+
+/// `lane_option` of `player.toml` (design.md "Lane Options", choosing it):
+/// a value naming no option refuses the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LaneOptionSetting {
+    /// OFF, the pass-through.
+    #[default]
+    Off,
+    /// MIRROR.
+    Mirror,
+    /// RANDOM.
+    Random,
+    /// R-RANDOM.
+    RRandom,
+    /// S-RANDOM.
+    SRandom,
+}
+
+impl LaneOptionSetting {
+    /// Every setting, in the option panel's order: OFF, MIRROR, RANDOM,
+    /// R-RANDOM, S-RANDOM.
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Mirror,
+        Self::Random,
+        Self::RRandom,
+        Self::SRandom,
+    ];
+
+    /// The lane option it chooses.
+    #[must_use]
+    pub const fn option(self) -> LaneOption {
+        match self {
+            Self::Off => LaneOption::Off,
+            Self::Mirror => LaneOption::Mirror,
+            Self::Random => LaneOption::Random,
+            Self::RRandom => LaneOption::RRandom,
+            Self::SRandom => LaneOption::SRandom,
+        }
+    }
+
+    /// The value as `player.toml` writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Mirror => "mirror",
+            Self::Random => "random",
+            Self::RRandom => "r-random",
+            Self::SRandom => "s-random",
         }
     }
 }

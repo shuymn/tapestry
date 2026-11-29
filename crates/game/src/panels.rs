@@ -8,7 +8,7 @@
 use crate::bests::ScoreTarget;
 use crate::hispeed::{CoverKind, GREEN_TARGETS, HiSpeedReference, PlayOptions, SpeedMode};
 use crate::policy::FailureAction;
-use crate::settings::{BgaExpand, BgaMode, BgaSettings};
+use crate::settings::{BgaExpand, BgaMode, BgaSettings, LaneOptionSetting};
 
 /// A control of an open panel: a lane key's fresh press, or one line of
 /// the scratch (the keyboard's Up and Down act as its up and down steps).
@@ -32,8 +32,8 @@ pub enum Step {
 /// What a control of an open panel does ([`edit`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelEdit {
-    /// `lane_option` ("Lane Options"), which does not exist yet: the
-    /// step changes nothing until it does.
+    /// `lane_option` ("Lane Options"), around OFF, MIRROR, RANDOM,
+    /// R-RANDOM, S-RANDOM.
     LaneOption(Step),
     /// The displayed gauge, around the chosen preset's gauges.
     Gauge(Step),
@@ -107,6 +107,8 @@ pub const fn edit(panel: usize, control: PanelControl) -> Option<PanelEdit> {
 pub struct PanelValues {
     /// `[hispeed]` and `[covers]`, through their validated store.
     pub options: PlayOptions,
+    /// `lane_option`.
+    pub lane_option: LaneOptionSetting,
     /// The displayed gauge, by its index in a preset.
     pub gauge: usize,
     /// How many gauges the chosen preset has; none without one.
@@ -133,14 +135,16 @@ fn wrap<T: Copy + PartialEq>(items: &[T], at: T, step: Step) -> T {
 }
 
 impl PanelValues {
-    /// Applies `edit`; whether a value changed. A step at a clamped end, a
-    /// value the store refuses, and an item that does not exist yet
-    /// change nothing. [`PanelEdit::Order`] is the select screen's and
-    /// changes nothing here.
+    /// Applies `edit`; whether a value changed. A step at a clamped end and
+    /// a value the store refuses change nothing. [`PanelEdit::Order`] is
+    /// the select screen's and changes nothing here.
     pub fn apply(&mut self, edit: PanelEdit) -> bool {
         let before = *self;
         match edit {
-            PanelEdit::LaneOption(_) | PanelEdit::Order => {}
+            PanelEdit::Order => {}
+            PanelEdit::LaneOption(step) => {
+                self.lane_option = wrap(&LaneOptionSetting::ALL, self.lane_option, step);
+            }
             PanelEdit::Gauge(step) => {
                 if self.gauges > 0 {
                     // An index the preset does not have shows its first.
@@ -259,11 +263,12 @@ mod tests {
     use crate::bests::ScoreTarget;
     use crate::hispeed::{CoverKind, HiSpeedReference, PlayOptions, SpeedMode};
     use crate::policy::FailureAction;
-    use crate::settings::{BgaExpand, BgaMode, BgaSettings};
+    use crate::settings::{BgaExpand, BgaMode, BgaSettings, LaneOptionSetting};
 
     fn values() -> PanelValues {
         PanelValues {
             options: PlayOptions::default(),
+            lane_option: LaneOptionSetting::Off,
             gauge: 0,
             gauges: 3,
             target: ScoreTarget::Max,
@@ -338,19 +343,43 @@ mod tests {
         }
     }
 
-    /// An empty cell, the lane option (not built yet) and the order change
-    /// no stored value.
+    /// The order changes no stored value.
     #[test]
-    fn the_inert_edits_change_nothing() {
+    fn the_order_changes_nothing_here() {
         let mut v = values();
-        for e in [
-            PanelEdit::LaneOption(Step::Next),
-            PanelEdit::LaneOption(Step::Prev),
-            PanelEdit::Order,
-        ] {
-            assert!(!v.apply(e));
-            assert_eq!(v, values());
+        assert!(!v.apply(PanelEdit::Order));
+        assert_eq!(v, values());
+    }
+
+    /// The lane option steps through OFF, MIRROR, RANDOM, R-RANDOM and
+    /// S-RANDOM, wrapping at both ends.
+    #[test]
+    fn the_lane_option_wraps_through_the_options() {
+        let mut v = values();
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            assert!(v.apply(PanelEdit::LaneOption(Step::Next)));
+            seen.push(v.lane_option);
         }
+        assert_eq!(
+            seen,
+            [
+                LaneOptionSetting::Mirror,
+                LaneOptionSetting::Random,
+                LaneOptionSetting::RRandom,
+                LaneOptionSetting::SRandom,
+                LaneOptionSetting::Off,
+            ]
+        );
+        assert!(v.apply(PanelEdit::LaneOption(Step::Prev)));
+        assert_eq!(v.lane_option, LaneOptionSetting::SRandom, "wraps back");
+        assert_eq!(
+            v,
+            PanelValues {
+                lane_option: LaneOptionSetting::SRandom,
+                ..values()
+            }
+        );
     }
 
     #[test]

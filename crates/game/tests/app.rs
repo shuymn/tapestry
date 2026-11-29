@@ -2080,6 +2080,18 @@ fn select_play_retry_back_select_again() {
             .filter(|e| matches!(e.kind, JudgeEventKind::Judged { .. }));
         assert_eq!(judged.count(), 2);
     }
+    // One seed per full play from the run's generator (design.md "Seeds
+    // per Attempt"): each choice's taken at the choice, never the
+    // configured one, and the retry's its own.
+    let seeds: Vec<u64> = rig
+        .reports()
+        .map(|r| r.record.as_ref().unwrap().chart.random_seed)
+        .collect();
+    let [a1, a2, b1] = seeds[..] else {
+        panic!("{seeds:?}");
+    };
+    assert!(a1 != a2 && a2 != b1 && a1 != b1, "{seeds:?}");
+    assert!(!seeds.contains(&3), "{seeds:?}");
     let status = replay::EndStatus::PlayedToEnd;
     assert_eq!(
         events.all(),

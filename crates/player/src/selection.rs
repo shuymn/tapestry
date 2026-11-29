@@ -2870,6 +2870,7 @@ impl PlayerRig<'_> {
                 crate::select::PanelView {
                     values: game::PanelValues {
                         options,
+                        lane_option: choices.lane_option,
                         gauge: choices.gauge,
                         gauges: preset.map_or(0, |p| p.gauges.len()),
                         target: choices.target,
@@ -2957,13 +2958,13 @@ impl PlayerRig<'_> {
     /// Applies the option panels' edits the look took, in order (design.md
     /// "Input", option panels), through the store the files are read
     /// through: the play options in the driver, or in the options
-    /// `player.toml` is to hold where there is none; the displayed gauge,
-    /// `on_failure`, `target` and `[bga]` in the files, the rig's gauge and
-    /// its BGA setting, from which the next chart's attempts are prepared;
-    /// each written at the next settings write (design.md "Settings
-    /// Files"). Then the next update shows them. Each edit that changed a
-    /// value sounds `o-change`; one at a clamped end, or one the store
-    /// refuses, nothing.
+    /// `player.toml` is to hold where there is none; the lane option, the
+    /// displayed gauge, `on_failure`, `target` and `[bga]` in the files,
+    /// the rig's gauge and its BGA setting, from which the next chart's
+    /// attempts are prepared; each written at the next settings write
+    /// (design.md "Settings Files"). Then the next update shows them. Each
+    /// edit that changed a value sounds `o-change`; one at a clamped end,
+    /// or one the store refuses, nothing.
     fn edit_panels(&mut self) {
         let Some(sel) = &mut self.selection else {
             return;
@@ -2984,6 +2985,7 @@ impl PlayerRig<'_> {
         let choices = self.files.choices();
         let mut values = game::PanelValues {
             options,
+            lane_option: choices.lane_option,
             gauge: choices.gauge,
             gauges: sel.screen.bests_preset().map_or(0, |p| p.gauges.len()),
             target: choices.target,
@@ -3011,6 +3013,7 @@ impl PlayerRig<'_> {
             self.files.set_options(values.options);
         }
         self.files.set_choices(crate::tuning::PanelChoices {
+            lane_option: values.lane_option,
             gauge: values.gauge,
             on_failure: values.on_failure,
             target: values.target,
@@ -3628,7 +3631,7 @@ impl PlayerRig<'_> {
     /// source set started over, and what a log's plays record.
     /// Returns `feed`, autoplay's input as made, when no scenario takes it.
     #[cfg(feature = "dev-tools")]
-    fn scenario_input(&mut self, feed: Option<Feed>) -> Option<Feed> {
+    pub(crate) fn scenario_input(&mut self, feed: Option<Feed>) -> Option<Feed> {
         let Some(sc) = &self.scenario else {
             return feed;
         };
@@ -4188,12 +4191,15 @@ impl AppRig for PlayerRig<'_> {
     type BankError = ChartLoadError;
 
     /// A scenario's chart plays the input of its `play` step: autoplay
-    /// unsaved, or a log saved and counted.
+    /// unsaved, or a log saved and counted. Its attempts' seeds are a fixed
+    /// sequence, 1, 2, 3 and on from each chart's choice (design.md "Seeds
+    /// per Attempt").
     #[cfg(feature = "dev-tools")]
     fn configure(&mut self, config: &mut game::SessionConfig, parts: &mut game::Parts) {
         let Some(sc) = &mut self.scenario else {
             return;
         };
+        parts.seeds = Box::new(game::FixedSeeds::new(1));
         let script = self.selection.as_ref().and_then(|s| s.script.as_ref());
         // A chart's input comes from its `play` step, or from its
         // `practice` step's page keys, P pressed or about to be.
@@ -6245,8 +6251,9 @@ pub(crate) mod tests {
     }
 
     /// Through the rig's look (design.md "Input", option panels): START
-    /// held opens panel 1, whose controls edit the speed mode, the
-    /// reference and the target, and SELECT and START together panel 3,
+    /// held opens panel 1, whose controls edit the lane option (wrapping
+    /// back from OFF to S-RANDOM), the speed mode, the reference and the
+    /// target, and SELECT and START together panel 3,
     /// whose keys edit `[bga]` and `on_failure`; each change shows at
     /// once (the built-in page lists the open panel's items, a skin reads
     /// the live BGA setting), the panels closed choose nothing, and the
@@ -6306,9 +6313,11 @@ pub(crate) mod tests {
                 }
                 rig.look()
             };
-            // Panel 1: key 5 toggles the mode, key 6 steps the reference,
-            // Down steps the target, as the scratch's down step.
+            // Panel 1: key 2 steps the lane option back, key 5 toggles the
+            // mode, key 6 steps the reference, Down steps the target, as
+            // the scratch's down step.
             panel_key(&mut set, 0x12, 1);
+            send(Some(0), 2);
             send(Some(0), 5);
             send(Some(0), 6);
             assert!(look(rig, &[MenuKey::Down]).is_none());
@@ -6316,18 +6325,22 @@ pub(crate) mod tests {
             assert_eq!(h.mode, game::SpeedMode::Classic);
             assert_eq!(h.reference, game::HiSpeedReference::Maximum);
             assert_eq!(rig.files.target(), game::ScoreTarget::Next);
+            assert_eq!(
+                rig.files.choices().lane_option,
+                game::LaneOptionSetting::SRandom
+            );
             let page = |rig: &crate::play::PlayerRig<'_>| {
                 let sel = rig.selection.as_ref().unwrap();
                 let view = sel.panel_view.as_ref().unwrap();
                 crate::select::panel_lines(sel.feed.panel().unwrap(), view)
             };
-            assert!(
-                page(rig)
-                    .iter()
-                    .any(|l| l.ends_with("[hispeed] mode: classic")),
-                "{:?}",
-                page(rig)
-            );
+            for item in ["[hispeed] mode: classic", "lane_option: s-random"] {
+                assert!(
+                    page(rig).iter().any(|l| l.ends_with(item)),
+                    "{item}: {:?}",
+                    page(rig)
+                );
+            }
             // Panel 3: key 1 steps `[bga] mode` and key 5 `on_failure`.
             panel_key(&mut set, 0x11, 1);
             send(Some(2), 1);
@@ -6353,6 +6366,9 @@ pub(crate) mod tests {
             let mut next = game::PlayerSettings::default();
             rig.panel_settings(&mut next);
             assert_eq!(next.target, game::ScoreTarget::Next);
+            assert_eq!(next.lane_option, game::LaneOptionSetting::SRandom);
+            // The next chart's parts arrange its attempts by it.
+            assert_eq!(game::Parts::unsaved(&next).transform.id().id, "s-random");
             assert_eq!(next.on_failure, game::FailureAction::PlayToEnd);
             assert_eq!(next.bga.mode, game::BgaMode::Autoplay);
             assert_eq!(next.hispeed.mode, game::SpeedMode::Classic);
@@ -6361,6 +6377,7 @@ pub(crate) mod tests {
             rig.persist();
             let written: game::PlayerSettings = game::load_settings(&path).unwrap();
             assert_eq!(written.target, game::ScoreTarget::Next);
+            assert_eq!(written.lane_option, game::LaneOptionSetting::SRandom);
             assert_eq!(written.on_failure, game::FailureAction::PlayToEnd);
             assert_eq!(written.bga.mode, game::BgaMode::Autoplay);
             assert_eq!(written.hispeed.mode, game::SpeedMode::Classic);
