@@ -30,6 +30,9 @@ enum Event {
     Deadline,
     /// The deadline passed, then the quit key in the loading state.
     DeadlineThenQuit,
+    /// The deadline passed, then START and SELECT held for the quit hold
+    /// time in the loading state, as the input thread decides it.
+    DeadlineThenHold,
 }
 
 /// How a watched load ended with `event` inside its barrier's unload.
@@ -84,7 +87,7 @@ fn barrier_held(event: Event) -> Ended {
                 match event {
                     Event::Close => controls.close(),
                     Event::AudioFailure => lost.store(true, Ordering::Release),
-                    Event::Deadline | Event::DeadlineThenQuit => {}
+                    Event::Deadline | Event::DeadlineThenQuit | Event::DeadlineThenHold => {}
                 }
                 match event {
                     Event::Close | Event::AudioFailure => {
@@ -93,12 +96,25 @@ fn barrier_held(event: Event) -> Ended {
                             controls.with_watched(|d| d.is_none_or(|d| d.left().is_some()))
                         });
                     }
-                    Event::Deadline | Event::DeadlineThenQuit => {
+                    Event::Deadline | Event::DeadlineThenQuit | Event::DeadlineThenHold => {
                         until("the step", || controls.ingress().is_open());
                     }
                 }
                 if event == Event::DeadlineThenQuit {
                     controls.command(game::Command::Quit);
+                }
+                if event == Event::DeadlineThenHold {
+                    // The tap's hold over the scene the step published:
+                    // both pressed after the reveal, the wake at the
+                    // deadline posting what it decided.
+                    let mut hold = input::pad::PadHold::new();
+                    hold.set_scene(controls.pad_scene().clone());
+                    let pressed = controls.now();
+                    hold.press(input::pad::START, pressed, true);
+                    hold.press(input::pad::SELECT, pressed, true);
+                    let due = hold.due().expect("the hold armed in the loading state");
+                    let post = hold.take(due).expect("the hold's quit");
+                    controls.pad_command(post);
                 }
                 released.release();
             });
@@ -142,6 +158,19 @@ fn a_quit_after_the_step_inside_the_barrier_cancels_the_load() {
     let ended = barrier_held(Event::DeadlineThenQuit);
     assert_eq!(ended.got, Loading::Cancelled);
     assert!(!ended.installed, "the quit was ignored");
+    assert!(ended.decision.stepped());
+    assert_eq!(ended.decision.left(), None, "a loading cancellation");
+}
+
+/// The deadline's step inside the barrier reveals the loading state, where
+/// START and SELECT held for the quit hold time act as the quit key
+/// (design.md "Controller Play Loop", hold to quit): the chart's read is
+/// cancelled to where it was chosen, nothing installed.
+#[test]
+fn a_hold_to_quit_after_the_step_cancels_the_load() {
+    let ended = barrier_held(Event::DeadlineThenHold);
+    assert_eq!(ended.got, Loading::Cancelled);
+    assert!(!ended.installed, "the hold was ignored");
     assert!(ended.decision.stepped());
     assert_eq!(ended.decision.left(), None, "a loading cancellation");
 }

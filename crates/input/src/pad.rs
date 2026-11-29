@@ -109,6 +109,9 @@ pub struct PadPost {
 struct SceneWords {
     /// `generation << 3 | meaning`.
     word: AtomicU64,
+    /// When the current generation began, on the presentation clock,
+    /// written before [`word`](Self::word).
+    since: AtomicI64,
     /// The quit hold time, µs.
     hold_us: AtomicI64,
 }
@@ -130,6 +133,7 @@ impl PadScene {
     pub fn new() -> Self {
         Self(Arc::new(SceneWords {
             word: AtomicU64::new(0),
+            since: AtomicI64::new(i64::MIN),
             hold_us: AtomicI64::new(QUIT_HOLD_DEFAULT_US),
         }))
     }
@@ -146,13 +150,42 @@ impl PadScene {
     /// loading state, Arrange and Preparing are one). `true` when the
     /// generation moved.
     pub fn enter(&self, meaning: PadMeaning) -> bool {
-        self.0
-            .word
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |w| {
-                (PadMeaning::of(w & 7) != meaning)
-                    .then(|| (((w >> 3).wrapping_add(1)) << 3) | meaning.code())
-            })
-            .is_ok()
+        self.enter_at(meaning, TimeUs(i64::MIN))
+    }
+
+    /// [`enter`](Self::enter) at `at` on the presentation clock: the
+    /// boundary of the new generation. A press or release received before
+    /// it belongs to the state before, whenever the input thread takes it.
+    /// One writer (the game thread, under its controls' lock).
+    pub fn enter_at(&self, meaning: PadMeaning, at: TimeUs) -> bool {
+        let w = self.0.word.load(Ordering::Acquire);
+        if PadMeaning::of(w & 7) == meaning {
+            return false;
+        }
+        self.0.since.store(at.0, Ordering::Release);
+        self.0.word.store(
+            (((w >> 3).wrapping_add(1)) << 3) | meaning.code(),
+            Ordering::Release,
+        );
+        true
+    }
+
+    /// The word and the boundary of its generation, read together: the
+    /// boundary is written before the word, so a word read twice around it
+    /// has its own boundary or a later one, which only treats more input
+    /// as the state's before.
+    fn read_word(&self) -> (u64, TimeUs) {
+        let mut w = self.0.word.load(Ordering::Acquire);
+        let mut since = self.0.since.load(Ordering::Acquire);
+        for _ in 0..4 {
+            let again = self.0.word.load(Ordering::Acquire);
+            if again == w {
+                break;
+            }
+            w = again;
+            since = self.0.since.load(Ordering::Acquire);
+        }
+        (w, TimeUs(since))
     }
 
     /// Sets the quit hold time, µs; holds armed before keep their
@@ -193,6 +226,9 @@ pub struct PadHold {
     scene: Option<PadScene>,
     /// The scene's word as last read.
     word: u64,
+    /// When its generation began: input received before it is the state
+    /// before's.
+    since: TimeUs,
     roles: [Role; 2],
     /// The hold's deadline, while both are held afresh where the hold has
     /// a meaning.
@@ -214,6 +250,7 @@ impl PadHold {
         Self {
             scene: None,
             word: 0,
+            since: TimeUs(i64::MIN),
             roles: [Role {
                 held: false,
                 fresh: None,
@@ -227,7 +264,7 @@ impl PadHold {
     /// Reads the meanings and the hold time from `scene` from now on; a
     /// key held now is held into it.
     pub fn set_scene(&mut self, scene: PadScene) {
-        self.word = scene.0.word.load(Ordering::Acquire);
+        (self.word, self.since) = scene.read_word();
         self.scene = Some(scene);
         self.interrupt();
     }
@@ -243,9 +280,10 @@ impl PadHold {
         let Some(scene) = &self.scene else {
             return;
         };
-        let word = scene.0.word.load(Ordering::Acquire);
+        let (word, since) = scene.read_word();
         if word != self.word {
             self.word = word;
+            self.since = since;
             self.interrupt();
         }
     }
@@ -262,9 +300,11 @@ impl PadHold {
 
     /// Role `role` ([`START`] or [`SELECT`]) went down at `at`, from no
     /// device holding it; `fresh` unless the press came in the background
-    /// or with focus away.
+    /// or with focus away. A press received before the current
+    /// generation's boundary is the state before's: held into this one.
     pub fn press(&mut self, role: usize, at: TimeUs, fresh: bool) {
         self.sync();
+        let fresh = fresh && at >= self.since;
         let other = role ^ 1;
         let other_held = self.roles.get(other).is_some_and(|r| r.held);
         if let Some(r) = self.roles.get_mut(role) {
@@ -294,10 +334,14 @@ impl PadHold {
         };
     }
 
-    /// Role `role` went up at `at`, no device holding it any more: the
-    /// hold ends, and a fresh press of it alone posts its meaning.
+    /// Role `role` went up at `at`, no device holding it any more: a hold
+    /// whose deadline the release reached posts first (the input thread
+    /// may take the release before the wake its deadline asked for), then
+    /// the hold ends, and a fresh press of it alone posts its meaning.
     pub fn release(&mut self, role: usize, at: TimeUs) {
         self.sync();
+        // Firing clears both presses, so the release posts nothing more.
+        self.fire(at);
         self.deadline = None;
         let (generation, meaning) = self.meaning();
         let Some(r) = self.roles.get_mut(role) else {
@@ -341,23 +385,28 @@ impl PadHold {
     /// presses), else a single press's post, taken.
     pub fn take(&mut self, now: TimeUs) -> Option<PadPost> {
         self.sync();
-        if let Some(d) = self.deadline
-            && d <= now
-        {
-            self.deadline = None;
-            for r in &mut self.roles {
-                r.fresh = None;
-            }
-            let (generation, meaning) = self.meaning();
-            if let Some(command) = meaning.held() {
-                self.post = Some(PadPost {
-                    command,
-                    generation,
-                    at: d,
-                });
-            }
-        }
+        self.fire(now);
         self.post.take()
+    }
+
+    /// Posts the hold's quit, stamped with its deadline, once `now` has
+    /// reached it; both keys then need fresh presses.
+    fn fire(&mut self, now: TimeUs) {
+        let Some(d) = self.deadline.filter(|&d| d <= now) else {
+            return;
+        };
+        self.deadline = None;
+        for r in &mut self.roles {
+            r.fresh = None;
+        }
+        let (generation, meaning) = self.meaning();
+        if let Some(command) = meaning.held() {
+            self.post = Some(PadPost {
+                command,
+                generation,
+                at: d,
+            });
+        }
     }
 }
 
@@ -563,6 +612,58 @@ mod tests {
         pad.release(SELECT, t(1_100_000));
         assert_eq!(pad.take(t(1_100_001)), None, "spoiled");
         pad.press(SELECT, t(1_200_000), true);
+        assert_eq!(pad.due(), None);
+    }
+
+    /// A release the input thread takes before the wake its deadline asked
+    /// for (a late timer wake drains the release first) keeps a hold it
+    /// reached: one just before the deadline posts nothing, one at it or
+    /// after it posts the quit stamped with the deadline, with no take in
+    /// between.
+    #[test]
+    fn a_release_at_or_after_the_deadline_keeps_the_hold() {
+        for (release, posts) in [(999_999, false), (1_000_000, true), (1_250_000, true)] {
+            for role in [START, SELECT] {
+                let (scene, mut pad) = hold_in(PadMeaning::Play);
+                pad.press(START, t(0), true);
+                pad.press(SELECT, t(0), true);
+                pad.release(role, t(release));
+                let expected = posts.then(|| quit(scene.read().0, 1_000_000)).flatten();
+                assert_eq!(pad.take(t(release)), expected, "{release} {role}");
+                pad.release(role ^ 1, t(release + 1));
+                assert_eq!(pad.take(t(3_000_000)), None, "{release} {role}: one quit");
+            }
+        }
+        // In the tail, where one alone skips too, a release past the
+        // deadline posts the hold's quit once, never a second single one.
+        let (scene, mut pad) = hold_in(PadMeaning::Tail);
+        pad.press(START, t(0), true);
+        pad.press(SELECT, t(0), true);
+        pad.release(SELECT, t(1_100_000));
+        assert_eq!(pad.take(t(1_100_000)), quit(scene.read().0, 1_000_000));
+        pad.release(START, t(1_200_000));
+        assert_eq!(pad.take(t(1_200_000)), None);
+    }
+
+    /// A press received before the new state's boundary but taken after
+    /// the game thread entered it belongs to the state before: it is held
+    /// into the new one and acts not at its release; one received after
+    /// the boundary is fresh.
+    #[test]
+    fn a_press_received_before_the_boundary_is_held_into_the_state() {
+        let (scene, mut pad) = hold_in(PadMeaning::Play);
+        assert!(scene.enter_at(PadMeaning::Closing, t(100)));
+        pad.press(START, t(50), true);
+        pad.release(START, t(150));
+        assert_eq!(pad.take(t(160)), None, "received before Closing");
+        pad.press(START, t(200), true);
+        pad.release(START, t(250));
+        assert_eq!(pad.take(t(260)).map(|p| p.command), Some(PadCommand::Retry));
+        // The same for a hold: a press from before the boundary arms none.
+        let (scene, mut pad) = hold_in(PadMeaning::Leave);
+        assert!(scene.enter_at(PadMeaning::Play, t(1_000)));
+        pad.press(START, t(900), true);
+        pad.press(SELECT, t(1_100), true);
         assert_eq!(pad.due(), None);
     }
 }

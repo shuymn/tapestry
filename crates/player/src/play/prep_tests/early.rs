@@ -177,6 +177,31 @@ fn a_completion_before_the_commit_is_kept() {
     });
 }
 
+/// The play's deadline step on the game thread reveals the loading state,
+/// where START and SELECT mean the quit (design.md "Controller Play Loop",
+/// hold to quit): a hold the tap counts from then arms there, while the
+/// decision screen before it gave the hold no meaning.
+#[test]
+fn the_deadline_step_gives_the_hold_its_quit() {
+    let _serial = imports::serial();
+    let (_dir, skin) = pending_play(LEVEL_SKIN);
+    let l = at_level(13);
+    on_rig(l.chart(), &Installers::default(), true, |rig| {
+        let _gate = decided(rig, skin);
+        assert_eq!(rig.controls.pad_scene().read().1, input::PadMeaning::None);
+        rig.chart_read(&l);
+        assert_eq!(rig.step_at_deadline(), game::StepOutcome::Stepped);
+        assert_eq!(rig.controls.pad_scene().read().1, input::PadMeaning::Leave);
+        let mut hold = input::pad::PadHold::new();
+        hold.set_scene(rig.controls.pad_scene().clone());
+        let pressed = rig.controls.now();
+        hold.press(input::pad::START, pressed, true);
+        hold.press(input::pad::SELECT, pressed, true);
+        assert!(hold.due().is_some(), "no hold in the loading state");
+        rig.left_chart().unwrap();
+    });
+}
+
 /// B6e: a job that panics and one whose thread cannot start both end the
 /// gate refused; and the gate runs before the worker can publish: a worker
 /// at the gate's lock during the start finds the job running.

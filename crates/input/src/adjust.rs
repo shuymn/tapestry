@@ -1793,4 +1793,20 @@ mod pad_tests {
             Some(PadCommand::Retry)
         );
     }
+
+    /// A late timer wake: the input thread drains a release received after
+    /// the hold's deadline before its hook takes the tap's decision, and
+    /// the hold's quit still posts, stamped with the deadline.
+    #[test]
+    fn a_release_drained_before_the_deadline_wake_keeps_the_hold() {
+        let (mut tap, _, _rx) = tap(PadMeaning::Play);
+        tap.button(0, false, true, TimeUs(0), true);
+        tap.button(1, false, true, TimeUs(0), true);
+        tap.button(1, true, false, TimeUs(1_004_000), true);
+        let post = tap.take_pad(TimeUs(1_004_000)).unwrap();
+        assert_eq!(
+            (post.command, post.at),
+            (PadCommand::Quit, TimeUs(1_000_000))
+        );
+    }
 }

@@ -182,6 +182,10 @@ pub struct Controls {
     /// What the controller's START and SELECT mean now (design.md
     /// "Controller Play Loop"), changed under [`senders`](Self::senders).
     pad: input::PadScene,
+    /// The pending commands only the controller sent, a bit each of
+    /// [`command`](Self::command)'s: a change of meaning drops them.
+    /// Written under [`senders`](Self::senders).
+    pad_pending: AtomicU8,
 }
 
 impl Controls {
@@ -232,6 +236,7 @@ impl Controls {
             watch: std::sync::Mutex::new(None),
             images: std::sync::Mutex::new(None),
             pad: input::PadScene::new(),
+            pad_pending: AtomicU8::new(0),
         }
     }
 
@@ -246,9 +251,14 @@ impl Controls {
         self.pad.set_hold(us);
     }
 
-    /// START and SELECT mean `meaning` from now on: a change ends a hold,
-    /// and a post decided before it is dropped ([`pad_command`]), under
-    /// the senders' lock, so a post is wholly before or wholly after it.
+    /// START and SELECT mean `meaning` from now on, the state's boundary
+    /// read now on the clock: a change ends a hold, input received before
+    /// the boundary acts in no state after it, a post decided before it is
+    /// dropped ([`pad_command`]), and a quit or retry the controller left
+    /// pending and the state before did not take is dropped here, so it
+    /// never takes the next state's meaning. A pending command a key also
+    /// sent stays, by the keys' own rules. Under the senders' lock, so a
+    /// post is wholly before or wholly after it.
     ///
     /// [`pad_command`]: Self::pad_command
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
@@ -257,7 +267,10 @@ impl Controls {
             .senders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.pad.enter(meaning);
+        if self.pad.enter_at(meaning, self.clock.now()) {
+            let pad = self.pad_pending.swap(0, Ordering::AcqRel);
+            self.command.fetch_and(!pad, Ordering::AcqRel);
+        }
     }
 
     /// A command the controller's START and SELECT decided on the input
@@ -438,6 +451,10 @@ impl Controls {
                 if mark != i64::MIN && now > mark && pending.load(Ordering::Acquire) <= mark {
                     pending.store(now, Ordering::Release);
                 }
+                // A key joining it makes it the key's too.
+                if pad.is_none() {
+                    self.pad_pending.fetch_and(!bit, Ordering::AcqRel);
+                }
                 break true;
             }
             self.receipt(bit).store(now, Ordering::Release);
@@ -457,6 +474,11 @@ impl Controls {
                 .compare_exchange(w, w | bit, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
+                if pad.is_some() {
+                    self.pad_pending.fetch_or(bit, Ordering::AcqRel);
+                } else {
+                    self.pad_pending.fetch_and(!bit, Ordering::AcqRel);
+                }
                 break true;
             }
         };
@@ -776,6 +798,9 @@ impl Controls {
                             // queued message.
                             self.tuning.enter_loading(now);
                             self.open_epoch();
+                            // The loading state is shown: START and SELECT
+                            // held to quit cancel the load from here.
+                            self.enter_pad(input::PadMeaning::Leave);
                             self.next_scene();
                             w.decision.commit_step();
                         }
@@ -1153,6 +1178,65 @@ mod tests {
             at: mark,
         });
         assert_eq!(c.take(), Some(Command::Quit), "the phase's skip");
+    }
+
+    /// A pad post accepted in its own state and left pending when the game
+    /// thread enters the next one acts in no state after it: Playing's
+    /// quit after the play's last look is no tail skip (the tail's carry
+    /// takes nothing), and Closing's retry is no command of what follows.
+    /// The keyboard's pending quit, and a pad quit a key also sent, are
+    /// carried as before.
+    #[test]
+    fn a_pending_pad_command_never_takes_the_next_states_meaning() {
+        let post = |c: &Controls, command| {
+            let (generation, _) = c.pad_scene().read();
+            c.pad_command(input::PadPost {
+                command,
+                generation,
+                at: c.now(),
+            });
+        };
+        let c = Controls::new(QpcClock::start());
+        c.quit_leaves();
+        c.enter_pad(input::PadMeaning::Play);
+        // The play's last look took nothing; the hold posts after it.
+        assert_eq!(c.take(), None);
+        post(&c, input::PadCommand::Quit);
+        assert!(c.leaving());
+        // Completion: the tail begins, and its carry finds nothing.
+        c.enter_pad(input::PadMeaning::Tail);
+        assert_eq!(c.take(), None, "carried as a tail skip");
+        // The keyboard's quit at the same point is carried, as before.
+        c.enter_pad(input::PadMeaning::Play);
+        c.command(Command::Quit);
+        c.enter_pad(input::PadMeaning::Tail);
+        assert_eq!(c.take(), Some(Command::Quit));
+        // A pad quit the quit key joined, and one that joined the key's.
+        for pad_first in [true, false] {
+            c.enter_pad(input::PadMeaning::Play);
+            if pad_first {
+                post(&c, input::PadCommand::Quit);
+                c.command(Command::Quit);
+            } else {
+                c.command(Command::Quit);
+                post(&c, input::PadCommand::Quit);
+            }
+            c.enter_pad(input::PadMeaning::Tail);
+            assert_eq!(c.take(), Some(Command::Quit), "pad first: {pad_first}");
+        }
+        // Closing's retry left pending as the play ends.
+        c.enter_pad(input::PadMeaning::Closing);
+        post(&c, input::PadCommand::Retry);
+        c.enter_pad(input::PadMeaning::None);
+        assert_eq!(c.take(), None);
+        // A pad command taken in its state leaves nothing behind that a
+        // later keyboard command would lose.
+        c.enter_pad(input::PadMeaning::Closing);
+        post(&c, input::PadCommand::Retry);
+        assert_eq!(c.take_closing(), Some(Command::Retry));
+        c.command(Command::Retry);
+        c.enter_pad(input::PadMeaning::None);
+        assert_eq!(c.take(), Some(Command::Retry));
     }
 
     /// Where the quit key latches the run's end (before the game's runs
