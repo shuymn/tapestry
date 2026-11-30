@@ -148,6 +148,7 @@ fn watch(rig: &PlayerRig<'_>, d: game::Decision, reveals: &Arc<AtomicUsize>) {
         failures: rig.failures.clone(),
         screen: None,
         early: rig.early_watch(),
+        keys: None,
     });
 }
 
@@ -494,6 +495,7 @@ fn a_refusal_between_classify_and_commit_is_not_revealed() {
             failures: rig.failures.clone(),
             screen: None,
             early: rig.early_watch(),
+            keys: None,
         });
         assert_eq!(rig.controls.look(), Some(game::Verdict::Return));
         let d = rig.controls.unwatch_decision().unwrap();

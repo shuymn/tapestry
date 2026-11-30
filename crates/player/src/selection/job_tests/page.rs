@@ -1608,7 +1608,7 @@ fn enter_page_at_deadline(rig: &mut PlayerRig<'_>, read: &Loaded, decision: &mut
     assert!(!rig.controls.ingress().is_open(), "the choice's epoch");
     let now = rig.clock.now();
     assert_eq!(
-        decision.classify(game::Origin::Jobs, now, false, false, None),
+        decision.classify(game::Origin::Jobs, now, false, None),
         game::Verdict::Step,
         "the page's entry at the deadline"
     );

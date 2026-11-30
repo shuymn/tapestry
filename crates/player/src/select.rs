@@ -270,16 +270,18 @@ pub const fn result_key(key: MenuKey) -> Option<game::MenuCommand> {
     }
 }
 
-/// The result screen's command for a controller's menu event: the scratch
-/// switches presets, the white keys (7 included) retry and the black keys
-/// go back.
-pub const fn result_event(event: MenuEvent) -> game::MenuCommand {
-    match event {
+/// The result screen's command for a controller's menu event (design.md
+/// "Controller Play Loop", the result): the scratch switches presets, the
+/// keys 1 to 4 go back and the keys 5 and 7 retry, two blocks a hand finds
+/// without looking; the key 6 does nothing.
+pub const fn result_event(event: MenuEvent) -> Option<game::MenuCommand> {
+    Some(match event {
         MenuEvent::Up => game::MenuCommand::PrevPreset,
         MenuEvent::Down => game::MenuCommand::NextPreset,
-        MenuEvent::Key(n) if n % 2 == 0 => game::MenuCommand::Back,
-        MenuEvent::Key(_) => game::MenuCommand::Retry,
-    }
+        MenuEvent::Key(1..=4) => game::MenuCommand::Back,
+        MenuEvent::Key(5 | 7) => game::MenuCommand::Retry,
+        MenuEvent::Key(_) => return None,
+    })
 }
 
 /// Keys the queue holds at most; a key past them is dropped and counted.
@@ -478,18 +480,27 @@ impl MenuQueue {
             .presses_out
     }
 
-    /// Takes every input queued, and whether one was an Escape observed at
-    /// or after `deadline`: what the decision screen reads past its time
-    /// (design.md "Play Lifecycle", the practice page). One the window did
-    /// not observe is never an escape. The storage stays.
-    pub fn take_escape(&self, deadline: bms_model::TimeUs) -> bool {
+    /// Takes every input queued, and the decision screen's presses among
+    /// them observed at or after `from` (design.md "Play Lifecycle",
+    /// leaving the decision screen early): Enter and a controller's white
+    /// key skip, Escape and a black key cancel. One the window did not
+    /// observe is never a press. The storage stays.
+    pub fn take_presses(&self, from: bms_model::TimeUs) -> game::DecisionPresses {
         let mut q = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut escape = false;
+        let mut presses = game::DecisionPresses::default();
         while let Some((i, observed)) = q.pop_front() {
-            escape |= matches!(i, MenuInput::Key(MenuKey::Escape))
-                && observed.is_some_and(|o| o.at.0 >= deadline.0);
+            let kind = match i {
+                MenuInput::Key(MenuKey::Enter) => game::DecisionCommand::Skip,
+                MenuInput::Key(MenuKey::Escape) => game::DecisionCommand::Cancel,
+                MenuInput::Pad { event, .. } if event.is_white() => game::DecisionCommand::Skip,
+                MenuInput::Pad { event, .. } if event.is_black() => game::DecisionCommand::Cancel,
+                _ => continue,
+            };
+            if let Some(o) = observed.filter(|o| o.at.0 >= from.0) {
+                presses.note(kind, o.at);
+            }
         }
-        escape
+        presses
     }
 
     /// The entries queued (dev-tools tests).
@@ -2352,8 +2363,8 @@ mod tests {
     /// press threshold; without a configured controller there is no menu.
     /// On a result: the arrows switch presets (left and up back, right and
     /// down on), and Enter, Escape, Backspace, F11, F12 and the rest do
-    /// nothing; the scratch switches presets, the white keys (7 included)
-    /// retry and the black keys go back.
+    /// nothing; the scratch switches presets, the keys 1 to 4 go back, the
+    /// keys 5 and 7 retry and the key 6 does nothing.
     #[test]
     fn result_keys_and_controller_events_map_to_menu_commands() {
         use game::MenuCommand::{Back, NextPreset, PrevPreset, Retry};
@@ -2377,15 +2388,15 @@ mod tests {
             assert_eq!(super::result_key(key), command, "{key:?}");
         }
         for (event, command) in [
-            (MenuEvent::Up, PrevPreset),
-            (MenuEvent::Down, NextPreset),
-            (MenuEvent::Key(1), Retry),
-            (MenuEvent::Key(2), Back),
-            (MenuEvent::Key(3), Retry),
-            (MenuEvent::Key(4), Back),
-            (MenuEvent::Key(5), Retry),
-            (MenuEvent::Key(6), Back),
-            (MenuEvent::Key(7), Retry),
+            (MenuEvent::Up, Some(PrevPreset)),
+            (MenuEvent::Down, Some(NextPreset)),
+            (MenuEvent::Key(1), Some(Back)),
+            (MenuEvent::Key(2), Some(Back)),
+            (MenuEvent::Key(3), Some(Back)),
+            (MenuEvent::Key(4), Some(Back)),
+            (MenuEvent::Key(5), Some(Retry)),
+            (MenuEvent::Key(6), None),
+            (MenuEvent::Key(7), Some(Retry)),
         ] {
             assert_eq!(super::result_event(event), command, "{event:?}");
         }
@@ -2843,7 +2854,10 @@ mod tests {
             q.push(key(MenuKey::Escape));
         }
         assert_eq!(q.capacity(), reserved);
-        assert!(!q.take_escape(bms_model::TimeUs(0)));
+        assert_eq!(
+            q.take_presses(bms_model::TimeUs(0)),
+            game::DecisionPresses::default()
+        );
         assert_eq!(q.capacity(), reserved);
         assert_eq!(q.pop(), None);
         // Every press taken out is counted, however.

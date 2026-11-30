@@ -2496,26 +2496,36 @@ fn cancelled(controls: &crate::controls::Controls) -> bool {
     left || controls.quitting() || controls.leaving()
 }
 
-/// Past the decision screen's `deadline` while practice waits for its
-/// read: whether the quit key, an Escape from the window's `menu` queue or
-/// a Back from the controller's `pad` was observed at or after it, each by
-/// the time its producer observed the press, taken once here; everything
-/// else queued is dropped. A press observed before the deadline does not
-/// leave, however late it is taken; one observed after it does, however
-/// late the screen looks.
-pub(crate) fn take_escape(
+/// The decision screen's presses observed at or after `from` (design.md
+/// "Play Lifecycle", leaving the decision screen early), each by the time
+/// its producer observed it, taken once here: the quit key and START and
+/// SELECT pressed together ([`crate::controls::Controls::take_quit_since`])
+/// and Escape and a black key cancel, Enter and a white key skip, from the
+/// window's `menu` queue and the controller's `pad`; everything else
+/// queued is dropped. A press observed before `from` does not act, however
+/// late it is taken; one observed after it does, however late the screen
+/// looks.
+pub(crate) fn take_presses(
     controls: &crate::controls::Controls,
     menu: Option<&MenuQueue>,
     pad: &mut crate::result_input::Pad,
-    deadline: TimeUs,
-) -> bool {
-    let quit = controls.take_quit_since(deadline);
-    let escape = menu.is_some_and(|m| m.take_escape(deadline));
-    let mut back = false;
-    while let Some((event, _, _, at)) = pad.pop_stamped() {
-        back |= event.is_black() && at.0 >= deadline.0;
+    from: TimeUs,
+) -> game::DecisionPresses {
+    let mut presses = menu.map_or_else(game::DecisionPresses::default, |m| m.take_presses(from));
+    if let Some(at) = controls.take_quit_since(from) {
+        presses.note(game::DecisionCommand::Cancel, at);
     }
-    quit || escape || back
+    while let Some((event, _, _, at)) = pad.pop_stamped() {
+        if at.0 < from.0 {
+            continue;
+        }
+        if event.is_white() {
+            presses.note(game::DecisionCommand::Skip, at);
+        } else if event.is_black() {
+            presses.note(game::DecisionCommand::Cancel, at);
+        }
+    }
+    presses
 }
 
 /// The chart chosen, `chart`, as the loading state's and the decision
@@ -3846,13 +3856,31 @@ impl PlayerRig<'_> {
                 failures: self.failures.clone(),
                 screen: Some(self.render.recovery_handle()),
                 early: self.early_watch(),
+                // The presses are taken inside the wait too, so a skip or
+                // a cancel acts while the chart loads: the controller's
+                // queue lent for it.
+                keys: Some(crate::controls::WatchKeys {
+                    menu: self.selection.as_ref().map(|s| Arc::clone(&s.menu)),
+                    pad: crate::result_input::Pad {
+                        receiver: self.result_input.pad.receiver.take(),
+                        dropped: self.result_input.pad.dropped,
+                    },
+                    accepted: Box::new(self.render.decision_accepter()),
+                }),
             });
         let out = f(self);
-        // Only this wait unwatches what it watched.
-        let decision = self
+        // Only this wait unwatches what it watched, and takes its queue
+        // back.
+        let (decision, keys) = self
             .controls
-            .unwatch_decision()
-            .unwrap_or_else(game::Decision::off);
+            .unwatch_decision_keys()
+            .unwrap_or((game::Decision::off(), None));
+        if let Some(keys) = keys
+            && keys.pad.receiver.is_some()
+        {
+            self.result_input.pad.receiver = keys.pad.receiver;
+            self.result_input.pad.dropped = keys.pad.dropped;
+        }
         (out, decision)
     }
 
@@ -4352,6 +4380,7 @@ impl AppRig for PlayerRig<'_> {
                     generation,
                     scene: timing.scene,
                     fadeout: timing.fadeout,
+                    input: timing.input,
                 },
                 timing,
             ),
@@ -4396,6 +4425,10 @@ impl AppRig for PlayerRig<'_> {
         self.chart_images.renew();
         self.bga.renew();
         self.controls.close_epoch();
+        // START and SELECT pressed together cancel from the leave time on,
+        // each pressed afresh then (design.md "Controller Play Loop").
+        self.controls
+            .enter_pad_at(input::PadMeaning::Decision, d.leave_time());
         if let Some(ime) = self.selection.as_ref().and_then(|s| s.ime.as_ref()) {
             ime.set(false);
         }
@@ -4613,23 +4646,30 @@ impl AppRig for PlayerRig<'_> {
         self.render.refuse_reveal();
         self.end_decision();
         self.controls.open_epoch();
+        self.controls.enter_pad(input::PadMeaning::None);
         if let Some(sel) = &mut self.selection {
             sel.decision = None;
             sel.page.hand_to_page();
         }
     }
 
-    /// Past the decision screen's time while practice waits for its read:
-    /// the quit key, Escape or the controller's Back, taken; everything
-    /// else queued is dropped.
-    fn decision_escape(&mut self, deadline: TimeUs) -> bool {
+    /// The decision screen's presses from `from` on ([`take_presses`]);
+    /// everything else queued is dropped.
+    fn decision_presses(&mut self, from: TimeUs) -> game::DecisionPresses {
         let menu = self.selection.as_ref().map(|s| &s.menu);
-        take_escape(
+        take_presses(
             self.controls,
             menu.map(AsRef::as_ref),
             &mut self.result_input.pad,
-            deadline,
+            from,
         )
+    }
+
+    /// An accepted command told to the render thread: the decision skin's
+    /// fade-out from its start, the armed reveal moved, or withdrawn by a
+    /// play's cancel.
+    fn decision_accepted(&mut self, d: &game::Decision, command: game::DecisionCommand) {
+        self.render.decision_accepted(d, command);
     }
 
     fn load_chart(
@@ -6908,6 +6948,7 @@ pub(crate) mod tests {
                         generation: 1,
                         scene: TimeUs(2_500_000),
                         fadeout: TimeUs(500_000),
+                        input: TimeUs(0),
                     }),
                     false,
                 );
@@ -7031,9 +7072,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// The controller's Back past the decision screen's time `T` is taken
-    /// by the time its packet was received: one received before `T` does
-    /// not leave, though taken after it; one received after it does.
+    /// The controller's Back past the decision screen's leave time `T` is
+    /// taken by the time its packet was received: one received before `T`
+    /// does not cancel, though taken after it; one received after it does.
     #[test]
     fn a_back_is_taken_by_its_observation_time() {
         use bms_model::TimeUs;
@@ -7071,13 +7112,15 @@ pub(crate) mod tests {
         let deadline = TimeUs(100);
         controls.close_epoch();
         back(&mut tap, 99);
-        assert!(
-            !super::take_escape(&controls, Some(&queue), &mut pad, deadline),
+        assert_eq!(
+            super::take_presses(&controls, Some(&queue), &mut pad, deadline),
+            game::DecisionPresses::default(),
             "a Back from before T left"
         );
         back(&mut tap, 100);
-        assert!(
-            super::take_escape(&controls, Some(&queue), &mut pad, deadline),
+        assert_eq!(
+            super::take_presses(&controls, Some(&queue), &mut pad, deadline).cancel,
+            Some(deadline),
             "a Back at T did not leave"
         );
     }
