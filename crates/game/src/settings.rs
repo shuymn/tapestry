@@ -248,6 +248,60 @@ pub enum PlayerSettingsError {
         /// The key.
         key: String,
     },
+    /// `[controls] quit_hold_ms` outside its range
+    /// ([`ControlSettings::check`]).
+    #[error(
+        "[controls] quit_hold_ms {0} is outside {min} to {max}",
+        min = QUIT_HOLD_MS.start(),
+        max = QUIT_HOLD_MS.end()
+    )]
+    QuitHold(i64),
+}
+
+/// The range `[controls] quit_hold_ms` takes, ms.
+pub const QUIT_HOLD_MS: std::ops::RangeInclusive<i64> = 200..=10_000;
+
+/// `[controls]` of `player.toml` (design.md "Settings Files"; "Controller
+/// Play Loop"). Read once, at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ControlSettings {
+    /// How long START and SELECT are held together to quit, ms: 1000 by
+    /// default, 200 to 10 000.
+    pub quit_hold_ms: i64,
+}
+
+impl Default for ControlSettings {
+    fn default() -> Self {
+        Self { quit_hold_ms: 1000 }
+    }
+}
+
+impl ControlSettings {
+    /// Whether every key holds its default, so nothing is written.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// Checks `quit_hold_ms` against [`QUIT_HOLD_MS`].
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerSettingsError::QuitHold`] outside it.
+    pub fn check(&self) -> Result<(), PlayerSettingsError> {
+        if QUIT_HOLD_MS.contains(&self.quit_hold_ms) {
+            Ok(())
+        } else {
+            Err(PlayerSettingsError::QuitHold(self.quit_hold_ms))
+        }
+    }
+
+    /// The quit hold time, µs.
+    #[must_use]
+    pub const fn quit_hold_us(&self) -> i64 {
+        self.quit_hold_ms.saturating_mul(1000)
+    }
 }
 
 /// A control bound to a lane, in a settings file.
@@ -958,6 +1012,10 @@ pub struct PlayerSettings {
     /// startup.
     #[serde(skip_serializing_if = "BgaSettings::is_default")]
     pub bga: BgaSettings,
+    /// The controller's session commands, `[controls]` (design.md
+    /// "Controller Play Loop"). Read once, at startup.
+    #[serde(skip_serializing_if = "ControlSettings::is_default")]
+    pub controls: ControlSettings,
 }
 
 impl Default for PlayerSettings {
@@ -974,6 +1032,7 @@ impl Default for PlayerSettings {
             skins: SkinChoices::default(),
             sounds: SoundSettings::default(),
             bga: BgaSettings::default(),
+            controls: ControlSettings::default(),
         }
     }
 }
@@ -1353,6 +1412,7 @@ impl PlayerSettings {
     pub fn validate(&self) -> Result<(), PlayerSettingsError> {
         self.options()?;
         self.sounds.check()?;
+        self.controls.check()?;
         for (kind, choice) in self.skins.by_kind() {
             if let Some(choice) = choice {
                 choice.check(kind)?;

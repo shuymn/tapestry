@@ -7,12 +7,12 @@ use bms_model::{Lane, TimeUs};
 use eval::{AxisBinding, AxisMode, Binding, ControlId, ScratchSettings, SourceProfile};
 use game::sound_sets::SetRole;
 use game::{
-    Adjust, BgaExpand, BgaMode, BgaSession, BgaSettings, Chain, Channel, ControllerDevice,
-    CoverSettings, DataRoot, DeviceSettings, FailureAction, HiSpeedReference, HiSpeedSettings,
-    KeyConfig, KeyError, LaneKey, LaneOptionSetting, Language, LibrarySettings, LocalRecords,
-    PlayerSettings, PlayerSettingsError, RecordSink, Role, ScoreTarget, ScratchConfig, Settings,
-    SettingsError, SkinChoice, SkinChoices, SoundSettings, SpeedMode, Tuning, Volume,
-    load_settings, save_settings, write_atomic,
+    Adjust, BgaExpand, BgaMode, BgaSession, BgaSettings, Chain, Channel, ControlSettings,
+    ControllerDevice, CoverSettings, DataRoot, DeviceSettings, FailureAction, HiSpeedReference,
+    HiSpeedSettings, KeyConfig, KeyError, LaneKey, LaneOptionSetting, Language, LibrarySettings,
+    LocalRecords, PlayerSettings, PlayerSettingsError, RecordSink, Role, ScoreTarget,
+    ScratchConfig, Settings, SettingsError, SkinChoice, SkinChoices, SoundSettings, SpeedMode,
+    Tuning, Volume, load_settings, save_settings, write_atomic,
 };
 use input::DeviceKind;
 use input::hid::AxisCap;
@@ -137,6 +137,7 @@ fn changed() -> Settings {
                 mode: BgaMode::Autoplay,
                 expand: BgaExpand::Full,
             },
+            controls: ControlSettings { quit_hold_ms: 750 },
         },
     }
 }
@@ -450,6 +451,7 @@ fn device_and_player_settings_round_trip() {
          [skins.play]\nroot = 'D:\\skins\\Mine'\nentry = 'play/play7.luaskin'\n\
          options = { \"Lane cover\" = \"On\" }\nfiles = { \"Background\" = \"bg2.png\" }\n\
          [bga]\nmode = \"autoplay\"\nexpand = \"full\"\n\
+         [controls]\nquit_hold_ms = 750\n\
          [sounds]\nbgm_root = ''\nloop_result = true\n"
             .to_owned()
             + &format!("sound_root = '{}'\n", absolute("sets/sound").display()),
@@ -2159,5 +2161,59 @@ fn device_settings_give_the_engine_each_volume() {
     d.apply_to(&mut e);
     for c in Channel::ALL {
         assert_eq!(e.mixer().volume(c), d.volume(c), "{c:?}");
+    }
+}
+
+/// `[controls] quit_hold_ms` in `player.toml` (design.md "Settings Files";
+/// "Controller Play Loop"): a missing table gives 1000 and writes no
+/// `[controls]` back; 200 and 10 000 read as themselves and are written
+/// back as read; a value outside them, a value of another type and an
+/// unknown key refuse the file with an error naming the key and the value.
+#[test]
+fn quit_hold_ms_is_read_validated_and_written() {
+    let (_dir, root) = temp_root();
+    fs::create_dir_all(root.path()).unwrap();
+    fs::write(root.player_settings(), "preset = \"wide\"\n").unwrap();
+    let read = Settings::load(&root).unwrap().player;
+    assert_eq!(read.controls, ControlSettings { quit_hold_ms: 1000 });
+    assert_eq!(read.controls.quit_hold_us(), 1_000_000);
+    save_settings(&root.player_settings(), &read).unwrap();
+    let text = fs::read_to_string(root.player_settings()).unwrap();
+    assert!(!text.contains("[controls]"), "{text}");
+    for ms in [200, 1000, 4321, 10_000] {
+        let text = format!("preset = \"wide\"\n[controls]\nquit_hold_ms = {ms}\n");
+        fs::write(root.player_settings(), &text).unwrap();
+        let read = Settings::load(&root).unwrap().player;
+        assert_eq!(read.controls.quit_hold_ms, ms, "{text}");
+        save_settings(&root.player_settings(), &read).unwrap();
+        assert_eq!(Settings::load(&root).unwrap().player, read, "{text}");
+    }
+    for ms in [199, 10_001, 0, -1000] {
+        let text = format!("[controls]\nquit_hold_ms = {ms}\n");
+        fs::write(root.player_settings(), &text).unwrap();
+        let e = Settings::load(&root).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                SettingsError::InvalidPlayer(PlayerSettingsError::QuitHold(v)) if v == ms
+            ),
+            "{text}: {e:?}"
+        );
+        let message = Chain(&e).to_string();
+        assert!(
+            message.contains("quit_hold_ms") && message.contains(&ms.to_string()),
+            "{text}: {message}"
+        );
+    }
+    for (text, value) in [
+        ("[controls]\nquit_hold_ms = 1.5\n", "1.5"),
+        ("[controls]\nquit_hold_ms = \"1000\"\n", "\"1000\""),
+        ("[controls]\nhold_ms = 1000\n", "hold_ms"),
+    ] {
+        fs::write(root.player_settings(), text).unwrap();
+        let e = Settings::load(&root).unwrap_err();
+        assert!(matches!(e, SettingsError::Parse(_)), "{text}: {e:?}");
+        let message = Chain(&e).to_string();
+        assert!(message.contains(value), "{text}: {message}");
     }
 }

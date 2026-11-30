@@ -180,7 +180,7 @@ pub use session::{
     wake_policy,
 };
 pub use settings::{
-    BgaExpand, BgaMode, BgaSession, BgaSettings, ControllerDevice, CoverSettings,
+    BgaExpand, BgaMode, BgaSession, BgaSettings, ControlSettings, ControllerDevice, CoverSettings,
     DEVICE_SETTINGS_VERSION, DataRoot, DeviceSettings, DeviceSettingsError, KeyConfig, KeyError,
     LaneKey, LaneOptionSetting, Language, LibrarySettings, NEXT_PRESET_KEY, ORDER_KEY, OVERLAY_KEY,
     PREV_PRESET_KEY, PlayerSettings, PlayerSettingsError, Role, ScratchConfig, SettingsError,
