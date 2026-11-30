@@ -1270,69 +1270,80 @@ fn a_prepared_entry_draws_without_building_its_rows_or_text() {
 
 /// The first frame of a prepared entry (design.md "Load Pipeline",
 /// Selection's own frame) lays out the strip alone: no fallback page, no
-/// strip text made (one made with the preparation when the strip has
-/// lines, none for an empty strip), no view and no line rasterized,
-/// whichever revision of the entry it draws while that revision names the
-/// prepared entry (one taken after the adoption, before the first frame,
-/// included). A later revision naming another generation builds as
-/// before.
+/// strip text made (the preparation made it, whatever lines the strip
+/// has), no view and no line rasterized, whichever revision of the entry
+/// it draws while that revision names the prepared entry (one taken after
+/// the adoption, before the first frame, included, its strip given a line
+/// the prepared one had not: the search box focused). A later revision
+/// naming another generation builds as before.
 // Revert: the adoption keyed by its revision -> the newer revision's
 // first frame lays out the page and takes a view; the strip's text made
-// at the frame -> one made at the entry.
+// at the frame, or made ahead only for a strip with lines -> one made at
+// the entry.
 #[test]
 fn a_prepared_entrys_first_frame_lays_out_the_strip_alone() {
-    let notice = crate::selection_skin::StripText {
+    use crate::selection_skin::StripText;
+    let empty = StripText::default();
+    let notice = StripText {
         notice: Some("ノート".to_owned()),
         ..Default::default()
     };
-    for (strip, lines) in [
-        (crate::selection_skin::StripText::default(), 0),
-        (notice, 1),
-    ] {
-        for newer in [false, true] {
-            let what = format!("strip of {lines} lines, newer {newer}");
-            let mut u = entry_of(rows_at(10, 40), 1);
-            u.strip = strip.clone();
-            let (_dir, mut screen, logic, _) = skinned();
-            let mut ahead = SelectionLogic::new(&logic.bundle, 2);
-            assert!(screen.begin_selection_prefetch(&u, &mut ahead), "{what}");
-            publish_prefetch(&mut screen);
-            assert!(screen.adopt_selection_prefetch(&u, &mut ahead), "{what}");
-            let first = if newer {
-                // The entry's next update, the same rows and labels, taken
-                // before its first frame.
-                let mut next = u.clone();
-                next.revision += 1;
-                next
-            } else {
-                u.clone()
-            };
-            let before = screen.selection_layouts();
-            assert!(
-                drawn(&mut screen, &mut ahead, &first, true, 0) > 0,
-                "{what}"
-            );
-            assert_eq!(
-                screen.selection_layouts(),
-                before,
-                "{what}: page or strip text"
-            );
-            assert_eq!(screen.selection_views(), 0, "{what}: a view");
-            assert_eq!(
-                screen.renderer.selection_requests().1,
-                0,
-                "{what}: rasterized"
-            );
-            let (shown, drew) = screen.selection_strip();
-            assert_eq!((shown.len(), drew), (lines, lines > 0), "{what}");
-            // Another generation builds as before.
-            let mut other = first.clone();
-            other.revision += 1;
-            other.prefetched = None;
-            other.view = rows_at(11, 40);
-            drawn(&mut screen, &mut ahead, &other, true, 0);
-            assert_eq!(screen.selection_views(), 1, "{what}");
-        }
+    // The search box focused, empty: its line, and nothing else changed.
+    let focused = StripText {
+        search: Some((String::new(), 0, 0)),
+        ..Default::default()
+    };
+    let cases = [
+        (&empty, false, &empty, 0),
+        (&empty, true, &empty, 0),
+        (&notice, false, &notice, 1),
+        (&notice, true, &notice, 1),
+        (&empty, true, &focused, 1),
+    ];
+    for (strip, newer, shows, lines) in cases {
+        let what = format!("strip of {lines} lines, newer {newer}, {shows:?}");
+        let mut u = entry_of(rows_at(10, 40), 1);
+        u.strip = strip.clone();
+        let (_dir, mut screen, logic, _) = skinned();
+        let mut ahead = SelectionLogic::new(&logic.bundle, 2);
+        assert!(screen.begin_selection_prefetch(&u, &mut ahead), "{what}");
+        publish_prefetch(&mut screen);
+        assert!(screen.adopt_selection_prefetch(&u, &mut ahead), "{what}");
+        let first = if newer {
+            // The entry's next update, the same rows and labels, taken
+            // before its first frame: it still names the entry.
+            let mut next = u.clone();
+            next.revision += 1;
+            next.strip = shows.clone();
+            next
+        } else {
+            u.clone()
+        };
+        let before = screen.selection_layouts();
+        assert!(
+            drawn(&mut screen, &mut ahead, &first, true, 0) > 0,
+            "{what}"
+        );
+        assert_eq!(
+            screen.selection_layouts(),
+            before,
+            "{what}: page or strip text"
+        );
+        assert_eq!(screen.selection_views(), 0, "{what}: a view");
+        assert_eq!(
+            screen.renderer.selection_requests().1,
+            0,
+            "{what}: rasterized"
+        );
+        let (shown, drew) = screen.selection_strip();
+        assert_eq!((shown.len(), drew), (lines, lines > 0), "{what}");
+        // Another generation builds as before.
+        let mut other = first.clone();
+        other.revision += 1;
+        other.prefetched = None;
+        other.view = rows_at(11, 40);
+        drawn(&mut screen, &mut ahead, &other, true, 0);
+        assert_eq!(screen.selection_views(), 1, "{what}");
     }
 }
 

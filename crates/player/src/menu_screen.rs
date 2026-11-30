@@ -2798,9 +2798,10 @@ impl Screen for MenuScreen {
         {
             return false;
         }
-        // The strip's text, made now when the entry's strip has lines, so
-        // its first frame only lays them out; an empty strip makes none.
-        if self.strip.is_none() && !update.strip.page().lines.is_empty() {
+        // The strip's text, made now whatever lines the entry's strip has,
+        // so its first frame, of whichever revision names the entry, only
+        // lays them out.
+        if self.strip.is_none() {
             self.strip = Some(MenuText::new(&self.renderer));
         }
         true
