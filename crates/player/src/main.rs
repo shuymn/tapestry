@@ -2025,7 +2025,18 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
     } else {
         axis_mode(&mut sources, &settings.device);
     }
-    let (menu, menus) = menu_input(&settings.device, autoplay, &mut sources, controls.tuning());
+    // A scenario's controller drives the menus as a device does, though
+    // its session plays by itself (dev-tools).
+    #[cfg(feature = "dev-tools")]
+    let menu_autoplay = autoplay && scenario.is_none();
+    #[cfg(not(feature = "dev-tools"))]
+    let menu_autoplay = autoplay;
+    let (menu, menus) = menu_input(
+        &settings.device,
+        menu_autoplay,
+        &mut sources,
+        controls.tuning(),
+    );
     // The pointer's state, which the window, the select screen and the
     // render thread share.
     let pointer = Arc::new(pointer::PointerShared::default());
@@ -2037,6 +2048,16 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
         Mode::Clock
     };
     let (mut hook, input) = input_side::link(Arc::clone(&controls), mode, waker.clone());
+    // A scenario's controller, fed by the input thread (dev-tools).
+    #[cfg(feature = "dev-tools")]
+    if let Some(sc) = &scenario {
+        sc.pad.bind(
+            dev::scenario::PadBinding::of(&settings.device),
+            waker.clone(),
+            clock,
+        );
+        hook.set_pad(Arc::clone(&sc.pad));
+    }
     let wake = move |s: &mut SourceSet, now| {
         #[cfg(feature = "dev-tools")]
         alloc_count::tag(alloc_count::Tag::Input);
@@ -2358,6 +2379,7 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
             nearest: None,
             result_id: None,
             result_seq: 0,
+            pad: sc.pad,
         });
     }
     // The skins, before the first screen: a refused play skin admits no

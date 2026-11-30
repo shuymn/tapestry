@@ -474,6 +474,10 @@ pub struct Drawn<'a> {
     /// they are taken (dev-tools: a scenario's captures).
     #[cfg(feature = "dev-tools")]
     pub generation: Option<u64>,
+    /// What a loading or play frame's screen evaluated from (dev-tools: a
+    /// scenario's captures).
+    #[cfg(feature = "dev-tools")]
+    pub values: Option<ValuesStamp>,
     /// What the frame cost and whether it was presented.
     pub timing: FrameTiming,
     /// The swap chain's frame statistics, read right after the frame.
@@ -484,6 +488,25 @@ pub struct Drawn<'a> {
     pub effects: &'a [JudgeEvent],
     /// When the frame was done, on the clock.
     pub at: TimeUs,
+}
+
+/// The values a loading or play frame's screen evaluated from: the
+/// presentation it was built with, its gauge and its lane option
+/// (dev-tools: a scenario capture's `values`, design.md "Shortening
+/// Launch-Based Checks").
+#[cfg(feature = "dev-tools")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ValuesStamp {
+    /// The presentation snapshot's READY generation; `None` without one.
+    pub ready_generation: Option<u32>,
+    /// The shown gauge's look, when one is given.
+    pub gauge_look: Option<skin_model::GaugeLook>,
+    /// The shown gauge's value; `None` in the loading state.
+    pub gauge_value: Option<i64>,
+    /// The frame's readouts and the lanes' stored covers.
+    pub readouts: skin_model::FrameReadouts,
+    /// The lane option, 0 OFF to 4 S-RANDOM, when the frame gives it.
+    pub lane_option: Option<u8>,
 }
 
 /// How far the view a play frame acquired had come: its state may lag the
@@ -2036,6 +2059,8 @@ mod frame_tests {
             hold: None,
             #[cfg(feature = "dev-tools")]
             generation: Some(1),
+            #[cfg(feature = "dev-tools")]
+            values: None,
             timing: FrameTiming {
                 cpu: Duration::from_micros(cpu_us),
                 sprites: 0,

@@ -1140,6 +1140,16 @@ pub enum SelectStep {
     /// loaded machine starves for tens of seconds, so only the watchdog
     /// bounds the wait.
     Background(bool),
+    /// The scenario's controller presses (a `pad` step): on `now`, done once
+    /// every press and release has been fed and the select screen has
+    /// looked once after.
+    Pad(scenario::PadStep),
+    /// The choice before it came back to the select screen without a play
+    /// (`select = { …, returns = true }`).
+    Returns,
+    /// On a result: the controller's key 5 (`true`, `pad-retry`) or key 1
+    /// (`pad-back`), as `retry` and `back`.
+    PadLeave(bool),
     /// Close the window.
     Close,
 }
@@ -1261,6 +1271,12 @@ pub struct SelectScript {
     /// The scenario step whose choice must pin the decision skin's
     /// labels, until that choice.
     pub skin_decision: Option<scenario::Origin>,
+    /// The fed count a `pad` step on `now` waits for, and whether the
+    /// select screen has seen it reached.
+    pub pad_wait: Option<(u64, bool)>,
+    /// The choices made so far, and how many there were when the last
+    /// Enter was pressed: a `returns` step needs one more.
+    pub choices: (u64, u64),
 }
 
 impl SelectScript {
@@ -1412,6 +1428,7 @@ impl SelectScript {
         self.held_until = None;
         self.input_since = None;
         self.sent_views = None;
+        self.pad_wait = None;
     }
 
     /// How long a step waits on a holding capture: `bound`, the run's
@@ -1574,6 +1591,7 @@ impl SelectScript {
     /// A chart was chosen: a refusal from before it is no longer its.
     pub fn chose(&mut self) {
         self.refusal = None;
+        self.choices.0 += 1;
     }
 
     /// The chart chosen last was refused, for `why`.

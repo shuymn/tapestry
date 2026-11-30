@@ -1,0 +1,576 @@
+//! The behaviour matrix (design.md "Shortening Launch-Based Checks", the
+//! controller steps and the values dump): each test is one cell of a state
+//! and the controller input given in it, played on the game's real threads
+//! with a controller fed through the input thread's device path, and checks
+//! the values its captures' JSON record (and `player.toml` where the cell
+//! names it).
+
+use super::*;
+
+/// The controller every cell configures: lanes 1 to 7 on buttons 1 to 7,
+/// the scratch's two directions on buttons 8 and 9, START on 10 and SELECT
+/// on 11.
+fn write_pad_device(fx: &Fixture) {
+    let lane = |control: u32, lane: u8| game::LaneKey { control, lane };
+    let mut lanes: Vec<game::LaneKey> = (1..=7_u8).map(|n| lane(u32::from(n), n)).collect();
+    lanes.extend([lane(8, 0), lane(9, 0)]);
+    let device = DeviceSettings {
+        controller: game::KeyConfig {
+            lanes,
+            start: Some(10),
+            select: Some(11),
+            scratch_positive: Some(8),
+            scratch_negative: Some(9),
+            ..game::KeyConfig::default()
+        },
+        controller_device: Some(game::ControllerDevice {
+            vendor_id: 0x1234,
+            product_id: 0x5678,
+            interface: None,
+        }),
+        ..DeviceSettings::default()
+    };
+    game::save_settings(&fx.data().join("device.toml"), &device).unwrap();
+}
+
+/// Writes `player.toml` as `text`.
+fn write_player(fx: &Fixture, text: &str) {
+    fs::create_dir_all(fx.data()).unwrap();
+    fs::write(fx.data().join("player.toml"), text).unwrap();
+}
+
+/// A play skin with no destinations and a 2 500 ms loading time, as the
+/// `[skins.play]` lines of `player.toml`.
+fn play_skin(fx: &Fixture) -> String {
+    let skin = fx.base.join("play-skin");
+    fs::create_dir_all(&skin).unwrap();
+    fs::write(
+        skin.join("s.json"),
+        r#"{"type": 0, "w": 1920, "h": 1080, "loadend": 2500, "destination": []}"#,
+    )
+    .unwrap();
+    format!(
+        "[skins.play]\nroot = '{}'\nentry = 's.json'\n",
+        skin.display()
+    )
+}
+
+/// A decision skin whose input time is 500 ms and whose scene lasts 20 s,
+/// as the `[skins.decision]` lines of `player.toml`.
+fn decision_skin(fx: &Fixture) -> String {
+    let skin = fx.base.join("decision-skin");
+    fs::create_dir_all(&skin).unwrap();
+    fs::write(
+        skin.join("s.luaskin"),
+        "local skin = { type = 6, name = \"d\", w = 1920, h = 1080 }\n\
+         if not skin_config then return skin end\n\
+         skin.scene = 20000 skin.input = 500 skin.fadeout = 500\n\
+         return skin\n",
+    )
+    .unwrap();
+    format!(
+        "[skins.decision]\nroot = '{}'\nentry = 's.luaskin'\n",
+        skin.display()
+    )
+}
+
+/// The raw JSON value at `path` (keys joined by `.`) of the object `json`:
+/// an object's or a string's text with its delimiters, a number, `true`,
+/// `false` or `null`.
+fn json_at<'a>(json: &'a str, path: &str) -> &'a str {
+    let mut at = json.trim();
+    for key in path.split('.') {
+        at = member(at, key).unwrap_or_else(|| panic!("no {path} in {json}"));
+    }
+    at
+}
+
+/// `key`'s value in the object `obj`.
+fn member<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
+    let bytes = obj.as_bytes();
+    let want = format!("\"{key}\"");
+    let (mut depth, mut i, mut string) = (0_i32, 0, false);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if string {
+            match b {
+                b'\\' => i += 1,
+                b'"' => string = false,
+                _ => {}
+            }
+        } else {
+            match b {
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => depth -= 1,
+                b'"' => {
+                    if depth == 1 && obj[i..].starts_with(&want) {
+                        let rest = obj[i + want.len()..].trim_start();
+                        let rest = rest.strip_prefix(':')?.trim_start();
+                        return Some(&rest[..value_len(rest)]);
+                    }
+                    string = true;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The length of the JSON value `s` starts with.
+fn value_len(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let (mut depth, mut string) = (0_i32, false);
+    for (i, &b) in bytes.iter().enumerate() {
+        if string {
+            if b == b'"' && bytes[i - 1] != b'\\' {
+                string = false;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            continue;
+        }
+        match b {
+            b'"' => string = true,
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                if depth == 0 {
+                    return i;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            b',' if depth == 0 => return i,
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+/// The `values` of the capture `name`'s JSON.
+fn values(fx: &Fixture, name: &str) -> String {
+    let side = fs::read_to_string(fx.base.join("out").join(name))
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    json_at(&side, "values").to_owned()
+}
+
+/// `path` of `values`, a string's quotes removed.
+fn val(values: &str, path: &str) -> String {
+    json_at(values, path).trim_matches('"').to_owned()
+}
+
+/// `path` of `values` as a number.
+fn num(values: &str, path: &str) -> i64 {
+    val(values, path)
+        .parse()
+        .unwrap_or_else(|_| panic!("{path} in {values}"))
+}
+
+/// The run of `steps` under `fx`, which must exit 0.
+fn run_ok(fx: &Fixture, steps: &[&str]) -> String {
+    let (out, stdout, stderr) = fx.run_drained(&mut fx.command(&scenario(steps)), RUN_LIMIT);
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    stdout
+}
+
+/// The `JSON` parser here reads nested values, strings and scalars.
+#[test]
+fn matrix_json_reads_nested_values() {
+    let j = r#"{"a":1,"values":{"gauge":{"kind":"Hard","value":null},"s":"x,}"},"b":[1,{"c":2}]}"#;
+    assert_eq!(json_at(j, "a"), "1");
+    assert_eq!(json_at(j, "values.gauge.kind"), "\"Hard\"");
+    assert_eq!(json_at(j, "values.gauge.value"), "null");
+    assert_eq!(json_at(j, "values.s"), "\"x,}\"");
+    assert_eq!(json_at(j, "b"), "[1,{\"c\":2}]");
+}
+
+/// M-LOAD-FIRST: the first loading frame after the decision screen records
+/// the values the loading state evaluates: the state, the chosen gauge,
+/// lane option and failure handling, and the covers from the presentation
+/// snapshot (design.md "Rendering and Skins", the loading frame's
+/// settings).
+#[test]
+fn matrix_load_first() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_load_first");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_pad_device(&fx);
+    write_player(
+        &fx,
+        &format!(
+            "lane_option = \"mirror\"\ndisplayed_gauge = 3\non_failure = \"play-to-end\"\n\
+             [covers]\nsudden = 300\nsudden_on = true\n{}",
+            play_skin(&fx)
+        ),
+    );
+    run_ok(
+        &fx,
+        &[
+            "capture = { loading = true, file = \"l.png\" }",
+            "select = { path = \"library/a/a.bms\" }",
+            "play = { input = \"auto\", until = \"end\" }",
+            "result = \"back\"",
+            "quit = {}",
+        ],
+    );
+    let v = values(&fx, "l.json");
+    assert_eq!(val(&v, "state"), "loading", "{v}");
+    assert_eq!(val(&v, "lane_option"), "1", "{v}");
+    assert_eq!(val(&v, "on_failure"), "play-to-end", "{v}");
+    assert_eq!(val(&v, "gauge.valid"), "true", "{v}");
+    assert_eq!(val(&v, "cover.permille"), "300", "{v}");
+    assert_eq!(val(&v, "cover.enabled"), "true", "{v}");
+    assert_eq!(val(&v, "cover.adjusting"), "false", "{v}");
+    eprintln!("M-LOAD-FIRST values: {v}");
+}
+
+/// M-PANEL-GAUGE: panel 1's white key 3 steps the displayed gauge through
+/// all six of the preset's gauges, panel 3's white key 5 switches
+/// `on_failure`; each next play uses them, and `player.toml` keeps them
+/// (design.md "Input", option panels).
+#[test]
+fn matrix_panel_gauge() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_panel_gauge");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_pad_device(&fx);
+    let gauge_step = "pad = { presses = [[\"start\", 0, 500], [\"key3\", 200, 250]] }";
+    let mut steps = vec![
+        // Panel 3: START and SELECT held, white key 5.
+        "pad = { presses = [[\"start\", 0, 600], [\"select\", 50, 600], [\"key5\", 300, 350]] }",
+    ];
+    let names: Vec<String> = (0..6).map(|i| format!("g{i}.png")).collect();
+    let captures: Vec<String> = names
+        .iter()
+        .map(|n| format!("capture = {{ at = 0, file = \"{n}\" }}"))
+        .collect();
+    for capture in &captures {
+        steps.extend([
+            gauge_step,
+            capture.as_str(),
+            "select = { path = \"library/a/a.bms\" }",
+            "play = { input = \"auto\", until = { at_ms = 500, command = \"quit\" } }",
+            "result = \"back\"",
+        ]);
+    }
+    // One step more, kept by the file.
+    steps.extend([gauge_step, "quit = {}"]);
+    run_ok(&fx, &steps);
+    let kinds: Vec<String> = names
+        .iter()
+        .map(|n| {
+            let v = values(&fx, &n.replace(".png", ".json"));
+            assert_eq!(val(&v, "on_failure"), "play-to-end", "{n}: {v}");
+            assert_eq!(val(&v, "gauge.valid"), "true", "{n}: {v}");
+            val(&v, "gauge.kind")
+        })
+        .collect();
+    let mut distinct = kinds.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 6, "{kinds:?}");
+    let player: toml::Table = fs::read_to_string(fx.data().join("player.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    // Seven steps from the first gauge: the second.
+    assert_eq!(
+        player
+            .get("displayed_gauge")
+            .and_then(toml::Value::as_integer),
+        Some(1),
+        "{player}"
+    );
+    assert_eq!(
+        player.get("on_failure").and_then(toml::Value::as_str),
+        Some("play-to-end"),
+        "{player}"
+    );
+}
+
+/// M-START-HUD: START held through part of the loading state and part of
+/// the play shows as `cover.adjusting` (skin condition 270) on the frames
+/// drawn while it is held, and not after its release (design.md "Play
+/// Adjustments", publication; "Rendering and Skins", the loading frame's
+/// settings).
+#[test]
+fn matrix_start_hud() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_start_hud");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_pad_device(&fx);
+    write_player(&fx, &play_skin(&fx));
+    let stdout = run_ok(
+        &fx,
+        &[
+            "pad = { on = \"loading\", presses = [[\"start\", 0, 1500]] }",
+            // Released before the first note at 2.0 s: autoplay's key
+            // presses under START would step the hi-speed.
+            "pad = { on = \"chart\", presses = [[\"start\", 500, 1700]] }",
+            "capture = { loading_at = 700, file = \"load-held.png\" }",
+            "capture = { at = 1200, file = \"play-held.png\" }",
+            "capture = { at = 3200, file = \"play-free.png\" }",
+            "select = { path = \"library/a/a.bms\" }",
+            "play = { input = \"auto\", until = \"end\" }",
+            "result = \"back\"",
+            "quit = {}",
+        ],
+    );
+    let load = values(&fx, "load-held.json");
+    let held = values(&fx, "play-held.json");
+    let free = values(&fx, "play-free.json");
+    eprintln!("M-START-HUD\n{load}\n{held}\n{free}\n{stdout}");
+    assert_eq!(val(&load, "state"), "loading", "{load}");
+    assert_eq!(val(&load, "cover.adjusting"), "true", "{load}");
+    assert_eq!(val(&held, "state"), "play", "{held}");
+    assert_eq!(val(&held, "cover.adjusting"), "true", "{held}");
+    assert_eq!(val(&free, "state"), "play", "{free}");
+    assert_eq!(val(&free, "cover.adjusting"), "false", "{free}");
+}
+
+/// M-READY-START: START pressed and released in READY, before chart time
+/// 0, cancels that READY's candidate, and a fresh READY of the next
+/// generation opens at the release; the play that follows is that
+/// generation's, played to its end (design.md "Play Lifecycle", the start
+/// gate). An input log plays it: autoplay's generated input is not moved by
+/// a rearm, which no autoplay device can cause. Whether the log keeps its
+/// judgments across a rearm the controller caused is not asserted (it does
+/// not yet: the run reports it).
+#[test]
+fn matrix_ready_start() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_ready_start");
+    let chart = write_chart(&fx.library(), "a", "譜面A");
+    write_log(
+        &fx.base.join("logs").join("all.tprl"),
+        &hits(&chart, |_| true),
+        1,
+    );
+    write_pad_device(&fx);
+    write_player(&fx, &play_skin(&fx));
+    let stdout = run_ok(
+        &fx,
+        &[
+            "capture = { at = 500, file = \"plain.png\" }",
+            "select = { path = \"library/a/a.bms\" }",
+            "play = { input = \"logs/all.tprl\", until = \"end\" }",
+            "result = \"back\"",
+            "pad = { on = \"chart\", presses = [[\"start\", -700, -600]] }",
+            "capture = { at = 500, file = \"rearmed.png\" }",
+            "select = { path = \"library/a/a.bms\" }",
+            "play = { input = \"logs/all.tprl\", until = \"end\" }",
+            "result = \"back\"",
+            "quit = {}",
+        ],
+    );
+    let plain = values(&fx, "plain.json");
+    let rearmed = values(&fx, "rearmed.json");
+    eprintln!("M-READY-START\n{plain}\n{rearmed}\n{stdout}");
+    assert_eq!(val(&plain, "state"), "play", "{plain}");
+    assert_eq!(val(&rearmed, "state"), "play", "{rearmed}");
+    // The generation counts the session's READY states: the first play's,
+    // then the second's cancelled one and its rearm.
+    assert_eq!(
+        num(&rearmed, "ready_generation"),
+        num(&plain, "ready_generation") + 2,
+        "{plain}\n{rearmed}"
+    );
+    let plays = lines(&stdout, "play 1: ");
+    assert_eq!(plays.len(), 2, "{stdout}");
+    assert!(
+        plays.iter().all(|l| l.starts_with("play 1: Completed")),
+        "{stdout}"
+    );
+}
+
+/// M-SUD-DBL: with SUDDEN+ on, START held with the scratch moves the cover
+/// and a START pressed again soon after the release, but not within
+/// 500 ms of the first press, toggles nothing; a bare START double press
+/// toggles SUDDEN+ (design.md "Play Adjustments", dispatch and gestures).
+/// Between them, START held with the scratch and pressed again within
+/// 500 ms of its first press: its value is printed, not asserted. A log
+/// with no press plays each: the session's recording window holds the
+/// chart's generated input, which leaves the scratch's presses room.
+#[test]
+fn matrix_sud_dbl() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_sud_dbl");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_log(&fx.base.join("logs").join("none.tprl"), &[], 1);
+    write_pad_device(&fx);
+    write_player(
+        &fx,
+        &format!(
+            "[covers]\nsudden = 200\nsudden_on = true\n{}",
+            play_skin(&fx)
+        ),
+    );
+    let play = [
+        "select = { path = \"library/a/a.bms\" }",
+        "play = { input = \"logs/none.tprl\", until = \"end\" }",
+        "result = \"back\"",
+    ];
+    let mut steps = vec![
+        "pad = { on = \"chart\", presses = [[\"start\", 300, 1300], [\"scratch+\", 500, 800], \
+         [\"start\", 1400, 1450]] }",
+        "capture = { at = 1000, file = \"a-held.png\" }",
+        "capture = { at = 2000, file = \"a.png\" }",
+    ];
+    steps.extend(play);
+    steps.extend([
+        "pad = { on = \"chart\", presses = [[\"start\", 300, 600], [\"scratch+\", 350, 500], \
+         [\"start\", 700, 750]] }",
+        "capture = { at = 2000, file = \"c.png\" }",
+    ]);
+    steps.extend(play);
+    steps.extend([
+        "pad = { on = \"chart\", presses = [[\"start\", 300, 350], [\"start\", 500, 550]] }",
+        "capture = { at = 2000, file = \"b.png\" }",
+    ]);
+    steps.extend(play);
+    steps.push("quit = {}");
+    let stdout = run_ok(&fx, &steps);
+    let (a_held, a, c, b) = (
+        values(&fx, "a-held.json"),
+        values(&fx, "a.json"),
+        values(&fx, "c.json"),
+        values(&fx, "b.json"),
+    );
+    eprintln!("M-SUD-DBL\n{a_held}\n{a}\n{c}\n{b}\n{stdout}");
+    let plays = lines(&stdout, "play 1: ");
+    assert_eq!(plays.len(), 3, "{stdout}");
+    assert!(
+        plays.iter().all(|l| l.starts_with("play 1: Completed")),
+        "{stdout}"
+    );
+    assert_eq!(val(&a_held, "cover.adjusting"), "true", "{a_held}");
+    assert!(num(&a_held, "cover.permille") > 200, "{a_held}");
+    assert_eq!(val(&a, "cover.enabled"), "true", "{a}");
+    assert_eq!(
+        num(&a, "cover.permille"),
+        num(&a_held, "cover.permille"),
+        "{a}"
+    );
+    assert_ne!(
+        val(&b, "cover.enabled"),
+        val(&c, "cover.enabled"),
+        "{c}\n{b}"
+    );
+}
+
+/// M-CTRL-LOOP: the play loop from the controller alone: a black key
+/// cancels the decision screen and a white key skips it; START and SELECT
+/// held for the quit hold time quit the loading state, back to selection,
+/// and a log play into Closing, where START alone retries; START alone in
+/// the audio tail skips to the result, where the key 5 retries and the
+/// key 1 goes back (design.md "Controller Play Loop").
+#[test]
+fn matrix_ctrl_loop() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_ctrl_loop");
+    let chart = write_chart(&fx.library(), "a", "譜面A");
+    write_tail_chart(&fx.library());
+    write_log(
+        &fx.base.join("logs").join("all.tprl"),
+        &hits(&chart, |_| true),
+        1,
+    );
+    write_pad_device(&fx);
+    let skin = fx.base.join("play-skin");
+    fs::create_dir_all(&skin).unwrap();
+    fs::write(
+        skin.join("s.json"),
+        r#"{"type": 0, "w": 1920, "h": 1080, "loadend": 2500, "close": 3000, "destination": []}"#,
+    )
+    .unwrap();
+    write_player(
+        &fx,
+        &format!(
+            "{}[skins.play]\nroot = '{}'\nentry = 's.json'\n",
+            decision_skin(&fx),
+            skin.display()
+        ),
+    );
+    let skip = "pad = { on = \"choice\", presses = [[\"key1\", 900, 950]] }";
+    let stdout = run_ok(
+        &fx,
+        &[
+            // 1-2: the decision screen cancelled.
+            "pad = { on = \"choice\", presses = [[\"key2\", 900, 950]] }",
+            "select = { path = \"library/a/a.bms\", decision = \"skin\", returns = true }",
+            // 3-5: skipped, and the loading state quit; held on into
+            // selection, both open panel 3, which the next choice waits
+            // out.
+            skip,
+            "pad = { on = \"loading\", presses = [[\"start\", 100, 1500], [\"select\", 100, 1500]] }",
+            "select = { path = \"library/a/a.bms\", decision = \"skin\", returns = true }",
+            // 6-11: a log play quit into Closing, retried there, played to
+            // its end and left by the key 1.
+            skip,
+            "pad = { on = \"chart\", presses = [[\"start\", 500, 1700], [\"select\", 500, 1700], \
+             [\"start\", 2200, 2250]] }",
+            "select = { path = \"library/a/a.bms\", decision = \"skin\" }",
+            "play = { input = \"logs/all.tprl\", until = { by = \"pad\", lands = \"retry\" } }",
+            "play = { input = \"logs/all.tprl\", until = \"end\" }",
+            "result = \"pad-back\"",
+            // 12-16: an autoplay play quit by the same hold, onto its
+            // result, and back.
+            skip,
+            "pad = { on = \"chart\", presses = [[\"start\", 500, 1700], [\"select\", 500, 1700]] }",
+            "select = { path = \"library/a/a.bms\", decision = \"skin\" }",
+            "play = { input = \"auto\", until = { by = \"pad\", lands = \"result\" } }",
+            "result = \"pad-back\"",
+            // 17-23: the tail skipped, retried by the key 5, and back.
+            skip,
+            "pad = { on = \"chart\", presses = [[\"start\", 4500, 4550]] }",
+            "select = { path = \"library/tail/tail.bms\", decision = \"skin\" }",
+            "play = { input = \"auto\", until = { by = \"pad\", lands = \"result\" } }",
+            "result = \"pad-retry\"",
+            "play = { input = \"auto\", until = \"end\" }",
+            "result = \"pad-back\"",
+            "quit = {}",
+        ],
+    );
+    eprintln!("M-CTRL-LOOP\n{stdout}");
+    // Each decision screen drew its skin and was left well before its
+    // 20 s scene ended.
+    let decisions = lines(&stdout, "dev: decision ");
+    assert_eq!(decisions.len(), 5, "{stdout}");
+    assert!(decisions.iter().all(|d| d.contains(": skin,")), "{stdout}");
+    let spans = lines(&stdout, "dev: span decision ");
+    assert_eq!(spans.len(), 5, "{stdout}");
+    for s in &spans {
+        let (first, last) = (figure(s, "first"), figure(s, "last"));
+        assert!(last - first < 5_000_000, "{s}");
+    }
+    // The loading state quit made no attempt; the log's quit closed and
+    // was retried to the end, the autoplay quit landed on its result, and
+    // the tail's skip and the result's retry each completed.
+    let plays: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.starts_with("play ") && l.as_bytes().get(5).is_some_and(u8::is_ascii_digit))
+        .collect();
+    let want = [
+        "play 1: Aborted(Quit)",
+        "play 2: Completed; perfect 4 ",
+        "play 1: Aborted(Quit)",
+        "play 1: Completed",
+        "play 2: Completed",
+    ];
+    assert_eq!(plays.len(), want.len(), "{stdout}");
+    for (l, w) in plays.iter().zip(want) {
+        assert!(l.starts_with(w), "{l}: {w}\n{stdout}");
+    }
+    let closings = lines(&stdout, "closing: ");
+    assert_eq!(closings.len(), 1, "{stdout}");
+    assert!(closings[0].ends_with(", retried"), "{stdout}");
+    // design.md "Controller Play Loop" (hold to quit) puts the quit at the
+    // later press plus the quit hold time, chart time 1 500 ms here; the
+    // run quits at the press in its offset batch clocks, which is printed,
+    // not asserted.
+    eprintln!("M-CTRL-LOOP: {}", closings[0]);
+}

@@ -2085,7 +2085,7 @@ fn select_origin() -> crate::dev::scenario::Origin {
 fn loaded(dir: &std::path::Path, steps: &[&str]) -> crate::dev::SelectScript {
     use crate::dev::SelectStep;
     crate::dev::scenario::tests::write_log(dir);
-    let mut text = "version = 8\n[library]\nroots = [\"root0\"]\n".to_owned();
+    let mut text = "version = 9\n[library]\nroots = [\"root0\"]\n".to_owned();
     for s in steps {
         text.push_str("[[step]]\n");
         text.push_str(s);
