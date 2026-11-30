@@ -1446,6 +1446,7 @@ fn the_other_kinds_entry_points_draw_nothing() {
         app: skin_model::AppReadouts::LAUNCH,
         display_offset: TimeUs(0),
         fix_hispeed: 0,
+        readouts: skin_model::LoadingReadouts::UNAVAILABLE,
         difficulty: None,
         bga: None,
         length: None,

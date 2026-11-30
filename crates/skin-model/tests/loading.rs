@@ -118,6 +118,7 @@ struct Loader {
     covers: CoverSettings,
     display_offset: TimeUs,
     fix_hispeed: u8,
+    readouts: skin_model::LoadingReadouts,
     app: skin_model::AppReadouts,
 }
 
@@ -137,6 +138,7 @@ impl Loader {
             covers: readouts_for(VIEW).covers,
             display_offset: TimeUs(0),
             fix_hispeed: 0,
+            readouts: skin_model::LoadingReadouts::UNAVAILABLE,
             app: skin_model::AppReadouts::LAUNCH,
         }
     }
@@ -148,6 +150,7 @@ impl Loader {
             app: self.app,
             display_offset: self.display_offset,
             fix_hispeed: self.fix_hispeed,
+            readouts: self.readouts,
             difficulty: None,
             bga: None,
             length: None,
@@ -274,7 +277,8 @@ fn structural() -> Skin {
 }
 
 /// While an untimed structural skin loads, its background, its lanes'
-/// judgment line where a play draws it and its gauge's empty frame draw,
+/// judgment line where a play draws it and its gauge at the descriptor's
+/// start draw, the gauge as a play's READY frame draws it at that start,
 /// with both background images on either side of the border; the element
 /// on `ready`, notes, bars and the judge stay absent. Without a
 /// descriptor the gauge draws nothing.
@@ -284,22 +288,34 @@ fn a_structural_skin_draws_its_frame_while_loading() {
     l.gauge = descriptor(GaugeLook::Normal);
     l.build(250);
     assert_eq!(l.count(BACKGROUND), 1);
-    // The gauge's 50 segments: 11 at or above the border at 80 %, 39
-    // below, none lit.
-    assert_eq!((l.count(BACK[0]), l.count(BACK[1])), (11, 39));
-    for image in FRONT.into_iter().chain(TIP) {
-        assert_eq!(l.count(image), 0, "gauge image {image}");
-    }
+    // The gauge's 50 segments at its start of 20 %: 11 at or above the
+    // border at 80 %, 39 below, of which 10 lit: 9 and the tip.
+    assert_eq!((l.count(BACK[0]), l.count(BACK[1])), (11, 29));
+    assert_eq!((l.count(FRONT[0]), l.count(FRONT[1])), (0, 9));
+    assert_eq!((l.count(TIP[0]), l.count(TIP[1])), (0, 1));
+    assert_eq!(l.field(field::GAUGE), 200);
     for image in [NOTES, BARS, MARK, GRADE] {
         assert_eq!(l.count(image), 0, "image {image}");
     }
-    // The judgment line, where a play over a chart without notes draws it.
+    // The judgment line, where a play over a chart without notes draws it,
+    // and the gauge as that play draws it at its start.
     let mut play = Harness::new(
         structural(),
         &widget_support::chart(),
         &play_support::full(0),
     );
     play.frame(250, &[]);
+    let played_of = |image: u32| -> Vec<[f32; 4]> {
+        play.batch
+            .quads()
+            .iter()
+            .filter(|q| frame_of(&l.uvs, q).is_some_and(|(i, _)| i == image))
+            .map(|q| q.rect)
+            .collect()
+    };
+    for image in FRONT.into_iter().chain(BACK).chain(TIP) {
+        assert_eq!(l.rects(image), played_of(image), "gauge image {image}");
+    }
     let line = l.rects(LINE);
     assert_eq!(line.len(), 1);
     let played: Vec<_> = play
@@ -432,18 +448,19 @@ fn loading_animations_progress_and_whens_advance() {
     assert_eq!(l.reading(timer::BUILTIN), 200);
 }
 
-/// A program reading the tally, the score, the combo, the gauge's value
-/// or the tempo, in either arm of a conditional, draws nothing while
-/// loading: its number, its condition (negated too), its selector and its
-/// `when`. A program on live fields alone draws.
+/// A program reading the tally, the score, the combo, the rates, the
+/// clocks or the native block, in either arm of a conditional, draws
+/// nothing while loading: its number, its condition (negated too), its
+/// selector and its `when`. A program on live fields alone draws.
 #[test]
 fn programs_reading_unavailable_fields_draw_nothing() {
     let reads = [
         "combo",
         "ex_score",
         "count.great",
-        "gauge",
-        "bpm.current_x100",
+        "rate.current_bp",
+        "time.elapsed_s",
+        "native.hispeed.x100",
         "if load.percent > 50 then 1 else combo",
         "if load.percent > 50 then max_combo else 1",
     ];
@@ -1007,6 +1024,108 @@ fn the_settings_read_the_loading_frame() {
     assert_eq!(l.field(field::DISPLAY_OFFSET_MS), 1);
     l.fix_hispeed = 5;
     assert_eq!(l.try_build_us(400 * MS), Err(BuildError::InvalidReadouts));
+}
+
+/// The speed readouts are the loading frame's own: the tempo, its range,
+/// the hi-speed, the duration rounded half up with its green number three
+/// fifths of the rounded ms, and each variant with its validity, as a
+/// play's frame reads them; unknown, each reads 0 and invalid, and one out
+/// of range refuses the state.
+#[test]
+fn the_speed_readouts_read_the_loading_frame() {
+    let mut l = Loader::new(skin(
+        Vec::new(),
+        None,
+        vec![
+            untimed(Source::Number(0), [0, 200, 80, 20], Place::SCREEN),
+            shown_when(MARK, [0, 0, 10, 10], "duration.valid && cover.adjusting"),
+        ],
+        WidgetDefs {
+            numbers: vec![number("duration.green")],
+            ..WidgetDefs::default()
+        },
+    ));
+    l.build(100);
+    for slot in [
+        field::BPM_CURRENT_VALID,
+        field::BPM_RANGE_VALID,
+        field::HISPEED_VALID,
+        field::DURATION_VALID,
+    ] {
+        assert_eq!(l.field(slot), 0, "{slot}");
+    }
+    assert_eq!(l.digits(), [0]);
+    let ratio = |numerator: u128, denominator: u128| skin_model::DurationRatio {
+        numerator,
+        denominator,
+    };
+    // 1000/3 ms: 333 ms, green 199 by the rounded ms and 200 by the
+    // exact ratio for a variant.
+    l.readouts = skin_model::LoadingReadouts {
+        bpm_current_x100: Some(12_000),
+        bpm_range: Some(skin_model::BpmRange {
+            min_x100: 6_000,
+            max_x100: 24_000,
+        }),
+        hispeed_x100: Some(280),
+        duration: Some(ratio(500, 1)),
+        duration_variants: [
+            Some(ratio(500, 1)),
+            Some(ratio(1_000, 3)),
+            None,
+            None,
+            Some(ratio(1_000, 1)),
+            None,
+            Some(ratio(250, 1)),
+            None,
+        ],
+    };
+    l.covers.adjusting = true;
+    l.build(200);
+    let fields = |slots: std::ops::Range<u16>| slots.map(|s| l.field(s)).collect::<Vec<_>>();
+    assert_eq!(
+        fields(field::BPM_CURRENT_X100..field::BPM_RANGE_VALID + 1),
+        [12_000, 6_000, 24_000, 1, 1]
+    );
+    assert_eq!(
+        fields(field::HISPEED_X100..field::DURATION_VALID + 1),
+        [280, 1, 500, 300, 1]
+    );
+    assert_eq!(
+        fields(field::DURATION_VARIANTS..field::DURATION_VARIANTS + 24),
+        [
+            500, 300, 1, 333, 200, 1, 0, 0, 0, 0, 0, 0, 1_000, 600, 1, 0, 0, 0, 250, 150, 1, 0, 0,
+            0
+        ]
+    );
+    assert_eq!(l.digits(), [3, 0, 0]);
+    assert_eq!(l.count(MARK), 1);
+    l.readouts.bpm_current_x100 = Some(u32::MAX);
+    assert_eq!(l.try_build_us(300 * MS), Err(BuildError::InvalidReadouts));
+}
+
+/// `gauge` reads the descriptor's start in ‰ while loading, and is not
+/// evaluated without a descriptor.
+#[test]
+fn the_gauge_reads_the_descriptors_start() {
+    let mut l = Loader::new(skin(
+        Vec::new(),
+        None,
+        vec![untimed(Source::Number(0), [0, 200, 80, 20], Place::SCREEN)],
+        WidgetDefs {
+            numbers: vec![number("gauge")],
+            ..WidgetDefs::default()
+        },
+    ));
+    l.build(100);
+    assert!(l.digits().is_empty());
+    l.gauge = descriptor(GaugeLook::Hard);
+    l.build(200);
+    assert_eq!(l.field(field::GAUGE), 200);
+    assert_eq!(l.digits(), [2, 0, 0]);
+    l.gauge = None;
+    l.build(300);
+    assert!(l.digits().is_empty());
 }
 
 /// C7-C9 while loading: the application fields are Live, the loading

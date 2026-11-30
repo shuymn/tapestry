@@ -7198,9 +7198,10 @@ fn take_loading(
 /// offset and hi-speed fix of the adjustments' newest `snapshot`, else of
 /// the settings `update` carries from the lifetime's first update (every
 /// cover 0 and off, no offset and Classic without either), no gain, which
-/// a loading frame has none of; the application's readouts `app`. Without
-/// a state yet it is the lifetime's first moment: from `now`, nothing
-/// loaded. Allocates nothing.
+/// a loading frame has none of; the speed readouts those settings give at
+/// the chosen chart's tempos ([`render::presentation::loading`]); the
+/// application's readouts `app`. Without a state yet it is the lifetime's
+/// first moment: from `now`, nothing loaded. Allocates nothing.
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 pub(crate) fn loading_frame_of(
     lifetime: u64,
@@ -7238,6 +7239,12 @@ pub(crate) fn loading_frame_of(
     let (difficulty, bga, length) = update.map_or((None, None, None), |u| {
         (u.chart.difficulty, u.chart.bga, u.chart.length_us)
     });
+    let tempo = update.and_then(|u| u.chart.tempo.as_ref());
+    let speed = render::presentation::loading(
+        settings,
+        tempo,
+        tempo.and_then(crate::attempt_context::bpm_range),
+    );
     LoadingFrame {
         difficulty,
         bga,
@@ -7253,6 +7260,7 @@ pub(crate) fn loading_frame_of(
         covers: readouts.covers,
         display_offset,
         fix_hispeed: readouts.fix_hispeed,
+        readouts: speed,
         gauge,
         play_level,
         autoplay,
@@ -7264,9 +7272,9 @@ pub(crate) fn loading_frame_of(
 
 /// What loading frame `frame`, built from `snapshot`, gives its skin
 /// (dev-tools: a scenario capture's `values`): the snapshot's READY
-/// generation, the shown gauge's look, the stored covers and the lane
-/// option; no gauge value, tempo, hi-speed or duration, which the loading
-/// state has none of (design.md "Rendering and Skins", loading state).
+/// generation, the shown gauge's look and start, the stored covers, the
+/// speed readouts and the lane option (design.md "Rendering and Skins",
+/// loading state).
 #[cfg(feature = "dev-tools")]
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 fn loading_values(
@@ -7276,12 +7284,17 @@ fn loading_values(
     crate::measure::ValuesStamp {
         ready_generation: snapshot.map(|s| s.generation),
         gauge_look: frame.gauge.map(|g| g.look),
-        gauge_value: None,
+        gauge_value: frame.gauge.map(|g| g.start.0),
         readouts: skin_model::FrameReadouts {
             covers: frame.covers,
             fix_hispeed: frame.fix_hispeed,
+            bpm_current_x100: frame.readouts.bpm_current_x100,
+            hispeed_x100: frame.readouts.hispeed_x100,
+            duration: frame.readouts.duration,
+            duration_variants: frame.readouts.duration_variants,
             ..skin_model::FrameReadouts::UNAVAILABLE
         },
+        bpm_range: frame.readouts.bpm_range,
         lane_option: Some(frame.lane_option),
     }
 }
@@ -11238,6 +11251,10 @@ impl Run {
                             gauge_value: view_stamp
                                 .and_then(|v| v.gauges.get(v.shown_gauge).copied().flatten()),
                             readouts,
+                            bpm_range: self
+                                .current
+                                .as_ref()
+                                .and_then(|(t, _)| crate::attempt_context::bpm_range(t.meta())),
                             lane_option: None,
                         });
                     }
@@ -26085,6 +26102,121 @@ pub(crate) mod tests {
         assert_eq!(read(2, Some(&update(2, None))), None);
     }
 
+    /// The settings of a loading frame's tests: Floating from START with
+    /// G 300 and SUDDEN+ at `sudden` ‰, on, and no `H` of its own.
+    fn floating_snapshot(sudden: u16) -> game::adjustment::PresentationSnapshot {
+        let covers = game::Covers {
+            sudden: game::Cover {
+                amount: sudden,
+                on: true,
+            },
+            ..game::Covers::default()
+        };
+        game::adjustment::PresentationSnapshot {
+            options: game::PlayOptions::new(game::HiSpeedSettings::default(), covers).unwrap(),
+            hispeed: None,
+            target: None,
+            display_offset_us: 0,
+            adjusting: true,
+            generation: 0,
+            sequence: 1,
+            epoch: 0,
+            scratch: game::ScratchInput::NONE,
+        }
+    }
+
+    /// The published state of lifetime 1 for a chart of 120 BPM throughout
+    /// at `speed`, begun with `settings`.
+    fn tempo_update(
+        speed: bms_model::Speed,
+        settings: Option<game::adjustment::PresentationSnapshot>,
+    ) -> LoadingUpdate {
+        let bpm = bms_model::Tempo::from_milli(120_000).unwrap();
+        let text = LoadingText {
+            chart: ChosenChart {
+                tempo: Some(bms_model::TempoMeta {
+                    initial: bpm,
+                    min: bpm,
+                    max: bpm,
+                    speed,
+                }),
+                ..ChosenChart::default()
+            },
+            ..LoadingText::default()
+        };
+        crate::loading_state::LifetimeState::new(1, TimeUs(0), &text, None, settings)
+            .apply(LoadInput::Stage(Stage::Chart))
+    }
+
+    /// A loading frame's speed readouts project its lifetime's chosen
+    /// tempos with the settings it reads, from the lifetime's first
+    /// publication: at 120 BPM, G 300 and SUDDEN+ 300 Floating solves to
+    /// `H` 2.8, the hi-speed 280 and 500 ms; the newest snapshot's covers
+    /// win over the update's; a practice speed of 150 % plays the tempo at
+    /// 180 BPM; without settings only the tempo is known, and without the
+    /// tempos nothing; the model's frame carries them.
+    #[test]
+    fn a_loading_frame_projects_its_lifetimes_tempos() {
+        let read = |u: Option<&LoadingUpdate>,
+                    s: Option<&game::adjustment::PresentationSnapshot>| {
+            let f =
+                super::loading_frame_of(1, TimeUs(1_000), u, s, 0, skin_model::AppReadouts::LAUNCH);
+            assert_eq!(f.model().readouts, f.readouts);
+            f.readouts
+        };
+        let ms = |r: skin_model::LoadingReadouts| r.duration.map(|d| d.numerator / d.denominator);
+        let first = tempo_update(bms_model::Speed::NORMAL, Some(floating_snapshot(300)));
+        let r = read(Some(&first), None);
+        assert_eq!(r.bpm_current_x100, Some(12_000));
+        assert_eq!(
+            r.bpm_range,
+            Some(skin_model::BpmRange {
+                min_x100: 12_000,
+                max_x100: 12_000
+            })
+        );
+        assert_eq!(r.hispeed_x100, Some(280));
+        assert_eq!(ms(r), Some(500));
+        let [covered, uncovered, main, ..] = r.duration_variants;
+        assert!(covered.is_some() && uncovered.is_some() && main.is_none());
+        // The newest snapshot: SUDDEN+ 0 solves to `H` 4, still 500 ms.
+        let r = read(Some(&first), Some(&floating_snapshot(0)));
+        assert_eq!((r.hispeed_x100, ms(r)), (Some(400), Some(500)));
+        let fast = bms_model::Speed::from_twentieths(30).unwrap();
+        let r = read(Some(&tempo_update(fast, Some(floating_snapshot(0)))), None);
+        assert_eq!(r.bpm_current_x100, Some(18_000));
+        assert_eq!(ms(r), Some(500));
+        let bare = read(Some(&tempo_update(bms_model::Speed::NORMAL, None)), None);
+        assert_eq!(
+            (bare.bpm_current_x100, bare.hispeed_x100, bare.duration),
+            (Some(12_000), None, None)
+        );
+        assert!(bare.bpm_range.is_some());
+        assert_eq!(read(None, None), skin_model::LoadingReadouts::UNAVAILABLE);
+    }
+
+    /// A loading frame's gauge descriptor carries the shown gauge's start
+    /// from its rule, down to the model's frame.
+    #[test]
+    fn a_loading_frames_gauge_carries_its_start() {
+        let preset = rules::tapestry();
+        let gauge = crate::loading_state::shown_gauge(&preset, 0);
+        let rule = preset.gauges.first().unwrap();
+        assert_eq!(gauge.map(|g| g.start), Some(rule.start));
+        let text = LoadingText::default();
+        let u = crate::loading_state::LifetimeState::new(1, TimeUs(0), &text, gauge, None)
+            .apply(LoadInput::Stage(Stage::Chart));
+        let f = super::loading_frame_of(
+            1,
+            TimeUs(1_000),
+            Some(&u),
+            None,
+            0,
+            skin_model::AppReadouts::LAUNCH,
+        );
+        assert_eq!(f.model().gauge.map(|g| g.start), Some(rule.start));
+    }
+
     /// Through the model's loading frame, an imported skin draws the
     /// difficulty's and the BGA flag's conditions from the chosen chart,
     /// none without it, and never a class condition, its negation or the
@@ -26140,8 +26272,9 @@ pub(crate) mod tests {
     }
 
     /// Reading the chosen chart's difficulty and BGA flag into a loading
-    /// frame allocates nothing, with and without them, after a positive
-    /// control proving the counter counts.
+    /// frame, and projecting its speed readouts from its tempos and
+    /// settings, allocates nothing, with and without them, after a
+    /// positive control proving the counter counts.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_loading_frames_chosen_metadata_alloc() {
@@ -26163,10 +26296,24 @@ pub(crate) mod tests {
             update(Some(0), Some(false)),
             update(None, None),
         ];
+        let tempo = tempo_update(bms_model::Speed::NORMAL, Some(floating_snapshot(300)));
+        let newest = floating_snapshot(0);
         let control = this_thread();
         drop(std::hint::black_box(vec![1_u8; 8]));
         assert!(this_thread() > control, "the allocation was not counted");
         let before = this_thread();
+        let mut speeds = [skin_model::LoadingReadouts::UNAVAILABLE; 2];
+        for (r, s) in speeds.iter_mut().zip([None, Some(&newest)]) {
+            let f = super::loading_frame_of(
+                1,
+                TimeUs(1_000),
+                Some(&tempo),
+                s,
+                0,
+                skin_model::AppReadouts::LAUNCH,
+            );
+            *r = std::hint::black_box(f.readouts);
+        }
         let mut read = [(None, None); 4];
         for (r, u) in read.iter_mut().zip(updates.iter().map(Some).chain([None])) {
             let f = super::loading_frame_of(
@@ -26180,6 +26327,7 @@ pub(crate) mod tests {
             *r = std::hint::black_box((f.difficulty, f.bga));
         }
         assert_eq!(this_thread(), before, "a loading frame allocated");
+        assert_eq!(speeds.map(|r| r.hispeed_x100), [Some(280), Some(400)]);
         assert_eq!(
             read,
             [

@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bms_model::{Chart, LANE_COUNT, TimeUs};
 use eval::{GaugeState, NoteFacts};
-use rules::GaugeValue;
 
 use crate::AppReadouts;
 use crate::atlas::uv::{Cycle, UvTable};
@@ -3825,7 +3824,7 @@ impl Skin {
     /// image selector reads a field unavailable while loading draws
     /// nothing, nor one reading the gauge's kind while the frame gives no
     /// descriptor; a `when` timer whose condition does is off. The lanes
-    /// draw their judgment line alone, the gauge its empty frame from the
+    /// draw their judgment line alone, the gauge its start from the
     /// descriptor, and a judge nothing. A text slot draws the line
     /// installed in it ([`install_loading_text`](Self::install_loading_text)).
     /// A state with another number of timers, or a uv table of another
@@ -5274,12 +5273,12 @@ impl Skin {
                                 shown,
                                 ..
                             } => Shown::of(gauges, play.gauge_desc(shown), shown),
-                            // The empty frame: no value while loading.
+                            // The descriptor's start while loading.
                             Phase::Loading { gauge, .. } => gauge.map(|g| Shown {
                                 look: g.look,
                                 max: g.max,
                                 border: g.border,
-                                value: GaugeValue(0),
+                                value: g.start,
                             }),
                             Phase::Selection { .. } | Phase::Result { .. } | Phase::Decision => {
                                 None

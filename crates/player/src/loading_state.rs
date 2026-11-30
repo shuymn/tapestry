@@ -219,7 +219,7 @@ impl LifetimeState {
 }
 
 /// The descriptor of gauge `index` of `preset`, the one the player shows:
-/// its look, maximum, border and index, never its start; `None` when the
+/// its look, start, maximum, border and index; `None` when the
 /// preset has no such gauge.
 pub fn shown_gauge(preset: &RulePreset, index: usize) -> Option<LoadingGauge> {
     preset
@@ -303,6 +303,30 @@ mod tests {
         let none = LifetimeState::new(2, TimeUs(0), &text, None, None)
             .apply(LoadInput::Stage(Stage::Chart));
         assert_eq!(none.settings, None);
+    }
+
+    /// A lifetime's first publication carries the chosen chart's tempos,
+    /// which a loading frame's speed readouts project from on the frame
+    /// that publication is drawn on.
+    #[test]
+    fn the_first_publication_carries_the_chosen_tempos() {
+        let bpm = bms_model::Tempo::from_milli(120_000).unwrap();
+        let tempo = bms_model::TempoMeta {
+            initial: bpm,
+            min: bpm,
+            max: bpm,
+            speed: bms_model::Speed::NORMAL,
+        };
+        let text = LoadingText {
+            chart: ChosenChart {
+                tempo: Some(tempo),
+                ..ChosenChart::default()
+            },
+            ..LoadingText::default()
+        };
+        let first = LifetimeState::new(1, TimeUs(0), &text, None, None)
+            .apply(LoadInput::Stage(Stage::Chart));
+        assert_eq!((first.seq, first.chart.tempo), (1, Some(tempo)));
     }
 
     /// Every publication carries the whole state under the next number:

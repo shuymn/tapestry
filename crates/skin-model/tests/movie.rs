@@ -222,6 +222,7 @@ fn loading_quads(elements: Vec<ElementDef>, movies: MovieShows) -> Vec<Quad> {
         app: skin_model::AppReadouts::LAUNCH,
         display_offset: bms_model::TimeUs(0),
         fix_hispeed: 0,
+        readouts: skin_model::LoadingReadouts::UNAVAILABLE,
         difficulty: None,
         bga: None,
         length: None,

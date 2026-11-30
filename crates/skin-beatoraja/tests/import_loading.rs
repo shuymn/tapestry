@@ -244,11 +244,12 @@ fn image_index_42_follows_the_loaded_lane_option() {
     }
 }
 
-/// The gauge draws its empty frame from the descriptor while loading:
-/// every segment unlit, those below the border and those at or above it
-/// with their own images; without a descriptor nothing.
+/// The gauge draws the descriptor's start while loading, as a play draws
+/// its gauge at that value: those segments lit, the others unlit, below
+/// the border and at or above it with their own images; without a
+/// descriptor nothing.
 #[test]
-fn the_gauge_draws_its_empty_frame_while_loading() {
+fn the_gauge_draws_its_start_while_loading() {
     let nodes: Vec<String> = (0..4)
         .map(|k| {
             format!(
@@ -267,15 +268,22 @@ fn the_gauge_draws_its_empty_frame_while_loading() {
     assert_eq!(quads.len(), 10);
     let uvs = frames(&l.uvs, &quads);
     // Border 80 % of 10 segments: segment i (from 1) is below when
-    // i·100 < 80·10.
-    let below = uvs.iter().filter(|&&u| u == uvs[0]).count();
-    assert_eq!(below, 7);
-    assert!(uvs[7..].iter().all(|&u| u == uvs[9] && u != uvs[0]));
-    // The frame a play draws of an empty gauge.
+    // i·100 < 80·10, the last three at or above it with their own image.
+    assert!(
+        uvs[7..]
+            .iter()
+            .all(|&u| u == uvs[9] && !uvs[..7].contains(&u))
+    );
+    // The frame a play draws of its gauge at that start of 20 %, which
+    // lights segments an empty gauge leaves unlit.
     let mut d = import_body(&body).drawn();
-    d.gauges[0].value = rules::GaugeValue(0);
-    let empty = d.frame(1_000, &[]);
-    assert_eq!(frames(&d.uvs, &empty), uvs);
+    d.gauges[0].value = rules::GaugeValue(20 * rules::GaugeValue::PERCENT);
+    let start = d.frame(1_000, &[]);
+    assert_eq!(frames(&d.uvs, &start), uvs);
+    let mut e = import_body(&body).drawn();
+    e.gauges[0].value = rules::GaugeValue(0);
+    let empty = e.frame(1_000, &[]);
+    assert_ne!(frames(&e.uvs, &empty), uvs);
     l.gauge = None;
     assert!(l.frame(116).is_empty());
 }

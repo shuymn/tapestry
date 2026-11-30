@@ -284,10 +284,14 @@ fn matrix_json_reads_nested_values() {
 }
 
 /// M-LOAD-FIRST: the first loading frame after the decision screen records
-/// the values the loading state evaluates: the state, the chosen gauge,
-/// lane option and failure handling, and the covers from the presentation
-/// snapshot (design.md "Rendering and Skins", the loading frame's
-/// settings).
+/// the values the loading state evaluates: the state, the chosen gauge at
+/// its rule's start, lane option and failure handling, the covers from the
+/// presentation snapshot, and the speed readouts that snapshot gives at
+/// the chosen chart's library tempo, each concrete on that first frame
+/// (design.md "Rendering and Skins", the loading frame's settings and
+/// speed readouts): at 120 BPM, Floating from START with G 300 and
+/// SUDDEN+ 300 solve to `H` 2.8, the hi-speed 280, 500 ms and green 300,
+/// the uncovered variants 714 ms, and MAIN's variants unknown.
 #[test]
 fn matrix_load_first() {
     let fx = Fixture::new();
@@ -320,6 +324,21 @@ fn matrix_load_first() {
     assert_eq!(val(&v, "cover.permille"), "300", "{v}");
     assert_eq!(val(&v, "cover.enabled"), "true", "{v}");
     assert_eq!(val(&v, "cover.adjusting"), "false", "{v}");
+    // The default preset's gauge 3, HARD, at its rule's start.
+    let hard = &rules::beatoraja_style().gauges[3];
+    assert_eq!(val(&v, "gauge.kind"), "Hard", "{v}");
+    assert_eq!(num(&v, "gauge.value"), hard.start.0, "{v}");
+    assert_eq!(num(&v, "bpm.current_x100"), 12_000, "{v}");
+    assert_eq!(num(&v, "bpm.min_x100"), 12_000, "{v}");
+    assert_eq!(num(&v, "bpm.max_x100"), 12_000, "{v}");
+    assert_eq!(num(&v, "hispeed.x100"), 280, "{v}");
+    assert_eq!(num(&v, "duration.ms"), 500, "{v}");
+    assert_eq!(num(&v, "duration.green"), 300, "{v}");
+    assert_eq!(
+        val(&v, "duration.variants"),
+        "[500,714,null,null,500,714,500,714]",
+        "{v}"
+    );
     eprintln!("M-LOAD-FIRST values: {v}");
 }
 
@@ -445,9 +464,12 @@ fn matrix_panel_gauge() {
 
 /// M-START-HUD: START held through part of the loading state and part of
 /// the play shows as `cover.adjusting` (skin condition 270) on the frames
-/// drawn while it is held, and not after its release (design.md "Play
-/// Adjustments", publication; "Rendering and Skins", the loading frame's
-/// settings).
+/// drawn while it is held, and not after its release, and the readouts
+/// that condition shows are concrete under the hold in both: the cover's
+/// permille and, at 120 BPM with the default Floating G 300 from START,
+/// the hi-speed 400, 500 ms and green 300 (design.md "Play Adjustments",
+/// publication; "Rendering and Skins", the loading frame's settings and
+/// speed readouts).
 #[test]
 fn matrix_start_hud() {
     let fx = Fixture::new();
@@ -479,6 +501,12 @@ fn matrix_start_hud() {
     assert_eq!(val(&load, "cover.adjusting"), "true", "{load}");
     assert_eq!(val(&held, "state"), "play", "{held}");
     assert_eq!(val(&held, "cover.adjusting"), "true", "{held}");
+    for v in [&load, &held] {
+        assert_eq!(num(v, "cover.permille"), 0, "{v}");
+        assert_eq!(num(v, "hispeed.x100"), 400, "{v}");
+        assert_eq!(num(v, "duration.ms"), 500, "{v}");
+        assert_eq!(num(v, "duration.green"), 300, "{v}");
+    }
     assert_eq!(val(&free, "state"), "play", "{free}");
     assert_eq!(val(&free, "cover.adjusting"), "false", "{free}");
 }

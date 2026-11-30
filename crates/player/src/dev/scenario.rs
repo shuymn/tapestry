@@ -3472,19 +3472,20 @@ fn values_json(drawn: &Drawn<'_>) -> String {
     let r = &v.readouts;
     // As the skin's `duration.ms` and `duration.green`: whole ms half up,
     // three fifths of them.
-    let ms = r.duration.and_then(|d| {
-        let q = d.numerator.checked_div(d.denominator)?;
-        let rem = d.numerator.checked_rem(d.denominator)?;
-        let half = d.denominator / 2 + d.denominator % 2;
-        i64::try_from(if rem >= half { q + 1 } else { q }).ok()
-    });
+    let ms = r.duration.and_then(half_up_ms);
     let facts = attempt_facts();
     let lane = v.lane_option.or(facts.map(|(l, _)| l));
     let c = &r.covers;
+    let variants = r
+        .duration_variants
+        .iter()
+        .map(|d| opt(d.and_then(half_up_ms)))
+        .collect::<Vec<_>>()
+        .join(",");
     format!(
         "{{\"state\":\"{}\",\"ready_generation\":{},\"gauge\":{{\"kind\":{},\"value\":{},\"valid\":{}}},\
-         \"bpm\":{{\"current_x100\":{}}},\"hispeed\":{{\"x100\":{}}},\
-         \"duration\":{{\"ms\":{},\"green\":{}}},\
+         \"bpm\":{{\"current_x100\":{},\"min_x100\":{},\"max_x100\":{}}},\"hispeed\":{{\"x100\":{}}},\
+         \"duration\":{{\"ms\":{},\"green\":{},\"variants\":[{}]}},\
          \"cover\":{{\"permille\":{},\"enabled\":{},\"adjusting\":{}}},\
          \"lane_option\":{},\"on_failure\":{}}}",
         phase(drawn),
@@ -3494,15 +3495,26 @@ fn values_json(drawn: &Drawn<'_>) -> String {
         opt(v.gauge_value),
         v.gauge_look.is_some(),
         opt(r.bpm_current_x100.map(i64::from)),
+        opt(v.bpm_range.map(|b| i64::from(b.min_x100))),
+        opt(v.bpm_range.map(|b| i64::from(b.max_x100))),
         opt(r.hispeed_x100.map(i64::from)),
         opt(ms),
         opt(ms.map(|m| m * 3 / 5)),
+        variants,
         c.cover,
         c.cover_enabled,
         c.adjusting,
         opt(lane.map(i64::from)),
         facts.map_or_else(|| "null".to_owned(), |(_, f)| json_string(f)),
     )
+}
+
+/// A duration's whole ms, half up, as the skin's `duration.ms`.
+fn half_up_ms(d: skin_model::DurationRatio) -> Option<i64> {
+    let q = d.numerator.checked_div(d.denominator)?;
+    let rem = d.numerator.checked_rem(d.denominator)?;
+    let half = d.denominator / 2 + d.denominator % 2;
+    i64::try_from(if rem >= half { q + 1 } else { q }).ok()
 }
 
 /// A selection frame's `values`: the settings the select screen gave its

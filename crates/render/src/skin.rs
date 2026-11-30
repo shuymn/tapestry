@@ -99,6 +99,8 @@ pub struct LoadingFrame<'a> {
     /// The speed policy's hi-speed fix
     /// ([`skin_model::LoadingFrame::fix_hispeed`]).
     pub fix_hispeed: u8,
+    /// The speed readouts ([`skin_model::LoadingFrame::readouts`]).
+    pub readouts: skin_model::LoadingReadouts,
     /// The shown gauge's descriptor; `None` leaves what depends on it
     /// undrawn.
     pub gauge: Option<LoadingGauge>,
@@ -150,6 +152,7 @@ impl<'a> LoadingFrame<'a> {
             covers: self.covers,
             display_offset: self.display_offset,
             fix_hispeed: self.fix_hispeed,
+            readouts: self.readouts,
             gauge: self.gauge,
             play_level: self.play_level,
         }

@@ -505,10 +505,12 @@ pub struct ValuesStamp {
     pub ready_generation: Option<u32>,
     /// The shown gauge's look, when one is given.
     pub gauge_look: Option<skin_model::GaugeLook>,
-    /// The shown gauge's value; `None` in the loading state.
+    /// The shown gauge's value; while loading, the descriptor's start.
     pub gauge_value: Option<i64>,
     /// The frame's readouts and the lanes' stored covers.
     pub readouts: skin_model::FrameReadouts,
+    /// The chart's original tempo range, when known.
+    pub bpm_range: Option<skin_model::BpmRange>,
     /// The lane option, 0 OFF to 4 S-RANDOM, when the frame gives it.
     pub lane_option: Option<u8>,
 }

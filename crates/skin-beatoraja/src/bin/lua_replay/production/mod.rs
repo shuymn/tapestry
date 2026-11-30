@@ -342,6 +342,7 @@ pub fn record(
                             covers: readouts(script.fix_hispeed, None).covers,
                             display_offset: TimeUs(0),
                             fix_hispeed: script.fix_hispeed,
+                            readouts: skin_model::LoadingReadouts::UNAVAILABLE,
                             gauge: None,
                             play_level,
                             difficulty: None,

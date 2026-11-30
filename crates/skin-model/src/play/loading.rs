@@ -12,9 +12,13 @@ use rules::GaugeValue;
 
 use super::schema::{field, timer};
 use super::timers::{
-    app_fields, chart_fields, covers, length_ms, level_fields, read_timers, settings_fields,
+    app_fields, chart_fields, covers, gauge_permille, length_ms, level_fields, read_timers,
+    settings_fields, speed_fields,
 };
-use super::{AppReadouts, BuildError, ChartMetadata, CoverSettings, GaugeDesc, LoadState};
+use super::{
+    AppReadouts, BpmRange, BuildError, ChartMetadata, CoverSettings, DurationRatio, GaugeDesc,
+    LoadState,
+};
 use crate::chart_image::{ChartImage, ChartKey, ChartTable};
 use crate::expr::{Program, State, TIMER_OFF};
 use crate::layout::Layout;
@@ -29,12 +33,15 @@ use crate::widget::text::TextTable;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadingField {
     /// Read from the loading frame: `load.percent`, `autoplay`,
-    /// `lane_option` and the application's readouts (`app.*`, `clock.*`).
+    /// `lane_option`, the application's readouts (`app.*`, `clock.*`) and
+    /// the speed readouts (the tempo, the hi-speed, the duration and its
+    /// variants, [`LoadingReadouts`]), each of those with its validity.
     Live,
     /// The frame's settings: its stored covers, display offset and
     /// hi-speed fix.
     Setting,
-    /// Available while the frame gives a gauge descriptor.
+    /// Available while the frame gives a gauge descriptor: its start, its
+    /// look and whether it is given.
     Descriptor,
     /// Available while the frame gives this datum of the chosen chart:
     /// its play level, its difficulty, whether it has a BGA, its images or
@@ -72,17 +79,17 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Unavailable, // count.poor
         Unavailable, // count.empty_poor
         Unavailable, // notes
-        Unavailable, // gauge: its value, whatever `gauge.valid` says
+        Descriptor,  // gauge: the descriptor's start
         Live,        // load.percent
         Unavailable, // rate.current_bp
         Unavailable, // rate.whole_bp
         Descriptor,  // gauge.kind
         Descriptor,  // gauge.valid
-        Unavailable, // bpm.current_x100
-        Unavailable, // bpm.min_x100
-        Unavailable, // bpm.max_x100
-        Unavailable, // bpm.current_valid
-        Unavailable, // bpm.range_valid
+        Live,        // bpm.current_x100
+        Live,        // bpm.min_x100
+        Live,        // bpm.max_x100
+        Live,        // bpm.current_valid
+        Live,        // bpm.range_valid
         Unavailable, // time.remaining_s
         Unavailable, // time.elapsed_s
         Setting,     // cover.permille
@@ -93,11 +100,11 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Setting,     // lift.enabled
         Setting,     // hidden.enabled
         Setting,     // cover.adjusting
-        Unavailable, // hispeed.x100
-        Unavailable, // hispeed.valid
-        Unavailable, // duration.ms
-        Unavailable, // duration.green
-        Unavailable, // duration.valid
+        Live,        // hispeed.x100
+        Live,        // hispeed.valid
+        Live,        // duration.ms
+        Live,        // duration.green
+        Live,        // duration.valid
         Unavailable, // count.fast
         Unavailable, // count.slow
         Unavailable, // count.early.perfect
@@ -112,38 +119,35 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Unavailable, // count.late.poor
         Unavailable, // count.early.empty_poor
         Unavailable, // count.late.empty_poor
-        // The duration variants, 51 to 74: each needs a tempo (current or
-        // a reference) and `H`, and a loading frame has neither (no gain,
-        // no tempo, no presentation snapshot), so all 24 are unavailable,
-        // their validities included, which would only ever read false.
-        Unavailable, // duration.current.covered.ms
-        Unavailable, // duration.current.covered.green
-        Unavailable, // duration.current.covered.valid
-        Unavailable, // duration.current.uncovered.ms
-        Unavailable, // duration.current.uncovered.green
-        Unavailable, // duration.current.uncovered.valid
-        Unavailable, // duration.main.covered.ms
-        Unavailable, // duration.main.covered.green
-        Unavailable, // duration.main.covered.valid
-        Unavailable, // duration.main.uncovered.ms
-        Unavailable, // duration.main.uncovered.green
-        Unavailable, // duration.main.uncovered.valid
-        Unavailable, // duration.min.covered.ms
-        Unavailable, // duration.min.covered.green
-        Unavailable, // duration.min.covered.valid
-        Unavailable, // duration.min.uncovered.ms
-        Unavailable, // duration.min.uncovered.green
-        Unavailable, // duration.min.uncovered.valid
-        Unavailable, // duration.max.covered.ms
-        Unavailable, // duration.max.covered.green
-        Unavailable, // duration.max.covered.valid
-        Unavailable, // duration.max.uncovered.ms
-        Unavailable, // duration.max.uncovered.green
-        Unavailable, // duration.max.uncovered.valid
+        // The duration variants, 51 to 74: the frame's speed readouts,
+        // each with its validity (MAIN's unknown while loading).
+        Live, // duration.current.covered.ms
+        Live, // duration.current.covered.green
+        Live, // duration.current.covered.valid
+        Live, // duration.current.uncovered.ms
+        Live, // duration.current.uncovered.green
+        Live, // duration.current.uncovered.valid
+        Live, // duration.main.covered.ms
+        Live, // duration.main.covered.green
+        Live, // duration.main.covered.valid
+        Live, // duration.main.uncovered.ms
+        Live, // duration.main.uncovered.green
+        Live, // duration.main.uncovered.valid
+        Live, // duration.min.covered.ms
+        Live, // duration.min.covered.green
+        Live, // duration.min.covered.valid
+        Live, // duration.min.uncovered.ms
+        Live, // duration.min.uncovered.green
+        Live, // duration.min.uncovered.valid
+        Live, // duration.max.covered.ms
+        Live, // duration.max.covered.green
+        Live, // duration.max.covered.valid
+        Live, // duration.max.uncovered.ms
+        Live, // duration.max.uncovered.green
+        Live, // duration.max.uncovered.valid
         // The native block, 75 to 85: the native HUD's values come from
-        // the presentation snapshot and the lanes' gain, which no loading
-        // frame carries: no `H`, duration or target, and no mode to show
-        // as `native.floating`. The whites take the effective lift with the
+        // the lanes' gain, which no loading frame carries (its lanes draw
+        // no notes). The whites take the effective lift with the
         // configured covers; they are part of that HUD, not settings, so
         // they are unavailable too, and a loading skin reads the stored
         // covers through the `Setting` fields above instead.
@@ -378,13 +382,16 @@ impl Need {
 }
 
 /// The shown gauge as the loading state knows it, from the chosen play
-/// preset: no start and no value.
+/// preset: its rule's start, never a value the evaluator gave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadingGauge {
     /// Which of the preset's gauges it is: the selection's identity.
     pub index: usize,
     /// The images a `gauge` widget draws it with, and `gauge.kind`.
     pub look: GaugeLook,
+    /// The value a whole-chart attempt starts it at, which `gauge` reads
+    /// and a `gauge` widget draws while loading.
+    pub start: GaugeValue,
     /// Its maximum, against which its segments are cut.
     pub max: GaugeValue,
     /// Where its segments change from below the border to at or above it.
@@ -392,16 +399,56 @@ pub struct LoadingGauge {
 }
 
 impl LoadingGauge {
-    /// Gauge `index` of a preset, from its descriptor without its start.
+    /// Gauge `index` of a preset, from its descriptor.
     #[must_use]
     pub const fn of(index: usize, desc: &GaugeDesc) -> Self {
         Self {
             index,
             look: desc.look,
+            start: desc.start,
             max: desc.max,
             border: desc.border,
         }
     }
+}
+
+/// The speed readouts of a loading frame (design.md "Rendering and
+/// Skins", the loading frame's speed readouts): the chosen chart's tempo
+/// and the hi-speed and durations its attempt's preparation would give,
+/// as a play's [`FrameReadouts`](crate::FrameReadouts) and
+/// [`PlayContext::bpm_range`](crate::PlayContext::bpm_range) give them;
+/// `None` where unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadingReadouts {
+    /// The initial tempo at the practice speed, in floored hundredths of
+    /// a BPM, as
+    /// [`FrameReadouts::bpm_current_x100`](crate::FrameReadouts::bpm_current_x100)
+    /// gives it before chart time 0.
+    pub bpm_current_x100: Option<u32>,
+    /// The chosen chart's original tempo range, as
+    /// [`PlayContext::bpm_range`](crate::PlayContext::bpm_range); one out
+    /// of order or past the maximum refuses the build.
+    pub bpm_range: Option<BpmRange>,
+    /// The source hi-speed, as
+    /// [`FrameReadouts::hispeed_x100`](crate::FrameReadouts::hispeed_x100).
+    pub hispeed_x100: Option<u32>,
+    /// The current duration, as
+    /// [`FrameReadouts::duration`](crate::FrameReadouts::duration).
+    pub duration: Option<DurationRatio>,
+    /// The duration variants, as
+    /// [`FrameReadouts::duration_variants`](crate::FrameReadouts::duration_variants).
+    pub duration_variants: [Option<DurationRatio>; 8],
+}
+
+impl LoadingReadouts {
+    /// Every speed readout unknown: a frame without settings or tempos.
+    pub const UNAVAILABLE: Self = Self {
+        bpm_current_x100: None,
+        bpm_range: None,
+        hispeed_x100: None,
+        duration: None,
+        duration_variants: [None; 8],
+    };
 }
 
 /// What one loading frame gives the skin.
@@ -428,6 +475,8 @@ pub struct LoadingFrame<'a> {
     /// [`FrameReadouts::fix_hispeed`](crate::FrameReadouts::fix_hispeed):
     /// above 4 the build is refused.
     pub fix_hispeed: u8,
+    /// The speed readouts: out of range, the build is refused.
+    pub readouts: LoadingReadouts,
     /// The shown gauge's descriptor; `None` leaves what depends on it
     /// undrawn.
     pub gauge: Option<LoadingGauge>,
@@ -682,12 +731,13 @@ impl Loading {
     }
 
     /// Fills this frame's fields and timers: the frame's progress,
-    /// settings and descriptor into the fields, `loading` and `screen` from
+    /// settings, speed readouts and descriptor into the fields, `loading` and `screen` from
     /// the origin with every other built-in off, then each `when` timer,
     /// whose condition reads false while `whens_need` is not met.
     ///
-    /// A refused state, or covers, a hi-speed fix or application readouts
-    /// [`Play::build`](crate::Skin::build) would refuse, is refused before
+    /// A refused state, or covers, a hi-speed fix, speed readouts or
+    /// application readouts [`Play::build`](crate::Skin::build) would
+    /// refuse, is refused before
     /// anything changes, and the state is refused with that error from
     /// then on.
     pub(crate) fn fill(
@@ -699,10 +749,18 @@ impl Loading {
         if let Some(e) = self.poisoned {
             return Err(e);
         }
-        let (Some(c), Some(settings), Some(app)) = (
+        let r = &frame.readouts;
+        let (Some(c), Some(settings), Some(app), Some(sp)) = (
             covers(&frame.lanes, &frame.covers),
             settings_fields(frame.display_offset, frame.fix_hispeed),
             app_fields(&frame.app),
+            speed_fields(
+                r.bpm_current_x100,
+                r.bpm_range,
+                r.hispeed_x100,
+                r.duration,
+                &r.duration_variants,
+            ),
         ) else {
             self.poisoned = Some(BuildError::InvalidReadouts);
             return Err(BuildError::InvalidReadouts);
@@ -717,8 +775,30 @@ impl Loading {
         };
         set(field::LOAD_PERCENT, frame.load.percent.clamp(0, 100));
         let look = gauge.map_or(GaugeLook::Normal, |g| g.look);
+        set(field::GAUGE, gauge.map_or(0, |g| gauge_permille(g.start)));
         set(field::GAUGE_KIND, look.schema_value());
         set(field::GAUGE_VALID, i32::from(gauge.is_some()));
+        for (slot, v) in (field::BPM_CURRENT_X100..).zip([
+            sp.bpm_current,
+            sp.bpm_min,
+            sp.bpm_max,
+            sp.bpm_current_valid,
+            sp.bpm_range_valid,
+        ]) {
+            set(slot, v);
+        }
+        for (slot, v) in (field::HISPEED_X100..).zip([
+            sp.hispeed,
+            sp.hispeed_valid,
+            sp.duration_ms,
+            sp.green,
+            sp.duration_valid,
+        ]) {
+            set(slot, v);
+        }
+        for (slot, v) in (field::DURATION_VARIANTS..).zip(sp.variants.into_iter().flatten()) {
+            set(slot, v);
+        }
         set(field::COVER_PERMILLE, c.cover);
         set(field::LIFT_PERMILLE, c.lift);
         set(field::HIDDEN_PERMILLE, c.hidden);
@@ -800,8 +880,30 @@ mod tests {
             "app.uptime_h",
             "app.uptime_m",
             "app.uptime_s",
+            "bpm.current_x100",
+            "bpm.min_x100",
+            "bpm.max_x100",
+            "bpm.current_valid",
+            "bpm.range_valid",
+            "hispeed.x100",
+            "hispeed.valid",
+            "duration.ms",
+            "duration.green",
+            "duration.valid",
         ];
         for name in live {
+            assert_eq!(class(name), Some(LoadingField::Live), "{name}");
+        }
+        // The duration variants are the frame's speed readouts too.
+        let variant = |f: &str| f.starts_with("duration.") && f.matches('.').count() == 3;
+        let variants: Vec<&str> = PLAY
+            .fields
+            .iter()
+            .map(|f| f.name)
+            .filter(|f| variant(f))
+            .collect();
+        assert_eq!(variants.len(), 24);
+        for name in &variants {
             assert_eq!(class(name), Some(LoadingField::Live), "{name}");
         }
         let chosen = [
@@ -818,7 +920,7 @@ mod tests {
         for name in chosen {
             assert_eq!(class(name), Some(LoadingField::Chosen), "{name}");
         }
-        for name in ["gauge.kind", "gauge.valid"] {
+        for name in ["gauge", "gauge.kind", "gauge.valid"] {
             assert_eq!(class(name), Some(LoadingField::Descriptor), "{name}");
         }
         let settings = [
@@ -862,8 +964,10 @@ mod tests {
             assert_eq!(class(name), Some(LoadingField::Unavailable), "{name}");
         }
         for f in PLAY.fields {
-            let named = ["gauge.kind", "gauge.valid", "time.progress_ppm"].contains(&f.name)
+            let named = ["gauge", "gauge.kind", "gauge.valid", "time.progress_ppm"]
+                .contains(&f.name)
                 || live.contains(&f.name)
+                || variants.contains(&f.name)
                 || before.iter().any(|b| b == f.name)
                 || chosen.contains(&f.name)
                 || settings.contains(&f.name);
@@ -871,7 +975,7 @@ mod tests {
                 assert_eq!(class(f.name), Some(LoadingField::Unavailable), "{}", f.name);
             }
         }
-        assert_eq!(loading_field(field::GAUGE), Some(LoadingField::Unavailable));
+        assert_eq!(loading_field(field::GAUGE), Some(LoadingField::Descriptor));
         for slot in [
             field::BPM_CHANGE,
             field::BPM_CHANGE_VALID,

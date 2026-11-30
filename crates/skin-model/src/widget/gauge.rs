@@ -306,7 +306,7 @@ pub(crate) struct Gauge {
 }
 
 /// The shown gauge as a frame draws it: its look, maximum and border, and
-/// its value (0 for its empty frame).
+/// its value (a loading frame's is the descriptor's start).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Shown {
     pub(crate) look: GaugeLook,

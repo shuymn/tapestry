@@ -2362,6 +2362,7 @@ fn build_does_not_allocate() {
             app: skin_model::AppReadouts::LAUNCH,
             display_offset: TimeUs(0),
             fix_hispeed: 0,
+            readouts: skin_model::LoadingReadouts::UNAVAILABLE,
             difficulty: None,
             bga: None,
             length: None,
@@ -2410,6 +2411,7 @@ fn loading_frame<'a>(
         app: skin_model::AppReadouts::LAUNCH,
         display_offset: TimeUs(0),
         fix_hispeed: 0,
+        readouts: skin_model::LoadingReadouts::UNAVAILABLE,
         difficulty: (no % 7 != 6).then_some(u8::try_from(no % 6).unwrap()),
         bga: (no % 4 != 3).then_some(no % 8 < 4),
         length: None,
@@ -3962,11 +3964,11 @@ fn large_gauges_do_not_allocate(ctx: &PlayContext<'_>, views: &Views, descs: &[G
         "large gauges: allocations"
     );
     // The flicker's tip beside its segments, and every segment of the
-    // other; the short batch dropped the rest; loading drew every unlit
-    // segment.
+    // other; the short batch dropped the rest; loading drew every segment
+    // at the descriptor's start, the flicker's tip with them.
     assert_eq!(most, [16_384, 16_384]);
     assert!(drops > 0);
-    assert_eq!(loading_quads, [16_383, 16_384]);
+    assert_eq!(loading_quads, [16_384, 16_384]);
 }
 
 /// The readouts a stretch's frame `frame_no` gives with `view`: nothing
@@ -4592,6 +4594,7 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
         app: skin_model::AppReadouts::LAUNCH,
         display_offset: TimeUs(0),
         fix_hispeed: 0,
+        readouts: skin_model::LoadingReadouts::UNAVAILABLE,
         difficulty: None,
         bga: None,
         length: (no % 3 != 2).then_some(TimeUs(125_400 * MS)),
