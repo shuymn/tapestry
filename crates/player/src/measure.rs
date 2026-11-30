@@ -478,6 +478,10 @@ pub struct Drawn<'a> {
     /// scenario's captures).
     #[cfg(feature = "dev-tools")]
     pub values: Option<ValuesStamp>,
+    /// The settings a selection frame gave its skin (dev-tools: a
+    /// scenario's captures).
+    #[cfg(feature = "dev-tools")]
+    pub selection_values: Option<SelectionValues>,
     /// What the frame cost and whether it was presented.
     pub timing: FrameTiming,
     /// The swap chain's frame statistics, read right after the frame.
@@ -507,6 +511,20 @@ pub struct ValuesStamp {
     pub readouts: skin_model::FrameReadouts,
     /// The lane option, 0 OFF to 4 S-RANDOM, when the frame gives it.
     pub lane_option: Option<u8>,
+}
+
+/// The settings a selection frame gave its skin (dev-tools: a scenario
+/// capture's `values`, design.md "Shortening Launch-Based Checks").
+#[cfg(feature = "dev-tools")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectionValues {
+    /// The displayed gauge's look (`settings.gauge`); `None` without a
+    /// preset.
+    pub gauge: Option<skin_model::GaugeLook>,
+    /// Whether a survival failure plays to the end (`settings.gauge_shift`).
+    pub play_to_end: bool,
+    /// The lane option (`settings.lane_option`).
+    pub lane_option: u8,
 }
 
 /// How far the view a play frame acquired had come: its state may lag the
@@ -2061,6 +2079,8 @@ mod frame_tests {
             generation: Some(1),
             #[cfg(feature = "dev-tools")]
             values: None,
+            #[cfg(feature = "dev-tools")]
+            selection_values: None,
             timing: FrameTiming {
                 cpu: Duration::from_micros(cpu_us),
                 sprites: 0,

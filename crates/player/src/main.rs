@@ -2373,6 +2373,7 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
             pending: None,
             until: None,
             sent: None,
+            pad_lands: None,
             practice: None,
             shown: false,
             rounds: 0,

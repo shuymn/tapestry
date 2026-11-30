@@ -228,61 +228,107 @@ fn matrix_load_first() {
     eprintln!("M-LOAD-FIRST values: {v}");
 }
 
-/// M-PANEL-GAUGE: panel 1's white key 3 steps the displayed gauge through
-/// all six of the preset's gauges, panel 3's white key 5 switches
-/// `on_failure`; each next play uses them, and `player.toml` keeps them
-/// (design.md "Input", option panels).
+/// The default preset's gauges in its order (design.md "Standard
+/// Presets": NORMAL first), each with the number `settings.gauge` gives
+/// it (ASSIST EASY 0 to HAZARD 5).
+const GAUGE_ORDER: [(&str, i64); 6] = [
+    ("Normal", 2),
+    ("AssistEasy", 0),
+    ("Easy", 1),
+    ("Hard", 3),
+    ("ExHard", 4),
+    ("Hazard", 5),
+];
+
+/// M-PANEL-GAUGE: panel 1's white key 3 steps the displayed gauge to the
+/// next of the preset's gauges, in its order and wrapping, which the
+/// select screen gives its skin at each step; panel 3's white key 5
+/// switches `on_failure`. The next play uses both: with HARD shown, a log
+/// that presses nothing empties it, and the play enters Closing, then its
+/// result, under `"close"`, and plays to its end under `"play-to-end"`;
+/// `player.toml` keeps both (design.md "Input", option panels; "Gauges
+/// and Session Policy"; "Play Lifecycle", Closing).
 #[test]
 fn matrix_panel_gauge() {
     let fx = Fixture::new();
     let _keep = KeepOnFailure::of(&fx, "matrix_panel_gauge");
-    write_chart(&fx.library(), "a", "譜面A");
+    // 32 notes from 2 s: enough misses to empty HARD.
+    // `#00138` marks it 7-key, as `chart_text`'s does.
+    let mut text = "#PLAYER 1\n#TITLE dense\n#BPM 120\n#WAV01 key.wav\n#00138:01\n".to_owned();
+    for measure in 1..=2 {
+        text.push_str(&format!("#00{measure}11:{}\n", "01".repeat(16)));
+    }
+    write_text_chart(&fx, "dense", &text);
+    write_log(&fx.base.join("logs").join("none.tprl"), &[], 1);
     write_pad_device(&fx);
     let gauge_step = "pad = { presses = [[\"start\", 0, 500], [\"key3\", 200, 250]] }";
-    let mut steps = vec![
-        // Panel 3: START and SELECT held, white key 5.
-        "pad = { presses = [[\"start\", 0, 600], [\"select\", 50, 600], [\"key5\", 300, 350]] }",
-    ];
-    let names: Vec<String> = (0..6).map(|i| format!("g{i}.png")).collect();
-    let captures: Vec<String> = names
-        .iter()
-        .map(|n| format!("capture = {{ at = 0, file = \"{n}\" }}"))
+    let shots: Vec<String> = (0..=9)
+        .map(|k| format!("capture = {{ select_at = 0, file = \"s{k}.png\" }}"))
         .collect();
-    for capture in &captures {
-        steps.extend([
-            gauge_step,
-            capture.as_str(),
-            "select = { path = \"library/a/a.bms\" }",
-            "play = { input = \"auto\", until = { at_ms = 500, command = \"quit\" } }",
-            "result = \"back\"",
-        ]);
+    // Steps 1 to 6 go round the order once; 7 to 9 come to HARD.
+    let mut steps = vec![shots[0].as_str()];
+    for (k, shot) in shots.iter().enumerate().skip(1) {
+        steps.push(gauge_step);
+        if k <= 6 || k == 9 {
+            steps.push(shot.as_str());
+        }
     }
-    // One step more, kept by the file.
-    steps.extend([gauge_step, "quit = {}"]);
-    run_ok(&fx, &steps);
-    let kinds: Vec<String> = names
-        .iter()
-        .map(|n| {
-            let v = values(&fx, &n.replace(".png", ".json"));
-            assert_eq!(val(&v, "on_failure"), "play-to-end", "{n}: {v}");
-            assert_eq!(val(&v, "gauge.valid"), "true", "{n}: {v}");
-            val(&v, "gauge.kind")
-        })
-        .collect();
-    let mut distinct = kinds.clone();
-    distinct.sort();
-    distinct.dedup();
-    assert_eq!(distinct.len(), 6, "{kinds:?}");
+    let play = [
+        "select = { path = \"library/dense/dense.bms\" }",
+        "play = { input = \"logs/none.tprl\", until = \"end\" }",
+        "result = \"back\"",
+    ];
+    steps.push("capture = { at = 1000, file = \"close.png\" }");
+    steps.extend(play);
+    // Panel 3: START and SELECT held, white key 5.
+    steps.extend([
+        "pad = { presses = [[\"start\", 0, 600], [\"select\", 50, 600], [\"key5\", 300, 350]] }",
+        "capture = { select_at = 0, file = \"s10.png\" }",
+        "capture = { at = 1000, file = \"end.png\" }",
+    ]);
+    steps.extend(play);
+    steps.push("quit = {}");
+    let stdout = run_ok(&fx, &steps);
+    let shown = |k: usize| {
+        let v = values(&fx, &format!("s{k}.json"));
+        assert_eq!(val(&v, "state"), "selection", "s{k}: {v}");
+        (
+            val(&v, "settings.gauge.kind"),
+            num(&v, "settings.gauge.index"),
+            num(&v, "settings.gauge_shift"),
+        )
+    };
+    for k in (0..=6).chain([9]) {
+        let (kind, index) = GAUGE_ORDER[k % GAUGE_ORDER.len()];
+        assert_eq!(shown(k), (kind.to_owned(), index, 0), "step {k}");
+    }
+    assert_eq!(shown(10), ("Hard".to_owned(), 3, 1));
+    let close = values(&fx, "close.json");
+    let end = values(&fx, "end.json");
+    for (v, policy) in [(&close, "close"), (&end, "play-to-end")] {
+        assert_eq!(val(v, "gauge.kind"), "Hard", "{v}");
+        assert_eq!(val(v, "on_failure"), policy, "{v}");
+    }
+    let plays: Vec<&str> = lines(&stdout, "play 1: ");
+    assert_eq!(plays.len(), 2, "{stdout}");
+    assert!(
+        plays[0].starts_with("play 1: Aborted(GaugeFailed)"),
+        "{stdout}"
+    );
+    assert!(plays[1].starts_with("play 1: Completed"), "{stdout}");
+    let closings = lines(&stdout, "closing: ");
+    assert_eq!(closings.len(), 1, "{stdout}");
+    assert!(closings[0].ends_with("ran out"), "{stdout}");
+    assert_eq!(lines(&stdout, "result: viewing ").len(), 2, "{stdout}");
     let player: toml::Table = fs::read_to_string(fx.data().join("player.toml"))
         .unwrap()
         .parse()
         .unwrap();
-    // Seven steps from the first gauge: the second.
     assert_eq!(
         player
             .get("displayed_gauge")
             .and_then(toml::Value::as_integer),
-        Some(1),
+        Some(3),
         "{player}"
     );
     assert_eq!(
@@ -573,4 +619,67 @@ fn matrix_ctrl_loop() {
     // run quits at the press in its offset batch clocks, which is printed,
     // not asserted.
     eprintln!("M-CTRL-LOOP: {}", closings[0]);
+}
+
+/// A play the controller should land on its result that ends without its
+/// presses acting (the START meant to skip the tail comes after the play,
+/// tail and all, is over) fails its `play` step, as a timed command that
+/// misses does (design.md "Shortening Launch-Based Checks", `play`).
+#[test]
+fn a_pad_landing_the_play_never_reaches_fails_its_step() {
+    let fx = Fixture::new();
+    write_chart(&fx.library(), "a", "譜面A");
+    write_pad_device(&fx);
+    let (out, stdout, stderr) = fx.run_drained(
+        &mut fx.command(&scenario(&[
+            "pad = { on = \"chart\", presses = [[\"start\", 9000, 9050]] }",
+            "select = { path = \"library/a/a.bms\" }",
+            "play = { input = \"auto\", until = { by = \"pad\", lands = \"result\" } }",
+            "result = \"back\"",
+            "quit = {}",
+        ])),
+        RUN_LIMIT,
+    );
+    assert_eq!(out.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("step 3 (play): the play ended without the controller's quit or skip"),
+        "{stderr}"
+    );
+}
+
+/// Presses waiting for the chart of a choice whose decision screen is
+/// cancelled are dropped back on selection: a `now` step after it waits
+/// for its own presses only, and the next choice's play takes none of
+/// them, START held from 300 to 1 700 ms of the cancelled chart showing
+/// as no adjustment at 1 000 ms of the played one (design.md "Shortening
+/// Launch-Based Checks", controller steps).
+#[test]
+fn presses_whose_chart_never_came_are_dropped() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "presses_whose_chart_never_came_are_dropped");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_pad_device(&fx);
+    write_player(&fx, &decision_skin(&fx));
+    let run = fx.run_bounded(
+        &scenario(&[
+            "pad = { on = \"choice\", presses = [[\"key2\", 900, 950]] }",
+            "pad = { on = \"chart\", presses = [[\"start\", 300, 1700]] }",
+            "select = { path = \"library/a/a.bms\", decision = \"skin\", returns = true }",
+            "pad = { presses = [[\"start\", 0, 50]] }",
+            "pad = { on = \"choice\", presses = [[\"key1\", 900, 950]] }",
+            "capture = { at = 1000, file = \"p.png\" }",
+            "select = { path = \"library/a/a.bms\", decision = \"skin\" }",
+            "play = { input = \"auto\", until = \"end\" }",
+            "result = \"back\"",
+            "quit = {}",
+        ]),
+        std::time::Duration::from_secs(240),
+    );
+    let Some((out, stdout, stderr)) = run else {
+        panic!("the run did not end within 240 s: a step waited on presses not its own");
+    };
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    let v = values(&fx, "p.json");
+    assert_eq!(val(&v, "state"), "play", "{v}");
+    assert_eq!(val(&v, "cover.adjusting"), "false", "{v}");
 }

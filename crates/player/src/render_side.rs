@@ -11007,6 +11007,8 @@ impl Run {
             #[cfg(feature = "dev-tools")]
             let mut values_stamp = None;
             #[cfg(feature = "dev-tools")]
+            let mut selection_values = None;
+            #[cfg(feature = "dev-tools")]
             let mut loading_stamp = None;
             // What the loading frame drew, as its drawing decided it.
             #[cfg(feature = "dev-tools")]
@@ -11528,6 +11530,13 @@ impl Run {
                         presented_at = Some(self.clock.now());
                         crate::dev::mark_presented();
                         selection_stamp = Some((shown.update.lifetime, shown.update.revision));
+                        selection_values = shown.update.settings.as_ref().map(|s| {
+                            crate::measure::SelectionValues {
+                                gauge: s.gauge,
+                                play_to_end: s.play_to_end,
+                                lane_option: s.lane_option,
+                            }
+                        });
                         selection_skinned = drawn.as_ref().ok().map(|d| d.skinned);
                     }
                     if let Ok(SelectionDrawn {
@@ -12256,6 +12265,8 @@ impl Run {
                         generation: self.measure.generation(),
                         #[cfg(feature = "dev-tools")]
                         values: values_stamp,
+                        #[cfg(feature = "dev-tools")]
+                        selection_values,
                         #[cfg(feature = "dev-tools")]
                         screen: screen_kind(&mode, self.decision.is_some(), self.page_turns),
                         #[cfg(feature = "dev-tools")]

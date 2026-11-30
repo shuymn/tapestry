@@ -1182,8 +1182,12 @@ impl Hook {
     /// open play's origin and a loading time on the pad scene's boundary
     /// into the loading state, and each due change fed, those of one time
     /// in one batch stamped with this wake's time, as a device's packets
-    /// are received. The device joins the set with the first change.
-    /// Allocates nothing once its buffer holds what was queued.
+    /// are received. The device joins the set with the first change. A
+    /// change still waiting for its chart or loading state when the play
+    /// loop, having left selection, shows selection again (a decision
+    /// screen cancelled, a loading state quit) is dropped: its axis did
+    /// not come. Only a `now` step's changes count as fed. Allocates
+    /// nothing once its buffer holds what was queued.
     #[cfg(feature = "dev-tools")]
     fn feed_pad(&mut self, sources: &mut SourceSet, now: TimeUs) {
         use crate::dev::scenario::{PAD_DEVICE, PadAt};
@@ -1193,6 +1197,16 @@ impl Hook {
             return;
         };
         pad.shared.take_into(&mut pad.items);
+        // Away from selection, every waiting change notes it; back there,
+        // one that noted it is dropped.
+        let away = scene.0 != input::PadMeaning::None;
+        pad.items.retain_mut(|i| {
+            if !matches!(i.at, PadAt::Chart(_) | PadAt::Loading(_)) {
+                return true;
+            }
+            i.away |= away;
+            away || !i.away
+        });
         if pad.items.is_empty() {
             return;
         }
@@ -1230,7 +1244,7 @@ impl Hook {
                     value: item.value,
                     background: false,
                 });
-                n += 1;
+                n += u64::from(item.now);
             }
             sources.end_batch(batch);
             pad.items.retain(|i| i.at != PadAt::Clock(t));

@@ -3745,12 +3745,14 @@ impl PlayerRig<'_> {
             Some(&SelectStep::Play(p)) => {
                 script.done();
                 sc.until = p.until;
+                sc.pad_lands = p.pad;
                 sc.captures.bind(self.generation);
             }
             // A practice's round, counted; the one after the last is left
             // before it opens ([`Self::scenario_pending`]).
             Some(&SelectStep::Rounds(_)) => {
                 sc.until = None;
+                sc.pad_lands = None;
                 sc.captures.bind(self.generation);
                 sc.rounds = sc.rounds.saturating_add(1);
             }
@@ -3814,6 +3816,14 @@ impl PlayerRig<'_> {
         ) else {
             return;
         };
+        // A play the controller ends lands where its step says.
+        if let Some(lands) = sc.pad_lands.take()
+            && let (Some(why), Some(o)) = (lands.missed(report), script.last_done())
+        {
+            script.fail_at(o, why);
+            self.controls.close();
+            return;
+        }
         let Some((sent, at)) = sc.sent.take() else {
             return;
         };
@@ -7787,6 +7797,7 @@ pub(crate) mod tests {
             pending: None,
             until: None,
             sent: None,
+            pad_lands: None,
             practice,
             shown: true,
             rounds: 0,
@@ -7822,7 +7833,13 @@ pub(crate) mod tests {
             index: 1,
             kind: StepKind::Play,
         };
-        let play = |input| SelectStep::Play(PlayStep { input, until: None });
+        let play = |input| {
+            SelectStep::Play(PlayStep {
+                input,
+                until: None,
+                pad: None,
+            })
+        };
         sel.script = Some(crate::dev::SelectScript::compiled(vec![
             (play(InputRef::Log(0)), o),
             (play(InputRef::Auto), o),
@@ -10697,6 +10714,7 @@ pub(crate) mod tests {
             pending: None,
             until: None,
             sent: None,
+            pad_lands: None,
             practice: None,
             shown: false,
             rounds: 0,
