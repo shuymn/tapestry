@@ -270,16 +270,18 @@ pub const fn result_key(key: MenuKey) -> Option<game::MenuCommand> {
     }
 }
 
-/// The result screen's command for a controller's menu event: the scratch
-/// switches presets, the white keys (7 included) retry and the black keys
-/// go back.
-pub const fn result_event(event: MenuEvent) -> game::MenuCommand {
-    match event {
+/// The result screen's command for a controller's menu event (design.md
+/// "Controller Play Loop", the result): the scratch switches presets, the
+/// keys 1 to 4 go back and the keys 5 and 7 retry, two blocks a hand finds
+/// without looking; the key 6 does nothing.
+pub const fn result_event(event: MenuEvent) -> Option<game::MenuCommand> {
+    Some(match event {
         MenuEvent::Up => game::MenuCommand::PrevPreset,
         MenuEvent::Down => game::MenuCommand::NextPreset,
-        MenuEvent::Key(n) if n % 2 == 0 => game::MenuCommand::Back,
-        MenuEvent::Key(_) => game::MenuCommand::Retry,
-    }
+        MenuEvent::Key(1..=4) => game::MenuCommand::Back,
+        MenuEvent::Key(5 | 7) => game::MenuCommand::Retry,
+        MenuEvent::Key(_) => return None,
+    })
 }
 
 /// Keys the queue holds at most; a key past them is dropped and counted.
@@ -2348,8 +2350,8 @@ mod tests {
     /// press threshold; without a configured controller there is no menu.
     /// On a result: the arrows switch presets (left and up back, right and
     /// down on), and Enter, Escape, Backspace, F11, F12 and the rest do
-    /// nothing; the scratch switches presets, the white keys (7 included)
-    /// retry and the black keys go back.
+    /// nothing; the scratch switches presets, the keys 1 to 4 go back, the
+    /// keys 5 and 7 retry and the key 6 does nothing.
     #[test]
     fn result_keys_and_controller_events_map_to_menu_commands() {
         use game::MenuCommand::{Back, NextPreset, PrevPreset, Retry};
@@ -2373,15 +2375,15 @@ mod tests {
             assert_eq!(super::result_key(key), command, "{key:?}");
         }
         for (event, command) in [
-            (MenuEvent::Up, PrevPreset),
-            (MenuEvent::Down, NextPreset),
-            (MenuEvent::Key(1), Retry),
-            (MenuEvent::Key(2), Back),
-            (MenuEvent::Key(3), Retry),
-            (MenuEvent::Key(4), Back),
-            (MenuEvent::Key(5), Retry),
-            (MenuEvent::Key(6), Back),
-            (MenuEvent::Key(7), Retry),
+            (MenuEvent::Up, Some(PrevPreset)),
+            (MenuEvent::Down, Some(NextPreset)),
+            (MenuEvent::Key(1), Some(Back)),
+            (MenuEvent::Key(2), Some(Back)),
+            (MenuEvent::Key(3), Some(Back)),
+            (MenuEvent::Key(4), Some(Back)),
+            (MenuEvent::Key(5), Some(Retry)),
+            (MenuEvent::Key(6), None),
+            (MenuEvent::Key(7), Some(Retry)),
         ] {
             assert_eq!(super::result_event(event), command, "{event:?}");
         }
