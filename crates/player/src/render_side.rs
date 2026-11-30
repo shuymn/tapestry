@@ -1188,6 +1188,13 @@ pub trait Screen: Send {
     fn selection_views(&self) -> u64 {
         0
     }
+    /// How many pages this screen has laid out and how many strip texts a
+    /// selection frame's preparation made (dev-tools tests); none by
+    /// default.
+    #[cfg(all(test, feature = "dev-tools"))]
+    fn selection_layouts(&self) -> [u64; 2] {
+        [0, 0]
+    }
     /// Prepares the select screen's next entry ahead of it (design.md
     /// "Load Pipeline", Selection's own frame): `logic`, a fresh state of
     /// the selection installation, takes `update`'s rows and labels, and
