@@ -7262,11 +7262,36 @@ pub(crate) fn loading_frame_of(
     }
 }
 
+/// What loading frame `frame`, built from `snapshot`, gives its skin
+/// (dev-tools: a scenario capture's `values`): the snapshot's READY
+/// generation, the shown gauge's look, the stored covers and the lane
+/// option; no gauge value, tempo, hi-speed or duration, which the loading
+/// state has none of (design.md "Rendering and Skins", loading state).
+#[cfg(feature = "dev-tools")]
+#[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+fn loading_values(
+    frame: &LoadingFrame<'_>,
+    snapshot: Option<&game::adjustment::PresentationSnapshot>,
+) -> crate::measure::ValuesStamp {
+    crate::measure::ValuesStamp {
+        ready_generation: snapshot.map(|s| s.generation),
+        gauge_look: frame.gauge.map(|g| g.look),
+        gauge_value: None,
+        readouts: skin_model::FrameReadouts {
+            covers: frame.covers,
+            fix_hispeed: frame.fix_hispeed,
+            ..skin_model::FrameReadouts::UNAVAILABLE
+        },
+        lane_option: Some(frame.lane_option),
+    }
+}
+
 /// One play frame's presentation at chart time `now`: the newest snapshot
 /// from `reader` projected with the committed attempt's tempo and epoch
 /// (`current`) at the display head, `now` plus the snapshot's display
-/// offset; the lanes, the readouts and that offset. Without a reader
-/// nothing is known: no gain, every readout unavailable and no offset.
+/// offset; the lanes, the readouts, that offset and the snapshot's READY
+/// generation. Without a reader nothing is known: no gain, every readout
+/// unavailable, no offset and no generation.
 /// Without a committed attempt the snapshot still gives the covers, the
 /// settings and the display offset, but no gain or value that depends on
 /// it. Allocates nothing.
@@ -7275,12 +7300,18 @@ fn play_presentation(
     reader: Option<&mut game::adjustment::PresentationReader>,
     current: Option<&(game::AttemptTempo, u64)>,
     now: TimeUs,
-) -> (skin_model::LaneView, skin_model::FrameReadouts, TimeUs) {
+) -> (
+    skin_model::LaneView,
+    skin_model::FrameReadouts,
+    TimeUs,
+    Option<u32>,
+) {
     let Some(reader) = reader else {
         return (
             skin_model::LaneView::NONE,
             skin_model::FrameReadouts::UNAVAILABLE,
             TimeUs(0),
+            None,
         );
     };
     let s = *reader.read();
@@ -7298,7 +7329,7 @@ fn play_presentation(
         }
         None => render::presentation::frame(&s, None, None, Speed::NORMAL, false),
     };
-    (lanes, readouts, offset)
+    (lanes, readouts, offset, Some(s.generation))
 }
 
 /// Which screen a frame drawn in `mode` is of (dev-tools): a generic
@@ -10974,6 +11005,10 @@ impl Run {
             #[cfg(feature = "dev-tools")]
             let mut view_stamp = None;
             #[cfg(feature = "dev-tools")]
+            let mut values_stamp = None;
+            #[cfg(feature = "dev-tools")]
+            let mut selection_values = None;
+            #[cfg(feature = "dev-tools")]
             let mut loading_stamp = None;
             // What the loading frame drew, as its drawing decided it.
             #[cfg(feature = "dev-tools")]
@@ -11191,8 +11226,21 @@ impl Run {
                     // only: one snapshot per frame gives the lanes, the
                     // readouts and the display offset together, and nothing
                     // of it reaches judgment.
-                    let (lanes, readouts, display_offset) =
+                    let (lanes, readouts, display_offset, ready_generation) =
                         play_presentation(self.presentation.as_mut(), self.current.as_ref(), now);
+                    #[cfg(not(feature = "dev-tools"))]
+                    let _ = ready_generation;
+                    #[cfg(feature = "dev-tools")]
+                    {
+                        values_stamp = Some(crate::measure::ValuesStamp {
+                            ready_generation,
+                            gauge_look: view_stamp.and_then(|v| v.look),
+                            gauge_value: view_stamp
+                                .and_then(|v| v.gauges.get(v.shown_gauge).copied().flatten()),
+                            readouts,
+                            lane_option: None,
+                        });
+                    }
                     let overlay = self.measure.overlay();
                     let shown = overlay.iter().take_while(|l| !l.is_empty()).count();
                     #[expect(
@@ -11294,6 +11342,21 @@ impl Run {
                             settled: !pending,
                         });
                     }
+                    // A pending frame's lifetime values, though no skin
+                    // reads them on it (dev-tools).
+                    #[cfg(feature = "dev-tools")]
+                    if pending && let Some(lifetime) = loading_frame {
+                        let snapshot = self.presentation.as_mut().map(|r| *r.read());
+                        let frame = loading_frame_of(
+                            lifetime,
+                            sampled,
+                            update.as_deref(),
+                            snapshot.as_ref(),
+                            self.turntable.angle(),
+                            self.app.readouts(frame_at),
+                        );
+                        values_stamp = Some(loading_values(&frame, snapshot.as_ref()));
+                    }
                     let drawn = if pending {
                         // No specialization committed in this lifetime:
                         // the load's lines on a cleared canvas.
@@ -11308,6 +11371,10 @@ impl Run {
                             self.turntable.angle(),
                             self.app.readouts(frame_at),
                         );
+                        #[cfg(feature = "dev-tools")]
+                        {
+                            values_stamp = Some(loading_values(&frame, snapshot.as_ref()));
+                        }
                         let drawn = match presented {
                             Some(Presented::Staged { token, .. }) => screen.loading_staged(
                                 page,
@@ -11463,6 +11530,13 @@ impl Run {
                         presented_at = Some(self.clock.now());
                         crate::dev::mark_presented();
                         selection_stamp = Some((shown.update.lifetime, shown.update.revision));
+                        selection_values = shown.update.settings.as_ref().map(|s| {
+                            crate::measure::SelectionValues {
+                                gauge: s.gauge,
+                                play_to_end: s.play_to_end,
+                                lane_option: s.lane_option,
+                            }
+                        });
                         selection_skinned = drawn.as_ref().ok().map(|d| d.skinned);
                     }
                     if let Ok(SelectionDrawn {
@@ -12189,6 +12263,10 @@ impl Run {
                         // taken, so no frame after a `Finish` is its.
                         #[cfg(feature = "dev-tools")]
                         generation: self.measure.generation(),
+                        #[cfg(feature = "dev-tools")]
+                        values: values_stamp,
+                        #[cfg(feature = "dev-tools")]
+                        selection_values,
                         #[cfg(feature = "dev-tools")]
                         screen: screen_kind(&mode, self.decision.is_some(), self.page_turns),
                         #[cfg(feature = "dev-tools")]

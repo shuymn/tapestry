@@ -12,7 +12,7 @@
 //! thread's frame sink.
 //!
 //! ```toml
-//! version = 8
+//! version = 9
 //! output = "out"                 # needed by captures; made by the run
 //! size = [1920, 1080]            # optional: the offscreen target
 //! adapter = "hardware"           # optional: "warp" (the default, CI's) or
@@ -149,7 +149,7 @@ use crate::measure::{Drawn, ResultId, ScreenKind};
 use crate::render_side::{FrameSink, RenderEnd, Screen};
 
 /// The one version of the file this build reads.
-const VERSION: i64 = 8;
+const VERSION: i64 = 9;
 
 /// The largest file read.
 const MAX_FILE: usize = 1 << 20;
@@ -171,6 +171,8 @@ pub enum StepKind {
     Practice,
     /// `cursor`.
     Cursor,
+    /// `pad`.
+    Pad,
 }
 
 impl fmt::Display for StepKind {
@@ -183,6 +185,7 @@ impl fmt::Display for StepKind {
             Self::Quit => "quit",
             Self::Practice => "practice",
             Self::Cursor => "cursor",
+            Self::Pad => "pad",
         })
     }
 }
@@ -221,14 +224,55 @@ pub enum InputRef {
     Log(u16),
 }
 
-/// A `play` step compiled: its input, and the command sent at a chart
-/// time, if any.
+/// A `play` step compiled: its input, the command sent at a chart time,
+/// if any, and where the controller's presses must land it, if they end
+/// it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayStep {
     /// The play's input.
     pub input: InputRef,
     /// When, in chart time, and which command ends the play early.
     pub until: Option<(TimeUs, UntilCommand)>,
+    /// `until = { by = "pad", lands = … }`: the play's end is checked
+    /// against it.
+    pub pad: Option<PadLands>,
+}
+
+/// Where the controller's presses land a play they end (`until = { by =
+/// "pad", lands = … }`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadLands {
+    /// On its result: a quit during the play (through Closing or not) or
+    /// a skip of its audio tail.
+    Result,
+    /// In a retry: from the play, its tail or its Closing.
+    Retry,
+}
+
+impl PadLands {
+    /// Why a play that ended as `report` was not landed here by the
+    /// controller; `None` when it was. Only the controller's presses send
+    /// a scenario's play a quit, a skip or a retry when its `until` is
+    /// theirs, so the command the report shows is theirs.
+    #[must_use]
+    pub fn missed(self, report: &game::PlayReport) -> Option<&'static str> {
+        let quit = game::AbortCause::Quit;
+        let ended_by_quit = report.end == game::PlayEnd::Aborted(quit)
+            || report.tail_skipped
+            || report.tail_cut == Some(quit);
+        match self {
+            Self::Retry if !retried(report) => {
+                Some("the controller's presses did not retry the play")
+            }
+            Self::Result if retried(report) => {
+                Some("the controller's presses retried the play, not onto its result")
+            }
+            Self::Result if !ended_by_quit => {
+                Some("the play ended without the controller's quit or skip")
+            }
+            Self::Retry | Self::Result => None,
+        }
+    }
 }
 
 /// What an `until` sends, and so where the play lands: each is the key it
@@ -432,6 +476,7 @@ enum Step {
     Quit(Empty),
     Practice(PracticeSpec),
     Cursor(SelectSpec),
+    Pad(PadSpec),
 }
 
 impl Step {
@@ -444,6 +489,7 @@ impl Step {
             Self::Quit(_) => StepKind::Quit,
             Self::Practice(_) => StepKind::Practice,
             Self::Cursor(_) => StepKind::Cursor,
+            Self::Pad(_) => StepKind::Pad,
         }
     }
 }
@@ -454,6 +500,7 @@ struct SelectSpec {
     path: Option<PathBuf>,
     search: Option<String>,
     decision: Option<DecisionSpec>,
+    returns: Option<bool>,
 }
 
 /// What a choice's decision screen must draw: `decision = "skin"`, the
@@ -498,6 +545,38 @@ enum MissWord {
 enum Until {
     End(EndWord),
     At(AtSpec),
+    By(BySpec),
+}
+
+/// `until = { by = "pad", lands = … }`: the play is ended by the scenario's
+/// controller, landing on its result or in a retry.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BySpec {
+    by: ByWord,
+    lands: Lands,
+}
+
+#[derive(Deserialize)]
+enum ByWord {
+    #[serde(rename = "pad")]
+    Pad,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Lands {
+    Result,
+    Retry,
+}
+
+/// A `pad` step: its axis and its presses, `[control, press ms, release
+/// ms]`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadSpec {
+    on: Option<PadOn>,
+    presses: Vec<(String, i64, i64)>,
 }
 
 #[derive(Deserialize)]
@@ -529,6 +608,8 @@ enum ResultKind {
     Retry,
     Back,
     Stay,
+    PadBack,
+    PadRetry,
 }
 
 #[derive(Deserialize)]
@@ -617,6 +698,354 @@ pub struct Session {
     pub size: Option<(u32, u32)>,
     /// What draws the run's screen.
     pub adapter: Adapter,
+    /// The controller its `pad` steps play.
+    pub pad: Arc<Pad>,
+}
+
+/// A controller role a `pad` step presses, resolved through `device.toml`'s
+/// controller key config.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadControl {
+    /// START.
+    Start,
+    /// SELECT.
+    Select,
+    /// The lane key 1 to 7.
+    Key(u8),
+    /// The scratch's positive digital direction.
+    ScratchPositive,
+    /// The scratch's negative digital direction.
+    ScratchNegative,
+}
+
+impl PadControl {
+    /// The control named `name`: `start`, `select`, `key1` to `key7`,
+    /// `scratch+` or `scratch-`.
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "start" => Some(Self::Start),
+            "select" => Some(Self::Select),
+            "scratch+" => Some(Self::ScratchPositive),
+            "scratch-" => Some(Self::ScratchNegative),
+            _ => name
+                .strip_prefix("key")
+                .and_then(|n| n.parse::<u8>().ok())
+                .filter(|n| (1..=7).contains(n))
+                .map(Self::Key),
+        }
+    }
+}
+
+/// What a `pad` step's times count from.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PadOn {
+    /// When the step runs on the select screen, which waits until every
+    /// press and release has been fed.
+    Now,
+    /// The next choice.
+    Choice,
+    /// The next loading lifetime's start.
+    Loading,
+    /// The next play's chart time 0, from its first opening.
+    Chart,
+}
+
+/// A `pad` step compiled: its axis and its presses, each a control held
+/// from one time to a later one, in µs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PadStep {
+    /// What the times count from.
+    pub on: PadOn,
+    /// Each press: the control, its press and its release.
+    pub presses: Vec<(PadControl, TimeUs, TimeUs)>,
+}
+
+/// When a scripted controller's change is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadAt {
+    /// At this time on the clock.
+    Clock(TimeUs),
+    /// At this chart time of the next play's first opening, which the
+    /// input thread resolves when it opens.
+    Chart(TimeUs),
+    /// At this time from the next loading state's start, which the input
+    /// thread resolves when START and SELECT come to mean the loading
+    /// state's (its pad scene's boundary).
+    Loading(TimeUs),
+}
+
+/// One change of the scripted controller: a control's new value, when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadItem {
+    /// When.
+    pub at: PadAt,
+    /// The control.
+    pub control: eval::ControlId,
+    /// Nonzero pressed.
+    pub value: i32,
+    /// Whether a `now` step (or a result's command) sent it, which waits
+    /// until its own changes are fed: only these count as fed
+    /// ([`Pad::fed`]).
+    pub now: bool,
+    /// The selection entry it was queued in ([`Pad::selection`]): still
+    /// waiting for its chart or loading state once selection has been
+    /// entered again, it is dropped (the input thread).
+    pub entry: u64,
+}
+
+/// The scripted controller's device in the input thread's device set.
+pub const PAD_DEVICE: input::DeviceId = input::DeviceId(u64::MAX - 1);
+
+/// The controller a scenario's `pad` steps play (design.md "Shortening
+/// Launch-Based Checks", controller input): the game thread queues its
+/// changes here, and the input thread takes them at its next wake and feeds
+/// each, at its time, to its device set as a controller of the configured
+/// model, through the batches, the menu tap and the adjustment tap a
+/// device's packets reach.
+#[derive(Debug, Default)]
+pub struct Pad {
+    queue: Mutex<PadQueue>,
+    /// The changes of `now` steps and results' commands the input thread
+    /// fed so far.
+    fed: std::sync::atomic::AtomicU64,
+    /// The input thread's wake and the clock, once set.
+    waker: std::sync::OnceLock<(input::Waker, QpcClock)>,
+    /// The entries into selection so far.
+    entries: std::sync::atomic::AtomicU64,
+}
+
+#[derive(Debug, Default)]
+struct PadQueue {
+    /// The configured controller and its roles' controls.
+    binding: Option<PadBinding>,
+    /// Changes for the input thread.
+    outbox: Vec<PadItem>,
+    /// Changes waiting for the next choice, by their time from it.
+    choice: Vec<(eval::ControlId, i32, TimeUs)>,
+    /// The changes `now` steps and results' commands queued so far.
+    queued: u64,
+}
+
+/// The configured controller's model and the controls of its roles.
+#[derive(Clone, Debug)]
+pub struct PadBinding {
+    /// Its model.
+    pub product: input::hid::HidProduct,
+    /// START, SELECT, the keys 1 to 7, the scratch's positive and negative
+    /// directions, each when bound.
+    pub start: Option<u32>,
+    /// SELECT.
+    pub select: Option<u32>,
+    /// The lane keys 1 to 7, by lane.
+    pub keys: [Option<u32>; 7],
+    /// The scratch's positive direction.
+    pub scratch_positive: Option<u32>,
+    /// The scratch's negative direction.
+    pub scratch_negative: Option<u32>,
+}
+
+impl PadBinding {
+    /// The controller `device` configures, when it binds one.
+    #[must_use]
+    pub fn of(device: &game::DeviceSettings) -> Option<Self> {
+        let product = device.controller_device?.into();
+        let c = &device.controller;
+        let mut keys = [None; 7];
+        for k in &c.lanes {
+            if let Some(slot) = usize::from(k.lane)
+                .checked_sub(1)
+                .and_then(|i| keys.get_mut(i))
+            {
+                *slot = Some(k.control);
+            }
+        }
+        Some(Self {
+            product,
+            start: c.start,
+            select: c.select,
+            keys,
+            scratch_positive: c.scratch_positive,
+            scratch_negative: c.scratch_negative,
+        })
+    }
+
+    fn control(&self, c: PadControl) -> Option<u32> {
+        match c {
+            PadControl::Start => self.start,
+            PadControl::Select => self.select,
+            PadControl::Key(n) => self
+                .keys
+                .get(usize::from(n).saturating_sub(1))
+                .copied()
+                .flatten(),
+            PadControl::ScratchPositive => self.scratch_positive,
+            PadControl::ScratchNegative => self.scratch_negative,
+        }
+    }
+}
+
+impl Pad {
+    fn lock(&self) -> MutexGuard<'_, PadQueue> {
+        self.queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Sets the controller `device.toml` configures and the input thread's
+    /// `waker`.
+    pub fn bind(&self, binding: Option<PadBinding>, waker: input::Waker, clock: QpcClock) {
+        self.lock().binding = binding;
+        let _ = self.waker.set((waker, clock));
+    }
+
+    /// The clock's time now; 0 before [`bind`](Self::bind).
+    fn now(&self) -> TimeUs {
+        self.waker.get().map_or(TimeUs(0), |(_, c)| c.now())
+    }
+
+    /// The configured controller's model, when one is configured.
+    pub fn product(&self) -> Option<input::hid::HidProduct> {
+        self.lock().binding.as_ref().map(|b| b.product)
+    }
+
+    /// The changes of `now` steps and results' commands the input thread
+    /// fed so far.
+    pub fn fed(&self) -> u64 {
+        self.fed.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Selection was entered (the game thread): the presses still waiting
+    /// for a chart or a loading state go (design.md "Shortening
+    /// Launch-Based Checks", controller steps).
+    pub fn entered_selection(&self) {
+        self.entries
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.wake();
+    }
+
+    /// The entries into selection so far.
+    pub fn selection(&self) -> u64 {
+        self.entries.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// `n` more changes fed (the input thread).
+    pub fn feed(&self, n: u64) {
+        self.fed.fetch_add(n, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    fn wake(&self) {
+        if let Some((w, _)) = self.waker.get() {
+            w.wake();
+        }
+    }
+
+    /// Queues `step`'s presses now: a step on `now` for the input
+    /// thread at once, which the step then waits for (the count the fed
+    /// changes must reach is returned), one on the chart for the input
+    /// thread to resolve at the next opening, and one on the next choice or
+    /// loading lifetime until that comes.
+    ///
+    /// # Errors
+    ///
+    /// No controller configured, or a role it does not bind.
+    pub fn send(&self, step: &PadStep) -> Result<Option<u64>, String> {
+        let now = self.now();
+        let entry = self.selection();
+        let mut q = self.lock();
+        let Some(binding) = q.binding.clone() else {
+            return Err("device.toml configures no controller for the pad".to_owned());
+        };
+        let mut changes = Vec::with_capacity(step.presses.len() * 2);
+        for &(control, down, up) in &step.presses {
+            let code = binding
+                .control(control)
+                .ok_or_else(|| format!("the controller binds no {control:?}"))?;
+            changes.push((eval::ControlId(code), 1, down));
+            changes.push((eval::ControlId(code), 0, up));
+        }
+        let n = u64::try_from(changes.len()).unwrap_or(u64::MAX);
+        let target = match step.on {
+            PadOn::Now | PadOn::Chart | PadOn::Loading => {
+                let on_now = step.on == PadOn::Now;
+                for (control, value, t) in changes {
+                    let at = match step.on {
+                        PadOn::Chart => PadAt::Chart(t),
+                        PadOn::Loading => PadAt::Loading(t),
+                        PadOn::Now | PadOn::Choice => {
+                            PadAt::Clock(TimeUs(now.0.saturating_add(t.0)))
+                        }
+                    };
+                    q.outbox.push(PadItem {
+                        at,
+                        control,
+                        value,
+                        now: on_now,
+                        entry,
+                    });
+                }
+                // Only a `now` step waits, and only for its own changes:
+                // deferred ones count toward nothing it waits on.
+                on_now.then(|| {
+                    q.queued = q.queued.saturating_add(n);
+                    q.queued
+                })
+            }
+            PadOn::Choice => {
+                q.choice.extend(changes);
+                None
+            }
+        };
+        drop(q);
+        self.wake();
+        Ok(target)
+    }
+
+    /// The changes waiting for a choice, due from now on.
+    pub fn at_choice(&self) {
+        let now = self.now();
+        let mut q = self.lock();
+        let due = std::mem::take(&mut q.choice);
+        Self::release(&mut q, due, now);
+        drop(q);
+        self.wake();
+    }
+
+    fn release(q: &mut PadQueue, due: Vec<(eval::ControlId, i32, TimeUs)>, now: TimeUs) {
+        q.outbox
+            .extend(due.into_iter().map(|(control, value, t)| PadItem {
+                at: PadAt::Clock(TimeUs(now.0.saturating_add(t.0))),
+                control,
+                value,
+                now: false,
+                entry: 0,
+            }));
+    }
+
+    /// A press and release of `control` from now on, for a result's
+    /// leaving command; the count the fed changes must reach.
+    ///
+    /// # Errors
+    ///
+    /// No controller configured, or a role it does not bind.
+    pub fn tap(&self, control: PadControl) -> Result<u64, String> {
+        let step = PadStep {
+            on: PadOn::Now,
+            presses: vec![(control, TimeUs(0), TimeUs(50_000))],
+        };
+        self.send(&step)
+            .map(|t| t.unwrap_or_else(|| self.lock().queued))
+    }
+
+    /// Moves the changes queued for the input thread onto `items`, without
+    /// waiting: nothing when the queue is busy or empty (the input thread).
+    pub fn take_into(&self, items: &mut Vec<PadItem>) {
+        if let Ok(mut q) = self.queue.try_lock()
+            && !q.outbox.is_empty()
+        {
+            items.append(&mut q.outbox);
+        }
+    }
 }
 
 /// What draws a scenario's screen (design.md "Shortening Launch-Based
@@ -806,6 +1235,7 @@ fn parse(text: &str, base: &Path) -> Result<Scenario, String> {
             shots,
             size,
             adapter,
+            pad: Arc::new(Pad::default()),
         },
     })
 }
@@ -1000,12 +1430,20 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                 }
                 steps.push((SelectStep::Enter, o));
                 chart_input = None;
-                Seq::Chosen
+                // A choice the controller brings back to the select
+                // screen: no play follows it.
+                if s.returns == Some(true) {
+                    steps.push((SelectStep::Returns, o));
+                    Seq::Select
+                } else {
+                    Seq::Chosen
+                }
             }
             (Seq::Select, Step::Cursor(s)) => {
-                if s.decision.is_some() {
+                if s.decision.is_some() || s.returns.is_some() {
                     return Err(at(
-                        "a cursor step makes no choice: decision belongs on select".to_owned(),
+                        "a cursor step makes no choice: decision and returns belong on select"
+                            .to_owned(),
                     ));
                 }
                 match (&s.path, &s.search) {
@@ -1069,8 +1507,24 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                     });
                     log_paths.push(key);
                 }
+                // Where a play the controller ends lands: in a retry, or
+                // on its result.
+                let mut retried = false;
+                let mut pad = None;
                 let until = match &p.until {
                     Until::End(EndWord::End) => None,
+                    Until::By(b) => {
+                        let BySpec {
+                            by: ByWord::Pad,
+                            lands,
+                        } = b;
+                        retried = matches!(lands, Lands::Retry);
+                        pad = Some(match lands {
+                            Lands::Result => PadLands::Result,
+                            Lands::Retry => PadLands::Retry,
+                        });
+                        None
+                    }
                     Until::At(a) => {
                         if a.at_ms < 0 {
                             return Err(at("at_ms must be 0 or more".to_owned()));
@@ -1087,12 +1541,12 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                         Some((TimeUs(us), command))
                     }
                 };
-                steps.push((SelectStep::Play(PlayStep { input, until }), o));
+                steps.push((SelectStep::Play(PlayStep { input, until, pad }), o));
                 waiting.clear();
                 // A quit, at chart time 0 or later, ends the play midway on
                 // its result, as a skip does once it is complete.
                 match until {
-                    None | Some((_, UntilCommand::Quit | UntilCommand::Skip)) => {
+                    None | Some((_, UntilCommand::Quit | UntilCommand::Skip)) if !retried => {
                         holds = results
                             .iter()
                             .filter(|(_, h)| *h)
@@ -1101,7 +1555,7 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                         results.clear();
                         Seq::Result
                     }
-                    Some((_, UntilCommand::Retry)) => {
+                    None | Some(_) => {
                         if let Some((c, _)) = results.first() {
                             return Err(format!(
                                 "{c}: no result follows: step {} ends in a retry",
@@ -1125,6 +1579,8 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                     ResultKind::Retry => (SelectStep::Retry, Seq::Replay),
                     ResultKind::Back => (SelectStep::Back, Seq::Select),
                     ResultKind::Stay => (SelectStep::Stay, Seq::Select),
+                    ResultKind::PadBack => (SelectStep::PadLeave(false), Seq::Select),
+                    ResultKind::PadRetry => (SelectStep::PadLeave(true), Seq::Replay),
                 };
                 if next != Seq::Result {
                     holds.clear();
@@ -1228,6 +1684,10 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                 chart_input = None;
                 Seq::Select
             }
+            (Seq::Select, Step::Pad(p)) => {
+                steps.push((SelectStep::Pad(pad_step(p).map_err(at)?), o));
+                Seq::Select
+            }
             (Seq::Select | Seq::Result, Step::Quit(Empty {})) => {
                 steps.push((SelectStep::Close, o));
                 Seq::End
@@ -1255,6 +1715,38 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
         logs,
         captures,
     })
+}
+
+/// A `pad` step checked: at least one press, each of a known control,
+/// released after it is pressed, and pressed at 0 or later except on the
+/// chart, whose READY lies before 0.
+fn pad_step(p: &PadSpec) -> Result<PadStep, String> {
+    let on = p.on.unwrap_or(PadOn::Now);
+    if p.presses.is_empty() {
+        return Err("presses is empty".to_owned());
+    }
+    let ms = |v: i64| {
+        v.checked_mul(1_000)
+            .map(TimeUs)
+            .ok_or_else(|| format!("{v} ms is too large"))
+    };
+    let presses = p
+        .presses
+        .iter()
+        .map(|(name, down, up)| {
+            let control = PadControl::named(name).ok_or_else(|| {
+                format!("{name} is not start, select, key1 to key7, scratch+ or scratch-")
+            })?;
+            if *down < 0 && on != PadOn::Chart {
+                return Err(format!("{name}: a press before 0 needs on = \"chart\""));
+            }
+            if up <= down {
+                return Err(format!("{name}: its release must come after its press"));
+            }
+            Ok((control, ms(*down)?, ms(*up)?))
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(PadStep { on, presses })
 }
 
 /// A compiled log: read from its path, or made for the chart.
@@ -2910,7 +3402,8 @@ fn sidecar(
         "{{\"axis\":\"{}\",\"target_us\":{},\"frame\":{frame},\"phase\":\"{}\",\
          \"chart_us\":{},\"ready_us\":{},\"ready_origin_us\":{},\"play_at_us\":{},\
          \"closing_us\":{},\"closing_start_us\":{},\"loading_us\":{},\"loading_origin_us\":{},\"settled\":{},\"screen_us\":{},\"completed_us\":{},\
-         \"generation\":{},\"view_generation\":{},\"finalized_us\":{},\"events\":{},\"chart_lag\":[{chart_lag}],{screen},{decision}{transition}}}\n",
+         \"generation\":{},\"view_generation\":{},\"finalized_us\":{},\"events\":{},\"chart_lag\":[{chart_lag}],{screen},{decision},\
+         \"values\":{}{transition}}}\n",
         axis.name(),
         axis.target(),
         phase(drawn),
@@ -2933,6 +3426,96 @@ fn sidecar(
         opt(view.and_then(|v| i64::try_from(v.generation).ok())),
         opt(view.and_then(|v| v.finalized).map(|t| t.0)),
         opt(view.and_then(|v| i64::try_from(v.events).ok())),
+        values_json(drawn),
+    )
+}
+
+/// The chosen chart's lane option and failure handling, from its parts
+/// (`AppRig::configure`): bit 8 set once given, bits 0 to 7 the lane
+/// option, bit 9 `play-to-end`.
+static ATTEMPT_FACTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The chart chosen plays with lane option `lane_option` (0 OFF to 4
+/// S-RANDOM) and, when `play_to_end`, plays on past a failure.
+pub fn set_attempt_facts(lane_option: u8, play_to_end: bool) {
+    let v = 0x100 | u64::from(lane_option) | (u64::from(play_to_end) << 9);
+    ATTEMPT_FACTS.store(v, std::sync::atomic::Ordering::Release);
+}
+
+/// The facts [`set_attempt_facts`] gave last: the lane option and
+/// `on_failure`'s name.
+fn attempt_facts() -> Option<(u8, &'static str)> {
+    let v = ATTEMPT_FACTS.load(std::sync::atomic::Ordering::Acquire);
+    (v & 0x100 != 0).then(|| {
+        let lane = u8::try_from(v & 0xff).unwrap_or(0);
+        (
+            lane,
+            if v & 0x200 != 0 {
+                "play-to-end"
+            } else {
+                "close"
+            },
+        )
+    })
+}
+
+/// A capture's `values` (design.md "Shortening Launch-Based Checks"):
+/// what a loading or play frame's screen evaluated, `null` for any other
+/// frame.
+fn values_json(drawn: &Drawn<'_>) -> String {
+    let Some(v) = drawn.values else {
+        return drawn
+            .selection_values
+            .map_or_else(|| "null".to_owned(), |s| selection_values_json(&s));
+    };
+    let opt = |x: Option<i64>| x.map_or_else(|| "null".to_owned(), |x| x.to_string());
+    let r = &v.readouts;
+    // As the skin's `duration.ms` and `duration.green`: whole ms half up,
+    // three fifths of them.
+    let ms = r.duration.and_then(|d| {
+        let q = d.numerator.checked_div(d.denominator)?;
+        let rem = d.numerator.checked_rem(d.denominator)?;
+        let half = d.denominator / 2 + d.denominator % 2;
+        i64::try_from(if rem >= half { q + 1 } else { q }).ok()
+    });
+    let facts = attempt_facts();
+    let lane = v.lane_option.or(facts.map(|(l, _)| l));
+    let c = &r.covers;
+    format!(
+        "{{\"state\":\"{}\",\"ready_generation\":{},\"gauge\":{{\"kind\":{},\"value\":{},\"valid\":{}}},\
+         \"bpm\":{{\"current_x100\":{}}},\"hispeed\":{{\"x100\":{}}},\
+         \"duration\":{{\"ms\":{},\"green\":{}}},\
+         \"cover\":{{\"permille\":{},\"enabled\":{},\"adjusting\":{}}},\
+         \"lane_option\":{},\"on_failure\":{}}}",
+        phase(drawn),
+        opt(v.ready_generation.map(i64::from)),
+        v.gauge_look
+            .map_or_else(|| "null".to_owned(), |l| json_string(&format!("{l:?}"))),
+        opt(v.gauge_value),
+        v.gauge_look.is_some(),
+        opt(r.bpm_current_x100.map(i64::from)),
+        opt(r.hispeed_x100.map(i64::from)),
+        opt(ms),
+        opt(ms.map(|m| m * 3 / 5)),
+        c.cover,
+        c.cover_enabled,
+        c.adjusting,
+        opt(lane.map(i64::from)),
+        facts.map_or_else(|| "null".to_owned(), |(_, f)| json_string(f)),
+    )
+}
+
+/// A selection frame's `values`: the settings the select screen gave its
+/// skin, the gauge by its look (the number a skin reads for it is the
+/// skin's own projection, which its drawing shows).
+fn selection_values_json(s: &crate::measure::SelectionValues) -> String {
+    format!(
+        "{{\"state\":\"selection\",\"settings\":{{\"gauge\":{{\"kind\":{}}},\
+         \"gauge_shift\":{},\"lane_option\":{}}}}}",
+        s.gauge
+            .map_or_else(|| "null".to_owned(), |l| json_string(&format!("{l:?}"))),
+        u8::from(s.play_to_end),
+        s.lane_option,
     )
 }
 
@@ -3112,6 +3695,9 @@ pub struct State {
     /// The current play's `until` command once sent, with the play time
     /// it was sent at, until its end is checked against it.
     pub sent: Option<(UntilCommand, TimeUs)>,
+    /// The current play's `until = { by = "pad", … }`, until its end is
+    /// checked against it.
+    pub pad_lands: Option<PadLands>,
     /// The practice page as last shown.
     pub practice: Option<game::PracticeScreen>,
     /// Whether the page was shown since a step last pressed a key on it:
@@ -3126,6 +3712,8 @@ pub struct State {
     pub result_id: Option<ResultId>,
     /// The results begun so far: the next one's number less one.
     pub result_seq: u64,
+    /// The controller its `pad` steps play.
+    pub pad: Arc<Pad>,
 }
 
 /// Runs the scenario of `args`: song selection, headless, on its steps.
@@ -3253,8 +3841,8 @@ pub(crate) mod tests {
     use bms_model::TimeUs;
 
     use super::{
-        CaptureState, Captures, InputRef, Origin, PlayStep, SelectStep, StepKind, UntilCommand,
-        find, parse, write_new,
+        CaptureState, Captures, InputRef, Origin, PadControl, PadLands, PadOn, PadStep, PlayStep,
+        SelectStep, StepKind, UntilCommand, find, parse, write_new,
     };
 
     /// A scenario's song selection is headless with its session, and has
@@ -3263,7 +3851,7 @@ pub(crate) mod tests {
     fn a_scenario_selects_headless_without_a_dev_window() {
         let dir = tempfile::tempdir().unwrap();
         let scenario = parse(
-            "version = 8\n[library]\nroots = [\".\"]\n[[step]]\nquit = {}\n",
+            "version = 9\n[library]\nroots = [\".\"]\n[[step]]\nquit = {}\n",
             dir.path(),
         )
         .unwrap();
@@ -3466,7 +4054,7 @@ pub(crate) mod tests {
 
     /// The file of `steps` (TOML `[[step]]` bodies, one per entry).
     fn file(output: Option<&str>, steps: &[&str]) -> String {
-        let mut text = "version = 8\n".to_owned();
+        let mut text = "version = 9\n".to_owned();
         if let Some(o) = output {
             writeln!(text, "output = \"{o}\"").unwrap();
         }
@@ -3523,6 +4111,7 @@ pub(crate) mod tests {
             SelectStep::Play(PlayStep {
                 input: InputRef::Auto,
                 until,
+                pad: None,
             })
         };
         let expected = [
@@ -3556,6 +4145,106 @@ pub(crate) mod tests {
         assert!(dir.path().join("out").is_dir());
     }
 
+    /// Version 9's controller steps compile: a `pad` step with its presses
+    /// in µs, a choice that returns to the select screen, a play the
+    /// controller ends in a retry or on its result, and the controller's
+    /// leaving commands on a result; each malformed one is refused naming
+    /// its step.
+    #[test]
+    fn controller_steps_compile() {
+        let dir = folder();
+        let select = "select = { path = \"library/a/a.bms\" }";
+        let s = parse(
+            &file(
+                None,
+                &[
+                    "pad = { presses = [[\"start\", 0, 600], [\"key3\", 100, 150]] }",
+                    "pad = { on = \"chart\", presses = [[\"select\", -800, -700]] }",
+                    "select = { path = \"library/a/a.bms\", returns = true }",
+                    select,
+                    "play = { input = \"auto\", until = { by = \"pad\", lands = \"retry\" } }",
+                    "play = { input = \"auto\", until = { by = \"pad\", lands = \"result\" } }",
+                    "result = \"pad-retry\"",
+                    "play = { input = \"auto\", until = \"end\" }",
+                    "result = \"pad-back\"",
+                    "quit = {}",
+                ],
+            ),
+            dir.path(),
+        )
+        .unwrap();
+        let mut script = s.script;
+        let mut got = Vec::new();
+        while let Some(step) = script.front().cloned() {
+            got.push(step);
+            script.done();
+        }
+        let ms = |v: i64| TimeUs(v * 1_000);
+        assert_eq!(
+            got[0],
+            SelectStep::Pad(PadStep {
+                on: PadOn::Now,
+                presses: vec![
+                    (PadControl::Start, ms(0), ms(600)),
+                    (PadControl::Key(3), ms(100), ms(150)),
+                ],
+            })
+        );
+        assert_eq!(
+            got[1],
+            SelectStep::Pad(PadStep {
+                on: PadOn::Chart,
+                presses: vec![(PadControl::Select, ms(-800), ms(-700))],
+            })
+        );
+        assert_eq!(got[3..5], [SelectStep::Enter, SelectStep::Returns]);
+        let play = |pad| {
+            SelectStep::Play(PlayStep {
+                input: InputRef::Auto,
+                until: None,
+                pad: Some(pad),
+            })
+        };
+        assert_eq!(got[7..9], [play(PadLands::Retry), play(PadLands::Result)]);
+        assert_eq!(got[9], SelectStep::PadLeave(true));
+        assert_eq!(got[11], SelectStep::PadLeave(false));
+        for (steps, why) in [
+            (
+                vec!["pad = { presses = [[\"start\", -1, 600]] }"],
+                "needs on = \"chart\"",
+            ),
+            (
+                vec!["pad = { presses = [[\"key8\", 0, 600]] }"],
+                "key8 is not start",
+            ),
+            (
+                vec!["pad = { presses = [[\"start\", 600, 600]] }"],
+                "its release must come after its press",
+            ),
+            (vec!["pad = { presses = [] }"], "presses is empty"),
+            (
+                vec![select, "pad = { presses = [[\"start\", 0, 1]] }"],
+                "pad cannot follow",
+            ),
+            (
+                vec![
+                    select,
+                    "play = { input = \"auto\", until = { by = \"pad\", lands = \"retry\" } }",
+                ],
+                "quit cannot follow step 2 (play)",
+            ),
+            (
+                vec!["cursor = { path = \"library/a/a.bms\", returns = true }"],
+                "a cursor step makes no choice",
+            ),
+        ] {
+            let mut steps = steps;
+            steps.push("quit = {}");
+            let e = refused(dir.path(), None, &steps);
+            assert!(e.contains(why), "{steps:?}: {e}");
+        }
+    }
+
     /// A timed quit lands on the play's result whichever its word: `quit`,
     /// before completion, ends the play midway; `skip`, once it is
     /// complete, skips its tail. A `result` step then takes the result and
@@ -3585,6 +4274,7 @@ pub(crate) mod tests {
         assert!(got.contains(&SelectStep::Play(PlayStep {
             input: InputRef::Auto,
             until: Some((TimeUs(5_000_000), UntilCommand::Skip)),
+            pad: None,
         })));
         assert!(got.contains(&SelectStep::Back));
         assert_eq!(
@@ -3959,7 +4649,7 @@ pub(crate) mod tests {
     #[test]
     fn bounds_are_checked() {
         let dir = folder();
-        let mut text = "version = 8\nstep = [".to_owned();
+        let mut text = "version = 9\nstep = [".to_owned();
         for _ in 0..=u16::MAX {
             text.push_str("{quit={}},");
         }
@@ -4007,7 +4697,7 @@ pub(crate) mod tests {
     fn an_oversized_file_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("big.toml");
-        let mut text = "version = 8\n".to_owned();
+        let mut text = "version = 9\n".to_owned();
         text.push_str(&"#".repeat(super::MAX_FILE));
         fs::write(&path, text).unwrap();
         let e = format!("{:#}", super::load(&path).unwrap_err());
@@ -4027,16 +4717,21 @@ pub(crate) mod tests {
             let e = refused(dir.path(), None, &[step]);
             assert!(e.contains(&format!("line {line}")), "{step}: {e}");
         }
-        let e = parse("version = 8\nfast = true\n", dir.path()).unwrap_err();
+        let e = parse("version = 9\nfast = true\n", dir.path()).unwrap_err();
         assert!(e.contains("fast"), "{e}");
         // Another version, the previous one too, is refused.
         assert_eq!(
             parse("version = 1\nfast = true\n", dir.path()).unwrap_err(),
-            "version 1 is not supported; this build reads version 8"
+            "version 1 is not supported; this build reads version 9"
+        );
+        let v8 = "version = 8\n[library]\nroots = [\".\"]\n[[step]]\nquit = {}\n";
+        assert_eq!(
+            parse(v8, dir.path()).unwrap_err(),
+            "version 8 is not supported; this build reads version 9"
         );
         assert_eq!(
             parse("[library]\n", dir.path()).unwrap_err(),
-            "no version; this build reads version 8"
+            "no version; this build reads version 9"
         );
     }
 
@@ -4047,7 +4742,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let adapter = |line: &str| {
             let text =
-                format!("version = 8\n{line}[library]\nroots = [\".\"]\n[[step]]\nquit = {{}}\n");
+                format!("version = 9\n{line}[library]\nroots = [\".\"]\n[[step]]\nquit = {{}}\n");
             parse(&text, dir.path()).map(|p| p.session.adapter)
         };
         assert_eq!(adapter(""), Ok(super::Adapter::Warp));
@@ -4137,7 +4832,7 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("a.bms"), "").unwrap();
             let text = format!(
-                "version = 8\noutput = \"out\"\n[library]\nroots = [\".\"]\n[[step]]\ncapture = {{ {body}file = \"a.png\" }}\n[[step]]\nselect = {{ path = \"a.bms\" }}\n[[step]]\nplay = {{ input = \"auto\", until = \"end\" }}\n[[step]]\nresult = \"back\"\n[[step]]\nquit = {{}}\n"
+                "version = 9\noutput = \"out\"\n[library]\nroots = [\".\"]\n[[step]]\ncapture = {{ {body}file = \"a.png\" }}\n[[step]]\nselect = {{ path = \"a.bms\" }}\n[[step]]\nplay = {{ input = \"auto\", until = \"end\" }}\n[[step]]\nresult = \"back\"\n[[step]]\nquit = {{}}\n"
             );
             parse(&text, dir.path()).map(|p| p.session.captures.0.lock().unwrap()[0].axis)
         };
@@ -4190,7 +4885,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sized = |size: &str| {
             let text = format!(
-                "version = 8\nsize = {size}\n[library]\nroots = [\".\"]\n[[step]]\nquit = {{}}\n"
+                "version = 9\nsize = {size}\n[library]\nroots = [\".\"]\n[[step]]\nquit = {{}}\n"
             );
             parse(&text, dir.path()).map(|p| p.session.size)
         };
@@ -4888,7 +5583,7 @@ pub(crate) mod tests {
             dir.path(),
         )
         .expect_err("a cursor step makes no choice");
-        assert!(e.contains("decision belongs on select"), "{e}");
+        assert!(e.contains("decision and returns belong on select"), "{e}");
     }
 
     /// A `practice` step picks its chart as `select` does, presses P, sets
@@ -5206,6 +5901,8 @@ pub(crate) mod tests {
             stage: crate::measure::Stage::plain(crate::measure::State::Play),
             hold: None,
             generation: Some(generation),
+            values: None,
+            selection_values: None,
             timing: render::FrameTiming {
                 cpu: std::time::Duration::ZERO,
                 sprites: 0,

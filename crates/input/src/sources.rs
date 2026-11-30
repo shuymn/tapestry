@@ -552,6 +552,14 @@ impl SourceSet {
         self.presentation_offset = offset;
     }
 
+    /// What [`set_presentation_offset`](Self::set_presentation_offset)
+    /// set: the presentation clock's time of the batch clock's 0.
+    #[must_use]
+    #[cfg(feature = "dev-tools")]
+    pub const fn presentation_offset(&self) -> TimeUs {
+        self.presentation_offset
+    }
+
     /// The batch clock's time `at` on the presentation clock.
     #[must_use]
     pub const fn presentation_time(&self, at: TimeUs) -> TimeUs {

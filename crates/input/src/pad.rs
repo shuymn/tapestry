@@ -185,6 +185,18 @@ impl PadScene {
         true
     }
 
+    /// The meaning now and the boundary its generation was entered at,
+    /// `None` when it was entered without one.
+    #[must_use]
+    #[cfg(feature = "dev-tools")]
+    pub fn read_since(&self) -> (PadMeaning, Option<TimeUs>) {
+        let (w, since) = self.read_word();
+        (
+            PadMeaning::of(w & 7),
+            (since.0 != i64::MIN).then_some(since),
+        )
+    }
+
     /// The word and the boundary of its generation, read together: the
     /// boundary is written before the word, so a word read twice around it
     /// has its own boundary or a later one, which only treats more input

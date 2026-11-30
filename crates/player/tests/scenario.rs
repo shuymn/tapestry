@@ -320,7 +320,7 @@ impl Fixture {
 
 /// The scenario of `steps`, over `library`, with `out` as its output.
 fn scenario(steps: &[&str]) -> String {
-    let mut text = "version = 8\noutput = \"out\"\n[library]\nroots = [\"library\"]\n".to_owned();
+    let mut text = "version = 9\noutput = \"out\"\n[library]\nroots = [\"library\"]\n".to_owned();
     for s in steps {
         text.push_str("[[step]]\n");
         text.push_str(s);
@@ -805,27 +805,27 @@ fn a_stalled_capture_exits_one_within_the_bound() {
 #[test]
 fn other_scenario_version_is_refused() {
     let fx = Fixture::new();
-    let (out, _, stderr) = fx.run("version = 9\nwhat_v9_adds = true\n");
+    let (out, _, stderr) = fx.run("version = 10\nwhat_v10_adds = true\n");
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("version 9 is not supported; this build reads version 8"),
+        stderr.contains("version 10 is not supported; this build reads version 9"),
         "{stderr}"
     );
-    assert!(!stderr.contains("what_v9_adds"), "{stderr}");
+    assert!(!stderr.contains("what_v10_adds"), "{stderr}");
     assert!(!fx.data().join("library.db").exists());
     // The previous version too: its files are refused, never read.
-    let old = scenario(&["quit = {}"]).replacen("version = 8", "version = 7", 1);
+    let old = scenario(&["quit = {}"]).replacen("version = 9", "version = 8", 1);
     let (out, _, stderr) = fx.run(&old);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("version 7 is not supported; this build reads version 8"),
+        stderr.contains("version 8 is not supported; this build reads version 9"),
         "{stderr}"
     );
     assert!(!fx.data().join("library.db").exists());
     let (out, _, stderr) = fx.run("[library]\nroots = [\"library\"]\n");
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("no version; this build reads version 8"),
+        stderr.contains("no version; this build reads version 9"),
         "{stderr}"
     );
     assert!(!fx.data().join("library.db").exists());
@@ -6255,3 +6255,5 @@ fn render_app_zero_with_video_bga() {
 mod chroma;
 #[path = "scenario/faults.rs"]
 mod faults;
+#[path = "scenario/matrix.rs"]
+mod matrix;

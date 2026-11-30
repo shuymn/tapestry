@@ -1474,6 +1474,7 @@ impl Selection {
         wakes: u64,
         drawn: u64,
         captures: Option<&crate::dev::scenario::Captures>,
+        pad: Option<&crate::dev::scenario::Pad>,
     ) -> bool {
         let listed = |screen: &SelectScreen, name: &str| {
             screen
@@ -1620,7 +1621,70 @@ impl Selection {
                         return false;
                     }
                 }
-                Some(SelectStep::Enter) => typed.push(MenuInput::Key(MenuKey::Enter)),
+                // Under a panel the list takes no Enter: the choice waits
+                // until the controller's START and SELECT are released.
+                Some(SelectStep::Enter) => {
+                    if self.feed.panel().is_some() && !self.screen.searching() {
+                        if script.expired() {
+                            script.fail("an option panel stayed open".to_owned());
+                            controls.close();
+                        }
+                        return false;
+                    }
+                    script.choices.1 = script.choices.0;
+                    typed.push(MenuInput::Key(MenuKey::Enter));
+                }
+                // On `now`: sent, then done once fed and seen fed by a look,
+                // whose drain took what they sent.
+                Some(SelectStep::Pad(step)) => {
+                    let Some(pad) = pad else {
+                        script.fail("a pad step outside a scenario".to_owned());
+                        controls.close();
+                        return false;
+                    };
+                    match script.pad_wait {
+                        None => match pad.send(&step) {
+                            Ok(Some(target)) => {
+                                script.pad_wait = Some((target, false));
+                                return false;
+                            }
+                            Ok(None) => {}
+                            Err(why) => {
+                                script.fail(why);
+                                controls.close();
+                                return false;
+                            }
+                        },
+                        Some((target, seen)) => {
+                            if pad.fed() < target {
+                                if script.watchdog_expired() {
+                                    script.fail("the controller's presses were not fed".to_owned());
+                                    controls.close();
+                                }
+                                return false;
+                            }
+                            if !seen {
+                                script.pad_wait = Some((target, true));
+                                return false;
+                            }
+                        }
+                    }
+                }
+                // Back on the select screen after the choice before it.
+                Some(SelectStep::Returns) => {
+                    if script.choices.0 <= script.choices.1 {
+                        if script.expired() {
+                            script.fail("no choice was made".to_owned());
+                            controls.close();
+                        }
+                        return false;
+                    }
+                }
+                Some(SelectStep::PadLeave(_)) => {
+                    script.fail("a result command on the select screen".to_owned());
+                    controls.close();
+                    return false;
+                }
                 // The rig answers it, with the render thread's label book
                 // ([`SelectionState::decision_ready_step`]).
                 Some(SelectStep::DecisionReady) => return false,
@@ -1781,10 +1845,11 @@ impl Selection {
         &mut self,
         controls: &Controls,
         captures: Option<&crate::dev::scenario::Captures>,
+        pad: Option<&crate::dev::scenario::Pad>,
         at: ResultAt,
     ) {
         if let Some(script) = &mut self.script {
-            script_result(script, controls, &self.menu, captures, at);
+            script_result(script, controls, &self.menu, captures, pad, at);
         }
     }
 
@@ -1864,6 +1929,7 @@ pub fn script_result(
     controls: &Controls,
     menu: &MenuQueue,
     captures: Option<&crate::dev::scenario::Captures>,
+    pad: Option<&crate::dev::scenario::Pad>,
     at: ResultAt,
 ) {
     // A step left this result: the steps after it are the next screen's.
@@ -1978,6 +2044,37 @@ pub fn script_result(
                     SelectStep::Retry => controls.command(game::Command::Retry),
                     _ => controls.close(),
                 }
+                return;
+            }
+            // The controller's key 5 or key 1, through the input thread's
+            // menu tap as a device's press: sent as `retry` and `back` are.
+            Some(SelectStep::PadLeave(retry)) => {
+                if !may_act(script, captures, at, controls, true)
+                    || !takes_input(script, at, controls)
+                {
+                    return;
+                }
+                let key = if retry {
+                    crate::dev::scenario::PadControl::Key(5)
+                } else {
+                    crate::dev::scenario::PadControl::Key(1)
+                };
+                match pad.map(|p| p.tap(key)) {
+                    Some(Ok(_)) => {}
+                    Some(Err(why)) => {
+                        script.fail(why);
+                        controls.close();
+                        return;
+                    }
+                    None => {
+                        script.fail("a pad command outside a scenario".to_owned());
+                        controls.close();
+                        return;
+                    }
+                }
+                script.leave_sent = Some((Instant::now(), script.origin()));
+                script.done();
+                script.left_result = true;
                 return;
             }
             // The result is left on its own, by its scene time; the select
@@ -3245,6 +3342,7 @@ impl PlayerRig<'_> {
                 self.input.wakes(),
                 self.render.selection_drawn(),
                 self.scenario.as_ref().map(|s| &s.captures),
+                self.scenario.as_ref().map(|s| &*s.pad),
             )
         {
             chosen = sel.drain_owned(
@@ -3278,6 +3376,11 @@ impl PlayerRig<'_> {
             #[cfg(feature = "dev-tools")]
             if let Some(script) = &mut sel.script {
                 script.chose();
+            }
+            // The controller's presses timed from the choice.
+            #[cfg(feature = "dev-tools")]
+            if let Some(sc) = &self.scenario {
+                sc.pad.at_choice();
             }
             // A choice to play claims the result skin's preload before
             // its pause (design.md "State Model", the decision screen).
@@ -3501,13 +3604,21 @@ impl PlayerRig<'_> {
         };
         let Some(sel) = &mut self.selection else {
             if let Some(script) = &mut self.result_script {
-                script_result(script, self.controls, &self.result_input.menu, None, at);
+                script_result(
+                    script,
+                    self.controls,
+                    &self.result_input.menu,
+                    None,
+                    None,
+                    at,
+                );
             }
             return;
         };
         sel.script_result(
             self.controls,
             self.scenario.as_ref().map(|s| &s.captures),
+            self.scenario.as_ref().map(|s| &*s.pad),
             at,
         );
     }
@@ -3634,12 +3745,14 @@ impl PlayerRig<'_> {
             Some(&SelectStep::Play(p)) => {
                 script.done();
                 sc.until = p.until;
+                sc.pad_lands = p.pad;
                 sc.captures.bind(self.generation);
             }
             // A practice's round, counted; the one after the last is left
             // before it opens ([`Self::scenario_pending`]).
             Some(&SelectStep::Rounds(_)) => {
                 sc.until = None;
+                sc.pad_lands = None;
                 sc.captures.bind(self.generation);
                 sc.rounds = sc.rounds.saturating_add(1);
             }
@@ -3703,6 +3816,14 @@ impl PlayerRig<'_> {
         ) else {
             return;
         };
+        // A play the controller ends lands where its step says.
+        if let Some(lands) = sc.pad_lands.take()
+            && let (Some(why), Some(o)) = (lands.missed(report), script.last_done())
+        {
+            script.fail_at(o, why);
+            self.controls.close();
+            return;
+        }
         let Some((sent, at)) = sc.sent.take() else {
             return;
         };
@@ -4348,6 +4469,17 @@ impl AppRig for PlayerRig<'_> {
             return;
         };
         parts.seeds = Box::new(game::FixedSeeds::new(1));
+        // What its captures' `values` name of the chart's attempts.
+        let id = parts.transform.id();
+        let lane = game::LaneOptionSetting::ALL
+            .iter()
+            .position(|o| o.option().transform_id() == id)
+            .and_then(|i| u8::try_from(i).ok())
+            .unwrap_or(0);
+        crate::dev::scenario::set_attempt_facts(
+            lane,
+            parts.policy.on_survival_failure() == game::FailureAction::PlayToEnd,
+        );
         let script = self.selection.as_ref().and_then(|s| s.script.as_ref());
         // A chart's input comes from its `play` step, or from its
         // `practice` step's page keys, P pressed or about to be.
@@ -4933,6 +5065,12 @@ impl AppRig for PlayerRig<'_> {
         // Another scene: held adjustment controls act no more until
         // pressed afresh.
         self.enter_scene();
+        // The controller's presses still waiting for a chart or a loading
+        // state go: their choice ended (dev-tools).
+        #[cfg(feature = "dev-tools")]
+        if let Some(sc) = &self.scenario {
+            sc.pad.entered_selection();
+        }
         // A load left before its play (cancelled while decoding or
         // measuring, refused, or Back) leaves no attempt pending: the
         // switches a skin turns from here reach the next attachment.
@@ -7665,12 +7803,14 @@ pub(crate) mod tests {
             pending: None,
             until: None,
             sent: None,
+            pad_lands: None,
             practice,
             shown: true,
             rounds: 0,
             nearest: None,
             result_id: None,
             result_seq: 0,
+            pad: std::sync::Arc::default(),
         }
     }
 
@@ -7699,7 +7839,13 @@ pub(crate) mod tests {
             index: 1,
             kind: StepKind::Play,
         };
-        let play = |input| SelectStep::Play(PlayStep { input, until: None });
+        let play = |input| {
+            SelectStep::Play(PlayStep {
+                input,
+                until: None,
+                pad: None,
+            })
+        };
         sel.script = Some(crate::dev::SelectScript::compiled(vec![
             (play(InputRef::Log(0)), o),
             (play(InputRef::Auto), o),
@@ -8660,7 +8806,7 @@ pub(crate) mod tests {
                 begun.elapsed() < Duration::from_secs(600),
                 "the steps never ended"
             );
-            if sel.script(&controls, 0, 0, None) {
+            if sel.script(&controls, 0, 0, None, None) {
                 // Each batch typed is at most half the queue's keys.
                 let mut batch = Vec::new();
                 while let Some(input) = sel.menu.pop() {
@@ -8784,10 +8930,10 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut sel, gate) = gated(dir.path(), "pick=c.bms");
         let controls = crate::controls::Controls::new(input::QpcClock::start());
-        assert!(!sel.script(&controls, 0, 0, None));
+        assert!(!sel.script(&controls, 0, 0, None, None));
         // The step's timeout passes while the pass runs, listing nothing.
         sel.script.as_mut().unwrap().age(crate::dev::STEP_TIMEOUT);
-        assert!(!sel.script(&controls, 0, 0, None));
+        assert!(!sel.script(&controls, 0, 0, None, None));
         assert_eq!(sel.script.as_ref().unwrap().failure(), None);
         // The pass goes on and lists the chart: the step picks it.
         open_gate(&gate);
@@ -8800,7 +8946,7 @@ pub(crate) mod tests {
             if sel.shelf.poll(Instant::now()) {
                 sel.refresh();
             }
-            if sel.script(&controls, 0, 0, None) {
+            if sel.script(&controls, 0, 0, None, None) {
                 assert!(sel.drain(&mut Pad::default()).is_none());
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -8819,13 +8965,13 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut sel, gate) = gated(dir.path(), "drawn,close");
         let controls = crate::controls::Controls::new(input::QpcClock::start());
-        assert!(!sel.script(&controls, 0, 5, None));
-        assert!(!sel.script(&controls, 0, 5, None));
+        assert!(!sel.script(&controls, 0, 5, None, None));
+        assert!(!sel.script(&controls, 0, 5, None, None));
         assert_eq!(
             sel.script.as_ref().unwrap().front(),
             Some(&crate::dev::SelectStep::Drawn)
         );
-        assert!(!sel.script(&controls, 0, 6, None));
+        assert!(!sel.script(&controls, 0, 6, None, None));
         assert_eq!(sel.script.as_ref().unwrap().front(), None);
         assert_eq!(sel.script.as_ref().unwrap().failure(), None);
 
@@ -8833,9 +8979,9 @@ pub(crate) mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let (mut sel, gate) = gated(dir.path(), "drawn,close");
-        assert!(!sel.script(&controls, 0, 5, None));
+        assert!(!sel.script(&controls, 0, 5, None, None));
         sel.script.as_mut().unwrap().age(crate::dev::STEP_TIMEOUT);
-        assert!(!sel.script(&controls, 0, 5, None));
+        assert!(!sel.script(&controls, 0, 5, None, None));
         assert_eq!(
             sel.script.as_ref().unwrap().failure(),
             Some("the select screen was not drawn")
@@ -8851,9 +8997,9 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut sel, gate) = gated(dir.path(), "pick=c.bms");
         let controls = crate::controls::Controls::new(input::QpcClock::start());
-        assert!(!sel.script(&controls, 0, 0, None));
+        assert!(!sel.script(&controls, 0, 0, None, None));
         sel.script.as_mut().unwrap().age(crate::dev::STEP_WATCHDOG);
-        assert!(!sel.script(&controls, 0, 0, None));
+        assert!(!sel.script(&controls, 0, 0, None, None));
         let failure = sel.script.as_ref().unwrap().failure().unwrap().to_owned();
         assert!(failure.contains("scan passes included"), "{failure}");
         open_gate(&gate);
@@ -8878,10 +9024,10 @@ pub(crate) mod tests {
         }
         sel.script = Some(crate::dev::SelectScript::parse("pick=z.bms").unwrap());
         let controls = crate::controls::Controls::new(input::QpcClock::start());
-        assert!(!sel.script(&controls, 0, 0, None));
+        assert!(!sel.script(&controls, 0, 0, None, None));
         assert_eq!(sel.script.as_ref().unwrap().failure(), None);
         sel.script.as_mut().unwrap().age(crate::dev::STEP_TIMEOUT);
-        assert!(!sel.script(&controls, 0, 0, None));
+        assert!(!sel.script(&controls, 0, 0, None, None));
         let failure = sel.script.as_ref().unwrap().failure().unwrap().to_owned();
         assert!(failure.contains("waited 20 s"), "{failure}");
     }
@@ -8916,12 +9062,12 @@ pub(crate) mod tests {
                 o,
             )]));
             sel.script.as_mut().unwrap().age(STEP_TIMEOUT);
-            assert!(!sel.script(&controls, 0, 0, None));
+            assert!(!sel.script(&controls, 0, 0, None, None));
             let script = sel.script.as_mut().unwrap();
             assert_eq!(script.failure(), None);
             assert!(script.front().is_some());
             script.age(STEP_WATCHDOG);
-            assert!(!sel.script(&controls, 0, 0, None));
+            assert!(!sel.script(&controls, 0, 0, None, None));
             let failure = sel.script.as_ref().unwrap().failure().unwrap();
             assert!(failure.contains(what), "{failure}");
         }
@@ -8948,10 +9094,10 @@ pub(crate) mod tests {
             o,
         )]));
         sel.script.as_mut().unwrap().age(STEP_TIMEOUT);
-        assert!(!sel.script(&controls, 0, 0, None));
+        assert!(!sel.script(&controls, 0, 0, None, None));
         assert!(sel.script.as_ref().unwrap().front().is_some());
         std::fs::write(&go, "").unwrap();
-        sel.script(&controls, 0, 0, None);
+        sel.script(&controls, 0, 0, None, None);
         let script = sel.script.as_ref().unwrap();
         assert_eq!((script.front(), script.failure()), (None, None));
         sel.script = Some(SelectScript::compiled(vec![(
@@ -8959,7 +9105,7 @@ pub(crate) mod tests {
             o,
         )]));
         sel.script.as_mut().unwrap().age(STEP_WATCHDOG);
-        assert!(!sel.script(&controls, 0, 0, None));
+        assert!(!sel.script(&controls, 0, 0, None, None));
         let failure = sel.script.as_ref().unwrap().failure().unwrap();
         assert!(failure.contains("never appeared"), "{failure}");
     }
@@ -10574,12 +10720,14 @@ pub(crate) mod tests {
             pending: None,
             until: None,
             sent: None,
+            pad_lands: None,
             practice: None,
             shown: false,
             rounds: 0,
             nearest: None,
             result_id: None,
             result_seq: 0,
+            pad: std::sync::Arc::default(),
         }
     }
 
@@ -10657,10 +10805,10 @@ pub(crate) mod tests {
         ]));
         let controls = crate::controls::Controls::new(input::QpcClock::start());
         // Not armed yet: the look arms it after its publication.
-        assert!(!sel.script(&controls, 0, 0, Some(&captures)));
+        assert!(!sel.script(&controls, 0, 0, Some(&captures), None));
         captures.arm_select(0, 1, 1);
-        assert!(!sel.script(&controls, 0, 0, Some(&captures)));
-        assert!(!sel.script(&controls, 0, 0, Some(&captures)));
+        assert!(!sel.script(&controls, 0, 0, Some(&captures), None));
+        assert!(!sel.script(&controls, 0, 0, Some(&captures), None));
         assert_eq!(
             sel.script.as_ref().unwrap().front(),
             Some(&crate::dev::SelectStep::Capture(0))
@@ -10670,7 +10818,7 @@ pub(crate) mod tests {
             "a step ran while the capture held"
         );
         captures.set_state(0, CaptureState::Succeeded);
-        assert!(sel.script(&controls, 0, 0, Some(&captures)));
+        assert!(sel.script(&controls, 0, 0, Some(&captures), None));
         assert_eq!(sel.menu.pop(), Some(MenuInput::Key(MenuKey::Escape)));
     }
 
@@ -10866,8 +11014,9 @@ pub(crate) mod tests {
             crate::dev::SelectStep::Back,
         ]);
         crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
-            let mut run =
-                |at| super::script_result(&mut script, rig.controls, &menu, Some(&captures), at);
+            let mut run = |at| {
+                super::script_result(&mut script, rig.controls, &menu, Some(&captures), None, at)
+            };
             run(result_at(3, 7, true, false));
             assert_eq!(menu.pop(), Some(MenuInput::Key(MenuKey::Right)));
             // Wakes before the command's publication, or before it is
@@ -10900,7 +11049,7 @@ pub(crate) mod tests {
         ]);
         crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
             let controls = rig.controls;
-            let mut run = |at| super::script_result(&mut script, controls, &menu, None, at);
+            let mut run = |at| super::script_result(&mut script, controls, &menu, None, None, at);
             run(result_at(3, 7, true, false));
             assert_eq!(menu.pop(), Some(MenuInput::Key(MenuKey::Right)));
             run(result_at(3, 7, true, false));
@@ -10938,8 +11087,9 @@ pub(crate) mod tests {
             crate::dev::SelectStep::Back,
         ]);
         crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
-            let mut run =
-                |at| super::script_result(&mut script, rig.controls, &menu, Some(&captures), at);
+            let mut run = |at| {
+                super::script_result(&mut script, rig.controls, &menu, Some(&captures), None, at)
+            };
             run(result_at(3, 7, true, false));
             assert!(matches!(
                 captures.states()[0],
@@ -10971,7 +11121,7 @@ pub(crate) mod tests {
             let (mut script, menu) = result_steps(vec![crate::dev::SelectStep::Stay]);
             script.set_hold_bound(bound);
             crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
-                super::script_result(&mut script, rig.controls, &menu, None, at);
+                super::script_result(&mut script, rig.controls, &menu, None, None, at);
             });
             script.failure().map(str::to_owned)
         };
@@ -11067,7 +11217,8 @@ pub(crate) mod tests {
             let (mut script, menu) = result_steps(vec![step.clone()]);
             crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
                 let controls = rig.controls;
-                let mut run = |at| super::script_result(&mut script, controls, &menu, None, at);
+                let mut run =
+                    |at| super::script_result(&mut script, controls, &menu, None, None, at);
                 run(before_input());
                 run(before_input());
                 assert_eq!(controls.take(), None, "{step:?} sent before the input time");
@@ -11088,7 +11239,7 @@ pub(crate) mod tests {
     fn close_does_not_wait_for_the_input_time() {
         let (mut script, menu) = result_steps(vec![crate::dev::SelectStep::Close]);
         crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
-            super::script_result(&mut script, rig.controls, &menu, None, before_input());
+            super::script_result(&mut script, rig.controls, &menu, None, None, before_input());
             assert!(rig.controls.quitting());
         });
     }
@@ -11101,7 +11252,7 @@ pub(crate) mod tests {
         let (mut script, menu) = result_steps(vec![crate::dev::SelectStep::Back]);
         script.set_hold_bound(Duration::ZERO);
         crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
-            super::script_result(&mut script, rig.controls, &menu, None, before_input());
+            super::script_result(&mut script, rig.controls, &menu, None, None, before_input());
             assert_eq!(rig.controls.take(), None);
             assert!(rig.controls.quitting());
         });
@@ -11127,7 +11278,7 @@ pub(crate) mod tests {
         script.set_hold_bound(Duration::from_millis(300));
         crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
             let controls = rig.controls;
-            let mut run = |at| super::script_result(&mut script, controls, &menu, None, at);
+            let mut run = |at| super::script_result(&mut script, controls, &menu, None, None, at);
             run(before_input());
             std::thread::sleep(Duration::from_millis(100));
             run(after_input());
@@ -11164,7 +11315,8 @@ pub(crate) mod tests {
                 script.set_hold_bound(bound);
                 crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
                     let controls = rig.controls;
-                    let mut run = |at| super::script_result(&mut script, controls, &menu, None, at);
+                    let mut run =
+                        |at| super::script_result(&mut script, controls, &menu, None, None, at);
                     run(before_input());
                     assert!(!controls.quitting(), "{step:?}: failed before its deadline");
                     std::thread::sleep(Duration::from_millis(60));
@@ -11207,7 +11359,8 @@ pub(crate) mod tests {
             script.set_hold_bound(Duration::ZERO);
             crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
                 let controls = rig.controls;
-                let mut run = |at| super::script_result(&mut script, controls, &menu, None, at);
+                let mut run =
+                    |at| super::script_result(&mut script, controls, &menu, None, None, at);
                 run(after_input());
                 assert_eq!(controls.take(), Some(game::Command::Quit));
                 assert!(!controls.quitting());

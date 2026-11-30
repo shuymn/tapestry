@@ -837,6 +837,56 @@ pub struct Hook {
     /// The gate at the next gated opening (tests).
     #[cfg(test)]
     open_gate: Option<Box<OpenGate>>,
+    /// A scenario's scripted controller (dev-tools).
+    #[cfg(feature = "dev-tools")]
+    pad: Option<PadFeed>,
+}
+
+/// A scenario's scripted controller as the input thread feeds it
+/// (dev-tools; design.md "Shortening Launch-Based Checks", controller
+/// input).
+#[cfg(feature = "dev-tools")]
+struct PadFeed {
+    shared: Arc<crate::dev::scenario::Pad>,
+    /// The changes taken, not yet fed, in the order queued.
+    items: Vec<crate::dev::scenario::PadItem>,
+    /// Whether the device is in the set.
+    connected: bool,
+}
+
+#[cfg(feature = "dev-tools")]
+impl PadFeed {
+    /// The device joins `sources` as a controller of the configured
+    /// model.
+    fn connect(&mut self, sources: &mut SourceSet) {
+        let device = crate::dev::scenario::PAD_DEVICE;
+        sources.connect(device, DeviceKind::Controller);
+        if let Some(product) = self.shared.product() {
+            sources.set_product(device, product);
+        }
+        self.connected = true;
+    }
+
+    /// When the thread is next due for it, after `now`: its next change's
+    /// time, or a poll while a change waits for its loading state or its
+    /// play to resolve its time.
+    fn next(&self, now: TimeUs) -> Option<TimeUs> {
+        use crate::dev::scenario::PadAt;
+        let clock = self
+            .items
+            .iter()
+            .filter_map(|i| match i.at {
+                PadAt::Clock(t) => Some(t),
+                PadAt::Chart(_) | PadAt::Loading(_) => None,
+            })
+            .min();
+        let waiting = self.items.iter().any(|i| !matches!(i.at, PadAt::Clock(_)));
+        let poll = waiting.then(|| TimeUs(now.0.saturating_add(10_000)));
+        match (clock, poll) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
 }
 
 /// A linked hook and link; the link wakes the input thread through
@@ -877,6 +927,8 @@ pub fn link(controls: Arc<Controls>, mode: Mode, waker: Waker) -> (Hook, InputLi
             fence_gate: None,
             #[cfg(test)]
             open_gate: None,
+            #[cfg(feature = "dev-tools")]
+            pad: None,
         },
         InputLink {
             requests: req_tx,
@@ -1043,6 +1095,11 @@ impl Hook {
                 } => {
                     if self.origin.is_none() && sources.reset(config).is_ok() {
                         self.mode = *mode;
+                        if let Some(p) = &mut self.pad
+                            && p.connected
+                        {
+                            p.connect(sources);
+                        }
                     }
                     continue;
                 }
@@ -1054,6 +1111,9 @@ impl Hook {
             // the play.
             let _ = self.replies.send(reply);
         }
+        // A scenario's controller, its changes due by now.
+        #[cfg(feature = "dev-tools")]
+        self.feed_pad(sources, now);
         // A rearm, at this boundary: one in flight at a time, so the
         // answer always has room.
         if self.rearm_due(now)
@@ -1074,10 +1134,22 @@ impl Hook {
             }
             let _ = self.handed.push(handoff);
         }
-        // A loading script wakes the thread for its next item, Idle or not.
+        // A loading script wakes the thread for its next item, Idle or not,
+        // and so does a scenario's controller.
         #[cfg(feature = "dev-tools")]
-        if let Some((loading, at)) = &self.loading {
-            sources.set_wake_at(loading.next_at().map(|t| TimeUs(t.0.saturating_add(at.0))));
+        {
+            let loading = self
+                .loading
+                .as_ref()
+                .and_then(|(l, at)| l.next_at().map(|t| TimeUs(t.0.saturating_add(at.0))));
+            match self.pad.as_ref().map(|p| p.next(now)) {
+                Some(pad) => sources.set_wake_at(match (loading, pad) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }),
+                None if self.loading.is_some() => sources.set_wake_at(loading),
+                None => {}
+            }
         }
         self.publish(sources);
         if self.origin.is_some()
@@ -1093,6 +1165,87 @@ impl Hook {
         }
         self.menu(sources);
         self.phase
+    }
+
+    /// Feeds a scenario's controller `pad` (dev-tools).
+    #[cfg(feature = "dev-tools")]
+    pub fn set_pad(&mut self, pad: Arc<crate::dev::scenario::Pad>) {
+        self.pad = Some(PadFeed {
+            shared: pad,
+            items: Vec::with_capacity(256),
+            connected: false,
+        });
+    }
+
+    /// Feeds the scenario's controller's changes due by `now` (dev-tools):
+    /// those the game thread queued are taken, a chart time resolved on the
+    /// open play's origin and a loading time on the pad scene's boundary
+    /// into the loading state, and each due change fed, those of one time
+    /// in one batch stamped with this wake's time, as a device's packets
+    /// are received. The device joins the set with the first change. A
+    /// change still waiting for its chart or loading state once the game
+    /// thread has entered selection again since it was queued (a decision
+    /// screen cancelled, a loading state quit, the practice page left) is
+    /// dropped: its axis did not come. Only a `now` step's changes count
+    /// as fed. Allocates nothing once its buffer holds what was queued.
+    #[cfg(feature = "dev-tools")]
+    fn feed_pad(&mut self, sources: &mut SourceSet, now: TimeUs) {
+        use crate::dev::scenario::{PAD_DEVICE, PadAt};
+        let origin = self.origin;
+        let scene = self.controls.pad_scene().read_since();
+        let Some(pad) = &mut self.pad else {
+            return;
+        };
+        pad.shared.take_into(&mut pad.items);
+        // A change waiting for its chart or loading state goes once
+        // selection has been entered since it was queued; the practice
+        // page, which is no entry, keeps it for its Start.
+        let entry = pad.shared.selection();
+        pad.items
+            .retain(|i| !matches!(i.at, PadAt::Chart(_) | PadAt::Loading(_)) || i.entry == entry);
+        if pad.items.is_empty() {
+            return;
+        }
+        if !pad.connected {
+            pad.connect(sources);
+        }
+        let loading = (scene.0 == input::PadMeaning::Leave).then(|| scene.1.unwrap_or(now));
+        for item in &mut pad.items {
+            item.at = match item.at {
+                PadAt::Chart(t) if let Some(o) = origin => {
+                    PadAt::Clock(TimeUs(o.0.saturating_add(t.0)))
+                }
+                PadAt::Loading(t) if let Some(l) = loading => {
+                    PadAt::Clock(TimeUs(l.0.saturating_add(t.0)))
+                }
+                at => at,
+            };
+        }
+        let batch = TimeUs(now.0.saturating_sub(sources.presentation_offset().0));
+        while let Some(t) = pad
+            .items
+            .iter()
+            .filter_map(|i| match i.at {
+                PadAt::Clock(t) if t <= now => Some(t),
+                _ => None,
+            })
+            .min()
+        {
+            sources.begin_batch(batch);
+            let mut n = 0;
+            for item in pad.items.iter().filter(|i| i.at == PadAt::Clock(t)) {
+                sources.packet(&input::Packet {
+                    device: PAD_DEVICE,
+                    control: item.control,
+                    value: item.value,
+                    background: false,
+                });
+                n += u64::from(item.now);
+            }
+            sources.end_batch(batch);
+            pad.items.retain(|i| i.at != PadAt::Clock(t));
+            pad.shared.feed(n);
+        }
     }
 
     /// The controller's menu: active from here to the next boundary only
@@ -1209,6 +1362,14 @@ impl Hook {
                 for d in others {
                     sources.set_takes_part(d, false);
                 }
+                // A scenario's controller plays as the configured one
+                // would (dev-tools).
+                #[cfg(feature = "dev-tools")]
+                if self.pad.as_ref().is_some_and(|p| p.connected) {
+                    let pad = crate::dev::scenario::PAD_DEVICE;
+                    sources.set_takes_part(pad, true);
+                    sources.set_recorded(pad, recorded.controller.clone());
+                }
                 reset_gate(sources, &self.controls);
                 // The feeder's batches are on the play's time: the tap
                 // stamps them on the clock from the opening's origin.
@@ -1256,6 +1417,16 @@ impl Hook {
                         sources
                             .reset(script.sources.clone())
                             .expect("the run's source set was made with these sizes");
+                        // A scenario's controller comes back, nothing held.
+                        if let Some(p) = &mut self.pad
+                            && p.connected
+                        {
+                            p.connect(sources);
+                            sources.set_recorded(
+                                crate::dev::scenario::PAD_DEVICE,
+                                recorded.controller.clone(),
+                            );
+                        }
                         origin
                     }
                 };
