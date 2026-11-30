@@ -1213,13 +1213,15 @@ fn publish_prefetch(screen: &mut MenuScreen) {
     }
 }
 
-/// The first update of selection lifetime `lifetime`, its rows `view`.
+/// The first update of selection lifetime `lifetime`, its rows `view`,
+/// naming the prepared entry 1.
 fn entry_of(view: SelectionView, lifetime: u64) -> SelectionUpdate {
     let mut feed = SkinFeed::default();
     feed.enter(TimeUs(0));
     let mut u = update(&mut feed, &SelectScreen::new(Vec::new()), 0);
     u.lifetime = lifetime;
     u.view = view;
+    u.prefetched = Some(1);
     u
 }
 
@@ -1264,6 +1266,102 @@ fn a_prepared_entry_draws_without_building_its_rows_or_text() {
     next.view = rows_at(11, 40);
     drawn(&mut screen, &mut ahead, &next, true, 0);
     assert_eq!(screen.selection_views(), 1);
+}
+
+/// The first frame of a prepared entry (design.md "Load Pipeline",
+/// Selection's own frame) lays out the strip alone: no fallback page, no
+/// strip text made (one made with the preparation when the strip has
+/// lines, none for an empty strip), no view and no line rasterized,
+/// whichever revision of the entry it draws while that revision names the
+/// prepared entry (one taken after the adoption, before the first frame,
+/// included). A later revision naming another generation builds as
+/// before.
+// Revert: the adoption keyed by its revision -> the newer revision's
+// first frame lays out the page and takes a view; the strip's text made
+// at the frame -> one made at the entry.
+#[test]
+fn a_prepared_entrys_first_frame_lays_out_the_strip_alone() {
+    let notice = crate::selection_skin::StripText {
+        notice: Some("ノート".to_owned()),
+        ..Default::default()
+    };
+    for (strip, lines) in [
+        (crate::selection_skin::StripText::default(), 0),
+        (notice, 1),
+    ] {
+        for newer in [false, true] {
+            let what = format!("strip of {lines} lines, newer {newer}");
+            let mut u = entry_of(rows_at(10, 40), 1);
+            u.strip = strip.clone();
+            let (_dir, mut screen, logic, _) = skinned();
+            let mut ahead = SelectionLogic::new(&logic.bundle, 2);
+            assert!(screen.begin_selection_prefetch(&u, &mut ahead), "{what}");
+            publish_prefetch(&mut screen);
+            assert!(screen.adopt_selection_prefetch(&u, &mut ahead), "{what}");
+            let first = if newer {
+                // The entry's next update, the same rows and labels, taken
+                // before its first frame.
+                let mut next = u.clone();
+                next.revision += 1;
+                next
+            } else {
+                u.clone()
+            };
+            let before = screen.selection_layouts();
+            assert!(
+                drawn(&mut screen, &mut ahead, &first, true, 0) > 0,
+                "{what}"
+            );
+            assert_eq!(
+                screen.selection_layouts(),
+                before,
+                "{what}: page or strip text"
+            );
+            assert_eq!(screen.selection_views(), 0, "{what}: a view");
+            assert_eq!(
+                screen.renderer.selection_requests().1,
+                0,
+                "{what}: rasterized"
+            );
+            let (shown, drew) = screen.selection_strip();
+            assert_eq!((shown.len(), drew), (lines, lines > 0), "{what}");
+            // Another generation builds as before.
+            let mut other = first.clone();
+            other.revision += 1;
+            other.prefetched = None;
+            other.view = rows_at(11, 40);
+            drawn(&mut screen, &mut ahead, &other, true, 0);
+            assert_eq!(screen.selection_views(), 1, "{what}");
+        }
+    }
+}
+
+/// A refusal of a prepared entry's first frame draws the fallback page,
+/// laid out then: the page the entry did not lay out.
+#[test]
+fn a_refused_prepared_entry_lays_out_and_draws_its_page() {
+    let u = entry_of(rows_at(10, 40), 1);
+    let (_dir, mut screen, logic, _) = skinned();
+    let mut ahead = SelectionLogic::new(&logic.bundle, 2);
+    assert!(screen.begin_selection_prefetch(&u, &mut ahead));
+    publish_prefetch(&mut screen);
+    assert!(screen.adopt_selection_prefetch(&u, &mut ahead));
+    let [pages, _] = screen.selection_layouts();
+    screen.renderer.refuse_next_selection(false);
+    let d = screen
+        .selection(&u, Some(&mut ahead), true, TimeUs(0), APP)
+        .unwrap();
+    assert!(d.refused.is_some());
+    assert!(!d.skinned);
+    assert_eq!(
+        screen.selection_layouts()[0],
+        pages + 1,
+        "the page laid out"
+    );
+    assert!(
+        screen.read_back().unwrap().2.iter().any(|&b| b > 0),
+        "nothing drawn"
+    );
 }
 
 /// A prepared entry whose installation or target changed, or whose text

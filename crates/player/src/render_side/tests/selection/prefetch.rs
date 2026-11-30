@@ -16,13 +16,15 @@ use crate::render_side::{FrameSink, RenderLink, RenderMsg, Screen};
 use crate::selection_skin::SelectionUpdate;
 
 /// What a selection frame showed of its build: its update's lifetime, its
-/// quads, the views the skin had taken on the screen so far, the lines its
-/// text asked for and how many of them its preparation rasterized.
+/// quads, the views the skin had taken on the screen so far, the pages
+/// laid out and strip texts made so far, the lines its text asked for and
+/// how many of them its preparation rasterized.
 #[derive(Clone, Debug)]
 struct Built {
     lifetime: u64,
     quads: usize,
     views: u64,
+    layouts: [u64; 2],
     lines: Vec<String>,
     rasterized: usize,
 }
@@ -41,6 +43,7 @@ impl FrameSink for Entries {
             lifetime,
             quads: screen.selection_quads().map_or(0, |q| q.len()),
             views: screen.selection_views(),
+            layouts: screen.selection_layouts(),
             lines,
             rasterized,
         });
@@ -92,8 +95,9 @@ fn entry(lifetime: u64, prefetched: Option<u64>) -> SelectionUpdate {
 
 /// The render thread prepares the entry the game gives it and the entry's
 /// first frame draws it without building its rows or its text, on a
-/// screen that never drew selection (a zero-dwell choice): no view taken
-/// and no line rasterized, the rows' lines asked for. An entry whose first
+/// screen that never drew selection (a zero-dwell choice): no view taken,
+/// no line rasterized, no page laid out and no strip text made, the rows'
+/// lines asked for. An entry whose first
 /// update names no prepared entry (its generation changed on the game
 /// thread), or another one, or that comes after another screen than
 /// selection was given, builds as before, a view taken and its lines
@@ -107,6 +111,7 @@ fn the_render_thread_draws_a_prepared_entry_only_when_it_is_named() {
     link.show_selection(entry(1, Some(7)));
     let first = entries.first(1);
     assert_eq!((first.views, first.rasterized), (0, 0), "{first:?}");
+    assert_eq!(first.layouts, [0, 0], "{first:?}");
     assert!(first.lines.iter().any(|l| l == "譜面の名前"), "{first:?}");
     link.leave_selection();
     // Each way the preparation is not taken: the entry builds its rows.
@@ -117,7 +122,11 @@ fn the_render_thread_draws_a_prepared_entry_only_when_it_is_named() {
         ("another screen", Some(10), true),
     ];
     for ((what, named, other), lifetime) in cases.into_iter().zip(2_u64..) {
-        let views = entries.0.lock().unwrap().last().unwrap().views;
+        let (views, [pages, _]) = {
+            let built = entries.0.lock().unwrap();
+            let last = built.last().unwrap();
+            (last.views, last.layouts)
+        };
         let id = lifetime + 8;
         link.prefetch_selection(id, entry(lifetime, None));
         assert!(wait_until(|| link.prefetch_ready() == id), "{what}");
@@ -128,6 +137,7 @@ fn the_render_thread_draws_a_prepared_entry_only_when_it_is_named() {
         link.show_selection(entry(lifetime, named));
         let first = entries.first(lifetime);
         assert_eq!(first.views, views + 1, "{what}: {first:?}");
+        assert!(first.layouts[0] > pages, "{what}: no page laid out");
         assert!(first.lines.iter().any(|l| l == "譜面の名前"), "{what}");
         link.leave_selection();
     }

@@ -301,6 +301,9 @@ impl Screen for Lossy {
     fn selection_views(&self) -> u64 {
         self.menu.selection_views()
     }
+    fn selection_layouts(&self) -> [u64; 2] {
+        self.menu.selection_layouts()
+    }
     fn begin_selection_prefetch(
         &mut self,
         update: &crate::selection_skin::SelectionUpdate,

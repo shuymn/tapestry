@@ -266,6 +266,18 @@ struct SelectionKey {
     state: u64,
 }
 
+impl SelectionKey {
+    /// The key at any revision of its lifetime: an update of the entry
+    /// that names the prepared entry has the rows and labels its state was
+    /// prepared with, whichever revision it is.
+    const fn entry(self) -> Self {
+        Self {
+            revision: 0,
+            ..self
+        }
+    }
+}
+
 /// The strip's sprites over a selection skin, in layout pixels: a dark
 /// band under each line shown (the search line, the notice and the
 /// list-cut line) and the composition's underline; none without a line.
@@ -384,8 +396,10 @@ pub struct MenuScreen {
     selection_key: Option<SelectionKey>,
     /// The entry whose rows and text were prepared ahead of it and
     /// attached to its state (design.md "Load Pipeline", Selection's own
-    /// frame): its first frame prepares the strip alone.
-    adopted: Option<SelectionKey>,
+    /// frame), at any revision ([`SelectionKey::entry`]), and the prepared
+    /// entry it took: its first frame prepares the strip alone when its
+    /// update still names that entry.
+    adopted: Option<(SelectionKey, u64)>,
     /// The fallback page was not laid out for the selection prepared: a
     /// refusal lays it out before drawing it.
     page_owed: bool,
@@ -411,6 +425,12 @@ pub struct MenuScreen {
     /// The views the selection skin has taken (tests).
     #[cfg(all(test, feature = "dev-tools"))]
     selection_views: u64,
+    /// The pages laid out, and the strip's texts made by a selection
+    /// frame's preparation (tests).
+    #[cfg(all(test, feature = "dev-tools"))]
+    pages_laid: u64,
+    #[cfg(all(test, feature = "dev-tools"))]
+    strip_texts_made: u64,
     /// The run's media session, which plays the skins' movies; without
     /// one no movie is opened.
     media: Option<Arc<MediaHub>>,
@@ -776,6 +796,10 @@ impl MenuScreen {
             alloc_probe: false,
             #[cfg(all(test, feature = "dev-tools"))]
             selection_views: 0,
+            #[cfg(all(test, feature = "dev-tools"))]
+            pages_laid: 0,
+            #[cfg(all(test, feature = "dev-tools"))]
+            strip_texts_made: 0,
             media: None,
             movies: ScreenMovies::new(),
             movie_wait: None,
@@ -990,10 +1014,15 @@ impl MenuScreen {
         }
         self.selection_key = None;
         let notice = logic.script_stop.map(crate::screens::ScriptStop::notice);
-        // The entry prepared ahead of it: its rows and text are attached
-        // to its state, so the strip alone is laid out, and the fallback
-        // page only if a refusal draws it.
-        if self.adopted.take() == Some(key) && !self.stale {
+        // The entry prepared ahead of it, at whichever revision still names
+        // it: its rows and text are attached to its state, so the strip
+        // alone is laid out, and the fallback page only if a refusal draws
+        // it.
+        let adopted = self
+            .adopted
+            .take()
+            .is_some_and(|(k, id)| k == key.entry() && u.prefetched == Some(id));
+        if adopted && !self.stale {
             self.prepare_strip(&u.strip, notice)?;
             self.page_owed = true;
             self.selection_key = Some(key);
@@ -1279,6 +1308,10 @@ impl MenuScreen {
             Some(fonts) => fonts,
             none => none.insert(read_font(&mut self.font_ahead)?),
         };
+        #[cfg(all(test, feature = "dev-tools"))]
+        {
+            self.pages_laid += 1;
+        }
         let (blocks, area) = lay_out(fonts, page, left, top);
         let refs: Vec<&TextBlock> = blocks.iter().collect();
         let text = self
@@ -1346,10 +1379,18 @@ impl MenuScreen {
         }
         let (blocks, area) = lay_out(fonts, &page, LEFT, TOP);
         let refs: Vec<&TextBlock> = blocks.iter().collect();
-        let text = self
-            .strip
-            .get_or_insert_with(|| MenuText::new(&self.renderer));
-        text.prepare(&self.renderer, fonts, &refs)?;
+        // A strip with no lines draws nothing: no text is made or
+        // prepared for it.
+        if !page.lines.is_empty() {
+            let text = self.strip.get_or_insert_with(|| {
+                #[cfg(all(test, feature = "dev-tools"))]
+                {
+                    self.strip_texts_made += 1;
+                }
+                MenuText::new(&self.renderer)
+            });
+            text.prepare(&self.renderer, fonts, &refs)?;
+        }
         self.strip_lines = page.lines.len();
         self.strip_underline = underline(&page, area);
         self.send(area);
@@ -2727,6 +2768,11 @@ impl Screen for MenuScreen {
         self.selection_views
     }
 
+    #[cfg(all(test, feature = "dev-tools"))]
+    fn selection_layouts(&self) -> [u64; 2] {
+        [self.pages_laid, self.strip_texts_made]
+    }
+
     fn begin_selection_prefetch(
         &mut self,
         update: &SelectionUpdate,
@@ -2746,8 +2792,18 @@ impl Screen for MenuScreen {
         {
             return false;
         }
-        self.renderer
+        if !self
+            .renderer
             .begin_selection_text(&mut logic.sel, &logic.bundle)
+        {
+            return false;
+        }
+        // The strip's text, made now when the entry's strip has lines, so
+        // its first frame only lays them out; an empty strip makes none.
+        if self.strip.is_none() && !update.strip.page().lines.is_empty() {
+            self.strip = Some(MenuText::new(&self.renderer));
+        }
+        true
     }
 
     fn selection_prefetch_ready(&self) -> bool {
@@ -2760,16 +2816,21 @@ impl Screen for MenuScreen {
         logic: &mut SelectionLogic,
     ) -> bool {
         self.adopted = None;
+        // Only an update naming the prepared entry takes it.
+        let Some(prepared) = update.prefetched else {
+            return false;
+        };
         if !self.renderer.adopt_selection_text(&mut logic.sel) {
             return false;
         }
-        self.adopted = Some(SelectionKey {
+        let key = SelectionKey {
             device: self.renderer.device_generation(),
             target: self.renderer.target(),
             lifetime: update.lifetime,
             revision: update.revision,
             state: logic.id,
-        });
+        };
+        self.adopted = Some((key.entry(), prepared));
         true
     }
 
