@@ -6895,6 +6895,7 @@ pub fn spawn_until(
                 selection: None,
                 selection_states: 0,
                 prefetch: None,
+                prefetch_deferred: false,
                 scripts: thread_scripts,
                 result: None,
                 result_disabled: None,
@@ -9095,6 +9096,10 @@ struct Run {
     /// the result shows (design.md "Load Pipeline", Selection's own
     /// frame).
     prefetch: Option<Prefetched>,
+    /// A notice of the entry to prepare came while a play frame drew (a
+    /// result handed over in the play's fade phase): its update waits in
+    /// its slot for the first pass past the play.
+    prefetch_deferred: bool,
     /// The screens' runtimes, shared with the game thread.
     scripts: Scripts,
     /// The result screen's presentations, while its lifetime is current.
@@ -9250,12 +9255,20 @@ impl Run {
 
     /// Takes the select screen's next entry to prepare from its slot
     /// (design.md "Load Pipeline", Selection's own frame): with none there
-    /// (an earlier notice took it) nothing changes; otherwise one prepared
-    /// before goes, and under READY's cutoff, in play, or without a screen
-    /// or a selection installation nothing is prepared. Otherwise a fresh
+    /// (an earlier notice took it) nothing changes. In play (a result
+    /// handed over in the play's fade phase, whose frames are the play's)
+    /// the update stays in its slot and the first pass past the play takes
+    /// it ([`prefetch_deferred`](Self::prefetch_deferred)); otherwise one
+    /// prepared before goes, and under READY's cutoff, or without a screen
+    /// or a selection installation, nothing is prepared. Otherwise a fresh
     /// state of the installation takes the update's rows and the screen
     /// takes its text in the uploader's hand.
     fn take_prefetch(&mut self, mode: &Mode) {
+        if !self.cut_off && matches!(mode, Mode::Play { .. }) {
+            self.prefetch_deferred = true;
+            return;
+        }
+        self.prefetch_deferred = false;
         let taken = self
             .shared
             .selection_prefetch
@@ -9268,16 +9281,9 @@ impl Run {
             return;
         };
         self.drop_prefetch();
-        if self.cut_off || matches!(mode, Mode::Play { .. }) {
+        if self.cut_off {
             #[cfg(feature = "dev-tools")]
-            println!(
-                "dev: selection: entry {id} not begun: {}",
-                if self.cut_off {
-                    "READY's cutoff"
-                } else {
-                    "in play"
-                }
-            );
+            println!("dev: selection: entry {id} not begun: READY's cutoff");
             return;
         }
         let (Some(screen), Some(installed)) = (
@@ -9306,6 +9312,7 @@ impl Run {
 
     /// The prepared entry goes, its text in the uploader's hand dropped.
     fn drop_prefetch(&mut self) {
+        self.prefetch_deferred = false;
         if self.prefetch.take().is_some()
             && let Some(s) = self.screen.as_mut()
         {
@@ -9384,6 +9391,14 @@ impl Run {
                 },
             );
             self.sync_chart();
+            // The entry a play frame left to prepare, on the first pass
+            // past the play (design.md "Load Pipeline", Selection's own
+            // frame).
+            if self.prefetch_deferred && !matches!(mode, Mode::Play { .. }) {
+                #[cfg(feature = "dev-tools")]
+                println!("dev: selection: a notice deferred in play is taken");
+                self.take_prefetch(&mode);
+            }
             // The result's hold, while one lasts: dropped once its mark no
             // longer names it (design.md "Rendering and Skins", the
             // result's hold). In play it is `None`: one test.
