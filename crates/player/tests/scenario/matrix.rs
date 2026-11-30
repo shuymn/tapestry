@@ -484,13 +484,11 @@ fn matrix_start_hud() {
 }
 
 /// M-READY-START: START pressed and released in READY, before chart time
-/// 0, cancels that READY's candidate, and a fresh READY of the next
-/// generation opens at the release; the play that follows is that
-/// generation's, played to its end (design.md "Play Lifecycle", the start
-/// gate). An input log plays it: autoplay's generated input is not moved by
-/// a rearm, which no autoplay device can cause. Whether the log keeps its
-/// judgments across a rearm the controller caused is not asserted (it does
-/// not yet: the run reports it).
+/// 0, cancels and re-arms nothing: the play keeps its READY generation (one
+/// per play), READY's timers keep their start (a capture on READY's axis
+/// before the press and one after it name the same origin and chart start),
+/// and the input log plays to its end with its judgments unchanged
+/// (design.md "Play Lifecycle", the start gate).
 #[test]
 fn matrix_ready_start() {
     let fx = Fixture::new();
@@ -511,7 +509,8 @@ fn matrix_ready_start() {
             "play = { input = \"logs/all.tprl\", until = \"end\" }",
             "result = \"back\"",
             "pad = { on = \"chart\", presses = [[\"start\", -700, -600]] }",
-            "capture = { at = 500, file = \"rearmed.png\" }",
+            "capture = { ready_at = 100, file = \"before.png\" }",
+            "capture = { at = 500, file = \"pressed.png\" }",
             "select = { path = \"library/a/a.bms\" }",
             "play = { input = \"logs/all.tprl\", until = \"end\" }",
             "result = \"back\"",
@@ -519,21 +518,29 @@ fn matrix_ready_start() {
         ],
     );
     let plain = values(&fx, "plain.json");
-    let rearmed = values(&fx, "rearmed.json");
-    eprintln!("M-READY-START\n{plain}\n{rearmed}\n{stdout}");
+    let pressed = values(&fx, "pressed.json");
+    let side = |name: &str| fs::read_to_string(fx.base.join("out").join(name)).unwrap();
+    let (before, after) = (side("before.json"), side("pressed.json"));
+    eprintln!("M-READY-START\n{plain}\n{pressed}\n{before}\n{after}\n{stdout}");
     assert_eq!(val(&plain, "state"), "play", "{plain}");
-    assert_eq!(val(&rearmed, "state"), "play", "{rearmed}");
-    // The generation counts the session's READY states: the first play's,
-    // then the second's cancelled one and its rearm.
+    assert_eq!(val(&pressed, "state"), "play", "{pressed}");
+    // The generation counts the session's READY states: one per play.
     assert_eq!(
-        num(&rearmed, "ready_generation"),
-        num(&plain, "ready_generation") + 2,
-        "{plain}\n{rearmed}"
+        num(&pressed, "ready_generation"),
+        num(&plain, "ready_generation") + 1,
+        "{plain}\n{pressed}"
     );
+    // READY's origin (timer 40's start) and the chart's start, read before
+    // the press and after it, are the same.
+    for key in ["ready_origin_us", "play_at_us"] {
+        assert_eq!(json_at(&before, key), json_at(&after, key), "{key}");
+    }
     let plays = lines(&stdout, "play 1: ");
     assert_eq!(plays.len(), 2, "{stdout}");
     assert!(
-        plays.iter().all(|l| l.starts_with("play 1: Completed")),
+        plays
+            .iter()
+            .all(|l| l.starts_with("play 1: Completed; perfect 4 ")),
         "{stdout}"
     );
 }

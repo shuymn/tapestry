@@ -3418,10 +3418,10 @@ fn the_best_and_its_pace_come_from_one_read() {
     assert_eq!(before.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
-/// C12: a READY candidate cancelled by a hold of START and rearmed by its
-/// release reads no best again: the play's one read stands.
+/// C12: START held and released in READY cancels nothing and reads no
+/// best again: the play's one read stands.
 #[test]
-fn a_ready_rearm_reads_no_best_again() {
+fn a_hold_in_ready_reads_no_best_again() {
     const START: ControlId = ControlId(0x12);
     let start = |at: i64, value| {
         item(
@@ -3463,17 +3463,17 @@ fn a_ready_rearm_reads_no_best_again() {
     )
     .unwrap();
     s.with_start_gate(&plan, options).unwrap();
-    // START held at −300 ms, released at 200 ms: READY rearms there, its
-    // chart time 0 at 1.2 s of the script.
-    let mut items = vec![connect(0), start(-300, 1), start(200, 0)];
+    // START held at −300 ms, released at −100 ms: READY goes on, its
+    // chart time 0 where it was.
+    let mut items = vec![connect(0), start(-300, 1), start(-100, 0)];
     for &(n, t) in &NOTES[..3] {
-        items.push(key((1_200 + t) * MS, 0, n, 1));
-        items.push(key((1_240 + t) * MS, 0, n, 0));
+        items.push(key(t * MS, 0, n, 1));
+        items.push(key((40 + t) * MS, 0, n, 0));
     }
     let report = s.play(script(items, &[])).unwrap();
     assert_eq!(report.end, PlayEnd::Completed);
-    // The rearm happened: one cancelled opening.
-    assert_eq!(report.record.as_ref().unwrap().history.openings.len(), 1);
+    // No cancelled opening.
+    assert!(report.record.as_ref().unwrap().history.openings.is_empty());
     assert_eq!(asked.lock().unwrap().len(), 1);
 }
 

@@ -4,8 +4,9 @@
 //! sent through a bounded queue, while recording is open too. The physical
 //! hold latch ([`HoldLatch`]) says whether a latched control (START or
 //! SELECT) is held, from any thread, and takes part in the start gate
-//! ([`StartGate`]): the input thread cancels an armed READY candidate as it
-//! accepts a hold, so an observation ordered before the commit blocks it.
+//! ([`StartGate`]) at the opening only: a hold defers an opening, while a
+//! hold in READY cancels nothing (design.md "Play Lifecycle", the start
+//! gate).
 //!
 //! Each tapped control has a number below [`MAX_TAPPED`]; one number may
 //! stand for the same control on several devices, which then count as one
@@ -13,9 +14,8 @@
 //!
 //! Besides the observations, the tap sends markers of what the input
 //! thread decides at its boundaries, in the order it decides them: a READY
-//! candidate opened ([`TapEvent::Opened`]) or cancelled by a hold
-//! ([`TapEvent::Cancelled`]), and the answer to a fence the game thread
-//! asked for ([`TapEvent::Fence`]). A loss (a full queue, an observation
+//! candidate opened ([`TapEvent::Opened`]) and the answer to a fence the
+//! game thread asked for ([`TapEvent::Fence`]). A loss (a full queue, an observation
 //! the tap could not send, focus going away or a focus loss counted
 //! since) is a recovery: [`TapEvent::Lost`], then [`TapEvent::Resync`]
 //! with the controls held when it is sent. Markers and recoveries wait in
@@ -49,8 +49,8 @@ use crate::sources::DeviceKind;
 pub const ADJUST_QUEUE: usize = 1024;
 /// The most controls a tap observes, numbered below it.
 pub const MAX_TAPPED: usize = 128;
-/// The queue slots only markers and recoveries take: a recovery's two
-/// and one each for an opening, a cancellation and a fence.
+/// The queue slots only markers and recoveries take: a recovery's two,
+/// one each for an opening and a fence, and one spare.
 pub const RESERVED: usize = 5;
 /// The window's F1 and F2 events the window-key queue holds.
 pub const WINDOW_KEYS: usize = 64;
@@ -144,9 +144,9 @@ pub enum TapEvent {
         /// Its chart time 0.
         origin: TimeUs,
     },
-    /// A hold cancelled READY candidate `generation`: sent after the batch
-    /// whose observation caused it, so the requests at that batch's time
-    /// are made under the candidate's clock.
+    /// READY candidate `generation` was cancelled. Provisional (until
+    /// #793): the tap no longer sends it, since a hold in READY cancels
+    /// nothing; removed by #793.
     Cancelled {
         /// The candidate's generation.
         generation: u32,
@@ -555,9 +555,6 @@ enum Marker {
         generation: u32,
         origin: TimeUs,
     },
-    Cancelled {
-        generation: u32,
-    },
     Fence(u64),
 }
 
@@ -574,7 +571,6 @@ impl Marker {
             (self, other),
             (Self::Recovery { .. }, Self::Recovery { .. })
                 | (Self::Opened { .. }, Self::Opened { .. })
-                | (Self::Cancelled { .. }, Self::Cancelled { .. })
                 | (Self::Fence(_), Self::Fence(_))
         )
     }
@@ -662,7 +658,7 @@ pub struct AdjustmentTap {
     unclosed: Option<TimeUs>,
     queue: rtrb::Producer<TapObservation>,
     latch: Arc<AtomicU64>,
-    /// The READY candidate's gate, cancelled as a hold is accepted.
+    /// The READY candidate's gate, armed at an opening.
     gate: StartGate,
     dropped: Arc<AtomicU64>,
     owed_flag: Arc<AtomicBool>,
@@ -673,9 +669,6 @@ pub struct AdjustmentTap {
     /// The window's keys acknowledged with an overflow, the baseline of
     /// the recovery it owes.
     window_baseline: Option<u8>,
-    /// The candidate a hold of this batch cancelled: its marker follows the
-    /// batch.
-    cancelled: Option<u32>,
     /// The numbers of START's and SELECT's controls, a bit each, for the
     /// panels ([`set_panel_roles`](Self::set_panel_roles)).
     panel_roles: [u128; 2],
@@ -772,7 +765,6 @@ pub fn adjustment_queue(
             window: None,
             window_held: 0,
             window_baseline: None,
-            cancelled: None,
             panel_roles: [0; 2],
             panels: Arc::new(AtomicU64::new(0)),
             panel_losses: 0,
@@ -800,9 +792,9 @@ impl AdjustmentTap {
         HoldLatch(Arc::clone(&self.latch))
     }
 
-    /// A handle on the start gate this tap cancels: the latch's hold, or
-    /// its state turning unverified, cancels the armed candidate as the
-    /// input thread accepts it.
+    /// A handle on the start gate an opening arms: a hold, or the latch
+    /// turning unverified, defers an opening and cancels no armed
+    /// candidate.
     #[must_use]
     pub fn start_gate(&self) -> StartGate {
         self.gate.clone()
@@ -1123,8 +1115,7 @@ impl AdjustmentTap {
 
     /// A button or key `n` of one device went from `was` held to `now`
     /// held, in a batch received at `at`; `foreground` unless it is
-    /// background input. A hold this cancels a READY candidate with is
-    /// followed by [`TapEvent::Cancelled`].
+    /// background input.
     pub(crate) fn button(&mut self, n: u8, was: bool, now: bool, at: TimeUs, foreground: bool) {
         let latched = self.latched & (1_u128 << (n & 127)) != 0;
         let roles_before = self.role_levels();
@@ -1151,9 +1142,7 @@ impl AdjustmentTap {
         {
             *p = at;
         }
-        if let Some(generation) = self.store_latch() {
-            self.cancelled = Some(generation);
-        }
+        self.store_latch();
         // START's and SELECT's levels, as the session commands count them:
         // a press is fresh only in the foreground with focus in.
         let roles_after = self.role_levels();
@@ -1206,12 +1195,7 @@ impl AdjustmentTap {
     /// `unverified` holds.
     pub(crate) fn set_unverified(&mut self, unverified: bool) {
         self.unverified = unverified;
-        let cancelled = self.store_latch();
-        if let Some(generation) = cancelled
-            && self.active
-        {
-            self.owed.push(Marker::Cancelled { generation });
-        }
+        self.store_latch();
         self.publish_activity(None, Change::Held, None);
     }
 
@@ -1250,15 +1234,6 @@ impl AdjustmentTap {
         self.seen_at = self.seen_at.max(at);
         if !self.active {
             return;
-        }
-        // A cancellation follows the batch whose hold caused it, not the
-        // causing press itself: SELECT is
-        // a hold too, so a request made with it in one batch is still made
-        // under the candidate's clock; the reducer closes the group at the
-        // cancel without ending a held gesture's context, so a scratch held
-        // with START goes on repeating.
-        if let Some(generation) = self.cancelled.take() {
-            self.owed.push(Marker::Cancelled { generation });
         }
         self.flush(at);
         self.window_keys(at);
@@ -1440,9 +1415,6 @@ impl AdjustmentTap {
                 Marker::Opened { generation, origin } => {
                     self.send(at, TapEvent::Opened { generation, origin }, None);
                 }
-                Marker::Cancelled { generation } => {
-                    self.send(at, TapEvent::Cancelled { generation }, None);
-                }
                 Marker::Fence(n) => {
                     self.send(at, TapEvent::Fence(n), None);
                 }
@@ -1527,20 +1499,14 @@ impl AdjustmentTap {
         }
     }
 
-    /// Stores the latch; the generation of the candidate a hold cancelled
-    /// in doing so.
-    fn store_latch(&self) -> Option<u32> {
+    /// Stores the latch. A hold, or the latch turning unverified, cancels
+    /// no armed candidate: the start gate holds in the loading state only
+    /// (design.md "Play Lifecycle", the start gate), where the opening
+    /// reads the latch.
+    fn store_latch(&self) {
         let held = self.held_set() & self.latched != 0;
-        // Cancelled before the latch shows the hold: whoever reads the
-        // hold finds the candidate cancelled already.
-        let cancelled = if held || self.unverified {
-            self.gate.cancel()
-        } else {
-            None
-        };
         let v = (self.presses << 2) | (u64::from(self.unverified) << 1) | u64::from(held);
         self.latch.store(v, Ordering::Release);
-        cancelled
     }
 }
 

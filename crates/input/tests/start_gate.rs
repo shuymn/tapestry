@@ -1,8 +1,7 @@
 //! The start gate on the input side (design.md "Play Lifecycle", the
 //! start gate): a READY candidate opens only where START and SELECT are
-//! verifiably released, the input thread cancels the armed candidate as it
-//! accepts a hold, and exactly one of the commit and the cancellation wins
-//! by generation.
+//! verifiably released, a hold in READY cancels nothing, and exactly one of
+//! the commit and the cancellation wins by generation.
 
 use bms_model::TimeUs;
 use eval::ControlId;
@@ -103,19 +102,22 @@ fn a_held_role_defers_the_opening_and_a_release_opens_and_arms() {
     assert_eq!(gate.state(), state(1, GatePhase::Armed));
 }
 
+/// The gate holds in the loading state only: START or SELECT pressed,
+/// held and released in READY leaves the armed candidate armed, and its
+/// transport commits it.
 #[test]
-fn the_input_thread_cancels_the_armed_candidate_as_it_accepts_a_hold() {
+fn a_hold_in_ready_leaves_the_armed_candidate_armed() {
     let (mut set, gate) = rig(4);
     set.open_candidate(TimeUs(10), TimeUs(1_010), 1).unwrap();
-    // A recorded lane key and a release cancel nothing.
     batch(&mut set, 20, &[packet(A, 1), packet(A, 0)]);
     assert_eq!(gate.state(), state(1, GatePhase::Armed));
-    // SELECT pressed: the candidate is cancelled within that batch.
-    set.begin_batch(TimeUs(30));
-    set.packet(&packet(W, 1));
-    assert_eq!(gate.state(), state(1, GatePhase::Cancelled));
-    set.end_batch(TimeUs(31));
-    assert!(!gate.commit(1), "the transport finds it cancelled");
+    batch(&mut set, 30, &[packet(W, 1)]);
+    batch(&mut set, 40, &[packet(Q, 1)]);
+    assert!(set.holding());
+    assert_eq!(gate.state(), state(1, GatePhase::Armed), "held");
+    batch(&mut set, 50, &[packet(Q, 0), packet(W, 0)]);
+    assert_eq!(gate.state(), state(1, GatePhase::Armed), "released");
+    assert!(gate.commit(1), "the transport commits the same candidate");
 }
 
 #[test]
@@ -127,27 +129,33 @@ fn a_hold_after_the_commit_is_an_ordinary_press() {
     assert_eq!(gate.state(), state(1, GatePhase::Committed));
 }
 
+/// An unverified latch (a second held key does not fit the one held
+/// entry) defers an opening, and in READY cancels nothing.
 #[test]
-fn an_unverified_latch_defers_and_cancels() {
-    // One held entry: a second held key does not fit.
+fn an_unverified_latch_defers_the_opening_and_cancels_nothing() {
+    let (mut set, gate) = rig(1);
+    batch(&mut set, 10, &[packet(A, 1), packet(ControlId(0x1f), 1)]);
+    assert!(set.holding());
+    assert!(set.open_candidate(TimeUs(20), TimeUs(1_020), 1).is_none());
+    assert_eq!(gate.state().phase, GatePhase::Idle);
+
     let (mut set, gate) = rig(1);
     set.open_candidate(TimeUs(10), TimeUs(1_010), 1).unwrap();
     batch(&mut set, 20, &[packet(A, 1), packet(ControlId(0x1f), 1)]);
-    assert_eq!(gate.state(), state(1, GatePhase::Cancelled));
     assert!(set.holding());
-    assert_eq!(
-        set.reopen_candidate(TimeUs(30), TimeUs(1_030), 2).err(),
-        Some(ReopenError::Held)
-    );
+    assert_eq!(gate.state(), state(1, GatePhase::Armed));
 }
 
+/// The reopening's own rule, the candidate cancelled by the gate's owner
+/// since a hold no longer cancels one. Provisional (until #793): the rearm
+/// is unreachable; removed by #793.
 #[test]
 fn a_rearm_waits_for_the_release_and_arms_a_fresh_generation() {
     let (mut set, gate) = rig(4);
     set.open_candidate(TimeUs(10), TimeUs(1_010), 1).unwrap();
     let mut readers = set.take_readers();
     batch(&mut set, 20, &[packet(A, 1), packet(Q, 1)]);
-    assert_eq!(gate.state(), state(1, GatePhase::Cancelled));
+    assert_eq!(gate.cancel(), Some(1));
     for r in &mut readers {
         while r.pop().is_some() {}
     }

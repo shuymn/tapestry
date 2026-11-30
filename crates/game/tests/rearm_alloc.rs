@@ -1,13 +1,17 @@
 //! Repeated READY rearms allocate nothing and hold memory flat (design.md
 //! "Scope of No Allocation", "Play Lifecycle", the start gate): each
-//! candidate judges early input, a START hold cancels it through the
-//! input side's latch, its popped and queued events go into the history,
+//! candidate judges early input and is cancelled on its gate with START
+//! held, its popped and queued events go into the history,
 //! the readers are lent back to the input side, which seals the opening and
 //! opens the next candidate once START is released, and the logic step,
 //! its effects and its audio sink are rearmed in place
 //! (`Logic::rearm`, `SourceSet::reopen_candidate`,
 //! `HistoryRecorder::{begin, take, drain, seal}`). This file holds a single
 //! test, so the harness's other threads are not tracked.
+//!
+//! Provisional (until #793): a hold in READY no longer cancels a
+//! candidate, so the test cancels it on the gate itself and the rearm is
+//! unreachable in a play; removed by #793.
 
 mod common;
 mod counting;
@@ -129,10 +133,11 @@ fn repeated_rearms_allocate_nothing_and_hold_memory_flat() {
             judged += usize::from(v.notes.is_done(lane(1), 0));
             binned += v.judge_bins.bins[0].iter().sum::<u32>();
         }
-        // START held: the input side cancels the candidate.
+        // START held, and the candidate cancelled on its gate.
         at += MS;
         batch(&mut set, at, Q, 1);
-        assert_eq!(gate.state().phase, GatePhase::Cancelled);
+        assert_eq!(gate.state().phase, GatePhase::Armed);
+        assert_eq!(gate.cancel(), Some(generation));
         assert!(!gate.commit(generation));
         history.begin(logic.start(), TimeUs(origin)).unwrap();
         history.take(logic.popped()).unwrap();
