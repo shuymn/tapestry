@@ -69,6 +69,12 @@ pub struct SelectionUpdate {
     /// chart images): the frame that displays this update draws them from
     /// the pool slot it names while that slot's generation is live.
     pub cursor_chart: crate::chart_currency::CursorChart,
+    /// The prepared entry ([`RenderLink::prefetch_selection`]
+    /// (crate::render_side::RenderLink::prefetch_selection)) whose rows
+    /// and text this update may draw when it is the render thread's first
+    /// take of its lifetime: set only when the update is of that entry and
+    /// its generation (design.md "Load Pipeline", Selection's own frame).
+    pub prefetched: Option<u64>,
 }
 
 impl SelectionUpdate {
@@ -399,7 +405,7 @@ type ChangeKey = (
 /// The select screen's updates as the game thread makes them: the
 /// lifetime and its numbers, the timers' starts, and the installed
 /// skin's song list, which the view is made for.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SkinFeed {
     /// The current lifetime, 0 before the first entry.
     pub lifetime: u64,
@@ -520,6 +526,8 @@ impl SkinFeed {
             // The select screen sets the cursor row's value as it sends the
             // update ([`crate::selection::Selection::show`]).
             cursor_chart: crate::chart_currency::CursorChart::Pending,
+            // And whether it is the prepared entry's.
+            prefetched: None,
         }
     }
 }
@@ -575,6 +583,45 @@ pub(crate) fn panels_fixture() -> tempfile::TempDir {
            {"id": "b", "timer": 23, "dst": [{"time": 0, "x": 0, "y": 400, "w": 8, "h": 8},
                                             {"time": 100000, "x": 100, "y": 400, "w": 8, "h": 8}]}"#,
     )
+}
+
+/// [`fixture`] with its font `f` a bitmap font, `f.fnt` over page `f.png`:
+/// every printable ASCII character an opaque white 8×8 cell (dev-tools
+/// tests).
+#[cfg(test)]
+#[cfg(feature = "dev-tools")]
+pub(crate) fn bitmap_fixture() -> tempfile::TempDir {
+    use std::fmt::Write as _;
+
+    let dir = fixture();
+    let d = dir.path();
+    let chars: Vec<char> = (' '..='~').collect();
+    let width = u32::try_from(chars.len()).unwrap() * 8;
+    let mut fnt = format!(
+        "info face=\"cells\" size=8 padding=0,0,0,0\n\
+         common lineHeight=8 base=8 scaleW={width} scaleH=8 pages=1\n\
+         page id=0 file=\"f.png\"\n"
+    );
+    for (i, c) in chars.iter().enumerate() {
+        writeln!(
+            fnt,
+            "char id={} x={} y=0 width=8 height=8 xoffset=0 yoffset=0 xadvance=8 page=0 chnl=15",
+            u32::from(*c),
+            i * 8
+        )
+        .unwrap();
+    }
+    std::fs::write(d.join("f.fnt"), fnt).unwrap();
+    let file = std::fs::File::create(d.join("f.png")).unwrap();
+    let mut e = png::Encoder::new(std::io::BufWriter::new(file), width, 8);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    let white = vec![255_u8; usize::try_from(width * 8 * 4).unwrap()];
+    e.write_header().unwrap().write_image_data(&white).unwrap();
+    let json = std::fs::read_to_string(d.join("s.json")).unwrap();
+    let json = json.replacen(r#""path": "f.ttf""#, r#""path": "f.fnt""#, 1);
+    std::fs::write(d.join("s.json"), json).unwrap();
+    dir
 }
 
 /// [`fixture`] with its selected placements 10 to the right of the
@@ -1235,6 +1282,7 @@ mod tests {
             events: SelectionEvents::default(),
             settings: None,
             cursor_chart: crate::chart_currency::CursorChart::Pending,
+            prefetched: None,
         };
         let mut slot = SelectionSlot::default();
         assert!(!slot.offer(update(1, 1)));

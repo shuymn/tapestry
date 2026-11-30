@@ -2258,3 +2258,216 @@ fn the_runs_end_bounds_a_withdrawn_layouts_wait() {
         );
     }
 }
+
+/// [`run`] that writes the file `signal.1` once the run prints a line
+/// starting with `signal.0`, for a `file=` step waiting on it; its
+/// stdout.
+fn run_signalled(fx: &Fixture, steps: &str, extra: &[&str], signal: (&str, &Path)) -> String {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    let mut child = select(fx, steps, extra)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = child.stdout.take().unwrap();
+    let err = child.stderr.take().unwrap();
+    let errors = std::thread::spawn(move || std::io::read_to_string(err).unwrap());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let mut stdout = String::new();
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                if line.starts_with(signal.0) && !signal.1.exists() {
+                    fs::write(signal.1, b"").unwrap();
+                }
+                stdout.push_str(&line);
+                stdout.push('\n');
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                panic!("the run did not end in time:\n{stdout}");
+            }
+        }
+    }
+    let status = child.wait().unwrap();
+    let stderr = errors.join().unwrap();
+    assert_eq!(status.code(), Some(0), "{stdout}\n{stderr}");
+    stdout
+}
+
+/// A Lua selection skin in `dir` drawing the chart list's rows and their
+/// titles in a bitmap font of the glyphs `a` and `b`.
+fn write_list_skin(dir: &Path) {
+    write_blue_skin(dir);
+    let glyph = |id: u32| {
+        format!(
+            "char id={id} x=0 y=0 width=16 height=16 xoffset=0 yoffset=0 xadvance=16 \
+             page=0 chnl=15\n"
+        )
+    };
+    fs::write(
+        dir.join("f.fnt"),
+        format!(
+            "info face=\"t\" size=16 padding=0,0,0,0\n\
+             common lineHeight=16 base=16 scaleW=16 scaleH=16 pages=1\n\
+             page id=0 file=\"blue.png\"\nchars count=2\n{}{}",
+            glyph(97),
+            glyph(98)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("select.luaskin"),
+        "local skin = { type = 5, name = \"list\", w = 1920, h = 1080 }\n\
+         if not skin_config then return skin end\n\
+         skin.source = { { id = \"b\", path = \"blue.png\" } }\n\
+         skin.font = { { id = \"f\", path = \"f.fnt\" } }\n\
+         skin.image = { { id = \"b\", src = \"b\", x = 0, y = 0, w = 8, h = 8 } }\n\
+         skin.imageset = { { id = \"set\", images = { \"b\", \"b\", \"b\", \"b\", \"b\", \"b\" } } }\n\
+         skin.text = { { id = \"t\", font = \"f\", size = 30, ref = 10 } }\n\
+         local function slots()\n\
+           local s = {}\n\
+           for i = 0, 6 do\n\
+             s[#s + 1] = { id = \"set\", dst = { { x = 1000, y = 900 - i * 100, w = 800, h = 80 } } }\n\
+           end\n\
+           return s\n\
+         end\n\
+         skin.songlist = { id = \"list\", center = 3, liston = slots(), listoff = slots(),\n\
+           text = { { id = \"t\", dst = { { x = 10, y = 10, w = 700, h = 40 } } } } }\n\
+         skin.destination = { { id = \"list\", dst = { { x = 0, y = 0, w = 0, h = 0 } } } }\n\
+         return skin\n",
+    )
+    .unwrap();
+}
+
+/// A chart chosen before any selection frame, its result shown by autoplay
+/// and back at once (no dwell on the result), with a selection skin and a
+/// result skin installed (issue #760): the result's show prepares the
+/// selection's next entry, and the entry draws it as prepared, whichever
+/// of its updates the render thread takes first. With a play skin whose
+/// play ends in a fade-out, the result shows while the fade still draws
+/// (ResultPreparing's fade phase): the preparation begins once the fade
+/// has ended, never on a play frame, and the entry still draws it. The
+/// library is the same throughout: no scan pass runs after the first (a
+/// pass reads the list again under a new revision, a new generation the
+/// entry builds for, which the selection tests check), so the entry's
+/// generation moves only by its updates' revisions, however loaded the
+/// machine.
+#[test]
+fn a_return_from_an_autoplay_result_draws_the_prepared_entry() {
+    for fade in [false, true] {
+        let fx = fixture();
+        write_notes(&fx.library, "a", "a.bms", "ab", 8_000, 4);
+        let select = fx.appdata.join("select");
+        write_list_skin(&select);
+        let result = fx.appdata.join("result");
+        write_blue_skin(&result);
+        fs::write(
+            result.join("result.luaskin"),
+            "local skin = { type = 7, name = \"r\", w = 1920, h = 1080 }\n\
+             if not skin_config then return skin end\n\
+             skin.source = { { id = \"b\", path = \"blue.png\" } }\n\
+             skin.image = { { id = \"b\", src = \"b\", x = 0, y = 0, w = 16, h = 16 } }\n\
+             skin.value = { { id = \"ex\", src = \"b\", x = 0, y = 0, w = 10, h = 1, divx = 10, \
+               digit = 4, ref = 71 } }\n\
+             skin.destination = { { id = \"b\", op = { 90 }, dst = { { x = 0, y = 0, w = 16, h = 16 } } },\n\
+               { id = \"ex\", dst = { { x = 0, y = 100, w = 4, h = 8 } } } }\n\
+             return skin\n",
+        )
+        .unwrap();
+        let mut settings = format!(
+            "[skins.selection]\nroot = '{}'\nentry = 'select.luaskin'\n\
+             [skins.result]\nroot = '{}'\nentry = 'result.luaskin'\n",
+            select.display(),
+            result.display()
+        );
+        if fade {
+            // A fade-out longer than the result's preparation takes.
+            let play = fx.appdata.join("play");
+            write_blue_skin(&play);
+            fs::write(
+                play.join("play.luaskin"),
+                "local skin = { type = 0, name = \"fade\", w = 1920, h = 1080 }\n\
+                 if not skin_config then return skin end\n\
+                 skin.fadeout = 4000\n\
+                 skin.source = { { id = \"b\", path = \"blue.png\" } }\n\
+                 skin.image = { { id = \"b\", src = \"b\", x = 0, y = 0, w = 16, h = 16 } }\n\
+                 skin.destination = { { id = \"b\", dst = { { x = 0, y = 0, w = 16, h = 16 } } } }\n\
+                 return skin\n",
+            )
+            .unwrap();
+            settings.push_str(&format!(
+                "[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
+                play.display()
+            ));
+        }
+        let root = DataRoot::new(fx.appdata.join("tapestry"));
+        fs::write(root.player_settings(), settings).unwrap();
+        // The first pass ends before the choice, so the list the result's
+        // preparation reads is the one the entry reads.
+        let scanned = fx.appdata.join("scanned");
+        let steps = format!(
+            "file={},pick=a.bms,enter,drawn,back,sleep=3000,close",
+            scanned.display()
+        );
+        let stdout = run_signalled(
+            &fx,
+            &steps,
+            &["--dev-rescan-ms=600000"],
+            ("dev: scan: pass 1 ended", &scanned),
+        );
+        assert!(
+            lines(&stdout, "dev: scan: pass 2 started").is_empty(),
+            "{fade}: {stdout}"
+        );
+        let skins = lines(&stdout, "skin:");
+        for kind in ["selection", "result"]
+            .iter()
+            .chain(fade.then_some(&"play"))
+        {
+            let installed = format!("skin: {kind}: installed");
+            assert!(skins.contains(&installed.as_str()), "{fade}: {stdout}");
+        }
+        assert_eq!(
+            lines(&stdout, "dev: selection: entry 1 prepared for lifetime 2").len(),
+            1,
+            "{fade}: {stdout}"
+        );
+        assert!(
+            lines(&stdout, "dev: selection: entry 1 not begun").is_empty(),
+            "{fade}: {stdout}"
+        );
+        // With the fade, its notice came on a play frame and waited for
+        // the first pass past the play.
+        let deferred = find_from(
+            &stdout,
+            0,
+            "dev: selection: a notice deferred in play is taken",
+        );
+        assert_eq!(deferred.is_some(), fade, "{stdout}");
+        if let Some(at) = deferred {
+            let begun = find_from(&stdout, 0, "dev: selection: entry 1 begun");
+            assert_eq!(
+                begun,
+                find_from(&stdout, at, "dev: selection: entry 1 begun"),
+                "{stdout}"
+            );
+        }
+        assert_eq!(
+            lines(&stdout, "dev: selection: entry 2 drawn as prepared (1)").len(),
+            1,
+            "{fade}: {stdout}"
+        );
+    }
+}

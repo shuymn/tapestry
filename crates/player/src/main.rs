@@ -2328,6 +2328,7 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
         page: crate::page_jobs::PageJobs::new(Arc::new(crate::priority::Checked::SYSTEM)),
         rest: crate::selection::CursorRest::default(),
         graphs: crate::preview_graphs::GraphCache::default(),
+        prefetch: crate::selection::EntryPrefetch::default(),
         #[cfg(test)]
         decodes: None,
         #[cfg(test)]
