@@ -623,7 +623,9 @@ fn matrix_sud_dbl() {
 /// M-CTRL-LOOP: the play loop from the controller alone: a black key
 /// cancels the decision screen and a white key skips it; START and SELECT
 /// held for the quit hold time quit the loading state, back to selection,
-/// and a log play into Closing, where START alone retries; START alone in
+/// an autoplay play onto its result, and a log play into Closing, where
+/// START alone retries, each a quit hold time after the later press,
+/// not at it; START alone in
 /// the audio tail skips to the result, where the key 5 retries and the
 /// key 1 goes back (design.md "Controller Play Loop").
 #[test]
@@ -676,9 +678,10 @@ fn matrix_ctrl_loop() {
             "play = { input = \"logs/all.tprl\", until = \"end\" }",
             "result = \"pad-back\"",
             // 12-16: an autoplay play quit by the same hold, onto its
-            // result, and back.
+            // result, and back; held from 1 200 ms, it quits at 2 200 ms,
+            // past the first note (2 000 ms) and before the second.
             skip,
-            "pad = { on = \"chart\", presses = [[\"start\", 500, 1700], [\"select\", 500, 1700]] }",
+            "pad = { on = \"chart\", presses = [[\"start\", 1200, 2700], [\"select\", 1200, 2700]] }",
             "select = { path = \"library/a/a.bms\", decision = \"skin\" }",
             "play = { input = \"auto\", until = { by = \"pad\", lands = \"result\" } }",
             "result = \"pad-back\"",
@@ -706,7 +709,8 @@ fn matrix_ctrl_loop() {
         assert!(last - first < 5_000_000, "{s}");
     }
     // The loading state quit made no attempt; the log's quit closed and
-    // was retried to the end, the autoplay quit landed on its result, and
+    // was retried to the end, the autoplay quit landed on its result after
+    // the quit hold time (its first note judged, so not at the press), and
     // the tail's skip and the result's retry each completed.
     let plays: Vec<&str> = stdout
         .lines()
@@ -715,7 +719,7 @@ fn matrix_ctrl_loop() {
     let want = [
         "play 1: Aborted(Quit)",
         "play 2: Completed; perfect 4 ",
-        "play 1: Aborted(Quit)",
+        "play 1: Aborted(Quit); perfect 1 great 0 good 0 bad 0 poor 0;",
         "play 1: Completed",
         "play 2: Completed",
     ];
@@ -726,11 +730,16 @@ fn matrix_ctrl_loop() {
     let closings = lines(&stdout, "closing: ");
     assert_eq!(closings.len(), 1, "{stdout}");
     assert!(closings[0].ends_with(", retried"), "{stdout}");
-    // design.md "Controller Play Loop" (hold to quit) puts the quit at the
-    // later press plus the quit hold time, chart time 1 500 ms here; the
-    // run quits at the press in its offset batch clocks, which is printed,
-    // not asserted.
-    eprintln!("M-CTRL-LOOP: {}", closings[0]);
+    // design.md "Controller Play Loop" (hold to quit): Closing begins at
+    // the later press plus the quit hold time (1 000 ms by default), play
+    // time 1 500 ms here, not at the press, and before the release at
+    // 1 700 ms.
+    let from = closings[0]
+        .strip_prefix("closing: from ")
+        .and_then(|r| r.split(' ').next())
+        .and_then(|n| n.parse::<i64>().ok())
+        .unwrap_or_else(|| panic!("{}", closings[0]));
+    assert!((1_500_000..1_700_000).contains(&from), "{}", closings[0]);
 }
 
 /// A play the controller should land on its result that ends without its
