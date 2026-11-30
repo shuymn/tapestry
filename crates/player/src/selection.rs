@@ -2594,35 +2594,46 @@ fn cancelled(controls: &crate::controls::Controls) -> bool {
     left || controls.quitting() || controls.leaving()
 }
 
-/// Past the decision screen's `deadline` while practice waits for its
-/// read: whether the quit key, an Escape from the window's `menu` queue or
-/// a Back from the controller's `pad` was observed at or after it, each by
-/// the time its producer observed the press, taken once here; everything
-/// else queued is dropped. A press observed before the deadline does not
-/// leave, however late it is taken; one observed after it does, however
-/// late the screen looks.
-pub(crate) fn take_escape(
+/// The decision screen's presses observed at or after `from` (design.md
+/// "Play Lifecycle", leaving the decision screen early), each by the time
+/// its producer observed it, taken once here: the quit key and START and
+/// SELECT pressed together ([`crate::controls::Controls::take_quit_since`])
+/// and Escape and a black key cancel, Enter and a white key skip, from the
+/// window's `menu` queue and the controller's `pad`; everything else
+/// queued is dropped. A press observed before `from` does not act, however
+/// late it is taken; one observed after it does, however late the screen
+/// looks.
+pub(crate) fn take_presses(
     controls: &crate::controls::Controls,
     menu: Option<&MenuQueue>,
     pad: &mut crate::result_input::Pad,
-    deadline: TimeUs,
-) -> bool {
-    let quit = controls.take_quit_since(deadline);
-    let escape = menu.is_some_and(|m| m.take_escape(deadline));
-    let mut back = false;
-    while let Some((event, _, _, at)) = pad.pop_stamped() {
-        back |= event.is_black() && at.0 >= deadline.0;
+    from: TimeUs,
+) -> game::DecisionPresses {
+    let mut presses = menu.map_or_else(game::DecisionPresses::default, |m| m.take_presses(from));
+    if let Some(at) = controls.take_quit_since(from) {
+        presses.note(game::DecisionCommand::Cancel, at);
     }
-    quit || escape || back
+    while let Some((event, _, _, at)) = pad.pop_stamped() {
+        if at.0 < from.0 {
+            continue;
+        }
+        if event.is_white() {
+            presses.note(game::DecisionCommand::Skip, at);
+        } else if event.is_black() {
+            presses.note(game::DecisionCommand::Cancel, at);
+        }
+    }
+    presses
 }
 
 /// The chart chosen, `chart`, as the loading state's and the decision
 /// screen's lines name it: from its library entry, the chosen preset and
-/// the session.
+/// the session, with the lane option `lane_option` it is loaded with.
 pub(crate) fn loading_text(
     sel: &Selection,
     chart: &std::path::Path,
     autoplay: bool,
+    lane_option: game::LaneOptionSetting,
 ) -> LoadingText {
     let entry = sel.screen.selected().filter(|e| e.path == chart);
     let header = entry.map(|e| &e.header);
@@ -2639,6 +2650,7 @@ pub(crate) fn loading_text(
         preset: sel.screen.preset().to_owned(),
         practice: sel.practicing,
         autoplay,
+        lane_option: lane_option.index(),
         chart: entry.map_or_else(ChosenChart::default, chosen_chart),
     }
 }
@@ -2947,8 +2959,8 @@ impl PlayerRig<'_> {
 
     /// Gives the select screen's updates the settings a skin shows
     /// (docs/stage3.md §3, Selection): the play options in force, the
-    /// chosen preset's displayed gauge, the BGA setting as the option
-    /// panels leave it and the settings keys' values.
+    /// chosen preset's displayed gauge, the BGA setting and the lane option
+    /// as the option panels leave them and the settings keys' values.
     fn feed_settings(&mut self) {
         let options = self
             .adjust
@@ -2968,6 +2980,7 @@ impl PlayerRig<'_> {
                 crate::select::PanelView {
                     values: game::PanelValues {
                         options,
+                        lane_option: choices.lane_option,
                         gauge: choices.gauge,
                         gauges: preset.map_or(0, |p| p.gauges.len()),
                         target: choices.target,
@@ -2996,7 +3009,11 @@ impl PlayerRig<'_> {
                 sel.screen.order_view(),
                 tuning,
             )
-            .map(|s| skin_model::SelectionSettings { bga, ..s });
+            .map(|s| skin_model::SelectionSettings {
+                bga,
+                lane_option: choices.lane_option.index(),
+                ..s
+            });
         }
     }
 
@@ -3055,13 +3072,13 @@ impl PlayerRig<'_> {
     /// Applies the option panels' edits the look took, in order (design.md
     /// "Input", option panels), through the store the files are read
     /// through: the play options in the driver, or in the options
-    /// `player.toml` is to hold where there is none; the displayed gauge,
-    /// `on_failure`, `target` and `[bga]` in the files, the rig's gauge and
-    /// its BGA setting, from which the next chart's attempts are prepared;
-    /// each written at the next settings write (design.md "Settings
-    /// Files"). Then the next update shows them. Each edit that changed a
-    /// value sounds `o-change`; one at a clamped end, or one the store
-    /// refuses, nothing.
+    /// `player.toml` is to hold where there is none; the lane option, the
+    /// displayed gauge, `on_failure`, `target` and `[bga]` in the files,
+    /// the rig's gauge and its BGA setting, from which the next chart's
+    /// attempts are prepared; each written at the next settings write
+    /// (design.md "Settings Files"). Then the next update shows them. Each
+    /// edit that changed a value sounds `o-change`; one at a clamped end,
+    /// or one the store refuses, nothing.
     fn edit_panels(&mut self) {
         let Some(sel) = &mut self.selection else {
             return;
@@ -3082,6 +3099,7 @@ impl PlayerRig<'_> {
         let choices = self.files.choices();
         let mut values = game::PanelValues {
             options,
+            lane_option: choices.lane_option,
             gauge: choices.gauge,
             gauges: sel.screen.bests_preset().map_or(0, |p| p.gauges.len()),
             target: choices.target,
@@ -3109,6 +3127,7 @@ impl PlayerRig<'_> {
             self.files.set_options(values.options);
         }
         self.files.set_choices(crate::tuning::PanelChoices {
+            lane_option: values.lane_option,
             gauge: values.gauge,
             on_failure: values.on_failure,
             target: values.target,
@@ -3742,7 +3761,7 @@ impl PlayerRig<'_> {
     /// source set started over, and what a log's plays record.
     /// Returns `feed`, autoplay's input as made, when no scenario takes it.
     #[cfg(feature = "dev-tools")]
-    fn scenario_input(&mut self, feed: Option<Feed>) -> Option<Feed> {
+    pub(crate) fn scenario_input(&mut self, feed: Option<Feed>) -> Option<Feed> {
         let Some(sc) = &self.scenario else {
             return feed;
         };
@@ -3816,7 +3835,7 @@ impl PlayerRig<'_> {
         let Some(chart) = sel.screen.selected().map(|e| e.path.clone()) else {
             return;
         };
-        let page = loading_text(sel, &chart, self.autoplay);
+        let page = loading_text(sel, &chart, self.autoplay, self.files.choices().lane_option);
         let gauge = sel
             .screen
             .bests_preset()
@@ -3951,13 +3970,31 @@ impl PlayerRig<'_> {
                 failures: self.failures.clone(),
                 screen: Some(self.render.recovery_handle()),
                 early: self.early_watch(),
+                // The presses are taken inside the wait too, so a skip or
+                // a cancel acts while the chart loads: the controller's
+                // queue lent for it.
+                keys: Some(crate::controls::WatchKeys {
+                    menu: self.selection.as_ref().map(|s| Arc::clone(&s.menu)),
+                    pad: crate::result_input::Pad {
+                        receiver: self.result_input.pad.receiver.take(),
+                        dropped: self.result_input.pad.dropped,
+                    },
+                    accepted: Box::new(self.render.decision_accepter()),
+                }),
             });
         let out = f(self);
-        // Only this wait unwatches what it watched.
-        let decision = self
+        // Only this wait unwatches what it watched, and takes its queue
+        // back.
+        let (decision, keys) = self
             .controls
-            .unwatch_decision()
-            .unwrap_or_else(game::Decision::off);
+            .unwatch_decision_keys()
+            .unwrap_or((game::Decision::off(), None));
+        if let Some(keys) = keys
+            && keys.pad.receiver.is_some()
+        {
+            self.result_input.pad.receiver = keys.pad.receiver;
+            self.result_input.pad.dropped = keys.pad.dropped;
+        }
         (out, decision)
     }
 
@@ -4302,12 +4339,15 @@ impl AppRig for PlayerRig<'_> {
     type BankError = ChartLoadError;
 
     /// A scenario's chart plays the input of its `play` step: autoplay
-    /// unsaved, or a log saved and counted.
+    /// unsaved, or a log saved and counted. Its attempts' seeds are a fixed
+    /// sequence, 1, 2, 3 and on from each chart's choice (design.md "Seeds
+    /// per Attempt").
     #[cfg(feature = "dev-tools")]
     fn configure(&mut self, config: &mut game::SessionConfig, parts: &mut game::Parts) {
         let Some(sc) = &mut self.scenario else {
             return;
         };
+        parts.seeds = Box::new(game::FixedSeeds::new(1));
         let script = self.selection.as_ref().and_then(|s| s.script.as_ref());
         // A chart's input comes from its `play` step, or from its
         // `practice` step's page keys, P pressed or about to be.
@@ -4369,7 +4409,7 @@ impl AppRig for PlayerRig<'_> {
             return;
         };
         sel.chosen_difficulty = chosen_difficulty(sel, chart);
-        let page = loading_text(sel, chart, self.autoplay);
+        let page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
         println!("load: the play screen loads {}", file_name(chart));
         let gauge = sel
             .screen
@@ -4454,6 +4494,7 @@ impl AppRig for PlayerRig<'_> {
                     generation,
                     scene: timing.scene,
                     fadeout: timing.fadeout,
+                    input: timing.input,
                 },
                 timing,
             ),
@@ -4498,6 +4539,10 @@ impl AppRig for PlayerRig<'_> {
         self.chart_images.renew();
         self.bga.renew();
         self.controls.close_epoch();
+        // START and SELECT pressed together cancel from the leave time on,
+        // each pressed afresh then (design.md "Controller Play Loop").
+        self.controls
+            .enter_pad_at(input::PadMeaning::Decision, d.leave_time());
         if let Some(ime) = self.selection.as_ref().and_then(|s| s.ime.as_ref()) {
             ime.set(false);
         }
@@ -4506,7 +4551,7 @@ impl AppRig for PlayerRig<'_> {
             return d;
         };
         sel.chosen_difficulty = chosen_difficulty(sel, chart);
-        let page = loading_text(sel, chart, self.autoplay);
+        let page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
         println!("decision: {} chosen", file_name(chart));
         let shown = page.decision();
         // What the choice claimed for this lifetime, from its choice.
@@ -4702,6 +4747,9 @@ impl AppRig for PlayerRig<'_> {
         }
         self.begin_loading_epoch();
         self.controls.open_epoch();
+        // The loading state is shown: START and SELECT held to quit cancel
+        // the load from here (design.md "Controller Play Loop").
+        self.controls.enter_pad(input::PadMeaning::Leave);
         self.controls.next_scene();
         game::StepOutcome::Stepped
     }
@@ -4712,23 +4760,30 @@ impl AppRig for PlayerRig<'_> {
         self.render.refuse_reveal();
         self.end_decision();
         self.controls.open_epoch();
+        self.controls.enter_pad(input::PadMeaning::None);
         if let Some(sel) = &mut self.selection {
             sel.decision = None;
             sel.page.hand_to_page();
         }
     }
 
-    /// Past the decision screen's time while practice waits for its read:
-    /// the quit key, Escape or the controller's Back, taken; everything
-    /// else queued is dropped.
-    fn decision_escape(&mut self, deadline: TimeUs) -> bool {
+    /// The decision screen's presses from `from` on ([`take_presses`]);
+    /// everything else queued is dropped.
+    fn decision_presses(&mut self, from: TimeUs) -> game::DecisionPresses {
         let menu = self.selection.as_ref().map(|s| &s.menu);
-        take_escape(
+        take_presses(
             self.controls,
             menu.map(AsRef::as_ref),
             &mut self.result_input.pad,
-            deadline,
+            from,
         )
+    }
+
+    /// An accepted command told to the render thread: the decision skin's
+    /// fade-out from its start, the armed reveal moved, or withdrawn by a
+    /// play's cancel.
+    fn decision_accepted(&mut self, d: &game::Decision, command: game::DecisionCommand) {
+        self.render.decision_accepted(d, command);
     }
 
     fn load_chart(
@@ -6360,8 +6415,9 @@ pub(crate) mod tests {
     }
 
     /// Through the rig's look (design.md "Input", option panels): START
-    /// held opens panel 1, whose controls edit the speed mode, the
-    /// reference and the target, and SELECT and START together panel 3,
+    /// held opens panel 1, whose controls edit the lane option (wrapping
+    /// back from OFF to S-RANDOM), the speed mode, the reference and the
+    /// target, and SELECT and START together panel 3,
     /// whose keys edit `[bga]` and `on_failure`; each change shows at
     /// once (the built-in page lists the open panel's items, a skin reads
     /// the live BGA setting), the panels closed choose nothing, and the
@@ -6421,9 +6477,11 @@ pub(crate) mod tests {
                 }
                 rig.look()
             };
-            // Panel 1: key 5 toggles the mode, key 6 steps the reference,
-            // Down steps the target, as the scratch's down step.
+            // Panel 1: key 2 steps the lane option back, key 5 toggles the
+            // mode, key 6 steps the reference, Down steps the target, as
+            // the scratch's down step.
             panel_key(&mut set, 0x12, 1);
+            send(Some(0), 2);
             send(Some(0), 5);
             send(Some(0), 6);
             assert!(look(rig, &[MenuKey::Down]).is_none());
@@ -6431,18 +6489,25 @@ pub(crate) mod tests {
             assert_eq!(h.mode, game::SpeedMode::Classic);
             assert_eq!(h.reference, game::HiSpeedReference::Maximum);
             assert_eq!(rig.files.target(), game::ScoreTarget::Next);
+            assert_eq!(
+                rig.files.choices().lane_option,
+                game::LaneOptionSetting::SRandom
+            );
             let page = |rig: &crate::play::PlayerRig<'_>| {
                 let sel = rig.selection.as_ref().unwrap();
                 let view = sel.panel_view.as_ref().unwrap();
                 crate::select::panel_lines(sel.feed.panel().unwrap(), view)
             };
-            assert!(
-                page(rig)
-                    .iter()
-                    .any(|l| l.ends_with("[hispeed] mode: classic")),
-                "{:?}",
-                page(rig)
-            );
+            for item in ["[hispeed] mode: classic", "lane_option: s-random"] {
+                assert!(
+                    page(rig).iter().any(|l| l.ends_with(item)),
+                    "{item}: {:?}",
+                    page(rig)
+                );
+            }
+            // A skin shows it too, numbered as its image index 42 reads it.
+            let shown = rig.selection.as_ref().unwrap().feed.settings.unwrap();
+            assert_eq!(shown.lane_option, 4);
             // Panel 3: key 1 steps `[bga] mode` and key 5 `on_failure`.
             panel_key(&mut set, 0x11, 1);
             send(Some(2), 1);
@@ -6468,6 +6533,9 @@ pub(crate) mod tests {
             let mut next = game::PlayerSettings::default();
             rig.panel_settings(&mut next);
             assert_eq!(next.target, game::ScoreTarget::Next);
+            assert_eq!(next.lane_option, game::LaneOptionSetting::SRandom);
+            // The next chart's parts arrange its attempts by it.
+            assert_eq!(game::Parts::unsaved(&next).transform.id().id, "s-random");
             assert_eq!(next.on_failure, game::FailureAction::PlayToEnd);
             assert_eq!(next.bga.mode, game::BgaMode::Autoplay);
             assert_eq!(next.hispeed.mode, game::SpeedMode::Classic);
@@ -6476,6 +6544,7 @@ pub(crate) mod tests {
             rig.persist();
             let written: game::PlayerSettings = game::load_settings(&path).unwrap();
             assert_eq!(written.target, game::ScoreTarget::Next);
+            assert_eq!(written.lane_option, game::LaneOptionSetting::SRandom);
             assert_eq!(written.on_failure, game::FailureAction::PlayToEnd);
             assert_eq!(written.bga.mode, game::BgaMode::Autoplay);
             assert_eq!(written.hispeed.mode, game::SpeedMode::Classic);
@@ -6994,6 +7063,7 @@ pub(crate) mod tests {
                         generation: 1,
                         scene: TimeUs(2_500_000),
                         fadeout: TimeUs(500_000),
+                        input: TimeUs(0),
                     }),
                     false,
                 );
@@ -7117,9 +7187,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// The controller's Back past the decision screen's time `T` is taken
-    /// by the time its packet was received: one received before `T` does
-    /// not leave, though taken after it; one received after it does.
+    /// The controller's Back past the decision screen's leave time `T` is
+    /// taken by the time its packet was received: one received before `T`
+    /// does not cancel, though taken after it; one received after it does.
     #[test]
     fn a_back_is_taken_by_its_observation_time() {
         use bms_model::TimeUs;
@@ -7157,13 +7227,15 @@ pub(crate) mod tests {
         let deadline = TimeUs(100);
         controls.close_epoch();
         back(&mut tap, 99);
-        assert!(
-            !super::take_escape(&controls, Some(&queue), &mut pad, deadline),
+        assert_eq!(
+            super::take_presses(&controls, Some(&queue), &mut pad, deadline),
+            game::DecisionPresses::default(),
             "a Back from before T left"
         );
         back(&mut tap, 100);
-        assert!(
-            super::take_escape(&controls, Some(&queue), &mut pad, deadline),
+        assert_eq!(
+            super::take_presses(&controls, Some(&queue), &mut pad, deadline).cancel,
+            Some(deadline),
             "a Back at T did not leave"
         );
     }

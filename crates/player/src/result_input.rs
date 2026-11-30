@@ -180,9 +180,10 @@ impl ResultInput {
     }
 
     /// The next result command queued, while a result shows: the
-    /// controller's first, then the window's; keys and text that mean
-    /// nothing there are dropped, and so is what was observed by a fade
-    /// phase's takeover ([`enter_from`](Self::enter_from)).
+    /// controller's first, then the window's; keys, text and controller
+    /// events that mean nothing there (the key 6) are dropped, and so is
+    /// what was observed by a fade phase's takeover
+    /// ([`enter_from`](Self::enter_from)).
     pub fn take(&mut self) -> Option<MenuCommand> {
         if self.owner != Owner::Result {
             return None;
@@ -190,8 +191,10 @@ impl ResultInput {
         let takeover = self.takeover();
         let fresh = |at: bms_model::TimeUs| takeover.is_none_or(|t| at.0 > t.0);
         while let Some((event, _, _, at)) = self.pad.pop_stamped() {
-            if fresh(at) {
-                return Some(result_event(event));
+            if fresh(at)
+                && let Some(c) = result_event(event)
+            {
+                return Some(c);
             }
         }
         self.pad.report_dropped("result");
@@ -297,10 +300,14 @@ mod tests {
         };
         let (tap, receiver) = input::menu_queue(MenuBindings {
             product,
-            controls: vec![
-                (ControlId(1), MenuAction::Press(MenuEvent::Key(1))),
-                (ControlId(2), MenuAction::Press(MenuEvent::Key(2))),
-            ],
+            controls: (1u8..=7)
+                .map(|n| {
+                    (
+                        ControlId(u32::from(n)),
+                        MenuAction::Press(MenuEvent::Key(n)),
+                    )
+                })
+                .collect(),
             step: 2,
             relative: None,
             wrap: None,
@@ -335,6 +342,17 @@ mod tests {
         // Observed by the takeover, sent after the entry.
         press(&mut set, 1, 500);
         press(&mut set, 2, 505);
+        assert_eq!(input.take(), Some(MenuCommand::Back));
+        assert_eq!(input.take(), None);
+        // Through the same queue on a result shown at once (design.md
+        // "Controller Play Loop", the result): the key 6 is dropped, the
+        // key 5 retries and the key 3 goes back, in order.
+        input.release();
+        assert!(input.enter());
+        for (control, at) in [(6, 600), (5, 610), (3, 620)] {
+            press(&mut set, control, at);
+        }
+        assert_eq!(input.take(), Some(MenuCommand::Retry));
         assert_eq!(input.take(), Some(MenuCommand::Back));
         assert_eq!(input.take(), None);
     }

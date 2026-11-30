@@ -15,9 +15,9 @@
 //! decision screen) is kept in the same word as the pending commands, so
 //! a command is published wholly before or wholly after the epoch's open
 //! and close: while it is closed the quit key and retry are dropped and a
-//! suspend kept. A quit key press in the epoch is kept apart with the time
-//! it was observed, which the decision screen past its time reads
-//! ([`Controls::take_quit_since`]).
+//! suspend kept. A quit key press in the epoch, or START and SELECT pressed
+//! together there, is kept apart with the time it was observed, which the
+//! decision screen reads as a cancel ([`Controls::take_quit_since`]).
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 
@@ -66,7 +66,28 @@ pub struct DecisionWatch {
     /// and whose reveal the step commits first, and its serving step
     /// (sending the early request); none without one.
     pub early: Option<EarlyWatch>,
+    /// The decision screen's presses, read at each look (design.md "Play
+    /// Lifecycle", leaving the decision screen early); none: not read.
+    pub keys: Option<WatchKeys>,
 }
+
+/// The decision screen's presses as the load's looks take them
+/// ([`DecisionWatch::keys`]): the window's queue and the controller's
+/// menu events, lent for the wait, and what an accepted command tells the
+/// presentation.
+pub struct WatchKeys {
+    /// The window's menu queue.
+    pub menu: Option<Arc<crate::select::MenuQueue>>,
+    /// The controller's menu events, moved here for the wait and back.
+    pub pad: crate::result_input::Pad,
+    /// An accepted command told to the presentation
+    /// ([`crate::render_side::RenderLink::decision_accepted`]).
+    pub accepted: DecisionAccepted,
+}
+
+/// What a wait inside a chart's load tells the presentation of a command
+/// its look accepted ([`WatchKeys::accepted`]).
+pub type DecisionAccepted = Box<dyn Fn(&game::Decision, game::DecisionCommand) + Send + Sync>;
 
 /// The early preparation as the load's looks serve it
 /// ([`DecisionWatch::early`]).
@@ -179,6 +200,13 @@ pub struct Controls {
     /// a step left (a finished job's set, a job begun later, a terminal
     /// absence published), nonblocking ([`serve_images`](Self::serve_images)).
     images: std::sync::Mutex<Option<ImageService>>,
+    /// What the controller's START and SELECT mean now (design.md
+    /// "Controller Play Loop"), changed under [`senders`](Self::senders).
+    pad: input::PadScene,
+    /// The pending commands only the controller sent, a bit each of
+    /// [`command`](Self::command)'s: a change of meaning drops them.
+    /// Written under [`senders`](Self::senders).
+    pad_pending: AtomicU8,
 }
 
 impl Controls {
@@ -228,6 +256,83 @@ impl Controls {
             scene: std::sync::atomic::AtomicU64::new(0),
             watch: std::sync::Mutex::new(None),
             images: std::sync::Mutex::new(None),
+            pad: input::PadScene::new(),
+            pad_pending: AtomicU8::new(0),
+        }
+    }
+
+    /// What START and SELECT mean now, with the quit hold time, as the
+    /// adjustment tap reads it (design.md "Controller Play Loop").
+    pub const fn pad_scene(&self) -> &input::PadScene {
+        &self.pad
+    }
+
+    /// The quit hold time, µs (`[controls] quit_hold_ms`).
+    pub fn set_quit_hold(&self, us: i64) {
+        self.pad.set_hold(us);
+    }
+
+    /// START and SELECT mean `meaning` from now on, the state's boundary
+    /// read now on the clock: a change ends a hold, input received before
+    /// the boundary acts in no state after it, a post decided before it is
+    /// dropped ([`pad_command`]), and a quit or retry the controller left
+    /// pending and the state before did not take is dropped here, so it
+    /// never takes the next state's meaning. A pending command a key also
+    /// sent stays, by the keys' own rules. Under the senders' lock, so a
+    /// post is wholly before or wholly after it.
+    ///
+    /// [`pad_command`]: Self::pad_command
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    pub fn enter_pad(&self, meaning: input::PadMeaning) {
+        let _sending = self
+            .senders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.enter_pad_from(meaning, self.clock.now());
+    }
+
+    /// [`enter_pad`](Self::enter_pad) with its boundary at `at`, which
+    /// may lie ahead: input received before it acts in no state after it
+    /// (the decision screen's leave time, design.md "Controller Play
+    /// Loop").
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    pub fn enter_pad_at(&self, meaning: input::PadMeaning, at: TimeUs) {
+        let _sending = self
+            .senders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.enter_pad_from(meaning, at);
+    }
+
+    /// [`enter_pad_at`](Self::enter_pad_at) under the senders' lock.
+    fn enter_pad_from(&self, meaning: input::PadMeaning, at: TimeUs) {
+        if self.pad.enter_at(meaning, at) {
+            let pad = self.pad_pending.swap(0, Ordering::AcqRel);
+            self.command.fetch_and(!pad, Ordering::AcqRel);
+        }
+    }
+
+    /// A command the controller's START and SELECT decided on the input
+    /// thread: the quit key's or the retry key's, received at the post's
+    /// time (the hold's deadline, or the release), and dropped when the
+    /// meaning it was decided under has changed since, or, from the audio
+    /// tail, once the result has taken the input over before it.
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    pub fn pad_command(&self, post: input::PadPost) {
+        let c = match post.command {
+            input::PadCommand::Quit => Command::Quit,
+            input::PadCommand::Retry => Command::Retry,
+        };
+        // A pad quit never latches the run's end: it acts only where the
+        // quit key is a command.
+        if c == Command::Quit && !self.leaves.load(Ordering::Acquire) {
+            return;
+        }
+        // The decision screen's cancel is kept apart in its epoch, and
+        // wakes the game as a pending command does.
+        let epoch = self.command.load(Ordering::Acquire) & EPOCH != 0;
+        if self.publish(c, Some(post)) || epoch {
+            self.wake_game();
         }
     }
 
@@ -324,11 +429,19 @@ impl Controls {
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn set_command(&self, c: Command) {
+        self.publish(c, None);
+    }
+
+    /// Publishes `c`, received now, or for the controller's `pad` post at
+    /// its own time (never later than now) and only while the meaning it
+    /// was decided under stands. `true` when it is pending.
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    fn publish(&self, c: Command, pad: Option<input::PadPost>) -> bool {
         let bit = match c {
             Command::Quit if self.leaves.load(Ordering::Acquire) => LEAVE,
             Command::Quit => {
                 self.quit.store(true, Ordering::Release);
-                return;
+                return true;
             }
             Command::Retry => RETRY,
             Command::Suspend => SUSPEND,
@@ -344,7 +457,20 @@ impl Controls {
             .senders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let now = self.clock.now().0;
+        let mut now = self.clock.now().0;
+        if let Some(post) = pad {
+            let (generation, meaning) = self.pad.read();
+            if generation != post.generation {
+                return false;
+            }
+            now = now.min(post.at.0);
+            // The tail's skip ends where the result takes the input over:
+            // a later one is no command of the result's.
+            let mark = self.takeover.load(Ordering::Acquire);
+            if meaning == input::PadMeaning::Tail && mark != i64::MIN && now > mark {
+                return false;
+            }
+        }
         let set = loop {
             let w = self.command.load(Ordering::Acquire);
             // In the decision screen's epoch only a suspend is kept; a quit
@@ -367,6 +493,10 @@ impl Controls {
                 if mark != i64::MIN && now > mark && pending.load(Ordering::Acquire) <= mark {
                     pending.store(now, Ordering::Release);
                 }
+                // A key joining it makes it the key's too.
+                if pad.is_none() {
+                    self.pad_pending.fetch_and(!bit, Ordering::AcqRel);
+                }
                 break true;
             }
             self.receipt(bit).store(now, Ordering::Release);
@@ -386,15 +516,23 @@ impl Controls {
                 .compare_exchange(w, w | bit, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
+                if pad.is_some() {
+                    self.pad_pending.fetch_or(bit, Ordering::AcqRel);
+                } else {
+                    self.pad_pending.fetch_and(!bit, Ordering::AcqRel);
+                }
                 break true;
             }
         };
         if set && bit == RETRY {
             self.retry_at.store(now, Ordering::Release);
         }
+        // The decision screen reads the quit key's own press and START and
+        // SELECT pressed together, its cancel.
         if !set && bit == LEAVE {
             self.quit_in_epoch.store(now, Ordering::Release);
         }
+        set
     }
 
     /// Takes the pending quit (while it leaves the chart), suspend or retry,
@@ -555,14 +693,14 @@ impl Controls {
         self.wake_game();
     }
 
-    /// Whether the quit key was pressed in the decision screen's epoch at
-    /// or after `deadline`, as the window observed its press, taken: the
-    /// decision screen past its time reads it (design.md "Play Lifecycle",
-    /// the practice page). A press observed before `deadline` is not, when
-    /// ever it is taken.
-    pub fn take_quit_since(&self, deadline: TimeUs) -> bool {
+    /// When the latest quit key press, or START and SELECT pressed
+    /// together, in the decision screen's epoch was observed, if at or
+    /// after `from`, taken: the decision screen's cancel (design.md "Play
+    /// Lifecycle", leaving the decision screen early). A press observed
+    /// before `from` is not, whenever it is taken.
+    pub fn take_quit_since(&self, from: TimeUs) -> Option<TimeUs> {
         let at = self.quit_in_epoch.swap(i64::MIN, Ordering::AcqRel);
-        at != i64::MIN && at >= deadline.0
+        (at != i64::MIN && at >= from.0).then_some(TimeUs(at))
     }
 
     /// Whether a wait inside a chart's load left the decision screen
@@ -605,8 +743,9 @@ impl Controls {
             .map(|w| &w.decision))
     }
 
-    /// The load's waits serve no decision screen any more: the one they
-    /// served, moved back as they left it.
+    /// [`unwatch_decision_keys`](Self::unwatch_decision_keys)'s decision
+    /// alone (tests).
+    #[cfg(test)]
     pub fn unwatch_decision(&self) -> Option<game::Decision> {
         self.watch
             .lock()
@@ -615,15 +754,29 @@ impl Controls {
             .map(|w| w.decision)
     }
 
+    /// The load's waits serve no decision screen any more: the one they
+    /// served, moved back as they left it, with the presses' queues the
+    /// wait was lent ([`DecisionWatch::keys`]), for their owner to take
+    /// back.
+    pub fn unwatch_decision_keys(&self) -> Option<(game::Decision, Option<WatchKeys>)> {
+        self.watch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .map(|w| (w.decision, w.keys))
+    }
+
     /// One look of the decision screen from inside a wait the rig owns:
     /// the verdict [`game::Decision::classify`] returns from the watch's
     /// origin, with the run's terminal causes (a close, the rig's thread
     /// failures), handed to the waiting caller, which acts on it. The
     /// play's step runs here, once, and the wait goes on; a leaving verdict
     /// is kept in the decision ([`game::Decision::leave`]) for App to route
-    /// and returned again by every later look. The escape is not read
-    /// here: a press counts by when it was observed, at App's next look.
-    /// `None` without a decision screen watched.
+    /// and returned again by every later look. The decision screen's
+    /// presses are taken here too ([`DecisionWatch::keys`]), so a skip or a
+    /// cancel during a load starts its fade-out when it comes, counted by
+    /// when its press was observed. `None` without a decision screen
+    /// watched.
     pub fn look(&self) -> Option<game::Verdict> {
         // The chart images' work first, whatever the verdict: it neither
         // blocks nor changes it.
@@ -660,6 +813,15 @@ impl Controls {
             #[cfg(not(feature = "dev-tools"))]
             let _ = applied;
         }
+        if let Some(keys) = w.keys.as_mut()
+            && let Some(from) = w.decision.accepts_from().filter(|f| now.0 >= f.0)
+        {
+            let presses =
+                crate::selection::take_presses(self, keys.menu.as_deref(), &mut keys.pad, from);
+            if let Some(command) = w.decision.press(presses, now) {
+                (keys.accepted)(&w.decision, command);
+            }
+        }
         let lifetime = w.decision.lifetime();
         // The early preparation served, and a refusal it published
         // classified with: latched here, before the deadline; after the
@@ -670,7 +832,7 @@ impl Controls {
             (e.gate.refused().is_some() || e.gate.late_refused().is_some())
                 .then_some(game::Reply::Refusal)
         });
-        let mut seen = w.decision.classify(w.origin, now, terminal, false, refused);
+        let mut seen = w.decision.classify(w.origin, now, terminal, refused);
         if seen == game::Verdict::Step {
             if w.decision.practice() {
                 w.decision.commit_step();
@@ -703,6 +865,9 @@ impl Controls {
                             // queued message.
                             self.tuning.enter_loading(now);
                             self.open_epoch();
+                            // The loading state is shown: START and SELECT
+                            // held to quit cancel the load from here.
+                            self.enter_pad(input::PadMeaning::Leave);
                             self.next_scene();
                             w.decision.commit_step();
                         }
@@ -1015,6 +1180,148 @@ mod tests {
         assert_eq!(c.take_received(ALL), None);
     }
 
+    /// The controller's post (design.md "Controller Play Loop") is the quit
+    /// key's or the retry key's, received at its own time: the hold's
+    /// deadline, which a fade phase's skip moves its deadline to.
+    #[test]
+    fn a_pad_post_is_a_command_received_at_its_time() {
+        let c = Controls::new(QpcClock::start());
+        c.quit_leaves();
+        c.enter_pad(input::PadMeaning::Play);
+        let (generation, _) = c.pad_scene().read();
+        let deadline = c.now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        c.pad_command(input::PadPost {
+            command: input::PadCommand::Quit,
+            generation,
+            at: deadline,
+        });
+        assert_eq!(c.take_received(ALL), Some((Command::Quit, deadline)));
+        c.enter_pad(input::PadMeaning::Closing);
+        let (generation, _) = c.pad_scene().read();
+        c.pad_command(input::PadPost {
+            command: input::PadCommand::Retry,
+            generation,
+            at: c.now(),
+        });
+        assert_eq!(c.take_closing(), Some(Command::Retry));
+    }
+
+    /// A post decided under a meaning that has changed since acts in no
+    /// other state: a hold that completes as Closing begins posts nothing
+    /// there, and a skip from the tail after the result's takeover is no
+    /// command of the result's.
+    #[test]
+    fn a_pad_post_from_a_changed_meaning_is_dropped() {
+        let c = Controls::new(QpcClock::start());
+        c.quit_leaves();
+        c.enter_pad(input::PadMeaning::Play);
+        let (generation, _) = c.pad_scene().read();
+        c.enter_pad(input::PadMeaning::Closing);
+        c.pad_command(input::PadPost {
+            command: input::PadCommand::Quit,
+            generation,
+            at: c.now(),
+        });
+        assert_eq!(c.take(), None);
+        // The same meaning entered again carries the hold on.
+        c.enter_pad(input::PadMeaning::Leave);
+        let (generation, _) = c.pad_scene().read();
+        c.enter_pad(input::PadMeaning::Leave);
+        assert_eq!(c.pad_scene().read().0, generation);
+        c.enter_pad(input::PadMeaning::Tail);
+        let (generation, _) = c.pad_scene().read();
+        let mark = c.mark_takeover(|at| at);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        c.pad_command(input::PadPost {
+            command: input::PadCommand::Quit,
+            generation,
+            at: c.now(),
+        });
+        assert_eq!(c.take(), None, "after the takeover at {mark:?}");
+        c.pad_command(input::PadPost {
+            command: input::PadCommand::Quit,
+            generation,
+            at: mark,
+        });
+        assert_eq!(c.take(), Some(Command::Quit), "the phase's skip");
+    }
+
+    /// A pad post accepted in its own state and left pending when the game
+    /// thread enters the next one acts in no state after it: Playing's
+    /// quit after the play's last look is no tail skip (the tail's carry
+    /// takes nothing), and Closing's retry is no command of what follows.
+    /// The keyboard's pending quit, and a pad quit a key also sent, are
+    /// carried as before.
+    #[test]
+    fn a_pending_pad_command_never_takes_the_next_states_meaning() {
+        let post = |c: &Controls, command| {
+            let (generation, _) = c.pad_scene().read();
+            c.pad_command(input::PadPost {
+                command,
+                generation,
+                at: c.now(),
+            });
+        };
+        let c = Controls::new(QpcClock::start());
+        c.quit_leaves();
+        c.enter_pad(input::PadMeaning::Play);
+        // The play's last look took nothing; the hold posts after it.
+        assert_eq!(c.take(), None);
+        post(&c, input::PadCommand::Quit);
+        assert!(c.leaving());
+        // Completion: the tail begins, and its carry finds nothing.
+        c.enter_pad(input::PadMeaning::Tail);
+        assert_eq!(c.take(), None, "carried as a tail skip");
+        // The keyboard's quit at the same point is carried, as before.
+        c.enter_pad(input::PadMeaning::Play);
+        c.command(Command::Quit);
+        c.enter_pad(input::PadMeaning::Tail);
+        assert_eq!(c.take(), Some(Command::Quit));
+        // A pad quit the quit key joined, and one that joined the key's.
+        for pad_first in [true, false] {
+            c.enter_pad(input::PadMeaning::Play);
+            if pad_first {
+                post(&c, input::PadCommand::Quit);
+                c.command(Command::Quit);
+            } else {
+                c.command(Command::Quit);
+                post(&c, input::PadCommand::Quit);
+            }
+            c.enter_pad(input::PadMeaning::Tail);
+            assert_eq!(c.take(), Some(Command::Quit), "pad first: {pad_first}");
+        }
+        // Closing's retry left pending as the play ends.
+        c.enter_pad(input::PadMeaning::Closing);
+        post(&c, input::PadCommand::Retry);
+        c.enter_pad(input::PadMeaning::None);
+        assert_eq!(c.take(), None);
+        // A pad command taken in its state leaves nothing behind that a
+        // later keyboard command would lose.
+        c.enter_pad(input::PadMeaning::Closing);
+        post(&c, input::PadCommand::Retry);
+        assert_eq!(c.take_closing(), Some(Command::Retry));
+        c.command(Command::Retry);
+        c.enter_pad(input::PadMeaning::None);
+        assert_eq!(c.take(), Some(Command::Retry));
+    }
+
+    /// Where the quit key latches the run's end (before the game's runs
+    /// make it a command), the controller's quit does nothing.
+    #[test]
+    fn a_pad_quit_never_closes_the_run() {
+        let c = Controls::new(QpcClock::start());
+        c.enter_pad(input::PadMeaning::Play);
+        let (generation, _) = c.pad_scene().read();
+        c.pad_command(input::PadPost {
+            command: input::PadCommand::Quit,
+            generation,
+            at: c.now(),
+        });
+        assert!(!c.quitting());
+        assert_eq!(c.take(), None);
+    }
+
     /// A command received after the limit a take is given stays pending,
     /// for the next take; a quit taken by it drops only a retry received
     /// by it too.
@@ -1207,13 +1514,53 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(!c.leaving(), "no pending quit in the epoch");
-        assert!(!c.take_quit_since(deadline), "observed before the deadline");
+        assert_eq!(
+            c.take_quit_since(deadline),
+            None,
+            "observed before the deadline"
+        );
         c.command(Command::Quit);
-        assert!(c.take_quit_since(deadline));
-        assert!(!c.take_quit_since(deadline), "taken once");
+        assert!(c.take_quit_since(deadline).is_some());
+        assert_eq!(c.take_quit_since(deadline), None, "taken once");
         c.command(Command::Quit);
         c.open_epoch();
-        assert!(!c.take_quit_since(deadline), "dropped at the epoch's end");
+        assert_eq!(
+            c.take_quit_since(deadline),
+            None,
+            "dropped at the epoch's end"
+        );
+    }
+
+    /// START and SELECT pressed together on the decision screen post the
+    /// quit key's command, which its epoch keeps apart at the post's time
+    /// as the decision screen's cancel, and wakes nothing else: no pending
+    /// quit; a post of another meaning's generation is dropped.
+    #[test]
+    fn both_pressed_on_the_decision_screen_are_its_cancel() {
+        let c = Controls::new(QpcClock::start());
+        c.quit_leaves();
+        c.close_epoch();
+        c.enter_pad_at(input::PadMeaning::Decision, bms_model::TimeUs(0));
+        let (generation, meaning) = c.pad_scene().read();
+        assert_eq!(meaning, input::PadMeaning::Decision);
+        let at = c.now();
+        c.pad_command(input::PadPost {
+            command: input::PadCommand::Quit,
+            generation: generation.wrapping_sub(1),
+            at,
+        });
+        assert_eq!(
+            c.take_quit_since(bms_model::TimeUs(0)),
+            None,
+            "a stale post"
+        );
+        c.pad_command(input::PadPost {
+            command: input::PadCommand::Quit,
+            generation,
+            at,
+        });
+        assert!(!c.leaving(), "no pending quit in the epoch");
+        assert_eq!(c.take_quit_since(bms_model::TimeUs(0)), Some(at));
     }
 
     /// The rig's thread failures for a watcher test, read the way the rig
@@ -1309,6 +1656,7 @@ mod tests {
                     failures: failures.clone(),
                     screen: None,
                     early: None,
+                    keys: None,
                 }
             };
             c.close_epoch();

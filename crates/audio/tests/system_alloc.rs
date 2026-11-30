@@ -1,5 +1,6 @@
 //! The system voices' control step and mix neither allocate nor free
-//! (design.md "Scope of No Allocation"): starts, refused starts, decision
+//! (design.md "Scope of No Allocation"): starts, refused starts, the scroll
+//! voice's restarts, waiting, joined and sounding inside a block, decision
 //! sounds resolved both ways, the reserved voices' starts and refusals,
 //! stops, a waiting loop, installs merged with
 //! starts through a cutoff, requests above it left queued, the empty
@@ -29,6 +30,7 @@ const EVERY: u64 = 10;
 #[test]
 fn system_steps_neither_allocate_nor_free() {
     let scratch = constant(2_000, 2_400);
+    let folder = constant(1_500, 2_400);
     let select = constant(1_000, 4_800);
     let decide = constant(3_000, 960);
     let result = constant(500, 4_800);
@@ -37,6 +39,7 @@ fn system_steps_neither_allocate_nor_free() {
         .map(|k| {
             let g = SystemGeneration::new(GenId(1_000 * (k + 1)), RATE)
                 .with(SystemKind::Scratch, Arc::clone(&scratch))
+                .with(SystemKind::FolderOpen, Arc::clone(&folder))
                 .with(SystemKind::Select, Arc::clone(&select))
                 .with(SystemKind::Clear, Arc::clone(&result))
                 .with(SystemKind::Fail, Arc::clone(&result));
@@ -57,6 +60,7 @@ fn system_steps_neither_allocate_nor_free() {
     let mut current = GenId(0);
     let mut blocked = 0;
     let mut reserved = 0;
+    let mut waited = false;
     let _serial = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -76,6 +80,8 @@ fn system_steps_neither_allocate_nor_free() {
             let n = next();
             rig.looped(n, SystemKind::Select, id);
             let n = next();
+            rig.start(n, SystemKind::FolderOpen);
+            let n = next();
             rig.start(n, SystemKind::Scratch);
             let n = next();
             rig.start(n, SystemKind::Decide);
@@ -91,6 +97,7 @@ fn system_steps_neither_allocate_nor_free() {
             for kind in [
                 SystemKind::Select,
                 SystemKind::Scratch,
+                SystemKind::FolderOpen,
                 SystemKind::Clear,
                 SystemKind::Fail,
                 SystemKind::Decide,
@@ -114,8 +121,13 @@ fn system_steps_neither_allocate_nor_free() {
             }
         }
         if step % EVERY == 5 {
-            // A burst past the pool, and requests above the cutoff.
+            // A burst past the pool, a scroll restarted and then waiting
+            // for the floor, and requests above the cutoff.
             for _ in 0..40 {
+                let n = next();
+                rig.start(n, SystemKind::FolderOpen);
+            }
+            for _ in 0..3 {
                 let n = next();
                 rig.start(n, SystemKind::Scratch);
             }
@@ -124,6 +136,9 @@ fn system_steps_neither_allocate_nor_free() {
         if step % EVERY == 6 {
             let n = next();
             rig.looped(n, SystemKind::Select, current);
+            // It joins the waiting restart.
+            let n = next();
+            rig.start(n, SystemKind::Scratch);
         }
         if step % 500 == 250 && step < STEPS - 400 {
             // A second pick while the first retired one still plays: the
@@ -148,8 +163,12 @@ fn system_steps_neither_allocate_nor_free() {
         let cutoff = if step % 2 == 1 { seq - 1 } else { seq };
         rig.apply(&mut voices, cutoff);
         reserved = reserved.max(voices.reserved_sounding());
+        waited |= voices.restart_waiting();
         if step < STEPS - 100 {
-            voices.mix_into(&mut buf, 0.5);
+            // Blocks of 480, 380 and 280 frames, so a waiting restart
+            // sounds inside a block too.
+            let frames = 480 - usize::try_from(step % 3).unwrap() * 100;
+            voices.mix_into(&mut buf[..2 * frames], 0.5);
         }
         rig.sweep(&mut voices);
         while let Ok(g) = rig.returns_rx.pop() {
@@ -165,6 +184,7 @@ fn system_steps_neither_allocate_nor_free() {
     // What the window was meant to exercise did happen.
     assert!(voices.refused() > 0);
     assert!(reserved >= 3, "{reserved} reserved voices at most");
+    assert!(waited, "a scroll restart waited for the floor");
     assert!(voices.install_waits() > 0 && blocked > 0);
     assert!(returned.len() > 200, "{} returned", returned.len());
     assert_eq!(

@@ -24,6 +24,11 @@ pub struct Ingested {
     /// files are not among them: the chart's sound table has each one,
     /// without a path, for the caller to sum up.
     pub warnings: Vec<String>,
+    /// Whether the seed chose how the chart resolved (a BMS `#RANDOM`
+    /// drew, [`bms_parser::Loaded::seeded`]), so another seed reads it
+    /// otherwise. A chart that resolved alike whatever the seed, a BMS
+    /// chart whose branches only `#SETRANDOM` fixes included, is `false`.
+    pub seeded: bool,
 }
 
 /// A chart's descriptive labels as its file declares them in the branches
@@ -148,6 +153,7 @@ impl ChartIngest for BmsIngest {
                 .filter(|w| w.kind != WarningKind::MissingSoundFile)
                 .map(|w| format!("{w:?}"))
                 .collect(),
+            seeded: loaded.seeded,
         })
     }
 }

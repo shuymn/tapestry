@@ -941,6 +941,7 @@ fn settings(
         play_to_end: false,
         assignment: None,
         bga: Default::default(),
+        lane_option: 0,
     }
 }
 
@@ -1888,6 +1889,52 @@ fn selection_72_170_171_follow_setting_and_chart() {
             want.sort_unstable();
             assert_eq!(options, want, "{at}, {row}");
             assert_eq!(drawn72, Some(index), "{at}, {row}");
+        }
+    }
+}
+
+/// Through the production path, image index 42 shows the lane option as
+/// the settings give it each frame (0 OFF to 4 S-RANDOM), on a chart row
+/// and a folder row alike: the option panels change it while selection
+/// shows (design.md "Input", option panels; "Lane Options").
+#[test]
+fn selection_42_follows_the_lane_option() {
+    let list = song_list(&[&at(0, 900, 300, 40)], &[&at(0, 900, 300, 40)], 0, TITLE);
+    let body = format!(
+        r#""imageset": [{SET}], "text": [{TEXT_T}], {list},
+           "image": [{}, {{"id": "i42", "src": "s", "x": 0, "y": 64, "w": 88, "h": 8, "divx": 11, "len": 11, "ref": 42}}],
+           "destination": [{{"id": "list", "dst": [{{"x": 0, "y": 0, "w": 0, "h": 0}}]}}, {{"id": "i42", "dst": [{}]}}]"#,
+        common::selection::IMAGES,
+        at(1000, 900, 8, 8)
+    );
+    let d = folder(&body);
+    let i = import_selection(d.path()).unwrap();
+    let mut s = Sel::new(i.skin);
+    for lane_option in [2, 0, 4, 1, 3] {
+        let set = skin_model::SelectionSettings {
+            lane_option,
+            ..settings(
+                0,
+                1.0,
+                skin_model::SpeedView::Classic,
+                skin_model::SelectionOrder::Title,
+                None,
+                [false; 3],
+            )
+        };
+        s.skin.update_selection_settings(&mut s.sel, &set).unwrap();
+        for v in [
+            view(vec![chart("a")], Some(0), None, None),
+            view(vec![folder_row("f", 2)], Some(0), None, None),
+        ] {
+            s.view(&v);
+            let drawn: Vec<u8> = s
+                .drawn(0)
+                .into_iter()
+                .filter(|(t, _)| t[1] == 68)
+                .map(|(t, _)| (t[0] - 4) / 8)
+                .collect();
+            assert_eq!(drawn, [lane_option], "{lane_option}");
         }
     }
 }

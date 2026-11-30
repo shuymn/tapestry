@@ -6,7 +6,8 @@
 //! act on a reply before it.
 //!
 //! The state is pure: the caller supplies the time and its looks (a
-//! terminal cause, the escape key) and acts on the [`Verdict`]. The App
+//! terminal cause, the presses taken, [`DecisionPresses`]) and acts on
+//! the [`Verdict`]. The App
 //! serves it between its own waits; a rig serves it inside the waits it
 //! owns, through the same [`Decision`] moved to it and back.
 //!
@@ -39,7 +40,8 @@ pub enum DecisionShown {
     BuiltIn,
     /// The decision skin, drawing the prepared labels of `slot`'s
     /// generation `generation`: its fade-out starts at the choice plus `scene`,
-    /// and the screen ends at the choice plus `scene` plus `fadeout`.
+    /// and the screen ends at the choice plus `scene` plus `fadeout`; a
+    /// command acts from the choice plus `input` on.
     Skin {
         /// The label slot the choice claimed.
         slot: u8,
@@ -49,6 +51,8 @@ pub enum DecisionShown {
         scene: TimeUs,
         /// The skin's fade-out time.
         fadeout: TimeUs,
+        /// The skin's input time.
+        input: TimeUs,
     },
 }
 
@@ -60,6 +64,64 @@ impl DecisionShown {
             Self::BuiltIn => DECISION_TIME,
             Self::Skin { scene, fadeout, .. } => TimeUs(scene.0.saturating_add(fadeout.0)),
         }
+    }
+
+    /// How long its fade-out plays: none for the built-in presentation.
+    #[must_use]
+    pub const fn fadeout(self) -> TimeUs {
+        match self {
+            Self::BuiltIn => TimeUs(0),
+            Self::Skin { fadeout, .. } => fadeout,
+        }
+    }
+
+    /// When a command acts from, after the choice: a skin's input time, at
+    /// most its whole time; the built-in presentation's whole time, as it
+    /// declares none (design.md "Play Lifecycle", leaving the decision
+    /// screen early).
+    #[must_use]
+    pub const fn leave(self) -> TimeUs {
+        let time = self.time();
+        match self {
+            Self::Skin { input, .. } if input.0 < time.0 => {
+                TimeUs(if input.0 > 0 { input.0 } else { 0 })
+            }
+            Self::BuiltIn | Self::Skin { .. } => time,
+        }
+    }
+}
+
+/// A player's command on the decision screen (design.md "Play Lifecycle",
+/// leaving the decision screen early).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecisionCommand {
+    /// A white key or Enter: the screen ends once its fade-out has
+    /// played, on the route chosen at the choice.
+    Skip,
+    /// Escape, a black key, the quit key, or START and SELECT pressed
+    /// together: back to selection once the fade-out has played.
+    Cancel,
+}
+
+/// The presses a look took, each kind's earliest observed at or after the
+/// time it asked from ([`Decision::accepts_from`]), by when it was
+/// observed: what [`Decision::press`] decides on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DecisionPresses {
+    /// The earliest skip.
+    pub skip: Option<TimeUs>,
+    /// The earliest cancel.
+    pub cancel: Option<TimeUs>,
+}
+
+impl DecisionPresses {
+    /// A `kind` press observed at `at`, kept when it is the earliest.
+    pub fn note(&mut self, kind: DecisionCommand, at: TimeUs) {
+        let slot = match kind {
+            DecisionCommand::Skip => &mut self.skip,
+            DecisionCommand::Cancel => &mut self.cancel,
+        };
+        *slot = Some(slot.map_or(at, |s| TimeUs(s.0.min(at.0))));
     }
 }
 
@@ -88,8 +150,8 @@ pub enum Origin {
     Ready,
     /// Practice: the chart is read; its page's jobs run until the deadline.
     Jobs,
-    /// Practice past the deadline, the 1× read still running (D11): the
-    /// decision presentation stays, and Back and the quit key leave.
+    /// Practice past the deadline, the 1× read still running: the
+    /// decision presentation stays, and a cancel leaves at once.
     Waiting,
     /// The play's loading state, entered at the deadline, before its
     /// opening.
@@ -120,8 +182,9 @@ pub enum Verdict {
     /// Back to selection with the refusal latched; no loading state, no
     /// page, no preparation.
     Return,
-    /// Back to selection by the player, past the deadline while practice
-    /// waits for its read (D11).
+    /// Back to selection by the player: an accepted cancel once its
+    /// fade-out has played, or at once past the deadline while practice
+    /// waits for its read.
     Back,
 }
 
@@ -172,6 +235,12 @@ pub struct Decision {
     latched: bool,
     /// Practice past the deadline, waiting for its read.
     waiting: bool,
+    /// When a command acts from, on the rig's clock.
+    leave: TimeUs,
+    /// The command accepted, the first that acted.
+    accepted: Option<DecisionCommand>,
+    /// When an accepted command started the fade-out, if it did.
+    fade: Option<TimeUs>,
     /// How the screen was left inside a wait the rig owns, for the caller
     /// to route once the wait returns.
     left: Option<Verdict>,
@@ -192,6 +261,9 @@ impl Decision {
             stepped: false,
             latched: false,
             waiting: false,
+            leave: TimeUs(0),
+            accepted: None,
+            fade: None,
             left: None,
             refusal: None,
         }
@@ -208,6 +280,7 @@ impl Decision {
     ) -> Self {
         Self {
             deadline: shown.map(|s| Deadline::after(now, s.time())),
+            leave: shown.map_or(now, |s| Deadline::after(now, s.leave()).at()),
             origin: now,
             shown,
             lifetime: shown.map(|_| lifetime),
@@ -263,18 +336,30 @@ impl Decision {
     /// The decision skin of `takeover`'s lifetime cannot draw any more,
     /// seen at `now`: while that lifetime is active, the built-in
     /// presentation takes over and the deadline becomes the choice plus
-    /// [`DECISION_TIME`], earlier or later than the skin's own (design.md
-    /// "Play Lifecycle", the decision screen); one already due routes at
-    /// the next classification. No clock restarts: the choice stays the
-    /// origin. Whether it was applied: a takeover of another lifetime, or
-    /// of one that ended, changes nothing.
+    /// [`DECISION_TIME`], earlier or later than the skin's own, and so does
+    /// the leave time (design.md "Play Lifecycle", the decision screen);
+    /// one already due routes at the next classification. After an
+    /// accepted command the screen ends at once instead, as the built-in
+    /// presentation has no fade-out to play (leaving the decision screen
+    /// early). No clock restarts: the choice stays the origin. Whether it
+    /// was applied: a takeover of another lifetime, or of one that ended,
+    /// changes nothing.
     pub fn apply_takeover(&mut self, takeover: DecisionTakeover, now: TimeUs) -> bool {
         if self.lifetime != Some(takeover.lifetime) {
             return false;
         }
+        self.shown = Some(DecisionShown::BuiltIn);
+        if self.accepted.is_some() {
+            if let Some(d) = self.deadline
+                && !d.passed(now)
+            {
+                self.deadline = Some(Deadline::at_time(now));
+            }
+            return true;
+        }
         let deadline = Deadline::after(self.origin, DECISION_TIME);
         self.deadline = Some(deadline);
-        self.shown = Some(DecisionShown::BuiltIn);
+        self.leave = deadline.at();
         // A deadline still ahead: no longer past it.
         if !deadline.passed(now) {
             self.waiting = false;
@@ -306,6 +391,88 @@ impl Decision {
         self.waiting
     }
 
+    /// When a command acts from while none was accepted: the
+    /// presentation's leave time (design.md "Play Lifecycle", leaving the
+    /// decision screen early).
+    #[must_use]
+    pub const fn leave_time(&self) -> TimeUs {
+        self.leave
+    }
+
+    /// The command accepted, if one was.
+    #[must_use]
+    pub const fn accepted(&self) -> Option<DecisionCommand> {
+        self.accepted
+    }
+
+    /// When an accepted command started the fade-out (timer 2), if it
+    /// did: the presentation's fade-out starts there instead of at its
+    /// scene time.
+    #[must_use]
+    pub const fn fade(&self) -> Option<TimeUs> {
+        self.fade
+    }
+
+    /// From when a press may act, if one may: the leave time while no
+    /// command was accepted; on the practice path after a skip, a cancel
+    /// observed once its fade-out has played; else none, every press
+    /// discarded. None once the screen has stepped or was left.
+    #[must_use]
+    pub const fn accepts_from(&self) -> Option<TimeUs> {
+        let Some(deadline) = self.deadline else {
+            return None;
+        };
+        if self.stepped || self.lifetime.is_none() {
+            return None;
+        }
+        match self.accepted {
+            None => Some(self.leave),
+            Some(DecisionCommand::Skip) if self.practice => Some(deadline.at()),
+            Some(_) => None,
+        }
+    }
+
+    /// The presses a look took (`presses`, observed at or after
+    /// [`accepts_from`](Self::accepts_from)), at `now`: the earliest one
+    /// that may act is accepted, and every other is discarded, by the one
+    /// rule of design.md "Play Lifecycle", leaving the decision screen
+    /// early. A play's press observed at or after its deadline is the next
+    /// screen's, never this one's. An accepted command starts the
+    /// fade-out now, unless it already runs or has played: the deadline
+    /// becomes now plus the fade-out ([`fade`](Self::fade)). On the
+    /// practice path past the fade-out a skip changes nothing, and a
+    /// cancel, even after an accepted skip, returns at the next
+    /// classification. The command accepted, if one was.
+    pub fn press(&mut self, presses: DecisionPresses, now: TimeUs) -> Option<DecisionCommand> {
+        use DecisionCommand::{Cancel, Skip};
+        let from = self.accepts_from()?;
+        let deadline = self.deadline?;
+        let practice = self.practice;
+        let ok = |at: Option<TimeUs>| {
+            at.filter(|at| at.0 >= from.0 && (practice || at.0 < deadline.at().0))
+        };
+        let (skip, cancel) = (ok(presses.skip), ok(presses.cancel));
+        let command = match self.accepted {
+            None => match (skip, cancel) {
+                (Some(s), Some(c)) if s.0 < c.0 => Skip,
+                (_, Some(_)) => Cancel,
+                (Some(_), None) => Skip,
+                (None, None) => return None,
+            },
+            Some(Skip) if cancel.is_some() && deadline.passed(now) => Cancel,
+            Some(_) => return None,
+        };
+        let first = self.accepted.is_none();
+        self.accepted = Some(command);
+        let fadeout = self.shown.map_or(TimeUs(0), DecisionShown::fadeout);
+        let fade_start = deadline.at().0.saturating_sub(fadeout.0);
+        if first && now.0 < fade_start {
+            self.deadline = Some(Deadline::after(now, fadeout));
+            self.fade = Some(now);
+        }
+        Some(command)
+    }
+
     /// Whether the screen is off, or its deadline was stepped or passed.
     #[must_use]
     pub fn past(&self, now: TimeUs) -> bool {
@@ -331,14 +498,14 @@ impl Decision {
     }
 
     /// Classifies a look at `now` from `origin`: `terminal` when the run is
-    /// ending or a thread failed, `escape` when Back or the quit key is
-    /// pressed, `reply` a wait's completed reply. In this order, and
-    /// nothing acts before it: a terminal cause or a fatal reply ends the
-    /// run; a refusal is latched (and returns at once once the loading
-    /// state or the wait for a late read is reached); at the deadline a
-    /// latched refusal returns, else the step is due (practice whose read
-    /// still runs waits instead); past it, while practice waits, the escape
-    /// goes back. Every leaving verdict ends the screen's lifetime. A
+    /// ending or a thread failed, `reply` a wait's completed reply. In this
+    /// order, and nothing acts before it: a terminal cause or a fatal reply
+    /// ends the run; at the deadline an accepted cancel goes back
+    /// ([`press`](Self::press)), a refusal with it dropped; a refusal is
+    /// latched (and returns at once once the loading state or the wait for
+    /// a late read is reached); at the deadline a latched refusal returns,
+    /// else the step is due (practice whose read still runs waits
+    /// instead). Every leaving verdict ends the screen's lifetime. A
     /// [`Verdict::Step`] changes nothing: the caller commits it
     /// ([`commit_step`](Self::commit_step)) once the step's effect is
     /// decided, or refuses it ([`refuse_step`](Self::refuse_step)); until
@@ -348,10 +515,9 @@ impl Decision {
         origin: Origin,
         now: TimeUs,
         terminal: bool,
-        escape: bool,
         reply: Option<Reply>,
     ) -> Verdict {
-        let seen = self.route(origin, now, terminal, escape, reply);
+        let seen = self.route(origin, now, terminal, reply);
         if seen.leaves() {
             self.lifetime = None;
         }
@@ -393,11 +559,15 @@ impl Decision {
         origin: Origin,
         now: TimeUs,
         terminal: bool,
-        escape: bool,
         reply: Option<Reply>,
     ) -> Verdict {
         if terminal || reply == Some(Reply::Fatal) {
             return Verdict::End;
+        }
+        if self.accepted == Some(DecisionCommand::Cancel)
+            && self.deadline.is_some_and(|d| d.passed(now))
+        {
+            return Verdict::Back;
         }
         if reply == Some(Reply::Refusal) {
             self.latched = true;
@@ -418,9 +588,6 @@ impl Decision {
                     return Verdict::Step;
                 }
             }
-        }
-        if self.waiting && escape {
-            return Verdict::Back;
         }
         Verdict::Continue
     }
@@ -461,6 +628,7 @@ mod tests {
             generation: 7,
             scene: TimeUs(1_000_000),
             fadeout: TimeUs(250_041),
+            input: TimeUs(0),
         };
         let mut d = Decision::begin(TimeUs(2_000), DecisionLifetime(1), Some(shown), false);
         let due = TimeUs(1_252_041);
@@ -468,13 +636,10 @@ mod tests {
         assert!(!d.past(TimeUs(due.0 - 1)));
         assert!(d.past(due));
         assert_eq!(
-            d.classify(Origin::Load, TimeUs(due.0 - 1), false, false, None),
+            d.classify(Origin::Load, TimeUs(due.0 - 1), false, None),
             Verdict::Continue
         );
-        assert_eq!(
-            d.classify(Origin::Load, due, false, false, None),
-            Verdict::Step
-        );
+        assert_eq!(d.classify(Origin::Load, due, false, None), Verdict::Step);
     }
 
     /// Off, every look continues; a refusal returns at once.
@@ -482,11 +647,11 @@ mod tests {
     fn off_continues_and_returns_a_refusal_at_once() {
         let mut d = Decision::off();
         assert_eq!(
-            d.classify(Origin::Read, at(10_000), false, false, None),
+            d.classify(Origin::Read, at(10_000), false, None),
             Verdict::Continue
         );
         assert_eq!(
-            d.classify(Origin::Load, at(0), false, false, Some(Reply::Refusal)),
+            d.classify(Origin::Load, at(0), false, Some(Reply::Refusal)),
             Verdict::Return
         );
     }
@@ -499,29 +664,29 @@ mod tests {
     fn terminal_then_refusal_then_the_deadline() {
         let mut d = play();
         assert_eq!(
-            d.classify(Origin::Load, at(1_500), true, false, Some(Reply::Refusal)),
+            d.classify(Origin::Load, at(1_500), true, Some(Reply::Refusal)),
             Verdict::End
         );
         let mut d = play();
         assert_eq!(
-            d.classify(Origin::Read, at(1_500), false, false, Some(Reply::Fatal)),
+            d.classify(Origin::Read, at(1_500), false, Some(Reply::Fatal)),
             Verdict::End
         );
         assert!(!d.stepped());
         let mut d = play();
         assert_eq!(
-            d.classify(Origin::Read, at(1_500), false, false, Some(Reply::Refusal)),
+            d.classify(Origin::Read, at(1_500), false, Some(Reply::Refusal)),
             Verdict::Return
         );
         assert!(!d.stepped(), "no loading state");
         let mut d = play();
         assert_eq!(
-            d.classify(Origin::Read, at(1_499), false, false, Some(Reply::Refusal)),
+            d.classify(Origin::Read, at(1_499), false, Some(Reply::Refusal)),
             Verdict::Continue,
             "held to the deadline"
         );
         assert_eq!(
-            d.classify(Origin::Ready, at(1_500), false, false, None),
+            d.classify(Origin::Ready, at(1_500), false, None),
             Verdict::Return
         );
     }
@@ -532,68 +697,84 @@ mod tests {
     fn the_step_runs_once_then_refusals_return_at_once() {
         let mut d = play();
         assert_eq!(
-            d.classify(Origin::Load, at(1_499), false, false, None),
+            d.classify(Origin::Load, at(1_499), false, None),
             Verdict::Continue
         );
         assert_eq!(
-            d.classify(Origin::Load, at(1_500), false, false, None),
+            d.classify(Origin::Load, at(1_500), false, None),
             Verdict::Step
         );
         d.commit_step();
         assert_eq!(
-            d.classify(Origin::Load, at(1_600), false, false, None),
+            d.classify(Origin::Load, at(1_600), false, None),
             Verdict::Continue
         );
         assert_eq!(
-            d.classify(
-                Origin::Loading,
-                at(1_700),
-                false,
-                false,
-                Some(Reply::Refusal)
-            ),
+            d.classify(Origin::Loading, at(1_700), false, Some(Reply::Refusal)),
             Verdict::Return
         );
     }
 
-    /// Practice whose read outlasts the deadline waits (D11): no step;
-    /// the escape before the deadline does nothing, past it it goes back;
-    /// once read, the next look steps (the page's entry).
+    fn cancel(ms: i64) -> DecisionPresses {
+        DecisionPresses {
+            skip: None,
+            cancel: Some(at(ms)),
+        }
+    }
+
+    fn skip(ms: i64) -> DecisionPresses {
+        DecisionPresses {
+            skip: Some(at(ms)),
+            cancel: None,
+        }
+    }
+
+    /// Practice whose read outlasts the deadline waits: no step; with the
+    /// built-in presentation a cancel before the deadline does nothing,
+    /// past it it goes back at once, its press counted by when it was
+    /// observed; once read, the next look steps (the page's entry).
     #[test]
-    fn a_late_practice_read_waits_and_the_escape_goes_back_past_the_time() {
+    fn a_late_practice_read_waits_and_a_cancel_goes_back_past_the_time() {
         let mut d = practice();
+        assert_eq!(d.accepts_from(), Some(at(1_500)));
+        assert_eq!(d.press(cancel(1_499), at(1_600)), None, "observed before");
         assert_eq!(
-            d.classify(Origin::Read, at(1_000), false, true, None),
+            d.classify(Origin::Read, at(1_000), false, None),
             Verdict::Continue
         );
         assert_eq!(
-            d.classify(Origin::Read, at(1_500), false, false, None),
+            d.classify(Origin::Read, at(1_500), false, None),
             Verdict::Continue
         );
         assert!(d.waiting());
+        assert_eq!(d.press(skip(1_550), at(1_550)), Some(DecisionCommand::Skip));
+        assert_eq!(d.fade(), None, "past the fade-out a skip changes nothing");
         assert_eq!(
-            d.classify(Origin::Read, at(1_600), false, true, None),
+            d.classify(Origin::Read, at(1_560), false, None),
+            Verdict::Continue
+        );
+        assert_eq!(
+            d.press(cancel(1_600), at(1_600)),
+            Some(DecisionCommand::Cancel),
+            "an accepted skip whose fade-out has played does not block it"
+        );
+        assert_eq!(
+            d.classify(Origin::Read, at(1_600), false, None),
             Verdict::Back
         );
         let mut d = practice();
         assert_eq!(
-            d.classify(Origin::Read, at(1_500), false, false, None),
+            d.classify(Origin::Read, at(1_500), false, None),
             Verdict::Continue
         );
         assert_eq!(
-            d.classify(Origin::Jobs, at(1_700), false, false, None),
+            d.classify(Origin::Jobs, at(1_700), false, None),
             Verdict::Step
         );
         d.commit_step();
         assert!(!d.waiting());
         assert_eq!(
-            d.classify(
-                Origin::Waiting,
-                at(1_550),
-                false,
-                false,
-                Some(Reply::Refusal)
-            ),
+            d.classify(Origin::Waiting, at(1_550), false, Some(Reply::Refusal)),
             Verdict::Return
         );
     }
@@ -604,22 +785,212 @@ mod tests {
     fn a_read_in_time_steps_at_the_deadline() {
         let mut d = practice();
         assert_eq!(
-            d.classify(Origin::Jobs, at(900), false, false, None),
+            d.classify(Origin::Jobs, at(900), false, None),
             Verdict::Continue
         );
         assert_eq!(
-            d.classify(Origin::Jobs, at(1_500), false, false, None),
+            d.classify(Origin::Jobs, at(1_500), false, None),
             Verdict::Step
         );
     }
 
     fn skin(scene: i64, fadeout: i64) -> DecisionShown {
+        skin_input(scene, fadeout, 0)
+    }
+
+    fn skin_input(scene: i64, fadeout: i64, input: i64) -> DecisionShown {
         DecisionShown::Skin {
             slot: 1,
             generation: 7,
             scene: at(scene),
             fadeout: at(fadeout),
+            input: at(input),
         }
+    }
+
+    /// The built-in presentation's leave time is its whole time, so a play
+    /// with it is neither skipped nor cancelled: a press observed at its
+    /// deadline is the loading state's.
+    #[test]
+    fn the_built_in_play_is_neither_skipped_nor_cancelled() {
+        let mut d = play();
+        assert_eq!(d.leave_time(), at(1_500));
+        for presses in [skip(1_499), cancel(1_499), skip(1_500), cancel(1_500)] {
+            assert_eq!(d.press(presses, at(1_500)), None, "{presses:?}");
+        }
+        assert_eq!(
+            d.classify(Origin::Load, at(1_500), false, None),
+            Verdict::Step
+        );
+    }
+
+    /// A skin's leave time is its input time: a press observed before it
+    /// is discarded however late it is taken, one at it skips, starting
+    /// the fade-out when taken; the screen then ends at the fade-out's end
+    /// on the chosen route, and every later command is discarded.
+    #[test]
+    fn a_skip_past_the_input_time_starts_the_fade_out() {
+        let mut d = Decision::begin(
+            at(0),
+            DecisionLifetime(1),
+            Some(skin_input(2_000, 500, 800)),
+            false,
+        );
+        assert_eq!(d.leave_time(), at(800));
+        assert_eq!(d.press(skip(799), at(1_000)), None, "before the input time");
+        assert_eq!(d.accepted(), None);
+        assert_eq!(d.press(skip(800), at(1_000)), Some(DecisionCommand::Skip));
+        assert_eq!(d.fade(), Some(at(1_000)));
+        assert_eq!(d.deadline(), Some(at(1_500)));
+        assert_eq!(d.accepts_from(), None);
+        assert_eq!(d.press(cancel(1_100), at(1_100)), None, "the first decides");
+        assert_eq!(
+            d.classify(Origin::Load, at(1_499), false, None),
+            Verdict::Continue
+        );
+        assert_eq!(
+            d.classify(Origin::Load, at(1_500), false, None),
+            Verdict::Step
+        );
+    }
+
+    /// A cancel starts the fade-out the same way and goes back once it has
+    /// played; a refusal latched meanwhile is dropped with it. One accepted
+    /// with the fade-out already running keeps its end. Of a skip and a
+    /// cancel taken together, the earlier observed decides.
+    #[test]
+    fn a_cancel_goes_back_once_its_fade_out_has_played() {
+        let begun = || {
+            Decision::begin(
+                at(0),
+                DecisionLifetime(1),
+                Some(skin_input(2_000, 500, 800)),
+                false,
+            )
+        };
+        let mut d = begun();
+        let both = DecisionPresses {
+            skip: Some(at(950)),
+            cancel: Some(at(900)),
+        };
+        assert_eq!(d.press(both, at(1_000)), Some(DecisionCommand::Cancel));
+        assert_eq!(d.deadline(), Some(at(1_500)));
+        assert_eq!(
+            d.classify(Origin::Load, at(1_200), false, Some(Reply::Refusal)),
+            Verdict::Continue
+        );
+        assert_eq!(
+            d.classify(Origin::Load, at(1_500), false, None),
+            Verdict::Back
+        );
+        let mut d = begun();
+        assert_eq!(
+            d.press(cancel(2_100), at(2_100)),
+            Some(DecisionCommand::Cancel)
+        );
+        assert_eq!(d.fade(), None, "the fade-out already runs");
+        assert_eq!(d.deadline(), Some(at(2_500)));
+        assert_eq!(
+            d.classify(Origin::Ready, at(2_500), false, None),
+            Verdict::Back
+        );
+        // A play's press observed at its deadline is not the screen's.
+        let mut d = begun();
+        assert_eq!(d.press(cancel(2_500), at(2_500)), None);
+    }
+
+    /// On the practice path a skip's fade-out ends the screen only once the
+    /// read is done: a cancel observed during the fade-out is discarded,
+    /// one observed once it has played returns at once.
+    #[test]
+    fn a_practice_skip_then_a_cancel_once_its_fade_out_has_played() {
+        let mut d = Decision::begin(
+            at(0),
+            DecisionLifetime(1),
+            Some(skin_input(1_000, 500, 200)),
+            true,
+        );
+        assert_eq!(d.press(skip(300), at(300)), Some(DecisionCommand::Skip));
+        assert_eq!(d.deadline(), Some(at(800)));
+        assert_eq!(d.accepts_from(), Some(at(800)));
+        assert_eq!(d.press(cancel(700), at(900)), None, "during the fade-out");
+        assert_eq!(
+            d.classify(Origin::Read, at(800), false, None),
+            Verdict::Continue
+        );
+        assert!(d.waiting());
+        assert_eq!(d.press(cancel(900), at(900)), Some(DecisionCommand::Cancel));
+        assert_eq!(
+            d.classify(Origin::Read, at(900), false, None),
+            Verdict::Back
+        );
+        // A read done during the skip's fade-out: the page at its end.
+        let mut d = Decision::begin(
+            at(0),
+            DecisionLifetime(1),
+            Some(skin_input(1_000, 500, 200)),
+            true,
+        );
+        assert_eq!(d.press(skip(300), at(300)), Some(DecisionCommand::Skip));
+        assert_eq!(
+            d.classify(Origin::Jobs, at(800), false, None),
+            Verdict::Step
+        );
+    }
+
+    /// A takeover after an accepted command keeps it and ends the screen at
+    /// once, on its route; one before any moves the leave time to the
+    /// built-in presentation's.
+    #[test]
+    fn a_takeover_keeps_an_accepted_command() {
+        let begun = |practice| {
+            Decision::begin(
+                at(0),
+                DecisionLifetime(1),
+                Some(skin_input(2_000, 500, 800)),
+                practice,
+            )
+        };
+        let mut d = begun(false);
+        assert_eq!(d.press(skip(900), at(1_000)), Some(DecisionCommand::Skip));
+        assert!(d.apply_takeover(takeover(1, 1_100), at(1_100)));
+        assert_eq!(d.deadline(), Some(at(1_100)));
+        assert_eq!(
+            d.classify(Origin::Load, at(1_100), false, None),
+            Verdict::Step
+        );
+        let mut d = begun(true);
+        assert_eq!(
+            d.press(cancel(900), at(1_000)),
+            Some(DecisionCommand::Cancel)
+        );
+        assert!(d.apply_takeover(takeover(1, 1_100), at(1_100)));
+        assert_eq!(
+            d.classify(Origin::Read, at(1_100), false, None),
+            Verdict::Back
+        );
+        // The practice path still waits for its read after a skip.
+        let mut d = begun(true);
+        assert_eq!(d.press(skip(900), at(1_000)), Some(DecisionCommand::Skip));
+        assert!(d.apply_takeover(takeover(1, 1_100), at(1_100)));
+        assert_eq!(
+            d.classify(Origin::Read, at(1_100), false, None),
+            Verdict::Continue
+        );
+        assert!(d.waiting());
+        let mut d = begun(false);
+        assert!(d.apply_takeover(takeover(1, 100), at(100)));
+        assert_eq!(d.leave_time(), at(1_500));
+        assert_eq!(d.press(skip(900), at(1_000)), None);
+    }
+
+    /// A skin's input time past its whole time leaves at the whole time;
+    /// one not declared (0) acts from the choice.
+    #[test]
+    fn the_leave_time_is_at_most_the_screen_s_time() {
+        assert_eq!(skin_input(1_000, 500, 3_000).leave(), at(1_500));
+        assert_eq!(skin_input(1_000, 500, 0).leave(), at(0));
+        assert_eq!(DecisionShown::BuiltIn.leave(), DECISION_TIME);
     }
 
     fn takeover(lifetime: u64, ms: i64) -> DecisionTakeover {
@@ -643,11 +1014,11 @@ mod tests {
         assert_eq!(d.origin(), at(7_000));
         assert_eq!(d.lifetime(), Some(DecisionLifetime(3)));
         assert_eq!(
-            d.classify(Origin::Load, at(9_999), false, false, None),
+            d.classify(Origin::Load, at(9_999), false, None),
             Verdict::Continue
         );
         assert_eq!(
-            d.classify(Origin::Load, at(10_000), false, false, None),
+            d.classify(Origin::Load, at(10_000), false, None),
             Verdict::Step
         );
         assert_eq!(
@@ -683,7 +1054,7 @@ mod tests {
         assert_eq!(d.origin(), at(7_000));
         let mut d = begun();
         assert_eq!(
-            d.classify(Origin::Jobs, at(10_000), false, false, None),
+            d.classify(Origin::Jobs, at(10_000), false, None),
             Verdict::Step
         );
         d.commit_step();
@@ -695,7 +1066,7 @@ mod tests {
         assert_eq!(d.deadline(), Some(at(10_000)));
         let mut d = begun();
         assert_eq!(
-            d.classify(Origin::Read, at(8_000), true, false, None),
+            d.classify(Origin::Read, at(8_000), true, None),
             Verdict::End
         );
         assert!(
@@ -712,12 +1083,12 @@ mod tests {
     fn a_step_is_committed_or_refused_by_its_caller() {
         let mut d = play();
         assert_eq!(
-            d.classify(Origin::Load, at(1_500), false, false, None),
+            d.classify(Origin::Load, at(1_500), false, None),
             Verdict::Step
         );
         assert!(!d.stepped());
         assert_eq!(
-            d.classify(Origin::Load, at(1_501), false, false, None),
+            d.classify(Origin::Load, at(1_501), false, None),
             Verdict::Step,
             "classified again until committed"
         );
@@ -725,7 +1096,7 @@ mod tests {
         assert!(d.stepped());
         let mut d = play();
         assert_eq!(
-            d.classify(Origin::Load, at(1_500), false, false, None),
+            d.classify(Origin::Load, at(1_500), false, None),
             Verdict::Step
         );
         let why = PreparationRefusal {
@@ -739,7 +1110,7 @@ mod tests {
         assert!(d.latched());
         assert_eq!(d.lifetime(), None);
         assert_eq!(
-            d.classify(Origin::Ready, at(1_600), false, false, None),
+            d.classify(Origin::Ready, at(1_600), false, None),
             Verdict::Return
         );
     }
@@ -751,18 +1122,19 @@ mod tests {
     fn a_lengthening_takeover_ends_the_wait_until_its_deadline() {
         let mut d = Decision::begin(at(0), DecisionLifetime(1), Some(skin(1_000, 0)), true);
         assert_eq!(
-            d.classify(Origin::Read, at(1_000), false, false, None),
+            d.classify(Origin::Read, at(1_000), false, None),
             Verdict::Continue
         );
         assert!(d.waiting());
         assert!(d.apply_takeover(takeover(1, 1_200), at(1_200)));
         assert!(!d.waiting());
+        assert_eq!(d.press(cancel(1_300), at(1_300)), None, "before its time");
         assert_eq!(
-            d.classify(Origin::Read, at(1_300), false, true, None),
+            d.classify(Origin::Read, at(1_300), false, None),
             Verdict::Continue
         );
         assert_eq!(
-            d.classify(Origin::Read, at(1_500), false, false, None),
+            d.classify(Origin::Read, at(1_500), false, None),
             Verdict::Continue
         );
         assert!(d.waiting());

@@ -28,8 +28,8 @@ use crate::widget::text::TextTable;
 /// A field's class while the play screen loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadingField {
-    /// Read from the loading frame: `load.percent`, `autoplay` and the
-    /// application's readouts (`app.*`, `clock.*`).
+    /// Read from the loading frame: `load.percent`, `autoplay`,
+    /// `lane_option` and the application's readouts (`app.*`, `clock.*`).
     Live,
     /// The frame's settings: its stored covers, display offset and
     /// hi-speed fix.
@@ -257,6 +257,9 @@ const FIELDS: [LoadingField; field::COUNT] = {
         // The whole chart's note count, 154: the parsed chart's, as
         // `notes`.
         Unavailable, // chart.notes
+        // The lane option, 155: the one the chart is loaded with, from the
+        // frame.
+        Live, // lane_option
     ]
 };
 
@@ -443,6 +446,9 @@ pub struct LoadingFrame<'a> {
     pub length: Option<TimeUs>,
     /// Whether the attempt being loaded is autoplay.
     pub autoplay: bool,
+    /// The lane option the chart is loaded with, as
+    /// [`PlayContext::lane_option`](crate::PlayContext::lane_option).
+    pub lane_option: u8,
     /// The application's readouts, as [`SkinFrame::app`](crate::SkinFrame::app).
     pub app: AppReadouts,
     /// The turntable's angle, as [`SkinFrame::turntable`](crate::SkinFrame::turntable).
@@ -725,6 +731,10 @@ impl Loading {
         set(field::CHART_LEVEL, level);
         set(field::CHART_LEVEL_VALID, level_valid);
         set(field::AUTOPLAY, i32::from(frame.autoplay));
+        set(
+            field::LANE_OPTION,
+            i32::from(frame.lane_option).min(crate::LANE_OPTION_MAX),
+        );
         for (slot, v) in (field::CHART_DIFFICULTY..).zip(chart_fields(frame.meta())) {
             set(slot, v);
         }
@@ -779,6 +789,7 @@ mod tests {
         let live = [
             "load.percent",
             "autoplay",
+            "lane_option",
             "app.fps",
             "clock.year",
             "clock.month",

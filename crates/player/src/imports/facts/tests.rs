@@ -24,7 +24,16 @@ pub(crate) fn loaded_session(
     preset: &str,
     autoplay: bool,
 ) -> (tempfile::TempDir, game::Loaded) {
-    loaded_with(text, preset, autoplay, 1)
+    loaded_with(text, preset, autoplay, 1, game::LaneOptionSetting::Off)
+}
+
+/// As [`loaded_kept`], its attempts arranged by the lane option `option`.
+#[cfg(feature = "dev-tools")]
+pub(crate) fn loaded_under(
+    text: &str,
+    option: game::LaneOptionSetting,
+) -> (tempfile::TempDir, game::Loaded) {
+    loaded_with(text, "beatoraja-style", false, 1, option)
 }
 
 /// As [`loaded_kept`], the session's seed `seed`.
@@ -33,22 +42,24 @@ pub(crate) fn loaded_seeded(
     preset: &str,
     seed: u64,
 ) -> (tempfile::TempDir, game::Loaded) {
-    loaded_with(text, preset, false, seed)
+    loaded_with(text, preset, false, seed, game::LaneOptionSetting::Off)
 }
 
 /// As [`loaded_kept`], an autoplay session when `autoplay`, the session's
-/// seed `seed`.
+/// seed `seed`, its attempts arranged by `option`.
 fn loaded_with(
     text: &str,
     preset: &str,
     autoplay: bool,
     seed: u64,
+    option: game::LaneOptionSetting,
 ) -> (tempfile::TempDir, game::Loaded) {
     let dir = tempfile::tempdir().unwrap();
     let settings = game::Settings {
         device: game::DeviceSettings::default(),
         player: game::PlayerSettings {
             preset: preset.to_owned(),
+            lane_option: option,
             ..game::PlayerSettings::default()
         },
     };

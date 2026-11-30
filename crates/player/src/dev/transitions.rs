@@ -1669,6 +1669,7 @@ mod tests {
                 generation: 1,
                 scene: TimeUs(2_500_000),
                 fadeout: TimeUs(500_000),
+                input: TimeUs(0),
             }),
             false,
         );

@@ -953,6 +953,11 @@ impl Hook {
                     sources.set_presentation_focus(self.controls.presentation_focus().clone());
                     tap.set_activity(Arc::clone(self.controls.tuning().activity()));
                     sources.set_adjustment(*tap);
+                    // START and SELECT as the controller's session commands,
+                    // by what the game thread says they mean.
+                    if let Some(tap) = sources.adjustment_mut() {
+                        tap.set_pad_scene(self.controls.pad_scene().clone());
+                    }
                     continue;
                 }
                 #[cfg(feature = "dev-tools")]
@@ -1079,6 +1084,12 @@ impl Hook {
             && let Some(logic) = &self.logic
         {
             logic.unpark();
+        }
+        // The controller's session command, decided by now: the hold's
+        // deadline is among the tap's, so this wake comes at it (design.md
+        // "Controller Play Loop").
+        if let Some(post) = sources.take_pad(now) {
+            self.controls.pad_command(post);
         }
         self.menu(sources);
         self.phase
@@ -3708,6 +3719,78 @@ mod gate_tests {
             .collect()
     }
 
+    /// Two keyboards, the hook of a device play with START on Q and SELECT
+    /// on Z as the panels' roles, the quit key a command, START and SELECT
+    /// meaning `meaning`, and the controls.
+    fn pad_rig(meaning: input::PadMeaning) -> (SourceSet, Hook, Arc<Controls>) {
+        let mut sources = SourceSet::new(SourceConfig {
+            max_devices: 4,
+            max_sources: 4,
+            max_held: 4,
+            queue_capacity: 16,
+            max_arrivals: 4,
+        })
+        .unwrap();
+        sources.begin_batch(TimeUs(0));
+        sources.connect(DeviceId(1), DeviceKind::Keyboard);
+        sources.connect(DeviceId(2), DeviceKind::Keyboard);
+        sources.end_batch(TimeUs(1));
+        let controls = Arc::new(Controls::new(QpcClock::start()));
+        controls.quit_leaves();
+        controls.set_quit_hold(300_000);
+        controls.set_latch(sources.gate().handle());
+        let (mut hook, link) = link(Arc::clone(&controls), Mode::Clock, Waker::new().unwrap());
+        let (mut tap, _rx) = adjustment_queue(AdjustmentBindings {
+            controls: vec![(TapControl::Key(Q), 0), (TapControl::Key(Z), 1)],
+            latched: 0b11,
+            ..AdjustmentBindings::default()
+        })
+        .unwrap();
+        tap.set_active(true);
+        tap.set_panel_roles(0b01, 0b10);
+        link.tap(tap);
+        hook.wake(&mut sources, TimeUs(2));
+        controls.enter_pad(meaning);
+        (sources, hook, controls)
+    }
+
+    /// START and SELECT held through the input thread's hook: the wake at
+    /// the hold's deadline posts the quit key's command, received at the
+    /// deadline, with no input after the presses; a wake before it posts
+    /// nothing (design.md "Controller Play Loop").
+    #[test]
+    fn the_hook_posts_the_hold_at_its_deadline() {
+        let (mut sources, mut hook, controls) = pad_rig(input::PadMeaning::Leave);
+        batch(&mut hook, &mut sources, 10, &[packet(1, Q, 1)]);
+        batch(&mut hook, &mut sources, 20, &[packet(2, Z, 1)]);
+        // Past the tick closing the presses' group, the hold is the
+        // thread's next due wake.
+        sources.tick_presentation(TimeUs(20 * MS + 2));
+        assert_eq!(sources.next_due(), Some(TimeUs(20 * MS + 300_000)));
+        hook.wake(&mut sources, TimeUs(20 * MS + 299_999));
+        assert_eq!(controls.take(), None);
+        hook.wake(&mut sources, TimeUs(20 * MS + 300_000));
+        assert!(controls.leaving());
+        assert_eq!(controls.take(), Some(game::Command::Quit));
+        hook.wake(&mut sources, TimeUs(5_000 * MS));
+        assert_eq!(controls.take(), None, "one quit per hold");
+    }
+
+    /// In Closing, START alone at its release retries through the hook,
+    /// while a START held into Closing does nothing when released there.
+    #[test]
+    fn the_hook_posts_a_single_press_in_closing() {
+        let (mut sources, mut hook, controls) = pad_rig(input::PadMeaning::Play);
+        batch(&mut hook, &mut sources, 10, &[packet(1, Q, 1)]);
+        controls.enter_pad(input::PadMeaning::Closing);
+        batch(&mut hook, &mut sources, 20, &[packet(1, Q, 0)]);
+        assert_eq!(controls.take_closing(), None, "held into Closing");
+        batch(&mut hook, &mut sources, 30, &[packet(1, Q, 1)]);
+        assert_eq!(controls.take_closing(), None, "nothing at the press");
+        batch(&mut hook, &mut sources, 40, &[packet(1, Q, 0)]);
+        assert_eq!(controls.take_closing(), Some(game::Command::Retry));
+    }
+
     /// The player's gate admits what its exchange with the input side
     /// keeps, by the capacities reserved at the opening: an attempt whose
     /// recording fills the reservation exactly with the history and the
@@ -4324,7 +4407,9 @@ mod panel_tests {
             "the Back before T was observed: {stale:?}"
         );
         assert!(
-            crate::selection::take_escape(&r.controls, None, &mut pad, deadline),
+            crate::selection::take_presses(&r.controls, None, &mut pad, deadline)
+                .cancel
+                .is_some(),
             "the fresh Back was lost"
         );
     }

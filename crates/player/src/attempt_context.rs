@@ -21,6 +21,14 @@ use crate::imports::facts::{difficulty_of, level_of};
 /// imported side and no player layout.
 pub const SIMPLE_SCRATCH: Side = Side::Left;
 
+/// The lane option a chart arranged by `transform` shows on a skin
+/// (design.md "Lane Options"): its setting's number
+/// ([`game::LaneOptionSetting::index`]), and OFF's for a transform no
+/// setting chooses.
+pub fn lane_option_of(transform: game::TransformId) -> u8 {
+    game::LaneOptionSetting::of(transform).map_or(0, game::LaneOptionSetting::index)
+}
+
 /// One attempt's skin data, owned, made afresh for every play.
 #[derive(Clone, Debug)]
 pub struct AttemptContext {
@@ -71,6 +79,8 @@ pub struct AttemptContext {
     scratch_notes: Vec<game::ScratchNote>,
     /// Whether the session shows the chart's BGA.
     bga_shown: bool,
+    /// The lane option the chart was arranged by ([`lane_option_of`]).
+    lane_option: u8,
 }
 
 impl AttemptContext {
@@ -110,6 +120,7 @@ impl AttemptContext {
             speed: attempt.speed,
             scratch_notes: Vec::new(),
             bga_shown: true,
+            lane_option: lane_option_of(attempt.transform),
         }
     }
 
@@ -220,6 +231,7 @@ impl AttemptContext {
                 areas: Some(self.areas),
                 speed: self.speed,
             },
+            lane_option: self.lane_option,
         }
     }
 }

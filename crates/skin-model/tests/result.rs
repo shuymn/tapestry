@@ -130,6 +130,7 @@ fn result_entry_points_refuse_other_kinds() {
         play_level: None,
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
+        lane_option: 0,
     };
     assert!(matches!(
         fx.skin.prepare(&chart, &ctx),

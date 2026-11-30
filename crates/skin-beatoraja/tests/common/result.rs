@@ -148,6 +148,7 @@ pub fn chart() -> ResultChart {
         judge_class: None,
         images: skin_model::ImageFacts::default(),
         target: 0,
+        lane_option: 0,
     }
 }
 

@@ -129,6 +129,9 @@ pub struct LoadingText {
     pub practice: bool,
     /// Whether the play loaded is autoplay.
     pub autoplay: bool,
+    /// The lane option the chart is loaded with, as a skin numbers it
+    /// ([`game::LaneOptionSetting::index`]).
+    pub lane_option: u8,
     /// The chart's own fields, which a loading lifetime's state starts
     /// from ([`crate::loading_state`]).
     pub chart: ChosenChart,
@@ -194,6 +197,7 @@ mod tests {
             practice: false,
             autoplay: false,
             chart: super::ChosenChart::default(),
+            lane_option: 0,
         };
         let strings = |stage| {
             text.lines(stage)
@@ -239,6 +243,7 @@ mod tests {
             practice: false,
             autoplay: false,
             chart: super::ChosenChart::default(),
+            lane_option: 0,
         };
         let strings = |text: &LoadingText, stage| {
             text.lines(stage)

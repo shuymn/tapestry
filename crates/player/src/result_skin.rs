@@ -2634,7 +2634,8 @@ impl Drop for ResultSkin {
 /// the same in every view; and the play's target (numbers 151, 157-158,
 /// with 108, 128, 153 and options 352-354 against it), the attempt's own
 /// `score.target`, which its play skin takes too, the same in every view.
-/// A practice round's is 0.
+/// A practice round's is 0. The lane option the attempt was arranged by
+/// (image index 42), as its play skin shows it.
 pub fn attempt_chart(loaded: &game::Loaded) -> PendingChart {
     let attempt = loaded.attempt();
     let labels = &attempt.labels;
@@ -2654,6 +2655,7 @@ pub fn attempt_chart(loaded: &game::Loaded) -> PendingChart {
         judge_class: attempt_class(loaded).map(JudgeClass::index),
         images: ImageFacts::default(),
         target: attempt.score.target,
+        lane_option: crate::attempt_context::lane_option_of(attempt.transform),
     })
 }
 

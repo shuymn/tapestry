@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use bms_model::{Chart, ChartProfile, JudgmentHeader, NoteKind, Speed, Tempo, TimeUs};
+use chart_transform::TransformId;
 use eval::Section;
 use rules::{DefaultTotal, GaugeRule, HeaderPolicy, LnMode, RulePreset};
 
@@ -163,6 +164,10 @@ pub struct Attempt {
     /// The speed the chart is loaded at: [`Speed::NORMAL`] from
     /// [`Attempt::new`], the play's from [`crate::Loaded::attempt`].
     pub speed: Speed,
+    /// The transform the chart was arranged by ([`crate::Parts::transform`]),
+    /// which a skin shows as the lane option: the pass-through from
+    /// [`Attempt::new`], the load's from [`crate::Loaded::attempt`].
+    pub transform: TransformId,
 }
 
 /// What an attempt's notes end at (design.md "Play Lifecycle"; the skin
@@ -257,6 +262,7 @@ impl Attempt {
             main: None,
             areas: crate::judge_areas(chart, preset),
             speed: Speed::NORMAL,
+            transform: chart_transform::PASSTHROUGH,
         }
     }
 }

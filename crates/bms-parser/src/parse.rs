@@ -66,6 +66,8 @@ pub struct Source {
     pub objects: Vec<RawObject>,
     /// Every `#RANDOM` and `#SETRANDOM` value in a taken branch, in order.
     pub random_results: Vec<u32>,
+    /// A `#RANDOM` drew from the seed ([`Loaded::seeded`](crate::Loaded::seeded)).
+    pub seeded: bool,
     /// An empty `#LNOBJ` was warned about; it is warned once per chart.
     pub warned_lnobj: bool,
     /// A defaulted `#LNTYPE` was warned about; it is warned once per chart.
@@ -190,7 +192,7 @@ pub fn parse(
             }
         }
     }
-    source.random_results = branches.finish(warnings);
+    (source.random_results, source.seeded) = branches.finish(warnings);
     // One entry per declaring line, held at its exact size.
     source.meta.judgment_headers.shrink_to_fit();
     Ok(source)

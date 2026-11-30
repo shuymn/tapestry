@@ -1694,8 +1694,8 @@ mod system_sounds {
     /// 70 scroll starts queue 60 and refuse 10, counted; the four reserved
     /// kinds still queue, a fifth reserved start finds the ring full, and
     /// once a step has taken the ring a scroll start queues again. The step
-    /// starts each reserved kind in its own voice and fills the one-shot
-    /// part, the starts beyond it dropped and counted.
+    /// starts each reserved kind in its own voice, and the 60 scroll starts
+    /// all go to the scroll's one voice, none dropped.
     #[test]
     fn one_shots_leave_room_for_the_reserved_kinds() {
         let (mut control, mut worker, mut out) = rig();
@@ -1744,9 +1744,8 @@ mod system_sounds {
         steps(&mut worker, &mut out, 1);
         let system = worker.engine().system();
         assert_eq!(system.reserved_sounding(), 4);
-        assert_eq!(system.sounding(), audio::SYSTEM_VOICES + 4);
-        // 60 scroll starts taken by 32 voices: 28 dropped.
-        assert_eq!(control.counters().system_refused(), 11 + 28);
+        assert_eq!(system.sounding(), 4 + 1);
+        assert_eq!(control.counters().system_refused(), 11);
         assert!(
             control
                 .system_start(SystemKind::Scratch, false, None)
@@ -2077,7 +2076,7 @@ mod system_sounds {
         let control: Shared = Arc::new(std::sync::Mutex::new(control));
         let long = constant(1_000, 10 * RATE as usize);
         let kinds = [
-            (SystemKind::Scratch, Arc::clone(&long)),
+            (SystemKind::FolderOpen, Arc::clone(&long)),
             (SystemKind::Fail, Arc::clone(&long)),
             (SystemKind::Select, Arc::clone(&long)),
         ];
@@ -2091,14 +2090,14 @@ mod system_sounds {
             control
                 .lock()
                 .unwrap()
-                .system_start(SystemKind::Scratch, false, None)
+                .system_start(SystemKind::FolderOpen, false, None)
                 .unwrap();
         }
         once_at(&mut worker, &control, SnapshotPoint::AfterSnapshot, |c| {
             for _ in 0..20 {
-                c.system_start(SystemKind::Scratch, false, None).unwrap();
+                c.system_start(SystemKind::FolderOpen, false, None).unwrap();
             }
-            c.system_stop(SystemKind::Scratch);
+            c.system_stop(SystemKind::FolderOpen);
         });
         steps(&mut worker, &mut out, 1);
         assert_eq!(sounding(&worker), 10, "this step's ten, nothing after");
@@ -2137,28 +2136,30 @@ mod system_sounds {
         assert_eq!(c.system_seq_word(), u64::MAX - 1);
         drop(c);
 
-        // A scratch loop in the retired and in the current generation (one
-        // kind sounding twice takes the one-shot voices), then a scratch
+        // An `f-open` loop in the retired and in the current generation (one
+        // kind sounding twice takes the one-shot voices), then an `f-open`
         // stop with the sequence exhausted.
         let (mut c, mut worker, mut out) = rig();
         let r = pick(&c, &kinds);
         let r = install(&mut c, r);
-        c.system_start(SystemKind::Scratch, true, Some(r)).unwrap();
+        c.system_start(SystemKind::FolderOpen, true, Some(r))
+            .unwrap();
         steps(&mut worker, &mut out, 1);
         let a = pick(&c, &kinds);
         let a = install(&mut c, a);
-        c.system_start(SystemKind::Scratch, true, Some(a)).unwrap();
+        c.system_start(SystemKind::FolderOpen, true, Some(a))
+            .unwrap();
         steps(&mut worker, &mut out, 1);
         assert_eq!(worker.engine().system().retired(), Some(r));
         assert_eq!(sounding(&worker), 2);
         c.seed_system_seq(SEQ_LIMIT);
-        assert_eq!(c.system_stop(SystemKind::Scratch), None);
-        assert_eq!(c.system_stop_word(SystemKind::Scratch), TERMINAL);
+        assert_eq!(c.system_stop(SystemKind::FolderOpen), None);
+        assert_eq!(c.system_stop_word(SystemKind::FolderOpen), TERMINAL);
         steps(&mut worker, &mut out, 1);
         assert_eq!(sounding(&worker), 0);
         assert_eq!(returned(&mut c), [r]);
         assert_eq!(
-            c.system_start(SystemKind::Scratch, false, None),
+            c.system_start(SystemKind::FolderOpen, false, None),
             Err(SystemStartError::Exhausted)
         );
         assert_eq!(c.counters().system_refused(), 1);

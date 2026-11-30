@@ -122,6 +122,26 @@ fn branch_results_are_recorded_in_order() {
     let loaded = load_seeded(text, 1).unwrap();
     assert_eq!(loaded.chart.identity.random_results, vec![1, 5, 7, 4, 1]);
     assert_eq!(keys(&loaded), vec![1]);
+    assert!(loaded.seeded);
+}
+
+#[test]
+fn only_a_random_draws_from_the_seed() {
+    // #SETRANDOM values are recorded but drawn from nothing, so the seed
+    // changes nothing; a #RANDOM anywhere, in a branch not read too, draws.
+    let fixed = "#BPM 120\n#WAV01 click.wav\n#SETRANDOM 2\n#IF 2\n#00111:01\n#ENDIF\n#ENDRANDOM\n";
+    for seed in [0, 1, 7] {
+        let loaded = load_seeded(fixed, seed).unwrap();
+        assert_eq!(loaded.chart.identity.random_results, vec![2]);
+        assert!(!loaded.seeded, "seed {seed}");
+    }
+    let unread = "#BPM 120\n#WAV01 click.wav\n#SETRANDOM 2\n#IF 1\n#RANDOM 3\n#ENDIF\n#00111:01\n";
+    assert!(load(unread).unwrap().seeded);
+    assert!(
+        !load("#BPM 120\n#WAV01 click.wav\n#00111:01\n")
+            .unwrap()
+            .seeded
+    );
 }
 
 #[test]

@@ -1743,6 +1743,10 @@ pub enum RenderMsg {
         chart: Arc<Chart>,
         /// The section a practice round draws only the targets of.
         section: Option<Section>,
+        /// A retry's draw of the chart being played (design.md "Seeds per
+        /// Attempt", Arrange): what shows between its attempts stays, the
+        /// attempt's preparation moving it on.
+        rearranged: bool,
         /// Where the answer goes.
         reply: mpsc::SyncSender<Result<(), RenderError>>,
     },
@@ -1829,6 +1833,18 @@ pub enum RenderMsg {
     Decision {
         page: Box<MenuPage>,
         shown: Option<crate::decision_side::ShownDecision>,
+    },
+    /// A command accepted at `at` on decision lifetime `lifetime`'s screen
+    /// ([`RenderLink::decision_accepted`]): its fade-out (timer 2) starts
+    /// at `from` when that is before its scene time, and an armed reveal
+    /// takes the screen's `end`, or `at` once the built-in presentation
+    /// takes over (design.md "Play Lifecycle", leaving the decision screen
+    /// early).
+    DecisionFade {
+        lifetime: u64,
+        from: Option<TimeUs>,
+        at: TimeUs,
+        end: TimeUs,
     },
     /// Draw the practice page: a [`Menu`](Self::Menu) that is its play
     /// state's presentation, so the play state's turntable is adopted,
@@ -4693,10 +4709,37 @@ impl RenderLink {
     /// later ([`PendingLoad::wait_serving`]). A pending load dropped unanswered
     /// leaves the screen with the chart, which the next load replaces.
     pub fn begin_load(&self, chart: Arc<Chart>, section: Option<Section>) -> PendingLoad {
+        self.send_load(chart, section, false)
+    }
+
+    /// The chart a retry's draw arranged anew (design.md "Seeds per
+    /// Attempt", Arrange), prepared for every play from now on, as
+    /// [`load`](Self::load) prepares a chart, while what shows between
+    /// the attempts stays.
+    ///
+    /// # Errors
+    ///
+    /// As [`load`](Self::load).
+    pub fn rearrange(
+        &self,
+        chart: Arc<Chart>,
+        section: Option<Section>,
+    ) -> Result<(), ScreenError> {
+        self.send_load(chart, section, true)
+            .wait_serving(self, || false)
+    }
+
+    fn send_load(
+        &self,
+        chart: Arc<Chart>,
+        section: Option<Section>,
+        rearranged: bool,
+    ) -> PendingLoad {
         let (reply, rx) = mpsc::sync_channel(1);
         self.send(RenderMsg::Load {
             chart,
             section,
+            rearranged,
             reply,
         });
         PendingLoad(rx)
@@ -5290,6 +5333,36 @@ impl RenderLink {
             page: Box::new(page),
             shown,
         });
+    }
+
+    /// The decision screen `d` accepted `command` ([`game::Decision::press`]):
+    /// a play's cancel withdraws the armed reveal at once, and the render
+    /// thread is told the fade-out's start and the screen's end
+    /// ([`RenderMsg::DecisionFade`]).
+    pub fn decision_accepted(&self, d: &game::Decision, command: game::DecisionCommand) {
+        (self.decision_accepter())(d, command);
+    }
+
+    /// [`decision_accepted`](Self::decision_accepted), from any thread:
+    /// what a wait inside a chart's load runs when its look accepts a
+    /// command.
+    pub fn decision_accepter(
+        &self,
+    ) -> impl Fn(&game::Decision, game::DecisionCommand) + Send + Sync + 'static {
+        let (shared, tx, clock) = (Arc::clone(&self.shared), self.tx.clone(), self.clock);
+        move |d, command| {
+            if command == game::DecisionCommand::Cancel && !d.practice() {
+                let _ = refuse_current(&shared);
+            }
+            if let (Some(lifetime), Some(end)) = (d.lifetime(), d.deadline()) {
+                let _ = tx.send(RenderMsg::DecisionFade {
+                    lifetime: lifetime.0,
+                    from: d.fade(),
+                    at: clock.now(),
+                    end,
+                });
+            }
+        }
     }
 
     /// The decision labels' slot states, shared with the game thread,
@@ -7143,7 +7216,7 @@ pub(crate) fn loading_frame_of(
             TimeUs(0),
         ),
     };
-    let (since, percent, gauge, play_level, text, autoplay) = match update {
+    let (since, percent, gauge, play_level, text, autoplay, lane_option) = match update {
         Some(u) => (
             u.origin,
             i32::from(u.percent),
@@ -7151,8 +7224,9 @@ pub(crate) fn loading_frame_of(
             u.chart.play_level,
             u.revision,
             u.autoplay,
+            u.lane_option,
         ),
-        None => (now, 0, None, None, 0, false),
+        None => (now, 0, None, None, 0, false, 0),
     };
     let (difficulty, bga, length) = update.map_or((None, None, None), |u| {
         (u.chart.difficulty, u.chart.bga, u.chart.length_us)
@@ -7175,6 +7249,7 @@ pub(crate) fn loading_frame_of(
         gauge,
         play_level,
         autoplay,
+        lane_option,
         text,
         app,
     }
@@ -9603,6 +9678,7 @@ impl Run {
                 Ok(RenderMsg::Load {
                     chart,
                     section,
+                    rearranged,
                     reply,
                 }) => {
                     #[cfg(feature = "dev-tools")]
@@ -9648,7 +9724,9 @@ impl Run {
                         }
                     }
                     let _ = reply.send(ready);
-                    mode = self.after_preparing(mode);
+                    if !rearranged {
+                        mode = self.after_preparing(mode);
+                    }
                     continue;
                 }
                 // A test's fence: every message before it was taken, and
@@ -9810,6 +9888,36 @@ impl Run {
                     #[cfg(test)]
                     std::thread::sleep(Duration::from_millis(deschedule()));
                     mode = self.enter_loading(mode, lifetime);
+                }
+                Ok(RenderMsg::DecisionFade {
+                    lifetime,
+                    from,
+                    at,
+                    end,
+                }) => {
+                    let taken_over = self.decision_shown.as_mut().and_then(|s| {
+                        (s.lifetime == lifetime).then(|| {
+                            // The fade-out from the command's start: the
+                            // scene timer 2 counts from ends there.
+                            if let Some(from) = from {
+                                let scene = TimeUs(from.0.saturating_sub(s.origin.0).max(0));
+                                s.timing.scene = TimeUs(s.timing.scene.0.min(scene.0));
+                            }
+                            s.slot.is_none()
+                        })
+                    });
+                    // The armed reveal follows the screen's end, and a
+                    // takeover after the command ends it at once.
+                    if let Some(taken_over) = taken_over
+                        && let Some(arm) = self.reveal_arm.as_mut().filter(|a| !a.result)
+                    {
+                        arm.built_in = TimeUs(arm.built_in.0.min(at.0));
+                        arm.at = if taken_over {
+                            arm.built_in
+                        } else {
+                            TimeUs(arm.at.0.min(end.0))
+                        };
+                    }
                 }
                 Ok(RenderMsg::ArmReveal {
                     lifetime,
@@ -22967,6 +23075,32 @@ pub(crate) mod tests {
         })
     }
 
+    /// A retry's draw arranged anew (design.md "Seeds per Attempt",
+    /// Arrange) is prepared on the screen with what shows between the
+    /// attempts kept: the end page goes on drawing; another chart's load
+    /// leaves it.
+    #[test]
+    fn a_rearranged_chart_keeps_what_shows() {
+        let (link, drew, _, _) = ends();
+        let ends = || drew.lock().unwrap().iter().filter(|d| d.0 == "A").count();
+        link.show_end(page("A", None));
+        assert!(wait_until(|| ends() > 0));
+        let chart = Arc::new(
+            ChartBuilder::new(120_000)
+                .tap(Lane::new(1).unwrap(), TimeUs(2_000_000))
+                .build()
+                .unwrap(),
+        );
+        link.rearrange(Arc::clone(&chart), None).unwrap();
+        let after = ends();
+        assert!(wait_until(|| ends() >= after + 2), "the end page stopped");
+        link.load(chart, None).unwrap();
+        let left = ends();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(ends() <= left + 1, "the end page drew on after a load");
+        link.exit();
+    }
+
     /// The page's graphs reach the screen with its lines; a page with new
     /// lines and the same graphs (a settings change) draws them again; a
     /// page without (a refused view) draws none.
@@ -26036,6 +26170,7 @@ pub(crate) mod tests {
             play_to_end: false,
             assignment: None,
             bga: Default::default(),
+            lane_option: 0,
         };
         for (us, ms) in [
             (-15_600, -15),

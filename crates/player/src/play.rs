@@ -2225,6 +2225,7 @@ impl PlayerRig<'_> {
     /// ends the run ([`Rig::input_failure`]).
     pub(crate) fn enter_scene(&mut self) {
         self.next_window_scene();
+        self.controls.enter_pad(input::PadMeaning::None);
         if let Some((driver, mut pump)) = self.adjustments() {
             let _ = driver.scene_changed(&mut pump);
         }
@@ -2235,6 +2236,7 @@ impl PlayerRig<'_> {
     /// ([`game::AdjustDriver::enter_attempt`]).
     pub(crate) fn enter_attempt(&mut self) {
         self.next_window_scene();
+        self.controls.enter_pad(input::PadMeaning::Leave);
         if let Some((driver, mut pump)) = self.adjustments() {
             let _ = driver.enter_attempt(None, &mut pump);
         }
@@ -3011,6 +3013,18 @@ impl Rig for PlayerRig<'_> {
     fn end_loading(&mut self) -> Result<(), ScreenError> {
         #[cfg(feature = "dev-tools")]
         crate::dev::loop_probe::mark("g:end_loading", 0);
+        // The decision screen ended where its held lifetime was revealed,
+        // read before the end drops the lifetime's origin: the render
+        // thread's armed reveal comes before the game thread's own stamp,
+        // and before the lifetime's first loading frame.
+        #[cfg(feature = "dev-tools")]
+        if let Some(at) = self
+            .render
+            .loading_ack()
+            .and_then(|(lifetime, _)| self.render.revealed_at(lifetime))
+        {
+            crate::dev::stage_at("decision_end", Some(at));
+        }
         #[cfg(test)]
         self.opening_gates.ending();
         let loading = self
@@ -3081,6 +3095,36 @@ impl Rig for PlayerRig<'_> {
                 crate::render_side::Recovered::Answered(answered) => return answered,
             }
         }
+    }
+
+    /// A retry's draw arranged the chart anew (design.md "Seeds per
+    /// Attempt", Arrange): the render thread prepares the screen's chart
+    /// for it before the attempt's preparation, and autoplay's generated
+    /// input follows it, sent between plays as a chart's is.
+    fn arranged(&mut self, loaded: &Loaded) -> Result<(), ScreenError> {
+        self.render
+            .rearrange(Arc::new(loaded.chart().clone()), loaded.section().cloned())?;
+        // The arrangement moves notes between keys only, so a chart
+        // autoplay played is one it plays.
+        if self.autoplay
+            && let Ok(made) = loaded.autoplay()
+        {
+            let capacity = made.queue_capacity();
+            let feed = (
+                input::AutoplayInput::new(made.events),
+                capacity,
+                made.recorded,
+            );
+            #[cfg(feature = "dev-tools")]
+            let feed = self.scenario_input(Some(feed));
+            #[cfg(not(feature = "dev-tools"))]
+            let feed = Some(feed);
+            if let Some((input, capacity, recorded)) = feed {
+                self.input.feed(input, capacity);
+                self.recorded.keyboard = recorded;
+            }
+        }
+        Ok(())
     }
 
     /// The attempt's preparation begun (design.md "Play Lifecycle",
@@ -3407,6 +3451,11 @@ impl Rig for PlayerRig<'_> {
             crate::dev::loop_probe::opened(p_open, 0);
             Self::print_lua("open");
         }
+        if opened.is_ok() {
+            // Recording opened: READY is another meaning of START and
+            // SELECT, and a hold from Preparing ends.
+            self.controls.enter_pad(input::PadMeaning::Play);
+        }
         opened
     }
 
@@ -3423,6 +3472,9 @@ impl Rig for PlayerRig<'_> {
         if std::mem::take(&mut self.loading_script) {
             self.input.loading_script(self.clock.now());
         }
+        // The loading state, Arrange and Preparing are one meaning of
+        // START and SELECT: a retry's or a round's preparation starts it.
+        self.controls.enter_pad(input::PadMeaning::Leave);
         if let Some(e) = self.adjustments_failure() {
             return Err(e);
         }
@@ -3481,6 +3533,10 @@ impl Rig for PlayerRig<'_> {
         if opened.is_some() {
             // Recording opened: acceptance with it.
             self.accepted_focus = None;
+            // READY is another meaning of START and SELECT: a hold from
+            // Preparing ends. A deferred opening keeps the hold that
+            // deferred it.
+            self.controls.enter_pad(input::PadMeaning::Play);
         }
         #[cfg(feature = "dev-tools")]
         if opened.is_some() {
@@ -3624,13 +3680,7 @@ impl Rig for PlayerRig<'_> {
         let ready_state_at = TimeUs(origin.0 - self.lead_in.0);
         self.ready_state_at = Some(ready_state_at);
         #[cfg(feature = "dev-tools")]
-        if let Some((lifetime, ack)) = self.render.loading_ack() {
-            // The decision screen ended where its held lifetime was
-            // revealed, whichever thread revealed it: the render thread's
-            // armed reveal comes before the game thread's own stamp.
-            if let Some(at) = self.render.revealed_at(lifetime) {
-                crate::dev::stage_at("decision_end", Some(at));
-            }
+        if let Some((_, ack)) = self.render.loading_ack() {
             let end = game::minimum_ends(ack, self.render.loading_loadend());
             crate::dev::stage_at("minimum_end", Some(end));
         }
@@ -3726,6 +3776,7 @@ impl Rig for PlayerRig<'_> {
     /// "State Model", system sounds, Closing).
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn closing_began(&mut self) {
+        self.controls.enter_pad(input::PadMeaning::Closing);
         if let Some(sounds) = self.system_sounds.as_mut() {
             sounds.start(&mut self.audio.control, audio::SystemKind::PlayStop, None);
         }
@@ -3829,11 +3880,13 @@ impl Rig for PlayerRig<'_> {
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn seal_audio(&mut self) {
+        self.controls.enter_pad(input::PadMeaning::Tail);
         self.audio.control.seal();
     }
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn ring_out(&mut self, fade_at: TimeUs, end_at: TimeUs) {
+        self.controls.enter_pad(input::PadMeaning::Tail);
         self.audio.control.ring_out(fade_at, end_at);
     }
 

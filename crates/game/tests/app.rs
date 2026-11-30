@@ -151,6 +151,7 @@ impl ChartIngest for Charts {
             profile: bms_model::ChartProfile::of(&chart, &[]),
             chart,
             warnings: Vec::new(),
+            seeded: false,
         })
     }
 }
@@ -609,6 +610,12 @@ struct Headless {
     escape_when_waiting: bool,
     /// Escapes taken.
     escapes: usize,
+    /// Decision presses, each observed this long after the latest choice
+    /// (µs) and taken at the first look at or after it.
+    decision_keys: Vec<(i64, game::DecisionCommand)>,
+    /// Each command the decision screen accepted, with its fade-out's
+    /// start and the deadline then, at the clock.
+    accepted: Vec<(game::DecisionCommand, Option<i64>, Option<i64>, i64)>,
     /// Told at the first decision look that finds the run ending (a close
     /// or a thread's failure).
     ending_seen: Option<mpsc::Sender<()>>,
@@ -877,6 +884,8 @@ impl Headless {
             waiting_seen: None,
             escape_when_waiting: false,
             escapes: 0,
+            decision_keys: Vec::new(),
+            accepted: Vec::new(),
             ending_seen: None,
             release_read_at: None,
             held_read_looks: 0,
@@ -1488,7 +1497,6 @@ impl AppRig for Headless {
                     game::Origin::Load,
                     self.clock.now(),
                     terminal,
-                    false,
                     reply,
                 ) {
                     game::Verdict::Step => match game::AppRig::deadline_step(self) {
@@ -1683,7 +1691,7 @@ impl AppRig for Headless {
             if now < t.0 {
                 self.clock.advance(TimeUs(t.0 - now));
             }
-            let seen = decision.classify(game::Origin::Jobs, TimeUs(self.at()), false, false, None);
+            let seen = decision.classify(game::Origin::Jobs, TimeUs(self.at()), false, None);
             assert_eq!(seen, game::Verdict::Step, "the page's step in the read");
             decision.commit_step();
         }
@@ -1862,8 +1870,28 @@ impl AppRig for Headless {
         self.reveal_refused_at.push(self.at());
     }
 
-    fn decision_escape(&mut self, deadline: TimeUs) -> bool {
-        if let Some(seen) = self.waiting_seen.take() {
+    fn decision_presses(&mut self, from: TimeUs) -> game::DecisionPresses {
+        let mut presses = game::DecisionPresses::default();
+        // The scripted presses observed by now, each dropped before `from`.
+        let choice = self.decisions.last().map_or(0, |&(_, at)| at);
+        let now = self.at();
+        self.decision_keys.retain(|&(after, kind)| {
+            let at = choice + after;
+            if at > now {
+                return true;
+            }
+            if at >= from.0 {
+                presses.note(kind, TimeUs(at));
+            }
+            false
+        });
+        if presses != game::DecisionPresses::default() {
+            return presses;
+        }
+        // The wait for a late read is the looks after the one that found
+        // the deadline passed.
+        let waiting = now > from.0;
+        if waiting && let Some(seen) = self.waiting_seen.take() {
             self.read_frozen |= self.freeze_on == Some(Freeze::Waiting);
             let _ = seen.send(());
         }
@@ -1872,17 +1900,30 @@ impl AppRig for Headless {
             && self.at() >= at
         {
             self.escape_due = None;
-            self.escapes_taken.push((self.at(), deadline.0));
+            self.escapes_taken.push((self.at(), from.0));
             if let Some(seen) = self.escape_taken_seen.take() {
                 self.read_frozen |= self.freeze_on == Some(Freeze::Taken);
                 let _ = seen.send(());
             }
-            return at >= deadline.0;
+            if at >= from.0 {
+                presses.cancel = Some(TimeUs(at));
+            }
+            return presses;
         }
-        if self.escape_when_waiting {
+        if waiting && self.escape_when_waiting {
             self.escapes += 1;
+            presses.cancel = Some(TimeUs(self.at()));
         }
-        self.escape_when_waiting
+        presses
+    }
+
+    fn decision_accepted(&mut self, d: &Decision, command: game::DecisionCommand) {
+        self.accepted.push((
+            command,
+            d.fade().map(|t| t.0),
+            d.deadline().map(|t| t.0),
+            self.at(),
+        ));
     }
 
     fn poll_page(&mut self) -> Result<(), LiveError<SurfaceLost>> {
@@ -2080,6 +2121,18 @@ fn select_play_retry_back_select_again() {
             .filter(|e| matches!(e.kind, JudgeEventKind::Judged { .. }));
         assert_eq!(judged.count(), 2);
     }
+    // One seed per full play from the run's generator (design.md "Seeds
+    // per Attempt"): each choice's taken at the choice, never the
+    // configured one, and the retry's its own.
+    let seeds: Vec<u64> = rig
+        .reports()
+        .map(|r| r.record.as_ref().unwrap().chart.random_seed)
+        .collect();
+    let [a1, a2, b1] = seeds[..] else {
+        panic!("{seeds:?}");
+    };
+    assert!(a1 != a2 && a2 != b1 && a1 != b1, "{seeds:?}");
+    assert!(!seeds.contains(&3), "{seeds:?}");
     let status = replay::EndStatus::PlayedToEnd;
     assert_eq!(
         events.all(),
@@ -6309,13 +6362,22 @@ fn a_practice_screen_failure_is_not_a_later_loads() {
 // active, and Back past the screen's time is judged against the deadline
 // then in force.
 
-/// A decision skin's presentation: `scene` then `fadeout` ms.
+/// A decision skin's presentation: `scene` then `fadeout` ms, taking
+/// commands only from its whole time on, as the built-in presentation
+/// does.
 fn skin(scene: i64, fadeout: i64) -> DecisionShown {
+    skin_input(scene, fadeout, scene + fadeout)
+}
+
+/// A decision skin's presentation: `scene` then `fadeout` ms, taking
+/// commands from `input` ms on.
+fn skin_input(scene: i64, fadeout: i64, input: i64) -> DecisionShown {
     DecisionShown::Skin {
         slot: 0,
         generation: 1,
         scene: TimeUs(scene * MS),
         fadeout: TimeUs(fadeout * MS),
+        input: TimeUs(input * MS),
     }
 }
 
@@ -6586,8 +6648,8 @@ fn run_read_until_escape(setup: impl FnOnce(&mut Headless)) -> ProbedRun {
 }
 
 /// A takeover shortening the screen (3,000 → 1,500 ms) while practice
-/// waits for its read: Back stamped at 2,000 ms, taken after the takeover,
-/// is past the deadline then in force and goes back.
+/// waits for its read: Back stamped at 2,000 ms, taken from the takeover's
+/// look on, is past the leave time then in force and goes back.
 #[test]
 fn escape_after_takeover_shortening() {
     let run = run_read_until_escape(|rig| {
@@ -6605,7 +6667,7 @@ fn escape_after_takeover_shortening() {
     let [(taken, deadline)] = rig.escapes_taken[..] else {
         panic!("{:?}", rig.escapes_taken);
     };
-    assert!(taken > choice + 2_500 * MS, "taken before the takeover");
+    assert!(taken >= choice + 2_500 * MS, "taken before the takeover");
     assert_eq!(deadline, choice + 1_500 * MS, "judged against the new time");
     assert!(rig.page_entered_at.is_empty(), "the page opened");
     assert_eq!(rig.closed_epochs, 1);
@@ -6633,6 +6695,111 @@ fn escape_after_takeover_lengthening() {
     };
     assert_eq!(deadline, choice + 1_500 * MS, "judged against the new time");
     assert_eq!(rig.page_entered_at.len(), 1, "went back: {:?}", rig.seen);
+}
+
+// Leaving the decision screen early (design.md "Play Lifecycle"): past a
+// decision skin's input time a skip or a cancel starts its fade-out, and
+// the screen ends when it has played, on the chosen route or back to
+// selection.
+
+/// The 2,500/500 ms decision skin taking commands from 800 ms, with the
+/// presses `keys` (ms after the choice).
+fn skinned_with(rig: &mut Headless, keys: &[(i64, game::DecisionCommand)]) {
+    rig.shown = Some(skin_input(2_500, 500, 800));
+    rig.read_step_ms = 0;
+    rig.decision_keys = keys.iter().map(|&(ms, k)| (ms * MS, k)).collect();
+}
+
+/// A skip observed before the input time is discarded; one after it
+/// starts the fade-out when taken, and the play's loading state follows
+/// at the fade-out's end, not at the skin's 3,000 ms.
+#[test]
+fn a_skip_past_the_input_time_ends_the_decision_at_its_fade_out() {
+    use game::DecisionCommand::Skip;
+    let acts = vec![(0, Act::Choose(0)), (9_000, Act::Close)];
+    let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
+        skinned_with(rig, &[(700, Skip), (1_000, Skip)]);
+    });
+    ran.unwrap();
+    assert!(rig.violations.is_empty(), "{:?}", rig.violations);
+    let choice = chosen_at(&rig, 0);
+    let [(Skip, Some(fade), Some(end), taken)] = rig.accepted[..] else {
+        panic!("{:?}", rig.accepted);
+    };
+    assert!(
+        (choice + 1_000 * MS..choice + 1_500 * MS).contains(&taken),
+        "{taken} from {choice}"
+    );
+    assert_eq!((fade, end), (taken, taken + 500 * MS));
+    assert_eq!(one_step(&rig), end);
+    assert_eq!(rig.loading_pages, [(0, end)]);
+}
+
+/// A cancel past the input time returns to selection once its fade-out
+/// has played: no loading state, the epoch closed, and a refusal held
+/// meanwhile dropped with it.
+#[test]
+fn a_cancel_past_the_input_time_returns_to_selection() {
+    use game::DecisionCommand::Cancel;
+    for (refusal, chart) in [(Refusal::Missing, 0), (Refusal::Bank, 2)] {
+        let acts = vec![(0, Act::Choose(chart)), (9_000, Act::Close)];
+        let (rig, _events, ran) = run(refusal, acts, |rig| {
+            skinned_with(rig, &[(1_000, Cancel)]);
+        });
+        ran.unwrap();
+        assert!(rig.violations.is_empty(), "{:?}", rig.violations);
+        let [(Cancel, Some(_), Some(_), _)] = rig.accepted[..] else {
+            panic!("{chart}: {:?}", rig.accepted);
+        };
+        assert!(rig.deadline_steps.is_empty(), "{chart}: no loading state");
+        assert!(rig.loading_pages.is_empty(), "{chart}");
+        assert_eq!(rig.closed_epochs, 1, "{chart}");
+        assert!(rig.refused_at.is_empty(), "{chart}: the reason dropped");
+        assert_eq!(
+            rig.seen.iter().filter(|s| **s == Seen::Select).count(),
+            2,
+            "{chart}: {:?}",
+            rig.seen
+        );
+    }
+}
+
+/// On the practice path a skip ends the decision screen at its fade-out's
+/// end: the page opens there, the read done.
+#[test]
+fn a_practice_skip_opens_the_page_at_its_fade_out() {
+    use game::DecisionCommand::Skip;
+    let acts = vec![(0, Act::Practice(P)), (9_000, Act::Close)];
+    let (rig, _events, ran) = run(Refusal::Missing, acts, |rig| {
+        skinned_with(rig, &[(1_000, Skip)]);
+    });
+    ran.unwrap();
+    let choice = chosen_at(&rig, P);
+    let [(Skip, Some(_), Some(end), _)] = rig.accepted[..] else {
+        panic!("{:?}", rig.accepted);
+    };
+    assert!(end < choice + 3_000 * MS, "{end} from {choice}");
+    assert_eq!(rig.page_entered_at, [end]);
+}
+
+/// The quit key on the practice page while a value is edited ends the
+/// editing, as Back does, and the page stays; pressed again it returns to
+/// selection.
+#[test]
+fn the_quit_key_ends_a_practice_edit_first() {
+    use PracticeInput::{Confirm, Down};
+    let mut acts = vec![(0, Act::Practice(P))];
+    acts.extend(page(Down, 2));
+    acts.push((10, Act::Page(Confirm)));
+    acts.push((10, Act::Quit));
+    acts.push((10, Act::Quit));
+    acts.push((500, Act::Close));
+    let (rig, _events, ran) = run(Refusal::Missing, acts, |_| {});
+    ran.unwrap();
+    assert_eq!(rig.seen, [Seen::Select, Seen::Practice(None), Seen::Select]);
+    let shown = rig.practice_shown.as_ref().unwrap();
+    assert!(!shown.editing(), "the first quit ended the editing");
+    assert_eq!(shown.row(), game::PracticeRow::Speed);
 }
 
 /// A skinned screen follows its own time on the play path whether the

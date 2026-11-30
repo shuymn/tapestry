@@ -302,6 +302,7 @@ fn a_deferred_entry_goes_with_the_next_screen_or_the_screen() {
                 link.send(RenderMsg::Load {
                     chart: Arc::clone(&chart),
                     section: None,
+                    rearranged: false,
                     reply,
                 });
                 let _ = answer.recv_timeout(Duration::from_secs(60));

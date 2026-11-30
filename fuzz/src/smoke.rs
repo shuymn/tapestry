@@ -1644,6 +1644,23 @@ fn skin_lua_seeds_import_or_fail_as_built() {
     }
 }
 
+/// A file past the full-decode cap is generated a block row at a time:
+/// texel by texel, the widest format's 12 Mi texels ran past the fuzzer's
+/// time limit (#773).
+#[test]
+fn skin_png_generates_a_banded_file_by_block_rows() {
+    let spec = crate::PngSpec::read(&[6, 61, 0, 1, 254, 77, 9, 33, 190, 5, 250]);
+    assert!(spec.banded());
+    crate::SAMPLED.with(|n| n.set(0));
+    let _ = spec.encode();
+    let sampled = crate::SAMPLED.with(std::cell::Cell::get);
+    let texels = skin_model::MAX_IMAGE_TEXELS;
+    assert!(
+        sampled <= texels / 32,
+        "{sampled} texels generated of over {texels}"
+    );
+}
+
 #[test]
 fn skin_png_seeds_build_or_fail_as_built() {
     use skin_model::{AtlasError, ImageError};
@@ -1654,6 +1671,7 @@ fn skin_png_seeds_build_or_fail_as_built() {
         "banded_bad_text",
         "cancelled_early",
         "cancelled_late",
+        "cancelled_rgba16",
     ];
     assert_names(
         &seeds,
@@ -1673,6 +1691,7 @@ fn skin_png_seeds_build_or_fail_as_built() {
             banded[2],
             banded[3],
             banded[4],
+            banded[5],
         ],
     );
     for (name, bytes) in seeds {

@@ -116,6 +116,9 @@ pub struct LoadingFrame<'a> {
     pub length: Option<TimeUs>,
     /// Whether the play loaded is autoplay.
     pub autoplay: bool,
+    /// The lane option the chart is loaded with
+    /// ([`skin_model::LoadingFrame::lane_option`]).
+    pub lane_option: u8,
     /// The revision of the loading text installed for this lifetime; 0
     /// with none.
     pub text: u64,
@@ -136,6 +139,7 @@ impl<'a> LoadingFrame<'a> {
             bga: self.bga,
             length: self.length,
             autoplay: self.autoplay,
+            lane_option: self.lane_option,
             app: self.app,
             now: self.now,
             load: self.load,

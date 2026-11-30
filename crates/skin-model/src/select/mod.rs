@@ -645,6 +645,10 @@ impl Selection {
         );
         set(field::SETTINGS_BGA, i32::from(s.bga.index.min(2)));
         set(field::SETTINGS_BGA_SHOWN, i32::from(s.bga.shown));
+        set(
+            field::SETTINGS_LANE_OPTION,
+            i32::from(s.lane_option).min(crate::LANE_OPTION_MAX),
+        );
         self.system_volume = Some(s.system_volume.ratio);
         self.key_volume = Some(s.key_volume.ratio);
         self.background_volume = Some(s.background_volume.ratio);

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use ::audio::{AudioEngine, Channel};
 use bms_model::{Lane, TimeUs};
+use chart_transform::{LaneOption, TransformId};
 use eval::{
     AxisBinding, AxisMode, Binding, ControlId, DeviceProfile, ScratchSettings, SourceProfile,
 };
@@ -247,6 +248,60 @@ pub enum PlayerSettingsError {
         /// The key.
         key: String,
     },
+    /// `[controls] quit_hold_ms` outside its range
+    /// ([`ControlSettings::check`]).
+    #[error(
+        "[controls] quit_hold_ms {0} is outside {min} to {max}",
+        min = QUIT_HOLD_MS.start(),
+        max = QUIT_HOLD_MS.end()
+    )]
+    QuitHold(i64),
+}
+
+/// The range `[controls] quit_hold_ms` takes, ms.
+pub const QUIT_HOLD_MS: std::ops::RangeInclusive<i64> = 200..=10_000;
+
+/// `[controls]` of `player.toml` (design.md "Settings Files"; "Controller
+/// Play Loop"). Read once, at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ControlSettings {
+    /// How long START and SELECT are held together to quit, ms: 1000 by
+    /// default, 200 to 10 000.
+    pub quit_hold_ms: i64,
+}
+
+impl Default for ControlSettings {
+    fn default() -> Self {
+        Self { quit_hold_ms: 1000 }
+    }
+}
+
+impl ControlSettings {
+    /// Whether every key holds its default, so nothing is written.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// Checks `quit_hold_ms` against [`QUIT_HOLD_MS`].
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerSettingsError::QuitHold`] outside it.
+    pub fn check(&self) -> Result<(), PlayerSettingsError> {
+        if QUIT_HOLD_MS.contains(&self.quit_hold_ms) {
+            Ok(())
+        } else {
+            Err(PlayerSettingsError::QuitHold(self.quit_hold_ms))
+        }
+    }
+
+    /// The quit hold time, µs.
+    #[must_use]
+    pub const fn quit_hold_us(&self) -> i64 {
+        self.quit_hold_ms.saturating_mul(1000)
+    }
 }
 
 /// A control bound to a lane, in a settings file.
@@ -934,6 +989,11 @@ pub struct PlayerSettings {
     /// (design.md "Settings Files"); declared before the tables, so it is
     /// written before them.
     pub target: ScoreTarget,
+    /// The lane option every attempt from the next chart chosen is
+    /// arranged with, `"off"` by default (design.md "Lane Options",
+    /// choosing it); declared before the tables, so it is written before
+    /// them.
+    pub lane_option: LaneOptionSetting,
     /// The speed settings, `[hispeed]` (design.md "Play Adjustments").
     pub hispeed: HiSpeedSettings,
     /// The lane covers, `[covers]`.
@@ -952,6 +1012,10 @@ pub struct PlayerSettings {
     /// startup.
     #[serde(skip_serializing_if = "BgaSettings::is_default")]
     pub bga: BgaSettings,
+    /// The controller's session commands, `[controls]` (design.md
+    /// "Controller Play Loop"). Read once, at startup.
+    #[serde(skip_serializing_if = "ControlSettings::is_default")]
+    pub controls: ControlSettings,
 }
 
 impl Default for PlayerSettings {
@@ -962,12 +1026,90 @@ impl Default for PlayerSettings {
             on_failure: FailureAction::Close,
             language: Language::Ja,
             target: ScoreTarget::Max,
+            lane_option: LaneOptionSetting::Off,
             hispeed: HiSpeedSettings::default(),
             covers: CoverSettings::default(),
             skins: SkinChoices::default(),
             sounds: SoundSettings::default(),
             bga: BgaSettings::default(),
+            controls: ControlSettings::default(),
         }
+    }
+}
+
+/// `lane_option` of `player.toml` (design.md "Lane Options", choosing it):
+/// a value naming no option refuses the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LaneOptionSetting {
+    /// OFF, the pass-through.
+    #[default]
+    Off,
+    /// MIRROR.
+    Mirror,
+    /// RANDOM.
+    Random,
+    /// R-RANDOM.
+    RRandom,
+    /// S-RANDOM.
+    SRandom,
+}
+
+impl LaneOptionSetting {
+    /// Every setting, in the option panel's order: OFF, MIRROR, RANDOM,
+    /// R-RANDOM, S-RANDOM.
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Mirror,
+        Self::Random,
+        Self::RRandom,
+        Self::SRandom,
+    ];
+
+    /// The lane option it chooses.
+    #[must_use]
+    pub const fn option(self) -> LaneOption {
+        match self {
+            Self::Off => LaneOption::Off,
+            Self::Mirror => LaneOption::Mirror,
+            Self::Random => LaneOption::Random,
+            Self::RRandom => LaneOption::RRandom,
+            Self::SRandom => LaneOption::SRandom,
+        }
+    }
+
+    /// The value as `player.toml` writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Mirror => "mirror",
+            Self::Random => "random",
+            Self::RRandom => "r-random",
+            Self::SRandom => "s-random",
+        }
+    }
+
+    /// Its position in [`ALL`](Self::ALL), the panel's order, by which a
+    /// skin numbers the options: 0 OFF to 4 S-RANDOM.
+    #[must_use]
+    pub const fn index(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Mirror => 1,
+            Self::Random => 2,
+            Self::RRandom => 3,
+            Self::SRandom => 4,
+        }
+    }
+
+    /// The setting whose option is the transform `id`, at its version;
+    /// `None` for another transform.
+    #[must_use]
+    pub fn of(id: TransformId) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.option().transform_id() == id)
     }
 }
 
@@ -1270,6 +1412,7 @@ impl PlayerSettings {
     pub fn validate(&self) -> Result<(), PlayerSettingsError> {
         self.options()?;
         self.sounds.check()?;
+        self.controls.check()?;
         for (kind, choice) in self.skins.by_kind() {
             if let Some(choice) = choice {
                 choice.check(kind)?;

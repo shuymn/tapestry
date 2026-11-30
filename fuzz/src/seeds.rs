@@ -2423,5 +2423,13 @@ pub fn skin_pngs() -> Vec<Seed> {
         ("banded_bad_text", png_spec(8, 3_328, 1, 0, 3)),
         ("cancelled_early", png_spec(8, 3_328, 1, 1, 0)),
         ("cancelled_late", png_spec(8, 3_328, 1, 190, 0)),
+        // Past the full-decode cap in the widest format, with a text chunk
+        // and an extra empty image data chunk, its second build cancelled
+        // late: generating it texel by texel ran past the fuzzer's time
+        // limit (#773).
+        (
+            "cancelled_rgba16",
+            vec![6, 61, 0, 1, 254, 77, 9, 33, 190, 5, 250],
+        ),
     ]
 }

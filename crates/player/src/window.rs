@@ -3345,10 +3345,17 @@ mod tests {
         while w.0.now().0 < deadline.0 {
             std::thread::yield_now();
         }
-        assert!(!w.2.take_escape(deadline), "an Escape from before T left");
+        assert_eq!(
+            w.2.take_presses(deadline).cancel,
+            None,
+            "an Escape from before T left"
+        );
         // Observed after T, before any look of the screen.
         key_press(&mut w, code(KeyCode::Escape), false, false, None);
-        assert!(w.2.take_escape(deadline), "an Escape after T did not leave");
+        assert!(
+            w.2.take_presses(deadline).cancel.is_some(),
+            "an Escape after T did not leave"
+        );
     }
 
     /// No window, the handles of the window itself, an ordinary window

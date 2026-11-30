@@ -107,6 +107,7 @@ pub(crate) fn chart() -> ResultChart {
         judge_class: None,
         images: skin_model::ImageFacts::default(),
         target: 0,
+        lane_option: 0,
     }
 }
 
@@ -368,6 +369,25 @@ fn the_chart_facts_are_projected() {
     assert_eq!(c.notes, Some(2));
     // The chart's last object, measure 2's note, at 4 s (`#BPM 120`).
     assert_eq!(c.length, Some(bms_model::TimeUs(4_000_000)));
+}
+
+/// The lane option the attempt was arranged by is projected as its play
+/// skin's context gives it (image index 42 on both): each option's number,
+/// from the load's parts.
+#[test]
+fn the_attempts_lane_option_is_projected() {
+    for option in game::LaneOptionSetting::ALL {
+        let (_dir, loaded) = crate::imports::facts::tests::loaded_under("", option);
+        let c = super::attempt_chart(&loaded).resolved(skin_model::ImageFacts::default());
+        assert_eq!(c.lane_option, option.index(), "{option:?}");
+        let attempt = crate::attempt_context::AttemptContext::new(
+            loaded.attempt(),
+            skin_model::Side::Left,
+            1,
+            false,
+        );
+        assert_eq!(attempt.context().lane_option, option.index(), "{option:?}");
+    }
 }
 
 /// The attempt's chart's judgment class (options 180-184) is projected

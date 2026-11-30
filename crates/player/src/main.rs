@@ -114,6 +114,7 @@ mod warp_turn;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+#[cfg(feature = "dev-tools")]
 use std::time::SystemTime;
 
 use anyhow::Context as _;
@@ -578,11 +579,10 @@ fn load(chart: &Path, input: &PlayInput) -> anyhow::Result<Loaded> {
 
 /// The session's fixed choices: how input is received, and autoplay's.
 fn session_config(receive: ReceiveMethod, autoplay: Option<AutoKeySounds>) -> SessionConfig {
-    // `#RANDOM` is resolved with a seed that differs per run; it is
-    // recorded.
-    let seed = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64);
+    // The first attempt's seed from the run's generator (design.md "Seeds
+    // per Attempt"), as `tapestry play` takes it at its choice; with
+    // selection each chart's is taken again at its choice. It is recorded.
+    let seed = game::SeedSource::take(&mut game::RunSeeds);
     SessionConfig {
         lead_in: LEAD_IN,
         step: TimeUs(1_000),
@@ -881,6 +881,7 @@ fn controls(s: &Settings, clock: QpcClock) -> Arc<Controls> {
     let tuning = LiveTuning::new(Tuning::of(s)).with_loaded_volumes(&s.device);
     let controls = Controls::with_tuning(clock, Arc::new(tuning));
     controls.quit_leaves();
+    controls.set_quit_hold(s.player.controls.quit_hold_us());
     controls.set_game(std::thread::current());
     Arc::new(controls)
 }

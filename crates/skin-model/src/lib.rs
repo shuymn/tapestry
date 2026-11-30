@@ -194,7 +194,7 @@ pub use play::loading::{
 pub use play::playhead::ExactPlayhead;
 pub use play::schema::{
     COVER_PERMILLE, DIFFICULTY_MAX, FIX_HISPEED_MAX, FPS_MAX, GAUGE_KIND_ENUM, GAUGE_PERMILLE,
-    GREEN_MAX, Grade, JUDGE_CLASS_MAX, LaneTimer, MAX_COUNT, PLAY, PROGRESS_FULL,
+    GREEN_MAX, Grade, JUDGE_CLASS_MAX, LANE_OPTION_MAX, LaneTimer, MAX_COUNT, PLAY, PROGRESS_FULL,
     RANK_TWENTY_SEVENTHS, RATE_BASIS_POINTS, READOUT_MAX, YEAR_MAX, field, lane_timer, timer,
 };
 pub use play::timers::native_values;

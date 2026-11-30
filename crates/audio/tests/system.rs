@@ -37,10 +37,10 @@ fn starts_overlap_the_pool_bounds_and_one_clamp() {
     let mut rig = Rig::new();
     rig.install(
         1,
-        generation(1, &[(SystemKind::Scratch, constant(level, 4_800))]),
+        generation(1, &[(SystemKind::FolderOpen, constant(level, 4_800))]),
     );
     for seq in 2..=4 {
-        rig.start(seq, SystemKind::Scratch);
+        rig.start(seq, SystemKind::FolderOpen);
     }
     rig.apply(&mut voices, 4);
     assert_eq!(voices.sounding(), 3);
@@ -66,17 +66,17 @@ fn starts_overlap_the_pool_bounds_and_one_clamp() {
         let mut rig = Rig::new();
         rig.install(
             1,
-            generation(1, &[(SystemKind::Scratch, Arc::clone(&ramp))]),
+            generation(1, &[(SystemKind::FolderOpen, Arc::clone(&ramp))]),
         );
         rig.apply(&mut voices, 1);
         for k in 0..SYSTEM_VOICES as u64 {
-            rig.start(2 + k, SystemKind::Scratch);
+            rig.start(2 + k, SystemKind::FolderOpen);
             rig.apply(&mut voices, 2 + k);
             mix(&mut voices, 3, 1.0 / 64.0);
         }
         assert_eq!(voices.sounding(), SYSTEM_VOICES);
         if thirty_third {
-            rig.start(100, SystemKind::Scratch);
+            rig.start(100, SystemKind::FolderOpen);
             rig.apply(&mut voices, 100);
         }
         let out = mix(&mut voices, 480, 1.0 / 64.0);
@@ -100,13 +100,13 @@ fn starts_overlap_the_pool_bounds_and_one_clamp() {
         generation(
             1,
             &[
-                (SystemKind::Scratch, constant(24_576, 4_800)),
+                (SystemKind::OptionChange, constant(24_576, 4_800)),
                 (SystemKind::FolderOpen, constant(24_576, 4_800)),
                 (SystemKind::FolderClose, constant(-24_576, 4_800)),
             ],
         ),
     );
-    rig.start(2, SystemKind::Scratch);
+    rig.start(2, SystemKind::OptionChange);
     rig.start(3, SystemKind::FolderOpen);
     rig.start(4, SystemKind::FolderClose);
     rig.apply(&mut voices, 4);
@@ -527,13 +527,13 @@ fn ramp(amplitude: i16, period: i16) -> Arc<Sound> {
     ))
 }
 
-/// Generation `id` with a ramp for `scratch` and each reserved kind but
+/// Generation `id` with a ramp for `f-open` and each reserved kind but
 /// `decide`, each of its own shape.
 fn reserved_kit(id: u64) -> SystemGeneration {
     generation(
         id,
         &[
-            (SystemKind::Scratch, ramp(1_500, 3_000)),
+            (SystemKind::FolderOpen, ramp(1_500, 3_000)),
             (SystemKind::Select, ramp(4_000, 1_000)),
             (SystemKind::Clear, ramp(3_000, 700)),
             (SystemKind::Fail, ramp(2_000, 900)),
@@ -550,12 +550,12 @@ fn installed(g: SystemGeneration) -> (SystemVoices, Rig, u64) {
     (voices, rig, 1)
 }
 
-/// Fills the one-shot part with `scratch` starts at 32 phases, each
+/// Fills the one-shot part with `f-open` starts at 32 phases, each
 /// followed by three frames.
 fn fill(voices: &mut SystemVoices, rig: &mut Rig, seq: &mut u64) {
     for _ in 0..SYSTEM_VOICES {
         *seq += 1;
-        rig.start(*seq, SystemKind::Scratch);
+        rig.start(*seq, SystemKind::FolderOpen);
         rig.apply(voices, *seq);
         mix(voices, 3, PART_VOLUME);
     }
@@ -650,14 +650,14 @@ fn a_one_shot_burst_never_refuses_a_loop() {
     assert!(select.iter().any(|&x| x != 0.0));
     assert!(sums(&both, &part, &select), "a voice changed");
 
-    // A 33rd `scratch`: refused and counted, `select` and the 32 unchanged.
+    // A 33rd `f-open`: refused and counted, `select` and the 32 unchanged.
     let (mut burst, mut burst_rig, mut burst_seq) = with_select();
     let (mut without, _, _) = with_select();
     step(
         &mut burst,
         &mut burst_rig,
         &mut burst_seq,
-        once(SystemKind::Scratch),
+        once(SystemKind::FolderOpen),
     );
     assert_eq!(burst.refused(), 1);
     assert!(same(
@@ -749,7 +749,7 @@ fn a_one_shot_burst_never_refuses_a_loop() {
     );
 
     // Each part apart: with `select`, `clear` and `fail` sounding, 32
-    // `scratch` starts all sound and a 33rd is refused.
+    // `f-open` starts all sound and a 33rd is refused.
     let (mut voices, mut rig, mut seq) = installed(reserved_kit(1));
     step(
         &mut voices,
@@ -769,7 +769,12 @@ fn a_one_shot_burst_never_refuses_a_loop() {
         (voices.sounding(), voices.refused()),
         (SYSTEM_VOICES + 3, 0)
     );
-    step(&mut voices, &mut rig, &mut seq, once(SystemKind::Scratch));
+    step(
+        &mut voices,
+        &mut rig,
+        &mut seq,
+        once(SystemKind::FolderOpen),
+    );
     assert_eq!(voices.refused(), 1);
 }
 
@@ -818,11 +823,16 @@ fn decide_sounds_over_a_full_one_shot_part() {
         without[0]
     );
 
-    // A 33rd `scratch`: refused, the decision sound unchanged to its end.
+    // A 33rd `f-open`: refused, the decision sound unchanged to its end.
     let thirty_third = |start: bool| {
         let (mut voices, mut rig, mut seq) = with_decide();
         if start {
-            step(&mut voices, &mut rig, &mut seq, once(SystemKind::Scratch));
+            step(
+                &mut voices,
+                &mut rig,
+                &mut seq,
+                once(SystemKind::FolderOpen),
+            );
         }
         (voices.refused(), mix(&mut voices, DECIDE_FRAMES + 480, 1.0))
     };
@@ -912,4 +922,153 @@ fn decide_sounds_over_a_full_one_shot_part() {
         ),
         (SYSTEM_VOICES, 0, 0)
     );
+}
+
+/// The scroll floor at [`RATE`]: 20 ms.
+const FLOOR: usize = 960;
+/// A scroll step every 5 ms, one block each.
+const STEP_FRAMES: usize = 240;
+
+/// A sound whose frame `i` holds `i + 1`, so an output frame at volume 1
+/// names the frame of the sound it came from ([`frame_of`]).
+fn counting(frames: usize) -> Arc<Sound> {
+    Arc::new(Sound::mono(
+        (1..=frames).map(|i| i16::try_from(i).unwrap()).collect(),
+    ))
+}
+
+/// Per output frame, the frame of a [`counting`] sound it holds (0 when
+/// silent).
+fn frame_of(out: &[f32]) -> Vec<usize> {
+    out.chunks(2)
+        .map(|f| usize::try_from((f[0] * 32_768.0).round() as i64).unwrap())
+        .collect()
+}
+
+/// A generation with a 50 ms [`counting`] scroll sound, a decision sound
+/// and a long `f-open`.
+fn scroll_kit() -> SystemGeneration {
+    generation(
+        1,
+        &[
+            (SystemKind::Scratch, counting(2_400)),
+            (SystemKind::Decide, constant(DECIDE_LEVEL, DECIDE_FRAMES)),
+            (SystemKind::FolderOpen, constant(3_000, 24_000)),
+        ],
+    )
+}
+
+/// 400 blocks of 5 ms at volume 1, with a scroll start every `every`
+/// blocks when `every` is not 0 and each of `others` (block, kind) started
+/// in its block: the output, the most voices sounding after a step, and
+/// the starts refused.
+fn scroll_run(every: usize, others: &[(usize, SystemKind)]) -> (Vec<f32>, usize, u64) {
+    let (mut voices, mut rig, mut seq) = installed(scroll_kit());
+    let mut out = Vec::new();
+    let mut most = 0;
+    for k in 0..400 {
+        if every != 0 && k % every == 0 {
+            seq += 1;
+            rig.start(seq, SystemKind::Scratch);
+        }
+        for &(at, kind) in others {
+            if at == k {
+                seq += 1;
+                rig.start(seq, kind);
+            }
+        }
+        rig.apply(&mut voices, seq);
+        most = most.max(voices.sounding());
+        out.extend(mix(&mut voices, STEP_FRAMES, 1.0));
+    }
+    (out, most, voices.refused())
+}
+
+/// Selection's scroll restarts one voice of its own, never refused: a
+/// start every 5 ms for 2 s keeps one voice sounding, restarted from its
+/// first frame exactly every 20 ms of output frames, each restart cutting
+/// the sound before; starts further apart than the floor each restart it
+/// at once.
+#[test]
+fn a_scroll_burst_restarts_one_voice_at_the_floor() {
+    let (out, most, refused) = scroll_run(1, &[]);
+    assert_eq!((most, refused), (1, 0));
+    let frames = frame_of(&out);
+    let want: Vec<usize> = (0..frames.len()).map(|f| f % FLOOR + 1).collect();
+    assert_eq!(frames, want);
+
+    // A start every 30 ms: each sounds at its own block's first frame.
+    let (out, most, refused) = scroll_run(6, &[]);
+    assert_eq!((most, refused), (1, 0));
+    let frames = frame_of(&out);
+    let want: Vec<usize> = (0..frames.len())
+        .map(|f| f % (6 * STEP_FRAMES) + 1)
+        .collect();
+    assert_eq!(frames, want);
+}
+
+/// A scroll burst never refuses, delays or cuts another kind: a `decide`
+/// and an `f-open` started during it sound from their own block's first
+/// frame, and the output is the burst's plus each of theirs.
+#[test]
+fn a_scroll_burst_leaves_decide_and_the_one_shots_alone() {
+    let others = [(37, SystemKind::Decide), (11, SystemKind::FolderOpen)];
+    let (all, _, refused) = scroll_run(1, &others);
+    let (scroll, _, _) = scroll_run(1, &[]);
+    let (decide, _, _) = scroll_run(0, &others[..1]);
+    let (folder, _, _) = scroll_run(0, &others[1..]);
+    assert_eq!(refused, 0);
+    let first = |out: &[f32]| out.chunks(2).position(|f| f[0] != 0.0);
+    assert_eq!(first(&decide), Some(37 * STEP_FRAMES), "decide not delayed");
+    assert_eq!(first(&folder), Some(11 * STEP_FRAMES));
+    let rest: Vec<f32> = decide.iter().zip(&folder).map(|(a, b)| a + b).collect();
+    assert!(sums(&all, &scroll, &rest), "a kind was cut or moved");
+}
+
+/// A restart waiting for the floor plays from the generation it was
+/// started against, which stays retired until it ends, even when the
+/// scroll's sound before it has ended; a stop of `scratch` above it drops
+/// it.
+#[test]
+fn a_waiting_restart_keeps_its_generation_and_a_stop_drops_it() {
+    // A 100-frame scroll sound, silent again well before the floor.
+    let short = || generation(1, &[(SystemKind::Scratch, counting(100))]);
+    let (mut voices, mut rig, _) = installed(short());
+    rig.start(2, SystemKind::Scratch);
+    rig.apply(&mut voices, 2);
+    mix(&mut voices, STEP_FRAMES, 1.0);
+    assert_eq!(voices.sounding(), 0);
+    rig.start(3, SystemKind::Scratch);
+    rig.apply(&mut voices, 3);
+    assert!(voices.restart_waiting());
+    rig.install(
+        4,
+        generation(2, &[(SystemKind::Scratch, constant(-5_000, 2_400))]),
+    );
+    rig.apply(&mut voices, 4);
+    assert_eq!(
+        (voices.current(), voices.retired()),
+        (Some(GenId(2)), Some(GenId(1)))
+    );
+    assert!(rig.returned().is_empty(), "the waiting restart keeps 1");
+    let frames = frame_of(&mix(&mut voices, FLOOR, 1.0));
+    let restart = FLOOR - STEP_FRAMES;
+    assert!(frames[..restart].iter().all(|&f| f == 0));
+    assert_eq!(&frames[restart..restart + 3], &[1, 2, 3], "from 1's sound");
+    mix(&mut voices, STEP_FRAMES, 1.0);
+    rig.sweep(&mut voices);
+    assert_eq!(rig.returned(), [GenId(1)]);
+
+    // Waiting again, then stopped above it: nothing sounds.
+    let (mut voices, mut rig, _) = installed(short());
+    rig.start(2, SystemKind::Scratch);
+    rig.apply(&mut voices, 2);
+    mix(&mut voices, STEP_FRAMES, 1.0);
+    rig.start(3, SystemKind::Scratch);
+    rig.apply(&mut voices, 3);
+    assert!(voices.restart_waiting());
+    rig.stop(4, SystemKind::Scratch);
+    rig.apply(&mut voices, 4);
+    assert!(!voices.restart_waiting());
+    assert!(mix(&mut voices, 2 * FLOOR, 1.0).iter().all(|&x| x == 0.0));
 }

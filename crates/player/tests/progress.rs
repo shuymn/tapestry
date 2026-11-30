@@ -233,6 +233,7 @@ fn context<'a>(
         play_level: None,
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
+        lane_option: 0,
     }
 }
 

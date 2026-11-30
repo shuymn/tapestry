@@ -5693,6 +5693,7 @@ mod tests {
             play_level: None,
             score: crate::PlayScore::NONE,
             bga_shown: true,
+            lane_option: 0,
         };
         let mut play = skin.prepare(&chart, &ctx).unwrap();
         skin.attach_bitmap_text(&mut play, &ChartText::default());

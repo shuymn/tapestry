@@ -244,6 +244,10 @@ pub struct PlayContext<'a> {
     /// does not show it draws the black placeholder for a `bga` element
     /// throughout, its poor window included.
     pub bga_shown: bool,
+    /// The lane option the attempt's chart was arranged by, which
+    /// `lane_option` reads: 0 OFF, 1 MIRROR, 2 RANDOM, 3 R-RANDOM, 4
+    /// S-RANDOM; a larger value reads as 4.
+    pub lane_option: u8,
     /// The chart's metadata the `chart.*` fields read.
     pub meta: ChartMetadata,
     /// The play's best and target, the chart's profile and its MAIN tempo.
@@ -693,6 +697,9 @@ pub struct Play {
     length_ms: i32,
     /// `chart.notes` from the reducer's whole-chart note count.
     chart_notes: i32,
+    /// The context's [`PlayContext::lane_option`], at most
+    /// [`LANE_OPTION_MAX`](schema::LANE_OPTION_MAX).
+    lane_option: i32,
     /// The context's [`PlayContext::autoplay`].
     pub(crate) autoplay: bool,
     /// The context's play best and target ([`PlayScore::basis`]), which a
@@ -1078,6 +1085,7 @@ impl Play {
             main_bpm: timers::main_bpm_fields(ctx.score.main),
             length_ms: timers::length_ms(chart.meta.length),
             chart_notes,
+            lane_option: i32::from(ctx.lane_option).min(schema::LANE_OPTION_MAX),
             autoplay: ctx.autoplay,
             score: ctx.score.basis,
             pace,
@@ -1552,6 +1560,7 @@ mod tests {
             play_level: None,
             score: crate::PlayScore::NONE,
             bga_shown: true,
+            lane_option: 0,
         };
         let mut play = skin.prepare(&chart, &ctx).unwrap();
         let zero = PerJudgment {
@@ -1737,6 +1746,7 @@ mod tests {
                 ..crate::PlayScore::NONE
             },
             bga_shown: true,
+            lane_option: 0,
         };
         let mut play = super::Play::new(
             &chart,

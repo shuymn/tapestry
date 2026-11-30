@@ -1995,6 +1995,7 @@ fn build_does_not_allocate() {
         play_level: None,
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
+        lane_option: 0,
     };
     let round = Section {
         start: TimeUs(30_000 * MS),
@@ -2377,6 +2378,7 @@ fn build_does_not_allocate() {
             covers: readouts_for(views.lanes[0]).covers,
             gauge: None,
             play_level: None,
+            lane_option: 0,
         };
         bitmap
             .build_loading(&mut loading, &frame, &uvs, &mut batch)
@@ -2424,6 +2426,7 @@ fn loading_frame<'a>(
         covers: readouts_for(view).covers,
         gauge: (no % 3 != 2).then(|| LoadingGauge::of(no % 2, &descs[no % 2])),
         play_level: (no % 5 != 4).then_some(12),
+        lane_option: 0,
     }
 }
 
@@ -4067,6 +4070,7 @@ fn readouts_do_not_allocate(loaded: &Loaded, descs: &[GaugeDesc]) {
         play_level: None,
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
+        lane_option: 0,
     };
     let round = PlayContext {
         attempt: Attempt::Section(&section),
@@ -4240,6 +4244,7 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
         play_level: None,
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
+        lane_option: 0,
     };
     let t = tally(0);
     let gauges = [descs[0].start, descs[1].start].map(state);
@@ -4370,6 +4375,7 @@ fn main_bpm_does_not_allocate(descs: &[GaugeDesc]) {
         play_level: None,
         score,
         bga_shown: true,
+        lane_option: 0,
     };
     let full = ctx(Attempt::Full {
         lead_in: TimeUs(500 * MS),
@@ -4540,6 +4546,7 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
             ..skin_model::PlayScore::NONE
         },
         bga_shown: true,
+        lane_option: 0,
     };
     // The tap at 2 s plus 5 s.
     let full = ctx(
@@ -4601,6 +4608,7 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
         covers: readouts_for(lanes).covers,
         gauge: None,
         play_level: None,
+        lane_option: 0,
     };
     let mut batch = QuadBatch::with_capacity(skin.quad_capacity(), skin.run_capacity());
     let mut plays = [

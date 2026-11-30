@@ -211,7 +211,9 @@ class = "rule"
 reason = """
 A player hears selection answer each input: `scratch` for each one-row \
 step a movement asks for, whether or not it comes back to the row it left \
-on the list's ring, `f-open` for a place entered, `f-close` for \
+on the list's ring (each start restarts its one voice, and steps closer \
+than the 20 ms floor join the restart that waits for it, tapestry's own \
+rule), `f-open` for a place entered, `f-close` for \
 a place left for its parent, `o-open` and `o-close` as an option panel \
 shows and goes, and `o-change` for an order step, a preset step or a cover \
 switch turned."""
