@@ -31,7 +31,8 @@ use bms_model::Speed;
 use crate::attempt::PreparationRefusal;
 use crate::coord::{Caps, Coordinator, JobKind, Joined, LoadFailure, Spawner};
 use crate::decision::{
-    Decision, DecisionLifetime, DecisionShown, DecisionTakeover, Origin, Reply, Verdict,
+    Decision, DecisionCommand, DecisionLifetime, DecisionPresses, DecisionShown, DecisionTakeover,
+    Origin, Reply, Verdict,
 };
 use crate::error::Chain;
 use crate::live::{Leave, LiveError, Rig, run_over, threads_over};
@@ -230,13 +231,21 @@ pub trait AppRig: LoadingRig {
     /// The decision screen is left for selection or the practice page: its
     /// input epoch ends. Nothing by default.
     fn closed_epoch(&mut self) {}
-    /// Past the deadline while practice waits for its read: whether Back
-    /// or the quit key was pressed at or after `deadline`, as its press
-    /// was observed, taken; one observed before it, whenever it is taken,
-    /// is not. Never by default.
-    fn decision_escape(&mut self, deadline: TimeUs) -> bool {
-        let _ = deadline;
-        false
+    /// The decision screen's presses, taken: each kind's earliest observed
+    /// at or after `from` ([`Decision::accepts_from`]), by when its press
+    /// was observed, whenever it is taken; every other input queued is
+    /// dropped (design.md "Play Lifecycle", leaving the decision screen
+    /// early). None by default.
+    fn decision_presses(&mut self, from: TimeUs) -> DecisionPresses {
+        let _ = from;
+        DecisionPresses::default()
+    }
+    /// The decision screen `d` accepted `command` ([`Decision::press`]):
+    /// the presentation's fade-out starts at [`Decision::fade`] when one
+    /// started it, and a render thread's armed reveal follows the deadline,
+    /// or is withdrawn by a play's cancel. Nothing by default.
+    fn decision_accepted(&mut self, d: &Decision, command: DecisionCommand) {
+        let _ = (d, command);
     }
     /// The screen lost during the decision screen: its rebuild begins,
     /// one at a time, answered through
@@ -694,7 +703,12 @@ impl App {
                     }
                     rig.left_chart()?;
                     threads_over(rig)?;
-                    refusal = Some(LoadRefusal { chart, reason });
+                    // A cancel returns with itself, the reason dropped
+                    // (design.md "Play Lifecycle", leaving the decision
+                    // screen early).
+                    if decision.accepted() != Some(DecisionCommand::Cancel) {
+                        refusal = Some(LoadRefusal { chart, reason });
+                    }
                 }
             }
         }
@@ -1110,9 +1124,10 @@ enum Next {
 
 /// The decision screen's one look from `origin`, with `reply` in hand:
 /// the rig's tick, then a takeover applied, then the terminal causes, the
-/// escape (against the deadline then in force) and an early preparation's
-/// refusal ([`AppRig::early_refusal`], a refusal when no reply is in hand)
-/// read now, then [`Decision::classify`], whose verdict it returns. A
+/// presses (against the leave time then in force, [`Decision::press`])
+/// and an early preparation's refusal ([`AppRig::early_refusal`], a
+/// refusal when no reply is in hand) read now, then
+/// [`Decision::classify`], whose verdict it returns. A
 /// play's step runs its effect here ([`AppRig::deadline_step`]), once,
 /// and is committed only when it revealed; refused there, the decision
 /// stays unstepped and the look returns [`Verdict::Return`]. Practice's
@@ -1134,7 +1149,15 @@ fn look<R: AppRig>(
         let _ = applied;
     }
     let terminal = rig.quitting() || threads_over(rig).is_err();
-    let escape = d.waiting() && d.deadline().is_some_and(|t| rig.decision_escape(t));
+    let now = rig.now();
+    // Nothing observed at or after the time a press counts from exists
+    // before it.
+    if let Some(from) = d.accepts_from().filter(|from| now.0 >= from.0) {
+        let presses = rig.decision_presses(from);
+        if let Some(command) = d.press(presses, now) {
+            rig.decision_accepted(d, command);
+        }
+    }
     let reply = reply.or_else(|| rig.early_refusal().map(|_| Reply::Refusal));
     // A reply in hand, a close or a thread's failure keeps the deadline
     // from revealing the loading state: the render thread's own reveal is
@@ -1142,7 +1165,7 @@ fn look<R: AppRig>(
     if (reply.is_some() || terminal) && !d.practice() {
         rig.refuse_reveal();
     }
-    let mut seen = d.classify(origin, rig.now(), terminal, escape, reply);
+    let mut seen = d.classify(origin, rig.now(), terminal, reply);
     if seen == Verdict::Step {
         if d.practice() {
             d.commit_step();

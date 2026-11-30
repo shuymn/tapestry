@@ -191,6 +191,7 @@ fn skin_decision_timeline_through_the_player() {
                 generation,
                 scene: TimeUs(2_500 * MS),
                 fadeout: TimeUs(500 * MS),
+                input: TimeUs(500 * MS),
             })
         );
         assert_eq!(d.deadline(), Some(at(3_000 * MS)));
@@ -222,11 +223,11 @@ fn skin_decision_timeline_through_the_player() {
             assert_eq!(fadeout, (late >= 2_500 * MS).then_some(at(2_500 * MS)));
         }
         assert_eq!(
-            d.classify(Origin::Ready, at(3_000 * MS - 1), false, false, None),
+            d.classify(Origin::Ready, at(3_000 * MS - 1), false, None),
             Verdict::Continue
         );
         assert_eq!(
-            d.classify(Origin::Ready, at(3_000 * MS), false, false, None),
+            d.classify(Origin::Ready, at(3_000 * MS), false, None),
             Verdict::Step
         );
         rig.step_at_deadline();
@@ -235,10 +236,110 @@ fn skin_decision_timeline_through_the_player() {
     });
 }
 
+/// App's look of the decision screen's presses at the clock now: those
+/// taken from the leave time on, and the command accepted told to the
+/// render thread.
+fn look_presses(rig: &mut PlayerRig<'_>, d: &mut Decision) -> Option<game::DecisionCommand> {
+    let from = d.accepts_from()?;
+    let presses = rig.decision_presses(from);
+    let command = d.press(presses, rig.now())?;
+    rig.decision_accepted(d, command);
+    Some(command)
+}
+
+/// An Enter the window observed at `at`, queued for the select screen.
+fn enter_at(rig: &PlayerRig<'_>, at: TimeUs) {
+    let menu = &rig.selection.as_ref().unwrap().menu;
+    menu.push_stamped(
+        crate::select::MenuInput::Key(crate::select::MenuKey::Enter),
+        Some(crate::select::Observed {
+            stamp: input::Ingress::INITIAL,
+            at,
+        }),
+    );
+}
+
+/// The 2,500 / 500 / 500 ms skin through the player, skipped (design.md
+/// "Play Lifecycle", leaving the decision screen early): an Enter observed
+/// before the 500 ms input time is dropped, one after it starts the
+/// fade-out when taken, so the frames drawn from then run timer 2 from
+/// the skip, and the render thread reveals the loading state by itself at
+/// the fade-out's end, long before the skin's 3,000 ms.
+#[test]
+fn a_skip_moves_the_skin_s_fade_out_and_reveal() {
+    let dir = listed();
+    flow(&dir, |rig, f| {
+        f.prepared();
+        let mut d = choose(rig, &f.pick(false), 3);
+        let origin = d.origin();
+        let at = |us: i64| TimeUs(origin.0 + us);
+        enter_at(rig, at(400 * MS));
+        until_clock(rig, at(600 * MS));
+        enter_at(rig, at(300 * MS));
+        assert_eq!(look_presses(rig, &mut d), None, "observed before 500 ms");
+        enter_at(rig, at(600 * MS));
+        assert_eq!(look_presses(rig, &mut d), Some(game::DecisionCommand::Skip));
+        let from = d.fade().expect("the fade-out starts at the skip");
+        let end = d.deadline().unwrap();
+        assert_eq!(end.0 - from.0, 500 * MS);
+        assert!(end < at(3_000 * MS));
+        // The render thread reveals by itself at the fade-out's end.
+        assert!(wait_until(
+            || rig.render.reveal_at_step() == crate::render_side::AtStep::Revealed
+        ));
+        assert!(rig.clock.now() >= end);
+        assert!(
+            rig.clock.now() < at(2_500 * MS),
+            "revealed at the skin's own time"
+        );
+        // Frames drawn after the skip was told run timer 2 from it.
+        let timers = f.seen.timers.lock().unwrap().clone();
+        assert!(
+            timers.iter().any(|&(_, _, fadeout)| fadeout == Some(from)),
+            "{timers:?}"
+        );
+        for &(now, _, fadeout) in &timers {
+            assert!(
+                fadeout.is_none() || fadeout == Some(from) || now < from,
+                "{now:?}"
+            );
+        }
+        assert_eq!(d.classify(Origin::Ready, end, false, None), Verdict::Step);
+    });
+}
+
+/// The quit key past the input time cancels: the play's armed reveal is
+/// withdrawn at once, so no loading state is revealed, and the screen goes
+/// back once the fade-out has played.
+#[test]
+fn a_cancel_withdraws_the_reveal_and_goes_back() {
+    let dir = listed();
+    flow(&dir, |rig, f| {
+        f.prepared();
+        let mut d = choose(rig, &f.pick(false), 3);
+        let origin = d.origin();
+        until_clock(rig, TimeUs(origin.0 + 600 * MS));
+        rig.controls.command(game::Command::Quit);
+        assert_eq!(
+            look_presses(rig, &mut d),
+            Some(game::DecisionCommand::Cancel)
+        );
+        let end = d.deadline().unwrap();
+        until_clock(rig, end);
+        assert_eq!(
+            rig.render.reveal_at_step(),
+            crate::render_side::AtStep::Refused
+        );
+        assert_eq!(d.classify(Origin::Ready, end, false, None), Verdict::Back);
+    });
+}
+
 /// R3.1 (stage3's list): commands and a settings key pressed at 100 and
 /// 600 ms from the choice, before and after the skin's `input`, through
-/// the controls' queues, are discarded, the looks of the screen at both
-/// times included: nothing taken, nothing pending, no setting stepped.
+/// the controls' queues, are discarded there, the looks of the screen at
+/// both times included: nothing taken, nothing pending, no setting
+/// stepped (the decision screen reads the quit key apart as its cancel,
+/// [`a_cancel_withdraws_the_reveal_and_goes_back`]).
 #[test]
 fn skin_decision_discards_commands_before_and_after_input() {
     let dir = listed();
@@ -283,10 +384,7 @@ fn fresh_press_needed_after_skin_decision_epoch() {
         rig.controls
             .settings_key(game::Adjust::VolumeDown, crate::tuning::KeyEvent::Press);
         let end = d.deadline().unwrap();
-        assert_eq!(
-            d.classify(Origin::Ready, end, false, false, None),
-            Verdict::Step
-        );
+        assert_eq!(d.classify(Origin::Ready, end, false, None), Verdict::Step);
         rig.step_at_deadline();
         assert!(rig.controls.ingress().is_open());
         assert_eq!(rig.controls.take(), None, "a press in the epoch acted");
@@ -352,29 +450,23 @@ fn takeover_restarts_no_clock_and_plays_no_tone() {
             if refused_ms == 1_000 {
                 let at = |us| TimeUs(origin.0 + us);
                 assert_eq!(
-                    d.classify(Origin::Ready, at(1_500 * MS - 1), false, false, None),
+                    d.classify(Origin::Ready, at(1_500 * MS - 1), false, None),
                     Verdict::Continue
                 );
                 assert_eq!(
-                    d.classify(Origin::Ready, at(1_500 * MS), false, false, None),
+                    d.classify(Origin::Ready, at(1_500 * MS), false, None),
                     Verdict::Step
                 );
             } else if practice {
                 // Practice past its time waits for its read, then opens.
                 assert_eq!(
-                    d.classify(Origin::Read, now, false, false, None),
+                    d.classify(Origin::Read, now, false, None),
                     Verdict::Continue
                 );
                 assert!(d.waiting());
-                assert_eq!(
-                    d.classify(Origin::Jobs, now, false, false, None),
-                    Verdict::Step
-                );
+                assert_eq!(d.classify(Origin::Jobs, now, false, None), Verdict::Step);
             } else {
-                assert_eq!(
-                    d.classify(Origin::Ready, now, false, false, None),
-                    Verdict::Step
-                );
+                assert_eq!(d.classify(Origin::Ready, now, false, None), Verdict::Step);
             }
         });
     }
@@ -699,10 +791,7 @@ fn delayed_render_short_screen_keeps_its_choice() {
         assert!(wait_until(|| gate.waiting()));
         let (slot, generation, _) = f.pinned().unwrap();
         let end = d.deadline().unwrap();
-        assert_eq!(
-            d.classify(Origin::Ready, end, false, false, None),
-            Verdict::Step
-        );
+        assert_eq!(d.classify(Origin::Ready, end, false, None), Verdict::Step);
         // The render thread, held, takes no reveal: the step follows it.
         lock(&f.book).invalidate([1_280, 720]);
         gate.hold(false);
@@ -797,10 +886,7 @@ fn same_chart_chosen_again_without_cursor_move_draws_skin() {
         let first = f.pinned().unwrap();
         assert!(wait_until(|| skins_after(&f.seen, 0) > 0));
         let end = d.deadline().unwrap();
-        assert_eq!(
-            d.classify(Origin::Ready, end, false, false, None),
-            Verdict::Step
-        );
+        assert_eq!(d.classify(Origin::Ready, end, false, None), Verdict::Step);
         rig.step_at_deadline();
         rig.entered_selection();
         assert!(wait_until(|| f.ready() == Some((first.0, first.1))));
@@ -880,10 +966,7 @@ fn chart_ready_before_and_after_scene_both_reach_loading() {
             }
             let end = d.deadline().unwrap();
             assert_eq!(end, TimeUs(origin.0 + 3_000 * MS));
-            assert_eq!(
-                d.classify(Origin::Ready, end, false, false, None),
-                Verdict::Step
-            );
+            assert_eq!(d.classify(Origin::Ready, end, false, None), Verdict::Step);
             rig.step_at_deadline();
             if !before {
                 crate::selection::show_stage(&rig.render, Some(&page), Stage::Screen);
@@ -1140,6 +1223,7 @@ fn step_inside_a_rig_wait_ends_the_lifetime() {
             failures: rig.failures.clone(),
             screen: Some(rig.render.recovery_handle()),
             early: None,
+            keys: None,
         });
         until_clock(rig, end);
         assert_eq!(rig.controls.look(), Some(Verdict::Step));

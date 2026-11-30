@@ -4407,7 +4407,9 @@ mod panel_tests {
             "the Back before T was observed: {stale:?}"
         );
         assert!(
-            crate::selection::take_escape(&r.controls, None, &mut pad, deadline),
+            crate::selection::take_presses(&r.controls, None, &mut pad, deadline)
+                .cancel
+                .is_some(),
             "the fresh Back was lost"
         );
     }

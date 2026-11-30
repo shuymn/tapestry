@@ -15,9 +15,9 @@
 //! decision screen) is kept in the same word as the pending commands, so
 //! a command is published wholly before or wholly after the epoch's open
 //! and close: while it is closed the quit key and retry are dropped and a
-//! suspend kept. A quit key press in the epoch is kept apart with the time
-//! it was observed, which the decision screen past its time reads
-//! ([`Controls::take_quit_since`]).
+//! suspend kept. A quit key press in the epoch, or START and SELECT pressed
+//! together there, is kept apart with the time it was observed, which the
+//! decision screen reads as a cancel ([`Controls::take_quit_since`]).
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 
@@ -66,7 +66,28 @@ pub struct DecisionWatch {
     /// and whose reveal the step commits first, and its serving step
     /// (sending the early request); none without one.
     pub early: Option<EarlyWatch>,
+    /// The decision screen's presses, read at each look (design.md "Play
+    /// Lifecycle", leaving the decision screen early); none: not read.
+    pub keys: Option<WatchKeys>,
 }
+
+/// The decision screen's presses as the load's looks take them
+/// ([`DecisionWatch::keys`]): the window's queue and the controller's
+/// menu events, lent for the wait, and what an accepted command tells the
+/// presentation.
+pub struct WatchKeys {
+    /// The window's menu queue.
+    pub menu: Option<Arc<crate::select::MenuQueue>>,
+    /// The controller's menu events, moved here for the wait and back.
+    pub pad: crate::result_input::Pad,
+    /// An accepted command told to the presentation
+    /// ([`crate::render_side::RenderLink::decision_accepted`]).
+    pub accepted: DecisionAccepted,
+}
+
+/// What a wait inside a chart's load tells the presentation of a command
+/// its look accepted ([`WatchKeys::accepted`]).
+pub type DecisionAccepted = Box<dyn Fn(&game::Decision, game::DecisionCommand) + Send + Sync>;
 
 /// The early preparation as the load's looks serve it
 /// ([`DecisionWatch::early`]).
@@ -267,7 +288,25 @@ impl Controls {
             .senders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.pad.enter_at(meaning, self.clock.now()) {
+        self.enter_pad_from(meaning, self.clock.now());
+    }
+
+    /// [`enter_pad`](Self::enter_pad) with its boundary at `at`, which
+    /// may lie ahead: input received before it acts in no state after it
+    /// (the decision screen's leave time, design.md "Controller Play
+    /// Loop").
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    pub fn enter_pad_at(&self, meaning: input::PadMeaning, at: TimeUs) {
+        let _sending = self
+            .senders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.enter_pad_from(meaning, at);
+    }
+
+    /// [`enter_pad_at`](Self::enter_pad_at) under the senders' lock.
+    fn enter_pad_from(&self, meaning: input::PadMeaning, at: TimeUs) {
+        if self.pad.enter_at(meaning, at) {
             let pad = self.pad_pending.swap(0, Ordering::AcqRel);
             self.command.fetch_and(!pad, Ordering::AcqRel);
         }
@@ -289,7 +328,10 @@ impl Controls {
         if c == Command::Quit && !self.leaves.load(Ordering::Acquire) {
             return;
         }
-        if self.publish(c, Some(post)) {
+        // The decision screen's cancel is kept apart in its epoch, and
+        // wakes the game as a pending command does.
+        let epoch = self.command.load(Ordering::Acquire) & EPOCH != 0;
+        if self.publish(c, Some(post)) || epoch {
             self.wake_game();
         }
     }
@@ -485,8 +527,9 @@ impl Controls {
         if set && bit == RETRY {
             self.retry_at.store(now, Ordering::Release);
         }
-        // The decision screen reads only the quit key's own press.
-        if !set && bit == LEAVE && pad.is_none() {
+        // The decision screen reads the quit key's own press and START and
+        // SELECT pressed together, its cancel.
+        if !set && bit == LEAVE {
             self.quit_in_epoch.store(now, Ordering::Release);
         }
         set
@@ -650,14 +693,14 @@ impl Controls {
         self.wake_game();
     }
 
-    /// Whether the quit key was pressed in the decision screen's epoch at
-    /// or after `deadline`, as the window observed its press, taken: the
-    /// decision screen past its time reads it (design.md "Play Lifecycle",
-    /// the practice page). A press observed before `deadline` is not, when
-    /// ever it is taken.
-    pub fn take_quit_since(&self, deadline: TimeUs) -> bool {
+    /// When the latest quit key press, or START and SELECT pressed
+    /// together, in the decision screen's epoch was observed, if at or
+    /// after `from`, taken: the decision screen's cancel (design.md "Play
+    /// Lifecycle", leaving the decision screen early). A press observed
+    /// before `from` is not, whenever it is taken.
+    pub fn take_quit_since(&self, from: TimeUs) -> Option<TimeUs> {
         let at = self.quit_in_epoch.swap(i64::MIN, Ordering::AcqRel);
-        at != i64::MIN && at >= deadline.0
+        (at != i64::MIN && at >= from.0).then_some(TimeUs(at))
     }
 
     /// Whether a wait inside a chart's load left the decision screen
@@ -700,8 +743,9 @@ impl Controls {
             .map(|w| &w.decision))
     }
 
-    /// The load's waits serve no decision screen any more: the one they
-    /// served, moved back as they left it.
+    /// [`unwatch_decision_keys`](Self::unwatch_decision_keys)'s decision
+    /// alone (tests).
+    #[cfg(test)]
     pub fn unwatch_decision(&self) -> Option<game::Decision> {
         self.watch
             .lock()
@@ -710,15 +754,29 @@ impl Controls {
             .map(|w| w.decision)
     }
 
+    /// The load's waits serve no decision screen any more: the one they
+    /// served, moved back as they left it, with the presses' queues the
+    /// wait was lent ([`DecisionWatch::keys`]), for their owner to take
+    /// back.
+    pub fn unwatch_decision_keys(&self) -> Option<(game::Decision, Option<WatchKeys>)> {
+        self.watch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .map(|w| (w.decision, w.keys))
+    }
+
     /// One look of the decision screen from inside a wait the rig owns:
     /// the verdict [`game::Decision::classify`] returns from the watch's
     /// origin, with the run's terminal causes (a close, the rig's thread
     /// failures), handed to the waiting caller, which acts on it. The
     /// play's step runs here, once, and the wait goes on; a leaving verdict
     /// is kept in the decision ([`game::Decision::leave`]) for App to route
-    /// and returned again by every later look. The escape is not read
-    /// here: a press counts by when it was observed, at App's next look.
-    /// `None` without a decision screen watched.
+    /// and returned again by every later look. The decision screen's
+    /// presses are taken here too ([`DecisionWatch::keys`]), so a skip or a
+    /// cancel during a load starts its fade-out when it comes, counted by
+    /// when its press was observed. `None` without a decision screen
+    /// watched.
     pub fn look(&self) -> Option<game::Verdict> {
         // The chart images' work first, whatever the verdict: it neither
         // blocks nor changes it.
@@ -755,6 +813,15 @@ impl Controls {
             #[cfg(not(feature = "dev-tools"))]
             let _ = applied;
         }
+        if let Some(keys) = w.keys.as_mut()
+            && let Some(from) = w.decision.accepts_from().filter(|f| now.0 >= f.0)
+        {
+            let presses =
+                crate::selection::take_presses(self, keys.menu.as_deref(), &mut keys.pad, from);
+            if let Some(command) = w.decision.press(presses, now) {
+                (keys.accepted)(&w.decision, command);
+            }
+        }
         let lifetime = w.decision.lifetime();
         // The early preparation served, and a refusal it published
         // classified with: latched here, before the deadline; after the
@@ -765,7 +832,7 @@ impl Controls {
             (e.gate.refused().is_some() || e.gate.late_refused().is_some())
                 .then_some(game::Reply::Refusal)
         });
-        let mut seen = w.decision.classify(w.origin, now, terminal, false, refused);
+        let mut seen = w.decision.classify(w.origin, now, terminal, refused);
         if seen == game::Verdict::Step {
             if w.decision.practice() {
                 w.decision.commit_step();
@@ -1447,13 +1514,53 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(!c.leaving(), "no pending quit in the epoch");
-        assert!(!c.take_quit_since(deadline), "observed before the deadline");
+        assert_eq!(
+            c.take_quit_since(deadline),
+            None,
+            "observed before the deadline"
+        );
         c.command(Command::Quit);
-        assert!(c.take_quit_since(deadline));
-        assert!(!c.take_quit_since(deadline), "taken once");
+        assert!(c.take_quit_since(deadline).is_some());
+        assert_eq!(c.take_quit_since(deadline), None, "taken once");
         c.command(Command::Quit);
         c.open_epoch();
-        assert!(!c.take_quit_since(deadline), "dropped at the epoch's end");
+        assert_eq!(
+            c.take_quit_since(deadline),
+            None,
+            "dropped at the epoch's end"
+        );
+    }
+
+    /// START and SELECT pressed together on the decision screen post the
+    /// quit key's command, which its epoch keeps apart at the post's time
+    /// as the decision screen's cancel, and wakes nothing else: no pending
+    /// quit; a post of another meaning's generation is dropped.
+    #[test]
+    fn both_pressed_on_the_decision_screen_are_its_cancel() {
+        let c = Controls::new(QpcClock::start());
+        c.quit_leaves();
+        c.close_epoch();
+        c.enter_pad_at(input::PadMeaning::Decision, bms_model::TimeUs(0));
+        let (generation, meaning) = c.pad_scene().read();
+        assert_eq!(meaning, input::PadMeaning::Decision);
+        let at = c.now();
+        c.pad_command(input::PadPost {
+            command: input::PadCommand::Quit,
+            generation: generation.wrapping_sub(1),
+            at,
+        });
+        assert_eq!(
+            c.take_quit_since(bms_model::TimeUs(0)),
+            None,
+            "a stale post"
+        );
+        c.pad_command(input::PadPost {
+            command: input::PadCommand::Quit,
+            generation,
+            at,
+        });
+        assert!(!c.leaving(), "no pending quit in the epoch");
+        assert_eq!(c.take_quit_since(bms_model::TimeUs(0)), Some(at));
     }
 
     /// The rig's thread failures for a watcher test, read the way the rig
@@ -1549,6 +1656,7 @@ mod tests {
                     failures: failures.clone(),
                     screen: None,
                     early: None,
+                    keys: None,
                 }
             };
             c.close_epoch();

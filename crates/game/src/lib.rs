@@ -84,8 +84,8 @@ pub use bests::{
     best_series, score_target,
 };
 pub use decision::{
-    DECISION_TIME, Decision, DecisionLifetime, DecisionShown, DecisionTakeover, Origin, Reply,
-    Served, Verdict,
+    DECISION_TIME, Decision, DecisionCommand, DecisionLifetime, DecisionPresses, DecisionShown,
+    DecisionTakeover, Origin, Reply, Served, Verdict,
 };
 pub use driver::{AdjustDriver, CoverRefused, IngressDrain, InputFailureCell, InputPump};
 pub use error::{Chain, IoFailure};

@@ -1798,6 +1798,18 @@ pub enum RenderMsg {
         page: Box<MenuPage>,
         shown: Option<crate::decision_side::ShownDecision>,
     },
+    /// A command accepted at `at` on decision lifetime `lifetime`'s screen
+    /// ([`RenderLink::decision_accepted`]): its fade-out (timer 2) starts
+    /// at `from` when that is before its scene time, and an armed reveal
+    /// takes the screen's `end`, or `at` once the built-in presentation
+    /// takes over (design.md "Play Lifecycle", leaving the decision screen
+    /// early).
+    DecisionFade {
+        lifetime: u64,
+        from: Option<TimeUs>,
+        at: TimeUs,
+        end: TimeUs,
+    },
     /// Draw the practice page: a [`Menu`](Self::Menu) that is its play
     /// state's presentation, so the play state's turntable is adopted,
     /// resumed when the game resumed it, and ticked on its frames.
@@ -5214,6 +5226,36 @@ impl RenderLink {
             page: Box::new(page),
             shown,
         });
+    }
+
+    /// The decision screen `d` accepted `command` ([`game::Decision::press`]):
+    /// a play's cancel withdraws the armed reveal at once, and the render
+    /// thread is told the fade-out's start and the screen's end
+    /// ([`RenderMsg::DecisionFade`]).
+    pub fn decision_accepted(&self, d: &game::Decision, command: game::DecisionCommand) {
+        (self.decision_accepter())(d, command);
+    }
+
+    /// [`decision_accepted`](Self::decision_accepted), from any thread:
+    /// what a wait inside a chart's load runs when its look accepts a
+    /// command.
+    pub fn decision_accepter(
+        &self,
+    ) -> impl Fn(&game::Decision, game::DecisionCommand) + Send + Sync + 'static {
+        let (shared, tx, clock) = (Arc::clone(&self.shared), self.tx.clone(), self.clock);
+        move |d, command| {
+            if command == game::DecisionCommand::Cancel && !d.practice() {
+                let _ = refuse_current(&shared);
+            }
+            if let (Some(lifetime), Some(end)) = (d.lifetime(), d.deadline()) {
+                let _ = tx.send(RenderMsg::DecisionFade {
+                    lifetime: lifetime.0,
+                    from: d.fade(),
+                    at: clock.now(),
+                    end,
+                });
+            }
+        }
     }
 
     /// The decision labels' slot states, shared with the game thread,
@@ -9524,6 +9566,36 @@ impl Run {
                     #[cfg(test)]
                     std::thread::sleep(Duration::from_millis(deschedule()));
                     mode = self.enter_loading(mode, lifetime);
+                }
+                Ok(RenderMsg::DecisionFade {
+                    lifetime,
+                    from,
+                    at,
+                    end,
+                }) => {
+                    let taken_over = self.decision_shown.as_mut().and_then(|s| {
+                        (s.lifetime == lifetime).then(|| {
+                            // The fade-out from the command's start: the
+                            // scene timer 2 counts from ends there.
+                            if let Some(from) = from {
+                                let scene = TimeUs(from.0.saturating_sub(s.origin.0).max(0));
+                                s.timing.scene = TimeUs(s.timing.scene.0.min(scene.0));
+                            }
+                            s.slot.is_none()
+                        })
+                    });
+                    // The armed reveal follows the screen's end, and a
+                    // takeover after the command ends it at once.
+                    if let Some(taken_over) = taken_over
+                        && let Some(arm) = self.reveal_arm.as_mut().filter(|a| !a.result)
+                    {
+                        arm.built_in = TimeUs(arm.built_in.0.min(at.0));
+                        arm.at = if taken_over {
+                            arm.built_in
+                        } else {
+                            TimeUs(arm.at.0.min(end.0))
+                        };
+                    }
                 }
                 Ok(RenderMsg::ArmReveal {
                     lifetime,

@@ -480,18 +480,27 @@ impl MenuQueue {
             .presses_out
     }
 
-    /// Takes every input queued, and whether one was an Escape observed at
-    /// or after `deadline`: what the decision screen reads past its time
-    /// (design.md "Play Lifecycle", the practice page). One the window did
-    /// not observe is never an escape. The storage stays.
-    pub fn take_escape(&self, deadline: bms_model::TimeUs) -> bool {
+    /// Takes every input queued, and the decision screen's presses among
+    /// them observed at or after `from` (design.md "Play Lifecycle",
+    /// leaving the decision screen early): Enter and a controller's white
+    /// key skip, Escape and a black key cancel. One the window did not
+    /// observe is never a press. The storage stays.
+    pub fn take_presses(&self, from: bms_model::TimeUs) -> game::DecisionPresses {
         let mut q = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut escape = false;
+        let mut presses = game::DecisionPresses::default();
         while let Some((i, observed)) = q.pop_front() {
-            escape |= matches!(i, MenuInput::Key(MenuKey::Escape))
-                && observed.is_some_and(|o| o.at.0 >= deadline.0);
+            let kind = match i {
+                MenuInput::Key(MenuKey::Enter) => game::DecisionCommand::Skip,
+                MenuInput::Key(MenuKey::Escape) => game::DecisionCommand::Cancel,
+                MenuInput::Pad { event, .. } if event.is_white() => game::DecisionCommand::Skip,
+                MenuInput::Pad { event, .. } if event.is_black() => game::DecisionCommand::Cancel,
+                _ => continue,
+            };
+            if let Some(o) = observed.filter(|o| o.at.0 >= from.0) {
+                presses.note(kind, o.at);
+            }
         }
-        escape
+        presses
     }
 
     /// The entries queued (dev-tools tests).
@@ -2840,7 +2849,10 @@ mod tests {
             q.push(key(MenuKey::Escape));
         }
         assert_eq!(q.capacity(), reserved);
-        assert!(!q.take_escape(bms_model::TimeUs(0)));
+        assert_eq!(
+            q.take_presses(bms_model::TimeUs(0)),
+            game::DecisionPresses::default()
+        );
         assert_eq!(q.capacity(), reserved);
         assert_eq!(q.pop(), None);
         // Every press taken out is counted, however.

@@ -1,6 +1,7 @@
 //! The controller's session commands from START and SELECT (design.md
 //! "Controller Play Loop"): both held for the quit hold time post a quit,
-//! and, where one alone has a meaning, one released alone posts it.
+//! where one alone has a meaning one released alone posts it, and on the
+//! decision screen both pressed together post its cancel at once.
 //!
 //! The game thread says what the two keys mean now through a shared word
 //! ([`PadScene`]): each change of meaning starts a new generation, which
@@ -26,9 +27,12 @@ pub const QUIT_HOLD_DEFAULT_US: i64 = 1_000_000;
 /// Play Loop", one press or both).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PadMeaning {
-    /// Nothing: selection, the decision screen, the practice page, a
-    /// result, or no play loop at all.
+    /// Nothing: selection, the practice page, a result, or no play loop
+    /// at all.
     None,
+    /// The decision screen from its leave time on: both pressed together
+    /// post a quit, its cancel, at the later press, with no hold.
+    Decision,
     /// The loading state, Arrange and Preparing: the hold quits, back to
     /// where the chart was chosen.
     Leave,
@@ -50,6 +54,7 @@ impl PadMeaning {
             Self::Play => 2,
             Self::Closing => 3,
             Self::Tail => 4,
+            Self::Decision => 5,
         }
     }
 
@@ -59,6 +64,7 @@ impl PadMeaning {
             2 => Self::Play,
             3 => Self::Closing,
             4 => Self::Tail,
+            5 => Self::Decision,
             _ => Self::None,
         }
     }
@@ -68,7 +74,7 @@ impl PadMeaning {
     pub const fn held(self) -> Option<PadCommand> {
         match self {
             Self::Leave | Self::Play | Self::Tail => Some(PadCommand::Quit),
-            Self::None | Self::Closing => None,
+            Self::None | Self::Closing | Self::Decision => None,
         }
     }
 
@@ -78,7 +84,16 @@ impl PadMeaning {
         match self {
             Self::Closing => Some(PadCommand::Retry),
             Self::Tail => Some(PadCommand::Quit),
-            Self::None | Self::Leave | Self::Play => None,
+            Self::None | Self::Leave | Self::Play | Self::Decision => None,
+        }
+    }
+
+    /// What both pressed together post at once, at the later press.
+    #[must_use]
+    pub const fn both(self) -> Option<PadCommand> {
+        match self {
+            Self::Decision => Some(PadCommand::Quit),
+            Self::None | Self::Leave | Self::Play | Self::Closing | Self::Tail => None,
         }
     }
 }
@@ -319,9 +334,23 @@ impl PadHold {
     }
 
     /// Arms the deadline once both are held afresh, from the later press,
-    /// where the hold has a meaning.
+    /// where the hold has a meaning; where both pressed together have one,
+    /// posts it at once instead, and both then need fresh presses.
     fn arm(&mut self) {
         let [a, b] = self.roles;
+        let (generation, meaning) = self.meaning();
+        if let (Some(x), Some(y), Some(command)) = (a.fresh, b.fresh, meaning.both()) {
+            self.deadline = None;
+            for r in &mut self.roles {
+                r.fresh = None;
+            }
+            self.post = Some(PadPost {
+                command,
+                generation,
+                at: TimeUs(x.0.max(y.0)),
+            });
+            return;
+        }
         let hold = self
             .scene
             .as_ref()
@@ -503,6 +532,7 @@ mod tests {
             (PadMeaning::Play, None),
             (PadMeaning::Leave, None),
             (PadMeaning::None, None),
+            (PadMeaning::Decision, None),
         ] {
             for role in [START, SELECT] {
                 let (scene, mut pad) = hold_in(meaning);
@@ -643,6 +673,33 @@ mod tests {
         assert_eq!(pad.take(t(1_100_000)), quit(scene.read().0, 1_000_000));
         pad.release(START, t(1_200_000));
         assert_eq!(pad.take(t(1_200_000)), None);
+    }
+
+    /// On the decision screen both pressed together cancel at once, at the
+    /// later press, with no hold and nothing at a release; a press from
+    /// before its boundary (the leave time) is held into it and needs a
+    /// fresh press; one alone posts nothing.
+    #[test]
+    fn both_pressed_together_cancel_the_decision_screen() {
+        let scene = PadScene::new();
+        assert!(scene.enter_at(PadMeaning::Decision, t(1_000)));
+        let mut pad = PadHold::new();
+        pad.set_scene(scene.clone());
+        let generation = scene.read().0;
+        pad.press(START, t(900), true);
+        pad.press(SELECT, t(1_100), true);
+        assert_eq!(pad.take(t(1_200)), None, "START from before the leave time");
+        pad.release(START, t(1_300));
+        assert_eq!(pad.take(t(1_300)), None);
+        pad.press(START, t(1_400), true);
+        assert_eq!(pad.due(), None, "no hold");
+        assert_eq!(pad.take(t(1_400)), quit(generation, 1_400));
+        pad.release(START, t(1_500));
+        pad.release(SELECT, t(1_600));
+        assert_eq!(pad.take(t(1_700)), None, "one cancel");
+        pad.press(SELECT, t(1_800), true);
+        pad.release(SELECT, t(1_900));
+        assert_eq!(pad.take(t(2_000)), None, "one alone");
     }
 
     /// A press received before the new state's boundary but taken after
