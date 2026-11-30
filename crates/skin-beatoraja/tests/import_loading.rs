@@ -220,6 +220,30 @@ fn image_index_40_follows_the_loading_descriptor() {
     assert_eq!(shown(&mut l, None, 48), []);
 }
 
+/// Image index 42 selects the run of the lane option the chart is loaded
+/// with while loading, as the play that follows reads it (design.md "Lane
+/// Options"; "Rendering and Skins", loading state).
+#[test]
+fn image_index_42_follows_the_loaded_lane_option() {
+    // Five runs of two frames, cycled over 300 ms, untimed.
+    let loaded = import_body(
+        r#""image": [{"id": "g", "src": "a", "w": 50, "h": 20, "divx": 5, "divy": 2,
+                      "cycle": 300, "len": 5, "ref": 42}],
+           "destination": [{"id": "g", "dst": [{"w": 10, "h": 10}]}]"#,
+    );
+    assert_eq!(common::kinds(loaded.report()), []);
+    let mut l = loaded.loading();
+    for (n, lane_option) in [0, 3, 4, 1, 2].into_iter().enumerate() {
+        l.lane_option = lane_option;
+        let quads = l.frame(16 * i64::try_from(n).unwrap());
+        assert_eq!(
+            frames(&l.uvs, &quads),
+            [2 * usize::from(lane_option)],
+            "{lane_option}"
+        );
+    }
+}
+
 /// The gauge draws its empty frame from the descriptor while loading:
 /// every segment unlit, those below the border and those at or above it
 /// with their own images; without a descriptor nothing.

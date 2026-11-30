@@ -1,7 +1,7 @@
 //! Session facts and scene constants a play skin reads each frame
 //! (docs/stage3.md "Ops and conditions"): the attempt's autoplay through
 //! ops 32 and 33, while loading too; course mode, 290, a constant false;
-//! the lane option, image index 42, always OFF. JSON and Lua alike.
+//! the lane option, image index 42, the attempt's. JSON and Lua alike.
 
 mod common;
 
@@ -76,10 +76,11 @@ fn loading_reads_the_frames_autoplay() {
     assert_eq!(widths(&l.rects(100)), [10]);
 }
 
-/// Image index 42, the lane option, selects entry 0 (OFF): never entry 1,
-/// never dropped.
+/// Image index 42, the lane option, selects the entry of the one the
+/// attempt's chart was arranged by: 0 under OFF, 1 under MIRROR; never
+/// dropped (design.md "Lane Options").
 #[test]
-fn the_lane_option_reads_off() {
+fn the_lane_option_follows_the_attempt() {
     let body = r#""source": [{"id": "a", "path": "a.png"}],
            "image": [{"id": "off", "src": "a", "x": 0, "w": 8, "h": 8},
                      {"id": "on", "src": "a", "x": 8, "w": 8, "h": 8}],
@@ -88,13 +89,20 @@ fn the_lane_option_reads_off() {
                            {"id": "off", "dst": [{"x": 100, "w": 4, "h": 4}]},
                            {"id": "on", "dst": [{"x": 200, "w": 4, "h": 4}]}]"#;
     let mut d = import_body(body).drawn();
-    let quads = d.frame(1_000, &[]);
-    let set = quads
-        .iter()
-        .find(|q| round(q.rect)[2] == 10)
-        .expect("drawn");
-    let off = quads.iter().find(|q| round(q.rect)[0] == 100).unwrap();
-    assert_eq!(set.uv, off.uv);
+    for (lane_option, x) in [(0, 100), (1, 200), (0, 100)] {
+        let ctx = skin_model::PlayContext {
+            lane_option,
+            ..common::play::context()
+        };
+        d.play = d.skin.prepare(&d.chart, &ctx).unwrap();
+        let quads = d.frame(1_000, &[]);
+        let set = quads
+            .iter()
+            .find(|q| round(q.rect)[2] == 10)
+            .expect("drawn");
+        let entry = quads.iter().find(|q| round(q.rect)[0] == x).unwrap();
+        assert_eq!(set.uv, entry.uv, "{lane_option}");
+    }
 }
 
 /// A Lua callback's `option(33)` and `option(-290)` lower and read the same

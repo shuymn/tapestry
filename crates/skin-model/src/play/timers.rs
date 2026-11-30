@@ -1021,7 +1021,7 @@ impl Play {
             .chain(r.settings)
             .chain(r.app)
             .chain(self.main_bpm)
-            .chain([self.length_ms, self.chart_notes]);
+            .chain([self.length_ms, self.chart_notes, self.lane_option]);
         for (slot, v) in self.fields.iter_mut().zip(fields) {
             *slot = v;
         }

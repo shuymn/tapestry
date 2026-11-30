@@ -1913,7 +1913,7 @@ pub struct PanelView {
 /// The built-in page's lines for option panel `panel` (0 to 2): its
 /// heading, then each item of its table with the controls that edit it
 /// and its value, as `player.toml` writes it (design.md "Input", option
-/// panels). The lane option, not built yet, shows OFF.
+/// panels).
 #[must_use]
 pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
     use game::PanelControl::{Down, Key, Up};
@@ -1933,7 +1933,11 @@ pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
     };
     let rows: Vec<(&[game::PanelControl], &str, String)> = match panel {
         0 => vec![
-            (&[Key(1), Key(2)], "lane_option", "OFF".to_owned()),
+            (
+                &[Key(1), Key(2)],
+                "lane_option",
+                v.values.lane_option.name().to_owned(),
+            ),
             (
                 &[Key(3), Key(4)],
                 "displayed_gauge",
@@ -2615,6 +2619,7 @@ mod tests {
         let view = super::PanelView {
             values: game::PanelValues {
                 options: game::PlayOptions::default(),
+                lane_option: game::LaneOptionSetting::RRandom,
                 gauge: 0,
                 gauges: 2,
                 target: game::ScoreTarget::Max,
@@ -2629,7 +2634,7 @@ mod tests {
             super::panel_lines(0, &view),
             [
                 "オプションパネル 1 (START)",
-                "  白1/黒2  lane_option: OFF",
+                "  白1/黒2  lane_option: r-random",
                 "  白3/黒4  displayed_gauge: normal",
                 "  白5  [hispeed] mode: floating",
                 "  黒6  [hispeed] reference: start",

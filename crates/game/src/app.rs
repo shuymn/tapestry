@@ -737,13 +737,13 @@ impl App {
     ) -> Result<(SessionConfig, Parts), Refused<R::BankError>> {
         let mut config = self.config.clone();
         rig.panel_settings(&mut self.settings.player);
-        #[cfg_attr(
-            not(feature = "dev-tools"),
-            expect(unused_mut, reason = "the hook changes them")
-        )]
         let mut parts = (self.parts)(&self.settings);
         #[cfg(feature = "dev-tools")]
         rig.configure(&mut config, &mut parts);
+        // The first attempt's seed, taken at the choice, before the chart
+        // is read (design.md "Seeds per Attempt"); a practice page's one
+        // seed, which its Starts and rounds keep.
+        config.seed = parts.seeds.take();
         if practice {
             // An autoplay session plays whole charts only.
             if config.autoplay.is_some() {

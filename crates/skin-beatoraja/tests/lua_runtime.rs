@@ -2103,6 +2103,7 @@ fn speed_settings(floating: bool) -> skin_model::SelectionSettings {
         play_to_end: false,
         assignment: None,
         bga: Default::default(),
+        lane_option: 0,
     }
 }
 

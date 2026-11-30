@@ -768,8 +768,8 @@ pub struct SettingsFiles {
     /// written with the rest; as loaded until set.
     options: Option<game::PlayOptions>,
     /// The values the option panels edit beside the play options (the
-    /// displayed gauge, `on_failure`, `target` and `[bga]`), written with
-    /// the rest; as loaded until set.
+    /// lane option, the displayed gauge, `on_failure`, `target` and
+    /// `[bga]`), written with the rest; as loaded until set.
     choices: PanelChoices,
 }
 
@@ -777,6 +777,8 @@ pub struct SettingsFiles {
 /// options (design.md "Input", option panels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PanelChoices {
+    /// `lane_option`.
+    pub lane_option: game::LaneOptionSetting,
     /// `displayed_gauge`.
     pub gauge: usize,
     /// `on_failure`.
@@ -792,6 +794,7 @@ impl PanelChoices {
     #[must_use]
     pub const fn of(player: &game::PlayerSettings) -> Self {
         Self {
+            lane_option: player.lane_option,
             gauge: player.displayed_gauge,
             on_failure: player.on_failure,
             target: player.target,
@@ -801,6 +804,7 @@ impl PanelChoices {
 
     /// Stores them into `player`.
     pub const fn apply_to(self, player: &mut game::PlayerSettings) {
+        player.lane_option = self.lane_option;
         player.displayed_gauge = self.gauge;
         player.on_failure = self.on_failure;
         player.target = self.target;
@@ -1413,6 +1417,7 @@ mod tests {
         };
         options.set_covers(c).unwrap();
         let choices = super::PanelChoices {
+            lane_option: game::LaneOptionSetting::SRandom,
             gauge: 2,
             on_failure: game::FailureAction::PlayToEnd,
             target: game::ScoreTarget::AaPlus,

@@ -164,6 +164,7 @@ impl Loader {
             covers: self.covers,
             gauge: self.gauge,
             play_level: self.play_level,
+            lane_option: 0,
         };
         self.skin
             .build_loading(&mut self.loading, &frame, &self.uvs, &mut self.batch)

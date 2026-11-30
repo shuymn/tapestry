@@ -120,7 +120,8 @@
 //! - **`#RANDOM n`:** draws `next() % n + 1` from SplitMix64 seeded with
 //!   [`LoadOptions::seed`]; `#SETRANDOM n` sets `n`. Each is read wherever
 //!   it is, inside an `#IF` branch not read too, and every value is recorded
-//!   in [`ChartIdentity::random_results`] in file order. `n` must be a
+//!   in [`ChartIdentity::random_results`] in file order; [`Loaded::seeded`]
+//!   tells whether any was drawn. `n` must be a
 //!   positive integer (an error otherwise, since the chart's branches would
 //!   be undefined).
 //! - **Blocks**, as charts are written against (the reference is
@@ -315,6 +316,10 @@ pub struct Loaded {
     pub profile: ChartProfile,
     /// Warnings in the order they arose.
     pub warnings: Vec<Warning>,
+    /// Whether a `#RANDOM` drew a value from [`LoadOptions::seed`], so that
+    /// another seed can resolve the chart otherwise; a chart whose values
+    /// are all `#SETRANDOM`'s resolves alike whatever the seed.
+    pub seeded: bool,
 }
 
 /// Loads a BMS chart from its file bytes. Sound names resolve inside
@@ -551,6 +556,7 @@ fn build(
         Speed::NORMAL,
     )
     .map_err(|e| LoadError::Model(ModelError::Timeline(e)))?;
+    let seeded = source.seeded;
     // The 1× chart first: its hash is the identity at every speed.
     let mut chart = Chart {
         lanes: resolved.lanes,
@@ -616,6 +622,7 @@ fn build(
             labels,
             profile,
             warnings,
+            seeded,
         },
         shown,
     ))

@@ -159,6 +159,7 @@ impl Loader {
             covers: play_support::readouts_for(VIEW).covers,
             gauge: None,
             play_level: None,
+            lane_option: 0,
         };
         self.skin
             .build_loading(&mut self.loading, &frame, &self.uvs, &mut self.batch)

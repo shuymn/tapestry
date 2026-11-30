@@ -237,6 +237,8 @@ struct Fake {
     pressed: std::sync::Arc<std::sync::Mutex<Vec<Command>>>,
     /// The handshakes before each opening, in order.
     steps: Vec<&'static str>,
+    /// The seed of each draw handed to the screen ([`Rig::arranged`]).
+    arranged: Vec<u64>,
     /// Every attempt the screen was asked to prepare.
     attempts: Vec<game::Attempt>,
     /// How each preparation ends, in order; then ready.
@@ -517,6 +519,7 @@ impl Fake {
             menu: Vec::new(),
             pressed: std::sync::Arc::default(),
             steps: Vec::new(),
+            arranged: Vec::new(),
             attempts: Vec::new(),
             preparations: Vec::new(),
             begun: Vec::new(),
@@ -766,6 +769,12 @@ impl Rig for Fake {
         }
         self.audio.as_mut().map_or(Ok(()), AudioControl::ready)?;
         Ok(game::AudioReadiness::Ready)
+    }
+
+    fn arranged(&mut self, loaded: &Loaded) -> Result<(), SurfaceLost> {
+        self.steps.push("arranged");
+        self.arranged.push(loaded.seed());
+        Ok(())
     }
 
     fn begin_preparation(&mut self, loaded: &Loaded, key: game::PrepKey) -> game::PrepHandle {
@@ -1294,6 +1303,67 @@ fn two_plays_at_nonzero_origins_with_an_input_offset() {
             (1, Judgment::Perfect, Some(0))
         ]
     );
+}
+
+/// Each retry under RANDOM takes the next seed at the retry and, when its
+/// arrangement is another, hands the chart to the screen before the
+/// attempt's preparation (design.md "Seeds per Attempt", Arrange); each
+/// record carries its attempt's seed.
+#[test]
+fn each_retry_arranges_before_its_preparation() {
+    use chart_transform::{ChartTransform as _, LaneOption};
+    let dir = tempfile::tempdir().unwrap();
+    let root = DataRoot::new(dir.path().to_owned());
+    let mut settings = tapestry_settings(&root);
+    settings.player.lane_option = game::LaneOptionSetting::Random;
+    let chart_path = dir.path().join("play.chart");
+    std::fs::write(&chart_path, b"built in code").unwrap();
+    let parts = Parts {
+        ingest: Box::new(Built(chart())),
+        seeds: Box::new(game::FixedSeeds::new(100)),
+        ..Parts::standard(&root, &settings.player)
+    };
+    let config = SessionConfig {
+        lead_in: TimeUs(1_000 * MS),
+        step: TimeUs(MS),
+        start: TimeUs(0),
+        effects: 4_096,
+        seed: 11,
+        speed: bms_model::Speed::NORMAL,
+        app_version: "0.0.0-test".to_owned(),
+        provenance: BuildProvenance::Development,
+        receive: ReceiveMethod::Scripted,
+        autoplay: None,
+    };
+    let mut loaded = Loaded::load(root, settings, &chart_path, config, parts).unwrap();
+    let retries = [(9_500_000, Command::Retry), (11_000_000, Command::Retry)];
+    let mut rig = Fake::new(Vec::new(), &retries, 20_000_000);
+    game::live::run_chart(&mut loaded, &mut rig).unwrap();
+    let seeds: Vec<u64> = rig
+        .reports
+        .iter()
+        .map(|r| r.record.as_ref().unwrap().chart.random_seed)
+        .collect();
+    assert_eq!(seeds, [11, 100, 101]);
+    // The screen is given each draw whose arrangement is another.
+    let lanes = |seed| LaneOption::Random.apply(chart(), seed).lanes;
+    let changed: Vec<u64> = seeds
+        .windows(2)
+        .filter(|w| lanes(w[0]) != lanes(w[1]))
+        .map(|w| w[1])
+        .collect();
+    assert!(!changed.is_empty());
+    assert_eq!(rig.arranged, changed);
+    // Each before its attempt's preparation.
+    let mut steps = rig
+        .steps
+        .iter()
+        .filter(|s| matches!(**s, "arranged" | "attempt"));
+    assert_eq!(steps.next(), Some(&"attempt"));
+    for _ in &changed {
+        assert_eq!(steps.next(), Some(&"arranged"), "{:?}", rig.steps);
+        assert_eq!(steps.next(), Some(&"attempt"), "{:?}", rig.steps);
+    }
 }
 
 /// Z is pressed for play 1's first note and still held when retry
@@ -7344,6 +7414,7 @@ impl game::ChartIngest for CountedIngest {
             profile: bms_model::ChartProfile::of(&chart, &[]),
             chart,
             warnings: Vec::new(),
+            seeded: false,
         })
     }
 }

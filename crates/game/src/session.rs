@@ -44,15 +44,14 @@ use crate::policy::{
     SessionPolicy, SharedEvents,
 };
 use crate::practice::{Practice, PracticeError, RESTORE_AHEAD, Reset, Unfit};
-use crate::prepare::{
-    BmsIngest, ChartIngest, ChartLabels, ChartTransform, IngestError, Passthrough,
-};
+use crate::prepare::{BmsIngest, ChartIngest, ChartLabels, ChartTransform, IngestError};
 use crate::presets::{PresetChange, Shelf, ShelfError};
 use crate::render::PlayView;
 use crate::render::RenderSide;
 use crate::restore::RestoreError;
 use crate::results::{ReEvaluate, ResultContext, ResultExtension, ResultSummary};
 use crate::save::{LocalRecords, RecordRef, RecordSink, SaveError};
+use crate::seeds::{RunSeeds, SeedSource};
 use crate::settings::{DataRoot, DeviceSettings, KeyConfig, PlayerSettings, SettingsError};
 use crate::sound::{AudioQueue, RunnerAudio, Wakes};
 use rules_toml::PresetFileError;
@@ -62,8 +61,13 @@ use rules_toml::PresetFileError;
 pub struct Parts {
     /// Reads the chart file.
     pub ingest: Box<dyn ChartIngest>,
-    /// Transforms the chart before evaluation.
+    /// Transforms the chart before evaluation: every attempt applies it to
+    /// the ingested chart with its own seed (design.md "Seeds per
+    /// Attempt").
     pub transform: Box<dyn ChartTransform>,
+    /// Gives each retry's seed; the first attempt's is taken at the choice
+    /// into [`SessionConfig::seed`] (design.md "Seeds per Attempt").
+    pub seeds: Box<dyn SeedSource>,
     /// Decides what the evaluator does not.
     pub policy: Box<dyn SessionPolicy>,
     /// Receives screen and play changes.
@@ -85,9 +89,9 @@ impl fmt::Debug for Parts {
 }
 
 impl Parts {
-    /// The stage 1 parts: BMS ingestion, the pass-through transform, the
-    /// default policy showing the player's gauge, no session events,
-    /// re-evaluation, and local records under `root`.
+    /// The standard parts: BMS ingestion, the player's lane option, the
+    /// run's seeds, the default policy showing the player's gauge, no
+    /// session events, re-evaluation, and local records under `root`.
     #[must_use]
     pub fn standard(root: &DataRoot, player: &PlayerSettings) -> Self {
         Self {
@@ -96,14 +100,15 @@ impl Parts {
         }
     }
 
-    /// The stage 1 parts without a record sink: nothing a play records is
+    /// The standard parts without a record sink: nothing a play records is
     /// saved, and each record is still re-evaluated for its result
     /// (design.md "Autoplay").
     #[must_use]
     pub fn unsaved(player: &PlayerSettings) -> Self {
         Self {
             ingest: Box::new(BmsIngest),
-            transform: Box::new(Passthrough),
+            transform: Box::new(player.lane_option.option()),
+            seeds: Box::new(RunSeeds),
             policy: Box::new(DefaultPolicy {
                 displayed: player.displayed_gauge,
                 on_failure: player.on_failure,
@@ -166,7 +171,9 @@ pub struct SessionConfig {
     pub start: TimeUs,
     /// Effects the render queue holds.
     pub effects: usize,
-    /// The seed for `#RANDOM` and the chart transform.
+    /// The first attempt's seed, taken at the choice, for `#RANDOM` and the
+    /// chart transform; each retry takes its own from [`Parts::seeds`]
+    /// (design.md "Seeds per Attempt").
     pub seed: u64,
     /// The practice speed the chart is loaded at, as recorded: its times
     /// are real times, so judgment windows and the recording window stay
@@ -420,7 +427,31 @@ pub struct Loaded {
     parts: Parts,
     /// The chart's file, read again at another speed.
     path: PathBuf,
+    /// The coming or current attempt's chart: the ingested chart arranged
+    /// by the transform with the attempt's seed.
     chart: Chart,
+    /// The ingested chart of the draw, before the transform, which every
+    /// attempt's transform starts from (design.md "Seeds per Attempt");
+    /// `None` under the pass-through, whose output is `chart` itself.
+    ingested: Option<Chart>,
+    /// The seed chose how the chart resolved
+    /// ([`Ingested::seeded`](crate::Ingested::seeded)): a retry keeps its
+    /// draw.
+    seeded: bool,
+    /// The seed `chart` was drawn with: the choice's, then each retry's.
+    seed: u64,
+    /// Whether the coming attempt's draw is made: at the load (the
+    /// choice's seed), and from a retry's [`arrange`](Self::arrange) until
+    /// [`begin_play`](Self::begin_play) takes it; a withdrawn attempt
+    /// leaves it to the attempt that replaces it.
+    drawn: bool,
+    /// How many draws changed the chart since the load, which a
+    /// preparation's key reads ([`prep_key`](Self::prep_key)).
+    draws: u64,
+    /// A draw changed the chart since the rig last took it
+    /// ([`take_rearranged`](Self::take_rearranged)): the screen's chart is
+    /// another.
+    rearranged: bool,
     /// A full play's finish anchor on `chart`, computed when it is read
     /// ([`finish_anchor`]), so completion reads it without allocating.
     finish_anchor: TimeUs,
@@ -504,6 +535,10 @@ static GENERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 /// ingestion.
 pub(crate) struct ReadChart {
     chart: Chart,
+    /// The chart before the transform; `None` under the pass-through.
+    ingested: Option<Chart>,
+    /// [`Ingested::seeded`](crate::Ingested::seeded).
+    seeded: bool,
     record: ChartRecord,
     labels: ChartLabels,
     profile: ChartProfile,
@@ -672,6 +707,8 @@ impl PendingLoad {
         match read {
             Ok(ReadChart {
                 chart,
+                ingested,
+                seeded,
                 record: chart_record,
                 labels,
                 profile,
@@ -690,7 +727,13 @@ impl PendingLoad {
                     path: chart_path.to_owned(),
                     finish_anchor: anchor,
                     finish,
+                    seed: chart_record.random_seed,
                     chart,
+                    ingested,
+                    seeded,
+                    drawn: true,
+                    draws: 0,
+                    rearranged: false,
                     chart_record,
                     labels,
                     warnings,
@@ -718,6 +761,29 @@ impl PendingLoad {
             Err(e) => Err(Box::new((e, shelf))),
         }
     }
+}
+
+/// `ingested` arranged by `transform` with `seed`, checked (design.md
+/// "Seeds per Attempt"): the arrangement, and the ingested chart it came
+/// from, kept for the next attempt's draw unless the transform is the
+/// pass-through, whose arrangement is the ingested chart itself.
+fn arranged(
+    transform: &dyn ChartTransform,
+    ingested: Chart,
+    seed: u64,
+) -> Result<(Chart, Option<Chart>), SessionError> {
+    let (chart, kept) = if transform.id() == chart_transform::PASSTHROUGH {
+        (ingested, None)
+    } else {
+        (transform.apply(ingested.clone(), seed), Some(ingested))
+    };
+    // Rendering culls by position and evaluation walks lanes in time
+    // order: a transform must keep both orders (design.md "Chart Model").
+    chart.validate().map_err(SessionError::Transform)?;
+    chart
+        .validate_presentation_links()
+        .map_err(|e| SessionError::TransformLinks(Box::new(e)))?;
+    Ok((chart, kept))
 }
 
 /// Reads `chart_path` with `config`'s seed and speed through `ingest` and
@@ -905,14 +971,7 @@ impl Loaded {
             .ingest(&bytes, dir, seed, speed)
             .map_err(SessionError::Ingest)?;
         let identity = ingested.chart.identity.clone();
-        let chart = transform.apply(ingested.chart, seed);
-        // Rendering culls by position and evaluation walks lanes in time
-        // order: a transform must keep both orders (design.md "Chart
-        // Model").
-        chart.validate().map_err(SessionError::Transform)?;
-        chart
-            .validate_presentation_links()
-            .map_err(|e| SessionError::TransformLinks(Box::new(e)))?;
+        let (chart, untransformed) = arranged(transform, ingested.chart, seed)?;
         let chart_record = ChartRecord {
             identity,
             random_seed: seed,
@@ -920,6 +979,8 @@ impl Loaded {
         };
         Ok(ReadChart {
             chart,
+            ingested: untransformed,
+            seeded: ingested.seeded,
             record: chart_record,
             labels: ingested.labels,
             profile: ingested.profile,
@@ -980,6 +1041,9 @@ impl Loaded {
         };
         (self.finish_anchor, self.finish) = finish_of(&read.chart, self.config.autoplay.is_some());
         self.chart = read.chart;
+        self.ingested = read.ingested;
+        self.seeded = read.seeded;
+        self.seed = read.record.random_seed;
         self.chart_record = read.record;
         self.labels = read.labels;
         self.warnings = read.warnings;
@@ -1012,7 +1076,7 @@ impl Loaded {
         self.read_at(speed).map(|(_, read)| read.chart)
     }
 
-    /// The chart's file, the seed it was read with and its SHA-256: what
+    /// The chart's file, the seed of its current draw and its SHA-256: what
     /// reads it again away from the session, with parts of its own (a
     /// cancelled load's loudness, measured in the background: design.md
     /// "Algorithms", per-chart volume normalization).
@@ -1020,7 +1084,7 @@ impl Loaded {
     pub fn source(&self) -> ChartSource {
         ChartSource {
             path: self.path.clone(),
-            seed: self.config.seed,
+            seed: self.seed,
             sha256: self.chart_record.identity.sha256,
         }
     }
@@ -1359,12 +1423,85 @@ impl Loaded {
         };
         crate::prep::PrepKey {
             chart: self.generation,
+            draw: self.draws,
             speed: self.config.speed,
             kind,
             preset: preset.finish(),
             displayed: self.displayed,
             screen: None,
         }
+    }
+
+    /// Arrange (design.md "Seeds per Attempt", "State Model"): the coming
+    /// attempt's draw, made once per full play. The first attempt's was
+    /// made at the load with the choice's seed, and a practice round keeps
+    /// the draw its page was read with; a retry takes a new seed from
+    /// [`Parts::seeds`] and applies the transform to the ingested chart
+    /// with it, never to a previous arrangement, so the record's seed alone
+    /// reproduces it. Nothing is read again: a chart the seed did not
+    /// resolve ([`Ingested::seeded`](crate::Ingested::seeded)), one whose
+    /// branches only `#SETRANDOM` fixes included, keeps its ingestion.
+    /// Whether the chart changed, which the rig then takes
+    /// ([`take_rearranged`](Self::take_rearranged)).
+    ///
+    /// Provisional (design.md "Seeds per Attempt"): a chart a `#RANDOM`
+    /// drew keeps its draw on a retry, its seed and so its branches and
+    /// arrangement.
+    ///
+    /// # Errors
+    ///
+    /// What the transform's output breaks ([`SessionError::Transform`],
+    /// [`SessionError::TransformLinks`]) or what play does not admit at the
+    /// chart's speed; nothing changes then.
+    pub fn arrange(&mut self) -> Result<bool, SessionError> {
+        if self.drawn {
+            return Ok(false);
+        }
+        self.drawn = true;
+        if self.practice.is_some() || self.seeded {
+            return Ok(false);
+        }
+        let seed = self.parts.seeds.take();
+        let Some(ingested) = &self.ingested else {
+            // The pass-through: the chart is its ingestion whatever the
+            // seed, which is recorded.
+            self.seed = seed;
+            self.chart_record.random_seed = seed;
+            return Ok(false);
+        };
+        let drawn = arranged(&*self.parts.transform, ingested.clone(), seed)
+            .and_then(|(chart, _)| admit(&chart, self.config.speed).map(|()| chart));
+        let chart = match drawn {
+            Ok(chart) => chart,
+            Err(e) => {
+                self.drawn = false;
+                return Err(e);
+            }
+        };
+        self.seed = seed;
+        self.chart_record.random_seed = seed;
+        if chart.lanes == self.chart.lanes {
+            return Ok(false);
+        }
+        (self.finish_anchor, self.finish) = finish_of(&chart, self.config.autoplay.is_some());
+        self.chart = chart;
+        self.draws += 1;
+        self.rearranged = true;
+        Ok(true)
+    }
+
+    /// Whether a draw changed the chart since the last call: the screen's
+    /// chart and, in autoplay, its generated input are then another's.
+    pub const fn take_rearranged(&mut self) -> bool {
+        let r = self.rearranged;
+        self.rearranged = false;
+        r
+    }
+
+    /// The seed of the coming or current attempt's draw.
+    #[must_use]
+    pub const fn seed(&self) -> u64 {
+        self.seed
     }
 
     /// The session's fixed choices.
@@ -1419,6 +1556,8 @@ impl Loaded {
     pub fn begin_play(&mut self) -> PlayStart {
         self.attempt += 1;
         self.ahead = false;
+        // The attempt takes the draw: the next needs its own.
+        self.drawn = false;
         let attempt = self.attempt;
         let checked = self.reload_preset();
         (self.score, self.pace) = self.read_score();
@@ -1538,6 +1677,8 @@ impl Loaded {
     pub fn withdraw(&mut self, start: PlayStart) {
         if self.attempt == start.attempt {
             self.attempt -= 1;
+            // Its draw is the one of the attempt that replaces it.
+            self.drawn = true;
         }
         if start.reload_error.is_some() {
             self.first_error = start.reload_error;
@@ -1565,6 +1706,7 @@ impl Loaded {
             profile: Some(Arc::clone(&self.profile)),
             main: self.main,
             speed: self.config.speed,
+            transform: self.parts.transform.id(),
             ..Attempt::new(
                 if self.ahead {
                     self.attempt + 1

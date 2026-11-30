@@ -1432,6 +1432,7 @@ fn the_other_kinds_entry_points_draw_nothing() {
         play_level: None,
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
+        lane_option: 0,
     };
     assert!(matches!(
         skin.prepare(&chart, &ctx),
@@ -1469,6 +1470,7 @@ fn the_other_kinds_entry_points_draw_nothing() {
         gauge: None,
         play_level: None,
         autoplay: false,
+        lane_option: 0,
     };
     assert_eq!(
         skin.build_loading(&mut loading, &lf, &uvs, &mut out),
@@ -1861,6 +1863,7 @@ fn the_selected_charts_class_reads_before_the_settings() {
         play_to_end: false,
         assignment: None,
         bga: Default::default(),
+        lane_option: 0,
     };
     fx.skin
         .update_selection_settings(&mut fx.sel, &settings)

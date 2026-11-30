@@ -238,6 +238,7 @@ fn loading_quads(elements: Vec<ElementDef>, movies: MovieShows) -> Vec<Quad> {
         covers: readouts_for(VIEW).covers,
         gauge: None,
         play_level: None,
+        lane_option: 0,
     };
     skin.build_loading(&mut loading, &frame, &uvs(&skin), &mut batch)
         .unwrap();

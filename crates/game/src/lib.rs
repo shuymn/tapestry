@@ -51,6 +51,7 @@ pub mod result_screen;
 mod results;
 mod runner;
 mod save;
+mod seeds;
 mod session;
 mod settings;
 mod sound;
@@ -168,6 +169,7 @@ pub use save::{
     LinkCount, LocalRecords, RecordRef, RecordSink, SAVE_ATTEMPTS, SaveError, clear_link,
     create_fresh, is_link, open_lock, remove_name, write_atomic,
 };
+pub use seeds::{FixedSeeds, RunSeeds, SeedSource};
 #[cfg(feature = "dev-tools")]
 pub use session::SoundHooks;
 pub use session::{
@@ -180,9 +182,9 @@ pub use session::{
 pub use settings::{
     BgaExpand, BgaMode, BgaSession, BgaSettings, ControlSettings, ControllerDevice, CoverSettings,
     DEVICE_SETTINGS_VERSION, DataRoot, DeviceSettings, DeviceSettingsError, KeyConfig, KeyError,
-    LaneKey, Language, LibrarySettings, NEXT_PRESET_KEY, ORDER_KEY, OVERLAY_KEY, PREV_PRESET_KEY,
-    PlayerSettings, PlayerSettingsError, Role, ScratchConfig, SettingsError, SettingsFile,
-    SkinChoice, SkinChoices, load_settings, reserved_key, save_settings, volume_key,
+    LaneKey, LaneOptionSetting, Language, LibrarySettings, NEXT_PRESET_KEY, ORDER_KEY, OVERLAY_KEY,
+    PREV_PRESET_KEY, PlayerSettings, PlayerSettingsError, Role, ScratchConfig, SettingsError,
+    SettingsFile, SkinChoice, SkinChoices, load_settings, reserved_key, save_settings, volume_key,
 };
 pub use sound::{AudioQueue, AudioSink, RunnerAudio, Wakes, audio_link, audio_link_at};
 pub use sound_sets::SoundSettings;

@@ -1711,6 +1711,10 @@ pub enum RenderMsg {
         chart: Arc<Chart>,
         /// The section a practice round draws only the targets of.
         section: Option<Section>,
+        /// A retry's draw of the chart being played (design.md "Seeds per
+        /// Attempt", Arrange): what shows between its attempts stays, the
+        /// attempt's preparation moving it on.
+        rearranged: bool,
         /// Where the answer goes.
         reply: mpsc::SyncSender<Result<(), RenderError>>,
     },
@@ -4617,10 +4621,37 @@ impl RenderLink {
     /// later ([`PendingLoad::wait_serving`]). A pending load dropped unanswered
     /// leaves the screen with the chart, which the next load replaces.
     pub fn begin_load(&self, chart: Arc<Chart>, section: Option<Section>) -> PendingLoad {
+        self.send_load(chart, section, false)
+    }
+
+    /// The chart a retry's draw arranged anew (design.md "Seeds per
+    /// Attempt", Arrange), prepared for every play from now on, as
+    /// [`load`](Self::load) prepares a chart, while what shows between
+    /// the attempts stays.
+    ///
+    /// # Errors
+    ///
+    /// As [`load`](Self::load).
+    pub fn rearrange(
+        &self,
+        chart: Arc<Chart>,
+        section: Option<Section>,
+    ) -> Result<(), ScreenError> {
+        self.send_load(chart, section, true)
+            .wait_serving(self, || false)
+    }
+
+    fn send_load(
+        &self,
+        chart: Arc<Chart>,
+        section: Option<Section>,
+        rearranged: bool,
+    ) -> PendingLoad {
         let (reply, rx) = mpsc::sync_channel(1);
         self.send(RenderMsg::Load {
             chart,
             section,
+            rearranged,
             reply,
         });
         PendingLoad(rx)
@@ -7065,7 +7096,7 @@ pub(crate) fn loading_frame_of(
             TimeUs(0),
         ),
     };
-    let (since, percent, gauge, play_level, text, autoplay) = match update {
+    let (since, percent, gauge, play_level, text, autoplay, lane_option) = match update {
         Some(u) => (
             u.origin,
             i32::from(u.percent),
@@ -7073,8 +7104,9 @@ pub(crate) fn loading_frame_of(
             u.chart.play_level,
             u.revision,
             u.autoplay,
+            u.lane_option,
         ),
-        None => (now, 0, None, None, 0, false),
+        None => (now, 0, None, None, 0, false, 0),
     };
     let (difficulty, bga, length) = update.map_or((None, None, None), |u| {
         (u.chart.difficulty, u.chart.bga, u.chart.length_us)
@@ -7097,6 +7129,7 @@ pub(crate) fn loading_frame_of(
         gauge,
         play_level,
         autoplay,
+        lane_option,
         text,
         app,
     }
@@ -9318,6 +9351,7 @@ impl Run {
                 Ok(RenderMsg::Load {
                     chart,
                     section,
+                    rearranged,
                     reply,
                 }) => {
                     #[cfg(feature = "dev-tools")]
@@ -9363,7 +9397,9 @@ impl Run {
                         }
                     }
                     let _ = reply.send(ready);
-                    mode = self.after_preparing(mode);
+                    if !rearranged {
+                        mode = self.after_preparing(mode);
+                    }
                     continue;
                 }
                 // A test's fence: every message before it was taken, and
@@ -22668,6 +22704,32 @@ pub(crate) mod tests {
         })
     }
 
+    /// A retry's draw arranged anew (design.md "Seeds per Attempt",
+    /// Arrange) is prepared on the screen with what shows between the
+    /// attempts kept: the end page goes on drawing; another chart's load
+    /// leaves it.
+    #[test]
+    fn a_rearranged_chart_keeps_what_shows() {
+        let (link, drew, _, _) = ends();
+        let ends = || drew.lock().unwrap().iter().filter(|d| d.0 == "A").count();
+        link.show_end(page("A", None));
+        assert!(wait_until(|| ends() > 0));
+        let chart = Arc::new(
+            ChartBuilder::new(120_000)
+                .tap(Lane::new(1).unwrap(), TimeUs(2_000_000))
+                .build()
+                .unwrap(),
+        );
+        link.rearrange(Arc::clone(&chart), None).unwrap();
+        let after = ends();
+        assert!(wait_until(|| ends() >= after + 2), "the end page stopped");
+        link.load(chart, None).unwrap();
+        let left = ends();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(ends() <= left + 1, "the end page drew on after a load");
+        link.exit();
+    }
+
     /// The page's graphs reach the screen with its lines; a page with new
     /// lines and the same graphs (a settings change) draws them again; a
     /// page without (a refused view) draws none.
@@ -25737,6 +25799,7 @@ pub(crate) mod tests {
             play_to_end: false,
             assignment: None,
             bga: Default::default(),
+            lane_option: 0,
         };
         for (us, ms) in [
             (-15_600, -15),

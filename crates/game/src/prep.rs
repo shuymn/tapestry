@@ -31,6 +31,9 @@ pub struct ScreenKey {
 pub struct PrepKey {
     /// The loaded chart's identity: a new choice is another.
     pub(crate) chart: u64,
+    /// The chart's draw: a retry whose draw changed the chart is another
+    /// (design.md "Seeds per Attempt").
+    pub(crate) draw: u64,
     /// The speed the chart is loaded at.
     pub(crate) speed: Speed,
     /// The whole chart with its lead-in, or a practice round's section.
@@ -100,7 +103,7 @@ impl PrepKey {
     #[must_use]
     pub fn changes(&self, other: &Self) -> Changes {
         Changes {
-            chart: self.chart != other.chart,
+            chart: self.chart != other.chart || self.draw != other.draw,
             speed: self.speed != other.speed,
             kind: self.kind != other.kind,
             gauges: gauges(&self.kind) != gauges(&other.kind),

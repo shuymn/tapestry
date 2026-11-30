@@ -74,6 +74,9 @@ pub struct LoadingUpdate {
     pub practice: bool,
     /// Whether the play loaded is autoplay.
     pub autoplay: bool,
+    /// The lane option the chart is loaded with
+    /// ([`LoadingText::lane_option`]).
+    pub lane_option: u8,
 }
 
 /// One loading lifetime's state, accumulated from its typed inputs.
@@ -95,6 +98,7 @@ pub struct LifetimeState {
     preset: String,
     practice: bool,
     autoplay: bool,
+    lane_option: u8,
 }
 
 impl LifetimeState {
@@ -125,6 +129,7 @@ impl LifetimeState {
             preset: text.preset.clone(),
             practice: text.practice,
             autoplay: text.autoplay,
+            lane_option: text.lane_option,
         }
     }
 
@@ -187,6 +192,7 @@ impl LifetimeState {
             preset: self.preset.clone(),
             practice: self.practice,
             autoplay: self.autoplay,
+            lane_option: self.lane_option,
         }
     }
 

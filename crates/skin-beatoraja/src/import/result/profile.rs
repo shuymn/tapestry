@@ -392,9 +392,13 @@ pub(crate) fn image_index(id: i32) -> Option<Class<&'static str>> {
     Some(match id {
         370 => Bridge(CLEAR_TYPE),
         371 => Bridge("if best.known then best.clear else -1"),
-        // No lane option or shuffle: the source answers 0
-        // (`IntegerPropertyFactory.java:1136-1143`, `:1436-1482`).
-        42 | 450..=457 => Bridge("0"),
+        // The lane option the play was arranged by, as its play skin reads
+        // it (`IntegerPropertyFactory.java:1136-1143`).
+        42 => Bridge("lane_option"),
+        // Provisional (until a lane mapping readout): each lane's source
+        // key under the option reads 0, the source's answer without a
+        // shuffle (`:1436-1482`).
+        450..=457 => Bridge("0"),
         _ => return None,
     })
 }

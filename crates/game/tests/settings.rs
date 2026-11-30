@@ -9,10 +9,10 @@ use game::sound_sets::SetRole;
 use game::{
     Adjust, BgaExpand, BgaMode, BgaSession, BgaSettings, Chain, Channel, ControlSettings,
     ControllerDevice, CoverSettings, DataRoot, DeviceSettings, FailureAction, HiSpeedReference,
-    HiSpeedSettings, KeyConfig, KeyError, LaneKey, Language, LibrarySettings, LocalRecords,
-    PlayerSettings, PlayerSettingsError, RecordSink, Role, ScoreTarget, ScratchConfig, Settings,
-    SettingsError, SkinChoice, SkinChoices, SoundSettings, SpeedMode, Tuning, Volume,
-    load_settings, save_settings, write_atomic,
+    HiSpeedSettings, KeyConfig, KeyError, LaneKey, LaneOptionSetting, Language, LibrarySettings,
+    LocalRecords, PlayerSettings, PlayerSettingsError, RecordSink, Role, ScoreTarget,
+    ScratchConfig, Settings, SettingsError, SkinChoice, SkinChoices, SoundSettings, SpeedMode,
+    Tuning, Volume, load_settings, save_settings, write_atomic,
 };
 use input::DeviceKind;
 use input::hid::AxisCap;
@@ -107,6 +107,7 @@ fn changed() -> Settings {
             on_failure: FailureAction::PlayToEnd,
             language: Language::Ja,
             target: ScoreTarget::AaaMinus,
+            lane_option: LaneOptionSetting::SRandom,
             hispeed: HiSpeedSettings {
                 mode: SpeedMode::Classic,
                 reference: HiSpeedReference::Maximum,
@@ -442,7 +443,7 @@ fn device_and_player_settings_round_trip() {
     fs::write(
         root.player_settings(),
         "preset = \"wide\"\ndisplayed_gauge = 1\non_failure = \"play-to-end\"\n\
-         target = \"aaa-\"\n\
+         target = \"aaa-\"\nlane_option = \"s-random\"\n\
          [hispeed]\nmode = \"classic\"\nreference = \"max\"\nclassic_hispeed_x100 = 235\n\
          classic_step_x100 = 10\nfloating_step_x100 = 25\ngreen_target = 280\n\
          [covers]\nsudden = 120\nsudden_on = true\nlift = 80\nlift_on = true\n\
@@ -1896,6 +1897,76 @@ fn on_failure_reads_closes_by_default_and_round_trips() {
     let table = text.lines().position(|l| l.starts_with('['));
     assert!(line.is_some() && line < table, "{text}");
     assert_eq!(Settings::load(&root).unwrap().player, s.player);
+}
+
+/// `lane_option` in `player.toml` (design.md "Lane Options", choosing it):
+/// each option reads as itself, a missing key gives `off`, any other value
+/// refuses the file naming it, and the value is written before the tables
+/// and reads back.
+#[test]
+fn lane_option_reads_off_by_default_and_round_trips() {
+    let (_dir, root) = temp_root();
+    fs::create_dir_all(root.path()).unwrap();
+    for (text, read) in [
+        ("lane_option = \"off\"\n", LaneOptionSetting::Off),
+        ("lane_option = \"mirror\"\n", LaneOptionSetting::Mirror),
+        ("lane_option = \"random\"\n", LaneOptionSetting::Random),
+        ("lane_option = \"r-random\"\n", LaneOptionSetting::RRandom),
+        ("lane_option = \"s-random\"\n", LaneOptionSetting::SRandom),
+        ("preset = \"wide\"\n", LaneOptionSetting::Off),
+    ] {
+        fs::write(root.player_settings(), text).unwrap();
+        assert_eq!(
+            Settings::load(&root).unwrap().player.lane_option,
+            read,
+            "{text}"
+        );
+    }
+    for bad in ["RANDOM", "h-random", "", "1"] {
+        fs::write(
+            root.player_settings(),
+            format!("preset = \"wide\"\nlane_option = \"{bad}\"\n"),
+        )
+        .unwrap();
+        let e = Settings::load(&root).unwrap_err();
+        let SettingsError::Parse(parse) = &e else {
+            panic!("{e:?}");
+        };
+        let message = parse.to_string();
+        assert!(
+            message.contains("line 2") && message.contains("lane_option"),
+            "{message}"
+        );
+        assert!(message.contains("s-random"), "{message}");
+    }
+    fs::remove_file(root.player_settings()).unwrap();
+    let mut s = Settings::load(&root).unwrap();
+    s.player.lane_option = LaneOptionSetting::RRandom;
+    s.save(&root).unwrap();
+    let text = fs::read_to_string(root.player_settings()).unwrap();
+    let line = text.lines().position(|l| l == "lane_option = \"r-random\"");
+    let table = text.lines().position(|l| l.starts_with('['));
+    assert!(line.is_some() && line < table, "{text}");
+    assert_eq!(Settings::load(&root).unwrap().player, s.player);
+}
+
+/// A skin numbers the lane options in the panel's order, and each is found
+/// again from the transform it records; another transform is none of them.
+#[test]
+fn lane_options_number_in_the_panel_order_and_come_back_from_their_transform() {
+    for (n, s) in LaneOptionSetting::ALL.into_iter().enumerate() {
+        assert_eq!(usize::from(s.index()), n, "{s:?}");
+        assert_eq!(
+            LaneOptionSetting::of(s.option().transform_id()),
+            Some(s),
+            "{s:?}"
+        );
+    }
+    let later = chart_transform::TransformId {
+        id: "random",
+        version: 2,
+    };
+    assert_eq!(LaneOptionSetting::of(later), None);
 }
 
 /// The session's BGA answer (design.md "Differences from the source", BGA

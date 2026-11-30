@@ -691,6 +691,7 @@ fn the_loading_frames_leave_out_the_best_and_the_target() {
         covers: play_support::readouts_for(play_support::VIEW).covers,
         gauge: None,
         play_level: None,
+        lane_option: 0,
     };
     skin.build_loading(&mut loading, &frame, atlas.uvs(), &mut batch)
         .unwrap();

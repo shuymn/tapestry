@@ -349,6 +349,7 @@ pub fn record(
                             length: None,
                             autoplay: false,
                             turntable: 0,
+                            lane_option: 0,
                         };
                         batch.clear();
                         skin.build_loading(&mut loading, &frame, &uvs, &mut batch)
@@ -444,6 +445,7 @@ pub fn record(
                         play_level,
                         score: play_score(tempo.main),
                         bga_shown: true,
+                        lane_option: 0,
                     };
                     let mut play = skin
                         .prepare(&chart, &ctx)

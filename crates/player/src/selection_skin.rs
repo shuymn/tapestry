@@ -218,7 +218,8 @@ pub const fn bga_view(bga: game::BgaSession) -> skin_model::SelectionBga {
 /// none before any), the chosen `preset`'s gauge shown for the settings'
 /// `gauge` as an attempt resolves it and its press assignment, the
 /// failure handling `on_failure`, the list's `order`, and the three
-/// volumes and the display offset `tuning` holds now.
+/// volumes and the display offset `tuning` holds now. The BGA setting and
+/// the lane option are the caller's.
 pub fn settings_of(
     options: Option<game::PlayOptions>,
     preset: Option<&rules::RulePreset>,
@@ -263,6 +264,7 @@ pub fn settings_of(
         play_to_end: on_failure == game::FailureAction::PlayToEnd,
         assignment: preset.map(|p| p.assignment),
         bga: Default::default(),
+        lane_option: 0,
     };
     Some(live_settings(&s, tuning))
 }

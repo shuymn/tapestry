@@ -193,6 +193,7 @@ fn chart_image_frames_do_not_allocate() {
             covers,
             gauge: None,
             play_level: None,
+            lane_option: 0,
         };
         skin.build_loading(loading, &frame, &uvs, batch).unwrap();
     };

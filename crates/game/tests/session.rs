@@ -80,6 +80,7 @@ impl ChartIngest for Built {
             profile: bms_model::ChartProfile::of(&self.0, &[]),
             chart: self.0.clone(),
             warnings: Vec::new(),
+            seeded: false,
         })
     }
 }
@@ -1759,6 +1760,7 @@ impl ChartIngest for Capped {
             profile: bms_model::ChartProfile::of(&self.chart, &[]),
             chart: self.chart.clone(),
             warnings: Vec::new(),
+            seeded: false,
         })
     }
 }

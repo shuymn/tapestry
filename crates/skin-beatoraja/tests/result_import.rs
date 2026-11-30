@@ -1916,3 +1916,37 @@ fn a_result_concatenation_keeps_its_outcome() {
         );
     }
 }
+
+/// Image index 42 shows the lane option the play was arranged by, as its
+/// play skin read it (design.md "Lane Options"), under every status: the
+/// result's chart facts carry it.
+#[test]
+fn result_42_shows_the_play_s_lane_option() {
+    // With the essential EX number and status element.
+    let d = folder(&format!(
+        r#""imageset": [{{"id": "opt", "ref": 42, "images": ["b0", "b1", "b5", "lamp", "lab"]}}],
+           "value": [{}],
+           "destination": [{}, {}, {{"id": "opt", "dst": [{{"x": 0, "y": 600, "w": 8, "h": 8}}]}}]"#,
+        value("ex", r#""ref": 71"#),
+        dst("ex", ""),
+        dst("dot", r#""op": [90],"#),
+    ));
+    let i = import_result(d.path()).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut r = Res::new(i.skin);
+    let images = [B0, B1, common::selection::B5, LAMP, LAB];
+    for (lane_option, image) in [3, 0, 4, 1, 2].map(|k| (k, images[usize::from(k)])) {
+        for mut v in [
+            ready(1_000, true, best(ResultNumber::Shown(1))),
+            unavailable(),
+        ] {
+            v.chart.lane_option = lane_option;
+            r.view(&v);
+            assert_eq!(
+                r.at(0, top(600.0, 8.0)),
+                [image],
+                "{lane_option} {:?}",
+                v.status
+            );
+        }
+    }
+}
