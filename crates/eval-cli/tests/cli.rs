@@ -615,7 +615,8 @@ fn output_is_deterministic() {
 }
 
 /// Each exported gauge states its lamp rank, in the built-in's gauge order
-/// (NORMAL first, ranked 2), and the file loads as the built-in.
+/// (easiest first, so each at its rank), and the file loads as the
+/// built-in.
 #[test]
 fn export_writes_lamp_ranks() {
     let dir = folder();
@@ -633,7 +634,7 @@ fn export_writes_lamp_ranks() {
     assert_eq!(
         lamps,
         [
-            "lamp = 2", "lamp = 0", "lamp = 1", "lamp = 3", "lamp = 4", "lamp = 5"
+            "lamp = 0", "lamp = 1", "lamp = 2", "lamp = 3", "lamp = 4", "lamp = 5"
         ],
         "{text}"
     );

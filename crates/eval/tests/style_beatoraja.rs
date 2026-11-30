@@ -15,8 +15,8 @@
 //! follows the source.
 //!
 //! Window values are at `#RANK 3` (100 %) unless a test says otherwise.
-//! Gauges are in 1/100000 %, in the preset's order: NORMAL, ASSIST EASY,
-//! EASY, HARD, EX HARD, HAZARD.
+//! Gauges are in 1/100000 %, in the preset's order: ASSIST EASY, EASY,
+//! NORMAL, HARD, EX HARD, HAZARD.
 
 mod common;
 
@@ -40,9 +40,9 @@ const PCT: i64 = 100_000;
 /// convention, not the source's.
 const MISSED: i64 = 280 * MS;
 
-const NORMAL: usize = 0;
-const ASSIST_EASY: usize = 1;
-const EASY: usize = 2;
+const ASSIST_EASY: usize = 0;
+const EASY: usize = 1;
+const NORMAL: usize = 2;
 const HARD: usize = 3;
 const EX_HARD: usize = 4;
 const HAZARD: usize = 5;
@@ -592,7 +592,7 @@ fn three_taps() -> Chart {
 
 /// Every gauge's value, in the preset's order.
 fn all_gauges(e: &Evaluation) -> [i64; 6] {
-    [NORMAL, ASSIST_EASY, EASY, HARD, EX_HARD, HAZARD].map(|g| gauge(e, g))
+    [ASSIST_EASY, EASY, NORMAL, HARD, EX_HARD, HAZARD].map(|g| gauge(e, g))
 }
 
 /// Source: play/GaugeProperty.java:89 (NORMAL: start 20, border 80; PG and
@@ -626,10 +626,10 @@ fn a_bad_after_two_perfects_on_every_gauge() {
     let e = play(&three_taps(), taps_at(&[T, T + 1_000 * MS, T + 2_200 * MS]));
     assert_eq!(
         all_gauges(&e),
-        [77 * PCT, 7_850_000, 7_850_000, 95 * PCT, 92 * PCT, 0]
+        [7_850_000, 7_850_000, 77 * PCT, 95 * PCT, 92 * PCT, 0]
     );
     let cleared: Vec<bool> = e.gauges.iter().map(|g| g.cleared).collect();
-    assert_eq!(cleared, [false, true, false, true, true, false]);
+    assert_eq!(cleared, [true, false, false, true, true, false]);
     assert_eq!(e.gauges[HAZARD].failed_at, Some(TimeUs(T + 2_200 * MS)));
 }
 
@@ -640,7 +640,7 @@ fn a_poor_after_two_perfects_on_every_gauge() {
     let e = play(&three_taps(), taps_at(&[T, T + 1_000 * MS]));
     assert_eq!(
         all_gauges(&e),
-        [74 * PCT, 77 * PCT, 7_550_000, 90 * PCT, 84 * PCT, 0]
+        [77 * PCT, 7_550_000, 74 * PCT, 90 * PCT, 84 * PCT, 0]
     );
 }
 
@@ -735,7 +735,7 @@ fn empty_poor_damage_on_every_gauge() {
     let first: Vec<i64> = e.gauges.iter().map(|g| g.history[0].value.0).collect();
     assert_eq!(
         first,
-        [18 * PCT, 1_950_000, 19 * PCT, 95 * PCT, 92 * PCT, 90 * PCT]
+        [1_950_000, 19 * PCT, 18 * PCT, 95 * PCT, 92 * PCT, 90 * PCT]
     );
 }
 

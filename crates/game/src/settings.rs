@@ -132,6 +132,20 @@ pub enum SettingsError {
         /// The file's `version`, if it has one.
         found: Option<i64>,
     },
+    /// `player.toml` is not of [`PLAYER_SETTINGS_VERSION`]: `found` is its
+    /// `version`, `None` when it has none. Nothing is converted.
+    #[error(
+        "player.toml has version {}; this tapestry reads only version {PLAYER_SETTINGS_VERSION}, \
+         where displayed_gauge counts the built-in presets' gauges easiest first (ASSIST EASY 0, \
+         EASY 1, NORMAL 2, HARD 3, EX HARD 4, HAZARD 5). Check displayed_gauge and add \
+         `version = {PLAYER_SETTINGS_VERSION}`, or move player.toml aside; tapestry then starts \
+         from defaults.",
+        found.map_or_else(|| "none".to_owned(), |v| v.to_string())
+    )]
+    PlayerVersion {
+        /// The file's `version`, if it has one.
+        found: Option<i64>,
+    },
 }
 
 impl From<io::Error> for SettingsError {
@@ -966,15 +980,25 @@ impl DeviceSettings {
     }
 }
 
+/// The `version` a `player.toml` carries; [`load_settings`] refuses any
+/// other, and a file without one. Version 2 counts `displayed_gauge` in
+/// the built-in presets' order, easiest first (design.md "Standard
+/// Presets").
+pub const PLAYER_SETTINGS_VERSION: u32 = 2;
+
 /// `player.toml`: what belongs to the person playing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PlayerSettings {
+    /// The file's layout, [`PLAYER_SETTINGS_VERSION`].
+    pub version: u32,
     /// The preset plays use, by name: a built-in's, or a user preset's in
     /// `presets/` (design.md "Standard Presets", "User Presets");
     /// `beatoraja-style` by default.
     pub preset: String,
-    /// The gauge shown, by its index in the preset.
+    /// The gauge shown, by its index in the preset; 2 by default, NORMAL
+    /// in the -style presets, whose gauges go easiest first (design.md
+    /// "Standard Presets").
     pub displayed_gauge: usize,
     /// What the shown survival gauge's failure does: `"close"` (the
     /// play enters Closing, then shows its result) or `"play-to-end"`
@@ -1021,8 +1045,9 @@ pub struct PlayerSettings {
 impl Default for PlayerSettings {
     fn default() -> Self {
         Self {
+            version: PLAYER_SETTINGS_VERSION,
             preset: "beatoraja-style".to_owned(),
-            displayed_gauge: 0,
+            displayed_gauge: 2,
             on_failure: FailureAction::Close,
             language: Language::Ja,
             target: ScoreTarget::Max,
@@ -1441,32 +1466,43 @@ pub trait SettingsFile: DeserializeOwned + Default {
     fn refuse(table: &toml::Table) -> Result<(), SettingsError>;
 }
 
+/// The file's `version` when it is not `expected`: `Some(None)` without
+/// one, `Some(Some(v))` for another integer; `None` when it is `expected`,
+/// or not an integer, which the typed parse refuses.
+fn other_version(table: &toml::Table, expected: u32) -> Option<Option<i64>> {
+    let found = match table.get("version") {
+        None => None,
+        Some(toml::Value::Integer(v)) => Some(*v),
+        Some(_) => return None,
+    };
+    (found != Some(i64::from(expected))).then_some(found)
+}
+
 impl SettingsFile for DeviceSettings {
     /// Refuses a file without `version = 3` ([`DEVICE_SETTINGS_VERSION`]):
     /// [`SettingsError::DeviceVersion`]. A `version` that is not an integer
     /// is left to the typed parse.
     fn refuse(table: &toml::Table) -> Result<(), SettingsError> {
-        let found = match table.get("version") {
-            None => None,
-            Some(toml::Value::Integer(v)) => Some(*v),
-            Some(_) => return Ok(()),
-        };
-        if found == Some(i64::from(DEVICE_SETTINGS_VERSION)) {
-            Ok(())
-        } else {
-            Err(SettingsError::DeviceVersion { found })
+        match other_version(table, DEVICE_SETTINGS_VERSION) {
+            Some(found) => Err(SettingsError::DeviceVersion { found }),
+            None => Ok(()),
         }
     }
 }
 
 impl SettingsFile for PlayerSettings {
-    /// Refuses a `visible_time_ms`
+    /// Refuses a file without `version = 2` ([`PLAYER_SETTINGS_VERSION`]):
+    /// [`SettingsError::PlayerVersion`] (a `version` that is not an
+    /// integer is left to the typed parse); then a `visible_time_ms`
     /// ([`PlayerSettingsError::VisibleTimeRemoved`]), an unknown key in
     /// `[sounds]` ([`PlayerSettingsError::SoundKey`]), and an unknown key
     /// in `[skins]` or a `[skins.<kind>]` table by its table and key
     /// ([`PlayerSettingsError::SkinKey`]). A value of another type is left
     /// to the typed parse.
     fn refuse(table: &toml::Table) -> Result<(), SettingsError> {
+        if let Some(found) = other_version(table, PLAYER_SETTINGS_VERSION) {
+            return Err(SettingsError::PlayerVersion { found });
+        }
         if table.contains_key("visible_time_ms") {
             return Err(SettingsError::InvalidPlayer(
                 PlayerSettingsError::VisibleTimeRemoved,

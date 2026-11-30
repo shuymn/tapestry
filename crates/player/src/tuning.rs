@@ -1525,7 +1525,7 @@ mod tests {
         let root = game::DataRoot::new(dir.path().to_owned());
         std::fs::write(
             root.player_settings(),
-            "[skins.play]\nroot = 'D:\\skins\\Mine'\nentry = 'play/play7.luaskin'\n\
+            "version = 2\n[skins.play]\nroot = 'D:\\skins\\Mine'\nentry = 'play/play7.luaskin'\n\
              options = { \"Lane cover\" = \"On\" }\n\
              [skins.result]\nroot = 'D:/skins/R'\nentry = 'result.json'\n\
              files = { \"Background\" = \"b.png\" }\n",

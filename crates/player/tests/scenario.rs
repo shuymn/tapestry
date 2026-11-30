@@ -1117,7 +1117,7 @@ fn a_closing_frames_sidecar_says_closing() {
     fs::create_dir_all(fx.data()).unwrap();
     fs::write(
         fx.data().join("player.toml"),
-        "displayed_gauge = 5\non_failure = \"close\"\n",
+        "version = 2\ndisplayed_gauge = 5\non_failure = \"close\"\n",
     )
     .unwrap();
     let (out, stdout, stderr) = fx.run(&scenario(&[
@@ -1277,7 +1277,7 @@ fn a_captured_play_frame_of_a_skin_has_its_display_list() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 's.json'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 's.json'\n",
             skin.display()
         ),
     )
@@ -1371,7 +1371,7 @@ fn install_bga_skin_with(fx: &Fixture, settings: &str) {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "{settings}[skins.play]\nroot = '{}'\nentry = 's.json'\n",
+            "version = 2\n{settings}[skins.play]\nroot = '{}'\nentry = 's.json'\n",
             skin.display()
         ),
     )
@@ -1518,7 +1518,7 @@ fn install_slow_loading_skin(fx: &Fixture) {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 's.json'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 's.json'\n",
             skin.display()
         ),
     )
@@ -1868,7 +1868,7 @@ fn no_skin_is_imported_after_startup_through_practice() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
             skin.display()
         ),
     )
@@ -1939,7 +1939,7 @@ fn a_refused_specialization_returns_to_the_practice_page() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
             skin.display()
         ),
     )
@@ -2013,7 +2013,7 @@ fn the_quit_key_during_a_practice_specialization_returns_to_the_page() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
             skin.display()
         ),
     )
@@ -2319,7 +2319,7 @@ fn a_generated_no_press_play_misses_into_closing() {
     fs::create_dir_all(fx.data()).unwrap();
     fs::write(
         fx.data().join("player.toml"),
-        "displayed_gauge = 5\non_failure = \"close\"\n",
+        "version = 2\ndisplayed_gauge = 5\non_failure = \"close\"\n",
     )
     .unwrap();
     let (out, stdout, stderr) = fx.run(&scenario(&[
@@ -2438,7 +2438,7 @@ fn a_shown_survival_failure_closes_or_plays_to_the_end() {
         fs::create_dir_all(fx.data()).unwrap();
         fs::write(
             fx.data().join("player.toml"),
-            format!("displayed_gauge = 5\non_failure = \"{on_failure}\"\n"),
+            format!("version = 2\ndisplayed_gauge = 5\non_failure = \"{on_failure}\"\n"),
         )
         .unwrap();
         let (out, stdout, stderr) = fx.run(&scenario(&[
@@ -2553,7 +2553,7 @@ fn a_missed_note_draws_the_finish_window() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
             skin.display()
         ),
     )
@@ -2649,7 +2649,7 @@ fn a_play_skin_reads_the_attempts_autoplay() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
             skin.display()
         ),
     )
@@ -2842,7 +2842,7 @@ fn a_play_skin_reads_the_recent_timing() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
             skin.display()
         ),
     )
@@ -3042,7 +3042,7 @@ fn the_result_layout_takes_the_compared_best() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.result]\nroot = '{}'\nentry = 'result.luaskin'\n",
+            "version = 2\n[skins.result]\nroot = '{}'\nentry = 'result.luaskin'\n",
             skin.display()
         ),
     )
@@ -3185,7 +3185,7 @@ fn result_skin_with(fx: &Fixture, reads: Reads, header: &str) {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.result]\nroot = '{}'\nentry = 'result.luaskin'\n",
+            "version = 2\n[skins.result]\nroot = '{}'\nentry = 'result.luaskin'\n",
             skin.display()
         ),
     )
@@ -4173,7 +4173,7 @@ fn a_saved_play_s_measure_carries_its_decision_screen() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.decision]\nroot = '{}'\nentry = 's.luaskin'\n",
+            "version = 2\n[skins.decision]\nroot = '{}'\nentry = 's.luaskin'\n",
             skin.display()
         ),
     )
@@ -4269,7 +4269,7 @@ fn a_decision_capture_agrees_with_its_screen_s_record() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.decision]\nroot = '{}'\nentry = 's.luaskin'\n",
+            "version = 2\n[skins.decision]\nroot = '{}'\nentry = 's.luaskin'\n",
             skin.display()
         ),
     )
@@ -4388,7 +4388,7 @@ fn install_notes_result(fx: &Fixture) {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.result]\nroot = '{}'\nentry = 'result.luaskin'\n",
+            "version = 2\n[skins.result]\nroot = '{}'\nentry = 'result.luaskin'\n",
             skin.display()
         ),
     )
@@ -4577,7 +4577,7 @@ fn a_scenario_lists_the_selection_runtimes_notes_once() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.selection]\nroot = '{}'\nentry = 's.luaskin'\n",
+            "version = 2\n[skins.selection]\nroot = '{}'\nentry = 's.luaskin'\n",
             skin.display()
         ),
     )
@@ -4650,7 +4650,7 @@ fn a_scenario_records_each_change_with_its_first_frame() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.decision]\nroot = '{}'\nentry = 's.luaskin'\n",
+            "version = 2\n[skins.decision]\nroot = '{}'\nentry = 's.luaskin'\n",
             skin.display()
         ),
     )
@@ -5073,7 +5073,7 @@ fn install_video_skin(fx: &Fixture) {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 's.json'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 's.json'\n",
             skin.display()
         ),
     )
@@ -6141,7 +6141,7 @@ fn render_app_zero_with_video_bga() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 's.json'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 's.json'\n",
             skin.display()
         ),
     )

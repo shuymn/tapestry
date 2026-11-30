@@ -2007,6 +2007,9 @@ fn app_reading(
     let root = DataRoot::new(dir.to_owned());
     let mut settings = Settings::load(&root).unwrap();
     settings.player.preset = preset.to_owned();
+    // The first gauge shown: these presets' tests name their gauges by
+    // that place, whatever the default index.
+    settings.player.displayed_gauge = 0;
     let config = SessionConfig {
         lead_in: TimeUs(1_000 * MS),
         step: TimeUs(MS),

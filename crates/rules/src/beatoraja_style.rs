@@ -184,13 +184,13 @@ fn hard_bands() -> Vec<LowDamage> {
 /// The beatoraja-style preset, the default play preset.
 #[must_use]
 pub fn beatoraja_style() -> RulePreset {
-    // NORMAL comes first: the displayed gauge defaults to index 0. Lamp
-    // ranks, easiest first: ASSIST EASY, EASY, NORMAL, HARD, EX HARD,
-    // HAZARD (design.md "Standard Presets").
+    // Easiest first, each at the index of its lamp rank: ASSIST EASY,
+    // EASY, NORMAL, HARD, EX HARD, HAZARD; the displayed gauge defaults to
+    // NORMAL, index 2 (design.md "Standard Presets").
     let gauges = vec![
-        end_gauge("normal", 2, 80, BEST_GOOD, [300, 600, 200]),
         end_gauge("assist_easy", 0, 60, BEST_GOOD, [150, 300, 50]),
         end_gauge("easy", 1, 80, BEST_GOOD, [150, 450, 100]),
+        end_gauge("normal", 2, 80, BEST_GOOD, [300, 600, 200]),
         survival_gauge(
             "hard",
             3,
@@ -218,7 +218,7 @@ pub fn beatoraja_style() -> RulePreset {
     ];
     RulePreset {
         id: "beatoraja-style".to_owned(),
-        version: 1,
+        version: 2,
         implementation: Implementation::Standard { version: 4 },
         tables: PerLaneClass {
             keys: LaneTable {

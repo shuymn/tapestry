@@ -900,7 +900,8 @@ fn unknown_preset_name_is_refused() {
         );
     }
     // `player.toml` refuses a value that cannot be a name as it is read.
-    fs::write(root.player_settings(), "preset = \"custom.toml\"\n").unwrap();
+    let text = "version = 2\npreset = \"custom.toml\"\n";
+    fs::write(root.player_settings(), text).unwrap();
     let e = Settings::load(&root).unwrap_err();
     assert_eq!(
         e,
@@ -908,10 +909,7 @@ fn unknown_preset_name_is_refused() {
             "custom.toml".to_owned()
         )))
     );
-    assert_eq!(
-        fs::read_to_string(root.player_settings()).unwrap(),
-        "preset = \"custom.toml\"\n"
-    );
+    assert_eq!(fs::read_to_string(root.player_settings()).unwrap(), text);
     assert_eq!(presets_folder(&root), before);
     assert!(!root.records().exists());
 }
@@ -920,7 +918,7 @@ fn unknown_preset_name_is_refused() {
 fn missing_preset_key_takes_the_new_default() {
     let (_dir, root) = temp_root();
     fs::create_dir_all(root.path()).unwrap();
-    fs::write(root.player_settings(), "displayed_gauge = 0\n").unwrap();
+    fs::write(root.player_settings(), "version = 2\ndisplayed_gauge = 0\n").unwrap();
     let report = play_17_ms_late(&root);
     assert_eq!(
         played_under(&report),

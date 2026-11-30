@@ -179,7 +179,7 @@ fn io_failures_keep_the_system_message_as_the_source() {
 fn parse_errors_have_the_toml_error_as_source() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("player.toml");
-    std::fs::write(&path, "volume = 3\n").unwrap();
+    std::fs::write(&path, "version = 2\nvolume = 3\n").unwrap();
     let e = load_settings::<PlayerSettings>(&path).unwrap_err();
     let SettingsError::Parse(toml) = &e else {
         panic!("{e:?}");

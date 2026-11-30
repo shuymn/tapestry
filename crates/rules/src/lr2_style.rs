@@ -206,13 +206,13 @@ const fn table() -> LaneTable {
 /// The LR2-style preset.
 #[must_use]
 pub fn lr2_style() -> RulePreset {
-    // NORMAL comes first: the displayed gauge defaults to index 0. Lamp
-    // ranks, easiest first: ASSIST EASY, EASY, NORMAL, HARD, EX HARD,
-    // HAZARD (design.md "Standard Presets").
+    // Easiest first, each at the index of its lamp rank: ASSIST EASY,
+    // EASY, NORMAL, HARD, EX HARD, HAZARD; the displayed gauge defaults to
+    // NORMAL, index 2 (design.md "Standard Presets").
     let gauges = vec![
-        end_gauge("normal", 2, 80, [(10, 10), (5, 10)], [400, 600, 200]),
         end_gauge("assist_easy", 0, 60, [(12, 10), (6, 10)], [320, 480, 160]),
         end_gauge("easy", 1, 80, [(12, 10), (6, 10)], [320, 480, 160]),
+        end_gauge("normal", 2, 80, [(10, 10), (5, 10)], [400, 600, 200]),
         survival_gauge(
             "hard",
             3,
@@ -244,7 +244,7 @@ pub fn lr2_style() -> RulePreset {
     ];
     RulePreset {
         id: "lr2-style".to_owned(),
-        version: 2,
+        version: 3,
         implementation: Implementation::Standard { version: 4 },
         tables: PerLaneClass::both(table()),
         miss: MissRule::PoorAfterLateBadOrOvertaken,
