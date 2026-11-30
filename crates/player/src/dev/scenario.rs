@@ -788,10 +788,10 @@ pub struct PadItem {
     /// until its own changes are fed: only these count as fed
     /// ([`Pad::fed`]).
     pub now: bool,
-    /// Whether the play loop left selection since it was queued, still
-    /// waiting for its chart or loading state: back on selection with
-    /// neither come, it is dropped (the input thread).
-    pub away: bool,
+    /// The selection entry it was queued in ([`Pad::selection`]): still
+    /// waiting for its chart or loading state once selection has been
+    /// entered again, it is dropped (the input thread).
+    pub entry: u64,
 }
 
 /// The scripted controller's device in the input thread's device set.
@@ -811,6 +811,8 @@ pub struct Pad {
     fed: std::sync::atomic::AtomicU64,
     /// The input thread's wake and the clock, once set.
     waker: std::sync::OnceLock<(input::Waker, QpcClock)>,
+    /// The entries into selection so far.
+    entries: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Debug, Default)]
@@ -913,6 +915,20 @@ impl Pad {
         self.fed.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Selection was entered (the game thread): the presses still waiting
+    /// for a chart or a loading state go (design.md "Shortening
+    /// Launch-Based Checks", controller steps).
+    pub fn entered_selection(&self) {
+        self.entries
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.wake();
+    }
+
+    /// The entries into selection so far.
+    pub fn selection(&self) -> u64 {
+        self.entries.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// `n` more changes fed (the input thread).
     pub fn feed(&self, n: u64) {
         self.fed.fetch_add(n, std::sync::atomic::Ordering::AcqRel);
@@ -935,6 +951,7 @@ impl Pad {
     /// No controller configured, or a role it does not bind.
     pub fn send(&self, step: &PadStep) -> Result<Option<u64>, String> {
         let now = self.now();
+        let entry = self.selection();
         let mut q = self.lock();
         let Some(binding) = q.binding.clone() else {
             return Err("device.toml configures no controller for the pad".to_owned());
@@ -964,7 +981,7 @@ impl Pad {
                         control,
                         value,
                         now: on_now,
-                        away: false,
+                        entry,
                     });
                 }
                 // Only a `now` step waits, and only for its own changes:
@@ -1001,7 +1018,7 @@ impl Pad {
                 control,
                 value,
                 now: false,
-                away: false,
+                entry: 0,
             }));
     }
 
@@ -3488,16 +3505,12 @@ fn values_json(drawn: &Drawn<'_>) -> String {
     )
 }
 
-/// A selection frame's `values`: the settings its skin reads, the gauge
-/// as `settings.gauge` numbers it (its look's place, ASSIST EASY 0 to
-/// HAZARD 5; -1 without a preset).
+/// A selection frame's `values`: the settings the select screen gave its
+/// skin, the gauge by its look (the number a skin reads for it is the
+/// skin's own projection, which its drawing shows).
 fn selection_values_json(s: &crate::measure::SelectionValues) -> String {
-    let index = s
-        .gauge
-        .and_then(|g| skin_model::GaugeLook::ALL.iter().position(|&l| l == g))
-        .map_or(-1, |i| i64::try_from(i).unwrap_or(-1));
     format!(
-        "{{\"state\":\"selection\",\"settings\":{{\"gauge\":{{\"kind\":{},\"index\":{index}}},\
+        "{{\"state\":\"selection\",\"settings\":{{\"gauge\":{{\"kind\":{}}},\
          \"gauge_shift\":{},\"lane_option\":{}}}}}",
         s.gauge
             .map_or_else(|| "null".to_owned(), |l| json_string(&format!("{l:?}"))),

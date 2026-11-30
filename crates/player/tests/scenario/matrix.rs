@@ -74,6 +74,101 @@ fn decision_skin(fx: &Fixture) -> String {
     )
 }
 
+/// The colours of the selection skin's image 40 frames, frame 0 first.
+const GAUGE_COLOURS: [[u8; 3]; 6] = [
+    [255, 0, 0],
+    [0, 255, 0],
+    [0, 0, 255],
+    [255, 255, 0],
+    [255, 0, 255],
+    [0, 255, 255],
+];
+
+/// A selection skin with the song list's essentials (its slots and text,
+/// in a self-made bitmap font) and one image of six frames, chosen by
+/// image index 40 (`settings.gauge`), each frame a colour of
+/// [`GAUGE_COLOURS`], drawn as a 200-pixel square centred at (500, 540)
+/// of its 1920×1080 canvas, as the `[skins.selection]` lines of
+/// `player.toml`.
+fn gauge_selection_skin(fx: &Fixture) -> String {
+    let skin = fx.base.join("selection-skin");
+    fs::create_dir_all(&skin).unwrap();
+    write_png(&skin.join("s.png"), 64, 16);
+    write_png(&skin.join("f.png"), 16, 16);
+    let file = fs::File::create(skin.join("g.png")).unwrap();
+    let mut e = png::Encoder::new(std::io::BufWriter::new(file), 48, 8);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    let texels: Vec<u8> = (0..8)
+        .flat_map(|_| {
+            (0..48).flat_map(|x| {
+                let [r, g, b] = GAUGE_COLOURS[x / 8];
+                [r, g, b, 255]
+            })
+        })
+        .collect();
+    e.write_header().unwrap().write_image_data(&texels).unwrap();
+    let glyph = |id: u32| {
+        format!(
+            "char id={id} x=0 y=0 width=16 height=16 xoffset=0 yoffset=0 xadvance=16 page=0 chnl=15\n"
+        )
+    };
+    fs::write(
+        skin.join("f.fnt"),
+        format!(
+            "info face=\"t\" size=16 padding=0,0,0,0\n\
+             common lineHeight=16 base=16 scaleW=16 scaleH=16 pages=1\n\
+             page id=0 file=\"f.png\"\nchars count=2\n{}{}",
+            glyph(97),
+            glyph(98)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        skin.join("s.luaskin"),
+        "local skin = { type = 5, name = \"t\", w = 1920, h = 1080 }
+if not skin_config then return skin end
+skin.source = { { id = \"s\", path = \"s.png\" }, { id = \"gs\", path = \"g.png\" } }
+skin.font = { { id = \"f\", path = \"f.fnt\" } }
+skin.image = {
+  { id = \"b\", src = \"s\", x = 0, y = 0, w = 8, h = 8 },
+  { id = \"gauge\", src = \"gs\", x = 0, y = 0, w = 48, h = 8, divx = 6, len = 6, ref = 40 },
+}
+skin.imageset = { { id = \"set\", images = { \"b\", \"b\", \"b\", \"b\", \"b\", \"b\" } } }
+skin.text = { { id = \"t\", font = \"f\", size = 30, ref = 10 } }
+local function slots()
+  local s = {}
+  for i = 0, 6 do
+    s[#s + 1] = { id = \"set\", dst = { { x = 1000, y = 900 - i * 100, w = 800, h = 80 } } }
+  end
+  return s
+end
+skin.songlist = { id = \"list\", center = 3, liston = slots(), listoff = slots(),
+  text = { { id = \"t\", dst = { { x = 10, y = 10, w = 700, h = 40 } } } } }
+skin.destination = {
+  { id = \"list\", dst = { { x = 0, y = 0, w = 0, h = 0 } } },
+  { id = \"gauge\", dst = { { x = 400, y = 440, w = 200, h = 200 } } },
+}
+return skin
+",
+    )
+    .unwrap();
+    format!(
+        "[skins.selection]\nroot = '{}'\nentry = 's.luaskin'\n",
+        skin.display()
+    )
+}
+
+/// The frame of the gauge skin's image 40 the capture `png` shows, by the
+/// colour at the square's centre: (333, 360) of the 1280×720 capture.
+fn drawn_gauge(png: &Path) -> Option<i64> {
+    let at = pixel(png, 333, 360);
+    GAUGE_COLOURS
+        .iter()
+        .position(|c| c.iter().zip(at).all(|(&w, g)| w.abs_diff(g) <= 40))
+        .map(|i| i64::try_from(i).unwrap())
+}
+
 /// The raw JSON value at `path` (keys joined by `.`) of the object `json`:
 /// an object's or a string's text with its delimiters, a number, `true`,
 /// `false` or `null`.
@@ -261,6 +356,7 @@ fn matrix_panel_gauge() {
     write_text_chart(&fx, "dense", &text);
     write_log(&fx.base.join("logs").join("none.tprl"), &[], 1);
     write_pad_device(&fx);
+    write_player(&fx, &gauge_selection_skin(&fx));
     let gauge_step = "pad = { presses = [[\"start\", 0, 500], [\"key3\", 200, 250]] }";
     let shots: Vec<String> = (0..=9)
         .map(|k| format!("capture = {{ select_at = 0, file = \"s{k}.png\" }}"))
@@ -289,20 +385,29 @@ fn matrix_panel_gauge() {
     steps.extend(play);
     steps.push("quit = {}");
     let stdout = run_ok(&fx, &steps);
+    assert!(
+        lines(&stdout, "skin: selection:")
+            .first()
+            .is_some_and(|l| l.starts_with("skin: selection: installed")),
+        "{stdout}"
+    );
+    // The gauge the select screen gives, and the frame of image 40 its
+    // skin drew for it, by the frame's colour.
     let shown = |k: usize| {
         let v = values(&fx, &format!("s{k}.json"));
         assert_eq!(val(&v, "state"), "selection", "s{k}: {v}");
+        let drawn = drawn_gauge(&fx.base.join("out").join(format!("s{k}.png")));
         (
             val(&v, "settings.gauge.kind"),
-            num(&v, "settings.gauge.index"),
+            drawn,
             num(&v, "settings.gauge_shift"),
         )
     };
     for k in (0..=6).chain([9]) {
         let (kind, index) = GAUGE_ORDER[k % GAUGE_ORDER.len()];
-        assert_eq!(shown(k), (kind.to_owned(), index, 0), "step {k}");
+        assert_eq!(shown(k), (kind.to_owned(), Some(index), 0), "step {k}");
     }
-    assert_eq!(shown(10), ("Hard".to_owned(), 3, 1));
+    assert_eq!(shown(10), ("Hard".to_owned(), Some(3), 1));
     let close = values(&fx, "close.json");
     let end = values(&fx, "end.json");
     for (v, policy) in [(&close, "close"), (&end, "play-to-end")] {
@@ -682,4 +787,30 @@ fn presses_whose_chart_never_came_are_dropped() {
     let v = values(&fx, "p.json");
     assert_eq!(val(&v, "state"), "play", "{v}");
     assert_eq!(val(&v, "cover.adjusting"), "false", "{v}");
+}
+
+/// Presses waiting for the chart of a practice choice are kept through
+/// the practice page, which is no entry into selection, and reach the
+/// round its Start plays: START held from 500 to 1 500 ms of the round's
+/// chart shows as an adjustment at 1 000 ms (design.md "Shortening
+/// Launch-Based Checks", controller steps; "Controller Play Loop", the
+/// practice page).
+#[test]
+fn presses_for_a_practice_choice_reach_its_round() {
+    let fx = practice_fixture();
+    let _keep = KeepOnFailure::of(&fx, "presses_for_a_practice_choice_reach_its_round");
+    write_pad_device(&fx);
+    run_ok(
+        &fx,
+        &[
+            "pad = { on = \"chart\", presses = [[\"start\", 500, 1500]] }",
+            "capture = { at = 1000, file = \"p.png\" }",
+            "practice = { path = \"library/a/a.bms\", from = 1, to = 2, speed = 100, \
+             lead_in_ms = 2500, gauge = 20, repeat = true, input = \"logs/k7.tprl\", rounds = 1 }",
+            "quit = {}",
+        ],
+    );
+    let v = values(&fx, "p.json");
+    assert_eq!(val(&v, "state"), "play", "{v}");
+    assert_eq!(val(&v, "cover.adjusting"), "true", "{v}");
 }

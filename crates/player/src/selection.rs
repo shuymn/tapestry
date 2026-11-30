@@ -5065,6 +5065,12 @@ impl AppRig for PlayerRig<'_> {
         // Another scene: held adjustment controls act no more until
         // pressed afresh.
         self.enter_scene();
+        // The controller's presses still waiting for a chart or a loading
+        // state go: their choice ended (dev-tools).
+        #[cfg(feature = "dev-tools")]
+        if let Some(sc) = &self.scenario {
+            sc.pad.entered_selection();
+        }
         // A load left before its play (cancelled while decoding or
         // measuring, refused, or Back) leaves no attempt pending: the
         // switches a skin turns from here reach the next attachment.
