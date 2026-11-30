@@ -2434,6 +2434,9 @@ struct Shared {
     /// (tests).
     #[cfg(test)]
     prefetch_ready: AtomicU64,
+    /// The updates of the entry to prepare taken from their slot (tests).
+    #[cfg(test)]
+    prefetch_taken: AtomicU64,
     /// Why the selection skin was refused at runtime, until the game
     /// thread takes it for its notice ([`RenderLink::take_selection_refusal`]).
     selection_refused: Mutex<Option<String>>,
@@ -2811,6 +2814,8 @@ impl Shared {
             selection_prefetch: Mutex::new(None),
             #[cfg(test)]
             prefetch_ready: AtomicU64::new(0),
+            #[cfg(test)]
+            prefetch_taken: AtomicU64::new(0),
             selection_refused: Mutex::new(None),
             labels: render::LabelBook::shared([1_920, 1_080]),
             prepared: Arc::default(),
@@ -9280,7 +9285,9 @@ impl Run {
         let Some((id, update)) = taken else {
             return;
         };
-        self.drop_prefetch();
+        #[cfg(test)]
+        self.shared.prefetch_taken.fetch_add(1, Ordering::SeqCst);
+        self.cancel_prefetch();
         if self.cut_off {
             #[cfg(feature = "dev-tools")]
             println!("dev: selection: entry {id} not begun: READY's cutoff");
@@ -9310,8 +9317,21 @@ impl Run {
         }
     }
 
-    /// The prepared entry goes, its text in the uploader's hand dropped.
+    /// The entry to prepare goes, whatever stage it is at: an update
+    /// waiting in its slot (a later notice then finds none), one deferred
+    /// past the play, and one prepared or being prepared.
     fn drop_prefetch(&mut self) {
+        self.shared
+            .selection_prefetch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.cancel_prefetch();
+    }
+
+    /// The prepared entry goes, its text in the uploader's hand dropped,
+    /// and one deferred past the play with it.
+    fn cancel_prefetch(&mut self) {
         self.prefetch_deferred = false;
         if self.prefetch.take().is_some()
             && let Some(s) = self.screen.as_mut()
@@ -9528,7 +9548,7 @@ impl Run {
             }
             // Another screen than selection, or an attempt, comes next:
             // the entry prepared for selection goes.
-            if self.prefetch.is_some()
+            if (self.prefetch.is_some() || self.prefetch_deferred)
                 && matches!(
                     msg,
                     Ok(RenderMsg::Load { .. }
@@ -16652,8 +16672,15 @@ impl Run {
     fn drop_screen(&mut self) {
         self.reconcile_result();
         self.keep_page_font();
-        // The prepared entry's text was the dropped renderer's.
+        // The prepared entry's text was the dropped renderer's; an entry
+        // waiting or deferred goes with it.
         self.prefetch = None;
+        self.prefetch_deferred = false;
+        self.shared
+            .selection_prefetch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         self.screen = None;
         self.image.changed();
         self.screen_dropped();

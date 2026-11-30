@@ -2259,6 +2259,53 @@ fn the_runs_end_bounds_a_withdrawn_layouts_wait() {
     }
 }
 
+/// [`run`] that writes the file `signal.1` once the run prints a line
+/// starting with `signal.0`, for a `file=` step waiting on it; its
+/// stdout.
+fn run_signalled(fx: &Fixture, steps: &str, extra: &[&str], signal: (&str, &Path)) -> String {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    let mut child = select(fx, steps, extra)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = child.stdout.take().unwrap();
+    let err = child.stderr.take().unwrap();
+    let errors = std::thread::spawn(move || std::io::read_to_string(err).unwrap());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let mut stdout = String::new();
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                if line.starts_with(signal.0) && !signal.1.exists() {
+                    fs::write(signal.1, b"").unwrap();
+                }
+                stdout.push_str(&line);
+                stdout.push('\n');
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                panic!("the run did not end in time:\n{stdout}");
+            }
+        }
+    }
+    let status = child.wait().unwrap();
+    let stderr = errors.join().unwrap();
+    assert_eq!(status.code(), Some(0), "{stdout}\n{stderr}");
+    stdout
+}
+
 /// A Lua selection skin in `dir` drawing the chart list's rows and their
 /// titles in a bitmap font of the glyphs `a` and `b`.
 fn write_list_skin(dir: &Path) {
@@ -2367,10 +2414,18 @@ fn a_return_from_an_autoplay_result_draws_the_prepared_entry() {
         }
         let root = DataRoot::new(fx.appdata.join("tapestry"));
         fs::write(root.player_settings(), settings).unwrap();
-        let (_, stdout) = run(
+        // The first pass ends before the choice, so the list the result's
+        // preparation reads is the one the entry reads.
+        let scanned = fx.appdata.join("scanned");
+        let steps = format!(
+            "file={},pick=a.bms,enter,drawn,back,sleep=3000,close",
+            scanned.display()
+        );
+        let stdout = run_signalled(
             &fx,
-            "pick=a.bms,enter,drawn,back,sleep=3000,close",
+            &steps,
             &["--dev-rescan-ms=600000"],
+            ("dev: scan: pass 1 ended", &scanned),
         );
         assert!(
             lines(&stdout, "dev: scan: pass 2 started").is_empty(),

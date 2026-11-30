@@ -197,3 +197,139 @@ fn a_notice_finding_no_update_keeps_the_preparation() {
     assert_eq!((first.views, first.rasterized), (0, 0), "{first:?}");
     link.exit();
 }
+
+/// A screen that draws every frame it is asked for, a millisecond apart,
+/// whose device poll fails while its flag is set.
+struct Plays(Arc<std::sync::atomic::AtomicBool>);
+
+impl Screen for Plays {
+    fn load(
+        &mut self,
+        _: &super::super::Chart,
+        _: Option<&eval::Section>,
+    ) -> Result<(), render::RenderError> {
+        Ok(())
+    }
+    fn wait(&self) -> bool {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        true
+    }
+    fn paced(&self) -> bool {
+        false
+    }
+    fn build(&mut self, _: &super::super::FrameInput<'_>) -> Result<(), skin_model::BuildError> {
+        Ok(())
+    }
+    fn draw(&mut self) -> Result<super::super::FrameTiming, render::RenderError> {
+        Ok(super::super::timing(true))
+    }
+    fn text(&mut self, _lines: &[&str]) -> Result<bool, render::RenderError> {
+        Ok(true)
+    }
+    fn read_back(&self) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
+    fn poll_completion(&mut self) -> Result<(), render::RenderError> {
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(render::RenderError::SurfaceUnsupported)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// The entry to prepare whose notice came on a play frame (a result
+/// handed over in the play's fade phase), deferred past the play, goes
+/// with each next screen than selection, an attempt or a chart's load,
+/// and with the screen dropped: its update leaves its slot, nothing of it
+/// is taken once the play is left, and a later notice finds nothing.
+#[test]
+fn a_deferred_entry_goes_with_the_next_screen_or_the_screen() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    let cases = [
+        "load", "attempt", "menu", "decision", "practice", "loading", "screen",
+    ];
+    for case in cases {
+        let clock = input::QpcClock::start();
+        let chart = Arc::new(
+            bms_model::ChartBuilder::new(120_000)
+                .tap(
+                    bms_model::Lane::new(1).unwrap(),
+                    bms_model::TimeUs(60_000_000),
+                )
+                .build()
+                .unwrap(),
+        );
+        let fail = Arc::new(AtomicBool::new(false));
+        let f = Arc::clone(&fail);
+        let make: super::super::MakeScreen =
+            Box::new(move |_| Ok(Box::new(Plays(Arc::clone(&f))) as Box<dyn Screen>));
+        let link = super::super::spawn(
+            make,
+            Some(Arc::clone(&chart)),
+            None,
+            clock,
+            super::super::view(),
+            super::super::measure(clock),
+            Box::new(crate::render_side::NoFrames),
+        )
+        .unwrap();
+        let attempt = || super::super::attempt(&chart, None);
+        let ready = link.prepare_attempt(attempt(), || false);
+        assert_eq!(ready.unwrap(), Preparation::Ready, "{case}");
+        let origin = bms_model::TimeSource::now(&clock);
+        let mut initial = crate::render_common::view(0, 0);
+        initial.origin = Some(origin);
+        let (_sink, _writer, side) = game::render_link(16, &initial);
+        link.send(RenderMsg::Play {
+            state_origin: origin,
+            side,
+            gauge: 0,
+            measure: super::super::play_measure(origin),
+        });
+        // The notice on a play frame: its update stays in its slot.
+        *link.shared.selection_prefetch.lock().unwrap() = Some((7, entry(1, None)));
+        link.send(RenderMsg::SelectionPrefetch);
+        assert!(link.fence(Duration::from_secs(60)), "{case}");
+        let waiting = || link.shared.selection_prefetch.lock().unwrap().is_some();
+        let taken = || link.shared.prefetch_taken.load(Ordering::SeqCst);
+        assert!(waiting(), "{case}: taken in play");
+        assert_eq!(taken(), 0, "{case}: taken in play");
+        match case {
+            "load" => {
+                let (reply, answer) = std::sync::mpsc::sync_channel(1);
+                link.send(RenderMsg::Load {
+                    chart: Arc::clone(&chart),
+                    section: None,
+                    reply,
+                });
+                let _ = answer.recv_timeout(Duration::from_secs(60));
+            }
+            "attempt" => {
+                let _ = link.prepare_attempt(attempt(), || false);
+            }
+            "menu" => link.send(RenderMsg::Menu(Box::default())),
+            "decision" => link.send(RenderMsg::Decision {
+                page: Box::default(),
+                shown: None,
+            }),
+            "practice" => link.send(RenderMsg::PracticePage(Box::default())),
+            "loading" => link.send(RenderMsg::Loading(1)),
+            _ => {
+                fail.store(true, Ordering::SeqCst);
+                assert!(wait_until(|| !waiting()), "{case}: the screen kept");
+                fail.store(false, Ordering::SeqCst);
+            }
+        }
+        assert!(link.fence(Duration::from_secs(60)), "{case}");
+        assert!(!waiting(), "{case}: still waiting");
+        // Passes past the play, then a later notice: nothing is taken.
+        link.send(RenderMsg::Menu(Box::default()));
+        link.send(RenderMsg::SelectionPrefetch);
+        assert!(link.fence(Duration::from_secs(60)), "{case}");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(taken(), 0, "{case}: taken after it went");
+        link.exit();
+    }
+}
