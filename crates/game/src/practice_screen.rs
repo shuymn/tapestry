@@ -224,6 +224,19 @@ impl PracticeScreen {
         self.notice = notice;
     }
 
+    /// The quit key (design.md "Controller Play Loop", the practice page):
+    /// while a value is edited it ends the editing, as Back does, and
+    /// otherwise leaves the page, so one key never discards the page when
+    /// the player only meant to stop editing.
+    pub const fn quit(&mut self) -> PracticeActed {
+        if self.editing {
+            self.editing = false;
+            PracticeActed::Changed
+        } else {
+            PracticeActed::Back
+        }
+    }
+
     /// Acts on one input (design.md "Input", the practice page's table).
     pub fn input(&mut self, input: PracticeInput) -> PracticeActed {
         use PracticeInput::{Back, Confirm, Down, Left, Right, Up};
@@ -589,5 +602,25 @@ mod tests {
         assert_eq!(s.input(Confirm), PracticeActed::Start);
         assert_eq!(s.notice(), None);
         assert_eq!(s.input(Back), PracticeActed::Back);
+    }
+
+    /// The quit key while a value is edited ends the editing, as Back does,
+    /// keeping the value; pressed again it leaves the page.
+    #[test]
+    fn the_quit_key_ends_the_editing_first() {
+        use PracticeInput::{Confirm, Down};
+        let chart = load("#BPM 120\n#00111:01\n#00211:01\n");
+        let mut s = PracticeScreen::new(&chart, &rules::tapestry(), 0);
+        s.input(Down);
+        s.input(Down);
+        assert_eq!(s.input(Confirm), PracticeActed::Changed);
+        s.input(Down);
+        let speed = s.speed();
+        assert!(s.editing());
+        assert_eq!(s.quit(), PracticeActed::Changed);
+        assert!(!s.editing());
+        assert_eq!(s.speed(), speed, "the value edited is kept");
+        assert_eq!(s.row(), PracticeRow::Speed);
+        assert_eq!(s.quit(), PracticeActed::Back);
     }
 }

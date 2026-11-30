@@ -949,11 +949,19 @@ fn practice_chart<R: AppRig>(
         }
         // The page's jobs go on with no input.
         rig.poll_page()?;
-        // The quit key goes back; the other controls and a result's
-        // commands mean nothing here.
+        // The quit key ends a value's editing first, as Back does, and
+        // pressed again goes back (design.md "Controller Play Loop", the
+        // practice page); the other controls and a result's commands mean
+        // nothing here.
         let mut back = false;
+        let mut dirty = false;
         while let Some(c) = rig.take() {
-            back |= c == Command::Quit;
+            if c == Command::Quit && !back {
+                match screen.quit() {
+                    PracticeActed::Back => back = true,
+                    _ => dirty = true,
+                }
+            }
         }
         while rig.take_menu().is_some() {}
         if back {
@@ -964,7 +972,6 @@ fn practice_chart<R: AppRig>(
             rig.entered_practice(&screen);
             continue;
         }
-        let mut dirty = false;
         let mut start = false;
         while let Some(input) = rig.take_practice() {
             match screen.input(input) {

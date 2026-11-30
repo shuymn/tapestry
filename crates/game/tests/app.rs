@@ -6635,6 +6635,26 @@ fn escape_after_takeover_lengthening() {
     assert_eq!(rig.page_entered_at.len(), 1, "went back: {:?}", rig.seen);
 }
 
+/// The quit key on the practice page while a value is edited ends the
+/// editing, as Back does, and the page stays; pressed again it returns to
+/// selection.
+#[test]
+fn the_quit_key_ends_a_practice_edit_first() {
+    use PracticeInput::{Confirm, Down};
+    let mut acts = vec![(0, Act::Practice(P))];
+    acts.extend(page(Down, 2));
+    acts.push((10, Act::Page(Confirm)));
+    acts.push((10, Act::Quit));
+    acts.push((10, Act::Quit));
+    acts.push((500, Act::Close));
+    let (rig, _events, ran) = run(Refusal::Missing, acts, |_| {});
+    ran.unwrap();
+    assert_eq!(rig.seen, [Seen::Select, Seen::Practice(None), Seen::Select]);
+    let shown = rig.practice_shown.as_ref().unwrap();
+    assert!(!shown.editing(), "the first quit ended the editing");
+    assert_eq!(shown.row(), game::PracticeRow::Speed);
+}
+
 /// A skinned screen follows its own time on the play path whether the
 /// chart was ready before the scene ended, after it, or after the screen's
 /// end: the loading state from the step at 3,000 ms in each.
