@@ -399,17 +399,15 @@ fn a_direct_play_prints_the_transition_probes_marks() {
     );
 }
 
-/// With the transition probe on, a READY cancelled by a held START and
-/// rearmed at its release marks each opening once (`g:open`): the gated
-/// candidate's (1), then each rearmed one's (2), one per opening the
-/// record keeps as cancelled.
+/// With the transition probe on, START held and released in READY marks
+/// one opening (`g:open`), the gated candidate's (1): the hold cancels
+/// nothing, so no other opens and the record keeps none as cancelled.
 #[test]
-fn the_probe_marks_each_rearmed_opening_once() {
+fn the_probe_marks_one_opening_through_a_hold_in_ready() {
     let fx = fixture();
-    hold_through_ready(&fx.log);
+    hold_in_ready(&fx.log);
     let out = scripted_play(&fx.chart_path, &fx.log, &fx.appdata)
         .env("TAPESTRY_LOOP_PROBE", "1")
-        .args(["--dev-rearm-delay", "30"])
         .output()
         .expect("run tapestry");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -418,7 +416,7 @@ fn the_probe_marks_each_rearmed_opening_once() {
     let saved = records(&fx.appdata);
     assert_eq!(saved.len(), 1, "{saved:?}");
     let rec = replay::decode(&fs::read(&saved[0]).unwrap(), &DecodeLimits::default()).unwrap();
-    let cancelled = rec.history.openings.len();
+    assert!(rec.history.openings.is_empty(), "{:?}", rec.history);
     let opens: Vec<&str> = stdout
         .lines()
         .filter_map(|l| l.strip_prefix("dev: probe "))
@@ -428,19 +426,15 @@ fn the_probe_marks_each_rearmed_opening_once() {
             (tag == "g:open").then_some(v)
         })
         .collect();
-    let want: Vec<&str> = std::iter::once("1")
-        .chain(std::iter::repeat_n("2", cancelled))
-        .collect();
-    assert_eq!(opens, want, "{cancelled} cancelled: {stdout}");
+    assert_eq!(opens, ["1"], "{stdout}");
 }
 
 /// START's control on the scripted device.
 const START_CONTROL: u32 = 0x12;
 
-/// The scripted log at `log` with START held from 300 ms before chart
-/// time 0 to 200 ms after it, inside READY, and every other press 1.2 s
-/// later than the log has it.
-fn hold_through_ready(log: &Path) {
+/// The scripted log at `log` with START held in READY, from 300 ms to
+/// 100 ms before chart time 0, and every other press where the log has it.
+fn hold_in_ready(log: &Path) {
     let mut rec = replay::decode(&fs::read(log).unwrap(), &DecodeLimits::default()).unwrap();
     let q = |ms: i64, value: i32| eval::PhysicalInputEvent {
         received: TimeUs(ms * 1_000),
@@ -450,13 +444,9 @@ fn hold_through_ready(log: &Path) {
             value,
         },
     };
-    let mut events = vec![q(-300, 1), q(200, 0)];
-    events.extend(rec.events.iter().map(|e| eval::PhysicalInputEvent {
-        received: TimeUs(e.received.0 + 1_200_000),
-        ..*e
-    }));
+    let mut events = vec![q(-300, 1), q(-100, 0)];
+    events.extend(rec.events.iter().copied());
     rec.events = events;
-    rec.status.finalized = TimeUs(rec.status.finalized.0 + 1_200_000);
     fs::write(log, replay::encode(&rec)).unwrap();
 }
 
@@ -586,30 +576,15 @@ fn an_invalid_key_config_exits_nonzero() {
 }
 
 /// The start gate on the real threads, which every play runs (design.md
-/// "Play Lifecycle", the start gate): START (E) held 300 ms before chart
-/// time 0 cancels the first READY through the input thread's latch, its
-/// release at 200 ms rearms a fresh READY through the input thread's
-/// boundary and the audio thread's transport, and the notes, pressed
-/// 1.2 s later than the log has them, are played by that READY: every note
-/// judged PERFECT, and the audio restarted for it, its key sounds and BGM
-/// all sounding, as a play without the hold does. The rearm is answered
-/// at least 30 ms after the release (design.md "Shortening Launch-Based
-/// Checks", scripted input), and every press still lands on its note. The
-/// saved record keeps the cancelled opening, E's press in it, and the
-/// winning READY's input alone.
-///
-/// An input thread starved past the commit reads the hold only after it:
-/// the design makes that an ordinary in-play adjustment, so the play is
-/// not restarted and the record has no cancelled opening, E's press in its
-/// input. Either way F2, pressed during the play, reaches the adjustments
-/// and no record, and the record re-evaluates equal to the live play.
-/// The exact outcomes are the controlled tests':
-/// `a_late_rearm_opens_at_the_scripted_release` and
-/// `a_hold_and_its_release_in_one_wake_hold_the_script_at_the_release`
-/// (src/input_side.rs), and `a_hold_after_the_commit_is_an_ordinary_adjustment`
-/// (game's tests/start_gate.rs).
+/// "Play Lifecycle", the start gate): START (E) held from 300 ms to 100 ms
+/// before chart time 0, in READY, cancels and re-arms nothing. The play
+/// keeps its one opening and its timeline: every note judged PERFECT on
+/// time, the key sounds and BGM all sounding as a play without the hold
+/// does, E's press in the played input, and no cancelled opening in the
+/// record. F2, pressed during the play, reaches the adjustments and no
+/// record, and the record re-evaluates equal to the live play.
 #[test]
-fn the_start_gate_cancels_and_rearms_ready_on_the_real_threads() {
+fn a_start_hold_in_ready_cancels_nothing_on_the_real_threads() {
     const E: u32 = START_CONTROL;
     let Fixture {
         dir,
@@ -623,11 +598,10 @@ fn the_start_gate_cancels_and_rearms_ready_on_the_real_threads() {
         .output()
         .expect("run tapestry");
     let unheld = onsets(&String::from_utf8_lossy(&unheld.stdout));
-    hold_through_ready(&log);
+    hold_in_ready(&log);
 
     let out = scripted_play(&chart_path, &log, &appdata)
         .args(["--dev-speed", "F2", "--dev-adjust-at", "1500"])
-        .args(["--dev-rearm-delay", "30"])
         .output()
         .expect("run tapestry");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -635,14 +609,16 @@ fn the_start_gate_cancels_and_rearms_ready_on_the_real_threads() {
     println!("{stdout}{stderr}");
     assert_eq!(out.status.code(), Some(0));
     assert!(
-        stdout.contains("re-evaluation matches live: true"),
+        stdout.contains(&format!(
+            "play 1: Completed; perfect {NOTES} great 0 good 0 bad 0 poor 0; re-evaluation matches live: true"
+        )),
         "{stdout}"
     );
     let saved = records(&appdata);
     assert_eq!(saved.len(), 1, "{saved:?}");
     let rec = replay::decode(&fs::read(&saved[0]).unwrap(), &DecodeLimits::default()).unwrap();
     assert_eq!(rec.status.end, EndStatus::PlayedToEnd);
-    let h = &rec.history;
+    assert!(rec.history.openings.is_empty(), "{:?}", rec.history);
     let q_press = |e: &eval::PhysicalInputEvent| {
         e.kind
             == eval::InputKind::Control {
@@ -650,11 +626,12 @@ fn the_start_gate_cancels_and_rearms_ready_on_the_real_threads() {
                 value: 1,
             }
     };
-    // F2 is in no opening.
+    assert!(rec.events.iter().any(q_press), "{:?}", rec.events);
+    // F2 is in no opening, nor in the starting tuning: the opening started
+    // at 4.00, before the play's step to 4.50 (design.md "Input Log
+    // Format").
     let f2 = |e: &eval::PhysicalInputEvent| matches!(e.kind, eval::InputKind::Control { control, .. } if control.0 == 0x3C);
-    assert!(!rec.events.iter().any(f2) && !h.events.iter().any(f2));
-    // Nor in the starting tuning: the winning opening started at 4.00,
-    // before the play's step to 4.50 (design.md "Input Log Format").
+    assert!(!rec.events.iter().any(f2));
     assert_eq!(
         rec.start_tuning.and_then(|t| t.hispeed),
         Some(replay::HiSpeedRatio { num: 4, den: 1 }),
@@ -665,57 +642,23 @@ fn the_start_gate_cancels_and_rearms_ready_on_the_real_threads() {
         stdout.contains("adjust: hi-speed 4.50 floating"),
         "{stdout}"
     );
-    let Some(o) = h.openings.first() else {
-        // The hold was read after the commit: no restart, E's press in the
-        // played input.
-        assert!(rec.events.iter().any(q_press), "{:?}", rec.events);
-        return;
-    };
-    assert_eq!(h.openings.len(), 1, "{h:?}");
-    // The same sounds as the play without the hold: the key sounds, and the BGM,
-    // which starts only once the rearmed candidate's transport commits.
-    // Where they fall is the real threads' timing, which the stepped
-    // worker fixes exactly (start_gate.rs,
-    // `a_rearmed_candidate_starts_its_bgm_at_its_own_origin`).
-    let gated = onsets(&stdout);
+    // The same sounds as the play without the hold.
+    let held = onsets(&stdout);
     assert!(!unheld.is_empty());
-    assert_eq!(gated.len(), unheld.len(), "{gated:?} {unheld:?}");
-    assert!(
-        stdout.contains(&format!(
-            "play 1: Completed; perfect {NOTES} great 0 good 0 bad 0 poor 0; re-evaluation matches live: true"
-        )),
-        "{stdout}"
-    );
-    assert_eq!(o.reason, replay::CancelReason::Held);
-    // On the clock the next READY's chart time 0 lies 1.2 s after the
-    // first's and at least the rearm's delay more; how much more is the
-    // scheduling's (the exact times are the unit test's,
-    // `a_late_rearm_opens_at_the_scripted_release`).
-    assert!(o.origin.0 <= -1_230_000, "{:?}", o.origin);
-    // On the chart, every press is on its note: the rearm opened at the
-    // release, not where it was answered.
+    assert_eq!(held.len(), unheld.len(), "{held:?} {unheld:?}");
+    // On the chart, every press is on its note.
     let late: Vec<_> = all_events(&chart, &rec)
         .into_iter()
         .filter(|e| matches!(e.kind, JudgeEventKind::Judged { deviation: Some(d), .. } if d.0 != 0))
         .collect();
     assert!(late.is_empty(), "{late:?}");
-    let cancelled = &h.events[o.events.start as usize..o.events.end as usize];
-    assert!(cancelled.iter().any(q_press));
-    // The winning READY's input: every note's press and release.
-    let lanes = rec
-        .events
-        .iter()
-        .filter(|e| !matches!(e.kind, eval::InputKind::Control { control, .. } if control.0 == E))
-        .count();
-    assert_eq!(lanes, 2 * NOTES);
 }
 
-/// A skin built per chart on the direct path, its READY cancelled by a hold
-/// and rearmed: the candidate keeps the attempt's prepared text, so the play
-/// that opens shows the title in its op-less and op-81 texts and nothing in
-/// its op-80 one.
+/// A skin built per chart on the direct path, START held and released in
+/// its READY: nothing is cancelled, and the play shows the title in its
+/// op-less and op-81 texts and nothing in its op-80 one.
 #[test]
-fn a_rearmed_candidate_keeps_a_per_chart_skins_text() {
+fn a_hold_in_ready_keeps_a_per_chart_skins_text() {
     use text_skin::{Band, bars};
     const E: u32 = 0x12;
     let Fixture {
@@ -734,13 +677,9 @@ fn a_rearmed_candidate_keeps_a_per_chart_skins_text() {
             value,
         },
     };
-    let mut events = vec![q(-300, 1), q(200, 0)];
-    events.extend(rec.events.iter().map(|e| eval::PhysicalInputEvent {
-        received: TimeUs(e.received.0 + 1_200_000),
-        ..*e
-    }));
+    let mut events = vec![q(-300, 1), q(-100, 0)];
+    events.extend(rec.events.iter().copied());
     rec.events = events;
-    rec.status.finalized = TimeUs(rec.status.finalized.0 + 1_200_000);
     fs::write(&log, replay::encode(&rec)).unwrap();
     text_skin::write(&dir.path().join("skin"), &appdata);
     let frames = dir.path().join("frames");
@@ -754,7 +693,7 @@ fn a_rearmed_candidate_keeps_a_per_chart_skins_text() {
     assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
     let saved = records(&appdata);
     let rec = replay::decode(&fs::read(&saved[0]).unwrap(), &DecodeLimits::default()).unwrap();
-    assert_eq!(rec.history.openings.len(), 1, "a candidate was cancelled");
+    assert!(rec.history.openings.is_empty(), "a candidate was cancelled");
     let shown = |name: &str| {
         [Band::Always, Band::Loading, Band::Loaded].map(|b| bars(&frames.join(name), b))
     };
@@ -2027,8 +1966,8 @@ fn autoplay_f2_steps_hi_speed_once() {
 /// key, lowering G to 299 before the chart's tempo is known; the attempt
 /// then solves once at 120 BPM, 144000 / (120 · 299) = 4.01, and the
 /// play's script, on the timeline of the first opening, holds START
-/// before the commit, so READY is cancelled and rearmed. Nothing the
-/// reducer takes is out of order.
+/// before the commit, which cancels nothing. Nothing the reducer takes is
+/// out of order.
 #[test]
 fn presentation_times_follow_the_process_clock_under_a_script() {
     const E: u32 = 0x12;
@@ -2048,13 +1987,9 @@ fn presentation_times_follow_the_process_clock_under_a_script() {
             value,
         },
     };
-    let mut events = vec![q(-300, 1), q(200, 0)];
-    events.extend(rec.events.iter().map(|e| eval::PhysicalInputEvent {
-        received: TimeUs(e.received.0 + 1_200_000),
-        ..*e
-    }));
+    let mut events = vec![q(-300, 1), q(-100, 0)];
+    events.extend(rec.events.iter().copied());
     rec.events = events;
-    rec.status.finalized = TimeUs(rec.status.finalized.0 + 1_200_000);
     fs::write(&log, replay::encode(&rec)).unwrap();
     let out = scripted_play(&chart_path, &log, &appdata)
         .args(["--dev-loading", "11@0-300,2c@100-150"])
@@ -2071,10 +2006,9 @@ fn presentation_times_follow_the_process_clock_under_a_script() {
     let saved = records(&appdata);
     assert_eq!(saved.len(), 1, "{saved:?}");
     let rec = replay::decode(&fs::read(&saved[0]).unwrap(), &DecodeLimits::default()).unwrap();
-    assert_eq!(
-        rec.history.openings.len(),
-        1,
-        "the rearm: {:?}",
+    assert!(
+        rec.history.openings.is_empty(),
+        "no cancelled opening: {:?}",
         rec.history
     );
 }
@@ -2087,16 +2021,15 @@ const MIX_CHART: &str = "#PLAYER 1\n#TITLE mix\n#BPM 120\n#WAV01 click.wav\n#LNT
                          #00216:01\n#00255:00010001\n#00318:01\n#00319:00000100\n";
 
 /// The winning capture re-evaluates equal to the live play, on the real
-/// threads (design.md "Play Lifecycle", the start gate; B9): a READY
-/// cancelled by START first, then the play with every outcome the
+/// threads (design.md "Play Lifecycle", the start gate; B9): START held
+/// in READY first, which cancels nothing, then the play with every outcome the
 /// evaluator has: PERFECT, a GREAT pressed early (counted FAST), a POOR
 /// miss, a long note judged at its release (the long notes judge their
 /// release, so a separate CN mode adds nothing here), an empty POOR and a
 /// scratch hit, with START, SELECT and the auxiliary keys pressed during
-/// it, which are recorded, and F2, which is not. The cancelled opening
-/// keeps START's press. The rearm is answered at least 30 ms after the
-/// release, and each press keeps its offset from its note (design.md
-/// "Shortening Launch-Based Checks", scripted input).
+/// it, which are recorded, and F2, which is not. The one opening keeps
+/// START's press in READY, and each press keeps its offset from its note
+/// (design.md "Shortening Launch-Based Checks", scripted input).
 #[test]
 fn the_winning_capture_reevaluates_equal_to_live() {
     const E: u32 = 0x12;
@@ -2146,20 +2079,15 @@ fn the_winning_capture_reevaluates_equal_to_live() {
         key(3_320, E, 0),
     ]);
     events.sort_by_key(|e| e.received);
-    // START held before chart time 0 cancels the first READY; the play's
-    // input comes 1.2 s later.
-    let mut shifted = vec![key(-300, E, 1), key(200, E, 0)];
-    shifted.extend(events.iter().map(|e| eval::PhysicalInputEvent {
-        received: TimeUs(e.received.0 + 1_200_000),
-        ..*e
-    }));
-    rec.events = shifted;
+    // START held in READY before chart time 0, which cancels nothing.
+    let mut held = vec![key(-300, E, 1), key(-100, E, 0)];
+    held.extend(events.iter().copied());
+    rec.events = held;
     rec.status.finalized = TimeUs(8_000_000);
     fs::write(&fx.log, replay::encode(&rec)).unwrap();
 
     let out = scripted_play(&fx.chart_path, &fx.log, &fx.appdata)
         .args(["--dev-speed", "F2", "--dev-adjust-at", "1500"])
-        .args(["--dev-rearm-delay", "30"])
         .output()
         .expect("run tapestry");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2172,11 +2100,9 @@ fn the_winning_capture_reevaluates_equal_to_live() {
     let saved = records(&fx.appdata);
     assert_eq!(saved.len(), 1, "{saved:?}");
     let rec = replay::decode(&fs::read(&saved[0]).unwrap(), &DecodeLimits::default()).unwrap();
-    // The cancelled opening holds START's press.
+    // No cancelled opening.
     let h = &rec.history;
-    assert_eq!(h.openings.len(), 1, "{h:?}");
-    let o = &h.openings[0];
-    let cancelled = &h.events[o.events.start as usize..o.events.end as usize];
+    assert!(h.openings.is_empty(), "{h:?}");
     let has = |events: &[eval::PhysicalInputEvent], c: u32| {
         events.iter().any(|e| {
             e.kind
@@ -2186,8 +2112,7 @@ fn the_winning_capture_reevaluates_equal_to_live() {
                 }
         })
     };
-    assert!(has(cancelled, E));
-    // The winning opening records START, SELECT and the auxiliary key, and
+    // The opening records START, SELECT and the auxiliary key, and
     // not F2.
     for c in [E, W, UP] {
         assert!(has(&rec.events, c), "{c:#x}");

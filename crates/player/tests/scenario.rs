@@ -2690,8 +2690,8 @@ const TIMING_CHART: &str = "#PLAYER 1\n#TITLE timing\n#BPM 120\n#WAV01 key.wav\n
     #00011:00010000000000000000000000000000\n#00211:01\n#00311:01\n#00411:01\n\
     #00552:01\n#00652:01\n#00701:01\n";
 
-/// The rearm's chart: key 2's long note from 0 to 3 s.
-const REARM_CHART: &str = "#PLAYER 1\n#TITLE rearm\n#BPM 120\n#WAV01 key.wav\n#LNTYPE 1\n#00138:01\n\
+/// The held chart: key 2's long note from 0 to 3 s.
+const HELD_CHART: &str = "#PLAYER 1\n#TITLE held\n#BPM 120\n#WAV01 key.wav\n#LNTYPE 1\n#00138:01\n\
     #00052:01\n#00152:00000100\n";
 
 /// What a captured frame of the recent-timing skin shows, read from its
@@ -2755,17 +2755,17 @@ fn write_text_chart(fx: &Fixture, name: &str, text: &str) -> bms_model::Chart {
 /// after it, an empty POOR against it (−140, late); 8 s pressed 30 ms late
 /// (−30, late); the long note's head 10 ms late, held, which leaves −30;
 /// its release 40 ms before its end, PERFECT (+40, neither); the play is
-/// retried. Then the rearm's chart: its first READY takes an empty
-/// POOR 480 ms before the long note's head and is cancelled by START held
-/// before chart time 0, its release rearming a fresh READY, which holds
-/// the long note: a held head leaves the timing, so that candidate reads 0
-/// only if the rearm started it over.
+/// retried. Then the held chart: its READY takes an empty POOR 480 ms
+/// before the long note's head, then START held and released before chart
+/// time 0, which cancels nothing (design.md "Play Lifecycle", the start
+/// gate), and the long note is held: a held head leaves the timing, so the
+/// play still reads the empty POOR's.
 #[test]
 fn a_play_skin_reads_the_recent_timing() {
     const E: u32 = 0x12;
     let fx = Fixture::new();
     let chart = write_text_chart(&fx, "t", TIMING_CHART);
-    let rearm_chart = write_text_chart(&fx, "r", REARM_CHART);
+    let held_chart = write_text_chart(&fx, "r", HELD_CHART);
     let at = |e: PhysicalInputEvent, ms: i64| PhysicalInputEvent {
         received: TimeUs(ms * 1_000),
         ..e
@@ -2795,23 +2795,20 @@ fn a_play_skin_reads_the_recent_timing() {
             value,
         },
     };
-    let held = hits(&rearm_chart, |_| true);
+    let held = hits(&held_chart, |_| true);
     assert_eq!(held.len(), 2);
-    // START released 250 ms before chart time 0 rearms a READY whose chart
-    // time 0 lies about 1 s later on the log's clock (the lead-in after
-    // the release, as in
-    // `the_start_gate_cancels_and_rearms_ready_on_the_real_threads`): the
-    // long note is pressed there and held to its end.
-    let rearmed = [
+    // START released 250 ms before chart time 0 moves nothing: the long
+    // note is pressed at its head and held to its end.
+    let held_play = [
         at(held[0], -480),
         at(held[1], -470),
         q(-450, 1),
         q(-250, 0),
-        at(held[0], 760),
-        at(held[1], 3_760),
+        at(held[0], 0),
+        at(held[1], 3_000),
     ];
-    let path = fx.base.join("logs").join("rearm.tprl");
-    write_log(&path, &rearmed, 1);
+    let path = fx.base.join("logs").join("held.tprl");
+    write_log(&path, &held_play, 1);
     let skin = fx.base.join("skin");
     fs::create_dir_all(&skin).unwrap();
     let image = |name: &str, w: u32| {
@@ -2869,9 +2866,9 @@ fn a_play_skin_reads_the_recent_timing() {
             "result = \"retry\"",
             "play = { input = \"logs/timing.tprl\", until = \"end\" }",
             "result = \"back\"",
-            "capture = { at = 1500, file = \"rearmed.png\" }",
+            "capture = { at = 1500, file = \"held-start.png\" }",
             "select = { path = \"library/r/r.bms\" }",
-            "play = { input = \"logs/rearm.tprl\", until = \"end\" }",
+            "play = { input = \"logs/held.tprl\", until = \"end\" }",
             "result = \"back\"",
             "quit = {}",
         ]
@@ -2888,12 +2885,12 @@ fn a_play_skin_reads_the_recent_timing() {
     };
     let side = |name: &str| fs::read_to_string(out.join(format!("{name}.json"))).unwrap();
     // Each play's events, re-evaluated from its record: the main play,
-    // its retry, then the rearm's winning candidate.
+    // its retry, then the held chart's.
     let (records, _) = fx.played_records();
     assert_eq!(records.len(), 3, "{records:?}");
     let played: Vec<(PlayRecord, Vec<eval::JudgeEvent>)> = records
         .iter()
-        .zip([&chart, &chart, &rearm_chart])
+        .zip([&chart, &chart, &held_chart])
         .map(|(path, chart)| {
             let rec = replay::decode(&fs::read(path).unwrap(), &DecodeLimits::default()).unwrap();
             let input = eval::EvalInput {
@@ -2915,7 +2912,10 @@ fn a_play_skin_reads_the_recent_timing() {
             (rec, events)
         })
         .collect();
-    assert_eq!(played[2].0.history.openings.len(), 1, "the rearm");
+    assert!(
+        played[2].0.history.openings.is_empty(),
+        "no cancelled opening"
+    );
     // What a frame shows after `events`' first `n` (docs/stage3.md R3, the
     // recent timing), each value from its own re-evaluated event, so a
     // play whose input landed elsewhere on its clock still agrees: a
@@ -2969,17 +2969,19 @@ fn a_play_skin_reads_the_recent_timing() {
     // dropped). No capture must show a judgment: a frame may draw a view
     // older than its time (the deterministic test,
     // `tests/recent_timing.rs`, checks each value).
-    let charts = [&chart, &chart, &rearm_chart];
+    let charts = [&chart, &chart, &held_chart];
     let mut judged = 0;
     for name in [
-        "miss", "early", "empty", "late", "held", "release", "rearmed",
+        "miss",
+        "early",
+        "empty",
+        "late",
+        "held",
+        "release",
+        "held-start",
     ] {
         let s = side(name);
         let generation = usize::try_from(side_num(&s, "generation")).unwrap();
-        // The rearm's cancelled candidate is not its record's.
-        if generation == 3 && side_num(&s, "view_generation") == 0 {
-            continue;
-        }
         let n = usize::try_from(side_num(&s, "events")).unwrap();
         let (_, events) = &played[generation - 1];
         assert!(n <= events.len() && n < 1 << 14, "{name}: {s}");

@@ -1,9 +1,9 @@
 //! Closing and the start gate in headless sessions (design.md "Play
 //! Lifecycle", Closing and the start gate): a displayed survival failure
 //! before the transport is seen committed is retained, scoring frozen,
-//! and acts on the commit at its watermark; a cancellation and its rearm
-//! discard it; a quit at or after the chart's start is classified by the
-//! gate's settled outcome.
+//! and acts on the commit at its watermark, which a hold of START in READY
+//! does not discard; a quit at or after the chart's start is classified by
+//! the gate's settled outcome.
 //!
 //! Every test drives `Session::play`, the production lifecycle through the
 //! scripted rig's real start gate. The audio output's first wake is held
@@ -39,11 +39,6 @@ fn temp_root() -> (tempfile::TempDir, DataRoot) {
         .unwrap();
     let root = DataRoot::new(dir.path().to_owned());
     (dir, root)
-}
-
-fn code(n: u8) -> ControlId {
-    let keys = DeviceSettings::default().keyboard;
-    ControlId(keys.lanes.iter().find(|k| k.lane == n).unwrap().control)
 }
 
 /// `n` notes on lane 1, 100 ms apart from 1 s, and a BGM sound at 0: left
@@ -269,59 +264,43 @@ fn completion_and_failure_in_one_advance_complete_the_play() {
     assert_eq!(report.closing, None);
 }
 
-/// A hold of START after the retained failure cancels the candidate and
-/// its release rearms a fresh one: the failure is discarded with the
-/// cancelled evaluation, and the next candidate, every note hit, plays to
-/// its end with no Closing.
+/// START held and released in READY after the retained failure cancels
+/// nothing (design.md "Play Lifecycle", the start gate): the failure
+/// stands, and the commit enters Closing with no other opening.
 #[test]
-fn a_cancellation_and_its_rearm_discard_a_retained_failure() {
+fn a_hold_in_ready_keeps_a_retained_failure() {
     let (_dir, root) = temp_root();
     let mut s = session(&root, &notes(16), ZERO + 3_000);
-    let mut items = vec![connect(), raw(2_700, E, 1), raw(2_800, E, 0)];
-    // The rearmed READY opens at the release: its chart time 0 is 3.8 s.
-    for i in 0..16 {
-        let at = 3_800 + 1_000 + i * 100;
-        items.push(raw(at, code(1), 1));
-        items.push(raw(at + 40, code(1), 0));
-    }
+    let items = vec![connect(), raw(2_700, E, 1), raw(2_800, E, 0)];
     let report = s.play(script(items, &[])).unwrap();
-    assert_eq!(report.end, PlayEnd::Completed);
-    assert_eq!(report.closing, None);
+    assert_eq!(report.end, PlayEnd::Aborted(AbortCause::GaugeFailed));
+    let closing = report.closing.unwrap();
+    assert_eq!(closing.started_at, TimeUs(3_001 * MS));
     let record = report.record.as_ref().unwrap();
-    assert_eq!(record.status.end, EndStatus::PlayedToEnd);
-    assert_eq!(record.history.openings.len(), 1);
-    // C26-1, C26-2: the rearm opens a second READY; the discarded failure
-    // asks no closing sound.
-    #[cfg(feature = "dev-tools")]
-    {
-        let hooks = s.sound_hooks();
-        assert_eq!((hooks.ready, hooks.closing), (2, 0));
-    }
+    assert_eq!(record.status.end, EndStatus::EndedMidway);
+    assert!(record.history.openings.is_empty());
 }
 
-/// C26-1: every rearm opens a fresh READY, whose sound is asked again: two
-/// holds of START before the transport commits make three READY states,
-/// the two cancelled openings kept in the history; the third, every note
-/// missed, fails and closes once, after the cut.
+/// C26-1: holds of START in READY open no further READY: two holds before
+/// the transport commits leave one READY state, whose sound is asked once;
+/// every note missed, it fails and closes once, after the cut.
 #[cfg(feature = "dev-tools")]
 #[test]
-fn each_rearm_opens_a_ready() {
+fn holds_in_ready_open_no_other_ready() {
     let (_dir, root) = temp_root();
     let mut s = session(&root, &notes(16), ZERO + 3_000);
-    // The first rearmed READY's chart time 0 is 3.8 s, before which the
-    // second hold cancels it.
     let items = vec![
         connect(),
         raw(2_700, E, 1),
         raw(2_800, E, 0),
-        raw(3_300, E, 1),
-        raw(3_400, E, 0),
+        raw(2_900, E, 1),
+        raw(2_950, E, 0),
     ];
     let report = s.play(script(items, &[])).unwrap();
     assert_eq!(report.end, PlayEnd::Aborted(AbortCause::GaugeFailed));
-    assert_eq!(report.record.as_ref().unwrap().history.openings.len(), 2);
+    assert!(report.record.as_ref().unwrap().history.openings.is_empty());
     let hooks = s.sound_hooks();
-    assert_eq!((hooks.ready, hooks.closing), (3, 1));
+    assert_eq!((hooks.ready, hooks.closing), (1, 1));
     assert!(hooks.cuts_at_closing >= 1, "{hooks:?}");
 }
 

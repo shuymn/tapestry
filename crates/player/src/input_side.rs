@@ -3446,10 +3446,13 @@ mod gate_tests {
         let snapshot = opening.start.held.capacity();
         let mut readers = opening.readers;
         assert_eq!(readers.len(), 2);
-        // A lane press, then START: the input side cancels at once.
+        // A lane press, then START, which cancels nothing; the candidate
+        // is cancelled on its gate. Provisional (until #793): a hold no
+        // longer cancels one, so the rearm is unreachable in a play.
         batch(&mut hook, &mut sources, 100, &[packet(2, Z, 1)]);
         batch(&mut hook, &mut sources, 110, &[packet(1, Q, 1)]);
-        assert_eq!(gate.state().phase, GatePhase::Cancelled);
+        assert_eq!(gate.state().phase, GatePhase::Armed);
+        assert!(gate.cancel().is_some());
         // The game thread drains what came so far; Z's release comes after.
         for r in &mut readers {
             while r.pop().is_some() {}
@@ -3555,22 +3558,51 @@ mod gate_tests {
         assert_eq!(gate.state().generation, 1, "nothing was armed");
     }
 
+    /// START pressed at −300 ms and released at 200 ms by a scripted play
+    /// cancels nothing and holds nothing (design.md "Play Lifecycle", the
+    /// start gate; "Shortening Launch-Based Checks", scripted input): the
+    /// candidate stays armed, the script is never held at the release, and
+    /// Z, pressed at 1.7 s on the script's timeline, lands at 1.7 s of the
+    /// one opening, as the log has it.
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn a_scripted_hold_in_ready_moves_nothing() {
+        let (mut sources, mut hook, _link, gate, opening) = scripted();
+        for at in [-299_500, 100_000, 200_500, 1_700_000, 1_755_000] {
+            hook.wake(&mut sources, script_clock(at));
+            assert_eq!(gate.state().phase, GatePhase::Armed, "at {at}");
+            assert_eq!(hook.released, None, "at {at}");
+        }
+        let mut readers = opening.readers;
+        let fed: Vec<_> = readers
+            .iter_mut()
+            .flat_map(|r| std::iter::from_fn(move || r.pop()))
+            .collect();
+        let at = |kind| fed.iter().find(|e| e.kind == kind).map(|e| e.received);
+        let key = |control, value| InputKind::Control { control, value };
+        assert_eq!(at(key(Q, 1)), Some(TimeUs(-300 * MS)), "{fed:?}");
+        assert_eq!(at(key(Q, 0)), Some(TimeUs(200 * MS)), "{fed:?}");
+        assert_eq!(at(key(Z, 1)), Some(TimeUs(1_700 * MS)), "{fed:?}");
+        assert_eq!(at(key(Z, 0)), Some(TimeUs(1_750 * MS)), "{fed:?}");
+    }
+
     /// A scripted play's rearm opens at the release the script reads, not
-    /// at the boundary that answers it (design.md "Shortening Launch-Based
-    /// Checks", scripted input; "Play Lifecycle", the start gate): START
-    /// pressed at −300 ms cancels READY and released at 200 ms holds the
+    /// at the boundary that answers it: READY, cancelled on its gate with
+    /// START pressed at −300 ms, is released at 200 ms, which holds the
     /// script there; the rearm, asked late and answered no sooner than the
     /// rearm delay after the release, opens chart time 0 at 1.2 s on the
-    /// script's timeline, so Z pressed at 1.7 s on it lands at 500 ms, as
-    /// the log has it, 40 ms of clock after the script would have fed it.
-    /// The stamps go on rising across the sealed and the new opening.
+    /// script's timeline, so Z pressed at 1.7 s on it lands at 500 ms, 40 ms
+    /// of clock after the script would have fed it. The stamps go on rising
+    /// across the sealed and the new opening. Provisional (until #793): a
+    /// hold in READY no longer cancels a candidate, so the test cancels it
+    /// on the gate and the rearm is unreachable in a play; removed by #793.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_late_rearm_opens_at_the_scripted_release() {
         let (mut sources, mut hook, mut link, gate, opening) = scripted();
-        // START held: READY is cancelled.
+        // START held, and READY cancelled on its gate.
         hook.wake(&mut sources, script_clock(-299_500));
-        assert_eq!(gate.state().phase, GatePhase::Cancelled);
+        assert_eq!(gate.cancel(), Some(1));
         let mut readers = opening.readers;
         let mut sealed: Vec<_> = readers
             .iter_mut()
@@ -3620,45 +3652,17 @@ mod gate_tests {
         );
     }
 
-    /// The same with START's press and release reached by one wake, the
-    /// first after the opening, at 215 ms: the script is still fed one
-    /// batch at a time, so it is held at the release's own 200 ms.
-    #[cfg(feature = "dev-tools")]
-    #[test]
-    fn a_hold_and_its_release_in_one_wake_hold_the_script_at_the_release() {
-        let (mut sources, mut hook, mut link, gate, opening) = scripted();
-        hook.wake(&mut sources, script_clock(215_000));
-        assert_eq!(gate.state().phase, GatePhase::Cancelled);
-        assert_eq!(
-            hook.released,
-            Some((TimeUs(200 * MS), script_clock(215_000)))
-        );
-        let mut readers = opening.readers;
-        for r in &mut readers {
-            while r.pop().is_some() {}
-        }
-        link.rearms
-            .push(rearm_buffers(readers, opening.start.held.capacity()))
-            .unwrap();
-        hook.wake(&mut sources, script_clock(250_000));
-        let rearm = link.rearmed.pop().unwrap();
-        assert!(
-            matches!(rearm.outcome, RearmOutcome::Opened { .. }),
-            "{:?}",
-            rearm.outcome
-        );
-        let mut readers = rearm.readers;
-        feed_z(&mut hook, &mut sources, &mut readers, 50_000);
-    }
-
     /// A rearm that opens nothing leaves the script's timeline as it was:
     /// the release is let go, the presentation offset is the script's
-    /// origin again, and Z is fed at 1.7 s on the old timeline.
+    /// origin again, and Z is fed at 1.7 s on the old timeline. The
+    /// candidate is cancelled on its gate, as in
+    /// `a_late_rearm_opens_at_the_scripted_release`.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_refused_scripted_rearm_keeps_the_scripts_timeline() {
-        let (mut sources, mut hook, mut link, _gate, _opening) = scripted();
+        let (mut sources, mut hook, mut link, gate, _opening) = scripted();
         hook.wake(&mut sources, script_clock(-299_500));
+        assert_eq!(gate.cancel(), Some(1));
         hook.wake(&mut sources, script_clock(200_500));
         assert!(hook.released.is_some());
         // No readers: the reopening is refused after the offset moved.
@@ -4037,6 +4041,8 @@ mod gate_tests {
         let opening = open(&mut hook, &link, &mut sources, 10).unwrap();
         gate.opened(1, &opening);
         batch(&mut hook, &mut sources, 20, &[packet(1, Q, 1)]);
+        // Cancelled on its gate: a hold no longer cancels it.
+        assert!(!gate.settle(1));
         assert_eq!(gate.state().phase, GatePhase::Cancelled);
         batch(&mut hook, &mut sources, 40, &[packet(1, Q, 0)]);
         // The history: the cancelled opening begun, one event of room left.

@@ -100,7 +100,7 @@ const fn markers(e: &TapEvent) -> bool {
 }
 
 #[test]
-fn an_opening_and_a_cancelling_hold_are_marked_in_order() {
+fn an_opening_is_marked_and_a_hold_in_ready_cancels_nothing() {
     let (mut set, mut rx, _) = rig();
     batch(&mut set, 10, &[]);
     set.begin_batch(TimeUs(20));
@@ -119,9 +119,9 @@ fn an_opening_and_a_cancelling_hold_are_marked_in_order() {
                 generation: 7,
                 origin: TimeUs(2_020)
             },
-            // The hold, then the cancellation it caused.
+            // The hold alone: the start gate holds in the loading state
+            // only.
             TapEvent::Press(START),
-            TapEvent::Cancelled { generation: 7 },
         ]
     );
 }
