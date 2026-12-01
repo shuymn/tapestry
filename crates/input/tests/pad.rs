@@ -104,6 +104,35 @@ fn a_hold_across_devices_posts_at_its_deadline() {
     assert_eq!(set.take_pad(TimeUs(9_000_000)), None);
 }
 
+/// On a batch clock offset from the presentation clock (an input log's or
+/// autoplay's play), the hold's presses are stamped on the presentation
+/// clock and its deadline is read there too: the wake before the later
+/// press plus the hold time posts nothing, the wake at it posts the quit.
+#[test]
+fn a_hold_on_an_offset_batch_clock_posts_at_its_deadline() {
+    const OFFSET: i64 = 7_000_000;
+    let (mut set, _scene, _focus, _rx) = rig(PadMeaning::Play);
+    set.set_presentation_offset(TimeUs(OFFSET));
+    let wake = |set: &mut SourceSet, at: i64, packets: &[Packet]| {
+        set.begin_batch(TimeUs(at));
+        for p in packets {
+            set.packet(p);
+        }
+        set.end_batch(TimeUs(at));
+        set.tick_presentation(TimeUs(at + OFFSET));
+    };
+    wake(&mut set, 1_000, &[packet(PAD, PAD_START, 1)]);
+    wake(&mut set, 2_000, &[packet(KEYBOARD, W, 1)]);
+    wake(&mut set, 2_001, &[]);
+    let deadline = OFFSET + 1_002_000;
+    assert_eq!(set.next_due(), Some(TimeUs(deadline)));
+    assert_eq!(set.take_pad(TimeUs(OFFSET + 2_001)), None, "at the press");
+    assert_eq!(set.take_pad(TimeUs(deadline - 1)), None);
+    let post = set.take_pad(TimeUs(deadline)).unwrap();
+    assert_eq!(post.command, PadCommand::Quit);
+    assert_eq!(post.at, TimeUs(deadline));
+}
+
 /// Another binding of START pressed while START is held moves nothing:
 /// the hold still counts from the first START press and SELECT's.
 #[test]

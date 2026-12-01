@@ -1157,9 +1157,10 @@ impl Hook {
         {
             logic.unpark();
         }
-        // The controller's session command, decided by now: the hold's
-        // deadline is among the tap's, so this wake comes at it (design.md
-        // "Controller Play Loop").
+        // The controller's session command, decided by now on the
+        // presentation clock, the wake's own time: the hold's deadline is
+        // among the tap's, so this wake comes at it (design.md "Controller
+        // Play Loop").
         if let Some(post) = sources.take_pad(now) {
             self.controls.pad_command(post);
         }

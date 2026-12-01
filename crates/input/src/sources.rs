@@ -577,16 +577,18 @@ impl SourceSet {
         }
     }
 
-    /// The controller's session command decided by `now` on the batch
-    /// clock ([`AdjustmentTap::take_pad`]), the presentation focus sampled
+    /// The controller's session command decided by `now` on the
+    /// presentation clock, the clock the tap stamps the hold's presses and
+    /// deadline on ([`AdjustmentTap::take_pad`]), as the wake's
+    /// [`tick_presentation`](Self::tick_presentation) and
+    /// [`next_due`](Self::next_due) are; the presentation focus is sampled
     /// first, so a focus loss seen now ends a hold before its deadline
     /// posts.
     pub fn take_pad(&mut self, now: TimeUs) -> Option<crate::PadPost> {
         let (focused, losses) = self.focus.read();
-        let at = self.presentation_time(now);
         let tap = self.adjust.as_mut()?;
         tap.set_focus(focused, losses);
-        tap.take_pad(at)
+        tap.take_pad(now)
     }
 
     /// When the input thread is next due a wake, on the presentation clock:
