@@ -105,9 +105,10 @@ impl ChosenTempos {
 /// with the `H` the attempt's preparation sets ("Play Adjustments",
 /// transitions), at the chosen chart's initial tempo in `tempos` played at
 /// `speed`, the head being frozen before chart time 0. Classic's `H` is
-/// the snapshot's multiplier; Floating's is `Solve(R, G, v)` from the
-/// selected reference at `speed`, never the snapshot's own `H`, which may
-/// be an earlier chart's. A Floating `H` referenced to MAIN, which
+/// its saved multiplier, which needs no tempo; Floating's is
+/// `Solve(R, G, v)` from the selected reference at `speed`. Neither is the
+/// snapshot's own `H`, which may be an earlier chart's solve or another
+/// mode's, the settings having changed since. A Floating `H` referenced to MAIN, which
 /// `tempos` lacks, is unknown, and so are the MAIN variants. Allocates
 /// nothing.
 #[must_use]
@@ -118,7 +119,7 @@ pub fn project_loading(
 ) -> Projection {
     let settings = snapshot.options.hispeed();
     let h = match settings.mode {
-        SpeedMode::Classic => snapshot.hispeed,
+        SpeedMode::Classic => Some(Ratio::from_hundredths(settings.classic_hispeed_x100)),
         SpeedMode::Floating => tempos
             .and_then(|t| match settings.reference {
                 HiSpeedReference::Start => Some(t.start),
@@ -249,7 +250,7 @@ fn bpm_x100(bpm: Ratio) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use bms_model::{Speed, Tempo, TempoMeta};
+    use bms_model::{Speed, Tempo, TempoMeta, TimeUs};
 
     use super::{ChosenTempos, project, project_loading};
     use crate::adjustment::PresentationSnapshot;
@@ -379,23 +380,69 @@ mod tests {
         assert_eq!((p.gain, p.bpm_current_x100, p.duration), (None, None, None));
     }
 
-    /// Classic takes the snapshot's multiplier whatever the reference: 3.00
-    /// at 120 BPM is 667 ms; without one nothing is known.
+    /// Classic takes its saved multiplier whatever the reference and
+    /// whatever `H` the snapshot holds: 3.00 at 120 BPM is 667 ms; without
+    /// the tempos its hi-speed is still known.
     #[test]
-    fn classic_takes_the_snapshots_multiplier() {
+    fn classic_takes_its_saved_multiplier() {
         let classic = HiSpeedSettings {
             mode: SpeedMode::Classic,
             reference: HiSpeedReference::Main,
+            classic_hispeed_x100: 300,
             ..HiSpeedSettings::default()
         };
-        let s = snapshot(classic, Covers::default(), Ratio::new(3, 1));
-        let p = project_loading(&s, tempos(120, 120, 120), Speed::NORMAL);
-        assert_eq!(p.gain, Ratio::new(3, 1));
-        assert_eq!(p.hispeed_x100, Some(300));
-        assert_eq!(ms(p.duration), Some(667));
-        let unset = snapshot(classic, Covers::default(), None);
-        let p = project_loading(&unset, tempos(120, 120, 120), Speed::NORMAL);
-        assert_eq!((p.gain, p.duration), (None, None));
+        for h in [Ratio::new(3, 1), Ratio::new(7, 2), None] {
+            let s = snapshot(classic, Covers::default(), h);
+            let p = project_loading(&s, tempos(120, 120, 120), Speed::NORMAL);
+            assert_eq!(p.gain, Ratio::new(3, 1), "{h:?}");
+            assert_eq!(p.hispeed_x100, Some(300), "{h:?}");
+            assert_eq!(ms(p.duration), Some(667), "{h:?}");
+        }
+        let s = snapshot(classic, Covers::default(), None);
+        let p = project_loading(&s, None, Speed::NORMAL);
+        assert_eq!(
+            (p.gain, p.hispeed_x100, p.duration),
+            (Ratio::new(3, 1), Some(300), None)
+        );
+    }
+
+    /// The select screen's panel switches Floating to Classic between
+    /// attempts (`Adjustment::set_options`), which leaves the reducer's
+    /// `H` as it was: none before any play, an earlier chart's solve after
+    /// a Floating play. A loading frame of the next chart reads Classic's
+    /// saved multiplier either way.
+    #[test]
+    fn a_switch_to_classic_reads_the_saved_multiplier() {
+        use crate::adjustment::{Adjustment, ControlRoles, NoTempo};
+        let classic = |o: PlayOptions| {
+            let h = HiSpeedSettings {
+                mode: SpeedMode::Classic,
+                classic_hispeed_x100: 250,
+                ..o.hispeed()
+            };
+            PlayOptions::new(h, o.covers()).unwrap()
+        };
+        let floating = PlayOptions::default();
+        assert_eq!(floating.hispeed().mode, SpeedMode::Floating);
+        let tempos = tempos(150, 150, 150);
+        // Before any play: the reducer has no `H`.
+        let mut before = Adjustment::new(floating, ControlRoles::default(), TimeUs(0), 0);
+        before.set_options(classic(floating));
+        // After a Floating play at 120 BPM: its solve, `H` 4.
+        let mut after = Adjustment::new(floating, ControlRoles::default(), TimeUs(0), 0);
+        let refs = References::all(Ratio::integer(120));
+        after
+            .attach(TimeUs(-2_000_000), Some(refs), Speed::NORMAL, &NoTempo)
+            .unwrap();
+        assert_eq!(after.snapshot().hispeed, Ratio::new(4, 1));
+        after.set_options(classic(floating));
+        for (case, a) in [("before", &before), ("after", &after)] {
+            let p = project_loading(&a.snapshot(), tempos, Speed::NORMAL);
+            assert_eq!(p.gain, Ratio::new(5, 2), "{case}");
+            assert_eq!(p.hispeed_x100, Some(250), "{case}");
+            // 240 000 / (150 · 2.5) = 640 ms.
+            assert_eq!(ms(p.duration), Some(640), "{case}");
+        }
     }
 
     /// The chosen tempos are the summary's, exact.
