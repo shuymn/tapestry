@@ -155,9 +155,9 @@ fn looks_and_borders_come_from_the_preset_gauges() {
             })
             .collect();
         let want: Vec<_> = [
-            ("normal", GaugeLook::Normal, pct(80)),
             ("assist_easy", GaugeLook::AssistEasy, pct(60)),
             ("easy", GaugeLook::Easy, pct(80)),
+            ("normal", GaugeLook::Normal, pct(80)),
             ("hard", GaugeLook::Hard, fails),
             ("ex_hard", GaugeLook::ExHard, fails),
             ("hazard", GaugeLook::Hazard, fails),

@@ -827,7 +827,8 @@ fn what_if_transfers_initial_gauges_by_id() {
     let chart = load_recorded_chart(&record, CHART.as_bytes(), dir.path()).unwrap();
     let style = rules::beatoraja_style();
     let ids: Vec<&str> = style.gauges.iter().map(|g| g.id.as_str()).collect();
-    assert_eq!(ids[0], "normal");
+    let normal = 2;
+    assert_eq!(ids[normal], "normal");
     assert!(!ids.contains(&"survival"));
     // A section with no note: every gauge stays where it started.
     let empty = as_round(record.clone(), 500 * MS, 1_500 * MS, &held);
@@ -835,12 +836,12 @@ fn what_if_transfers_initial_gauges_by_id() {
     assert!(!r.as_played);
     let started: Vec<_> = r.evaluation.gauges.iter().map(|g| g.value).collect();
     let mut expected: Vec<_> = style.gauges.iter().map(|g| g.start).collect();
-    expected[0] = pct(50);
+    expected[normal] = pct(50);
     assert_eq!(started, expected);
     // `normal` came from the record; every other gauge is marked as started
     // at beatoraja-style's start value.
     let mut defaulted = vec![true; style.gauges.len()];
-    defaulted[0] = false;
+    defaulted[normal] = false;
     assert_eq!(r.started_at_default, defaulted);
     // As played, both recorded values apply and none is marked.
     let own = evaluate_record(&empty, &chart, None).unwrap();

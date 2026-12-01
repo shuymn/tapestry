@@ -122,13 +122,19 @@ pub fn player_table(skin: &Path, entry: &str, options: &[(String, String)]) -> t
             ),
         );
     }
-    toml::Table::from_iter([(
-        "skins".to_owned(),
-        toml::Value::Table(toml::Table::from_iter([(
-            "selection".to_owned(),
-            toml::Value::Table(selection),
-        )])),
-    )])
+    toml::Table::from_iter([
+        (
+            "version".to_owned(),
+            toml::Value::Integer(i64::from(game::PLAYER_SETTINGS_VERSION)),
+        ),
+        (
+            "skins".to_owned(),
+            toml::Value::Table(toml::Table::from_iter([(
+                "selection".to_owned(),
+                toml::Value::Table(selection),
+            )])),
+        ),
+    ])
 }
 
 fn slashed(p: &Path) -> String {

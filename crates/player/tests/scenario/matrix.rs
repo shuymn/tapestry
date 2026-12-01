@@ -33,10 +33,14 @@ fn write_pad_device(fx: &Fixture) {
     game::save_settings(&fx.data().join("device.toml"), &device).unwrap();
 }
 
-/// Writes `player.toml` as `text`.
+/// Writes `player.toml` as `version = 2` and `text`.
 fn write_player(fx: &Fixture, text: &str) {
     fs::create_dir_all(fx.data()).unwrap();
-    fs::write(fx.data().join("player.toml"), text).unwrap();
+    fs::write(
+        fx.data().join("player.toml"),
+        format!("version = 2\n{text}"),
+    )
+    .unwrap();
 }
 
 /// A play skin with no destinations and a 2 500 ms loading time, as the
@@ -407,20 +411,15 @@ fn matrix_load_first() {
 }
 
 /// The default preset's gauges in its order (design.md "Standard
-/// Presets": NORMAL first), each with the number `settings.gauge` gives
-/// it (ASSIST EASY 0 to HAZARD 5).
-const GAUGE_ORDER: [(&str, i64); 6] = [
-    ("Normal", 2),
-    ("AssistEasy", 0),
-    ("Easy", 1),
-    ("Hard", 3),
-    ("ExHard", 4),
-    ("Hazard", 5),
-];
+/// Presets": easiest first), each with the number `settings.gauge` gives
+/// it, its index in that order.
+const GAUGE_ORDER: [&str; 6] = ["AssistEasy", "Easy", "Normal", "Hard", "ExHard", "Hazard"];
 
-/// M-PANEL-GAUGE: panel 1's white key 3 steps the displayed gauge to the
-/// next of the preset's gauges, in its order and wrapping, which the
-/// select screen gives its skin at each step; panel 3's white key 5
+/// M-PANEL-GAUGE: the displayed gauge starts at NORMAL, index 2, and
+/// panel 1's white key 3 steps it to the next of the preset's gauges,
+/// easiest first and wrapping from HAZARD to ASSIST EASY, which the select
+/// screen gives its skin at each step as the image index 40 frame of the
+/// same number; panel 3's white key 5
 /// switches `on_failure`. The next play uses both: with HARD shown, a log
 /// that presses nothing empties it, and the play enters Closing, then its
 /// result, under `"close"`, and plays to its end under `"play-to-end"`;
@@ -441,16 +440,14 @@ fn matrix_panel_gauge() {
     write_pad_device(&fx);
     write_player(&fx, &gauge_selection_skin(&fx));
     let gauge_step = "pad = { presses = [[\"start\", 0, 500], [\"key3\", 200, 250]] }";
-    let shots: Vec<String> = (0..=9)
+    let shots: Vec<String> = (0..=7)
         .map(|k| format!("capture = {{ select_at = 0, file = \"s{k}.png\" }}"))
         .collect();
-    // Steps 1 to 6 go round the order once; 7 to 9 come to HARD.
+    // Steps 1 to 6 go round the order once, from NORMAL; 7 comes to HARD.
     let mut steps = vec![shots[0].as_str()];
-    for (k, shot) in shots.iter().enumerate().skip(1) {
+    for shot in &shots[1..] {
         steps.push(gauge_step);
-        if k <= 6 || k == 9 {
-            steps.push(shot.as_str());
-        }
+        steps.push(shot.as_str());
     }
     let play = [
         "select = { path = \"library/dense/dense.bms\" }",
@@ -462,7 +459,7 @@ fn matrix_panel_gauge() {
     // Panel 3: START and SELECT held, white key 5.
     steps.extend([
         "pad = { presses = [[\"start\", 0, 600], [\"select\", 50, 600], [\"key5\", 300, 350]] }",
-        "capture = { select_at = 0, file = \"s10.png\" }",
+        "capture = { select_at = 0, file = \"s8.png\" }",
         "capture = { at = 1000, file = \"end.png\" }",
     ]);
     steps.extend(play);
@@ -486,11 +483,16 @@ fn matrix_panel_gauge() {
             num(&v, "settings.gauge_shift"),
         )
     };
-    for k in (0..=6).chain([9]) {
-        let (kind, index) = GAUGE_ORDER[k % GAUGE_ORDER.len()];
-        assert_eq!(shown(k), (kind.to_owned(), Some(index), 0), "step {k}");
+    for k in 0..=7 {
+        let index = (2 + k) % GAUGE_ORDER.len();
+        let drawn = Some(i64::try_from(index).unwrap());
+        assert_eq!(
+            shown(k),
+            (GAUGE_ORDER[index].to_owned(), drawn, 0),
+            "step {k}"
+        );
     }
-    assert_eq!(shown(10), ("Hard".to_owned(), Some(3), 1));
+    assert_eq!(shown(8), ("Hard".to_owned(), Some(3), 1));
     let close = values(&fx, "close.json");
     let end = values(&fx, "end.json");
     for (v, policy) in [(&close, "close"), (&end, "play-to-end")] {
@@ -512,6 +514,11 @@ fn matrix_panel_gauge() {
         .unwrap()
         .parse()
         .unwrap();
+    assert_eq!(
+        player.get("version").and_then(toml::Value::as_integer),
+        Some(2),
+        "{player}"
+    );
     assert_eq!(
         player
             .get("displayed_gauge")

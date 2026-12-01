@@ -1149,7 +1149,7 @@ fn a_language_changed_after_startup_is_not_read() {
         stdout.push('\n');
         // Once the first page shows; the run waits for `go` meanwhile.
         if edited_at.is_none() && line == help {
-            fs::write(&player, "language = \"xx\"\n").unwrap();
+            fs::write(&player, "version = 2\nlanguage = \"xx\"\n").unwrap();
             fs::write(&go, "").unwrap();
             edited_at = Some(stdout.len());
         }
@@ -1400,7 +1400,11 @@ fn a_configured_play_skin_is_installed_at_startup() {
     let skin = fx.appdata.join("skin");
     write_blue_skin(&skin);
     let root = DataRoot::new(fx.appdata.join("tapestry"));
-    fs::write(root.player_settings(), every_kind(&skin)).unwrap();
+    fs::write(
+        root.player_settings(),
+        format!("version = 2\n{}", every_kind(&skin)),
+    )
+    .unwrap();
     let frames = fx.appdata.join("frames");
     let frames_arg = frames.display().to_string();
     let (_, stdout) = run(
@@ -1452,7 +1456,7 @@ fn a_refused_play_skin_admits_no_chart_and_a_notice_shows() {
     fs::write(
         root.player_settings(),
         format!(
-            "[skins.play]\nroot = '{0}'\nentry = 'missing.json'\n\
+            "version = 2\n[skins.play]\nroot = '{0}'\nentry = 'missing.json'\n\
              [skins.result]\nroot = '{0}'\nentry = 'r.json'\n",
             skin.display()
         ),
@@ -1521,7 +1525,7 @@ fn no_skin_is_imported_after_startup() {
     fs::write(
         root.player_settings(),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
             skin.display()
         ),
     )
@@ -1636,7 +1640,7 @@ fn write_class_skin(fx: &Fixture, body: &str) {
     fs::write(
         root.player_settings(),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
             dir.display()
         ),
     )
@@ -2131,7 +2135,7 @@ fn write_looping_result_skin(fx: &Fixture, looping: &str) {
     fs::write(
         root.player_settings(),
         format!(
-            "[skins.result]\nroot = '{}'\nentry = 'result.luaskin'\n",
+            "version = 2\n[skins.result]\nroot = '{}'\nentry = 'result.luaskin'\n",
             dir.display()
         ),
     )
@@ -2387,7 +2391,7 @@ fn a_return_from_an_autoplay_result_draws_the_prepared_entry() {
         )
         .unwrap();
         let mut settings = format!(
-            "[skins.selection]\nroot = '{}'\nentry = 'select.luaskin'\n\
+            "version = 2\n[skins.selection]\nroot = '{}'\nentry = 'select.luaskin'\n\
              [skins.result]\nroot = '{}'\nentry = 'result.luaskin'\n",
             select.display(),
             result.display()

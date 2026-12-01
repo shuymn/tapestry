@@ -22,8 +22,8 @@
 //! | A survival gauge a change leaves strictly below 2 % drops to 0, a mine's change included | `play/GrooveGauge.java:218-225`, `play/GaugeProperty.java:120-122` (death 2); a mine changes the gauge by `setValue`, `play/GrooveGauge.java:63-66`, `play/JudgeManager.java:266-269` |
 //! | `#TOTAL` absent ([`DefaultTotal::NotesLinear`]): `160 + (N + clamp(N − 400, 0, 200)) × 0.16` over the whole chart's notes | `play/BMSPlayerRule.java:73-79`, `:88-89` |
 //!
-//! Gauges are in 1/100000 %, in the preset's order: NORMAL, ASSIST EASY,
-//! EASY, HARD, EX HARD, HAZARD. The gauge arithmetic is this evaluator's:
+//! Gauges are in 1/100000 %, in the preset's order: ASSIST EASY, EASY,
+//! NORMAL, HARD, EX HARD, HAZARD. The gauge arithmetic is this evaluator's:
 //! each change exact until one rounding down to 1/100000 %, where the source
 //! computes in `f32` (a known difference every target shares, design.md
 //! "What a -style Preset Reproduces").
@@ -56,7 +56,7 @@ const T: i64 = 1_000 * MS;
 /// When this evaluator decides a miss: at the late BAD edge, 200 ms.
 const MISSED: i64 = 200 * MS;
 
-const NORMAL: usize = 0;
+const NORMAL: usize = 2;
 const HARD: usize = 3;
 const EX_HARD: usize = 4;
 const HAZARD: usize = 5;

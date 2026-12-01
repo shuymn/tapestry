@@ -55,11 +55,20 @@ mod tests {
             by_lamp(&crate::tapestry()),
             [("normal", 0), ("survival", 1)]
         );
-        // The display order is unchanged: NORMAL stays first.
+        // Each lists its gauges easiest first, the order the displayed
+        // gauge steps through, so the default index 2 is NORMAL in the
+        // -style presets.
         for name in BUILT_IN_PRESETS {
             let preset = built_in(name).expect("a built-in");
-            assert_eq!(preset.gauges.first().map(|g| g.id.as_str()), Some("normal"));
+            let listed: Vec<_> = preset
+                .gauges
+                .iter()
+                .map(|g| (g.id.as_str(), g.lamp))
+                .collect();
+            assert_eq!(listed, by_lamp(&preset), "{name}");
             assert_eq!(preset.validate(), Ok(()));
         }
+        assert_eq!(crate::beatoraja_style().gauges[2].id, "normal");
+        assert_eq!(crate::lr2_style().gauges[2].id, "normal");
     }
 }

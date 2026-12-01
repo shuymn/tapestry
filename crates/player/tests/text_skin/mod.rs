@@ -74,7 +74,7 @@ pub fn write(dir: &Path, appdata: &Path) {
     fs::write(
         root.join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
             dir.display()
         ),
     )

@@ -761,7 +761,11 @@ fn configure_blue_skin(skin: &Path, appdata: &Path, play_entry: &str) {
     };
     fs::write(
         root.join("player.toml"),
-        format!("{}{}", table("play", play_entry), table("result", "s.json")),
+        format!(
+            "version = 2\n{}{}",
+            table("play", play_entry),
+            table("result", "s.json")
+        ),
     )
     .unwrap();
 }
@@ -1335,8 +1339,9 @@ fn auto_play_saves_nothing_and_judges_every_note_perfect() {
     );
     assert!(!stdout.lines().any(|l| l.starts_with("saved:")), "{stdout}");
     assert!(!stdout.contains("measure:"), "{stdout}");
-    // The end screen draws the view's graphs under its text: the first
-    // gauge's trace (green) across the bottom left, and the histogram's
+    // The end screen draws the view's graphs under its text: the shown
+    // gauge's trace (NORMAL, the third, blue) on top across the bottom
+    // left, and the histogram's
     // bar of on-time presses (late side, orange) bottom right.
     let (w, h, rgba) = png_pixels(&frames.join("end.png"));
     let count = |left: bool, keep: fn(i32, i32, i32) -> bool| {
@@ -1353,9 +1358,9 @@ fn auto_play_saves_nothing_and_judges_every_note_perfect() {
         }
         n
     };
-    let green = count(true, |r, g, b| g > r + 30 && g > b + 30);
+    let blue = count(true, |r, g, b| b > r + 30 && b > g + 30);
     let orange = count(false, |r, g, b| r > g + 30 && r > b + 60);
-    assert!(green > 288, "{green} green pixels in {w}x{h}");
+    assert!(blue > 288, "{blue} blue pixels in {w}x{h}");
     assert!(orange > 0, "{orange} orange pixels in {w}x{h}");
     // The key sounds came from the merged schedule: a start every 0.5 s
     // from 2.0 s (the notes, chords on one frame) to 4.0 s (the long note
@@ -1877,7 +1882,7 @@ fn a_loading_script_press_defers_the_opening_and_its_release_opens_it() {
     fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("player.toml"),
-        "[hispeed]
+        "version = 2\n[hispeed]
 mode = \"classic\"
 classic_hispeed_x100 = 100
 classic_step_x100 = 25
@@ -2212,7 +2217,7 @@ fn configure_class_skin(skin: &Path, appdata: &Path, body: &str) {
     fs::write(
         root.join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 'play.luaskin'\n",
             skin.display()
         ),
     )

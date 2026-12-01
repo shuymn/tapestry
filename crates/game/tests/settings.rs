@@ -102,6 +102,7 @@ fn changed() -> Settings {
             speculation: Some(false),
         },
         player: PlayerSettings {
+            version: game::PLAYER_SETTINGS_VERSION,
             preset: "wide".to_owned(),
             displayed_gauge: 1,
             on_failure: FailureAction::PlayToEnd,
@@ -142,6 +143,14 @@ fn changed() -> Settings {
     }
 }
 
+/// Writes `player.toml` under `root` as `version = 2` and `text`.
+fn write_player(root: &DataRoot, text: impl AsRef<str>) -> std::io::Result<()> {
+    fs::write(
+        root.player_settings(),
+        format!("version = 2\n{}", text.as_ref()),
+    )
+}
+
 /// An absolute path on this system ending in `tail`.
 fn absolute(tail: &str) -> PathBuf {
     if cfg!(windows) {
@@ -160,7 +169,7 @@ fn sounds_load_and_refuse_by_table_and_key() {
     let (_dir, root) = temp_root();
     fs::create_dir_all(root.path()).unwrap();
     let load = |text: &str| {
-        fs::write(root.player_settings(), text).unwrap();
+        write_player(&root, text).unwrap();
         Settings::load(&root)
     };
     let sets = absolute("sets/sound");
@@ -221,7 +230,7 @@ fn loop_result_reads_and_defaults_to_false() {
     let (_dir, root) = temp_root();
     fs::create_dir_all(root.path()).unwrap();
     let load = |text: &str| {
-        fs::write(root.player_settings(), text).unwrap();
+        write_player(&root, text).unwrap();
         Settings::load(&root)
     };
     let on = load("[sounds]\nloop_result = true\n").unwrap();
@@ -273,7 +282,7 @@ fn skin_choices_load_and_refuse_by_table_and_key() {
     let (_dir, root) = temp_root();
     fs::create_dir_all(root.path()).unwrap();
     let load = |text: &str| {
-        fs::write(root.player_settings(), text).unwrap();
+        write_player(&root, text).unwrap();
         Settings::load(&root)
     };
     let s = load(
@@ -440,8 +449,8 @@ fn device_and_player_settings_round_trip() {
     names.sort();
     assert_eq!(names, ["device.toml", "player.toml"]);
     // A hand-written file in the same units reads the same.
-    fs::write(
-        root.player_settings(),
+    write_player(
+        &root,
         "preset = \"wide\"\ndisplayed_gauge = 1\non_failure = \"play-to-end\"\n\
          target = \"aaa-\"\nlane_option = \"s-random\"\n\
          [hispeed]\nmode = \"classic\"\nreference = \"max\"\nclassic_hispeed_x100 = 235\n\
@@ -542,12 +551,12 @@ fn device_and_player_settings_round_trip() {
 fn unreadable_settings_are_errors_not_defaults() {
     let (_dir, root) = temp_root();
     fs::create_dir_all(root.path()).unwrap();
-    fs::write(root.player_settings(), "displayed_gauge = \"fast\"").unwrap();
+    write_player(&root, "displayed_gauge = \"fast\"").unwrap();
     assert!(matches!(
         load_settings::<PlayerSettings>(&root.player_settings()),
         Err(SettingsError::Parse(_))
     ));
-    fs::write(root.player_settings(), "volume = 3\n").unwrap();
+    write_player(&root, "volume = 3\n").unwrap();
     assert!(matches!(
         load_settings::<PlayerSettings>(&root.player_settings()),
         Err(SettingsError::Parse(e)) if e.message().contains("volume")
@@ -1345,8 +1354,8 @@ fn play_options_round_trip_as_integers() {
         ("classic", "main"),
         ("floating", "min"),
     ] {
-        fs::write(
-            root.player_settings(),
+        write_player(
+            &root,
             format!("[hispeed]\nmode = \"{mode}\"\nreference = \"{reference}\"\n"),
         )
         .unwrap();
@@ -1371,13 +1380,13 @@ fn a_float_play_option_is_refused() {
         "[hispeed]\nclassic_hispeed_x100 = 1.5\n",
         "[covers]\nsudden = 100.0\n",
     ] {
-        fs::write(root.player_settings(), text).unwrap();
+        write_player(&root, text).unwrap();
         assert!(
             matches!(Settings::load(&root), Err(SettingsError::Parse(_))),
             "{text}"
         );
     }
-    fs::write(root.player_settings(), "[hispeed]\ngreen_target = 300\n").unwrap();
+    write_player(&root, "[hispeed]\ngreen_target = 300\n").unwrap();
     assert_eq!(
         Settings::load(&root).unwrap().player.hispeed.green_target,
         300
@@ -1396,7 +1405,7 @@ fn a_player_toml_with_visible_time_ms_is_refused() {
         // does not hide it.
         "visible_time_ms = 600\npreset = 3\n",
     ] {
-        fs::write(root.player_settings(), text).unwrap();
+        write_player(&root, text).unwrap();
         let e = Settings::load(&root).unwrap_err();
         assert_eq!(
             e,
@@ -1408,7 +1417,10 @@ fn a_player_toml_with_visible_time_ms_is_refused() {
              hi-speed is set by [hispeed] green_target (Floating) or classic_hispeed_x100 \
              (Classic); remove the line"
         );
-        assert_eq!(fs::read_to_string(root.player_settings()).unwrap(), text);
+        assert_eq!(
+            fs::read_to_string(root.player_settings()).unwrap(),
+            format!("version = 2\n{text}")
+        );
     }
 }
 
@@ -1506,6 +1518,53 @@ fn a_device_toml_without_version_3_is_refused() {
     s.save(&root).unwrap();
     let text = fs::read_to_string(root.device_settings()).unwrap();
     assert!(text.lines().any(|l| l == "version = 3"), "{text}");
+}
+
+/// A `player.toml` without `version = 2`, none or another, is refused
+/// before anything else in it is read, naming the displayed gauge's index
+/// and what to do; nothing is converted, and the file is left as it was.
+/// A missing file gives the defaults, NORMAL shown (index 2), written with
+/// `version = 2`.
+#[test]
+fn a_player_toml_without_version_2_is_refused() {
+    let (_dir, root) = temp_root();
+    fs::create_dir_all(root.path()).unwrap();
+    let says = |found: &str| {
+        format!(
+            "player.toml has version {found}; this tapestry reads only version 2, where \
+             displayed_gauge counts the built-in presets' gauges easiest first (ASSIST EASY 0, \
+             EASY 1, NORMAL 2, HARD 3, EX HARD 4, HAZARD 5). Check displayed_gauge and add \
+             `version = 2`, or move player.toml aside; tapestry then starts from defaults."
+        )
+    };
+    for (text, found, shown) in [
+        ("displayed_gauge = 0\n", None, "none"),
+        ("preset = \"wide\"\n", None, "none"),
+        // Before the other refusals and the typed parse.
+        ("visible_time_ms = 600\npreset = 3\n", None, "none"),
+        ("version = 1\ndisplayed_gauge = 3\n", Some(1), "1"),
+        ("version = 3\n", Some(3), "3"),
+    ] {
+        fs::write(root.player_settings(), text).unwrap();
+        let e = Settings::load(&root).unwrap_err();
+        assert_eq!(e, SettingsError::PlayerVersion { found }, "{text}");
+        assert_eq!(Chain(&e).to_string(), says(shown));
+        assert_eq!(fs::read_to_string(root.player_settings()).unwrap(), text);
+    }
+    write_player(&root, "displayed_gauge = 3\n").unwrap();
+    assert_eq!(Settings::load(&root).unwrap().player.displayed_gauge, 3);
+    // Missing: the defaults, saved with their version.
+    fs::remove_file(root.player_settings()).unwrap();
+    let s = Settings::load(&root).unwrap();
+    assert_eq!(s.player.version, game::PLAYER_SETTINGS_VERSION);
+    assert_eq!(s.player.displayed_gauge, 2);
+    assert_eq!(
+        rules::beatoraja_style().gauges[s.player.displayed_gauge].id,
+        "normal"
+    );
+    s.save(&root).unwrap();
+    let text = fs::read_to_string(root.player_settings()).unwrap();
+    assert!(text.starts_with("version = 2\n"), "{text}");
 }
 
 /// A `device.toml` whose adjustment roles collide with a lane, retry,
@@ -1863,24 +1922,20 @@ fn on_failure_reads_closes_by_default_and_round_trips() {
         ("on_failure = \"play-to-end\"\n", FailureAction::PlayToEnd),
         ("preset = \"wide\"\n", FailureAction::Close),
     ] {
-        fs::write(root.player_settings(), text).unwrap();
+        write_player(&root, text).unwrap();
         assert_eq!(
             Settings::load(&root).unwrap().player.on_failure,
             read,
             "{text}"
         );
     }
-    fs::write(
-        root.player_settings(),
-        "preset = \"wide\"\non_failure = \"keep\"\n",
-    )
-    .unwrap();
+    write_player(&root, "preset = \"wide\"\non_failure = \"keep\"\n").unwrap();
     let e = Settings::load(&root).unwrap_err();
     let SettingsError::Parse(parse) = &e else {
         panic!("{e:?}");
     };
     let message = parse.to_string();
-    assert!(message.contains("line 2"), "{message}");
+    assert!(message.contains("line 3"), "{message}");
     assert!(
         message.contains("close") && message.contains("play-to-end"),
         "{message}"
@@ -1915,7 +1970,7 @@ fn lane_option_reads_off_by_default_and_round_trips() {
         ("lane_option = \"s-random\"\n", LaneOptionSetting::SRandom),
         ("preset = \"wide\"\n", LaneOptionSetting::Off),
     ] {
-        fs::write(root.player_settings(), text).unwrap();
+        write_player(&root, text).unwrap();
         assert_eq!(
             Settings::load(&root).unwrap().player.lane_option,
             read,
@@ -1923,8 +1978,8 @@ fn lane_option_reads_off_by_default_and_round_trips() {
         );
     }
     for bad in ["RANDOM", "h-random", "", "1"] {
-        fs::write(
-            root.player_settings(),
+        write_player(
+            &root,
             format!("preset = \"wide\"\nlane_option = \"{bad}\"\n"),
         )
         .unwrap();
@@ -1934,7 +1989,7 @@ fn lane_option_reads_off_by_default_and_round_trips() {
         };
         let message = parse.to_string();
         assert!(
-            message.contains("line 2") && message.contains("lane_option"),
+            message.contains("line 3") && message.contains("lane_option"),
             "{message}"
         );
         assert!(message.contains("s-random"), "{message}");
@@ -2003,7 +2058,7 @@ fn bga_session_shows_by_mode_and_autoplay() {
 fn bga_mode_parses_and_refuses_unknown() {
     let (_dir, root) = temp_root();
     fs::create_dir_all(root.path()).unwrap();
-    fs::write(root.player_settings(), "preset = \"wide\"\n").unwrap();
+    write_player(&root, "preset = \"wide\"\n").unwrap();
     let read = Settings::load(&root).unwrap().player;
     assert_eq!(
         read.bga,
@@ -2028,7 +2083,7 @@ fn bga_mode_parses_and_refuses_unknown() {
     for (m, mode) in modes {
         for (e, expand) in expands {
             let text = format!("preset = \"wide\"\n[bga]\nmode = \"{m}\"\nexpand = \"{e}\"\n");
-            fs::write(root.player_settings(), &text).unwrap();
+            write_player(&root, &text).unwrap();
             let read = Settings::load(&root).unwrap().player;
             assert_eq!(read.bga, BgaSettings { mode, expand }, "{text}");
             save_settings(&root.player_settings(), &read).unwrap();
@@ -2046,7 +2101,7 @@ fn bga_mode_parses_and_refuses_unknown() {
         ("[bga]\nmode = 1\n", "mode", "1"),
         ("[bga]\nstretch = \"full\"\n", "stretch", "stretch"),
     ] {
-        fs::write(root.player_settings(), text).unwrap();
+        write_player(&root, text).unwrap();
         let e = Settings::load(&root).unwrap_err();
         assert!(matches!(e, SettingsError::Parse(_)), "{text}: {e:?}");
         let message = Chain(&e).to_string();
@@ -2066,18 +2121,14 @@ fn language_reads_ja_by_default_refuses_others_and_is_written() {
     let (_dir, root) = temp_root();
     fs::create_dir_all(root.path()).unwrap();
     for text in ["preset = \"wide\"\n", "language = \"ja\"\n"] {
-        fs::write(root.player_settings(), text).unwrap();
+        write_player(&root, text).unwrap();
         assert_eq!(
             Settings::load(&root).unwrap().player.language,
             Language::Ja,
             "{text}"
         );
     }
-    fs::write(
-        root.player_settings(),
-        "preset = \"wide\"\nlanguage = \"xx\"\n",
-    )
-    .unwrap();
+    write_player(&root, "preset = \"wide\"\nlanguage = \"xx\"\n").unwrap();
     let e = Settings::load(&root).unwrap_err();
     assert!(matches!(e, SettingsError::Parse(_)), "{e:?}");
     let message = Chain(&e).to_string();
@@ -2101,7 +2152,7 @@ fn language_reads_ja_by_default_refuses_others_and_is_written() {
 fn target_reads_max_by_default_round_trips_and_refuses_others() {
     let (_dir, root) = temp_root();
     fs::create_dir_all(root.player_settings().parent().unwrap()).unwrap();
-    fs::write(root.player_settings(), "preset = \"wide\"\n").unwrap();
+    write_player(&root, "preset = \"wide\"\n").unwrap();
     assert_eq!(
         Settings::load(&root).unwrap().player.target,
         ScoreTarget::Max
@@ -2110,11 +2161,7 @@ fn target_reads_max_by_default_round_trips_and_refuses_others() {
         "a-", "a", "a+", "aa-", "aa", "aa+", "aaa-", "aaa", "aaa+", "max-", "max", "next",
     ];
     for (target, name) in ScoreTarget::ALL.into_iter().zip(names) {
-        fs::write(
-            root.player_settings(),
-            format!("preset = \"wide\"\ntarget = \"{name}\"\n"),
-        )
-        .unwrap();
+        write_player(&root, format!("preset = \"wide\"\ntarget = \"{name}\"\n")).unwrap();
         assert_eq!(
             Settings::load(&root).unwrap().player.target,
             target,
@@ -2133,11 +2180,7 @@ fn target_reads_max_by_default_round_trips_and_refuses_others() {
         assert!(line.is_some() && line < table, "{text}");
         assert_eq!(Settings::load(&root).unwrap().player, written, "{name}");
     }
-    fs::write(
-        root.player_settings(),
-        "preset = \"wide\"\ntarget = \"s\"\n",
-    )
-    .unwrap();
+    write_player(&root, "preset = \"wide\"\ntarget = \"s\"\n").unwrap();
     let e = Settings::load(&root).unwrap_err();
     assert!(matches!(e, SettingsError::Parse(_)), "{e:?}");
     let message = Chain(&e).to_string();
@@ -2173,7 +2216,7 @@ fn device_settings_give_the_engine_each_volume() {
 fn quit_hold_ms_is_read_validated_and_written() {
     let (_dir, root) = temp_root();
     fs::create_dir_all(root.path()).unwrap();
-    fs::write(root.player_settings(), "preset = \"wide\"\n").unwrap();
+    write_player(&root, "preset = \"wide\"\n").unwrap();
     let read = Settings::load(&root).unwrap().player;
     assert_eq!(read.controls, ControlSettings { quit_hold_ms: 1000 });
     assert_eq!(read.controls.quit_hold_us(), 1_000_000);
@@ -2182,7 +2225,7 @@ fn quit_hold_ms_is_read_validated_and_written() {
     assert!(!text.contains("[controls]"), "{text}");
     for ms in [200, 1000, 4321, 10_000] {
         let text = format!("preset = \"wide\"\n[controls]\nquit_hold_ms = {ms}\n");
-        fs::write(root.player_settings(), &text).unwrap();
+        write_player(&root, &text).unwrap();
         let read = Settings::load(&root).unwrap().player;
         assert_eq!(read.controls.quit_hold_ms, ms, "{text}");
         save_settings(&root.player_settings(), &read).unwrap();
@@ -2190,7 +2233,7 @@ fn quit_hold_ms_is_read_validated_and_written() {
     }
     for ms in [199, 10_001, 0, -1000] {
         let text = format!("[controls]\nquit_hold_ms = {ms}\n");
-        fs::write(root.player_settings(), &text).unwrap();
+        write_player(&root, &text).unwrap();
         let e = Settings::load(&root).unwrap_err();
         assert!(
             matches!(
@@ -2210,7 +2253,7 @@ fn quit_hold_ms_is_read_validated_and_written() {
         ("[controls]\nquit_hold_ms = \"1000\"\n", "\"1000\""),
         ("[controls]\nhold_ms = 1000\n", "hold_ms"),
     ] {
-        fs::write(root.player_settings(), text).unwrap();
+        write_player(&root, text).unwrap();
         let e = Settings::load(&root).unwrap_err();
         assert!(matches!(e, SettingsError::Parse(_)), "{text}: {e:?}");
         let message = Chain(&e).to_string();

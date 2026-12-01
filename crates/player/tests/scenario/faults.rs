@@ -348,7 +348,7 @@ fn install_play_skin(fx: &Fixture, json: &str) {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.play]\nroot = '{}'\nentry = 's.json'\n",
+            "version = 2\n[skins.play]\nroot = '{}'\nentry = 's.json'\n",
             skin.display()
         ),
     )
@@ -1607,7 +1607,7 @@ fn starved_worker_after_a_frame_blacks_its_panels() {
     fs::write(
         fx.data().join("player.toml"),
         format!(
-            "[skins.selection]\nroot = '{}'\nentry = 's.luaskin'\n",
+            "version = 2\n[skins.selection]\nroot = '{}'\nentry = 's.luaskin'\n",
             skin.display()
         ),
     )
