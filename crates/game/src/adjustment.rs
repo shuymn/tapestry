@@ -1048,7 +1048,8 @@ impl Adjustment {
     }
 
     /// A modifier went down, from `before`: the context ends, a START-only
-    /// activation counts toward the double press, and entering both held
+    /// activation counts toward the double press (until an adjustment under
+    /// START clears it, [`Self::act_steps`]), and entering both held
     /// switches the LIFT/HIDDEN+ target and nothing else.
     fn modifiers_changed<T: TempoMap>(&mut self, before: Mods, time: TimeUs, tempo: &T) {
         let after = self.mods();
@@ -1252,6 +1253,11 @@ impl Adjustment {
             }
             _ => return None,
         };
+        if mods == Mods::Start {
+            // A START hold that adjusts is no START-only activation: no
+            // START after it completes a double press.
+            self.pending_start = None;
+        }
         let g = &mut self.group;
         if !g.open {
             *g = Group {

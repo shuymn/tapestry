@@ -546,13 +546,14 @@ fn matrix_ready_start() {
 }
 
 /// M-SUD-DBL: with SUDDEN+ on, START held with the scratch moves the cover
-/// and a START pressed again soon after the release, but not within
-/// 500 ms of the first press, toggles nothing; a bare START double press
-/// toggles SUDDEN+ (design.md "Play Adjustments", dispatch and gestures).
-/// Between them, START held with the scratch and pressed again within
-/// 500 ms of its first press: its value is printed, not asserted. A log
-/// with no press plays each: the session's recording window holds the
-/// chart's generated input, which leaves the scratch's presses room.
+/// and a START pressed again soon after the release, not within 500 ms of
+/// the first press, toggles nothing; START held with the scratch and
+/// pressed again within 500 ms of its first press toggles nothing either,
+/// the adjusting hold being no START-only activation; a bare START double
+/// press toggles SUDDEN+ (design.md "Play Adjustments", dispatch and
+/// gestures). A log with no press plays each: the session's recording
+/// window holds the chart's generated input, which leaves the scratch's
+/// presses room.
 #[test]
 fn matrix_sud_dbl() {
     let fx = Fixture::new();
@@ -613,11 +614,8 @@ fn matrix_sud_dbl() {
         num(&a_held, "cover.permille"),
         "{a}"
     );
-    assert_ne!(
-        val(&b, "cover.enabled"),
-        val(&c, "cover.enabled"),
-        "{c}\n{b}"
-    );
+    assert_eq!(val(&c, "cover.enabled"), "true", "{c}");
+    assert_eq!(val(&b, "cover.enabled"), "false", "{b}");
 }
 
 /// M-CTRL-LOOP: the play loop from the controller alone: a black key

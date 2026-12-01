@@ -914,6 +914,44 @@ fn two_start_only_activations_within_500_ms_toggle_sudden_once() {
 }
 
 #[test]
+fn a_start_hold_that_adjusts_is_no_start_only_activation() {
+    let covers = sudden(100);
+    let on = |rig: &mut Rig| rig.snap().options.covers().sudden.on;
+    // An adjustment during the first hold clears the pending first press,
+    // whichever control makes it: the next START starts a new pair.
+    for adjuster in [SCRATCH_POS, WHITE, BLACK, AUX_POS, F2] {
+        let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
+        rig.at(0).press(START);
+        rig.at(50 * MS).tap(adjuster);
+        rig.at(100 * MS).release(START);
+        rig.at(200 * MS).tap(START);
+        assert!(on(&mut rig), "{adjuster:?}");
+        rig.at(300 * MS).tap(START);
+        assert!(!on(&mut rig), "{adjuster:?}");
+    }
+    // An adjustment at the first press's own time clears it too.
+    let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
+    rig.at(0).press(START).tap(SCRATCH_POS).release(START);
+    rig.at(100 * MS).tap(START);
+    assert!(on(&mut rig));
+    // A bare double press still toggles.
+    let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
+    rig.at(0).tap(START);
+    rig.at(100 * MS).tap(START);
+    assert!(!on(&mut rig));
+    // An adjustment during the second hold comes after its toggle and
+    // leaves it; that hold starts no new pair either.
+    let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
+    rig.at(0).tap(START);
+    rig.at(100 * MS).press(START);
+    rig.at(150 * MS).tap(SCRATCH_POS);
+    rig.at(200 * MS).release(START);
+    assert!(!on(&mut rig));
+    rig.at(300 * MS).tap(START);
+    assert!(!on(&mut rig));
+}
+
+#[test]
 fn a_wrapping_axis_accumulates_exactly_from_a_fresh_baseline() {
     // 256 counts a revolution: 9·256/2000 = 1.152 counts a step.
     let q = AxisQuantum::wrapping(256).unwrap();
