@@ -675,6 +675,7 @@ fn the_loading_frames_leave_out_the_best_and_the_target() {
         app: skin_model::AppReadouts::LAUNCH,
         display_offset: TimeUs(0),
         fix_hispeed: 0,
+        readouts: skin_model::LoadingReadouts::UNAVAILABLE,
         difficulty: None,
         bga: None,
         length: None,

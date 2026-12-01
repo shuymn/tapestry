@@ -2339,6 +2339,7 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
         loading: None,
         chosen_difficulty: None,
         practicing: false,
+        practice_speed: bms_model::Speed::NORMAL,
         decision: None,
         entered_at: TimeUs(0),
         dirty: true,

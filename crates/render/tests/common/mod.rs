@@ -277,6 +277,7 @@ pub const fn loading_frame(lifetime: u64, now: TimeUs, since: TimeUs) -> Loading
         app: skin_model::AppReadouts::LAUNCH,
         display_offset: TimeUs(0),
         fix_hispeed: 0,
+        readouts: skin_model::LoadingReadouts::UNAVAILABLE,
         difficulty: None,
         bga: None,
         length: None,

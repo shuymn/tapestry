@@ -114,6 +114,13 @@ pub struct ChosenChart {
     /// [`ChartSummary::length`](bms_model::ChartSummary::length)): known
     /// once the entry is and the loader read its seed-0 branch.
     pub length_us: Option<bms_model::TimeUs>,
+    /// Its original initial, lowest and highest tempo, as its entry's
+    /// summary records them, with the speed the lifetime plays it at (a
+    /// practice Start's, else 1×): known once the entry is and the loader
+    /// read its seed-0 branch. A loading frame's speed readouts project
+    /// from it (design.md "Rendering and Skins", the loading frame's speed
+    /// readouts).
+    pub tempo: Option<bms_model::TempoMeta>,
 }
 
 /// The chart being loaded, as its lines name it.

@@ -75,7 +75,7 @@
 //! without a chart and [`Skin::build_loading`] builds from each
 //! [`LoadingFrame`] through the same evaluation and drawing: `loading`
 //! and `screen` run from the load's origin ([`LoadState`]),
-//! `load.percent` reads its progress, the gauge draws its empty frame from
+//! `load.percent` reads its progress, the gauge draws its start from
 //! a [`LoadingGauge`], the lanes their judgment line, and an expression
 //! reading a field loading lacks ([`loading_field`]) draws nothing. Its
 //! text slots show the lines installed for the chosen chart
@@ -188,8 +188,8 @@ pub use place::{
     RegionPlacement, TURNTABLE_UNITS_PER_DEGREE,
 };
 pub use play::loading::{
-    Loading, LoadingField, LoadingFrame, LoadingGauge, LoadingTimer, loading_field, loading_rate,
-    loading_timer,
+    Loading, LoadingField, LoadingFrame, LoadingGauge, LoadingReadouts, LoadingTimer,
+    loading_field, loading_rate, loading_timer,
 };
 pub use play::playhead::ExactPlayhead;
 pub use play::schema::{

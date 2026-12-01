@@ -384,6 +384,9 @@ pub struct Selection {
     pub chosen_difficulty: Option<(std::path::PathBuf, u8)>,
     /// Whether the chart chosen last was chosen to practice.
     pub practicing: bool,
+    /// The practice page's speed as last shown, which a practice Start's
+    /// loading lifetime plays its chart at.
+    pub practice_speed: bms_model::Speed,
     /// The decision screen's presentation while it shows, sent again when
     /// the screen is built again, and the chosen chart's file name.
     pub decision: Option<(crate::menu_screen::MenuPage, String)>,
@@ -2748,7 +2751,13 @@ pub(crate) fn loading_text(
         practice: sel.practicing,
         autoplay,
         lane_option: lane_option.index(),
-        chart: entry.map_or_else(ChosenChart::default, chosen_chart),
+        chart: entry.map_or_else(ChosenChart::default, |e| {
+            let mut chart = chosen_chart(e);
+            if let Some(t) = chart.tempo.as_mut().filter(|_| sel.practicing) {
+                t.speed = sel.practice_speed;
+            }
+            chart
+        }),
     }
 }
 
@@ -2804,6 +2813,12 @@ fn chosen_chart(e: &library::ChartEntry) -> ChosenChart {
         difficulty: Some(e.difficulty),
         bga: Some(e.bga),
         length_us: e.summary.as_ref().map(|s| s.length),
+        tempo: e.summary.as_ref().map(|s| bms_model::TempoMeta {
+            initial: s.tempo_start,
+            min: s.tempo_min,
+            max: s.tempo_max,
+            speed: bms_model::Speed::NORMAL,
+        }),
     }
 }
 
@@ -5274,6 +5289,9 @@ impl AppRig for PlayerRig<'_> {
     }
 
     fn show_practice(&mut self, screen: &PracticeScreen) {
+        if let Some(sel) = &mut self.selection {
+            sel.practice_speed = screen.speed();
+        }
         let name = self
             .selection
             .as_ref()
@@ -5574,24 +5592,36 @@ pub(crate) mod tests {
         assert_eq!(chosen(0, false), (Some(0), Some(false)));
     }
 
-    /// A chosen chart's length is its entry's summary's, the loader's 1×
-    /// length; none for an entry whose seed-0 branch the loader refused.
+    /// A chosen chart's length and tempos are its entry's summary's, the
+    /// loader's 1× length and its initial, lowest and highest tempo at 1×;
+    /// none for an entry whose seed-0 branch the loader refused.
     #[test]
-    fn the_chosen_charts_length_comes_from_its_summary() {
+    fn the_chosen_charts_length_and_tempos_come_from_its_summary() {
         let mut e = entry(library::Header::default(), false);
         assert_eq!(chosen_chart(&e).length_us, None);
+        assert_eq!(chosen_chart(&e).tempo, None);
+        let bpm = |b: i64| bms_model::Tempo::from_milli(b * 1_000).unwrap();
         e.summary = Some(bms_model::ChartSummary {
             taps: 1,
             longs: 0,
             mines: 0,
             length: bms_model::TimeUs(125_400_000),
-            tempo_start: bms_model::Tempo::from_milli(120_000).unwrap(),
-            tempo_min: bms_model::Tempo::from_milli(120_000).unwrap(),
-            tempo_max: bms_model::Tempo::from_milli(120_000).unwrap(),
+            tempo_start: bpm(120),
+            tempo_min: bpm(60),
+            tempo_max: bpm(240),
         });
         assert_eq!(
             chosen_chart(&e).length_us,
             Some(bms_model::TimeUs(125_400_000))
+        );
+        assert_eq!(
+            chosen_chart(&e).tempo,
+            Some(bms_model::TempoMeta {
+                initial: bpm(120),
+                min: bpm(60),
+                max: bpm(240),
+                speed: bms_model::Speed::NORMAL,
+            })
         );
     }
 
@@ -5777,6 +5807,7 @@ pub(crate) mod tests {
             chosen_difficulty: None,
             decision: None,
             practicing: false,
+            practice_speed: bms_model::Speed::NORMAL,
             entered_at: TimeUs(0),
             dirty: false,
             search_pending: false,
@@ -9251,6 +9282,7 @@ pub(crate) mod tests {
             chosen_difficulty: None,
             decision: None,
             practicing: false,
+            practice_speed: bms_model::Speed::NORMAL,
             entered_at: TimeUs(0),
             dirty: false,
             search_pending: false,

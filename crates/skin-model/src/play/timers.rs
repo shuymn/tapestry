@@ -14,7 +14,7 @@ use super::schema::{
     RATE_BASIS_POINTS, READOUT_MAX, READOUT_MAX_U32, YEAR_MAX, field, lane_timer, timer,
 };
 use super::{
-    AppReadouts, BuildError, ChartMetadata, CoverSettings, DurationRatio, FrameReadouts,
+    AppReadouts, BpmRange, BuildError, ChartMetadata, CoverSettings, DurationRatio, FrameReadouts,
     NativeValues, Play, RoundedDuration, SkinFrame,
 };
 use crate::chart_image::ChartImage;
@@ -292,14 +292,8 @@ pub(crate) fn score_ratios(s: ScoreInputs<'_>) -> [Option<Ratio>; 6] {
 /// before anything is applied.
 #[derive(Clone, Copy)]
 struct Readouts {
-    /// Per variant in slot order: ms, green and validity.
-    variants: [[i32; 3]; 8],
+    speed: SpeedFields,
     native: NativeValues,
-    bpm_current: i32,
-    bpm_min: i32,
-    bpm_max: i32,
-    bpm_current_valid: i32,
-    bpm_range_valid: i32,
     bpm_change: i32,
     bpm_change_valid: i32,
     level: i32,
@@ -308,13 +302,91 @@ struct Readouts {
     elapsed_s: i32,
     progress_ppm: i32,
     covers: Covers,
-    hispeed: i32,
-    hispeed_valid: i32,
-    duration_ms: i32,
-    green: i32,
-    duration_valid: i32,
     settings: [i32; 2],
     app: [i32; APP_FIELDS],
+}
+
+/// The speed readout fields of one frame, a play's and a loading frame's
+/// alike: the tempo (`field::BPM_CURRENT_X100` to `field::BPM_RANGE_VALID`),
+/// the hi-speed and the current duration (`field::HISPEED_X100` to
+/// `field::DURATION_VALID`) and the eight duration variants, each value 0
+/// and invalid while unknown.
+#[derive(Clone, Copy)]
+pub(crate) struct SpeedFields {
+    pub(crate) bpm_current: i32,
+    pub(crate) bpm_current_valid: i32,
+    pub(crate) bpm_min: i32,
+    pub(crate) bpm_max: i32,
+    pub(crate) bpm_range_valid: i32,
+    pub(crate) hispeed: i32,
+    pub(crate) hispeed_valid: i32,
+    pub(crate) duration_ms: i32,
+    pub(crate) green: i32,
+    pub(crate) duration_valid: i32,
+    /// Per variant in slot order: ms, green and validity.
+    pub(crate) variants: [[i32; 3]; 8],
+}
+
+/// The speed fields of a frame's tempo `bpm_current_x100`, the chart's
+/// `bpm_range`, the source hi-speed `hispeed_x100`, the current
+/// `duration` and the duration `variants`, each rounded as the play's
+/// readouts are; `None` for a readout past the maximum, a range out of
+/// order or a zero duration denominator (stage3.md R4, R6).
+pub(crate) fn speed_fields(
+    bpm_current_x100: Option<u32>,
+    bpm_range: Option<BpmRange>,
+    hispeed_x100: Option<u32>,
+    duration: Option<DurationRatio>,
+    duration_variants: &[Option<DurationRatio>; 8],
+) -> Option<SpeedFields> {
+    let (bpm_current, bpm_current_valid) = readout(bpm_current_x100)?;
+    let (hispeed, hispeed_valid) = readout(hispeed_x100)?;
+    let (duration_ms, duration_valid) = match duration {
+        None => (0, 0),
+        Some(d) => (round_duration(d)?, 1),
+    };
+    // Sequenced as the source: three fifths of the rounded duration
+    // (`skin/property/IntegerPropertyFactory.java:292-314`), so an
+    // imported skin shows the green number players compare to carry
+    // their settings over.
+    let green = i32::try_from(i64::from(duration_ms) * 3 / 5).ok()?;
+    let mut variants = [[0; 3]; 8];
+    for (fields, v) in variants.iter_mut().zip(duration_variants) {
+        let rounded = match v {
+            None => None,
+            Some(d) => Some(round(*d)?),
+        };
+        *fields = duration_fields(rounded);
+    }
+    let (bpm_min, bpm_max, bpm_range_valid) = match bpm_range {
+        None => (0, 0, 0),
+        Some(b) if b.min_x100 <= b.max_x100 && b.max_x100 <= READOUT_MAX_U32 => (
+            i32::try_from(b.min_x100).ok()?,
+            i32::try_from(b.max_x100).ok()?,
+            1,
+        ),
+        Some(_) => return None,
+    };
+    Some(SpeedFields {
+        bpm_current,
+        bpm_current_valid,
+        bpm_min,
+        bpm_max,
+        bpm_range_valid,
+        hispeed,
+        hispeed_valid,
+        duration_ms,
+        green,
+        duration_valid,
+        variants,
+    })
+}
+
+/// The `gauge` field of a gauge value: its ‰ of a full gauge, within 0 to
+/// [`GAUGE_PERMILLE`], a play's value and a loading frame's start alike.
+pub(crate) fn gauge_permille(v: GaugeValue) -> i32 {
+    let permille = (v.0 / GAUGE_UNIT).clamp(0, i64::from(GAUGE_PERMILLE));
+    i32::try_from(permille).unwrap_or(0)
 }
 
 /// The cover fields of one frame, `field::COVER_PERMILLE` to
@@ -752,47 +824,23 @@ impl Play {
     fn readouts(&self, frame: &SkinFrame<'_>) -> Option<Readouts> {
         let r = &frame.readouts;
         let covers = covers(&frame.lanes, &r.covers)?;
-        let (bpm_current, bpm_current_valid) = readout(r.bpm_current_x100)?;
-        let (hispeed, hispeed_valid) = readout(r.hispeed_x100)?;
-        let (duration_ms, duration_valid) = match r.duration {
-            None => (0, 0),
-            Some(d) => (round_duration(d)?, 1),
-        };
-        // Sequenced as the source: three fifths of the rounded duration
-        // (`skin/property/IntegerPropertyFactory.java:292-314`), so an
-        // imported skin shows the green number players compare to carry
-        // their settings over.
-        let green = i32::try_from(i64::from(duration_ms) * 3 / 5).ok()?;
-        let mut variants = [[0; 3]; 8];
-        for (fields, v) in variants.iter_mut().zip(&r.duration_variants) {
-            let rounded = match v {
-                None => None,
-                Some(d) => Some(round(*d)?),
-            };
-            *fields = duration_fields(rounded);
-        }
+        let speed = speed_fields(
+            r.bpm_current_x100,
+            self.bpm_range,
+            r.hispeed_x100,
+            r.duration,
+            &r.duration_variants,
+        )?;
         let native = native_values(&frame.lanes, r).ok()?;
         let settings = settings_fields(frame.display_offset, r.fix_hispeed)?;
         let app = app_fields(&frame.app)?;
-        let (bpm_min, bpm_max, bpm_range_valid) = self.bpm_range.map_or(Some((0, 0, 0)), |b| {
-            Some((
-                i32::try_from(b.min_x100).ok()?,
-                i32::try_from(b.max_x100).ok()?,
-                1,
-            ))
-        })?;
         let (level, level_valid) = level_fields(self.play_level);
         let now = i128::from(frame.now.0);
         let start = i128::from(self.play_at.0);
         let end = i128::from(self.readout_end.0);
         Some(Readouts {
-            variants,
+            speed,
             native,
-            bpm_current,
-            bpm_min,
-            bpm_max,
-            bpm_current_valid,
-            bpm_range_valid,
             bpm_change: i32::from(self.bpm_whole_change == Some(true)),
             bpm_change_valid: i32::from(self.bpm_whole_change.is_some()),
             level,
@@ -801,11 +849,6 @@ impl Play {
             elapsed_s: seconds(now - start, false),
             progress_ppm: progress_ppm(now, start, end),
             covers,
-            hispeed,
-            hispeed_valid,
-            duration_ms,
-            green,
-            duration_valid,
             settings,
             app,
         })
@@ -913,10 +956,11 @@ impl Play {
             random: self.random,
         };
         self.ratios = score_ratios(inputs);
-        let gauge = frame.gauges.get(frame.gauge).map_or(0, |g| {
-            let permille = (g.value.0 / GAUGE_UNIT).clamp(0, i64::from(GAUGE_PERMILLE));
-            i32::try_from(permille).unwrap_or(0)
-        });
+        let gauge = frame
+            .gauges
+            .get(frame.gauge)
+            .map_or(0, |g| gauge_permille(g.value));
+        let sp = &r.speed;
         // The shown gauge's look, while it has a descriptor and a snapshot
         // (the gauge widget's rule); `normal` otherwise.
         let kind = frame
@@ -958,11 +1002,11 @@ impl Play {
             score.rate_whole_bp,
             kind.unwrap_or(GaugeLook::Normal).schema_value(),
             i32::from(kind.is_some()),
-            r.bpm_current,
-            r.bpm_min,
-            r.bpm_max,
-            r.bpm_current_valid,
-            r.bpm_range_valid,
+            sp.bpm_current,
+            sp.bpm_min,
+            sp.bpm_max,
+            sp.bpm_current_valid,
+            sp.bpm_range_valid,
             r.remaining_s,
             r.elapsed_s,
             r.covers.cover,
@@ -973,11 +1017,11 @@ impl Play {
             r.covers.lift_enabled,
             r.covers.hidden_enabled,
             r.covers.adjusting,
-            r.hispeed,
-            r.hispeed_valid,
-            r.duration_ms,
-            r.green,
-            r.duration_valid,
+            sp.hispeed,
+            sp.hispeed_valid,
+            sp.duration_ms,
+            sp.green,
+            sp.duration_valid,
             count(t.fast()),
             count(t.slow()),
             count(t.early.perfect),
@@ -995,7 +1039,7 @@ impl Play {
         ];
         let fields = head
             .into_iter()
-            .chain(r.variants.into_iter().flatten())
+            .chain(sp.variants.into_iter().flatten())
             .chain(native)
             .chain([r.bpm_change, r.bpm_change_valid, r.level, r.level_valid])
             .chain([

@@ -55,6 +55,70 @@ fn play_skin(fx: &Fixture) -> String {
     )
 }
 
+/// The HUD skin's three numbers, each drawn from a digit sheet of one
+/// solid colour under option 270 (START or SELECT held): the lane cover
+/// (number 14) in red, the duration (312) in green and its green number
+/// (313) in blue, with where each one's last digit cell's centre lands in
+/// the 1280×720 capture.
+const HUD_NUMBERS: [(u32, [u8; 3], [usize; 2]); 3] = [
+    (14, [255, 0, 0], [340, 490]),
+    (312, [0, 255, 0], [740, 490]),
+    (313, [0, 0, 255], [1_140, 490]),
+];
+
+/// A play skin with a 2 500 ms loading time drawing [`HUD_NUMBERS`] in
+/// four cells of 60×90 at x = 300, 900 and 1 500 and y = 300 from the
+/// bottom of its 1920×1080 canvas (690 from the top), as the
+/// `[skins.play]` lines of `player.toml`.
+fn hud_skin(fx: &Fixture) -> String {
+    let skin = fx.base.join("hud-skin");
+    fs::create_dir_all(&skin).unwrap();
+    let mut sources = Vec::new();
+    let mut values = Vec::new();
+    let mut dsts = Vec::new();
+    for (i, (number, colour, _)) in HUD_NUMBERS.iter().enumerate() {
+        let name = format!("n{i}.png");
+        let file = fs::File::create(skin.join(&name)).unwrap();
+        let mut e = png::Encoder::new(std::io::BufWriter::new(file), 100, 20);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        let [r, g, b] = *colour;
+        let texels: Vec<u8> = (0..100 * 20).flat_map(|_| [r, g, b, 255]).collect();
+        e.write_header().unwrap().write_image_data(&texels).unwrap();
+        sources.push(format!(r#"{{"id": "s{i}", "path": "{name}"}}"#));
+        values.push(format!(
+            r#"{{"id": "v{i}", "src": "s{i}", "w": 100, "h": 20, "divx": 10, "digit": 4, "ref": {number}}}"#
+        ));
+        dsts.push(format!(
+            r#"{{"id": "v{i}", "op": [270], "dst": [{{"x": {}, "y": 300, "w": 60, "h": 90}}]}}"#,
+            300 + 600 * i
+        ));
+    }
+    fs::write(
+        skin.join("s.json"),
+        format!(
+            r#"{{"type": 0, "w": 1920, "h": 1080, "loadend": 2500,
+                "source": [{}], "value": [{}], "destination": [{}]}}"#,
+            sources.join(", "),
+            values.join(", "),
+            dsts.join(", ")
+        ),
+    )
+    .unwrap();
+    format!(
+        "[skins.play]\nroot = '{}'\nentry = 's.json'\n",
+        skin.display()
+    )
+}
+
+/// Which of [`HUD_NUMBERS`] the capture `png` shows, in their order.
+fn drawn_hud(png: &Path) -> [bool; 3] {
+    HUD_NUMBERS.map(|(_, colour, [x, y])| {
+        let at = pixel(png, x, y);
+        colour.iter().zip(at).all(|(&w, g)| w.abs_diff(g) <= 40)
+    })
+}
+
 /// A decision skin whose input time is 500 ms and whose scene lasts 20 s,
 /// as the `[skins.decision]` lines of `player.toml`.
 fn decision_skin(fx: &Fixture) -> String {
@@ -284,10 +348,14 @@ fn matrix_json_reads_nested_values() {
 }
 
 /// M-LOAD-FIRST: the first loading frame after the decision screen records
-/// the values the loading state evaluates: the state, the chosen gauge,
-/// lane option and failure handling, and the covers from the presentation
-/// snapshot (design.md "Rendering and Skins", the loading frame's
-/// settings).
+/// the values the loading state evaluates: the state, the chosen gauge at
+/// its rule's start, lane option and failure handling, the covers from the
+/// presentation snapshot, and the speed readouts that snapshot gives at
+/// the chosen chart's library tempo, each concrete on that first frame
+/// (design.md "Rendering and Skins", the loading frame's settings and
+/// speed readouts): at 120 BPM, Floating from START with G 300 and
+/// SUDDEN+ 300 solve to `H` 2.8, the hi-speed 280, 500 ms and green 300,
+/// the uncovered variants 714 ms, and MAIN's variants unknown.
 #[test]
 fn matrix_load_first() {
     let fx = Fixture::new();
@@ -320,6 +388,21 @@ fn matrix_load_first() {
     assert_eq!(val(&v, "cover.permille"), "300", "{v}");
     assert_eq!(val(&v, "cover.enabled"), "true", "{v}");
     assert_eq!(val(&v, "cover.adjusting"), "false", "{v}");
+    // The default preset's gauge 3, HARD, at its rule's start.
+    let hard = &rules::beatoraja_style().gauges[3];
+    assert_eq!(val(&v, "gauge.kind"), "Hard", "{v}");
+    assert_eq!(num(&v, "gauge.value"), hard.start.0, "{v}");
+    assert_eq!(num(&v, "bpm.current_x100"), 12_000, "{v}");
+    assert_eq!(num(&v, "bpm.min_x100"), 12_000, "{v}");
+    assert_eq!(num(&v, "bpm.max_x100"), 12_000, "{v}");
+    assert_eq!(num(&v, "hispeed.x100"), 280, "{v}");
+    assert_eq!(num(&v, "duration.ms"), 500, "{v}");
+    assert_eq!(num(&v, "duration.green"), 300, "{v}");
+    assert_eq!(
+        val(&v, "duration.variants"),
+        "[500,714,null,null,500,714,500,714]",
+        "{v}"
+    );
     eprintln!("M-LOAD-FIRST values: {v}");
 }
 
@@ -445,16 +528,21 @@ fn matrix_panel_gauge() {
 
 /// M-START-HUD: START held through part of the loading state and part of
 /// the play shows as `cover.adjusting` (skin condition 270) on the frames
-/// drawn while it is held, and not after its release (design.md "Play
-/// Adjustments", publication; "Rendering and Skins", the loading frame's
-/// settings).
+/// drawn while it is held, and not after its release, and the readouts
+/// that condition shows are concrete under the hold in both: the cover's
+/// permille and, at 120 BPM with the default Floating G 300 from START,
+/// the hi-speed 400, 500 ms and green 300. A skin drawing numbers 14, 312
+/// and 313 under option 270 draws all three while START is held, in the
+/// loading state and in the play, and none after the release (design.md
+/// "Play Adjustments", publication; "Rendering and Skins", the loading
+/// frame's settings and speed readouts).
 #[test]
 fn matrix_start_hud() {
     let fx = Fixture::new();
     let _keep = KeepOnFailure::of(&fx, "matrix_start_hud");
     write_chart(&fx.library(), "a", "譜面A");
     write_pad_device(&fx);
-    write_player(&fx, &play_skin(&fx));
+    write_player(&fx, &hud_skin(&fx));
     let stdout = run_ok(
         &fx,
         &[
@@ -463,6 +551,8 @@ fn matrix_start_hud() {
             // presses under START would step the hi-speed.
             "pad = { on = \"chart\", presses = [[\"start\", 500, 1700]] }",
             "capture = { loading_at = 700, file = \"load-held.png\" }",
+            // Within the skin's 2 500 ms loading time.
+            "capture = { loading_at = 2000, file = \"load-free.png\" }",
             "capture = { at = 1200, file = \"play-held.png\" }",
             "capture = { at = 3200, file = \"play-free.png\" }",
             "select = { path = \"library/a/a.bms\" }",
@@ -475,10 +565,27 @@ fn matrix_start_hud() {
     let held = values(&fx, "play-held.json");
     let free = values(&fx, "play-free.json");
     eprintln!("M-START-HUD\n{load}\n{held}\n{free}\n{stdout}");
+    // What is drawn first: the three numbers under the hold, none after.
+    let out = fx.base.join("out");
+    assert_eq!(val(&values(&fx, "load-free.json"), "state"), "loading");
+    for (png, want) in [
+        ("load-held.png", [true; 3]),
+        ("load-free.png", [false; 3]),
+        ("play-held.png", [true; 3]),
+        ("play-free.png", [false; 3]),
+    ] {
+        assert_eq!(drawn_hud(&out.join(png)), want, "{png}");
+    }
     assert_eq!(val(&load, "state"), "loading", "{load}");
     assert_eq!(val(&load, "cover.adjusting"), "true", "{load}");
     assert_eq!(val(&held, "state"), "play", "{held}");
     assert_eq!(val(&held, "cover.adjusting"), "true", "{held}");
+    for v in [&load, &held] {
+        assert_eq!(num(v, "cover.permille"), 0, "{v}");
+        assert_eq!(num(v, "hispeed.x100"), 400, "{v}");
+        assert_eq!(num(v, "duration.ms"), 500, "{v}");
+        assert_eq!(num(v, "duration.green"), 300, "{v}");
+    }
     assert_eq!(val(&free, "state"), "play", "{free}");
     assert_eq!(val(&free, "cover.adjusting"), "false", "{free}");
 }

@@ -764,6 +764,7 @@ impl Loader {
             covers,
             display_offset: self.display_offset,
             fix_hispeed: self.fix_hispeed,
+            readouts: skin_model::LoadingReadouts::UNAVAILABLE,
             gauge: self.gauge,
             play_level: self.play_level,
             lane_option: self.lane_option,

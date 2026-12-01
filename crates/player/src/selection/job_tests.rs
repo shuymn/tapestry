@@ -156,6 +156,7 @@ fn bench_on(coord: Coordinator, dir: &Path, decodes: Decodes, spawner: Spawner) 
         loading: None,
         chosen_difficulty: None,
         practicing: false,
+        practice_speed: bms_model::Speed::NORMAL,
         decision: None,
         entered_at: TimeUs(0),
         dirty: false,

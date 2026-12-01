@@ -3184,15 +3184,22 @@ mod tests {
             difficulty: Some(4),
             bga: Some(true),
             length_us: Some(bms_model::TimeUs(125_400_000)),
+            tempo: None,
         };
         assert_eq!(fields_changed(&chart, &chart.clone()), TextSlots::NONE);
-        // The play level, the difficulty, the BGA flag and the length are
-        // no text: they name no slot.
+        // The play level, the difficulty, the BGA flag, the length and the
+        // tempos are no text: they name no slot.
         let level = ChosenChart {
             play_level: None,
             difficulty: None,
             bga: None,
             length_us: None,
+            tempo: Some(bms_model::TempoMeta {
+                initial: bms_model::Tempo::from_milli(150_000).unwrap(),
+                min: bms_model::Tempo::from_milli(150_000).unwrap(),
+                max: bms_model::Tempo::from_milli(150_000).unwrap(),
+                speed: bms_model::Speed::NORMAL,
+            }),
             ..chart.clone()
         };
         assert_eq!(fields_changed(&chart, &level), TextSlots::NONE);

@@ -5,11 +5,13 @@
 
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
-use bms_model::Speed;
+use bms_model::{Speed, TempoMeta};
 use game::adjustment::PresentationSnapshot;
-use game::readouts::{Projection, project};
+use game::readouts::{ChosenTempos, Projection, playback_x100, project, project_loading};
 use game::{HiSpeedReference, Ratio, References, SpeedMode};
-use skin_model::{DurationRatio, FrameReadouts, Gain, LaneView, NativeReadouts};
+use skin_model::{
+    BpmRange, DurationRatio, FrameReadouts, Gain, LaneView, LoadingReadouts, NativeReadouts,
+};
 
 use crate::cover_settings;
 
@@ -58,6 +60,38 @@ pub fn frame(
         fix_hispeed: fix_hispeed(&s),
     };
     (lanes, readouts)
+}
+
+/// A loading frame's speed readouts (design.md "Rendering and Skins", the
+/// loading frame's speed readouts): `snapshot` projected with the `H` the
+/// attempt's preparation sets at the chosen chart's `tempo`, its original
+/// tempos and the speed the lifetime plays it at
+/// ([`game::readouts::project_loading`]), with the chart's original range
+/// `bpm_range`. Without a snapshot only the tempo is known. Allocates
+/// nothing.
+#[must_use]
+pub fn loading(
+    snapshot: Option<&PresentationSnapshot>,
+    tempo: Option<&TempoMeta>,
+    bpm_range: Option<BpmRange>,
+) -> LoadingReadouts {
+    let speed = tempo.map_or(Speed::NORMAL, |t| t.speed);
+    let tempos = tempo.and_then(ChosenTempos::of);
+    let Some(s) = snapshot else {
+        return LoadingReadouts {
+            bpm_current_x100: tempos.and_then(|t| playback_x100(t.start, speed)),
+            bpm_range,
+            ..LoadingReadouts::UNAVAILABLE
+        };
+    };
+    let p = project_loading(s, tempos, speed);
+    LoadingReadouts {
+        bpm_current_x100: p.bpm_current_x100,
+        bpm_range,
+        hispeed_x100: p.hispeed_x100,
+        duration: p.duration.map(duration),
+        duration_variants: p.variants.map(|v| v.map(duration)),
+    }
 }
 
 /// The speed policy's hi-speed fix in `snapshot`, as the selection screen
