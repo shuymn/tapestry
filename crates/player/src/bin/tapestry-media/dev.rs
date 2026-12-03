@@ -38,7 +38,9 @@
 //! - `--dev-serve <option>…`: serves the control pipe changed by each
 //!   option: `protocol=<n>` names protocol version `n` in the hello;
 //!   `deaf[=<n>]` reads no command after the hello's first `n` (none
-//!   without) while the control loop still beats; a `<player>` is its
+//!   without) while the control loop still beats; `hangup=<n>:<ms>`, once
+//!   the hello's first `n` commands are read, closes the reply pipe and
+//!   exits with code 1 `ms` milliseconds later; a `<player>` is its
 //!   number or its video's codec as its probe names it;
 //!   `freeze=<player>:<play|start|decoding|waiting>` freezes that player
 //!   for good before it answers its play, or once it has published a frame
@@ -76,6 +78,16 @@ static PROTOCOL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 /// The commands the reader reads before it reads no more (`--dev-serve
 /// deaf[=<n>]`).
 static DEAF: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+/// The commands the reader reads before it hangs up, and how long the
+/// worker runs after (`--dev-serve hangup=<n>:<ms>`).
+static HANGUP: std::sync::OnceLock<(u32, u64)> = std::sync::OnceLock::new();
+
+/// How long the worker runs after it hangs up, once the command reader has
+/// read `read` commands.
+pub fn hangup(read: u32) -> Option<u64> {
+    HANGUP.get().filter(|(n, _)| read >= *n).map(|(_, ms)| *ms)
+}
 
 /// The protocol version the hello names instead of the worker's own.
 pub fn protocol() -> Option<u32> {
@@ -115,6 +127,14 @@ fn serve_options(options: &[String]) -> Result<(), String> {
                     n => n.parse().map_err(|e| format!("{option}: {e}"))?,
                 };
                 let _ = DEAF.set(n);
+            }
+            "hangup" => {
+                let (n, ms) = value
+                    .split_once(':')
+                    .ok_or_else(|| format!("{option}: hangup=<n>:<ms>"))?;
+                let n = n.parse().map_err(|e| format!("{option}: {e}"))?;
+                let ms = ms.parse().map_err(|e| format!("{option}: {e}"))?;
+                let _ = HANGUP.set((n, ms));
             }
             "freeze" => {
                 let (player, at) = value

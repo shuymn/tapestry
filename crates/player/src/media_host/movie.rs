@@ -52,8 +52,9 @@ pub enum Loss {
     Struck,
     /// The file could not be handed in or its command queued.
     Open,
-    /// A command write stuck, the writer gone, a reply that does not
-    /// decode, one past the queue, or the replies ended.
+    /// A command write stuck, a reply that does not decode, one past the
+    /// queue, or the writer or the replies ended while the worker still
+    /// runs past the session's grace.
     Transport,
     /// No beat in time.
     Heartbeat,

@@ -576,6 +576,29 @@ fn deaf_worker_is_a_transport_failure_despite_beats() {
     assert!(losses.iter().all(|&i| i < terminated), "{events:?}");
 }
 
+/// A worker's process closes its pipe before its handle says it ended, so
+/// a pipe that ends while the process runs is judged once the session's
+/// grace has passed: a worker that hangs up after its open and play and
+/// exits with a crash's code 250 ms later has ended (`Ended`), and the game
+/// terminates nothing; one that keeps running past the grace fails its
+/// transport (`Transport`), the game terminating it for a hang.
+// Covers: T02
+#[test]
+fn a_pipe_that_ends_before_its_process_is_the_worker_s_end() {
+    for (ms, why, code) in [(250, Loss::Ended, 1), (5_000, Loss::Transport, EXIT_HUNG)] {
+        let option = format!("hangup=2:{ms}");
+        let rig = Rig::serving(&[&option]);
+        rig.session.enter(1);
+        let movie = Movie::new(1);
+        handed_off("an open", rig.open(&movie, true));
+        let _render = Render::start(&movie, false);
+        let worker = rig.worker(LAUNCH);
+        lost(&movie, Duration::from_secs(10)).expect("no loss within 10 s");
+        assert_eq!(movie.loss(), Some(why), "hung up for {ms} ms");
+        assert_eq!(worker.exit(Duration::from_secs(10)), Some(code), "{ms} ms");
+    }
+}
+
 // Covers: T02
 #[test]
 fn missed_ack_on_a_working_transport_loses_one_player() {

@@ -336,7 +336,8 @@ fn read_commands() -> Receiver<(u32, Command)> {
 }
 
 /// Parks the command reader for good once it has read the commands
-/// `--dev-serve deaf` lets it read, while the control loop beats
+/// `--dev-serve deaf` lets it read, while the control loop beats; or, once
+/// it has read those `--dev-serve hangup` lets it read, hangs up
 /// (dev-tools).
 #[cfg(feature = "dev-tools")]
 fn stop_hearing(read: u32) {
@@ -345,6 +346,27 @@ fn stop_hearing(read: u32) {
             std::thread::park();
         }
     }
+    if let Some(ms) = dev::hangup(read) {
+        hang_up(ms);
+    }
+}
+
+/// Closes the reply pipe, holding the replies' lock so nothing is written
+/// after, then exits with an ordinary crash's code `ms` milliseconds later:
+/// a worker whose pipe has ended while its process still runs (dev-tools).
+#[cfg(feature = "dev-tools")]
+fn hang_up(ms: u64) -> ! {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE};
+    let _held = OUT.get().map(|out| out.0.lock());
+    // SAFETY: the process's standard output, the reply pipe's writing end,
+    // which nothing writes while the lock is held, until the exit.
+    if let Ok(pipe) = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) } {
+        // SAFETY: as above; closed once.
+        let _ = unsafe { CloseHandle(pipe) };
+    }
+    std::thread::sleep(Duration::from_millis(ms));
+    std::process::exit(1);
 }
 
 /// Nothing without dev-tools.

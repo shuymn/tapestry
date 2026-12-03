@@ -121,6 +121,12 @@ impl Deadlines {
 /// first frames from its preparation's start.
 pub const PREPARATION: Duration = Duration::from_secs(3);
 
+/// How long a worker whose pipe ended may take to be seen ended before
+/// the pipe's end is the transport's failure (L1): its process's handles
+/// close before its own handle is signalled, a moment that a loaded
+/// machine draws out.
+const PIPE_END_GRACE: Duration = Duration::from_millis(500);
+
 /// The most players the session holds in a worker at once: the worker's.
 const PLAYERS: u8 = 8;
 
@@ -1040,6 +1046,9 @@ struct Supervisor {
     launching_now: bool,
     /// The worker is marked: it is terminated once no player is live.
     marked: bool,
+    /// When the session first saw the worker's pipe end while its process
+    /// ran ([`Supervisor::pipe_ended`]).
+    pipe_end: Option<Instant>,
     players: Vec<Player>,
     /// Workers terminated and not yet reaped.
     dying: Vec<Worker>,
@@ -1100,6 +1109,7 @@ impl Supervisor {
             #[cfg(any(test, feature = "dev-tools"))]
             launch_load: 0,
             marked: false,
+            pipe_end: None,
             players: Vec::new(),
             dying: Vec::new(),
             strikes: Strikes::default(),
@@ -1233,6 +1243,11 @@ impl Supervisor {
             self.fail_worker(why);
             return;
         }
+        // A pipe that ended waits for the process's end: nothing is judged
+        // or sent meanwhile.
+        if self.pipe_end.is_some() {
+            return;
+        }
         // One order for answers and their deadlines: the deadlines are
         // judged at `now`, after every reply that arrived before `now` is
         // taken, each judged late or in time by its own arrival. A reply
@@ -1245,7 +1260,7 @@ impl Supervisor {
         };
         let settled = !worker.in_hand();
         self.take_replies();
-        if self.worker.is_none() {
+        if self.worker.is_none() || self.pipe_end.is_some() {
             return;
         }
         self.start_queued();
@@ -1357,6 +1372,7 @@ impl Supervisor {
                 self.notes.note(format!("worker {} launched", worker.pid()));
                 self.worker = Some(worker);
                 self.marked = false;
+                self.pipe_end = None;
             }
             Err(e) => {
                 self.lose_queued(Loss::Launch);
@@ -1377,7 +1393,7 @@ impl Supervisor {
     }
 
     /// Why the whole worker fails, if it does (L1, L4, its end).
-    fn worker_failure(&self) -> Option<Loss> {
+    fn worker_failure(&mut self) -> Option<Loss> {
         let worker = self.worker.as_ref()?;
         if worker.end().is_some() {
             return Some(Loss::Ended);
@@ -1386,17 +1402,34 @@ impl Supervisor {
             return Some(Loss::Transport);
         }
         match worker.transport() {
-            Some(t) if t.ended() => return Some(Loss::Transport),
+            Some(t) if t.ended() => return self.pipe_ended(),
             Some(t) if t.stuck_for().is_some_and(|d| d > self.deadlines.transport) => {
                 return Some(Loss::Transport);
             }
             Some(_) => {}
             None => return Some(Loss::Transport),
         }
+        if self.pipe_end.is_some() {
+            return self.pipe_ended();
+        }
         if worker.since_beat() > self.deadlines.heartbeat {
             return Some(Loss::Heartbeat);
         }
         None
+    }
+
+    /// The worker's pipe has ended, its replies or its commands' writer:
+    /// the worker's end once its process has ended, the transport's
+    /// failure once it still runs [`PIPE_END_GRACE`] after the session
+    /// first saw the pipe end, and nothing yet before. A process's handles,
+    /// its pipe's with them, close before its own handle says it ended, so
+    /// a worker that ends is seen with its pipe ended first.
+    fn pipe_ended(&mut self) -> Option<Loss> {
+        if self.worker.as_ref().is_some_and(Worker::exited) {
+            return Some(Loss::Ended);
+        }
+        let seen = *self.pipe_end.get_or_insert_with(Instant::now);
+        (seen.elapsed() >= PIPE_END_GRACE).then_some(Loss::Transport)
     }
 
     /// Fails the whole worker: every player of it lost first, each by one
@@ -1422,6 +1455,7 @@ impl Supervisor {
             self.dying.push(worker);
         }
         self.marked = false;
+        self.pipe_end = None;
         self.drop_players(|p| p.stage == Stage::Queued);
         if let Some(pid) = pid {
             self.notes.note(format!("worker {pid} fails ({why:?})"));
@@ -1515,12 +1549,9 @@ impl Supervisor {
                 }
                 Taken::Empty => return,
                 Taken::Ended => {
-                    let why = if worker.exited() {
-                        Loss::Ended
-                    } else {
-                        Loss::Transport
-                    };
-                    self.fail_worker(why);
+                    if let Some(why) = self.pipe_ended() {
+                        self.fail_worker(why);
+                    }
                     return;
                 }
             }
