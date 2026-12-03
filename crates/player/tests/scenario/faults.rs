@@ -1327,9 +1327,9 @@ const CLOSING_US: i64 = 1_000_000;
 /// A decoder that hangs where it would answer its close, its worker's
 /// control loop beating, is given up on at the close's deadline when the
 /// play is left (design.md "Threat Model" T02): the chart player's thread
-/// is frozen after the test acknowledged the frame taken, and the play is
-/// left at 1 s (the quit key), so its screen closes the player after its
-/// Closing, before the progress deadline, and retried from its result; the
+/// is frozen after the test acknowledged the frame taken and before the
+/// play is left: the quit key at 1 s, so its screen closes the player after
+/// its Closing, before the progress deadline, and retried from its result; the
 /// session loses that player for its missing answer (`Answer`) within the
 /// Closing, the 1 s close deadline, its tick and an allowance of the
 /// departure, and ends the worker: the retry launches a new process, whose
@@ -1392,15 +1392,19 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
     let fired = run.fired();
     // The quit key at 1 s of chart time, on the game's clock: c237's
     // presentation less its chart time is the play's origin, or after it.
-    let left = side(&run.dir, "c237", "presented_us") - run.chart_us("c237") + 1_000_000;
+    // The play is left after its Closing, which closes the player: the
+    // fault fires before, whether before the quit key or in the Closing
+    // (a late read-back of c237 acknowledges it late).
+    let quit = side(&run.dir, "c237", "presented_us") - run.chart_us("c237") + 1_000_000;
     assert!(
-        fired < left,
-        "fired at {fired}, after the departure at {left}"
+        fired < quit + CLOSING_US,
+        "fired at {fired}, after the departure at {}",
+        quit + CLOSING_US
     );
-    let waited = run.seen() - left;
+    let waited = run.seen() - quit;
     assert!(
         waited <= CLOSING_US + 1_000_000 + CRASH_SEEN,
-        "lost {waited} after the departure"
+        "lost {waited} after the quit key"
     );
     assert!(
         after <= before,
