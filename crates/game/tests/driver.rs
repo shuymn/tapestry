@@ -899,6 +899,69 @@ fn start_and_select_are_the_panels_between_attempts() {
     assert_eq!(panel_keys(&mut rig, 400 * MS), (320, 300));
 }
 
+/// A Floating session: before any play (`first`) or after a Floating
+/// play at 150 BPM, `H` 3.2, and its result (`!first`), the select
+/// screen's panel switches to Classic with a saved 2.50.
+fn switched_to_classic(first: bool) -> Rig {
+    let floating = options(SpeedMode::Floating, 250, 300, Covers::default());
+    let mut rig = Rig::new(floating);
+    if !first {
+        rig.enter(-1_000_000);
+        rig.attach(tempo(150, None), -1_000_000).unwrap();
+        assert_eq!(rig.drain().hispeed, Some(r(16, 5)));
+        assert!(rig.driver.prepared().is_some());
+        let mut pump = Pump {
+            set: &mut rig.set,
+            now: TimeUs(rig.now),
+            offset: 0,
+        };
+        rig.driver.scene_changed(&mut pump).unwrap();
+    }
+    rig.driver
+        .set_options(options(SpeedMode::Classic, 250, 300, Covers::default()))
+        .unwrap();
+    rig
+}
+
+/// Classic's saved multiplier is the active one from the switch to
+/// Classic on (design.md "Play Adjustments": Classic's saved multiplier
+/// needs no tempo): F2 alone on the select screen steps it from 2.50 to
+/// 2.75 and saves that, before any play and after a Floating play.
+#[test]
+fn f2_after_a_switch_to_classic_steps_the_saved_multiplier() {
+    for first in [true, false] {
+        let mut rig = switched_to_classic(first);
+        rig.tap(500 * MS, F2);
+        let s = rig.snap();
+        assert_eq!(s.hispeed, Some(r(275, 100)), "first {first}");
+        assert_eq!(
+            s.options.hispeed().classic_hispeed_x100,
+            275,
+            "first {first}"
+        );
+    }
+}
+
+/// The same between the next attempt's entry and its chart's attachment,
+/// and the attachment keeps the step.
+#[test]
+fn f2_before_the_attachment_steps_the_saved_multiplier() {
+    for first in [true, false] {
+        let mut rig = switched_to_classic(first);
+        rig.enter(-1_000_000);
+        rig.tap(500 * MS, F2);
+        let s = rig.snap();
+        assert_eq!(s.hispeed, Some(r(275, 100)), "first {first}");
+        assert_eq!(
+            s.options.hispeed().classic_hispeed_x100,
+            275,
+            "first {first}"
+        );
+        rig.attach(tempo(150, None), -1_000_000).unwrap();
+        assert_eq!(rig.drain().hispeed, Some(r(275, 100)), "first {first}");
+    }
+}
+
 /// An input side that answers nothing for `stall` parks, then answers:
 /// the fences it was asked for come with the next park.
 struct Slow<'a> {

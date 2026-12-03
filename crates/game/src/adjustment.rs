@@ -773,10 +773,18 @@ impl Adjustment {
 
     /// Replaces the settings from outside the controls (the select
     /// screen's option panels, between attempts, design.md "Input", option
-    /// panels): `H` and the rest stay, and the next attachment prepares
-    /// from them. Allocates nothing.
-    pub const fn set_options(&mut self, options: PlayOptions) {
+    /// panels): the next attachment prepares from them. In Classic `H` is
+    /// the saved multiplier from here on, which needs no tempo, so a step
+    /// before the next attachment moves it, never an earlier Floating
+    /// chart's solve; Floating's `H` stays until the next solve. Allocates
+    /// nothing.
+    pub fn set_options(&mut self, options: PlayOptions) {
         self.options = options;
+        if options.hispeed().mode == SpeedMode::Classic {
+            self.hispeed = Some(Ratio::from_hundredths(
+                options.hispeed().classic_hispeed_x100,
+            ));
+        }
     }
 
     /// The scratch directions the next snapshot publishes.

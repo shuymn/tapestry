@@ -407,9 +407,9 @@ mod tests {
     }
 
     /// The select screen's panel switches Floating to Classic between
-    /// attempts (`Adjustment::set_options`), which leaves the reducer's
-    /// `H` as it was: none before any play, an earlier chart's solve after
-    /// a Floating play. A loading frame of the next chart reads Classic's
+    /// attempts (`Adjustment::set_options`), whatever `H` the reducer held
+    /// before: none before any play, an earlier chart's solve after a
+    /// Floating play. A loading frame of the next chart reads Classic's
     /// saved multiplier either way.
     #[test]
     fn a_switch_to_classic_reads_the_saved_multiplier() {
