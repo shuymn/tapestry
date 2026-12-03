@@ -657,6 +657,61 @@ fn matrix_panel_classic_after_floating() {
     assert_eq!(play_hispeed(&fx, "classic"), 250);
 }
 
+/// M-PANEL-KEYS: on the select screen START and SELECT with a key are the
+/// option panels' only (design.md "Controller Play Loop", selection;
+/// "Play Adjustments", settings): panel 1's white key 1 and scratch and
+/// panel 2's black key 2, then the switch to Classic and panel 1's white
+/// key 1 again, change neither the target green number, nor SUDDEN+'s
+/// amount, nor Classic's saved multiplier, as the adjustments those keys
+/// make in a play would. In Floating at 120 BPM, G 300 with SUDDEN+ 300
+/// solves to 2.80 and the cover reads 300; in Classic the play takes the
+/// saved 2.50; `player.toml` keeps all three.
+#[test]
+fn matrix_panel_keys_adjust_nothing() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_panel_keys_adjust_nothing");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_pad_device(&fx);
+    write_player(
+        &fx,
+        "[hispeed]\nclassic_hispeed_x100 = 250\n[covers]\nsudden = 300\nsudden_on = true\n",
+    );
+    let mut steps = vec![
+        "pad = { presses = [[\"start\", 0, 800], [\"key1\", 200, 250], [\"scratch-\", 400, 450]] }"
+            .to_owned(),
+        "pad = { presses = [[\"select\", 0, 500], [\"key2\", 200, 250]] }".to_owned(),
+    ];
+    steps.extend(captured_play("floating"));
+    steps.push(
+        "pad = { presses = [[\"start\", 0, 800], [\"key5\", 200, 250], [\"key1\", 400, 450]] }"
+            .to_owned(),
+    );
+    steps.extend(captured_play("classic"));
+    steps.push("quit = {}".to_owned());
+    run_ok(&fx, &steps.iter().map(String::as_str).collect::<Vec<_>>());
+    let floating = values(&fx, "floating.json");
+    assert_eq!(num(&floating, "hispeed.x100"), 280, "{floating}");
+    assert_eq!(num(&floating, "cover.permille"), 300, "{floating}");
+    assert_eq!(play_hispeed(&fx, "classic"), 250);
+    let player: toml::Table = fs::read_to_string(fx.data().join("player.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let int = |table: &str, key: &str| {
+        player
+            .get(table)
+            .and_then(|t| t.get(key))
+            .and_then(toml::Value::as_integer)
+    };
+    assert_eq!(
+        int("hispeed", "classic_hispeed_x100"),
+        Some(250),
+        "{player}"
+    );
+    assert_eq!(int("hispeed", "green_target"), Some(300), "{player}");
+    assert_eq!(int("covers", "sudden"), Some(300), "{player}");
+}
+
 /// M-READY-START: START pressed and released in READY, before chart time
 /// 0, cancels and re-arms nothing: the play keeps its READY generation (one
 /// per play), READY's timers keep their start (a capture on READY's axis

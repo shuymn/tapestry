@@ -288,6 +288,59 @@ fn a_switch_to_classic_prepares_the_saved_multiplier() {
     }
 }
 
+/// Between attempts START and SELECT are the option panels'
+/// ([`Acceptance::Panels`]): with either held, a white or black key, the
+/// scratch, an auxiliary key and an axis adjust nothing, and START's
+/// double press and both held activate nothing, in either mode; F2 alone
+/// still steps, and once an attempt reopens acceptance the same keys
+/// adjust again.
+#[test]
+fn under_the_panels_start_and_select_adjust_nothing() {
+    let q = AxisQuantum::per_step(1).unwrap();
+    let axis = |delta| Event::Axis {
+        control: AXIS,
+        delta,
+        quantum: q,
+    };
+    for mode in [SpeedMode::Classic, SpeedMode::Floating] {
+        let mut rig = Rig::prepared(options(mode, 250, 300, sudden(500)), constant(150));
+        let before = rig.snap();
+        rig.at(10 * MS).ev(Event::Acceptance(Acceptance::Panels));
+        rig.at(20 * MS)
+            .press(START)
+            .tap(WHITE)
+            .tap(BLACK)
+            .tap(SCRATCH_POS)
+            .tap(AUX_POS)
+            .ev(axis(0));
+        rig.at(30 * MS).ev(axis(3));
+        rig.at(100 * MS).ev(Event::Tick);
+        rig.release(START);
+        rig.at(200 * MS)
+            .press(SELECT)
+            .tap(WHITE)
+            .tap(BLACK)
+            .tap(SCRATCH_NEG)
+            .release(SELECT);
+        // A second START within 500 ms of the first, then both held.
+        rig.at(300 * MS).tap(START);
+        rig.at(400 * MS)
+            .press(START)
+            .press(SELECT)
+            .release(SELECT)
+            .release(START);
+        let s = rig.snap();
+        assert_eq!(s.hispeed, before.hispeed, "{mode:?}");
+        assert_eq!(s.options, before.options, "{mode:?}");
+        rig.at(1_000 * MS).tap(F2);
+        let faster = rig.snap().hispeed;
+        assert_ne!(faster, before.hispeed, "{mode:?}");
+        rig.at(2_000 * MS).ev(Event::Acceptance(Acceptance::Open));
+        rig.at(2_010 * MS).press(START).tap(WHITE).release(START);
+        assert_ne!(rig.snap().hispeed, faster, "{mode:?}");
+    }
+}
+
 /// The chart at 150 BPM, 300 from 5 s; the head on the chart clock in the
 /// 300 BPM part.
 fn tempo_change(options: PlayOptions) -> Rig {

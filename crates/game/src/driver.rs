@@ -194,7 +194,10 @@ impl AdjustDriver {
         let [start, select] = plan.panel_roles();
         tap.set_panel_roles(start, select);
         tap.set_tuning_controls(plan.tuning_controls());
-        let reducer = Adjustment::new(options, plan.roles, TimeUs(0), display_offset_us);
+        // No attempt yet: START and SELECT are the panels' until the first
+        // attempt's entry.
+        let reducer =
+            Adjustment::new(options, plan.roles, TimeUs(0), display_offset_us).between_attempts();
         let (writer, reader) = presentation_link(&reducer.snapshot());
         Ok((
             Self {
@@ -579,8 +582,10 @@ impl AdjustDriver {
     }
 
     /// An attempt's entry (design.md "Play Adjustments", preparation):
-    /// fences the input thread, closes the open group, carries the holds
-    /// over suppressed, and forgets the chart until
+    /// fences the input thread, reopens acceptance where the fence's
+    /// answer is (everything observed before it, a selection's panel
+    /// presses among them, is taken as acceptance stood), closes the open
+    /// group, carries the holds over suppressed, and forgets the chart until
     /// [`attach`](Self::attach), the head frozen at `opens_at` when known.
     /// Every epoch is invalidated.
     ///
@@ -608,7 +613,7 @@ impl AdjustDriver {
         opens_at: Option<TimeUs>,
         input: &mut impl InputPump,
     ) -> Result<Served<()>, InputWaitError> {
-        if let Served::Left(seen) = self.fence_served(None, input)? {
+        if let Served::Left(seen) = self.fence_served(Some(Acceptance::Open), input)? {
             return Ok(Served::Left(seen));
         }
         match &self.tempo {
@@ -683,18 +688,22 @@ impl AdjustDriver {
 
     /// The scene changed (a play's result, selection or the practice
     /// page shows): the input thread is fenced first, so everything it
-    /// observed before the change is taken in the old scene's context;
+    /// observed before the change is taken in the old scene's context, and
+    /// START and SELECT become the option panels' where the fence's answer
+    /// is ([`Acceptance::Panels`]), so a panel's key adjusts nothing;
     /// then an ownership change at the fence's stamp, so a control held
     /// across it (F1 or F2 repeating, a scratch held with START) takes no
     /// further action until released and pressed afresh. Publishes the
     /// result. An attempt's entry ([`enter_attempt`](Self::enter_attempt))
-    /// is the other scene change, and fences and ends the context too.
+    /// is the other scene change: it fences, reopens acceptance and ends
+    /// the context too. The driver starts under the panels, before any
+    /// attempt.
     ///
     /// # Errors
     ///
     /// Why the input thread did not answer the fence: the run ends with it.
     pub fn scene_changed(&mut self, input: &mut impl InputPump) -> Result<(), InputWaitError> {
-        self.fence(input)?;
+        self.fence_with(Some(Acceptance::Panels), input)?;
         let (time, seq) = self.reducer.last().unwrap_or((TimeUs(i64::MIN), 0));
         let ownership = Observation {
             time,

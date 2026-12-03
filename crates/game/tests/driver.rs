@@ -856,6 +856,49 @@ fn a_press_queued_before_a_scene_change_stays_in_the_old_scene() {
     assert_eq!(s.options.hispeed().classic_hispeed_x100, 345);
 }
 
+/// Before the first attempt and after a scene change, START and SELECT
+/// are the option panels' (design.md "Controller Play Loop", selection):
+/// START with a white key and SELECT with a white key change neither the
+/// Classic multiplier nor the target green number, while F2 alone still
+/// steps; the next attempt's entry makes them adjustments again.
+#[test]
+fn start_and_select_are_the_panels_between_attempts() {
+    let mut rig = Rig::new(options(SpeedMode::Classic, 320, 300, Covers::default()));
+    let panel_keys = |rig: &mut Rig, at: i64| {
+        rig.keys(at, &[(E, true)])
+            .tap(at + 10 * MS, Z)
+            .keys(at + 20 * MS, &[(E, false), (W, true)])
+            .tap(at + 30 * MS, Z)
+            .keys(at + 40 * MS, &[(W, false)]);
+        let s = rig.snap();
+        (
+            s.options.hispeed().classic_hispeed_x100,
+            s.options.hispeed().green_target,
+        )
+    };
+    // Before any attempt.
+    assert_eq!(panel_keys(&mut rig, 10 * MS), (320, 300));
+    // A play, then its result.
+    rig.enter(-1_000_000);
+    rig.attach(tempo(150, None), -1_000_000).unwrap();
+    rig.drain();
+    let mut pump = Pump {
+        set: &mut rig.set,
+        now: TimeUs(rig.now),
+        offset: 0,
+    };
+    rig.driver.scene_changed(&mut pump).unwrap();
+    assert_eq!(panel_keys(&mut rig, 200 * MS), (320, 300));
+    rig.tap(300 * MS, F2);
+    let s = rig.snap();
+    assert_eq!(s.hispeed, Some(r(345, 100)));
+    assert_eq!(s.options.hispeed().classic_hispeed_x100, 345);
+    // The next attempt: START with a white key is slower again (3.45 −
+    // 0.25), and Classic leaves the target green number alone.
+    rig.enter(-1_000_000);
+    assert_eq!(panel_keys(&mut rig, 400 * MS), (320, 300));
+}
+
 /// An input side that answers nothing for `stall` parks, then answers:
 /// the fences it was asked for come with the next park.
 struct Slow<'a> {
