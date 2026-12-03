@@ -1057,3 +1057,275 @@ fn presses_for_a_practice_choice_reach_its_round() {
     assert_eq!(val(&v, "state"), "play", "{v}");
     assert_eq!(val(&v, "cover.adjusting"), "true", "{v}");
 }
+
+/// A play skin with no destinations, a 2 500 ms loading time and a 3 000
+/// ms Closing, as the `[skins.play]` lines of `player.toml`.
+fn closing_skin(fx: &Fixture) -> String {
+    let skin = fx.base.join("closing-skin");
+    fs::create_dir_all(&skin).unwrap();
+    fs::write(
+        skin.join("s.json"),
+        r#"{"type": 0, "w": 1920, "h": 1080, "loadend": 2500, "close": 3000, "destination": []}"#,
+    )
+    .unwrap();
+    format!(
+        "[skins.play]\nroot = '{}'\nentry = 's.json'\n",
+        skin.display()
+    )
+}
+
+/// The saved records of played attempts, oldest first, decoded.
+fn played(fx: &Fixture) -> Vec<replay::PlayRecord> {
+    let (paths, _) = fx.played_records();
+    paths
+        .iter()
+        .map(|p| replay::decode(&fs::read(p).unwrap(), &DecodeLimits::default()).unwrap())
+        .collect()
+}
+
+/// The charts the `select: chose` lines of `stdout` name, in order.
+fn chosen(stdout: &str) -> Vec<&str> {
+    lines(stdout, "select: chose ")
+        .iter()
+        .filter_map(|l| l["select: chose ".len()..].split(' ').next())
+        .collect()
+}
+
+/// The `play <n>: ` report lines of `stdout`.
+fn play_lines(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter(|l| l.starts_with("play ") && l.as_bytes().get(5).is_some_and(u8::is_ascii_digit))
+        .collect()
+}
+
+/// M-PRACTICE-LOOP: the practice page's round trip (design.md "Play
+/// Lifecycle", Practice; "Mid-Chart Start and Section Repeat"; "Practice
+/// Speed Changes"): the page opened by its key is set to measure 2 at
+/// 75 %, a 2 s lead-in and the displayed gauge at 20 %, and its Start plays
+/// two rounds of the section, repeat on, each saved as a section-repeat
+/// record at that speed; Back returns to selection, and the next full play
+/// of the chart keeps none of the page's settings: it runs at 1× with the
+/// gauge at its start and is saved as a full play. The round shows the
+/// chart's 120 BPM at 75 %, 90, and the gauge the page set, in its
+/// lead-in.
+#[test]
+fn matrix_practice_loop() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_practice_loop");
+    let chart = write_chart(&fx.library(), "a", "譜面A");
+    write_log(&fx.base.join("logs").join("none.tprl"), &[], 1);
+    write_pad_device(&fx);
+    write_player(&fx, &play_skin(&fx));
+    let stdout = run_ok(
+        &fx,
+        &[
+            // In the round's lead-in: the section starts at 2 s of the 1×
+            // chart, 2 667 ms at 75 %, its 2 s lead-in at 667 ms.
+            "capture = { at = 2000, file = \"round.png\" }",
+            "practice = { path = \"library/a/a.bms\", from = 2, to = 2, speed = 75, \
+             lead_in_ms = 2000, gauge = 20, repeat = true, input = \"logs/none.tprl\", rounds = 2 }",
+            "capture = { select_at = 0, file = \"back.png\" }",
+            "capture = { at = 1000, file = \"full.png\" }",
+            "select = { path = \"library/a/a.bms\" }",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "result = \"back\"",
+            "quit = {}",
+        ],
+    );
+    eprintln!("M-PRACTICE-LOOP\n{stdout}");
+    // Chosen to practise; the page shows at its opening and again after
+    // the rounds, where Back leaves it.
+    assert!(
+        lines(&stdout, "select: chose a.bms to practice ").len() == 1,
+        "{stdout}"
+    );
+    assert_eq!(
+        lines(&stdout, "practice: on the practice screen").len(),
+        2,
+        "{stdout}"
+    );
+    let round = values(&fx, "round.json");
+    // A round stays in READY through its committed lead-in (design.md
+    // "State Model", READY).
+    assert_eq!(val(&round, "state"), "ready", "{round}");
+    assert_eq!(num(&round, "bpm.current_x100"), 9_000, "{round}");
+    assert_eq!(val(&round, "gauge.kind"), "Normal", "{round}");
+    assert_eq!(
+        num(&round, "gauge.value"),
+        20 * rules::GaugeValue::PERCENT,
+        "{round}"
+    );
+    assert_eq!(val(&values(&fx, "back.json"), "state"), "selection");
+    // The default preset's gauge 2, NORMAL, at its rule's start.
+    let normal = &rules::beatoraja_style().gauges[2];
+    let full = values(&fx, "full.json");
+    assert_eq!(val(&full, "state"), "play", "{full}");
+    assert_eq!(num(&full, "bpm.current_x100"), 12_000, "{full}");
+    assert_eq!(val(&full, "gauge.kind"), "Normal", "{full}");
+    assert_eq!(num(&full, "gauge.value"), normal.start.0, "{full}");
+    // Two rounds, then the full play, each completed and saved.
+    let plays = play_lines(&stdout);
+    assert_eq!(plays.len(), 3, "{stdout}");
+    assert!(plays.iter().all(|l| l.contains(": Completed")), "{stdout}");
+    let records = played(&fx);
+    assert_eq!(records.len(), 3, "{stdout}");
+    let slow = bms_model::Speed::from_twentieths(15).unwrap();
+    for r in &records[..2] {
+        assert!(
+            matches!(r.play_type, PlayType::SectionRepeat(_)),
+            "{:?}",
+            r.play_type
+        );
+        assert_eq!(r.speed, slow);
+    }
+    assert_eq!(records[2].play_type, PlayType::Full);
+    assert_eq!(records[2].speed, bms_model::Speed::NORMAL);
+    for r in &records {
+        assert_eq!(r.chart.identity.resolved_hash, chart.identity.resolved_hash);
+    }
+}
+
+/// M-RETRY-KEEPS: each retry plays the same chart under the same settings
+/// (design.md "Controller Play Loop", Closing and the result; "Play
+/// Lifecycle", Closing; "Seeds per Attempt"): chart B (150 BPM) chosen
+/// beside chart A (120 BPM) with MIRROR, HARD shown, SUDDEN+ 300 and play
+/// to the end on failure; quit by START and SELECT held into Closing, where
+/// START alone retries with no result; that retry played to its end, and
+/// its result's key 5 retries again. The first and the last play show
+/// chart B's tempo and the same gauge, lane option, failure handling,
+/// cover and hi-speed; each of the three attempts saves chart B's record
+/// under MIRROR at 1×, each with a seed of its own.
+#[test]
+fn matrix_retry_keeps_chart_and_settings() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_retry_keeps_chart_and_settings");
+    write_chart(&fx.library(), "a", "譜面A");
+    let b = write_text_chart(
+        &fx,
+        "b",
+        "#PLAYER 1\n#TITLE fast\n#BPM 150\n#WAV01 key.wav\n#00138:01\n#00111:01010101\n",
+    );
+    write_log(&fx.base.join("logs").join("none.tprl"), &[], 1);
+    write_pad_device(&fx);
+    write_player(
+        &fx,
+        &format!(
+            "lane_option = \"mirror\"\ndisplayed_gauge = 3\non_failure = \"play-to-end\"\n\
+             [covers]\nsudden = 300\nsudden_on = true\n{}",
+            closing_skin(&fx)
+        ),
+    );
+    let stdout = run_ok(
+        &fx,
+        &[
+            // Held from 500 ms, the quit enters Closing at 1 500 ms; START
+            // alone released in it at 2 250 ms retries.
+            "pad = { on = \"chart\", presses = [[\"start\", 500, 1700], [\"select\", 500, 1700], \
+             [\"start\", 2200, 2250]] }",
+            "capture = { at = 1000, file = \"first.png\" }",
+            "select = { path = \"library/b/b.bms\" }",
+            "play = { input = \"logs/none.tprl\", until = { by = \"pad\", lands = \"retry\" } }",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "capture = { at = 1000, file = \"again.png\" }",
+            "result = \"pad-retry\"",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "result = \"pad-back\"",
+            "quit = {}",
+        ],
+    );
+    eprintln!("M-RETRY-KEEPS\n{stdout}");
+    let closings = lines(&stdout, "closing: ");
+    assert_eq!(closings.len(), 1, "{stdout}");
+    assert!(closings[0].ends_with(", retried"), "{stdout}");
+    // Closing's retry shows no result; the next two plays' results show.
+    assert_eq!(lines(&stdout, "result: viewing ").len(), 2, "{stdout}");
+    let first = values(&fx, "first.json");
+    let again = values(&fx, "again.json");
+    for v in [&first, &again] {
+        assert_eq!(val(v, "state"), "play", "{v}");
+        assert_eq!(num(v, "bpm.current_x100"), 15_000, "{v}");
+        assert_eq!(val(v, "gauge.kind"), "Hard", "{v}");
+        assert_eq!(val(v, "lane_option"), "1", "{v}");
+        assert_eq!(val(v, "on_failure"), "play-to-end", "{v}");
+        assert_eq!(val(v, "cover.enabled"), "true", "{v}");
+        assert_eq!(num(v, "cover.permille"), 300, "{v}");
+    }
+    for key in ["hispeed.x100", "gauge.value"] {
+        assert_eq!(
+            num(&first, key),
+            num(&again, key),
+            "{key}\n{first}\n{again}"
+        );
+    }
+    let records = played(&fx);
+    assert_eq!(records.len(), 3, "{stdout}");
+    for r in &records {
+        assert_eq!(r.chart.identity.resolved_hash, b.identity.resolved_hash);
+        assert_eq!(r.chart.transform.id, "mirror");
+        assert_eq!(r.play_type, PlayType::Full);
+        assert_eq!(r.speed, bms_model::Speed::NORMAL);
+    }
+    let seeds: std::collections::BTreeSet<u64> =
+        records.iter().map(|r| r.chart.random_seed).collect();
+    assert_eq!(seeds.len(), 3, "a retry draws a seed of its own");
+}
+
+/// M-SEL-RING: the controller walks selection's lists (design.md "Play
+/// Lifecycle", Selection, the ring and the cursor; "Input", menu input;
+/// "Controller Play Loop", selection): in the all-chart list (a, b, then
+/// folder f's x and y) the scratch's up step from its first row wraps to
+/// its last, and the down step from the last wraps to the first; at Top
+/// (the all-charts row, folder f, a, b) the white key 1 enters f on its
+/// first row, and the black key 2 returns to Top with the cursor on f's
+/// row again. Each place is read by the chart the white key 1 then
+/// chooses, its decision screen cancelled by the black key 2.
+#[test]
+fn matrix_selection_ring_and_folder() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_selection_ring_and_folder");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_chart(&fx.library(), "b", "譜面B");
+    write_chart(&fx.library().join("f"), "x", "譜面X");
+    write_chart(&fx.library().join("f"), "y", "譜面Y");
+    write_pad_device(&fx);
+    write_player(&fx, &decision_skin(&fx));
+    // Past the decision skin's 500 ms input time, well within its scene.
+    let cancel = "pad = { on = \"choice\", presses = [[\"key2\", 1000, 1050]] }";
+    let stdout = run_ok(
+        &fx,
+        &[
+            // Every chart listed, then the cursor on the list's first row.
+            "cursor = { path = \"library/b/b.bms\" }",
+            "cursor = { path = \"library/f/x/x.bms\" }",
+            "cursor = { path = \"library/f/y/y.bms\" }",
+            "cursor = { path = \"library/a/a.bms\" }",
+            // Up from the first row: the last.
+            cancel,
+            "pad = { presses = [[\"scratch+\", 0, 50], [\"key1\", 300, 350]] }",
+            // Down from the last row: the first.
+            cancel,
+            "pad = { presses = [[\"scratch-\", 0, 50], [\"key1\", 300, 350]] }",
+            // Out to Top's all-charts row, down onto f, into it on x, down
+            // onto y.
+            cancel,
+            "pad = { presses = [[\"key2\", 0, 50], [\"scratch-\", 300, 350], [\"key1\", 600, 650], \
+             [\"scratch-\", 900, 950], [\"key1\", 1200, 1250]] }",
+            // Back out of f onto its row, down onto a.
+            cancel,
+            "pad = { presses = [[\"key2\", 0, 50], [\"scratch-\", 300, 350], [\"key1\", 600, 650]] }",
+            "quit = {}",
+        ],
+    );
+    eprintln!("M-SEL-RING\n{stdout}");
+    assert_eq!(
+        chosen(&stdout),
+        ["y.bms", "a.bms", "y.bms", "a.bms"],
+        "{stdout}"
+    );
+    // Each choice was cancelled on its decision skin; nothing played.
+    let decisions = lines(&stdout, "dev: decision ");
+    assert_eq!(decisions.len(), 4, "{stdout}");
+    assert!(decisions.iter().all(|d| d.contains(": skin,")), "{stdout}");
+    assert!(lines(&stdout, "play started").is_empty(), "{stdout}");
+}
