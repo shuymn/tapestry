@@ -418,20 +418,38 @@ fn a_play_s_command_is_claimed_against_the_reveal_word() {
     });
 }
 
+/// When a takeover is applied against START and SELECT's presses
+/// ([`after_a_takeover_both_presses_count_from_its_leave_time`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Applied {
+    /// Before both presses: the boundary the input thread's tap reads
+    /// moved first.
+    Before,
+    /// Between them: the tap renews its boundary with one press held.
+    Between,
+    /// Only after the tap posted both: the screen's own check of the
+    /// earlier press.
+    After,
+}
+
 /// After a takeover both presses of START and SELECT pressed together are
 /// judged against the built-in presentation's leave time, 1,500 ms from
-/// the choice, not the replaced skin's 500 ms (design.md "Controller Play
-/// Loop", the decision screen), not the replaced skin's input time, on
-/// the practice path, which outlasts it: START 1 µs before it with SELECT
-/// at 1,600 ms is no cancel; both pressed afresh at 1,700 ms are one. With
-/// the skin's 500 ms, the takeover is applied only after the input
-/// thread's tap posted the first pair (the screen's own check of the
-/// earlier press); with a skin's 2,000 ms, before the presses (the
-/// boundary the tap reads moved earlier).
+/// the choice, not the replaced skin's input time (design.md "Controller
+/// Play Loop", the decision screen), on the practice path, which outlasts
+/// it. With the skin's 2,000 ms (the takeover applied first) or its
+/// 500 ms (applied after the tap posted): START 1 µs before 1,500 ms with
+/// SELECT at 1,600 ms is no cancel, and both pressed afresh at 1,700 ms
+/// are one. With the skin's 500 ms and the takeover applied between the
+/// presses: START at 1,550 ms, before it, and SELECT at 1,600 ms, after
+/// it, are a cancel, START kept across the boundary's move.
 #[test]
 fn after_a_takeover_both_presses_count_from_its_leave_time() {
     use input::pad::{PadHold, SELECT, START};
-    for (input_ms, late) in [(500, true), (2_000, false)] {
+    for (input_ms, applied) in [
+        (500, Applied::After),
+        (2_000, Applied::Before),
+        (500, Applied::Between),
+    ] {
         let dir = timed(2_500, input_ms, 500);
         flow(&dir, |rig, f| {
             f.prepared();
@@ -459,33 +477,45 @@ fn after_a_takeover_both_presses_count_from_its_leave_time() {
                 rig.decision_taken_over(d);
                 assert_eq!(d.leave_time(), at(1_500 * MS));
             };
-            if !late {
+            if applied == Applied::Before {
                 apply(rig, &mut d);
             }
-            let mut chord = |rig: &mut PlayerRig<'_>, start: TimeUs, select: TimeUs| {
-                until_clock(rig, select);
-                hold.press(START, start, true);
-                hold.press(SELECT, select, true);
-                if let Some(post) = hold.take(select) {
+            let press = |rig: &mut PlayerRig<'_>, hold: &mut PadHold, role: usize, time: TimeUs| {
+                until_clock(rig, time);
+                hold.press(role, time, true);
+                if let Some(post) = hold.take(time) {
                     rig.controls.pad_command(post);
                 }
-                hold.release(START, select);
-                hold.release(SELECT, select);
             };
-            chord(rig, at(1_500 * MS - 1), at(1_600 * MS));
-            if late {
+            if applied == Applied::Between {
+                press(rig, &mut hold, START, at(1_550 * MS));
+                apply(rig, &mut d);
+                press(rig, &mut hold, SELECT, at(1_600 * MS));
+                assert_eq!(
+                    look_presses(rig, &mut d),
+                    Some(game::DecisionCommand::Cancel),
+                    "a press on each side of the boundary's move"
+                );
+                return;
+            }
+            press(rig, &mut hold, START, at(1_500 * MS - 1));
+            press(rig, &mut hold, SELECT, at(1_600 * MS));
+            if applied == Applied::After {
                 apply(rig, &mut d);
             }
             assert_eq!(
                 look_presses(rig, &mut d),
                 None,
-                "skin {input_ms} ms: START from before the leave time"
+                "{applied:?}: START from before the leave time"
             );
-            chord(rig, at(1_700 * MS), at(1_700 * MS));
+            hold.release(START, at(1_650 * MS));
+            hold.release(SELECT, at(1_650 * MS));
+            press(rig, &mut hold, START, at(1_700 * MS));
+            press(rig, &mut hold, SELECT, at(1_700 * MS));
             assert_eq!(
                 look_presses(rig, &mut d),
                 Some(game::DecisionCommand::Cancel),
-                "skin {input_ms} ms"
+                "{applied:?}"
             );
         });
     }

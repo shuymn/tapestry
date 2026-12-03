@@ -198,10 +198,10 @@ impl PadScene {
 
     /// A new generation of `meaning` with its boundary at `at`, when
     /// `meaning` is the meaning now: the boundary moved within one state
-    /// (the decision screen's leave time a takeover moves), ending a hold
-    /// and leaving a key held now without effect as a change of meaning
-    /// does. `true` when the generation moved; nothing under another
-    /// meaning.
+    /// (the decision screen's leave time a takeover moves): a press held
+    /// now is counted again against `at` ([`PadHold::sync`]), and a post
+    /// decided before it is the generation before's. `true` when the
+    /// generation moved; nothing under another meaning.
     pub fn renew_at(&self, meaning: PadMeaning, at: TimeUs) -> bool {
         let w = self.0.word.load(Ordering::Acquire);
         if PadMeaning::of(w & 7) != meaning {
@@ -264,9 +264,10 @@ pub const SELECT: usize = 1;
 struct Role {
     /// Held now, by any device that reaches the tap.
     held: bool,
-    /// Pressed afresh in this generation, while focused and in the
-    /// foreground: its receive time. `None` for a key held into the
-    /// generation, across a focus loss or an ownership change.
+    /// Pressed afresh, while focused and in the foreground, and not used
+    /// up by a post: its receive time, which counts only at or after the
+    /// generation's boundary ([`PadHold::counted`]). `None` for a key held
+    /// into a new meaning, across a focus loss or an ownership change.
     fresh: Option<TimeUs>,
     /// The other role was held at some time while this one was.
     spoiled: bool,
@@ -330,17 +331,36 @@ impl PadHold {
         (self.word >> 3, PadMeaning::of(self.word & 7))
     }
 
-    /// Reads the scene: a new generation ends the hold with nothing posted
-    /// and leaves the keys held now without effect until pressed again.
+    /// Reads the scene: a new generation of another meaning ends the hold
+    /// with nothing posted and leaves the keys held now without effect
+    /// until pressed again. One of the same meaning only moved its
+    /// boundary (the decision screen's leave time a takeover moves): the
+    /// keys held now keep their presses, each counted again against the
+    /// new boundary, so a press received at or after it still counts and
+    /// one before it does not.
     pub fn sync(&mut self) {
         let Some(scene) = &self.scene else {
             return;
         };
         let (word, since) = scene.read_word();
         if word != self.word {
+            let same = word & 7 == self.word & 7;
             self.word = word;
             self.since = since;
-            self.interrupt();
+            if same {
+                self.arm();
+            } else {
+                self.interrupt();
+            }
+        }
+    }
+
+    /// `role`'s fresh press, if it was received at or after the current
+    /// generation's boundary.
+    const fn counted(&self, role: Role) -> Option<TimeUs> {
+        match role.fresh {
+            Some(at) if at.0 >= self.since.0 => Some(at),
+            _ => None,
         }
     }
 
@@ -360,7 +380,6 @@ impl PadHold {
     /// generation's boundary is the state before's: held into this one.
     pub fn press(&mut self, role: usize, at: TimeUs, fresh: bool) {
         self.sync();
-        let fresh = fresh && at >= self.since;
         let other = role ^ 1;
         let other_held = self.roles.get(other).is_some_and(|r| r.held);
         if let Some(r) = self.roles.get_mut(role) {
@@ -378,9 +397,10 @@ impl PadHold {
     /// where the hold has a meaning; where both pressed together have one,
     /// posts it at once instead, and both then need fresh presses.
     fn arm(&mut self) {
-        let [a, b] = self.roles;
+        let [ra, rb] = self.roles;
+        let (a, b) = (self.counted(ra), self.counted(rb));
         let (generation, meaning) = self.meaning();
-        if let (Some(x), Some(y), Some(command)) = (a.fresh, b.fresh, meaning.both()) {
+        if let (Some(x), Some(y), Some(command)) = (a, b, meaning.both()) {
             self.deadline = None;
             for r in &mut self.roles {
                 r.fresh = None;
@@ -397,7 +417,7 @@ impl PadHold {
             .scene
             .as_ref()
             .map_or(QUIT_HOLD_DEFAULT_US, PadScene::hold);
-        self.deadline = match (a.fresh, b.fresh) {
+        self.deadline = match (a, b) {
             (Some(x), Some(y)) if self.meaning().1.held().is_some() => {
                 self.first = TimeUs(x.0.min(y.0));
                 Some(TimeUs(x.0.max(y.0).saturating_add(hold)))
@@ -416,11 +436,13 @@ impl PadHold {
         self.fire(at);
         self.deadline = None;
         let (generation, meaning) = self.meaning();
-        let Some(r) = self.roles.get_mut(role) else {
+        let Some(&held) = self.roles.get(role) else {
             return;
         };
-        let alone = r.fresh.filter(|_| !r.spoiled);
-        *r = Role::default();
+        let alone = self.counted(held).filter(|_| !held.spoiled);
+        if let Some(r) = self.roles.get_mut(role) {
+            *r = Role::default();
+        }
         if let (Some(first), Some(command)) = (alone, meaning.alone()) {
             self.post = Some(PadPost {
                 command,
@@ -791,6 +813,43 @@ mod tests {
             "another meaning"
         );
         assert_eq!(scene.read().0, generation);
+    }
+
+    /// A press held across the boundary's move within one meaning is
+    /// counted again against the new boundary: received at or after it, it
+    /// counts with a press on the other side of the move (moved later or
+    /// earlier); received before it, it does not.
+    #[test]
+    fn a_press_held_across_a_renewed_boundary_is_counted_again() {
+        for (old, start, counts) in [
+            (500, 1_550, true),
+            (500, 1_499, false),
+            (2_000, 1_550, true),
+            (2_000, 1_499, false),
+        ] {
+            let scene = PadScene::new();
+            assert!(scene.enter_at(PadMeaning::Decision, t(old)));
+            let mut pad = PadHold::new();
+            pad.set_scene(scene.clone());
+            pad.press(START, t(start), true);
+            assert!(scene.renew_at(PadMeaning::Decision, t(1_500)));
+            let generation = scene.read().0;
+            pad.press(SELECT, t(1_600), true);
+            let expected = counts.then(|| quit(generation, 1_600, start)).flatten();
+            assert_eq!(pad.take(t(1_600)), expected, "{old} {start}");
+        }
+        // Both held before the move, the earlier boundary counts them at
+        // the next look, as one cancel.
+        let scene = PadScene::new();
+        assert!(scene.enter_at(PadMeaning::Decision, t(2_000)));
+        let mut pad = PadHold::new();
+        pad.set_scene(scene.clone());
+        pad.press(START, t(1_550), true);
+        pad.press(SELECT, t(1_600), true);
+        assert_eq!(pad.take(t(1_600)), None, "before the old boundary");
+        assert!(scene.renew_at(PadMeaning::Decision, t(1_500)));
+        assert_eq!(pad.take(t(1_700)), quit(scene.read().0, 1_600, 1_550));
+        assert_eq!(pad.take(t(1_800)), None, "one cancel");
     }
 
     /// A press received before the new state's boundary but taken after
