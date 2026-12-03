@@ -585,9 +585,10 @@ pub struct Waiting {
 ///   the request, not one left from before it.
 /// - `TAPESTRY_DEV_PREPARATION_GATE` names a third; while it exists and the
 ///   session has no worker but a launch under way or a video queued for
-///   one, it holds every screen's preparation deadline
-///   ([`PREPARATION_HELD`]), at most [`GATE_BOUND`] from the hold's start,
-///   so a launch slower than the deadline still ends in its own outcome.
+///   one, or holds a video not settled yet (its first frame not staged),
+///   it holds every screen's preparation deadline ([`PREPARATION_HELD`]),
+///   at most [`GATE_BOUND`] from the hold's start, so a launch or a first
+///   frame slower than the deadline still ends in its own outcome.
 #[cfg(feature = "dev-tools")]
 #[derive(Default)]
 struct Relay {
@@ -2108,8 +2109,9 @@ impl Supervisor {
     /// The preparation gate's turn ([`Relay`], [`PREPARATION_HELD`]).
     #[cfg(feature = "dev-tools")]
     fn hold_preparation(&mut self) {
-        let waiting = self.worker.is_none()
+        let launching = self.worker.is_none()
             && (self.launching_now || self.players.iter().any(|p| p.stage == Stage::Queued));
+        let waiting = launching || self.players.iter().any(|p| !p.movie.settled());
         let held = waiting && self.relay.hold.as_ref().is_some_and(|f| f.exists());
         if !held {
             self.relay.held_since = None;

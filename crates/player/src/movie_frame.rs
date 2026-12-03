@@ -443,9 +443,10 @@ struct Held {
 
 /// The preparation deadline's check of a staged frame (design.md "Screen
 /// Transitions and Loading", T02), sampled after its upload: past the
-/// deadline `movie` is lost, never ready, and the frame not shown.
+/// deadline, unless the session holds it (dev-tools: [`preparation_held`]),
+/// `movie` is lost, never ready, and the frame not shown.
 fn in_time<S: Source + ?Sized>(movie: &S, deadline: Instant) -> bool {
-    if Instant::now() >= deadline {
+    if Instant::now() >= deadline && !preparation_held() {
         movie.expire();
         return false;
     }
@@ -1078,7 +1079,7 @@ impl<S: Source> Movies<S> {
                             if staging {
                                 // Accepted past the deadline: lost, never
                                 // ready, however early the poll began.
-                                if Instant::now() >= deadline {
+                                if Instant::now() >= deadline && !preparation_held() {
                                     movie.expire();
                                     return MovieShow::Lost;
                                 }
