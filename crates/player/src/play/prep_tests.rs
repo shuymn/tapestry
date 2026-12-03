@@ -25,6 +25,8 @@ use crate::result_skin::tests as result;
 use crate::result_skin::{ResultSkin, ResultStart};
 
 mod adapter;
+#[cfg(feature = "dev-tools")]
+mod adjusted;
 mod bga;
 mod early;
 mod images;
