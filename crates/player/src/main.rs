@@ -2439,6 +2439,13 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
         Box::new(game::NoSessionEvents),
     )
     .with_coordinator(coord);
+    // Startup's last step: selection's first entry is prepared; a close
+    // during its wait ends the run before selection, as one during
+    // Startup does.
+    if begin {
+        rig.startup_ended(app.shelf());
+    }
+    let begin = begin && !rig.controls.quitting();
     let ran = if begin { app.run(&mut rig) } else { Ok(()) };
     #[cfg(feature = "dev-tools")]
     println!(

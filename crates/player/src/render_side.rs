@@ -2461,9 +2461,10 @@ struct Shared {
     packing: Mutex<Option<(skin_model::AtlasLimits, [u32; 2])>>,
     /// The select screen's newest update and its current lifetime.
     selection: Mutex<SelectionSlot>,
-    /// The select screen's next entry to prepare, with its number, until
-    /// the render thread takes it ([`RenderLink::prefetch_selection`]).
-    selection_prefetch: Mutex<Option<(u64, SelectionUpdate)>>,
+    /// The select screen's next entry to prepare, with its number and the
+    /// answer Startup waits on, until the render thread takes it
+    /// ([`RenderLink::prefetch_selection`]).
+    selection_prefetch: Mutex<Option<PrefetchRequest>>,
     /// The number of the prepared entry whose text was last published
     /// (tests).
     #[cfg(test)]
@@ -3892,11 +3893,34 @@ impl RenderLink {
     /// READY's cutoff or in play, and drops it when another screen than
     /// selection comes next.
     pub fn prefetch_selection(&self, id: u64, update: SelectionUpdate) {
+        self.prefetch_with(id, update, None);
+    }
+
+    /// [`prefetch_selection`](Self::prefetch_selection), answered: the
+    /// answer comes once the prepared entry's text is published, and goes
+    /// unanswered (the sender dropped) when the entry is not prepared or
+    /// goes before its text is published (design.md "State Model",
+    /// Startup).
+    pub fn prefetch_selection_answered(&self, id: u64, update: SelectionUpdate) -> PendingPrefetch {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.prefetch_with(id, update, Some(tx));
+        PendingPrefetch {
+            rx,
+            bound: self.answer_timeout,
+        }
+    }
+
+    fn prefetch_with(
+        &self,
+        id: u64,
+        update: SelectionUpdate,
+        answer: Option<mpsc::SyncSender<()>>,
+    ) {
         *self
             .shared
             .selection_prefetch
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some((id, update));
+            .unwrap_or_else(PoisonError::into_inner) = Some((id, update, answer));
         self.send(RenderMsg::SelectionPrefetch);
     }
 
@@ -6581,6 +6605,40 @@ impl Drop for PendingSelect {
     }
 }
 
+/// The select screen's next entry to prepare, numbered, with the answer
+/// a wait for its text takes ([`RenderLink::prefetch_selection_answered`]).
+type PrefetchRequest = (u64, SelectionUpdate, Option<mpsc::SyncSender<()>>);
+
+/// Startup's wait for selection's first entry's preparation
+/// ([`RenderLink::prefetch_selection_answered`]).
+#[derive(Debug)]
+pub struct PendingPrefetch {
+    rx: Receiver<()>,
+    bound: Duration,
+}
+
+impl PendingPrefetch {
+    /// Waits, in slices of [`CANCEL_POLL`], until the prepared entry's
+    /// text is published (true), the entry goes unprepared or the render
+    /// thread ends (false), `stop` (a close) is seen, or the render
+    /// thread's answer bound passes (false): the entry then builds its
+    /// frame as before.
+    pub fn wait(self, mut stop: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + self.bound;
+        loop {
+            match self.rx.recv_timeout(CANCEL_POLL) {
+                Ok(()) => return true,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if stop() || Instant::now() >= deadline {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// How a result pages upload ended (design.md "Memory Budget", the
 /// result pages upload).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8224,6 +8282,9 @@ struct Prefetched {
     logic: SelectionLogic,
     /// Its text was published.
     ready: bool,
+    /// Answered at its text's publication; dropped with it otherwise
+    /// ([`RenderLink::prefetch_selection_answered`]).
+    answer: Option<mpsc::SyncSender<()>>,
 }
 
 /// The selection's chart-image pool on the render thread (design.md
@@ -9474,7 +9535,7 @@ impl Run {
             .take();
         // A notice whose update an earlier one took is inert: that
         // update's preparation stays.
-        let Some((id, update)) = taken else {
+        let Some((id, update, answer)) = taken else {
             return;
         };
         #[cfg(test)]
@@ -9502,6 +9563,7 @@ impl Run {
                 id,
                 logic,
                 ready: false,
+                answer,
             });
         } else {
             #[cfg(feature = "dev-tools")]
@@ -9546,6 +9608,9 @@ impl Run {
             p.ready = true;
             #[cfg(test)]
             self.shared.prefetch_ready.store(p.id, Ordering::SeqCst);
+            if let Some(answer) = p.answer.take() {
+                let _ = answer.try_send(());
+            }
             #[cfg(feature = "dev-tools")]
             println!("dev: selection: entry {} prepared", p.id);
         }
