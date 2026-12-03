@@ -1433,9 +1433,9 @@ fn a_configured_play_skin_is_installed_at_startup() {
         find_from(&stdout, installed, "play started").is_some(),
         "{stdout}"
     );
-    let loading = dumped_rgba(&frames.join("loading.png"));
-    assert!(!has_red_run(&loading, loading.0 / 5), "a judgment line");
-    first_loading_is_pending_or(&frames, [0, 0, 255], &stdout);
+    for loading in skin_loading_frames(&frames, [0, 0, 255], &stdout) {
+        assert!(!has_red_run(&loading, loading.0 / 5), "a judgment line");
+    }
     let play = dumped_rgba(&frames.join("play.png"));
     assert!(!has_red_run(&play, play.0 / 5), "a judgment line in play");
     assert_eq!(centre_rgb(&play), [0, 0, 255], "{stdout}");
@@ -1592,19 +1592,41 @@ fn no_skin_is_imported_after_startup() {
         ["dev: skin imports 1 lua passes 2"],
         "{stdout}"
     );
-    // The startup skin, never the edited image.
-    first_loading_is_pending_or(&frames, [0, 0, 255], &stdout);
+    // The startup skin, never the edited image, in every loading lifetime.
+    skin_loading_frames(&frames, [0, 0, 255], &stdout);
     let play = dumped_rgba(&frames.join("play.png"));
     assert_eq!(centre_rgb(&play), [0, 0, 255], "{stdout}");
 }
 
-/// The first loading frame in `frames` has the skin's `rgb` at its centre,
-/// or black: when the skin's staging lands past the first frame's hold,
-/// that frame is the pending presentation, the load's lines over a cleared
-/// canvas (design.md "The pending presentation"). Any other colour fails.
-fn first_loading_is_pending_or(frames: &Path, rgb: [u8; 3], stdout: &str) {
+/// The loading frames the play skin itself drew in `frames`, the first of
+/// each loading lifetime it drew in (`loading-skin-<lifetime>.png`), each
+/// checked to have the skin's `rgb` at its centre, at least one of them;
+/// the first loading frame of all (`loading.png`) has it too, or black:
+/// when the skin's staging lands past the first frame's hold, that frame
+/// is the pending presentation, the load's lines over a cleared canvas
+/// (design.md "The pending presentation"), which a loaded machine's first
+/// read-back can catch. Any other colour fails.
+fn skin_loading_frames(frames: &Path, rgb: [u8; 3], stdout: &str) -> Vec<(usize, usize, Vec<u8>)> {
     let centre = centre_rgb(&dumped_rgba(&frames.join("loading.png")));
     assert!(centre == rgb || centre == [0, 0, 0], "{centre:?} {stdout}");
+    let mut names: Vec<String> = fs::read_dir(frames)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("loading-skin-"))
+        .collect();
+    names.sort();
+    assert!(
+        !names.is_empty(),
+        "no loading frame the skin drew: {stdout}"
+    );
+    names
+        .iter()
+        .map(|name| {
+            let frame = dumped_rgba(&frames.join(name));
+            assert_eq!(centre_rgb(&frame), rgb, "{name}: {stdout}");
+            frame
+        })
+        .collect()
 }
 
 /// A Lua play skin in `dir`, `play.luaskin`, whose configured pass reads
