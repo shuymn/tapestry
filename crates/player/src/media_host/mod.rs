@@ -8,9 +8,10 @@
 //! The worker's replies are read on a thread of the host's own: its log
 //! lines go to the game's log, and every other reply, decoded and so
 //! bounded by the protocol, waits for [`Worker::recv`] in a queue of a
-//! fixed capacity. A reply that does not decode, or one past the queue's
-//! capacity ([`Worker::overflowed`]), ends the reading, as a worker that
-//! dies does: the replies then stop for good.
+//! fixed capacity. A reply that does not frame or decode, or one past the
+//! queue's capacity, ends the reading as a failure of the replies
+//! ([`Worker::replies_failed`]), told apart from the pipe's end that a
+//! worker that dies makes: the replies then stop for good either way.
 //!
 //! Commands are written on a thread of the host's own as well ([`writer`]):
 //! sending one only queues it, never waiting, so no game thread waits on a
@@ -187,8 +188,8 @@ pub struct Worker {
     commands: Option<writer::Writer>,
     /// The replies, each with its arrival.
     replies: Receiver<(std::time::Instant, Reply)>,
-    /// The game left more replies unread than the queue holds.
-    overflowed: Arc<AtomicBool>,
+    /// The replies ended for a failure of theirs, not the pipe's end.
+    failed: Arc<AtomicBool>,
     /// The reader holds a reply between its stamp and its queuing.
     in_hand: Arc<AtomicBool>,
     /// When the worker's control loop last beat.
@@ -299,10 +300,12 @@ impl Worker {
         }
     }
 
-    /// Whether the worker sent more replies than the game holds unread: its
-    /// replies have ended, and it is to be treated as failed.
-    pub fn overflowed(&self) -> bool {
-        self.overflowed.load(Ordering::Acquire)
+    /// Whether the worker's replies ended for a failure of theirs (one that
+    /// does not frame or decode, or one past what the game holds unread),
+    /// not the pipe's end: it is to be treated as failed. Set before the
+    /// replies' end is seen ([`Taken::Ended`]).
+    pub fn replies_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
     }
 
     /// Whether the reader holds a reply it has stamped and not queued yet.

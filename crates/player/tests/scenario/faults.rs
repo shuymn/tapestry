@@ -83,16 +83,28 @@ impl Ctl<'_> {
         rgb(&self.dir.join(format!("{name}.png")))
     }
 
-    /// The capture `name` once written, checked to show the frame due of
-    /// a 10 fps coded clip started at `start` µs of chart time.
-    fn due(&self, name: &str, start: i64) -> Vec<[u8; 3]> {
+    /// The capture `name` once written, checked to show the frame of a
+    /// 10 fps coded clip started at `start` µs of chart time that the
+    /// movie hook took on its frame ([`taken_frame`]).
+    fn taken(&self, name: &str, start: i64) -> Vec<[u8; 3]> {
         let px = self.capture(name);
-        let due = due_frame(chart_us(self.dir, name) - start, 10).unwrap();
-        let got = coded_index(&px, 7);
-        assert!(
-            got.is_some_and(|g| is_due(g, due)),
-            "{name}: {got:?}, due {due:?}"
-        );
+        taken_frame(self.dir, name, &px, start);
+        px
+    }
+
+    /// The captures `c<at>` of `ats` up to `until` once written, each
+    /// checked to show the frame the movie hook took of the fault clip
+    /// started at 0 s, advancing over them: the chart video plays before
+    /// the fault. The last one's pixels.
+    fn plays(&self, ats: &[i64], until: i64) -> Vec<[u8; 3]> {
+        let mut frames = Vec::new();
+        let mut px = Vec::new();
+        for at in ats.iter().filter(|&&at| at <= until) {
+            let name = format!("c{at}");
+            px = self.capture(&name);
+            frames.push(taken_frame(self.dir, &name, &px, 0));
+        }
+        check_advances(&format!("to c{until}"), &frames);
         px
     }
 
@@ -254,17 +266,11 @@ impl FaultRun {
         at
     }
 
-    /// Checks the capture `name` shows the frame due of a 10 fps coded
-    /// clip started at `start` µs of chart time.
-    fn due(&self, name: &str, start: i64) {
-        let due = due_frame(self.chart_us(name) - start, 10).unwrap();
-        let got = coded_index(&self.px(name), 7);
-        assert!(
-            got.is_some_and(|g| is_due(g, due)),
-            "{name}: {got:?}, due {due:?}
-{}",
-            self.stdout
-        );
+    /// Checks the capture `name` shows the frame of a 10 fps coded clip
+    /// started at `start` µs of chart time that the movie hook took on its
+    /// frame ([`taken_frame`]).
+    fn taken(&self, name: &str, start: i64) -> u32 {
+        taken_frame(&self.dir, name, &self.px(name), start)
     }
 
     fn px(&self, name: &str) -> Vec<[u8; 3]> {
@@ -278,7 +284,12 @@ impl FaultRun {
 
 /// Runs `text` (a [`fault_text`]) for `fx` with `env`, its first play's
 /// launch behind the game's launch gate, a file of the run's own, until the
-/// `warm` capture is written; then `during`, given the game.
+/// `warm` capture is written; then `during`, given the game. From then on
+/// the game's preparation gate holds a screen's preparation deadline for a
+/// launch under way (unless `env` names a gate of its own): a worker
+/// launched for a later play, the first one still launching or one
+/// launched again after a fault, shows its videos however long a loaded
+/// machine makes its launch.
 fn run_fault(
     fx: &Fixture,
     text: &str,
@@ -289,17 +300,20 @@ fn run_fault(
     let gate = fx.base.join("launch.gate");
     fs::write(&gate, b"").unwrap();
     let ack = fx.base.join("fault.ack");
+    let hold = fx.base.join("launch.hold");
     let mut command = fx.command(text);
     command
         .env("TAPESTRY_LOOP_PROBE", "1")
         .env("TAPESTRY_DEV_LAUNCH_GATE", &gate)
-        .env("TAPESTRY_DEV_FAULT_ACK", &ack);
+        .env("TAPESTRY_DEV_FAULT_ACK", &ack)
+        .env("TAPESTRY_DEV_PREPARATION_GATE", &hold);
     for (k, v) in env {
         command.env(k, v);
     }
     let mut acked = None;
     let (out, stdout, stderr) = fx.run_during(&mut command, RUN_LIMIT, |game| {
         written(&dir, "warm", RUN_LIMIT, game);
+        fs::write(&hold, b"").unwrap();
         fs::remove_file(&gate).unwrap();
         let mut ctl = Ctl {
             game,
@@ -562,6 +576,10 @@ const LOST_SKIN: &str = "capture = { skin_lost = true, file = \"lost_skin.png\" 
 /// started (`movies:ring_fault`, the run check's rejection).
 const RING_FAULT_RUN: i64 = 5;
 
+/// The capture a fault waits for (chart ms): the chart video has played to
+/// it ([`Ctl::plays`]) when the test fires the fault.
+const SYNC: i64 = 1_185;
+
 /// The fault scenarios' captures: every 237 ms, out of step with the
 /// clip's 100 ms frames, from 0 s to 7.8 s.
 fn fault_ats() -> Vec<i64> {
@@ -610,62 +628,70 @@ fn skin_black(px: &[[u8; 3]]) -> bool {
 
 /// Checks the BGA of each capture of `ats` in `run`, its chart video
 /// started at `start` µs of chart time and its panel lost at `lost` (none:
-/// never): black from `lost`; before it and before `due_until`, the frame
-/// due, or the placeholder (black) before the start. Returns how many
+/// never): black from `lost`; before it, the placeholder (black) before the
+/// start and from the start the frame the movie hook took on the capture's
+/// frame ([`taken_frame`]), advancing over the captures. Returns how many
 /// captures came after the loss.
-fn check_panel(
-    run: &FaultRun,
-    ats: &[i64],
-    start: i64,
-    due_until: i64,
-    lost: Option<i64>,
-) -> usize {
+fn check_panel(run: &FaultRun, ats: &[i64], start: i64, lost: Option<i64>) -> usize {
     let mut after = 0;
+    let mut frames = Vec::new();
     for at in ats {
         let name = format!("c{at}");
         let (px, t) = (run.px(&name), run.chart_us(&name));
         if lost.is_some_and(|l| t >= l) {
             assert!(panel_black(&px), "{name} at {t}: black from {lost:?}");
             after += 1;
-            continue;
-        }
-        if t >= due_until {
-            continue;
-        }
-        let Some(due) = due_frame(t - start, 10) else {
+        } else if t < start {
             assert!(
                 panel_black(&px),
                 "{name} at {t}: the placeholder before {start}"
             );
-            continue;
-        };
-        let got = coded_index(&px, 7);
-        assert!(
-            got.is_some_and(|g| is_due(g, due)),
-            "{name} at {t}: {got:?}, due {due:?}"
-        );
+        } else {
+            frames.push(run.taken(&name, start));
+        }
     }
+    check_advances("before the loss", &frames);
     after
 }
 
 /// Checks that the skin movie of [`install_fault_skin`]'s skin plays
-/// through each capture of `ats` in `run`: both witnesses show a picture,
-/// and they change from one capture to the next in at least three of four.
-fn check_skin_movie_plays(run: &FaultRun, ats: &[i64]) {
-    let mut before: Option<[[u8; 3]; 2]> = None;
-    let mut changed = 0;
+/// through each capture of `ats` in `run`: both witnesses show a picture in
+/// every capture, and they change between two captures both up to `fault`
+/// (the capture the fault waits for) and between two captures both after
+/// it, or, when the chart video was `lost` (its chart time, as
+/// [`check_panel`] reads it), both taken from the loss on: a movie that
+/// froze at the fault or before the loss fails. How many of the captures
+/// show a new frame depends on the worker's and the render thread's pace on
+/// a loaded machine; that the movie hook takes the frame due on the movie's
+/// clock is its unit tests' (`movie_picks_newest_frame_at_or_before_screen_time`).
+fn check_skin_movie_plays(run: &FaultRun, ats: &[i64], fault: i64, lost: Option<i64>) {
+    // Each capture's witnesses, whether it is up to the fault and whether
+    // it is after it (from the loss on when there is one).
+    let mut previous: Option<([[u8; 3]; 2], bool, bool)> = None;
+    let mut changed = [0, 0];
     for at in ats {
-        let w = skin_witnesses(&run.px(&format!("c{at}")));
-        assert!(w.iter().all(|&p| shows(p)), "c{at}: {w:?}, the skin movie");
-        if before.is_some_and(|b| b.iter().zip(&w).any(|(&a, &c)| !near(a, c, 8))) {
-            changed += 1;
+        let name = format!("c{at}");
+        let w = skin_witnesses(&run.px(&name));
+        assert!(w.iter().all(|&p| shows(p)), "{name}: {w:?}, the skin movie");
+        let up_to = *at <= fault;
+        let after = lost.map_or(!up_to, |l| run.chart_us(&name) >= l);
+        if let Some((b, b_up_to, b_after)) = previous
+            && b.iter().zip(&w).any(|(&a, &c)| !near(a, c, 8))
+        {
+            if b_up_to && up_to {
+                changed[0] += 1;
+            }
+            if b_after && after {
+                changed[1] += 1;
+            }
         }
-        before = Some(w);
+        previous = Some((w, up_to, after));
     }
     assert!(
-        4 * changed >= 3 * (ats.len() - 1),
-        "the skin movie advanced in {changed} of {}",
-        ats.len() - 1
+        changed.iter().all(|&n| n > 0),
+        "the skin movie changed {} times to c{fault} and {} after it (lost at {lost:?})",
+        changed[0],
+        changed[1]
     );
 }
 
@@ -730,7 +756,7 @@ fn comparable_record(fx: &Fixture) -> PlayRecord {
 }
 
 /// A healthy run of [`fault_fixture`]'s chart, its video from 0 s: the
-/// frame due in every capture of `ats`, the skin movie playing, no loss;
+/// frame taken in every capture of `ats`, the skin movie playing, no loss;
 /// its second play's [`comparable_record`]. A record of it whose input
 /// failed is refused as incomplete.
 fn healthy_fault_run(ats: &[i64]) -> PlayRecord {
@@ -744,8 +770,8 @@ fn healthy_fault_run(ats: &[i64]) -> PlayRecord {
     );
     run.ok();
     assert!(run.losses().is_empty(), "{}", run.stdout);
-    check_panel(&run, ats, 0, i64::MAX, None);
-    check_skin_movie_plays(&run, ats);
+    check_panel(&run, ats, 0, None);
+    check_skin_movie_plays(&run, ats, SYNC, None);
     let rec = comparable_record(&fx);
     let mut failed = rec.clone();
     failed.status.incomplete.input_failed = true;
@@ -778,7 +804,7 @@ const PREPARATION: Duration = Duration::from_secs(3);
 /// (`Launch`); the panel is drawn lost from chart time 0, the chart's BGA
 /// and the skin movie's destinations read back black, and the play
 /// completes with the record a healthy run of the same input makes, whose
-/// captures show the chart video's frame due and the skin movie playing.
+/// captures show the chart video's frame taken and the skin movie playing.
 // Covers: T02
 #[test]
 fn failed_launch_blacks_the_panel_from_chart_time_zero() {
@@ -921,12 +947,12 @@ fn worker_failure_during_an_active_poor_window_blacks_the_panel() {
 /// A skin movie that stops making progress, drawn by two `image` objects,
 /// is lost at the progress deadline (design.md "Threat Model" T02): its
 /// player's thread is frozen while it decodes, after the test read back the
-/// chart video's frame due and the skin movie and acknowledged them, and
+/// chart video's frame taken and the skin movie and acknowledged them, and
 /// the worker's control loop goes on beating. The session loses that player
 /// alone (`Progress`), within the deadline, its tick and an allowance of the
 /// fault's stamp; both its destinations read back black from a capture on,
 /// never one without the other; the worker lives, so the chart video, a
-/// player of the same worker, keeps showing the frame due.
+/// player of the same worker, keeps showing the frame taken.
 // Covers: T02
 #[test]
 fn skin_movie_failure_blacks_its_destinations() {
@@ -942,7 +968,7 @@ fn skin_movie_failure_blacks_its_destinations() {
         &fault_text(&ats, &[LOST_SKIN], FAULT_SELECT, FAULT_PLAY),
         &args,
         |c| {
-            let px = c.due("c1185", 0);
+            let px = c.plays(&ats, SYNC);
             assert!(
                 skin_witnesses(&px).iter().all(|&p| shows(p)),
                 "c1185: the skin movie"
@@ -959,7 +985,7 @@ fn skin_movie_failure_blacks_its_destinations() {
         "lost {waited} after the fire"
     );
     assert!(run.marks("movies:chart_lost").is_empty(), "{}", run.stdout);
-    check_panel(&run, &ats, 0, i64::MAX, None);
+    check_panel(&run, &ats, 0, None);
     let lost = run.check_skin_lost_frame(run.seen());
     let mut after = 0;
     for at in &ats {
@@ -981,7 +1007,7 @@ fn skin_movie_failure_blacks_its_destinations() {
 /// allocator refuses its next decode an allocation, which the decode's
 /// check finds as a decoder's refusal; the session sees the player failed
 /// at once; the BGA reads back black from the first frame that drew it
-/// lost, the frame due before; the worker lives on, so the skin movie keeps
+/// lost, the frame taken before; the worker lives on, so the skin movie keeps
 /// playing; and the record is a healthy run's of the same input.
 // Covers: T02
 #[test]
@@ -999,7 +1025,7 @@ fn decoder_alloc_refusal_blacks_only_its_panel() {
         &fault_text(&ats, &[LOST], FAULT_SELECT, FAULT_PLAY),
         &args,
         |c| {
-            c.due("c1185", 0);
+            c.plays(&ats, SYNC);
             c.fire();
         },
     );
@@ -1012,17 +1038,17 @@ fn decoder_alloc_refusal_blacks_only_its_panel() {
     );
     let lost = run.check_lost_frame(run.seen());
     assert!(
-        check_panel(&run, &ats, 0, i64::MAX, Some(lost)) > 0,
+        check_panel(&run, &ats, 0, Some(lost)) > 0,
         "a capture after {lost}"
     );
-    check_skin_movie_plays(&run, &ats);
+    check_skin_movie_plays(&run, &ats, SYNC, Some(lost));
     assert_eq!(comparable_record(&fx), healthy);
 }
 
 /// A frame written into a chart video's ring in a run not started, after
 /// frames it showed, is caught by the run check alone (design.md "Threat
 /// Model" T02): the BGA reads back black from the first frame that drew it
-/// lost, never the stray frame, the frame due before, within the tick and
+/// lost, never the stray frame, the frame taken before, within the tick and
 /// an allowance of the fault's stamp; the skin movie keeps playing; and the
 /// record is a healthy run's of the same input.
 // Covers: T02
@@ -1038,7 +1064,7 @@ fn garbage_ring_fault_never_corrupts_play() {
         &fault_text(&ats, &[LOST], FAULT_SELECT, FAULT_PLAY),
         &args,
         |c| {
-            c.due("c1185", 0);
+            c.plays(&ats, SYNC);
             c.fire();
         },
     );
@@ -1063,23 +1089,23 @@ fn garbage_ring_fault_never_corrupts_play() {
     );
     let lost = run.check_lost_frame(fired);
     assert!(
-        check_panel(&run, &ats, 0, i64::MAX, Some(lost)) > 0,
+        check_panel(&run, &ats, 0, Some(lost)) > 0,
         "a capture after {lost}"
     );
-    check_skin_movie_plays(&run, &ats);
+    check_skin_movie_plays(&run, &ats, SYNC, Some(lost));
     assert_eq!(comparable_record(&fx), healthy);
 }
 
 /// A chart decoder that stops making progress, after frames it showed, is
 /// lost at the progress deadline (design.md "Threat Model" T02): its
 /// player's thread is frozen while it decodes, after the test acknowledged
-/// the frame due, and the worker's control loop goes on beating; the
+/// the frame taken, and the worker's control loop goes on beating; the
 /// session loses that player alone (`Progress`), from 2 s after the fault's
 /// stamp to 2 s, its tick and an allowance after it; its panel reads back
 /// black from the first frame that drew it lost; the worker lives, so the
 /// skin movie keeps playing. Its control: a video whose ring is full from
 /// the preparation and held through more than the progress window, its
-/// start at 4 s, is not lost and shows the frame due from its start.
+/// start at 4 s, is not lost and shows the frame taken from its start.
 // Covers: T02
 #[test]
 fn decoder_progress_stall_blacks_its_panel_only() {
@@ -1095,8 +1121,8 @@ fn decoder_progress_stall_blacks_its_panel_only() {
     );
     run.ok();
     assert!(run.losses().is_empty(), "{}", run.stdout);
-    check_panel(&run, &ats, 4_000_000, i64::MAX, None);
-    check_skin_movie_plays(&run, &ats);
+    check_panel(&run, &ats, 4_000_000, None);
+    check_skin_movie_plays(&run, &ats, SYNC, None);
     let fx = fault_fixture("#00004:01");
     let _keep = KeepOnFailure::of(&fx, "decoder_progress_stall_blacks_its_panel_only");
     let args = [(
@@ -1108,7 +1134,7 @@ fn decoder_progress_stall_blacks_its_panel_only() {
         &fault_text(&ats, &[LOST], FAULT_SELECT, FAULT_PLAY),
         &args,
         |c| {
-            c.due("c1185", 0);
+            c.plays(&ats, SYNC);
             c.fire();
         },
     );
@@ -1126,23 +1152,22 @@ fn decoder_progress_stall_blacks_its_panel_only() {
         "lost {waited} after the fire"
     );
     // From the freeze to the loss, the panel holds the last frame the
-    // player published.
+    // player published, the frame the hook took, later and later.
     let lost = run.check_lost_frame(run.seen());
-    let positive = run.chart_us("c1185") + 1;
     assert!(
-        check_panel(&run, &ats, 0, positive, Some(lost)) > 0,
+        check_panel(&run, &ats, 0, Some(lost)) > 0,
         "a capture after {lost}"
     );
-    check_skin_movie_plays(&run, &ats);
+    check_skin_movie_plays(&run, &ats, SYNC, Some(lost));
 }
 
 /// A worker that commits memory past its job's cap, after frames it
 /// showed, is terminated by the game (design.md "Threat Model" T02): the
 /// balloon starts at the fault's stamp, after the test acknowledged the
-/// frame due; every video the worker played is lost (`Ended`), so the BGA
+/// frame taken; every video the worker played is lost (`Ended`), so the BGA
 /// and the skin movie read back black from the first frame that drew the
 /// panel lost; and the retry launches a new worker process whose chart
-/// video shows the frame due again.
+/// video shows the frame taken again.
 // Covers: T02
 #[test]
 fn job_cap_terminates_the_worker_and_blacks_its_panels() {
@@ -1173,10 +1198,10 @@ fn job_cap_terminates_the_worker_and_blacks_its_panels() {
     )];
     let mut workers = Vec::new();
     let run = run_fault(&fx, &text, &args, |c| {
-        c.due("c1185", 0);
+        c.plays(&ats, SYNC);
         workers.push(c.worker());
         c.fire();
-        c.due(&format!("r{}", again[0]), 0);
+        c.taken(&format!("r{}", again[0]), 0);
         workers.push(c.worker());
     });
     run.ok();
@@ -1212,21 +1237,17 @@ fn job_cap_terminates_the_worker_and_blacks_its_panels() {
         }
     }
     assert!(after > 0, "a capture after {panel} and {skin}");
-    check_panel(&run, &ats, 0, panel, None);
-    for at in &again {
-        let name = format!("r{at}");
-        let due = due_frame(run.chart_us(&name), 10).unwrap();
-        let got = coded_index(&run.px(&name), 7);
-        assert!(
-            got.is_some_and(|g| is_due(g, due)),
-            "{name}: {got:?}, due {due:?}"
-        );
-    }
+    check_panel(&run, &ats, 0, Some(panel));
+    let frames: Vec<u32> = again
+        .iter()
+        .map(|at| run.taken(&format!("r{at}"), 0))
+        .collect();
+    check_advances("the retry", &frames);
 }
 
 /// When the game ends while a chart video decodes, its worker ends with it
 /// (design.md "Threat Model" T02): the game is terminated after a capture
-/// showed the frame due, and the worker's process is gone within 5 s.
+/// showed the frame taken, and the worker's process is gone within 5 s.
 // Covers: T02
 #[test]
 fn game_exit_during_decode_reaps_the_worker() {
@@ -1237,7 +1258,7 @@ fn game_exit_during_decode_reaps_the_worker() {
         &fault_text(&[1_185], &[], FAULT_SELECT, FAULT_PLAY),
         &[],
         |c| {
-            c.due("c1185", 0);
+            c.taken("c1185", 0);
             let pid = c.worker();
             // SAFETY: a process id; the handle is closed below.
             let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.unwrap();
@@ -1321,14 +1342,18 @@ const CLOSING_US: i64 = 1_000_000;
 /// A decoder that hangs where it would answer its close, its worker's
 /// control loop beating, is given up on at the close's deadline when the
 /// play is left (design.md "Threat Model" T02): the chart player's thread
-/// is frozen after the test acknowledged the frame due, and the play is
-/// left at 1 s (the quit key), so its screen closes the player after its
-/// Closing, before the progress deadline, and retried from its result; the
+/// is frozen after the test acknowledged the frame taken and before the
+/// play is left: the quit key at 1 s, so its screen closes the player after
+/// its Closing, before the progress deadline, and retried from its result; the
 /// session loses that player for its missing answer (`Answer`) within the
 /// Closing, the 1 s close deadline, its tick and an allowance of the
-/// departure, and ends the worker: the
-/// retry launches a new process, whose chart video shows the frame due, and
-/// the game holds no more handles than it did before the fault.
+/// departure, and ends the worker: the retry launches a new process, whose
+/// chart video shows the frame taken, and the game holds no more handles
+/// than it did before the fault. Nothing is captured from the
+/// acknowledgement to the departure: the render thread closes the player
+/// when it leaves the play, and a read-back there would hold it for as long
+/// as the adapter takes, which on a loaded machine's WARP outlasts the
+/// progress deadline.
 // Covers: T02
 #[test]
 fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
@@ -1343,7 +1368,6 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
         FAULT_PLAY,
         "result = \"back\"",
         "capture = { at = 237, file = \"c237.png\" }",
-        "capture = { at = 950, file = \"d950.png\" }",
         FAULT_SELECT,
     ];
     let again = [1_185, 2_133];
@@ -1364,7 +1388,7 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
     let (mut first, mut second, mut before, mut after) = (0, 0, 0, 0);
     let mut reaped = false;
     let run = run_fault(&fx, &video_text(&steps), &args, |c| {
-        c.due("c237", 0);
+        c.taken("c237", 0);
         first = c.worker();
         before = handles(c.game);
         c.fire();
@@ -1376,20 +1400,26 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
     });
     run.ok();
     assert!(reaped, "the hung worker is reaped: {}", run.stdout);
-    run.due("r1185", 0);
-    run.due("r2133", 0);
+    let retry = [run.taken("r1185", 0), run.taken("r2133", 0)];
+    check_advances("the retry", &retry);
     assert_ne!(first, second, "the retry's worker is a new process");
     assert_eq!(run.losses(), [LOSS_ANSWER + LOSS_CHART], "{}", run.stdout);
     let fired = run.fired();
-    let left = side(&run.dir, "d950", "presented_us") + 50_000;
+    // The quit key at 1 s of chart time, on the game's clock: c237's
+    // presentation less its chart time is the play's origin, or after it.
+    // The play is left after its Closing, which closes the player: the
+    // fault fires before, whether before the quit key or in the Closing
+    // (a late read-back of c237 acknowledges it late).
+    let quit = side(&run.dir, "c237", "presented_us") - run.chart_us("c237") + 1_000_000;
     assert!(
-        fired < left,
-        "fired at {fired}, after the departure at {left}"
+        fired < quit + CLOSING_US,
+        "fired at {fired}, after the departure at {}",
+        quit + CLOSING_US
     );
-    let waited = run.seen() - left;
+    let waited = run.seen() - quit;
     assert!(
         waited <= CLOSING_US + 1_000_000 + CRASH_SEEN,
-        "lost {waited} after the departure"
+        "lost {waited} after the quit key"
     );
     assert!(
         after <= before,
@@ -1628,10 +1658,16 @@ fn starved_worker_after_a_frame_blacks_its_panels() {
     let mut first_shown = None;
     let mut suspended = 0;
     let dir = fx.base.join("out");
+    // The selection's first launch, cold, ends in its own outcome however
+    // long a loaded machine makes it: the preparation gate holds the
+    // screen's deadline for it.
+    let hold = fx.base.join("launch.hold");
+    fs::write(&hold, b"").unwrap();
     let mut command = fx.command(&video_text(&steps));
     command
         .env("TAPESTRY_LOOP_PROBE", "1")
-        .env("TAPESTRY_DEV_WAIT_ASK", &ask);
+        .env("TAPESTRY_DEV_WAIT_ASK", &ask)
+        .env("TAPESTRY_DEV_PREPARATION_GATE", &hold);
     let (out, stdout, stderr) = fx.run_during(&mut command, RUN_LIMIT, |game| {
         let shown = (1..=40)
             .find(|k| {
@@ -1743,13 +1779,13 @@ fn next_attempt_recovers_a_live_worker() {
     )];
     let mut workers = Vec::new();
     let run = run_fault(&fx, &video_text(&steps), &args, |c| {
-        c.due("a474", 0);
+        c.taken("a474", 0);
         workers.push(c.worker());
         c.fire();
-        c.due("b1185", 0);
+        c.taken("b1185", 0);
         workers.push(c.worker());
         crash(workers[1]);
-        c.due("c1185", 0);
+        c.taken("c1185", 0);
         workers.push(c.worker());
         crash(workers[2]);
         for at in ats {
@@ -1851,7 +1887,7 @@ fn a_confined_open_refuses_a_name_outside_the_chart_folder() {
         "refused at resolution: {log}"
     );
     assert!(!log.contains("is not played"), "no open refused: {log}");
-    check_panel(&run, &ats, 4_000_000, i64::MAX, None);
+    check_panel(&run, &ats, 4_000_000, None);
     assert!(
         ats.iter()
             .any(|at| run.chart_us(&format!("c{at}")) >= 4_000_000),

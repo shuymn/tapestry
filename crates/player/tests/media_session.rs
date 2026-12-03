@@ -576,6 +576,113 @@ fn deaf_worker_is_a_transport_failure_despite_beats() {
     assert!(losses.iter().all(|&i| i < terminated), "{events:?}");
 }
 
+/// A worker's process closes its pipe before its handle says it ended, so
+/// a pipe that ends while the process runs is judged once the session's
+/// grace has passed: a worker that hangs up after its open and play and
+/// exits with a crash's code 250 ms later has ended (`Ended`), and the game
+/// terminates nothing; one that keeps running past the grace fails its
+/// transport (`Transport`), the game terminating it for a hang.
+// Covers: T02
+#[test]
+fn a_pipe_that_ends_before_its_process_is_the_worker_s_end() {
+    for (ms, why, code) in [(250, Loss::Ended, 1), (5_000, Loss::Transport, EXIT_HUNG)] {
+        let option = format!("hangup=2:{ms}");
+        let rig = Rig::serving(&[&option]);
+        rig.session.enter(1);
+        let movie = Movie::new(1);
+        handed_off("an open", rig.open(&movie, true));
+        let _render = Render::start(&movie, false);
+        let worker = rig.worker(LAUNCH);
+        lost(&movie, Duration::from_secs(10)).expect("no loss within 10 s");
+        assert_eq!(movie.loss(), Some(why), "hung up for {ms} ms");
+        assert_eq!(worker.exit(Duration::from_secs(10)), Some(code), "{ms} ms");
+    }
+}
+
+/// A reply that does not decode fails the transport at once, not after the
+/// pipe's grace: a worker that sends one after its open and play, hangs up
+/// and exits 250 ms later, within the grace, is lost for its transport
+/// (`Transport`), not as ended.
+// Covers: T02
+#[test]
+fn a_reply_that_does_not_decode_fails_the_transport_at_once() {
+    let rig = Rig::serving(&["hangup=2:250:bad"]);
+    rig.session.enter(1);
+    let movie = Movie::new(1);
+    handed_off("an open", rig.open(&movie, true));
+    let _render = Render::start(&movie, false);
+    let worker = rig.worker(LAUNCH);
+    lost(&movie, Duration::from_secs(10)).expect("no loss within 10 s");
+    assert_eq!(movie.loss(), Some(Loss::Transport));
+    assert!(
+        worker.exit(Duration::from_secs(10)).is_some(),
+        "never exited"
+    );
+}
+
+/// A reply that does not decode is the transport's failure whatever end
+/// follows it: a worker that sends one after its open and play and then
+/// ends as soon as the game stops reading (its next write fails) is lost
+/// for its transport, not as ended.
+// Covers: T02
+#[test]
+fn a_bad_reply_is_the_transport_s_failure_whatever_end_follows() {
+    let rig = Rig::serving(&["bad-reply=2"]);
+    rig.session.enter(1);
+    let movie = Movie::new(1);
+    handed_off("an open", rig.open(&movie, true));
+    let _render = Render::start(&movie, false);
+    let worker = rig.worker(LAUNCH);
+    lost(&movie, Duration::from_secs(10)).expect("no loss within 10 s");
+    assert_eq!(movie.loss(), Some(Loss::Transport));
+    assert!(
+        worker.exit(Duration::from_secs(10)).is_some(),
+        "never exited"
+    );
+}
+
+/// A deadline already running when the worker's pipe ends is judged at its
+/// time through the pipe's grace: a player that never answers its play,
+/// its worker hanging up 1.7 s after reading the play and running on, is
+/// lost for the answer (`Answer`) at the answer's deadline, not for the
+/// pipe once the grace has passed, and the worker, nothing of it live, is
+/// terminated.
+// Covers: T02
+#[test]
+fn a_deadline_due_in_a_pipe_s_grace_is_judged_at_its_time() {
+    let rig = Rig::serving(&["freeze=1:play", "hangup=2:5000:wait=1700"]);
+    rig.session.enter(1);
+    let movie = Movie::new(1);
+    handed_off("an open", rig.open(&movie, true));
+    let _render = Render::start(&movie, false);
+    let worker = rig.worker(LAUNCH);
+    lost(&movie, Duration::from_secs(10)).expect("no loss within 10 s");
+    assert_eq!(movie.loss(), Some(Loss::Answer));
+    let at = rig
+        .event(Duration::from_secs(5), |e| {
+            *e == Event::Lost { why: Loss::Answer }
+        })
+        .expect("no answer's loss recorded within 5 s");
+    let events = rig.session.events();
+    let id = events
+        .iter()
+        .find_map(|(_, e)| match *e {
+            Event::Play { player: 1, id } => Some(id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no play of player 1: {events:?}"));
+    let sent = rig
+        .session
+        .written(id)
+        .unwrap_or_else(|| panic!("play {id} never written"));
+    took_on_time(
+        "the play's answer",
+        at.saturating_sub(sent),
+        Deadlines::GAME.answer,
+    );
+    assert_eq!(worker.exit(Duration::from_secs(10)), Some(EXIT_HUNG));
+}
+
 // Covers: T02
 #[test]
 fn missed_ack_on_a_working_transport_loses_one_player() {

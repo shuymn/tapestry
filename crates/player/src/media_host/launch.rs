@@ -690,7 +690,7 @@ pub fn launch(installation: &Path, data: &Path, setup: &Setup) -> Result<Worker,
     #[cfg(test)]
     let log = std::sync::Arc::new(Mutex::new(String::new()));
     let (tx, rx) = mpsc::sync_channel(REPLIES);
-    let overflowed = Arc::new(AtomicBool::new(false));
+    let failed = Arc::new(AtomicBool::new(false));
     let in_hand = Arc::new(AtomicBool::new(false));
     let beats = Arc::new(super::Beats::new());
     #[cfg(test)]
@@ -700,7 +700,7 @@ pub fn launch(installation: &Path, data: &Path, setup: &Setup) -> Result<Worker,
         let log = std::sync::Arc::clone(&log);
         #[cfg(test)]
         let closes = Arc::clone(&closes);
-        let overflowed = Arc::clone(&overflowed);
+        let failed = Arc::clone(&failed);
         let in_hand = Arc::clone(&in_hand);
         let beats = Arc::clone(&beats);
         std::thread::Builder::new()
@@ -709,7 +709,7 @@ pub fn launch(installation: &Path, data: &Path, setup: &Setup) -> Result<Worker,
                 let end = read_replies(
                     replies,
                     &tx,
-                    &overflowed,
+                    &failed,
                     &in_hand,
                     &beats,
                     #[cfg(test)]
@@ -755,7 +755,7 @@ pub fn launch(installation: &Path, data: &Path, setup: &Setup) -> Result<Worker,
     Ok(Worker {
         commands: Some(commands),
         replies: rx,
-        overflowed,
+        failed,
         in_hand,
         beats,
         hello,
@@ -2271,21 +2271,54 @@ fn token(process: HANDLE, sid: &Sid) -> Result<(), Failure> {
 }
 
 /// Reads the worker's replies from `replies` until the pipe ends, a reply
-/// does not decode or the game holds [`REPLIES`] unread: log lines to the
-/// game's log, the rest to `tx`, each stamped with its arrival. One reply
-/// past the queue's capacity marks the worker `overflowed` and ends the
-/// reading, which closes the pipe: the worker's next reply fails and ends
-/// it. The game's thread never waits on the queue, and takes each reply
-/// without allocating. `in_hand` is set from before a reply's stamp until
-/// it is queued, so the session can tell that every reply stamped before
-/// an instant is queued ([`super::Worker::in_hand`]). Returns the line the
-/// end of an unexpected end logs, which the caller logs once the sender is
-/// dropped. A test's worker also keeps its log lines and counts the close
-/// answers queued ([`super::Worker::closes`]).
+/// does not frame or decode or the game holds [`REPLIES`] unread: log
+/// lines to the game's log, the rest to `tx`, each stamped with its
+/// arrival. One reply past the queue's capacity ends the reading, which
+/// closes the pipe: the worker's next reply fails and ends it. The game's
+/// thread never waits on the queue, and takes each reply without
+/// allocating. `in_hand` is set from before a reply's stamp until it is
+/// queued, so the session can tell that every reply stamped before an
+/// instant is queued ([`super::Worker::in_hand`]). A failure of the
+/// replies, rather than the pipe's end, sets `failed` while the pipe is
+/// still open, so a worker that ends because the game stopped reading
+/// ends after it ([`super::Worker::replies_failed`]); its line is returned,
+/// which the caller logs once the sender is dropped. A test's worker also
+/// keeps its log lines and counts the close answers queued
+/// ([`super::Worker::closes`]).
 fn read_replies(
     replies: Owned,
     tx: &SyncSender<(std::time::Instant, Reply)>,
-    overflowed: &AtomicBool,
+    failed: &AtomicBool,
+    in_hand: &AtomicBool,
+    beats: &super::Beats,
+    #[cfg(test)] test: (
+        &std::sync::Arc<Mutex<String>>,
+        &std::sync::atomic::AtomicU64,
+    ),
+) -> Option<String> {
+    // SAFETY: the game's end of the pipe from the worker, owned by the file
+    // from here.
+    let mut pipe = unsafe { std::fs::File::from_raw_handle(replies.release().0) };
+    let end = read_pipe(
+        &mut pipe,
+        tx,
+        in_hand,
+        beats,
+        #[cfg(test)]
+        test,
+    );
+    if end.is_some() {
+        failed.store(true, Ordering::Release);
+    }
+    drop(pipe);
+    end
+}
+
+/// [`read_replies`]'s reading of `pipe`, until its end (`None`) or a
+/// failure of the replies (its line).
+fn read_pipe(
+    pipe: &mut std::fs::File,
+    tx: &SyncSender<(std::time::Instant, Reply)>,
     in_hand: &AtomicBool,
     beats: &super::Beats,
     #[cfg(test)] (log, closes): (
@@ -2294,9 +2327,6 @@ fn read_replies(
     ),
 ) -> Option<String> {
     use std::io::Read as _;
-    // SAFETY: the game's end of the pipe from the worker, owned by the file
-    // from here.
-    let mut pipe = unsafe { std::fs::File::from_raw_handle(replies.release().0) };
     let mut lines = 0;
     loop {
         let mut prefix = [0; 2];
@@ -2344,7 +2374,6 @@ fn read_replies(
                 match sent {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => {
-                        overflowed.store(true, Ordering::Release);
                         return Some(format!(
                             "more than {REPLIES} replies unread; its replies end"
                         ));

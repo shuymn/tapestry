@@ -121,6 +121,12 @@ impl Deadlines {
 /// first frames from its preparation's start.
 pub const PREPARATION: Duration = Duration::from_secs(3);
 
+/// How long a worker whose pipe ended may take to be seen ended before
+/// the pipe's end is the transport's failure (L1): its process's handles
+/// close before its own handle is signalled, a moment that a loaded
+/// machine draws out.
+const PIPE_END_GRACE: Duration = Duration::from_millis(500);
+
 /// The most players the session holds in a worker at once: the worker's.
 const PLAYERS: u8 = 8;
 
@@ -579,9 +585,10 @@ pub struct Waiting {
 ///   the request, not one left from before it.
 /// - `TAPESTRY_DEV_PREPARATION_GATE` names a third; while it exists and the
 ///   session has no worker but a launch under way or a video queued for
-///   one, it holds every screen's preparation deadline
-///   ([`PREPARATION_HELD`]), at most [`GATE_BOUND`] from the hold's start,
-///   so a launch slower than the deadline still ends in its own outcome.
+///   one, or holds a video not settled yet (its first frame not staged),
+///   it holds every screen's preparation deadline ([`PREPARATION_HELD`]),
+///   at most [`GATE_BOUND`] from the hold's start, so a launch or a first
+///   frame slower than the deadline still ends in its own outcome.
 #[cfg(feature = "dev-tools")]
 #[derive(Default)]
 struct Relay {
@@ -1040,6 +1047,9 @@ struct Supervisor {
     launching_now: bool,
     /// The worker is marked: it is terminated once no player is live.
     marked: bool,
+    /// When the session first saw the worker's pipe end while its process
+    /// ran ([`Supervisor::pipe_ended`]).
+    pipe_end: Option<Instant>,
     players: Vec<Player>,
     /// Workers terminated and not yet reaped.
     dying: Vec<Worker>,
@@ -1100,6 +1110,7 @@ impl Supervisor {
             #[cfg(any(test, feature = "dev-tools"))]
             launch_load: 0,
             marked: false,
+            pipe_end: None,
             players: Vec::new(),
             dying: Vec::new(),
             strikes: Strikes::default(),
@@ -1248,6 +1259,16 @@ impl Supervisor {
         if self.worker.is_none() {
             return;
         }
+        // A pipe that ended waits for the process's end: nothing is sent
+        // meanwhile, but the deadlines already running are judged at their
+        // times, and a worker marked is ended once nothing of it is live.
+        if self.pipe_end.is_some() {
+            self.judge(generation, now, settled, false);
+            if self.marked && !self.players.iter().any(Player::live) {
+                self.fail_worker(Loss::Answer);
+            }
+            return;
+        }
         self.start_queued();
         self.retry_held();
         if self.worker.is_none() {
@@ -1262,7 +1283,7 @@ impl Supervisor {
         if let Some(turn) = &mut self.turn {
             turn(Held::Peered);
         }
-        self.judge(generation, now, settled);
+        self.judge(generation, now, settled, true);
         #[cfg(test)]
         if let Some(turn) = &mut self.turn {
             turn(Held::Judged);
@@ -1357,6 +1378,7 @@ impl Supervisor {
                 self.notes.note(format!("worker {} launched", worker.pid()));
                 self.worker = Some(worker);
                 self.marked = false;
+                self.pipe_end = None;
             }
             Err(e) => {
                 self.lose_queued(Loss::Launch);
@@ -1377,26 +1399,56 @@ impl Supervisor {
     }
 
     /// Why the whole worker fails, if it does (L1, L4, its end).
-    fn worker_failure(&self) -> Option<Loss> {
+    fn worker_failure(&mut self) -> Option<Loss> {
         let worker = self.worker.as_ref()?;
-        if worker.end().is_some() {
-            return Some(Loss::Ended);
-        }
-        if worker.overflowed() {
+        // A failure of the replies came before any end it led to: it is
+        // read again once an end is seen, as it is set before the reader
+        // lets go of the pipe.
+        if worker.replies_failed() {
             return Some(Loss::Transport);
         }
+        if worker.end().is_some() {
+            return Some(Self::ended(worker));
+        }
+        let mut pipe = self.pipe_end.is_some();
         match worker.transport() {
-            Some(t) if t.ended() => return Some(Loss::Transport),
+            Some(t) if t.ended() => pipe = true,
             Some(t) if t.stuck_for().is_some_and(|d| d > self.deadlines.transport) => {
                 return Some(Loss::Transport);
             }
             Some(_) => {}
             None => return Some(Loss::Transport),
         }
-        if worker.since_beat() > self.deadlines.heartbeat {
-            return Some(Loss::Heartbeat);
+        let beat_late = worker.since_beat() > self.deadlines.heartbeat;
+        if pipe && let Some(why) = self.pipe_ended() {
+            return Some(why);
         }
-        None
+        // The heartbeat's deadline runs through a pipe's grace.
+        beat_late.then_some(Loss::Heartbeat)
+    }
+
+    /// The loss of a worker whose end was seen: its transport's when its
+    /// replies failed first.
+    fn ended(worker: &Worker) -> Loss {
+        if worker.replies_failed() {
+            Loss::Transport
+        } else {
+            Loss::Ended
+        }
+    }
+
+    /// The worker's pipe has ended, its replies or its commands' writer:
+    /// the worker's end once its process has ended, the transport's
+    /// failure once it still runs [`PIPE_END_GRACE`] after the session
+    /// first saw the pipe end, and nothing yet before. A process's handles,
+    /// its pipe's with them, close before its own handle says it ended, so
+    /// a worker that ends is seen with its pipe ended first.
+    fn pipe_ended(&mut self) -> Option<Loss> {
+        if let Some(worker) = self.worker.as_ref().filter(|w| w.exited()) {
+            return Some(Self::ended(worker));
+        }
+        let seen = *self.pipe_end.get_or_insert_with(Instant::now);
+        (seen.elapsed() >= PIPE_END_GRACE).then_some(Loss::Transport)
     }
 
     /// Fails the whole worker: every player of it lost first, each by one
@@ -1422,6 +1474,7 @@ impl Supervisor {
             self.dying.push(worker);
         }
         self.marked = false;
+        self.pipe_end = None;
         self.drop_players(|p| p.stage == Stage::Queued);
         if let Some(pid) = pid {
             self.notes.note(format!("worker {pid} fails ({why:?})"));
@@ -1515,12 +1568,16 @@ impl Supervisor {
                 }
                 Taken::Empty => return,
                 Taken::Ended => {
-                    let why = if worker.exited() {
-                        Loss::Ended
+                    // A failure of the replies fails the transport at once;
+                    // only the pipe's end waits for the process's.
+                    let why = if worker.replies_failed() {
+                        Some(Loss::Transport)
                     } else {
-                        Loss::Transport
+                        self.pipe_ended()
                     };
-                    self.fail_worker(why);
+                    if let Some(why) = why {
+                        self.fail_worker(why);
+                    }
                     return;
                 }
             }
@@ -2015,8 +2072,8 @@ impl Supervisor {
 
     /// Judges every player's deadlines at `now` (L2; only when `settled`,
     /// every reply that arrived before `now` taken) and progress (L3),
-    /// closing the ones of other screens and the lost.
-    fn judge(&mut self, generation: u64, now: Instant, settled: bool) {
+    /// closing the ones of other screens and the lost when `send`.
+    fn judge(&mut self, generation: u64, now: Instant, settled: bool, send: bool) {
         let mut lost = Vec::new();
         let mut close = Vec::new();
         for i in 0..self.players.len() {
@@ -2064,6 +2121,9 @@ impl Supervisor {
                 close.push(i);
             }
         }
+        if !send {
+            return;
+        }
         close.sort_unstable();
         close.dedup();
         for i in close {
@@ -2077,8 +2137,9 @@ impl Supervisor {
     /// The preparation gate's turn ([`Relay`], [`PREPARATION_HELD`]).
     #[cfg(feature = "dev-tools")]
     fn hold_preparation(&mut self) {
-        let waiting = self.worker.is_none()
+        let launching = self.worker.is_none()
             && (self.launching_now || self.players.iter().any(|p| p.stage == Stage::Queued));
+        let waiting = launching || self.players.iter().any(|p| !p.movie.settled());
         let held = waiting && self.relay.hold.as_ref().is_some_and(|f| f.exists());
         if !held {
             self.relay.held_since = None;
@@ -2725,7 +2786,7 @@ mod tests {
             let now = Instant::now();
             // The session saw the seek written `since` before now.
             s.players[0].written = Some(now.checked_sub(since).unwrap());
-            s.judge(1, now, true);
+            s.judge(1, now, true, true);
             assert_eq!(movie.loss(), lost, "{since:?}");
             assert_eq!(s.marked, lost.is_some());
         }
@@ -2811,7 +2872,7 @@ mod tests {
                 s.take(Instant::now(), &sought(1, 2, Some(40_000))).unwrap();
                 assert_eq!(s.players[0].stage, Stage::Live);
             }
-            s.judge(1, now, true);
+            s.judge(1, now, true, true);
             assert_eq!(movie.loss(), Some(Loss::Progress), "answered: {answered}");
         }
     }
