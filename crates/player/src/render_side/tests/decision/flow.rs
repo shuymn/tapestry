@@ -242,7 +242,8 @@ fn skin_decision_timeline_through_the_player() {
 fn look_presses(rig: &mut PlayerRig<'_>, d: &mut Decision) -> Option<game::DecisionCommand> {
     let from = d.accepts_from()?;
     let presses = rig.decision_presses(from);
-    let command = d.press(presses, rig.now())?;
+    let practice = d.practice();
+    let command = d.press_if(presses, rig.now(), |c| rig.claim_decision(practice, c))?;
     rig.decision_accepted(d, command);
     Some(command)
 }
@@ -332,6 +333,212 @@ fn a_cancel_withdraws_the_reveal_and_goes_back() {
         );
         assert_eq!(d.classify(Origin::Ready, end, false, None), Verdict::Back);
     });
+}
+
+/// A cancel against the render thread's reveal (design.md "Play
+/// Lifecycle", leaving the decision screen early): on a 300 / 100 / 100 ms
+/// skin, the quit key observed at 200 ms and taken then, before the
+/// reveal at 400 ms, cancels and withdraws it; one observed at 300 ms,
+/// before the deadline, but taken only once the render thread has
+/// revealed the loading state is the loading state's: nothing accepted,
+/// and the step follows.
+#[test]
+fn a_cancel_taken_after_the_reveal_is_the_loading_state_s() {
+    use crate::render_side::AtStep;
+    for after_reveal in [false, true] {
+        let dir = timed(300, 100, 100);
+        flow(&dir, |rig, f| {
+            f.prepared();
+            let mut d = choose(rig, &f.pick(false), 3);
+            let origin = d.origin();
+            let deadline = d.deadline().unwrap();
+            assert_eq!(deadline, TimeUs(origin.0 + 400 * MS));
+            let observed = if after_reveal { 300 } else { 200 };
+            until_clock(rig, TimeUs(origin.0 + observed * MS));
+            rig.controls.command(game::Command::Quit);
+            if after_reveal {
+                assert!(wait_until(
+                    || rig.render.reveal_at_step() == AtStep::Revealed
+                ));
+                assert_eq!(look_presses(rig, &mut d), None, "taken after the reveal");
+                assert_eq!(d.accepted(), None);
+                let now = rig.now();
+                assert_eq!(d.classify(Origin::Ready, now, false, None), Verdict::Step);
+            } else {
+                assert!(rig.clock.now() < deadline, "taken after the deadline");
+                assert_eq!(
+                    look_presses(rig, &mut d),
+                    Some(game::DecisionCommand::Cancel)
+                );
+                let end = d.deadline().unwrap();
+                until_clock(rig, end);
+                assert_eq!(rig.render.reveal_at_step(), AtStep::Refused);
+                assert_eq!(d.classify(Origin::Ready, end, false, None), Verdict::Back);
+            }
+        });
+    }
+}
+
+/// The claim on the reveal word, one state at a time: a play's skip is
+/// granted and a cancel withdraws the armed reveal while it is armed, both
+/// are refused once it is revealed, a refused word grants a cancel (a
+/// held refusal still goes back with it), and practice is always granted.
+#[test]
+fn a_play_s_command_is_claimed_against_the_reveal_word() {
+    use crate::render_side::reveal;
+    use game::DecisionCommand::{Cancel, Skip};
+    let dir = listed();
+    flow(&dir, |rig, f| {
+        f.prepared();
+        let _d = choose(rig, &f.pick(false), 3);
+        let lifetime = rig.render.loading_lifetime();
+        let word = &rig.render.shared.reveal;
+        assert_eq!(
+            word.load(Ordering::SeqCst),
+            reveal::word(lifetime, reveal::ARMED)
+        );
+        assert!(rig.render.claim_decision(false, Skip));
+        assert_eq!(
+            word.load(Ordering::SeqCst),
+            reveal::word(lifetime, reveal::ARMED),
+            "a skip moved the word"
+        );
+        word.store(reveal::word(lifetime, reveal::REVEALED), Ordering::SeqCst);
+        assert!(!rig.render.claim_decision(false, Skip));
+        assert!(!rig.render.claim_decision(false, Cancel));
+        assert!(rig.render.claim_decision(true, Cancel), "practice");
+        word.store(reveal::word(lifetime, reveal::ARMED), Ordering::SeqCst);
+        assert!(rig.render.claim_decision(false, Cancel));
+        assert_eq!(
+            word.load(Ordering::SeqCst),
+            reveal::word(lifetime, reveal::REFUSED),
+            "the cancel withdrew the reveal"
+        );
+        assert!(rig.render.claim_decision(false, Cancel), "a refused word");
+    });
+}
+
+/// When a takeover is applied against START and SELECT's presses
+/// ([`after_a_takeover_both_presses_count_from_its_leave_time`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Applied {
+    /// Before both presses: the boundary the input thread's tap reads
+    /// moved first.
+    Before,
+    /// Between them: the tap renews its boundary with one press held.
+    Between,
+    /// Between the tap taking its post of both and the post's delivery:
+    /// the post is the generation's before.
+    InFlight,
+    /// Only after the tap posted both: the screen's own check of the
+    /// earlier press.
+    After,
+}
+
+/// After a takeover both presses of START and SELECT pressed together are
+/// judged against the built-in presentation's leave time, 1,500 ms from
+/// the choice, not the replaced skin's input time (design.md "Controller
+/// Play Loop", the decision screen), on the practice path, which outlasts
+/// it. With the skin's 2,000 ms (the takeover applied first) or its
+/// 500 ms (applied after the tap posted): START 1 µs before 1,500 ms with
+/// SELECT at 1,600 ms is no cancel, and both pressed afresh at 1,700 ms
+/// are one. With the skin's 500 ms and the takeover applied between the
+/// presses: START at 1,550 ms, before it, and SELECT at 1,600 ms, after
+/// it, are a cancel, START kept across the boundary's move; and so are
+/// both when the tap took their post before the takeover was applied and
+/// delivers it after.
+#[test]
+fn after_a_takeover_both_presses_count_from_its_leave_time() {
+    use input::pad::{PadHold, SELECT, START};
+    for (input_ms, applied) in [
+        (500, Applied::After),
+        (2_000, Applied::Before),
+        (500, Applied::Between),
+        (500, Applied::InFlight),
+    ] {
+        let dir = timed(2_500, input_ms, 500);
+        flow(&dir, |rig, f| {
+            f.prepared();
+            let mut d = choose(rig, &f.pick(true), 3);
+            let origin = d.origin();
+            let at = |us: i64| TimeUs(origin.0 + us);
+            assert_eq!(d.leave_time(), at(input_ms * MS));
+            let mut hold = PadHold::new();
+            hold.set_scene(rig.controls.pad_scene().clone());
+            assert!(wait_until(|| skins_after(&f.seen, 0) > 0));
+            until_clock(rig, at(1_000 * MS));
+            f.seen.refuse_frame.store(true, Ordering::Release);
+            let began = std::time::Instant::now();
+            let takeover = loop {
+                if let Some(t) = rig.take_decision_takeover() {
+                    break t;
+                }
+                assert!(began.elapsed().as_secs() < 60, "no takeover");
+                std::thread::yield_now();
+            };
+            let mut takeover = Some(takeover);
+            let mut apply = |rig: &mut PlayerRig<'_>, d: &mut Decision| {
+                let now = rig.now();
+                assert!(d.apply_takeover(takeover.take().unwrap(), now));
+                rig.decision_taken_over(d);
+                assert_eq!(d.leave_time(), at(1_500 * MS));
+            };
+            if applied == Applied::Before {
+                apply(rig, &mut d);
+            }
+            let press = |rig: &mut PlayerRig<'_>, hold: &mut PadHold, role: usize, time: TimeUs| {
+                until_clock(rig, time);
+                hold.press(role, time, true);
+                if let Some(post) = hold.take(time) {
+                    rig.controls.pad_command(post);
+                }
+            };
+            if applied == Applied::Between {
+                press(rig, &mut hold, START, at(1_550 * MS));
+                apply(rig, &mut d);
+                press(rig, &mut hold, SELECT, at(1_600 * MS));
+                assert_eq!(
+                    look_presses(rig, &mut d),
+                    Some(game::DecisionCommand::Cancel),
+                    "a press on each side of the boundary's move"
+                );
+                return;
+            }
+            if applied == Applied::InFlight {
+                until_clock(rig, at(1_600 * MS));
+                hold.press(START, at(1_550 * MS), true);
+                hold.press(SELECT, at(1_600 * MS), true);
+                let post = hold.take(at(1_600 * MS)).expect("the tap's post");
+                apply(rig, &mut d);
+                rig.controls.pad_command(post);
+                assert_eq!(
+                    look_presses(rig, &mut d),
+                    Some(game::DecisionCommand::Cancel),
+                    "a post taken before the boundary's move"
+                );
+                return;
+            }
+            press(rig, &mut hold, START, at(1_500 * MS - 1));
+            press(rig, &mut hold, SELECT, at(1_600 * MS));
+            if applied == Applied::After {
+                apply(rig, &mut d);
+            }
+            assert_eq!(
+                look_presses(rig, &mut d),
+                None,
+                "{applied:?}: START from before the leave time"
+            );
+            hold.release(START, at(1_650 * MS));
+            hold.release(SELECT, at(1_650 * MS));
+            press(rig, &mut hold, START, at(1_700 * MS));
+            press(rig, &mut hold, SELECT, at(1_700 * MS));
+            assert_eq!(
+                look_presses(rig, &mut d),
+                Some(game::DecisionCommand::Cancel),
+                "{applied:?}"
+            );
+        });
+    }
 }
 
 /// R3.1 (stage3's list): commands and a settings key pressed at 100 and

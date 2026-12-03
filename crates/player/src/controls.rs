@@ -19,7 +19,7 @@
 //! together there, is kept apart with the time it was observed, which the
 //! decision screen reads as a cancel ([`Controls::take_quit_since`]).
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
@@ -80,6 +80,9 @@ pub struct WatchKeys {
     pub menu: Option<Arc<crate::select::MenuQueue>>,
     /// The controller's menu events, moved here for the wait and back.
     pub pad: crate::result_input::Pad,
+    /// Whether a command may be taken, asked before it is accepted
+    /// ([`crate::render_side::RenderLink::claim_decision`]).
+    pub claim: DecisionClaim,
     /// An accepted command told to the presentation
     /// ([`crate::render_side::RenderLink::decision_accepted`]).
     pub accepted: DecisionAccepted,
@@ -88,6 +91,11 @@ pub struct WatchKeys {
 /// What a wait inside a chart's load tells the presentation of a command
 /// its look accepted ([`WatchKeys::accepted`]).
 pub type DecisionAccepted = Box<dyn Fn(&game::Decision, game::DecisionCommand) + Send + Sync>;
+
+/// What a wait inside a chart's load asks before its look accepts a
+/// command, on a play's path unless the first argument says practice
+/// ([`WatchKeys::claim`]).
+pub type DecisionClaim = Box<dyn Fn(bool, game::DecisionCommand) -> bool + Send + Sync>;
 
 /// The early preparation as the load's looks serve it
 /// ([`DecisionWatch::early`]).
@@ -168,6 +176,10 @@ pub struct Controls {
     /// When the latest quit key press in the decision screen's epoch was
     /// observed, on the clock; `i64::MIN` for none.
     quit_in_epoch: AtomicI64,
+    /// The earliest press [`quit_in_epoch`](Self::quit_in_epoch) was
+    /// decided from: the earlier of START and SELECT pressed together, or
+    /// the quit key's own press. Written with it under the senders' lock.
+    quit_in_epoch_first: AtomicI64,
     quit: AtomicBool,
     /// What a close withdraws the decision's armed reveal with
     /// ([`set_reveal_withdraw`](Self::set_reveal_withdraw)), under a lock
@@ -207,6 +219,11 @@ pub struct Controls {
     /// [`command`](Self::command)'s: a change of meaning drops them.
     /// Written under [`senders`](Self::senders).
     pad_pending: AtomicU8,
+    /// The generation the current meaning was entered in: a renewal of
+    /// the same meaning (the decision screen's leave time a takeover
+    /// moves) keeps it, so a decision post of any generation since is the
+    /// same screen's. Written under [`senders`](Self::senders).
+    pad_entered: AtomicU64,
 }
 
 impl Controls {
@@ -242,6 +259,7 @@ impl Controls {
             #[cfg(test)]
             in_publication: std::sync::Mutex::new(None),
             quit_in_epoch: AtomicI64::new(i64::MIN),
+            quit_in_epoch_first: AtomicI64::new(i64::MIN),
             quit: AtomicBool::new(false),
             reveal_withdraw: std::sync::Mutex::new(None),
             leaves: AtomicBool::new(false),
@@ -258,6 +276,7 @@ impl Controls {
             images: std::sync::Mutex::new(None),
             pad: input::PadScene::new(),
             pad_pending: AtomicU8::new(0),
+            pad_entered: AtomicU64::new(0),
         }
     }
 
@@ -307,8 +326,38 @@ impl Controls {
     /// [`enter_pad_at`](Self::enter_pad_at) under the senders' lock.
     fn enter_pad_from(&self, meaning: input::PadMeaning, at: TimeUs) {
         if self.pad.enter_at(meaning, at) {
-            let pad = self.pad_pending.swap(0, Ordering::AcqRel);
-            self.command.fetch_and(!pad, Ordering::AcqRel);
+            self.pad_entered.store(self.pad.read().0, Ordering::Release);
+            self.drop_pad_pending();
+        }
+    }
+
+    /// A pending command only the controller sent, dropped at a new
+    /// generation.
+    fn drop_pad_pending(&self) {
+        let pad = self.pad_pending.swap(0, Ordering::AcqRel);
+        self.command.fetch_and(!pad, Ordering::AcqRel);
+    }
+
+    /// A takeover `d` applied moved the decision screen's leave time:
+    /// START and SELECT's boundary moves to it, a new generation of their
+    /// decision meaning, so the input thread judges both presses against
+    /// the leave time in force (design.md "Controller Play Loop", the
+    /// decision screen). Nothing once a command was accepted (the leave
+    /// time stays) or under another meaning.
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    pub fn decision_taken_over(&self, d: &game::Decision) {
+        if d.accepted().is_some() {
+            return;
+        }
+        let _sending = self
+            .senders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self
+            .pad
+            .renew_at(input::PadMeaning::Decision, d.leave_time())
+        {
+            self.drop_pad_pending();
         }
     }
 
@@ -460,7 +509,14 @@ impl Controls {
         let mut now = self.clock.now().0;
         if let Some(post) = pad {
             let (generation, meaning) = self.pad.read();
-            if generation != post.generation {
+            // A decision post decided before its screen's boundary moved
+            // is still the screen's, judged against the leave time in
+            // force when the screen takes it (`take_quit_since`); any
+            // other generation's is another state's.
+            let renewed = meaning == input::PadMeaning::Decision
+                && post.generation >= self.pad_entered.load(Ordering::Acquire)
+                && post.generation < generation;
+            if generation != post.generation && !renewed {
                 return false;
             }
             now = now.min(post.at.0);
@@ -530,6 +586,8 @@ impl Controls {
         // The decision screen reads the quit key's own press and START and
         // SELECT pressed together, its cancel.
         if !set && bit == LEAVE {
+            let first = pad.map_or(now, |p| p.first.0.min(now));
+            self.quit_in_epoch_first.store(first, Ordering::Release);
             self.quit_in_epoch.store(now, Ordering::Release);
         }
         set
@@ -697,10 +755,19 @@ impl Controls {
     /// together, in the decision screen's epoch was observed, if at or
     /// after `from`, taken: the decision screen's cancel (design.md "Play
     /// Lifecycle", leaving the decision screen early). A press observed
-    /// before `from` is not, whenever it is taken.
+    /// before `from` is not, whenever it is taken, and neither are START
+    /// and SELECT pressed together when the earlier of the two was.
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn take_quit_since(&self, from: TimeUs) -> Option<TimeUs> {
+        // Under the senders' lock, so the press and its first press are
+        // one publication's.
+        let _sending = self
+            .senders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let at = self.quit_in_epoch.swap(i64::MIN, Ordering::AcqRel);
-        (at != i64::MIN && at >= from.0).then_some(TimeUs(at))
+        let first = self.quit_in_epoch_first.load(Ordering::Acquire);
+        (at != i64::MIN && at >= from.0 && first >= from.0).then_some(TimeUs(at))
     }
 
     /// Whether a wait inside a chart's load left the decision screen
@@ -802,23 +869,25 @@ impl Controls {
         let now = self.clock.now();
         // The decision skin's takeover, as App's look takes it: before the
         // classification, so the deadline then in force is judged.
-        if let Some(takeover) = w.screen.as_ref().and_then(|s| s.take_decision_takeover()) {
-            let applied = w.decision.apply_takeover(takeover, now);
+        if let Some(takeover) = w.screen.as_ref().and_then(|s| s.take_decision_takeover())
+            && w.decision.apply_takeover(takeover, now)
+        {
+            self.decision_taken_over(&w.decision);
             // The deadline it moved, the decision's end in force (a run
             // record's mark).
             #[cfg(feature = "dev-tools")]
-            if applied {
-                crate::dev::transitions::mark_decision_end(&w.decision);
-            }
-            #[cfg(not(feature = "dev-tools"))]
-            let _ = applied;
+            crate::dev::transitions::mark_decision_end(&w.decision);
         }
         if let Some(keys) = w.keys.as_mut()
             && let Some(from) = w.decision.accepts_from().filter(|f| now.0 >= f.0)
         {
             let presses =
                 crate::selection::take_presses(self, keys.menu.as_deref(), &mut keys.pad, from);
-            if let Some(command) = w.decision.press(presses, now) {
+            let practice = w.decision.practice();
+            if let Some(command) = w
+                .decision
+                .press_if(presses, now, |c| (keys.claim)(practice, c))
+            {
                 (keys.accepted)(&w.decision, command);
             }
         }
@@ -1195,6 +1264,7 @@ mod tests {
             command: input::PadCommand::Quit,
             generation,
             at: deadline,
+            first: deadline,
         });
         assert_eq!(c.take_received(ALL), Some((Command::Quit, deadline)));
         c.enter_pad(input::PadMeaning::Closing);
@@ -1203,6 +1273,7 @@ mod tests {
             command: input::PadCommand::Retry,
             generation,
             at: c.now(),
+            first: c.now(),
         });
         assert_eq!(c.take_closing(), Some(Command::Retry));
     }
@@ -1222,6 +1293,7 @@ mod tests {
             command: input::PadCommand::Quit,
             generation,
             at: c.now(),
+            first: c.now(),
         });
         assert_eq!(c.take(), None);
         // The same meaning entered again carries the hold on.
@@ -1237,12 +1309,14 @@ mod tests {
             command: input::PadCommand::Quit,
             generation,
             at: c.now(),
+            first: c.now(),
         });
         assert_eq!(c.take(), None, "after the takeover at {mark:?}");
         c.pad_command(input::PadPost {
             command: input::PadCommand::Quit,
             generation,
             at: mark,
+            first: mark,
         });
         assert_eq!(c.take(), Some(Command::Quit), "the phase's skip");
     }
@@ -1261,6 +1335,7 @@ mod tests {
                 command,
                 generation,
                 at: c.now(),
+                first: c.now(),
             });
         };
         let c = Controls::new(QpcClock::start());
@@ -1317,6 +1392,7 @@ mod tests {
             command: input::PadCommand::Quit,
             generation,
             at: c.now(),
+            first: c.now(),
         });
         assert!(!c.quitting());
         assert_eq!(c.take(), None);
@@ -1548,6 +1624,7 @@ mod tests {
             command: input::PadCommand::Quit,
             generation: generation.wrapping_sub(1),
             at,
+            first: at,
         });
         assert_eq!(
             c.take_quit_since(bms_model::TimeUs(0)),
@@ -1558,9 +1635,156 @@ mod tests {
             command: input::PadCommand::Quit,
             generation,
             at,
+            first: at,
         });
         assert!(!c.leaving(), "no pending quit in the epoch");
         assert_eq!(c.take_quit_since(bms_model::TimeUs(0)), Some(at));
+    }
+
+    /// START and SELECT pressed together count from the leave time only
+    /// when both presses do: the earlier press 1 µs before it is no
+    /// cancel, at it is one (design.md "Play Lifecycle", leaving the
+    /// decision screen early).
+    #[test]
+    fn both_pressed_together_count_from_the_earlier_press() {
+        let c = Controls::new(QpcClock::start());
+        c.quit_leaves();
+        c.close_epoch();
+        c.enter_pad_at(input::PadMeaning::Decision, TimeUs(0));
+        let (generation, _) = c.pad_scene().read();
+        let at = c.now();
+        let from = TimeUs(at.0 - 100);
+        for (first, taken) in [(from.0 - 1, None), (from.0, Some(at))] {
+            c.pad_command(input::PadPost {
+                command: input::PadCommand::Quit,
+                generation,
+                at,
+                first: TimeUs(first),
+            });
+            assert_eq!(c.take_quit_since(from), taken, "first at {first}");
+        }
+        // The quit key's own press is its first.
+        c.command(Command::Quit);
+        assert!(c.take_quit_since(from).is_some());
+    }
+
+    /// A chord post the input thread decided before a takeover renewed the
+    /// decision boundary, published after it, is still the screen's and is
+    /// judged against the leave time in force: both presses at or after
+    /// 1,500 ms cancel, an earlier first press does not; a post of the
+    /// screen before (another meaning entered since) is dropped.
+    #[test]
+    fn a_chord_posted_across_a_renewal_is_judged_by_the_new_leave_time() {
+        let skin = game::DecisionShown::Skin {
+            slot: 0,
+            generation: 1,
+            scene: TimeUs(2_500_000),
+            fadeout: TimeUs(500_000),
+            input: TimeUs(500_000),
+        };
+        let renewed = |first: i64| {
+            let c = Controls::new(QpcClock::start());
+            c.quit_leaves();
+            c.close_epoch();
+            // The choice 1,700 ms ago, so every time below has been
+            // observed.
+            let origin = TimeUs(c.now().0 - 1_700_000);
+            let ms = |v: i64| TimeUs(origin.0 + v * 1_000);
+            let mut d = game::Decision::begin(origin, game::DecisionLifetime(1), Some(skin), true);
+            c.enter_pad_at(input::PadMeaning::Decision, d.leave_time());
+            // Taken on the input thread before the takeover is applied.
+            let post = input::PadPost {
+                command: input::PadCommand::Quit,
+                generation: c.pad_scene().read().0,
+                at: ms(1_600),
+                first: ms(first),
+            };
+            assert!(d.apply_takeover(
+                game::DecisionTakeover {
+                    lifetime: game::DecisionLifetime(1),
+                    at: ms(1_000),
+                    why: String::new(),
+                },
+                ms(1_575),
+            ));
+            assert_eq!(d.leave_time(), ms(1_500));
+            c.decision_taken_over(&d);
+            assert_ne!(c.pad_scene().read().0, post.generation, "renewed");
+            (c, d, post)
+        };
+        for (first, cancels) in [(1_550, true), (1_500, true), (1_499, false)] {
+            let (c, d, post) = renewed(first);
+            c.pad_command(post);
+            let at = c.take_quit_since(d.leave_time());
+            assert_eq!(at, cancels.then_some(post.at), "first at {first} ms");
+        }
+        // A post of the decision screen before: another meaning entered
+        // since, then a decision screen again.
+        let (c, d, post) = renewed(1_550);
+        c.enter_pad(input::PadMeaning::None);
+        c.enter_pad_at(input::PadMeaning::Decision, d.leave_time());
+        c.pad_command(post);
+        assert_eq!(
+            c.take_quit_since(TimeUs(i64::MIN + 1)),
+            None,
+            "another screen's post"
+        );
+    }
+
+    /// A takeover that moves the decision screen's leave time moves START
+    /// and SELECT's boundary with it, as a new generation of the same
+    /// meaning; once a command was accepted, or under another meaning,
+    /// nothing moves.
+    #[test]
+    fn a_takeover_renews_the_decision_boundary() {
+        let c = Controls::new(QpcClock::start());
+        let ms = |v: i64| TimeUs(v * 1_000);
+        let skin = game::DecisionShown::Skin {
+            slot: 0,
+            generation: 1,
+            scene: ms(2_500),
+            fadeout: ms(500),
+            input: ms(500),
+        };
+        let takeover = || game::DecisionTakeover {
+            lifetime: game::DecisionLifetime(1),
+            at: ms(1_000),
+            why: String::new(),
+        };
+        let mut d = game::Decision::begin(ms(0), game::DecisionLifetime(1), Some(skin), true);
+        c.enter_pad_at(input::PadMeaning::Decision, d.leave_time());
+        let (generation, _) = c.pad_scene().read();
+        assert!(d.apply_takeover(takeover(), ms(1_000)));
+        c.decision_taken_over(&d);
+        assert_eq!(c.pad_scene().read().0, generation.wrapping_add(1));
+        // The input thread's tap judges both presses from 1,500 ms: one
+        // 1 µs before it needs a fresh press, one at it counts.
+        for (start, posted) in [(ms(1_500).0 - 1, None), (ms(1_500).0, Some(ms(1_500)))] {
+            let mut hold = input::pad::PadHold::new();
+            hold.set_scene(c.pad_scene().clone());
+            hold.press(input::pad::START, TimeUs(start), true);
+            hold.press(input::pad::SELECT, ms(1_600), true);
+            assert_eq!(hold.take(ms(1_600)).map(|p| p.first), posted, "{start}");
+        }
+        // A command accepted first keeps its leave time: nothing moves.
+        let mut d = game::Decision::begin(ms(0), game::DecisionLifetime(1), Some(skin), true);
+        c.enter_pad(input::PadMeaning::None);
+        c.enter_pad_at(input::PadMeaning::Decision, d.leave_time());
+        let presses = game::DecisionPresses {
+            skip: Some(ms(600)),
+            cancel: None,
+        };
+        assert!(d.press(presses, ms(600)).is_some());
+        let (generation, _) = c.pad_scene().read();
+        assert!(d.apply_takeover(takeover(), ms(1_000)));
+        c.decision_taken_over(&d);
+        assert_eq!(c.pad_scene().read().0, generation);
+        // Under another meaning.
+        let d = game::Decision::begin(ms(0), game::DecisionLifetime(1), Some(skin), true);
+        c.enter_pad(input::PadMeaning::Leave);
+        let (generation, _) = c.pad_scene().read();
+        c.decision_taken_over(&d);
+        assert_eq!(c.pad_scene().read().0, generation);
     }
 
     /// The rig's thread failures for a watcher test, read the way the rig

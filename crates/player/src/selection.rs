@@ -4115,6 +4115,7 @@ impl PlayerRig<'_> {
                         receiver: self.result_input.pad.receiver.take(),
                         dropped: self.result_input.pad.dropped,
                     },
+                    claim: Box::new(self.render.decision_claimer()),
                     accepted: Box::new(self.render.decision_accepter()),
                 }),
             });
@@ -4796,6 +4797,10 @@ impl AppRig for PlayerRig<'_> {
         self.render.take_decision_takeover()
     }
 
+    fn decision_taken_over(&mut self, d: &game::Decision) {
+        self.controls.decision_taken_over(d);
+    }
+
     #[cfg(feature = "dev-tools")]
     fn decision_revised(&mut self, d: &game::Decision) {
         crate::dev::transitions::mark_decision_end(d);
@@ -4926,9 +4931,14 @@ impl AppRig for PlayerRig<'_> {
         )
     }
 
+    /// A play's command only while the render thread has not revealed its
+    /// loading state, a cancel withdrawing the armed reveal.
+    fn claim_decision(&mut self, practice: bool, command: game::DecisionCommand) -> bool {
+        self.render.claim_decision(practice, command)
+    }
+
     /// An accepted command told to the render thread: the decision skin's
-    /// fade-out from its start, the armed reveal moved, or withdrawn by a
-    /// play's cancel.
+    /// fade-out from its start, the armed reveal moved.
     fn decision_accepted(&mut self, d: &game::Decision, command: game::DecisionCommand) {
         self.render.decision_accepted(d, command);
     }

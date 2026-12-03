@@ -444,6 +444,20 @@ impl Decision {
     /// cancel, even after an accepted skip, returns at the next
     /// classification. The command accepted, if one was.
     pub fn press(&mut self, presses: DecisionPresses, now: TimeUs) -> Option<DecisionCommand> {
+        self.press_if(presses, now, |_| true)
+    }
+
+    /// [`press`](Self::press), the command it would accept taken only when
+    /// `claim` grants it: a play's command only while its loading state is
+    /// not revealed, a cancel withdrawing the armed reveal in the same
+    /// step (design.md "Play Lifecycle", leaving the decision screen
+    /// early). Refused, nothing changes and the presses are discarded.
+    pub fn press_if(
+        &mut self,
+        presses: DecisionPresses,
+        now: TimeUs,
+        claim: impl FnOnce(DecisionCommand) -> bool,
+    ) -> Option<DecisionCommand> {
         use DecisionCommand::{Cancel, Skip};
         let from = self.accepts_from()?;
         let deadline = self.deadline?;
@@ -462,6 +476,9 @@ impl Decision {
             Some(Skip) if cancel.is_some() && deadline.passed(now) => Cancel,
             Some(_) => return None,
         };
+        if !claim(command) {
+            return None;
+        }
         let first = self.accepted.is_none();
         self.accepted = Some(command);
         let fadeout = self.shown.map_or(TimeUs(0), DecisionShown::fadeout);
@@ -617,6 +634,49 @@ mod tests {
             Some(DecisionShown::BuiltIn),
             true,
         )
+    }
+
+    /// A command is accepted only when the rig claims it: refused, the
+    /// presses are discarded and nothing changes; granted, the command is
+    /// the one the rule chose (design.md "Play Lifecycle", leaving the
+    /// decision screen early).
+    #[test]
+    fn a_command_is_accepted_only_when_claimed() {
+        let mut d = practice();
+        let presses = DecisionPresses {
+            skip: Some(at(1_500)),
+            cancel: Some(at(1_500)),
+        };
+        let mut asked = None;
+        let refused = d.press_if(presses, at(1_500), |c| {
+            asked = Some(c);
+            false
+        });
+        assert_eq!(refused, None);
+        assert_eq!(asked, Some(DecisionCommand::Cancel));
+        assert_eq!(d.accepted(), None);
+        assert_eq!(d.deadline(), Some(at(1_500)));
+        assert_eq!(d.accepts_from(), Some(at(1_500)));
+        let skin = DecisionShown::Skin {
+            slot: 1,
+            generation: 1,
+            scene: at(1_000),
+            fadeout: at(500),
+            input: at(100),
+        };
+        let mut d = Decision::begin(at(0), DecisionLifetime(1), Some(skin), false);
+        let presses = DecisionPresses {
+            skip: Some(at(200)),
+            cancel: None,
+        };
+        assert_eq!(d.press_if(presses, at(300), |_| false), None);
+        assert_eq!((d.accepted(), d.fade()), (None, None));
+        assert_eq!(d.deadline(), Some(at(1_500)));
+        assert_eq!(
+            d.press_if(presses, at(300), |c| c == DecisionCommand::Skip),
+            Some(DecisionCommand::Skip)
+        );
+        assert_eq!(d.fade(), Some(at(300)));
     }
 
     /// The screen's deadline is a deadline on the rig's clock: past from

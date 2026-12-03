@@ -5342,8 +5342,28 @@ impl RenderLink {
         });
     }
 
-    /// The decision screen `d` accepted `command` ([`game::Decision::press`]):
-    /// a play's cancel withdraws the armed reveal at once, and the render
+    /// Whether the decision screen may take `command`
+    /// ([`game::Decision::press_if`]), on a play's path unless `practice`:
+    /// a play's command only while the render thread has not revealed its
+    /// loading state, and a cancel withdraws the armed reveal in the same
+    /// compare-and-swap, so a press taken after the reveal is the loading
+    /// state's (design.md "Play Lifecycle", leaving the decision screen
+    /// early). Practice arms no reveal: always.
+    pub fn claim_decision(&self, practice: bool, command: game::DecisionCommand) -> bool {
+        (self.decision_claimer())(practice, command)
+    }
+
+    /// [`claim_decision`](Self::claim_decision), from any thread: what a
+    /// wait inside a chart's load asks before its look accepts a command.
+    pub fn decision_claimer(
+        &self,
+    ) -> impl Fn(bool, game::DecisionCommand) -> bool + Send + Sync + 'static {
+        let shared = Arc::clone(&self.shared);
+        move |practice, command| practice || claim_play(&shared, command)
+    }
+
+    /// The decision screen `d` accepted `command` ([`game::Decision::press`]),
+    /// claimed first ([`claim_decision`](Self::claim_decision)): the render
     /// thread is told the fade-out's start and the screen's end
     /// ([`RenderMsg::DecisionFade`]).
     pub fn decision_accepted(&self, d: &game::Decision, command: game::DecisionCommand) {
@@ -5356,11 +5376,8 @@ impl RenderLink {
     pub fn decision_accepter(
         &self,
     ) -> impl Fn(&game::Decision, game::DecisionCommand) + Send + Sync + 'static {
-        let (shared, tx, clock) = (Arc::clone(&self.shared), self.tx.clone(), self.clock);
-        move |d, command| {
-            if command == game::DecisionCommand::Cancel && !d.practice() {
-                let _ = refuse_current(&shared);
-            }
+        let (tx, clock) = (self.tx.clone(), self.clock);
+        move |d, _| {
             if let (Some(lifetime), Some(end)) = (d.lifetime(), d.deadline()) {
                 let _ = tx.send(RenderMsg::DecisionFade {
                     lifetime: lifetime.0,
@@ -6165,6 +6182,27 @@ fn cancel_lifetime(shared: &Shared, lifetime: u64) {
 fn close_word(shared: &Shared) {
     let w = shared.reveal.fetch_or(reveal::CLOSED, Ordering::SeqCst);
     cancel_lifetime(shared, reveal::lifetime(w));
+}
+
+/// A play's decision command `command` against the reveal word: refused
+/// once the render thread revealed the word's lifetime; a cancel withdraws
+/// an armed reveal by its compare-and-swap, and when the render thread's
+/// reveal wins that race it is refused too. Granted on a word refused,
+/// closed or with nothing armed.
+fn claim_play(shared: &Shared, command: game::DecisionCommand) -> bool {
+    loop {
+        let w = shared.reveal.load(Ordering::SeqCst);
+        let lifetime = reveal::lifetime(w);
+        if w & !reveal::CLOSED == reveal::word(lifetime, reveal::REVEALED) {
+            return false;
+        }
+        if command == game::DecisionCommand::Skip
+            || w != reveal::word(lifetime, reveal::ARMED)
+            || refuse_armed(shared, lifetime)
+        {
+            return true;
+        }
+    }
 }
 
 /// The armed reveal, whichever lifetime's, refused. Whether it was.
