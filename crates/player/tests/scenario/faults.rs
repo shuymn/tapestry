@@ -656,25 +656,40 @@ fn check_panel(run: &FaultRun, ats: &[i64], start: i64, lost: Option<i64>) -> us
 
 /// Checks that the skin movie of [`install_fault_skin`]'s skin plays
 /// through each capture of `ats` in `run`: both witnesses show a picture in
-/// every capture, and they change between captures both up to `fault` (the
-/// capture the fault waits for) and after it. How many of the captures
+/// every capture, and they change between two captures both up to `fault`
+/// (the capture the fault waits for) and between two captures both after
+/// it, or, when the chart video was `lost` (its chart time, as
+/// [`check_panel`] reads it), both taken from the loss on: a movie that
+/// froze at the fault or before the loss fails. How many of the captures
 /// show a new frame depends on the worker's and the render thread's pace on
 /// a loaded machine; that the movie hook takes the frame due on the movie's
 /// clock is its unit tests' (`movie_picks_newest_frame_at_or_before_screen_time`).
-fn check_skin_movie_plays(run: &FaultRun, ats: &[i64], fault: i64) {
-    let mut before: Option<[[u8; 3]; 2]> = None;
+fn check_skin_movie_plays(run: &FaultRun, ats: &[i64], fault: i64, lost: Option<i64>) {
+    // Each capture's witnesses, whether it is up to the fault and whether
+    // it is after it (from the loss on when there is one).
+    let mut previous: Option<([[u8; 3]; 2], bool, bool)> = None;
     let mut changed = [0, 0];
     for at in ats {
-        let w = skin_witnesses(&run.px(&format!("c{at}")));
-        assert!(w.iter().all(|&p| shows(p)), "c{at}: {w:?}, the skin movie");
-        if before.is_some_and(|b| b.iter().zip(&w).any(|(&a, &c)| !near(a, c, 8))) {
-            changed[usize::from(*at > fault)] += 1;
+        let name = format!("c{at}");
+        let w = skin_witnesses(&run.px(&name));
+        assert!(w.iter().all(|&p| shows(p)), "{name}: {w:?}, the skin movie");
+        let up_to = *at <= fault;
+        let after = lost.map_or(!up_to, |l| run.chart_us(&name) >= l);
+        if let Some((b, b_up_to, b_after)) = previous
+            && b.iter().zip(&w).any(|(&a, &c)| !near(a, c, 8))
+        {
+            if b_up_to && up_to {
+                changed[0] += 1;
+            }
+            if b_after && after {
+                changed[1] += 1;
+            }
         }
-        before = Some(w);
+        previous = Some((w, up_to, after));
     }
     assert!(
         changed.iter().all(|&n| n > 0),
-        "the skin movie changed {} times to c{fault} and {} after",
+        "the skin movie changed {} times to c{fault} and {} after it (lost at {lost:?})",
         changed[0],
         changed[1]
     );
@@ -756,7 +771,7 @@ fn healthy_fault_run(ats: &[i64]) -> PlayRecord {
     run.ok();
     assert!(run.losses().is_empty(), "{}", run.stdout);
     check_panel(&run, ats, 0, None);
-    check_skin_movie_plays(&run, ats, SYNC);
+    check_skin_movie_plays(&run, ats, SYNC, None);
     let rec = comparable_record(&fx);
     let mut failed = rec.clone();
     failed.status.incomplete.input_failed = true;
@@ -1026,7 +1041,7 @@ fn decoder_alloc_refusal_blacks_only_its_panel() {
         check_panel(&run, &ats, 0, Some(lost)) > 0,
         "a capture after {lost}"
     );
-    check_skin_movie_plays(&run, &ats, SYNC);
+    check_skin_movie_plays(&run, &ats, SYNC, Some(lost));
     assert_eq!(comparable_record(&fx), healthy);
 }
 
@@ -1077,7 +1092,7 @@ fn garbage_ring_fault_never_corrupts_play() {
         check_panel(&run, &ats, 0, Some(lost)) > 0,
         "a capture after {lost}"
     );
-    check_skin_movie_plays(&run, &ats, SYNC);
+    check_skin_movie_plays(&run, &ats, SYNC, Some(lost));
     assert_eq!(comparable_record(&fx), healthy);
 }
 
@@ -1107,7 +1122,7 @@ fn decoder_progress_stall_blacks_its_panel_only() {
     run.ok();
     assert!(run.losses().is_empty(), "{}", run.stdout);
     check_panel(&run, &ats, 4_000_000, None);
-    check_skin_movie_plays(&run, &ats, SYNC);
+    check_skin_movie_plays(&run, &ats, SYNC, None);
     let fx = fault_fixture("#00004:01");
     let _keep = KeepOnFailure::of(&fx, "decoder_progress_stall_blacks_its_panel_only");
     let args = [(
@@ -1143,7 +1158,7 @@ fn decoder_progress_stall_blacks_its_panel_only() {
         check_panel(&run, &ats, 0, Some(lost)) > 0,
         "a capture after {lost}"
     );
-    check_skin_movie_plays(&run, &ats, SYNC);
+    check_skin_movie_plays(&run, &ats, SYNC, Some(lost));
 }
 
 /// A worker that commits memory past its job's cap, after frames it
