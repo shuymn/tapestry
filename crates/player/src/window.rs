@@ -251,20 +251,21 @@ const SHOW_POLL: Duration = Duration::from_millis(10);
 #[cfg(feature = "dev-tools")]
 static STARTUP_BOUND: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
 
-/// Bounds the startup of the window that opens at `bound` in place of
-/// [`crate::render_side::STARTUP_TIMEOUT`] (`--dev-render-timeout`,
-/// dev-tools); the first bound set stays.
+/// Bounds the startup of the window that opens, and a headless run's first
+/// screen, at `bound` when longer than [`crate::render_side::STARTUP_TIMEOUT`]
+/// (`--dev-render-timeout`, dev-tools); the first bound set stays.
 #[cfg(feature = "dev-tools")]
 pub fn set_startup_bound(bound: Duration) {
     let _ = STARTUP_BOUND.set(bound);
 }
 
 /// The startup's bound of the window that opens, and of a headless
-/// run's first screen.
+/// run's first screen: a longer `--dev-render-timeout` (dev-tools) in place
+/// of the startup's own, a shorter one leaving it.
 pub(crate) fn startup_bound() -> Duration {
     #[cfg(feature = "dev-tools")]
     if let Some(b) = STARTUP_BOUND.get() {
-        return *b;
+        return (*b).max(crate::render_side::STARTUP_TIMEOUT);
     }
     crate::render_side::STARTUP_TIMEOUT
 }
