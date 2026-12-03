@@ -259,8 +259,9 @@ pub fn set_startup_bound(bound: Duration) {
     let _ = STARTUP_BOUND.set(bound);
 }
 
-/// The startup's bound of the window that opens.
-fn startup_bound() -> Duration {
+/// The startup's bound of the window that opens, and of a headless
+/// run's first screen.
+pub(crate) fn startup_bound() -> Duration {
     #[cfg(feature = "dev-tools")]
     if let Some(b) = STARTUP_BOUND.get() {
         return *b;

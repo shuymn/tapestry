@@ -2240,9 +2240,10 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
     #[cfg(not(feature = "dev-tools"))]
     let frames: Box<dyn render_side::FrameSink> = Box::new(NoFrames);
     let shown = window_thread.as_ref().map(window::WindowThread::shown);
-    // Headless: no window, so the render thread's own startup bound.
+    // Headless: no window, so the render thread's own startup bound, the
+    // window's (`--dev-render-timeout` in place of the startup's).
     let deadline = shown.as_ref().map_or_else(
-        || std::time::Instant::now() + render_side::STARTUP_TIMEOUT,
+        || std::time::Instant::now() + window::startup_bound(),
         window::WindowShown::deadline,
     );
     #[cfg_attr(not(feature = "dev-tools"), allow(unused_mut))]
