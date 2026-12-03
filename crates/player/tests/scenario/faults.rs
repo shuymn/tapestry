@@ -1639,10 +1639,16 @@ fn starved_worker_after_a_frame_blacks_its_panels() {
     let mut first_shown = None;
     let mut suspended = 0;
     let dir = fx.base.join("out");
+    // The selection's first launch, cold, ends in its own outcome however
+    // long a loaded machine makes it: the preparation gate holds the
+    // screen's deadline for it.
+    let hold = fx.base.join("launch.hold");
+    fs::write(&hold, b"").unwrap();
     let mut command = fx.command(&video_text(&steps));
     command
         .env("TAPESTRY_LOOP_PROBE", "1")
-        .env("TAPESTRY_DEV_WAIT_ASK", &ask);
+        .env("TAPESTRY_DEV_WAIT_ASK", &ask)
+        .env("TAPESTRY_DEV_PREPARATION_GATE", &hold);
     let (out, stdout, stderr) = fx.run_during(&mut command, RUN_LIMIT, |game| {
         let shown = (1..=40)
             .find(|k| {
