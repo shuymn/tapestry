@@ -1651,8 +1651,19 @@ impl Screen for MenuScreen {
     }
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn text_settled(&self) -> bool {
-        self.chosen.settled()
+    fn text_settled(&self, lifetime: u64, on: Option<PreparedToken>) -> bool {
+        let on = on.map_or(LoadingOn::Installed, LoadingOn::Staged);
+        // Nothing to wait for where the installation keeps no text, as
+        // `chosen_text` asks nothing there.
+        let Some(key) = self.renderer.loading_text_key_on(on) else {
+            return true;
+        };
+        let target = self.renderer.target();
+        self.chosen
+            .current
+            .as_ref()
+            .is_some_and(|c| c.key == key && c.target == target && c.lifetime == lifetime)
+            && self.chosen.settled()
     }
 
     fn begin_chart_images(
@@ -3022,6 +3033,72 @@ pub(crate) mod movie_tests;
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
+
+    /// #650: the loading text settled for one lifetime on the installed
+    /// skin stands for that frame's request only: a frame of another
+    /// lifetime, or of a staging, finds it unsettled until its own text is
+    /// asked and installed, so the skin never draws that frame with empty
+    /// slots (design.md "Rendering and Skins", chosen-chart text).
+    // Revert: `text_settled` answers whether the request last asked is
+    // settled, whatever it was for -> lifetime 2 reads settled.
+    #[test]
+    fn settled_text_stands_only_for_its_own_lifetime_and_installation() {
+        use crate::render_side::Screen as _;
+
+        #[cfg(feature = "dev-tools")]
+        let _turn = crate::warp_turn::take();
+        let r = render::Renderer::new(
+            render::Target::Offscreen {
+                width: 1_920,
+                height: 1_080,
+            },
+            render::AdapterChoice::Warp,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (skin, _text) = crate::render_decl::bundle(
+            &r,
+            dir.path(),
+            &crate::render_decl::Look {
+                chart_text: true,
+                ..crate::render_decl::Look::left([255, 0, 0, 255])
+            },
+        );
+        let mut s = super::MenuScreen::new(r, None);
+        assert_eq!(
+            s.install(skin_model::ScreenKind::Play, &skin, 1).unwrap(),
+            game::Preparation::Ready
+        );
+        s.commit(render::PreparedToken {
+            request: 1,
+            device: s.renderer.device_generation(),
+            kind: skin_model::ScreenKind::Play,
+        })
+        .unwrap();
+        // No request asked yet: nothing stands for lifetime 1.
+        assert!(!s.text_settled(1, None));
+        let chart = Arc::new(crate::loading_text::ChosenChart {
+            title: Some("T".to_owned()),
+            artist: Some("x".to_owned()),
+            ..crate::loading_text::ChosenChart::default()
+        });
+        s.loading_text(1, 1, &chart, None);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !s.text_settled(1, None) {
+            assert!(std::time::Instant::now() < end, "never settled");
+            let _ = s.upload_boundary(&mut || false, render::UPLOAD_TIME_SLICE);
+            s.wait_step(std::time::Duration::from_millis(10)).unwrap();
+        }
+        assert!(!s.text_settled(2, None), "lifetime 1's text stood for 2");
+        let staged = render::PreparedToken {
+            request: 9,
+            device: s.renderer.device_generation(),
+            kind: skin_model::ScreenKind::Play,
+        };
+        // A token the renderer does not hold names no installation: no
+        // text to wait for.
+        assert!(s.text_settled(1, Some(staged)));
+    }
 
     /// The ticket deadlines the render loop sets are read on the clock it
     /// gives the screen as it is made, whatever the renderer's own slice

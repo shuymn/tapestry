@@ -1286,9 +1286,14 @@ pub trait Screen: Send {
     ) {
         let _ = (lifetime, revision, chart, on);
     }
-    /// Whether the loading text last asked ([`loading_text`](Self::loading_text))
-    /// is settled: installed in every slot, or refused. True by default.
-    fn text_settled(&self) -> bool {
+    /// Whether loading lifetime `lifetime`'s text on the staging `on` names
+    /// (the installed skin for `None`) is settled: the request last asked
+    /// ([`loading_text`](Self::loading_text)) is that lifetime's on that
+    /// installation at the target applied, and its text is installed in
+    /// every slot, or refused. An installation that keeps no loading text
+    /// is settled. Allocates nothing. True by default.
+    fn text_settled(&self, lifetime: u64, on: Option<PreparedToken>) -> bool {
+        let _ = (lifetime, on);
         true
     }
     /// The play staging the screen holds, if any: what a staged loading
@@ -8559,12 +8564,22 @@ impl FirstFrame {
     }
 }
 
-/// Whether the play skin's loading text keeps it from drawing a loading
-/// frame: before the lifetime's first skinned frame (`skinned`), while the
-/// text the pass last asked is not settled on `screen` (design.md
-/// "Rendering and Skins").
-fn text_unsettled(skinned: bool, screen: &dyn Screen) -> bool {
-    !skinned && !screen.text_settled()
+/// Whether the play skin's loading text keeps it from drawing lifetime
+/// `lifetime`'s loading frame as `presented`: before the lifetime's first
+/// skinned frame (`skinned`), while the text of that frame's own request
+/// (the lifetime, on the installation the frame draws) is not settled on
+/// `screen` (design.md "Rendering and Skins"). A request asked for another
+/// lifetime or installation, or none asked yet, never stands for it: a
+/// pass that reveals a held lifetime after asking its text under the
+/// decision screen (or asking none) draws the pending presentation, and the
+/// next pass asks. The pending presentation itself waits for no text.
+fn text_unsettled(skinned: bool, screen: &dyn Screen, lifetime: u64, presented: Presented) -> bool {
+    let on = match presented {
+        Presented::Staged { token, .. } => Some(token),
+        Presented::Ordinary | Presented::Committed => None,
+        Presented::Placeholder => return false,
+    };
+    !skinned && !screen.text_settled(lifetime, on)
 }
 
 /// `pace` as a duration; 0 for a negative one.
@@ -10703,32 +10718,28 @@ impl Run {
                         }
                     }
                 };
-                let pending = !first.ended
-                    && (presentation_of(
-                        &self.committed,
-                        self.specialized_in,
-                        candidate_of(
-                            self.prepared.as_ref(),
-                            self.early.as_ref(),
-                            self.attempt.as_ref(),
-                            &**screen,
-                        ),
-                        self.requested,
-                        (screen.staged_drawable(), screen.device()),
-                        lifetime,
-                    ) == Presented::Placeholder
-                        || text_unsettled(first.skinned, &**screen));
+                let presented = presentation_of(
+                    &self.committed,
+                    self.specialized_in,
+                    candidate_of(
+                        self.prepared.as_ref(),
+                        self.early.as_ref(),
+                        self.attempt.as_ref(),
+                        &**screen,
+                    ),
+                    self.requested,
+                    (screen.staged_drawable(), screen.device()),
+                    lifetime,
+                );
+                let unsettled = text_unsettled(first.skinned, &**screen, lifetime, presented);
+                let pending = !first.ended && (presented == Presented::Placeholder || unsettled);
                 // After a skinned decision the play skin's staging missed
                 // the reveal: the pending presentation draws at once.
                 if pending && first.after_skin {
                     first.ended = true;
                     #[cfg(feature = "dev-tools")]
                     {
-                        let miss = if text_unsettled(first.skinned, &**screen) {
-                            "text"
-                        } else {
-                            "atlas"
-                        };
+                        let miss = if unsettled { "text" } else { "atlas" };
                         println!("dev: early: miss {miss}");
                     }
                     self.first_frame = Some(first);
@@ -11377,7 +11388,9 @@ impl Run {
                         .first_frame
                         .is_some_and(|f| loading_frame == Some(f.lifetime) && f.skinned);
                     let pending = presented == Some(Presented::Placeholder)
-                        || (presented.is_some() && text_unsettled(skinned, &**screen));
+                        || loading_frame
+                            .zip(presented)
+                            .is_some_and(|(l, p)| text_unsettled(skinned, &**screen, l, p));
                     // What the frame drew: the pending presentation while the
                     // skin's text keeps it from drawing (dev-tools).
                     #[cfg(feature = "dev-tools")]
@@ -13218,7 +13231,7 @@ impl Run {
             Some(f) if f.lifetime == *lifetime => (f.shown_at, f.skinned),
             _ => (update.as_deref().map_or(now, |u| u.origin), false),
         };
-        let pending = presentation_of(
+        let presented = presentation_of(
             &self.committed,
             self.specialized_in,
             candidate_of(
@@ -13230,8 +13243,9 @@ impl Run {
             self.requested,
             (screen.staged_drawable(), screen.device()),
             *lifetime,
-        ) == Presented::Placeholder
-            || text_unsettled(skinned, &**screen);
+        );
+        let pending = presented == Presented::Placeholder
+            || text_unsettled(skinned, &**screen, *lifetime, presented);
         #[cfg(test)]
         let now = hold_now(&self.shared, now, shown_at);
         (pending
@@ -13252,19 +13266,21 @@ impl Run {
             return;
         }
         // The loading state's lifetime and newest state; while the decision
-        // screen draws, the held lifetime's, for its early staging only.
-        let (lifetime, revision, chart, decision) = match mode {
+        // screen draws, the held lifetime's, on the skin that will draw it
+        // (its early staging, or the installed skin), so its first frame
+        // after the reveal has its text.
+        let (lifetime, revision, chart) = match mode {
             Mode::Menu {
                 loading: Some(lifetime),
                 update: Some(update),
                 ..
-            } => (*lifetime, update.revision, Arc::clone(&update.chart), false),
+            } => (*lifetime, update.revision, Arc::clone(&update.chart)),
             Mode::Decision | Mode::Menu { loading: None, .. } if self.decision.is_some() => {
                 let Some((lifetime, revision, chart)) = self.shared.loading_slot().held_peek()
                 else {
                     return;
                 };
-                (lifetime, revision, chart, true)
+                (lifetime, revision, chart)
             }
             _ => return,
         };
@@ -13274,8 +13290,7 @@ impl Run {
         let on = match self.text_candidate(screen, lifetime) {
             None => return,
             Some(LoadingTarget::Staged(token)) => Some(token),
-            Some(LoadingTarget::Installed) if !decision => None,
-            Some(LoadingTarget::Installed) => return,
+            Some(LoadingTarget::Installed) => None,
         };
         if let Some(screen) = self.screen.as_deref_mut() {
             screen.loading_text(lifetime, revision, &chart, on);
@@ -24734,7 +24749,7 @@ pub(crate) mod tests {
                 texts.push((lifetime, on.map(|t| t.request)));
             }
         }
-        fn text_settled(&self) -> bool {
+        fn text_settled(&self, _lifetime: u64, _on: Option<render::PreparedToken>) -> bool {
             !self.shared.text_unsettled.load(Ordering::Acquire)
         }
         fn filled(&self) -> u32 {
@@ -28583,8 +28598,8 @@ pub(crate) mod tests {
         ) {
             self.menu.loading_text(lifetime, revision, chart, on);
         }
-        fn text_settled(&self) -> bool {
-            self.menu.text_settled()
+        fn text_settled(&self, lifetime: u64, on: Option<render::PreparedToken>) -> bool {
+            self.menu.text_settled(lifetime, on)
         }
         fn drop_loading_text(&mut self) {
             self.menu.drop_loading_text();
@@ -28817,6 +28832,8 @@ pub(crate) mod tests {
         /// The imported fixture's title, artist, genre and full title
         /// squares ([`crate::render_json::text_at`]).
         glyphs: Option<[[u8; 3]; 4]>,
+        /// The pending presentation's frames drawn before this one.
+        pending: u32,
     }
 
     type Shots = Arc<std::sync::Mutex<Vec<Shot>>>;
@@ -28843,6 +28860,11 @@ pub(crate) mod tests {
         /// preparation fails waiting for the GPU.
         #[cfg(feature = "dev-tools")]
         text_fault: Arc<AtomicBool>,
+        /// The pending presentation's frames drawn.
+        pending: Arc<AtomicU32>,
+        /// Each loading text a boundary settled: its lifetime and whether
+        /// it installed.
+        settled: Arc<std::sync::Mutex<Vec<(u64, bool)>>>,
     }
 
     impl Recorder {
@@ -28902,6 +28924,7 @@ pub(crate) mod tests {
                 staged,
                 red,
                 glyphs,
+                pending: self.pending.load(Ordering::SeqCst),
             }
         }
     }
@@ -28937,7 +28960,14 @@ pub(crate) mod tests {
                     pages: None,
                 };
             }
-            self.menu.upload_boundary(past, slice)
+            let up = self.menu.upload_boundary(past, slice);
+            if let Some(done) = &up.text {
+                self.settled
+                    .lock()
+                    .unwrap()
+                    .push((done.lifetime, done.result.is_ok()));
+            }
+            up
         }
         fn creating(&self) -> bool {
             self.menu.creating()
@@ -29053,8 +29083,8 @@ pub(crate) mod tests {
         ) {
             self.menu.loading_text(lifetime, revision, chart, on);
         }
-        fn text_settled(&self) -> bool {
-            self.menu.text_settled()
+        fn text_settled(&self, lifetime: u64, on: Option<render::PreparedToken>) -> bool {
+            self.menu.text_settled(lifetime, on)
         }
         fn drop_loading_text(&mut self) {
             self.menu.drop_loading_text();
@@ -29093,6 +29123,17 @@ pub(crate) mod tests {
             self.shots.lock().unwrap().push(shot);
             Ok(drawn)
         }
+        fn pending_loading(
+            &mut self,
+            page: &crate::menu_screen::MenuPage,
+            changed: bool,
+        ) -> Result<FrameTiming, RenderError> {
+            let t = self.menu.pending_loading(page, changed)?;
+            if t.presented() {
+                self.pending.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(t)
+        }
         fn resize(&mut self, width: u32, height: u32) {
             self.menu.resize(width, height);
         }
@@ -29117,6 +29158,11 @@ pub(crate) mod tests {
         /// preparation's wait for the GPU.
         #[cfg(feature = "dev-tools")]
         text_fault: Arc<AtomicBool>,
+        /// The pending presentation's frames drawn.
+        pending: Arc<AtomicU32>,
+        /// Each loading text a boundary settled: its lifetime and whether
+        /// it installed.
+        settled: Arc<std::sync::Mutex<Vec<(u64, bool)>>>,
     }
 
     impl Recording {
@@ -29134,6 +29180,9 @@ pub(crate) mod tests {
             let text_fault = Arc::new(AtomicBool::new(false));
             #[cfg(feature = "dev-tools")]
             let t = Arc::clone(&text_fault);
+            let pending = Arc::new(AtomicU32::new(0));
+            let settled: Arc<std::sync::Mutex<Vec<(u64, bool)>>> = Arc::default();
+            let (p, d) = (Arc::clone(&pending), Arc::clone(&settled));
             let (s, b, r, f, m) = (
                 Arc::clone(&shots),
                 Arc::clone(&builds),
@@ -29162,6 +29211,8 @@ pub(crate) mod tests {
                     hold_up: Arc::clone(&h),
                     #[cfg(feature = "dev-tools")]
                     text_fault: Arc::clone(&t),
+                    pending: Arc::clone(&p),
+                    settled: Arc::clone(&d),
                 }) as Box<dyn Screen>)
             });
             let recording = Self {
@@ -29173,6 +29224,8 @@ pub(crate) mod tests {
                 made,
                 #[cfg(feature = "dev-tools")]
                 text_fault,
+                pending,
+                settled,
             };
             (spawn_empty(make), recording)
         }
@@ -29532,6 +29585,42 @@ pub(crate) mod tests {
                 "{lifetime}: {first:?}"
             );
         }
+    }
+
+    /// #650: while the decision screen draws, the installed play skin's
+    /// text is prepared for the held lifetime, so the render thread's reveal
+    /// at the decision's deadline draws the skin with its title and artist
+    /// from the lifetime's first loading frame, no pending presentation
+    /// before it: the loading screen does not change once shown.
+    // Revert: the decision's passes ask no text for the installed skin ->
+    // the pending presentation draws first, the skin after its text.
+    #[test]
+    fn the_decisions_reveal_draws_the_installed_skin_with_its_text_at_once() {
+        let (link, rec, _text, _dir) = bridge_recording();
+        link.show_decision(one_line("decision"), None);
+        link.begin_loading_held(&chosen_by("U", Some("y")), None, None);
+        let lifetime = link.loading_lifetime();
+        link.loading()
+            .report(LoadInput::Stage(Stage::Chart), Some(one_line("U")));
+        assert!(
+            wait_until(|| rec.settled.lock().unwrap().contains(&(lifetime, true))),
+            "the held lifetime's text never installed under the decision: {:?}",
+            rec.settled.lock().unwrap()
+        );
+        let pending = rec.pending.load(Ordering::SeqCst);
+        let at = link.clock.now();
+        link.arm_reveal(at, at);
+        rec.until(0, |s| s.lifetime == lifetime);
+        link.end_loading().unwrap();
+        link.exit();
+
+        let shots = rec.shots();
+        let first = shots.iter().find(|s| s.lifetime == lifetime).unwrap();
+        assert!(
+            first.red.is_some_and(|r| r.title && r.artist),
+            "the first skin frame: {first:?}"
+        );
+        assert_eq!(first.pending, pending, "a pending frame before the skin");
     }
 
     /// V14b: text installed for chart A, then B asked (its artist slot
