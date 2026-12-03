@@ -28,7 +28,10 @@
 //!   only on a fresh press after the reopening; repeats, ticks and axis
 //!   movements act on nothing. A START or SELECT pressed while closed
 //!   still counts as held. Holds taken before the close keep their
-//!   context, so a close reversed at once changes nothing.
+//!   context, so a close reversed at once changes nothing. Between
+//!   attempts ([`Acceptance::Panels`]) START and SELECT are the option
+//!   panels': they and a press while either is held act as while closed,
+//!   and the rest as while open.
 //!
 //! Tempos come from the caller ([`TempoMap`]); the reducer applies the
 //! practice speed once. It allocates nothing: its state is fixed-size.
@@ -253,6 +256,13 @@ pub enum Acceptance {
     /// Presses act on nothing, and their holds stay suppressed until a
     /// fresh press after the reopening.
     Closed,
+    /// Between attempts (a result, selection, the practice page): START
+    /// and SELECT are the select screen's option panels' (design.md
+    /// "Controller Play Loop", selection), so they activate nothing (no
+    /// double press, no target switch) and a press while either is held
+    /// acts on nothing, as while closed; F1 and F2 with neither held act
+    /// as when open.
+    Panels,
 }
 
 /// An observation: an event at a receive time, with its packet sequence.
@@ -474,6 +484,9 @@ pub struct Adjustment {
     scratch: crate::turntable::ScratchInput,
     /// Whether presses act ([`Event::Acceptance`]).
     accepting: bool,
+    /// Whether START and SELECT are the option panels'
+    /// ([`Acceptance::Panels`]).
+    panels: bool,
     /// Whether the observations taken now were stamped with the current
     /// ingress word ([`Event::Ingress`]).
     ingress: bool,
@@ -517,6 +530,7 @@ impl Adjustment {
             opened: None,
             scratch: crate::turntable::ScratchInput::NONE,
             accepting: true,
+            panels: false,
             ingress: true,
             accepted: 0,
         };
@@ -528,6 +542,14 @@ impl Adjustment {
         };
         a.display_offset_us = clamp_offset(display_offset_us);
         a
+    }
+
+    /// The reducer under [`Acceptance::Panels`] before anything is
+    /// observed: a driver's start, before any attempt.
+    #[must_use]
+    pub(crate) const fn between_attempts(mut self) -> Self {
+        self.panels = true;
+        self
     }
 
     /// The entry of a new attempt (a first play, a retry, the next chart
@@ -627,7 +649,10 @@ impl Adjustment {
         self.solve_for(references, speed)
     }
 
-    /// The practice `speed`, and in Floating one solve from `references`.
+    /// The practice `speed`, and in Floating one solve from `references`;
+    /// in Classic, the saved multiplier, whatever `H` the reducer held (an
+    /// earlier Floating chart's solve, or none, when the select screen's
+    /// panel switched the mode since).
     fn solve_for(
         &mut self,
         references: Option<References>,
@@ -635,6 +660,9 @@ impl Adjustment {
     ) -> Result<(), AttachError> {
         self.speed = Some(speed);
         if self.options.hispeed().mode != SpeedMode::Floating {
+            self.hispeed = Some(Ratio::from_hundredths(
+                self.options.hispeed().classic_hispeed_x100,
+            ));
             return Ok(());
         }
         let Some(references) = references else {
@@ -745,10 +773,18 @@ impl Adjustment {
 
     /// Replaces the settings from outside the controls (the select
     /// screen's option panels, between attempts, design.md "Input", option
-    /// panels): `H` and the rest stay, and the next attachment prepares
-    /// from them. Allocates nothing.
-    pub const fn set_options(&mut self, options: PlayOptions) {
+    /// panels): the next attachment prepares from them. In Classic `H` is
+    /// the saved multiplier from here on, which needs no tempo, so a step
+    /// before the next attachment moves it, never an earlier Floating
+    /// chart's solve; Floating's `H` stays until the next solve. Allocates
+    /// nothing.
+    pub fn set_options(&mut self, options: PlayOptions) {
         self.options = options;
+        if options.hispeed().mode == SpeedMode::Classic {
+            self.hispeed = Some(Ratio::from_hundredths(
+                options.hispeed().classic_hispeed_x100,
+            ));
+        }
     }
 
     /// The scratch directions the next snapshot publishes.
@@ -866,11 +902,13 @@ impl Adjustment {
                 if matches!(head, Head::Clock { .. }) {
                     self.opened = Some(self.snapshot());
                     self.accepting = true;
+                    self.panels = false;
                 }
             }
             Event::Acceptance(a) => {
                 self.close(tempo);
-                self.accepting = a == Acceptance::Open;
+                self.accepting = a != Acceptance::Closed;
+                self.panels = a == Acceptance::Panels;
             }
             Event::Ingress(open) => {
                 self.close(tempo);
@@ -890,6 +928,12 @@ impl Adjustment {
                 self.lost = !verified;
             }
         }
+    }
+
+    /// Whether START or SELECT is held under the option panels
+    /// ([`Acceptance::Panels`]): what the controls do then is the panel's.
+    fn panel_held(&self) -> bool {
+        self.panels && self.mods() != Mods::Neither
     }
 
     fn mods(&self) -> Mods {
@@ -934,6 +978,10 @@ impl Adjustment {
             return;
         };
         let context = self.context;
+        let closed = !self.accepting
+            || !self.ingress
+            || self.panel_held()
+            || (self.panels && matches!(role, Role::Start | Role::Select));
         let Some(hold) = self.holds.get_mut(usize::from(control.0)) else {
             return;
         };
@@ -941,7 +989,6 @@ impl Adjustment {
             // A press without a release, or one the loss left unverified.
             return;
         }
-        let closed = !self.accepting || !self.ingress;
         *hold = if closed {
             // Discarded: no action until released and pressed afresh.
             Hold::Held {
@@ -1113,7 +1160,7 @@ impl Adjustment {
     }
 
     fn repeat(&mut self, control: ControlId, time: TimeUs) {
-        if self.lost || !self.accepting || !self.ingress {
+        if self.lost || !self.accepting || !self.ingress || self.panel_held() {
             return;
         }
         if let Some(&Hold::Held {
@@ -1128,7 +1175,7 @@ impl Adjustment {
     }
 
     fn tick(&mut self, time: TimeUs) {
-        if self.lost || !self.accepting || !self.ingress {
+        if self.lost || !self.accepting || !self.ingress || self.panel_held() {
             return;
         }
         let context = self.context;
@@ -1183,7 +1230,7 @@ impl Adjustment {
     }
 
     fn axis(&mut self, control: ControlId, delta: i64, quantum: AxisQuantum, time: TimeUs) {
-        if self.lost || !self.accepting || !self.ingress {
+        if self.lost || !self.accepting || !self.ingress || self.panel_held() {
             return;
         }
         let context = self.context;

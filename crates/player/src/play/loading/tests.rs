@@ -177,6 +177,9 @@ fn accepting(rig: &PlayerRig<'_>) -> bool {
 #[test]
 fn a_press_in_the_closed_gap_is_discarded_and_rearms_through_the_input_thread() {
     on_input_rig(|rig, keys| {
+        // The loading state's acceptance is open, as an attempt's entry
+        // leaves it: the driver starts under the select screen's panels.
+        rig.reopen_acceptance().unwrap();
         let base = fenced(rig);
         keys.both();
         assert_eq!(fenced(rig), base + 1, "open: accepted");

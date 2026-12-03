@@ -348,6 +348,15 @@ fn selected(rig: &PlayerRig<'_>) -> Option<CoverKind> {
 /// both sides, a display offset key steps and START with SELECT act.
 #[track_caller]
 fn tuning_works(rig: &mut PlayerRig<'_>, side: &Side<'_>) {
+    settings_key_steps(rig, side);
+    let base = fenced(rig);
+    side.keys.both();
+    assert_eq!(fenced(rig), base + 1);
+}
+
+/// Acceptance open on both sides, and a display offset key steps.
+#[track_caller]
+fn settings_key_steps(rig: &mut PlayerRig<'_>, side: &Side<'_>) {
     assert_eq!(rig.controls.tuning().acceptance(), Acceptance::Open);
     assert!(accepting(rig));
     let before = rig.controls.tuning().get().display_offset_us;
@@ -356,9 +365,6 @@ fn tuning_works(rig: &mut PlayerRig<'_>, side: &Side<'_>) {
         rig.controls.tuning().get().display_offset_us,
         before + 1_000
     );
-    let base = fenced(rig);
-    side.keys.both();
-    assert_eq!(fenced(rig), base + 1);
 }
 
 /// E1 (M13): a fixed play skin and no result skin, so the preparation
@@ -670,7 +676,9 @@ fn a_press_in_the_closed_gap_is_discarded_and_rearms() {
 /// loading: the run is left for the page, the committed installation
 /// stays, its play abandoned on the render thread after the commit (its
 /// movies go), and acceptance is open again on both sides: on the
-/// practice page a settings key steps and START with SELECT act.
+/// practice page a settings key steps, while START with SELECT, the
+/// panels' between attempts (design.md "Play Adjustments", settings),
+/// act on nothing.
 // Revert: the abandonment dropped from `PlayerRig::end_presentation` ->
 // "the committed request abandoned".
 #[test]
@@ -697,7 +705,10 @@ fn a_quit_at_the_last_look_reopens_tuning_on_the_page() {
         );
         let c = bms_model::ChartBuilder::new(120_000).build().unwrap();
         rig.entered_practice(&game::PracticeScreen::new(&c, &rules::tapestry(), 0));
-        tuning_works(rig, side);
+        settings_key_steps(rig, side);
+        let base = fenced(rig);
+        side.keys.both();
+        assert_eq!(fenced(rig), base, "the panels'");
     });
 }
 
