@@ -5593,13 +5593,18 @@ fn a_chart_video_plays_and_a_crash_blacks_its_panel() {
     // of this run's own, so nothing another process waits on is held.
     let gate = fx.base.join("launch.gate");
     fs::write(&gate, b"").unwrap();
+    // Once the first play is captured, the preparation gate holds the
+    // second play's deadline while the first launch is still under way.
+    let hold = fx.base.join("launch.hold");
     let (out, stdout, stderr) = fx.run_during(
         fx.command(&text)
             .env("TAPESTRY_LOOP_PROBE", "1")
-            .env("TAPESTRY_DEV_LAUNCH_GATE", &gate),
+            .env("TAPESTRY_DEV_LAUNCH_GATE", &gate)
+            .env("TAPESTRY_DEV_PREPARATION_GATE", &hold),
         RUN_LIMIT,
         |game| {
             written(&dir, "warm", RUN_LIMIT, game);
+            fs::write(&hold, b"").unwrap();
             fs::remove_file(&gate).unwrap();
             // The video plays up to the crash: each capture to it shows the
             // frame taken, advancing.

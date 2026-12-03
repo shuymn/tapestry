@@ -284,7 +284,12 @@ impl FaultRun {
 
 /// Runs `text` (a [`fault_text`]) for `fx` with `env`, its first play's
 /// launch behind the game's launch gate, a file of the run's own, until the
-/// `warm` capture is written; then `during`, given the game.
+/// `warm` capture is written; then `during`, given the game. From then on
+/// the game's preparation gate holds a screen's preparation deadline for a
+/// launch under way (unless `env` names a gate of its own): a worker
+/// launched for a later play, the first one still launching or one
+/// launched again after a fault, shows its videos however long a loaded
+/// machine makes its launch.
 fn run_fault(
     fx: &Fixture,
     text: &str,
@@ -295,17 +300,20 @@ fn run_fault(
     let gate = fx.base.join("launch.gate");
     fs::write(&gate, b"").unwrap();
     let ack = fx.base.join("fault.ack");
+    let hold = fx.base.join("launch.hold");
     let mut command = fx.command(text);
     command
         .env("TAPESTRY_LOOP_PROBE", "1")
         .env("TAPESTRY_DEV_LAUNCH_GATE", &gate)
-        .env("TAPESTRY_DEV_FAULT_ACK", &ack);
+        .env("TAPESTRY_DEV_FAULT_ACK", &ack)
+        .env("TAPESTRY_DEV_PREPARATION_GATE", &hold);
     for (k, v) in env {
         command.env(k, v);
     }
     let mut acked = None;
     let (out, stdout, stderr) = fx.run_during(&mut command, RUN_LIMIT, |game| {
         written(&dir, "warm", RUN_LIMIT, game);
+        fs::write(&hold, b"").unwrap();
         fs::remove_file(&gate).unwrap();
         let mut ctl = Ctl {
             game,
