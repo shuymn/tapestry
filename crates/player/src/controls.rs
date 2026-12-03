@@ -19,7 +19,7 @@
 //! together there, is kept apart with the time it was observed, which the
 //! decision screen reads as a cancel ([`Controls::take_quit_since`]).
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
@@ -219,6 +219,11 @@ pub struct Controls {
     /// [`command`](Self::command)'s: a change of meaning drops them.
     /// Written under [`senders`](Self::senders).
     pad_pending: AtomicU8,
+    /// The generation the current meaning was entered in: a renewal of
+    /// the same meaning (the decision screen's leave time a takeover
+    /// moves) keeps it, so a decision post of any generation since is the
+    /// same screen's. Written under [`senders`](Self::senders).
+    pad_entered: AtomicU64,
 }
 
 impl Controls {
@@ -271,6 +276,7 @@ impl Controls {
             images: std::sync::Mutex::new(None),
             pad: input::PadScene::new(),
             pad_pending: AtomicU8::new(0),
+            pad_entered: AtomicU64::new(0),
         }
     }
 
@@ -320,6 +326,7 @@ impl Controls {
     /// [`enter_pad_at`](Self::enter_pad_at) under the senders' lock.
     fn enter_pad_from(&self, meaning: input::PadMeaning, at: TimeUs) {
         if self.pad.enter_at(meaning, at) {
+            self.pad_entered.store(self.pad.read().0, Ordering::Release);
             self.drop_pad_pending();
         }
     }
@@ -502,7 +509,14 @@ impl Controls {
         let mut now = self.clock.now().0;
         if let Some(post) = pad {
             let (generation, meaning) = self.pad.read();
-            if generation != post.generation {
+            // A decision post decided before its screen's boundary moved
+            // is still the screen's, judged against the leave time in
+            // force when the screen takes it (`take_quit_since`); any
+            // other generation's is another state's.
+            let renewed = meaning == input::PadMeaning::Decision
+                && post.generation >= self.pad_entered.load(Ordering::Acquire)
+                && post.generation < generation;
+            if generation != post.generation && !renewed {
                 return false;
             }
             now = now.min(post.at.0);
@@ -1652,6 +1666,69 @@ mod tests {
         // The quit key's own press is its first.
         c.command(Command::Quit);
         assert!(c.take_quit_since(from).is_some());
+    }
+
+    /// A chord post the input thread decided before a takeover renewed the
+    /// decision boundary, published after it, is still the screen's and is
+    /// judged against the leave time in force: both presses at or after
+    /// 1,500 ms cancel, an earlier first press does not; a post of the
+    /// screen before (another meaning entered since) is dropped.
+    #[test]
+    fn a_chord_posted_across_a_renewal_is_judged_by_the_new_leave_time() {
+        let skin = game::DecisionShown::Skin {
+            slot: 0,
+            generation: 1,
+            scene: TimeUs(2_500_000),
+            fadeout: TimeUs(500_000),
+            input: TimeUs(500_000),
+        };
+        let renewed = |first: i64| {
+            let c = Controls::new(QpcClock::start());
+            c.quit_leaves();
+            c.close_epoch();
+            // The choice 1,700 ms ago, so every time below has been
+            // observed.
+            let origin = TimeUs(c.now().0 - 1_700_000);
+            let ms = |v: i64| TimeUs(origin.0 + v * 1_000);
+            let mut d = game::Decision::begin(origin, game::DecisionLifetime(1), Some(skin), true);
+            c.enter_pad_at(input::PadMeaning::Decision, d.leave_time());
+            // Taken on the input thread before the takeover is applied.
+            let post = input::PadPost {
+                command: input::PadCommand::Quit,
+                generation: c.pad_scene().read().0,
+                at: ms(1_600),
+                first: ms(first),
+            };
+            assert!(d.apply_takeover(
+                game::DecisionTakeover {
+                    lifetime: game::DecisionLifetime(1),
+                    at: ms(1_000),
+                    why: String::new(),
+                },
+                ms(1_575),
+            ));
+            assert_eq!(d.leave_time(), ms(1_500));
+            c.decision_taken_over(&d);
+            assert_ne!(c.pad_scene().read().0, post.generation, "renewed");
+            (c, d, post)
+        };
+        for (first, cancels) in [(1_550, true), (1_500, true), (1_499, false)] {
+            let (c, d, post) = renewed(first);
+            c.pad_command(post);
+            let at = c.take_quit_since(d.leave_time());
+            assert_eq!(at, cancels.then_some(post.at), "first at {first} ms");
+        }
+        // A post of the decision screen before: another meaning entered
+        // since, then a decision screen again.
+        let (c, d, post) = renewed(1_550);
+        c.enter_pad(input::PadMeaning::None);
+        c.enter_pad_at(input::PadMeaning::Decision, d.leave_time());
+        c.pad_command(post);
+        assert_eq!(
+            c.take_quit_since(TimeUs(i64::MIN + 1)),
+            None,
+            "another screen's post"
+        );
     }
 
     /// A takeover that moves the decision screen's leave time moves START

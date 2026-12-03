@@ -427,6 +427,9 @@ enum Applied {
     Before,
     /// Between them: the tap renews its boundary with one press held.
     Between,
+    /// Between the tap taking its post of both and the post's delivery:
+    /// the post is the generation's before.
+    InFlight,
     /// Only after the tap posted both: the screen's own check of the
     /// earlier press.
     After,
@@ -441,7 +444,9 @@ enum Applied {
 /// SELECT at 1,600 ms is no cancel, and both pressed afresh at 1,700 ms
 /// are one. With the skin's 500 ms and the takeover applied between the
 /// presses: START at 1,550 ms, before it, and SELECT at 1,600 ms, after
-/// it, are a cancel, START kept across the boundary's move.
+/// it, are a cancel, START kept across the boundary's move; and so are
+/// both when the tap took their post before the takeover was applied and
+/// delivers it after.
 #[test]
 fn after_a_takeover_both_presses_count_from_its_leave_time() {
     use input::pad::{PadHold, SELECT, START};
@@ -449,6 +454,7 @@ fn after_a_takeover_both_presses_count_from_its_leave_time() {
         (500, Applied::After),
         (2_000, Applied::Before),
         (500, Applied::Between),
+        (500, Applied::InFlight),
     ] {
         let dir = timed(2_500, input_ms, 500);
         flow(&dir, |rig, f| {
@@ -495,6 +501,20 @@ fn after_a_takeover_both_presses_count_from_its_leave_time() {
                     look_presses(rig, &mut d),
                     Some(game::DecisionCommand::Cancel),
                     "a press on each side of the boundary's move"
+                );
+                return;
+            }
+            if applied == Applied::InFlight {
+                until_clock(rig, at(1_600 * MS));
+                hold.press(START, at(1_550 * MS), true);
+                hold.press(SELECT, at(1_600 * MS), true);
+                let post = hold.take(at(1_600 * MS)).expect("the tap's post");
+                apply(rig, &mut d);
+                rig.controls.pad_command(post);
+                assert_eq!(
+                    look_presses(rig, &mut d),
+                    Some(game::DecisionCommand::Cancel),
+                    "a post taken before the boundary's move"
                 );
                 return;
             }
