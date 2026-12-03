@@ -337,8 +337,8 @@ fn read_commands() -> Receiver<(u32, Command)> {
 
 /// Parks the command reader for good once it has read the commands
 /// `--dev-serve deaf` lets it read, while the control loop beats; or, once
-/// it has read those `--dev-serve hangup` lets it read, hangs up
-/// (dev-tools).
+/// it has read those `--dev-serve hangup` or `bad-reply` lets it read,
+/// hangs up or sends a reply that does not decode (dev-tools).
 #[cfg(feature = "dev-tools")]
 fn stop_hearing(read: u32) {
     if dev::deaf(read) {
@@ -346,21 +346,42 @@ fn stop_hearing(read: u32) {
             std::thread::park();
         }
     }
-    if let Some((ms, bad)) = dev::hangup(read) {
-        hang_up(ms, bad);
+    if let Some(hangup) = dev::hangup(read) {
+        hang_up(hangup);
+    }
+    if dev::bad_reply(read) {
+        reply_bad();
     }
 }
 
-/// Closes the reply pipe, holding the replies' lock so nothing is written
-/// after, then exits with an ordinary crash's code `ms` milliseconds later:
-/// a worker whose pipe has ended while its process still runs. With `bad`,
-/// a reply of no tag the protocol has goes first (dev-tools).
+/// Sends a reply of no tag the protocol has, then log lines until one
+/// cannot be written, whose failure ends the worker ([`Out::send`]): a
+/// worker that ends as soon as the game stops reading (dev-tools).
 #[cfg(feature = "dev-tools")]
-fn hang_up(ms: u64, bad: bool) -> ! {
+fn reply_bad() -> ! {
+    if let Some(out) = OUT.get()
+        && let Some(bytes) = control::frame(&[u8::MAX])
+        && let Ok(mut pipe) = out.0.lock()
+    {
+        let _ = pipe.write_all(&bytes).and_then(|()| pipe.flush());
+    }
+    loop {
+        say("tapestry-media: dev: after a bad reply");
+    }
+}
+
+/// Closes the reply pipe, `hangup.wait` milliseconds after it is asked
+/// to, holding the replies' lock so nothing is written after, then exits
+/// with an ordinary crash's code `hangup.ms` milliseconds later: a worker
+/// whose pipe has ended while its process still runs. With `hangup.bad`, a
+/// reply of no tag the protocol has goes first (dev-tools).
+#[cfg(feature = "dev-tools")]
+fn hang_up(hangup: dev::Hangup) -> ! {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE};
+    std::thread::sleep(Duration::from_millis(hangup.wait));
     let mut held = OUT.get().map(|out| out.0.lock());
-    if bad
+    if hangup.bad
         && let Some(Ok(out)) = held.as_mut()
         && let Some(bytes) = control::frame(&[u8::MAX])
     {
@@ -372,7 +393,7 @@ fn hang_up(ms: u64, bad: bool) -> ! {
         // SAFETY: as above; closed once.
         let _ = unsafe { CloseHandle(pipe) };
     }
-    std::thread::sleep(Duration::from_millis(ms));
+    std::thread::sleep(Duration::from_millis(hangup.ms));
     std::process::exit(1);
 }
 

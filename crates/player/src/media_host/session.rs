@@ -1244,11 +1244,6 @@ impl Supervisor {
             self.fail_worker(why);
             return;
         }
-        // A pipe that ended waits for the process's end: nothing is judged
-        // or sent meanwhile.
-        if self.pipe_end.is_some() {
-            return;
-        }
         // One order for answers and their deadlines: the deadlines are
         // judged at `now`, after every reply that arrived before `now` is
         // taken, each judged late or in time by its own arrival. A reply
@@ -1261,7 +1256,17 @@ impl Supervisor {
         };
         let settled = !worker.in_hand();
         self.take_replies();
-        if self.worker.is_none() || self.pipe_end.is_some() {
+        if self.worker.is_none() {
+            return;
+        }
+        // A pipe that ended waits for the process's end: nothing is sent
+        // meanwhile, but the deadlines already running are judged at their
+        // times, and a worker marked is ended once nothing of it is live.
+        if self.pipe_end.is_some() {
+            self.judge(generation, now, settled, false);
+            if self.marked && !self.players.iter().any(Player::live) {
+                self.fail_worker(Loss::Answer);
+            }
             return;
         }
         self.start_queued();
@@ -1278,7 +1283,7 @@ impl Supervisor {
         if let Some(turn) = &mut self.turn {
             turn(Held::Peered);
         }
-        self.judge(generation, now, settled);
+        self.judge(generation, now, settled, true);
         #[cfg(test)]
         if let Some(turn) = &mut self.turn {
             turn(Held::Judged);
@@ -1396,28 +1401,40 @@ impl Supervisor {
     /// Why the whole worker fails, if it does (L1, L4, its end).
     fn worker_failure(&mut self) -> Option<Loss> {
         let worker = self.worker.as_ref()?;
-        // A failure of the replies came before any end it led to.
+        // A failure of the replies came before any end it led to: it is
+        // read again once an end is seen, as it is set before the reader
+        // lets go of the pipe.
         if worker.replies_failed() {
             return Some(Loss::Transport);
         }
         if worker.end().is_some() {
-            return Some(Loss::Ended);
+            return Some(Self::ended(worker));
         }
+        let mut pipe = self.pipe_end.is_some();
         match worker.transport() {
-            Some(t) if t.ended() => return self.pipe_ended(),
+            Some(t) if t.ended() => pipe = true,
             Some(t) if t.stuck_for().is_some_and(|d| d > self.deadlines.transport) => {
                 return Some(Loss::Transport);
             }
             Some(_) => {}
             None => return Some(Loss::Transport),
         }
-        if self.pipe_end.is_some() {
-            return self.pipe_ended();
+        let beat_late = worker.since_beat() > self.deadlines.heartbeat;
+        if pipe && let Some(why) = self.pipe_ended() {
+            return Some(why);
         }
-        if worker.since_beat() > self.deadlines.heartbeat {
-            return Some(Loss::Heartbeat);
+        // The heartbeat's deadline runs through a pipe's grace.
+        beat_late.then_some(Loss::Heartbeat)
+    }
+
+    /// The loss of a worker whose end was seen: its transport's when its
+    /// replies failed first.
+    fn ended(worker: &Worker) -> Loss {
+        if worker.replies_failed() {
+            Loss::Transport
+        } else {
+            Loss::Ended
         }
-        None
     }
 
     /// The worker's pipe has ended, its replies or its commands' writer:
@@ -1427,8 +1444,8 @@ impl Supervisor {
     /// its pipe's with them, close before its own handle says it ended, so
     /// a worker that ends is seen with its pipe ended first.
     fn pipe_ended(&mut self) -> Option<Loss> {
-        if self.worker.as_ref().is_some_and(Worker::exited) {
-            return Some(Loss::Ended);
+        if let Some(worker) = self.worker.as_ref().filter(|w| w.exited()) {
+            return Some(Self::ended(worker));
         }
         let seen = *self.pipe_end.get_or_insert_with(Instant::now);
         (seen.elapsed() >= PIPE_END_GRACE).then_some(Loss::Transport)
@@ -2055,8 +2072,8 @@ impl Supervisor {
 
     /// Judges every player's deadlines at `now` (L2; only when `settled`,
     /// every reply that arrived before `now` taken) and progress (L3),
-    /// closing the ones of other screens and the lost.
-    fn judge(&mut self, generation: u64, now: Instant, settled: bool) {
+    /// closing the ones of other screens and the lost when `send`.
+    fn judge(&mut self, generation: u64, now: Instant, settled: bool, send: bool) {
         let mut lost = Vec::new();
         let mut close = Vec::new();
         for i in 0..self.players.len() {
@@ -2103,6 +2120,9 @@ impl Supervisor {
             if !matches!(p.stage, Stage::Closing(_)) {
                 close.push(i);
             }
+        }
+        if !send {
+            return;
         }
         close.sort_unstable();
         close.dedup();
@@ -2766,7 +2786,7 @@ mod tests {
             let now = Instant::now();
             // The session saw the seek written `since` before now.
             s.players[0].written = Some(now.checked_sub(since).unwrap());
-            s.judge(1, now, true);
+            s.judge(1, now, true, true);
             assert_eq!(movie.loss(), lost, "{since:?}");
             assert_eq!(s.marked, lost.is_some());
         }
@@ -2852,7 +2872,7 @@ mod tests {
                 s.take(Instant::now(), &sought(1, 2, Some(40_000))).unwrap();
                 assert_eq!(s.players[0].stage, Stage::Live);
             }
-            s.judge(1, now, true);
+            s.judge(1, now, true, true);
             assert_eq!(movie.loss(), Some(Loss::Progress), "answered: {answered}");
         }
     }

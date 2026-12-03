@@ -709,17 +709,14 @@ pub fn launch(installation: &Path, data: &Path, setup: &Setup) -> Result<Worker,
                 let end = read_replies(
                     replies,
                     &tx,
+                    &failed,
                     &in_hand,
                     &beats,
                     #[cfg(test)]
                     (&log, &closes),
                 );
-                // A failure of the replies is marked before their end is
-                // published, and both before its line is logged: a log that
-                // stalls never delays them.
-                if end.is_some() {
-                    failed.store(true, Ordering::Release);
-                }
+                // The replies' end is published before its line is logged:
+                // a log that stalls never delays it.
                 drop(tx);
                 if let Some(line) = end {
                     log::warn!("media worker: {line}");
@@ -2277,15 +2274,50 @@ fn token(process: HANDLE, sid: &Sid) -> Result<(), Failure> {
 /// does not frame or decode or the game holds [`REPLIES`] unread: log
 /// lines to the game's log, the rest to `tx`, each stamped with its
 /// arrival. One reply past the queue's capacity ends the reading, which
-/// closes the pipe: the worker's next reply fails and ends it. The game's thread never waits on the queue, and takes each reply
-/// without allocating. `in_hand` is set from before a reply's stamp until
-/// it is queued, so the session can tell that every reply stamped before
-/// an instant is queued ([`super::Worker::in_hand`]). Returns, for a
-/// failure of the replies rather than the pipe's end, the line it logs, which the caller logs once the sender is
-/// dropped. A test's worker also keeps its log lines and counts the close
-/// answers queued ([`super::Worker::closes`]).
+/// closes the pipe: the worker's next reply fails and ends it. The game's
+/// thread never waits on the queue, and takes each reply without
+/// allocating. `in_hand` is set from before a reply's stamp until it is
+/// queued, so the session can tell that every reply stamped before an
+/// instant is queued ([`super::Worker::in_hand`]). A failure of the
+/// replies, rather than the pipe's end, sets `failed` while the pipe is
+/// still open, so a worker that ends because the game stopped reading
+/// ends after it ([`super::Worker::replies_failed`]); its line is returned,
+/// which the caller logs once the sender is dropped. A test's worker also
+/// keeps its log lines and counts the close answers queued
+/// ([`super::Worker::closes`]).
 fn read_replies(
     replies: Owned,
+    tx: &SyncSender<(std::time::Instant, Reply)>,
+    failed: &AtomicBool,
+    in_hand: &AtomicBool,
+    beats: &super::Beats,
+    #[cfg(test)] test: (
+        &std::sync::Arc<Mutex<String>>,
+        &std::sync::atomic::AtomicU64,
+    ),
+) -> Option<String> {
+    // SAFETY: the game's end of the pipe from the worker, owned by the file
+    // from here.
+    let mut pipe = unsafe { std::fs::File::from_raw_handle(replies.release().0) };
+    let end = read_pipe(
+        &mut pipe,
+        tx,
+        in_hand,
+        beats,
+        #[cfg(test)]
+        test,
+    );
+    if end.is_some() {
+        failed.store(true, Ordering::Release);
+    }
+    drop(pipe);
+    end
+}
+
+/// [`read_replies`]'s reading of `pipe`, until its end (`None`) or a
+/// failure of the replies (its line).
+fn read_pipe(
+    pipe: &mut std::fs::File,
     tx: &SyncSender<(std::time::Instant, Reply)>,
     in_hand: &AtomicBool,
     beats: &super::Beats,
@@ -2295,9 +2327,6 @@ fn read_replies(
     ),
 ) -> Option<String> {
     use std::io::Read as _;
-    // SAFETY: the game's end of the pipe from the worker, owned by the file
-    // from here.
-    let mut pipe = unsafe { std::fs::File::from_raw_handle(replies.release().0) };
     let mut lines = 0;
     loop {
         let mut prefix = [0; 2];

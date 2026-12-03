@@ -38,10 +38,14 @@
 //! - `--dev-serve <option>…`: serves the control pipe changed by each
 //!   option: `protocol=<n>` names protocol version `n` in the hello;
 //!   `deaf[=<n>]` reads no command after the hello's first `n` (none
-//!   without) while the control loop still beats; `hangup=<n>:<ms>[:bad]`,
-//!   once the hello's first `n` commands are read, closes the reply pipe
+//!   without) while the control loop still beats;
+//!   `hangup=<n>:<ms>[:bad][:wait=<w>]`, once the hello's first `n`
+//!   commands are read (and `w` milliseconds more), closes the reply pipe
 //!   (with `bad`, after a reply that does not decode) and exits with code 1
-//!   `ms` milliseconds later; a `<player>` is its
+//!   `ms` milliseconds later; `bad-reply=<n>`, once the hello's first `n`
+//!   commands are read, sends a reply that does not decode and then log
+//!   lines until one cannot be written, which ends the worker as soon as
+//!   the game stops reading; a `<player>` is its
 //!   number or its video's codec as its probe names it;
 //!   `freeze=<player>:<play|start|decoding|waiting>` freezes that player
 //!   for good before it answers its play, or once it has published a frame
@@ -82,16 +86,33 @@ static DEAF: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
 /// The commands the reader reads before it hangs up, and how long the
 /// worker runs after (`--dev-serve hangup=<n>:<ms>`).
-static HANGUP: std::sync::OnceLock<(u32, u64, bool)> = std::sync::OnceLock::new();
+static HANGUP: std::sync::OnceLock<(u32, Hangup)> = std::sync::OnceLock::new();
 
-/// How long the worker runs after it hangs up, once the command reader has
-/// read `read` commands, and whether it sends a reply that does not decode
-/// first.
-pub fn hangup(read: u32) -> Option<(u64, bool)> {
-    HANGUP
-        .get()
-        .filter(|(n, ..)| read >= *n)
-        .map(|&(_, ms, bad)| (ms, bad))
+/// The commands the reader reads before it sends a reply that does not
+/// decode (`--dev-serve bad-reply=<n>`).
+static BAD_REPLY: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+/// How the worker hangs up (`--dev-serve hangup`).
+#[derive(Clone, Copy)]
+pub struct Hangup {
+    /// How long, in ms, the worker runs after it hangs up.
+    pub ms: u64,
+    /// Whether a reply that does not decode goes first.
+    pub bad: bool,
+    /// How long, in ms, it waits before it hangs up.
+    pub wait: u64,
+}
+
+/// How the worker hangs up, once the command reader has read `read`
+/// commands.
+pub fn hangup(read: u32) -> Option<Hangup> {
+    HANGUP.get().filter(|(n, _)| read >= *n).map(|&(_, h)| h)
+}
+
+/// Whether the worker sends a reply that does not decode, once the command
+/// reader has read `read` commands.
+pub fn bad_reply(read: u32) -> bool {
+    BAD_REPLY.get().is_some_and(|n| read >= *n)
 }
 
 /// The protocol version the hello names instead of the worker's own.
@@ -134,17 +155,31 @@ fn serve_options(options: &[String]) -> Result<(), String> {
                 let _ = DEAF.set(n);
             }
             "hangup" => {
-                let (n, rest) = value
-                    .split_once(':')
-                    .ok_or_else(|| format!("{option}: hangup=<n>:<ms>[:bad]"))?;
-                let (ms, bad) = match rest.split_once(':') {
-                    None => (rest, false),
-                    Some((ms, "bad")) => (ms, true),
-                    Some(_) => return Err(format!("{option}: hangup=<n>:<ms>[:bad]")),
+                let usage = || format!("{option}: hangup=<n>:<ms>[:bad][:wait=<w>]");
+                let mut parts = value.split(':');
+                let (Some(n), Some(ms)) = (parts.next(), parts.next()) else {
+                    return Err(usage());
                 };
+                let mut hangup = Hangup {
+                    ms: ms.parse().map_err(|e| format!("{option}: {e}"))?,
+                    bad: false,
+                    wait: 0,
+                };
+                for part in parts {
+                    match part.split_once('=') {
+                        None if part == "bad" => hangup.bad = true,
+                        Some(("wait", w)) => {
+                            hangup.wait = w.parse().map_err(|e| format!("{option}: {e}"))?;
+                        }
+                        _ => return Err(usage()),
+                    }
+                }
                 let n = n.parse().map_err(|e| format!("{option}: {e}"))?;
-                let ms = ms.parse().map_err(|e| format!("{option}: {e}"))?;
-                let _ = HANGUP.set((n, ms, bad));
+                let _ = HANGUP.set((n, hangup));
+            }
+            "bad-reply" => {
+                let n = value.parse().map_err(|e| format!("{option}: {e}"))?;
+                let _ = BAD_REPLY.set(n);
             }
             "freeze" => {
                 let (player, at) = value
