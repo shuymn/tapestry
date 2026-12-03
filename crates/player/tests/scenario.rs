@@ -5154,6 +5154,48 @@ fn is_due(got: u32, due: u32) -> bool {
     got == due
 }
 
+/// The frame of a 10 fps coded clip started at `start` µs of chart time
+/// that the capture `name` in `dir` shows, `px` its pixels: checked to be
+/// exactly the frame the base's movie hook took on that capture's own frame,
+/// the one stamped at the media time due less the lag its sidecar names,
+/// and never one past the frame due at the capture's chart time. How late
+/// the frame taken is belongs to the decoder's and the render thread's pace
+/// on a loaded machine, which the design lets fall behind (a late frame,
+/// the newest the ring holds: design.md "Rendering and Skins", BGA); which
+/// frame is due on chart time is the movie hook's unit tests'
+/// (`movie_frame/tests/chart.rs`). Fails when the hook took no frame of the
+/// clip on that frame or the capture is before the start.
+fn taken_frame(dir: &Path, name: &str, px: &[[u8; 3]], start: i64) -> u32 {
+    let t = chart_us(dir, name);
+    let side = fs::read_to_string(dir.join(format!("{name}.json"))).unwrap();
+    let Some((_, lag)) = side_chart_lag(&side)[0].filter(|&(seen, _)| seen == t) else {
+        panic!("{name} at {t}: no frame of the clip taken: {side}");
+    };
+    let media = t - start;
+    let due = due_frame(media, 10).unwrap_or_else(|| panic!("{name} at {t}: before {start}"));
+    let held = due_frame(media - lag, 10);
+    assert!(
+        lag >= 0 && held.is_some_and(|h| h <= due),
+        "{name} at {t}: frame {held:?} taken, due {due}"
+    );
+    let got = coded_index(px, 7);
+    assert_eq!(got, held, "{name} at {t}: the frame taken, due {due}");
+    got.unwrap()
+}
+
+/// Checks that `frames`, the frames successive captures of a chart video
+/// showed ([`taken_frame`]), never go back and advance: the video plays.
+fn check_advances(what: &str, frames: &[u32]) {
+    assert!(
+        frames.windows(2).all(|w| w[0] <= w[1]),
+        "{what}: {frames:?} go back"
+    );
+    assert!(
+        frames.first() < frames.last(),
+        "{what}: {frames:?} never advance"
+    );
+}
+
 /// The capture `name`'s chart time, from its JSON beside it.
 fn chart_us(dir: &Path, name: &str) -> i64 {
     side_num(
@@ -5506,12 +5548,13 @@ fn round_seeks_video_to_lead_in_media_time() {
 
 /// A chart's coded base video plays on chart time through the media worker
 /// (design.md "Rendering and Skins", BGA), on the chart's second play: each
-/// capture shows the frame due at its chart time, the green block of the
-/// layer picture over it. The first play's launch waits at the game's
-/// launch gate (dev-tools), shut until that play has begun, so its videos
-/// are lost at its preparation deadline and its panel draws black; the
-/// launch then completes and the session keeps the worker for the second
-/// play.
+/// capture shows the frame the movie hook took on its frame, never one past
+/// the frame due at its chart time ([`taken_frame`]), the frames advancing,
+/// the green block of the layer picture over it. The first play's launch
+/// waits at the game's launch gate (dev-tools), shut until that play has
+/// begun, so its videos are lost at its preparation deadline and its panel
+/// draws black; the launch then completes and the session keeps the worker
+/// for the second play.
 /// The worker is then crashed after a capture read back so (design.md
 /// "Threat Model" T02): the session sees it, from the call that ended it,
 /// within its tick and an allowance, before the render side draws it, and
@@ -5558,15 +5601,18 @@ fn a_chart_video_plays_and_a_crash_blacks_its_panel() {
         |game| {
             written(&dir, "warm", RUN_LIMIT, game);
             fs::remove_file(&gate).unwrap();
-            let name = format!("c{KILL_AFTER}");
-            written(&dir, &name, RUN_LIMIT, game);
-            let px = rgb(&dir.join(format!("{name}.png")));
-            let due = due_frame(chart_us(&dir, &name), 10).unwrap();
-            let got = coded_index(&px, 7);
-            assert!(
-                got.is_some_and(|g| is_due(g, due)),
-                "{name}: {got:?}, due {due:?}"
-            );
+            // The video plays up to the crash: each capture to it shows the
+            // frame taken, advancing.
+            let frames: Vec<u32> = ats
+                .iter()
+                .take_while(|&&at| at <= KILL_AFTER)
+                .map(|at| {
+                    let name = format!("c{at}");
+                    written(&dir, &name, RUN_LIMIT, game);
+                    taken_frame(&dir, &name, &rgb(&dir.join(format!("{name}.png"))), 0)
+                })
+                .collect();
+            check_advances("before the crash", &frames);
             let worker = worker_of(game, std::time::Duration::from_secs(10));
             killed = Some(crash(worker));
         },
@@ -5622,6 +5668,7 @@ fn a_chart_video_plays_and_a_crash_blacks_its_panel() {
         lost_t >= lost_chart_us && all_black(&lost_px),
         "the frame at {lost_t}: black from {lost_chart_us}"
     );
+    let mut frames = Vec::new();
     for at in &ats {
         let name = format!("c{at}");
         let px = rgb(&dir.join(format!("{name}.png")));
@@ -5630,18 +5677,14 @@ fn a_chart_video_plays_and_a_crash_blacks_its_panel() {
             assert!(all_black(&px), "{name} at {t}: black from {lost_chart_us}");
             continue;
         }
-        let due = due_frame(t, 10).unwrap();
-        let got = coded_index(&px, 7);
-        assert!(
-            got.is_some_and(|g| is_due(g, due)),
-            "{name} at {t}: {got:?}, due {due:?}"
-        );
+        frames.push(taken_frame(&dir, &name, &px, 0));
         let [r, g, b] = px[142 * VIDEO_SIZE[0] + 250];
         assert!(
             g > 128 && r < 64 && b < 64,
             "{name}: the layer's green over the video"
         );
     }
+    check_advances("before the loss", &frames);
     assert!(
         ats.iter()
             .any(|at| chart_us(&dir, &format!("c{at}")) >= lost_chart_us),
@@ -5701,8 +5744,11 @@ fn chart_video_frames_follow_chart_time_in_a_scenario() {
     fs::create_dir_all(&dir).unwrap();
     write_wav(&dir.join("key.wav"));
     gen_clip(&dir.join("clip.avi"), "mjpeg avi 320x240 2 40 1");
+    // A last note at 40 s keeps the play going far past the last capture:
+    // a render thread stalled near the clip's end (WARP on a loaded runner
+    // has gone 17 s without a present) still finds a frame for each.
     let text = "#PLAYER 1\n#TITLE timing\n#BPM 120\n#WAV01 key.wav\n#BMP01 clip.avi\n\
-                #00138:01\n#00004:0001\n#00111:01010101\n#01011:01010101\n";
+                #00138:01\n#00004:0001\n#00111:01010101\n#01011:01010101\n#02011:01\n";
     fs::write(dir.join("t.bms"), text).unwrap();
     let chart = bms_parser::load_bms(text.as_bytes(), &dir, &Default::default())
         .unwrap()

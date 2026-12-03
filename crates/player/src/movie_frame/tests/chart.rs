@@ -232,6 +232,25 @@ fn a_missed_render_shows_the_newest_due_frame_at_once() {
     assert_eq!(p.stamp(), Some(FIRST + 2 * P));
 }
 
+/// A ring behind the time due, its decoder slower than the chart, shows
+/// the newest frame it holds, late, frame after frame, never nothing; the
+/// frame due shows as soon as the ring holds it, skipping those between.
+#[test]
+fn a_ring_behind_the_time_due_shows_its_newest_frame_late() {
+    let e = 1_000_000;
+    let mut p = Play::new(&[e], i64::MIN);
+    p.publish(1, FIRST + P, 2);
+    for now in [e + 10 * P, e + 11 * P] {
+        assert!(frame(p.at(now)), "{now}");
+        assert_eq!(p.stamp(), Some(FIRST + P), "the newest held, at {now}");
+    }
+    p.publish(1, FIRST + 2 * P, 3);
+    p.publish(1, FIRST + 12 * P, 4);
+    assert!(frame(p.at(e + 12 * P)));
+    assert_eq!(p.stamp(), Some(FIRST + 12 * P), "the frame due");
+    assert!(holds(&p.planes, 2, 4));
+}
+
 /// The media time runs at the speed: at `k = 10`, 2 s after the start is
 /// 1 s of the clip; at `k = 30`, 3 s; floored.
 #[test]
