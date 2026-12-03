@@ -1550,7 +1550,7 @@ fn worker_replies_past_the_queue_fail_the_worker() {
     let mut worker = launch(&stage, recipe().args_of(&["--dev-flood", "1000000"]));
     worker.send(&Command::Close { player: 0 }).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !worker.overflowed() {
+    while !worker.replies_failed() {
         assert!(
             Instant::now() < deadline,
             "the replies never overflowed; the worker's log:\n{}",

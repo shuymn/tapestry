@@ -690,7 +690,7 @@ pub fn launch(installation: &Path, data: &Path, setup: &Setup) -> Result<Worker,
     #[cfg(test)]
     let log = std::sync::Arc::new(Mutex::new(String::new()));
     let (tx, rx) = mpsc::sync_channel(REPLIES);
-    let overflowed = Arc::new(AtomicBool::new(false));
+    let failed = Arc::new(AtomicBool::new(false));
     let in_hand = Arc::new(AtomicBool::new(false));
     let beats = Arc::new(super::Beats::new());
     #[cfg(test)]
@@ -700,7 +700,7 @@ pub fn launch(installation: &Path, data: &Path, setup: &Setup) -> Result<Worker,
         let log = std::sync::Arc::clone(&log);
         #[cfg(test)]
         let closes = Arc::clone(&closes);
-        let overflowed = Arc::clone(&overflowed);
+        let failed = Arc::clone(&failed);
         let in_hand = Arc::clone(&in_hand);
         let beats = Arc::clone(&beats);
         std::thread::Builder::new()
@@ -709,14 +709,17 @@ pub fn launch(installation: &Path, data: &Path, setup: &Setup) -> Result<Worker,
                 let end = read_replies(
                     replies,
                     &tx,
-                    &overflowed,
                     &in_hand,
                     &beats,
                     #[cfg(test)]
                     (&log, &closes),
                 );
-                // The replies' end is published before its line is logged:
-                // a log that stalls never delays it.
+                // A failure of the replies is marked before their end is
+                // published, and both before its line is logged: a log that
+                // stalls never delays them.
+                if end.is_some() {
+                    failed.store(true, Ordering::Release);
+                }
                 drop(tx);
                 if let Some(line) = end {
                     log::warn!("media worker: {line}");
@@ -755,7 +758,7 @@ pub fn launch(installation: &Path, data: &Path, setup: &Setup) -> Result<Worker,
     Ok(Worker {
         commands: Some(commands),
         replies: rx,
-        overflowed,
+        failed,
         in_hand,
         beats,
         hello,
@@ -2271,21 +2274,19 @@ fn token(process: HANDLE, sid: &Sid) -> Result<(), Failure> {
 }
 
 /// Reads the worker's replies from `replies` until the pipe ends, a reply
-/// does not decode or the game holds [`REPLIES`] unread: log lines to the
-/// game's log, the rest to `tx`, each stamped with its arrival. One reply
-/// past the queue's capacity marks the worker `overflowed` and ends the
-/// reading, which closes the pipe: the worker's next reply fails and ends
-/// it. The game's thread never waits on the queue, and takes each reply
+/// does not frame or decode or the game holds [`REPLIES`] unread: log
+/// lines to the game's log, the rest to `tx`, each stamped with its
+/// arrival. One reply past the queue's capacity ends the reading, which
+/// closes the pipe: the worker's next reply fails and ends it. The game's thread never waits on the queue, and takes each reply
 /// without allocating. `in_hand` is set from before a reply's stamp until
 /// it is queued, so the session can tell that every reply stamped before
-/// an instant is queued ([`super::Worker::in_hand`]). Returns the line the
-/// end of an unexpected end logs, which the caller logs once the sender is
+/// an instant is queued ([`super::Worker::in_hand`]). Returns, for a
+/// failure of the replies rather than the pipe's end, the line it logs, which the caller logs once the sender is
 /// dropped. A test's worker also keeps its log lines and counts the close
 /// answers queued ([`super::Worker::closes`]).
 fn read_replies(
     replies: Owned,
     tx: &SyncSender<(std::time::Instant, Reply)>,
-    overflowed: &AtomicBool,
     in_hand: &AtomicBool,
     beats: &super::Beats,
     #[cfg(test)] (log, closes): (
@@ -2344,7 +2345,6 @@ fn read_replies(
                 match sent {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => {
-                        overflowed.store(true, Ordering::Release);
                         return Some(format!(
                             "more than {REPLIES} replies unread; its replies end"
                         ));

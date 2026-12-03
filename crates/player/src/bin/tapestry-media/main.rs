@@ -346,19 +346,26 @@ fn stop_hearing(read: u32) {
             std::thread::park();
         }
     }
-    if let Some(ms) = dev::hangup(read) {
-        hang_up(ms);
+    if let Some((ms, bad)) = dev::hangup(read) {
+        hang_up(ms, bad);
     }
 }
 
 /// Closes the reply pipe, holding the replies' lock so nothing is written
 /// after, then exits with an ordinary crash's code `ms` milliseconds later:
-/// a worker whose pipe has ended while its process still runs (dev-tools).
+/// a worker whose pipe has ended while its process still runs. With `bad`,
+/// a reply of no tag the protocol has goes first (dev-tools).
 #[cfg(feature = "dev-tools")]
-fn hang_up(ms: u64) -> ! {
+fn hang_up(ms: u64, bad: bool) -> ! {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE};
-    let _held = OUT.get().map(|out| out.0.lock());
+    let mut held = OUT.get().map(|out| out.0.lock());
+    if bad
+        && let Some(Ok(out)) = held.as_mut()
+        && let Some(bytes) = control::frame(&[u8::MAX])
+    {
+        let _ = out.write_all(&bytes).and_then(|()| out.flush());
+    }
     // SAFETY: the process's standard output, the reply pipe's writing end,
     // which nothing writes while the lock is held, until the exit.
     if let Ok(pipe) = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) } {

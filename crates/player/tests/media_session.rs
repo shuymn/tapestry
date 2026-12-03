@@ -599,6 +599,27 @@ fn a_pipe_that_ends_before_its_process_is_the_worker_s_end() {
     }
 }
 
+/// A reply that does not decode fails the transport at once, not after the
+/// pipe's grace: a worker that sends one after its open and play, hangs up
+/// and exits 250 ms later, within the grace, is lost for its transport
+/// (`Transport`), not as ended.
+// Covers: T02
+#[test]
+fn a_reply_that_does_not_decode_fails_the_transport_at_once() {
+    let rig = Rig::serving(&["hangup=2:250:bad"]);
+    rig.session.enter(1);
+    let movie = Movie::new(1);
+    handed_off("an open", rig.open(&movie, true));
+    let _render = Render::start(&movie, false);
+    let worker = rig.worker(LAUNCH);
+    lost(&movie, Duration::from_secs(10)).expect("no loss within 10 s");
+    assert_eq!(movie.loss(), Some(Loss::Transport));
+    assert!(
+        worker.exit(Duration::from_secs(10)).is_some(),
+        "never exited"
+    );
+}
+
 // Covers: T02
 #[test]
 fn missed_ack_on_a_working_transport_loses_one_player() {

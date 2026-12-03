@@ -1396,11 +1396,12 @@ impl Supervisor {
     /// Why the whole worker fails, if it does (L1, L4, its end).
     fn worker_failure(&mut self) -> Option<Loss> {
         let worker = self.worker.as_ref()?;
+        // A failure of the replies came before any end it led to.
+        if worker.replies_failed() {
+            return Some(Loss::Transport);
+        }
         if worker.end().is_some() {
             return Some(Loss::Ended);
-        }
-        if worker.overflowed() {
-            return Some(Loss::Transport);
         }
         match worker.transport() {
             Some(t) if t.ended() => return self.pipe_ended(),
@@ -1550,7 +1551,14 @@ impl Supervisor {
                 }
                 Taken::Empty => return,
                 Taken::Ended => {
-                    if let Some(why) = self.pipe_ended() {
+                    // A failure of the replies fails the transport at once;
+                    // only the pipe's end waits for the process's.
+                    let why = if worker.replies_failed() {
+                        Some(Loss::Transport)
+                    } else {
+                        self.pipe_ended()
+                    };
+                    if let Some(why) = why {
                         self.fail_worker(why);
                     }
                     return;
