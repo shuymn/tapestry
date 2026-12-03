@@ -1083,14 +1083,6 @@ fn played(fx: &Fixture) -> Vec<replay::PlayRecord> {
         .collect()
 }
 
-/// The charts the `select: chose` lines of `stdout` name, in order.
-fn chosen(stdout: &str) -> Vec<&str> {
-    lines(stdout, "select: chose ")
-        .iter()
-        .filter_map(|l| l["select: chose ".len()..].split(' ').next())
-        .collect()
-}
-
 /// The `play <n>: ` report lines of `stdout`.
 fn play_lines(stdout: &str) -> Vec<&str> {
     stdout
@@ -1271,61 +1263,160 @@ fn matrix_retry_keeps_chart_and_settings() {
     assert_eq!(seeds.len(), 3, "a retry draws a seed of its own");
 }
 
+/// A selection skin with a song list of seven slots, three on each side of
+/// the cursor's, each row's text in a self-made bitmap font whose `a` and
+/// `b` are solid red cells, over dark slot images, as the
+/// `[skins.selection]` lines of `player.toml`.
+fn title_selection_skin(fx: &Fixture) -> String {
+    let skin = fx.base.join("title-skin");
+    fs::create_dir_all(&skin).unwrap();
+    write_png(&skin.join("s.png"), 64, 16);
+    let file = fs::File::create(skin.join("f.png")).unwrap();
+    let mut e = png::Encoder::new(std::io::BufWriter::new(file), 16, 16);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    let texels: Vec<u8> = (0..16 * 16).flat_map(|_| [255, 0, 0, 255]).collect();
+    e.write_header().unwrap().write_image_data(&texels).unwrap();
+    let glyph = |id: u32| {
+        format!(
+            "char id={id} x=0 y=0 width=16 height=16 xoffset=0 yoffset=0 xadvance=16 page=0 chnl=15\n"
+        )
+    };
+    fs::write(
+        skin.join("f.fnt"),
+        format!(
+            "info face=\"t\" size=16 padding=0,0,0,0\n\
+             common lineHeight=16 base=16 scaleW=16 scaleH=16 pages=1\n\
+             page id=0 file=\"f.png\"\nchars count=2\n{}{}",
+            glyph(97),
+            glyph(98)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        skin.join("s.luaskin"),
+        "local skin = { type = 5, name = \"t\", w = 1920, h = 1080 }
+if not skin_config then return skin end
+skin.source = { { id = \"s\", path = \"s.png\" } }
+skin.font = { { id = \"f\", path = \"f.fnt\" } }
+skin.image = { { id = \"b\", src = \"s\", x = 0, y = 0, w = 8, h = 8 } }
+skin.imageset = { { id = \"set\", images = { \"b\", \"b\", \"b\", \"b\", \"b\", \"b\" } } }
+skin.text = { { id = \"t\", font = \"f\", size = 30, ref = 10 } }
+local function slots()
+  local s = {}
+  for i = 0, 6 do
+    s[#s + 1] = { id = \"set\", dst = { { x = 1000, y = 900 - i * 100, w = 800, h = 80 } } }
+  end
+  return s
+end
+skin.songlist = { id = \"list\", center = 3, liston = slots(), listoff = slots(),
+  text = { { id = \"t\", dst = { { x = 10, y = 10, w = 700, h = 40 } } } } }
+skin.destination = { { id = \"list\", dst = { { x = 0, y = 0, w = 0, h = 0 } } } }
+return skin
+",
+    )
+    .unwrap();
+    format!(
+        "[skins.selection]\nroot = '{}'\nentry = 's.luaskin'\n",
+        skin.display()
+    )
+}
+
+/// The length of the cursor's row's text the capture `png` of
+/// [`title_selection_skin`] shows: the middle slot's text lies in rows 287
+/// to 307 of the 1280×720 capture (the slots 67 rows apart), and each
+/// glyph is a red cell 20 pixels wide, so its widest red run in rows 270
+/// to 320, over 20, is its length; 0 when it draws none.
+fn cursor_title(png: &Path) -> usize {
+    let mut reader = png::Decoder::new(BufReader::new(fs::File::open(png).unwrap()))
+        .read_info()
+        .unwrap();
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut rgba).unwrap();
+    let w = info.width as usize;
+    let red = |x: usize, y: usize| {
+        let p = &rgba[(y * w + x) * 4..][..3];
+        p[0] > 200 && p[1] < 60 && p[2] < 60
+    };
+    let widest = (270..=320)
+        .map(|y| (0..w).filter(|&x| red(x, y)).count())
+        .max()
+        .unwrap_or(0);
+    (widest + 10) / 20
+}
+
 /// M-SEL-RING: the controller walks selection's lists (design.md "Play
 /// Lifecycle", Selection, the ring and the cursor; "Input", menu input;
-/// "Controller Play Loop", selection): in the all-chart list (a, b, then
-/// folder f's x and y) the scratch's up step from its first row wraps to
-/// its last, and the down step from the last wraps to the first; at Top
-/// (the all-charts row, folder f, a, b) the white key 1 enters f on its
-/// first row, and the black key 2 returns to Top with the cursor on f's
-/// row again. Each place is read by the chart the white key 1 then
-/// chooses, its decision screen cancelled by the black key 2.
+/// "Controller Play Loop", selection). Each chart's title is as many `a`s
+/// as its place in the all-chart list (`a`, `b`, then folder `bbbbb`'s
+/// `x` and `y`), and the selection skin draws the cursor's row in the
+/// middle of its seven slots, so each capture reads the row under the
+/// cursor by its text's length (a folder row's text is its name, five
+/// letters). Each capture waits for the frame drawing the select screen's
+/// update after the controller's presses. In the all-chart list the scratch's up step from the first
+/// row wraps to the last and the down step from the last wraps to the
+/// first; at Top (the all-charts row, the folder, `a`, `b`) the white key
+/// 1 enters the folder on its first row, the black key 2 returns to Top
+/// with the cursor on the folder's row again, and the up step from the
+/// all-charts row wraps to the last row.
 #[test]
 fn matrix_selection_ring_and_folder() {
     let fx = Fixture::new();
     let _keep = KeepOnFailure::of(&fx, "matrix_selection_ring_and_folder");
-    write_chart(&fx.library(), "a", "譜面A");
-    write_chart(&fx.library(), "b", "譜面B");
-    write_chart(&fx.library().join("f"), "x", "譜面X");
-    write_chart(&fx.library().join("f"), "y", "譜面Y");
+    write_chart(&fx.library(), "a", "a");
+    write_chart(&fx.library(), "b", "aa");
+    write_chart(&fx.library().join("bbbbb"), "x", "aaa");
+    write_chart(&fx.library().join("bbbbb"), "y", "aaaa");
     write_pad_device(&fx);
-    write_player(&fx, &decision_skin(&fx));
-    // Past the decision skin's 500 ms input time, well within its scene.
-    let cancel = "pad = { on = \"choice\", presses = [[\"key2\", 1000, 1050]] }";
-    let stdout = run_ok(
-        &fx,
-        &[
-            // Every chart listed, then the cursor on the list's first row.
-            "cursor = { path = \"library/b/b.bms\" }",
-            "cursor = { path = \"library/f/x/x.bms\" }",
-            "cursor = { path = \"library/f/y/y.bms\" }",
-            "cursor = { path = \"library/a/a.bms\" }",
-            // Up from the first row: the last.
-            cancel,
-            "pad = { presses = [[\"scratch+\", 0, 50], [\"key1\", 300, 350]] }",
-            // Down from the last row: the first.
-            cancel,
-            "pad = { presses = [[\"scratch-\", 0, 50], [\"key1\", 300, 350]] }",
-            // Out to Top's all-charts row, down onto f, into it on x, down
-            // onto y.
-            cancel,
-            "pad = { presses = [[\"key2\", 0, 50], [\"scratch-\", 300, 350], [\"key1\", 600, 650], \
-             [\"scratch-\", 900, 950], [\"key1\", 1200, 1250]] }",
-            // Back out of f onto its row, down onto a.
-            cancel,
-            "pad = { presses = [[\"key2\", 0, 50], [\"scratch-\", 300, 350], [\"key1\", 600, 650]] }",
-            "quit = {}",
-        ],
-    );
+    write_player(&fx, &title_selection_skin(&fx));
+    let pad = |presses: &str| format!("pad = {{ presses = [{presses}] }}");
+    let up = "[\"scratch+\", 0, 50]";
+    let down = "[\"scratch-\", 0, 50]";
+    let shot = |k: usize| format!("capture = {{ select_at = 0, file = \"s{k}.png\" }}");
+    let steps = [
+        // Every chart listed, then the cursor on the list's first row.
+        "cursor = { path = \"library/b/b.bms\" }".to_owned(),
+        "cursor = { path = \"library/bbbbb/x/x.bms\" }".to_owned(),
+        "cursor = { path = \"library/bbbbb/y/y.bms\" }".to_owned(),
+        "cursor = { path = \"library/a/a.bms\" }".to_owned(),
+        shot(0),
+        // Up from the first row: the last.
+        pad(up),
+        shot(1),
+        // Down from the last: the first.
+        pad(down),
+        shot(2),
+        // Out to Top's all-charts row, then down onto the folder.
+        pad("[\"key2\", 0, 50], [\"scratch-\", 300, 350]"),
+        shot(3),
+        // Into the folder, on its first row, and down.
+        pad("[\"key1\", 0, 50]"),
+        shot(4),
+        pad(down),
+        shot(5),
+        // Back out onto the folder's row, then down onto `a`.
+        pad("[\"key2\", 0, 50]"),
+        shot(6),
+        pad(down),
+        shot(7),
+        // Up past the folder and the all-charts row: Top's last row.
+        pad("[\"scratch+\", 0, 50], [\"scratch+\", 300, 350], [\"scratch+\", 600, 650]"),
+        shot(8),
+        "quit = {}".to_owned(),
+    ];
+    let stdout = run_ok(&fx, &steps.iter().map(String::as_str).collect::<Vec<_>>());
     eprintln!("M-SEL-RING\n{stdout}");
-    assert_eq!(
-        chosen(&stdout),
-        ["y.bms", "a.bms", "y.bms", "a.bms"],
-        "{stdout}"
-    );
-    // Each choice was cancelled on its decision skin; nothing played.
-    let decisions = lines(&stdout, "dev: decision ");
-    assert_eq!(decisions.len(), 4, "{stdout}");
-    assert!(decisions.iter().all(|d| d.contains(": skin,")), "{stdout}");
-    assert!(lines(&stdout, "play started").is_empty(), "{stdout}");
+    // The row under the cursor at each capture, by its text's length.
+    let want = [1, 4, 1, 5, 3, 4, 5, 1, 2];
+    let out = fx.base.join("out");
+    for (k, w) in want.into_iter().enumerate() {
+        assert_eq!(
+            val(&values(&fx, &format!("s{k}.json")), "state"),
+            "selection",
+            "s{k}"
+        );
+        assert_eq!(cursor_title(&out.join(format!("s{k}.png"))), w, "s{k}");
+    }
+    // Nothing was chosen.
+    assert!(lines(&stdout, "select: chose ").is_empty(), "{stdout}");
 }
