@@ -627,7 +627,10 @@ impl Adjustment {
         self.solve_for(references, speed)
     }
 
-    /// The practice `speed`, and in Floating one solve from `references`.
+    /// The practice `speed`, and in Floating one solve from `references`;
+    /// in Classic, the saved multiplier, whatever `H` the reducer held (an
+    /// earlier Floating chart's solve, or none, when the select screen's
+    /// panel switched the mode since).
     fn solve_for(
         &mut self,
         references: Option<References>,
@@ -635,6 +638,9 @@ impl Adjustment {
     ) -> Result<(), AttachError> {
         self.speed = Some(speed);
         if self.options.hispeed().mode != SpeedMode::Floating {
+            self.hispeed = Some(Ratio::from_hundredths(
+                self.options.hispeed().classic_hispeed_x100,
+            ));
             return Ok(());
         }
         let Some(references) = references else {

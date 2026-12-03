@@ -597,6 +597,66 @@ fn matrix_start_hud() {
     assert_eq!(val(&free, "cover.adjusting"), "false", "{free}");
 }
 
+/// The steps of a play of chart `a` by autoplay, captured at chart time
+/// 1 000 ms as `name`, then back to selection.
+fn captured_play(name: &str) -> [String; 4] {
+    [
+        format!("capture = {{ at = 1000, file = \"{name}.png\" }}"),
+        "select = { path = \"library/a/a.bms\" }".to_owned(),
+        "play = { input = \"auto\", until = \"end\" }".to_owned(),
+        "result = \"back\"".to_owned(),
+    ]
+}
+
+/// Panel 1's white key 5: `[hispeed] mode` between Floating and Classic.
+const MODE_SWITCH: &str = "pad = { presses = [[\"start\", 0, 500], [\"key5\", 200, 250]] }";
+
+/// The hi-speed of the play captured as `name`.
+fn play_hispeed(fx: &Fixture, name: &str) -> i64 {
+    let v = values(fx, &format!("{name}.json"));
+    assert_eq!(val(&v, "state"), "play", "{name}: {v}");
+    num(&v, "hispeed.x100")
+}
+
+/// M-PANEL-CLASSIC: panel 1's white key 5 switching Floating to Classic
+/// before any play makes the first play's hi-speed Classic's saved
+/// multiplier, 2.50 here (design.md "Play Adjustments", transitions:
+/// Classic's preparation takes the saved multiplier; "Input", option
+/// panels).
+#[test]
+fn matrix_panel_classic() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_panel_classic");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_pad_device(&fx);
+    write_player(&fx, "[hispeed]\nclassic_hispeed_x100 = 250\n");
+    let mut steps = vec![MODE_SWITCH.to_owned()];
+    steps.extend(captured_play("classic"));
+    steps.push("quit = {}".to_owned());
+    run_ok(&fx, &steps.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(play_hispeed(&fx, "classic"), 250);
+}
+
+/// M-PANEL-CLASSIC-AFTER: the same switch right after a Floating play,
+/// whose solve at 120 BPM with G 300 is 4.00, makes the next play's
+/// hi-speed Classic's saved 2.50, not that solve (design.md "Play
+/// Adjustments", transitions).
+#[test]
+fn matrix_panel_classic_after_floating() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_panel_classic_after_floating");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_pad_device(&fx);
+    write_player(&fx, "[hispeed]\nclassic_hispeed_x100 = 250\n");
+    let mut steps: Vec<String> = captured_play("floating").into();
+    steps.push(MODE_SWITCH.to_owned());
+    steps.extend(captured_play("classic"));
+    steps.push("quit = {}".to_owned());
+    run_ok(&fx, &steps.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(play_hispeed(&fx, "floating"), 400);
+    assert_eq!(play_hispeed(&fx, "classic"), 250);
+}
+
 /// M-READY-START: START pressed and released in READY, before chart time
 /// 0, cancels and re-arms nothing: the play keeps its READY generation (one
 /// per play), READY's timers keep their start (a capture on READY's axis

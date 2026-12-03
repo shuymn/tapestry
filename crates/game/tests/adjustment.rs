@@ -263,6 +263,31 @@ fn classic_keeps_its_edited_multiplier_across_a_retry() {
     assert_eq!(h(&rig.snap()), r(345, 100));
 }
 
+/// The select screen's panel switching Floating to Classic between
+/// attempts: the next attachment prepares Classic's saved multiplier, both
+/// before any play (no `H` yet) and after a Floating play (its solve, 3.2
+/// at 150 BPM), never the multiplier the reducer held.
+#[test]
+fn a_switch_to_classic_prepares_the_saved_multiplier() {
+    let classic = options(SpeedMode::Classic, 250, 300, Covers::default());
+    let before = Rig::new(PlayOptions::default(), constant(150));
+    let mut after = Rig::prepared(PlayOptions::default(), constant(150));
+    assert_eq!(h(&after.snap()), r(16, 5));
+    for (case, mut rig) in [("before", before), ("after", after)] {
+        rig.a.set_options(classic);
+        rig.a.enter_attempt(Some(TimeUs(-2_000_000)), &rig.map);
+        rig.a
+            .attach(
+                TimeUs(-2_000_000),
+                Some(References::all(bpm(120))),
+                Speed::NORMAL,
+                &rig.map,
+            )
+            .unwrap();
+        assert_eq!(rig.snap().hispeed, Some(r(5, 2)), "{case}");
+    }
+}
+
 /// The chart at 150 BPM, 300 from 5 s; the head on the chart clock in the
 /// 300 BPM part.
 fn tempo_change(options: PlayOptions) -> Rig {
