@@ -118,6 +118,11 @@ pub struct PadPost {
     /// Its receipt on the presentation clock: the hold's deadline, or the
     /// release's receive time.
     pub at: TimeUs,
+    /// The earliest press it was decided from, on the same clock: the
+    /// earlier of the two (both pressed together, the hold), or the press
+    /// of the key released alone. The decision screen counts both pressed
+    /// together only when this one too is at or after its leave time.
+    pub first: TimeUs,
 }
 
 #[derive(Debug)]
@@ -177,11 +182,32 @@ impl PadScene {
         if PadMeaning::of(w & 7) == meaning {
             return false;
         }
+        self.next(w, meaning, at);
+        true
+    }
+
+    /// The generation after word `w`'s, meaning `meaning` from boundary
+    /// `at`: the boundary written before the word.
+    fn next(&self, w: u64, meaning: PadMeaning, at: TimeUs) {
         self.0.since.store(at.0, Ordering::Release);
         self.0.word.store(
             (((w >> 3).wrapping_add(1)) << 3) | meaning.code(),
             Ordering::Release,
         );
+    }
+
+    /// A new generation of `meaning` with its boundary at `at`, when
+    /// `meaning` is the meaning now: the boundary moved within one state
+    /// (the decision screen's leave time a takeover moves), ending a hold
+    /// and leaving a key held now without effect as a change of meaning
+    /// does. `true` when the generation moved; nothing under another
+    /// meaning.
+    pub fn renew_at(&self, meaning: PadMeaning, at: TimeUs) -> bool {
+        let w = self.0.word.load(Ordering::Acquire);
+        if PadMeaning::of(w & 7) != meaning {
+            return false;
+        }
+        self.next(w, meaning, at);
         true
     }
 
@@ -260,6 +286,8 @@ pub struct PadHold {
     /// The hold's deadline, while both are held afresh where the hold has
     /// a meaning.
     deadline: Option<TimeUs>,
+    /// The earlier of the hold's two presses, while it is armed.
+    first: TimeUs,
     /// What was decided and not taken yet.
     post: Option<PadPost>,
 }
@@ -284,6 +312,7 @@ impl PadHold {
                 spoiled: false,
             }; 2],
             deadline: None,
+            first: TimeUs(i64::MIN),
             post: None,
         }
     }
@@ -360,6 +389,7 @@ impl PadHold {
                 command,
                 generation,
                 at: TimeUs(x.0.max(y.0)),
+                first: TimeUs(x.0.min(y.0)),
             });
             return;
         }
@@ -369,6 +399,7 @@ impl PadHold {
             .map_or(QUIT_HOLD_DEFAULT_US, PadScene::hold);
         self.deadline = match (a.fresh, b.fresh) {
             (Some(x), Some(y)) if self.meaning().1.held().is_some() => {
+                self.first = TimeUs(x.0.min(y.0));
                 Some(TimeUs(x.0.max(y.0).saturating_add(hold)))
             }
             _ => None,
@@ -388,13 +419,14 @@ impl PadHold {
         let Some(r) = self.roles.get_mut(role) else {
             return;
         };
-        let alone = r.fresh.is_some() && !r.spoiled;
+        let alone = r.fresh.filter(|_| !r.spoiled);
         *r = Role::default();
-        if alone && let Some(command) = meaning.alone() {
+        if let (Some(first), Some(command)) = (alone, meaning.alone()) {
             self.post = Some(PadPost {
                 command,
                 generation,
                 at,
+                first,
             });
         }
     }
@@ -446,6 +478,7 @@ impl PadHold {
                 command,
                 generation,
                 at: d,
+                first: self.first,
             });
         }
     }
@@ -467,11 +500,12 @@ mod tests {
         (scene, pad)
     }
 
-    fn quit(generation: u64, at: i64) -> Option<PadPost> {
+    fn quit(generation: u64, at: i64, first: i64) -> Option<PadPost> {
         Some(PadPost {
             command: PadCommand::Quit,
             generation,
             at: t(at),
+            first: t(first),
         })
     }
 
@@ -498,7 +532,7 @@ mod tests {
                 None,
                 "{meaning:?}: before the deadline"
             );
-            let expected = posts.then(|| quit(generation, 1_000_400)).flatten();
+            let expected = posts.then(|| quit(generation, 1_000_400, 100)).flatten();
             assert_eq!(pad.take(t(1_000_400)), expected, "{meaning:?}");
             assert_eq!(pad.take(t(5_000_000)), None, "{meaning:?}: one quit");
         }
@@ -514,7 +548,7 @@ mod tests {
         pad.press(START, t(50_000), true);
         assert_eq!(pad.due(), Some(t(250_000)));
         assert_eq!(pad.take(t(249_999)), None);
-        assert_eq!(pad.take(t(250_000)), quit(scene.read().0, 250_000));
+        assert_eq!(pad.take(t(250_000)), quit(scene.read().0, 250_000, 1_000));
     }
 
     /// A release before the deadline posts nothing, and neither key's
@@ -555,6 +589,7 @@ mod tests {
                     command,
                     generation: scene.read().0,
                     at: t(30),
+                    first: t(10),
                 });
                 assert_eq!(pad.take(t(40)), expected, "{meaning:?} {role}");
             }
@@ -670,7 +705,7 @@ mod tests {
                 pad.press(START, t(0), true);
                 pad.press(SELECT, t(0), true);
                 pad.release(role, t(release));
-                let expected = posts.then(|| quit(scene.read().0, 1_000_000)).flatten();
+                let expected = posts.then(|| quit(scene.read().0, 1_000_000, 0)).flatten();
                 assert_eq!(pad.take(t(release)), expected, "{release} {role}");
                 pad.release(role ^ 1, t(release + 1));
                 assert_eq!(pad.take(t(3_000_000)), None, "{release} {role}: one quit");
@@ -682,7 +717,7 @@ mod tests {
         pad.press(START, t(0), true);
         pad.press(SELECT, t(0), true);
         pad.release(SELECT, t(1_100_000));
-        assert_eq!(pad.take(t(1_100_000)), quit(scene.read().0, 1_000_000));
+        assert_eq!(pad.take(t(1_100_000)), quit(scene.read().0, 1_000_000, 0));
         pad.release(START, t(1_200_000));
         assert_eq!(pad.take(t(1_200_000)), None);
     }
@@ -705,13 +740,57 @@ mod tests {
         assert_eq!(pad.take(t(1_300)), None);
         pad.press(START, t(1_400), true);
         assert_eq!(pad.due(), None, "no hold");
-        assert_eq!(pad.take(t(1_400)), quit(generation, 1_400));
+        assert_eq!(pad.take(t(1_400)), quit(generation, 1_400, 1_100));
         pad.release(START, t(1_500));
         pad.release(SELECT, t(1_600));
         assert_eq!(pad.take(t(1_700)), None, "one cancel");
         pad.press(SELECT, t(1_800), true);
         pad.release(SELECT, t(1_900));
         assert_eq!(pad.take(t(2_000)), None, "one alone");
+    }
+
+    /// A boundary renewed within the decision screen (a takeover's leave
+    /// time) is the one both presses are judged against: a press from
+    /// before it is held into the new generation, whichever side of the
+    /// old boundary it fell on, and a press at it is fresh; under another
+    /// meaning nothing is renewed.
+    #[test]
+    fn a_renewed_boundary_judges_both_presses() {
+        let scene = PadScene::new();
+        assert!(scene.enter_at(PadMeaning::Decision, t(500)));
+        let mut pad = PadHold::new();
+        pad.set_scene(scene.clone());
+        // START past the skin's leave time, before the takeover's.
+        pad.press(START, t(600), true);
+        assert!(scene.renew_at(PadMeaning::Decision, t(1_500)));
+        let generation = scene.read().0;
+        pad.press(SELECT, t(1_600), true);
+        assert_eq!(
+            pad.take(t(1_600)),
+            None,
+            "START from before the leave time in force"
+        );
+        pad.release(START, t(1_700));
+        pad.press(START, t(1_800), true);
+        assert_eq!(pad.take(t(1_800)), quit(generation, 1_800, 1_600));
+        // Moved earlier: a press past the new boundary is fresh even
+        // though the old one was later.
+        let scene = PadScene::new();
+        assert!(scene.enter_at(PadMeaning::Decision, t(3_000)));
+        let mut pad = PadHold::new();
+        pad.set_scene(scene.clone());
+        assert!(scene.renew_at(PadMeaning::Decision, t(1_500)));
+        let generation = scene.read().0;
+        pad.press(START, t(1_499), true);
+        pad.release(START, t(1_499));
+        pad.press(START, t(1_500), true);
+        pad.press(SELECT, t(2_000), true);
+        assert_eq!(pad.take(t(2_000)), quit(generation, 2_000, 1_500));
+        assert!(
+            !scene.renew_at(PadMeaning::Play, t(5_000)),
+            "another meaning"
+        );
+        assert_eq!(scene.read().0, generation);
     }
 
     /// A press received before the new state's boundary but taken after

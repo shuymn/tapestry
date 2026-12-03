@@ -175,6 +175,13 @@ pub trait AppRig: LoadingRig {
     fn take_decision_takeover(&mut self) -> Option<DecisionTakeover> {
         None
     }
+    /// A takeover taken at a look of App's applied to `d`: the leave time
+    /// it moved is the one the rig's input judges presses against from now
+    /// on (design.md "Controller Play Loop", the decision screen). Nothing
+    /// by default.
+    fn decision_taken_over(&mut self, d: &Decision) {
+        let _ = d;
+    }
     /// A takeover taken at a look of App's moved the decision's deadline
     /// to `d`'s (dev-tools: a run record's mark). Nothing by default.
     #[cfg(feature = "dev-tools")]
@@ -239,6 +246,16 @@ pub trait AppRig: LoadingRig {
     fn decision_presses(&mut self, from: TimeUs) -> DecisionPresses {
         let _ = from;
         DecisionPresses::default()
+    }
+    /// Whether the decision screen may take `command` now, asked before it
+    /// is accepted ([`Decision::press_if`]); `practice` the choice's path.
+    /// A rig whose render thread reveals a play's loading state by itself
+    /// refuses every command once it has, and withdraws the armed reveal
+    /// for a cancel in the same step (design.md "Play Lifecycle", leaving
+    /// the decision screen early). Granted by default.
+    fn claim_decision(&mut self, practice: bool, command: DecisionCommand) -> bool {
+        let _ = (practice, command);
+        true
     }
     /// The decision screen `d` accepted `command` ([`Decision::press`]):
     /// the presentation's fade-out starts at [`Decision::fade`] when one
@@ -1124,8 +1141,9 @@ enum Next {
 
 /// The decision screen's one look from `origin`, with `reply` in hand:
 /// the rig's tick, then a takeover applied, then the terminal causes, the
-/// presses (against the leave time then in force, [`Decision::press`])
-/// and an early preparation's refusal ([`AppRig::early_refusal`], a
+/// presses (against the leave time then in force, each command claimed
+/// from the rig before it is accepted, [`Decision::press_if`]) and an
+/// early preparation's refusal ([`AppRig::early_refusal`], a
 /// refusal when no reply is in hand) read now, then
 /// [`Decision::classify`], whose verdict it returns. A
 /// play's step runs its effect here ([`AppRig::deadline_step`]), once,
@@ -1139,14 +1157,12 @@ fn look<R: AppRig>(
     reply: Option<Reply>,
 ) -> Result<Verdict, LiveError<R::ScreenError>> {
     rig.decision_tick(origin)?;
-    if let Some(takeover) = rig.take_decision_takeover() {
-        let applied = d.apply_takeover(takeover, rig.now());
+    if let Some(takeover) = rig.take_decision_takeover()
+        && d.apply_takeover(takeover, rig.now())
+    {
+        rig.decision_taken_over(d);
         #[cfg(feature = "dev-tools")]
-        if applied {
-            rig.decision_revised(d);
-        }
-        #[cfg(not(feature = "dev-tools"))]
-        let _ = applied;
+        rig.decision_revised(d);
     }
     let terminal = rig.quitting() || threads_over(rig).is_err();
     let now = rig.now();
@@ -1154,7 +1170,8 @@ fn look<R: AppRig>(
     // before it.
     if let Some(from) = d.accepts_from().filter(|from| now.0 >= from.0) {
         let presses = rig.decision_presses(from);
-        if let Some(command) = d.press(presses, now) {
+        let practice = d.practice();
+        if let Some(command) = d.press_if(presses, now, |c| rig.claim_decision(practice, c)) {
             rig.decision_accepted(d, command);
         }
     }
