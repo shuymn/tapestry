@@ -1997,13 +1997,19 @@ fn bounded_run(
 /// while a quit waits for a job whose VM is held past the stop bound,
 /// leaves the job's wait and ends the run: no selection is entered again
 /// and no play opens. The wait is left after the close, and with the
-/// quit first, only after the close; that the run's end gives the job up
+/// quit first, only after the close, also when the close comes after the
+/// loading wait was left with the job still running
+/// (`specializing-at-audio`); that the run's end gives the job up
 /// within the stop bound, however long the quit waited, is timed in
 /// `a_quit_waits_for_the_job_and_the_runs_end_bounds_it`
 /// (src/imports/tests/attempt.rs).
 #[test]
 fn a_close_during_a_specialization_ends_the_run() {
-    for step in ["close-specializing", "escalate-specializing"] {
+    for step in [
+        "close-specializing",
+        "escalate-specializing",
+        "specializing-at-audio,close-specializing",
+    ] {
         let fx = fixture();
         write_ranked(&fx, "a", "a.bms", Some(2));
         write_class_skin(&fx, "while true do end");
@@ -2046,7 +2052,9 @@ fn a_close_during_a_specialization_ends_the_run() {
 /// bound, leaves the job's wait and ends the run with the failure's
 /// cause: no selection is entered again and no play opens. The wait is
 /// left after the failure, and with the quit first, only after the
-/// failure; that the run's end gives the job up within the stop bound,
+/// failure, also when the failure comes after the loading wait was left
+/// with the job still running (`specializing-at-audio`); that the run's
+/// end gives the job up within the stop bound,
 /// however long the quit waited, is timed in
 /// `a_quit_waits_for_the_job_and_the_runs_end_bounds_it`
 /// (src/imports/tests/attempt.rs).
@@ -2055,6 +2063,7 @@ fn an_input_failure_during_a_specialization_ends_the_run() {
     for step in [
         "input-failure-specializing",
         "escalate-input-failure-specializing",
+        "specializing-at-audio,input-failure-specializing",
     ] {
         let fx = fixture();
         write_ranked(&fx, "a", "a.bms", Some(2));
