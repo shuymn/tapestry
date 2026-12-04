@@ -1017,16 +1017,48 @@ fn a_start_hold_that_adjusts_is_no_start_only_activation() {
     rig.at(0).tap(START);
     rig.at(100 * MS).tap(START);
     assert!(!on(&mut rig));
-    // An adjustment during the second hold comes after its toggle and
-    // leaves it; that hold starts no new pair either.
+    // An adjustment during the second hold cancels the toggle its release
+    // would make, whichever control makes it; that hold starts no new
+    // pair, so the next START starts one.
+    for adjuster in [SCRATCH_POS, WHITE, BLACK, AUX_POS, F2] {
+        let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
+        rig.at(0).tap(START);
+        rig.at(100 * MS).press(START);
+        rig.at(150 * MS).tap(adjuster);
+        rig.at(200 * MS).release(START);
+        assert!(on(&mut rig), "{adjuster:?}");
+        rig.at(300 * MS).tap(START);
+        assert!(on(&mut rig), "{adjuster:?}");
+        rig.at(400 * MS).tap(START);
+        assert!(!on(&mut rig), "{adjuster:?}");
+    }
+}
+
+#[test]
+fn the_double_press_toggles_at_the_second_release() {
+    let covers = sudden(100);
+    let on = |rig: &mut Rig| rig.snap().options.covers().sudden.on;
+    // The second press toggles nothing yet; its release does, however
+    // long after the first press it comes.
     let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
     rig.at(0).tap(START);
     rig.at(100 * MS).press(START);
-    rig.at(150 * MS).tap(SCRATCH_POS);
-    rig.at(200 * MS).release(START);
+    assert!(on(&mut rig));
+    rig.at(2_000 * MS).release(START);
     assert!(!on(&mut rig));
-    rig.at(300 * MS).tap(START);
-    assert!(!on(&mut rig));
+    // A release while the adjustments take no START press toggles nothing
+    // and ends the pair.
+    for acceptance in [Acceptance::Closed, Acceptance::Panels] {
+        let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
+        rig.at(0).tap(START);
+        rig.at(100 * MS).press(START);
+        rig.at(150 * MS).ev(Event::Acceptance(acceptance));
+        rig.at(200 * MS).release(START);
+        rig.at(250 * MS).ev(Event::Acceptance(Acceptance::Open));
+        assert!(on(&mut rig), "{acceptance:?}");
+        rig.at(300 * MS).tap(START);
+        assert!(on(&mut rig), "{acceptance:?}");
+    }
 }
 
 #[test]
@@ -1109,8 +1141,8 @@ fn a_held_control_crossing_a_context_change_acts_only_after_a_fresh_press() {
     // A press after a target change takes the new target's action: with
     // SUDDEN+ hidden and no other cover, a fine step.
     let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
-    rig.at(0).tap(START);
-    rig.at(100 * MS).press(START).press(SCRATCH_POS);
+    double_start(&mut rig, 0);
+    rig.at(1_000 * MS).press(START).press(SCRATCH_POS);
     let s = rig.snap();
     assert!(!s.options.covers().sudden.on);
     assert_eq!(s.options.covers().sudden.amount, 500);

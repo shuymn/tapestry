@@ -415,7 +415,9 @@ fn frames_do_not_allocate_from_the_first() {
     // READY rearmed again and again, for the whole chart and for a
     // practice round, each prepared before counting: the rearm starts the
     // effects' state over in place, the playhead kept, and the first and
-    // later frames after it, fed the judgments again, allocate nothing.
+    // later frames after it, READY's second before chart time 0 (the lanes
+    // held where play starts) and then the play, fed the judgments again,
+    // allocate nothing.
     let round = eval::Section {
         start: TimeUs(1_000 * MS),
         end: TimeUs(7_000 * MS),
@@ -435,7 +437,7 @@ fn frames_do_not_allocate_from_the_first() {
             };
             let (drawn, rearm_allocs) = counted(|| {
                 skin.rearm();
-                (0..FRAMES)
+                (-60..FRAMES)
                     .map(|j| {
                         let now = TimeUs(j * FRAME_US);
                         again.fill(now, &mut effects);

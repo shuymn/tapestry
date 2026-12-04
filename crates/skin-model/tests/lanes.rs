@@ -653,6 +653,57 @@ fn display_offset_moves_notes() {
     assert!((note[0][1] + 8.0 - (880.0 - 200.0 / 3.0)).abs() < 1e-3);
 }
 
+// Source: SF-029
+#[test]
+fn the_lanes_stand_still_through_ready_where_play_starts() {
+    // 150 BPM: a tap 200 ms in, measure 0's bar line at 0 and measure 1's
+    // at 1.6 s, with a 15 ms display offset. Before chart time 0 the notes
+    // and bar lines draw as at chart time 0, plus the offset, while the
+    // beat keeps the display time's own sample; they move on from there.
+    // READY lasts the 1 s lead-in.
+    let chart = loaded("#BPM 150\n#WAV01 a.wav\n#00011:0001000000000000\n");
+    let mut h = Harness::new(lanes_skin(simple()), &chart, &full(1_000));
+    h.offset = TimeUs(15 * MS);
+    let mut drawn = |now: i64| {
+        h.frame_us(now, &[]);
+        (
+            h.play.lane_position(),
+            h.play.display_position(),
+            in_lane(&h, NOTE, lane(1)),
+            rects(&h, BAR),
+        )
+    };
+    let start = drawn(0);
+    assert_eq!(start.0, playhead_at(&chart, 15 * MS));
+    assert_eq!(start.0, start.1);
+    assert_eq!(start.2.len(), 1);
+    assert!(!start.3.is_empty());
+    for now in [-1_000 * MS, -500 * MS, -1] {
+        let ready = drawn(now);
+        assert_eq!(
+            (ready.0, &ready.2, &ready.3),
+            (start.0, &start.2, &start.3),
+            "{now}"
+        );
+        assert!(
+            ready.1 < start.0,
+            "{now}: the beat's sample is the display time's"
+        );
+    }
+    // 16 ms in, the tap has come 16 ms of 600 nearer the line on the 800
+    // px lane: no jump at the start.
+    let moved = drawn(16 * MS);
+    let dy = moved.2[0][1] - start.2[0][1];
+    assert!((dy - 16.0 * 800.0 / 600.0).abs() < 1e-3, "{dy}");
+}
+
+/// The exact playhead's position for `chart` at `at` µs.
+fn playhead_at(chart: &Chart, at: i64) -> bms_model::Position {
+    skin_model::ExactPlayhead::prepare(chart, None)
+        .unwrap()
+        .position_at(TimeUs(at))
+}
+
 #[test]
 fn the_culling_range_follows_the_tallest_part() {
     // A tap, a mine and a bar line 615 ms ahead: at 800 px per 600 ms

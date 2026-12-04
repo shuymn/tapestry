@@ -61,15 +61,6 @@ pub struct FrameInput<'a> {
     pub app: AppReadouts,
 }
 
-impl FrameInput<'_> {
-    /// The chart time the frame is expected to appear on screen: `now` plus
-    /// the display latency offset. Note positions follow it.
-    #[must_use]
-    pub const fn display_time(&self) -> TimeUs {
-        TimeUs(self.now.0.saturating_add(self.display_offset.0))
-    }
-}
-
 /// What one loading frame draws from (design.md "Rendering and Skins",
 /// loading state): the model's loading frame
 /// ([`skin_model::LoadingFrame`]) with the loading lifetime it belongs to

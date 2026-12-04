@@ -667,8 +667,12 @@ pub struct Play {
     /// sample; a rearm keeps it.
     playhead: ExactPlayhead,
     /// The playhead at the last build's display time, sampled once per
-    /// frame and read by the beat timer and the lanes.
+    /// frame and read by the beat timer.
     display: Position,
+    /// The lanes' sample of the last build: `display`, or before chart
+    /// time 0 the sample where play starts from
+    /// ([`ExactPlayhead::lane_position`]).
+    lanes: Position,
     /// The display beat last seen and the µs it was crossed at.
     beat: Option<(i128, i64)>,
     /// The rhythm clock's cursor over the playhead's timeline; a rearm
@@ -1072,6 +1076,7 @@ impl Play {
             judged: false,
             playhead,
             display: Position(0),
+            lanes: Position(0),
             beat: None,
             rhythm: Rhythm::new(chart.timeline.meta().speed.twentieths()),
             ready_at,
@@ -1423,6 +1428,14 @@ impl Play {
     #[must_use]
     pub const fn display_position(&self) -> Position {
         self.display
+    }
+
+    /// The position the lanes drew at in the last build: the display
+    /// position, or before chart time 0 the position at chart time 0 plus
+    /// the display offset ([`ExactPlayhead::lane_position`]).
+    #[must_use]
+    pub const fn lane_position(&self) -> Position {
+        self.lanes
     }
 
     /// `lane`'s visual hold, as of the last build.

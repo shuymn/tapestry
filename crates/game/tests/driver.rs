@@ -1650,6 +1650,73 @@ fn an_observation_stamped_under_another_word_does_not_act() {
     }
 }
 
+/// The SUDDEN+ double press's release is judged by its own ingress stamp
+/// (design.md "Play Adjustments", gestures): with the second START held
+/// under the open word, a release observed after the word closed toggles
+/// nothing and ends the pair, whatever the drain saw before it; a release
+/// stamped with the current word toggles even when an observation before
+/// it in the same drain carried an older word.
+#[test]
+fn a_double_press_release_toggles_only_under_its_own_current_word() {
+    for case in ["stale", "current"] {
+        let mut rig = Rig::new(PlayOptions::default());
+        let record = std::sync::Arc::new(input::ActivityRecord::default());
+        rig.set
+            .adjustment_mut()
+            .unwrap()
+            .set_activity(std::sync::Arc::clone(&record));
+        rig.enter(-2_000_000);
+        rig.attach(tempo(150, None), -2_000_000).unwrap();
+        let mut word = record.ingress();
+        let drain = |rig: &mut Rig, word| {
+            let mut pump = GatedPump {
+                pump: Pump {
+                    set: &mut rig.set,
+                    now: TimeUs(rig.now),
+                    offset: rig.offset,
+                },
+                word,
+            };
+            rig.driver.pump(&mut pump);
+            *rig.reader.read()
+        };
+        drain(&mut rig, word);
+        // The pair's second START held, both presses admitted.
+        rig.tap(10 * MS, E).keys(100 * MS, &[(E, true)]);
+        assert!(!drain(&mut rig, word).options.covers().sudden.on, "{case}");
+        let on = if case == "stale" {
+            // The word closes; the release is observed under it and
+            // drained before any later press or tick.
+            word = word.next(false);
+            record.set_ingress(word);
+            rig.keys(200 * MS, &[(E, false)]);
+            false
+        } else {
+            // A tick under the open word, then a new open word: the
+            // release is stamped with it, the tick with the old one.
+            rig.tick(150 * MS);
+            word = word.next(true);
+            record.set_ingress(word);
+            rig.keys(200 * MS, &[(E, false)]);
+            true
+        };
+        assert_eq!(
+            drain(&mut rig, word).options.covers().sudden.on,
+            on,
+            "{case}"
+        );
+        if case == "stale" {
+            // Reopened, one START within 500 ms of the second press starts
+            // a new pair: the stale release ended the old one.
+            word = word.next(true);
+            record.set_ingress(word);
+            rig.tap(300 * MS, E);
+            rig.tick(301 * MS);
+            assert!(!drain(&mut rig, word).options.covers().sudden.on, "{case}");
+        }
+    }
+}
+
 /// The input side inside a decision screen being left: the fence asked is
 /// never answered, and every look leaves.
 struct Leaving {
