@@ -4076,9 +4076,11 @@ impl Rig for PlayerRig<'_> {
 
     /// The fade phase is the result's hold until its deadline on the render
     /// thread, which ends READY's cutoff now and shows the result from the
-    /// first frame sampled at or past the deadline.
+    /// first frame sampled at or past the deadline. The menus' queues are
+    /// emptied for the result here ([`ResultInput::fade_began`]).
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn fade_phase(&mut self, start: TimeUs, deadline: TimeUs) {
+        self.result_input.fade_began();
         self.fade_hold = Some(self.render.fade_phase(start, deadline));
         self.fade_result = true;
     }

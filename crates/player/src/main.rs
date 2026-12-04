@@ -2323,7 +2323,6 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
         shelf,
         screen,
         menu,
-        dropped: 0,
         pointer: crate::pointer::PointerPass::new(Arc::clone(&pointer)),
         dropped_pointer: 0,
         preset_refusal: false,

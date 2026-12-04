@@ -315,6 +315,9 @@ pub const MENU_PASS: usize = 128;
 pub struct MenuQueue {
     inputs: Mutex<Queued>,
     dropped: AtomicU64,
+    /// The keys dropped as last reported or settled
+    /// ([`take_dropped`](Self::take_dropped)).
+    reported: AtomicU64,
     /// The tuning whose ingress word validates stamped inputs; none: every
     /// input is taken.
     gate: Option<Arc<crate::tuning::LiveTuning>>,
@@ -330,6 +333,7 @@ impl Default for MenuQueue {
                 presses_out: 0,
             }),
             dropped: AtomicU64::new(0),
+            reported: AtomicU64::new(0),
             gate: None,
         }
     }
@@ -527,6 +531,20 @@ impl MenuQueue {
     /// Keys dropped so far.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// The keys dropped since the last report or settlement, which this
+    /// one is: the count the screen reading the queue reports as its own.
+    pub fn take_dropped(&self) -> u64 {
+        let dropped = self.dropped();
+        dropped.saturating_sub(self.reported.swap(dropped, Ordering::Relaxed))
+    }
+
+    /// The keys dropped so far are no screen's to report (design.md
+    /// "Input", Menu input: they were dropped while no screen read the
+    /// queue).
+    pub fn settle_dropped(&self) {
+        self.reported.store(self.dropped(), Ordering::Relaxed);
     }
 }
 
