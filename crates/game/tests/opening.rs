@@ -33,7 +33,8 @@ const DISPLAY: i64 = 2_000;
 const DISPLAY_UP: u32 = 0x40;
 /// Another tuning control the window side holds (a lane cover key).
 const COVER: u32 = 0x70;
-/// One second, the floor of the minimum and the quiet wait.
+/// One second: the `loadend` the rig's play skin declares unless a test
+/// sets another, and the quiet wait.
 const SECOND: i64 = 1_000_000;
 /// The pending preparation's poll slice, µs (production's 10 ms).
 const PREP_SLICE_US: i64 = 10_000;
@@ -513,7 +514,7 @@ impl Loader {
             stale: Vec::new(),
             lifetime: 7,
             acks: vec![(T0, 7, T0)],
-            loadends: Vec::new(),
+            loadends: vec![(T0, Some(TimeUs(SECOND)))],
             commit_loadend: None,
             begun: Vec::new(),
             scores: Vec::new(),
@@ -1688,15 +1689,16 @@ fn a_passed_deadline_is_not_asked_for() {
     assert_eq!(applied_at(&rig), [T0 + 3_600_000]);
 }
 
-/// L4: the declared loadend against the one-second floor, and the wait
-/// with a skin declaring 1.5 s.
+/// L4: the declared loadend is the minimum, with no floor, and 0 for a
+/// skin declaring none; the wait with a skin declaring 1.5 s, and with
+/// one declaring none, which opens at the first frame.
 #[test]
 fn loadend_converts_to_the_minimum() {
     // The import gives a negative declaration as 0.
     for (loadend, minimum) in [
-        (None, SECOND),
-        (Some(0), SECOND),
-        (Some(500_000), SECOND),
+        (None, 0),
+        (Some(0), 0),
+        (Some(500_000), 500_000),
         (Some(1_500_000), 1_500_000),
         (Some(2_147_483_647_000), 2_147_483_647_000),
     ] {
@@ -1712,13 +1714,22 @@ fn loadend_converts_to_the_minimum() {
     rig.loadends = vec![(T0, Some(TimeUs(1_500_000)))];
     run(&mut loaded, &mut rig).unwrap();
     assert_eq!(applied_at(&rig), [T0 + 1_500_000]);
+    let mut loaded = self::loaded(dir.path());
+    let mut rig = Loader::new(&loaded);
+    rig.loadends = vec![(T0, None)];
+    run(&mut loaded, &mut rig).unwrap();
+    assert_eq!(applied_at(&rig), [T0]);
 }
 
 /// L4: an acknowledgement near the clock's end saturates the deadline.
 #[test]
 fn a_minimum_near_the_clocks_end_saturates() {
     let ack = TimeUs(i64::MAX - 10);
-    assert_eq!(game::minimum_ends(ack, None), TimeUs(i64::MAX));
+    assert_eq!(game::minimum_ends(ack, None), ack);
+    assert_eq!(
+        game::minimum_ends(ack, Some(TimeUs(SECOND))),
+        TimeUs(i64::MAX)
+    );
     assert_eq!(
         game::minimum_ends(ack, Some(TimeUs(2_147_483_647_000))),
         TimeUs(i64::MAX)
@@ -1755,7 +1766,7 @@ fn a_pending_skin_uses_its_base_loadend_until_committed() {
 }
 
 /// L5b, O12a: a pending skin's specialization committed at the opening
-/// declares 3 s, while the wait passed on the floor's second. The end of
+/// declares 3 s, while the wait passed on the base skin's second. The end of
 /// loading waits for the 3 s from the same first frame with tuning
 /// acceptance reopened, then closes it again on a fresh copy, applied as
 /// the starting settings; the commit is taken once.

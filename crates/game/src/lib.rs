@@ -85,8 +85,8 @@ pub use bests::{
     best_series, score_target,
 };
 pub use decision::{
-    DECISION_TIME, Decision, DecisionCommand, DecisionLifetime, DecisionPresses, DecisionShown,
-    DecisionTakeover, Origin, Reply, Served, Verdict,
+    DECISION_INPUT, DECISION_TIME, Decision, DecisionCommand, DecisionLifetime, DecisionPresses,
+    DecisionShown, DecisionTakeover, Origin, Reply, Served, Verdict,
 };
 pub use driver::{AdjustDriver, CoverRefused, IngressDrain, InputFailureCell, InputPump};
 pub use error::{Chain, IoFailure};
@@ -111,8 +111,8 @@ pub use logic::{
     AbortCause, Advance, EventSink, Logic, LogicConfig, LogicError, Record, SourceRead,
 };
 pub use opening::{
-    AcceptanceRevision, LOADING_FLOOR, LoadingOpener, LoadingRig, QUIET, Revalidated,
-    TuningSnapshot, load_and_open, loading_minimum, minimum_ends, poll_until, wait_slice,
+    AcceptanceRevision, LoadingOpener, LoadingRig, QUIET, Revalidated, TuningSnapshot,
+    load_and_open, loading_minimum, minimum_ends, poll_until, wait_slice,
 };
 pub use panels::{
     PANELS, PanelControl, PanelEdit, PanelValues, Step as PanelStep, edit as panel_edit,

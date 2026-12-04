@@ -476,8 +476,9 @@ struct Headless {
     page_edits: Vec<(usize, Box<dyn FnOnce()>)>,
     /// Each entry into the loading state: the chart and the clock time.
     loading_pages: Vec<(usize, i64)>,
-    /// The loading state's first frame is presented as it is entered, so
-    /// the loading minimum counts from there; otherwise no minimum.
+    /// The loading state's first frame is presented as it is entered and
+    /// the play skin declares [`LOADEND`], so that minimum counts from
+    /// there; otherwise no minimum.
     loading_minimum: bool,
     /// When each play opened.
     opened_at: Vec<i64>,
@@ -516,6 +517,9 @@ struct Headless {
     takeover_in: Option<(i64, u64)>,
     /// The takeover armed at a choice: when it is due and its lifetime.
     takeover_due: Option<(i64, DecisionLifetime)>,
+    /// A takeover of the latest decision screen was taken: its deadline is
+    /// the built-in presentation's.
+    taken_over: bool,
     /// Each takeover taken: the clock and the origin of the look before it.
     takeovers_taken: Vec<(i64, Option<game::Origin>)>,
     /// The deadlines a takeover moved, as [`AppRig::decision_revised`]
@@ -527,8 +531,8 @@ struct Headless {
     escape_in: Option<i64>,
     /// The press armed at a choice: when it was observed.
     escape_due: Option<i64>,
-    /// Each stamped press taken: the clock and the deadline it was judged
-    /// against.
+    /// Each stamped press taken: the clock and the leave time it was
+    /// judged against.
     escapes_taken: Vec<(i64, i64)>,
     /// Told when a stamped press is taken.
     escape_taken_seen: Option<mpsc::Sender<()>>,
@@ -846,6 +850,7 @@ impl Headless {
             lifetimes: Vec::new(),
             takeover_in: None,
             takeover_due: None,
+            taken_over: false,
             takeovers_taken: Vec::new(),
             #[cfg(feature = "dev-tools")]
             revised: Vec::new(),
@@ -939,6 +944,7 @@ impl Headless {
             return None;
         }
         self.takeover_due = None;
+        self.taken_over = self.lifetimes.last() == Some(&lifetime);
         let before = self.decision_looks.last().map(|&(o, _)| o);
         self.takeovers_taken.push((self.at(), before));
         Some(DecisionTakeover {
@@ -946,6 +952,19 @@ impl Headless {
             at: TimeUs(at),
             why: "refused".to_owned(),
         })
+    }
+
+    /// The latest decision screen's deadline with no command accepted:
+    /// the choice plus its presentation's time, the built-in's after a
+    /// takeover.
+    fn decision_deadline(&self) -> i64 {
+        let choice = self.decisions.last().map_or(0, |&(_, at)| at);
+        let shown = if self.taken_over {
+            Some(DecisionShown::BuiltIn)
+        } else {
+            self.shown
+        };
+        choice + shown.map_or(0, |s| s.time().0)
     }
 
     fn due_act(&self) -> Option<Act> {
@@ -1392,10 +1411,14 @@ impl Rig for Headless {
     }
 }
 
+/// The play skin's declared loading time while `loading_minimum` is set.
+const LOADEND: i64 = 1_200_000;
+
 /// The loading state with the defaults (no tuning wait, acceptance closed
 /// and reopened with nothing to do) and no minimum to wait, unless
 /// `loading_minimum` presents each loading state's first frame as it is
-/// entered: each entry is a lifetime of its own, acknowledged then.
+/// entered, with a skin declaring [`LOADEND`]: each entry is a lifetime of
+/// its own, acknowledged then.
 impl LoadingRig for Headless {
     fn loading_lifetime(&self) -> u64 {
         if self.loading_minimum {
@@ -1411,6 +1434,10 @@ impl LoadingRig for Headless {
         }
         let &(_, at) = self.loading_pages.last()?;
         Some((self.loading_lifetime(), TimeUs(at)))
+    }
+
+    fn loadend(&self) -> Option<TimeUs> {
+        self.loading_minimum.then_some(TimeUs(LOADEND))
     }
 }
 
@@ -1709,6 +1736,7 @@ impl AppRig for Headless {
         lifetime: DecisionLifetime,
     ) -> Option<DecisionShown> {
         self.lifetimes.push(lifetime);
+        self.taken_over = false;
         let now = self.at();
         if let Some((ms, offset)) = self.takeover_in.take() {
             self.takeover_due = Some((now + ms * MS, DecisionLifetime(lifetime.0 + offset)));
@@ -1890,7 +1918,7 @@ impl AppRig for Headless {
         }
         // The wait for a late read is the looks after the one that found
         // the deadline passed.
-        let waiting = now > from.0;
+        let waiting = now > self.decision_deadline();
         if waiting && let Some(seen) = self.waiting_seen.take() {
             self.read_frozen |= self.freeze_on == Some(Freeze::Waiting);
             let _ = seen.send(());
@@ -4161,13 +4189,12 @@ fn a_screen_lost_after_the_preparation_is_rebuilt() {
 }
 
 /// The first attempt of a chart's load opens out of its loading state
-/// only once the loading minimum has passed, counted from the loading
-/// state's first presented frame: at the play choice, and at a practice
+/// only once the loading minimum, the play skin's declared `loadend`, has
+/// passed, counted from the loading state's first presented frame: at the play choice, and at a practice
 /// Start, whose following round opens with no loading state of its own;
 /// each round's attempt carries its play's number.
 #[test]
 fn the_first_attempt_of_a_load_waits_the_loading_minimum() {
-    let floor = game::LOADING_FLOOR.0;
     let choose = vec![(0, Act::Choose(0)), (4_000, Act::Close)];
     let (rig, _events, ran) = run(Refusal::Missing, choose, |rig| rig.loading_minimum = true);
     ran.unwrap();
@@ -4176,7 +4203,7 @@ fn the_first_attempt_of_a_load_waits_the_loading_minimum() {
     };
     assert_eq!(rig.opened_at.len(), 1);
     assert!(
-        rig.opened_at[0] - entered >= floor,
+        rig.opened_at[0] - entered >= LOADEND,
         "{:?} from {entered}",
         rig.opened_at
     );
@@ -4196,7 +4223,7 @@ fn the_first_attempt_of_a_load_waits_the_loading_minimum() {
     };
     assert_eq!(rig.opened_at.len(), 2, "two rounds");
     assert!(
-        rig.opened_at[0] - entered >= floor,
+        rig.opened_at[0] - entered >= LOADEND,
         "{:?} from {entered}",
         rig.opened_at
     ); // The first round, prepared before its play began, and the second,
@@ -6652,7 +6679,8 @@ fn run_read_until_escape(setup: impl FnOnce(&mut Headless)) -> ProbedRun {
 
 /// A takeover shortening the screen (3,000 → 1,500 ms) while practice
 /// waits for its read: Back stamped at 2,000 ms, taken from the takeover's
-/// look on, is past the leave time then in force and goes back.
+/// look on, is past the leave time then in force, the built-in
+/// presentation's, and goes back.
 #[test]
 fn escape_after_takeover_shortening() {
     let run = run_read_until_escape(|rig| {
@@ -6667,18 +6695,24 @@ fn escape_after_takeover_shortening() {
         rig.takeovers_taken,
         [(choice + 2_500 * MS, Some(game::Origin::Read))]
     );
-    let [(taken, deadline)] = rig.escapes_taken[..] else {
+    let [(taken, leave)] = rig.escapes_taken[..] else {
         panic!("{:?}", rig.escapes_taken);
     };
     assert!(taken >= choice + 2_500 * MS, "taken before the takeover");
-    assert_eq!(deadline, choice + 1_500 * MS, "judged against the new time");
+    assert_eq!(
+        leave,
+        choice + game::DECISION_INPUT.0,
+        "judged against the new time"
+    );
     assert!(rig.page_entered_at.is_empty(), "the page opened");
     assert_eq!(rig.closed_epochs, 1);
 }
 
 /// A takeover lengthening the screen (1,000 → 1,500 ms) while practice
 /// waits for its read: Back stamped at 1,200 ms, at the takeover's look,
-/// is before the deadline then in force and is dropped; the page opens.
+/// is judged against the built-in presentation's leave time, past it,
+/// and goes back at once, as that presentation has no fade-out to play:
+/// no page.
 #[test]
 fn escape_after_takeover_lengthening() {
     let run = run_read_until_escape(|rig| {
@@ -6693,11 +6727,16 @@ fn escape_after_takeover_lengthening() {
         rig.takeovers_taken,
         [(choice + 1_200 * MS, Some(game::Origin::Read))]
     );
-    let [(_, deadline)] = rig.escapes_taken[..] else {
+    let [(_, leave)] = rig.escapes_taken[..] else {
         panic!("{:?}", rig.escapes_taken);
     };
-    assert_eq!(deadline, choice + 1_500 * MS, "judged against the new time");
-    assert_eq!(rig.page_entered_at.len(), 1, "went back: {:?}", rig.seen);
+    assert_eq!(
+        leave,
+        choice + game::DECISION_INPUT.0,
+        "judged against the new time"
+    );
+    assert!(rig.page_entered_at.is_empty(), "the page opened");
+    assert_eq!(rig.closed_epochs, 1);
 }
 
 // Leaving the decision screen early (design.md "Play Lifecycle"): past a

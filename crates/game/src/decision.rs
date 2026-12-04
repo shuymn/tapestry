@@ -25,6 +25,11 @@ use crate::PreparationRefusal;
 /// Lifecycle", the decision screen).
 pub const DECISION_TIME: TimeUs = TimeUs(1_500_000);
 
+/// The built-in presentation's input time from the choice: its leave
+/// time, from which it is skipped and cancelled as a decision skin is
+/// (design.md "Play Lifecycle", leaving the decision screen early).
+pub const DECISION_INPUT: TimeUs = TimeUs(500_000);
+
 /// One decision screen's lifetime: minted by App at the choice, before
 /// the rig chooses its presentation, so whatever the rig claims for the
 /// screen is named by it, and a takeover is applied only to the lifetime
@@ -36,7 +41,8 @@ pub struct DecisionLifetime(pub u64);
 /// (design.md "Play Lifecycle", the decision screen).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecisionShown {
-    /// The built-in presentation, for [`DECISION_TIME`].
+    /// The built-in presentation, for [`DECISION_TIME`], left from
+    /// [`DECISION_INPUT`] on.
     BuiltIn,
     /// The decision skin, drawing the prepared labels of `slot`'s
     /// generation `generation`: its fade-out starts at the choice plus `scene`,
@@ -75,18 +81,21 @@ impl DecisionShown {
         }
     }
 
-    /// When a command acts from, after the choice: a skin's input time, at
-    /// most its whole time; the built-in presentation's whole time, as it
-    /// declares none (design.md "Play Lifecycle", leaving the decision
-    /// screen early).
+    /// When a command acts from, after the choice: its input time (a
+    /// skin's declaration, the built-in presentation's [`DECISION_INPUT`]),
+    /// at most its whole time (design.md "Play Lifecycle", leaving the
+    /// decision screen early).
     #[must_use]
     pub const fn leave(self) -> TimeUs {
         let time = self.time();
-        match self {
-            Self::Skin { input, .. } if input.0 < time.0 => {
-                TimeUs(if input.0 > 0 { input.0 } else { 0 })
-            }
-            Self::BuiltIn | Self::Skin { .. } => time,
+        let input = match self {
+            Self::BuiltIn => DECISION_INPUT,
+            Self::Skin { input, .. } => input,
+        };
+        if input.0 < time.0 {
+            TimeUs(if input.0 > 0 { input.0 } else { 0 })
+        } else {
+            time
         }
     }
 }
@@ -336,8 +345,9 @@ impl Decision {
     /// The decision skin of `takeover`'s lifetime cannot draw any more,
     /// seen at `now`: while that lifetime is active, the built-in
     /// presentation takes over and the deadline becomes the choice plus
-    /// [`DECISION_TIME`], earlier or later than the skin's own, and so does
-    /// the leave time (design.md "Play Lifecycle", the decision screen);
+    /// [`DECISION_TIME`], earlier or later than the skin's own, and the
+    /// leave time the choice plus [`DECISION_INPUT`] (design.md "Play
+    /// Lifecycle", the decision screen);
     /// one already due routes at the next classification. After an
     /// accepted command the screen ends at once instead, as the built-in
     /// presentation has no fade-out to play (leaving the decision screen
@@ -359,7 +369,7 @@ impl Decision {
         }
         let deadline = Deadline::after(self.origin, DECISION_TIME);
         self.deadline = Some(deadline);
-        self.leave = deadline.at();
+        self.leave = Deadline::after(self.origin, DecisionShown::BuiltIn.leave()).at();
         // A deadline still ahead: no longer past it.
         if !deadline.passed(now) {
             self.waiting = false;
@@ -656,7 +666,7 @@ mod tests {
         assert_eq!(asked, Some(DecisionCommand::Cancel));
         assert_eq!(d.accepted(), None);
         assert_eq!(d.deadline(), Some(at(1_500)));
-        assert_eq!(d.accepts_from(), Some(at(1_500)));
+        assert_eq!(d.accepts_from(), Some(at(500)));
         let skin = DecisionShown::Skin {
             slot: 1,
             generation: 1,
@@ -790,14 +800,14 @@ mod tests {
     }
 
     /// Practice whose read outlasts the deadline waits: no step; with the
-    /// built-in presentation a cancel before the deadline does nothing,
-    /// past it it goes back at once, its press counted by when it was
-    /// observed; once read, the next look steps (the page's entry).
+    /// built-in presentation a cancel before its leave time does nothing,
+    /// past the deadline it goes back at once, its press counted by when
+    /// it was observed; once read, the next look steps (the page's entry).
     #[test]
     fn a_late_practice_read_waits_and_a_cancel_goes_back_past_the_time() {
         let mut d = practice();
-        assert_eq!(d.accepts_from(), Some(at(1_500)));
-        assert_eq!(d.press(cancel(1_499), at(1_600)), None, "observed before");
+        assert_eq!(d.accepts_from(), Some(at(500)));
+        assert_eq!(d.press(cancel(499), at(1_600)), None, "observed before");
         assert_eq!(
             d.classify(Origin::Read, at(1_000), false, None),
             Verdict::Continue
@@ -868,14 +878,39 @@ mod tests {
         }
     }
 
-    /// The built-in presentation's leave time is its whole time, so a play
-    /// with it is neither skipped nor cancelled: a press observed at its
+    /// The built-in presentation is left by a skin's rule from its own
+    /// input time: a press observed before it is discarded, a skip at it
+    /// ends the screen when taken on the chosen route and a cancel goes
+    /// back, as it has no fade-out to play; a press observed at its
     /// deadline is the loading state's.
     #[test]
-    fn the_built_in_play_is_neither_skipped_nor_cancelled() {
+    fn the_built_in_presentation_is_skipped_and_cancelled_as_a_skin() {
+        let input = DECISION_INPUT.0 / 1_000;
         let mut d = play();
-        assert_eq!(d.leave_time(), at(1_500));
-        for presses in [skip(1_499), cancel(1_499), skip(1_500), cancel(1_500)] {
+        assert_eq!(d.leave_time(), at(input));
+        for presses in [skip(input - 1), cancel(input - 1)] {
+            assert_eq!(d.press(presses, at(input + 100)), None, "{presses:?}");
+        }
+        assert_eq!(
+            d.press(skip(input), at(input + 100)),
+            Some(DecisionCommand::Skip)
+        );
+        assert_eq!(d.deadline(), Some(at(input + 100)));
+        assert_eq!(
+            d.classify(Origin::Load, at(input + 100), false, None),
+            Verdict::Step
+        );
+        let mut d = play();
+        assert_eq!(
+            d.press(cancel(input), at(input + 100)),
+            Some(DecisionCommand::Cancel)
+        );
+        assert_eq!(
+            d.classify(Origin::Load, at(input + 100), false, None),
+            Verdict::Back
+        );
+        let mut d = play();
+        for presses in [skip(1_500), cancel(1_500)] {
             assert_eq!(d.press(presses, at(1_500)), None, "{presses:?}");
         }
         assert_eq!(
@@ -1000,7 +1035,7 @@ mod tests {
 
     /// A takeover after an accepted command keeps it and ends the screen at
     /// once, on its route; one before any moves the leave time to the
-    /// built-in presentation's.
+    /// built-in presentation's, earlier than the skin's here.
     #[test]
     fn a_takeover_keeps_an_accepted_command() {
         let begun = |practice| {
@@ -1040,8 +1075,10 @@ mod tests {
         assert!(d.waiting());
         let mut d = begun(false);
         assert!(d.apply_takeover(takeover(1, 100), at(100)));
-        assert_eq!(d.leave_time(), at(1_500));
-        assert_eq!(d.press(skip(900), at(1_000)), None);
+        assert_eq!(d.leave_time(), at(DECISION_INPUT.0 / 1_000));
+        assert_eq!(d.press(skip(499), at(600)), None);
+        assert_eq!(d.press(skip(600), at(700)), Some(DecisionCommand::Skip));
+        assert_eq!(d.deadline(), Some(at(700)));
     }
 
     /// A skin's input time past its whole time leaves at the whole time;
@@ -1050,7 +1087,7 @@ mod tests {
     fn the_leave_time_is_at_most_the_screen_s_time() {
         assert_eq!(skin_input(1_000, 500, 3_000).leave(), at(1_500));
         assert_eq!(skin_input(1_000, 500, 0).leave(), at(0));
-        assert_eq!(DecisionShown::BuiltIn.leave(), DECISION_TIME);
+        assert_eq!(DecisionShown::BuiltIn.leave(), DECISION_INPUT);
     }
 
     fn takeover(lifetime: u64, ms: i64) -> DecisionTakeover {
@@ -1177,7 +1214,8 @@ mod tests {
 
     /// A takeover lengthening a screen practice waits past (1.0 → 1.5 s):
     /// no longer past its time, so it no longer waits until the new
-    /// deadline.
+    /// deadline, and a cancel acts by the built-in presentation's leave
+    /// time, ending the screen at once as it has no fade-out.
     #[test]
     fn a_lengthening_takeover_ends_the_wait_until_its_deadline() {
         let mut d = Decision::begin(at(0), DecisionLifetime(1), Some(skin(1_000, 0)), true);
@@ -1188,15 +1226,29 @@ mod tests {
         assert!(d.waiting());
         assert!(d.apply_takeover(takeover(1, 1_200), at(1_200)));
         assert!(!d.waiting());
-        assert_eq!(d.press(cancel(1_300), at(1_300)), None, "before its time");
         assert_eq!(
             d.classify(Origin::Read, at(1_300), false, None),
             Verdict::Continue
         );
+        assert!(!d.waiting(), "before its deadline");
         assert_eq!(
             d.classify(Origin::Read, at(1_500), false, None),
             Verdict::Continue
         );
         assert!(d.waiting());
+        let mut d = Decision::begin(at(0), DecisionLifetime(1), Some(skin(1_000, 0)), true);
+        assert_eq!(
+            d.classify(Origin::Read, at(1_000), false, None),
+            Verdict::Continue
+        );
+        assert!(d.apply_takeover(takeover(1, 1_200), at(1_200)));
+        assert_eq!(
+            d.press(cancel(1_300), at(1_300)),
+            Some(DecisionCommand::Cancel)
+        );
+        assert_eq!(
+            d.classify(Origin::Read, at(1_300), false, None),
+            Verdict::Back
+        );
     }
 }

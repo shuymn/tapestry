@@ -1819,7 +1819,9 @@ fn load_stages_are_recorded_in_order() {
     assert!(at("bga_decodes_busy") >= 0, "{stages:?}");
     let decided = at("decision_end");
     assert!(decided >= 1_500_000, "{stages:?}");
-    assert!(at("minimum_end") >= decided + 1_000_000, "{stages:?}");
+    // The play skin declares no loading time: the minimum is 0, ending at
+    // the loading state's first frame, after the decision.
+    assert!(at("minimum_end") >= decided, "{stages:?}");
     let ready = at("ready");
     assert_eq!(
         stages.last().map(|s| s.0.as_str()),

@@ -339,6 +339,19 @@ fn select_hidden(rig: &mut PlayerRig<'_>, side: &Side<'_>) -> u64 {
     base + 1
 }
 
+/// Gives the window its focus back, lost before the loading state began
+/// (`Controls::focus`), only once
+/// `ready` holds: the loading state waits for focus, so it cannot end and
+/// the opening (its O5 refresh first) cannot begin before it, while the
+/// render thread goes on preparing. A fixture that needs the load-ready
+/// preparation answered or staged before O5 orders it with this, never
+/// with a minimum's length (design.md "Play Lifecycle", the loading
+/// state's wait).
+fn focused_once(side: &Side<'_>, what: &str, ready: impl FnMut() -> bool) {
+    until(what, ready);
+    side.controls.focus(true);
+}
+
 /// The cover the reducer has selected.
 fn selected(rig: &PlayerRig<'_>) -> Option<CoverKind> {
     rig.adjust.as_ref().and_then(|d| d.snapshot().target)
@@ -369,8 +382,9 @@ fn settings_key_steps(rig: &mut PlayerRig<'_>, side: &Side<'_>) {
 
 /// E1 (M13): a fixed play skin and no result skin, so the preparation
 /// begun at load-ready sends its screen request with the load's epoch at
-/// once; the epoch's refresh at O5 names the next one, which the final
-/// readiness stamps and the commit installs. HIDDEN, selected before,
+/// once, answered before O5 ([`focused_once`]); the epoch's refresh at O5
+/// names the next one, which the final readiness stamps and the commit
+/// installs. HIDDEN, selected before,
 /// stays selected through the refresh. (The held repeating control of the
 /// row cannot be down through the wait here: every repeating adjustment
 /// holds START, which holds the wait; its half is the driver's
@@ -380,8 +394,13 @@ fn the_final_readiness_stamps_the_attempts_epoch() {
     let (_dir, mut loaded) = plain();
     on_loading(&mut loaded, None, false, |rig, side, loaded| {
         let accepted = select_hidden(rig, side);
+        let epochs = rig.render.epochs_probe();
         side.loading_end.hold(true);
-        let ended = open_with(loaded, rig, side, || side.quit_at_the_end_of_loading());
+        side.controls.focus(false);
+        let ended = open_with(loaded, rig, side, || {
+            focused_once(side, "the load's epoch answered", || epochs().0 > 0);
+            side.quit_at_the_end_of_loading();
+        });
         assert!(matches!(ended, Ok(Leave::Back)), "{ended:?}");
         let (staged, committed) = rig.render.epochs();
         assert!(staged > 0);
@@ -560,7 +579,8 @@ fn a_pending_skin_keeps_the_loads_epoch() {
 
 /// E3 (and A11's player half): a settings key pressed after the opening's
 /// copy is found at the revalidation: the opening retries locally, the
-/// preparation kept, and its second refresh names e3, which the final
+/// preparation kept (answered at the load's epoch before O5,
+/// [`focused_once`]), and its second refresh names e3, which the final
 /// readiness stamps. HIDDEN stays selected through the retry.
 #[test]
 fn a_local_retry_stamps_the_new_epoch() {
@@ -568,9 +588,12 @@ fn a_local_retry_stamps_the_new_epoch() {
     on_loading(&mut loaded, None, false, |rig, side, loaded| {
         let accepted = select_hidden(rig, side);
         let offset = rig.controls.tuning().get().display_offset_us;
+        let epochs = rig.render.epochs_probe();
         side.gates.revalidate.hold(true);
         side.loading_end.hold(true);
+        side.controls.focus(false);
         let ended = open_with(loaded, rig, side, || {
+            focused_once(side, "the load's epoch answered", || epochs().0 > 0);
             until("the revalidation", || side.gates.revalidate.waiting());
             side.tap(Adjust::DisplayOffsetUp);
             side.gates.revalidate.hold(false);
@@ -594,9 +617,9 @@ fn a_local_retry_stamps_the_new_epoch() {
 
 /// A10c, the production half: Floating without references. The load's
 /// attachment was refused and ignored; the refresh at O5 attaches again
-/// and reports the refusal, the preparation begun at load-ready is
-/// discarded, nothing is committed and recording does not open; tuning
-/// acceptance is open after.
+/// and reports the refusal, the preparation begun at load-ready, staged
+/// before O5 ([`focused_once`]), is discarded, nothing is committed and
+/// recording does not open; tuning acceptance is open after.
 #[test]
 fn a_failed_load_attachment_is_refused_at_o5() {
     // A tempo with no exact ratio: no START reference.
@@ -606,7 +629,12 @@ fn a_failed_load_attachment_is_refused_at_o5() {
     );
     assert!(loaded.attempt_tempo().references().is_err());
     on_loading(&mut loaded, None, false, |rig, side, loaded| {
-        let ended = open_with(loaded, rig, side, || {});
+        side.controls.focus(false);
+        let ended = open_with(loaded, rig, side, || {
+            focused_once(side, "the preparation staged", || {
+                side.screens.log().iter().any(|l| l.contains(" prepare "))
+            });
+        });
         let Err(LiveError::Preparation(why)) = &ended else {
             panic!("{ended:?}");
         };
@@ -811,7 +839,8 @@ fn a_refused_first_loading_frame_ends_the_run() {
 /// L1 and L3, the opener's side: the minimum counts from the render
 /// thread's acknowledgement of the lifetime's first presented frame, held
 /// here until the flow has looked at its wait without it; the loading
-/// state ends no earlier than a second after it, as the flow decided on
+/// state ends no earlier than the minimum the drawn skin declares (none
+/// here, so the acknowledgement itself) after it, as the flow decided on
 /// its own clock reading.
 #[test]
 fn the_opener_counts_the_minimum_from_the_render_ack() {
@@ -900,7 +929,8 @@ fn opens_on_the_held_ack(
         let [end] = ends(side)[..] else {
             panic!("{:?}", ends(side));
         };
-        assert!(end.0 >= at.0 + 1_000_000, "{end:?} {at:?}");
+        let minimum = game::minimum_ends(at, rig.render.loading_loadend());
+        assert!(end >= minimum, "{end:?} {minimum:?}");
         check(side);
     });
 }
@@ -909,14 +939,17 @@ fn opens_on_the_held_ack(
 /// specialization runs, over the selection frames presented before: no
 /// frame of the lifetime is presented or acknowledged during the hold, the
 /// opening waits for it, and the first acknowledged frame is the staged
-/// skin's, the minimum counting from it.
+/// skin's, the minimum it declares (1 s) counting from it.
 #[test]
 fn the_opening_waits_for_the_held_first_frame() {
     let (_dir, mut loaded) = plain();
     let never = Some(TimeUs(3_600_000_000));
     on_loading_with(
         &mut loaded,
-        Some("local lv = ms.number(96)"),
+        Some(
+            "local lv = ms.number(96)
+skin.loadend = 1000",
+        ),
         false,
         false,
         never,
@@ -947,6 +980,7 @@ fn the_opening_waits_for_the_held_first_frame() {
             assert_eq!(staged.first().map(|&(l, _)| l), Some(lifetime));
             let (first, at) = rig.render.loading_ack().unwrap();
             assert_eq!(first, lifetime);
+            assert_eq!(rig.render.loading_loadend(), Some(TimeUs(1_000_000)));
             let [end] = ends(side)[..] else {
                 panic!("{:?}", ends(side));
             };
@@ -1209,7 +1243,9 @@ const FASTER: u32 = game::SPEED_KEYS[1];
 /// and before the revalidation (no settings key, no START or SELECT,
 /// nothing held at O11). The revalidation finds the input side's
 /// revision and the reducer's count moved; the opening retries locally
-/// and opens with the faster hi-speed at a new epoch.
+/// and opens with the faster hi-speed at e3, two refreshes past the
+/// load's epoch, which the preparation answered at before O5
+/// ([`focused_once`]).
 #[test]
 fn a_reducer_change_before_the_revalidation_retries() {
     let (_dir, mut loaded) = plain();
@@ -1217,9 +1253,12 @@ fn a_reducer_change_before_the_revalidation_retries() {
         let accepted = fenced(rig);
         let hispeed = rig.adjust.as_ref().unwrap().snapshot().hispeed;
         let window = rig.controls.tuning().snapshot().revision;
+        let epochs = rig.render.epochs_probe();
         side.gates.revalidate.hold(true);
         side.loading_end.hold(true);
+        side.controls.focus(false);
         let ended = open_with(loaded, rig, side, || {
+            focused_once(side, "the load's epoch answered", || epochs().0 > 0);
             until("the revalidation", || side.gates.revalidate.waiting());
             side.keys.key(FASTER, 1);
             side.keys.key(FASTER, 0);
@@ -1228,13 +1267,16 @@ fn a_reducer_change_before_the_revalidation_retries() {
         });
         assert!(matches!(ended, Ok(Leave::Back)), "{ended:?}");
         let now = rig.controls.tuning().snapshot().revision;
-        assert_eq!(now.window, window.window, "no settings key");
+        // The focus loss and return before the opening, and no settings key.
+        assert_eq!(now.window, window.window + 2, "no settings key");
         assert_eq!(now.input, window.input + 2, "F2's press and release");
         assert_eq!(fenced(rig), accepted + 1);
         assert_ne!(rig.adjust.as_ref().unwrap().snapshot().hispeed, hispeed);
         assert_eq!(side.gates.revalidate.passed(), 2, "one local retry");
+        assert_eq!(side.gates.refresh.passed(), 2);
         let (staged, committed) = rig.render.epochs();
-        assert_eq!(committed, staged + 2);
+        assert!(staged > 0);
+        assert_eq!(committed, staged + 2, "e3: e2 was the retried attempt's");
     });
 }
 
@@ -1311,8 +1353,8 @@ fn focus_lost_and_back_during_the_commit_reply_waits_a_quiet_second() {
 
 /// L5b and O12a (finding 2), on the player's rig: a pending play skin
 /// whose base declares no loading time and whose specialization, quick to
-/// prepare, declares 3 s. The wait passes on the floor's second; the
-/// specialization commits before the 3 s are up, and the end of loading
+/// prepare, declares 3 s. The wait passes with no minimum of the base's;
+/// the specialization commits before the 3 s are up, and the end of loading
 /// waits for them from the same first frame, acceptance reopened and
 /// closed again on a fresh copy: the flow decided the end of loading at
 /// its own clock reading 3 s or more after the acknowledgement, and

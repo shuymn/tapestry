@@ -404,16 +404,17 @@ fn a_lifetime_left_before_play_gives_no_origin() {
     rig.exit();
 }
 
-/// C4: the anchor is the loading minimum, at least a second: 1 000 ms at
-/// READY for a skin declaring 500 ms and for one declaring nothing.
+/// C4: the anchor is the loading minimum, the declared `loadend` with no
+/// floor: 500 ms at READY for a skin declaring 500 ms, and 0 for one
+/// declaring nothing.
 #[test]
-fn a_direct_launch_floors_the_screen_lead() {
-    for loadend in [Some(TimeUs(500 * MS)), None] {
+fn a_direct_launch_leads_by_the_declared_loadend() {
+    for (loadend, lead) in [(Some(TimeUs(500 * MS)), 500 * MS), (None, 0)] {
         let rig = Rig::new(loadend);
         rig.play_state(1);
         let ready = rig.clock.now();
         rig.play(ready);
-        assert_eq!(rig.screen_at(ready), 1_000 * MS, "{loadend:?}");
+        assert_eq!(rig.screen_at(ready), lead, "{loadend:?}");
         rig.exit();
     }
 }

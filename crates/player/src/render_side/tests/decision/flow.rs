@@ -436,25 +436,27 @@ enum Applied {
 }
 
 /// After a takeover both presses of START and SELECT pressed together are
-/// judged against the built-in presentation's leave time, 1,500 ms from
-/// the choice, not the replaced skin's input time (design.md "Controller
-/// Play Loop", the decision screen), on the practice path, which outlasts
-/// it. With the skin's 2,000 ms (the takeover applied first) or its
-/// 500 ms (applied after the tap posted): START 1 µs before 1,500 ms with
-/// SELECT at 1,600 ms is no cancel, and both pressed afresh at 1,700 ms
-/// are one. With the skin's 500 ms and the takeover applied between the
-/// presses: START at 1,550 ms, before it, and SELECT at 1,600 ms, after
-/// it, are a cancel, START kept across the boundary's move; and so are
-/// both when the tap took their post before the takeover was applied and
-/// delivers it after.
+/// judged against the built-in presentation's leave time, 500 ms from the
+/// choice, not the replaced skin's input time (design.md "Controller Play
+/// Loop", the decision screen), on the practice path, which outlasts it.
+/// With the skin's 2,000 ms and the takeover applied first: START at
+/// 1,100 ms and SELECT at 1,200 ms, before the skin's time, are a cancel.
+/// With the skin's 200 ms and the takeover applied after the tap posted:
+/// START 1 µs before 500 ms with SELECT at 1,600 ms is no cancel, and both
+/// pressed afresh at 1,700 ms are one. With the skin's 200 ms and the
+/// takeover applied between the presses: START at 1,550 ms, before it,
+/// and SELECT at 1,600 ms, after it, are a cancel, START kept across the
+/// boundary's move; and so are both when the tap took their post before
+/// the takeover was applied and delivers it after.
 #[test]
 fn after_a_takeover_both_presses_count_from_its_leave_time() {
     use input::pad::{PadHold, SELECT, START};
+    let leave = game::DECISION_INPUT.0;
     for (input_ms, applied) in [
-        (500, Applied::After),
+        (200, Applied::After),
         (2_000, Applied::Before),
-        (500, Applied::Between),
-        (500, Applied::InFlight),
+        (200, Applied::Between),
+        (200, Applied::InFlight),
     ] {
         let dir = timed(2_500, input_ms, 500);
         flow(&dir, |rig, f| {
@@ -465,6 +467,18 @@ fn after_a_takeover_both_presses_count_from_its_leave_time() {
             assert_eq!(d.leave_time(), at(input_ms * MS));
             let mut hold = PadHold::new();
             hold.set_scene(rig.controls.pad_scene().clone());
+            let press = |rig: &mut PlayerRig<'_>, hold: &mut PadHold, role: usize, time: TimeUs| {
+                until_clock(rig, time);
+                hold.press(role, time, true);
+                if let Some(post) = hold.take(time) {
+                    rig.controls.pad_command(post);
+                }
+            };
+            if applied == Applied::After {
+                // Before the takeover: past the skin's time, before the
+                // built-in presentation's.
+                press(rig, &mut hold, START, at(leave - 1));
+            }
             assert!(wait_until(|| skins_after(&f.seen, 0) > 0));
             until_clock(rig, at(1_000 * MS));
             f.seen.refuse_frame.store(true, Ordering::Release);
@@ -481,18 +495,19 @@ fn after_a_takeover_both_presses_count_from_its_leave_time() {
                 let now = rig.now();
                 assert!(d.apply_takeover(takeover.take().unwrap(), now));
                 rig.decision_taken_over(d);
-                assert_eq!(d.leave_time(), at(1_500 * MS));
+                assert_eq!(d.leave_time(), at(leave));
             };
             if applied == Applied::Before {
                 apply(rig, &mut d);
+                press(rig, &mut hold, START, at(1_100 * MS));
+                press(rig, &mut hold, SELECT, at(1_200 * MS));
+                assert_eq!(
+                    look_presses(rig, &mut d),
+                    Some(game::DecisionCommand::Cancel),
+                    "judged against the built-in presentation's leave time"
+                );
+                return;
             }
-            let press = |rig: &mut PlayerRig<'_>, hold: &mut PadHold, role: usize, time: TimeUs| {
-                until_clock(rig, time);
-                hold.press(role, time, true);
-                if let Some(post) = hold.take(time) {
-                    rig.controls.pad_command(post);
-                }
-            };
             if applied == Applied::Between {
                 press(rig, &mut hold, START, at(1_550 * MS));
                 apply(rig, &mut d);
@@ -518,11 +533,8 @@ fn after_a_takeover_both_presses_count_from_its_leave_time() {
                 );
                 return;
             }
-            press(rig, &mut hold, START, at(1_500 * MS - 1));
             press(rig, &mut hold, SELECT, at(1_600 * MS));
-            if applied == Applied::After {
-                apply(rig, &mut d);
-            }
+            apply(rig, &mut d);
             assert_eq!(
                 look_presses(rig, &mut d),
                 None,
