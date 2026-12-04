@@ -195,6 +195,10 @@ pub enum Event {
     Press(ControlId),
     /// A control went up.
     Release(ControlId),
+    /// A control went up, observed under an older or closed ingress word
+    /// ([`Event::Ingress`]): its hold ends as with [`Event::Release`], and
+    /// a double press it ends toggles nothing.
+    StaleRelease(ControlId),
     /// The keyboard repeated a held key (F1 and F2 act on it).
     Repeat(ControlId),
     /// An axis moved by `delta` counts, its sign resolved.
@@ -879,7 +883,8 @@ impl Adjustment {
         }
         match event {
             Event::Press(c) => self.press(c, time, tempo),
-            Event::Release(c) => self.release(c, time, tempo),
+            Event::Release(c) => self.release(c, time, true, tempo),
+            Event::StaleRelease(c) => self.release(c, time, false, tempo),
             Event::Repeat(c) => self.repeat(c, time),
             Event::Axis {
                 control,
@@ -1088,8 +1093,16 @@ impl Adjustment {
     }
 
     /// A release; the one that ends a double press's second START hold
-    /// toggles SUDDEN+ while the adjustments take a START press.
-    fn release<T: TempoMap>(&mut self, control: ControlId, time: TimeUs, tempo: &T) {
+    /// toggles SUDDEN+ when it was `admitted` (observed under the current
+    /// ingress word, by its own stamp) and the adjustments take a START
+    /// press. Any release ends its hold and the pair.
+    fn release<T: TempoMap>(
+        &mut self,
+        control: ControlId,
+        time: TimeUs,
+        admitted: bool,
+        tempo: &T,
+    ) {
         let Some(hold) = self.holds.get_mut(usize::from(control.0)) else {
             self.diagnostics.unknown_controls += 1;
             return;
@@ -1108,7 +1121,7 @@ impl Adjustment {
             self.end_context(tempo);
             if self.mods() == Mods::Neither && self.tap == Tap::Second {
                 self.tap = Tap::Idle;
-                if !self.lost && self.accepting && self.ingress && !self.panels {
+                if admitted && !self.lost && self.accepting && !self.panels {
                     self.toggle_sudden(time, tempo);
                 }
             }

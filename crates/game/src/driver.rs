@@ -240,7 +240,9 @@ impl AdjustDriver {
     /// [`drain`](Self::drain), each control's observation validated
     /// against the ingress `word` (none: no gate): one stamped with another
     /// generation, or under a closed word, is taken with presses discarded
-    /// ([`Event::Ingress`]); a release always acts on the held set.
+    /// ([`Event::Ingress`]); a release always acts on the held set, and is
+    /// judged by its own stamp alone, a stale one taken as
+    /// [`Event::StaleRelease`].
     /// `between` runs after each validation, before its action.
     fn drain_gated(
         &mut self,
@@ -336,7 +338,23 @@ impl AdjustDriver {
                     })
                 })
             });
-            [flip, one(o)].into_iter().flatten()
+            // A release's own stamp decides whether it may toggle, whatever
+            // the observations before it carried.
+            let stale = matches!(o.event, TapEvent::Release(_))
+                && word.is_some_and(|w| !w.admits(o.ingress));
+            let action = one(o).map(|a| match a {
+                Augmented::Obs(Observation {
+                    time,
+                    seq,
+                    event: Event::Release(c),
+                }) if stale => Augmented::Obs(Observation {
+                    time,
+                    seq,
+                    event: Event::StaleRelease(c),
+                }),
+                a => a,
+            });
+            [flip, action].into_iter().flatten()
         });
         let items = cut.into_iter().chain(observed);
         match tempo {
