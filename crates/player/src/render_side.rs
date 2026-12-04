@@ -1212,6 +1212,12 @@ pub trait Screen: Send {
     fn selection_prefetch_ready(&self) -> bool {
         false
     }
+    /// Whether the prepared entry's text will not be published: none in
+    /// hand, or it ended unpublished (its installation replaced, the
+    /// target changed, an upload failed).
+    fn selection_prefetch_lost(&self) -> bool {
+        false
+    }
     /// The prepared entry's text attached to `logic`, the state it was
     /// prepared on, for `update`, the entry's first: its next frame draws
     /// them without building the rows or the text again. Whether it was;
@@ -3907,21 +3913,29 @@ impl RenderLink {
         PendingPrefetch {
             rx,
             bound: self.answer_timeout,
+            shared: Arc::clone(&self.shared),
         }
     }
 
+    /// Puts the entry in its slot and tells the render thread; a render
+    /// thread that ended takes nothing, so the entry, and the answer it
+    /// carries, goes from the slot at once.
     fn prefetch_with(
         &self,
         id: u64,
         update: SelectionUpdate,
         answer: Option<mpsc::SyncSender<()>>,
     ) {
-        *self
-            .shared
-            .selection_prefetch
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some((id, update, answer));
-        self.send(RenderMsg::SelectionPrefetch);
+        let slot = || {
+            self.shared
+                .selection_prefetch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        *slot() = Some((id, update, answer));
+        if self.tx.send(RenderMsg::SelectionPrefetch).is_err() {
+            slot().take();
+        }
     }
 
     /// The number of the prepared entry whose text was last published
@@ -6615,14 +6629,17 @@ type PrefetchRequest = (u64, SelectionUpdate, Option<mpsc::SyncSender<()>>);
 pub struct PendingPrefetch {
     rx: Receiver<()>,
     bound: Duration,
+    shared: Arc<Shared>,
 }
 
 impl PendingPrefetch {
     /// Waits, in slices of [`CANCEL_POLL`], until the prepared entry's
-    /// text is published (true), the entry goes unprepared or the render
-    /// thread ends (false), `stop` (a close) is seen, or the render
-    /// thread's answer bound passes (false): the entry then builds its
-    /// frame as before.
+    /// text is published (true), or (false) the entry goes unprepared or
+    /// its text will not be published, the render thread fails or ends,
+    /// `stop` (a close) is seen, or the render thread's answer bound
+    /// passes: the entry then builds its frame as before. A failed render
+    /// thread answers nothing: its screen, and the entry with it, is
+    /// dropped, and a panic leaves the entry's slot unread.
     pub fn wait(self, mut stop: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + self.bound;
         loop {
@@ -6630,7 +6647,10 @@ impl PendingPrefetch {
                 Ok(()) => return true,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return false,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if stop() || Instant::now() >= deadline {
+                    if stop()
+                        || self.shared.failed.load(Ordering::Acquire)
+                        || Instant::now() >= deadline
+                    {
                         return false;
                     }
                 }
@@ -9594,12 +9614,24 @@ impl Run {
         }
     }
 
-    /// Notes the prepared entry's text published, once (tests and
-    /// development builds).
+    /// Notes the prepared entry's text published, once, and answers a
+    /// wait for it; a text that will not be published lets the wait's
+    /// answer go at once, so the wait ends without it.
     fn note_prefetch(&mut self) {
         let Some(p) = self.prefetch.as_mut().filter(|p| !p.ready) else {
             return;
         };
+        if p.answer.is_some()
+            && self
+                .screen
+                .as_ref()
+                .is_some_and(|s| s.selection_prefetch_lost())
+        {
+            p.answer = None;
+            #[cfg(feature = "dev-tools")]
+            println!("dev: selection: entry {} lost unpublished", p.id);
+            return;
+        }
         if self
             .screen
             .as_ref()

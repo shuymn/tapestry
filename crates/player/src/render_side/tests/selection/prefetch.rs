@@ -3,6 +3,7 @@
 //! thread and through the player's flow (dev-tools: the screen reports
 //! what its selection frames built).
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use game::Preparation;
@@ -259,18 +260,43 @@ fn selection_entered_from_startup_draws_its_startup_preparation() {
 
 /// Startup's wait for its entry's preparation ends with the preparation's
 /// fate, never by waiting out its bound: answered once the text is
-/// published, and unanswered at once when the render thread has no
-/// selection installation to prepare it on.
+/// published; unanswered at once when the render thread has no selection
+/// installation to prepare it on, when the preparation began and its text
+/// then ended unpublished (the target changed while a step's completion
+/// was held), and when the render thread has ended before the request.
 #[test]
 fn the_startup_wait_ends_with_the_preparation() {
     use std::time::Instant;
     let (_dir, link, _) = skinned_link();
+    // Begun, then refused: each step's completion held a while, and the
+    // window resized once the render thread took the entry, before any of
+    // its lines was in the text layer.
+    link.delay_steps(2_000_000);
+    let begun = Instant::now();
+    let pending = link.prefetch_selection_answered(1, entry(1, None));
+    assert!(wait_until(|| link
+        .shared
+        .prefetch_taken
+        .load(Ordering::SeqCst)
+        == 1));
+    let extent = Arc::new(crate::render_side::Extent::default());
+    extent.publish(1_280, 720);
+    link.follow(&extent);
+    assert!(!pending.wait(|| false));
+    assert!(
+        begun.elapsed() < link.answer_bound(),
+        "{:?}",
+        begun.elapsed()
+    );
+    assert_eq!(link.prefetch_ready(), 0, "published");
+    // Published: answered.
+    link.delay_steps(0);
     let begun = Instant::now();
     assert!(
-        link.prefetch_selection_answered(1, entry(1, None))
+        link.prefetch_selection_answered(2, entry(2, None))
             .wait(|| false)
     );
-    assert_eq!(link.prefetch_ready(), 1);
+    assert_eq!(link.prefetch_ready(), 2);
     assert!(begun.elapsed() < link.answer_bound());
     link.exit();
     let (bare, _, _) = lossy_spawn(
@@ -285,7 +311,16 @@ fn the_startup_wait_ends_with_the_preparation() {
             .wait(|| false)
     );
     assert!(begun.elapsed() < bare.answer_bound());
-    bare.exit();
+    // The render thread ends, the link kept.
+    bare.send(RenderMsg::Exit);
+    assert!(wait_until(|| bare.tx.send(RenderMsg::Resize).is_err()));
+    let begun = Instant::now();
+    assert!(
+        !bare
+            .prefetch_selection_answered(2, entry(2, None))
+            .wait(|| false)
+    );
+    assert!(begun.elapsed() < bare.answer_bound());
 }
 
 /// Two notices taken in one drain, as two result views shown while the

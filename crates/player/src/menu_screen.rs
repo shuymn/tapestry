@@ -2828,6 +2828,10 @@ impl Screen for MenuScreen {
         self.renderer.selection_text_ready()
     }
 
+    fn selection_prefetch_lost(&self) -> bool {
+        self.renderer.selection_text_lost()
+    }
+
     fn adopt_selection_prefetch(
         &mut self,
         update: &SelectionUpdate,

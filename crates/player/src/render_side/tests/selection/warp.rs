@@ -314,6 +314,9 @@ impl Screen for Lossy {
     fn selection_prefetch_ready(&self) -> bool {
         self.menu.selection_prefetch_ready()
     }
+    fn selection_prefetch_lost(&self) -> bool {
+        self.menu.selection_prefetch_lost()
+    }
     fn adopt_selection_prefetch(
         &mut self,
         update: &crate::selection_skin::SelectionUpdate,
