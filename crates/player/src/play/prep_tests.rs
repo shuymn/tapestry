@@ -30,6 +30,8 @@ mod adjusted;
 mod bga;
 mod early;
 mod images;
+#[cfg(feature = "dev-tools")]
+mod reimport;
 mod result_flow;
 #[cfg(feature = "dev-tools")]
 mod result_hold;
@@ -160,6 +162,7 @@ fn stage(rig: &PlayerRig<'_>) -> &'static str {
         None => "none",
         Some(PrepStage::Skin(_)) => "skin",
         Some(PrepStage::Facts(_)) => "facts",
+        Some(PrepStage::Reimport(..)) => "reimport",
         Some(PrepStage::Image(..)) => "image",
         Some(PrepStage::Screen(_)) => "screen",
         Some(PrepStage::Images(..)) => "images",

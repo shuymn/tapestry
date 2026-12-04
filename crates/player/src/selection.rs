@@ -3313,6 +3313,10 @@ impl PlayerRig<'_> {
     /// Looks at the library and the window's input on the select screen,
     /// and sends the page if it changed; the chart chosen, if one was.
     fn look(&mut self) -> Option<Pick> {
+        self.selection.as_ref()?;
+        // The re-imports a choice began, taken: their refusals' notices are
+        // this look's.
+        self.reimports_on_selection();
         let sel = self.selection.as_mut()?;
         // The update published before this look: one after it is this
         // look's page.
@@ -3492,6 +3496,12 @@ impl PlayerRig<'_> {
         // The result skin's preload, after the choice's pause if this look
         // chose (design.md "Load Pipeline", Pauses).
         self.poll_preload();
+        // A choice re-imports the kinds installed for another BGA setting
+        // (design.md "beatoraja Lua Skins", installation and
+        // specialization), before the decision screen's entry.
+        if chosen.is_some() {
+            self.reimport_at_choice();
+        }
         chosen
     }
 
@@ -5126,6 +5136,10 @@ impl AppRig for PlayerRig<'_> {
         self.leave_result();
         // The chosen chart's claim on the result skin's preload ends.
         self.preload_claim = None;
+        // A choice left before its play leaves its re-import nothing to
+        // serve: cancelled, and settled by the next choice (design.md
+        // "beatoraja Lua Skins", re-import at a choice).
+        self.reimport.cancel();
         // A result left for selection, by back or its scene time
         // (dev-tools).
         #[cfg(feature = "dev-tools")]
@@ -5308,6 +5322,10 @@ impl AppRig for PlayerRig<'_> {
     }
 
     fn entered_practice(&mut self, screen: &PracticeScreen) {
+        // No import runs on the page: a choice's re-import ends first. The
+        // quit key during it cancels it, and the page is not opened: the
+        // quit pending leaves it for selection.
+        let quit = self.finish_reimport();
         self.leave_result();
         // A Start's claim on the result skin's preload ends with its
         // return to the page, where the page's jobs decide again: the
@@ -5338,6 +5356,10 @@ impl AppRig for PlayerRig<'_> {
         }
         if let Some(ime) = self.selection.as_ref().and_then(|s| s.ime.as_ref()) {
             ime.set(false);
+        }
+        if quit {
+            println!("practice: left before the page: the quit key");
+            return;
         }
         match screen.notice() {
             Some(why) => println!("practice: refused: {why}"),
@@ -11031,6 +11053,60 @@ pub(crate) mod tests {
             rig.result_began();
             rig.entered_practice(&screen);
             assert!(rig.scenario.as_ref().unwrap().result_id.is_none());
+        });
+    }
+
+    /// The quit key while a choice's re-import holds the practice page's
+    /// entry cancels the import, and the page is not opened: the quit stays
+    /// pending for the page's loop, which leaves for selection.
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn the_quit_key_leaves_a_practice_entry_a_reimport_holds() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use game::AppRig as _;
+
+        use crate::reimport::tests::{Calls, held, session, target};
+        use crate::reimport::{Installed, Reimport};
+        let _serial = crate::imports::tests::serial();
+        let (_, state) = practice_script(3, Vec::new(), &rules::tapestry());
+        let screen = state.practice.clone().unwrap();
+        crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
+            rig.adjust = None;
+            rig.scenario = Some(capture_state(
+                crate::dev::scenario::Captures::of(Vec::new()),
+            ));
+            let calls = Calls::default();
+            let release = Arc::new(AtomicBool::new(false));
+            rig.reimport = Reimport::new(Installed {
+                play: None,
+                decision: Some(crate::imports::tests::choice("/work/decision", "d.json")),
+                result: None,
+                session: session(game::BgaMode::On),
+                target: Some(target()),
+                build: Some(held(&calls, &release)),
+            });
+            rig.bga_session.settings.mode = game::BgaMode::Off;
+            rig.reimport_at_choice();
+            assert!(rig.reimport.running());
+            // Without the quit honoured the build is let go late, so the
+            // test still ends.
+            let late = Arc::clone(&release);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(120));
+                late.store(true, Ordering::Release);
+            });
+            rig.controls.quit_leaves();
+            rig.controls.command(game::Command::Quit);
+            rig.entered_practice(&screen);
+            assert!(!rig.reimport.running(), "the import ended");
+            assert!(!release.load(Ordering::Acquire), "cancelled, not let go");
+            assert!(
+                rig.scenario.as_ref().unwrap().practice.is_none(),
+                "the page is not opened"
+            );
+            assert!(rig.controls.leaving(), "the quit stays pending");
+            assert_eq!(rig.controls.take(), Some(game::Command::Quit));
         });
     }
 

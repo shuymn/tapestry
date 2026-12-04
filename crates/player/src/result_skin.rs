@@ -43,7 +43,9 @@ pub use preload::{PackCharge, PreloadClaim, PreloadControl};
 /// folder's resource cache, which every later import reads its image and
 /// font files through (D13).
 pub struct PendingResult {
-    header: LuaHeader,
+    /// Shared by the skin built again for another BGA setting
+    /// ([`with_bga`](Self::with_bga)).
+    header: Arc<LuaHeader>,
     config: Config,
     target: ImportTarget,
     cache: Arc<ResourceCache>,
@@ -67,13 +69,36 @@ impl PendingResult {
         let source = FileSource::cached(Arc::clone(&cache));
         header.read_through(source.clone());
         Self {
-            header,
+            header: Arc::new(header),
             config,
             target,
             cache,
             #[cfg(all(test, feature = "dev-tools"))]
             source,
         }
+    }
+
+    /// The same skin, its imports reading the BGA setting `bga` (design.md
+    /// "beatoraja Lua Skins", installation and specialization): its header
+    /// pass, target and resource cache shared.
+    #[must_use]
+    pub fn with_bga(&self, bga: skin_beatoraja::Bga) -> Self {
+        let mut config = self.config.clone();
+        config.bga = bga;
+        Self {
+            header: Arc::clone(&self.header),
+            config,
+            target: self.target,
+            cache: Arc::clone(&self.cache),
+            #[cfg(all(test, feature = "dev-tools"))]
+            source: self.source.clone(),
+        }
+    }
+
+    /// The BGA setting its imports read.
+    #[must_use]
+    pub const fn bga(&self) -> skin_beatoraja::Bga {
+        self.config.bga
     }
 
     /// What its imports and packs read from the disk (dev-tools).
@@ -432,6 +457,14 @@ pub struct ResultSkin {
     preload_jobs: u64,
     /// The preload's disposal thread, reserved before its first pack.
     disposer: Option<preload::Disposer>,
+    /// The session the fixed skin was imported with, and the BGA setting
+    /// a pending skin's imports read (design.md "beatoraja Lua Skins",
+    /// installation and specialization).
+    session: imports::SkinSession,
+    /// The fixed skin a re-import replaced, with its runtime's generation
+    /// and session: kept until the replacement's upload is answered, and
+    /// restored when it is refused ([`Self::reimported`]).
+    replaced: Option<(Arc<SkinBundle>, Option<ScriptGen>, imports::SkinSession)>,
 }
 
 impl std::fmt::Debug for ResultSkin {
@@ -1467,6 +1500,124 @@ impl ResultSkin {
             );
             self.dispose(dropped);
         }
+    }
+
+    /// The session startup imported the kind's skin with.
+    #[must_use]
+    pub const fn with_session(mut self, session: imports::SkinSession) -> Self {
+        self.session = session;
+        self
+    }
+
+    /// The session the fixed skin was imported with; `None` when the skin
+    /// is not fixed.
+    pub const fn fixed_session(&self) -> Option<imports::SkinSession> {
+        match &self.start {
+            Some(ResultStart::Fixed(..)) => Some(self.session),
+            _ => None,
+        }
+    }
+
+    /// A pending skin follows `live`'s BGA setting from this attempt on:
+    /// when it differs from the one its imports read, they read `live`'s,
+    /// and what was imported, packed or laid out for the other is dropped
+    /// as a change of the kept probe's mode drops it, the preload stopped
+    /// with it (design.md "beatoraja Lua Skins", installation and
+    /// specialization). A fixed skin is re-imported at the choice instead
+    /// ([`crate::reimport`]). Between attempts, when no job runs.
+    pub fn follow_bga(&mut self, live: imports::SkinSession) {
+        let Some(ResultStart::Pending(p)) = &self.start else {
+            return;
+        };
+        let bga = live.bga();
+        if p.bga() == bga {
+            return;
+        }
+        log::info!(
+            "skin: result: its imports read [bga] {:?} from now on",
+            live.bga
+        );
+        let next = Arc::new(p.with_bga(bga));
+        self.start = Some(ResultStart::Pending(next));
+        self.session = live;
+        self.attempt = None;
+        self.preload_on(Event::Invalidate);
+        let dropped = (
+            self.probe.take(),
+            self.image.take(),
+            self.cells.take(),
+            self.layout.take(),
+            self.presented.take(),
+            self.published.take_if(|p| matches!(p, Published::Skin(..))),
+        );
+        self.dispose(dropped);
+    }
+
+    /// The fixed skin's re-import for `live` ended `outcome`: built, it
+    /// replaces the fixed skin, its runtime kept as the fixed skin's, the
+    /// one it replaced kept until the attempt's upload answers
+    /// ([`Self::upload_answered`]); otherwise the fixed skin stays. The
+    /// notice of a refusal.
+    pub fn reimported(
+        &mut self,
+        outcome: imports::KindOutcome,
+        live: imports::SkinSession,
+    ) -> Option<String> {
+        use skin_model::ScreenKind::Result;
+        let Some(ResultStart::Fixed(..)) = &self.start else {
+            return None;
+        };
+        let (bundle, script) = match outcome {
+            imports::KindOutcome::Bundle(b, _, script) => (b, script),
+            imports::KindOutcome::Refused(why) => {
+                return Some(crate::reimport::kept(Result, &why));
+            }
+            imports::KindOutcome::Pending(_, note)
+            | imports::KindOutcome::ResultPending(_, note) => {
+                return Some(crate::reimport::kept(Result, &note.refusal()));
+            }
+        };
+        let runtime = script.has_staged();
+        let generation = self.scripts.offer_result(script, true);
+        if runtime && generation.is_none() {
+            return Some(crate::reimport::kept(
+                Result,
+                "no result runtime can be kept for it",
+            ));
+        }
+        log::info!("skin: result: re-imported for [bga] {:?}", live.bga);
+        let next = ResultStart::Fixed(bundle, generation);
+        if let Some(ResultStart::Fixed(old, generation_of)) = self.start.replace(next) {
+            match &self.replaced {
+                // A replacement not yet answered goes: the skin replaced
+                // first is what a refusal restores.
+                Some(_) => self.scripts.release_result(generation_of),
+                None => self.replaced = Some((old, generation_of, self.session)),
+            }
+        }
+        self.session = live;
+        self.attempt = None;
+        None
+    }
+
+    /// The attempt's result upload answered, `installed` or refused: a
+    /// fixed skin a re-import replaced is let go once its replacement is
+    /// installed; refused, the replacement goes and the replaced skin is
+    /// restored, its upload returned to be asked for in its place.
+    pub fn upload_answered(&mut self, installed: bool) -> Option<Upload> {
+        let (old, generation_of, session) = self.replaced.take()?;
+        if installed {
+            self.scripts.release_result(generation_of);
+            return None;
+        }
+        if let Some(ResultStart::Fixed(_, new)) = &self.start {
+            self.scripts.release_result(*new);
+        }
+        log::warn!("skin: result: its re-import was not installed, the skin kept");
+        self.start = Some(ResultStart::Fixed(Arc::clone(&old), generation_of));
+        self.session = session;
+        self.attempt = Some(ForAttempt::Every(Arc::clone(&old), None, generation_of));
+        Some(Upload::Bundle(old))
     }
 
     /// The startup probe's `outcome` ([`imports::result_probe`]): a probe

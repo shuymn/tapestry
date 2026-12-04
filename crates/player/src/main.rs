@@ -66,6 +66,7 @@ mod priority;
 #[cfg(feature = "dev-tools")]
 mod recording;
 mod refresh_rate;
+mod reimport;
 mod render_report;
 mod render_side;
 mod result_input;
@@ -991,6 +992,7 @@ fn rig<'a>(
         render,
         skin: render_side::SkinState::Ready,
         pending: None,
+        reimport: crate::reimport::Reimport::default(),
         early: None,
         machine: &crate::priority::System,
         chart_images,
@@ -1791,7 +1793,9 @@ fn skins_then_chart(loaded: &mut Loaded, rig: &mut PlayerRig<'_>) -> anyhow::Res
             rig.play_chart = started.play_chart;
             rig.selection_chart = started.selection_chart;
             rig.result_skin = crate::result_skin::ResultSkin::new(started.result)
-                .with_scripts(rig.render.scripts().clone());
+                .with_scripts(rig.render.scripts().clone())
+                .with_session(started.installed.session);
+            rig.reimport = crate::reimport::Reimport::new(started.installed);
             rig.result_skin.set_wake(rig.controls.game_thread());
             // The direct play is the run's one play state until a retry.
             game::live::Rig::play_state_began(rig);
@@ -2397,7 +2401,9 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
             rig.play_chart = started.play_chart;
             rig.selection_chart = started.selection_chart;
             rig.result_skin = crate::result_skin::ResultSkin::new(started.result)
-                .with_scripts(rig.render.scripts().clone());
+                .with_scripts(rig.render.scripts().clone())
+                .with_session(started.installed.session);
+            rig.reimport = crate::reimport::Reimport::new(started.installed);
             rig.result_skin.set_wake(rig.controls.game_thread());
             // What the system sounds named so far (a quarantined set, the
             // latch) joins the skins' notices.

@@ -11,7 +11,7 @@ use skin_beatoraja::ImportFacts;
 use super::{choice, class_skin, pending, play, serial, target, text_skin, texts_skin};
 use crate::imports::facts::attempt_facts;
 use crate::imports::facts::tests::{loaded, loaded_kept};
-use crate::imports::{ForAttempt, PendingSkin, Specialized};
+use crate::imports::{ForAttempt, PendingSkin, SkinSession, Specialized};
 use crate::render_side::tests::{installed_is, pending_link, specialized};
 
 /// The facts of an attempt at `text` under the tapestry preset.
@@ -37,7 +37,13 @@ fn counters() -> (u64, u64, usize) {
 fn attempt(skin: &mut PendingSkin, text: &str) -> (ForAttempt, Specialized, bool, (u64, u64)) {
     let (s, j, live) = counters();
     let mut waited = false;
-    let (got, how) = skin.attempt(facts(text), || waited = true, || false, || false);
+    let (got, how) = skin.attempt(
+        facts(text),
+        SkinSession::default(),
+        || waited = true,
+        || false,
+        || false,
+    );
     let (s2, j2, live2) = counters();
     // The job's thread, and its VMs, ended before the attempt's skin is
     // given to the render thread.
@@ -204,6 +210,7 @@ fn a_quit_waits_for_the_job_and_the_runs_end_bounds_it() {
                 super::adopt(tally);
                 let (got, _) = skin.attempt(
                     facts("#PLAYLEVEL 12\n"),
+                    SkinSession::default(),
                     || {},
                     || quit.load(Ordering::SeqCst),
                     || end.load(Ordering::SeqCst),
@@ -305,6 +312,7 @@ fn a_settled_specialization_is_cancelled_and_joined() {
             "#PLAYLEVEL 12
 ",
         ),
+        SkinSession::default(),
         || {},
     ) else {
         panic!("a job runs");
@@ -359,7 +367,7 @@ fn chart_text(head: &str, notes: usize) -> String {
 
 /// An attempt with `facts` and no signal: its skin and how it ran.
 fn attempt_with(skin: &mut PendingSkin, facts: ImportFacts) -> (ForAttempt, Specialized) {
-    skin.attempt(facts, || {}, || false, || false)
+    skin.attempt(facts, SkinSession::default(), || {}, || false, || false)
 }
 
 /// The lines the texts of `b`'s skin ask for.

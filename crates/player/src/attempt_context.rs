@@ -183,6 +183,12 @@ impl AttemptContext {
         self
     }
 
+    /// How many scratch notes autoplay's turntable has (tests).
+    #[cfg(test)]
+    pub fn scratch_note_count(&self) -> usize {
+        self.scratch_notes.len()
+    }
+
     /// Autoplay's scratch notes, taken out for the render thread's
     /// turntable.
     pub fn take_scratch_notes(&mut self) -> Vec<game::ScratchNote> {

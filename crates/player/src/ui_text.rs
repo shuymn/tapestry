@@ -119,6 +119,9 @@ pub enum Message<'a> {
     SaveFailed { why: &'a str },
     /// A non-play kind's skin refused or unconfigured: its built-in screen.
     SkinBuiltIn { screen: Label, why: &'a str },
+    /// A kind's re-import for a changed `[bga]` refused: the skin
+    /// installed before is kept.
+    SkinKept { screen: Label, why: &'a str },
     /// The play skin refused.
     SkinUnusable { why: &'a str },
     /// The play skin could not be installed.
@@ -333,6 +336,13 @@ mod ja {
                 write!(
                     out,
                     "{}のスキンは使えません（内蔵画面）: {why}",
+                    label(screen)
+                )
+            }
+            Message::SkinKept { screen, why } => {
+                write!(
+                    out,
+                    "{}のスキンを BGA 設定で読み直せません（以前のまま）: {why}",
                     label(screen)
                 )
             }

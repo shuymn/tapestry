@@ -24,7 +24,8 @@ use crate::render_json::centre;
 
 use super::{
     Atlas, ENDED, ImportTarget, KindOutcome, PANICKED, PendingNote, PendingPlay, Ran, STOP_WAIT,
-    Shown, Summary, build, line, log_installed, notice, run_cancellable, run_job, specialize,
+    Shown, SkinSession, Summary, build, line, log_installed, notice, run_cancellable, run_job,
+    specialize,
 };
 
 /// Whether a job's thread holds after its send, and how many wait there.
@@ -1119,6 +1120,48 @@ fn the_session_s_bga_setting_reaches_the_import() {
     }
 }
 
+/// A pending Lua play skin's specialization reads the attempt's BGA
+/// setting, not startup's: the one built for `on` is not kept for `off`,
+/// whose own job builds it again, and each draws its image where its
+/// setting puts it (design.md "beatoraja Lua Skins", installation and
+/// specialization).
+#[test]
+fn a_pending_play_skin_specializes_for_the_live_bga_setting() {
+    let _serial = serial();
+    let mut r = crate::render_common::offscreen(1_920, 1_080);
+    let t = target(&r);
+    let dir = lua_skin("local lv = ms.number(96)\nif ms.option(41) then x = 500 end");
+    let (p, _) = pending(play(&choice(dir.path(), "play.luaskin"), &t));
+    let mut skin = crate::imports::PendingSkin::new(p);
+    let loaded = crate::imports::facts::tests::loaded("#PLAYLEVEL 3\n", "tapestry");
+    let facts = || crate::imports::facts::attempt_facts(&loaded, false);
+    let on = SkinSession {
+        bga: game::BgaMode::On,
+        ..SkinSession::default()
+    };
+    let off = SkinSession {
+        bga: game::BgaMode::Off,
+        ..SkinSession::default()
+    };
+    let at = |p: &[u8], x| crate::render_common::rgb_at(p, 1_920, (x, 1_048));
+    let (got, _) = skin.attempt(facts(), on, || {}, || false, || false);
+    let crate::imports::ForAttempt::Ready(shown) = got else {
+        panic!("{got:?}");
+    };
+    assert!(skin.kept_for(&facts(), on).is_some());
+    assert!(skin.kept_for(&facts(), off).is_none(), "not kept for off");
+    let (got, how) = skin.attempt(facts(), off, || {}, || false, || false);
+    let crate::imports::ForAttempt::Ready(hidden) = got else {
+        panic!("{got:?}");
+    };
+    assert!(matches!(how, crate::imports::Specialized::Ran));
+    let p = frame(&mut r, &shown, 1);
+    assert_eq!(at(&p, 532), RED, "on: moved where the BGA shows");
+    let p = frame(&mut r, &hidden, 2);
+    assert_eq!(at(&p, 32), RED, "off: in place");
+    assert_ne!(at(&p, 532), RED);
+}
+
 /// A Lua play skin whose protected `dofile` names a part the folder does
 /// not have builds without it and draws (the caught error moves its
 /// image), so play admits charts; the same load unprotected refuses the
@@ -1228,7 +1271,7 @@ fn a_specialization_draws_its_charts_class() {
     ] {
         let loaded = super::facts::tests::loaded(text, preset);
         let f = super::facts::attempt_facts(&loaded, false);
-        let s = specialize(&p, &f, &Cancel::new()).unwrap();
+        let s = specialize(&p, &f, SkinSession::default(), &Cancel::new()).unwrap();
         assert_eq!(s.summary.sources, ["play.luaskin"], "{text:?}");
         request += 1;
         let pixels = frame_of(&mut r, &s.bundle, request, &loaded);
@@ -1320,7 +1363,7 @@ fn a_specialization_reads_again_only_what_the_header_pass_did_not() {
     // Source y 0 is the canvas's bottom: the images lie on rows 1016 to 1079.
     let at = |p: &[u8]| [32, 232, 432].map(|x| crate::render_common::rgb_at(p, 1_920, (x, 1_048)));
 
-    let first = specialize(&p, &facts, &Cancel::new()).unwrap();
+    let first = specialize(&p, &facts, SkinSession::default(), &Cancel::new()).unwrap();
     assert_eq!(at(&frame(&mut r, &first.bundle, 1)), [RED, RED, RED]);
     assert_eq!(
         first.facts.reads,
@@ -1334,14 +1377,14 @@ fn a_specialization_reads_again_only_what_the_header_pass_did_not() {
     fs::write(d.join("cfg.lua"), "return \"blue.png\"").unwrap();
     fs::write(d.join("img.json"), images_json("b")).unwrap();
     fs::write(d.join("props.json"), "[{").unwrap();
-    let edited = specialize(&p, &facts, &Cancel::new()).unwrap();
+    let edited = specialize(&p, &facts, SkinSession::default(), &Cancel::new()).unwrap();
     assert_eq!(at(&frame(&mut r, &edited.bundle, 2)), [RED, BLUE, BLUE]);
     // The earlier specialization is unchanged, and fits the same facts.
     assert_eq!(at(&frame(&mut r, &first.bundle, 3)), [RED, RED, RED]);
     assert!(first.facts.holds(&facts));
 
     fs::remove_file(d.join("cfg.lua")).unwrap();
-    let why = specialize(&p, &facts, &Cancel::new()).unwrap_err();
+    let why = specialize(&p, &facts, SkinSession::default(), &Cancel::new()).unwrap_err();
     assert!(why.contains("cannot read cfg.lua"), "{why}");
 }
 
@@ -1356,14 +1399,14 @@ fn a_specialization_refuses_a_pending_fact_and_stops_when_cancelled() {
     let (p, _) = pending(play(&choice(dir.path(), "play.luaskin"), &t));
     let base = ImportFacts::base(ScreenKind::Play, Fact::Known(false));
     assert_eq!(
-        specialize(&p, &base, &Cancel::new()).unwrap_err(),
+        specialize(&p, &base, SkinSession::default(), &Cancel::new()).unwrap_err(),
         "the skin reads the chart's judgment class, which the attempt's facts leave pending"
     );
     let mut facts = base;
     facts.judge_class = Fact::Known(None);
     let cancel = Cancel::new();
     cancel.cancel();
-    let why = specialize(&p, &facts, &cancel).unwrap_err();
+    let why = specialize(&p, &facts, SkinSession::default(), &cancel).unwrap_err();
     assert!(
         why.ends_with(&skin_beatoraja::LuaWhy::Cancelled.to_string()),
         "{why}"

@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
+use crate::imports::SkinSession;
 use crate::imports::tests as imports;
 
 fn refusal(why: &str) -> PreparationRefusal {
@@ -461,7 +462,13 @@ fn admission_defers_then_admits_at_the_decode_end() {
     let (_dir, play, facts) = pending_play();
     let machine = Headroom::of([Ok(10), Ok(1_000)]);
     let mut early = EarlyPrep::new(EarlyGate::new(None), 1);
-    let at_read = early.admit_at_read(&machine, growth(100), Arc::clone(&play), facts);
+    let at_read = early.admit_at_read(
+        &machine,
+        growth(100),
+        Arc::clone(&play),
+        facts,
+        SkinSession::default(),
+    );
     assert_eq!(at_read, Admitted::Deferred);
     assert!(!early.has_job() && early.deferred());
     assert_eq!(early.gate().state_name(), "idle");
@@ -483,7 +490,13 @@ fn admission_declines_to_todays_begin() {
 
     let machine = Headroom::of([Ok(10), Ok(20)]);
     let mut early = EarlyPrep::new(EarlyGate::new(None), 1);
-    early.admit_at_read(&machine, growth(100), Arc::clone(&play), facts);
+    early.admit_at_read(
+        &machine,
+        growth(100),
+        Arc::clone(&play),
+        facts,
+        SkinSession::default(),
+    );
     assert!(matches!(
         early.readmit(&machine, growth(100)),
         Some(Admitted::Declined(_))
@@ -493,7 +506,13 @@ fn admission_declines_to_todays_begin() {
 
     let machine = Headroom::of([Ok(10), Ok(1_000)]);
     let mut early = EarlyPrep::new(EarlyGate::new(None), 1);
-    early.admit_at_read(&machine, growth(100), Arc::clone(&play), facts);
+    early.admit_at_read(
+        &machine,
+        growth(100),
+        Arc::clone(&play),
+        facts,
+        SkinSession::default(),
+    );
     assert_eq!(early.gate().commit_reveal(), Committed::Revealed);
     assert!(matches!(
         early.readmit(&machine, growth(100)),
@@ -503,7 +522,7 @@ fn admission_declines_to_todays_begin() {
 
     let machine = Headroom::of([Err("unreadable".to_owned())]);
     let mut early = EarlyPrep::new(EarlyGate::new(None), 1);
-    let at_read = early.admit_at_read(&machine, growth(0), play, facts);
+    let at_read = early.admit_at_read(&machine, growth(0), play, facts, SkinSession::default());
     assert!(matches!(at_read, Admitted::Declined(_)));
     assert!(!early.has_job() && !early.deferred());
     assert_eq!(early.gate().state_name(), "ended declined");
