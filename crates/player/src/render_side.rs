@@ -4892,6 +4892,20 @@ impl RenderLink {
         )
     }
 
+    /// [`epochs`](Self::epochs), read from another thread while the link
+    /// is borrowed (tests).
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub fn epochs_probe(&self) -> impl Fn() -> (u64, u64) + Send + Sync + 'static {
+        let shared = Arc::clone(&self.shared);
+        move || {
+            let [staged, committed] = &shared.epochs;
+            (
+                staged.load(Ordering::SeqCst),
+                committed.load(Ordering::SeqCst),
+            )
+        }
+    }
+
     /// Holds every presented loading frame's acknowledgement from now on
     /// while `held`, or lets it go (tests).
     #[cfg(test)]
