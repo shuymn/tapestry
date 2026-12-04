@@ -167,6 +167,14 @@ impl PendingPlay {
         }
     }
 
+    /// The installation, when its bundle is `bundle`.
+    fn installation(&self, bundle: &Arc<SkinBundle>) -> Option<&Specialization> {
+        match &self.source {
+            PlaySource::Installed { base, .. } if Arc::ptr_eq(&base.bundle, bundle) => Some(base),
+            _ => None,
+        }
+    }
+
     /// Whether `s` is this installed skin's re-import, not a skin a
     /// refusal keeps: a refusal of its staging keeps that skin instead
     /// (design.md "beatoraja Lua Skins", re-import at a choice).
@@ -459,14 +467,15 @@ impl PendingSkin {
     /// kept specialization of an installed skin, a later refused re-import
     /// keeps it (design.md "beatoraja Lua Skins", re-import at a choice).
     pub fn staged(&mut self, bundle: &Arc<SkinBundle>) {
-        let Some(c) = self
+        let Some(s) = self
             .cached
             .as_ref()
             .filter(|c| Arc::ptr_eq(&c.bundle, bundle))
+            .or_else(|| self.play.installation(bundle))
         else {
             return;
         };
-        if let Some(play) = self.play.with_staged(c) {
+        if let Some(play) = self.play.with_staged(s) {
             self.play = Arc::new(play);
         }
     }

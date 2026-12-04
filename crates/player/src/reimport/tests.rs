@@ -421,6 +421,40 @@ fn a_refused_play_reimport_keeps_the_skin_staged_last() {
     assert_eq!(calls.lock().unwrap().len(), 2);
 }
 
+/// A return to the installed setting stages the installation: a later
+/// refused re-import keeps it, not the re-import staged before it.
+#[test]
+fn a_refused_play_reimport_keeps_the_installation_staged_last() {
+    let _serial = crate::imports::tests::serial();
+    let calls = Calls::default();
+    let base = bundle();
+    let off_skin = bundle();
+    let on = session(BgaMode::On);
+    let off = session(BgaMode::Off);
+    let autoplay = session(BgaMode::Autoplay);
+    let mut skin = PendingSkin::new(installed_play(
+        &base,
+        making(&calls, vec![Arc::clone(&off_skin)]),
+    ));
+    let loaded = crate::imports::facts::tests::loaded("", "tapestry");
+    let facts = || crate::imports::facts::attempt_facts(&loaded, false);
+    let (got, _) = skin.attempt(facts(), off, || {}, || false, || false);
+    assert!(matches!(&got, ForAttempt::Ready(b) if Arc::ptr_eq(b, &off_skin)));
+    skin.staged(&off_skin);
+    let (got, _) = skin.attempt(facts(), on, || {}, || false, || false);
+    assert!(matches!(&got, ForAttempt::Ready(b) if Arc::ptr_eq(b, &base)));
+    skin.staged(&base);
+    let (got, _) = skin.attempt(facts(), autoplay, || {}, || false, || false);
+    assert!(
+        matches!(&got, ForAttempt::Ready(b) if Arc::ptr_eq(b, &base)),
+        "the installation, staged last: {got:?}"
+    );
+    assert!(
+        skin.take_notice()
+            .is_some_and(|n| n.contains("broken part"))
+    );
+}
+
 /// A re-import the render thread refuses to stage gives way to the skin
 /// that worked before, kept for its setting as a refused import is: one
 /// notice naming why, and no job for that setting again.
