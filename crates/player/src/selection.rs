@@ -1751,6 +1751,7 @@ impl Selection {
                     script.slow_load.get_or_insert_default().quit = true
                 }
                 Some(SelectStep::Specializing(at, s)) => crate::dev::specializing(at, s),
+                Some(SelectStep::SpecializingAtAudio) => crate::dev::specializing_at_audio(),
                 Some(SelectStep::CloseLoading) => {
                     script.slow_load.get_or_insert_default().close = true;
                 }

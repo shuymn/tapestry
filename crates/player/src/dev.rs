@@ -312,6 +312,23 @@ pub fn take_specialization_quit() -> bool {
     SPECIALIZATION_QUIT.swap(false, Ordering::AcqRel)
 }
 
+/// The armed step waits for the attempt's audio readiness
+/// (`specializing-at-audio`): 0 off, 1 waiting, 2 reached.
+static SPECIALIZING_AT_AUDIO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The armed step acts only once the attempt's audio readiness begins
+/// (`specializing-at-audio`): the loading wait was left while the job
+/// ran, and the step's signal comes outside the job's own wait.
+pub fn specializing_at_audio() {
+    SPECIALIZING_AT_AUDIO.store(1, Ordering::Release);
+}
+
+/// The attempt's audio readiness begins: a step held by
+/// `specializing-at-audio` acts from here.
+pub fn audio_readiness_began() {
+    let _ = SPECIALIZING_AT_AUDIO.compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire);
+}
+
 /// Arms `s` for the next specialization at `stage`.
 pub fn specializing(stage: SpecializingStage, s: Specializing) {
     *SPECIALIZING.lock().unwrap_or_else(PoisonError::into_inner) = Some((s, stage, u64::MAX, None));
@@ -361,8 +378,13 @@ pub fn stage_began(stage: SpecializingStage) {
 }
 
 /// Acts on the armed step once the specialization's Lua executes, asked
-/// at each look of the job's wait; `fail_input` fails the input thread.
+/// at each look of the job's wait and at every other look at the run's end
+/// before recording opens, from the audio readiness on while
+/// `specializing-at-audio` holds it; `fail_input` fails the input thread.
 pub fn specialization_signal(controls: &crate::controls::Controls, fail_input: impl Fn()) {
+    if SPECIALIZING_AT_AUDIO.load(Ordering::Acquire) == 1 {
+        return;
+    }
     let mut armed = SPECIALIZING.lock().unwrap_or_else(PoisonError::into_inner);
     let Some((s, _, from, quit_at)) = armed.as_mut() else {
         return;
@@ -1111,6 +1133,10 @@ pub enum SelectStep {
     /// `escalate-specializing`, each optionally after `result-image-` or
     /// `result-layout-`).
     Specializing(SpecializingStage, Specializing),
+    /// The armed `-specializing` step acts only once the attempt's audio
+    /// readiness begins, the loading wait left with the job still running
+    /// (`specializing-at-audio`).
+    SpecializingAtAudio,
     /// Every loudness measurement from here on holds this many
     /// milliseconds before its first block, stopped as a measurement is: a
     /// slow measurement, a load's or the background's.
@@ -1296,7 +1322,7 @@ impl SelectScript {
                 Some(("row", f)) => Ok(SelectStep::Row(f.to_owned())),
                 Some(("search", t)) => Ok(SelectStep::Search(t.to_owned())),
                 Some(("sleep", ms)) => ms.parse().map(SelectStep::Sleep).map_err(|_| {
-                    format!("{s} is not pick=, wait=, search=, sleep=, idle=, slow-load=, slow-measuring=, slow-decoding=, slow-preparing=, slow-specializing=, slow-chart-load=, press-loading=, hold-background, background=running, background=idle, hold-preload=, preload-held, release-preload[=adopted], practice, practice-back, enter, prev-preset, next-preset, drawn, back, retry, next, prev, close-measuring, quit-measuring, quit-decoding, quit-loading, close-loading, [result-image-|result-layout-]<quit|close|input-failure|escalate|escalate-input-failure>-specializing or close")
+                    format!("{s} is not pick=, wait=, search=, sleep=, idle=, slow-load=, slow-measuring=, slow-decoding=, slow-preparing=, slow-specializing=, slow-chart-load=, press-loading=, hold-background, background=running, background=idle, hold-preload=, preload-held, release-preload[=adopted], practice, practice-back, enter, prev-preset, next-preset, drawn, back, retry, next, prev, close-measuring, quit-measuring, quit-decoding, quit-loading, close-loading, [result-image-|result-layout-]<quit|close|input-failure|escalate|escalate-input-failure>-specializing, specializing-at-audio or close")
                 }),
                 Some(("idle", ms)) => ms
                     .parse()
@@ -1358,6 +1384,7 @@ impl SelectScript {
                 {
                     Ok(SelectStep::Specializing(mode.0, mode.1))
                 }
+                None if s == "specializing-at-audio" => Ok(SelectStep::SpecializingAtAudio),
                 None if s == "hold-background" => Ok(SelectStep::HoldBackground),
                 None if s == "preload-held" => Ok(SelectStep::PreloadHeld),
                 None if s == "release-preload" => {
@@ -1369,7 +1396,7 @@ impl SelectScript {
                 None if s == "practice-back" => Ok(SelectStep::PracticeBack),
                 None if s == "close" => Ok(SelectStep::Close),
                 _ => Err(format!(
-                    "{s} is not pick=, wait=, search=, sleep=, idle=, slow-load=, slow-measuring=, slow-decoding=, slow-preparing=, slow-specializing=, slow-chart-load=, press-loading=, hold-background, background=running, background=idle, hold-preload=, preload-held, release-preload[=adopted], practice, practice-back, enter, prev-preset, next-preset, drawn, back, retry, next, prev, close-measuring, quit-measuring, quit-decoding, quit-loading, close-loading, [result-image-|result-layout-]<quit|close|input-failure|escalate|escalate-input-failure>-specializing or close"
+                    "{s} is not pick=, wait=, search=, sleep=, idle=, slow-load=, slow-measuring=, slow-decoding=, slow-preparing=, slow-specializing=, slow-chart-load=, press-loading=, hold-background, background=running, background=idle, hold-preload=, preload-held, release-preload[=adopted], practice, practice-back, enter, prev-preset, next-preset, drawn, back, retry, next, prev, close-measuring, quit-measuring, quit-decoding, quit-loading, close-loading, [result-image-|result-layout-]<quit|close|input-failure|escalate|escalate-input-failure>-specializing, specializing-at-audio or close"
                 )),
             })
             .map(|step| step.map(|s| (s, None)))

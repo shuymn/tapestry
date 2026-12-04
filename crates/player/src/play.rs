@@ -1429,14 +1429,19 @@ impl PlayerRig<'_> {
         }
         let mut prep = self.prep.take()?;
         let settled = match std::mem::replace(&mut prep.stage, PrepStage::Answered(None)) {
-            PrepStage::Skin(mut job) => match self.pending.take() {
-                Some(mut pending) => {
-                    let settled = pending.settle(&mut job, || self.run_ends());
-                    self.pending = Some(pending);
-                    settled
-                }
-                None => crate::imports::Settled::Ended,
-            },
+            PrepStage::Skin(mut job) => {
+                let settled = match self.pending.take() {
+                    Some(mut pending) => {
+                        let settled = pending.settle(&mut job, || self.run_ends());
+                        self.pending = Some(pending);
+                        settled
+                    }
+                    None => crate::imports::Settled::Ended,
+                };
+                #[cfg(feature = "dev-tools")]
+                Self::print_specialization_left();
+                settled
+            }
             PrepStage::Image(_, mut job) => {
                 let mut result = std::mem::take(&mut self.result_skin);
                 let settled = result.settle_image_stage(&mut job, || self.run_ends());
@@ -1470,6 +1475,8 @@ impl PlayerRig<'_> {
                 if let Some(pending) = self.pending.as_mut() {
                     let _ = pending.settle(&mut job, || true);
                 }
+                #[cfg(feature = "dev-tools")]
+                Self::print_specialization_left();
             }
             PrepStage::Image(_, mut job) => {
                 let _ = self.result_skin.settle_image_stage(&mut job, || true);
@@ -2128,12 +2135,7 @@ impl PlayerRig<'_> {
         // The job's thread has ended, and its VMs with it, before the
         // render thread prepares the attempt (dev-tools witness).
         #[cfg(feature = "dev-tools")]
-        println!(
-            "dev: specialization ended: live {} joined {} of {}",
-            skin_beatoraja::vm_hooks::live(),
-            crate::imports::jobs_joined(),
-            crate::imports::jobs_started()
-        );
+        Self::print_specialization_ended();
         match skin {
             crate::imports::ForAttempt::Ready(bundle) => Ok(AttemptSkin::Specialized(bundle)),
             crate::imports::ForAttempt::Cancelled => Err(Preparation::Cancelled),
@@ -2144,6 +2146,28 @@ impl PlayerRig<'_> {
                 }))
             }
         }
+    }
+
+    /// The specialization's wait left with its preparation dropped, its
+    /// job settled or given up (dev-tools witness): the lines its poll
+    /// prints as the wait ends ([`skin_ended`](Self::skin_ended)), so
+    /// every path out of the wait is seen, whichever look took the signal.
+    #[cfg(feature = "dev-tools")]
+    fn print_specialization_left() {
+        println!("dev: specialization wait left");
+        Self::print_specialization_ended();
+    }
+
+    /// The Lua sandbox's VMs open and the specialization jobs joined of
+    /// those started (dev-tools witness).
+    #[cfg(feature = "dev-tools")]
+    fn print_specialization_ended() {
+        println!(
+            "dev: specialization ended: live {} joined {} of {}",
+            skin_beatoraja::vm_hooks::live(),
+            crate::imports::jobs_joined(),
+            crate::imports::jobs_started()
+        );
     }
 
     /// The Lua sandbox's counters at `when` (dev-tools): its VMs open, the
@@ -2951,6 +2975,8 @@ impl Rig for PlayerRig<'_> {
         // With selection, the scan has acknowledged its pause before
         // recording opens and READY starts; so has every screen runtime its
         // parking (a render thread that ended holds none).
+        #[cfg(feature = "dev-tools")]
+        crate::dev::audio_readiness_began();
         self.pause_scan();
         if !self.render.park_scripts() {
             eprintln!("render: the screens' runtimes were not acknowledged parked");
