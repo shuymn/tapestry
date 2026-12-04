@@ -288,6 +288,83 @@ fn a_refused_play_reimport_keeps_the_installation() {
     assert_eq!(calls.lock().unwrap().len(), 1);
 }
 
+/// A build that records each call and makes the next of `made`'s bundles,
+/// refusing with "broken part" once they are all used.
+pub(crate) fn making(calls: &Calls, made: Vec<Arc<SkinBundle>>) -> Build {
+    let calls = Arc::clone(calls);
+    let made = Mutex::new(std::collections::VecDeque::from(made));
+    Arc::new(move |kind, _choice, session, _target, _cancel| {
+        calls.lock().unwrap().push((kind, session));
+        match made.lock().unwrap().pop_front() {
+            Some(b) => KindOutcome::Bundle(b, summary(), ScriptSlot::default()),
+            None => KindOutcome::Refused("broken part".to_owned()),
+        }
+    })
+}
+
+/// After a re-import the render thread staged, a refused one keeps that
+/// skin, not the installation: the last skin that worked.
+#[test]
+fn a_refused_play_reimport_keeps_the_skin_staged_last() {
+    let _serial = crate::imports::tests::serial();
+    let calls = Calls::default();
+    let base = bundle();
+    let off_skin = bundle();
+    let off = session(BgaMode::Off);
+    let autoplay = session(BgaMode::Autoplay);
+    let mut skin = PendingSkin::new(installed_play(
+        &base,
+        making(&calls, vec![Arc::clone(&off_skin)]),
+    ));
+    let loaded = crate::imports::facts::tests::loaded("", "tapestry");
+    let facts = || crate::imports::facts::attempt_facts(&loaded, false);
+    let (got, _) = skin.attempt(facts(), off, || {}, || false, || false);
+    assert!(matches!(&got, ForAttempt::Ready(b) if Arc::ptr_eq(b, &off_skin)));
+    skin.staged(&off_skin);
+    let (got, _) = skin.attempt(facts(), autoplay, || {}, || false, || false);
+    assert!(
+        matches!(&got, ForAttempt::Ready(b) if Arc::ptr_eq(b, &off_skin)),
+        "the skin staged last, not the installation: {got:?}"
+    );
+    let notice = skin.take_notice().expect("a notice");
+    assert!(notice.contains("broken part"), "{notice}");
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+/// A re-import the render thread refuses to stage gives way to the skin
+/// that worked before, kept for its setting as a refused import is: one
+/// notice naming why, and no job for that setting again.
+#[test]
+fn a_refused_staging_of_a_play_reimport_keeps_the_skin_that_worked() {
+    let _serial = crate::imports::tests::serial();
+    let calls = Calls::default();
+    let base = bundle();
+    let off_skin = bundle();
+    let off = session(BgaMode::Off);
+    let mut skin = PendingSkin::new(installed_play(
+        &base,
+        making(&calls, vec![Arc::clone(&off_skin)]),
+    ));
+    assert!(!skin.falls_back(&base), "the installation is no re-import");
+    let loaded = crate::imports::facts::tests::loaded("", "tapestry");
+    let facts = || crate::imports::facts::attempt_facts(&loaded, false);
+    let (got, _) = skin.attempt(facts(), off, || {}, || false, || false);
+    assert!(matches!(&got, ForAttempt::Ready(b) if Arc::ptr_eq(b, &off_skin)));
+    assert!(skin.falls_back(&off_skin));
+    let kept = skin
+        .staging_refused(&off_skin, "too large")
+        .expect("a skin kept");
+    assert!(Arc::ptr_eq(&kept, &base));
+    let notice = skin.take_notice().expect("a notice");
+    assert!(notice.contains("too large"), "{notice}");
+    let (again, how) = skin.attempt(facts(), off, || {}, || false, || false);
+    assert!(
+        matches!((&again, how), (ForAttempt::Ready(b), Specialized::Reused) if Arc::ptr_eq(b, &base))
+    );
+    assert!(!skin.falls_back(&base));
+    assert_eq!(calls.lock().unwrap().len(), 1, "not tried again");
+}
+
 /// A fixed result skin's re-import replaces it, the one it replaced kept
 /// until the replacement's upload answers: refused, the replaced skin and
 /// its setting come back, its upload returned to be asked for instead;

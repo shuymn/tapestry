@@ -113,11 +113,14 @@ enum PlaySource {
     /// `build` from `choice` for a BGA setting other than the one it was
     /// installed with (design.md "beatoraja Lua Skins", installation and
     /// specialization); `base` is the installation, kept for its own
-    /// setting and as what a refused re-import keeps.
+    /// setting, and `staged` the last specialization the render thread
+    /// staged an attempt with, if another: what a refused re-import keeps,
+    /// else `base`.
     Installed {
         choice: SkinChoice,
         build: Build,
         base: Box<Specialization>,
+        staged: Option<Box<Specialization>>,
     },
 }
 
@@ -148,9 +151,53 @@ impl PendingPlay {
                 choice,
                 build,
                 base: Box::new(base),
+                staged: None,
             },
             target,
         }
+    }
+
+    /// The skin a refused re-import keeps: the last specialization the
+    /// render thread staged an attempt with, else the installation; `None`
+    /// for a Lua skin, whose refusal refuses the attempt.
+    fn working(&self) -> Option<&Specialization> {
+        match &self.source {
+            PlaySource::Installed { base, staged, .. } => Some(staged.as_deref().unwrap_or(base)),
+            PlaySource::Lua { .. } => None,
+        }
+    }
+
+    /// This installed skin with `s`, staged with an attempt, as what a
+    /// refused re-import keeps; `None` for a Lua skin, or when `s` is
+    /// already that skin.
+    fn with_staged(&self, s: &Specialization) -> Option<Self> {
+        let PlaySource::Installed {
+            choice,
+            build,
+            base,
+            ..
+        } = &self.source
+        else {
+            return None;
+        };
+        if self
+            .working()
+            .is_some_and(|w| Arc::ptr_eq(&w.bundle, &s.bundle))
+        {
+            return None;
+        }
+        // The installation is kept anyway: `staged` holds another bundle
+        // only.
+        let staged = (!Arc::ptr_eq(&base.bundle, &s.bundle)).then(|| Box::new(s.clone()));
+        Some(Self {
+            source: PlaySource::Installed {
+                choice: choice.clone(),
+                build: Arc::clone(build),
+                base: base.clone(),
+                staged,
+            },
+            target: self.target,
+        })
     }
 
     /// The session an installed skin's installation was imported with; a
@@ -217,8 +264,9 @@ pub struct Specialization {
     pub facts: FactDeps,
     pub session: SkinSession,
     /// An installed skin's re-import refused for `session`, with why: the
-    /// bundle is the installation, kept (design.md "beatoraja Lua Skins",
-    /// installation and specialization).
+    /// bundle is the last one staged with an attempt, else the
+    /// installation, kept (design.md "beatoraja Lua Skins", re-import at a
+    /// choice).
     pub kept: Option<String>,
 }
 
@@ -373,6 +421,63 @@ impl PendingSkin {
     /// What each specialization starts from, shared with a job.
     pub fn play(&self) -> Arc<PendingPlay> {
         Arc::clone(&self.play)
+    }
+
+    /// The kept specialization when its bundle is `bundle` and it is an
+    /// installed skin's re-import, not a kept skin: what a refused staging
+    /// replaces ([`staging_refused`](Self::staging_refused)).
+    fn reimport_of(&self, bundle: &Arc<SkinBundle>) -> Option<&Specialization> {
+        let working = self.play.working()?;
+        self.cached.as_ref().filter(|c| {
+            Arc::ptr_eq(&c.bundle, bundle)
+                && c.kept.is_none()
+                && !Arc::ptr_eq(&working.bundle, bundle)
+        })
+    }
+
+    /// Whether a refusal of `bundle`'s staging keeps another skin
+    /// ([`staging_refused`](Self::staging_refused)).
+    pub fn falls_back(&self, bundle: &Arc<SkinBundle>) -> bool {
+        self.reimport_of(bundle).is_some()
+    }
+
+    /// The render thread staged an attempt with `bundle`: when it is the
+    /// kept specialization of an installed skin, a later refused re-import
+    /// keeps it (design.md "beatoraja Lua Skins", re-import at a choice).
+    pub fn staged(&mut self, bundle: &Arc<SkinBundle>) {
+        let Some(c) = self
+            .cached
+            .as_ref()
+            .filter(|c| Arc::ptr_eq(&c.bundle, bundle))
+        else {
+            return;
+        };
+        if let Some(play) = self.play.with_staged(c) {
+            self.play = Arc::new(play);
+        }
+    }
+
+    /// The render thread refused to stage an attempt with `bundle`, `why`:
+    /// when it is an installed skin's re-import, the skin staged last (else
+    /// the installation) is kept for its setting as a refused re-import
+    /// is, noted once, and returned for the attempt to be staged with;
+    /// otherwise `None`, and the refusal refuses the attempt.
+    pub fn staging_refused(
+        &mut self,
+        bundle: &Arc<SkinBundle>,
+        why: &str,
+    ) -> Option<Arc<SkinBundle>> {
+        let session = self.reimport_of(bundle)?.session;
+        let keep = self.play.working()?;
+        let kept = Specialization {
+            session,
+            kept: Some(why.to_owned()),
+            ..keep.clone()
+        };
+        let bundle = Arc::clone(&kept.bundle);
+        self.note_kept(&kept);
+        self.cached = Some(kept);
+        Some(bundle)
     }
 
     /// `s`, built by a job of its own (the decision screen's early
@@ -865,7 +970,11 @@ pub fn specialize(
             choice,
             build,
             base,
-        } => return reimported(choice, build, base, session, &pending.target, cancel),
+            staged,
+        } => {
+            let keep = staged.as_deref().unwrap_or(base);
+            return reimported(choice, build, base, keep, session, &pending.target, cancel);
+        }
     };
     let mut config = config.clone();
     config.bga = session.bga();
@@ -893,7 +1002,7 @@ pub fn specialize(
 /// The installed play skin `base` re-imported by `build` from `choice`
 /// for `session`: `base` itself for its own session; built, a
 /// specialization for every chart; refused, or reading a chart fact,
-/// `base` kept with why.
+/// `keep` (the last skin staged with an attempt) kept with why.
 ///
 /// # Errors
 ///
@@ -902,6 +1011,7 @@ fn reimported(
     choice: &SkinChoice,
     build: &Build,
     base: &Specialization,
+    keep: &Specialization,
     session: SkinSession,
     target: &ImportTarget,
     cancel: &Cancel,
@@ -929,7 +1039,7 @@ fn reimported(
     Ok(Specialization {
         session,
         kept: Some(why),
-        ..base.clone()
+        ..keep.clone()
     })
 }
 

@@ -13,7 +13,7 @@ use game::{BgaMode, Preparation};
 use skin_model::ScreenKind;
 
 use super::*;
-use crate::reimport::tests::{Calls, installed_play, recording, session, target};
+use crate::reimport::tests::{Calls, installed_play, making, recording, session, target};
 use crate::reimport::{Installed, Reimport};
 
 /// The rig's session in `mode`.
@@ -80,5 +80,66 @@ fn a_choice_in_another_setting_prepares_the_attempt_with_reimported_skins() {
         );
         assert_eq!(calls.lock().unwrap().len(), 2, "each once");
         assert!(!rig.reimport.running());
+    });
+}
+
+/// The render thread refuses to stage a play skin's re-import: the
+/// attempt is staged with the skin staged last instead (the installation
+/// first, then a re-import the render thread staged), with the select
+/// screen's notice each time; the attempt is never refused for it.
+#[test]
+fn a_refused_staging_of_a_play_reimport_stages_the_skin_staged_last() {
+    let _serial = imports::serial();
+    let l = loaded("", "tapestry");
+    let screens = Installers::default();
+    on_rig(l.chart(), &screens, false, |rig| {
+        let calls = Calls::default();
+        let base = screens.play().expect("the installed play skin");
+        let [refused, staged_last, third] = [bundle(), bundle(), bundle()];
+        let build = making(
+            &calls,
+            vec![
+                Arc::clone(&refused),
+                Arc::clone(&staged_last),
+                Arc::clone(&third),
+            ],
+        );
+        rig.reimport = Reimport::new(Installed {
+            play: Some(installed_play(&base, build)),
+            decision: None,
+            result: None,
+            session: session(BgaMode::On),
+            target: Some(target()),
+            build: None,
+        });
+        let attempt = |rig: &mut PlayerRig<'_>, mode: BgaMode| {
+            rig.bga_session = bga(mode);
+            rig.reimport_at_choice();
+            let mut h = begin(rig, &l);
+            assert_eq!(polled(rig, &mut h).unwrap(), Preparation::Ready);
+            let notices = std::mem::take(&mut *rig.system_notices.lock().unwrap());
+            (screens.staging().expect("the attempt's staging"), notices)
+        };
+        // Its re-import refused at the staging: the installation.
+        *screens.refuse_staging.lock().unwrap() = Some(Arc::clone(&refused));
+        let (staged, notices) = attempt(rig, BgaMode::Off);
+        assert!(Arc::ptr_eq(&staged, &base), "the installation");
+        assert!(
+            notices.iter().any(|n| n.contains("staging refused (test)")),
+            "{notices:?}"
+        );
+        // A re-import staged.
+        let (staged, notices) = attempt(rig, BgaMode::Autoplay);
+        assert!(Arc::ptr_eq(&staged, &staged_last));
+        assert!(notices.is_empty(), "{notices:?}");
+        // A later one refused at the staging: the one staged last.
+        *screens.refuse_staging.lock().unwrap() = Some(Arc::clone(&third));
+        let (staged, notices) = attempt(rig, BgaMode::Off);
+        assert!(Arc::ptr_eq(&staged, &staged_last), "the skin staged last");
+        assert!(
+            notices.iter().any(|n| n.contains("staging refused (test)")),
+            "{notices:?}"
+        );
+        assert_eq!(calls.lock().unwrap().len(), 3, "{calls:?}");
     });
 }

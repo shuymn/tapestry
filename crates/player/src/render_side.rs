@@ -24433,6 +24433,18 @@ pub(crate) mod tests {
             }
             // Without a skin chosen, the installation in use draws.
             assert!(skin.is_some() || self.installed.get(ScreenKind::Play).is_some());
+            if let Some(skin) = skin
+                && self
+                    .shared
+                    .refuse_staging
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|r| Arc::ptr_eq(r, skin))
+            {
+                self.note(&format!("refuse staging {request}"));
+                return Some(Ok(crate::render_side::refusal("staging refused (test)")));
+            }
             self.note(&format!(
                 "prepare {request} {:?} {}",
                 a.context.scratch, a.text.title
@@ -25207,6 +25219,9 @@ pub(crate) mod tests {
         pub(crate) residency_at: Arc<std::sync::Mutex<Vec<usize>>>,
         /// Early stagings are refused as a skin refuses them while set.
         pub(crate) refuse_early: Arc<AtomicBool>,
+        /// An attempt's preparation with this play skin is refused, as the
+        /// shared texel limit refuses one.
+        pub(crate) refuse_staging: Arc<std::sync::Mutex<Option<Arc<render::SkinBundle>>>>,
         /// This many early stagings fail as a lost device.
         pub(crate) lose_early: Arc<AtomicU32>,
         /// Each loading text asked: its lifetime and the staging's request
