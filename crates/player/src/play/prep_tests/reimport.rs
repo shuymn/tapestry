@@ -143,3 +143,45 @@ fn a_refused_staging_of_a_play_reimport_stages_the_skin_staged_last() {
         assert_eq!(calls.lock().unwrap().len(), 3, "{calls:?}");
     });
 }
+
+/// An autoplay attempt whose play skin's re-import the render thread
+/// refuses to stage is staged again with the skin kept, with autoplay's
+/// scratch notes: the turntable's timeline is the attempt's both times.
+#[test]
+fn a_restaged_autoplay_attempt_keeps_its_scratch_notes() {
+    let _serial = imports::serial();
+    let (_dir, l) = crate::imports::facts::tests::loaded_session(
+        "#BPM 120\n#00116:0101\n#00211:01\n",
+        "tapestry",
+        true,
+    );
+    let screens = Installers::default();
+    on_rig(l.chart(), &screens, false, |rig| {
+        let calls = Calls::default();
+        let base = screens.play().expect("the installed play skin");
+        let refused = bundle();
+        rig.reimport = Reimport::new(Installed {
+            play: Some(installed_play(
+                &base,
+                making(&calls, vec![Arc::clone(&refused)]),
+            )),
+            decision: None,
+            result: None,
+            session: session(BgaMode::On),
+            target: Some(target()),
+            build: None,
+        });
+        rig.autoplay = true;
+        rig.bga_session = bga(BgaMode::Off);
+        rig.reimport_at_choice();
+        *screens.refuse_staging.lock().unwrap() = Some(Arc::clone(&refused));
+        let mut h = begin(rig, &l);
+        assert_eq!(polled(rig, &mut h).unwrap(), Preparation::Ready);
+        let staged = screens.staging().expect("the attempt's staging");
+        assert!(Arc::ptr_eq(&staged, &base), "the skin kept");
+        let scratch = rig.render.attempt_scratch();
+        assert_eq!(scratch.len(), 2, "staged twice: {scratch:?}");
+        assert!(scratch[0] > 0, "{scratch:?}");
+        assert_eq!(scratch[0], scratch[1], "the same timeline");
+    });
+}

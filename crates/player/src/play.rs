@@ -1133,7 +1133,12 @@ impl PlayerRig<'_> {
             AttemptContext::new(attempt, SIMPLE_SCRATCH, epoch.unwrap_or(0), self.autoplay)
                 .with_difficulty(prep.difficulty)
                 .with_bga_shown(self.bga_session.shown())
-                .with_scratch_notes(std::mem::take(&mut prep.scratch_notes));
+                // A staging that may be retried keeps autoplay's notes for it.
+                .with_scratch_notes(if prep.retry.is_some() {
+                    prep.scratch_notes.clone()
+                } else {
+                    std::mem::take(&mut prep.scratch_notes)
+                });
         #[cfg(feature = "dev-tools")]
         crate::dev::loop_probe::mark("att:send", 0);
         prep.staging = Instant::now();

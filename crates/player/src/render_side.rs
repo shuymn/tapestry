@@ -2432,6 +2432,10 @@ struct Shared {
     /// and of the attempt committed last (tests).
     #[cfg(test)]
     epochs: [AtomicU64; 2],
+    /// The count of autoplay's scratch notes each attempt request came
+    /// with, in order (tests).
+    #[cfg(test)]
+    attempt_scratch: Mutex<Vec<usize>>,
     /// The current loading lifetime's state, from its beginning
     /// ([`RenderLink::begin_loading`]); `None` before. Locked before the
     /// slot when both are.
@@ -2843,6 +2847,8 @@ impl Shared {
             loading_end_gate: Arc::default(),
             #[cfg(test)]
             epochs: [AtomicU64::new(0), AtomicU64::new(0)],
+            #[cfg(test)]
+            attempt_scratch: Mutex::default(),
             producer: Mutex::new(None),
             commits: Mutex::new(Commits::default()),
             #[cfg(test)]
@@ -4889,6 +4895,17 @@ impl RenderLink {
     #[cfg(all(test, feature = "dev-tools"))]
     pub fn loading_end_gate(&self) -> Arc<TestGate> {
         Arc::clone(&self.shared.loading_end_gate)
+    }
+
+    /// The count of autoplay's scratch notes each attempt request came
+    /// with, in order (tests).
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub fn attempt_scratch(&self) -> Vec<usize> {
+        self.shared
+            .attempt_scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The presentation epoch of the attempt staged last as it was
@@ -14359,6 +14376,12 @@ impl Run {
     ) {
         #[cfg(test)]
         snapshot_waits(&self.shared, 0);
+        #[cfg(test)]
+        self.shared
+            .attempt_scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(attempt.scratch_note_count());
         // An older request than one asked already changes nothing.
         if !self.newest(request) {
             let _ = reply.send(Ok(self.answered(refusal("a newer request superseded it"))));
