@@ -242,7 +242,13 @@ pub(super) fn fixed_skin() -> (tempfile::TempDir, Arc<render::SkinBundle>) {
 
 /// [`fixed_skin`] running `pre` (its timing, say) before its destinations.
 pub(super) fn fixed_skin_with(pre: &str) -> (tempfile::TempDir, Arc<render::SkinBundle>) {
-    let d = lua_result(pre, &format!("d[#d + 1] = {CHART_DST}"));
+    fixed_skin_placing(pre, &format!("d[#d + 1] = {CHART_DST}"))
+}
+
+/// A fixed result skin ([`lua_result`]) running `pre` and placing
+/// `places`, imported for the result.
+fn fixed_skin_placing(pre: &str, places: &str) -> (tempfile::TempDir, Arc<render::SkinBundle>) {
+    let d = lua_result(pre, places);
     let choice = game::SkinChoice {
         root: d.path().to_owned(),
         entry: "s.luaskin".to_owned(),
@@ -264,6 +270,106 @@ pub(super) fn fixed_skin_with(pre: &str) -> (tempfile::TempDir, Arc<render::Skin
         crate::imports::KindOutcome::Bundle(b, _, _) => (d, b),
         other => panic!("{other:?}"),
     }
+}
+
+/// Each gauge look's colour in [`gauge_skin`]'s graph: every one of its
+/// four colours, so the whole graph is that colour.
+fn look_rgb(look: skin_model::GaugeLook) -> [u8; 3] {
+    [
+        [200, 30, 200],
+        [30, 200, 200],
+        [30, 30, 200],
+        [200, 30, 30],
+        [200, 200, 30],
+        [30, 200, 30],
+    ][look.index()]
+}
+
+/// A fixed result skin whose gauge graph fills the mark's place (x 1 200,
+/// y 520, 40×40), each look in its own opaque colour ([`look_rgb`]).
+fn gauge_skin() -> (tempfile::TempDir, Arc<render::SkinBundle>) {
+    let colours: Vec<String> = skin_model::GaugeLook::ALL
+        .iter()
+        .flat_map(|&l| {
+            let [r, g, b] = look_rgb(l);
+            std::iter::repeat_n(format!("\"{r:02x}{g:02x}{b:02x}\""), 4)
+        })
+        .collect();
+    fixed_skin_placing(
+        &format!(
+            "skin.gaugegraph = {{ {{ id = \"gg\", color = {{ {} }} }} }}",
+            colours.join(", ")
+        ),
+        "d[#d + 1] = { id = \"gg\", dst = { { x = 1200, y = 520, w = 40, h = 40 } } }",
+    )
+}
+
+/// Controller key 6 on a result (design.md "Controller Play Loop", the
+/// result): its command, served as the flow serves it (a gauge step, then
+/// the view shown again), changes the gauge the result skin's gauge graph
+/// draws: the played preset's two gauges each in its own look's colour,
+/// read back from the frames drawn, the second followed by the first.
+#[test]
+fn key_6_switches_the_gauge_the_result_skins_graph_draws() {
+    let _serial = imports::serial();
+    let (_dir, a) = chart(Some(RED));
+    let (_skin, gauges) = gauge_skin();
+    let report = crate::end_screen::tests::report(rules::tapestry());
+    let shelf_dir = tempfile::tempdir().unwrap();
+    let mut screen = crate::end_screen::tests::screen(shelf_dir.path(), &report);
+    let colour = |screen: &game::ResultScreen| {
+        let game::ViewStatus::Ready(s) = screen.status() else {
+            panic!("{:?}", screen.status());
+        };
+        let slot = usize::from(s.graphs.emphasized.unwrap());
+        let gauge = s.graphs.traces[slot].unwrap().gauge;
+        let rule = &report.preset.gauges[usize::from(gauge)];
+        look_rgb(skin_model::GaugeDesc::from_rule(rule).look)
+    };
+    let first = colour(&screen);
+    on_warp(a.chart(), false, |rig, seen| {
+        rig.result_skin = ResultSkin::new(Some(ResultStart::Fixed(Arc::clone(&gauges), None)));
+        prepared(rig, &a);
+        let drawn = |rig: &mut PlayerRig<'_>, screen: &game::ResultScreen, want: [u8; 3]| {
+            seen.arm();
+            rig.show_end(&report, screen);
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                let last = seen.last();
+                if last.is_some_and(|[_, m]| near(m, want)) || Instant::now() >= end {
+                    seen.disarm();
+                    return last.map(|[_, m]| m);
+                }
+                rig.land_result();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let shown = drawn(rig, &screen, first);
+        assert!(
+            shown.is_some_and(|m| near(m, first)),
+            "{shown:?} not {first:?}"
+        );
+        let step = |rig: &mut PlayerRig<'_>, screen: &mut game::ResultScreen| {
+            let command = crate::select::result_event(input::MenuEvent::Key(6));
+            assert_eq!(command, Some(game::MenuCommand::NextGauge));
+            assert!(screen.step_gauge(), "the step changed nothing");
+            let want = colour(screen);
+            (drawn(rig, screen, want), want)
+        };
+        let (second, want) = step(rig, &mut screen);
+        assert_ne!(want, first, "the two gauges' looks tell apart");
+        assert!(
+            second.is_some_and(|m| near(m, want)),
+            "{second:?} not {want:?}"
+        );
+        let (third, want) = step(rig, &mut screen);
+        assert_eq!(want, first, "the last gauge followed by the first");
+        assert!(
+            third.is_some_and(|m| near(m, first)),
+            "{third:?} not {first:?}"
+        );
+        rig.leave_result();
+    });
 }
 
 /// A pending result skin whose import reads the stage file's

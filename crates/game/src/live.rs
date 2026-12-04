@@ -598,7 +598,7 @@ pub trait Rig {
     /// Whether the result handed over has shown (design.md "State Model",
     /// Result): a result its skin may present shows at the first look
     /// that reads the acknowledgement of its first committed view's frame;
-    /// until then the flow drops preset steps. Read once per look. By
+    /// until then the flow drops preset and gauge steps. Read once per look. By
     /// default, `true`: the result shows at the hand-over.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn result_view_shown(&self) -> bool {
@@ -1224,7 +1224,7 @@ pub struct ResultTiming {
     /// How long the fade-out plays before the accepted command is served.
     pub outro: TimeUs,
     /// How long from the result's start retry, back, the quit key and
-    /// preset steps are dropped.
+    /// preset and gauge steps are dropped.
     pub input: TimeUs,
     /// When back is accepted with no command, from the result's start;
     /// `None` never.
@@ -1538,15 +1538,16 @@ fn run_from<R: Rig>(
             let now = rig.now();
             let timing = rig.result_timing();
             let start = start(rig);
-            // Until the result shows, its preset steps are dropped: it
-            // opens on the played preset.
+            // Until the result shows, its preset and gauge steps are
+            // dropped: it opens on the played preset.
             let shown = rig.result_view_shown();
             let mut open = true;
             if outro.is_none() {
                 open = timing.is_none_or(|t| now.0 >= start.0.saturating_add(t.input.0));
                 // A retry or back is judged against the view on screen as
                 // it is pinned, so the gate and the outro are one view's;
-                // a preset step pins nothing and takes the gate as sampled.
+                // a preset or gauge step pins nothing and takes the gate as
+                // sampled.
                 // The scene time is no press: the gate does not hold it.
                 let mut accepted = None;
                 while let Some(c) = rig.take_menu() {
@@ -1570,6 +1571,7 @@ fn run_from<R: Rig>(
                             crate::probe::stamp(&crate::probe::STEP_ACCEPTED);
                             dirty |= screen.step(-1, &report, loaded.chart());
                         }
+                        MenuCommand::NextGauge => dirty |= screen.step_gauge(),
                     }
                 }
                 if accepted.is_none()
@@ -1661,7 +1663,7 @@ enum Prepared {
 /// one during a pending poll does. The rig's preparation is
 /// then polled in short slices; between them a quit or back leaves and a
 /// retry retries, either dropping the preparation unfinished, with the
-/// commands queued behind it; a preset step is dropped, since the result
+/// commands queued behind it; a preset or gauge step is dropped, since the result
 /// opens on the played preset; a close leaves. A command taken during the poll that
 /// found it ready is still served before the result shows. A screen that
 /// failed meanwhile is built again, acknowledged, between polls, as on the
@@ -1811,7 +1813,7 @@ fn end_fade<R: Rig>(rig: &mut R, report: &PlayReport, fade: &mut Option<Fade>, h
 
 /// What the commands taken now do to a result's preparation
 /// ([`prepare_result`]): a close leaves, then the first quit, back or
-/// retry withdraws it, with the commands queued behind it; preset steps
+/// retry withdraws it, with the commands queued behind it; preset and gauge steps
 /// are dropped. A withdrawal tells the rig ([`Rig::withdraw_result`]).
 /// `None` when nothing withdraws it.
 fn withdrawn<R: Rig>(rig: &mut R) -> Option<Prepared> {
@@ -1823,7 +1825,9 @@ fn withdrawn<R: Rig>(rig: &mut R) -> Option<Prepared> {
         let withdrawn = match c {
             MenuCommand::Retry => Prepared::Retry,
             MenuCommand::Back => Prepared::Leave,
-            MenuCommand::NextPreset | MenuCommand::PrevPreset => continue,
+            MenuCommand::NextPreset | MenuCommand::PrevPreset | MenuCommand::NextGauge => {
+                continue;
+            }
         };
         while rig.take_menu().is_some() {}
         rig.withdraw_result(Some(c));

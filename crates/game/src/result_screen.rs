@@ -194,6 +194,32 @@ impl ViewSummary {
             best: None,
         }
     }
+
+    /// The slot of the listed gauge whose rule in `preset`, the viewed
+    /// preset, has the ID `id`.
+    fn slot_of(&self, preset: &RulePreset, id: &str) -> Option<usize> {
+        self.graphs.traces.iter().position(|t| {
+            t.as_ref()
+                .and_then(|t| preset.gauges.get(usize::from(t.gauge)))
+                .is_some_and(|g| g.id == id)
+        })
+    }
+
+    /// Emphasizes the listed gauge in `slot`: the graph's emphasized trace
+    /// and the figures' gauge end value become its; the clear and every
+    /// other figure stay. Whether the emphasis moved.
+    fn emphasize(&mut self, slot: usize) -> bool {
+        let to = u8::try_from(slot).ok();
+        if self.graphs.emphasized == to {
+            return false;
+        }
+        let Some(end) = self.gauges.get(slot).copied().flatten() else {
+            return false;
+        };
+        Arc::make_mut(&mut self.graphs).emphasized = to;
+        self.figures.gauge_permille = crate::result_figures::permille(end.value);
+        true
+    }
 }
 
 /// What the view shows, by precedence.
@@ -271,6 +297,9 @@ pub struct ResultScreen {
     axis: Option<Axis>,
     /// The ID of the gauge the play displayed.
     displayed: Option<String>,
+    /// The ID of the gauge the last gauge step chose, emphasized in every
+    /// view that lists it ([`step_gauge`](Self::step_gauge)).
+    chosen: Option<String>,
     /// What every view shares: the attempt's notes and timeline bins.
     basis: ResultBasis,
     cache: Vec<Cached>,
@@ -355,6 +384,7 @@ impl ResultScreen {
             own,
             axis,
             displayed,
+            chosen: None,
             basis,
             cache: Vec::new(),
             uses: 0,
@@ -487,6 +517,77 @@ impl ResultScreen {
         self.cursor = (self.cursor + shift.unsigned_abs()) % n;
         self.land(report, chart);
         true
+    }
+
+    /// A gauge step (design.md "Play Lifecycle", a view shows): chooses the
+    /// viewed summary's listed gauge after the emphasized one, the last
+    /// followed by the first, by its gauge ID, and emphasizes it. A view
+    /// with fewer than two listed gauges, or with no summary, takes no
+    /// step. Whether anything shown changed.
+    pub fn step_gauge(&mut self) -> bool {
+        let Some(preset) = self.viewed().and_then(|e| e.preset.clone()) else {
+            return false;
+        };
+        let ViewStatus::Ready(summary) = self.status() else {
+            return false;
+        };
+        let traces = &summary.graphs.traces;
+        let n = traces.iter().take_while(|t| t.is_some()).count();
+        if n < 2 {
+            return false;
+        }
+        let at = summary.graphs.emphasized.map_or(0, usize::from);
+        let next = traces
+            .get((at + 1) % n)
+            .copied()
+            .flatten()
+            .and_then(|t| preset.gauges.get(usize::from(t.gauge)));
+        let Some(rule) = next else {
+            return false;
+        };
+        self.chosen = Some(rule.id.clone());
+        self.emphasize_viewed()
+    }
+
+    /// Emphasizes in the viewed summary the gauge the last gauge step chose
+    /// while it is listed, else the one the play displayed, else the viewed
+    /// preset's first. Whether the emphasis moved.
+    fn emphasize_viewed(&mut self) -> bool {
+        let Some(preset) = self.viewed().and_then(|e| e.preset.clone()) else {
+            return false;
+        };
+        let ids = [self.chosen.clone(), self.displayed.clone()];
+        let Some(summary) = self.viewed_summary_mut() else {
+            return false;
+        };
+        let slot = ids
+            .iter()
+            .flatten()
+            .find_map(|id| summary.slot_of(&preset, id))
+            .or_else(|| {
+                summary
+                    .graphs
+                    .traces
+                    .iter()
+                    .position(|t| t.is_some_and(|t| t.gauge == 0))
+            });
+        slot.is_some_and(|s| summary.emphasize(s))
+    }
+
+    /// The viewed summary, while the view has one.
+    fn viewed_summary_mut(&mut self) -> Option<&mut ViewSummary> {
+        let Landed::Hash(hash) = self.landed else {
+            return None;
+        };
+        let summary = if hash == self.played {
+            self.own.as_mut()
+        } else {
+            self.cache
+                .iter_mut()
+                .find(|c| c.hash == hash)
+                .map(|c| &mut c.summary)
+        };
+        summary.and_then(|s| s.as_mut().ok())
     }
 
     /// Catches up with `shelf` if its revision moved since the last sync:
@@ -689,8 +790,16 @@ impl ResultScreen {
     }
 
     /// Resolves the viewed entry's status, evaluating the play under it
-    /// when nothing has yet.
+    /// when nothing has yet, and emphasizes the gauge a gauge step chose
+    /// while the view lists it.
     fn land(&mut self, report: &PlayReport, chart: &Chart) {
+        self.resolve(report, chart);
+        self.emphasize_viewed();
+    }
+
+    /// Resolves the viewed entry's status, evaluating the play under it
+    /// when nothing has yet.
+    fn resolve(&mut self, report: &PlayReport, chart: &Chart) {
         let Some(record) = &report.record else {
             self.landed = Landed::Nothing;
             return;

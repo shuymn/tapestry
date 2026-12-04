@@ -6548,6 +6548,74 @@ fn an_accepted_command_is_served_after_its_outro() {
     assert_eq!(next, Some(at + 500_000), "{:?}", rig.screen_at);
 }
 
+/// The emphasized slot of each view `rig` showed, with its time.
+fn emphases(rig: &Fake) -> Vec<(i64, Option<u8>)> {
+    rig.screens
+        .iter()
+        .map(|(at, screen)| match screen.status() {
+            game::ViewStatus::Ready(s) => (*at, s.graphs.emphasized),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// Controller key 6's gauge step (design.md "Controller Play Loop", the
+/// result): dropped before the skin's input time; after it each step shows
+/// the view again with its next listed gauge emphasized, the last followed
+/// by the first; dropped once a leaving command is accepted and its outro
+/// plays; it never leaves or retries, so steps alone end only with the
+/// window's close.
+#[test]
+fn a_gauge_step_cycles_the_graphs_gauge_within_the_input_gate() {
+    use game::MenuCommand::{Back, NextGauge};
+    let s = result_start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut loaded = loaded(dir.path());
+    let mut rig = outro_rig(timing(1_000_000, 2_000_000, None), i64::MAX);
+    press(
+        &mut rig,
+        &[
+            (s + 1_000_000, NextGauge),
+            (s + 2_500_000, NextGauge),
+            (s + 3_000_000, NextGauge),
+            (s + 4_000_000, Back),
+            (s + 4_500_000, NextGauge),
+        ],
+    );
+    let left = game::live::run_chart(&mut loaded, &mut rig).unwrap();
+    assert_eq!(left, game::Leave::Back);
+    assert_eq!(rig.accepted, [Back]);
+    assert_eq!(rig.reports.len(), 1, "no retry");
+    let shown = emphases(&rig);
+    let Some(&(at, Some(first))) = shown.first() else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(at, s);
+    // tapestry lists two gauges: normal and survival.
+    let other = 1 - first;
+    assert_eq!(
+        shown,
+        [
+            (s, Some(first)),
+            (s + 2_500_000, Some(other)),
+            (s + 3_000_000, Some(first)),
+        ]
+    );
+
+    // Steps alone neither leave nor retry: the close ends the run.
+    let mut loaded = self::loaded(dir.path());
+    let mut rig = outro_rig(timing(0, 0, None), s + 2_000_000);
+    press(
+        &mut rig,
+        &[(s + 500_000, NextGauge), (s + 1_000_000, NextGauge)],
+    );
+    let left = game::live::run_chart(&mut loaded, &mut rig).unwrap();
+    assert_eq!(left, game::Leave::Quit);
+    assert!(rig.accepted.is_empty());
+    assert_eq!(rig.reports.len(), 1, "no retry");
+    assert_eq!(rig.shows, 3);
+}
+
 /// The index of the first `step` in `rig`'s steps from `from` on.
 fn step_from(rig: &Fake, from: usize, step: &str) -> Option<usize> {
     rig.steps

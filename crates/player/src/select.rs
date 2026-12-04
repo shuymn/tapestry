@@ -273,13 +273,14 @@ pub const fn result_key(key: MenuKey) -> Option<game::MenuCommand> {
 /// The result screen's command for a controller's menu event (design.md
 /// "Controller Play Loop", the result): the scratch switches presets, the
 /// keys 1 to 4 go back and the keys 5 and 7 retry, two blocks a hand finds
-/// without looking; the key 6 does nothing.
+/// without looking; the key 6 steps the gauge the view's graph shows.
 pub const fn result_event(event: MenuEvent) -> Option<game::MenuCommand> {
     Some(match event {
         MenuEvent::Up => game::MenuCommand::PrevPreset,
         MenuEvent::Down => game::MenuCommand::NextPreset,
         MenuEvent::Key(1..=4) => game::MenuCommand::Back,
         MenuEvent::Key(5 | 7) => game::MenuCommand::Retry,
+        MenuEvent::Key(6) => game::MenuCommand::NextGauge,
         MenuEvent::Key(_) => return None,
     })
 }
@@ -2367,7 +2368,7 @@ mod tests {
     /// keys 5 and 7 retry and the key 6 does nothing.
     #[test]
     fn result_keys_and_controller_events_map_to_menu_commands() {
-        use game::MenuCommand::{Back, NextPreset, PrevPreset, Retry};
+        use game::MenuCommand::{Back, NextGauge, NextPreset, PrevPreset, Retry};
         use input::MenuEvent;
         for (key, command) in [
             (MenuKey::Left, Some(PrevPreset)),
@@ -2395,7 +2396,7 @@ mod tests {
             (MenuEvent::Key(3), Some(Back)),
             (MenuEvent::Key(4), Some(Back)),
             (MenuEvent::Key(5), Some(Retry)),
-            (MenuEvent::Key(6), None),
+            (MenuEvent::Key(6), Some(NextGauge)),
             (MenuEvent::Key(7), Some(Retry)),
         ] {
             assert_eq!(super::result_event(event), command, "{event:?}");
