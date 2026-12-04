@@ -783,3 +783,111 @@ fn a_released_result_begins_no_pages_upload() {
         });
     }
 }
+
+/// An installed play skin re-imported for the live `[bga]` on the early
+/// path, `screens`' installation its base, the play skin `made` returned
+/// by the re-import; the rig in `[bga]` off.
+fn decided_reimport(
+    rig: &mut PlayerRig<'_>,
+    screens: &Installers,
+    made: &Arc<render::SkinBundle>,
+) -> (Arc<EarlyGate>, Arc<render::SkinBundle>) {
+    use crate::reimport::tests::{Calls, installed_play, making};
+    let base = screens.play().expect("the installed play skin");
+    let play = installed_play(&base, making(&Calls::default(), vec![Arc::clone(made)]));
+    rig.bga_session.settings.mode = game::BgaMode::Off;
+    let gate = decided(rig, crate::imports::PendingSkin::new(play));
+    let link = crate::play::early::EarlyLink::new(rig.render.early_sender());
+    rig.early = rig.early.take().map(|e| e.with_link(link));
+    rig.render
+        .show_decision(crate::render_side::tests::one_line("page"), None);
+    (gate, base)
+}
+
+/// An installed play skin's re-import whose early staging the render
+/// thread refuses before the reveal: the choice is not refused, the
+/// loading state is revealed, and the attempt is staged with the skin kept
+/// (the installation), with the select screen's notice. An ordinary
+/// specialization's refusal there still refuses the choice
+/// ([`a_staging_refusal_after_the_reveal_returns_at_once`] and the gate's
+/// tests).
+// Revert: the request sent as one that does not fall back -> the step at
+// the deadline answers refused.
+#[test]
+fn a_reimport_refused_before_the_reveal_stages_the_skin_kept() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let _serial = imports::serial();
+    let l = at_level(13);
+    let screens = Installers::default();
+    on_rig(l.chart(), &screens, false, |rig| {
+        let made = crate::render_side::tests::bundle();
+        let (gate, base) = decided_reimport(rig, &screens, &made);
+        screens.early_room.store(3, SeqCst);
+        rig.chart_read(&l);
+        until("the specialization ended", || {
+            state(&gate) == "ended specialized"
+        });
+        rig.step_early();
+        let request = gate.request().expect("the early request sent");
+        until("the early staging refused", || {
+            rig.render.early_refused(request).is_some()
+        });
+        let why = rig.render.early_refused(request).unwrap().reason;
+        rig.step_early();
+        assert_eq!(gate.refused(), None, "the gate keeps no refusal");
+        assert_eq!(rig.step_at_deadline(), game::StepOutcome::Stepped);
+        let mut handle = begin(rig, &l);
+        assert_eq!(polled(rig, &mut handle).unwrap(), game::Preparation::Ready);
+        let staged = screens.staging().expect("the attempt's staging");
+        assert!(Arc::ptr_eq(&staged, &base), "the installation");
+        let notices = std::mem::take(&mut *rig.system_notices.lock().unwrap());
+        assert!(notices.iter().any(|n| n.contains(&why)), "{notices:?}");
+        rig.discard_attempt();
+        rig.left_chart().unwrap();
+    });
+}
+
+/// An installed play skin's re-import whose early staging the render
+/// thread refuses after a load wait's reveal: the load's looks go on, and
+/// the attempt is staged with the skin kept (the installation).
+// Revert: the request sent as one that does not fall back -> the load's
+// next look returns.
+#[test]
+fn a_reimport_refused_across_the_reveal_stages_the_skin_kept() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let _serial = imports::serial();
+    let l = at_level(13);
+    let screens = Installers::default();
+    on_rig(l.chart(), &screens, false, |rig| {
+        let made = crate::render_side::tests::bundle();
+        let (gate, base) = decided_reimport(rig, &screens, &made);
+        screens.early_room.store(1, SeqCst);
+        rig.chart_read(&l);
+        until("the specialization ended", || {
+            state(&gate) == "ended specialized"
+        });
+        rig.step_early();
+        let request = gate.request().expect("the early request sent");
+        let reveals = Arc::new(AtomicUsize::new(0));
+        watch_past(rig, &reveals);
+        assert_eq!(rig.controls.look(), Some(game::Verdict::Step));
+        assert_eq!(reveals.load(Ordering::SeqCst), 1);
+        assert_eq!(rig.controls.look(), Some(game::Verdict::Continue));
+        // Refused while the load's looks go on.
+        screens.early_room.store(3, SeqCst);
+        until("the early staging refused", || {
+            rig.render.early_refused(request).is_some()
+        });
+        assert_eq!(rig.controls.look(), Some(game::Verdict::Continue));
+        assert_eq!(rig.early_refusal(), None);
+        let _ = rig.controls.unwatch_decision().unwrap();
+        let mut handle = begin(rig, &l);
+        assert_eq!(polled(rig, &mut handle).unwrap(), game::Preparation::Ready);
+        let staged = screens.staging().expect("the attempt's staging");
+        assert!(Arc::ptr_eq(&staged, &base), "the installation");
+        rig.discard_attempt();
+        rig.left_chart().unwrap();
+    });
+}

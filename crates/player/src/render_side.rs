@@ -1686,7 +1686,11 @@ pub enum AttemptPart {
     /// shows: its specialization's atlas pages and loading presentation,
     /// staged without destruction in its call, never committed; the
     /// attempt adopts it (design.md "Screen Transitions and Loading").
-    Early,
+    /// With `falls_back`, its specialization is an installed play skin's
+    /// re-import, whose refused staging keeps another skin (design.md
+    /// "beatoraja Lua Skins", re-import at a choice): the refusal is
+    /// published for the attempt alone and never withdraws the reveal.
+    Early { falls_back: bool },
     /// The attempt, whole.
     Full(Box<AttemptContext>),
     /// The attempt, whole, sent during a retry's result outro (design.md
@@ -2640,6 +2644,10 @@ struct Shared {
     /// early request and why (a restage refused), read into the early
     /// gate (design.md "Screen Transitions and Loading").
     early_refusal: crate::play::early::RenderRefusal,
+    /// The refusal of an early staging that falls back
+    /// ([`AttemptPart::Early`]), for the attempt that would adopt it only:
+    /// the early gate never reads it.
+    early_fallback: crate::play::early::RenderRefusal,
     /// Result frames hold after their lifetime's check while set, and
     /// whether one holds (tests).
     #[cfg(test)]
@@ -2936,6 +2944,7 @@ impl Shared {
             result_entries: ResultEntries::default(),
             result_status: Mutex::new(ResultReport::default()),
             early_refusal: Arc::default(),
+            early_fallback: Arc::default(),
             #[cfg(test)]
             result_frame_hold: [AtomicBool::new(false), AtomicBool::new(false)],
             #[cfg(test)]
@@ -4177,15 +4186,17 @@ impl RenderLink {
     }
 
     /// The refusal the render thread published for early request
-    /// `request`, if any.
+    /// `request`, if any, one that falls back included.
     pub fn early_refused(&self, request: u64) -> Option<game::PreparationRefusal> {
-        self.shared
-            .early_refusal
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .filter(|(r, _)| *r == request)
-            .map(|(_, refused)| refused.clone())
+        [&self.shared.early_refusal, &self.shared.early_fallback]
+            .into_iter()
+            .find_map(|cell| {
+                cell.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .filter(|(r, _)| *r == request)
+                    .map(|(_, refused)| refused.clone())
+            })
     }
 
     /// Begins the result's pages upload of `pages` (design.md "Memory
@@ -6429,9 +6440,20 @@ impl EarlySender {
     /// The early request of a decided play staging `bundle`'s pages and
     /// loading presentation, in the held loading lifetime: its ticket,
     /// which an adoption answers [`Answered::adopted`]. Its owner ends it
-    /// ([`discard`](Self::discard)) whatever the ticket's state.
+    /// ([`discard`](Self::discard)) whatever the ticket's state (tests).
+    #[cfg(all(test, feature = "dev-tools"))]
     pub fn begin_early(&self, bundle: Arc<SkinBundle>) -> PendingAttempt {
-        self.begin(AttemptPart::Early, AttemptSkin::Specialized(bundle), None)
+        self.begin_early_with(bundle, false)
+    }
+
+    /// [`begin_early`](Self::begin_early), whose refusal falls back with
+    /// `falls_back` ([`AttemptPart::Early`]).
+    pub fn begin_early_with(&self, bundle: Arc<SkinBundle>, falls_back: bool) -> PendingAttempt {
+        self.begin(
+            AttemptPart::Early { falls_back },
+            AttemptSkin::Specialized(bundle),
+            None,
+        )
     }
 
     /// Drops request `request`'s preparation, answered or not, unless
@@ -8436,6 +8458,8 @@ struct EarlyRecord {
     answered: Option<PreparedToken>,
     /// Its ticket's deadline, from its receipt, as an attempt's.
     deadline: bms_model::Deadline,
+    /// Its refusal keeps another skin ([`AttemptPart::Early`]).
+    falls_back: bool,
 }
 
 /// What the last presented frame of the decision screen was drawn by
@@ -10314,7 +10338,9 @@ impl Run {
                     }
                     match attempt {
                         // Nothing of a play: the decision screen draws on.
-                        AttemptPart::Early => self.begin_early(request, lifetime, skin, reply),
+                        AttemptPart::Early { falls_back } => {
+                            self.begin_early(request, lifetime, skin, reply, falls_back);
+                        }
                         AttemptPart::Full(attempt) => {
                             self.turntable.begin_presentation();
                             self.begin_attempt(request, lifetime, attempt, skin, reply, adopts);
@@ -13921,6 +13947,7 @@ impl Run {
         lifetime: Option<u64>,
         skin: AttemptSkin,
         reply: mpsc::SyncSender<Result<Answered, RenderError>>,
+        falls_back: bool,
     ) {
         let AttemptSkin::Specialized(bundle) = skin else {
             let _ = reply.send(Ok(
@@ -13946,6 +13973,7 @@ impl Run {
             taken: false,
             answered: None,
             deadline: bms_model::Deadline::after(self.clock.now(), render::CREATE_BOUND),
+            falls_back,
         });
         self.poll_early();
     }
@@ -14056,14 +14084,19 @@ impl Run {
         if let Some(reply) = r.reply {
             let _ = reply.send(Ok(self.answered(Preparation::Refused(refused.clone()))));
         }
-        *self
-            .shared
-            .early_refusal
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some((r.request, refused.clone()));
+        // One that falls back is the attempt's alone: the reveal goes on,
+        // and the attempt is staged with the skin kept.
+        let cell = if r.falls_back {
+            &self.shared.early_fallback
+        } else {
+            &self.shared.early_refusal
+        };
+        *cell.lock().unwrap_or_else(PoisonError::into_inner) = Some((r.request, refused.clone()));
         // Before the reveal, the refusal wins: no loading frame of its
         // lifetime is drawn at the deadline.
-        if let Some(lifetime) = r.lifetime {
+        if let Some(lifetime) = r.lifetime
+            && !r.falls_back
+        {
             let _ = refuse_armed(&self.shared, lifetime);
         }
         self.early_tombstone = Some((r.request, refused));

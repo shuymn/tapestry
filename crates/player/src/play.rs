@@ -1086,15 +1086,21 @@ impl PlayerRig<'_> {
         let Some(attempt) = prep.attempt.take() else {
             return PrepStage::Ended(Preparation::Cancelled);
         };
-        // An installed play skin's re-import the render thread refused in
-        // the early staging this attempt adopts gives way to the skin
-        // staged last, the attempt staged without the adoption (design.md
-        // "beatoraja Lua Skins", re-import at a choice).
-        if let Some(h) = &prep.handoff
-            && let Some(refusal) = self.render.early_refused(h.request)
+        // The refusal of the early staging this attempt adopts, read once:
+        // an installed play skin's re-import gives way to the skin staged
+        // last, the attempt staged without the adoption (design.md
+        // "beatoraja Lua Skins", re-import at a choice); any other ends the
+        // attempt with its reason below. One published after this read
+        // refuses the adopting attempt, which the retry below stages again.
+        let mut early_refused = prep
+            .handoff
+            .as_ref()
+            .and_then(|h| self.render.early_refused(h.request));
+        if let Some(refusal) = &early_refused
             && let Some(kept) = self.staging_kept(&skin, &refusal.reason)
         {
             prep.handoff = None;
+            early_refused = None;
             skin = AttemptSkin::Specialized(kept);
         }
         prep.specialized = match &skin {
@@ -1135,9 +1141,7 @@ impl PlayerRig<'_> {
         // since the reveal ends the attempt with its reason at once (the
         // render thread reported it).
         let handoff = prep.handoff.take();
-        if let Some(h) = &handoff
-            && let Some(refusal) = self.render.early_refused(h.request)
-        {
+        if let Some(refusal) = early_refused {
             return PrepStage::Ended(Preparation::Refused(refusal));
         }
         let adopts = handoff.as_ref().map(|h| h.request);

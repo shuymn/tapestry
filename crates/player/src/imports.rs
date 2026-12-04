@@ -167,6 +167,20 @@ impl PendingPlay {
         }
     }
 
+    /// Whether `s` is this installed skin's re-import, not a skin a
+    /// refusal keeps: a refusal of its staging keeps that skin instead
+    /// (design.md "beatoraja Lua Skins", re-import at a choice).
+    pub fn reimports(&self, s: &Specialization) -> bool {
+        let PlaySource::Installed { base, .. } = &self.source else {
+            return false;
+        };
+        s.kept.is_none()
+            && !Arc::ptr_eq(&base.bundle, &s.bundle)
+            && self
+                .working()
+                .is_some_and(|w| !Arc::ptr_eq(&w.bundle, &s.bundle))
+    }
+
     /// This installed skin with `s`, staged with an attempt, as what a
     /// refused re-import keeps; `None` for a Lua skin, or when `s` is
     /// already that skin.

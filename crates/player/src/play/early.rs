@@ -662,6 +662,10 @@ pub fn admit(
 pub struct EarlyLink {
     sender: crate::render_side::EarlySender,
     ticket: Mutex<Option<crate::render_side::PendingAttempt>>,
+    /// The pending play skin the specialization is built from, once the
+    /// chart is read: an installed skin's re-import is sent as a request
+    /// whose refusal falls back ([`imports::PendingPlay::reimports`]).
+    play: Mutex<Option<Arc<imports::PendingPlay>>>,
 }
 
 impl EarlyLink {
@@ -670,7 +674,13 @@ impl EarlyLink {
         Arc::new(Self {
             sender,
             ticket: Mutex::new(None),
+            play: Mutex::new(None),
         })
+    }
+
+    /// The specialization is built from `play`.
+    pub fn set_play(&self, play: Arc<imports::PendingPlay>) {
+        *self.play.lock().unwrap_or_else(PoisonError::into_inner) = Some(play);
     }
 
     /// Serves `gate` (non-blocking): the render thread's refusal read in,
@@ -685,7 +695,15 @@ impl EarlyLink {
             if !due {
                 return None;
             }
-            let ticket = self.sender.begin_early(Arc::clone(&s.bundle));
+            let falls_back = self
+                .play
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|p| p.reimports(s));
+            let ticket = self
+                .sender
+                .begin_early_with(Arc::clone(&s.bundle), falls_back);
             let request = ticket.request();
             log::info!("early: the staging was asked as request {request}");
             *self.ticket.lock().unwrap_or_else(PoisonError::into_inner) = Some(ticket);
@@ -981,6 +999,9 @@ impl super::PlayerRig<'_> {
         };
         let facts = crate::imports::facts::attempt_facts(loaded, self.autoplay);
         let session = crate::imports::SkinSession::of(self.bga_session);
+        if let Some(link) = early.link() {
+            link.set_play(pending.play());
+        }
         if let Some(kept) = pending.kept_for(&facts, session) {
             if early.gate().end(EarlyOutcome::Specialized(kept)) {
                 log::info!("early: the kept specialization holds for the chart");
