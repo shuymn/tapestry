@@ -778,9 +778,11 @@ fn matrix_ready_start() {
 /// and a START pressed again soon after the release, not within 500 ms of
 /// the first press, toggles nothing; START held with the scratch and
 /// pressed again within 500 ms of its first press toggles nothing either,
-/// the adjusting hold being no START-only activation; a bare START double
-/// press toggles SUDDEN+ (design.md "Play Adjustments", dispatch and
-/// gestures). A log with no press plays each: the session's recording
+/// the adjusting hold being no START-only activation; a bare START followed
+/// within 500 ms by a START held with the scratch toggles nothing, shown
+/// while that hold lasts and after its release, the adjustment cancelling
+/// the toggle the release would make; a bare START double press toggles
+/// SUDDEN+ (design.md "Play Adjustments", dispatch and gestures). A log with no press plays each: the session's recording
 /// window holds the chart's generated input, which leaves the scratch's
 /// presses room.
 #[test]
@@ -816,21 +818,30 @@ fn matrix_sud_dbl() {
     ]);
     steps.extend(play);
     steps.extend([
+        "pad = { on = \"chart\", presses = [[\"start\", 300, 350], [\"start\", 500, 1300], \
+         [\"scratch+\", 600, 900]] }",
+        "capture = { at = 1000, file = \"d-held.png\" }",
+        "capture = { at = 2000, file = \"d.png\" }",
+    ]);
+    steps.extend(play);
+    steps.extend([
         "pad = { on = \"chart\", presses = [[\"start\", 300, 350], [\"start\", 500, 550]] }",
         "capture = { at = 2000, file = \"b.png\" }",
     ]);
     steps.extend(play);
     steps.push("quit = {}");
     let stdout = run_ok(&fx, &steps);
-    let (a_held, a, c, b) = (
+    let (a_held, a, c, d_held, d, b) = (
         values(&fx, "a-held.json"),
         values(&fx, "a.json"),
         values(&fx, "c.json"),
+        values(&fx, "d-held.json"),
+        values(&fx, "d.json"),
         values(&fx, "b.json"),
     );
-    eprintln!("M-SUD-DBL\n{a_held}\n{a}\n{c}\n{b}\n{stdout}");
+    eprintln!("M-SUD-DBL\n{a_held}\n{a}\n{c}\n{d_held}\n{d}\n{b}\n{stdout}");
     let plays = lines(&stdout, "play 1: ");
-    assert_eq!(plays.len(), 3, "{stdout}");
+    assert_eq!(plays.len(), 4, "{stdout}");
     assert!(
         plays.iter().all(|l| l.starts_with("play 1: Completed")),
         "{stdout}"
@@ -844,6 +855,13 @@ fn matrix_sud_dbl() {
         "{a}"
     );
     assert_eq!(val(&c, "cover.enabled"), "true", "{c}");
+    assert_eq!(val(&d_held, "cover.enabled"), "true", "{d_held}");
+    assert_eq!(val(&d_held, "cover.adjusting"), "true", "{d_held}");
+    assert!(
+        num(&d_held, "cover.permille") > num(&c, "cover.permille"),
+        "{d_held}"
+    );
+    assert_eq!(val(&d, "cover.enabled"), "true", "{d}");
     assert_eq!(val(&b, "cover.enabled"), "false", "{b}");
 }
 

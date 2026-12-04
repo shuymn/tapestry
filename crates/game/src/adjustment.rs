@@ -453,6 +453,19 @@ enum Mods {
     Both,
 }
 
+/// Where START's double press stands (design.md "Play Adjustments",
+/// gestures).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tap {
+    /// No pair begun.
+    Idle,
+    /// A START-only activation at this time, which a second one less than
+    /// [`DOUBLE_PRESS_US`] later completes.
+    First(TimeUs),
+    /// The pair's second START is held: its release toggles SUDDEN+.
+    Second,
+}
+
 /// The adjustments' state for an attempt and its READY candidates.
 #[derive(Clone, Debug)]
 pub struct Adjustment {
@@ -464,7 +477,7 @@ pub struct Adjustment {
     axes: [AxisState; MAX_CONTROLS],
     starts: u32,
     selects: u32,
-    pending_start: Option<TimeUs>,
+    tap: Tap,
     context: u64,
     lost: bool,
     head: Head,
@@ -515,7 +528,7 @@ impl Adjustment {
             axes: [AxisState::default(); MAX_CONTROLS],
             starts: 0,
             selects: 0,
-            pending_start: None,
+            tap: Tap::Idle,
             context: 0,
             lost: false,
             head: Head::Frozen { opens_at },
@@ -586,7 +599,7 @@ impl Adjustment {
         self.context = context.wrapping_add(1);
         self.selected = CoverKind::Lift;
         self.axes = [AxisState::default(); MAX_CONTROLS];
-        self.pending_start = None;
+        self.tap = Tap::Idle;
         if self.options.hispeed().mode == SpeedMode::Floating {
             self.hispeed = None;
         }
@@ -866,7 +879,7 @@ impl Adjustment {
         }
         match event {
             Event::Press(c) => self.press(c, time, tempo),
-            Event::Release(c) => self.release(c, tempo),
+            Event::Release(c) => self.release(c, time, tempo),
             Event::Repeat(c) => self.repeat(c, time),
             Event::Axis {
                 control,
@@ -920,7 +933,7 @@ impl Adjustment {
             Event::Lost => {
                 self.end_context(tempo);
                 self.lost = true;
-                self.pending_start = None;
+                self.tap = Tap::Idle;
             }
             Event::Resync { held, verified } => {
                 self.end_context(tempo);
@@ -1074,7 +1087,9 @@ impl Adjustment {
         }
     }
 
-    fn release<T: TempoMap>(&mut self, control: ControlId, tempo: &T) {
+    /// A release; the one that ends a double press's second START hold
+    /// toggles SUDDEN+ while the adjustments take a START press.
+    fn release<T: TempoMap>(&mut self, control: ControlId, time: TimeUs, tempo: &T) {
         let Some(hold) = self.holds.get_mut(usize::from(control.0)) else {
             self.diagnostics.unknown_controls += 1;
             return;
@@ -1091,13 +1106,21 @@ impl Adjustment {
         }
         if self.mods() != before {
             self.end_context(tempo);
+            if self.mods() == Mods::Neither && self.tap == Tap::Second {
+                self.tap = Tap::Idle;
+                if !self.lost && self.accepting && self.ingress && !self.panels {
+                    self.toggle_sudden(time, tempo);
+                }
+            }
         }
     }
 
     /// A modifier went down, from `before`: the context ends, a START-only
     /// activation counts toward the double press (until an adjustment under
-    /// START clears it, [`Self::act_steps`]), and entering both held
-    /// switches the LIFT/HIDDEN+ target and nothing else.
+    /// START clears it, [`Self::act_steps`]), the second of a pair toggling
+    /// SUDDEN+ at its release ([`Self::release`]), and entering both held
+    /// clears the pair and switches the LIFT/HIDDEN+ target and nothing
+    /// else.
     fn modifiers_changed<T: TempoMap>(&mut self, before: Mods, time: TimeUs, tempo: &T) {
         let after = self.mods();
         if after == before {
@@ -1105,15 +1128,14 @@ impl Adjustment {
         }
         self.end_context(tempo);
         match (before, after) {
-            (Mods::Neither, Mods::Start) => match self.pending_start {
-                Some(first) if time.0.saturating_sub(first.0) < DOUBLE_PRESS_US => {
-                    self.pending_start = None;
-                    self.toggle_sudden(time, tempo);
+            (Mods::Neither, Mods::Start) => match self.tap {
+                Tap::First(first) if time.0.saturating_sub(first.0) < DOUBLE_PRESS_US => {
+                    self.tap = Tap::Second;
                 }
-                _ => self.pending_start = Some(time),
+                _ => self.tap = Tap::First(time),
             },
             (_, Mods::Both) => {
-                self.pending_start = None;
+                self.tap = Tap::Idle;
                 let c = self.options.covers();
                 if c.lift.on && c.hidden.on {
                     self.selected = match self.selected {
@@ -1302,8 +1324,9 @@ impl Adjustment {
         };
         if mods == Mods::Start {
             // A START hold that adjusts is no START-only activation: no
-            // START after it completes a double press.
-            self.pending_start = None;
+            // START after it completes a double press, and a pair's second
+            // hold toggles nothing at its release.
+            self.tap = Tap::Idle;
         }
         let g = &mut self.group;
         if !g.open {
@@ -1456,7 +1479,7 @@ impl Adjustment {
             };
         }
         self.lost = false;
-        self.pending_start = None;
+        self.tap = Tap::Idle;
     }
 }
 
