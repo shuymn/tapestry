@@ -325,8 +325,9 @@ fn hidden_and_off_groups_spend_no_visits() {
     );
     h.frame(-1_000, &[]);
     assert!(h.start(timer::PLAY).is_none());
-    // The tap at 5 s is 6 s ahead, above the lanes: move the frame on.
-    h.offset = TimeUs(6_000 * MS);
+    // The tap at 5 s is 5 s ahead of where READY holds the lanes, above
+    // them: move the display on.
+    h.offset = TimeUs(5_000 * MS);
     h.frame(-1_000, &[]);
     assert_eq!(rects(&h, BAR).len(), n);
     assert_eq!(rects(&h, NOTE).len(), 1);

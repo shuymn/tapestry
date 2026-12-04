@@ -2065,7 +2065,8 @@ mod tests {
         // position, so it is centred on the line before any pixel is
         // rounded; in a practice round (from 4 µs to 12 µs: the taps at
         // measures 3-6) every target's the same. The sampled scroll map
-        // missed each by about half a µs of scroll.
+        // missed each by about half a µs of scroll. A frame before chart
+        // time 0 is READY's, whose sample stays where play starts from.
         let chart = high_bpm();
         let v = view();
         let round = Section {
@@ -2095,8 +2096,14 @@ mod tests {
                             ..frame(&v, t.0 - offset, &[])
                         };
                         let scale = s.scale(&f, &Field::of(&f.lanes)).unwrap();
-                        assert_eq!(scale.at_line, pos, "{t:?} offset {offset}");
-                        assert_eq!(scale.y(pos), JUDGE_Y);
+                        if f.now.0 < 0 {
+                            let playhead = s.playhead.as_ref().unwrap();
+                            let start = playhead.position_at(TimeUs(offset));
+                            assert_eq!(scale.at_line, start, "{t:?} offset {offset}");
+                        } else {
+                            assert_eq!(scale.at_line, pos, "{t:?} offset {offset}");
+                            assert_eq!(scale.y(pos), JUDGE_Y);
+                        }
                         checked += 1;
                     }
                 }
