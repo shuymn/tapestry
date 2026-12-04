@@ -2050,5 +2050,6 @@ fn a_refused_load_ends_the_preload_claim() {
     a_load_ending_before_preparing_ends_the_claim(LoadEnd::Refused);
 }
 
+mod adjusted;
 mod page;
 mod served;

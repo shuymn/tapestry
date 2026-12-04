@@ -240,6 +240,10 @@ struct Seen {
     /// Each loading text asked: its lifetime and the staging's request it
     /// is for; noted only while the vector has room (a test reserves it).
     texts: Mutex<Vec<(u64, Option<u64>)>>,
+    /// Each loading frame drawn from a play staging: its lifetime and
+    /// whether the chart-text fixture's title drew there
+    /// ([`crate::render_decl::TITLE`]).
+    staged: Mutex<Vec<(u64, bool)>>,
 }
 
 /// A skin frame's time and its input and fade-out timers' starts.
@@ -399,6 +403,34 @@ impl Screen for Recorder {
     fn staged_drawable(&self) -> Option<render::PreparedToken> {
         self.menu.staged_drawable()
     }
+    fn loading_staged(
+        &mut self,
+        page: &crate::menu_screen::MenuPage,
+        update: Option<&crate::loading_state::LoadingUpdate>,
+        changed: bool,
+        frame: &render::LoadingFrame<'_>,
+        token: render::PreparedToken,
+    ) -> Result<Result<FrameTiming, skin_model::BuildError>, RenderError> {
+        let drawn = self
+            .menu
+            .loading_staged(page, update, changed, frame, token)?;
+        if drawn.as_ref().is_ok_and(FrameTiming::presented)
+            && let Some((w, _, pixels)) = self.menu.read_back()
+        {
+            let [x, y, bw, bh] = crate::render_decl::TITLE;
+            let centre = (
+                u32::try_from(x + bw / 2).unwrap(),
+                u32::try_from(y + bh / 2).unwrap(),
+            );
+            let title = crate::render_common::rgb_at(&pixels, w, centre) == [255, 0, 0];
+            self.seen
+                .staged
+                .lock()
+                .unwrap()
+                .push((frame.lifetime, title));
+        }
+        Ok(drawn)
+    }
     fn stage_early(
         &mut self,
         bundle: &Arc<SkinBundle>,
@@ -424,8 +456,13 @@ impl Screen for Recorder {
         }
         self.menu.loading_text(lifetime, revision, chart, on);
     }
-    fn text_settled(&self) -> bool {
-        self.menu.text_settled()
+    fn text_settled(
+        &self,
+        lifetime: u64,
+        revision: Option<u64>,
+        on: Option<render::PreparedToken>,
+    ) -> bool {
+        self.menu.text_settled(lifetime, revision, on)
     }
     fn install(
         &mut self,
@@ -3208,4 +3245,42 @@ fn loading_text_during_the_skinned_decision() {
     let from = rig.seen.len();
     rig.skin_frames(from, 2);
     rig.link.exit();
+}
+
+/// #650: play's skin pending, its early staging answered while the
+/// decision screen draws as its built-in page, the held lifetime revealed
+/// by the render thread at its armed deadline: the first loading frame the
+/// staged skin draws carries the skin's own chart text, its title slot
+/// drawn in red at its place ([`crate::render_decl::TITLE`]); frames before
+/// it are the engine's pending presentation, a page of the load's lines,
+/// which draws nothing of the skin. (The installed skin's case, whose text
+/// the decision screen never asks, is
+/// `an_armed_reveals_first_skin_frame_has_its_text`.)
+#[test]
+fn the_first_staged_frame_after_a_built_in_decision_has_its_text() {
+    let rig = Rig::bare(crate::warp_turn::take(), input::QpcClock::start());
+    pend_play(&rig);
+    begin_held(&rig, "A");
+    rig.link.show_decision(one_line("page"), None);
+    assert!(wait_until(|| rig.seen.pages(0, "page") >= 2));
+    let skin_dir = tempfile::tempdir().unwrap();
+    let (bundle, _text) = crate::render_decl::bundle(
+        &crate::render_common::offscreen(TARGET[0], TARGET[1]),
+        skin_dir.path(),
+        &crate::render_decl::Look {
+            chart_text: true,
+            ..crate::render_decl::Look::left([255, 0, 0, 255])
+        },
+    );
+    let mut ticket = rig.link.early_sender().begin_early(bundle);
+    let a = ticket.wait_until(None, || false).unwrap().unwrap();
+    assert_eq!(a.preparation, Preparation::Ready);
+    // Due at once: the render thread's first pass after the arm reveals.
+    let at = rig.link.clock.now();
+    rig.link.arm_reveal(at, at);
+    assert!(wait_until(|| !rig.seen.staged.lock().unwrap().is_empty()));
+    let staged = rig.seen.staged.lock().unwrap().clone();
+    rig.link.exit();
+    let (_, title) = staged[0];
+    assert!(title, "the first staged frame drew no title: {staged:?}");
 }

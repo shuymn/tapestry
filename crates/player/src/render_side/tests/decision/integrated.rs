@@ -591,8 +591,13 @@ impl Screen for Noted {
     ) {
         self.menu.loading_text(lifetime, revision, chart, on);
     }
-    fn text_settled(&self) -> bool {
-        self.menu.text_settled()
+    fn text_settled(
+        &self,
+        lifetime: u64,
+        revision: Option<u64>,
+        on: Option<render::PreparedToken>,
+    ) -> bool {
+        self.menu.text_settled(lifetime, revision, on)
     }
     fn drop_loading_text(&mut self) {
         self.menu.drop_loading_text();

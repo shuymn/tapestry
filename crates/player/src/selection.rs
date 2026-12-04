@@ -5468,52 +5468,103 @@ pub(crate) mod tests {
         }
     }
 
+    /// F2 on the keyboard's default binding, which steps a Classic hi-speed
+    /// of 3.20 to 3.45 (design.md "Play Adjustments"): what a wait that
+    /// serves the adjustments is tested with. The driver goes to the wait;
+    /// this side, on another thread, presses F2 through the source set the
+    /// driver's tap is fed by and reads what the driver published.
+    pub(crate) struct F2Side {
+        set: input::SourceSet,
+        reader: game::adjustment::PresentationReader,
+    }
+
+    impl F2Side {
+        /// The driver at Classic 3.20 and the side that presses F2 for it.
+        pub(crate) fn new() -> (game::AdjustDriver, Self) {
+            use game::{
+                AdjustDriver, AdjustmentConfig, Covers, DeviceSettings, HiSpeedSettings,
+                KeyConfigs, PlayOptions, SpeedMode,
+            };
+            use input::{DeviceId, DeviceKind, PresentationFocus, SourceConfig, SourceSet};
+
+            let device = DeviceSettings::default();
+            let keys = KeyConfigs {
+                keyboard: device.keyboard.clone(),
+                controller: device.controller.clone(),
+                controller_device: None,
+            };
+            let plan = AdjustmentConfig::default().plan(&keys, None, None).unwrap();
+            let options = PlayOptions::new(
+                HiSpeedSettings {
+                    mode: SpeedMode::Classic,
+                    classic_hispeed_x100: 320,
+                    green_target: 300,
+                    ..HiSpeedSettings::default()
+                },
+                Covers::default(),
+            )
+            .unwrap();
+            let (driver, tap, reader) = AdjustDriver::new(&plan, options, 0).unwrap();
+            let mut set = SourceSet::new(SourceConfig {
+                max_devices: 2,
+                max_sources: 2,
+                max_held: 8,
+                queue_capacity: 64,
+                max_arrivals: 2,
+            })
+            .unwrap();
+            set.set_presentation_focus(PresentationFocus::new());
+            set.begin_batch(TimeUs(0));
+            set.connect(DeviceId(1), DeviceKind::Keyboard);
+            set.end_batch(TimeUs(1));
+            set.set_adjustment(tap);
+            (driver, Self { set, reader })
+        }
+
+        /// F2 pressed and released, its group closed a millisecond later.
+        pub(crate) fn press(&mut self) {
+            const F2: u32 = 0x3C;
+            let packet = |value| input::Packet {
+                device: input::DeviceId(1),
+                control: eval::ControlId(F2),
+                value,
+                background: false,
+            };
+            self.set.begin_batch(TimeUs(10_000));
+            self.set.packet(&packet(1));
+            self.set.packet(&packet(0));
+            self.set.end_batch(TimeUs(10_001));
+            self.set.tick_presentation(TimeUs(11_000));
+        }
+
+        /// Whether the step to 3.45 is published within 60 s: a bound that
+        /// only catches a wait that never serves.
+        pub(crate) fn published(&mut self) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                if Self::stepped(self.reader.read()) {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        /// Whether `snapshot` holds the step to 3.45.
+        pub(crate) fn stepped(snapshot: &game::adjustment::PresentationSnapshot) -> bool {
+            snapshot.options.hispeed().classic_hispeed_x100 == 345
+        }
+    }
+
     /// The chart's load waits on the render thread serving the adjustments
     /// (design.md "Play Adjustments"): F2 pressed while the load is pending
     /// steps a Classic hi-speed of 3.20 to 3.45, published before the load
     /// is answered, which the answer waits for.
     #[test]
     fn an_adjustment_during_the_charts_load_is_published_before_it_ends() {
-        use eval::ControlId;
-        use game::{
-            AdjustDriver, AdjustmentConfig, Covers, DeviceSettings, HiSpeedSettings, KeyConfigs,
-            PlayOptions, SpeedMode,
-        };
-        use input::{DeviceId, DeviceKind, Packet, PresentationFocus, SourceConfig, SourceSet};
-
-        const F2: u32 = 0x3C;
-        let device = DeviceSettings::default();
-        let keys = KeyConfigs {
-            keyboard: device.keyboard.clone(),
-            controller: device.controller.clone(),
-            controller_device: None,
-        };
-        let plan = AdjustmentConfig::default().plan(&keys, None, None).unwrap();
-        let options = PlayOptions::new(
-            HiSpeedSettings {
-                mode: SpeedMode::Classic,
-                classic_hispeed_x100: 320,
-                green_target: 300,
-                ..HiSpeedSettings::default()
-            },
-            Covers::default(),
-        )
-        .unwrap();
-        let (mut driver, tap, mut reader) = AdjustDriver::new(&plan, options, 0).unwrap();
-        let mut set = SourceSet::new(SourceConfig {
-            max_devices: 2,
-            max_sources: 2,
-            max_held: 8,
-            queue_capacity: 64,
-            max_arrivals: 2,
-        })
-        .unwrap();
-        set.set_presentation_focus(PresentationFocus::new());
-        set.begin_batch(TimeUs(0));
-        set.connect(DeviceId(1), DeviceKind::Keyboard);
-        set.end_batch(TimeUs(1));
-        set.set_adjustment(tap);
-
+        let (mut driver, mut f2) = F2Side::new();
         let controls = Arc::new(crate::controls::Controls::new(input::QpcClock::start()));
         let (_hook, input) = crate::input_side::link(
             Arc::clone(&controls),
@@ -5530,37 +5581,15 @@ pub(crate) mod tests {
         // answered only once the step is published, or past a bound that
         // only catches a wait that never serves.
         let side = std::thread::spawn(move || {
-            let packet = |value| Packet {
-                device: DeviceId(1),
-                control: ControlId(F2),
-                value,
-                background: false,
-            };
-            set.begin_batch(TimeUs(10_000));
-            set.packet(&packet(1));
-            set.packet(&packet(0));
-            set.end_batch(TimeUs(10_001));
-            set.tick_presentation(TimeUs(11_000));
-            let deadline = Instant::now() + Duration::from_secs(60);
-            let published = loop {
-                if reader.read().options.hispeed().classic_hispeed_x100 == 345 {
-                    break true;
-                }
-                if Instant::now() >= deadline {
-                    break false;
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            };
+            f2.press();
+            let published = f2.published();
             answer.send(Ok(())).unwrap();
             published
         });
         super::wait_chart_load(load, &render, Some(&mut driver), &input, &controls, &|| {})
             .unwrap();
         assert!(side.join().unwrap(), "not published while the load waited");
-        assert_eq!(
-            driver.snapshot().options.hispeed().classic_hispeed_x100,
-            345
-        );
+        assert!(F2Side::stepped(&driver.snapshot()));
         render.exit();
     }
 
