@@ -281,6 +281,7 @@ pub const fn loading_frame(lifetime: u64, now: TimeUs, since: TimeUs) -> Loading
         difficulty: None,
         bga: None,
         length: None,
+        remaining: None,
         autoplay: false,
         lifetime,
         now,

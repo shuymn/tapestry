@@ -679,6 +679,7 @@ fn the_loading_frames_leave_out_the_best_and_the_target() {
         difficulty: None,
         bga: None,
         length: None,
+        remaining: None,
         autoplay: false,
         now: TimeUs(500 * MS),
         load: skin_model::LoadState {

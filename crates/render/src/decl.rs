@@ -606,6 +606,18 @@ impl LoadingPresentation {
         self.lock().loading.timer(slot)
     }
 
+    /// PLAY field `slot`'s value as of the last frame, `None` past the
+    /// schema; a field the frame did not give reads 0.
+    #[must_use]
+    pub fn field(&self, slot: u16) -> Option<i32> {
+        self.lock()
+            .loading
+            .state()
+            .fields
+            .get(usize::from(slot))
+            .copied()
+    }
+
     /// The refusal every later frame of the state answers, if a frame was
     /// refused.
     #[must_use]

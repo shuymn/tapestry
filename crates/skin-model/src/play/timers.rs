@@ -611,6 +611,13 @@ pub(crate) fn length_ms(length: TimeUs) -> i32 {
     i32::try_from(length.0.max(0) / 1_000).unwrap_or(i32::MAX)
 }
 
+/// `field::TIME_REMAINING_S` before the play starts, for an attempt of
+/// `length` from its start to its end: its whole seconds rounded up, as a
+/// play's frame reads it at READY.
+pub(crate) fn remaining_s(length: TimeUs) -> i32 {
+    seconds(i128::from(length.0), true)
+}
+
 /// `field::CHART_NOTES` from the whole chart's note count, which the
 /// reducer's full combo is judged against.
 pub(crate) fn chart_notes(whole: u32) -> i32 {

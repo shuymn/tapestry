@@ -13,7 +13,7 @@ use rules::GaugeValue;
 use super::schema::{field, timer};
 use super::timers::{
     app_fields, chart_fields, covers, gauge_permille, length_ms, level_fields, read_timers,
-    settings_fields, speed_fields,
+    remaining_s, settings_fields, speed_fields,
 };
 use super::{
     AppReadouts, BpmRange, BuildError, ChartMetadata, CoverSettings, DurationRatio, GaugeDesc,
@@ -44,8 +44,8 @@ pub enum LoadingField {
     /// look and whether it is given.
     Descriptor,
     /// Available while the frame gives this datum of the chosen chart:
-    /// its play level, its difficulty, whether it has a BGA, its images or
-    /// its length.
+    /// its play level, its difficulty, whether it has a BGA, its images,
+    /// its length or a full play's remaining time.
     Chosen,
     /// Known before the play starts: it reads its READY value, which a
     /// program may read: `time.progress_ppm`, 0 (the source's
@@ -90,7 +90,7 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Live,        // bpm.max_x100
         Live,        // bpm.current_valid
         Live,        // bpm.range_valid
-        Unavailable, // time.remaining_s
+        Chosen,      // time.remaining_s: a full play's, from the frame
         Unavailable, // time.elapsed_s
         Setting,     // cover.permille
         Setting,     // lift.permille
@@ -290,12 +290,13 @@ pub fn loading_field(slot: u16) -> Option<LoadingField> {
 /// The chosen chart's data a loading frame may give, as bits of
 /// [`Need::chosen`]: its play level, its difficulty, whether it has a BGA,
 /// its images, which the state gives once they are published, and its
-/// length.
+/// length, and a full play's remaining time.
 const CHOSEN_LEVEL: u8 = 1;
 const CHOSEN_DIFFICULTY: u8 = 2;
 const CHOSEN_BGA: u8 = 4;
 const CHOSEN_IMAGES: u8 = 8;
 const CHOSEN_LENGTH: u8 = 16;
+const CHOSEN_REMAINING: u8 = 32;
 
 /// The chosen chart's datum [`LoadingField::Chosen`] field `slot` reads.
 const fn chosen_bit(slot: u16) -> u8 {
@@ -304,6 +305,7 @@ const fn chosen_bit(slot: u16) -> u8 {
         field::CHART_DIFFICULTY | field::CHART_DIFFICULTY_VALID => CHOSEN_DIFFICULTY,
         field::CHART_STAGEFILE | field::CHART_BACKBMP => CHOSEN_IMAGES,
         field::CHART_LENGTH_MS => CHOSEN_LENGTH,
+        field::TIME_REMAINING_S => CHOSEN_REMAINING,
         _ => CHOSEN_BGA,
     }
 }
@@ -493,6 +495,13 @@ pub struct LoadingFrame<'a> {
     /// The chosen chart's length at 1×, as its library entry summarizes
     /// it (`chart.length_ms`); `None` leaves what depends on it undrawn.
     pub length: Option<TimeUs>,
+    /// A full play's length from chart time 0 to its finish point, as far
+    /// as the chosen chart's library entry gives it: the time READY holds
+    /// `time.remaining_s` at, which the frame gives rounded up to whole
+    /// seconds as a play's frame does (design.md "Rendering and Skins",
+    /// play readouts). `None` (a practice Start, a chart without a library
+    /// length) leaves what depends on it undrawn.
+    pub remaining: Option<TimeUs>,
     /// Whether the attempt being loaded is autoplay.
     pub autoplay: bool,
     /// The lane option the chart is loaded with, as
@@ -522,6 +531,11 @@ impl LoadingFrame<'_> {
             | if bga != 0 { CHOSEN_BGA } else { 0 }
             | if self.length.is_some() {
                 CHOSEN_LENGTH
+            } else {
+                0
+            }
+            | if self.remaining.is_some() {
+                CHOSEN_REMAINING
             } else {
                 0
             }
@@ -827,6 +841,9 @@ impl Loading {
         if let Some(l) = frame.length {
             set(field::CHART_LENGTH_MS, length_ms(l));
         }
+        if let Some(r) = frame.remaining {
+            set(field::TIME_REMAINING_S, remaining_s(r));
+        }
         if let Some(t) = self.drawable_chart() {
             set(
                 field::CHART_STAGEFILE,
@@ -916,6 +933,7 @@ mod tests {
             "chart.stagefile",
             "chart.backbmp",
             "chart.length_ms",
+            "time.remaining_s",
         ];
         for name in chosen {
             assert_eq!(class(name), Some(LoadingField::Chosen), "{name}");

@@ -7340,8 +7340,10 @@ fn take_loading(
 /// the settings `update` carries from the lifetime's first update (every
 /// cover 0 and off, no offset and Classic without either), no gain, which
 /// a loading frame has none of; the speed readouts those settings give at
-/// the chosen chart's tempos ([`render::presentation::loading`]); the
-/// application's readouts `app`. Without a state yet it is the lifetime's
+/// the chosen chart's tempos ([`render::presentation::loading`]); a full
+/// play's remaining time to its finish point from the chosen chart's
+/// library length, none for a practice Start; the application's readouts
+/// `app`. Without a state yet it is the lifetime's
 /// first moment: from `now`, nothing loaded. Allocates nothing.
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 pub(crate) fn loading_frame_of(
@@ -7380,6 +7382,12 @@ pub(crate) fn loading_frame_of(
     let (difficulty, bga, length) = update.map_or((None, None, None), |u| {
         (u.chart.difficulty, u.chart.bga, u.chart.length_us)
     });
+    // A full play's finish point from its library length; a practice
+    // Start's section sets its own end.
+    let remaining = update
+        .filter(|u| !u.practice)
+        .and(length)
+        .map(game::finish_point);
     let tempo = update.and_then(|u| u.chart.tempo.as_ref());
     let speed = render::presentation::loading(
         settings,
@@ -7390,6 +7398,7 @@ pub(crate) fn loading_frame_of(
         difficulty,
         bga,
         length,
+        remaining,
         lifetime,
         now,
         load: skin_model::LoadState { since, percent },
@@ -28980,6 +28989,11 @@ pub(crate) mod tests {
         glyphs: Option<[[u8; 3]; 4]>,
         /// The pending presentation's frames drawn before this one.
         pending: u32,
+        /// The frame's remaining time to a full play's finish point.
+        remaining: Option<TimeUs>,
+        /// The installed presentation's `time.remaining_s` after the
+        /// frame's build.
+        remaining_s: Option<i32>,
     }
 
     type Shots = Arc<std::sync::Mutex<Vec<Shot>>>;
@@ -29071,6 +29085,10 @@ pub(crate) mod tests {
                 red,
                 glyphs,
                 pending: self.pending.load(Ordering::SeqCst),
+                remaining: frame.remaining,
+                remaining_s: installation
+                    .as_ref()
+                    .and_then(|i| i.loading().field(skin_model::field::TIME_REMAINING_S)),
             }
         }
     }
@@ -29435,6 +29453,55 @@ pub(crate) mod tests {
         let mut text = chosen(title);
         text.chart.artist = artist.map(str::to_owned);
         text
+    }
+
+    /// Through the render thread, a real menu screen, its renderer and a
+    /// declarative skin: a full play's first skin-drawn loading frame
+    /// already gives the skin `time.remaining_s` at its READY value from
+    /// the chosen chart's library length, 18.2 s plus the 5 s finish
+    /// margin rounded up to 24 s (design.md "Rendering and Skins", play
+    /// readouts); a practice Start's frames give none.
+    #[test]
+    fn the_first_loading_frame_gives_a_full_plays_remaining_time() {
+        let (link, rec) = Recording::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (skin, _) = crate::render_decl::bundle(
+            &crate::render_common::offscreen(1_920, 1_080),
+            dir.path(),
+            &bridge_look(),
+        );
+        let chart = Arc::new(ChartBuilder::new(120_000).build().unwrap());
+        link.load(Arc::clone(&chart), None).unwrap();
+        assert_eq!(
+            link.select(ScreenKind::Play, Some(skin)).wait().unwrap(),
+            Preparation::Ready
+        );
+        let length = TimeUs(18_200_000);
+        let mut full = chosen("A");
+        full.chart.length_us = Some(length);
+        link.begin_loading(&full, None, None);
+        link.loading()
+            .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
+        let a_end = rec.until(0, |s| s.remaining_s.is_some());
+        link.end_loading().unwrap();
+        let mut practice = full.clone();
+        practice.practice = true;
+        link.begin_loading(&practice, None, None);
+        link.loading()
+            .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
+        let end = rec.until(a_end, |s| s.remaining_s.is_some());
+        link.end_loading().unwrap();
+        link.exit();
+
+        let shots = rec.shots();
+        let first = &shots[0];
+        assert_eq!(first.remaining, Some(TimeUs(23_200_000)), "{shots:?}");
+        assert_eq!(first.remaining_s, Some(24), "{shots:?}");
+        let b = shots[end - 1].lifetime;
+        assert_ne!(first.lifetime, b);
+        let first_b = shots.iter().find(|s| s.lifetime == b).unwrap();
+        assert_eq!(first_b.remaining, None, "{shots:?}");
+        assert_eq!(first_b.remaining_s, Some(0), "{shots:?}");
     }
 
     /// Through the render thread, a real menu screen, its renderer and a

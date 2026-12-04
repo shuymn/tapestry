@@ -107,6 +107,10 @@ pub struct LoadingFrame<'a> {
     /// The chosen chart's length at 1× ([`skin_model::LoadingFrame::length`]);
     /// `None` leaves what depends on it undrawn.
     pub length: Option<TimeUs>,
+    /// A full play's length to its finish point as the chosen chart's
+    /// library entry gives it ([`skin_model::LoadingFrame::remaining`]);
+    /// `None` leaves what depends on it undrawn.
+    pub remaining: Option<TimeUs>,
     /// Whether the play loaded is autoplay.
     pub autoplay: bool,
     /// The lane option the chart is loaded with
@@ -131,6 +135,7 @@ impl<'a> LoadingFrame<'a> {
             difficulty: self.difficulty,
             bga: self.bga,
             length: self.length,
+            remaining: self.remaining,
             autoplay: self.autoplay,
             lane_option: self.lane_option,
             app: self.app,
