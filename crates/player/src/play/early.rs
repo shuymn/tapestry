@@ -570,6 +570,18 @@ impl Growth {
         }
     }
 
+    /// The growth of a specialization's job, and of the re-import a choice
+    /// began beside it while that runs (`reimporting`, an import of its
+    /// own, [`crate::reimport`]).
+    pub const fn candidates(reimporting: bool) -> u64 {
+        let other = if reimporting {
+            Self::candidate(false)
+        } else {
+            0
+        };
+        Self::candidate(false).saturating_add(other)
+    }
+
     /// The bank's remaining growth under `limits` while `decoding`: its
     /// whole bank and a file in flight on each decode thread.
     pub fn bank(decoding: bool, limits: &audio::BankLimits) -> u64 {
@@ -728,7 +740,11 @@ pub struct EarlyPrep {
     /// When the job began.
     from: Instant,
     /// What a deferred start begins with at the bank's decode end.
-    deferred: Option<(Arc<imports::PendingPlay>, skin_beatoraja::ImportFacts)>,
+    deferred: Option<(
+        Arc<imports::PendingPlay>,
+        skin_beatoraja::ImportFacts,
+        imports::SkinSession,
+    )>,
 }
 
 impl std::fmt::Debug for EarlyPrep {
@@ -786,14 +802,15 @@ impl EarlyPrep {
         }
     }
 
-    /// Begins `play`'s specialization for `facts` on the gate: on a
-    /// `skin-import` thread, completing the gate at its catch boundary
-    /// (a success, a refusal and a caught panic), the gate's lock held
-    /// across the spawn.
+    /// Begins `play`'s specialization for `facts` in `session` on the
+    /// gate: on a `skin-import` thread, completing the gate at its catch
+    /// boundary (a success, a refusal and a caught panic), the gate's lock
+    /// held across the spawn.
     pub fn begin(
         &mut self,
         play: Arc<imports::PendingPlay>,
         facts: skin_beatoraja::ImportFacts,
+        session: imports::SkinSession,
     ) -> Start {
         self.from = Instant::now();
         let gate = Arc::clone(&self.gate);
@@ -802,7 +819,7 @@ impl EarlyPrep {
         let started = self.gate.start(|gates| {
             let spawned = imports::spawn_job_cancelled_by(
                 gates.clone(),
-                move |cancel: &Cancel| imports::specialize(&play, &facts, cancel),
+                move |cancel: &Cancel| imports::specialize(&play, &facts, session, cancel),
                 move |sent| {
                     let refused = match sent {
                         Ok(Err(why)) => Some(why.clone()),
@@ -839,15 +856,17 @@ impl EarlyPrep {
     }
 
     /// The admission at the chart's read of `growth` against `machine`'s
-    /// headroom read now: admitted, `play`'s specialization for `facts`
-    /// begins; deferred, they are kept for [`readmit`](Self::readmit);
-    /// declined, the gate ends [`Declined`](EarlyOutcome::Declined).
+    /// headroom read now: admitted, `play`'s specialization for `facts` in
+    /// `session` begins; deferred, they are kept for
+    /// [`readmit`](Self::readmit); declined, the gate ends
+    /// [`Declined`](EarlyOutcome::Declined).
     pub fn admit_at_read(
         &mut self,
         machine: &dyn Machine,
         growth: Growth,
         play: Arc<imports::PendingPlay>,
         facts: skin_beatoraja::ImportFacts,
+        session: imports::SkinSession,
     ) -> Admitted {
         let answer = admit(growth, machine.headroom(), false, self.gate.revealed());
         // A script's step armed for the play skin's specialization acts on
@@ -861,9 +880,9 @@ impl EarlyPrep {
         };
         match answer {
             Admitted::Yes => {
-                self.begin(play, facts);
+                self.begin(play, facts, session);
             }
-            Admitted::Deferred => self.deferred = Some((play, facts)),
+            Admitted::Deferred => self.deferred = Some((play, facts, session)),
             Admitted::Declined(_) => {
                 self.gate.end(EarlyOutcome::Declined);
             }
@@ -876,10 +895,10 @@ impl EarlyPrep {
     /// read now: it begins, or the gate ends declined (today's begin).
     /// `None` without a deferred start.
     pub fn readmit(&mut self, machine: &dyn Machine, growth: Growth) -> Option<Admitted> {
-        let (play, facts) = self.deferred.take()?;
+        let (play, facts, session) = self.deferred.take()?;
         let answer = admit(growth, machine.headroom(), true, self.gate.revealed());
         if answer == Admitted::Yes {
-            self.begin(play, facts);
+            self.begin(play, facts, session);
         } else {
             self.gate.end(EarlyOutcome::Declined);
         }
@@ -961,18 +980,19 @@ impl super::PlayerRig<'_> {
             return;
         };
         let facts = crate::imports::facts::attempt_facts(loaded, self.autoplay);
-        if let Some(kept) = pending.kept_for(&facts) {
+        let session = crate::imports::SkinSession::of(self.bga_session);
+        if let Some(kept) = pending.kept_for(&facts, session) {
             if early.gate().end(EarlyOutcome::Specialized(kept)) {
                 log::info!("early: the kept specialization holds for the chart");
             }
             return;
         }
         let growth = Growth {
-            candidate: Growth::candidate(false),
+            candidate: Growth::candidates(self.reimport.running()),
             bank: Growth::bank(true, &audio::BankLimits::default()),
             pack: Growth::pack(self.result_skin.pack_charge()),
         };
-        early.admit_at_read(self.machine, growth, pending.play(), facts);
+        early.admit_at_read(self.machine, growth, pending.play(), facts, session);
     }
 
     /// The bank's decode ended: a start deferred at the read admitted
@@ -982,7 +1002,7 @@ impl super::PlayerRig<'_> {
             return;
         };
         let growth = Growth {
-            candidate: Growth::candidate(false),
+            candidate: Growth::candidates(self.reimport.running()),
             bank: 0,
             pack: Growth::pack(self.result_skin.pack_charge()),
         };

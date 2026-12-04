@@ -221,6 +221,9 @@ pub struct PlayerRig<'a> {
     /// attempt is prepared with its specialization for the attempt's
     /// facts ([`crate::imports::PendingSkin`]).
     pub pending: Option<crate::imports::PendingSkin>,
+    /// The kinds installed for every chart, re-imported at a choice whose
+    /// BGA setting differs from theirs ([`crate::reimport`]).
+    pub reimport: crate::reimport::Reimport,
     /// The pending play skin's preparation during the decision screen of
     /// a decided play ([`early::EarlyPrep`]): made at the play's decision
     /// entry, begun once its chart is read, and taken by the attempt's
@@ -621,6 +624,9 @@ enum PrepStage {
     /// the worker decodes the generation's sources, and nothing of the
     /// result (import, probe, reuse) runs before they are adopted.
     Facts(AttemptSkin),
+    /// The re-import a choice began for the fixed result skin runs, the
+    /// play skin and the chart's images known ([`crate::reimport`]).
+    Reimport(AttemptSkin, skin_model::ImageFacts),
     /// The result skin's image stage runs, the play skin known.
     Image(AttemptSkin, Box<crate::result_skin::ImageJob>),
     /// The render thread prepares the attempt.
@@ -825,6 +831,18 @@ impl PlayerRig<'_> {
         skin: AttemptSkin,
         images: skin_model::ImageFacts,
     ) -> PrepStage {
+        // A fixed result skin's re-import for this setting, waited for
+        // first, then taken (design.md "beatoraja Lua Skins", installation
+        // and specialization).
+        let live = crate::imports::SkinSession::of(self.bga_session);
+        if !prep.reuse_only && self.reimport.busy() {
+            return PrepStage::Reimport(skin, images);
+        }
+        if let Some(outcome) = self.reimport.take_result(live)
+            && let Some(notice) = self.result_skin.reimported(outcome, live)
+        {
+            self.queue_notice(notice);
+        }
         let chart = prep.chart.resolved(images);
         self.result_chart = Some(chart);
         self.result_labels = prep.labels.take();
@@ -953,6 +971,11 @@ impl PlayerRig<'_> {
         #[cfg(feature = "dev-tools")]
         crate::dev::loop_probe::mark("prep:begin", i64::try_from(self.preps).unwrap_or(-1));
         self.result_skin.next_attempt();
+        // A pending result skin's imports read the setting in effect.
+        if !reuse_only {
+            self.result_skin
+                .follow_bga(crate::imports::SkinSession::of(self.bga_session));
+        }
         self.presenter.next_attempt();
         self.cutoff_asked = false;
         self.preps += 1;
@@ -1016,7 +1039,10 @@ impl PlayerRig<'_> {
     fn outro_miss(&mut self, loaded: &Loaded) -> Option<&'static str> {
         if let Some(pending) = &self.pending
             && pending
-                .kept_for(&crate::imports::facts::attempt_facts(loaded, self.autoplay))
+                .kept_for(
+                    &crate::imports::facts::attempt_facts(loaded, self.autoplay),
+                    crate::imports::SkinSession::of(self.bga_session),
+                )
                 .is_none()
         {
             return Some("the play skin's specialization must run again");
@@ -1448,8 +1474,10 @@ impl PlayerRig<'_> {
                 self.result_skin = result;
                 settled
             }
-            // The images' worker is the rig's: it is never settled here.
+            // The images' worker and the choice's re-import are the rig's:
+            // they are never settled here.
             PrepStage::Facts(_)
+            | PrepStage::Reimport(..)
             | PrepStage::Screen(_)
             | PrepStage::Images(..)
             | PrepStage::Bga(_)
@@ -1481,6 +1509,7 @@ impl PlayerRig<'_> {
             PrepStage::Image(_, mut job) => {
                 let _ = self.result_skin.settle_image_stage(&mut job, || true);
             }
+            PrepStage::Reimport(..) => self.reimport.settle(|| true),
             PrepStage::Facts(_)
             | PrepStage::Screen(_)
             | PrepStage::Images(..)
@@ -1493,7 +1522,7 @@ impl PlayerRig<'_> {
     /// Whether the run ends: the window's close, or a failure of the input
     /// or audio thread. A script's step on a specialization's job
     /// (dev-tools) acts at every look.
-    fn run_ends(&self) -> bool {
+    pub(crate) fn run_ends(&self) -> bool {
         run_ends(self.controls, &self.input, &self.failures)
     }
 
@@ -1933,6 +1962,8 @@ impl PlayerRig<'_> {
                 Some(Ok(Preparation::Ready)) => {
                     #[cfg(feature = "dev-tools")]
                     crate::dev::loop_probe::mark("res:select_ready", 0);
+                    // A fixed skin a re-import replaced is let go.
+                    let _ = self.result_skin.upload_answered(true);
                     return;
                 }
                 Some(Ok(Preparation::Refused(why))) => why.to_string(),
@@ -1941,6 +1972,13 @@ impl PlayerRig<'_> {
                 }
                 Some(Err(e)) => Chain(&e).to_string(),
             };
+            // A re-import's refused upload keeps the skin it replaced
+            // (design.md "beatoraja Lua Skins", installation and
+            // specialization), asked for in its place.
+            if let Some(kept) = self.result_skin.upload_answered(false) {
+                self.queue_notice(crate::reimport::kept(skin_model::ScreenKind::Result, &why));
+                return self.upload_result(kept, status);
+            }
             println!("skin: result: built-in for this attempt: {why}");
             self.presenter.attempt_fallback(why);
             return;
@@ -1999,10 +2037,16 @@ impl PlayerRig<'_> {
         let Some(mut pending) = self.pending.take() else {
             return Ok(SkinStep::Ready(AttemptSkin::InUse));
         };
+        // Play's pending marker a choice asked for is answered before the
+        // attempt's request.
+        let mut reimport = std::mem::take(&mut self.reimport);
+        reimport.settle_pend(|| self.run_ends());
+        self.reimport = reimport;
         let facts = crate::imports::facts::attempt_facts(loaded, self.autoplay);
+        let session = crate::imports::SkinSession::of(self.bga_session);
         // Reuse-only, the kept specialization or nothing: no Lua runs in
         // a retry's outro (design.md "Threat Model", T09).
-        if reuse_only && pending.kept_for(&facts).is_none() {
+        if reuse_only && pending.kept_for(&facts, session).is_none() {
             self.pending = Some(pending);
             return Err(Preparation::Missed);
         }
@@ -2046,8 +2090,12 @@ impl PlayerRig<'_> {
             #[cfg(feature = "dev-tools")]
             crate::dev::specialization_began();
         };
-        let begun = pending.begin(facts, wait);
+        let begun = pending.begin(facts, session, wait);
+        let notice = pending.take_notice();
         self.pending = Some(pending);
+        if let Some(notice) = notice {
+            self.queue_notice(notice);
+        }
         match begun {
             crate::imports::Begun::Ready(skin, how) => {
                 self.skin_ended(skin, &how).map(SkinStep::Ready)
@@ -2087,7 +2135,11 @@ impl PlayerRig<'_> {
         let ran = ran?;
         let mut pending = self.pending.take()?;
         let skin = pending.finish(job, ran);
+        let notice = pending.take_notice();
         self.pending = Some(pending);
+        if let Some(notice) = notice {
+            self.queue_notice(notice);
+        }
         Some(self.skin_ended(skin, &crate::imports::Specialized::Ran))
     }
 
@@ -2336,6 +2388,9 @@ impl PlayerRig<'_> {
         // A decision's early preparation still held: its job cancelled and
         // given up within the stop bound once the run ends.
         self.end_early();
+        // A choice's re-import still running, cancelled and given up within
+        // the stop bound.
+        self.reimport.settle(|| true);
         // The images' worker, stopped within its bound; its panic is never
         // the run's.
         self.chart_images.end();
@@ -3277,6 +3332,14 @@ impl Rig for PlayerRig<'_> {
                                 reason: "the chart's images were not read in time".to_owned(),
                             }));
                     }
+                },
+                PrepStage::Reimport(skin, images) => match self.poll_reimport(deadline) {
+                    None => {
+                        prep.stage = PrepStage::Reimport(skin, images);
+                        break Ok(game::PrepPoll::Pending);
+                    }
+                    Some(true) => prep.stage = self.after_skin(&mut prep, skin, images),
+                    Some(false) => prep.stage = PrepStage::Ended(Preparation::Cancelled),
                 },
                 PrepStage::Image(skin, mut job) => match self.poll_image(&mut job, deadline) {
                     None => {

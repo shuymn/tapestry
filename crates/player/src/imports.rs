@@ -44,6 +44,7 @@ use skin_beatoraja::{
 use skin_model::{AtlasLimits, FontReader, Layout, Root, ScreenKind, Side, Skin};
 
 use crate::log_file;
+use crate::reimport::Installed;
 use crate::render_side::{RenderLink, SELECT_SLICE};
 use crate::screens::ScriptSlot;
 use crate::ui_text::{Label, Message};
@@ -92,14 +93,83 @@ pub enum KindOutcome {
     ResultPending(Arc<crate::result_skin::PendingResult>, PendingNote),
 }
 
-/// A pending play skin, built for each attempt ([`specialize`]): the
-/// header pass's result, the configuration named against its header, and
-/// the target startup packed for. Owned, with no Lua state.
-#[derive(Debug)]
+/// A play skin built for each attempt ([`specialize`]): what it is built
+/// from, and the target startup packed for. Owned, with no Lua state.
 pub struct PendingPlay {
-    header: LuaHeader,
-    config: Config,
+    source: PlaySource,
     target: ImportTarget,
+}
+
+/// What a [`PendingPlay`] is built from.
+enum PlaySource {
+    /// A Lua play skin whose base import read a chart fact: the header
+    /// pass's result and the configuration named against its header, its
+    /// BGA setting the attempt's ([`SkinSession`]).
+    Lua {
+        header: Box<LuaHeader>,
+        config: Config,
+    },
+    /// A play skin installed for every chart, re-imported whole by
+    /// `build` from `choice` for a BGA setting other than the one it was
+    /// installed with (design.md "beatoraja Lua Skins", installation and
+    /// specialization); `base` is the installation, kept for its own
+    /// setting and as what a refused re-import keeps.
+    Installed {
+        choice: SkinChoice,
+        build: Build,
+        base: Box<Specialization>,
+    },
+}
+
+impl std::fmt::Debug for PendingPlay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let source = match &self.source {
+            PlaySource::Lua { .. } => "lua",
+            PlaySource::Installed { .. } => "installed",
+        };
+        f.debug_struct("PendingPlay")
+            .field("source", &source)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PendingPlay {
+    /// The play skin `base` installed at startup from `choice` with its
+    /// session, re-imported by `build` for another BGA setting, packed for
+    /// `target`.
+    pub fn installed(
+        choice: SkinChoice,
+        build: Build,
+        base: Specialization,
+        target: ImportTarget,
+    ) -> Self {
+        Self {
+            source: PlaySource::Installed {
+                choice,
+                build,
+                base: Box::new(base),
+            },
+            target,
+        }
+    }
+
+    /// The session an installed skin's installation was imported with; a
+    /// Lua skin's is never compared, so the default.
+    pub fn base_session(&self) -> SkinSession {
+        match &self.source {
+            PlaySource::Installed { base, .. } => base.session,
+            PlaySource::Lua { .. } => SkinSession::default(),
+        }
+    }
+
+    /// The installation an installed skin keeps for `session`, its own:
+    /// no job runs for it.
+    fn base_for(&self, session: SkinSession) -> Option<&Specialization> {
+        match &self.source {
+            PlaySource::Installed { base, .. } if base.session == session => Some(base),
+            _ => None,
+        }
+    }
 }
 
 /// What a pending base import reports: the fact that stopped it, and the
@@ -135,14 +205,21 @@ impl PendingNote {
     }
 }
 
-/// A pending play skin built for an attempt's facts: the bundle, the
-/// import's report, and the facts it read, which say whether it fits
-/// another attempt ([`FactDeps::holds`]). A clone shares the bundle.
+/// A play skin built for an attempt's facts and session: the bundle, the
+/// import's report, the facts it read and the session's BGA setting it
+/// was built with, which together say whether it fits another attempt
+/// ([`FactDeps::holds`], [`PendingSkin::kept_for`]). A clone shares the
+/// bundle.
 #[derive(Clone, Debug)]
 pub struct Specialization {
     pub bundle: Arc<SkinBundle>,
     pub summary: Summary,
     pub facts: FactDeps,
+    pub session: SkinSession,
+    /// An installed skin's re-import refused for `session`, with why: the
+    /// bundle is the installation, kept (design.md "beatoraja Lua Skins",
+    /// installation and specialization).
+    pub kept: Option<String>,
 }
 
 /// A pending play skin as the game thread keeps it through the run: what
@@ -156,6 +233,9 @@ pub struct PendingSkin {
     /// attempt to come ([`adopt`](Self::adopt)), not used yet: its first
     /// use reports the job that ran, not a reuse.
     adopted: bool,
+    /// The notice of a refused re-import that kept the installation, once,
+    /// for the select screen ([`take_notice`](Self::take_notice)).
+    notice: Option<String>,
 }
 
 /// The play skin of an attempt at a pending play skin
@@ -221,14 +301,30 @@ impl PendingSkin {
             play,
             cached: None,
             adopted: false,
+            notice: None,
         }
     }
 
-    /// The skin of an attempt with `facts` (design.md "beatoraja Lua
-    /// Skins", import facts):
+    /// The notice of a refused re-import that kept the installation, once.
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+
+    /// Notes `s`'s kept installation, if its re-import was refused: one
+    /// line on stdout and in the log, and the select screen's notice.
+    fn note_kept(&mut self, s: &Specialization) {
+        if let Some(why) = &s.kept {
+            self.notice = Some(crate::reimport::kept(ScreenKind::Play, why));
+        }
+    }
+
+    /// The skin of an attempt with `facts` in `session` (design.md
+    /// "beatoraja Lua Skins", import facts):
     ///
     /// - The specialization kept is reused while it holds for `facts`
-    ///   ([`FactDeps::holds`]): no job and no Lua.
+    ///   ([`FactDeps::holds`]) and was built for `session`'s BGA setting,
+    ///   and an installed skin's installation for its own setting: no job
+    ///   and no Lua.
     /// - Else the one kept is dropped first, so at most the committed
     ///   bundle and one candidate exist, `wait` shows the wait, and
     ///   [`specialize`] runs on a job ([`run_job`]): `quit` (the attempt's
@@ -243,11 +339,12 @@ impl PendingSkin {
     pub fn attempt(
         &mut self,
         facts: ImportFacts,
+        session: SkinSession,
         wait: impl FnOnce(),
         mut quit: impl FnMut() -> bool,
         mut end_run: impl FnMut() -> bool,
     ) -> (ForAttempt, Specialized) {
-        match self.begin(facts, wait) {
+        match self.begin(facts, session, wait) {
             Begun::Ready(skin, how) => (skin, how),
             Begun::Running(mut job) => loop {
                 if let Some(ran) = job.wait_until(None, &mut quit, &mut end_run) {
@@ -257,13 +354,20 @@ impl PendingSkin {
         }
     }
 
-    /// The specialization kept when it holds for `facts`, shared: the one
-    /// [`begin`](Self::begin) would reuse.
-    pub fn kept_for(&self, facts: &ImportFacts) -> Option<Specialization> {
-        self.cached
-            .as_ref()
-            .filter(|c| c.facts.holds(facts))
-            .cloned()
+    /// The specialization kept when it holds for `facts` and was built for
+    /// `session`, or an installed skin's installation for its own session,
+    /// shared: the one [`begin`](Self::begin) would reuse.
+    pub fn kept_for(&self, facts: &ImportFacts, session: SkinSession) -> Option<Specialization> {
+        self.kept(facts, session).cloned()
+    }
+
+    /// [`kept_for`](Self::kept_for), borrowed.
+    fn kept(&self, facts: &ImportFacts, session: SkinSession) -> Option<&Specialization> {
+        self.play.base_for(session).or_else(|| {
+            self.cached
+                .as_ref()
+                .filter(|c| c.session == session && c.facts.holds(facts))
+        })
     }
 
     /// What each specialization starts from, shared with a job.
@@ -281,6 +385,7 @@ impl PendingSkin {
             side: s.bundle.side(),
         };
         log_specialized(&s.summary, &s.facts, took, atlas, log::logger());
+        self.note_kept(&s);
         self.cached = Some(s);
         self.adopted = true;
     }
@@ -290,9 +395,14 @@ impl PendingSkin {
     /// returned at once ([`Begun::Running`]), to be waited for
     /// ([`Specializing::wait_until`]) and finished
     /// ([`finish`](Self::finish)).
-    pub fn begin(&mut self, facts: ImportFacts, wait: impl FnOnce()) -> Begun {
+    pub fn begin(
+        &mut self,
+        facts: ImportFacts,
+        session: SkinSession,
+        wait: impl FnOnce(),
+    ) -> Begun {
         let adopted = std::mem::take(&mut self.adopted);
-        if let Some(kept) = self.cached.as_ref().filter(|c| c.facts.holds(&facts)) {
+        if let Some(kept) = self.kept(&facts, session) {
             let how = if adopted {
                 Specialized::Ran
             } else {
@@ -309,7 +419,7 @@ impl PendingSkin {
             signaled: std::cell::Cell::new(false),
             job: None,
         };
-        match spawn_job(move |cancel: &Cancel| specialize(&play, &facts, cancel)) {
+        match spawn_job(move |cancel: &Cancel| specialize(&play, &facts, session, cancel)) {
             Ok(j) => Begun::Running(Box::new(Specializing {
                 job: Some(j),
                 ..job
@@ -336,6 +446,7 @@ impl PendingSkin {
                     side: bundle.side(),
                 };
                 log_specialized(&s.summary, &s.facts, took, atlas, log::logger());
+                self.note_kept(&s);
                 self.cached = Some(s);
                 ForAttempt::Ready(bundle)
             }
@@ -709,8 +820,10 @@ fn built(
                         return Err(note.refusal());
                     }
                     let pending = PendingPlay {
-                        header: h,
-                        config,
+                        source: PlaySource::Lua {
+                            header: Box::new(h),
+                            config,
+                        },
                         target: *target,
                     };
                     return Ok(KindOutcome::Pending(Arc::new(pending), note));
@@ -726,22 +839,37 @@ fn built(
     Ok(KindOutcome::Bundle(bundle, summary, script))
 }
 
-/// Builds `pending` for an attempt's `facts`, asking `cancel` between its
-/// phases, in its Lua pass and in its atlas: the configured pass from the
-/// header pass's state ([`LuaHeader::import`]), then the pack for the
-/// target startup took ([`pack`]). A pure function of its inputs, the
-/// skin's files included: it installs nothing.
+/// Builds `pending` for an attempt's `facts` in `session`, asking `cancel`
+/// between its phases, in its Lua pass and in its atlas. A Lua skin's
+/// configured pass runs from the header pass's state
+/// ([`LuaHeader::import`]) with `session`'s BGA setting, then the pack for
+/// the target startup took ([`pack`]); an installed skin is re-imported
+/// whole for `session` ([`build`]), its installation returned for its own
+/// session and, kept with why, when the re-import is refused. A pure
+/// function of its inputs, the skin's files included: it installs nothing.
 ///
 /// # Errors
 ///
 /// The located reason the import or the pack refuses, and a read of a
-/// fact `facts` leaves pending.
+/// fact `facts` leaves pending; an installed skin's only once `cancel` is
+/// cancelled.
 pub fn specialize(
     pending: &PendingPlay,
     facts: &ImportFacts,
+    session: SkinSession,
     cancel: &Cancel,
 ) -> Result<Specialization, String> {
-    let imported = match pending.header.import(&pending.config, facts, cancel) {
+    let (header, config) = match &pending.source {
+        PlaySource::Lua { header, config } => (header, config),
+        PlaySource::Installed {
+            choice,
+            build,
+            base,
+        } => return reimported(choice, build, base, session, &pending.target, cancel),
+    };
+    let mut config = config.clone();
+    config.bga = session.bga();
+    let imported = match header.import(&config, facts, cancel) {
         Ok(LuaOutcome::Imported(i)) => i,
         Ok(LuaOutcome::Pending(p)) => {
             return Err(format!(
@@ -752,12 +880,56 @@ pub fn specialize(
         Err(e) => return Err(Chain(&e).to_string()),
     };
     stopped(cancel)?;
-    let header = pending.header.header();
-    let (bundle, summary) = pack(imported.imported, header, &pending.target, cancel)?;
+    let (bundle, summary) = pack(imported.imported, header.header(), &pending.target, cancel)?;
     Ok(Specialization {
         bundle,
         summary,
         facts: imported.facts,
+        session,
+        kept: None,
+    })
+}
+
+/// The installed play skin `base` re-imported by `build` from `choice`
+/// for `session`: `base` itself for its own session; built, a
+/// specialization for every chart; refused, or reading a chart fact,
+/// `base` kept with why.
+///
+/// # Errors
+///
+/// [`STOPPED`] once `cancel` is cancelled.
+fn reimported(
+    choice: &SkinChoice,
+    build: &Build,
+    base: &Specialization,
+    session: SkinSession,
+    target: &ImportTarget,
+    cancel: &Cancel,
+) -> Result<Specialization, String> {
+    if base.session == session {
+        return Ok(base.clone());
+    }
+    let why = match build(ScreenKind::Play, choice, session, target, cancel) {
+        KindOutcome::Bundle(bundle, summary, _) => {
+            return Ok(Specialization {
+                bundle,
+                summary,
+                facts: FactDeps {
+                    scene: ScreenKind::Play,
+                    reads: Vec::new(),
+                },
+                session,
+                kept: None,
+            });
+        }
+        KindOutcome::Refused(why) => why,
+        KindOutcome::Pending(_, note) | KindOutcome::ResultPending(_, note) => note.refusal(),
+    };
+    stopped(cancel)?;
+    Ok(Specialization {
+        session,
+        kept: Some(why),
+        ..base.clone()
     })
 }
 
@@ -1436,6 +1608,10 @@ pub struct Started {
     /// cursor's are then read into its chart-image pool (design.md
     /// "Rendering and Skins", chart images).
     pub selection_chart: bool,
+    /// The kinds installed for every chart and the session they were
+    /// imported with: what a choice re-imports for another BGA setting
+    /// ([`crate::reimport`]).
+    pub installed: Installed,
 }
 
 impl PartialEq for Started {
@@ -1495,7 +1671,10 @@ pub fn startup(
     build: &Build,
     mut stop: impl FnMut() -> bool,
 ) -> Result<Started, StartupEnd> {
-    let mut started = Started::default();
+    let mut started = Started {
+        installed: Installed::new(session, Arc::clone(build)),
+        ..Started::default()
+    };
     let mut notices = Vec::new();
     let mut committed = 0_u64;
     for &kind in launch.kinds() {
@@ -1515,6 +1694,7 @@ pub fn startup(
             size,
             default_font: DefaultFont::runtime,
         };
+        started.installed.target = Some(target);
         let job = {
             let build = Arc::clone(build);
             let choice = choice.clone();
@@ -1553,6 +1733,7 @@ pub fn startup(
                     Arc::clone(&bundle),
                     script,
                 ));
+                started.installed.result = Some(choice.clone());
                 let (texels, side) = (bundle.atlas_texels(), bundle.side());
                 match answered(kind, render.select(kind, Some(bundle)), &mut stop)? {
                     None => {
@@ -1580,14 +1761,33 @@ pub fn startup(
                     && bundle.skin().has_chart_images();
                 let pool_side = u64::from(side.max(skin_model::MIN_TEXT_SIDE));
                 let firm = if pooled { pool_side * pool_side } else { 0 };
+                let base = (kind == ScreenKind::Play).then(|| Specialization {
+                    bundle: Arc::clone(&bundle),
+                    summary: summary.clone(),
+                    facts: FactDeps {
+                        scene: ScreenKind::Play,
+                        reads: Vec::new(),
+                    },
+                    session,
+                    kept: None,
+                });
                 let pending = render.select_with(kind, Some(bundle), script);
                 match answered(kind, pending, &mut stop)? {
                     None => {
                         if window.is_some() {
                             started.selection = window;
                         }
-                        if kind == ScreenKind::Play {
+                        if let Some(base) = base {
                             started.play_chart = chart;
+                            started.installed.play = Some(Arc::new(PendingPlay::installed(
+                                choice.clone(),
+                                Arc::clone(build),
+                                base,
+                                target,
+                            )));
+                        }
+                        if kind == ScreenKind::Decision {
+                            started.installed.decision = Some(choice.clone());
                         }
                         if kind == ScreenKind::Selection {
                             started.selection_chart = pooled;

@@ -611,6 +611,23 @@ impl Scripts {
         })
     }
 
+    /// The fixed result skin's generation `g`, if any, is let go: no
+    /// longer retained, it is retired now unless presented, a first
+    /// payload's or published, and by a later eviction otherwise. On the
+    /// game thread, when a re-import replaced the skin.
+    pub(crate) fn release_result(&self, g: Option<ScriptGen>) {
+        let Some(g) = g.filter(|g| g.cell == self.0.id) else {
+            return;
+        };
+        let mut host = self.0.host();
+        if let Some(e) = host.result(g.generation) {
+            e.retained = false;
+        }
+        if !host.protects(g.generation) {
+            host.retire_results(|e| e.generation == g.generation);
+        }
+    }
+
     /// Retires the runtime `staged` carries, if any: a landing no request
     /// keeps. Through the cell, so it waits for an open interval's end.
     pub(crate) fn discard(&self, staged: ScriptSlot) {
@@ -1095,6 +1112,12 @@ impl ScriptSlot {
                     ..
                 }
         )
+    }
+
+    /// Whether it carries an import's runtime to its commit.
+    #[must_use]
+    pub(crate) const fn has_staged(&self) -> bool {
+        matches!(self.0, Slot::Staged(_))
     }
 
     pub(in crate::screens) fn into_staged(mut self) -> Option<Box<ScreenRuntime>> {

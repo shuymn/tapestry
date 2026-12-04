@@ -3313,6 +3313,10 @@ impl PlayerRig<'_> {
     /// Looks at the library and the window's input on the select screen,
     /// and sends the page if it changed; the chart chosen, if one was.
     fn look(&mut self) -> Option<Pick> {
+        self.selection.as_ref()?;
+        // The re-imports a choice began, taken: their refusals' notices are
+        // this look's.
+        self.reimports_on_selection();
         let sel = self.selection.as_mut()?;
         // The update published before this look: one after it is this
         // look's page.
@@ -3492,6 +3496,12 @@ impl PlayerRig<'_> {
         // The result skin's preload, after the choice's pause if this look
         // chose (design.md "Load Pipeline", Pauses).
         self.poll_preload();
+        // A choice re-imports the kinds installed for another BGA setting
+        // (design.md "beatoraja Lua Skins", installation and
+        // specialization), before the decision screen's entry.
+        if chosen.is_some() {
+            self.reimport_at_choice();
+        }
         chosen
     }
 
@@ -5308,6 +5318,8 @@ impl AppRig for PlayerRig<'_> {
     }
 
     fn entered_practice(&mut self, screen: &PracticeScreen) {
+        // No import runs on the page: a choice's re-import ends first.
+        self.finish_reimport();
         self.leave_result();
         // A Start's claim on the result skin's preload ends with its
         // return to the page, where the page's jobs decide again: the
