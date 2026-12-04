@@ -84,11 +84,13 @@ pub struct Rebuilt {
 }
 
 /// A re-import job in flight: its session, the kinds it builds and the
-/// job.
+/// job; `obsolete` once the choice that began it was left before its play
+/// ([`Reimport::cancel`]), its outcome dropped.
 struct Running {
     session: SkinSession,
     decision: bool,
     result: bool,
+    obsolete: bool,
     job: Job<Rebuilt>,
 }
 
@@ -162,13 +164,23 @@ impl Reimport {
     /// skin's session `result` (none when the result skin is not fixed):
     /// the installed play skin marked pending on `render` when its setting
     /// differs, and the job begun for the decision and result skins whose
-    /// setting differs, unless one runs.
+    /// setting differs, unless one runs for `live`. A job of an earlier
+    /// choice left before its play, or begun for another setting, is
+    /// settled first ([`settle`](Self::settle), `end_run` its run's end).
     pub fn at_choice(
         &mut self,
         render: &RenderLink,
         live: SkinSession,
         result: Option<SkinSession>,
+        end_run: impl FnMut() -> bool,
     ) -> PlayAtChoice {
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|r| r.obsolete || r.session != live)
+        {
+            self.settle(end_run);
+        }
         let play = match self.installed.play.take() {
             Some(p) if p.base_session() != live => {
                 log::info!("skin: play: re-imported for each attempt from now on: [bga] changed");
@@ -221,6 +233,7 @@ impl Reimport {
                     session: live,
                     decision: asked.0,
                     result: asked.1,
+                    obsolete: false,
                     job,
                 });
             }
@@ -251,8 +264,20 @@ impl Reimport {
         };
         if let Some(ran) = running.job.poll()
             && let Some(running) = self.job.take()
+            && !running.obsolete
         {
             self.land(&running, ran);
+        }
+    }
+
+    /// The choice that began the job was left before its play (its load
+    /// cancelled or refused, or Back): the job is cancelled, not waited
+    /// for, and what it builds is dropped; the next choice settles it
+    /// before it begins its own ([`at_choice`](Self::at_choice)).
+    pub fn cancel(&mut self) {
+        if let Some(running) = self.job.as_mut() {
+            running.job.canceller().cancel();
+            running.obsolete = true;
         }
     }
 
@@ -274,6 +299,7 @@ impl Reimport {
                 // A job a signal cancelled built nothing to keep.
                 if let Some(running) = self.job.take()
                     && !running.job.signaled()
+                    && !running.obsolete
                 {
                     self.land(&running, ran);
                 }
@@ -397,7 +423,9 @@ impl crate::play::PlayerRig<'_> {
     pub(crate) fn reimport_at_choice(&mut self) {
         let live = SkinSession::of(self.bga_session);
         let result = self.result_skin.fixed_session();
-        let play = self.reimport.at_choice(&self.render, live, result);
+        let mut reimport = std::mem::take(&mut self.reimport);
+        let play = reimport.at_choice(&self.render, live, result, || self.run_ends());
+        self.reimport = reimport;
         if let PlayAtChoice::Pending(play) = play
             && self.pending.is_none()
         {

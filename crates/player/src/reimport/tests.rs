@@ -143,12 +143,12 @@ fn a_choice_in_another_setting_reimports_decision_and_result_for_it() {
     let off = session(BgaMode::Off);
     let mut r = Reimport::new(installed(recording(&calls, None)));
     assert!(matches!(
-        r.at_choice(&link, on, Some(on)),
+        r.at_choice(&link, on, Some(on), || false),
         PlayAtChoice::Kept
     ));
     assert!(!r.running(), "nothing begun in the installed setting");
     assert!(matches!(
-        r.at_choice(&link, off, Some(on)),
+        r.at_choice(&link, off, Some(on), || false),
         PlayAtChoice::Kept
     ));
     assert!(r.running());
@@ -159,7 +159,7 @@ fn a_choice_in_another_setting_reimports_decision_and_result_for_it() {
     );
     // The result's re-import is not another setting's.
     let mut other = Reimport::new(installed(recording(&calls, None)));
-    other.at_choice(&link, off, Some(on));
+    other.at_choice(&link, off, Some(on), || false);
     landed(&mut other);
     assert!(other.take_result(on).is_none());
     // Its own setting's, taken once.
@@ -168,12 +168,99 @@ fn a_choice_in_another_setting_reimports_decision_and_result_for_it() {
     // The decision's, on its way: a choice asks only for the result, whose
     // skin is still the one installed before.
     calls.lock().unwrap().clear();
-    r.at_choice(&link, off, Some(off));
+    r.at_choice(&link, off, Some(off), || false);
     assert!(!r.running(), "the decision is not asked for again");
     assert_eq!(installed_decision(&mut r, &link, off), None);
     assert_eq!(r.wanted(off, None), (false, false), "installed for off");
     assert_eq!(r.wanted(on, None), (true, false), "back to on asks again");
     assert!(calls.lock().unwrap().is_empty());
+}
+
+/// A build that records each call and makes a new bundle once `release`
+/// is set, held until then; cancelled meanwhile, it stops.
+pub(crate) fn held(calls: &Calls, release: &Arc<std::sync::atomic::AtomicBool>) -> Build {
+    let calls = Arc::clone(calls);
+    let release = Arc::clone(release);
+    Arc::new(move |kind, _choice, session, _target, cancel| {
+        calls.lock().unwrap().push((kind, session));
+        while !release.load(std::sync::atomic::Ordering::Acquire) {
+            if cancel.is_cancelled() {
+                return KindOutcome::Refused(crate::imports::STOPPED.to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        KindOutcome::Bundle(bundle(), summary(), ScriptSlot::default())
+    })
+}
+
+/// A choice left before its play while its re-import runs (cancelled or
+/// refused, then Back), the setting changed, and another choice: the old
+/// job ends with nothing kept, and the new choice's job builds for the new
+/// setting, whose result skin its attempt takes.
+#[test]
+fn a_choice_after_one_left_reimports_for_its_own_setting() {
+    let _serial = crate::imports::tests::serial();
+    let calls = Calls::default();
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let screens = Installers::default();
+    let link = screens.spawn_bare();
+    let on = session(BgaMode::On);
+    let off = session(BgaMode::Off);
+    let autoplay = session(BgaMode::Autoplay);
+    let mut r = Reimport::new(installed(held(&calls, &release)));
+    r.at_choice(&link, off, Some(on), || false);
+    let began = Instant::now();
+    while calls.lock().unwrap().is_empty() {
+        assert!(began.elapsed() < WATCHDOG, "the job never began");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Left for selection: cancelled, not waited for.
+    r.cancel();
+    assert!(r.running());
+    r.at_choice(&link, autoplay, Some(on), || false);
+    release.store(true, std::sync::atomic::Ordering::Release);
+    landed(&mut r);
+    assert!(matches!(
+        r.take_result(autoplay),
+        Some(KindOutcome::Bundle(..))
+    ));
+    assert_eq!(
+        installed_decision(&mut r, &link, autoplay),
+        None,
+        "no notice"
+    );
+    assert_eq!(r.wanted(autoplay, None), (false, false), "installed for it");
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.first(), Some(&(ScreenKind::Decision, off)));
+    assert_eq!(
+        calls[calls.len() - 2..],
+        [
+            (ScreenKind::Decision, autoplay),
+            (ScreenKind::Result, autoplay)
+        ]
+    );
+}
+
+/// A choice left before its play, and another in the same setting: the
+/// cancelled job's outcome is dropped, without a notice, and the new
+/// choice begins its own.
+#[test]
+fn a_choice_after_one_left_in_its_setting_begins_its_own_job() {
+    let _serial = crate::imports::tests::serial();
+    let calls = Calls::default();
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let screens = Installers::default();
+    let link = screens.spawn_bare();
+    let on = session(BgaMode::On);
+    let off = session(BgaMode::Off);
+    let mut r = Reimport::new(installed(held(&calls, &release)));
+    r.at_choice(&link, off, Some(on), || false);
+    r.cancel();
+    r.at_choice(&link, off, Some(on), || false);
+    release.store(true, std::sync::atomic::Ordering::Release);
+    landed(&mut r);
+    assert!(matches!(r.take_result(off), Some(KindOutcome::Bundle(..))));
+    assert_eq!(installed_decision(&mut r, &link, off), None, "no notice");
 }
 
 /// A refused re-import keeps the skin installed before: the decision's
@@ -187,14 +274,14 @@ fn a_refused_decision_reimport_keeps_the_skin_with_a_notice() {
     let link = screens.spawn_bare();
     let off = session(BgaMode::Off);
     let mut r = Reimport::new(installed(recording(&calls, Some("broken part"))));
-    r.at_choice(&link, off, None);
+    r.at_choice(&link, off, None, || false);
     landed(&mut r);
     let notice = installed_decision(&mut r, &link, off).expect("a notice");
     assert!(notice.contains("broken part"), "{notice}");
     assert_eq!(r.wanted(off, None), (true, false), "still the old setting");
     // Built, but refused by the render thread.
     let mut r = Reimport::new(installed(recording(&calls, None)));
-    r.at_choice(&link, off, None);
+    r.at_choice(&link, off, None, || false);
     landed(&mut r);
     screens
         .refuse_install
@@ -227,8 +314,11 @@ fn an_installed_play_skin_is_built_for_the_live_setting() {
     i.result = None;
     i.play = Some(installed_play(&base, recording(&calls, None)));
     let mut r = Reimport::new(i);
-    assert!(matches!(r.at_choice(&link, on, None), PlayAtChoice::Kept));
-    let PlayAtChoice::Pending(play) = r.at_choice(&link, off, None) else {
+    assert!(matches!(
+        r.at_choice(&link, on, None, || false),
+        PlayAtChoice::Kept
+    ));
+    let PlayAtChoice::Pending(play) = r.at_choice(&link, off, None, || false) else {
         panic!("the play skin is built for each attempt from here");
     };
     r.settle_pend(|| false);

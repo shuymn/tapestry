@@ -5136,6 +5136,10 @@ impl AppRig for PlayerRig<'_> {
         self.leave_result();
         // The chosen chart's claim on the result skin's preload ends.
         self.preload_claim = None;
+        // A choice left before its play leaves its re-import nothing to
+        // serve: cancelled, and settled by the next choice (design.md
+        // "beatoraja Lua Skins", re-import at a choice).
+        self.reimport.cancel();
         // A result left for selection, by back or its scene time
         // (dev-tools).
         #[cfg(feature = "dev-tools")]
