@@ -811,7 +811,8 @@ fn a_refused_first_loading_frame_ends_the_run() {
 /// L1 and L3, the opener's side: the minimum counts from the render
 /// thread's acknowledgement of the lifetime's first presented frame, held
 /// here until the flow has looked at its wait without it; the loading
-/// state ends no earlier than a second after it, as the flow decided on
+/// state ends no earlier than the minimum the drawn skin declares (none
+/// here, so the acknowledgement itself) after it, as the flow decided on
 /// its own clock reading.
 #[test]
 fn the_opener_counts_the_minimum_from_the_render_ack() {
@@ -900,7 +901,8 @@ fn opens_on_the_held_ack(
         let [end] = ends(side)[..] else {
             panic!("{:?}", ends(side));
         };
-        assert!(end.0 >= at.0 + 1_000_000, "{end:?} {at:?}");
+        let minimum = game::minimum_ends(at, rig.render.loading_loadend());
+        assert!(end >= minimum, "{end:?} {minimum:?}");
         check(side);
     });
 }
@@ -909,14 +911,17 @@ fn opens_on_the_held_ack(
 /// specialization runs, over the selection frames presented before: no
 /// frame of the lifetime is presented or acknowledged during the hold, the
 /// opening waits for it, and the first acknowledged frame is the staged
-/// skin's, the minimum counting from it.
+/// skin's, the minimum it declares (1 s) counting from it.
 #[test]
 fn the_opening_waits_for_the_held_first_frame() {
     let (_dir, mut loaded) = plain();
     let never = Some(TimeUs(3_600_000_000));
     on_loading_with(
         &mut loaded,
-        Some("local lv = ms.number(96)"),
+        Some(
+            "local lv = ms.number(96)
+skin.loadend = 1000",
+        ),
         false,
         false,
         never,
@@ -947,6 +952,7 @@ fn the_opening_waits_for_the_held_first_frame() {
             assert_eq!(staged.first().map(|&(l, _)| l), Some(lifetime));
             let (first, at) = rig.render.loading_ack().unwrap();
             assert_eq!(first, lifetime);
+            assert_eq!(rig.render.loading_loadend(), Some(TimeUs(1_000_000)));
             let [end] = ends(side)[..] else {
                 panic!("{:?}", ends(side));
             };
@@ -1311,8 +1317,8 @@ fn focus_lost_and_back_during_the_commit_reply_waits_a_quiet_second() {
 
 /// L5b and O12a (finding 2), on the player's rig: a pending play skin
 /// whose base declares no loading time and whose specialization, quick to
-/// prepare, declares 3 s. The wait passes on the floor's second; the
-/// specialization commits before the 3 s are up, and the end of loading
+/// prepare, declares 3 s. The wait passes with no minimum of the base's;
+/// the specialization commits before the 3 s are up, and the end of loading
 /// waits for them from the same first frame, acceptance reopened and
 /// closed again on a fresh copy: the flow decided the end of loading at
 /// its own clock reading 3 s or more after the acknowledgement, and

@@ -20704,8 +20704,8 @@ pub(crate) mod tests {
 
     /// L1, the render side: a loading lifetime's first presented frame is
     /// acknowledged when its presentation is let through, tagged with its
-    /// lifetime, so the minimum ends exactly a second (no skin declaring
-    /// more) after it; a later frame of the same lifetime changes nothing.
+    /// lifetime, so the minimum ends there (no skin declaring a loading
+    /// time); a later frame of the same lifetime changes nothing.
     #[test]
     fn the_minimum_counts_from_this_lifetimes_first_presented_frame() {
         let (link, _seen) = held_loading();
@@ -20722,10 +20722,7 @@ pub(crate) mod tests {
         assert_eq!(acked, lifetime);
         assert!(at >= let_through, "{at:?} {let_through:?}");
         assert_eq!(link.loading_loadend(), None);
-        assert_eq!(
-            game::minimum_ends(at, link.loading_loadend()),
-            TimeUs(at.0 + 1_000_000)
-        );
+        assert_eq!(game::minimum_ends(at, link.loading_loadend()), at);
         // A later frame of the same lifetime.
         link.loading()
             .report(LoadInput::Stage(Stage::Loudness), Some(one_line("B")));
@@ -25790,8 +25787,8 @@ pub(crate) mod tests {
 
     /// The drawn skin's declaration governs the minimum, from the
     /// lifetime's first frame: a staging declaring 2 700 ms, then a
-    /// successor declaring 600 ms drawn in the same lifetime, gives the
-    /// floor (the source's current skin); the successor discarded, the
+    /// successor declaring 600 ms drawn in the same lifetime, gives 600 ms
+    /// (the source's current skin); the successor discarded, the
     /// pending presentation drawn changes nothing; 600 then 2 700 gives
     /// 2 700 ms.
     #[test]
@@ -25828,7 +25825,7 @@ pub(crate) mod tests {
         stage(2_700);
         assert_eq!(minimum(), 2_700_000);
         stage(600);
-        assert_eq!(minimum(), 1_000_000, "the shorter skin drawn");
+        assert_eq!(minimum(), 600_000, "the shorter skin drawn");
         stage(2_700);
         assert_eq!(minimum(), 2_700_000);
         link.discard_attempt();
@@ -26058,20 +26055,17 @@ pub(crate) mod tests {
     /// L5: a pending play skin's base import stops at the fact it reads,
     /// inside the configured pass and before the skin's table exists, so
     /// it declares no loading time: until a specialization is drawn in the
-    /// lifetime the minimum is the floor, a second from the first frame;
-    /// a specialization declaring 3 000 ms, from its first staged frame,
+    /// lifetime the minimum is 0, ending at the first frame; a
+    /// specialization declaring 3 000 ms, from its first staged frame,
     /// then moves it to 3 s from that same frame.
     #[test]
-    fn a_pending_skin_uses_the_floor_until_its_specialization_commits() {
+    fn a_pending_skin_has_no_minimum_until_its_specialization_commits() {
         let (chart, _screens, link) = pending_link();
         link.loading().show(one_line("one"));
         assert!(wait_until(|| link.loading_acked() >= 2));
         let (lifetime, at) = link.loading_ack().unwrap();
         assert_eq!(link.loading_loadend(), None);
-        assert_eq!(
-            game::minimum_ends(at, link.loading_loadend()),
-            TimeUs(at.0 + 1_000_000)
-        );
+        assert_eq!(game::minimum_ends(at, link.loading_loadend()), at);
         let declared = bundle_declaring(None, Some(TimeUs(3_000_000)));
         assert_eq!(
             specialized(&link, &chart, &declared).unwrap(),

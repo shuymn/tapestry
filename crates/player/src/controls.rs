@@ -1670,8 +1670,9 @@ mod tests {
 
     /// A chord post the input thread decided before a takeover renewed the
     /// decision boundary, published after it, is still the screen's and is
-    /// judged against the leave time in force: both presses at or after
-    /// 1,500 ms cancel, an earlier first press does not; a post of the
+    /// judged against the leave time in force, the built-in presentation's
+    /// 500 ms where the replaced skin's was 1,200 ms: both presses at or
+    /// after 500 ms cancel, an earlier first press does not; a post of the
     /// screen before (another meaning entered since) is dropped.
     #[test]
     fn a_chord_posted_across_a_renewal_is_judged_by_the_new_leave_time() {
@@ -1680,7 +1681,7 @@ mod tests {
             generation: 1,
             scene: TimeUs(2_500_000),
             fadeout: TimeUs(500_000),
-            input: TimeUs(500_000),
+            input: TimeUs(1_200_000),
         };
         let renewed = |first: i64| {
             let c = Controls::new(QpcClock::start());
@@ -1707,12 +1708,12 @@ mod tests {
                 },
                 ms(1_575),
             ));
-            assert_eq!(d.leave_time(), ms(1_500));
+            assert_eq!(d.leave_time(), ms(500));
             c.decision_taken_over(&d);
             assert_ne!(c.pad_scene().read().0, post.generation, "renewed");
             (c, d, post)
         };
-        for (first, cancels) in [(1_550, true), (1_500, true), (1_499, false)] {
+        for (first, cancels) in [(1_550, true), (600, true), (500, true), (499, false)] {
             let (c, d, post) = renewed(first);
             c.pad_command(post);
             let at = c.take_quit_since(d.leave_time());
@@ -1744,7 +1745,7 @@ mod tests {
             generation: 1,
             scene: ms(2_500),
             fadeout: ms(500),
-            input: ms(500),
+            input: ms(1_200),
         };
         let takeover = || game::DecisionTakeover {
             lifetime: game::DecisionLifetime(1),
@@ -1757,9 +1758,12 @@ mod tests {
         assert!(d.apply_takeover(takeover(), ms(1_000)));
         c.decision_taken_over(&d);
         assert_eq!(c.pad_scene().read().0, generation.wrapping_add(1));
-        // The input thread's tap judges both presses from 1,500 ms: one
-        // 1 µs before it needs a fresh press, one at it counts.
-        for (start, posted) in [(ms(1_500).0 - 1, None), (ms(1_500).0, Some(ms(1_500)))] {
+        // The input thread's tap judges both presses from the built-in
+        // presentation's 500 ms, before the skin's 1,200 ms: one 1 µs before
+        // it needs a fresh press, one at it counts.
+        let leave = game::DECISION_INPUT;
+        assert_eq!(d.leave_time(), leave);
+        for (start, posted) in [(leave.0 - 1, None), (leave.0, Some(leave))] {
             let mut hold = input::pad::PadHold::new();
             hold.set_scene(c.pad_scene().clone());
             hold.press(input::pad::START, TimeUs(start), true);
@@ -1771,10 +1775,10 @@ mod tests {
         c.enter_pad(input::PadMeaning::None);
         c.enter_pad_at(input::PadMeaning::Decision, d.leave_time());
         let presses = game::DecisionPresses {
-            skip: Some(ms(600)),
+            skip: Some(ms(1_300)),
             cancel: None,
         };
-        assert!(d.press(presses, ms(600)).is_some());
+        assert!(d.press(presses, ms(1_300)).is_some());
         let (generation, _) = c.pad_scene().read();
         assert!(d.apply_takeover(takeover(), ms(1_000)));
         c.decision_taken_over(&d);

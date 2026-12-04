@@ -5,7 +5,7 @@
 //! [`load_and_open`] begins the attempt's preparation once the chart is
 //! loaded, then waits in the loading state until every condition holds:
 //!
-//! - **the minimum**, the larger of 1 s and the play skin's `loadend`
+//! - **the minimum**, the play skin's `loadend`, 0 when it declares none
 //!   ([`loading_minimum`]), counted from the render side's acknowledgement
 //!   that it presented the first frame of this loading lifetime; an
 //!   acknowledgement of another lifetime is ignored, and the first one of
@@ -68,20 +68,17 @@ use crate::prep::{PrepHandle, PrepKey, PrepPoll, Readiness};
 use crate::session::{Command, Loaded, PlayStart, Settings};
 use crate::tuning::Tuning;
 
-/// The loading state's minimum when the play skin declares less, or
-/// nothing.
-pub const LOADING_FLOOR: TimeUs = TimeUs(1_000_000);
-
 /// How long the tuning controls stay quiet before the loading state ends.
 pub const QUIET: TimeUs = TimeUs(1_000_000);
 
 /// The loading state's minimum for a play skin declaring `loadend`: the
-/// larger of it and [`LOADING_FLOOR`].
+/// declaration itself, with no floor, and 0 for a skin declaring none or
+/// less than 0 (design.md "Play Lifecycle", the minimum).
 #[must_use]
 pub const fn loading_minimum(loadend: Option<TimeUs>) -> TimeUs {
     match loadend {
-        Some(d) if d.0 > LOADING_FLOOR.0 => d,
-        _ => LOADING_FLOOR,
+        Some(d) if d.0 > 0 => d,
+        _ => TimeUs(0),
     }
 }
 
