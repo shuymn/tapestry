@@ -1215,7 +1215,10 @@ const FASTER: u32 = game::SPEED_KEYS[1];
 /// and before the revalidation (no settings key, no START or SELECT,
 /// nothing held at O11). The revalidation finds the input side's
 /// revision and the reducer's count moved; the opening retries locally
-/// and opens with the faster hi-speed at a new epoch.
+/// and opens with the faster hi-speed at a new epoch: two refreshes, the
+/// retry's epoch the one committed (whether the preparation answered at
+/// the load's epoch or the first refresh's, as the loading state may
+/// open before it answers).
 #[test]
 fn a_reducer_change_before_the_revalidation_retries() {
     let (_dir, mut loaded) = plain();
@@ -1239,8 +1242,15 @@ fn a_reducer_change_before_the_revalidation_retries() {
         assert_eq!(fenced(rig), accepted + 1);
         assert_ne!(rig.adjust.as_ref().unwrap().snapshot().hispeed, hispeed);
         assert_eq!(side.gates.revalidate.passed(), 2, "one local retry");
+        assert_eq!(side.gates.refresh.passed(), 2);
         let (staged, committed) = rig.render.epochs();
-        assert_eq!(committed, staged + 2);
+        assert!(staged > 0);
+        assert_eq!(
+            committed,
+            rig.adjust.as_ref().unwrap().snapshot().epoch,
+            "the retry's epoch"
+        );
+        assert!(committed > staged, "{staged} {committed}");
     });
 }
 
