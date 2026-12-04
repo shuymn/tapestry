@@ -1469,6 +1469,7 @@ fn loading_probes(
             difficulty: None,
             bga: None,
             length: None,
+            remaining: None,
         };
         skin.build_loading(&mut loading, &frame, uvs, batch)
             .expect("the loading frame builds");
@@ -1497,6 +1498,7 @@ fn loading_probes(
         difficulty: None,
         bga: None,
         length: None,
+        remaining: None,
     };
     frame.covers.cover = 500;
     assert_eq!(
