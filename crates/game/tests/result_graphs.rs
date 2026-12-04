@@ -462,10 +462,13 @@ fn timing_counts_a_long_note_once_by_its_head() {
     assert_eq!(t.bins[(64_000 + 5_000) / 2_000], 1);
 }
 
-/// G6, G8: the play's own result counts the presses the recommended offset
-/// reads, and emphasizes the gauge the play displayed, by ID.
-#[test]
-fn own_timing_matches_the_recommendation_and_emphasis_follows_the_display() {
+/// A play of 40 taps, alternately 3 ms early and 4 ms late, under
+/// tapestry (normal, then survival) with its survival gauge displayed; its
+/// result screen over a shelf in `dir` that also holds `swapped` (the
+/// gauges in the other order), `renamed` (the second gauge's ID `other`)
+/// and `single` (the normal gauge alone). The chart, the report and the
+/// screen.
+fn emphasis_screen(dir: &std::path::Path) -> (Chart, game::PlayReport, ResultScreen) {
     let chart = taps(40);
     let preset = rules::tapestry();
     // Alternately 3 ms early and 4 ms late.
@@ -485,8 +488,6 @@ fn own_timing_matches_the_recommendation_and_emphasis_follows_the_display() {
         tally: &eval::Tally::default(),
     };
     let result = ReEvaluate.on_play_end(&ctx);
-    let offset = result.recommended_offset.unwrap();
-    assert_eq!(offset.samples, 40);
     let tally = result.evaluation.as_ref().unwrap().tally;
     let report = game::PlayReport {
         attempt: 1,
@@ -506,10 +507,9 @@ fn own_timing_matches_the_recommendation_and_emphasis_follows_the_display() {
         best: None,
         preset: preset.clone(),
     };
-    let dir = tempfile::tempdir().unwrap();
-    // A user preset with the gauges in the other order, and one without
-    // the displayed gauge's ID.
-    let presets = dir.path().join("presets");
+    // A user preset with the gauges in the other order, one without the
+    // displayed gauge's ID, and one of the first gauge alone.
+    let presets = dir.join("presets");
     std::fs::create_dir_all(&presets).unwrap();
     let mut swapped = preset.clone();
     swapped.id = "swapped".to_owned();
@@ -519,8 +519,23 @@ fn own_timing_matches_the_recommendation_and_emphasis_follows_the_display() {
     renamed.id = "renamed".to_owned();
     renamed.gauges[1].id = "other".to_owned();
     std::fs::write(presets.join("renamed.toml"), game::preset_to_toml(&renamed)).unwrap();
+    let mut single = preset.clone();
+    single.id = "single".to_owned();
+    single.gauges.truncate(1);
+    std::fs::write(presets.join("single.toml"), game::preset_to_toml(&single)).unwrap();
     let shelf = game::Shelf::open(presets, "tapestry").unwrap();
-    let mut screen = ResultScreen::new(&report, &shelf, &chart, game::RECORDING_MEMORY);
+    let screen = ResultScreen::new(&report, &shelf, &chart, game::RECORDING_MEMORY);
+    (chart, report, screen)
+}
+
+/// G6, G8: the play's own result counts the presses the recommended offset
+/// reads, and emphasizes the gauge the play displayed, by ID.
+#[test]
+fn own_timing_matches_the_recommendation_and_emphasis_follows_the_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chart, report, mut screen) = emphasis_screen(dir.path());
+    let offset = report.result.as_ref().unwrap().recommended_offset.unwrap();
+    assert_eq!(offset.samples, 40);
     let ViewStatus::Ready(own) = screen.status() else {
         panic!("{:?}", screen.status());
     };
@@ -538,6 +553,94 @@ fn own_timing_matches_the_recommendation_and_emphasis_follows_the_display() {
     assert!(emphasized.contains(&("swapped".to_owned(), Some(0))));
     assert!(emphasized.contains(&("renamed".to_owned(), Some(0))));
     assert!(emphasized.contains(&("tapestry".to_owned(), Some(1))));
+}
+
+/// The emphasized slot of the view `name`, stepped to from where `screen`
+/// is, with the figures' gauge end value and whether it equals the
+/// emphasized gauge's own end value.
+fn emphasis_in(
+    screen: &mut ResultScreen,
+    report: &game::PlayReport,
+    chart: &Chart,
+    name: &str,
+) -> (Option<u8>, bool) {
+    for _ in 0..screen.entries().len() {
+        if screen.viewed().unwrap().name == name {
+            break;
+        }
+        screen.step(1, report, chart);
+    }
+    assert_eq!(screen.viewed().unwrap().name, name);
+    emphasis(screen)
+}
+
+/// The viewed summary's emphasized slot, and whether the figures' gauge
+/// end value is that gauge's.
+fn emphasis(screen: &ResultScreen) -> (Option<u8>, bool) {
+    let ViewStatus::Ready(s) = screen.status() else {
+        panic!("{:?}", screen.status());
+    };
+    let slot = s.graphs.emphasized;
+    let end = slot.and_then(|i| s.gauges[usize::from(i)]).unwrap();
+    let tenth = GaugeValue::PERCENT / 10;
+    let permille = u16::try_from(end.value.0.max(0) / tenth).unwrap();
+    (slot, s.figures.gauge_permille == permille)
+}
+
+/// Controller key 6's gauge step (design.md "Play Lifecycle", a view
+/// shows): it emphasizes the view's next listed gauge, the last followed
+/// by the first, the figures' gauge end value following it and the clear
+/// staying; the choice holds by gauge ID in every view that lists it, a
+/// view without it showing its default; a view of one gauge takes no step.
+#[test]
+fn a_gauge_step_emphasizes_the_next_listed_gauge_by_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chart, report, mut screen) = emphasis_screen(dir.path());
+    let ViewStatus::Ready(own) = screen.status() else {
+        panic!("{:?}", screen.status());
+    };
+    let cleared = own.figures.cleared;
+    assert_eq!(emphasis(&screen), (Some(1), true), "the displayed survival");
+    // The last listed followed by the first: normal.
+    assert!(screen.step_gauge());
+    assert_eq!(emphasis(&screen), (Some(0), true));
+    let ViewStatus::Ready(own) = screen.status() else {
+        panic!("{:?}", screen.status());
+    };
+    assert_eq!(own.figures.cleared, cleared, "the clear stays the view's");
+    // Normal, by its ID, in the views listing it.
+    assert_eq!(
+        emphasis_in(&mut screen, &report, &chart, "swapped"),
+        (Some(1), true)
+    );
+    assert_eq!(
+        emphasis_in(&mut screen, &report, &chart, "renamed"),
+        (Some(0), true)
+    );
+    assert_eq!(
+        emphasis_in(&mut screen, &report, &chart, "single"),
+        (Some(0), true)
+    );
+    assert!(!screen.step_gauge(), "one gauge: no step");
+    // In `renamed`, the step after normal is `other`, which neither
+    // `swapped` nor the play's own lists: they show their defaults, the
+    // displayed survival.
+    emphasis_in(&mut screen, &report, &chart, "renamed");
+    assert!(screen.step_gauge());
+    assert_eq!(emphasis(&screen), (Some(1), true));
+    assert_eq!(
+        emphasis_in(&mut screen, &report, &chart, "swapped"),
+        (Some(0), true)
+    );
+    assert_eq!(
+        emphasis_in(&mut screen, &report, &chart, "tapestry"),
+        (Some(1), true)
+    );
+    assert_eq!(
+        emphasis_in(&mut screen, &report, &chart, "renamed"),
+        (Some(1), true),
+        "back on `other`"
+    );
 }
 
 /// The view's clear reads its lamp, not the emphasized gauge: the normal

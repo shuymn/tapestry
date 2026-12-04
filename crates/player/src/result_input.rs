@@ -181,7 +181,7 @@ impl ResultInput {
 
     /// The next result command queued, while a result shows: the
     /// controller's first, then the window's; keys, text and controller
-    /// events that mean nothing there (the key 6) are dropped, and so is
+    /// events that mean nothing there are dropped, and so is
     /// what was observed by a fade phase's takeover
     /// ([`enter_from`](Self::enter_from)).
     pub fn take(&mut self) -> Option<MenuCommand> {
@@ -345,13 +345,14 @@ mod tests {
         assert_eq!(input.take(), Some(MenuCommand::Back));
         assert_eq!(input.take(), None);
         // Through the same queue on a result shown at once (design.md
-        // "Controller Play Loop", the result): the key 6 is dropped, the
-        // key 5 retries and the key 3 goes back, in order.
+        // "Controller Play Loop", the result): the key 6 steps the gauge,
+        // the key 5 retries and the key 3 goes back, in order.
         input.release();
         assert!(input.enter());
         for (control, at) in [(6, 600), (5, 610), (3, 620)] {
             press(&mut set, control, at);
         }
+        assert_eq!(input.take(), Some(MenuCommand::NextGauge));
         assert_eq!(input.take(), Some(MenuCommand::Retry));
         assert_eq!(input.take(), Some(MenuCommand::Back));
         assert_eq!(input.take(), None);

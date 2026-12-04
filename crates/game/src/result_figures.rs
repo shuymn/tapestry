@@ -241,7 +241,7 @@ pub fn judge_areas(chart: &Chart, preset: &RulePreset) -> [[i16; 2]; 5] {
 }
 
 /// `v` in tenths of a percent, rounded down, at least 1 above 0.
-fn permille(v: GaugeValue) -> u16 {
+pub(crate) fn permille(v: GaugeValue) -> u16 {
     let tenth = GaugeValue::PERCENT / 10;
     let p = v.0.max(0) / tenth;
     let p = if p == 0 && v.0 > 0 { 1 } else { p };

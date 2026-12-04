@@ -318,6 +318,9 @@ pub enum MenuCommand {
     /// Show the result under the previous preset; the play preset is
     /// unchanged.
     PrevPreset,
+    /// Emphasize the view's next listed gauge in its graph (design.md
+    /// "Play Lifecycle", a view shows); it never leaves or retries.
+    NextGauge,
 }
 
 /// What one play receives: device input and system controls, both on the
