@@ -418,6 +418,10 @@ pub struct MenuScreen {
     /// placed on: a target change owes them again ([`Screen::resize`]);
     /// they move with their slot at the commit point.
     laid_strip: [Vec<String>; 3],
+    /// The last result frame built was in its skin's outro (its fade-out
+    /// begun): it draws no strip (design.md "Rendering and Skins", a
+    /// result skin).
+    result_outro: bool,
     /// A frame's app work allocates once while set (tests: the allocation
     /// guards' positive control).
     #[cfg(all(test, feature = "dev-tools"))]
@@ -792,6 +796,7 @@ impl MenuScreen {
             result_strip: [(None, 0), (None, 0), (None, 0)],
             owed_strip: [None, None, None],
             laid_strip: [Vec::new(), Vec::new(), Vec::new()],
+            result_outro: false,
             #[cfg(all(test, feature = "dev-tools"))]
             alloc_probe: false,
             #[cfg(all(test, feature = "dev-tools"))]
@@ -1408,8 +1413,12 @@ impl MenuScreen {
         self.sent = Some(area);
     }
 
-    /// The strip's lines the next result frame draws.
+    /// The strip's lines the result frame built last draws: none in the
+    /// skin's outro.
     fn result_strip(&self) -> usize {
+        if self.result_outro {
+            return 0;
+        }
         self.result_strip
             .first()
             .map_or(0, |(t, n)| if t.is_some() { *n } else { 0 })
@@ -2301,8 +2310,9 @@ impl Screen for MenuScreen {
     ) -> Result<(), BuildError> {
         #[cfg(all(test, feature = "dev-tools"))]
         self.probe_alloc();
-        let [(text, lines), ..] = &self.result_strip;
-        let lines = if text.is_some() { *lines } else { 0 };
+        // The skin's outro plays without the strip over it.
+        self.result_outro = frame.timers.fadeout.is_some_and(|f| f <= frame.now);
+        let lines = self.result_strip();
         let mut sprites = [Sprite::default(); render::RESULT_STRIP_SPRITES];
         let n = result_strip_sprites(lines, &mut sprites);
         self.renderer

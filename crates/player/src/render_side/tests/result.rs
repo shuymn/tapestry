@@ -1281,9 +1281,51 @@ fn result_preparing_ends_at_the_first_taker() {
     }
 }
 
+/// A skinned result's outro draws no strip (design.md "Rendering and
+/// Skins", a result skin; #821): the frames before the fade-out's start
+/// draw the view's lines and their bands, those from it neither, over
+/// the same view.
+// Revert: the strip kept in the outro -> frames from the pin draw 2 lines.
+#[test]
+fn the_outro_draws_no_strip() {
+    let (_dir, skin) = fixed_skin();
+    let rig = Rig::new();
+    let lifetime = installed(&rig, &skin);
+    let a = payload(
+        1,
+        Some(&skin),
+        1_111,
+        &["BEST NOT UPDATED: ended midway", "NO INPUT AFTER 1.000 S"],
+    );
+    show(&rig.link, lifetime, 1, &a, &Overlay::default());
+    assert!(rig.until(|d| skin_frame(d).is_some_and(|(_, n)| n == 2)));
+    let Some(Drawn::Skin(before, 2)) = rig.drawn().last().cloned() else {
+        panic!("{:?}", rig.drawn().last());
+    };
+    assert!(
+        before.iter().any(|q| q.layer == 0),
+        "the strip's bands draw before the outro"
+    );
+    let at = bms_model::TimeSource::now(&rig.clock);
+    assert_eq!(rig.link.pin_result(at, None).unwrap().0, Some(1));
+    // A frame sampled before the pin may still draw the strip: the frames
+    // after the first one without it are all of the outro.
+    assert!(rig.until(|d| skin_frame(d).is_some_and(|(_, n)| n == 0)));
+    rig.clear();
+    assert!(wait_until(|| rig.drawn().len() >= 3));
+    for d in rig.drawn() {
+        let (q, n) = skin_frame(&d).expect("the skin draws");
+        assert_eq!(n, 0, "the outro draws no strip");
+        assert!(!q.iter().any(|q| q.layer == 0), "nor its bands");
+        assert_eq!(skin_quads(q), skin_quads(&before), "the same view");
+    }
+    rig.link.exit();
+}
+
 /// The barrier keeps the view presented when it is set, a newer view
 /// prepared before the frame's wait included; only the overlay merges,
-/// its notice drawn and the newer view's own line not (C5a, C5c). A frame
+/// its notice made the strip's and the newer view's own line not (C5a,
+/// C5c), and the outro draws no strip (#821). A frame
 /// the skin refuses then draws the built-in page in that frame, with the
 /// pinned view's rows and the newest page's notice, and disables the
 /// result kind for the run (C17c).
@@ -1311,12 +1353,21 @@ fn the_barrier_keeps_the_view_and_a_refusal_draws_its_page() {
     show(&rig.link, lifetime, 3, &b, &notice);
     rig.clear();
     rig.gate.release();
-    assert!(rig.until(|d| skin_frame(d).is_some_and(|(_, n)| n == 1)));
+    assert!(wait_until(
+        || *rig.faults.strip.lock().unwrap() == ["NOTICE"]
+    ));
+    assert!(wait_until(|| rig.link.result_status().revision == 3));
+    assert!(rig.until(|d| skin_frame(d).is_some()));
     std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        *rig.faults.strip.lock().unwrap(),
+        ["NOTICE"],
+        "never the newer view's line"
+    );
     for d in rig.drawn() {
         let (q, n) = skin_frame(&d).expect("the skin draws");
         assert_eq!(skin_quads(q), ref_a, "the pinned view's number");
-        assert!(n <= 1, "never the newer view's line");
+        assert_eq!(n, 0, "the outro draws no strip");
     }
     let status = rig.link.result_status();
     assert_eq!(status.pinned, Some(1));
@@ -1367,7 +1418,8 @@ fn the_barrier_keeps_the_view_and_a_refusal_draws_its_page() {
 }
 
 /// A screen built again during a pinned outro draws the same revision
-/// again, its number and strip, the lifetime going on (C22); one whose
+/// again, its number, and prepares its strip again, which the outro does
+/// not draw (#821), the lifetime going on (C22); one whose
 /// result restore is refused disables the kind and draws the pinned
 /// view's built-in page (C17d, C23's render half).
 #[test]
@@ -1388,13 +1440,17 @@ fn a_screen_built_again_draws_the_revision_presented() {
         rig.faults.lose.store(true, Ordering::Release);
         assert!(wait_until(|| rig.link.failed()));
         rig.clear();
+        rig.faults.strip.lock().unwrap().clear();
         rig.link.prepare().unwrap();
         if refuse {
             assert!(rig.until(|d| matches!(d, Drawn::Page(p) if p[2] == "v1 2")));
             let why = rig.link.result_status().disabled.unwrap();
             assert!(why.contains("not restored"), "{why}");
         } else {
-            assert!(rig.until(|d| *d == Drawn::Skin(ref_a.clone(), 1)));
+            assert!(rig.until(|d| {
+                skin_frame(d).is_some_and(|(q, n)| n == 0 && skin_quads(q) == skin_quads(&ref_a))
+            }));
+            assert_eq!(*rig.faults.strip.lock().unwrap(), ["VIEWING A"]);
             let status = rig.link.result_status();
             assert_eq!((status.revision, status.lifetime), (revision, lifetime));
             assert_eq!(status.pinned, Some(1));
@@ -2447,6 +2503,23 @@ fn result_frame_alloc() {
         // the spans counted.
         crate::render_side::settle_entries(&mut screen);
     }
+    // A frame of the outro, which draws no strip, allocates nothing
+    // either.
+    shared.barrier().fadeout = Some(TimeUs(1_500_000));
+    let before = crate::alloc_count::this_thread();
+    let fadeout = Run::result_commit(&mut screen, Some(&mut side), &shared, &scripts, TimeUs(0));
+    let drawn = Run::result_build(
+        &mut screen,
+        Some(&mut side),
+        TimeUs(1_600_000),
+        fadeout,
+        false,
+        &skin_model::AppReadouts::LAUNCH,
+    );
+    counts.push(crate::alloc_count::this_thread() - before);
+    assert_eq!(drawn, ResultDrawn::Built);
+    assert_eq!(screen.result_strip(), 0, "the outro draws no strip");
+    screen.submit_result().unwrap();
     // A frame the skin refuses allocates nothing either.
     screen.refuse_next_result(false);
     let before = crate::alloc_count::this_thread();
