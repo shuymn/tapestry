@@ -4080,7 +4080,7 @@ impl Rig for PlayerRig<'_> {
     /// emptied for the result here ([`ResultInput::fade_began`]).
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn fade_phase(&mut self, start: TimeUs, deadline: TimeUs) {
-        self.result_input.fade_began();
+        self.result_input.fade_began(deadline);
         self.fade_hold = Some(self.render.fade_phase(start, deadline));
         self.fade_result = true;
     }
@@ -4090,15 +4090,19 @@ impl Rig for PlayerRig<'_> {
     /// watermark before it can join one the phase owns.
     fn save_returned(&mut self, fade: Option<TimeUs>) -> TimeUs {
         match fade {
-            Some(deadline) => self
-                .controls
-                .mark_takeover(|saved| TimeUs(deadline.0.max(saved.0))),
+            Some(deadline) => {
+                let takeover = |saved: TimeUs| TimeUs(deadline.0.max(saved.0));
+                let saved = self.controls.mark_takeover(takeover);
+                self.result_input.fade_saved(takeover(saved), saved);
+                saved
+            }
             None => self.clock.now(),
         }
     }
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn fade_skipped(&mut self, at: TimeUs) {
+        self.result_input.fade_skipped(at);
         if let Some(number) = self.fade_hold {
             self.render.fade_skipped(number, at);
         }

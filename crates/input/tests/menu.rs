@@ -308,6 +308,40 @@ fn a_full_queue_drops_and_counts() {
     assert_eq!(rx.dropped(), 3);
 }
 
+/// Events observed at or before the receiver's bound are refused and not
+/// counted, so they never fill the queue; those after it are queued, and
+/// the queued events observed by a later bound can be dropped from the
+/// front.
+#[test]
+fn a_bound_refuses_what_was_observed_by_it_uncounted() {
+    let (mut set, mut rx) = set(&[(10, PAD)]);
+    let press_at = |set: &mut SourceSet, at: i64| {
+        set.begin_batch(TimeUs(at));
+        set.packet(&packet(10, CONFIRM, 1));
+        set.packet(&packet(10, CONFIRM, 0));
+        set.end_batch(TimeUs(at + 1));
+    };
+    rx.refuse_until(TimeUs(1_000));
+    for at in 0..=1_000 {
+        press_at(&mut set, at);
+    }
+    assert_eq!(rx.dropped(), 0);
+    assert_eq!(timed_all(&mut rx), []);
+    for at in [1_001, 1_500, 2_001] {
+        press_at(&mut set, at);
+    }
+    rx.drop_until(TimeUs(1_500));
+    rx.refuse_until(TimeUs(i64::MIN));
+    press_at(&mut set, 10);
+    assert_eq!(timed_all(&mut rx), [2_001, 10]);
+}
+
+fn timed_all(receiver: &mut MenuReceiver) -> Vec<i64> {
+    std::iter::from_fn(|| receiver.pop_stamped())
+        .map(|(_, _, _, at)| at.0)
+        .collect()
+}
+
 /// Through the controller's report reader: with focus lost and regained
 /// within one boundary interval (the menu stays active), X reported at 100
 /// in the foreground, 110 in the background and 112 in the foreground

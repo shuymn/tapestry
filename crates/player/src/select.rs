@@ -19,7 +19,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use audio::SystemKind;
@@ -318,6 +318,9 @@ pub struct MenuQueue {
     /// The keys dropped as last reported or settled
     /// ([`take_dropped`](Self::take_dropped)).
     reported: AtomicU64,
+    /// Keys observed at or before it are refused and not counted
+    /// ([`refuse_until`](Self::refuse_until)); `i64::MIN`: none.
+    refused_until: AtomicI64,
     /// The tuning whose ingress word validates stamped inputs; none: every
     /// input is taken.
     gate: Option<Arc<crate::tuning::LiveTuning>>,
@@ -334,6 +337,7 @@ impl Default for MenuQueue {
             }),
             dropped: AtomicU64::new(0),
             reported: AtomicU64::new(0),
+            refused_until: AtomicI64::new(i64::MIN),
             gate: None,
         }
     }
@@ -414,6 +418,14 @@ impl MenuQueue {
                     word: last_word,
                 }),
             ) if word == *last_word => *last = last.saturating_add(notches),
+            (MenuInput::Key(_) | MenuInput::Pad { .. }, _)
+                if observed.is_some_and(|o| {
+                    let bound = self.refused_until.load(Ordering::Acquire);
+                    bound != i64::MIN && o.at.0 <= bound
+                }) =>
+            {
+                return None;
+            }
             (key @ (MenuInput::Key(_) | MenuInput::Pad { .. }), _) => {
                 let keys = q
                     .entries
@@ -538,6 +550,23 @@ impl MenuQueue {
     pub fn take_dropped(&self) -> u64 {
         let dropped = self.dropped();
         dropped.saturating_sub(self.reported.swap(dropped, Ordering::Relaxed))
+    }
+
+    /// From now on, keys observed at or before `at` are refused and not
+    /// counted as dropped (`TimeUs(i64::MIN)`: none is): the reader drops
+    /// them anyway.
+    pub fn refuse_until(&self, at: bms_model::TimeUs) {
+        self.refused_until.store(at.0, Ordering::Release);
+    }
+
+    /// Drops the keys queued that were observed at or before `at`; the
+    /// rest keep their order.
+    pub fn drop_until(&self, at: bms_model::TimeUs) {
+        let mut q = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        q.entries.retain(|(i, o)| {
+            !(matches!(i, MenuInput::Key(_) | MenuInput::Pad { .. })
+                && o.is_some_and(|o| o.at.0 <= at.0))
+        });
     }
 
     /// The keys dropped so far are no screen's to report (design.md
