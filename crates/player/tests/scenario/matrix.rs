@@ -1057,3 +1057,366 @@ fn presses_for_a_practice_choice_reach_its_round() {
     assert_eq!(val(&v, "state"), "play", "{v}");
     assert_eq!(val(&v, "cover.adjusting"), "true", "{v}");
 }
+
+/// A play skin with no destinations, a 2 500 ms loading time and a 3 000
+/// ms Closing, as the `[skins.play]` lines of `player.toml`.
+fn closing_skin(fx: &Fixture) -> String {
+    let skin = fx.base.join("closing-skin");
+    fs::create_dir_all(&skin).unwrap();
+    fs::write(
+        skin.join("s.json"),
+        r#"{"type": 0, "w": 1920, "h": 1080, "loadend": 2500, "close": 3000, "destination": []}"#,
+    )
+    .unwrap();
+    format!(
+        "[skins.play]\nroot = '{}'\nentry = 's.json'\n",
+        skin.display()
+    )
+}
+
+/// The saved records of played attempts, oldest first, decoded.
+fn played(fx: &Fixture) -> Vec<replay::PlayRecord> {
+    let (paths, _) = fx.played_records();
+    paths
+        .iter()
+        .map(|p| replay::decode(&fs::read(p).unwrap(), &DecodeLimits::default()).unwrap())
+        .collect()
+}
+
+/// The `play <n>: ` report lines of `stdout`.
+fn play_lines(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter(|l| l.starts_with("play ") && l.as_bytes().get(5).is_some_and(u8::is_ascii_digit))
+        .collect()
+}
+
+/// M-PRACTICE-LOOP: the practice page's round trip (design.md "Play
+/// Lifecycle", Practice; "Mid-Chart Start and Section Repeat"; "Practice
+/// Speed Changes"): the page opened by its key is set to measure 2 at
+/// 75 %, a 2 s lead-in and the displayed gauge at 20 %, and its Start plays
+/// two rounds of the section, repeat on, each saved as a section-repeat
+/// record at that speed; Back returns to selection, and the next full play
+/// of the chart keeps none of the page's settings: it runs at 1× with the
+/// gauge at its start and is saved as a full play. The round shows the
+/// chart's 120 BPM at 75 %, 90, and the gauge the page set, in its
+/// lead-in.
+#[test]
+fn matrix_practice_loop() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_practice_loop");
+    let chart = write_chart(&fx.library(), "a", "譜面A");
+    write_log(&fx.base.join("logs").join("none.tprl"), &[], 1);
+    write_pad_device(&fx);
+    write_player(&fx, &play_skin(&fx));
+    let stdout = run_ok(
+        &fx,
+        &[
+            // In the round's lead-in: the section starts at 2 s of the 1×
+            // chart, 2 667 ms at 75 %, its 2 s lead-in at 667 ms.
+            "capture = { at = 2000, file = \"round.png\" }",
+            "practice = { path = \"library/a/a.bms\", from = 2, to = 2, speed = 75, \
+             lead_in_ms = 2000, gauge = 20, repeat = true, input = \"logs/none.tprl\", rounds = 2 }",
+            "capture = { select_at = 0, file = \"back.png\" }",
+            "capture = { at = 1000, file = \"full.png\" }",
+            "select = { path = \"library/a/a.bms\" }",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "result = \"back\"",
+            "quit = {}",
+        ],
+    );
+    eprintln!("M-PRACTICE-LOOP\n{stdout}");
+    // Chosen to practise; the page shows at its opening and again after
+    // the rounds, where Back leaves it.
+    assert!(
+        lines(&stdout, "select: chose a.bms to practice ").len() == 1,
+        "{stdout}"
+    );
+    assert_eq!(
+        lines(&stdout, "practice: on the practice screen").len(),
+        2,
+        "{stdout}"
+    );
+    let round = values(&fx, "round.json");
+    // A round stays in READY through its committed lead-in (design.md
+    // "State Model", READY).
+    assert_eq!(val(&round, "state"), "ready", "{round}");
+    assert_eq!(num(&round, "bpm.current_x100"), 9_000, "{round}");
+    assert_eq!(val(&round, "gauge.kind"), "Normal", "{round}");
+    assert_eq!(
+        num(&round, "gauge.value"),
+        20 * rules::GaugeValue::PERCENT,
+        "{round}"
+    );
+    assert_eq!(val(&values(&fx, "back.json"), "state"), "selection");
+    // The default preset's gauge 2, NORMAL, at its rule's start.
+    let normal = &rules::beatoraja_style().gauges[2];
+    let full = values(&fx, "full.json");
+    assert_eq!(val(&full, "state"), "play", "{full}");
+    assert_eq!(num(&full, "bpm.current_x100"), 12_000, "{full}");
+    assert_eq!(val(&full, "gauge.kind"), "Normal", "{full}");
+    assert_eq!(num(&full, "gauge.value"), normal.start.0, "{full}");
+    // Two rounds, then the full play, each completed and saved.
+    let plays = play_lines(&stdout);
+    assert_eq!(plays.len(), 3, "{stdout}");
+    assert!(plays.iter().all(|l| l.contains(": Completed")), "{stdout}");
+    let records = played(&fx);
+    assert_eq!(records.len(), 3, "{stdout}");
+    let slow = bms_model::Speed::from_twentieths(15).unwrap();
+    for r in &records[..2] {
+        assert!(
+            matches!(r.play_type, PlayType::SectionRepeat(_)),
+            "{:?}",
+            r.play_type
+        );
+        assert_eq!(r.speed, slow);
+    }
+    assert_eq!(records[2].play_type, PlayType::Full);
+    assert_eq!(records[2].speed, bms_model::Speed::NORMAL);
+    for r in &records {
+        assert_eq!(r.chart.identity.resolved_hash, chart.identity.resolved_hash);
+    }
+}
+
+/// M-RETRY-KEEPS: each retry plays the same chart under the same settings
+/// (design.md "Controller Play Loop", Closing and the result; "Play
+/// Lifecycle", Closing; "Seeds per Attempt"): chart B (150 BPM) chosen
+/// beside chart A (120 BPM) with MIRROR, HARD shown, SUDDEN+ 300 and play
+/// to the end on failure; quit by START and SELECT held into Closing, where
+/// START alone retries with no result; that retry played to its end, and
+/// its result's key 5 retries again. The first and the last play show
+/// chart B's tempo and the same gauge, lane option, failure handling,
+/// cover and hi-speed; each of the three attempts saves chart B's record
+/// under MIRROR at 1×, each with a seed of its own.
+#[test]
+fn matrix_retry_keeps_chart_and_settings() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_retry_keeps_chart_and_settings");
+    write_chart(&fx.library(), "a", "譜面A");
+    let b = write_text_chart(
+        &fx,
+        "b",
+        "#PLAYER 1\n#TITLE fast\n#BPM 150\n#WAV01 key.wav\n#00138:01\n#00111:01010101\n",
+    );
+    write_log(&fx.base.join("logs").join("none.tprl"), &[], 1);
+    write_pad_device(&fx);
+    write_player(
+        &fx,
+        &format!(
+            "lane_option = \"mirror\"\ndisplayed_gauge = 3\non_failure = \"play-to-end\"\n\
+             [covers]\nsudden = 300\nsudden_on = true\n{}",
+            closing_skin(&fx)
+        ),
+    );
+    let stdout = run_ok(
+        &fx,
+        &[
+            // Held from 500 ms, the quit enters Closing at 1 500 ms; START
+            // alone released in it at 2 250 ms retries.
+            "pad = { on = \"chart\", presses = [[\"start\", 500, 1700], [\"select\", 500, 1700], \
+             [\"start\", 2200, 2250]] }",
+            "capture = { at = 1000, file = \"first.png\" }",
+            "select = { path = \"library/b/b.bms\" }",
+            "play = { input = \"logs/none.tprl\", until = { by = \"pad\", lands = \"retry\" } }",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "capture = { at = 1000, file = \"again.png\" }",
+            "result = \"pad-retry\"",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "result = \"pad-back\"",
+            "quit = {}",
+        ],
+    );
+    eprintln!("M-RETRY-KEEPS\n{stdout}");
+    let closings = lines(&stdout, "closing: ");
+    assert_eq!(closings.len(), 1, "{stdout}");
+    assert!(closings[0].ends_with(", retried"), "{stdout}");
+    // Closing's retry shows no result; the next two plays' results show.
+    assert_eq!(lines(&stdout, "result: viewing ").len(), 2, "{stdout}");
+    let first = values(&fx, "first.json");
+    let again = values(&fx, "again.json");
+    for v in [&first, &again] {
+        assert_eq!(val(v, "state"), "play", "{v}");
+        assert_eq!(num(v, "bpm.current_x100"), 15_000, "{v}");
+        assert_eq!(val(v, "gauge.kind"), "Hard", "{v}");
+        assert_eq!(val(v, "lane_option"), "1", "{v}");
+        assert_eq!(val(v, "on_failure"), "play-to-end", "{v}");
+        assert_eq!(val(v, "cover.enabled"), "true", "{v}");
+        assert_eq!(num(v, "cover.permille"), 300, "{v}");
+    }
+    for key in ["hispeed.x100", "gauge.value"] {
+        assert_eq!(
+            num(&first, key),
+            num(&again, key),
+            "{key}\n{first}\n{again}"
+        );
+    }
+    let records = played(&fx);
+    assert_eq!(records.len(), 3, "{stdout}");
+    for r in &records {
+        assert_eq!(r.chart.identity.resolved_hash, b.identity.resolved_hash);
+        assert_eq!(r.chart.transform.id, "mirror");
+        assert_eq!(r.play_type, PlayType::Full);
+        assert_eq!(r.speed, bms_model::Speed::NORMAL);
+    }
+    let seeds: std::collections::BTreeSet<u64> =
+        records.iter().map(|r| r.chart.random_seed).collect();
+    assert_eq!(seeds.len(), 3, "a retry draws a seed of its own");
+}
+
+/// A selection skin with a song list of seven slots, three on each side of
+/// the cursor's, each row's text in a self-made bitmap font whose `a` and
+/// `b` are solid red cells, over dark slot images, as the
+/// `[skins.selection]` lines of `player.toml`.
+fn title_selection_skin(fx: &Fixture) -> String {
+    let skin = fx.base.join("title-skin");
+    fs::create_dir_all(&skin).unwrap();
+    write_png(&skin.join("s.png"), 64, 16);
+    let file = fs::File::create(skin.join("f.png")).unwrap();
+    let mut e = png::Encoder::new(std::io::BufWriter::new(file), 16, 16);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    let texels: Vec<u8> = (0..16 * 16).flat_map(|_| [255, 0, 0, 255]).collect();
+    e.write_header().unwrap().write_image_data(&texels).unwrap();
+    let glyph = |id: u32| {
+        format!(
+            "char id={id} x=0 y=0 width=16 height=16 xoffset=0 yoffset=0 xadvance=16 page=0 chnl=15\n"
+        )
+    };
+    fs::write(
+        skin.join("f.fnt"),
+        format!(
+            "info face=\"t\" size=16 padding=0,0,0,0\n\
+             common lineHeight=16 base=16 scaleW=16 scaleH=16 pages=1\n\
+             page id=0 file=\"f.png\"\nchars count=2\n{}{}",
+            glyph(97),
+            glyph(98)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        skin.join("s.luaskin"),
+        "local skin = { type = 5, name = \"t\", w = 1920, h = 1080 }
+if not skin_config then return skin end
+skin.source = { { id = \"s\", path = \"s.png\" } }
+skin.font = { { id = \"f\", path = \"f.fnt\" } }
+skin.image = { { id = \"b\", src = \"s\", x = 0, y = 0, w = 8, h = 8 } }
+skin.imageset = { { id = \"set\", images = { \"b\", \"b\", \"b\", \"b\", \"b\", \"b\" } } }
+skin.text = { { id = \"t\", font = \"f\", size = 30, ref = 10 } }
+local function slots()
+  local s = {}
+  for i = 0, 6 do
+    s[#s + 1] = { id = \"set\", dst = { { x = 1000, y = 900 - i * 100, w = 800, h = 80 } } }
+  end
+  return s
+end
+skin.songlist = { id = \"list\", center = 3, liston = slots(), listoff = slots(),
+  text = { { id = \"t\", dst = { { x = 10, y = 10, w = 700, h = 40 } } } } }
+skin.destination = { { id = \"list\", dst = { { x = 0, y = 0, w = 0, h = 0 } } } }
+return skin
+",
+    )
+    .unwrap();
+    format!(
+        "[skins.selection]\nroot = '{}'\nentry = 's.luaskin'\n",
+        skin.display()
+    )
+}
+
+/// The length of the cursor's row's text the capture `png` of
+/// [`title_selection_skin`] shows: the middle slot's text lies in rows 287
+/// to 307 of the 1280×720 capture (the slots 67 rows apart), and each
+/// glyph is a red cell 20 pixels wide, so its widest red run in rows 270
+/// to 320, over 20, is its length; 0 when it draws none.
+fn cursor_title(png: &Path) -> usize {
+    let mut reader = png::Decoder::new(BufReader::new(fs::File::open(png).unwrap()))
+        .read_info()
+        .unwrap();
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut rgba).unwrap();
+    let w = info.width as usize;
+    let red = |x: usize, y: usize| {
+        let p = &rgba[(y * w + x) * 4..][..3];
+        p[0] > 200 && p[1] < 60 && p[2] < 60
+    };
+    let widest = (270..=320)
+        .map(|y| (0..w).filter(|&x| red(x, y)).count())
+        .max()
+        .unwrap_or(0);
+    (widest + 10) / 20
+}
+
+/// M-SEL-RING: the controller walks selection's lists (design.md "Play
+/// Lifecycle", Selection, the ring and the cursor; "Input", menu input;
+/// "Controller Play Loop", selection). Each chart's title is as many `a`s
+/// as its place in the all-chart list (`a`, `b`, then folder `bbbbb`'s
+/// `x` and `y`), and the selection skin draws the cursor's row in the
+/// middle of its seven slots, so each capture reads the row under the
+/// cursor by its text's length (a folder row's text is its name, five
+/// letters). Each capture waits for the frame drawing the select screen's
+/// update after the controller's presses. In the all-chart list the scratch's up step from the first
+/// row wraps to the last and the down step from the last wraps to the
+/// first; at Top (the all-charts row, the folder, `a`, `b`) the white key
+/// 1 enters the folder on its first row, the black key 2 returns to Top
+/// with the cursor on the folder's row again, and the up step from the
+/// all-charts row wraps to the last row.
+#[test]
+fn matrix_selection_ring_and_folder() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_selection_ring_and_folder");
+    write_chart(&fx.library(), "a", "a");
+    write_chart(&fx.library(), "b", "aa");
+    write_chart(&fx.library().join("bbbbb"), "x", "aaa");
+    write_chart(&fx.library().join("bbbbb"), "y", "aaaa");
+    write_pad_device(&fx);
+    write_player(&fx, &title_selection_skin(&fx));
+    let pad = |presses: &str| format!("pad = {{ presses = [{presses}] }}");
+    let up = "[\"scratch+\", 0, 50]";
+    let down = "[\"scratch-\", 0, 50]";
+    let shot = |k: usize| format!("capture = {{ select_at = 0, file = \"s{k}.png\" }}");
+    let steps = [
+        // Every chart listed, then the cursor on the list's first row.
+        "cursor = { path = \"library/b/b.bms\" }".to_owned(),
+        "cursor = { path = \"library/bbbbb/x/x.bms\" }".to_owned(),
+        "cursor = { path = \"library/bbbbb/y/y.bms\" }".to_owned(),
+        "cursor = { path = \"library/a/a.bms\" }".to_owned(),
+        shot(0),
+        // Up from the first row: the last.
+        pad(up),
+        shot(1),
+        // Down from the last: the first.
+        pad(down),
+        shot(2),
+        // Out to Top's all-charts row, then down onto the folder.
+        pad("[\"key2\", 0, 50], [\"scratch-\", 300, 350]"),
+        shot(3),
+        // Into the folder, on its first row, and down.
+        pad("[\"key1\", 0, 50]"),
+        shot(4),
+        pad(down),
+        shot(5),
+        // Back out onto the folder's row, then down onto `a`.
+        pad("[\"key2\", 0, 50]"),
+        shot(6),
+        pad(down),
+        shot(7),
+        // Up past the folder and the all-charts row: Top's last row.
+        pad("[\"scratch+\", 0, 50], [\"scratch+\", 300, 350], [\"scratch+\", 600, 650]"),
+        shot(8),
+        "quit = {}".to_owned(),
+    ];
+    let stdout = run_ok(&fx, &steps.iter().map(String::as_str).collect::<Vec<_>>());
+    eprintln!("M-SEL-RING\n{stdout}");
+    // The row under the cursor at each capture, by its text's length.
+    let want = [1, 4, 1, 5, 3, 4, 5, 1, 2];
+    let out = fx.base.join("out");
+    for (k, w) in want.into_iter().enumerate() {
+        assert_eq!(
+            val(&values(&fx, &format!("s{k}.json")), "state"),
+            "selection",
+            "s{k}"
+        );
+        assert_eq!(cursor_title(&out.join(format!("s{k}.png"))), w, "s{k}");
+    }
+    // Nothing was chosen.
+    assert!(lines(&stdout, "select: chose ").is_empty(), "{stdout}");
+}
