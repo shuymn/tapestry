@@ -115,6 +115,7 @@ struct Loader {
     percent: i32,
     gauge: Option<LoadingGauge>,
     play_level: Option<i32>,
+    remaining: Option<TimeUs>,
     covers: CoverSettings,
     display_offset: TimeUs,
     fix_hispeed: u8,
@@ -135,6 +136,7 @@ impl Loader {
             percent: 0,
             gauge: None,
             play_level: None,
+            remaining: None,
             covers: readouts_for(VIEW).covers,
             display_offset: TimeUs(0),
             fix_hispeed: 0,
@@ -154,6 +156,7 @@ impl Loader {
             difficulty: None,
             bga: None,
             length: None,
+            remaining: self.remaining,
             autoplay: false,
             now: TimeUs(now_us),
             load: LoadState {
@@ -646,6 +649,45 @@ fn play_level_programs_follow_the_frame() {
         assert_eq!(l.digits(), [0; 0], "{reserved:?}");
         assert_eq!(l.start(timer::BUILTIN), None, "{reserved:?}");
     }
+}
+
+/// A full play's remaining time (design.md "Rendering and Skins", play
+/// readouts): from the first frame that gives it, `time.remaining_s`
+/// reads it in whole seconds rounded up, READY's value, and the TIME LEFT
+/// numbers and a condition on it draw; without it they draw nothing.
+#[test]
+fn remaining_time_programs_follow_the_frame() {
+    let mut l = Loader::new(skin(
+        Vec::new(),
+        None,
+        vec![
+            untimed(Source::Number(0), [0, 200, 80, 20], Place::SCREEN),
+            untimed(Source::Number(1), [0, 300, 80, 20], Place::SCREEN),
+            shown_when(MARK, [0, 0, 10, 10], "time.remaining_s > 0"),
+        ],
+        WidgetDefs {
+            numbers: vec![
+                number("time.remaining_s / 60"),
+                number("time.remaining_s % 60"),
+            ],
+            ..WidgetDefs::default()
+        },
+    ));
+    l.build(100);
+    assert_eq!((l.digits(), l.count(MARK)), (vec![], 0));
+    // 18.2 s of chart and the 5 s finish margin: 23.2 s, shown as 0:24.
+    l.remaining = Some(TimeUs(23_200 * MS));
+    l.build(116);
+    assert_eq!(l.field(field::TIME_REMAINING_S), 24);
+    assert_eq!((l.digits(), l.count(MARK)), (vec![0, 2, 4], 1));
+    // Whole seconds read as they are.
+    l.remaining = Some(TimeUs(83_000 * MS));
+    l.build(132);
+    assert_eq!(l.field(field::TIME_REMAINING_S), 83);
+    assert_eq!(l.digits(), [1, 2, 3]);
+    l.remaining = None;
+    l.build(148);
+    assert_eq!((l.digits(), l.count(MARK)), (vec![], 0));
 }
 
 /// The test lines' uv, apart from every sheet frame.

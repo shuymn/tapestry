@@ -226,6 +226,7 @@ fn loading_quads(elements: Vec<ElementDef>, movies: MovieShows) -> Vec<Quad> {
         difficulty: None,
         bga: None,
         length: None,
+        remaining: None,
         autoplay: false,
         now: bms_model::TimeUs(16_000),
         load: LoadState {

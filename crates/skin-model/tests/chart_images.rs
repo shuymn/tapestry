@@ -147,6 +147,7 @@ impl Loader {
             difficulty: None,
             bga: None,
             length: None,
+            remaining: None,
             autoplay: false,
             now: TimeUs(100_000),
             load: LoadState {

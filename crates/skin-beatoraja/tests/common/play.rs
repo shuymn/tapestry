@@ -692,6 +692,8 @@ pub struct Loader {
     pub bga: Option<bool>,
     /// The chosen chart's 1× length the frame gives.
     pub length: Option<TimeUs>,
+    /// A full play's length to its finish point the frame gives.
+    pub remaining: Option<TimeUs>,
     pub percent: i32,
     /// Whether the stored covers are being adjusted: START or SELECT held.
     pub adjusting: bool,
@@ -729,6 +731,7 @@ impl Loader {
             difficulty: None,
             bga: None,
             length: None,
+            remaining: None,
             percent: 0,
             adjusting: false,
             autoplay: false,
@@ -751,6 +754,7 @@ impl Loader {
             difficulty: self.difficulty,
             bga: self.bga,
             length: self.length,
+            remaining: self.remaining,
             autoplay: self.autoplay,
             now: TimeUs(ms * MS),
             load: LoadState {

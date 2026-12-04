@@ -2366,6 +2366,7 @@ fn build_does_not_allocate() {
             difficulty: None,
             bga: None,
             length: None,
+            remaining: None,
             autoplay: false,
             now: TimeUs(ms * MS),
             load: LoadState {
@@ -2415,6 +2416,7 @@ fn loading_frame<'a>(
         difficulty: (no % 7 != 6).then_some(u8::try_from(no % 6).unwrap()),
         bga: (no % 4 != 3).then_some(no % 8 < 4),
         length: None,
+        remaining: None,
         autoplay: no.is_multiple_of(2),
         now: TimeUs(since.0 + i64::try_from(no).unwrap() * 16 * MS),
         load: LoadState {
@@ -4465,9 +4467,11 @@ fn main_bpm_does_not_allocate(descs: &[GaugeDesc]) {
 /// chart's 1× length (`chart.length_ms`, read by a `when` timer's
 /// program), over a play's frames from READY past its finish point, a
 /// rearm, a practice round at k = 10 and loading frames with and without a
-/// chosen length: nothing allocates; each bar draws, and the length reads
-/// 125 400 in every frame of each attempt, each kept in its own store
-/// reserved before counting; with a positive control.
+/// chosen length and a full play's remaining time: nothing allocates; each
+/// bar draws, the length reads 125 400 in every frame of each attempt, and
+/// `time.remaining_s` 131 in each loading frame that gives 130.4 s, each
+/// kept in its own store reserved before counting; with a positive
+/// control.
 fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
     let mut chart = ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -4598,6 +4602,7 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
         difficulty: None,
         bga: None,
         length: (no % 3 != 2).then_some(TimeUs(125_400 * MS)),
+        remaining: (no % 3 != 2).then_some(TimeUs(130_400 * MS)),
         autoplay: false,
         now: TimeUs(no * 16 * MS),
         load: LoadState {
@@ -4624,6 +4629,7 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
     // before counting starts.
     let frames = 2 * span.clone().count();
     let mut read = [Vec::with_capacity(frames), Vec::with_capacity(frames)];
+    let mut loading_read = Vec::with_capacity(300);
     let (mut drawn, mut loading_drawn) = (0, 0);
     let mut results = Ok(());
     TRACK.with(|t| t.set(true));
@@ -4644,6 +4650,7 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
         batch.clear();
         results =
             results.and(skin.build_loading(&mut loading, &loading_frame(no), &uvs, &mut batch));
+        loading_read.push(loading.state().fields[usize::from(field::TIME_REMAINING_S)]);
         loading_drawn += batch.quads().len();
     }
     TRACK.with(|t| t.set(false));
@@ -4657,6 +4664,8 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
         assert_eq!(read.len(), frames, "{name}: a frame read nothing");
         assert!(read.iter().all(|&r| r == 125_400), "{name}: {read:?}");
     }
+    let given: Vec<i32> = loading_read.iter().step_by(3).copied().collect();
+    assert_eq!(given, [131; 100], "{loading_read:?}");
     assert!(drawn > 0 && loading_drawn > 0, "{drawn} {loading_drawn}");
     // The positive control: an allocation on this thread is counted.
     TRACK.with(|t| t.set(true));

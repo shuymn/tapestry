@@ -348,6 +348,7 @@ pub fn record(
                             difficulty: None,
                             bga: None,
                             length: None,
+                            remaining: None,
                             autoplay: false,
                             turntable: 0,
                             lane_option: 0,
