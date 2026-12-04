@@ -9914,6 +9914,16 @@ impl Renderer {
             .is_some_and(|u| matches!(u.done, Some(Ok(_))))
     }
 
+    /// Whether the select screen's next entry's text will not be
+    /// published: none in hand, or it ended unpublished (its installation
+    /// replaced, the target changed, an upload failed).
+    #[must_use]
+    pub fn selection_text_lost(&self) -> bool {
+        self.selection_text_up
+            .as_ref()
+            .is_none_or(|u| matches!(u.done, Some(Err(_))))
+    }
+
     /// The select screen's next entry's text taken by
     /// [`begin_selection_text`](Self::begin_selection_text), once it ended
     /// published, attached to `sel` in place of the lines the selection

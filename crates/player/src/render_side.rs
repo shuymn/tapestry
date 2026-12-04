@@ -1212,6 +1212,12 @@ pub trait Screen: Send {
     fn selection_prefetch_ready(&self) -> bool {
         false
     }
+    /// Whether the prepared entry's text will not be published: none in
+    /// hand, or it ended unpublished (its installation replaced, the
+    /// target changed, an upload failed).
+    fn selection_prefetch_lost(&self) -> bool {
+        false
+    }
     /// The prepared entry's text attached to `logic`, the state it was
     /// prepared on, for `update`, the entry's first: its next frame draws
     /// them without building the rows or the text again. Whether it was;
@@ -2461,9 +2467,10 @@ struct Shared {
     packing: Mutex<Option<(skin_model::AtlasLimits, [u32; 2])>>,
     /// The select screen's newest update and its current lifetime.
     selection: Mutex<SelectionSlot>,
-    /// The select screen's next entry to prepare, with its number, until
-    /// the render thread takes it ([`RenderLink::prefetch_selection`]).
-    selection_prefetch: Mutex<Option<(u64, SelectionUpdate)>>,
+    /// The select screen's next entry to prepare, with its number and the
+    /// answer Startup waits on, until the render thread takes it
+    /// ([`RenderLink::prefetch_selection`]).
+    selection_prefetch: Mutex<Option<PrefetchRequest>>,
     /// The number of the prepared entry whose text was last published
     /// (tests).
     #[cfg(test)]
@@ -3892,12 +3899,43 @@ impl RenderLink {
     /// READY's cutoff or in play, and drops it when another screen than
     /// selection comes next.
     pub fn prefetch_selection(&self, id: u64, update: SelectionUpdate) {
-        *self
-            .shared
-            .selection_prefetch
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some((id, update));
-        self.send(RenderMsg::SelectionPrefetch);
+        self.prefetch_with(id, update, None);
+    }
+
+    /// [`prefetch_selection`](Self::prefetch_selection), answered: the
+    /// answer comes once the prepared entry's text is published, and goes
+    /// unanswered (the sender dropped) when the entry is not prepared or
+    /// goes before its text is published (design.md "State Model",
+    /// Startup).
+    pub fn prefetch_selection_answered(&self, id: u64, update: SelectionUpdate) -> PendingPrefetch {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.prefetch_with(id, update, Some(tx));
+        PendingPrefetch {
+            rx,
+            bound: self.answer_timeout,
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Puts the entry in its slot and tells the render thread; a render
+    /// thread that ended takes nothing, so the entry, and the answer it
+    /// carries, goes from the slot at once.
+    fn prefetch_with(
+        &self,
+        id: u64,
+        update: SelectionUpdate,
+        answer: Option<mpsc::SyncSender<()>>,
+    ) {
+        let slot = || {
+            self.shared
+                .selection_prefetch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        *slot() = Some((id, update, answer));
+        if self.tx.send(RenderMsg::SelectionPrefetch).is_err() {
+            slot().take();
+        }
     }
 
     /// The number of the prepared entry whose text was last published
@@ -6581,6 +6619,46 @@ impl Drop for PendingSelect {
     }
 }
 
+/// The select screen's next entry to prepare, numbered, with the answer
+/// a wait for its text takes ([`RenderLink::prefetch_selection_answered`]).
+type PrefetchRequest = (u64, SelectionUpdate, Option<mpsc::SyncSender<()>>);
+
+/// Startup's wait for selection's first entry's preparation
+/// ([`RenderLink::prefetch_selection_answered`]).
+#[derive(Debug)]
+pub struct PendingPrefetch {
+    rx: Receiver<()>,
+    bound: Duration,
+    shared: Arc<Shared>,
+}
+
+impl PendingPrefetch {
+    /// Waits, in slices of [`CANCEL_POLL`], until the prepared entry's
+    /// text is published (true), or (false) the entry goes unprepared or
+    /// its text will not be published, the render thread fails or ends,
+    /// `stop` (a close) is seen, or the render thread's answer bound
+    /// passes: the entry then builds its frame as before. A failed render
+    /// thread answers nothing: its screen, and the entry with it, is
+    /// dropped, and a panic leaves the entry's slot unread.
+    pub fn wait(self, mut stop: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + self.bound;
+        loop {
+            match self.rx.recv_timeout(CANCEL_POLL) {
+                Ok(()) => return true,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if stop()
+                        || self.shared.failed.load(Ordering::Acquire)
+                        || Instant::now() >= deadline
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// How a result pages upload ended (design.md "Memory Budget", the
 /// result pages upload).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8224,6 +8302,9 @@ struct Prefetched {
     logic: SelectionLogic,
     /// Its text was published.
     ready: bool,
+    /// Answered at its text's publication; dropped with it otherwise
+    /// ([`RenderLink::prefetch_selection_answered`]).
+    answer: Option<mpsc::SyncSender<()>>,
 }
 
 /// The selection's chart-image pool on the render thread (design.md
@@ -9474,7 +9555,7 @@ impl Run {
             .take();
         // A notice whose update an earlier one took is inert: that
         // update's preparation stays.
-        let Some((id, update)) = taken else {
+        let Some((id, update, answer)) = taken else {
             return;
         };
         #[cfg(test)]
@@ -9502,6 +9583,7 @@ impl Run {
                 id,
                 logic,
                 ready: false,
+                answer,
             });
         } else {
             #[cfg(feature = "dev-tools")]
@@ -9532,12 +9614,24 @@ impl Run {
         }
     }
 
-    /// Notes the prepared entry's text published, once (tests and
-    /// development builds).
+    /// Notes the prepared entry's text published, once, and answers a
+    /// wait for it; a text that will not be published lets the wait's
+    /// answer go at once, so the wait ends without it.
     fn note_prefetch(&mut self) {
         let Some(p) = self.prefetch.as_mut().filter(|p| !p.ready) else {
             return;
         };
+        if p.answer.is_some()
+            && self
+                .screen
+                .as_ref()
+                .is_some_and(|s| s.selection_prefetch_lost())
+        {
+            p.answer = None;
+            #[cfg(feature = "dev-tools")]
+            println!("dev: selection: entry {} lost unpublished", p.id);
+            return;
+        }
         if self
             .screen
             .as_ref()
@@ -9546,6 +9640,9 @@ impl Run {
             p.ready = true;
             #[cfg(test)]
             self.shared.prefetch_ready.store(p.id, Ordering::SeqCst);
+            if let Some(answer) = p.answer.take() {
+                let _ = answer.try_send(());
+            }
             #[cfg(feature = "dev-tools")]
             println!("dev: selection: entry {} prepared", p.id);
         }

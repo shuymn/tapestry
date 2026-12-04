@@ -3,6 +3,7 @@
 //! thread and through the player's flow (dev-tools: the screen reports
 //! what its selection frames built).
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use game::Preparation;
@@ -189,6 +190,139 @@ fn a_zero_dwell_return_from_the_result_draws_the_prepared_entry() {
     }
 }
 
+/// Selection's first entry from Startup through the player's hooks, in
+/// the order the run makes them (issue #776): Startup's end prepares the
+/// entry on the run's shelf and waits for its text, then the entry and its
+/// shelf come at once: the entry's
+/// frames draw the chart's row, its best among the rows, without building
+/// its rows or text, the entry's update after the shelf's included. A
+/// scan pass that lists another chart between the preparation and the
+/// entry changes its generation: the entry builds its rows, the new chart
+/// among them, as it does with no preparation at Startup.
+#[test]
+fn selection_entered_from_startup_draws_its_startup_preparation() {
+    for case in ["prepared", "stale", "none"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut sel, roots) = crate::selection::tests::tree(dir.path(), &[&["a.bms"]]);
+        sel.feed.window = Some((3, 7));
+        let presets = dir.path().join("presets");
+        std::fs::create_dir_all(&presets).unwrap();
+        let (_skin, link, entries) = skinned_link();
+        let settings = game::Settings {
+            device: game::DeviceSettings::default(),
+            player: game::PlayerSettings::default(),
+        };
+        let clock = input::QpcClock::start();
+        let ((), _) = crate::tests::on_rig_hooked(settings, link, clock, |rig, _, _| {
+            use game::AppRig as _;
+            let shelf = game::Shelf::open(presets.clone(), rig.files.preset()).unwrap();
+            // A best of the chart on the shelf's preset, which the rows
+            // show once the preset is the screen's: the list of all charts
+            // shows its row.
+            sel.screen.show_all();
+            crate::selection::tests::settle(&mut sel);
+            let chart = sel.screen.selected().unwrap().sha256;
+            let best = crate::selection::tests::counted(shelf.chosen(), chart);
+            sel.shelf.best_writer().unwrap().ingest(&best).unwrap();
+            rig.adjust = None;
+            rig.selection = Some(sel);
+            if case != "none" {
+                // Startup waits for the preparation's text.
+                rig.startup_ended(Ok(&shelf));
+                assert_eq!(rig.render.prefetch_ready(), 1, "{case}");
+            }
+            if case == "stale" {
+                std::fs::write(roots[0].join("c.bms"), "#TITLE c\n#BPM 120\n#00138:01\n").unwrap();
+                crate::selection::tests::settle(rig.selection.as_mut().unwrap());
+            }
+            rig.entered_selection();
+            rig.presets_changed(Ok(&shelf));
+            let lifetime = rig.selection.as_ref().unwrap().feed.lifetime;
+            let first = entries.first(lifetime);
+            assert!(first.lines.iter().any(|l| l == "a"), "{case}: {first:?}");
+            if case == "prepared" {
+                assert_eq!((first.views, first.rasterized), (0, 0), "{first:?}");
+                // The entry's update after the shelf's still names the
+                // preparation: its rows, the best among them, are the
+                // prepared ones.
+                let sel = rig.selection.as_ref().unwrap();
+                assert_eq!(sel.prefetch_held(), Some(1));
+            } else {
+                assert_eq!(first.views, 1, "{case}: {first:?}");
+                assert!(first.rasterized > 0, "{case}: {first:?}");
+            }
+            if case == "stale" {
+                assert!(first.lines.iter().any(|l| l == "c"), "{first:?}");
+            }
+        });
+    }
+}
+
+/// Startup's wait for its entry's preparation ends with the preparation's
+/// fate, never by waiting out its bound: answered once the text is
+/// published; unanswered at once when the render thread has no selection
+/// installation to prepare it on, when the preparation began and its text
+/// then ended unpublished (the target changed while a step's completion
+/// was held), and when the render thread has ended before the request.
+#[test]
+fn the_startup_wait_ends_with_the_preparation() {
+    use std::time::Instant;
+    let (_dir, link, _) = skinned_link();
+    // Begun, then refused: each step's completion held a while, and the
+    // window resized once the render thread took the entry, before any of
+    // its lines was in the text layer.
+    link.delay_steps(2_000_000);
+    let begun = Instant::now();
+    let pending = link.prefetch_selection_answered(1, entry(1, None));
+    assert!(wait_until(|| link
+        .shared
+        .prefetch_taken
+        .load(Ordering::SeqCst)
+        == 1));
+    let extent = Arc::new(crate::render_side::Extent::default());
+    extent.publish(1_280, 720);
+    link.follow(&extent);
+    assert!(!pending.wait(|| false));
+    assert!(
+        begun.elapsed() < link.answer_bound(),
+        "{:?}",
+        begun.elapsed()
+    );
+    assert_eq!(link.prefetch_ready(), 0, "published");
+    // Published: answered.
+    link.delay_steps(0);
+    let begun = Instant::now();
+    assert!(
+        link.prefetch_selection_answered(2, entry(2, None))
+            .wait(|| false)
+    );
+    assert_eq!(link.prefetch_ready(), 2);
+    assert!(begun.elapsed() < link.answer_bound());
+    link.exit();
+    let (bare, _, _) = lossy_spawn(
+        None,
+        &Arc::default(),
+        Box::new(crate::render_side::NoFrames),
+    );
+    let begun = Instant::now();
+    assert!(
+        !bare
+            .prefetch_selection_answered(1, entry(1, None))
+            .wait(|| false)
+    );
+    assert!(begun.elapsed() < bare.answer_bound());
+    // The render thread ends, the link kept.
+    bare.send(RenderMsg::Exit);
+    assert!(wait_until(|| bare.tx.send(RenderMsg::Resize).is_err()));
+    let begun = Instant::now();
+    assert!(
+        !bare
+            .prefetch_selection_answered(2, entry(2, None))
+            .wait(|| false)
+    );
+    assert!(begun.elapsed() < bare.answer_bound());
+}
+
 /// Two notices taken in one drain, as two result views shown while the
 /// render thread is busy leave them: the first takes the newest update,
 /// and the second, finding the slot empty, changes nothing, so the entry
@@ -196,7 +330,7 @@ fn a_zero_dwell_return_from_the_result_draws_the_prepared_entry() {
 #[test]
 fn a_notice_finding_no_update_keeps_the_preparation() {
     let (_dir, link, entries) = skinned_link();
-    *link.shared.selection_prefetch.lock().unwrap() = Some((7, entry(1, None)));
+    *link.shared.selection_prefetch.lock().unwrap() = Some((7, entry(1, None), None));
     link.send(RenderMsg::SelectionPrefetch);
     link.send(RenderMsg::SelectionPrefetch);
     assert!(link.fence(std::time::Duration::from_secs(60)));
@@ -299,7 +433,7 @@ fn a_deferred_entry_goes_with_the_next_screen_or_the_screen() {
             measure: super::super::play_measure(origin),
         });
         // The notice on a play frame: its update stays in its slot.
-        *link.shared.selection_prefetch.lock().unwrap() = Some((7, entry(1, None)));
+        *link.shared.selection_prefetch.lock().unwrap() = Some((7, entry(1, None), None));
         link.send(RenderMsg::SelectionPrefetch);
         assert!(link.fence(Duration::from_secs(60)), "{case}");
         let waiting = || link.shared.selection_prefetch.lock().unwrap().is_some();

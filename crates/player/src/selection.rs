@@ -1377,6 +1377,12 @@ impl Selection {
         Some((id, update))
     }
 
+    /// The prepared entry the entry's updates still name, if any (tests).
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub(crate) fn prefetch_held(&self) -> Option<u64> {
+        self.prefetch.sent.as_ref().map(|(id, ..)| *id)
+    }
+
     /// Marks `update` as the prepared entry's when it is of the entry it
     /// was prepared for and of the generation it was prepared from: the
     /// same rows (the place, the cursor, the list and its bests) and
@@ -3571,23 +3577,64 @@ impl PlayerRig<'_> {
     pub(crate) fn result_shown(&mut self) {
         if let Some(sel) = &mut self.selection {
             sel.shelf.release();
-            match sel.prefetch_entry(self.clock.now()) {
-                Some((id, update)) => {
-                    #[cfg(feature = "dev-tools")]
-                    println!(
-                        "dev: selection: entry {id} prepared for lifetime {}",
-                        update.lifetime
-                    );
-                    self.render.prefetch_selection(id, update);
-                }
-                #[cfg(feature = "dev-tools")]
-                None => println!("dev: selection: no entry prepared: no selection skin's list"),
-                #[cfg(not(feature = "dev-tools"))]
-                None => {}
-            }
+        }
+        if let Some((id, update)) = self.prepare_entry() {
+            self.render.prefetch_selection(id, update);
         }
         #[cfg(feature = "dev-tools")]
         self.poll_result_script();
+    }
+
+    /// Startup's last step on the selection path, its skins installed and
+    /// the run's `shelf` opened (design.md "State Model", Startup; "Load
+    /// Pipeline", Selection's own frame): the select screen takes the
+    /// shelf and the play options as its first entry shows them, that
+    /// entry is prepared, and Startup waits for its text's publication,
+    /// so the entry's first frame draws the preparation while its
+    /// generation holds. The wait ends without it when the entry goes
+    /// unprepared, on a close, or past the render thread's answer bound;
+    /// the entry then builds its frame. The entry itself shows the shelf
+    /// again ([`presets_changed`](game::AppRig::presets_changed)), the
+    /// same.
+    pub(crate) fn startup_ended(&mut self, shelf: Result<&game::Shelf, &game::ShelfError>) {
+        let (name, error) = shelf_shown(shelf);
+        if let Some(sel) = &mut self.selection {
+            sel.presets(name, error.map(|(shown, _)| shown), shelf.is_ok());
+            sel.save_error(self.files.player_error(), false);
+            sel.screen
+                .set_bests_preset(shelf.ok().map(|s| s.chosen().clone()));
+        }
+        self.feed_settings();
+        let Some((id, update)) = self.prepare_entry() else {
+            return;
+        };
+        let pending = self.render.prefetch_selection_answered(id, update);
+        let controls = &self.controls;
+        let ready = pending.wait(|| controls.quitting());
+        #[cfg(feature = "dev-tools")]
+        println!(
+            "dev: selection: startup's entry {id} {}",
+            if ready { "ready" } else { "not ready" }
+        );
+        #[cfg(not(feature = "dev-tools"))]
+        let _ = ready;
+    }
+
+    /// The select screen's next entry, prepared to give to the render
+    /// thread (design.md "Load Pipeline", Selection's own frame): none
+    /// without a selection skin's list.
+    fn prepare_entry(&mut self) -> Option<(u64, crate::selection_skin::SelectionUpdate)> {
+        let sel = self.selection.as_mut()?;
+        let prepared = sel.prefetch_entry(self.clock.now());
+        #[cfg(feature = "dev-tools")]
+        match &prepared {
+            Some((id, update)) => println!(
+                "dev: selection: entry {id} prepared for lifetime {}",
+                update.lifetime
+            ),
+            None => println!("dev: selection: no entry prepared: no selection skin's list"),
+        }
+        prepared
     }
 
     /// Runs the scripted steps due on the result shown (dev-tools): after
@@ -8700,7 +8747,7 @@ pub(crate) mod tests {
 
     /// A play of `chart` on `preset` counted with an EX score of 2 and a
     /// clear.
-    fn counted(preset: &rules::RulePreset, chart: [u8; 32]) -> library::Contribution {
+    pub(crate) fn counted(preset: &rules::RulePreset, chart: [u8; 32]) -> library::Contribution {
         library::Contribution {
             key: library::Key {
                 preset_sha256: replay::preset_hash(preset),

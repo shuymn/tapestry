@@ -2379,8 +2379,9 @@ fn write_list_skin(dir: &Path) {
 
 /// A chart chosen before any selection frame, its result shown by autoplay
 /// and back at once (no dwell on the result), with a selection skin and a
-/// result skin installed (issue #760): the result's show prepares the
-/// selection's next entry, and the entry draws it as prepared, whichever
+/// result skin installed (issue #760): Startup prepared selection's first
+/// entry, which draws it as prepared (issue #776), then the result's show
+/// prepares the selection's next entry, and the entry draws it as prepared, whichever
 /// of its updates the render thread takes first. With a play skin whose
 /// play ends in a fade-out, the result shows while the fade still draws
 /// (ResultPreparing's fade phase): the preparation begins once the fade
@@ -2465,13 +2466,19 @@ fn a_return_from_an_autoplay_result_draws_the_prepared_entry() {
             let installed = format!("skin: {kind}: installed");
             assert!(skins.contains(&installed.as_str()), "{fade}: {stdout}");
         }
+        // Startup's entry, then the result's.
         assert_eq!(
-            lines(&stdout, "dev: selection: entry 1 prepared for lifetime 2").len(),
+            lines(&stdout, "dev: selection: entry 1 drawn as prepared (1)").len(),
+            1,
+            "{fade}: {stdout}"
+        );
+        assert_eq!(
+            lines(&stdout, "dev: selection: entry 2 prepared for lifetime 2").len(),
             1,
             "{fade}: {stdout}"
         );
         assert!(
-            lines(&stdout, "dev: selection: entry 1 not begun").is_empty(),
+            lines(&stdout, "dev: selection: entry 2 not begun").is_empty(),
             "{fade}: {stdout}"
         );
         // With the fade, its notice came on a play frame and waited for
@@ -2483,15 +2490,15 @@ fn a_return_from_an_autoplay_result_draws_the_prepared_entry() {
         );
         assert_eq!(deferred.is_some(), fade, "{stdout}");
         if let Some(at) = deferred {
-            let begun = find_from(&stdout, 0, "dev: selection: entry 1 begun");
+            let begun = find_from(&stdout, 0, "dev: selection: entry 2 begun");
             assert_eq!(
                 begun,
-                find_from(&stdout, at, "dev: selection: entry 1 begun"),
+                find_from(&stdout, at, "dev: selection: entry 2 begun"),
                 "{stdout}"
             );
         }
         assert_eq!(
-            lines(&stdout, "dev: selection: entry 2 drawn as prepared (1)").len(),
+            lines(&stdout, "dev: selection: entry 2 drawn as prepared (2)").len(),
             1,
             "{fade}: {stdout}"
         );
