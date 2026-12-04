@@ -1651,7 +1651,12 @@ impl Screen for MenuScreen {
     }
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn text_settled(&self, lifetime: u64, on: Option<PreparedToken>) -> bool {
+    fn text_settled(
+        &self,
+        lifetime: u64,
+        revision: Option<u64>,
+        on: Option<PreparedToken>,
+    ) -> bool {
         let on = on.map_or(LoadingOn::Installed, LoadingOn::Staged);
         // Nothing to wait for where the installation keeps no text, as
         // `chosen_text` asks nothing there.
@@ -1659,11 +1664,12 @@ impl Screen for MenuScreen {
             return true;
         };
         let target = self.renderer.target();
-        self.chosen
-            .current
-            .as_ref()
-            .is_some_and(|c| c.key == key && c.target == target && c.lifetime == lifetime)
-            && self.chosen.settled()
+        self.chosen.current.as_ref().is_some_and(|c| {
+            c.key == key
+                && c.target == target
+                && c.lifetime == lifetime
+                && Some(c.revision) == revision
+        }) && self.chosen.settled()
     }
 
     fn begin_chart_images(
@@ -3034,15 +3040,18 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
-    /// #650: the loading text settled for one lifetime on the installed
-    /// skin stands for that frame's request only: a frame of another
-    /// lifetime, or of a staging, finds it unsettled until its own text is
-    /// asked and installed, so the skin never draws that frame with empty
-    /// slots (design.md "Rendering and Skins", chosen-chart text).
+    /// #650: the loading text settled for one lifetime's revision on the
+    /// installed skin stands for that frame's request only: a frame of
+    /// another lifetime, of a newer revision of the same lifetime (an
+    /// update taken after the pass asked), or of a staging, finds it
+    /// unsettled until its own text is asked and installed, so the skin
+    /// never draws that frame with empty or older slots (design.md
+    /// "Rendering and Skins", chosen-chart text).
     // Revert: `text_settled` answers whether the request last asked is
-    // settled, whatever it was for -> lifetime 2 reads settled.
+    // settled, whatever it was for -> lifetime 2 reads settled; without
+    // its revision check -> revision 2 of lifetime 1 reads settled.
     #[test]
-    fn settled_text_stands_only_for_its_own_lifetime_and_installation() {
+    fn settled_text_stands_only_for_its_own_lifetime_revision_and_installation() {
         use crate::render_side::Screen as _;
 
         #[cfg(feature = "dev-tools")]
@@ -3076,7 +3085,7 @@ mod tests {
         })
         .unwrap();
         // No request asked yet: nothing stands for lifetime 1.
-        assert!(!s.text_settled(1, None));
+        assert!(!s.text_settled(1, Some(1), None));
         let chart = Arc::new(crate::loading_text::ChosenChart {
             title: Some("T".to_owned()),
             artist: Some("x".to_owned()),
@@ -3084,12 +3093,23 @@ mod tests {
         });
         s.loading_text(1, 1, &chart, None);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !s.text_settled(1, None) {
+        while !s.text_settled(1, Some(1), None) {
             assert!(std::time::Instant::now() < end, "never settled");
             let _ = s.upload_boundary(&mut || false, render::UPLOAD_TIME_SLICE);
             s.wait_step(std::time::Duration::from_millis(10)).unwrap();
         }
-        assert!(!s.text_settled(2, None), "lifetime 1's text stood for 2");
+        assert!(
+            !s.text_settled(2, Some(1), None),
+            "lifetime 1's text stood for 2"
+        );
+        assert!(
+            !s.text_settled(1, Some(2), None),
+            "revision 1's text stood for revision 2"
+        );
+        assert!(
+            !s.text_settled(1, None, None),
+            "a request stood for a frame with no state"
+        );
         let staged = render::PreparedToken {
             request: 9,
             device: s.renderer.device_generation(),
@@ -3097,7 +3117,16 @@ mod tests {
         };
         // A token the renderer does not hold names no installation: no
         // text to wait for.
-        assert!(s.text_settled(1, Some(staged)));
+        assert!(s.text_settled(1, Some(1), Some(staged)));
+        // Revision 2's own request settles it, and revision 1 no longer
+        // stands.
+        s.loading_text(1, 2, &chart, None);
+        while !s.text_settled(1, Some(2), None) {
+            assert!(std::time::Instant::now() < end, "revision 2 never settled");
+            let _ = s.upload_boundary(&mut || false, render::UPLOAD_TIME_SLICE);
+            s.wait_step(std::time::Duration::from_millis(10)).unwrap();
+        }
+        assert!(!s.text_settled(1, Some(1), None));
     }
 
     /// The ticket deadlines the render loop sets are read on the clock it

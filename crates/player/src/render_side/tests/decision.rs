@@ -456,8 +456,13 @@ impl Screen for Recorder {
         }
         self.menu.loading_text(lifetime, revision, chart, on);
     }
-    fn text_settled(&self, lifetime: u64, on: Option<render::PreparedToken>) -> bool {
-        self.menu.text_settled(lifetime, on)
+    fn text_settled(
+        &self,
+        lifetime: u64,
+        revision: Option<u64>,
+        on: Option<render::PreparedToken>,
+    ) -> bool {
+        self.menu.text_settled(lifetime, revision, on)
     }
     fn install(
         &mut self,

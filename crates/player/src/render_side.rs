@@ -1286,14 +1286,20 @@ pub trait Screen: Send {
     ) {
         let _ = (lifetime, revision, chart, on);
     }
-    /// Whether loading lifetime `lifetime`'s text on the staging `on` names
+    /// Whether loading lifetime `lifetime`'s text of revision `revision`
+    /// (None before the lifetime's first state) on the staging `on` names
     /// (the installed skin for `None`) is settled: the request last asked
-    /// ([`loading_text`](Self::loading_text)) is that lifetime's on that
-    /// installation at the target applied, and its text is installed in
-    /// every slot, or refused. An installation that keeps no loading text
-    /// is settled. Allocates nothing. True by default.
-    fn text_settled(&self, lifetime: u64, on: Option<PreparedToken>) -> bool {
-        let _ = (lifetime, on);
+    /// ([`loading_text`](Self::loading_text)) is that lifetime's and
+    /// revision's on that installation at the target applied, and its text
+    /// is installed in every slot, or refused. An installation that keeps
+    /// no loading text is settled. Allocates nothing. True by default.
+    fn text_settled(
+        &self,
+        lifetime: u64,
+        revision: Option<u64>,
+        on: Option<PreparedToken>,
+    ) -> bool {
+        let _ = (lifetime, revision, on);
         true
     }
     /// The play staging the screen holds, if any: what a staged loading
@@ -8565,21 +8571,28 @@ impl FirstFrame {
 }
 
 /// Whether the play skin's loading text keeps it from drawing lifetime
-/// `lifetime`'s loading frame as `presented`: before the lifetime's first
-/// skinned frame (`skinned`), while the text of that frame's own request
-/// (the lifetime, on the installation the frame draws) is not settled on
-/// `screen` (design.md "Rendering and Skins"). A request asked for another
-/// lifetime or installation, or none asked yet, never stands for it: a
+/// `lifetime`'s loading frame of revision `revision` as `presented`:
+/// before the lifetime's first skinned frame (`skinned`), while the text
+/// of that frame's own request (the lifetime and revision, on the
+/// installation the frame draws) is not settled on `screen` (design.md
+/// "Rendering and Skins"). A request asked for another lifetime, revision
+/// or installation, or none asked yet, never stands for it: a
 /// pass that reveals a held lifetime after asking its text under the
 /// decision screen (or asking none) draws the pending presentation, and the
 /// next pass asks. The pending presentation itself waits for no text.
-fn text_unsettled(skinned: bool, screen: &dyn Screen, lifetime: u64, presented: Presented) -> bool {
+fn text_unsettled(
+    skinned: bool,
+    screen: &dyn Screen,
+    lifetime: u64,
+    revision: Option<u64>,
+    presented: Presented,
+) -> bool {
     let on = match presented {
         Presented::Staged { token, .. } => Some(token),
         Presented::Ordinary | Presented::Committed => None,
         Presented::Placeholder => return false,
     };
-    !skinned && !screen.text_settled(lifetime, on)
+    !skinned && !screen.text_settled(lifetime, revision, on)
 }
 
 /// `pace` as a duration; 0 for a negative one.
@@ -10731,7 +10744,13 @@ impl Run {
                     (screen.staged_drawable(), screen.device()),
                     lifetime,
                 );
-                let unsettled = text_unsettled(first.skinned, &**screen, lifetime, presented);
+                let unsettled = text_unsettled(
+                    first.skinned,
+                    &**screen,
+                    lifetime,
+                    update.as_deref().map(|u| u.revision),
+                    presented,
+                );
                 let pending = !first.ended && (presented == Presented::Placeholder || unsettled);
                 // After a skinned decision the play skin's staging missed
                 // the reveal: the pending presentation draws at once.
@@ -11388,9 +11407,15 @@ impl Run {
                         .first_frame
                         .is_some_and(|f| loading_frame == Some(f.lifetime) && f.skinned);
                     let pending = presented == Some(Presented::Placeholder)
-                        || loading_frame
-                            .zip(presented)
-                            .is_some_and(|(l, p)| text_unsettled(skinned, &**screen, l, p));
+                        || loading_frame.zip(presented).is_some_and(|(l, p)| {
+                            text_unsettled(
+                                skinned,
+                                &**screen,
+                                l,
+                                update.as_deref().map(|u| u.revision),
+                                p,
+                            )
+                        });
                     // What the frame drew: the pending presentation while the
                     // skin's text keeps it from drawing (dev-tools).
                     #[cfg(feature = "dev-tools")]
@@ -13245,7 +13270,13 @@ impl Run {
             *lifetime,
         );
         let pending = presented == Presented::Placeholder
-            || text_unsettled(skinned, &**screen, *lifetime, presented);
+            || text_unsettled(
+                skinned,
+                &**screen,
+                *lifetime,
+                update.as_deref().map(|u| u.revision),
+                presented,
+            );
         #[cfg(test)]
         let now = hold_now(&self.shared, now, shown_at);
         (pending
@@ -24749,7 +24780,12 @@ pub(crate) mod tests {
                 texts.push((lifetime, on.map(|t| t.request)));
             }
         }
-        fn text_settled(&self, _lifetime: u64, _on: Option<render::PreparedToken>) -> bool {
+        fn text_settled(
+            &self,
+            _lifetime: u64,
+            _revision: Option<u64>,
+            _on: Option<render::PreparedToken>,
+        ) -> bool {
             !self.shared.text_unsettled.load(Ordering::Acquire)
         }
         fn filled(&self) -> u32 {
@@ -28598,8 +28634,13 @@ pub(crate) mod tests {
         ) {
             self.menu.loading_text(lifetime, revision, chart, on);
         }
-        fn text_settled(&self, lifetime: u64, on: Option<render::PreparedToken>) -> bool {
-            self.menu.text_settled(lifetime, on)
+        fn text_settled(
+            &self,
+            lifetime: u64,
+            revision: Option<u64>,
+            on: Option<render::PreparedToken>,
+        ) -> bool {
+            self.menu.text_settled(lifetime, revision, on)
         }
         fn drop_loading_text(&mut self) {
             self.menu.drop_loading_text();
@@ -29083,8 +29124,13 @@ pub(crate) mod tests {
         ) {
             self.menu.loading_text(lifetime, revision, chart, on);
         }
-        fn text_settled(&self, lifetime: u64, on: Option<render::PreparedToken>) -> bool {
-            self.menu.text_settled(lifetime, on)
+        fn text_settled(
+            &self,
+            lifetime: u64,
+            revision: Option<u64>,
+            on: Option<render::PreparedToken>,
+        ) -> bool {
+            self.menu.text_settled(lifetime, revision, on)
         }
         fn drop_loading_text(&mut self) {
             self.menu.drop_loading_text();
