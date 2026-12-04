@@ -805,7 +805,7 @@ impl Lanes {
         }
         // The frame's one sample of the playhead, taken when the play was
         // filled for this build at the same display time.
-        let scale = Scale::from_gain(play.display_position(), gain, g.len, g.line_y);
+        let scale = Scale::from_gain(play.lane_position(), gain, g.len, g.line_y);
         let ringing_out = d.complete && notes.section.is_some();
         if let Some(scratch) = scratch {
             self.bars(&mut pen, notes, &scale, scratch);

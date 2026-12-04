@@ -883,10 +883,17 @@ impl Play {
         self.bga_show = self.bga.show(frame.now, self.reducer.miss);
         self.read_offsets(frame.offsets);
         self.take_holds(frame.notes, frame.now);
-        // The frame's one sample of the playhead, which the beat and the
-        // lanes share.
+        // The frame's one sample of the playhead, which the beat and, from
+        // chart time 0, the lanes share; before it the lanes hold the
+        // sample where play starts from.
+        // Source: SF-029
         let display = frame.now.0.saturating_add(frame.display_offset.0);
         self.display = self.playhead.position_at(TimeUs(display));
+        self.lanes = if frame.now.0 < 0 {
+            self.playhead.lane_position(frame.now, frame.display_offset)
+        } else {
+            self.display
+        };
         self.fill_fields(frame, judged, &readouts);
         self.fill_builtin(frame);
         read_timers(

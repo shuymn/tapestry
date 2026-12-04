@@ -251,3 +251,33 @@ fn a_rearm_keeps_the_prepared_playhead() {
     assert_eq!(h.play.playhead().representatives().as_ptr(), buffer);
     assert_eq!(h.play.playhead(), &before);
 }
+
+// Source: SF-029
+#[test]
+fn the_lanes_hold_chart_time_0_plus_the_offset_before_it() {
+    // 150 BPM: before chart time 0 the lanes take the position at 0 plus
+    // the display offset, the one play starts from; from 0 on, the
+    // position at the play time plus the offset.
+    let chart = loaded("#BPM 150\n#WAV01 a.wav\n#00011:01\n");
+    let p = ExactPlayhead::prepare(&chart, None).unwrap();
+    for offset in [-40_000, 0, 15_000] {
+        let start = p.position_at(TimeUs(offset));
+        for now in [i64::MIN, -DOMAIN, -1_000_000, -1, 0] {
+            assert_eq!(
+                p.lane_position(TimeUs(now), TimeUs(offset)),
+                start,
+                "{now} {offset}"
+            );
+        }
+        for now in [1, 16_667, 1_000_000] {
+            assert_eq!(
+                p.lane_position(TimeUs(now), TimeUs(offset)),
+                p.position_at(TimeUs(now + offset)),
+                "{now} {offset}"
+            );
+        }
+    }
+    // The hold is the only change: before 0 the curve itself still runs
+    // back at the initial rate.
+    assert!(p.position_at(TimeUs(-1_000_000)) < p.position_at(TimeUs(0)));
+}

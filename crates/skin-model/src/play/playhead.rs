@@ -185,6 +185,17 @@ impl ExactPlayhead {
         interpolate(a, b, t)
     }
 
+    /// The lanes' position for a frame at play time `now` under the display
+    /// offset `offset` (design.md "Play Lifecycle", lead-in): the position
+    /// at `now + offset`, with `now` held at chart time 0 before it, so
+    /// notes and bar lines stand still through READY where play starts
+    /// from and move on from there without a jump. Allocates nothing.
+    // Source: SF-029
+    #[must_use]
+    pub fn lane_position(&self, now: TimeUs, offset: TimeUs) -> Position {
+        self.position_at(TimeUs(now.0.max(0).saturating_add(offset.0)))
+    }
+
     /// Representative `i`'s row; an empty row past the end, which
     /// preparation never makes.
     fn rep(&self, i: usize) -> TimelinePoint {

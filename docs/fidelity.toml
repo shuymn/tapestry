@@ -587,3 +587,21 @@ source = [
 ]
 sites = ["crates/player/src/movie_frame.rs"]
 tests = ["crates/player/src/movie_frame/tests/chart.rs::a_video_started_then_replaced_by_a_picture_keeps_running"]
+
+[[entry]]
+id = "SF-029"
+summary = "The lanes stand still through READY where play starts from"
+class = "rule"
+reason = """
+A player sees measure 0's bar line and the first notes stand still through READY, drawn at chart time 0 plus the display offset, and move on from exactly there as the chart starts, so the still picture is the one play starts from (design.md "Play Lifecycle", lead-in; "Rendering and Skins", exact playhead). A practice round holds only the part of its lead-in before chart time 0."""
+source = ["src/bms/player/beatoraja/play/LaneRenderer.java:300-301 @beatoraja-0.8.9"]
+sites = [
+    "crates/render/src/simple.rs",
+    "crates/skin-model/src/play/playhead.rs",
+    "crates/skin-model/src/play/timers.rs",
+]
+tests = [
+    "crates/render/src/simple.rs::the_lanes_stand_still_through_ready_where_play_starts",
+    "crates/skin-model/tests/lanes.rs::the_lanes_stand_still_through_ready_where_play_starts",
+    "crates/skin-model/tests/playhead.rs::the_lanes_hold_chart_time_0_plus_the_offset_before_it",
+]

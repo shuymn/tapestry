@@ -312,14 +312,21 @@ impl SimpleSkin {
     }
 
     /// The frame's scale: the playhead sampled once at the display time,
-    /// with the lanes' gain and the judgment line of `field`; `None` with
+    /// held at chart time 0 before it
+    /// ([`ExactPlayhead::lane_position`]), with the lanes' gain and the judgment line of `field`; `None` with
     /// no attempt prepared, no gain or no field left, when no note and no
     /// bar line is drawn.
+    // Source: SF-029
     fn scale(&self, f: &FrameInput<'_>, field: &Field) -> Option<Scale> {
         let playhead = self.playhead.as_ref()?;
         let gain = f.lanes.gain?;
-        (field.span > 0.0)
-            .then(|| layout::scale(playhead.position_at(f.display_time()), gain, field.line_y))
+        (field.span > 0.0).then(|| {
+            layout::scale(
+                playhead.lane_position(f.now, f.display_offset),
+                gain,
+                field.line_y,
+            )
+        })
     }
 
     /// Masks every note that is not one of the practice section's
@@ -2171,6 +2178,54 @@ mod tests {
                 .at_line
         };
         assert!(rising(1_000_000) > rising(799_600));
+    }
+
+    // Source: SF-029
+    #[test]
+    fn the_lanes_stand_still_through_ready_where_play_starts() {
+        // 150 BPM: a tap 200 ms in, measure 0's bar line at 0 and measure
+        // 1's at 1.6 s, with a 15 ms display offset. Before chart time 0
+        // the notes and bar lines draw as at chart time 0, plus the
+        // offset, and move on from there.
+        let chart = loaded(
+            "#BPM 150
+#WAV01 a.wav
+#00011:0001000000000000
+",
+        );
+        let mut s = skin(&chart);
+        let v = view();
+        let drawn = |s: &mut SimpleSkin, now: i64| {
+            let f = FrameInput {
+                display_offset: TimeUs(15 * MS),
+                ..frame(&v, now, &[])
+            };
+            let at_line = s.scale(&f, &Field::of(&f.lanes)).unwrap().at_line;
+            let batch = build(s, &f);
+            let bars: Vec<[f32; 4]> = batch
+                .blended(Blend::Alpha)
+                .filter(|q| q.color == BAR_LINE && q.rect[3] == BAR_LINE_H)
+                .map(|q| q.rect)
+                .collect();
+            (at_line, in_lane(&batch, lane(1), NOTE_WHITE), bars)
+        };
+        let start = drawn(&mut s, 0);
+        assert_eq!(
+            start.0,
+            ExactPlayhead::prepare(&chart, None)
+                .unwrap()
+                .position_at(TimeUs(15 * MS))
+        );
+        assert_eq!(start.1.len(), 1);
+        assert!(!start.2.is_empty());
+        for now in [-1_000 * MS, -500 * MS, -1] {
+            assert_eq!(drawn(&mut s, now), start, "{now}");
+        }
+        // 16 ms in, the tap has come 16 ms of 600 nearer the line on the
+        // 800 px lane: no jump at the start.
+        let moved = drawn(&mut s, 16 * MS);
+        let dy = moved.1[0][1] - start.1[0][1];
+        assert!((dy - 16.0 * 800.0 / 600.0).abs() < 1e-3, "{dy}");
     }
 
     #[test]
