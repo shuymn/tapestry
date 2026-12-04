@@ -592,15 +592,34 @@ impl SourceSet {
     }
 
     /// When the input thread is next due a wake, on the presentation clock:
-    /// the tap's next tick ([`AdjustmentTap::next_due`]), or the deadline
-    /// set with [`set_wake_at`](Self::set_wake_at), whichever is sooner.
+    /// the tap's next tick ([`AdjustmentTap::next_due`]), the menu's next
+    /// repeat ([`MenuTap::next_due`]), or the deadline set with
+    /// [`set_wake_at`](Self::set_wake_at), whichever is soonest.
     #[must_use]
     pub fn next_due(&self) -> Option<TimeUs> {
         let tap = self.adjust.as_ref().and_then(AdjustmentTap::next_due);
-        match (tap, self.wake_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+        let menu = self
+            .menu
+            .as_ref()
+            .and_then(MenuTap::next_due)
+            .map(|at| self.presentation_time(at));
+        [tap, menu, self.wake_at].into_iter().flatten().min()
+    }
+
+    /// The input thread woke at `now` on the presentation clock: the
+    /// menu's held direction sends its repeat if one is due
+    /// ([`MenuTap::tick`]), on the batch clock its presses were stamped
+    /// on, with the panel START and SELECT open now. Only while recording
+    /// is closed, as the menu's packets.
+    pub fn tick_menu(&mut self, now: TimeUs) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        if self.recording.is_some() || !menu.is_active() {
+            return;
         }
+        menu.set_panel(self.adjust.as_ref().and_then(|t| t.held_panels().open()));
+        menu.tick(TimeUs(now.0.saturating_sub(self.presentation_offset.0)));
     }
 
     /// A wake the input thread is due at `at` on the presentation clock

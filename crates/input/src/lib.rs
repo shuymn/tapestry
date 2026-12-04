@@ -73,7 +73,8 @@ pub use cadence::{Phase, WakeReport};
 pub use capture::{Capture, Watched};
 pub use gate::{Admit, DeviceId, FocusGate, FocusLatch, Packet};
 pub use menu::{
-    MENU_QUEUE, MenuAction, MenuBindings, MenuEvent, MenuReceiver, MenuTap, menu_queue,
+    MENU_QUEUE, MENU_REPEAT_DELAY, MENU_REPEAT_INTERVAL, MenuAction, MenuBindings, MenuEvent,
+    MenuReceiver, MenuTap, menu_queue,
 };
 pub use pad::{PadCommand, PadMeaning, PadPost, PadScene};
 pub use queue::{Overflow, SourceReader, SourceWriter, source_queue};

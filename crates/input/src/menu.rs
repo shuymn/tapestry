@@ -5,7 +5,8 @@
 //! recorded.
 //!
 //! What each control does is the caller's table ([`MenuBindings`]): a
-//! button press is one event, and an axis sends one event for each whole
+//! button press is one event (a scratch direction's also repeats, below),
+//! and an axis sends one event for each whole
 //! `step` of movement in one direction, taken the short way round its
 //! revolution as play converts it (the revolution and whether it is
 //! relative as `device.toml` sets them, else as the device declares
@@ -17,6 +18,16 @@
 //! counted and every axis's position, so the next report of an axis only
 //! says where it is; a background report of an axis forgets its position
 //! the same way, so movement made in the background never counts.
+//!
+//! A button bound to [`MenuEvent::Up`] or [`MenuEvent::Down`] (a scratch
+//! of two buttons) repeats while held, in the keyboard's typematic shape:
+//! once [`MENU_REPEAT_DELAY`] after its press, then every
+//! [`MENU_REPEAT_INTERVAL`] until its release. Only the direction pressed
+//! last repeats. A repeat is due on its press's grid
+//! ([`MenuTap::next_due`], one of the input thread's deadlines) and sent by
+//! the [`tick`](MenuTap::tick) that finds it due, one step however late,
+//! stamped with the press's ingress word; whatever forgets the movement
+//! counted, or a new ingress word, ends it.
 
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
@@ -32,6 +43,14 @@ use crate::hid::{AxisCap, HidProduct, wrapped};
 
 /// Events the queue holds; one past them is dropped and counted.
 pub const MENU_QUEUE: usize = 64;
+
+/// How long a scratch's digital direction is held before its first
+/// repeat (design.md "Input", menu input).
+pub const MENU_REPEAT_DELAY: TimeUs = TimeUs(400_000);
+
+/// The time between a held direction's repeats after the first (design.md
+/// "Input", menu input): the digital scratch's adjustment repeat period.
+pub const MENU_REPEAT_INTERVAL: TimeUs = TimeUs(50_000);
 
 /// What a menu control does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,8 +123,32 @@ struct Bound {
     last: Option<i32>,
 }
 
-/// The input thread's end: the bindings, each axis's movement so far, and
-/// the queue.
+/// The direction that repeats while held.
+#[derive(Clone, Copy, Debug)]
+struct Repeat {
+    /// The held button.
+    control: ControlId,
+    /// What it sends.
+    event: MenuEvent,
+    /// When it was pressed: its batch's receive time.
+    pressed: TimeUs,
+    /// The next repeat's deadline, on the press's grid.
+    next: TimeUs,
+    /// The ingress word of its press, which every repeat carries.
+    stamp: Ingress,
+}
+
+impl Repeat {
+    /// The first deadline of the press's grid after `at`.
+    fn after(&self, at: TimeUs) -> TimeUs {
+        let first = self.pressed.0.saturating_add(MENU_REPEAT_DELAY.0);
+        let k = at.0.saturating_sub(first).max(0) / MENU_REPEAT_INTERVAL.0 + 1;
+        TimeUs(first.saturating_add(k.saturating_mul(MENU_REPEAT_INTERVAL.0)))
+    }
+}
+
+/// The input thread's end: the bindings, each axis's movement so far, the
+/// held direction's repeat, and the queue.
 #[derive(Debug)]
 pub struct MenuTap {
     product: HidProduct,
@@ -121,6 +164,8 @@ pub struct MenuTap {
     /// The panel the held START and SELECT open as packets are offered
     /// ([`set_panel`](Self::set_panel)), sent with each event.
     panel: Option<u8>,
+    /// The direction repeating while held, if any.
+    repeat: Option<Repeat>,
     queue: rtrb::Producer<(MenuEvent, Option<u8>, Ingress, TimeUs)>,
     dropped: Arc<AtomicU64>,
     /// The record whose ingress word each event is stamped with as it is
@@ -161,6 +206,7 @@ pub fn menu_queue(bindings: MenuBindings) -> (MenuTap, MenuReceiver) {
             active: false,
             sent: false,
             panel: None,
+            repeat: None,
             queue: producer,
             dropped: Arc::clone(&dropped),
             activity: None,
@@ -212,6 +258,7 @@ impl MenuTap {
 
     fn reset(&mut self) {
         self.counting = None;
+        self.repeat = None;
         for b in &mut self.controls {
             b.travel = 0;
             b.last = None;
@@ -251,6 +298,10 @@ impl MenuTap {
             {
                 b.last = None;
             }
+            // It may hide a release: the repeat ends.
+            if self.repeat.is_some_and(|r| r.control == packet.control) {
+                self.repeat = None;
+            }
             return;
         }
         if self.counting != Some(packet.device) {
@@ -258,6 +309,7 @@ impl MenuTap {
             self.counting = Some(packet.device);
         }
         let (step, relative, wrap) = (self.step, self.relative, self.wrap);
+        let stamp = self.stamp();
         let Some(b) = self
             .controls
             .iter_mut()
@@ -266,7 +318,22 @@ impl MenuTap {
             return;
         };
         let (event, count) = match (b.action, axis) {
-            (MenuAction::Press(event), None) => (event, u64::from(packet.value != 0)),
+            (MenuAction::Press(event), None) => {
+                let pressed = packet.value != 0;
+                if pressed && matches!(event, MenuEvent::Up | MenuEvent::Down) {
+                    // The latest direction pressed repeats.
+                    self.repeat = Some(Repeat {
+                        control: packet.control,
+                        event,
+                        pressed: at,
+                        next: TimeUs(at.0.saturating_add(MENU_REPEAT_DELAY.0)),
+                        stamp,
+                    });
+                } else if !pressed && self.repeat.is_some_and(|r| r.control == packet.control) {
+                    self.repeat = None;
+                }
+                (event, u64::from(pressed))
+            }
             (MenuAction::Turn { forward, backward }, Some(cap)) => {
                 let value = i64::from(packet.value);
                 let moved = if relative.unwrap_or(cap.relative) {
@@ -292,18 +359,54 @@ impl MenuTap {
             // nothing.
             _ => return,
         };
-        self.send(event, count, at);
+        self.send(event, count, stamp, at);
     }
 
-    /// Sends `event` `count` times; those past the queue's room are
-    /// dropped and counted.
-    fn send(&mut self, event: MenuEvent, count: u64, at: TimeUs) {
+    /// The input thread woke at `at` on the batch clock: a held direction
+    /// whose repeat is due sends one step stamped `at` with its press's
+    /// ingress word, however many deadlines have passed, and its next
+    /// deadline is the first of its grid after `at`. Its repeat ends,
+    /// sending nothing, once the ingress word is no longer its press's.
+    pub fn tick(&mut self, at: TimeUs) {
+        if !self.active {
+            return;
+        }
+        let Some(r) = self.repeat else {
+            return;
+        };
+        if self.stamp() != r.stamp {
+            self.repeat = None;
+            return;
+        }
+        if at < r.next {
+            return;
+        }
+        self.repeat = Some(Repeat {
+            next: r.after(at),
+            ..r
+        });
+        self.send(r.event, 1, r.stamp, at);
+    }
+
+    /// When a held direction's next repeat is due on the batch clock, while
+    /// the menu is active; `None` for none.
+    #[must_use]
+    pub fn next_due(&self) -> Option<TimeUs> {
+        self.repeat.filter(|_| self.active).map(|r| r.next)
+    }
+
+    /// The ingress word events are stamped with now.
+    fn stamp(&self) -> Ingress {
+        self.activity
+            .as_ref()
+            .map_or(Ingress::INITIAL, |r| r.ingress())
+    }
+
+    /// Sends `event` `count` times under `stamp`; those past the queue's
+    /// room are dropped and counted.
+    fn send(&mut self, event: MenuEvent, count: u64, stamp: Ingress, at: TimeUs) {
         let room = self.queue.slots() as u64;
         let mut over = count.saturating_sub(room);
-        let stamp = self
-            .activity
-            .as_ref()
-            .map_or(Ingress::INITIAL, |r| r.ingress());
         for _ in 0..count.min(room) {
             if self.queue.push((event, self.panel, stamp, at)).is_ok() {
                 self.sent = true;
