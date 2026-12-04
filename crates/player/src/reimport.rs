@@ -475,17 +475,22 @@ impl crate::play::PlayerRig<'_> {
     }
 
     /// The re-import a choice began, ended before a screen where no import
-    /// runs (the practice page): waited for, the run's end giving it up
-    /// within the stop bound.
-    pub(crate) fn finish_reimport(&mut self) {
+    /// runs (the practice page): waited for, the quit key cancelling it and
+    /// waiting for its thread, the run's end giving it up within the stop
+    /// bound. Whether one ran and the quit key is pending once it ended:
+    /// the page it would leave is not opened, and the quit, left pending,
+    /// leaves it.
+    pub(crate) fn finish_reimport(&mut self) -> bool {
         let mut reimport = std::mem::take(&mut self.reimport);
+        let ran = reimport.running();
         let rig = &*self;
         while !reimport.wait(
             Instant::now() + Duration::from_secs(1),
-            || false,
+            || rig.controls.leaving(),
             || rig.run_ends(),
         ) {}
         self.reimport = reimport;
+        ran && self.controls.leaving()
     }
 
     /// `line` queued for the select screen's page, once, as the system
