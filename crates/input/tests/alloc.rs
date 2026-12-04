@@ -234,8 +234,9 @@ fn batches_do_not_allocate() {
 
 /// The controller's menu on the input thread: buttons, axis steps with
 /// multi-step reports, a relative burst past the queue's room, a full
-/// queue, a background packet, the menu turned off and on, and the
-/// controller's removal and reconnection. The set and the tap are made
+/// queue, a background packet, the menu turned off and on, a scratch
+/// direction held and repeating at each wake, and the controller's removal
+/// and reconnection. The set and the tap are made
 /// outside the counted section.
 fn menu_does_not_allocate() {
     let product = HidProduct {
@@ -258,6 +259,7 @@ fn menu_does_not_allocate() {
         controls: vec![
             (ControlId(1), MenuAction::Press(MenuEvent::Key(1))),
             (ControlId(2), MenuAction::Press(MenuEvent::Key(2))),
+            (ControlId(3), MenuAction::Press(MenuEvent::Up)),
             (x, turn),
             (wheel, turn),
         ],
@@ -360,6 +362,22 @@ fn menu_does_not_allocate() {
             if t == 250 {
                 set.menu_mut().unwrap().set_active(false);
                 set.menu_mut().unwrap().set_active(true);
+            }
+        }
+        // A scratch direction held over many repeats, then released, with
+        // the thread's wake every 10 ms.
+        for k in 0..200_i64 {
+            let at = TimeUs(50_000 + k * 10_000);
+            if k % 100 == 0 || k % 100 == 80 {
+                set.begin_batch(at);
+                set.packet(&packet(ControlId(3), i32::from(k % 100 == 0)));
+                set.end_batch(at);
+            }
+            set.tick_menu(at);
+            sent += u64::from(set.menu_mut().unwrap().take_sent());
+            assert!(set.next_due().is_some() == (k % 100 < 80));
+            while menu.pop_panel().is_some() {
+                popped += 1;
             }
         }
         set.begin_batch(TimeUs(40_003));

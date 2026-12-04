@@ -341,3 +341,182 @@ fn background_movement_never_counts() {
     report(114, false, &mut set);
     assert_eq!(events(&mut rx), [MenuEvent::Down]);
 }
+
+/// The down direction of a scratch of two buttons; [`UP`] is its up.
+const DOWN: ControlId = ControlId(9);
+
+/// A menu with a scratch of two buttons ([`UP`], [`DOWN`]), a lane key
+/// and the scratch axis X, active, on one controller.
+fn digital() -> (SourceSet, MenuReceiver) {
+    let mut b = bindings();
+    b.controls.push((DOWN, MenuAction::Press(MenuEvent::Down)));
+    set_with(&[(10, PAD)], &caps(), b)
+}
+
+/// One batch of `packets` received at `at`.
+fn batch_at(set: &mut SourceSet, at: i64, packets: &[Packet]) {
+    set.begin_batch(TimeUs(at));
+    for p in packets {
+        set.packet(p);
+    }
+    set.end_batch(TimeUs(at));
+}
+
+/// The input thread's wake at `at`: the menu's repeat, if due.
+fn wake(set: &mut SourceSet, at: i64) {
+    set.tick_menu(TimeUs(at));
+}
+
+/// Each event taken with the time it carries.
+fn timed(receiver: &mut MenuReceiver) -> Vec<(MenuEvent, i64)> {
+    std::iter::from_fn(|| receiver.pop_stamped())
+        .map(|(event, _, _, at)| (event, at.0))
+        .collect()
+}
+
+const DELAY: i64 = input::MENU_REPEAT_DELAY.0;
+const INTERVAL: i64 = input::MENU_REPEAT_INTERVAL.0;
+const T0: i64 = 1_000_000;
+
+/// A tap shorter than the repeat delay is one step, however often the
+/// thread wakes before and after its release; nothing is due after it.
+#[test]
+fn a_tap_is_one_step() {
+    let (mut set, mut rx) = digital();
+    batch_at(&mut set, T0, &[packet(10, UP, 1)]);
+    assert_eq!(set.next_due(), Some(TimeUs(T0 + DELAY)));
+    for at in (T0..T0 + DELAY).step_by(1_000) {
+        wake(&mut set, at);
+    }
+    batch_at(&mut set, T0 + DELAY - 1, &[packet(10, UP, 0)]);
+    assert_eq!(set.next_due(), None);
+    for at in (T0 + DELAY..T0 + 4 * DELAY).step_by(1_000) {
+        wake(&mut set, at);
+    }
+    assert_eq!(timed(&mut rx), [(MenuEvent::Up, T0)]);
+}
+
+/// Held past the delay, a direction steps once at the delay and then at
+/// every interval, each step at the wake that finds it due, none before
+/// its deadline; each deadline is the thread's next due wake.
+#[test]
+fn a_held_direction_repeats_after_the_delay_at_the_interval() {
+    let (mut set, mut rx) = digital();
+    batch_at(&mut set, T0, &[packet(10, DOWN, 1)]);
+    let mut want = vec![(MenuEvent::Down, T0)];
+    for k in 0..4 {
+        let due = T0 + DELAY + k * INTERVAL;
+        assert_eq!(set.next_due(), Some(TimeUs(due)), "repeat {k}");
+        wake(&mut set, due - 1);
+        assert_eq!(timed(&mut rx), want, "none before repeat {k}");
+        want.clear();
+        wake(&mut set, due);
+        want.push((MenuEvent::Down, due));
+        assert_eq!(timed(&mut rx), want, "repeat {k}");
+        want.clear();
+    }
+    // A wake at a deadline already served sends nothing more.
+    wake(&mut set, T0 + DELAY + 3 * INTERVAL);
+    assert_eq!(timed(&mut rx), []);
+}
+
+/// The release stops the repeat: nothing more is sent or due.
+#[test]
+fn the_release_stops_the_repeat() {
+    let (mut set, mut rx) = digital();
+    batch_at(&mut set, T0, &[packet(10, UP, 1)]);
+    wake(&mut set, T0 + DELAY);
+    batch_at(&mut set, T0 + DELAY + INTERVAL / 2, &[packet(10, UP, 0)]);
+    assert_eq!(set.next_due(), None);
+    for k in 1..10 {
+        wake(&mut set, T0 + DELAY + k * INTERVAL);
+    }
+    assert_eq!(
+        timed(&mut rx),
+        [(MenuEvent::Up, T0), (MenuEvent::Up, T0 + DELAY)]
+    );
+}
+
+/// A late wake sends one step and skips the repeats it missed: the next
+/// is the first deadline of the press's grid after it.
+#[test]
+fn a_late_wake_sends_one_step_not_a_backlog() {
+    let (mut set, mut rx) = digital();
+    batch_at(&mut set, T0, &[packet(10, UP, 1)]);
+    let late = T0 + DELAY + 5 * INTERVAL + 7;
+    wake(&mut set, late);
+    assert_eq!(timed(&mut rx), [(MenuEvent::Up, T0), (MenuEvent::Up, late)]);
+    assert_eq!(set.next_due(), Some(TimeUs(T0 + DELAY + 6 * INTERVAL)));
+}
+
+/// Only the direction pressed last repeats: the other direction pressed
+/// while one is held takes the repeat over on its own grid, and the
+/// release of the one it took over from changes nothing.
+#[test]
+fn the_direction_pressed_last_repeats() {
+    let (mut set, mut rx) = digital();
+    batch_at(&mut set, T0, &[packet(10, UP, 1)]);
+    let t1 = T0 + DELAY / 2;
+    batch_at(&mut set, t1, &[packet(10, DOWN, 1)]);
+    batch_at(&mut set, t1 + 10, &[packet(10, UP, 0)]);
+    assert_eq!(set.next_due(), Some(TimeUs(t1 + DELAY)));
+    wake(&mut set, T0 + DELAY);
+    wake(&mut set, t1 + DELAY);
+    assert_eq!(
+        timed(&mut rx),
+        [
+            (MenuEvent::Up, T0),
+            (MenuEvent::Down, t1),
+            (MenuEvent::Down, t1 + DELAY)
+        ]
+    );
+}
+
+/// A lane key and the scratch axis never repeat: an axis steps by its
+/// movement alone, as before, and nothing is due for either.
+#[test]
+fn lane_keys_and_the_scratch_axis_do_not_repeat() {
+    let (mut set, mut rx) = digital();
+    batch_at(&mut set, T0, &[packet(10, CONFIRM, 1)]);
+    batch_at(
+        &mut set,
+        T0 + 1,
+        &[packet(10, X, 100), packet(10, X, 100 + STEP as i32)],
+    );
+    assert_eq!(set.next_due(), None);
+    for k in 0..20 {
+        wake(&mut set, T0 + DELAY + k * INTERVAL);
+    }
+    assert_eq!(events(&mut rx), [MenuEvent::Key(1), MenuEvent::Down]);
+}
+
+/// What ends the menu ends the repeat, and so does a new ingress word:
+/// a hold across one sends no repeat, until a fresh press starts one.
+#[test]
+fn ending_the_menu_or_a_new_ingress_word_ends_the_repeat() {
+    let (mut set, mut rx) = digital();
+    batch_at(&mut set, T0, &[packet(10, UP, 1)]);
+    set.menu_mut().unwrap().set_active(false);
+    set.menu_mut().unwrap().set_active(true);
+    assert_eq!(set.next_due(), None);
+    wake(&mut set, T0 + 2 * DELAY);
+    assert_eq!(timed(&mut rx), [(MenuEvent::Up, T0)]);
+
+    let record = std::sync::Arc::new(input::ActivityRecord::default());
+    set.menu_mut()
+        .unwrap()
+        .set_activity(std::sync::Arc::clone(&record));
+    let t1 = T0 + 3 * DELAY;
+    batch_at(&mut set, t1, &[packet(10, UP, 0), packet(10, UP, 1)]);
+    record.set_ingress(record.ingress().next(true));
+    wake(&mut set, t1 + DELAY);
+    assert_eq!(timed(&mut rx), [(MenuEvent::Up, t1)]);
+    assert_eq!(set.next_due(), None);
+
+    // The controller's removal ends it too.
+    let t2 = t1 + 2 * DELAY;
+    batch_at(&mut set, t2, &[packet(10, UP, 0), packet(10, UP, 1)]);
+    set.disconnect(DeviceId(10));
+    wake(&mut set, t2 + DELAY);
+    assert_eq!(timed(&mut rx), [(MenuEvent::Up, t2)]);
+}

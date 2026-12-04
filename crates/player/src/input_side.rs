@@ -1164,7 +1164,7 @@ impl Hook {
         if let Some(post) = sources.take_pad(now) {
             self.controls.pad_command(post);
         }
-        self.menu(sources);
+        self.menu(sources, now);
         self.phase
     }
 
@@ -1252,7 +1252,9 @@ impl Hook {
     /// The controller's menu: active from here to the next boundary only
     /// while the thread is Idle and the window has focus, so a request
     /// that opens recording or a focus change ends it at the boundary it
-    /// is seen at. The game thread is woken when this batch sent events.
+    /// is seen at. A held scratch direction's repeat due by `now` (the
+    /// presentation clock) is sent then (design.md "Input", menu input).
+    /// The game thread is woken when this batch or the repeat sent events.
     /// START and SELECT are published as the panels' level by the same
     /// rule: held only while Idle with focus, so a focus loss, leaving
     /// Idle or a device's removal (which drops what it held) closes a
@@ -1265,7 +1267,7 @@ impl Hook {
     /// once Back is let through past the screen's time, and a START or
     /// SELECT held across a new ingress generation opens no panel until
     /// released.
-    fn menu(&mut self, sources: &mut SourceSet) {
+    fn menu(&mut self, sources: &mut SourceSet, now: TimeUs) {
         let mut wake = self.publish_panels(sources);
         // The controller's menu observes through the decision screen too:
         // its events carry the word and the time they were observed at, and
@@ -1273,6 +1275,9 @@ impl Hook {
         let active = self.phase == Phase::Idle && self.controls.focused();
         if let Some(menu) = sources.menu_mut() {
             menu.set_active(active);
+        }
+        sources.tick_menu(now);
+        if let Some(menu) = sources.menu_mut() {
             wake |= menu.take_sent();
         }
         if wake {
@@ -2837,6 +2842,12 @@ mod menu_tests {
 
         /// [`new`](Self::new) with the menu bound under `scratch`.
         fn with(scratch: ScratchConfig) -> Self {
+            Self::configured(&keys(), scratch)
+        }
+
+        /// [`new`](Self::new) with the menu bound from `keys` under
+        /// `scratch`.
+        fn configured(keys: &KeyConfig, scratch: ScratchConfig) -> Self {
             let mut sources = SourceSet::new(SourceConfig {
                 max_devices: 4,
                 max_sources: 4,
@@ -2851,7 +2862,7 @@ mod menu_tests {
             sources.set_product(DeviceId(10), PAD);
             sources.add_axes(DeviceId(10), &caps);
             sources.end_batch(TimeUs(0));
-            let bindings = menu_bindings(&keys(), Some(PAD), &scratch).unwrap();
+            let bindings = menu_bindings(keys, Some(PAD), &scratch).unwrap();
             let (tap, menu) = input::menu_queue(bindings);
             sources.set_menu(tap);
             let controls = Arc::new(Controls::new(QpcClock::start()));
@@ -2878,6 +2889,12 @@ mod menu_tests {
         /// A boundary with no batch before it.
         fn wake(&mut self) {
             self.now += 1_000;
+            self.hook.wake(&mut self.sources, TimeUs(self.now));
+        }
+
+        /// A boundary with no batch before it at `at`, the thread's clock.
+        fn wake_at(&mut self, at: i64) {
+            self.now = at;
             self.hook.wake(&mut self.sources, TimeUs(self.now));
         }
 
@@ -3016,6 +3033,59 @@ mod menu_tests {
         rig.batch(higher_then_lower, false);
         let practice: Vec<_> = std::iter::from_fn(|| menus.take_practice()).collect();
         assert_eq!(practice, [PracticeInput::Up, PracticeInput::Down]);
+    }
+
+    /// A scratch of two buttons held on selection (design.md "Input", menu
+    /// input), through the controller's reader and the hook: its press
+    /// steps the list once, its repeats come at the wakes the thread is
+    /// due (the press plus the repeat delay, then every interval), each
+    /// waking the game thread, and its release stops them; the select
+    /// screen reads each as a line down. A tap is one step.
+    #[test]
+    fn a_held_scratch_button_repeats_through_the_hook() {
+        use input::{MENU_REPEAT_DELAY, MENU_REPEAT_INTERVAL};
+        let (delay, interval) = (MENU_REPEAT_DELAY.0, MENU_REPEAT_INTERVAL.0);
+        // Buttons 8 and 9 are the scratch: up, then down.
+        let mut config = keys();
+        config.lanes.retain(|k| k.lane != 0);
+        config
+            .lanes
+            .extend([8, 9].map(|control| LaneKey { control, lane: 0 }));
+        let mut rig = Rig::configured(&config, ScratchConfig::default());
+        rig.idle();
+        // A tap: one step.
+        rig.batch(&[(&[8], None)], false);
+        rig.batch(&[(&[], None)], false);
+        assert_eq!(rig.sources.next_due(), None);
+        rig.wake_at(rig.now + 4 * delay);
+        assert_eq!(rig.events(), [MenuEvent::Up]);
+        // Held: one step at the press.
+        rig.batch(&[(&[9], None)], false);
+        // The batch's receive time, a millisecond before its boundary.
+        let pressed = rig.now - 1_000;
+        assert_eq!(rig.events(), [MenuEvent::Down]);
+        for k in 0..3 {
+            let due = pressed + delay + k * interval;
+            assert_eq!(rig.sources.next_due(), Some(TimeUs(due)), "repeat {k}");
+            rig.wake_at(due - 1);
+            assert_eq!(rig.events(), [], "repeat {k} early");
+            std::thread::park_timeout(Duration::ZERO);
+            rig.wake_at(due);
+            let begun = Instant::now();
+            std::thread::park_timeout(Duration::from_secs(5));
+            assert!(begun.elapsed() < Duration::from_secs(1), "repeat {k} woke");
+            let keys: Vec<_> = rig
+                .events()
+                .into_iter()
+                .map(crate::select::event_key)
+                .collect();
+            assert_eq!(keys, [crate::select::MenuKey::Down], "repeat {k}");
+        }
+        // Released: nothing more.
+        rig.batch(&[(&[], None)], false);
+        assert_eq!(rig.sources.next_due(), None);
+        rig.wake_at(rig.now + 4 * delay);
+        assert_eq!(rig.events(), []);
     }
 
     /// While Open or Tail no menu events are sent; once Idle again they

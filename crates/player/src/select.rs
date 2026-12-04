@@ -131,7 +131,7 @@ impl MenuInput {
 /// an axis one line per press threshold of movement, toward higher values
 /// down and lower values up (the other way round when `reversed`), and a
 /// scratch of two buttons up for the first bound and down for the second,
-/// a line per press.
+/// a line per press and per repeat while held ([`input::MenuTap::tick`]).
 fn lane_menu(lane: u8, axis: bool, nth_scratch: usize, reversed: bool) -> Option<MenuAction> {
     use input::MenuEvent::{Down, Key, Up};
     Some(match (lane, axis) {
