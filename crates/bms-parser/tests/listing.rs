@@ -197,6 +197,7 @@ fn a_summary_ends_at_a_long_notes_tail_with_exact_tempos() {
         longs: 1,
         mines: 0,
         length: TimeUs(7_000_000),
+        last_note_end: TimeUs(7_000_000),
         tempo_start: exact(120),
         tempo_min: exact(60),
         tempo_max: exact(240),

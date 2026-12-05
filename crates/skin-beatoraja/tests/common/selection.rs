@@ -353,6 +353,7 @@ pub fn summary(taps: u32, longs: u32, length_s: i64, min: u128, max: u128) -> Ch
         longs,
         mines: 0,
         length: TimeUs(length_s * 1_000_000),
+        last_note_end: TimeUs(length_s * 1_000_000),
         tempo_start: bpm(min),
         tempo_min: bpm(min),
         tempo_max: bpm(max),

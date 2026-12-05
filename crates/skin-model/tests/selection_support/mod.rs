@@ -505,6 +505,7 @@ pub fn summary(
         longs,
         mines,
         length: TimeUs(length_s * 1_000_000),
+        last_note_end: TimeUs(length_s * 1_000_000),
         tempo_start: bpm(min),
         tempo_min: bpm(min),
         tempo_max: bpm(max),

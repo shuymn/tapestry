@@ -2772,11 +2772,12 @@ pub(crate) fn loading_text(
         autoplay,
         lane_option: lane_option.index(),
         chart: entry.map_or_else(ChosenChart::default, |e| {
-            let mut chart = chosen_chart(e);
-            if let Some(t) = chart.tempo.as_mut().filter(|_| sel.practicing) {
-                t.speed = sel.practice_speed;
+            let chart = chosen_chart(e);
+            if sel.practicing {
+                practice_start(chart, sel.practice_speed)
+            } else {
+                chart
             }
-            chart
         }),
     }
 }
@@ -2833,6 +2834,8 @@ fn chosen_chart(e: &library::ChartEntry) -> ChosenChart {
         difficulty: Some(e.difficulty),
         bga: Some(e.bga),
         length_us: e.summary.as_ref().map(|s| s.length),
+        last_note_end: e.summary.as_ref().map(|s| s.last_note_end),
+        main: e.tempo_main,
         tempo: e.summary.as_ref().map(|s| bms_model::TempoMeta {
             initial: s.tempo_start,
             min: s.tempo_min,
@@ -2840,6 +2843,18 @@ fn chosen_chart(e: &library::ChartEntry) -> ChosenChart {
             speed: bms_model::Speed::NORMAL,
         }),
     }
+}
+
+/// What a practice Start's loading frame may show of `chart`, played at
+/// `speed` (design.md "Rendering and Skins", the loading frame's speed
+/// readouts): its tempos at that speed, and no MAIN, which the section
+/// weighs.
+fn practice_start(mut chart: ChosenChart, speed: bms_model::Speed) -> ChosenChart {
+    if let Some(t) = chart.tempo.as_mut() {
+        t.speed = speed;
+    }
+    chart.main = None;
+    chart
 }
 
 /// Shows the load's lines of `page` at `stage` on the play screen, and
@@ -5561,6 +5576,7 @@ pub(crate) mod tests {
             random: false,
             bga,
             summary: None,
+            tempo_main: None,
             rank: None,
             images: None,
             info: None,
@@ -5731,28 +5747,43 @@ pub(crate) mod tests {
         assert_eq!(chosen(0, false), (Some(0), Some(false)));
     }
 
-    /// A chosen chart's length and tempos are its entry's summary's, the
-    /// loader's 1× length and its initial, lowest and highest tempo at 1×;
-    /// none for an entry whose seed-0 branch the loader refused.
+    /// A chosen chart's length, last note's end and tempos are its entry's
+    /// summary's, the loader's 1× length and last note's end and its
+    /// initial, lowest and highest tempo at 1×, and its MAIN the entry's;
+    /// none for an entry whose seed-0 branch the loader refused. A
+    /// practice Start plays the tempos at its speed and has no MAIN.
     #[test]
     fn the_chosen_charts_length_and_tempos_come_from_its_summary() {
         let mut e = entry(library::Header::default(), false);
         assert_eq!(chosen_chart(&e).length_us, None);
+        assert_eq!(chosen_chart(&e).last_note_end, None);
         assert_eq!(chosen_chart(&e).tempo, None);
+        assert_eq!(chosen_chart(&e).main, None);
         let bpm = |b: i64| bms_model::Tempo::from_milli(b * 1_000).unwrap();
         e.summary = Some(bms_model::ChartSummary {
             taps: 1,
             longs: 0,
             mines: 0,
             length: bms_model::TimeUs(125_400_000),
+            last_note_end: bms_model::TimeUs(120_000_000),
             tempo_start: bpm(120),
             tempo_min: bpm(60),
             tempo_max: bpm(240),
         });
+        e.tempo_main = Some(bpm(180));
         assert_eq!(
             chosen_chart(&e).length_us,
             Some(bms_model::TimeUs(125_400_000))
         );
+        assert_eq!(
+            chosen_chart(&e).last_note_end,
+            Some(bms_model::TimeUs(120_000_000))
+        );
+        assert_eq!(chosen_chart(&e).main, Some(bpm(180)));
+        let fast = bms_model::Speed::from_twentieths(30).unwrap();
+        let practice = super::practice_start(chosen_chart(&e), fast);
+        assert_eq!(practice.tempo.map(|t| t.speed), Some(fast));
+        assert_eq!(practice.main, None);
         assert_eq!(
             chosen_chart(&e).tempo,
             Some(bms_model::TempoMeta {
@@ -5761,6 +5792,119 @@ pub(crate) mod tests {
                 max: bpm(240),
                 speed: bms_model::Speed::NORMAL,
             })
+        );
+    }
+
+    /// A chart of START 120 BPM whose MAIN is 150.5 BPM, no whole BPM, with
+    /// 200 BPM after it, scanned into the library and chosen: under
+    /// Floating referenced to MAIN its first loading frame's speed readouts
+    /// (the tempo, the hi-speed, the duration and every variant, MAIN's
+    /// included) equal READY's once the attempt's preparation has solved
+    /// from the loaded chart (design.md "Rendering and Skins", the loading
+    /// frame's speed readouts); a practice Start's MAIN stays unknown.
+    #[test]
+    fn a_main_referenced_loading_frame_equals_ready() {
+        use crate::loading_state::{LifetimeState, LoadInput};
+        use crate::loading_text::{ChosenChart, LoadingText, Stage};
+        let dir = tempfile::tempdir().unwrap();
+        let songs = dir.path().join("songs");
+        std::fs::create_dir_all(&songs).unwrap();
+        let text = "#BPM 120\n#BPM01 150.5\n#BPM02 200\n#00108:01\n#00111:01\n\
+                    #00211:0101\n#00308:02\n#00311:01\n";
+        std::fs::write(songs.join("a.bms"), text).unwrap();
+        let (lib, _) = library::Library::open(&dir.path().join("library.db")).unwrap();
+        lib.scan(
+            std::slice::from_ref(&songs),
+            library::ScanOptions::default(),
+        )
+        .unwrap()
+        .finish()
+        .unwrap();
+        let chosen = chosen_chart(&lib.charts().unwrap().remove(0));
+        let hispeed = game::HiSpeedSettings {
+            reference: game::HiSpeedReference::Main,
+            ..game::HiSpeedSettings::default()
+        };
+        let covers = game::Covers {
+            sudden: game::Cover {
+                amount: 250,
+                on: true,
+            },
+            lift: game::Cover {
+                amount: 100,
+                on: true,
+            },
+            ..game::Covers::default()
+        };
+        let lead_in = TimeUs(-2_000_000);
+        let mut adjust = game::adjustment::Adjustment::new(
+            game::PlayOptions::new(hispeed, covers).unwrap(),
+            game::adjustment::ControlRoles::default(),
+            lead_in,
+            0,
+        );
+        let settings = adjust.snapshot();
+        let loading = |chart: ChosenChart| {
+            let text = LoadingText {
+                chart,
+                ..LoadingText::default()
+            };
+            let update = LifetimeState::new(1, TimeUs(0), &text, None, Some(settings))
+                .apply(LoadInput::Stage(Stage::Chart));
+            crate::render_side::loading_frame_of(
+                1,
+                TimeUs(0),
+                Some(&update),
+                None,
+                0,
+                skin_model::AppReadouts::LAUNCH,
+            )
+            .readouts
+        };
+        let first = loading(chosen.clone());
+        // READY: the attempt's preparation solves from the loaded chart.
+        let loaded =
+            bms_parser::load_bms(text.as_bytes(), &songs, &bms_parser::LoadOptions::default())
+                .unwrap();
+        let tempo = game::AttemptTempo::prepare(&loaded.chart, None);
+        adjust
+            .attach(lead_in, tempo.references().ok(), tempo.speed(), &tempo)
+            .unwrap();
+        let s = adjust.snapshot();
+        let head = TimeUs(lead_in.0 + s.display_offset_us);
+        let (_, ready) = render::presentation::frame(
+            &s,
+            game::adjustment::TempoMap::bpm_at(&tempo, head),
+            tempo.references().ok(),
+            tempo.speed(),
+            true,
+        );
+        assert!(ready.hispeed_x100.is_some(), "{ready:?}");
+        assert!(ready.duration_variants.iter().all(Option::is_some));
+        assert_eq!(
+            (
+                first.bpm_current_x100,
+                first.hispeed_x100,
+                first.duration,
+                first.duration_variants
+            ),
+            (
+                ready.bpm_current_x100,
+                ready.hispeed_x100,
+                ready.duration,
+                ready.duration_variants
+            )
+        );
+        let practice = loading(super::practice_start(chosen, bms_model::Speed::NORMAL));
+        let [_, _, main, main_uncovered, ..] = practice.duration_variants;
+        assert_eq!(
+            (
+                practice.hispeed_x100,
+                practice.duration,
+                main,
+                main_uncovered
+            ),
+            (None, None, None, None)
         );
     }
 

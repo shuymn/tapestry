@@ -120,7 +120,7 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Unavailable, // count.early.empty_poor
         Unavailable, // count.late.empty_poor
         // The duration variants, 51 to 74: the frame's speed readouts,
-        // each with its validity (MAIN's unknown while loading).
+        // each with its validity (MAIN's unknown for a practice Start).
         Live, // duration.current.covered.ms
         Live, // duration.current.covered.green
         Live, // duration.current.covered.valid

@@ -5,7 +5,7 @@
 
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
-use bms_model::{Speed, TempoMeta};
+use bms_model::{Speed, Tempo, TempoMeta};
 use game::adjustment::PresentationSnapshot;
 use game::readouts::{ChosenTempos, Projection, playback_x100, project, project_loading};
 use game::{HiSpeedReference, Ratio, References, SpeedMode};
@@ -65,18 +65,19 @@ pub fn frame(
 /// A loading frame's speed readouts (design.md "Rendering and Skins", the
 /// loading frame's speed readouts): `snapshot` projected with the `H` the
 /// attempt's preparation sets at the chosen chart's `tempo`, its original
-/// tempos and the speed the lifetime plays it at
-/// ([`game::readouts::project_loading`]), with the chart's original range
-/// `bpm_range`. Without a snapshot only the tempo is known. Allocates
-/// nothing.
+/// tempos and the speed the lifetime plays it at, and its MAIN tempo
+/// `main` where known ([`game::readouts::project_loading`]), with the
+/// chart's original range `bpm_range`. Without a snapshot only the tempo
+/// is known. Allocates nothing.
 #[must_use]
 pub fn loading(
     snapshot: Option<&PresentationSnapshot>,
     tempo: Option<&TempoMeta>,
+    main: Option<Tempo>,
     bpm_range: Option<BpmRange>,
 ) -> LoadingReadouts {
     let speed = tempo.map_or(Speed::NORMAL, |t| t.speed);
-    let tempos = tempo.and_then(ChosenTempos::of);
+    let tempos = tempo.and_then(|t| ChosenTempos::of(t, main));
     let Some(s) = snapshot else {
         return LoadingReadouts {
             bpm_current_x100: tempos.and_then(|t| playback_x100(t.start, speed)),

@@ -540,6 +540,7 @@ mod tests {
             longs,
             mines,
             length: TimeUs(1),
+            last_note_end: TimeUs(1),
             tempo_start: tempo,
             tempo_min: tempo,
             tempo_max: tempo,

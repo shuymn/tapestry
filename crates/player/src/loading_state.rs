@@ -22,6 +22,10 @@ use crate::loading_text::{ChosenChart, LoadingText, Stage};
 
 /// One typed input to a loading lifetime's state.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a lifetime's chart comes once; boxing it would only add an allocation"
+)]
 pub enum LoadInput {
     /// What the load is doing; the sounds' stage carries their count when
     /// it is known ([`Stage::known_sounds`]).

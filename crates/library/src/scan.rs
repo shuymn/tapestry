@@ -457,6 +457,18 @@ fn cap(value: &mut Option<String>) {
 /// most the loader's cap and one byte more, then its size and time again.
 /// `None` when it cannot be read, is over the cap, or changed while being
 /// read.
+/// The exact MAIN tempo a full play's preparation takes from a seed-0
+/// branch of `summary` and MAIN `main` ([`crate::ChartEntry::tempo_main`]):
+/// its MAIN, or its initial tempo when no note weighs; none when the branch
+/// is refused or MAIN's histogram was not allocated.
+fn main_tempo<E>(
+    summary: &Result<bms_model::ChartSummary, E>,
+    main: Option<Option<bms_model::Tempo>>,
+) -> Option<bms_model::Tempo> {
+    let summary = summary.as_ref().ok()?;
+    main.map(|m| m.unwrap_or(summary.tempo_start))
+}
+
 fn read_chart(root: i64, path: String, limits: &Limits, options: &ScanOptions) -> Option<Row> {
     let mut file = File::open(&path).ok()?;
     let before = stamp(&file.metadata().ok()?);
@@ -511,6 +523,7 @@ fn read_chart(root: i64, path: String, limits: &Limits, options: &ScanOptions) -
                 .read(&scanned.judgment_headers)
                 .rank
         }),
+        tempo_main: main_tempo(&scanned.summary, scanned.main),
         summary: scanned.summary.ok(),
         images: scanned.labels.as_ref().map(crate::ChartNames::of),
         info: scanned
