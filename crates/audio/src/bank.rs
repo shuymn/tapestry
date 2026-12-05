@@ -41,11 +41,11 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Cursor, ErrorKind, Read};
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub use bms_model::Speed;
 use bms_model::{Chart, NoteKind, SoundId};
@@ -470,18 +470,120 @@ impl Sound {
     }
 }
 
+/// A sound file's binding as the bank read it (design.md "Load Pipeline",
+/// Freshness): an equal stamp counts as unchanged content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+    pub identity: Option<u128>,
+}
+
+impl FileStamp {
+    #[must_use]
+    pub fn of(file: &File) -> Option<Self> {
+        let m = file.metadata().ok()?;
+        Some(Self {
+            len: m.len(),
+            modified: m.modified().ok(),
+            identity: None,
+        })
+    }
+}
+
+pub type Stamper = fn(&File) -> Option<FileStamp>;
+
+#[derive(Clone, Debug)]
+enum Kept {
+    Sound(Arc<Sound>),
+    Silent(String),
+}
+
+#[derive(Clone, Debug)]
+struct BankFile {
+    stamp: FileStamp,
+    hash: [u8; 32],
+    kept: Kept,
+}
+
+/// The files of an earlier bank a draw takes again ([`SoundBank::reusable`]),
+/// or none ([`Reuse::fresh`]).
+#[derive(Clone, Debug)]
+pub struct Reuse {
+    rate: u32,
+    speed: Speed,
+    stamper: Stamper,
+    files: HashMap<PathBuf, BankFile>,
+}
+
+impl Reuse {
+    #[must_use]
+    pub fn fresh(rate: u32, speed: Speed, stamper: Stamper) -> Self {
+        Self {
+            rate,
+            speed,
+            stamper,
+            files: HashMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn covers(&self, chart: &Chart) -> bool {
+        referenced(chart).into_iter().all(|id| {
+            chart
+                .sounds
+                .get(usize::from(id.0))
+                .and_then(|s| s.path.as_deref())
+                .is_none_or(|p| self.files.contains_key(p))
+        })
+    }
+
+    #[must_use]
+    pub fn files(&self) -> usize {
+        self.files.len()
+    }
+
+    #[must_use]
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    #[must_use]
+    pub fn speed(&self) -> Speed {
+        self.speed
+    }
+}
+
 /// The decoded sounds of a chart, indexed by [`SoundId`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SoundBank {
     rate: u32,
     speed: Speed,
     /// Per [`SoundId`], the index into `sounds`.
     slots: Vec<Option<u32>>,
-    sounds: Vec<Sound>,
+    sounds: Vec<Arc<Sound>>,
     warnings: Vec<BankWarning>,
     stats: LoadStats,
     /// What the referenced sounds' files held ([`SoundBank::sound_digest`]).
     sound_digest: Option<[u8; 32]>,
+    files: HashMap<PathBuf, BankFile>,
+    stamper: Stamper,
+}
+
+impl Default for SoundBank {
+    fn default() -> Self {
+        Self {
+            rate: 0,
+            speed: Speed::default(),
+            slots: Vec::new(),
+            sounds: Vec::new(),
+            warnings: Vec::new(),
+            stats: LoadStats::default(),
+            sound_digest: None,
+            files: HashMap::new(),
+            stamper: FileStamp::of,
+        }
+    }
 }
 
 impl SoundBank {
@@ -491,8 +593,40 @@ impl SoundBank {
         Self {
             rate,
             slots: (0..sounds.len() as u32).map(Some).collect(),
-            sounds,
+            sounds: sounds.into_iter().map(Arc::new).collect(),
             ..Self::default()
+        }
+    }
+
+    /// The files `chart` references that are bound as this bank read them,
+    /// each opened and stamped again, nothing read.
+    #[must_use]
+    pub fn reusable(&self, chart: &Chart) -> Reuse {
+        let mut files = HashMap::new();
+        for id in referenced(chart) {
+            let Some(path) = chart
+                .sounds
+                .get(usize::from(id.0))
+                .and_then(|s| s.path.as_deref())
+            else {
+                continue;
+            };
+            if files.contains_key(path) {
+                continue;
+            }
+            let Some(file) = self.files.get(path) else {
+                continue;
+            };
+            let now = File::open(path).ok().and_then(|f| (self.stamper)(&f));
+            if now == Some(file.stamp) {
+                files.insert(path.to_owned(), file.clone());
+            }
+        }
+        Reuse {
+            rate: self.rate,
+            speed: self.speed,
+            stamper: self.stamper,
+            files,
         }
     }
 
@@ -526,7 +660,7 @@ impl SoundBank {
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn stored(&self, index: u32) -> Option<&Sound> {
-        self.sounds.get(index as usize)
+        self.sounds.get(index as usize).map(|s| &**s)
     }
 
     /// Number of distinct sounds stored.
@@ -538,7 +672,7 @@ impl SoundBank {
     /// Decoded bytes held.
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        self.sounds.iter().map(Sound::bytes).sum()
+        self.sounds.iter().map(|s| s.bytes()).sum()
     }
 
     /// Referenced sounds left silent.
@@ -713,14 +847,14 @@ impl Drop for RawBytes<'_> {
 /// The buffer is counted in `raw` from before it is allocated.
 fn read_capped(
     path: &Path,
-    max: u64,
-    regular_only: bool,
+    (max, regular_only, stamper): (u64, bool, Stamper),
     sound: SoundId,
     raw: &mut RawBytes<'_>,
     peak: &AtomicU64,
-) -> Result<Vec<u8>, Stop> {
+) -> Result<(Vec<u8>, Option<FileStamp>), Stop> {
     let io = |e: std::io::Error| Stop::Io(e.kind(), e.to_string());
     let file = File::open(path).map_err(io)?;
+    let stamp = stamper(&file);
     let metadata = file.metadata();
     if regular_only && !metadata.as_ref().is_ok_and(std::fs::Metadata::is_file) {
         return Err(Stop::Undecodable("not a regular file".into()));
@@ -741,7 +875,7 @@ fn read_capped(
             limit: max,
         }));
     }
-    Ok(bytes)
+    Ok((bytes, stamp))
 }
 
 struct Opened {
@@ -849,6 +983,7 @@ struct Shared<'a> {
     cancelled: AtomicBool,
     /// Contents hash to the path index that decodes them.
     taken: &'a Mutex<HashMap<[u8; 32], usize>>,
+    stamper: Stamper,
 }
 
 impl Shared<'_> {
@@ -884,44 +1019,54 @@ impl Shared<'_> {
     }
 }
 
+struct Processed {
+    hash: Option<[u8; 32]>,
+    stamp: Option<FileStamp>,
+    outcome: Outcome,
+}
+
 /// Reads, hashes and decodes the file at path index `i`, holding its bytes
 /// only until it returns; with the hash of its bytes when they were read.
-fn process(
-    i: usize,
-    path: &Path,
-    sound: SoundId,
-    shared: &Shared<'_>,
-) -> (Option<[u8; 32]>, Outcome) {
+fn process(i: usize, path: &Path, sound: SoundId, shared: &Shared<'_>) -> Processed {
+    let stopped = |stop| Processed {
+        hash: None,
+        stamp: None,
+        outcome: Outcome::Stopped(stop),
+    };
     #[cfg(test)]
     let _current = inject::Current::enter(path);
     if shared.asks(path, Phase::File) {
-        return (None, Outcome::Stopped(Stop::Cancelled));
+        return stopped(Stop::Cancelled);
     }
     let mut raw = RawBytes::new(&shared.raw_live);
     let max = shared.limits.max_file_bytes;
     let read = read_capped(
         path,
-        max,
-        shared.regular_only,
+        (max, shared.regular_only, shared.stamper),
         sound,
         &mut raw,
         &shared.raw_peak,
     );
-    let bytes = match read {
-        Ok(bytes) => bytes,
-        Err(stop) => return (None, Outcome::Stopped(stop)),
+    let (bytes, stamp) = match read {
+        Ok(read) => read,
+        Err(stop) => return stopped(stop),
     };
     #[cfg(test)]
     inject::built(inject::Built::Read);
     // The read may have blocked for long: a cancel meanwhile ends here.
     if shared.asks(path, Phase::AfterRead) {
-        return (None, Outcome::Stopped(Stop::Cancelled));
+        return stopped(Stop::Cancelled);
     }
     let hash: [u8; 32] = Sha256::digest(&bytes).into();
+    let processed = |outcome| Processed {
+        hash: Some(hash),
+        stamp,
+        outcome,
+    };
     {
         let mut taken = shared.taken.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&owner) = taken.get(&hash) {
-            return (Some(hash), Outcome::Duplicate(owner));
+            return processed(Outcome::Duplicate(owner));
         }
         taken.insert(hash, i);
     }
@@ -932,11 +1077,10 @@ fn process(
                 "the decoder failed on malformed data".into(),
             ))
         });
-    let outcome = match decoded {
+    processed(match decoded {
         Ok(s) => Outcome::Stored(s),
         Err(stop) => Outcome::Stopped(stop),
-    };
-    (Some(hash), outcome)
+    })
 }
 
 fn decode(
@@ -1181,9 +1325,9 @@ pub trait Width: Sync {
 }
 
 /// Every worker the pool's cap allows, from the first file.
-struct Full;
+pub struct FullWidth;
 
-impl Width for Full {
+impl Width for FullWidth {
     fn at_file(&self, _: usize) -> bool {
         true
     }
@@ -1402,7 +1546,7 @@ pub fn load_bank_reporting(
     progress: &(dyn Fn(usize, usize) + Sync),
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> Result<SoundBank, BankError> {
-    load_bank_width(chart, rate, speed, limits, progress, cancel, &Full)
+    load_bank_width(chart, rate, speed, limits, progress, cancel, &FullWidth)
 }
 
 /// [`load_bank_reporting`] on as many workers as `width` allows as it goes,
@@ -1422,6 +1566,26 @@ pub fn load_bank_width(
     cancel: &(dyn Fn() -> bool + Sync),
     width: &dyn Width,
 ) -> Result<SoundBank, BankError> {
+    let reuse = Reuse::fresh(rate, speed, FileStamp::of);
+    load_bank_reusing(chart, limits, &reuse, progress, cancel, width)
+}
+
+/// [`load_bank_width`] at `reuse`'s rate and speed, sharing the sounds of
+/// the files `reuse` holds, which count against the bank cap first; only
+/// the other files are read, and `progress` counts those.
+///
+/// # Errors
+///
+/// As [`load_bank_width`].
+pub fn load_bank_reusing(
+    chart: &Chart,
+    limits: &BankLimits,
+    reuse: &Reuse,
+    progress: &(dyn Fn(usize, usize) + Sync),
+    cancel: &(dyn Fn() -> bool + Sync),
+    width: &dyn Width,
+) -> Result<SoundBank, BankError> {
+    let (rate, speed) = (reuse.rate, reuse.speed);
     if !(MIN_RATE..=MAX_RATE).contains(&rate) {
         return Err(BankError::RateOutOfRange { rate });
     }
@@ -1440,11 +1604,26 @@ pub fn load_bank_width(
         });
         paths[i].1.push(id);
     }
+    let kept: Vec<Option<&BankFile>> = paths.iter().map(|(p, _)| reuse.files.get(*p)).collect();
+    let todo: Vec<usize> = (0..paths.len()).filter(|&i| kept[i].is_none()).collect();
+    let mut shared_bytes = 0;
+    let mut taken = HashMap::new();
+    let mut seen: Vec<*const Sound> = Vec::new();
+    for (i, file) in kept.iter().enumerate() {
+        let Some(file) = file else { continue };
+        taken.entry(file.hash).or_insert(i);
+        if let Kept::Sound(sound) = &file.kept
+            && !seen.contains(&Arc::as_ptr(sound))
+        {
+            seen.push(Arc::as_ptr(sound));
+            shared_bytes += sound.bytes();
+        }
+    }
     let cores = thread::available_parallelism().map_or(1, usize::from);
-    let threads = limits.max_decode_threads.min(cores).min(paths.len()).max(1);
+    let threads = limits.max_decode_threads.min(cores).min(todo.len()).max(1);
 
-    let used = AtomicU64::new(0);
-    let taken = Mutex::new(HashMap::new());
+    let used = AtomicU64::new(shared_bytes);
+    let taken = Mutex::new(taken);
     let shared = Shared {
         rate,
         speed,
@@ -1452,7 +1631,7 @@ pub fn load_bank_width(
         max_frames: u64::from(limits.max_sound_seconds) * u64::from(rate),
         max_bytes: limits.max_bank_bytes,
         used: &used,
-        declared: AtomicU64::new(0),
+        declared: AtomicU64::new(shared_bytes),
         raw_live: AtomicU64::new(0),
         raw_peak: AtomicU64::new(0),
         regular_only: false,
@@ -1460,6 +1639,7 @@ pub fn load_bank_width(
         cancel,
         cancelled: AtomicBool::new(false),
         taken: &taken,
+        stamper: reuse.stamper,
     };
     let finished = AtomicUsize::new(0);
     // Worker 0 told to stop cancels the load: every worker stops.
@@ -1467,12 +1647,13 @@ pub fn load_bank_width(
         shared.cancelled.store(true, Ordering::Relaxed);
         shared.stop.store(true, Ordering::Relaxed);
     };
-    let (results, workers) = pool(threads, paths.len(), width, &halt, |i| {
+    let (results, workers) = pool(threads, todo.len(), width, &halt, |j| {
+        let i = todo[j];
         let r = process(i, paths[i].0, paths[i].1[0], &shared);
-        if matches!(r.1, Outcome::Stopped(Stop::Cap(_))) {
+        if matches!(r.outcome, Outcome::Stopped(Stop::Cap(_))) {
             shared.stop.store(true, Ordering::Relaxed);
         }
-        progress(finished.fetch_add(1, Ordering::Relaxed) + 1, paths.len());
+        progress(finished.fetch_add(1, Ordering::Relaxed) + 1, todo.len());
         r
     });
     // A cancelled load makes no bank, whatever it had decoded; asked once
@@ -1481,10 +1662,13 @@ pub fn load_bank_width(
         Some(results) if !shared.cancelled.load(Ordering::Relaxed) && !(shared.cancel)() => results,
         _ => return Err(BankError::Cancelled),
     };
-    let (hashes, mut outcomes): (Vec<_>, Vec<_>) = results.into_iter().unzip();
+    let mut read: Vec<Option<Processed>> = (0..paths.len()).map(|_| None).collect();
+    for (j, r) in results.into_iter().enumerate() {
+        read[todo[j]] = Some(r);
+    }
     // The first cap error in path order refuses the bank.
-    for o in &mut outcomes {
-        if let Outcome::Stopped(Stop::Cap(e)) = o {
+    for r in read.iter().flatten() {
+        if let Outcome::Stopped(Stop::Cap(e)) = &r.outcome {
             return Err(e.clone());
         }
     }
@@ -1493,13 +1677,33 @@ pub fn load_bank_width(
     let mut stored: Vec<Option<u32>> = vec![None; paths.len()];
     let mut dup_of: Vec<Option<usize>> = vec![None; paths.len()];
     let mut reasons: Vec<String> = vec![String::new(); paths.len()];
-    let mut sounds = Vec::new();
-    for (i, o) in outcomes.into_iter().enumerate() {
-        match o {
-            Outcome::Stored(s) => {
-                stored[i] = Some(sounds.len() as u32);
-                sounds.push(s);
+    let mut hashes: Vec<Option<[u8; 32]>> = vec![None; paths.len()];
+    let mut stamps: Vec<Option<FileStamp>> = vec![None; paths.len()];
+    let mut sounds: Vec<Arc<Sound>> = Vec::new();
+    let push = |sound: Arc<Sound>, sounds: &mut Vec<Arc<Sound>>| {
+        sounds.push(sound);
+        (sounds.len() - 1) as u32
+    };
+    for i in 0..paths.len() {
+        if let Some(file) = kept[i] {
+            hashes[i] = Some(file.hash);
+            stamps[i] = Some(file.stamp);
+            match &file.kept {
+                Kept::Sound(sound) => {
+                    let at = sounds.iter().position(|s| Arc::ptr_eq(s, sound));
+                    stored[i] = Some(
+                        at.map_or_else(|| push(Arc::clone(sound), &mut sounds), |at| at as u32),
+                    );
+                }
+                Kept::Silent(reason) => reasons[i].clone_from(reason),
             }
+            continue;
+        }
+        let Some(r) = read[i].take() else { continue };
+        hashes[i] = r.hash;
+        stamps[i] = r.stamp;
+        match r.outcome {
+            Outcome::Stored(s) => stored[i] = Some(push(Arc::new(s), &mut sounds)),
             Outcome::Duplicate(owner) => dup_of[i] = Some(owner),
             Outcome::Stopped(Stop::Undecodable(reason) | Stop::Io(_, reason)) => {
                 reasons[i] = reason;
@@ -1509,7 +1713,8 @@ pub fn load_bank_width(
     }
     let mut slots = vec![None; chart.sounds.len()];
     let mut warnings = Vec::new();
-    for (i, (_, ids)) in paths.iter().enumerate() {
+    let mut files = HashMap::new();
+    for (i, (path, ids)) in paths.iter().enumerate() {
         let from = dup_of[i].unwrap_or(i);
         for &id in ids {
             match stored[from] {
@@ -1519,6 +1724,14 @@ pub fn load_bank_width(
                     reason: reasons[from].clone(),
                 }),
             }
+        }
+        let came_to = match stored[from] {
+            Some(slot) => sounds.get(slot as usize).cloned().map(Kept::Sound),
+            None if hashes[from].is_some() => Some(Kept::Silent(reasons[from].clone())),
+            None => None,
+        };
+        if let (Some(stamp), Some(hash), Some(kept)) = (stamps[i], hashes[i], came_to) {
+            files.insert((*path).to_owned(), BankFile { stamp, hash, kept });
         }
     }
     warnings.sort_by_key(|BankWarning::Undecodable { sound, .. }| *sound);
@@ -1532,10 +1745,12 @@ pub fn load_bank_width(
         sound_digest,
         stats: LoadStats {
             decode_threads: workers,
-            files: paths.len(),
+            files: todo.len(),
             peak_raw_bytes: shared.raw_peak.load(Ordering::Relaxed),
             elapsed: started.elapsed(),
         },
+        files,
+        stamper: reuse.stamper,
     })
 }
 
@@ -1672,9 +1887,14 @@ pub fn decode_one(
         cancel,
         cancelled: AtomicBool::new(false),
         taken: &budget.taken,
+        stamper: FileStamp::of,
     };
     let index = budget.files.fetch_add(1, Ordering::Relaxed);
-    let (digest, mut outcome) = process(index, path, SoundId(0), &shared);
+    let Processed {
+        hash: digest,
+        mut outcome,
+        ..
+    } = process(index, path, SoundId(0), &shared);
     if let Outcome::Stored(sound) = &mut outcome
         && crate::loudness::normalize_checked(sound, rate, &|phase| shared.asks(path, phase))
             .is_none()

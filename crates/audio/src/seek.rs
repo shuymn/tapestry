@@ -63,6 +63,11 @@ pub struct SeekSource {
 }
 
 impl SeekSource {
+    #[must_use]
+    pub fn bank(&self) -> &Arc<SoundBank> {
+        &self.bank
+    }
+
     /// Whether `schedule` is the one the engine plays, by its hash: a plan
     /// from any other is refused ([`SeekPlan::new`]). Work in proportion to
     /// the schedule, off the audio thread.
