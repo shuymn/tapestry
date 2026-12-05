@@ -619,18 +619,35 @@ impl Controls {
         Arc::clone(&self.takeover)
     }
 
-    /// Under the senders' lock, reads the clock and publishes
-    /// `takeover(reading)` as the result's watermark: every press read
-    /// after it takes the lock after it and is classified against the
-    /// watermark, and every press read before it has an earlier receipt.
-    /// The reading.
+    /// [`mark_takeover_with`](Self::mark_takeover_with) with no state.
+    #[cfg(test)]
     pub fn mark_takeover(&self, takeover: impl FnOnce(TimeUs) -> TimeUs) -> TimeUs {
+        self.mark_takeover_with(&mut (), |()| {}, |(), at| takeover(at))
+    }
+
+    /// Under the senders' lock, reads the clock and publishes
+    /// `takeover(state, reading)` as the result's watermark: every press
+    /// read after it takes the lock after it and is classified against the
+    /// watermark, and every press read before it has an earlier receipt.
+    /// `before` runs on `state` under the lock before the clock is read
+    /// (fenced, so what it stores is seen by any thread that reads the
+    /// clock after the reading), and `takeover` before the watermark is
+    /// published. The reading.
+    pub fn mark_takeover_with<S>(
+        &self,
+        state: &mut S,
+        before: impl FnOnce(&mut S),
+        takeover: impl FnOnce(&mut S, TimeUs) -> TimeUs,
+    ) -> TimeUs {
         let _sending = self
             .senders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        before(state);
+        std::sync::atomic::fence(Ordering::SeqCst);
         let at = self.now();
-        self.takeover.store(takeover(at).0, Ordering::Release);
+        let mark = takeover(state, at);
+        self.takeover.store(mark.0, Ordering::Release);
         at
     }
 

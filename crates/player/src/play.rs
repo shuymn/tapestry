@@ -4076,27 +4076,38 @@ impl Rig for PlayerRig<'_> {
 
     /// The fade phase is the result's hold until its deadline on the render
     /// thread, which ends READY's cutoff now and shows the result from the
-    /// first frame sampled at or past the deadline.
+    /// first frame sampled at or past the deadline. The menus' queues are
+    /// emptied for the result here ([`ResultInput::fade_began`]).
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn fade_phase(&mut self, start: TimeUs, deadline: TimeUs) {
+        self.result_input.fade_began();
         self.fade_hold = Some(self.render.fade_phase(start, deadline));
         self.fade_result = true;
     }
 
     /// The save's end, read under the controls' senders' lock with a fade
     /// phase's takeover published: a press after the save meets the
-    /// watermark before it can join one the phase owns.
+    /// watermark before it can join one the phase owns. The menus' queues
+    /// stop refusing before the reading and hold none of the phase's input
+    /// before the publication ([`ResultInput::fade_saved`]).
     fn save_returned(&mut self, fade: Option<TimeUs>) -> TimeUs {
         match fade {
-            Some(deadline) => self
-                .controls
-                .mark_takeover(|saved| TimeUs(deadline.0.max(saved.0))),
+            Some(deadline) => self.controls.mark_takeover_with(
+                &mut self.result_input,
+                ResultInput::fade_saving,
+                |input, saved| {
+                    let takeover = TimeUs(deadline.0.max(saved.0));
+                    input.fade_saved(takeover, saved);
+                    takeover
+                },
+            ),
             None => self.clock.now(),
         }
     }
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn fade_skipped(&mut self, at: TimeUs) {
+        self.result_input.fade_skipped(at);
         if let Some(number) = self.fade_hold {
             self.render.fade_skipped(number, at);
         }

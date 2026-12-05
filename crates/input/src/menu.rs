@@ -32,7 +32,7 @@
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use bms_model::TimeUs;
 use eval::ControlId;
@@ -168,6 +168,8 @@ pub struct MenuTap {
     repeat: Option<Repeat>,
     queue: rtrb::Producer<(MenuEvent, Option<u8>, Ingress, TimeUs)>,
     dropped: Arc<AtomicU64>,
+    /// The receiver's bound ([`MenuReceiver::refuse_until`]).
+    refused_until: Arc<AtomicI64>,
     /// The record whose ingress word each event is stamped with as it is
     /// sent ([`set_activity`](Self::set_activity)).
     activity: Option<Arc<ActivityRecord>>,
@@ -178,6 +180,9 @@ pub struct MenuTap {
 pub struct MenuReceiver {
     queue: rtrb::Consumer<(MenuEvent, Option<u8>, Ingress, TimeUs)>,
     dropped: Arc<AtomicU64>,
+    /// Events observed at or before it are refused as they are sent, and
+    /// not counted; `i64::MIN`: none.
+    refused_until: Arc<AtomicI64>,
 }
 
 /// A tap for `bindings` and its receiver; the queue holds
@@ -186,6 +191,7 @@ pub struct MenuReceiver {
 pub fn menu_queue(bindings: MenuBindings) -> (MenuTap, MenuReceiver) {
     let (producer, consumer) = rtrb::RingBuffer::new(MENU_QUEUE);
     let dropped = Arc::new(AtomicU64::new(0));
+    let refused_until = Arc::new(AtomicI64::new(i64::MIN));
     (
         MenuTap {
             product: bindings.product,
@@ -209,11 +215,13 @@ pub fn menu_queue(bindings: MenuBindings) -> (MenuTap, MenuReceiver) {
             repeat: None,
             queue: producer,
             dropped: Arc::clone(&dropped),
+            refused_until: Arc::clone(&refused_until),
             activity: None,
         },
         MenuReceiver {
             queue: consumer,
             dropped,
+            refused_until,
         },
     )
 }
@@ -403,8 +411,16 @@ impl MenuTap {
     }
 
     /// Sends `event` `count` times under `stamp`; those past the queue's
-    /// room are dropped and counted.
+    /// room are dropped and counted. An event observed at or before the
+    /// receiver's bound ([`MenuReceiver::refuse_until`]) is refused, and
+    /// not counted.
     fn send(&mut self, event: MenuEvent, count: u64, stamp: Ingress, at: TimeUs) {
+        // After the batch's time was read: a bound lifted before a reading
+        // the event postdates is seen lifted (`refuse_until`).
+        let bound = self.refused_until.load(Ordering::SeqCst);
+        if bound != i64::MIN && at.0 <= bound {
+            return;
+        }
         let room = self.queue.slots() as u64;
         let mut over = count.saturating_sub(room);
         for _ in 0..count.min(room) {
@@ -447,5 +463,22 @@ impl MenuReceiver {
     #[must_use]
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// From now on, events observed at or before `at` are refused as they
+    /// are sent and not counted as dropped (`TimeUs(i64::MIN)`: none is,
+    /// `TimeUs(i64::MAX)`: all are): the reader drops them anyway. The tap
+    /// reads the bound after the event's time, and the store is
+    /// sequentially consistent, so an event observed after a clock reading
+    /// taken once this returns is judged by this bound or a later one.
+    pub fn refuse_until(&self, at: TimeUs) {
+        self.refused_until.store(at.0, Ordering::SeqCst);
+    }
+
+    /// Drops the events at the queue's front observed at or before `at`.
+    pub fn drop_until(&mut self, at: TimeUs) {
+        while self.queue.peek().is_ok_and(|e| e.3.0 <= at.0) {
+            let _ = self.queue.pop();
+        }
     }
 }

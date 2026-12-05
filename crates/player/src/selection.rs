@@ -354,8 +354,6 @@ pub struct Selection {
     /// What the window hands the screen: the result screen's input
     /// ([`crate::play::ResultInput`]) reads it too, while a result shows.
     pub menu: Arc<MenuQueue>,
-    /// The window's keys the queue dropped, as last reported.
-    pub dropped: u64,
     /// The pointer's side on the game thread: its shared state and the
     /// batch in flight.
     pub pointer: crate::pointer::PointerPass,
@@ -811,15 +809,11 @@ impl Selection {
         if self.search_pending {
             self.refresh();
         }
-        let dropped = self.menu.dropped();
-        if dropped > self.dropped {
-            let line = format!(
-                "select: {} keys dropped, the window's queue was full",
-                dropped - self.dropped
-            );
+        let dropped = self.menu.take_dropped();
+        if dropped > 0 {
+            let line = format!("select: {dropped} keys dropped, the window's queue was full");
             eprintln!("{line}");
             log::warn!("{line}");
-            self.dropped = dropped;
         }
         let refused = self.pointer.shared.dropped();
         if refused > self.dropped_pointer {
@@ -5904,7 +5898,6 @@ pub(crate) mod tests {
             shelf,
             screen,
             menu: Arc::new(MenuQueue::default()),
-            dropped: 0,
             pointer: crate::pointer::PointerPass::default(),
             dropped_pointer: 0,
             feed: crate::selection_skin::SkinFeed::default(),
@@ -9379,7 +9372,6 @@ pub(crate) mod tests {
             shelf,
             screen: SelectScreen::new(roots.clone()),
             menu: Arc::new(MenuQueue::default()),
-            dropped: 0,
             pointer: crate::pointer::PointerPass::default(),
             dropped_pointer: 0,
             feed: crate::selection_skin::SkinFeed::default(),
