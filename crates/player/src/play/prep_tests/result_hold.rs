@@ -3506,7 +3506,10 @@ fn the_fade_layout_switch_holds_every_request_to_the_fades_end() {
 /// pending for the result's back, and a key the window observed then is
 /// the result's; one observed before the takeover was the phase's and is
 /// dropped, one the window publishes only after the phase's end included
-/// (design.md "State Model", ResultPreparing).
+/// (design.md "State Model", ResultPreparing). The save returns first: the
+/// takeover is the later of the fade's deadline and the save's end, and
+/// until then the menus' queues refuse everything, all of it the phase's
+/// (design.md "Input", Menu input).
 #[test]
 fn input_past_the_fades_takeover_is_the_results() {
     use crate::select::{MenuInput, MenuKey, Observed};
@@ -3515,8 +3518,10 @@ fn input_past_the_fades_takeover_is_the_results() {
     let (_dir, a) = chart(Some(RED));
     on_warp(a.chart(), |rig, _| {
         let start = rig.now();
-        let takeover = TimeUs(start.0 + 1_000);
-        rig.fade_phase(start, takeover);
+        let deadline = TimeUs(start.0 + 1_000);
+        rig.fade_phase(start, deadline);
+        let saved = rig.save_returned(Some(deadline));
+        let takeover = TimeUs(deadline.0.max(saved.0));
         let observed = |at: i64| {
             Some(Observed {
                 stamp: rig.controls.ingress(),
