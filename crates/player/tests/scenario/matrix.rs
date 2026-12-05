@@ -359,7 +359,8 @@ fn matrix_json_reads_nested_values() {
 /// (design.md "Rendering and Skins", the loading frame's settings and
 /// speed readouts): at 120 BPM, Floating from START with G 300 and
 /// SUDDEN+ 300 solve to `H` 2.8, the hi-speed 280, 500 ms and green 300,
-/// the uncovered variants 714 ms, and MAIN's variants unknown.
+/// the uncovered variants 714 ms, and MAIN's variants the same from the
+/// library's exact MAIN.
 #[test]
 fn matrix_load_first() {
     let fx = Fixture::new();
@@ -404,7 +405,7 @@ fn matrix_load_first() {
     assert_eq!(num(&v, "duration.green"), 300, "{v}");
     assert_eq!(
         val(&v, "duration.variants"),
-        "[500,714,null,null,500,714,500,714]",
+        "[500,714,500,714,500,714,500,714]",
         "{v}"
     );
     eprintln!("M-LOAD-FIRST values: {v}");
