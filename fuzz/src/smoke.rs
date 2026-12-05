@@ -1311,13 +1311,13 @@ fn skin_import_seeds_import_and_draw_as_built() {
                 // drawn on each frame at 20 %, the flicker's tip among
                 // them.
                 let elements = if name == "gauge_shared" { 2 } else { 1 };
-                assert_eq!(u.widget_quads, 16_384, "{name}");
+                assert_eq!(u.widget_quads, 32_768, "{name}");
                 assert_eq!(u.elements, elements, "{name}");
                 assert_eq!((u.images, u.frames), (4, 4), "{name}");
                 let d10 = NoteKind::Deviation(skin_beatoraja::DeviationId::D10);
                 assert_eq!(kinds(&i), vec![d10; elements as usize], "{name}");
-                assert_eq!(i.skin.quad_capacity(), 16_384, "{name}");
-                assert_eq!(drawn, [16_384; 4], "{name}");
+                assert_eq!(i.skin.quad_capacity(), 32_768, "{name}");
+                assert_eq!(drawn, [32_768; 4], "{name}");
             }
             "grade_anchors" => {
                 // PERFECT's two keys and the full-gauge slot's one kept

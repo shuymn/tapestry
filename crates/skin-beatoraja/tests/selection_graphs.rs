@@ -13,7 +13,9 @@ use bms_model::{
     main_tempo,
 };
 use common::play::{Drawn, MS};
-use common::selection::{SET, Sel, TEXT_T, TITLE, chart, folder, folder_row, song_list, view};
+use common::selection::{
+    SET, Sel, TEXT_T, TITLE, chart, folder, folder_row, import_selection, song_list, view,
+};
 use skin_model::{ChartGraphs, Filter, PlayScore, Quad};
 
 /// The notes graph's and the BPM graph's destinations, apart from the
@@ -213,4 +215,55 @@ fn each_graph_is_absent_as_its_data_is() {
     assert_eq!(bpm(&q), []);
     let fallback = Tempo::from_units(150 * Tempo::UNITS_PER_BPM).unwrap();
     assert_eq!(bpm(&play(&mines, &profile, fallback)), []);
+}
+
+fn exclusive_graphs(ops: &[&str]) -> Result<skin_beatoraja::Imported, skin_beatoraja::ImportError> {
+    let list = song_list(
+        &[r#"{"x": 100, "y": 500, "w": 300, "h": 40}"#],
+        &[r#"{"x": 100, "y": 500, "w": 300, "h": 40}"#],
+        0,
+        TITLE,
+    );
+    let graphs: Vec<String> = ops
+        .iter()
+        .map(|op| {
+            format!(
+                r#"{{"id": "bg", "op": [{op}], "dst": [{{"x": 0, "y": 600, "w": 2048, "h": 100}}]}}"#
+            )
+        })
+        .collect();
+    let d = folder(&format!(
+        r#""imageset": [{SET}], "text": [{TEXT_T}], {list}, "bpmgraph": [{{"id": "bg"}}],
+           "destination": [{{"id": "list", "dst": [{{"x": 0, "y": 0, "w": 0, "h": 0}}]}},
+             {{"id": "dot", "op": [2, 174], "dst": [{{"x": 10, "y": 10, "w": 8, "h": 8}}]}},
+             {{"id": "dot", "op": [2, 175], "dst": [{{"x": 10, "y": 10, "w": 8, "h": 8}}]}},
+             {}]"#,
+        graphs.join(", ")
+    ));
+    import_selection(d.path())
+}
+
+#[test]
+fn two_option_exclusive_bpm_graphs_install_within_the_widget_quad_budget() {
+    let quads = match exclusive_graphs(&["177, -1177, 2", "1177, 2"]) {
+        Ok(i) => i.report.usage.widget_quads,
+        Err(e) => panic!("{e}"),
+    };
+    assert!(quads > 2 * 8_192, "{quads}");
+    assert!(quads <= skin_model::MAX_WIDGET_QUADS, "{quads}");
+}
+
+#[test]
+fn bpm_graphs_past_the_widget_quad_budget_are_refused() {
+    assert_eq!(4 * 8_192, skin_model::MAX_WIDGET_QUADS);
+    match exclusive_graphs(&["2", "2", "2", "2"]) {
+        Err(e @ skin_beatoraja::ImportError::Limit { limit, .. }) => {
+            assert_eq!(limit, skin_beatoraja::ImportLimit::WidgetQuads);
+            assert!(
+                e.to_string().ends_with("more than 32768 widget quads"),
+                "{e}"
+            );
+        }
+        other => panic!("{:?}", other.map(|i| i.report.usage)),
+    }
 }

@@ -1680,7 +1680,7 @@ fn widened_columns_place_the_cursors_in_their_own_column() {
 }
 
 /// C39: on play a judgment graph is charged its cursors with the
-/// result's quads (type 2 with its background: 5 702 + 6), and three of
+/// result's quads (type 2 with its background: 5 702 + 6), and six of
 /// them pass the budget, refusing the skin.
 #[test]
 fn a_play_judgment_graph_is_charged_its_cursors() {
@@ -1697,7 +1697,7 @@ fn a_play_judgment_graph_is_charged_its_cursors() {
     assert_eq!(one.quad_capacity() - base, 5_708);
     assert_eq!(def.play_quads(), 5_708);
     assert_eq!(def.quads(), 5_702);
-    let three = Skin::new_play(
+    let six = Skin::new_play(
         SkinDef {
             fit: Fit::Fixed,
             regions: [RegionDef {
@@ -1707,7 +1707,7 @@ fn a_play_judgment_graph_is_charged_its_cursors() {
             whens: Vec::new(),
             sheet: sheet(),
             lanes: None,
-            elements: (0..3)
+            elements: (0..6)
                 .map(|_| el(Source::JudgeGraph(0), [0, 0, 300, 100]))
                 .collect(),
             widgets: skin_model::WidgetDefs::default(),
@@ -1720,9 +1720,9 @@ fn a_play_judgment_graph_is_charged_its_cursors() {
     );
     assert!(
         matches!(
-            three,
-            Err(skin_model::LoadError::TooManyWidgetQuads { n: 17_124 })
+            six,
+            Err(skin_model::LoadError::TooManyWidgetQuads { n: 34_248 })
         ),
-        "{three:?}"
+        "{six:?}"
     );
 }

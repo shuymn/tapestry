@@ -282,17 +282,17 @@ fn parts_bound_the_segments() {
         parted(r#""parts": 0"#).report(),
         NoteKind::Ignored { field: "parts" }
     ));
-    // Up to the widget budget's 16 384, each part a quad, one D10 note
+    // Up to the widget budget's 32 768, each part a quad, one D10 note
     // and no unsupported `parts`.
-    for p in [1_000, 1_001, 4_096, 16_384] {
+    for p in [1_000, 1_001, 4_096, 32_768] {
         let l = parted(&format!(r#""parts": {p}"#));
         assert_eq!(l.report().usage.widget_quads, p, "{p}");
         let notes: Vec<NoteKind> = l.report().notes.iter().map(|n| n.kind).collect();
         assert_eq!(notes, [NoteKind::Deviation(DeviationId::D10)], "{p}");
         assert_eq!(l.quads(1_000).len(), p as usize, "{p}");
     }
-    refused(parted(r#""parts": 16385"#), "parts");
-    // Flicker adds the tip: 16 383 parts fill the budget, 16 384 pass it,
+    refused(parted(r#""parts": 32769"#), "parts");
+    // Flicker adds the tip: 32 767 parts fill the budget, 32 768 pass it,
     // while a range of 0 makes the type-3 gauge still and it fits.
     assert_eq!(
         gauge(r#""type": 3, "cycle": 100"#)
@@ -301,17 +301,17 @@ fn parts_bound_the_segments() {
             .widget_quads,
         11
     );
-    let l = parted(r#""parts": 16383, "type": 3, "range": 1, "cycle": 100"#);
-    assert_eq!(l.report().usage.widget_quads, 16_384);
-    match parted(r#""parts": 16384, "type": 3, "range": 1, "cycle": 100"#).err() {
+    let l = parted(r#""parts": 32767, "type": 3, "range": 1, "cycle": 100"#);
+    assert_eq!(l.report().usage.widget_quads, 32_768);
+    match parted(r#""parts": 32768, "type": 3, "range": 1, "cycle": 100"#).err() {
         ImportError::Limit {
             limit: skin_beatoraja::ImportLimit::WidgetQuads,
             at: Some(at),
         } => assert_eq!(at.line, 3, "{at:?}"),
         e => panic!("{e:?}"),
     }
-    let l = parted(r#""parts": 16384, "type": 3, "range": 0, "cycle": 100"#);
-    assert_eq!(l.report().usage.widget_quads, 16_384);
+    let l = parted(r#""parts": 32768, "type": 3, "range": 0, "cycle": 100"#);
+    assert_eq!(l.report().usage.widget_quads, 32_768);
     assert_eq!(gauge("").report().usage.widget_quads, 10);
 }
 
@@ -385,13 +385,13 @@ fn node_arrays_are_counted_before_they_are_read() {
     }
 }
 
-/// `n` numbers of 11 cells and one of 5, spending the widget budget
+/// `n` numbers of 11 cells and one of 10, spending the widget budget
 /// before the gauge's destination `gauge` (none when empty), whose nodes
 /// name an image the skin lacks.
 fn spent(n: usize, gauge: &str) -> Loaded {
     let values = r#", "value": [
         {"id": "v11", "src": "n", "w": 120, "h": 20, "divx": 10, "digit": 11, "ref": 71},
-        {"id": "vl", "src": "n", "w": 120, "h": 20, "divx": 10, "digit": 5, "ref": 71}]"#;
+        {"id": "vl", "src": "n", "w": 120, "h": 20, "divx": 10, "digit": 10, "ref": 71}]"#;
     let mut dsts: Vec<String> = (0..n)
         .map(|_| r#"{"id": "v11", "dst": [{"x": 0, "y": 0, "w": 8, "h": 8}]}"#.to_owned())
         .collect();
@@ -409,13 +409,13 @@ fn spent(n: usize, gauge: &str) -> Loaded {
 
 #[test]
 fn a_gauge_s_quads_are_admitted_before_its_nodes() {
-    // 1 489 numbers of 11 cells and one of 5 spend the budget exactly.
-    let l = spent(1_489, "");
-    assert_eq!(l.report().usage.widget_quads, 16_384);
+    // 2 978 numbers of 11 cells and one of 10 spend the budget exactly.
+    let l = spent(2_978, "");
+    assert_eq!(l.report().usage.widget_quads, 32_768);
     // The gauge after them refuses at its own destination on the budget,
     // before its unresolved node is looked up.
     let g = r#"{"id": "g", "dst": [{"x": 100, "y": 500, "w": 100, "h": 10}]}"#;
-    let l = spent(1_489, g);
+    let l = spent(2_978, g);
     let text = std::fs::read_to_string(l.dir.path().join("s.json")).unwrap();
     let line = text
         .lines()
@@ -430,14 +430,14 @@ fn a_gauge_s_quads_are_admitted_before_its_nodes() {
         e => panic!("{e:?}"),
     }
     // With room for its 10 quads, the unresolved node refuses it.
-    refused(spent(1_488, g), "nodes");
+    refused(spent(2_977, g), "nodes");
     // A destination with no keys is never drawn: it imports and charges
     // nothing, the budget spent already.
-    let l = spent(1_489, r#"{"id": "g", "dst": []}"#);
-    assert_eq!(l.report().usage.widget_quads, 16_384);
+    let l = spent(2_978, r#"{"id": "g", "dst": []}"#);
+    assert_eq!(l.report().usage.widget_quads, 32_768);
     // The destination's own checks come first: a key outside `i32`.
     let bad = r#"{"id": "g", "dst": [{"x": 3000000000, "y": 500, "w": 100, "h": 10}]}"#;
-    match spent(1_489, bad).err() {
+    match spent(2_978, bad).err() {
         ImportError::Range { .. } => {}
         e => panic!("{e:?}"),
     }

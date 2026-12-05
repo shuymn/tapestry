@@ -511,12 +511,27 @@ fn bitmap_texts_fill_the_widget_quads() {
     );
     let texts = vec![field; MAX_TEXT_ELEMENTS];
     assert_eq!(
-        u32::try_from(MAX_TEXT_ELEMENTS * MAX_TEXT_BYTES).unwrap(),
+        u32::try_from(MAX_TEXT_ELEMENTS * MAX_TEXT_BYTES + 1_489 * 11 + 5).unwrap(),
         MAX_WIDGET_QUADS
     );
+    let cells = |n| {
+        number(
+            digits(
+                image,
+                skin_model::GlyphSet::Ten,
+                n,
+                Align::Left,
+                skin_model::Pad::Blank,
+            ),
+            "1",
+        )
+    };
+    let mut numbers = vec![cells(11); 1_489];
+    numbers.push(cells(5));
     let mut elements: Vec<_> = (0_u32..)
         .take(MAX_TEXT_ELEMENTS)
         .map(|i| element(Source::Text(i), [0, 0, 10, 10], Place::SCREEN))
+        .chain((0_u32..1_490).map(|i| element(Source::Number(i), [0, 0, 1, 1], Place::SCREEN)))
         .collect();
     let def = |elements, numbers| SkinDef {
         fit: Fit::Adapt,
@@ -535,21 +550,12 @@ fn bitmap_texts_fill_the_widget_quads() {
         loadend: None,
         present: None,
     };
-    let skin = Skin::new(def(elements.clone(), Vec::new())).unwrap();
+    let skin = Skin::new(def(elements.clone(), numbers.clone())).unwrap();
     assert_eq!(skin.quad_capacity(), MAX_WIDGET_QUADS);
-    elements.push(element(Source::Number(0), [0, 0, 1, 1], Place::SCREEN));
-    let one = number(
-        digits(
-            image,
-            skin_model::GlyphSet::Ten,
-            1,
-            Align::Left,
-            skin_model::Pad::Blank,
-        ),
-        "1",
-    );
+    elements.push(element(Source::Number(1_490), [0, 0, 1, 1], Place::SCREEN));
+    numbers.push(cells(1));
     assert!(matches!(
-        Skin::new(def(elements, vec![one])),
+        Skin::new(def(elements, numbers)),
         Err(LoadError::TooManyWidgetQuads { n }) if n == u64::from(MAX_WIDGET_QUADS) + 1
     ));
     // A literal reserves a quad per character, not per byte.

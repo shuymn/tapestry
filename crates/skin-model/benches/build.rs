@@ -40,8 +40,8 @@ use play_support::{Harness, MS, full, lane, pct};
 use rules::Judgment;
 use skin_model::{
     Align, ChartText, DigitsDef, Fit, FontRef, FrameUv, GlyphSet, JudgeSlot, MAX_TEXT_BYTES,
-    MAX_TEXT_ELEMENTS, MAX_WIDGET_QUADS, Motion, Overflow, Pad, Place, Root, SheetBuilder, Skin,
-    SkinDef, Source, TextDef, TextImage, TextTable, TextValue, WidgetDefs,
+    MAX_TEXT_ELEMENTS, Motion, Overflow, Pad, Place, Root, SheetBuilder, Skin, SkinDef, Source,
+    TextDef, TextImage, TextTable, TextValue, WidgetDefs,
 };
 use widget_support::{
     TEN, combo, digits, element, gauge, harness, judge_all, judge_element, judgment, load, number,
@@ -157,7 +157,7 @@ fn bench_widgets(c: &mut Criterion) {
     });
 }
 
-/// 64 bitmap texts of 256 kerned glyphs, at the widget quad cap: every
+/// 64 bitmap texts of 256 kerned glyphs, at the text caps: every
 /// glyph's uv found in the atlas each frame.
 fn bench_bitmap_text(c: &mut Criterion) {
     let dir = tempfile::tempdir().expect("a font folder");
@@ -219,7 +219,7 @@ fn bench_bitmap_text(c: &mut Criterion) {
     };
     h.skin.attach_bitmap_text(&mut h.play, &chart);
     h.frame(500, &[]);
-    let quads = usize::try_from(MAX_WIDGET_QUADS).expect("a quad count");
+    let quads = MAX_TEXT_ELEMENTS * MAX_TEXT_BYTES;
     assert_eq!(h.batch.quads().len(), quads, "every glyph drawn");
     assert_eq!(h.batch.dropped(), 0, "the batch has room");
     c.bench_function("skin_model_build_bitmap_text", |b| {

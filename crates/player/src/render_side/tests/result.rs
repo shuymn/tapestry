@@ -2379,7 +2379,7 @@ fn result_frame_alloc() {
         Shared,
     };
     let _warp = crate::warp_turn::take();
-    // The widget quads' cap (16 384) admits 63 texts of 256 glyphs each
+    // The widget quads' cap admits 63 texts of 256 glyphs each
     // beside the number and the images: the skin at its text capacity,
     // with a dot its runtime draws (S7 C9: the runtime's step between the
     // two counted spans).

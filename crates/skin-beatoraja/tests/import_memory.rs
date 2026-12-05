@@ -289,8 +289,8 @@ fn f2(root: &Path) {
             "x".repeat(256)
         )
     }));
-    let full = (MAX_WIDGET_QUADS as usize - MAX_TEXT_ELEMENTS - 7) / 11;
-    assert_eq!(full, 1_483);
+    let full = (MAX_WIDGET_QUADS as usize - MAX_TEXT_ELEMENTS - 1) / 11;
+    assert_eq!(full, 2_973);
     let dsts = join(
         (0..MAX_TEXT_ELEMENTS)
             .map(|i| format!(r#"{{"id": "t{i}", "dst": [{{"w": 10, "h": 10}}]}}"#))
@@ -300,7 +300,7 @@ fn f2(root: &Path) {
                     k % ROTATION.len()
                 )
             }))
-            .chain([r#"{"id": "v7", "dst": [{"w": 6, "h": 6}]}"#.to_owned()]),
+            .chain([r#"{"id": "v1", "dst": [{"w": 6, "h": 6}]}"#.to_owned()]),
     );
     let rates = join(ROTATION.iter().enumerate().map(|(k, r)| {
         format!(
@@ -314,7 +314,7 @@ fn f2(root: &Path) {
         common::hd(&format!(
             r#""source": [{{"id": "n", "path": "n.png"}}], "font": [{fonts}], "text": [{texts}],
                "value": [{rates},
-                 {{"id": "v7", "src": "n", "w": 60, "h": 6, "divx": 10, "digit": 7, "ref": 110}}],
+                 {{"id": "v1", "src": "n", "w": 60, "h": 6, "divx": 10, "digit": 1, "ref": 110}}],
                "destination": [{dsts}]"#
         ))
         .as_bytes(),
@@ -329,13 +329,13 @@ fn check_f2(_: &Header, i: Imported) {
     assert_eq!(i.skin.text_slots(), MAX_TEXT_ELEMENTS);
     assert_eq!(i.skin.sheet().font_count(), MAX_FONTS);
     assert_eq!(i.skin.quad_capacity(), MAX_WIDGET_QUADS);
-    // 67 whole cycles of 60 operations, then the rates and the three BPMs
-    // (30), and the count's 1.
-    assert_eq!(1_483, 67 * ROTATION.len() + 9);
-    assert_eq!(u.ops, 4_051);
+    // 135 whole cycles of 60 operations, then three rates (9), and the
+    // count's 1.
+    assert_eq!(2_973, 135 * ROTATION.len() + 3);
+    assert_eq!(u.ops, 8_110);
     let d4 = skin_beatoraja::NoteKind::Deviation(skin_beatoraja::DeviationId::D4);
     let deviations = i.report.notes.iter().filter(|n| n.kind == d4).count();
-    assert_eq!(deviations, 1_483);
+    assert_eq!(deviations, 2_973);
     // Drawn with every readout known: each number shows its digits and
     // nothing is dropped.
     let chart = bms_model::ChartBuilder::new(150_000)
@@ -403,9 +403,9 @@ fn check_f2(_: &Header, i: Imported) {
 }
 
 /// What F2 shows when ROTATION's numbers show `shown` (empty when hidden):
-/// its 1 483 numbers in turn, then the count's 0.
+/// its 2 973 numbers in turn, then the count's 0.
 fn f2_expected(shown: &[&str; 22]) -> Vec<String> {
-    (0..1_483)
+    (0..2_973)
         .map(|k| shown[k % shown.len()])
         .filter(|s| !s.is_empty())
         .chain(["0"])
@@ -656,7 +656,7 @@ const F5_GROUPS: &str = r#"
 /// distinct part images with three bar line groups ([`F5_GROUPS`]),
 /// SUDDEN+'s paint, LIFT's and HIDDEN+'s on two keys each on their own
 /// timers, and a second LIFT of one key; a 36-node
-/// gauge of 1,000 flickering parts (1,001 quads); 5,128 judges, each one
+/// gauge of 17,384 flickering parts (17,385 quads); 5,128 judges, each one
 /// grade of 10 or 11 timed keys under a 7- or 17-op predicate and a combo
 /// of 2 digits (3 quads) moved by two digit offset rows, one of 1 digit
 /// (2 quads) by one: 10,255 offsets kept. One grade ([`FITTED`]) fits its
@@ -735,7 +735,7 @@ fn f5(root: &Path) {
             r#"{"id": "lc", "timer": 40, "dst": [{"time": 0, "x": 20, "y": 0, "w": 430, "h": 200}, {"time": 2000}]}"#.to_owned(),
             r#"{"id": "hid", "timer": 41, "dst": [{"time": 0, "x": 20, "y": -400, "w": 430, "h": 600}, {"time": 2000}]}"#.to_owned(),
             r#"{"id": "lc2", "dst": [{"x": 20, "y": 50, "w": 430, "h": 100}]}"#.to_owned(),
-            r#"{"id": "gg", "offset": 3, "dst": [{"x": 600, "y": 100, "w": 1000, "h": 10}]}"#
+            r#"{"id": "gg", "offset": 3, "dst": [{"x": 600, "y": 100, "w": 17384, "h": 10}]}"#
                 .to_owned(),
         ]
         .into_iter()
@@ -758,7 +758,7 @@ fn f5(root: &Path) {
                                "disapearLine": 100, "isDisapearLineLinkLift": true}}],
                "hiddenCover": [{{"id": "hid", "src": "a", "x": 0, "y": 240, "w": 8, "h": 8,
                                  "disapearLine": 200}}],
-               "gauge": {{"id": "gg", "nodes": [{nodes}], "parts": 1000, "type": 3, "cycle": 100}},
+               "gauge": {{"id": "gg", "nodes": [{nodes}], "parts": 17384, "type": 3, "cycle": 100}},
                "judge": [{judges}],
                "destination": [{dsts}]"#,
             images.join(", ")
@@ -837,7 +837,7 @@ fn check_f5(_: &Header, i: Imported) {
     // Each emission by its drawn size: every judge's 80×20 grade but the
     // fitted one's 20×20, the 6×6 cells of "1" and "2" for each but the last, whose one-digit
     // combo draws "2" alone; the four covers' paint over the 430 px
-    // lanes; the gauge's 1,000 one-pixel segments, and its tip while the
+    // lanes; the gauge's 17,384 one-pixel segments, and its tip while the
     // flicker shows it.
     let mut by_size = std::collections::BTreeMap::<[i32; 2], usize>::new();
     for quad in &q {
@@ -931,7 +931,7 @@ fn check_f5(_: &Header, i: Imported) {
         .filter(|(s, _)| s[1] == 10)
         .map(|(_, n)| n)
         .sum();
-    assert!((1_000..=1_001).contains(&gauge), "{by_size:?}");
+    assert!((17_384..=17_385).contains(&gauge), "{by_size:?}");
     // Each bar, the one at the line then the coming one 50 ms ahead, 50 px
     // higher at the original lane's 600 ms over 600 px, draws the
     // full-gauge group then the PERFECT one, before the notes; the third
@@ -1585,7 +1585,7 @@ fn f4_reaches_its_input_caps(root: &Path) {
 }
 
 /// F14a's judges: each one fitted three-key grade with three attachment
-/// keys, a one-key one-digit combo and a one-key outer destination.
+/// keys, a one-key three-digit combo and a one-key outer destination.
 const ANCHORED: usize = 8_192;
 
 /// F14a: [`ANCHORED`] judges at the key and widget quad caps, three
@@ -1614,7 +1614,7 @@ fn f14a(root: &Path, extra: bool) {
         common::hd(&format!(
             r#""source": [{{"id": "a", "path": "a.png"}}],
                "image": [{{"id": "g", "src": "a", "w": 8, "h": 8}}],
-               "value": [{{"id": "v", "src": "a", "y": 8, "w": 60, "h": 6, "divx": 10, "digit": 1}}],
+               "value": [{{"id": "v", "src": "a", "y": 8, "w": 60, "h": 6, "divx": 10, "digit": 3}}],
                "judge": [{judges}],
                "destination": [{dsts}]"#
         ))
@@ -1741,7 +1741,7 @@ fn f15(root: &Path, parts: usize, fields: &str, dsts: &[&str]) {
 const F15_DST: &str = r#"{"id": "g", "dst": [{"x": 100, "y": 500, "w": 1000, "h": 10}]}"#;
 const FLICKER: &str = r#", "type": 3, "range": 1, "cycle": 330"#;
 
-/// F15a: one gauge of 16 383 flickering parts, the widget budget whole.
+/// F15a: one gauge of 32 767 flickering parts, the widget budget whole.
 fn f15a(root: &Path, parts: usize) {
     f15(root, parts, FLICKER, &[F15_DST]);
 }
@@ -1757,41 +1757,41 @@ fn check_f15a(_: &Header, i: Imported) {
     check_nodes(&i);
     assert_eq!(i.report.usage.widget_quads, MAX_WIDGET_QUADS);
     assert_eq!(i.skin.quad_capacity(), MAX_WIDGET_QUADS);
-    // At the start value, 20 %: 3 276 lit, the tip over the last of them
+    // At the start value, 20 %: 6 553 lit, the tip over the last of them
     // right after it, then the rest.
     let mut d = Drawn::new(i.skin, 100);
     let q = d.frame(1_000, &[]);
-    assert_eq!(q.len(), 16_384);
-    assert_eq!(q[3_276].rect, q[3_275].rect);
-    assert!(q[3_277].rect[0] > q[3_276].rect[0]);
+    assert_eq!(q.len(), 32_768);
+    assert_eq!(q[6_553].rect, q[6_552].rect);
+    assert!(q[6_554].rect[0] > q[6_553].rect[0]);
     assert!(q.windows(2).filter(|w| w[0].rect == w[1].rect).count() == 1);
 }
 
-/// F15b: one still gauge of 16 384 parts (a range of 0).
+/// F15b: one still gauge of 32 768 parts (a range of 0).
 fn f15b(root: &Path) {
-    f15(root, 16_384, r#", "range": 0"#, &[F15_DST]);
+    f15(root, 32_768, r#", "range": 0"#, &[F15_DST]);
 }
 
 fn check_f15b(_: &Header, i: Imported) {
     check_nodes(&i);
     assert_eq!(i.report.usage.widget_quads, MAX_WIDGET_QUADS);
-    // At half the full gauge 8 192 lit, the tip on the last; below the
-    // border of 80 % the first 13 107. By node: front below 8 191, the
-    // tip below 1, back below 4 915, back above 3 277.
+    // At half the full gauge 16 384 lit, the tip on the last; below the
+    // border of 80 % the first 26 214. By node: front below 16 383, the
+    // tip below 1, back below 9 830, back above 6 554.
     let mut d = Drawn::new(i.skin, 100);
     d.gauges[0].value = GaugeValue(GaugeValue::FULL.0 / 2);
     let q = d.frame(1_000, &[]);
-    assert_eq!(q.len(), 16_384);
+    assert_eq!(q.len(), 32_768);
     let mut by_uv = std::collections::HashMap::<[u32; 4], usize>::new();
     for quad in &q {
         *by_uv.entry(quad.uv.map(f32::to_bits)).or_default() += 1;
     }
     let mut counts: Vec<usize> = by_uv.into_values().collect();
     counts.sort_unstable();
-    assert_eq!(counts, [1, 3_277, 4_915, 8_191]);
+    assert_eq!(counts, [1, 6_554, 9_830, 16_383]);
 }
 
-/// F15c: two destinations of one gauge of 8 191 flickering parts, one
+/// F15c: two destinations of one gauge of 16 383 flickering parts, one
 /// additive, the other on READY and lower; with `third`, a third.
 fn f15c(root: &Path, third: bool) {
     let mut dsts = vec![
@@ -1801,33 +1801,33 @@ fn f15c(root: &Path, third: bool) {
     if third {
         dsts.push(F15_DST);
     }
-    f15(root, 8_191, FLICKER, &dsts);
+    f15(root, 16_383, FLICKER, &dsts);
 }
 
 fn check_f15c(_: &Header, i: Imported) {
     check_nodes(&i);
     assert_eq!(i.report.usage.widget_quads, MAX_WIDGET_QUADS);
     assert_eq!(i.report.usage.elements, 2);
-    // The first destination's 8 192 quads, then the second's, lower.
+    // The first destination's 16 384 quads, then the second's, lower.
     let mut d = Drawn::new(i.skin, 100);
     let q = d.frame(1_000, &[]);
-    assert_eq!(q.len(), 16_384);
+    assert_eq!(q.len(), 32_768);
     let ys: Vec<i32> = q.iter().map(|q| common::play::round(q.rect)[1]).collect();
-    assert!(ys[..8_192].iter().all(|&y| y == 570), "{:?}", &ys[..2]);
+    assert!(ys[..16_384].iter().all(|&y| y == 570), "{:?}", &ys[..2]);
     assert!(
-        ys[8_192..].iter().all(|&y| y == 670),
+        ys[16_384..].iter().all(|&y| y == 670),
         "{:?}",
-        &ys[8_192..8_194]
+        &ys[16_384..16_386]
     );
 }
 
-/// F15 past the budget: the flicker of 16 384 parts and F15c's third
+/// F15 past the budget: the flicker of 32 768 parts and F15c's third
 /// destination are refused at their destination.
 fn f15_refuses_past_the_budget() {
     for variant in 0..2 {
         let d = tempfile::tempdir().unwrap();
         if variant == 0 {
-            f15a(d.path(), 16_384);
+            f15a(d.path(), 32_768);
         } else {
             f15c(d.path(), true);
         }
@@ -2289,7 +2289,7 @@ fn import_memory_is_measured() {
     // F14a: the key cap reached with three eighths of it (24,576)
     // attachment keys, and the last attachment refused with a key more.
     assert_eq!(ANCHORED * (3 + 3 + 1 + 1), MAX_SKIN_KEYS);
-    assert_eq!(ANCHORED * 2, MAX_WIDGET_QUADS as usize);
+    assert_eq!(ANCHORED * (1 + 3), MAX_WIDGET_QUADS as usize);
     let d = tempfile::tempdir().unwrap();
     f14a(d.path(), false);
     peaks.push(("F14a grade attachments", measure(d.path(), check_f14a)));
@@ -2309,7 +2309,7 @@ fn import_memory_is_measured() {
         size_of::<skin_model::GaugeParts>(),
     );
     let d = tempfile::tempdir().unwrap();
-    f15a(d.path(), 16_383);
+    f15a(d.path(), 32_767);
     peaks.push(("F15a flickering gauge", measure(d.path(), check_f15a)));
     drop(d);
     let d = tempfile::tempdir().unwrap();
