@@ -712,6 +712,47 @@ fn matrix_panel_keys_adjust_nothing() {
     assert_eq!(int("covers", "sudden"), Some(300), "{player}");
 }
 
+/// M-PANEL-COVER: on the select screen, panel 3 (START and SELECT held)
+/// edits the targeted cover: the white key 7 moves the target from
+/// SUDDEN+ to LIFT, the black key 6 turns LIFT's switch on, and two
+/// scratch down steps raise its amount by 10 ‰ each; SUDDEN+ stays as it
+/// was, and `player.toml` keeps the change at the run's end (design.md
+/// "Input", option panels; "Settings Files").
+#[test]
+fn matrix_panel_cover() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_panel_cover");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_pad_device(&fx);
+    write_player(
+        &fx,
+        "[covers]
+sudden = 300
+",
+    );
+    run_ok(
+        &fx,
+        &[
+            "pad = { presses = [[\"start\", 0, 1300], [\"select\", 50, 1300],              [\"key7\", 300, 350], [\"key6\", 500, 550], [\"scratch-\", 700, 750],              [\"scratch-\", 900, 950]] }",
+            "quit = {}",
+        ],
+    );
+    let player: toml::Table = fs::read_to_string(fx.data().join("player.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let covers = player.get("covers").and_then(toml::Value::as_table);
+    let get = |key: &str| covers.and_then(|c| c.get(key)).cloned();
+    assert_eq!(get("lift_on"), Some(toml::Value::Boolean(true)), "{player}");
+    assert_eq!(get("lift"), Some(toml::Value::Integer(20)), "{player}");
+    assert_eq!(get("sudden"), Some(toml::Value::Integer(300)), "{player}");
+    assert_eq!(
+        get("sudden_on"),
+        Some(toml::Value::Boolean(false)),
+        "{player}"
+    );
+}
+
 /// M-READY-START: START pressed and released in READY, before chart time
 /// 0, cancels and re-arms nothing: the play keeps its READY generation (one
 /// per play), READY's timers keep their start (a capture on READY's axis

@@ -6,7 +6,7 @@
 //! on every platform.
 
 use crate::bests::ScoreTarget;
-use crate::hispeed::{CoverKind, GREEN_TARGETS, HiSpeedReference, PlayOptions, SpeedMode};
+use crate::hispeed::{CoverKind, HiSpeedReference, PlayOptions, SpeedMode};
 use crate::policy::FailureAction;
 use crate::settings::{BgaExpand, BgaMode, BgaSettings, LaneOptionSetting};
 
@@ -46,16 +46,14 @@ pub enum PanelEdit {
     Order,
     /// `target`, clamped at `"a-"` and `"next"`.
     Target(Step),
-    /// A cover's switch, its amount kept.
-    CoverOn(CoverKind),
-    /// The panel's cover target, around SUDDEN+, LIFT, HIDDEN+.
-    CoverTarget(Step),
+    /// The targeted cover's switch, its amount kept.
+    CoverOn,
+    /// The panel's cover target: the next of SUDDEN+, LIFT, HIDDEN+,
+    /// wrapping.
+    CoverTarget,
     /// The targeted cover's amount: +10 ‰ for [`Step::Next`], −10 ‰ for
     /// [`Step::Prev`], clamped to 0 and 1000.
     CoverAmount(Step),
-    /// `[hispeed] green_target`: +10 for [`Step::Next`], −10 for
-    /// [`Step::Prev`], clamped to 1 and 6000.
-    GreenTarget(Step),
     /// `[bga] mode`, around on, autoplay, off.
     BgaMode(Step),
     /// `[bga] expand`, around full, keep-aspect, off.
@@ -68,7 +66,9 @@ pub enum PanelEdit {
 pub const PANELS: usize = 3;
 
 /// What `control` does under `panel` (0 to 2), or `None` where the table
-/// leaves it empty (design.md "Input", Option panels).
+/// leaves it empty (design.md "Input", Option panels). SELECT's panel has
+/// no controls: it is kept for the assist options, which tapestry does
+/// not have.
 #[must_use]
 pub const fn edit(panel: usize, control: PanelControl) -> Option<PanelEdit> {
     use PanelControl::{Down, Key, Up};
@@ -84,20 +84,15 @@ pub const fn edit(panel: usize, control: PanelControl) -> Option<PanelEdit> {
         (0, Key(7)) => E::Order,
         (0, Down) => E::Target(Next),
         (0, Up) => E::Target(Prev),
-        (1, Key(1)) => E::CoverOn(CoverKind::Sudden),
-        (1, Key(3)) => E::CoverOn(CoverKind::Lift),
-        (1, Key(5)) => E::CoverOn(CoverKind::Hidden),
-        (1, Key(2)) => E::CoverTarget(Prev),
-        (1, Key(4)) => E::CoverTarget(Next),
-        (1, Down) => E::CoverAmount(Next),
-        (1, Up) => E::CoverAmount(Prev),
-        (1, Key(6)) => E::GreenTarget(Prev),
-        (1, Key(7)) => E::GreenTarget(Next),
         (2, Key(1)) => E::BgaMode(Next),
         (2, Key(2)) => E::BgaMode(Prev),
         (2, Key(3)) => E::BgaExpand(Next),
         (2, Key(4)) => E::BgaExpand(Prev),
         (2, Key(5)) => E::OnFailure,
+        (2, Key(6)) => E::CoverOn,
+        (2, Key(7)) => E::CoverTarget,
+        (2, Down) => E::CoverAmount(Next),
+        (2, Up) => E::CoverAmount(Prev),
         _ => return None,
     })
 }
@@ -189,15 +184,18 @@ impl PanelValues {
                     }
                 }
             }
-            PanelEdit::CoverOn(kind) => self.covers(|c| {
-                let cover = c.get_mut(kind);
-                cover.on = !cover.on;
-            }),
-            PanelEdit::CoverTarget(step) => {
+            PanelEdit::CoverOn => {
+                let kind = self.cover;
+                self.covers(|c| {
+                    let cover = c.get_mut(kind);
+                    cover.on = !cover.on;
+                });
+            }
+            PanelEdit::CoverTarget => {
                 self.cover = wrap(
                     &[CoverKind::Sudden, CoverKind::Lift, CoverKind::Hidden],
                     self.cover,
-                    step,
+                    Step::Next,
                 );
             }
             PanelEdit::CoverAmount(step) => {
@@ -210,13 +208,6 @@ impl PanelValues {
                     };
                 });
             }
-            PanelEdit::GreenTarget(step) => self.hispeed(|h| {
-                let (min, max) = GREEN_TARGETS;
-                h.green_target = match step {
-                    Step::Next => h.green_target.saturating_add(10).min(max),
-                    Step::Prev => h.green_target.saturating_sub(10).max(min),
-                };
-            }),
             PanelEdit::BgaMode(step) => {
                 self.bga.mode = wrap(
                     &[BgaMode::On, BgaMode::Autoplay, BgaMode::Off],
@@ -278,7 +269,8 @@ mod tests {
         }
     }
 
-    /// Every cell of the three tables, and the empty ones.
+    /// Every cell of the two tables, and the empty ones: SELECT's panel
+    /// has none.
     #[test]
     fn each_control_edits_its_tables_item() {
         use PanelControl::{Down, Key, Up};
@@ -296,27 +288,17 @@ mod tests {
                 Some(E::Target(Next)),
                 Some(E::Target(Prev)),
             ],
-            [
-                Some(E::CoverOn(CoverKind::Sudden)),
-                Some(E::CoverTarget(Prev)),
-                Some(E::CoverOn(CoverKind::Lift)),
-                Some(E::CoverTarget(Next)),
-                Some(E::CoverOn(CoverKind::Hidden)),
-                Some(E::GreenTarget(Prev)),
-                Some(E::GreenTarget(Next)),
-                Some(E::CoverAmount(Next)),
-                Some(E::CoverAmount(Prev)),
-            ],
+            [None; 9],
             [
                 Some(E::BgaMode(Next)),
                 Some(E::BgaMode(Prev)),
                 Some(E::BgaExpand(Next)),
                 Some(E::BgaExpand(Prev)),
                 Some(E::OnFailure),
-                None,
-                None,
-                None,
-                None,
+                Some(E::CoverOn),
+                Some(E::CoverTarget),
+                Some(E::CoverAmount(Next)),
+                Some(E::CoverAmount(Prev)),
             ],
         ];
         let controls = [
@@ -436,30 +418,43 @@ mod tests {
         assert_eq!(v.target, ScoreTarget::AMinus);
     }
 
+    /// The switch toggled is the targeted cover's alone, its amount kept.
     #[test]
-    fn the_cover_switches_keep_their_amounts() {
+    fn the_cover_switch_is_the_targeted_ones() {
         let mut v = values();
         let mut covers = v.options.covers();
         covers.lift.amount = 250;
         v.options.set_covers(covers).unwrap();
         for kind in [CoverKind::Sudden, CoverKind::Lift, CoverKind::Hidden] {
-            let before = v.options.covers().get(kind);
-            assert!(v.apply(PanelEdit::CoverOn(kind)));
-            let after = v.options.covers().get(kind);
-            assert_eq!((after.on, after.amount), (!before.on, before.amount));
-            assert!(v.apply(PanelEdit::CoverOn(kind)));
-            assert_eq!(v.options.covers().get(kind), before);
+            v.cover = kind;
+            let all = v.options.covers();
+            let before = all.get(kind);
+            assert!(v.apply(PanelEdit::CoverOn));
+            let mut want = all;
+            want.get_mut(kind).on = !before.on;
+            assert_eq!(v.options.covers(), want, "only {kind:?}'s switch");
+            assert!(v.apply(PanelEdit::CoverOn));
+            assert_eq!(v.options.covers(), all);
         }
     }
 
+    /// The target steps SUDDEN+, LIFT, HIDDEN+ and wraps back to SUDDEN+;
+    /// the amount steps the targeted cover's.
     #[test]
     fn the_cover_target_wraps_and_aims_the_amount() {
         let mut v = values();
-        assert!(v.apply(PanelEdit::CoverTarget(Step::Prev)));
-        assert_eq!(v.cover, CoverKind::Hidden, "wraps from SUDDEN+");
-        assert!(v.apply(PanelEdit::CoverTarget(Step::Next)));
-        assert_eq!(v.cover, CoverKind::Sudden);
-        assert!(v.apply(PanelEdit::CoverTarget(Step::Next)));
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            assert!(v.apply(PanelEdit::CoverTarget));
+            seen.push(v.cover);
+        }
+        assert_eq!(
+            seen,
+            [CoverKind::Lift, CoverKind::Hidden, CoverKind::Sudden],
+            "wraps from HIDDEN+ to SUDDEN+"
+        );
+        assert_eq!(v.options, values().options, "no cover changed");
+        assert!(v.apply(PanelEdit::CoverTarget));
         assert_eq!(v.cover, CoverKind::Lift);
         // The amount steps whether the switch is on or off.
         assert!(!v.options.covers().lift.on);
@@ -481,29 +476,6 @@ mod tests {
         assert!(
             !v.apply(PanelEdit::CoverAmount(Step::Next)),
             "clamped at 1000"
-        );
-    }
-
-    #[test]
-    fn the_green_target_is_clamped_to_its_range() {
-        let mut v = values();
-        assert!(v.apply(PanelEdit::GreenTarget(Step::Next)));
-        assert_eq!(v.options.hispeed().green_target, 310);
-        assert!(v.apply(PanelEdit::GreenTarget(Step::Prev)));
-        assert_eq!(v.options.hispeed().green_target, 300);
-        let mut h = v.options.hispeed();
-        h.green_target = 5;
-        v.options.set_hispeed(h).unwrap();
-        assert!(v.apply(PanelEdit::GreenTarget(Step::Prev)));
-        assert_eq!(v.options.hispeed().green_target, 1);
-        assert!(!v.apply(PanelEdit::GreenTarget(Step::Prev)), "clamped at 1");
-        h.green_target = 5995;
-        v.options.set_hispeed(h).unwrap();
-        assert!(v.apply(PanelEdit::GreenTarget(Step::Next)));
-        assert_eq!(v.options.hispeed().green_target, 6000);
-        assert!(
-            !v.apply(PanelEdit::GreenTarget(Step::Next)),
-            "clamped at 6000"
         );
     }
 

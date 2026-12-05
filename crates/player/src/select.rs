@@ -1986,7 +1986,7 @@ pub struct PanelView {
 /// The built-in page's lines for option panel `panel` (0 to 2): its
 /// heading, then each item of its table with the controls that edit it
 /// and its value, as `player.toml` writes it (design.md "Input", option
-/// panels).
+/// panels). SELECT's panel has no items.
 #[must_use]
 pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
     use game::PanelControl::{Down, Key, Up};
@@ -2003,6 +2003,11 @@ pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
         game::CoverKind::Sudden => "[covers] sudden",
         game::CoverKind::Lift => "[covers] lift",
         game::CoverKind::Hidden => "[covers] hidden",
+    };
+    let cover_on_key = |k: game::CoverKind| match k {
+        game::CoverKind::Sudden => "[covers] sudden_on",
+        game::CoverKind::Lift => "[covers] lift_on",
+        game::CoverKind::Hidden => "[covers] hidden_on",
     };
     let rows: Vec<(&[game::PanelControl], &str, String)> = match panel {
         0 => vec![
@@ -2047,34 +2052,7 @@ pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
                 Label::Target(v.values.target).text().to_owned(),
             ),
         ],
-        1 => vec![
-            (
-                &[Key(1)],
-                "[covers] sudden_on",
-                on(covers.sudden.on).to_owned(),
-            ),
-            (&[Key(3)], "[covers] lift_on", on(covers.lift.on).to_owned()),
-            (
-                &[Key(5)],
-                "[covers] hidden_on",
-                on(covers.hidden.on).to_owned(),
-            ),
-            (
-                &[Key(2), Key(4)],
-                Label::PanelCoverTarget.text(),
-                cover_name(v.values.cover).to_owned(),
-            ),
-            (
-                &[Down, Up],
-                cover_key(v.values.cover),
-                covers.get(v.values.cover).amount.to_string(),
-            ),
-            (
-                &[Key(6), Key(7)],
-                "[hispeed] green_target",
-                h.green_target.to_string(),
-            ),
-        ],
+        1 => Vec::new(),
         _ => vec![
             (
                 &[Key(1), Key(2)],
@@ -2104,6 +2082,21 @@ pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
                     game::FailureAction::PlayToEnd => "play-to-end",
                 }
                 .to_owned(),
+            ),
+            (
+                &[Key(6)],
+                cover_on_key(v.values.cover),
+                on(covers.get(v.values.cover).on).to_owned(),
+            ),
+            (
+                &[Key(7)],
+                Label::PanelCoverTarget.text(),
+                cover_name(v.values.cover).to_owned(),
+            ),
+            (
+                &[Down, Up],
+                cover_key(v.values.cover),
+                covers.get(v.values.cover).amount.to_string(),
             ),
         ],
     };
@@ -2717,15 +2710,7 @@ mod tests {
         );
         assert_eq!(
             super::panel_lines(1, &view),
-            [
-                "オプションパネル 2 (SELECT)",
-                "  白1  [covers] sudden_on: off",
-                "  白3  [covers] lift_on: off",
-                "  白5  [covers] hidden_on: off",
-                "  黒2/黒4  カバー対象: LIFT",
-                "  皿↓/皿↑  [covers] lift: 0",
-                "  黒6/白7  [hispeed] green_target: 300",
-            ]
+            ["オプションパネル 2 (SELECT)"]
         );
         assert_eq!(
             super::panel_lines(2, &view),
@@ -2734,6 +2719,9 @@ mod tests {
                 "  白1/黒2  [bga] mode: on",
                 "  白3/黒4  [bga] expand: keep-aspect",
                 "  白5  on_failure: close",
+                "  黒6  [covers] lift_on: off",
+                "  白7  カバー対象: LIFT",
+                "  皿↓/皿↑  [covers] lift: 0",
             ]
         );
         let s = screen();
@@ -2743,7 +2731,7 @@ mod tests {
         assert_eq!(page.lines[..3], plain.lines[..3]);
         assert_eq!(page.lines.last(), plain.lines.last());
         assert_eq!(page.lines[3].text, "オプションパネル 3 (START+SELECT)");
-        assert_eq!(page.lines[7].text, "");
+        assert_eq!(page.lines[10].text, "");
     }
 
     /// P picks the chart under the cursor for practice; while the search

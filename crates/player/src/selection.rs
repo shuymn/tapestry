@@ -6131,7 +6131,6 @@ pub(crate) mod tests {
     #[test]
     fn keys_under_a_panel_edit_its_items() {
         use eval::ControlId;
-        use game::CoverKind;
         use game::PanelEdit as E;
         use game::PanelStep::{Next, Prev};
         use input::{MenuAction, MenuBindings, MenuEvent};
@@ -6239,7 +6238,8 @@ pub(crate) mod tests {
         assert!(!sel.screen.searching());
         assert_eq!(sel.preset_steps.len(), 1, "F12 stepped the preset");
         sel.preset_steps.clear();
-        // Panel 2 (SELECT).
+        // Panel 2 (SELECT) has no controls: every key, the scratch and
+        // Down and Up edit nothing, and nothing moves the list.
         look(&mut sel, &mut set, 0x12, 0);
         look(&mut sel, &mut set, 0x11, 1);
         assert_eq!(sel.feed.panel(), Some(1));
@@ -6248,24 +6248,10 @@ pub(crate) mod tests {
             send(Some(1), control);
         }
         assert_eq!(sel.drain(&mut pad), None);
-        assert_eq!(
-            std::mem::take(&mut sel.panel_edits),
-            [
-                E::CoverAmount(Next),
-                E::CoverAmount(Prev),
-                E::CoverOn(CoverKind::Sudden),
-                E::CoverTarget(Prev),
-                E::CoverOn(CoverKind::Lift),
-                E::CoverTarget(Next),
-                E::CoverOn(CoverKind::Hidden),
-                E::GreenTarget(Prev),
-                E::GreenTarget(Next),
-                E::CoverAmount(Next),
-                E::CoverAmount(Prev),
-            ]
-        );
-        // Panel 3 (both): keys 6 and 7 and the scratch are empty; the
-        // order key still steps the order, and back.
+        assert_eq!(sel.panel_edits, []);
+        assert_eq!(cursor(&sel), before, "nothing moved the list");
+        // Panel 3 (both): Down and Up step the cover's amount; the order
+        // key still steps the order, and back.
         look(&mut sel, &mut set, 0x12, 1);
         assert_eq!(sel.feed.panel(), Some(2));
         keys(&mut sel, &[MenuKey::Down, MenuKey::Up, MenuKey::Order]);
@@ -6279,11 +6265,17 @@ pub(crate) mod tests {
         assert_eq!(
             std::mem::take(&mut sel.panel_edits),
             [
+                E::CoverAmount(Next),
+                E::CoverAmount(Prev),
                 E::BgaMode(Next),
                 E::BgaMode(Prev),
                 E::BgaExpand(Next),
                 E::BgaExpand(Prev),
                 E::OnFailure,
+                E::CoverOn,
+                E::CoverTarget,
+                E::CoverAmount(Next),
+                E::CoverAmount(Prev),
             ]
         );
         assert_eq!(cursor(&sel), before, "nothing moved the list");
@@ -6295,9 +6287,9 @@ pub(crate) mod tests {
         assert_eq!(played(chosen).file_name().unwrap(), "a.bms");
         // A controller event sent under a panel edits it once it closed,
         // and chooses nothing; one sent with none acts on the list.
-        send(Some(1), 1);
+        send(Some(2), 6);
         assert_eq!(sel.drain(&mut pad), None);
-        assert_eq!(sel.panel_edits, [E::CoverOn(CoverKind::Sudden)]);
+        assert_eq!(sel.panel_edits, [E::CoverOn]);
         send(None, 1);
         assert!(sel.drain(&mut pad).is_some());
     }
@@ -6688,13 +6680,15 @@ pub(crate) mod tests {
     /// Through the rig's look (design.md "Input", option panels): START
     /// held opens panel 1, whose controls edit the lane option (wrapping
     /// back from OFF to S-RANDOM), the speed mode, the reference and the
-    /// target, and SELECT and START together panel 3,
-    /// whose keys edit `[bga]` and `on_failure`; each change shows at
-    /// once (the built-in page lists the open panel's items, a skin reads
-    /// the live BGA setting), the panels closed choose nothing, and the
-    /// values reach the next chart's settings and `player.toml` at the next
-    /// settings write. Each change sounds `o-change`; a step at a clamped
-    /// end, none.
+    /// target, and SELECT and START together panel 3, whose keys edit
+    /// `[bga]`, `on_failure` and the targeted cover (black key 6 its
+    /// switch, white key 7 the target, Down its amount); SELECT alone
+    /// opens panel 2, whose keys and steps edit and sound nothing. Each
+    /// change shows at once (the built-in page lists the open panel's
+    /// items, a skin reads the live BGA setting), the panels closed choose
+    /// nothing, and the values reach the next chart's settings and
+    /// `player.toml` at the next settings write. Each change sounds
+    /// `o-change`; a step at a clamped end, none.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_panel_edit_shows_and_persists() {
@@ -6796,6 +6790,40 @@ pub(crate) mod tests {
                 }
             );
             assert!(shown.play_to_end);
+            // Panel 3: key 7 targets LIFT, key 6 turns its switch on, and
+            // Down, as the scratch's down step, raises its amount twice.
+            send(Some(2), 7);
+            send(Some(2), 6);
+            assert!(look(rig, &[]).is_none());
+            assert!(look(rig, &[MenuKey::Down, MenuKey::Down]).is_none());
+            let covers = rig.files.play_options().unwrap().covers();
+            assert_eq!((covers.lift.on, covers.lift.amount), (true, 20));
+            assert_eq!(covers.sudden, game::Covers::default().sudden);
+            assert!(
+                page(rig).iter().any(|l| l.ends_with("[covers] lift: 20")),
+                "{:?}",
+                page(rig)
+            );
+            // Panel 2 (SELECT alone): no key or step edits or sounds.
+            panel_key(&mut set, 0x12, 0);
+            assert!(look(rig, &[]).is_none());
+            assert_eq!(rig.selection.as_ref().unwrap().feed.panel(), Some(1));
+            let options = rig.files.play_options();
+            let choices = rig.files.choices();
+            for control in 1..=7 {
+                send(Some(1), control);
+            }
+            let sel = rig.selection.as_mut().unwrap();
+            for k in [MenuKey::Down, MenuKey::Up] {
+                sel.menu.push(MenuInput::Key(k));
+            }
+            assert!(sel.drain(&mut rig.result_input.pad).is_none());
+            assert_eq!(sel.panel_edits, []);
+            rig.edit_panels();
+            assert_eq!(took(rig.selection.as_mut().unwrap()), [0; 6]);
+            assert_eq!(rig.files.play_options(), options);
+            assert_eq!(rig.files.choices(), choices);
+            assert_eq!(page(rig), ["オプションパネル 2 (SELECT)"]);
             // Closed: nothing chose; not written until the next write.
             panel_key(&mut set, 0x12, 0);
             panel_key(&mut set, 0x11, 0);
@@ -6820,6 +6848,7 @@ pub(crate) mod tests {
             assert_eq!(written.bga.mode, game::BgaMode::Autoplay);
             assert_eq!(written.hispeed.mode, game::SpeedMode::Classic);
             assert_eq!(written.hispeed.reference, game::HiSpeedReference::Maximum);
+            assert_eq!((written.covers.lift_on, written.covers.lift), (true, 20));
             // A change sounds `o-change`; a step at a clamped end none.
             let sel = rig.selection.as_mut().unwrap();
             sel.panel_edits = vec![
