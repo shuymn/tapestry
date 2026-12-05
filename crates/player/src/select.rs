@@ -420,7 +420,7 @@ impl MenuQueue {
             ) if word == *last_word => *last = last.saturating_add(notches),
             (MenuInput::Key(_) | MenuInput::Pad { .. }, _)
                 if observed.is_some_and(|o| {
-                    let bound = self.refused_until.load(Ordering::Acquire);
+                    let bound = self.refused_until.load(Ordering::SeqCst);
                     bound != i64::MIN && o.at.0 <= bound
                 }) =>
             {
@@ -530,6 +530,18 @@ impl MenuQueue {
             .len()
     }
 
+    /// The keys and controller events queued (tests).
+    #[cfg(test)]
+    pub fn queued_keys(&self) -> usize {
+        self.inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entries
+            .iter()
+            .filter(|(i, _)| matches!(i, MenuInput::Key(_) | MenuInput::Pad { .. }))
+            .count()
+    }
+
     /// The entries the queue's storage holds without growing (tests).
     #[cfg(test)]
     pub fn capacity(&self) -> usize {
@@ -553,10 +565,12 @@ impl MenuQueue {
     }
 
     /// From now on, keys observed at or before `at` are refused and not
-    /// counted as dropped (`TimeUs(i64::MIN)`: none is): the reader drops
-    /// them anyway.
+    /// counted as dropped (`TimeUs(i64::MIN)`: none is, `TimeUs(i64::MAX)`:
+    /// all are): the reader drops them anyway. A key's time is read before
+    /// it is pushed, so one observed after a clock reading taken once this
+    /// returns is judged by this bound or a later one.
     pub fn refuse_until(&self, at: bms_model::TimeUs) {
-        self.refused_until.store(at.0, Ordering::Release);
+        self.refused_until.store(at.0, Ordering::SeqCst);
     }
 
     /// Drops the keys queued that were observed at or before `at`; the

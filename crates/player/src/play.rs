@@ -4080,22 +4080,27 @@ impl Rig for PlayerRig<'_> {
     /// emptied for the result here ([`ResultInput::fade_began`]).
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn fade_phase(&mut self, start: TimeUs, deadline: TimeUs) {
-        self.result_input.fade_began(deadline);
+        self.result_input.fade_began();
         self.fade_hold = Some(self.render.fade_phase(start, deadline));
         self.fade_result = true;
     }
 
     /// The save's end, read under the controls' senders' lock with a fade
     /// phase's takeover published: a press after the save meets the
-    /// watermark before it can join one the phase owns.
+    /// watermark before it can join one the phase owns. The menus' queues
+    /// stop refusing before the reading and hold none of the phase's input
+    /// before the publication ([`ResultInput::fade_saved`]).
     fn save_returned(&mut self, fade: Option<TimeUs>) -> TimeUs {
         match fade {
-            Some(deadline) => {
-                let takeover = |saved: TimeUs| TimeUs(deadline.0.max(saved.0));
-                let saved = self.controls.mark_takeover(takeover);
-                self.result_input.fade_saved(takeover(saved), saved);
-                saved
-            }
+            Some(deadline) => self.controls.mark_takeover_with(
+                &mut self.result_input,
+                ResultInput::fade_saving,
+                |input, saved| {
+                    let takeover = TimeUs(deadline.0.max(saved.0));
+                    input.fade_saved(takeover, saved);
+                    takeover
+                },
+            ),
             None => self.clock.now(),
         }
     }

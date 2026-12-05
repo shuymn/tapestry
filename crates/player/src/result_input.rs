@@ -207,25 +207,36 @@ impl ResultInput {
         true
     }
 
-    /// A full play's fade phase begins, its fade running out at
-    /// `deadline`: no screen reads the queues until its result takes them
-    /// over at its end ([`enter_from`](Self::enter_from)), so what was
-    /// queued before, while no screen read them (the loading state, READY,
-    /// the play), is dropped now ([`clear`](Self::clear)), and what is
-    /// observed by the deadline, the phase's whatever the save takes, is
-    /// refused as it comes and counted nowhere: the result's own input
-    /// after the takeover finds room (design.md "Input", Menu input).
-    pub fn fade_began(&mut self, deadline: bms_model::TimeUs) {
+    /// A full play's fade phase begins: no screen reads the queues until
+    /// its result takes them over at its end ([`enter_from`](Self::enter_from)),
+    /// so what was queued before, while no screen read them (the loading
+    /// state, READY, the play), is dropped now ([`clear`](Self::clear)).
+    /// Until the save's end everything is refused as it comes and counted
+    /// nowhere: what is observed before it is the phase's, whatever the
+    /// takeover turns out to be (design.md "Input", Menu input).
+    pub fn fade_began(&mut self) {
         self.clear();
         self.saved = i64::MIN;
-        self.refuse_until(deadline);
+        self.refuse_until(bms_model::TimeUs(i64::MAX));
+    }
+
+    /// The save has returned and its end is about to be read: nothing is
+    /// refused from here until [`fade_saved`](Self::fade_saved), so input
+    /// observed after that reading, the result's if the takeover is the
+    /// reading, is never refused. What comes meanwhile and is the phase's
+    /// is dropped by [`fade_saved`](Self::fade_saved), before the takeover
+    /// is published.
+    pub fn fade_saving(&mut self) {
+        self.refuse_until(bms_model::TimeUs(i64::MIN));
     }
 
     /// The fade phase's save ended at `saved`, fixing the result's
-    /// `takeover` (the later of the deadline and `saved`): what is observed
-    /// by it is refused from now on, what was queued by it is dropped, and
-    /// the drops counted until now, all of input observed by it, are no
-    /// screen's.
+    /// `takeover` (the later of the deadline and `saved`), before it is
+    /// published ([`crate::controls::Controls::mark_takeover_with`]): what
+    /// is observed by it is refused from now on, what was queued by it is
+    /// dropped, and the drops counted until now, all of input observed by
+    /// it, are no screen's, so the published takeover never finds a queue
+    /// holding the phase's input.
     pub fn fade_saved(&mut self, takeover: bms_model::TimeUs, saved: bms_model::TimeUs) {
         self.saved = saved.0;
         self.refuse_until(takeover);
@@ -240,7 +251,9 @@ impl ResultInput {
     /// observed after it is the result's, so only what was observed by it
     /// is refused from now on.
     pub fn fade_skipped(&mut self, at: bms_model::TimeUs) {
-        self.refuse_until(bms_model::TimeUs(at.0.max(self.saved)));
+        if self.saved != i64::MIN {
+            self.refuse_until(bms_model::TimeUs(at.0.max(self.saved)));
+        }
     }
 
     /// The fade phase's takeover the result's input counts from, if the
@@ -483,8 +496,9 @@ mod tests {
         overfill(&mut set, &menu, 1_000);
         // The fade phase begins, its fade running out and its result
         // taking over at 3 000; a press during the phase is its own.
-        input.fade_began(TimeUs(3_000));
+        input.fade_began();
         press(&mut set, 1, 2_500);
+        input.fade_saving();
         input.fade_saved(TimeUs(3_000), TimeUs(2_600));
         assert!(input.enter_from(TimeUs(3_000)));
         press(&mut set, 5, 3_100);
@@ -514,12 +528,13 @@ mod tests {
         let menu = Arc::new(MenuQueue::default());
         let mut input = ResultInput::new(Arc::clone(&menu), Some(receiver));
         input.release();
-        input.fade_began(TimeUs(2_000));
-        // A scratch burst and keys during the fade: the phase's.
+        input.fade_began();
+        // A scratch burst and keys during the fade, its deadline at 2 000:
+        // the phase's.
         overfill(&mut set, &menu, 1_000);
-        // The save outlasts the fade: what comes after the deadline is
-        // queued until the save's end fixes the takeover at 3 000.
+        // The save outlasts the fade, until 3 000: the phase's too.
         overfill(&mut set, &menu, 2_100);
+        input.fade_saving();
         input.fade_saved(TimeUs(3_000), TimeUs(3_000));
         overfill(&mut set, &menu, 2_500);
         // The result's own, after the takeover, before its entry.
@@ -542,6 +557,50 @@ mod tests {
         assert_eq!(input.take(), None);
     }
 
+    /// The save's end is read with nothing refused, and the takeover is
+    /// published only once the queues hold none of the phase's input
+    /// ([`super::ResultInput::fade_saved`]): what the save's overrun sent is
+    /// refused uncounted, so a fresh retry and key observed after the
+    /// reading, sent before the queues are trimmed, find room and are
+    /// served, and a press of the phase's sent then is dropped.
+    #[test]
+    fn a_press_as_the_saves_end_is_read_finds_room_and_is_served() {
+        let (mut set, receiver) = controller();
+        let menu = Arc::new(MenuQueue::default());
+        let mut input = ResultInput::new(Arc::clone(&menu), Some(receiver));
+        input.release();
+        input.fade_began();
+        // The fade runs out at 2 000 and the save overruns it: nothing is
+        // queued or counted.
+        overfill(&mut set, &menu, 1_000);
+        overfill(&mut set, &menu, 2_100);
+        assert_eq!(menu.queued_keys(), 0);
+        assert_eq!(menu.dropped(), 0);
+        assert_eq!(input.pad.unreported(), 0);
+        // The save's end is read at 3 000 under the senders' lock; until the
+        // queues are trimmed, a late press of the phase's and the result's
+        // first ones arrive.
+        input.fade_saving();
+        press(&mut set, 1, 2_900);
+        press(&mut set, 5, 3_100);
+        let fresh = Some(Observed {
+            stamp: input::Ingress::INITIAL,
+            at: TimeUs(3_200),
+        });
+        assert!(
+            menu.push_stamped(MenuInput::Key(MenuKey::Down), fresh)
+                .is_some()
+        );
+        input.fade_saved(TimeUs(3_000), TimeUs(3_000));
+        // Published; the result takes the queues over at the fade's end.
+        assert!(input.enter_from(TimeUs(3_000)));
+        assert_eq!(input.pad.unreported(), 0, "no drop is the result's");
+        assert_eq!(menu.take_dropped(), 0, "no key drop is the result's");
+        assert_eq!(input.take(), Some(MenuCommand::Retry));
+        assert_eq!(input.take(), Some(MenuCommand::NextPreset));
+        assert_eq!(input.take(), None);
+    }
+
     /// A skip the fade phase takes moves the takeover to its receipt (the
     /// save over before it): what is observed after the receipt is the
     /// result's from then on, and what was observed by it still the
@@ -552,7 +611,8 @@ mod tests {
         let menu = Arc::new(MenuQueue::default());
         let mut input = ResultInput::new(Arc::clone(&menu), Some(receiver));
         input.release();
-        input.fade_began(TimeUs(5_000));
+        input.fade_began();
+        input.fade_saving();
         input.fade_saved(TimeUs(5_000), TimeUs(3_000));
         press(&mut set, 1, 3_500);
         input.fade_skipped(TimeUs(4_000));

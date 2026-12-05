@@ -415,7 +415,9 @@ impl MenuTap {
     /// receiver's bound ([`MenuReceiver::refuse_until`]) is refused, and
     /// not counted.
     fn send(&mut self, event: MenuEvent, count: u64, stamp: Ingress, at: TimeUs) {
-        let bound = self.refused_until.load(Ordering::Acquire);
+        // After the batch's time was read: a bound lifted before a reading
+        // the event postdates is seen lifted (`refuse_until`).
+        let bound = self.refused_until.load(Ordering::SeqCst);
         if bound != i64::MIN && at.0 <= bound {
             return;
         }
@@ -464,11 +466,13 @@ impl MenuReceiver {
     }
 
     /// From now on, events observed at or before `at` are refused as they
-    /// are sent and not counted as dropped (`TimeUs(i64::MIN)`: none is):
-    /// the reader drops them anyway. An event the tap stamped before the
-    /// bound changed may still pass the earlier bound.
+    /// are sent and not counted as dropped (`TimeUs(i64::MIN)`: none is,
+    /// `TimeUs(i64::MAX)`: all are): the reader drops them anyway. The tap
+    /// reads the bound after the event's time, and the store is
+    /// sequentially consistent, so an event observed after a clock reading
+    /// taken once this returns is judged by this bound or a later one.
     pub fn refuse_until(&self, at: TimeUs) {
-        self.refused_until.store(at.0, Ordering::Release);
+        self.refused_until.store(at.0, Ordering::SeqCst);
     }
 
     /// Drops the events at the queue's front observed at or before `at`.
