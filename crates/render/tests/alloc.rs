@@ -11,15 +11,13 @@
 //! frame after it and the later ones. A batch that fills up counts what it
 //! refuses without allocating, the overlay still drawn whole, and the
 //! result screen's page, drawn every frame while it shows, allocates
-//! nothing either. The simple skin's READY rearms, of a whole play and of
-//! a practice round, and the frames after each allocate nothing, its
-//! prepared playhead kept; so do its frames made from presentation
-//! snapshots (`render::presentation::frame` counted with them), the gain,
-//! the cover paints and the native line moving, a snapshot of another
-//! attempt, the fields with nothing left, and the frames after a rearm.
-//! The full lane fixture on a declarative skin draws every note category,
-//! its bar group and each cover paint, then frames with no field left
-//! and the frames after a rearm, without allocating. A declarative skin
+//! nothing either. The simple skin's frames made from presentation
+//! snapshots (`render::presentation::frame` counted with them) allocate
+//! nothing: the gain, the cover paints and the native line moving, a
+//! snapshot of another attempt, and the fields with nothing left. The
+//! full lane fixture on a declarative skin draws every note category, its
+//! bar group and each cover paint, then frames with no field left,
+//! without allocating. A declarative skin
 //! prepared for an attempt, its clips and its prepared text included,
 //! does the same with the snapshot's gauges changing: its first and later
 //! frames, a refused one, the frames around a resize, and a full batch
@@ -411,54 +409,6 @@ fn frames_do_not_allocate_from_the_first() {
         (7, 7),
         "every long note held and finished"
     );
-
-    // READY rearmed again and again, for the whole chart and for a
-    // practice round, each prepared before counting: the rearm starts the
-    // effects' state over in place, the playhead kept, and the first and
-    // later frames after it, READY's second before chart time 0 (the lanes
-    // held where play starts) and then the play, fed the judgments again,
-    // allocate nothing.
-    let round = eval::Section {
-        start: TimeUs(1_000 * MS),
-        end: TimeUs(7_000 * MS),
-        lead_in: TimeUs(0),
-        initial_gauges: Vec::new(),
-    };
-    for section in [None, Some(&round)] {
-        skin.prepare_attempt(&chart, section).unwrap();
-        for k in 0..3 {
-            let mut again = Feed {
-                chart: &chart,
-                taps: &taps,
-                next: 0,
-                seq: 0,
-                held: 0,
-                ended: 0,
-            };
-            let (drawn, rearm_allocs) = counted(|| {
-                skin.rearm();
-                (-60..FRAMES)
-                    .map(|j| {
-                        let now = TimeUs(j * FRAME_US);
-                        again.fill(now, &mut effects);
-                        let f = FrameInput {
-                            overlay: &overlay,
-                            ..input(&v, now, TimeUs(8 * MS), &effects)
-                        };
-                        staging
-                            .build(&mut skin, &f)
-                            .map(|()| staging.instances().len())
-                    })
-                    .sum::<Result<usize, BuildError>>()
-            });
-            assert!(drawn.unwrap() > glyphs);
-            assert_eq!(
-                rearm_allocs, 0,
-                "rearm {k} of {section:?} or a frame after it allocated"
-            );
-            assert_eq!(again.next, taps.len(), "every tap judged again");
-        }
-    }
 
     // A batch and staging too small for a frame of the chart prepared
     // again, its notes not yet judged: the batch counts what it refuses,
@@ -860,70 +810,6 @@ fn imported_frames(chart: &Chart, overlay: &[&str], glyphs: usize) {
     );
     assert_eq!(overlay_drawn(&staging), glyphs, "the overlay was cut");
 
-    // A READY rearm (design.md "Play Lifecycle", the start gate): after
-    // lane 1's long note was held (the skin draws a held body with
-    // another image, from the note facts' hold), the attempt starts over
-    // in place, its prepared bitmap text still attached: the frame inside
-    // that note after the rearm, from the rearmed candidate's fresh view,
-    // is a fresh attempt's, its body not held, and nothing allocates.
-    let (index, long) = chart.lanes[1]
-        .iter()
-        .enumerate()
-        .find(|(_, n)| matches!(n.kind, bms_model::NoteKind::Long { .. }))
-        .unwrap();
-    let t = long.time;
-    let inside = FrameInput {
-        overlay,
-        ..input(&v, TimeUs(t.0 + 100 * MS), TimeUs(8 * MS), &[])
-    };
-    let mut fresh = DeclSkin::new(b.clone());
-    fresh.prepare(r.gpu(), &a).unwrap();
-    staging.build(&mut fresh, &inside).unwrap();
-    let first_frame = staging.instances().to_vec();
-    let held = [JudgeEvent {
-        seq: 0,
-        time: t,
-        origin: Some(t),
-        kind: JudgeEventKind::LnHeld {
-            lane: lane(1),
-            note: index,
-            judgment: Judgment::Great,
-            deviation: TimeUs(0),
-            presses: 0,
-        },
-    }];
-    let held_view = common::with_notes(view(0, 0), chart, &held);
-    let holding = FrameInput {
-        overlay,
-        ..input(&held_view, t, TimeUs(8 * MS), &held)
-    };
-    staging.build(&mut skin, &holding).unwrap();
-    // Held, its body draws the active image.
-    let inside_held = FrameInput {
-        overlay,
-        ..input(&held_view, TimeUs(t.0 + 100 * MS), TimeUs(8 * MS), &[])
-    };
-    staging.build(&mut skin, &inside_held).unwrap();
-    assert_ne!(
-        staging.instances(),
-        &first_frame[..],
-        "the hold changed nothing"
-    );
-    let (rearmed, rearm_allocs) = counted(|| {
-        skin.rearm();
-        staging
-            .build(&mut skin, &inside)
-            .map(|()| (staging.instances().len(), resolve(&staging)))
-    });
-    let (quads, _) = rearmed.unwrap();
-    assert!(quads >= glyphs + 9, "the bitmap text was dropped: {quads}");
-    assert_eq!(
-        staging.instances(),
-        &first_frame[..],
-        "the runtime did not start over"
-    );
-    assert_eq!(rearm_allocs, 0, "a rearm or the frame after it allocated");
-
     // A batch of 4 sprites in 2 runs: the skin's quads refused and
     // counted, the overlay whole from its reserve.
     let mut small = Staging::with_runs(4, 2, &skin.canvas([1920, 1080]));
@@ -1261,9 +1147,8 @@ fn snapshot(covers: game::Covers, h: u64) -> PresentationSnapshot {
 /// The simple skin's frames made as the player makes them, each from a
 /// presentation snapshot through [`render::presentation::frame`] at the
 /// chart's tempo: the gain, the cover paints and the native line moving
-/// from frame to frame, a snapshot of another attempt, the fields with
-/// nothing left, and the frames after a rearm, from the first, allocate
-/// nothing.
+/// from frame to frame, a snapshot of another attempt and the fields with
+/// nothing left, from the first, allocate nothing.
 fn simple_presented_frames(chart: &Chart, overlay: &[&str]) {
     let snapshots = snapshots();
     let mut skin = SimpleSkin::new();
@@ -1301,16 +1186,6 @@ fn simple_presented_frames(chart: &Chart, overlay: &[&str]) {
     });
     assert!(drawn.unwrap() > 0);
     assert_eq!(later_allocs, 0, "a presented later frame allocated");
-    for k in 0..3 {
-        let (drawn, rearm_allocs) = counted(|| {
-            skin.rearm();
-            (0..i64::try_from(snapshots.len()).unwrap())
-                .map(|j| frame(&mut staging, &mut skin, j))
-                .sum::<Result<usize, BuildError>>()
-        });
-        assert!(drawn.unwrap() > 0);
-        assert_eq!(rearm_allocs, 0, "rearm {k} or a presented frame allocated");
-    }
 }
 
 /// The full lane fixture on a declarative skin: its first frame at a
@@ -1385,29 +1260,6 @@ fn declarative_lane_frames() {
             assert_eq!(counts[p as usize - 1], 0, "{p:?}, {case}");
         }
         assert!(counts[Part::Sudden as usize - 1] > 0, "{case}");
-    }
-    // READY rearmed: the first and later frames after it, at a field and
-    // at none, allocate nothing, and the first draws every category.
-    for k in 0..3 {
-        let (built, allocs) = counted(|| {
-            skin.rearm();
-            frame(&mut staging, &mut skin, 900, FULL_LANES)
-        });
-        assert_eq!(built, Ok(()));
-        assert_eq!(allocs, 0, "rearm {k} or its first frame allocated");
-        let counts = part_counts(&r, &b, staging.instances());
-        assert!(counts.iter().all(|&n| n > 0), "rearm {k}: {counts:?}");
-        let (later, allocs) = counted(|| {
-            (1..60).try_for_each(|j| {
-                let lanes = LaneView {
-                    cover: if j % 10 == 0 { 1_000 } else { 200 },
-                    ..FULL_LANES
-                };
-                frame(&mut staging, &mut skin, 900 + j * 17, lanes)
-            })
-        });
-        assert_eq!(later, Ok(()));
-        assert_eq!(allocs, 0, "a frame after rearm {k} allocated");
     }
 }
 

@@ -19,14 +19,6 @@ use crate::logic::EventSink;
 /// note's state; effects only start animations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlayView {
-    /// The READY candidate this view is of: how many times the play's
-    /// candidate was rearmed before it (design.md "Play Lifecycle", the
-    /// start gate). Its effects are those queued after that rearm.
-    pub generation: u64,
-    /// Where the rearm put this candidate's chart time 0 on the rig's
-    /// clock; `None` for the play's first candidate, whose origin the play
-    /// hands the screen with it.
-    pub origin: Option<TimeUs>,
     /// The watermark the evaluator last finalized, if it has advanced.
     pub finalized: Option<TimeUs>,
     /// The running totals.
@@ -63,8 +55,8 @@ pub struct PlayView {
     pub fading: Option<TimeUs>,
     /// Whether the play left its playing phase (dev-tools): set by
     /// [`crate::Logic::stop_playing`] and [`crate::Logic::enter_closing`],
-    /// whichever way it stopped (a stop, the completion, a failure),
-    /// cleared by a rearm. A view with neither this nor
+    /// whichever way it stopped (a stop, the completion, a failure). A
+    /// view with neither this nor
     /// [`playing`](Self::playing) is READY's, though a frame drawn with
     /// it may be past the chart's start: the step entering playing had
     /// not published yet.
@@ -94,8 +86,6 @@ impl PlayView {
     #[must_use]
     pub fn blank(judge_bins: Box<JudgeBins>) -> Self {
         Self {
-            generation: 0,
-            origin: None,
             finalized: None,
             tally: Tally::default(),
             gauges: Vec::new(),
@@ -122,8 +112,8 @@ pub const OFFSET_SLOTS: usize = 100;
 /// one per judgment the tally counts as PERFECT to BAD, a long note's by
 /// the side its judgment took ([`eval::side_deviation`]); never a POOR, an
 /// empty POOR or a miss. The logic step records them as it hands the
-/// events on and copies the ring into every [`PlayView`]; a rearm clears
-/// it. 404 bytes, never allocated.
+/// events on and copies the ring into every [`PlayView`]. 404 bytes,
+/// never allocated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OffsetRing {
     /// The slots; the next offset goes to `count % OFFSET_SLOTS`.
@@ -210,8 +200,7 @@ impl OffsetRing {
     /// ring, oldest first: the last `min(count - seen, OFFSET_SLOTS)`. A
     /// reader that kept the count it last read gets each new offset once,
     /// a whole revolution's included; those overwritten before it read
-    /// them are skipped. `seen` must come from this ring since its last
-    /// clear: the count restarts at a rearm, so a reader resets `seen` then.
+    /// them are skipped. `seen` must come from this ring.
     pub fn since(&self, seen: u32) -> impl Iterator<Item = i32> + '_ {
         let new = self.count.wrapping_sub(seen).min(SLOTS_U32);
         let first = self.count.wrapping_sub(new);
@@ -251,52 +240,13 @@ pub type ViewWriter = triple_buffer::Input<PlayView>;
 pub struct RenderSink {
     effects: rtrb::Producer<JudgeEvent>,
     dropped: Arc<AtomicU64>,
-    /// Effects queued so far.
-    pushed: u64,
-    rearmed: Arc<Rearmed>,
-}
-
-/// What a READY candidate's rearm tells the render side: how many rearms
-/// there were and how many effects were queued before the latest, in one
-/// word so the two are always read together. A rearm is published before
-/// its candidate's first view, so no view names a rearm the render side
-/// cannot see yet.
-#[derive(Debug, Default)]
-struct Rearmed {
-    /// The rearms so far above [`QUEUED_BITS`], the effects queued before
-    /// the latest rearm below: those are a cancelled candidate's.
-    word: AtomicU64,
-}
-
-/// The bits of [`Rearmed::word`] counting queued effects: far beyond any
-/// play's events.
-const QUEUED_BITS: u32 = 40;
-
-impl Rearmed {
-    /// The rearms so far and the effects queued before the latest.
-    fn read(&self) -> (u64, u64) {
-        let w = self.word.load(Ordering::Acquire);
-        (w >> QUEUED_BITS, w & ((1 << QUEUED_BITS) - 1))
-    }
 }
 
 impl EventSink for RenderSink {
     fn receive(&mut self, ev: &JudgeEvent) {
         if self.effects.push(*ev).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
-        } else {
-            self.pushed += 1;
         }
-    }
-
-    /// Publishes the rearm: the view of the rearmed candidate, which
-    /// carries its origin, follows.
-    fn rearm(&mut self, _origin: TimeUs) {
-        let (count, _) = self.rearmed.read();
-        let queued = self.pushed & ((1 << QUEUED_BITS) - 1);
-        self.rearmed
-            .word
-            .store(((count + 1) << QUEUED_BITS) | queued, Ordering::Release);
     }
 }
 
@@ -306,49 +256,24 @@ pub struct RenderSide {
     effects: rtrb::Consumer<JudgeEvent>,
     view: triple_buffer::Output<PlayView>,
     dropped: Arc<AtomicU64>,
-    /// Effects popped so far, discarded ones included: with the rearm's
-    /// count of effects queued before it, what tells a cancelled
-    /// candidate's effects apart. Sequence numbers cannot, since a dropped
-    /// effect leaves a hole in them.
-    popped: u64,
-    rearmed: Arc<Rearmed>,
 }
 
 impl RenderSide {
-    /// Pops the next effect, discarding those a rearm left behind. With
-    /// `seen`, a candidate's rearm count, only that candidate's effects
-    /// are handed over, and with `below` only those with a lower sequence
-    /// number: a later candidate's, and later ones of its own, stay
-    /// queued.
-    fn pop(&mut self, seen: Option<u64>, below: u64) -> Option<JudgeEvent> {
-        loop {
-            if self.effects.is_empty() {
-                return None;
-            }
-            let (count, queued) = self.rearmed.read();
-            if self.popped >= queued {
-                if seen.is_some_and(|s| s != count) {
-                    return None;
-                }
-                if self.effects.peek().ok()?.seq >= below {
-                    return None;
-                }
-                let ev = self.effects.pop().ok()?;
-                self.popped += 1;
-                return Some(ev);
-            }
-            let _ = self.effects.pop();
-            self.popped += 1;
+    /// Pops the next effect whose sequence number is below `below`: later
+    /// ones stay queued.
+    fn pop(&mut self, below: u64) -> Option<JudgeEvent> {
+        if self.effects.peek().ok()?.seq >= below {
+            return None;
         }
+        self.effects.pop().ok()
     }
 
     /// Hands every queued effect to `f`, in emission order. The logic step
     /// can keep pushing meanwhile, so one drain can hand over more than the
     /// queue holds; a frame takes its view and effects with
-    /// [`acquire`](Self::acquire). A cancelled READY candidate's effects
-    /// are never handed over.
+    /// [`acquire`](Self::acquire).
     pub fn drain_effects(&mut self, mut f: impl FnMut(&JudgeEvent)) {
-        while let Some(ev) = self.pop(None, u64::MAX) {
+        while let Some(ev) = self.pop(u64::MAX) {
             f(&ev);
         }
     }
@@ -357,7 +282,7 @@ impl RenderSide {
     /// popping there: the rest stay queued, in order, for the next drain.
     pub fn drain_effects_up_to(&mut self, n: usize, mut f: impl FnMut(&JudgeEvent)) {
         for _ in 0..n {
-            let Some(ev) = self.pop(None, u64::MAX) else {
+            let Some(ev) = self.pop(u64::MAX) else {
                 return;
             };
             f(&ev);
@@ -365,37 +290,18 @@ impl RenderSide {
     }
 
     /// One frame's acquisition (design.md "Rendering and Skins", the note
-    /// snapshot): the newest view, and up to `n` of its candidate's
-    /// effects handed to `f` in emission order, only those the view's
-    /// events include ([`PlayView::events`]). A cancelled candidate's
-    /// effects are discarded; later ones, the view's own past its events
-    /// or a later candidate's, stay queued for the next frame.
-    ///
-    /// `None` when the view and the rearms disagree: a rearm is published
-    /// whose candidate's view is not yet, or one came during the drain.
-    /// The frame is then not built, and the next acquisition takes the
-    /// newer candidate; what was handed to `f` before such a rearm is the
-    /// cancelled candidate's. The caller starts its state over when the
-    /// returned view's [`generation`](PlayView::generation) is not the
-    /// one it drew last.
-    pub fn acquire(&mut self, n: usize, mut f: impl FnMut(&JudgeEvent)) -> Option<&PlayView> {
-        let (generation, events) = {
-            let v = self.view.read();
-            (v.generation, v.events)
-        };
-        if self.rearmed.read().0 != generation {
-            return None;
-        }
+    /// snapshot): the newest view, and up to `n` of its effects handed to
+    /// `f` in emission order, only those the view's events include
+    /// ([`PlayView::events`]); later ones stay queued for the next frame.
+    pub fn acquire(&mut self, n: usize, mut f: impl FnMut(&JudgeEvent)) -> &PlayView {
+        let events = self.view.read().events;
         for _ in 0..n {
-            let Some(ev) = self.pop(Some(generation), events) else {
+            let Some(ev) = self.pop(events) else {
                 break;
             };
             f(&ev);
         }
-        if self.rearmed.read().0 != generation {
-            return None;
-        }
-        Some(self.view.output_buffer())
+        self.view.output_buffer()
     }
 
     /// The newest play view.
@@ -407,14 +313,6 @@ impl RenderSide {
     #[must_use]
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
-    }
-
-    /// How many times the play's READY candidate was rearmed (design.md
-    /// "Play Lifecycle", the start gate): a view of another
-    /// [`generation`](PlayView::generation) is not the newest candidate's.
-    #[must_use]
-    pub fn rearms(&self) -> u64 {
-        self.rearmed.read().0
     }
 }
 
@@ -430,21 +328,16 @@ pub fn render_link(
     let (producer, consumer) = rtrb::RingBuffer::new(effect_capacity);
     let (writer, reader) = triple_buffer::triple_buffer(initial);
     let dropped = Arc::new(AtomicU64::new(0));
-    let rearmed = Arc::new(Rearmed::default());
     (
         RenderSink {
             effects: producer,
             dropped: Arc::clone(&dropped),
-            pushed: 0,
-            rearmed: Arc::clone(&rearmed),
         },
         writer,
         RenderSide {
             effects: consumer,
             view: reader,
             dropped,
-            popped: 0,
-            rearmed,
         },
     )
 }
@@ -475,12 +368,10 @@ mod tests {
         PlayView::blank(crate::JudgeBins::boxed())
     }
 
-    /// Publishes a view of candidate `generation` with `events` emitted,
-    /// as the logic step does after a step or a rearm.
-    fn publish(view: &mut ViewWriter, generation: u64, origin: Option<i64>, events: u64) {
+    /// Publishes a view with `events` emitted, as the logic step does
+    /// after a step.
+    fn publish(view: &mut ViewWriter, events: u64) {
         let v = view.input_buffer_mut();
-        v.generation = generation;
-        v.origin = origin.map(TimeUs);
         v.events = events;
         view.publish();
     }
@@ -532,107 +423,18 @@ mod tests {
         for seq in 0..3 {
             sink.receive(&effect(seq));
         }
-        publish(&mut view, 0, None, 2);
+        publish(&mut view, 2);
         // The step after pushes its effect before publishing its view.
         sink.receive(&effect(3));
         let mut frame = Vec::new();
-        let v = side.acquire(8, |e| frame.push(*e)).unwrap();
-        assert_eq!((v.generation, v.events), (0, 2));
+        assert_eq!(side.acquire(8, |e| frame.push(*e)).events, 2);
         assert_eq!(seqs(&frame), [0, 1]);
-        publish(&mut view, 0, None, 4);
+        publish(&mut view, 4);
         frame.clear();
-        assert_eq!(side.acquire(1, |e| frame.push(*e)).unwrap().events, 4);
+        assert_eq!(side.acquire(1, |e| frame.push(*e)).events, 4);
         assert_eq!(seqs(&frame), [2]);
         frame.clear();
-        side.acquire(8, |e| frame.push(*e)).unwrap();
+        side.acquire(8, |e| frame.push(*e));
         assert_eq!(seqs(&frame), [3]);
-    }
-
-    /// A rearm before a frame's acquisition (design.md "Play Lifecycle",
-    /// the start gate): the cancelled candidate's effects still queued,
-    /// dropped ones leaving holes in their sequence, are discarded, never
-    /// handed over, and the new candidate's view, with its origin, comes
-    /// with its own effects.
-    #[test]
-    fn a_rearm_before_the_acquisition_discards_the_cancelled_candidates_effects() {
-        let (mut sink, mut view, mut side) = render_link(2, &fresh());
-        for seq in 0..4 {
-            sink.receive(&effect(seq));
-        }
-        assert_eq!(side.dropped(), 2);
-        publish(&mut view, 0, None, 4);
-        sink.rearm(TimeUs(5_000));
-        publish(&mut view, 1, Some(5_000), 0);
-        let mut frame = Vec::new();
-        let v = side.acquire(8, |e| frame.push(*e)).unwrap();
-        assert_eq!((v.generation, v.origin), (1, Some(TimeUs(5_000))));
-        assert!(frame.is_empty(), "{:?}", seqs(&frame));
-        // The new candidate's effects, numbered from 0 again.
-        sink.receive(&effect(0));
-        sink.receive(&effect(1));
-        publish(&mut view, 1, Some(5_000), 2);
-        side.acquire(8, |e| frame.push(*e)).unwrap();
-        assert_eq!(seqs(&frame), [0, 1]);
-    }
-
-    /// A rearm published while its candidate's view is not yet, the frame
-    /// acquiring between the two (before or during its acquisition): no
-    /// frame is built of the older view with the newer rearm, and none of
-    /// the new candidate's effects are taken; once its view is published,
-    /// the next acquisition takes it and every one of them.
-    #[test]
-    fn a_rearm_whose_view_is_not_yet_published_skips_the_frame() {
-        let (mut sink, mut view, mut side) = render_link(8, &fresh());
-        sink.receive(&effect(0));
-        publish(&mut view, 0, None, 1);
-        sink.rearm(TimeUs(5_000));
-        sink.receive(&effect(0));
-        let mut frame = Vec::new();
-        assert!(side.acquire(8, |e| frame.push(*e)).is_none());
-        assert!(frame.is_empty(), "{:?}", seqs(&frame));
-        publish(&mut view, 1, Some(5_000), 1);
-        let v = side.acquire(8, |e| frame.push(*e)).unwrap();
-        assert_eq!((v.generation, v.origin), (1, Some(TimeUs(5_000))));
-        assert_eq!(seqs(&frame), [0]);
-    }
-
-    /// A rearm during a frame's drain: the frame is not built, and what it
-    /// took was the cancelled candidate's; the next frame takes the new
-    /// candidate whole, its effects included, and a later rearm's
-    /// candidate the same way.
-    #[test]
-    fn a_rearm_during_the_drain_skips_the_frame() {
-        let (mut sink, mut view, mut side) = render_link(8, &fresh());
-        for seq in 0..3 {
-            sink.receive(&effect(seq));
-        }
-        publish(&mut view, 0, None, 3);
-        let mut frame = Vec::new();
-        let mut rearmed = false;
-        let acquired = side
-            .acquire(8, |e| {
-                frame.push(*e);
-                if !rearmed {
-                    rearmed = true;
-                    sink.rearm(TimeUs(7_000));
-                    sink.receive(&effect(0));
-                    publish(&mut view, 1, Some(7_000), 1);
-                }
-            })
-            .map(|v| v.generation);
-        assert_eq!(acquired, None);
-        assert_eq!(seqs(&frame), [0]);
-        frame.clear();
-        let v = side.acquire(8, |e| frame.push(*e)).unwrap();
-        assert_eq!((v.generation, v.origin), (1, Some(TimeUs(7_000))));
-        assert_eq!(seqs(&frame), [0]);
-        // A rearm between acquisitions with nothing queued.
-        sink.rearm(TimeUs(9_000));
-        publish(&mut view, 2, Some(9_000), 0);
-        frame.clear();
-        let v = side.acquire(8, |e| frame.push(*e)).unwrap();
-        assert_eq!((v.generation, v.origin), (2, Some(TimeUs(9_000))));
-        assert!(frame.is_empty());
-        assert_eq!(side.rearms(), 2);
     }
 }

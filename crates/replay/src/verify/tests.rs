@@ -109,7 +109,6 @@ fn played_from(text: &str, seed: u64, offset: i64) -> (TempDir, PlayRecord) {
             finalized: TimeUs(4_180 * MS),
             incomplete: Incomplete::default(),
         },
-        history: Default::default(),
     };
     (dir, record)
 }
@@ -980,25 +979,10 @@ fn admission_compares_the_estimate_with_the_budget() {
 }
 
 /// [`played`] as a capture cancelled before playback: its one opening, quit
-/// before its transport committed, holds the input, and there is no
-/// winning opening.
+/// before its transport committed, holds the input.
 fn cancelled() -> (TempDir, PlayRecord) {
     let (dir, mut record) = played();
-    let events = std::mem::take(&mut record.events);
-    let n = u32::try_from(events.len()).unwrap();
-    record.history = crate::ReadyHistory {
-        openings: vec![crate::CancelledOpening {
-            start: std::mem::take(&mut record.start),
-            origin: TimeUs(0),
-            closed: TimeUs(4_100 * MS),
-            events: 0..n,
-            arrivals: 0..0,
-            reason: crate::CancelReason::Quit,
-        }],
-        events,
-        arrivals: Vec::new(),
-    };
-    record.status.end = EndStatus::CancelledBeforePlayback;
+    record.status.end = EndStatus::CancelledBeforePlayback(crate::CancelReason::Quit);
     record.start_tuning = None;
     record.status.finalized = TimeUs(0);
     (dir, record)

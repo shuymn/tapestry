@@ -4,7 +4,7 @@
 //! into an imported skin, each frame at a chosen time and acknowledged
 //! before the next advance, so no frame draws an older view than the step
 //! it checks. Image groups on image-index properties 500 (the scratch) to
-//! 507 (key 7), through a rearm and a retry.
+//! 507 (key 7), through a retry.
 
 use bms_model::{Chart, ChartBuilder, Lane, TimeUs};
 use eval::{
@@ -157,8 +157,6 @@ struct Rig<'a> {
     play: skin_model::Play,
     batch: QuadBatch,
     effects: Vec<JudgeEvent>,
-    /// The view generation the skin drew last.
-    generation: u64,
     /// Per lane, the uv index of its group's first frame.
     zero: Option<[usize; 8]>,
 }
@@ -189,7 +187,6 @@ impl<'a> Rig<'a> {
             play: skin.prepare(chart, ctx).unwrap(),
             batch: QuadBatch::with_capacity(skin.quad_capacity(), skin.run_capacity()),
             effects: Vec::with_capacity(CONFIG.effects),
-            generation: 0,
             zero: None,
         }
     }
@@ -224,9 +221,8 @@ impl<'a> Rig<'a> {
         self.frame(skin, uvs, now, emitted)
     }
 
-    /// The frame at `now` from the render side's acquisition, rearming the
-    /// skin when the view is a new candidate's, as the render thread does;
-    /// `emitted` effects are expected.
+    /// The frame at `now` from the render side's acquisition; `emitted`
+    /// effects are expected.
     fn frame(&mut self, skin: &Skin, uvs: &UvTable, now: TimeUs, emitted: usize) -> [usize; 8] {
         let shown = self.bounded(skin, uvs, now, CONFIG.effects);
         assert_eq!(self.effects.len(), emitted, "an effect split or dropped");
@@ -238,11 +234,7 @@ impl<'a> Rig<'a> {
     fn bounded(&mut self, skin: &Skin, uvs: &UvTable, now: TimeUs, room: usize) -> [usize; 8] {
         self.effects.clear();
         let effects = &mut self.effects;
-        let view = self.side.acquire(room, |e| effects.push(*e)).unwrap();
-        if view.generation != self.generation {
-            self.generation = view.generation;
-            self.play.rearm();
-        }
+        let view = self.side.acquire(room, |e| effects.push(*e));
         let f = FrameInput {
             app: skin_model::AppReadouts::LAUNCH,
             state_us: 0,
@@ -291,8 +283,7 @@ impl<'a> Rig<'a> {
 }
 
 /// Under the beatoraja-style preset, at the chart's judge rank: key 1 30
-/// ms early, GREAT (2); a rearm (0 everywhere) and the scratch on time,
-/// PERFECT (1), while key 1's note is missed (left as it is); key 1's
+/// ms early, GREAT (2); the scratch on time, PERFECT (1); key 1's
 /// second 40 ms late, GREAT (3); 100 ms after it an empty POOR, late (11);
 /// 300 ms before the third one, early (10); the third missed (left); a
 /// press 400 ms after it, matching nothing (0); key 2's head 10 ms early,
@@ -338,15 +329,9 @@ fn each_lane_reaches_the_skin_through_logic_and_the_frame() {
     assert_eq!(r.step(&skin, &uvs, 500), [0; 8], "before any");
     r.tap(970, 1);
     assert_eq!(r.step(&skin, &uvs, 980), [0, 2, 0, 0, 0, 0, 0, 0], "GREAT");
-    // A rearmed candidate: its view is the next generation, and the frame
-    // starts the skin over.
-    r.logic.rearm(&InputStart::default(), TimeUs(0));
-    let rearmed = r.frame(&skin, &uvs, TimeUs(990 * MS), 0);
-    assert_eq!(r.generation, 1);
-    assert_eq!(rearmed, [0; 8], "rearmed");
     r.tap(1_000, 0);
     let s = r.step(&skin, &uvs, 1_300);
-    assert_eq!(s, [1, 0, 0, 0, 0, 0, 0, 0], "PERFECT, a miss");
+    assert_eq!(s, [1, 2, 0, 0, 0, 0, 0, 0], "PERFECT");
     r.tap(2_040, 1);
     let s = r.step(&skin, &uvs, 2_040);
     assert_eq!(s, [1, 3, 0, 0, 0, 0, 0, 0], "late GREAT");

@@ -1069,10 +1069,6 @@ pub trait Screen: Send {
     /// The committed play begins (its play message): its movies are the
     /// play screen's. Nothing by default.
     fn begin_play(&mut self) {}
-    /// The play's READY candidate was rearmed (design.md "Play Lifecycle",
-    /// the start gate): the skin's runtime state for the attempt starts
-    /// over, its chart and text resources kept. Nothing by default.
-    fn rearm(&mut self) {}
     /// Draws the play frame [`build`](Self::build) built;
     /// [`FrameTiming::presented`] is `false` when it was not presented (the
     /// swap chain image timed out or the window is occluded).
@@ -2071,17 +2067,6 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a waiting attempt's preparation looks at whether the player
 /// left.
 const CANCEL_POLL: Duration = Duration::from_millis(10);
-
-/// The play frames whose acquisition is skipped (a rearm whose view the
-/// logic step has not published yet) that are retried at once, the frame
-/// granted kept; each later retry first waits [`ACQUIRE_WAIT`] for a
-/// message, so a logic step held between the two publications costs no
-/// spinning, and a message still ends the wait at once.
-const ACQUIRE_RETRIES: u32 = 4;
-
-/// How long a play frame waits for a message before its acquisition is
-/// tried again, past [`ACQUIRE_RETRIES`] skips in a row.
-const ACQUIRE_WAIT: Duration = Duration::from_millis(1);
 
 /// How long the end of the render thread is waited for: past it, the thread
 /// is left to the process's exit.
@@ -8382,25 +8367,18 @@ enum Mode {
         pending: Option<Box<MenuPage>>,
     },
     Play {
-        /// The play's first READY candidate's chart time 0 on the clock: a
-        /// rearmed candidate's view carries its own.
+        /// The play's READY candidate's chart time 0 on the clock.
         origin: TimeUs,
-        /// Where the play state was entered on the clock, kept by a rearm.
+        /// Where the play state was entered on the clock.
         state_origin: TimeUs,
         /// The play's screen origin on the clock, a copy of its play
         /// state's resolved one ([`Run::screen_resolved`]): each frame's
         /// `screen` runs from it. Never written after the play starts, so
-        /// a rearm, a later play state and its retry leave it.
+        /// a later play state and its retry leave it.
         screen_origin: TimeUs,
         side: RenderSide,
         gauge: usize,
         first: bool,
-        /// The READY candidate drawn last, as its view's generation
-        /// (design.md "Play Lifecycle", the start gate): a view of
-        /// another starts the screen's runtime over before it is drawn.
-        rearms: u64,
-        /// The acquisitions skipped in a row ([`ACQUIRE_RETRIES`]).
-        skipped: u32,
     },
     /// The end screen: [`Run::end_page`].
     End,
@@ -9928,13 +9906,6 @@ impl Run {
                         msg
                     }
                 }
-            } else if matches!(mode, Mode::Play { skipped, .. } if skipped >= ACQUIRE_RETRIES) {
-                // A play frame's acquisition keeps being skipped: wait a
-                // little, or for a message, before trying it again.
-                rx.recv_timeout(ACQUIRE_WAIT).map_err(|e| match e {
-                    mpsc::RecvTimeoutError::Timeout => TryRecvError::Empty,
-                    mpsc::RecvTimeoutError::Disconnected => TryRecvError::Disconnected,
-                })
             } else {
                 rx.try_recv()
             };
@@ -10635,8 +10606,6 @@ impl Run {
                         side,
                         gauge,
                         first: true,
-                        rearms: 0,
-                        skipped: 0,
                     };
                 }
                 // Without a screen (it failed), the failure stays reported
@@ -11472,8 +11441,6 @@ impl Run {
                     side,
                     gauge,
                     first,
-                    rearms,
-                    skipped,
                 } => {
                     // The app region's first interval (design.md "Scope of
                     // No Allocation"): this frame's own work up to the
@@ -11487,22 +11454,11 @@ impl Run {
                     #[cfg(test)]
                     self.shared.hold_play_frame();
                     // One coherent acquisition (design.md "Rendering and
-                    // Skins", the note snapshot): the newest view, its
-                    // candidate's generation and origin, and that
-                    // candidate's effects within the view's events, at most
-                    // what the buffer holds; the rest wait for the next
-                    // frame, and a cancelled candidate's are discarded. A
-                    // rearm the view does not show yet, or one during the
-                    // drain, builds no frame: the next try takes the newer
-                    // candidate, its frame granted kept, at once for the
-                    // first few and then after a short wait for a message
-                    // ([`ACQUIRE_RETRIES`]).
+                    // Skins", the note snapshot): the newest view, and its
+                    // effects within the view's events, at most what the
+                    // buffer holds; the rest wait for the next frame.
                     let room = effects.capacity();
-                    let Some(view) = side.acquire(room, |e| effects.push(*e)) else {
-                        *skipped = skipped.saturating_add(1);
-                        continue;
-                    };
-                    *skipped = 0;
+                    let view = side.acquire(room, |e| effects.push(*e));
                     // The frame's instant, read after its acquisition, and
                     // its readouts at it: the view was published before it,
                     // so with no negative input offset the chart time it
@@ -11519,7 +11475,6 @@ impl Run {
                     #[cfg(feature = "dev-tools")]
                     {
                         view_stamp = Some(crate::measure::ViewStamp {
-                            generation: view.generation,
                             finalized: view.finalized,
                             events: view.events,
                             playing: view.playing,
@@ -11536,14 +11491,6 @@ impl Run {
                                 .and_then(|l| l.get(*gauge).copied()),
                         });
                     }
-                    // A rearmed READY candidate is drawn from its own origin,
-                    // the skin's runtime starting over first.
-                    if view.generation != *rearms {
-                        *rearms = view.generation;
-                        screen.rearm();
-                        self.turntable.play_starts();
-                    }
-                    let origin = view.origin.unwrap_or(*origin);
                     // The frame's one sample gives the chart time, the
                     // state clock and the screen clock.
                     let now = TimeUs(frame_at.0 - origin.0);
@@ -22261,16 +22208,13 @@ pub(crate) mod tests {
         }
     }
 
-    /// A screen noting each frame's chart time with the rearms it was told
-    /// of so far.
-    struct RearmedFrames {
-        /// Each frame's rearms so far, chart time, state clock and
-        /// application readouts.
+    /// A screen noting each frame's chart time.
+    struct NotedFrames {
+        /// Each frame's chart time, state clock and application readouts.
         frames: Noted,
-        rearms: u32,
     }
 
-    impl Screen for RearmedFrames {
+    impl Screen for NotedFrames {
         fn load(
             &mut self,
             _chart: &Chart,
@@ -22285,10 +22229,7 @@ pub(crate) mod tests {
             false
         }
         fn build(&mut self, f: &FrameInput<'_>) -> Result<(), skin_model::BuildError> {
-            self.frames
-                .lock()
-                .unwrap()
-                .push((self.rearms, f.now, f.state_us, f.app));
+            self.frames.lock().unwrap().push((f.now, f.state_us, f.app));
             Ok(())
         }
         fn draw(&mut self) -> Result<FrameTiming, RenderError> {
@@ -22297,17 +22238,14 @@ pub(crate) mod tests {
         fn text(&mut self, _lines: &[&str]) -> Result<bool, RenderError> {
             Ok(true)
         }
-        fn rearm(&mut self) {
-            self.rearms += 1;
-        }
         #[cfg(feature = "dev-tools")]
         fn read_back(&self) -> Option<(u32, u32, Vec<u8>)> {
             None
         }
     }
 
-    /// The frames [`RearmedFrames`] notes.
-    type Noted = Arc<std::sync::Mutex<Vec<(u32, TimeUs, i64, skin_model::AppReadouts)>>>;
+    /// The frames [`NotedFrames`] notes.
+    type Noted = Arc<std::sync::Mutex<Vec<(TimeUs, i64, skin_model::AppReadouts)>>>;
 
     /// A chart with one tap at 60 s.
     fn late_tap() -> Chart {
@@ -22317,10 +22255,10 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    /// A render thread drawing [`RearmedFrames`], its attempt over `chart`
-    /// with `rule` prepared: the logic that rearms it, the side its play
-    /// takes, the frames noted, the clock and the link.
-    fn rearmed_play<'a>(
+    /// A render thread drawing [`NotedFrames`], its attempt over `chart`
+    /// with `rule` prepared: the logic that publishes its view, the side
+    /// its play takes, the frames noted, the clock and the link.
+    fn noted_play<'a>(
         chart: &'a Chart,
         rule: &'a rules::RulePreset,
         device: &'a DeviceProfile,
@@ -22331,11 +22269,11 @@ pub(crate) mod tests {
         QpcClock,
         super::RenderLink,
     ) {
-        rearmed_play_into(chart, rule, device, Box::new(NoFrames))
+        noted_play_into(chart, rule, device, Box::new(NoFrames))
     }
 
-    /// [`rearmed_play`], its frames also handed to `sink`.
-    fn rearmed_play_into<'a>(
+    /// [`noted_play`], its frames also handed to `sink`.
+    fn noted_play_into<'a>(
         chart: &'a Chart,
         rule: &'a rules::RulePreset,
         device: &'a DeviceProfile,
@@ -22363,9 +22301,8 @@ pub(crate) mod tests {
         let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
         let noted = Arc::clone(&frames);
         let make: MakeScreen = Box::new(move |_| {
-            Ok(Box::new(RearmedFrames {
+            Ok(Box::new(NotedFrames {
                 frames: Arc::clone(&noted),
-                rearms: 0,
             }) as Box<dyn Screen>)
         });
         let clock = QpcClock::start();
@@ -22385,39 +22322,9 @@ pub(crate) mod tests {
         (logic, side, frames, clock, link)
     }
 
-    /// A READY rearm reaches the screen through the render thread: the
-    /// logic step's rearm tells the screen once, before its first frame
-    /// drawn from the rearmed candidate's origin.
-    #[test]
-    fn a_rearm_reaches_the_screen_before_its_first_frame() {
-        let (chart, rule, device) = (late_tap(), rules::tapestry(), DeviceProfile::default());
-        let (mut logic, side, frames, clock, link) = rearmed_play(&chart, &rule, &device);
-        link.send(RenderMsg::Play {
-            state_origin: TimeUs(0),
-            side,
-            gauge: 0,
-            measure: play_measure(clock.now()),
-        });
-        assert!(wait_until(|| frames.lock().unwrap().len() >= 2));
-        // The next candidate's chart time 0 lies 10 s ahead.
-        logic.rearm(&InputStart::default(), TimeUs(clock.now().0 + 10_000_000));
-        assert!(wait_until(|| frames
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, now, ..)| now.0 < -9_000_000)));
-        let _ = link.finish(clock.now());
-        link.exit();
-        let frames = frames.lock().unwrap();
-        for &(rearms, now, ..) in frames.iter() {
-            let expected = u32::from(now.0 < -9_000_000);
-            assert_eq!(rearms, expected, "a frame at {now:?}");
-        }
-    }
-
     /// The render thread tells its frame sink the play it takes, with the
-    /// play's origin, before any frame of it, and a rearm tells it nothing
-    /// more (dev-tools: a windowed run's record names each attempt by it).
+    /// play's origin, before any frame of it, and once (dev-tools: a
+    /// windowed run's record names each attempt by it).
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_play_s_origin_reaches_the_frame_sink_before_its_frames() {
@@ -22432,8 +22339,8 @@ pub(crate) mod tests {
         }
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (chart, rule, device) = (late_tap(), rules::tapestry(), DeviceProfile::default());
-        let (mut logic, side, frames, clock, link) =
-            rearmed_play_into(&chart, &rule, &device, Box::new(Began(Arc::clone(&seen))));
+        let (_logic, side, frames, clock, link) =
+            noted_play_into(&chart, &rule, &device, Box::new(Began(Arc::clone(&seen))));
         let origin = TimeUs(clock.now().0 + 5_000_000);
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
@@ -22441,18 +22348,12 @@ pub(crate) mod tests {
             gauge: 0,
             measure: play_measure(origin),
         });
-        assert!(wait_until(|| frames.lock().unwrap().len() >= 2));
-        logic.rearm(&InputStart::default(), TimeUs(clock.now().0 + 10_000_000));
-        assert!(wait_until(|| frames
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, now, ..)| now.0 < -9_000_000)));
+        assert!(wait_until(|| frames.lock().unwrap().len() >= 4));
         let _ = link.finish(clock.now());
         link.exit();
         let seen = seen.lock().unwrap();
         let began: Vec<_> = seen.iter().flatten().collect();
-        assert_eq!(began, [&origin], "one play, named once, through the rearm");
+        assert_eq!(began, [&origin], "one play, named once");
         let at = seen.iter().position(Option::is_some).unwrap();
         let play_frames = frames.lock().unwrap().len();
         assert!(seen.len() - at > play_frames, "every play frame after it");
@@ -22460,13 +22361,13 @@ pub(crate) mod tests {
 
     /// Each play frame's state clock runs from the play state's origin,
     /// sampled with its chart time (design.md "beatoraja Lua Skins", the
-    /// state clock): real time through READY, never reset by a rearm.
+    /// state clock): real time through READY.
     #[test]
-    fn the_state_clock_runs_from_the_play_state_through_a_rearm() {
+    fn the_state_clock_runs_from_the_play_state_through_ready() {
         let (chart, rule, device) = (late_tap(), rules::tapestry(), DeviceProfile::default());
-        let (mut logic, side, frames, clock, link) = rearmed_play(&chart, &rule, &device);
-        // The state entered 7 s ago; the first candidate's chart time 0
-        // lies 2 s ahead, so its first frames are READY's.
+        let (_logic, side, frames, clock, link) = noted_play(&chart, &rule, &device);
+        // The state entered 7 s ago; the candidate's chart time 0 lies 2 s
+        // ahead, so its frames are READY's.
         let state_origin = TimeUs(clock.now().0 - 7_000_000);
         let first = TimeUs(clock.now().0 + 2_000_000);
         link.send(RenderMsg::Play {
@@ -22475,28 +22376,15 @@ pub(crate) mod tests {
             measure: play_measure(first),
             state_origin,
         });
-        assert!(wait_until(|| frames.lock().unwrap().len() >= 2));
-        // The next candidate's chart time 0 lies 10 s ahead.
-        let second = TimeUs(clock.now().0 + 10_000_000);
-        logic.rearm(&InputStart::default(), second);
-        assert!(wait_until(|| frames
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|&(rearms, ..)| rearms == 1)));
+        assert!(wait_until(|| frames.lock().unwrap().len() >= 4));
         let _ = link.finish(clock.now());
         link.exit();
         let frames = frames.lock().unwrap();
         let mut last = i64::MIN;
-        for &(rearms, now, state_us, _) in frames.iter() {
+        for &(now, state_us, _) in frames.iter() {
             // One sample: the chart time on its candidate's origin, the
             // state clock on the state's.
-            let origin = if rearms == 0 { first } else { second };
-            assert_eq!(
-                state_us - now.0,
-                origin.0 - state_origin.0,
-                "{rearms} {now:?}"
-            );
+            assert_eq!(state_us - now.0, first.0 - state_origin.0, "{now:?}");
             assert!(now.0 < 0 && state_us >= 7_000_000 && state_us >= last);
             last = state_us;
         }
@@ -22504,12 +22392,12 @@ pub(crate) mod tests {
 
     /// C9: each play frame's uptime is the render thread's clock, the one
     /// `main` starts at launch, at the frame's own sample: never the state
-    /// clock nor the chart time, through READY and a rearm. C7: the frames
-    /// the screen presented count towards the frames per second.
+    /// clock nor the chart time, through READY. C7: the frames the screen
+    /// presented count towards the frames per second.
     #[test]
     fn the_uptime_is_the_launch_clock_s_not_the_state_clock() {
         let (chart, rule, device) = (late_tap(), rules::tapestry(), DeviceProfile::default());
-        let (mut logic, side, frames, clock, link) = rearmed_play(&chart, &rule, &device);
+        let (_logic, side, frames, clock, link) = noted_play(&chart, &rule, &device);
         // The state entered 7 s ago; the first candidate's chart time 0
         // lies 2 s ahead.
         let state_origin = TimeUs(clock.now().0 - 7_000_000);
@@ -22521,21 +22409,15 @@ pub(crate) mod tests {
             state_origin,
         });
         assert!(wait_until(|| frames.lock().unwrap().len() >= 30));
-        logic.rearm(&InputStart::default(), TimeUs(clock.now().0 + 10_000_000));
-        assert!(wait_until(|| frames
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|&(rearms, ..)| rearms == 1)));
         let _ = link.finish(clock.now());
         link.exit();
         let end = clock.now();
         let frames = frames.lock().unwrap();
         let mut last = 0;
-        for &(rearms, now, state_us, app) in frames.iter() {
+        for &(now, state_us, app) in frames.iter() {
             // One sample: the state clock is the uptime less the state's
             // origin on the same clock, 7 s apart from it.
-            assert_eq!(app.uptime_us, state_us + state_origin.0, "{rearms} {now:?}");
+            assert_eq!(app.uptime_us, state_us + state_origin.0, "{now:?}");
             assert_ne!(app.uptime_us, state_us);
             assert_ne!(app.uptime_us, now.0);
             assert!(app.uptime_us >= last && app.uptime_us <= end.0);
@@ -22544,87 +22426,7 @@ pub(crate) mod tests {
         }
         // The frames the screen presented are counted: unpaced, about one
         // each 16 ms.
-        assert!(frames.iter().any(|f| f.3.fps >= 10), "{:?}", frames.last());
-    }
-
-    /// A READY capture belongs to its attempt's first candidate: a real
-    /// rearm into the capture's window fails it, and no frame of the next
-    /// candidate satisfies it.
-    #[cfg(feature = "dev-tools")]
-    #[test]
-    fn a_ready_capture_fails_when_its_candidate_is_rearmed() {
-        use crate::dev::scenario::{Axis, CaptureState, Captures, ScenarioFrames};
-
-        let chart = ChartBuilder::new(120_000)
-            .tap(Lane::new(1).unwrap(), TimeUs(60_000_000))
-            .build()
-            .unwrap();
-        let (rule, device) = (rules::tapestry(), DeviceProfile::default());
-        let (mut logic, side) = Logic::<SourceReader>::new(
-            &chart,
-            &rule,
-            &device,
-            &InputStart::default(),
-            Vec::new(),
-            LogicConfig {
-                inputs: 0,
-                effects: 16,
-            },
-            Vec::new(),
-        )
-        .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let taken = dir.path().join("r.png");
-        let captures = Captures::of(vec![(TimeUs(0), taken.clone())]);
-        captures.set_axis(0, Axis::Ready(TimeUs(500_000)));
-        captures.arm(0);
-        captures.bind(1);
-        let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let noted = Arc::clone(&frames);
-        let make: MakeScreen = Box::new(move |_| {
-            Ok(Box::new(RearmedFrames {
-                frames: Arc::clone(&noted),
-                rearms: 0,
-            }) as Box<dyn Screen>)
-        });
-        let clock = QpcClock::start();
-        let shared_chart = Arc::new(chart.clone());
-        let link = spawn(
-            make,
-            Some(Arc::clone(&shared_chart)),
-            None,
-            clock,
-            view(),
-            measure(clock),
-            Box::new(ScenarioFrames::new(captures.clone())),
-        )
-        .unwrap();
-        let ready = link.prepare_attempt(attempt(&shared_chart, None), || false);
-        assert_eq!(ready.unwrap(), Preparation::Ready);
-        // Long before READY's window, so the first candidate's frames do
-        // not satisfy it.
-        link.send(RenderMsg::Play {
-            state_origin: TimeUs(0),
-            side,
-            gauge: 0,
-            measure: play_measure(TimeUs(clock.now().0 + 60_000_000)),
-        });
-        assert!(wait_until(|| frames.lock().unwrap().len() >= 2));
-        assert_eq!(captures.states()[0], CaptureState::Bound(1));
-        // The next candidate's chart time 0 lies inside the capture's
-        // window: the bug takes its frame.
-        logic.rearm(&InputStart::default(), TimeUs(clock.now().0 + 300_000));
-        assert!(wait_until(|| !matches!(
-            captures.states()[0],
-            CaptureState::Bound(1) | CaptureState::Saving(1)
-        )));
-        let _ = link.finish(clock.now());
-        link.exit();
-        match &captures.states()[0] {
-            CaptureState::Failed(why) => assert!(why.contains("rearmed"), "{why}"),
-            other => panic!("{other:?}"),
-        }
-        assert!(!taken.exists());
+        assert!(frames.iter().any(|f| f.2.fps >= 10), "{:?}", frames.last());
     }
 
     /// A refused frame stops the attempt without dropping the screen: it
@@ -30936,7 +30738,7 @@ pub(crate) mod tests {
 
     // The bridge over an imported skin with bitmap text.
     mod bitmap;
-    // Dropped effects and rearms through the acquisition into both skins.
+    // Dropped effects through the acquisition into both skins.
     mod note_snapshot;
     // A play frame's sample and its view's acquisition (#626).
     #[cfg(feature = "dev-tools")]
@@ -30948,7 +30750,7 @@ pub(crate) mod tests {
     // page.
     mod selection;
     // The play state's screen origin through loading lifetimes, play
-    // states, rearms and practice Starts into each play's frames.
+    // states and practice Starts into each play's frames.
     mod screen_clock;
     // The skin movies' holder through a play preparation's commit and
     // cancel.
@@ -31061,7 +30863,6 @@ mod screen_kind_tests {
     /// playing until it is complete.
     fn view(complete: bool, closing: Option<TimeUs>) -> crate::measure::ViewStamp {
         crate::measure::ViewStamp {
-            generation: 0,
             finalized: None,
             events: 0,
             playing: !complete,
@@ -31093,8 +30894,6 @@ mod screen_kind_tests {
             side,
             gauge: 0,
             first: false,
-            rearms: 0,
-            skipped: 0,
         };
         let at = |t: i64, v| StageFacts {
             play: Some(TimeUs(t)),

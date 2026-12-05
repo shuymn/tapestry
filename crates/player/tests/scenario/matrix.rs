@@ -754,7 +754,7 @@ sudden = 300
 }
 
 /// M-READY-START: START pressed and released in READY, before chart time
-/// 0, cancels and re-arms nothing: the play keeps its READY generation (one
+/// 0, cancels and restarts nothing: the play keeps its READY generation (one
 /// per play), READY's timers keep their start (a capture on READY's axis
 /// before the press and one after it name the same origin and chart start),
 /// and the input log plays to its end with its judgments unchanged

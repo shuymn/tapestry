@@ -2,8 +2,7 @@
 //! and Skins", lane input): every lane's held state and latest edges as
 //! the step's conversion left them, frozen where an abort stops the play
 //! (focus loss or a lost last source; after completion the audio tail's
-//! feedback carries them on, `tail_feedback.rs`), and started over by a
-//! rearm from its fresh opening.
+//! feedback carries them on, `tail_feedback.rs`).
 
 mod common;
 
@@ -85,46 +84,4 @@ fn an_abort_freezes_the_lanes_where_the_last_step_left_them() {
         logic.stop_playing();
         assert_eq!(logic.view().input, frozen, "{cause:?}");
     }
-}
-
-/// A rearm starts the lane input over from the next opening, in place: a
-/// lane held there is held without a press, the cancelled candidate's
-/// edges are gone, and nothing is converted yet.
-#[test]
-fn a_rearm_starts_the_lanes_over_from_its_opening() {
-    let chart = ChartBuilder::new(150_000)
-        .tap(lane(1), TimeUs(5_000 * MS))
-        .build()
-        .unwrap();
-    let rule = rules::tapestry();
-    let dev = device(&[0]);
-    let (mut writer, reader) = source_queue(8);
-    let (mut logic, _side) = Logic::<SourceReader>::new(
-        &chart,
-        &rule,
-        &dev,
-        &InputStart::default(),
-        vec![reader],
-        CONFIG,
-        Vec::new(),
-    )
-    .unwrap();
-    writer.push(press(100 * MS, 0, lane(3))).unwrap();
-    writer.push(release(150 * MS, 0, lane(3))).unwrap();
-    writer.publish(TimeUs(200 * MS));
-    logic.advance_to(TimeUs(200 * MS));
-    let readers = logic.lend_readers();
-    logic.restore_readers(readers);
-    logic.rearm(
-        &InputStart {
-            opened_at: TimeUs(0),
-            held: vec![(SourceId(0), control(lane(6)), 1)],
-        },
-        TimeUs(10_000 * MS),
-    );
-    let view = logic.view();
-    assert_eq!(view.generation, 1);
-    assert_eq!(view.input.lane(lane(3)), LaneInput::default());
-    assert_eq!(view.input.lane(lane(6)), input(true, None, None));
-    assert_eq!(view.input.converted(), None);
 }

@@ -423,8 +423,7 @@ fn a_deferred_entry_goes_with_the_next_screen_or_the_screen() {
         let ready = link.prepare_attempt(attempt(), || false);
         assert_eq!(ready.unwrap(), Preparation::Ready, "{case}");
         let origin = bms_model::TimeSource::now(&clock);
-        let mut initial = crate::render_common::view(0, 0);
-        initial.origin = Some(origin);
+        let initial = crate::render_common::view(0, 0);
         let (_sink, _writer, side) = game::render_link(16, &initial);
         link.send(RenderMsg::Play {
             state_origin: origin,

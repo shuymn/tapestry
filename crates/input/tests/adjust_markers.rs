@@ -9,8 +9,8 @@ use bms_model::TimeUs;
 use eval::ControlId;
 use input::{
     ADJUST_QUEUE, AdjustmentBindings, AdjustmentReceiver, DeviceId, DeviceKind, Packet,
-    PresentationFocus, RESERVED, ReopenError, SourceConfig, SourceSet, TapControl, TapEvent,
-    WINDOW_KEYS, WindowKeyEvent, adjustment_queue, window_keys,
+    PresentationFocus, RESERVED, SourceConfig, SourceSet, TapControl, TapEvent, WINDOW_KEYS,
+    WindowKeyEvent, adjustment_queue, window_keys,
 };
 
 const Q: ControlId = ControlId(0x10);
@@ -207,28 +207,6 @@ fn a_loss_between_sampling_and_the_boundary_defers_the_opening() {
 }
 
 #[test]
-fn a_loss_between_sampling_and_the_boundary_holds_the_rearm() {
-    let (mut set, _rx, focus) = rig();
-    batch(&mut set, 10, &[]);
-    set.begin_batch(TimeUs(20));
-    assert!(set.open_candidate(TimeUs(20), TimeUs(2_020), 1).is_some());
-    set.end_batch(TimeUs(21));
-    set.begin_batch(TimeUs(30));
-    focus.set(false);
-    assert_eq!(
-        set.reopen_candidate(TimeUs(30), TimeUs(2_030), 2).err(),
-        Some(ReopenError::Held)
-    );
-    set.end_batch(TimeUs(31));
-    focus.set(true);
-    // Focus back, but a loss was counted since the sample: held again
-    // until a batch samples it.
-    set.begin_batch(TimeUs(40));
-    assert!(set.reopen_candidate(TimeUs(40), TimeUs(2_040), 2).is_ok());
-    set.end_batch(TimeUs(41));
-}
-
-#[test]
 fn an_unverified_baseline_verifies_no_hold() {
     let (mut set, mut rx, focus) = rig();
     batch(&mut set, 10, &[packet(Q, 1)]);
@@ -331,8 +309,8 @@ fn markers_never_exceed_five_under_a_stalled_consumer() {
     set.end_batch(TimeUs(21));
     drain(&mut rx);
     let at = fill(&mut set, 30);
-    // With only the reserved slots left: a cancellation, a fence, a
-    // rearm's opening and repeated focus losses.
+    // With only the reserved slots left: a hold, a fence and repeated
+    // focus losses.
     batch(&mut set, at + 1, &[packet(W, 1)]);
     set.adjustment_mut().unwrap().fence(1, TimeUs(at + 2));
     for k in 0..10 {
@@ -351,7 +329,7 @@ fn markers_never_exceed_five_under_a_stalled_consumer() {
 }
 
 #[test]
-fn open_and_rearm_reply_without_waiting_for_the_consumer() {
+fn an_opening_replies_without_waiting_for_the_consumer() {
     let (mut set, mut rx, _) = rig();
     batch(&mut set, 10, &[]);
     let at = fill(&mut set, 20);
@@ -388,17 +366,6 @@ fn open_and_rearm_reply_without_waiting_for_the_consumer() {
             },
         ]
     );
-    // Once its opening is consumed, a rearm answers at once as well.
-    set.begin_batch(TimeUs(at + 7));
-    assert!(
-        set.reopen_candidate(TimeUs(at + 7), TimeUs(at + 3_000), 2)
-            .is_ok()
-    );
-    set.end_batch(TimeUs(at + 8));
-    assert!(drain(&mut rx).contains(&TapEvent::Opened {
-        generation: 2,
-        origin: TimeUs(at + 3_000)
-    }));
 }
 
 #[test]

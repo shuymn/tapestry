@@ -9,7 +9,7 @@ mod play_support;
 use bms_model::{
     BEAT, Chart, ChartBuilder, DOMAIN, NoteKind, Position, PresentationError, TimeUs, TimelineId,
 };
-use play_support::{Harness, full, lane, load};
+use play_support::{full, lane, load};
 use skin_model::{ExactPlayhead, PrepareError};
 
 fn loaded(text: &str) -> Chart {
@@ -236,20 +236,6 @@ fn rows_past_the_domain_are_refused_before_preparing() {
     let p = ExactPlayhead::prepare(&edge, None).unwrap();
     let n = edge.lanes[2][0];
     assert_eq!(p.position_at(n.time), n.pos);
-}
-
-#[test]
-fn a_rearm_keeps_the_prepared_playhead() {
-    // Preparation happens once per attempt: a READY rearm resets the
-    // runtime state and keeps the representatives' very buffer.
-    let chart = loaded("#BPM 150\n#WAV01 a.wav\n#00011:01010101\n");
-    let mut h = Harness::empty(&chart, &full(0));
-    let before = h.play.playhead().clone();
-    let buffer = h.play.playhead().representatives().as_ptr();
-    h.frame(500, &[]);
-    h.play.rearm();
-    assert_eq!(h.play.playhead().representatives().as_ptr(), buffer);
-    assert_eq!(h.play.playhead(), &before);
 }
 
 // Source: SF-029

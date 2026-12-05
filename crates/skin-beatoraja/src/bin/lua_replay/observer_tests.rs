@@ -42,7 +42,7 @@ fn observer_starts(obs: &Observed, i: usize) -> [Option<Option<i64>>; 2] {
 
 /// A practice session: the true observer starts at the play state's first
 /// frame (the first loading frame) and keeps that start through the page,
-/// every round's fresh reference and its rearmed READY; the false one is
+/// and every round's fresh reference; the false one is
 /// off throughout; production's own elements agree on every loading and
 /// play frame, with no difference from the reference's age (the screen
 /// origin is the play state's first frame).

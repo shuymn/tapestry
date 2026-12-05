@@ -388,8 +388,7 @@ fn random_hides_the_comparisons_with_the_best() {
 /// 152 and bar 112 pace the best by its play's series, `ex − ghost[p]`
 /// and `ghost[p] / 2n`; 153 and bar 114 keep the line. At p = 3, ex = 5:
 /// −1 and 6/14 where the line gives 1 and 4/14; at p = 5, ex = 8: −1
-/// where the line gives 1; at p = 7 the series ends at B. A rearm keeps
-/// the series.
+/// where the line gives 1; at p = 7 the series ends at B.
 #[test]
 fn the_best_paces_by_its_play() {
     let mut fx = Fx::new(&chart(7, false), &paced_ctx(KNOWN, &PACE));
@@ -418,11 +417,6 @@ fn the_best_paces_by_its_play() {
     fx.frame(1_700, tally(5, 2, 0, 0));
     assert_eq!(fx.figures().best_diff, 1);
     fx.bar(2, Some((11, 14)));
-    // A rearm keeps it.
-    fx.h.play.rearm();
-    fx.frame(1_300, tally(2, 1, 0, 0));
-    assert_eq!(fx.figures().best_diff, -1);
-    fx.bar(2, Some((6, 14)));
 }
 
 /// A series that is not this attempt's paces the best by the line: one
@@ -577,7 +571,7 @@ fn the_bars_cut_to_the_exact_rates() {
 
 /// A practice round's attempt starts its projections fresh: the second
 /// round's READY frame shows every value as before the first judgment,
-/// whatever the first round reached, as a rearm does.
+/// whatever the first round reached.
 #[test]
 fn a_new_round_starts_its_projections_fresh() {
     let chart = chart(7, false);
@@ -612,12 +606,6 @@ fn a_new_round_starts_its_projections_fresh() {
         let r = if i == 1 { (0, 1) } else { (0, 14) };
         fx.bar(i, Some(r));
     }
-    // A rearm alike.
-    fx.frame(1_300, tally(2, 1, 0, 0));
-    fx.h.play.rearm();
-    fx.frame(400, tally(0, 0, 0, 0));
-    assert_eq!(fx.figures(), fresh);
-    fx.bar(1, Some((0, 1)));
 }
 
 /// While the first play loads, the best and the target and what reads

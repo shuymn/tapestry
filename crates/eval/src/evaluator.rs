@@ -724,35 +724,9 @@ impl<'a> Evaluator<'a> {
         &self.tally
     }
 
-    /// Back to the state [`new`](Self::new) makes for the same chart,
-    /// preset, profile and section from `start`, in place: every judgment,
-    /// hold, cursor, queued input, gauge, total and the watermark are
-    /// discarded whole, and nothing is allocated (design.md "Play
-    /// Lifecycle", the start gate: a cancelled READY candidate's
-    /// evaluator is never rewound or merged into the next).
-    pub fn reset(&mut self, start: &InputStart) {
-        for lane in &mut self.lanes {
-            lane.judged.fill(false);
-            lane.holding = None;
-            lane.visual = None;
-            lane.cursor = 0;
-            lane.next = 0;
-        }
-        self.conversion.reset(start);
-        let conversion = &self.conversion;
-        self.input.open(|l| conversion.is_held(l));
-        self.inputs.clear();
-        self.finalized = None;
-        self.ended = false;
-        self.gauges.reset();
-        self.seq = 0;
-        self.tally = Tally::new();
-        self.notes.reset();
-    }
-
     /// Each note's state and each lane's visual long-note hold as of the
     /// last advance: what drawing takes from the play beside the totals
-    /// and gauges. A [`reset`](Self::reset) clears it in place.
+    /// and gauges.
     #[must_use]
     pub const fn notes(&self) -> &NoteFacts {
         &self.notes

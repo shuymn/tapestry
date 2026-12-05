@@ -2007,8 +2007,8 @@ pub enum Axis {
     /// The first presented frame at or after this chart time.
     Chart(TimeUs),
     /// The first presented frame at or after this time since its READY
-    /// state began, of the attempt's first candidate: a frame past READY
-    /// or of a rearmed candidate fails it (design.md "Play Lifecycle").
+    /// state began: a frame past READY fails it (design.md "Play
+    /// Lifecycle").
     Ready(TimeUs),
     /// The first presented frame at or after this time since Closing
     /// began, as the frame's view gives Closing's start (design.md "Play
@@ -3268,11 +3268,7 @@ fn capture_due(
     match c.axis {
         Axis::Chart(at) => (t >= at).then_some(Due::Save(generation, Stamp::Play)),
         Axis::Ready(since) => {
-            let view = drawn.view?;
-            if view.generation != 0 {
-                return Some(Due::Fail("its READY candidate was rearmed first"));
-            }
-            let (origin, end) = view.ready?;
+            let (origin, end) = drawn.view?.ready?;
             if t >= end {
                 return Some(Due::Fail("its READY state ended first"));
             }
@@ -3402,7 +3398,7 @@ fn sidecar(
         "{{\"axis\":\"{}\",\"target_us\":{},\"frame\":{frame},\"phase\":\"{}\",\
          \"chart_us\":{},\"ready_us\":{},\"ready_origin_us\":{},\"play_at_us\":{},\
          \"closing_us\":{},\"closing_start_us\":{},\"loading_us\":{},\"loading_origin_us\":{},\"settled\":{},\"screen_us\":{},\"completed_us\":{},\
-         \"generation\":{},\"view_generation\":{},\"finalized_us\":{},\"events\":{},\"chart_lag\":[{chart_lag}],{screen},{decision},\
+         \"generation\":{},\"finalized_us\":{},\"events\":{},\"chart_lag\":[{chart_lag}],{screen},{decision},\
          \"values\":{}{transition}}}\n",
         axis.name(),
         axis.target(),
@@ -3423,7 +3419,6 @@ fn sidecar(
             .or_else(|| loading.map(|l| l.sampled.0 - l.origin.0))),
         drawn.at.0,
         opt(drawn.generation.and_then(|g| i64::try_from(g).ok())),
-        opt(view.and_then(|v| i64::try_from(v.generation).ok())),
         opt(view.and_then(|v| v.finalized).map(|t| t.0)),
         opt(view.and_then(|v| i64::try_from(v.events).ok())),
         values_json(drawn),
@@ -3913,7 +3908,6 @@ pub(crate) mod tests {
                 finalized: TimeUs(f),
                 incomplete: replay::Incomplete::default(),
             },
-            history: Default::default(),
         });
         game::PlayReport {
             attempt: 1,
@@ -4914,7 +4908,6 @@ pub(crate) mod tests {
     fn a_sidecar_says_the_views_finalized_time_and_events() {
         let mut d = drawn(1, 2);
         d.view = Some(crate::measure::ViewStamp {
-            generation: 3,
             finalized: Some(TimeUs(1_234)),
             events: 56,
             ..drawn_view()
@@ -4927,7 +4920,6 @@ pub(crate) mod tests {
             None,
             false,
         );
-        assert!(side.contains("\"view_generation\":3,"), "{side}");
         assert!(side.contains("\"finalized_us\":1234,"), "{side}");
         assert!(side.contains("\"events\":56"), "{side}");
     }
@@ -5512,7 +5504,6 @@ pub(crate) mod tests {
                 finalized: TimeUs(0),
                 incomplete: replay::Incomplete::default(),
             },
-            history: Default::default(),
         };
         fs::write(dir.join("log.tprl"), replay::encode(&rec)).unwrap();
     }
@@ -5882,7 +5873,6 @@ pub(crate) mod tests {
     /// A view of a full play's first candidate, playing.
     fn drawn_view() -> crate::measure::ViewStamp {
         crate::measure::ViewStamp {
-            generation: 0,
             finalized: None,
             events: 0,
             playing: true,

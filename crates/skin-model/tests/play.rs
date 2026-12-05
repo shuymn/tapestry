@@ -164,22 +164,6 @@ fn the_screen_runs_on_from_the_loading_origin_into_the_play() {
     assert_eq!(h.field(field::LOAD_PERCENT), 100);
 }
 
-/// A READY rearm starts the attempt's runtime over but not the screen
-/// timer: the frame's screen clock alone sets it.
-#[test]
-fn a_rearm_keeps_the_screen() {
-    let chart = taps(&[1_000]);
-    let skin = load(Vec::new(), vec![screen_mover()]).unwrap();
-    let mut h = Harness::new(skin, &chart, &full(1_000));
-    h.screen_from = -500 * MS - 3_210_000;
-    h.frame(-500, &[]);
-    assert_eq!(h.elapsed(timer::SCREEN), 3_210);
-    h.play.rearm();
-    h.frame(-500, &[]);
-    assert_eq!(h.elapsed(timer::SCREEN), 3_210);
-    assert_eq!(h.elapsed(timer::READY), 500);
-}
-
 /// Key-on and key-off from the view's lane input, mutually exclusive, in
 /// µs on the frame's clock: a lane held since the opening runs key-on from
 /// the READY start with key-off off; a release runs key-off and stops
@@ -2265,9 +2249,8 @@ fn an_attempts_state_counts_its_buffers() {
     assert!(notes >= base + 100 * 16, "{base} {notes}");
 }
 
-/// Each gauge adds its descriptor and the reducer's record of its maximum,
-/// when it reached it and when it did as the attempt started (what a
-/// READY rearm restores), no more and no less.
+/// Each gauge adds its descriptor and the reducer's record of its maximum
+/// and when it reached it, no more and no less.
 #[test]
 fn an_attempts_state_counts_each_gauge() {
     let chart = ChartBuilder::new(BPM_150).build().unwrap();
@@ -2280,7 +2263,7 @@ fn an_attempts_state_counts_each_gauge() {
     };
     let one = bytes(&GAUGES[..1]);
     let three = bytes(&[GAUGES[0], GAUGES[1], GAUGES[0]]);
-    let each = size_of::<GaugeDesc>() + 2 * size_of::<Option<TimeUs>>() + size_of::<GaugeValue>();
+    let each = size_of::<GaugeDesc>() + size_of::<Option<TimeUs>>() + size_of::<GaugeValue>();
     assert_eq!(three - one, 2 * each as u64);
 }
 
@@ -2602,18 +2585,12 @@ fn the_rhythm_clock_holds_after_a_stop() {
 }
 
 /// A frame whose `now` goes back below the cursor's row reads the clock
-/// afresh from the latest bar line at or before it, a READY rearm's
-/// candidate included.
+/// afresh from the latest bar line at or before it.
 #[test]
 fn the_rhythm_clock_rebuilds_when_now_goes_back() {
     let chart = rhythm_chart();
     let mut h = Harness::empty(&chart, &full(1_000));
     assert_eq!(rhythm_at(&mut h, 4_500_000), Some(1_000_002));
-    assert_eq!(rhythm_at(&mut h, 2_500_000), Some(1_000_000));
-    // A rearm: READY again, then play.
-    assert_eq!(rhythm_at(&mut h, 4_500_000), Some(1_000_002));
-    h.play.rearm();
-    assert_eq!(rhythm_at(&mut h, -1_000_000), None);
     assert_eq!(rhythm_at(&mut h, 2_500_000), Some(1_000_000));
 }
 

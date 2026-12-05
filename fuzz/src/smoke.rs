@@ -184,18 +184,11 @@ fn replay_body_seeds_reach_sections_counts_and_successful_decodes() {
             "no_events",
             "extremes",
             "practice_round",
-            "ready_history",
             "cancelled_capture",
             "adjustment_controls",
             "section_past_end",
-            "too_many_openings",
-            "history_events_beyond_limit",
-            "history_range",
-            "history_event_count",
-            "history_origin",
-            "history_unknown_source",
-            "cancelled_with_winner",
-            "cancelled_without_opening",
+            "cancelled_with_tuning",
+            "unknown_cancel_reason",
             "count_beyond_data",
             "too_many_events",
             "zero_sources",
@@ -211,7 +204,6 @@ fn replay_body_seeds_reach_sections_counts_and_successful_decodes() {
             | "no_events"
             | "extremes"
             | "practice_round"
-            | "ready_history"
             | "cancelled_capture"
             | "adjustment_controls" => {
                 assert_eq!(result, Ok(()), "{name}");
@@ -220,40 +212,18 @@ fn replay_body_seeds_reach_sections_counts_and_successful_decodes() {
                 matches!(
                     result,
                     Err(DecodeError::SectionLength {
-                        section: Section::History,
+                        section: Section::Status,
                         ..
                     })
                 ),
                 "{name}: {result:?}"
             ),
-            "too_many_openings" => {
-                assert_eq!(result, Err(DecodeError::TooManyOpenings(65)), "{name}");
-            }
-            "history_events_beyond_limit" => assert_eq!(
-                result,
-                Err(DecodeError::TooManyHistoryEvents(65_537)),
-                "{name}"
-            ),
-            "history_range" => {
-                assert_eq!(result, Err(DecodeError::InvalidHistory("range")), "{name}");
-            }
-            "history_event_count" => assert_eq!(
-                result,
-                Err(DecodeError::InvalidHistory("event count")),
-                "{name}"
-            ),
-            "history_origin" => {
-                assert_eq!(result, Err(DecodeError::InvalidHistory("origin")), "{name}");
-            }
-            "history_unknown_source" => {
-                assert_eq!(result, Err(DecodeError::UnknownSource(9)), "{name}");
-            }
-            "cancelled_with_winner" => {
+            "cancelled_with_tuning" => {
                 assert_eq!(result, Err(DecodeError::TrailingBytes), "{name}");
             }
-            "cancelled_without_opening" => assert_eq!(
+            "unknown_cancel_reason" => assert_eq!(
                 result,
-                Err(DecodeError::InvalidHistory("no opening")),
+                Err(DecodeError::InvalidValue("cancel reason")),
                 "{name}"
             ),
             "count_beyond_data" => {
@@ -285,7 +255,6 @@ fn replay_file_seeds_decode_or_fail_at_the_envelope() {
             "no_events",
             "extremes",
             "practice_round",
-            "ready_history",
             "cancelled_capture",
             "adjustment_controls",
             "bad_magic",
@@ -305,7 +274,6 @@ fn replay_file_seeds_decode_or_fail_at_the_envelope() {
             | "no_events"
             | "extremes"
             | "practice_round"
-            | "ready_history"
             | "cancelled_capture"
             | "adjustment_controls" => Ok(()),
             "bad_magic" => Err(DecodeError::BadMagic),

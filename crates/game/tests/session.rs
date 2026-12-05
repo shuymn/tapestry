@@ -2589,22 +2589,7 @@ fn under_checks_the_evaluator_version_first() {
     }
     // A capture cancelled before playback is refused before that: it has
     // no played attempt, and the result extension gives it no score.
-    record.status.end = replay::EndStatus::CancelledBeforePlayback;
-    let opened = std::mem::take(&mut record.start);
-    let events = std::mem::take(&mut record.events);
-    let n = u32::try_from(events.len()).unwrap();
-    record.history = replay::ReadyHistory {
-        openings: vec![replay::CancelledOpening {
-            start: opened,
-            origin: TimeUs(0),
-            closed: record.status.finalized,
-            events: 0..n,
-            arrivals: 0..0,
-            reason: replay::CancelReason::Quit,
-        }],
-        events,
-        arrivals: Vec::new(),
-    };
+    record.status.end = replay::EndStatus::CancelledBeforePlayback(replay::CancelReason::Quit);
     record.status.finalized = TimeUs(0);
     let ctx = game::ResultContext {
         record: &record,
@@ -3470,8 +3455,6 @@ fn a_hold_in_ready_reads_no_best_again() {
     }
     let report = s.play(script(items, &[])).unwrap();
     assert_eq!(report.end, PlayEnd::Completed);
-    // No cancelled opening.
-    assert!(report.record.as_ref().unwrap().history.openings.is_empty());
     assert_eq!(asked.lock().unwrap().len(), 1);
 }
 

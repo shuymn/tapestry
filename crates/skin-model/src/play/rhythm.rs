@@ -49,15 +49,10 @@ impl Rhythm {
         }
     }
 
-    /// Drops the cursor: the next frame finds its place afresh.
-    pub(crate) fn clear(&mut self) {
-        self.cursor = None;
-    }
-
     /// The clock's value at `now` in µs over `timeline`, `None` before the
     /// first row or where a product overflows. A frame whose `now` is
-    /// before the cursor's row (a rearmed READY, whose clock restarts)
-    /// finds the latest bar line again by binary search.
+    /// before the cursor's row finds the latest bar line again by binary
+    /// search.
     pub(crate) fn value(&mut self, timeline: &ChartTimeline, now: TimeUs) -> Option<i64> {
         let points = timeline.points();
         let bars = timeline.bar_ids();

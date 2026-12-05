@@ -6,8 +6,8 @@
 use bms_model::TimeUs;
 use eval::ControlId;
 use input::{
-    AdjustmentBindings, DeviceId, DeviceKind, GatePhase, GateState, Packet, ReopenError,
-    SourceConfig, SourceSet, StartGate, TapControl, adjustment_queue,
+    AdjustmentBindings, DeviceId, DeviceKind, GatePhase, GateState, Packet, SourceConfig,
+    SourceSet, StartGate, TapControl, adjustment_queue,
 };
 
 const Q: ControlId = ControlId(0x10);
@@ -144,44 +144,6 @@ fn an_unverified_latch_defers_the_opening_and_cancels_nothing() {
     batch(&mut set, 20, &[packet(A, 1), packet(ControlId(0x1f), 1)]);
     assert!(set.holding());
     assert_eq!(gate.state(), state(1, GatePhase::Armed));
-}
-
-/// The reopening's own rule, the candidate cancelled by the gate's owner
-/// since a hold no longer cancels one. Provisional (until #793): the rearm
-/// is unreachable; removed by #793.
-#[test]
-fn a_rearm_waits_for_the_release_and_arms_a_fresh_generation() {
-    let (mut set, gate) = rig(4);
-    set.open_candidate(TimeUs(10), TimeUs(1_010), 1).unwrap();
-    let mut readers = set.take_readers();
-    batch(&mut set, 20, &[packet(A, 1), packet(Q, 1)]);
-    assert_eq!(gate.cancel(), Some(1));
-    for r in &mut readers {
-        while r.pop().is_some() {}
-    }
-    set.return_readers(readers);
-    assert_eq!(
-        set.reopen_candidate(TimeUs(30), TimeUs(1_030), 2).err(),
-        Some(ReopenError::Held)
-    );
-    assert_eq!(
-        gate.state(),
-        state(1, GatePhase::Cancelled),
-        "nothing changed"
-    );
-    batch(&mut set, 40, &[packet(Q, 0)]);
-    let start = set.reopen_candidate(TimeUs(50), TimeUs(1_050), 2).unwrap();
-    // A fresh snapshot on the new timeline: A is still held.
-    assert_eq!(start.opened_at, TimeUs(-1_000));
-    assert_eq!(start.held, vec![(eval::SourceId(0), A, 1)]);
-    assert_eq!(gate.state(), state(2, GatePhase::Armed));
-    assert!(
-        !gate.commit(1),
-        "the cancelled generation's authorization is stale"
-    );
-    assert!(gate.commit(2));
-    set.close_recording();
-    assert_eq!(gate.state(), state(2, GatePhase::Idle));
 }
 
 /// The commit and the cancellation race on two threads, released together

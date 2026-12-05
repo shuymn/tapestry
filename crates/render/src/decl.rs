@@ -908,14 +908,6 @@ impl PlaySkin for DeclSkin {
         Ok(())
     }
 
-    /// The attempt's `Play` starts its runtime over in place
-    /// ([`Play::rearm`]), its notes and its attached and bitmap text kept.
-    fn rearm(&mut self) {
-        if let Some(play) = &mut self.play {
-            play.rearm();
-        }
-    }
-
     /// The prepared attempt's BGA pictures; nothing without one.
     fn set_bga_images(&mut self, table: std::sync::Arc<skin_model::bga::BgaTable>) {
         if let Some(play) = &mut self.play {

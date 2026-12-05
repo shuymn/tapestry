@@ -35,31 +35,6 @@ pub struct Arrival {
 /// The most sources a play can have: one per [`SourceId`].
 pub const SOURCE_LIMIT: usize = 1 << 16;
 
-/// Why [`SourceSet::reopen`] refused to open the next opening.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ReopenError {
-    /// No attempt is open.
-    #[error("no attempt is open")]
-    NotRecording,
-    /// The origin is not after the open opening's: origins are never
-    /// reused.
-    #[error("the next opening's origin is not after the last one's")]
-    Origin,
-    /// The readers were taken and not given back.
-    #[error("the readers have not been given back")]
-    ReadersOut,
-    /// The readers given back are not the attempt's, in its order.
-    #[error("the readers given back are not the attempt's")]
-    Readers,
-    /// A source still has events of the sealed opening.
-    #[error("source {} still has events of the sealed opening", .0.0)]
-    Undrained(SourceId),
-    /// START or SELECT is held, or may be: the next READY candidate waits
-    /// for both to be released ([`SourceSet::reopen_candidate`]).
-    #[error("START or SELECT is held")]
-    Held,
-}
-
 /// Why [`SourceSet::new`] refused a configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
@@ -1081,13 +1056,11 @@ impl SourceSet {
         self.open_attempt(now, origin).clone()
     }
 
-    /// Opens the attempt's one source table and its first opening, whose
-    /// time 0 lies at `origin` on the batch clock, as
+    /// Opens the attempt's one source table and its opening, whose time 0
+    /// lies at `origin` on the batch clock, as
     /// [`open_play`](Self::open_play) does: the queues, the readers, the
     /// arrivals list and the held-input snapshot's storage are allocated
-    /// here, once per attempt, and every later opening of the attempt
-    /// ([`reopen`](Self::reopen)) reuses them. Returns the opening's
-    /// snapshot.
+    /// here, once per attempt. Returns the opening's snapshot.
     pub fn open_attempt(&mut self, now: TimeUs, origin: TimeUs) -> &InputStart {
         // Closed, the devices that would be sources are marked, as the
         // adjustment tap takes them (`recount`'s `Reach::Taking`).
@@ -1166,80 +1139,6 @@ impl SourceSet {
         &rec.start
     }
 
-    /// Seals the attempt's open opening and opens the next on the same
-    /// source table, its time 0 at `origin` on the batch clock, without
-    /// allocating: the readers must be back ([`return_readers`]) and
-    /// drained, so every event of the sealed opening was taken. Each
-    /// queue starts over on the new timeline; arrivals and the
-    /// out-of-range counts start empty, while an overflow and the sources
-    /// left out stay for the attempt. A source whose device was removed
-    /// keeps its id and reports absent: `Disconnected` at the opening
-    /// time, then closed. A device connected since stays an arrival until
-    /// the next attempt. Returns the opening's snapshot.
-    ///
-    /// # Errors
-    ///
-    /// [`ReopenError`], changing nothing.
-    ///
-    /// [`return_readers`]: Self::return_readers
-    pub fn reopen(&mut self, now: TimeUs, origin: TimeUs) -> Result<&InputStart, ReopenError> {
-        let tripped = self.gate.is_tripped();
-        let Some(rec) = self.recording.as_mut().filter(|r| !r.frozen()) else {
-            return Err(ReopenError::NotRecording);
-        };
-        if origin <= rec.origin {
-            return Err(ReopenError::Origin);
-        }
-        if rec.readers.len() != rec.participants.len() {
-            return Err(ReopenError::ReadersOut);
-        }
-        for (p, r) in rec.participants.iter().zip(&rec.readers) {
-            // Checked for every source before any is changed.
-            if !p.writer.pairs(r) {
-                return Err(ReopenError::Readers);
-            }
-        }
-        if let Some(i) = rec.readers.iter().position(|r| !r.is_empty()) {
-            return Err(ReopenError::Undrained(SourceId(
-                u16::try_from(i).unwrap_or(u16::MAX),
-            )));
-        }
-        rec.origin = origin;
-        rec.arrivals.clear();
-        rec.arrivals_dropped = 0;
-        let opened_at = rec.play_time(now);
-        for ((p, r), id) in rec.participants.iter_mut().zip(&rec.readers).zip(0_u16..) {
-            let rearmed = p.writer.rearm(r);
-            debug_assert!(rearmed, "each reader was checked above");
-            p.out_of_range = 0;
-            p.out_of_set_range = 0;
-            let source = SourceId(id);
-            p.closed |= !self.devices.iter().any(|d| d.source == Some(source));
-            if p.closed {
-                let gone = PhysicalInputEvent {
-                    received: opened_at,
-                    source,
-                    kind: InputKind::Disconnected,
-                };
-                if !tripped && p.writer.push(gone).is_err() {
-                    rec.overflowed = true;
-                }
-                p.writer.close(opened_at);
-            }
-        }
-        snapshot(rec, &self.devices, now);
-        Ok(&rec.start)
-    }
-
-    /// The open attempt's held-input snapshot storage: the most entries
-    /// any of its openings' snapshots holds. 0 without one.
-    #[must_use]
-    pub fn snapshot_capacity(&self) -> usize {
-        self.recording
-            .as_ref()
-            .map_or(0, |r| r.start.held.capacity())
-    }
-
     /// Whether START or SELECT is held, or may be, as the adjustment tap
     /// counts the devices that reach it now: what defers a READY
     /// candidate's opening. `false` without a tap.
@@ -1276,42 +1175,6 @@ impl SourceSet {
         self.recording.as_ref().map(|r| &r.start)
     }
 
-    /// Seals the open candidate and opens candidate `generation` on the
-    /// attempt's source table ([`reopen`](Self::reopen)), only if START
-    /// and SELECT are verifiably released at this boundary, and arms the
-    /// tap's start gate for it. Without allocating. Either opening sends
-    /// the tap's [`TapEvent::Opened`](crate::TapEvent::Opened) with its
-    /// chart time 0, `origin`, on the presentation clock.
-    ///
-    /// # Errors
-    ///
-    /// [`ReopenError::Held`] when one is held or may be, or the focus is
-    /// away or was lost (as for [`open_candidate`](Self::open_candidate)),
-    /// and what [`reopen`](Self::reopen) refuses; nothing changes.
-    pub fn reopen_candidate(
-        &mut self,
-        now: TimeUs,
-        origin: TimeUs,
-        generation: u32,
-    ) -> Result<&InputStart, ReopenError> {
-        if self.holding() || !self.focus_held() {
-            return Err(ReopenError::Held);
-        }
-        let _ = self.reopen(now, origin)?;
-        let (at, origin) = (self.presentation_time(now), self.presentation_time(origin));
-        if let Some(tap) = &mut self.adjust {
-            // The opening's marker is sent here, at the same boundary as
-            // the input-side hook would, its origin mapped through the
-            // presentation offset.
-            tap.gate().arm(generation);
-            tap.opened(generation, origin, at);
-        }
-        self.recording
-            .as_ref()
-            .map(|r| &r.start)
-            .ok_or(ReopenError::NotRecording)
-    }
-
     /// The readers of the open recording, indexed by [`SourceId`]; empty
     /// after the first call until they are returned.
     pub fn take_readers(&mut self) -> Vec<SourceReader> {
@@ -1319,18 +1182,6 @@ impl SourceSet {
             .as_mut()
             .map(|r| std::mem::take(&mut r.readers))
             .unwrap_or_default()
-    }
-
-    /// Gives back the readers [`take_readers`](Self::take_readers) took,
-    /// in the same order, for the next opening of the attempt
-    /// ([`reopen`](Self::reopen) checks them). Dropped when recording is
-    /// closed or the readers are already back.
-    pub fn return_readers(&mut self, readers: Vec<SourceReader>) {
-        if let Some(rec) = &mut self.recording
-            && rec.readers.is_empty()
-        {
-            rec.readers = readers;
-        }
     }
 
     /// Hands the open recording off to a completed play's tail, at a
@@ -1444,8 +1295,7 @@ impl SourceSet {
     }
 
     /// The open opening's held-input snapshot, as
-    /// [`open_attempt`](Self::open_attempt) or [`reopen`](Self::reopen)
-    /// returned it.
+    /// [`open_attempt`](Self::open_attempt) returned it.
     #[must_use]
     pub fn opening(&self) -> Option<&InputStart> {
         self.recording.as_ref().map(|r| &r.start)

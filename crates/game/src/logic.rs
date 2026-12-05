@@ -22,12 +22,6 @@ use crate::render::{OffsetRing, PlayView, RenderSide, RenderSink, ViewWriter, re
 pub trait EventSink {
     /// One event.
     fn receive(&mut self, ev: &JudgeEvent);
-    /// A rearmed READY candidate's chart time 0 lies at `origin` on the
-    /// rig's clock (design.md "Play Lifecycle", the start gate); the
-    /// cancelled candidate's events are discarded. Nothing by default.
-    fn rearm(&mut self, origin: TimeUs) {
-        let _ = origin;
-    }
     /// A press of the audio tail's feedback on `lane` plays `sound`
     /// (design.md "Play Lifecycle", the audio tail): a key sound with no
     /// event behind it, its press received at `origin`. Nothing by
@@ -132,7 +126,7 @@ pub enum AbortCause {
     ScreenFailed,
     /// The input thread failed: the record is incomplete (input failed).
     InputFailed,
-    /// A rearmed practice round's audio restore could not be planned
+    /// A gated practice round's audio restore could not be planned
     /// (design.md "Play Lifecycle", the start gate).
     RestoreFailed,
 }
@@ -205,8 +199,7 @@ pub struct Logic<'a, R = SourceReader> {
     evaluator: Evaluator<'a>,
     device: &'a DeviceProfile,
     start: InputStart,
-    /// The source readers, by source id; lent out between a cancelled
-    /// READY candidate and its rearm ([`lend_readers`](Self::lend_readers)).
+    /// The source readers, by source id.
     readers: Vec<R>,
     sources: Vec<Source>,
     staged: Vec<Staged>,
@@ -225,17 +218,13 @@ pub struct Logic<'a, R = SourceReader> {
     render: RenderSink,
     sinks: Vec<Box<dyn EventSink + Send + 'a>>,
     view: ViewWriter,
-    /// The candidate's newest judgment offsets ([`PlayView::offsets`]).
+    /// The play's newest judgment offsets ([`PlayView::offsets`]).
     offsets: OffsetRing,
-    /// The candidate's judgments by bin ([`PlayView::judge_bins`]).
+    /// The play's judgments by bin ([`PlayView::judge_bins`]).
     judge_bins: Box<JudgeBins>,
     /// Each note's bin, once [`bin_judgments`](Self::bin_judgments)
     /// mapped them; empty before.
     note_bins: NoteBins,
-    /// The READY candidate's rearms so far ([`PlayView::generation`]).
-    generation: u64,
-    /// The latest rearm's origin ([`PlayView::origin`]).
-    origin: Option<TimeUs>,
     /// The play phase the next publication carries ([`PlayView::playing`]).
     playing: bool,
     /// Where the play entered Closing ([`PlayView::closing`]).
@@ -330,8 +319,6 @@ impl<'a, R: SourceRead> Logic<'a, R> {
         // Each of the view's three buffers takes a copy of this one, the
         // note facts sized for the chart (`Reservation`).
         let initial = PlayView {
-            generation: 0,
-            origin: None,
             finalized: None,
             tally: *evaluator.tally(),
             gauges: evaluator.gauges().to_vec(),
@@ -371,8 +358,6 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             offsets: OffsetRing::EMPTY,
             judge_bins: JudgeBins::boxed(),
             note_bins: NoteBins::default(),
-            generation: 0,
-            origin: None,
             playing: false,
             closing: None,
             fading: None,
@@ -770,8 +755,6 @@ impl<'a, R: SourceRead> Logic<'a, R> {
     #[must_use]
     pub fn view(&self) -> PlayView {
         PlayView {
-            generation: self.generation,
-            origin: self.origin,
             finalized: self.finalized,
             tally: *self.evaluator.tally(),
             gauges: self.evaluator.gauges().to_vec(),
@@ -828,89 +811,6 @@ impl<'a, R: SourceRead> Logic<'a, R> {
         &self.start
     }
 
-    /// Every event popped so far, in pop order: a cancelled READY
-    /// candidate's input up to its cancellation ([`crate::HistoryRecorder`]).
-    #[must_use]
-    pub fn popped(&self) -> &[PhysicalInputEvent] {
-        &self.record
-    }
-
-    /// Reserves room for a held-input snapshot of `held` entries, so a
-    /// [`rearm`](Self::rearm) with one that size allocates nothing.
-    pub fn reserve_start(&mut self, held: usize) {
-        self.start
-            .held
-            .reserve(held.saturating_sub(self.start.held.len()));
-    }
-
-    /// Lends the readers out, in source order, between a cancelled READY
-    /// candidate and its rearm: the input side checks and reopens their
-    /// queues ([`input::SourceSet::reopen_candidate`]). No step advances
-    /// until they are back ([`restore_readers`](Self::restore_readers)).
-    /// Moves the vector; nothing is allocated.
-    pub fn lend_readers(&mut self) -> Vec<R> {
-        std::mem::take(&mut self.readers)
-    }
-
-    /// Takes back the readers [`lend_readers`](Self::lend_readers) lent.
-    pub fn restore_readers(&mut self, readers: Vec<R>) {
-        self.readers = readers;
-    }
-
-    /// The readers, to drain a cancelled candidate's events into its
-    /// history.
-    pub fn readers_mut(&mut self) -> &mut [R] {
-        &mut self.readers
-    }
-
-    /// Starts the next READY candidate of the attempt from `start`, its
-    /// chart time 0 at `origin` on the rig's clock (design.md "Play
-    /// Lifecycle", the start gate): the cancelled candidate's evaluator is
-    /// discarded whole ([`Evaluator::reset`]), never rewound or merged;
-    /// its staging, record, publications, effects and sinks start over,
-    /// and the view is published afresh, after the render sink's rearm,
-    /// as the next generation with `origin` and the cleared note facts.
-    /// The readers must be back. Nothing is allocated while `start` fits
-    /// the reserved snapshot ([`reserve_start`](Self::reserve_start)).
-    pub fn rearm(&mut self, start: &InputStart, origin: TimeUs) {
-        self.evaluator.reset(start);
-        self.start.opened_at = start.opened_at;
-        self.start.held.clear();
-        self.start.held.extend_from_slice(&start.held);
-        for s in &mut self.sources {
-            *s = Source::default();
-        }
-        for s in &mut self.staged {
-            s.clear();
-        }
-        self.published.fill(Published::open(TimeUs(i64::MIN)));
-        self.merged.clear();
-        self.out.clear();
-        self.record.clear();
-        self.emitted = 0;
-        self.offsets.clear();
-        self.judge_bins.bins = JudgeBins::EMPTY.bins;
-        self.judge_bins.revision += 1;
-        self.playing = false;
-        self.closing = None;
-        self.fading = None;
-        #[cfg(feature = "dev-tools")]
-        {
-            self.stopped = false;
-        }
-        self.finalized = None;
-        self.overflowed = false;
-        self.aborted = None;
-        self.feedback_dropped = 0;
-        self.generation += 1;
-        self.origin = Some(origin);
-        self.render.rearm(origin);
-        for sink in &mut self.sinks {
-            sink.rearm(origin);
-        }
-        self.publish_view();
-    }
-
     /// The play as recorded so far.
     #[must_use]
     pub fn record(&self) -> Record {
@@ -935,8 +835,6 @@ impl<'a, R: SourceRead> Logic<'a, R> {
 
     fn publish_view(&mut self) {
         let v = self.view.input_buffer_mut();
-        v.generation = self.generation;
-        v.origin = self.origin;
         v.finalized = self.finalized;
         v.tally = *self.evaluator.tally();
         // Within the capacity every buffer got from the initial view.

@@ -243,9 +243,9 @@ summary = "READY's and Closing's sounds: `playready` at each READY, `playstop` a
 class = "rule"
 reason = """
 A player hears each READY and each Closing announced: the set's `playready` \
-starts as every READY's timer starts (the first play, a retry, a practice \
-round and each rearm's fresh READY), and `playstop` starts once at Closing's \
-start, after the chart's audio is cut and before Closing's start is shown, \
+starts as every READY's timer starts (the first play, a retry and a \
+practice round), and `playstop` starts once at Closing's start, after \
+the chart's audio is cut and before Closing's start is shown, \
 for a failure and a quit alike; nothing stops either, so a retry's \
 `playready` plays over `playstop`."""
 source = [

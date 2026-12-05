@@ -569,10 +569,9 @@ fn a_decision_skin_has_no_program_timer() {
     ));
 }
 
-/// The bank starts at the slots' initial values at each prepare, and a
-/// rearm keeps it.
+/// The bank starts at the slots' initial values at each prepare.
 #[test]
-fn slots_are_fresh_at_prepare_and_kept_by_a_rearm() {
+fn slots_are_fresh_at_each_prepare() {
     let mut b = Builder::default();
     counter(&mut b);
     let k = b.push(counted(0, Cmp::Lt, 0, OFF));
@@ -580,8 +579,6 @@ fn slots_are_fresh_at_prepare_and_kept_by_a_rearm() {
     let mut h = harness(skin);
     h.frame(1_000, &[]);
     h.frame(1_016, &[]);
-    assert_eq!(count(&h), Val::Int(2));
-    h.play.rearm();
     assert_eq!(count(&h), Val::Int(2));
     let fresh = h
         .skin

@@ -389,7 +389,7 @@ impl OverlayFacts {
         if report
             .record
             .as_ref()
-            .is_some_and(|r| r.status.end == replay::EndStatus::CancelledBeforePlayback)
+            .is_some_and(|r| !r.status.end.played())
         {
             before.push("CANCELLED BEFORE PLAYBACK".to_owned());
         }

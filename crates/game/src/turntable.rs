@@ -163,7 +163,6 @@ impl ScratchDevice {
             | TapEvent::Repeat(_)
             | TapEvent::Tick
             | TapEvent::Opened { .. }
-            | TapEvent::Cancelled { .. }
             | TapEvent::Fence(_) => {}
         }
     }

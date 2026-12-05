@@ -18,7 +18,7 @@
 //! the game's clock: `prep:begin`, read as an attempt's preparation
 //! begins, and `g:open`, read as the opening call that opened begins
 //! (once per accepted opening: 0 without a start gate, 1 a gated
-//! candidate's, 2 a rearmed candidate's), before anything else either
+//! candidate's), before anything else either
 //! does. The game keeps the other ends of the spans a transition is
 //! judged by, on the same clock: the choice's or a practice Start's
 //! acceptance (`chosen_at`), from which the `load: READY started … ms
@@ -300,8 +300,8 @@ pub fn opening(
 
 /// Marks an opening accepted (`g:open`) at `at`, its call's beginning
 /// ([`opening`], [`stamp`]): `kind` 0 an opening without a start gate, 1
-/// a gated candidate's, 2 a rearmed candidate's. A deferred call is not
-/// marked, so each accepted opening is marked once.
+/// a gated candidate's. A deferred call is not marked, so each accepted
+/// opening is marked once.
 pub fn opened(at: Option<TimeUs>, kind: i64) {
     if let Some(at) = at
         && REC.on()

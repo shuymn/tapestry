@@ -2,8 +2,7 @@
 //! and Skins"): each judgment the tally counts as PERFECT to BAD records
 //! note time minus press, truncated toward 0 to ms; a long note records
 //! once, by the side its judgment took; the play view carries the newest
-//! 100 with a count that never stops at 100, whatever effects are lost,
-//! and a rearm clears them.
+//! 100 with a count that never stops at 100, whatever effects are lost.
 
 mod common;
 
@@ -198,10 +197,9 @@ fn a_long_note_records_once_by_its_judgments_side() {
 /// in order; with the effect queue full from the first step, 130
 /// judgments leave the newest 100 and a count of 130, and a reader that
 /// last read at 30 sees exactly 100 new ones (one whole revolution, the
-/// head back where it was); a rearm clears it, and the next candidate's
-/// judgments count from 0.
+/// head back where it was).
 #[test]
-fn the_ring_keeps_the_newest_100_whatever_effects_are_lost_and_a_rearm_clears_it() {
+fn the_ring_keeps_the_newest_100_whatever_effects_are_lost() {
     let (chart, all) = offset_taps(130);
     let rule = rules::tapestry();
     let dev = device(&[0]);
@@ -252,22 +250,4 @@ fn the_ring_keeps_the_newest_100_whatever_effects_are_lost_and_a_rearm_clears_it
         ms((37..130).map(tap_offset_ms))
     );
     assert_eq!(full.since(0).count(), OFFSET_SLOTS);
-
-    // The next candidate, its source reopened as the input side does.
-    drop(logic.lend_readers());
-    let (mut writer, reader) = source_queue(16);
-    logic.restore_readers(vec![reader]);
-    logic.rearm(&InputStart::default(), TimeUs(20_000 * MS));
-    let cleared = side.view().offsets;
-    assert_eq!(cleared, OffsetRing::EMPTY);
-    assert_eq!(logic.view().offsets, OffsetRing::EMPTY);
-
-    let mut again = vec![
-        press(tap_time(0) - 3_000, 0, lane(1)),
-        release(tap_time(0) + 50 * MS, 0, lane(1)),
-    ];
-    feed(&mut logic, &mut writer, &mut again, tap_time(0) + 200 * MS);
-    let next = side.view().offsets;
-    assert_eq!(next.count(), 1);
-    assert_eq!(recorded(&next), [3]);
 }

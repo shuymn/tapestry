@@ -258,16 +258,12 @@ fn a_json_skin_shows_the_recent_timing() {
     walk(&mut Play::new(loaded.ok().skin.clone()));
 }
 
-/// A retry and a rearmed READY read 0 and neither image, until the next
-/// judgment.
+/// A retry reads 0 and neither image, until the next judgment.
 #[test]
-fn a_retry_and_a_rearm_start_at_zero() {
+fn a_retry_starts_at_zero() {
     let loaded = json_skin();
     let mut p = Play::new(loaded.ok().skin.clone());
     assert_eq!(p.at(980), shown(30, true, false));
-    p.d.play.rearm();
-    assert_eq!(p.at(990), shown(0, false, false), "rearmed");
-    assert_eq!(p.at(3_300), shown(-210, false, true), "after the rearm");
     p.retry();
     assert_eq!(p.at(500), shown(0, false, false), "retried");
     assert_eq!(p.at(980), shown(30, true, false), "after the retry");

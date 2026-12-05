@@ -431,7 +431,7 @@ impl AdjustmentPlan {
                 verified,
             },
             // The lifecycle's markers are the driver's.
-            TapEvent::Opened { .. } | TapEvent::Cancelled { .. } | TapEvent::Fence(_) => {
+            TapEvent::Opened { .. } | TapEvent::Fence(_) => {
                 return None;
             }
         };

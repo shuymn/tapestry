@@ -751,7 +751,7 @@ impl Adjustment {
     /// The state the last opening started with (design.md "Input Log
     /// Format", the starting tuning): taken where its phase is reduced in
     /// the ordered stream, so every adjustment ordered before it is in it
-    /// and none after; replaced by the next opening, a rearm's included.
+    /// and none after; replaced by the next opening.
     #[must_use]
     pub const fn opened(&self) -> Option<&PresentationSnapshot> {
         self.opened.as_ref()

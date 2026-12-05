@@ -66,28 +66,12 @@
 //!
 //! The status section is the end status (0 played to the end, 1 ended
 //! midway, 2 cancelled before playback), then for a played attempt the
-//! finalized watermark, then the incomplete reasons as bits. A capture
-//! cancelled before playback has no winning opening: its start, events
-//! and arrivals sections are empty (no bytes at all), and its status holds
-//! no watermark.
-//!
-//! The history section ([`ReadyHistory`]) is the count of cancelled
-//! openings, then each opening's start snapshot (as the start section
-//! writes it), origin, closing time, event range and arrival range (start
-//! and end each) and cancel reason (0 held, 1 quit, 2 retry, 3 close, 4
-//! focus lost, 5 failed, 6 exhausted); then the events of every opening,
-//! counted once, each opening's events as the events section writes them
-//! from its own opening time; then the arrivals, counted once. The ranges
-//! tile the arenas in order. Origins rise strictly, and each opening opens
-//! no later than it closes and closes no later than the next one opens, on
-//! the last opening's timeline. A played record's openings were all
-//! cancelled by a hold, and the last closes no later than the winning
-//! opening opens, whose origin (0) lies after every cancelled one; a
-//! capture cancelled before playback has at least one opening, the last
-//! at origin 0, and every one but the last was cancelled by a hold. The
-//! counts are checked against [`MAX_CANCELLED_OPENINGS`],
-//! [`MAX_CANCELLED_EVENTS`] and [`MAX_OPENING_ARRIVALS`], and each range
-//! as it is read, before anything is allocated for them.
+//! finalized watermark and for a capture cancelled before playback its
+//! cancel reason (0 quit, 1 retry, 2 close, 3 focus lost, 4 failed, 5
+//! exhausted), then the incomplete reasons as bits. An attempt opens one
+//! READY, so a record holds one opening: a capture cancelled before
+//! playback writes its start, events and arrivals as a played record does,
+//! and its tuning section is empty (no bytes at all).
 
 #![forbid(unsafe_code)]
 
@@ -95,8 +79,6 @@ mod error;
 mod record;
 pub mod verify;
 mod wire;
-
-use std::ops::Range;
 
 use bms_model::{ChartIdentity, Lane, Speed, TimeUs};
 use eval::{
@@ -108,10 +90,9 @@ use sha2::{Digest, Sha256};
 
 pub use error::{DecodeError, Section};
 pub use record::{
-    Arrival, BuildProvenance, CancelReason, CancelledOpening, ChartRecord, DeviceKind,
-    DeviceRecord, EndStatus, Incomplete, InitialGauge, PlayRecord, PlayType, Practice,
-    PresetRecord, ReadyHistory, ReceiveMethod, SourceRecord, Status, TransformRecord, Versions,
-    WakePolicy,
+    Arrival, BuildProvenance, CancelReason, ChartRecord, DeviceKind, DeviceRecord, EndStatus,
+    Incomplete, InitialGauge, PlayRecord, PlayType, Practice, PresetRecord, ReceiveMethod,
+    SourceRecord, Status, TransformRecord, Versions, WakePolicy,
 };
 pub use record::{
     CLASSIC_HISPEED_X100, CLASSIC_STEP_X100, CoverRecord, FLOATING_STEP_X100, GREEN_TARGET,
@@ -122,7 +103,7 @@ pub use record::{
 use wire::{Reader, Writer};
 
 /// The format version this crate writes, and the only one it reads.
-pub const FORMAT_VERSION: u16 = 9;
+pub const FORMAT_VERSION: u16 = 10;
 
 /// The first bytes of every input log.
 pub const MAGIC: [u8; 4] = *b"TPRL";
@@ -169,39 +150,22 @@ impl DecodeLimits {
 /// disconnect takes 12.
 pub const MAX_EVENT_BYTES: usize = 22;
 
-/// Body bytes kept for everything but the events and the history in
+/// Body bytes kept for everything but the events in
 /// [`max_record_events`]: versions, chart, preset, devices (at most 64
 /// sources, each within the evaluator's binding limits, about 120 KiB),
 /// the snapshot (bounded by the bindings), arrivals and status.
 pub const RECORD_OVERHEAD_BYTES: usize = 1 << 20;
 
-/// The most READY openings a record's history holds (design.md "Recording
-/// Capacity").
-pub const MAX_CANCELLED_OPENINGS: usize = 64;
-/// The most events of all its cancelled openings together.
-pub const MAX_CANCELLED_EVENTS: usize = 65_536;
-/// The most arrivals one cancelled opening keeps.
-pub const MAX_OPENING_ARRIVALS: usize = 16;
 /// The most controls one start snapshot names: what a profile may bind.
 pub const MAX_HELD: usize = eval::MAX_BINDINGS + eval::MAX_AXES;
-
-/// The most body bytes a full history takes: per opening its fixed fields
-/// (at most 64 bytes), a full snapshot (13 bytes a control) and its
-/// arrivals (11 bytes each), the events at [`MAX_EVENT_BYTES`], and three
-/// counts.
-pub const HISTORY_MAX_BYTES: usize = MAX_CANCELLED_OPENINGS
-    * (64 + MAX_HELD * 13 + MAX_OPENING_ARRIVALS * 11)
-    + MAX_CANCELLED_EVENTS * MAX_EVENT_BYTES
-    + 3 * 10;
 
 /// The most input events a record may hold and still decode under
 /// `limits`: within its event count, and with every event at
 /// [`MAX_EVENT_BYTES`], within its uncompressed body after
-/// [`RECORD_OVERHEAD_BYTES`] and a full history ([`HISTORY_MAX_BYTES`]).
+/// [`RECORD_OVERHEAD_BYTES`].
 #[must_use]
 pub fn max_record_events(limits: &DecodeLimits) -> usize {
-    let bytes = (limits.max_uncompressed as usize)
-        .saturating_sub(RECORD_OVERHEAD_BYTES + HISTORY_MAX_BYTES);
+    let bytes = (limits.max_uncompressed as usize).saturating_sub(RECORD_OVERHEAD_BYTES);
     usize::try_from(limits.max_events)
         .unwrap_or(usize::MAX)
         .min(bytes / MAX_EVENT_BYTES)
@@ -244,15 +208,13 @@ pub fn encode(rec: &PlayRecord) -> Vec<u8> {
 }
 
 /// The canonical uncompressed body of `rec`. A capture cancelled before
-/// playback writes no winning opening: its `start`, `start_tuning`,
-/// `events`, `arrivals` and finalized watermark are not written. The
+/// playback writes no `start_tuning` and no finalized watermark. The
 /// starting tuning is written as given, unchecked: decoding refuses one
 /// outside its ranges ([`StartTuning::invalid`]).
 ///
 /// # Panics
 ///
-/// If a section exceeds `u32::MAX` bytes, a cancelled opening's event
-/// range does not lie in the history's arena, or a played record has no
+/// If a section exceeds `u32::MAX` bytes, or a played record has no
 /// starting tuning.
 #[must_use]
 pub fn body_bytes(rec: &PlayRecord) -> Vec<u8> {
@@ -269,7 +231,6 @@ pub fn body_bytes(rec: &PlayRecord) -> Vec<u8> {
         events,
         arrivals,
         status,
-        history,
     } = rec;
     let played = status.end.played();
     let mut body = Writer::default();
@@ -298,11 +259,7 @@ pub fn body_bytes(rec: &PlayRecord) -> Vec<u8> {
         w.uint(u64::from(speed.twentieths()));
     });
     section(&|w| write_devices(w, devices));
-    section(&|w| {
-        if played {
-            write_start(w, start);
-        }
-    });
+    section(&|w| write_start(w, start));
     section(&|w| {
         if played {
             let tuning = start_tuning
@@ -312,18 +269,11 @@ pub fn body_bytes(rec: &PlayRecord) -> Vec<u8> {
         }
     });
     section(&|w| {
-        if played {
-            w.len(events.len());
-            write_events(w, start.opened_at, events);
-        }
+        w.len(events.len());
+        write_events(w, start.opened_at, events);
     });
-    section(&|w| {
-        if played {
-            write_arrivals(w, arrivals);
-        }
-    });
+    section(&|w| write_arrivals(w, arrivals));
     section(&|w| write_status(w, status));
-    section(&|w| write_history(w, history));
     body.0
 }
 
@@ -544,49 +494,13 @@ fn write_arrivals(w: &mut Writer, arrivals: &[Arrival]) {
 
 const fn reason_tag(r: CancelReason) -> u64 {
     match r {
-        CancelReason::Held => 0,
-        CancelReason::Quit => 1,
-        CancelReason::Retry => 2,
-        CancelReason::Close => 3,
-        CancelReason::FocusLost => 4,
-        CancelReason::Failed => 5,
-        CancelReason::Exhausted => 6,
+        CancelReason::Quit => 0,
+        CancelReason::Retry => 1,
+        CancelReason::Close => 2,
+        CancelReason::FocusLost => 3,
+        CancelReason::Failed => 4,
+        CancelReason::Exhausted => 5,
     }
-}
-
-fn write_history(w: &mut Writer, h: &ReadyHistory) {
-    let ReadyHistory {
-        openings,
-        events,
-        arrivals,
-    } = h;
-    w.len(openings.len());
-    for CancelledOpening {
-        start,
-        origin,
-        closed,
-        events,
-        arrivals,
-        reason,
-    } in openings
-    {
-        write_start(w, start);
-        w.int(origin.0);
-        w.int(closed.0);
-        for r in [events, arrivals] {
-            w.uint(u64::from(r.start));
-            w.uint(u64::from(r.end));
-        }
-        w.uint(reason_tag(*reason));
-    }
-    w.len(events.len());
-    for o in openings {
-        let run = events
-            .get(o.events.start as usize..o.events.end as usize)
-            .expect("a cancelled opening's events lie in the history's arena");
-        write_events(w, o.start.opened_at, run);
-    }
-    write_arrivals(w, arrivals);
 }
 
 const OVERFLOW: u64 = 1;
@@ -606,11 +520,14 @@ fn write_status(w: &mut Writer, s: &Status) {
                 input_failed,
             },
     } = s;
-    w.uint(match end {
-        EndStatus::PlayedToEnd => 0,
-        EndStatus::EndedMidway => 1,
-        EndStatus::CancelledBeforePlayback => 2,
-    });
+    match end {
+        EndStatus::PlayedToEnd => w.uint(0),
+        EndStatus::EndedMidway => w.uint(1),
+        EndStatus::CancelledBeforePlayback(reason) => {
+            w.uint(2);
+            w.uint(reason_tag(*reason));
+        }
+    }
     if end.played() {
         w.int(finalized.0);
     }
@@ -718,32 +635,23 @@ fn decode_body(body: &[u8], limits: &DecodeLimits) -> Result<PlayRecord, DecodeE
     })?;
     let devices = read_section(&mut r, Section::Devices, |r| read_devices(r, limits))?;
     let n_sources = devices.sources.len();
-    // The winning opening's sections are read once the status says there
-    // is one; a capture cancelled before playback leaves them empty.
-    let mut start_r = section(&mut r, Section::Start)?;
+    let start = read_section(&mut r, Section::Start, |r| read_start(r, n_sources))?;
+    // The tuning is read once the status says there is a played attempt; a
+    // capture cancelled before playback leaves it empty.
     let mut tuning_r = section(&mut r, Section::Tuning)?;
-    let mut events_r = section(&mut r, Section::Events)?;
-    let mut arrivals_r = section(&mut r, Section::Arrivals)?;
+    let events = read_section(&mut r, Section::Events, |r| {
+        read_events(r, n_sources, start.opened_at, limits.max_events)
+    })?;
+    let arrivals = read_section(&mut r, Section::Arrivals, read_arrivals)?;
     let status = read_section(&mut r, Section::Status, read_status)?;
-    let (start, start_tuning, events, arrivals) = if status.end.played() {
-        let start = read_start(&mut start_r, n_sources)?;
-        start_r.finish()?;
+    let start_tuning = if status.end.played() {
         let tuning = read_tuning(&mut tuning_r)?;
         tuning_r.finish()?;
-        let events = read_events(&mut events_r, n_sources, start.opened_at, limits.max_events)?;
-        events_r.finish()?;
-        let arrivals = read_arrivals(&mut arrivals_r)?;
-        arrivals_r.finish()?;
-        (start, Some(tuning), events, arrivals)
+        Some(tuning)
     } else {
-        for sub in [&start_r, &tuning_r, &events_r, &arrivals_r] {
-            sub.finish()?;
-        }
-        (InputStart::default(), None, Vec::new(), Vec::new())
+        tuning_r.finish()?;
+        None
     };
-    let history = read_section(&mut r, Section::History, |r| {
-        read_history(r, n_sources, status.end, start.opened_at)
-    })?;
     r.finish()?;
     Ok(PlayRecord {
         versions,
@@ -758,7 +666,6 @@ fn decode_body(body: &[u8], limits: &DecodeLimits) -> Result<PlayRecord, DecodeE
         events,
         arrivals,
         status,
-        history,
     })
 }
 
@@ -1092,37 +999,19 @@ fn read_source(r: &mut Reader<'_>, n_sources: usize) -> Result<SourceId, DecodeE
 /// all, as the evaluator lets a profile bind (buttons and axes), each named
 /// once; the count is checked before anything is allocated for it.
 fn read_start(r: &mut Reader<'_>, n_sources: usize) -> Result<InputStart, DecodeError> {
-    read_snapshot(r, n_sources, &mut Vec::new(), true)
-}
-
-/// [`read_start`] with `named` as the scratch its checks sort: the
-/// snapshot's controls are kept only when `keep` holds.
-fn read_snapshot(
-    r: &mut Reader<'_>,
-    n_sources: usize,
-    named: &mut Vec<(SourceId, ControlId)>,
-    keep: bool,
-) -> Result<InputStart, DecodeError> {
     let opened_at = TimeUs(r.int()?);
     let n = r.count(3)?;
     if n > MAX_HELD {
         return Err(DecodeError::TooManyHeld);
     }
-    let mut held = if keep {
-        Vec::with_capacity(n)
-    } else {
-        Vec::new()
-    };
-    named.clear();
-    named.reserve(n);
+    let mut held = Vec::with_capacity(n);
+    let mut named = Vec::with_capacity(n);
     for _ in 0..n {
         let source = read_source(r, n_sources)?;
         let control = ControlId(r.u32()?);
         let value = r.i32()?;
         named.push((source, control));
-        if keep {
-            held.push((source, control, value));
-        }
+        held.push((source, control, value));
     }
     named.sort_unstable();
     let per_source = eval::MAX_BINDINGS_PER_SOURCE + eval::MAX_AXES_PER_SOURCE;
@@ -1210,7 +1099,7 @@ fn read_status(r: &mut Reader<'_>) -> Result<Status, DecodeError> {
     let end = match r.uint()? {
         0 => EndStatus::PlayedToEnd,
         1 => EndStatus::EndedMidway,
-        2 => EndStatus::CancelledBeforePlayback,
+        2 => EndStatus::CancelledBeforePlayback(read_reason(r)?),
         _ => return Err(DecodeError::InvalidValue("end status")),
     };
     let finalized = if end.played() {
@@ -1234,223 +1123,16 @@ fn read_status(r: &mut Reader<'_>) -> Result<Status, DecodeError> {
     })
 }
 
-/// The fewest bytes a cancelled opening takes: its opening time, held
-/// count, origin, closing time, four range bounds and reason.
-const MIN_OPENING_BYTES: usize = 9;
-
 fn read_reason(r: &mut Reader<'_>) -> Result<CancelReason, DecodeError> {
     Ok(match r.uint()? {
-        0 => CancelReason::Held,
-        1 => CancelReason::Quit,
-        2 => CancelReason::Retry,
-        3 => CancelReason::Close,
-        4 => CancelReason::FocusLost,
-        5 => CancelReason::Failed,
-        6 => CancelReason::Exhausted,
+        0 => CancelReason::Quit,
+        1 => CancelReason::Retry,
+        2 => CancelReason::Close,
+        3 => CancelReason::FocusLost,
+        4 => CancelReason::Failed,
+        5 => CancelReason::Exhausted,
         _ => return Err(DecodeError::InvalidValue("cancel reason")),
     })
-}
-
-/// A range of an arena, which starts where the previous one ended, ends
-/// at most at `max` and holds at most `per`.
-fn read_range(
-    r: &mut Reader<'_>,
-    from: u32,
-    per: usize,
-    max: usize,
-) -> Result<Range<u32>, DecodeError> {
-    let (start, end) = (r.u32()?, r.u32()?);
-    if start != from || end < start {
-        return Err(DecodeError::InvalidHistory("range"));
-    }
-    if end as usize > max || (end - start) as usize > per {
-        return Err(DecodeError::TooManyHistoryEvents(u64::from(end)));
-    }
-    Ok(start..end)
-}
-
-/// What the history's checks keep of one opening, so nothing is
-/// allocated for them.
-#[derive(Clone, Copy, Default)]
-struct Span {
-    opened_at: TimeUs,
-    origin: TimeUs,
-    closed: TimeUs,
-    /// How many events it holds.
-    events: u32,
-    /// How many arrivals it holds.
-    arrivals: u32,
-    /// Whether a hold cancelled it.
-    held: bool,
-}
-
-/// The history section of a record whose end status is `end` and whose
-/// winning opening opened at `opened_at`. It is checked whole before
-/// anything is allocated for it: a first pass over a copy of `r`, with
-/// scratch bounded by the format's limits and `n_sources`, checks every
-/// count, range and source, that each opening's events and arrivals lie
-/// between its opening and its close with each source's events in time
-/// order, and the agreement with the end status;
-/// a second pass then builds it.
-fn read_history(
-    r: &mut Reader<'_>,
-    n_sources: usize,
-    end: EndStatus,
-    opened_at: TimeUs,
-) -> Result<ReadyHistory, DecodeError> {
-    walk_history(&mut r.clone(), n_sources, end, opened_at, None)?;
-    let mut history = ReadyHistory::default();
-    walk_history(r, n_sources, end, opened_at, Some(&mut history))?;
-    Ok(history)
-}
-
-/// One pass of [`read_history`], building the history into `out` if
-/// given.
-fn walk_history(
-    r: &mut Reader<'_>,
-    n_sources: usize,
-    end: EndStatus,
-    opened_at: TimeUs,
-    mut out: Option<&mut ReadyHistory>,
-) -> Result<(), DecodeError> {
-    let n = r.uint()?;
-    if n > MAX_CANCELLED_OPENINGS as u64 {
-        return Err(DecodeError::TooManyOpenings(n));
-    }
-    let n = r.check_count(n, MIN_OPENING_BYTES)?;
-    if let Some(h) = out.as_deref_mut() {
-        h.openings.reserve_exact(n);
-    }
-    let mut spans = [Span::default(); MAX_CANCELLED_OPENINGS];
-    let mut named = Vec::new();
-    let (mut events_end, mut arrivals_end) = (0, 0);
-    for i in 0..n {
-        let start = read_snapshot(r, n_sources, &mut named, out.is_some())?;
-        let origin = TimeUs(r.int()?);
-        let closed = TimeUs(r.int()?);
-        let events = read_range(r, events_end, MAX_CANCELLED_EVENTS, MAX_CANCELLED_EVENTS)?;
-        let arrivals = read_range(
-            r,
-            arrivals_end,
-            MAX_OPENING_ARRIVALS,
-            MAX_CANCELLED_OPENINGS * MAX_OPENING_ARRIVALS,
-        )?;
-        let reason = read_reason(r)?;
-        if closed < start.opened_at {
-            return Err(DecodeError::InvalidHistory("closing time"));
-        }
-        if let Some(prev) = spans[..i].last() {
-            if origin <= prev.origin {
-                return Err(DecodeError::InvalidHistory("origin"));
-            }
-            if !closes_before(prev.origin, prev.closed, origin, start.opened_at) {
-                return Err(DecodeError::InvalidHistory("chronology"));
-            }
-        }
-        spans[i] = Span {
-            opened_at: start.opened_at,
-            origin,
-            closed,
-            events: events.end - events.start,
-            arrivals: arrivals.end - arrivals.start,
-            held: reason == CancelReason::Held,
-        };
-        (events_end, arrivals_end) = (events.end, arrivals.end);
-        if let Some(h) = out.as_deref_mut() {
-            h.openings.push(CancelledOpening {
-                start,
-                origin,
-                closed,
-                events,
-                arrivals,
-                reason,
-            });
-        }
-    }
-    let spans = &spans[..n];
-    check_history(spans, end, opened_at)?;
-    if r.uint()? != u64::from(events_end) {
-        return Err(DecodeError::InvalidHistory("event count"));
-    }
-    // Source, delta and kind.
-    let total = r.check_count(u64::from(events_end), 3)?;
-    if let Some(h) = out.as_deref_mut() {
-        h.events.reserve_exact(total);
-    }
-    let mut prev = vec![0; n_sources];
-    for s in spans {
-        prev.fill(s.opened_at.0);
-        for _ in 0..s.events {
-            // `before` starts at the opening, so a source's first event
-            // is bounded by it too.
-            let (before, event) = read_event(r, n_sources, &mut prev)?;
-            if !(before..=s.closed).contains(&event.received) {
-                return Err(DecodeError::InvalidHistory("event time"));
-            }
-            if let Some(h) = out.as_deref_mut() {
-                h.events.push(event);
-            }
-        }
-    }
-    if r.uint()? != u64::from(arrivals_end) {
-        return Err(DecodeError::InvalidHistory("arrival count"));
-    }
-    // Time and kind.
-    let total = r.check_count(u64::from(arrivals_end), 2)?;
-    if let Some(h) = out.as_deref_mut() {
-        h.arrivals.reserve_exact(total);
-    }
-    for s in spans {
-        for _ in 0..s.arrivals {
-            let arrival = read_arrival(r)?;
-            if !(s.opened_at..=s.closed).contains(&arrival.at) {
-                return Err(DecodeError::InvalidHistory("arrival time"));
-            }
-            if let Some(h) = out.as_deref_mut() {
-                h.arrivals.push(arrival);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Whether an opening at `origin` closing at `closed` closed no later than
-/// one at `next_origin` opening at `opened` opened, on the last opening's
-/// timeline; computed wide, so no sum overflows.
-fn closes_before(origin: TimeUs, closed: TimeUs, next_origin: TimeUs, opened: TimeUs) -> bool {
-    i128::from(origin.0) + i128::from(closed.0) <= i128::from(next_origin.0) + i128::from(opened.0)
-}
-
-/// The history's agreement with the end status: a played record's
-/// openings were cancelled by a hold and lie before the winning opening
-/// (origin 0) opened at `opened_at`; a capture cancelled before playback
-/// has at least one, the last at origin 0, every earlier one cancelled by
-/// a hold.
-fn check_history(spans: &[Span], end: EndStatus, opened_at: TimeUs) -> Result<(), DecodeError> {
-    if end.played() {
-        if !spans.iter().all(|s| s.held) {
-            return Err(DecodeError::InvalidHistory("cancel reason"));
-        }
-        if let Some(last) = spans.last() {
-            if last.origin >= TimeUs(0) {
-                return Err(DecodeError::InvalidHistory("origin"));
-            }
-            if !closes_before(last.origin, last.closed, TimeUs(0), opened_at) {
-                return Err(DecodeError::InvalidHistory("chronology"));
-            }
-        }
-        return Ok(());
-    }
-    let Some((last, earlier)) = spans.split_last() else {
-        return Err(DecodeError::InvalidHistory("no opening"));
-    };
-    if last.origin != TimeUs(0) {
-        return Err(DecodeError::InvalidHistory("origin"));
-    }
-    if !earlier.iter().all(|s| s.held) {
-        return Err(DecodeError::InvalidHistory("cancel reason"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

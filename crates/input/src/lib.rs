@@ -7,9 +7,7 @@
 //! publication with `Acquire` before popping, so every event at or below it
 //! is already poppable. The participants are frozen when an attempt opens
 //! its one source table ([`SourceSet::open_attempt`]), and the controls
-//! held at each opening's boundary go into [`eval::InputStart`]; a later
-//! opening of the attempt reuses the table's queues and storage
-//! ([`SourceSet::reopen`]).
+//! held at the opening's boundary go into [`eval::InputStart`].
 //! The [`FocusGate`] keeps input received after focus loss out of the log.
 //! While recording is closed, the configured controller's bound controls
 //! can drive the menus instead ([`MenuTap`], [`SourceSet::set_menu`]),
@@ -33,7 +31,7 @@
 //! converting QPC ticks ([`qpc_to_us`]) are portable.
 //!
 //! After construction (and after [`SourceSet::open_attempt`]), pushing,
-//! publishing, tapping and reopening allocate nothing.
+//! publishing and tapping allocate nothing.
 
 // Only the Windows OS calls use `unsafe`, in the `win` module.
 #![cfg_attr(not(windows), forbid(unsafe_code))]
@@ -79,9 +77,7 @@ pub use menu::{
 pub use pad::{PadCommand, PadMeaning, PadPost, PadScene};
 pub use queue::{Overflow, SourceReader, SourceWriter, source_queue};
 pub use scripted::{Action, ScriptItem, ScriptedInput, declared_axes};
-pub use sources::{
-    Arrival, ConfigError, DeviceKind, ReopenError, SOURCE_LIMIT, SourceConfig, SourceSet,
-};
+pub use sources::{Arrival, ConfigError, DeviceKind, SOURCE_LIMIT, SourceConfig, SourceSet};
 pub use time::{Percentile, QpcFrequency, WAKE_HISTOGRAM_LIMIT, WakeHistogram, qpc_to_us};
 #[cfg(all(windows, feature = "dev-tools"))]
 pub use win::ClockHold;

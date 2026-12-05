@@ -291,19 +291,11 @@ fn an_empty_poor_on_its_note_reads_early() {
     assert_eq!(p.at(1_000), lanes([0, 10, 0, 0, 0, 0, 0, 0]), "on time");
 }
 
-/// A rearmed READY and a retry read 0 on every lane, until the next
-/// judgment.
+/// A retry reads 0 on every lane, until the next judgment.
 #[test]
-fn a_retry_and_a_rearm_start_at_zero() {
+fn a_retry_starts_at_zero() {
     let mut p = Play::new(json_skin().ok().skin.clone());
     assert_eq!(p.at(1_000), lanes([1, 2, 0, 0, 0, 0, 0, 0]));
-    p.d.play.rearm();
-    assert_eq!(p.at(1_010), lanes([0; 8]), "rearmed");
-    assert_eq!(
-        p.at(2_040),
-        lanes([0, 3, 0, 0, 0, 0, 0, 0]),
-        "after the rearm"
-    );
     p.retry();
     assert_eq!(p.at(500), lanes([0; 8]), "retried");
     assert_eq!(

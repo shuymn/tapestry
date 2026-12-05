@@ -91,8 +91,7 @@ impl Turntable {
         self.autoplay.reset();
     }
 
-    /// A play starts, a round or a rearmed READY candidate: autoplay's
-    /// presses start over.
+    /// A play or a round starts: autoplay's presses start over.
     pub(crate) const fn play_starts(&mut self) {
         self.autoplay.reset();
     }
@@ -351,14 +350,14 @@ mod tests {
         t.play_starts();
         play_tick(&mut t, 990_000, 0);
         assert_eq!(play_tick(&mut t, 1_000_000, 0), 30_000, "Positive");
-        // A rearm or a round: chart time starts over, the press is gone.
+        // A round: chart time starts over, the press is gone.
         t.play_starts();
         assert_eq!(play_tick(&mut t, 10_000, 1_000_000), 10_000, "idle");
     }
 
     /// The turntable's per-frame work allocates nothing (design.md "Scope
     /// of No Allocation"): ticks with autoplay crossing taps, long notes and
-    /// charge ends, rearms and rounds, a pause and a resume through the
+    /// charge ends, rounds, a pause and a resume through the
     /// practice page, and a new play state's adoption.
     #[cfg(feature = "dev-tools")]
     #[test]

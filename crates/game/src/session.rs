@@ -26,8 +26,8 @@ use input::hid::is_axis;
 use input::{Arrival as InputArrival, DeviceKind, InputAdapter, ScriptedInput, SourceSet};
 use replay::{
     Arrival, BuildProvenance, ChartRecord, DeviceRecord, EndStatus, Incomplete, PlayRecord,
-    PlayType, PresetRecord, ReadyHistory, ReceiveMethod, SourceRecord, Status, TransformRecord,
-    Versions, WakePolicy,
+    PlayType, PresetRecord, ReceiveMethod, SourceRecord, Status, TransformRecord, Versions,
+    WakePolicy,
 };
 use rules::{GaugeKind, GaugeValue, RulePreset};
 
@@ -863,14 +863,11 @@ pub struct PlayOutcome {
     /// Why the record may be incomplete. Suspend is set by
     /// [`Loaded::finish_play`] from `end`.
     pub incomplete: Incomplete,
-    /// Whether a READY candidate's transport committed (design.md "Play
-    /// Lifecycle", the start gate): `false` saves the capture cancelled
-    /// before playback, with no played attempt. Always `true` without the
-    /// gate.
-    pub played: bool,
-    /// The attempt's cancelled READY openings, with the gate; `None`
-    /// without it, where none is ever cancelled.
-    pub history: Option<ReadyHistory>,
+    /// Why the attempt ended before its READY candidate's transport
+    /// committed (design.md "Play Lifecycle", the start gate): `Some` saves
+    /// the capture cancelled before playback, with no played attempt.
+    /// Always `None` without the gate.
+    pub cancelled: Option<replay::CancelReason>,
     /// The winning opening's starting tuning, as the rig's adjustment
     /// controls took it ([`crate::Rig::start_tuning`]); `None` for a rig
     /// without them, whose plays record the settings' options.
@@ -1553,7 +1550,7 @@ impl Loaded {
     /// read under its key with the refreshed preset unless this play read
     /// it already under that key ([`prepare_score`](Self::prepare_score),
     /// or an earlier begin of the same play the loading state withdrew).
-    /// Every preparation and READY rearm of the attempt keeps them; a
+    /// Every preparation of the attempt keeps them; a
     /// retry after a finished play reads again, seeing a play counted
     /// since.
     pub fn begin_play(&mut self) -> PlayStart {
@@ -1791,25 +1788,8 @@ impl Loaded {
         kinds: &[DeviceKind],
         axes: &[Vec<input::hid::AxisCap>],
     ) -> Result<PlayPlan, LogicError> {
-        self.plan_gated(kinds, axes, None)
-    }
-
-    /// [`plan`](Self::plan) for a play whose READY candidates run the
-    /// start gate when `gate` gives its storage: the reservation then also
-    /// counts it ([`Reservation::with_gate`]), so a recording window that
-    /// fits only without it is refused.
-    ///
-    /// # Errors
-    ///
-    /// As [`plan`](Self::plan).
-    pub fn plan_gated(
-        &self,
-        kinds: &[DeviceKind],
-        axes: &[Vec<input::hid::AxisCap>],
-        gate: Option<GateStorage>,
-    ) -> Result<PlayPlan, LogicError> {
         if self.config.autoplay.is_some() {
-            return self.autoplay_plan(kinds, axes, gate);
+            return self.autoplay_plan(kinds, axes);
         }
         let device = self.settings.device.profile(kinds, axes);
         // Per source: its recorded lane buttons and keys, and its recorded
@@ -1860,7 +1840,6 @@ impl Loaded {
         let inputs = window_inputs(&device, window, &rates).saturating_add(system);
         if let Ok(probe) = &probe
             && let r = Reservation::from_probe(probe, &self.chart, &device, self.config.effects)
-            && let r = gate.map_or(r, |g| r.with_gate(g))
             && !r.fits(inputs)
         {
             return Err(LogicError::RecordingTooLarge {
@@ -1891,13 +1870,11 @@ impl Loaded {
         }
     }
 
-    /// [`plan_gated`](Self::plan_gated) for an autoplay session: the gate's
-    /// storage, when `gate` gives it, is charged beside autoplay's own.
+    /// [`plan`](Self::plan) for an autoplay session.
     fn autoplay_plan(
         &self,
         kinds: &[DeviceKind],
         axes: &[Vec<input::hid::AxisCap>],
-        gate: Option<GateStorage>,
     ) -> Result<PlayPlan, LogicError> {
         let device = self.autoplay_device().profile(kinds, axes);
         let generated = generated();
@@ -1920,7 +1897,6 @@ impl Loaded {
         .map_err(LogicError::Eval)?;
         let r = Reservation::from_probe(&probe, &self.chart, &device, self.config.effects)
             .with_autoplay(inputs, schedule);
-        let r = gate.map_or(r, |g| r.with_gate(g));
         if !r.fits(inputs) {
             return Err(LogicError::RecordingTooLarge {
                 needed: inputs,
@@ -1957,7 +1933,7 @@ impl Loaded {
     /// the budget, and
     /// [`AutoplayError::Time`] for a note too late to press.
     pub fn autoplay(&self) -> Result<Autoplay, AutoplayError> {
-        self.autoplay_plan(&[DeviceKind::Keyboard], &[Vec::new()], None)?;
+        self.autoplay_plan(&[DeviceKind::Keyboard], &[Vec::new()])?;
         let generated = generated();
         let events = input::autoplay(&self.chart, &generated)?;
         Ok(Autoplay {
@@ -2009,8 +1985,7 @@ impl Loaded {
             arrivals,
             axis_out_of_range,
             mut incomplete,
-            played,
-            history,
+            cancelled,
             start_tuning,
             closing,
         } = outcome;
@@ -2019,10 +1994,11 @@ impl Loaded {
             attempt,
             reload_error,
         } = start;
-        let status = match end {
-            _ if !played => EndStatus::CancelledBeforePlayback,
-            PlayEnd::Completed => EndStatus::PlayedToEnd,
-            PlayEnd::Aborted(_) => EndStatus::EndedMidway,
+        let played = cancelled.is_none();
+        let status = match (cancelled, end) {
+            (Some(reason), _) => EndStatus::CancelledBeforePlayback(reason),
+            (None, PlayEnd::Completed) => EndStatus::PlayedToEnd,
+            (None, PlayEnd::Aborted(_)) => EndStatus::EndedMidway,
         };
         let (config, settings, preset) = (&self.config, &self.settings, &self.preset);
         // A round records its section as evaluated and its gauges' starts
@@ -2053,19 +2029,14 @@ impl Loaded {
             }
         };
         // A capture cancelled before playback (design.md "Play Lifecycle",
-        // ending without a played attempt) keeps its openings in its
-        // history and nothing else: no winning opening, no finalized
-        // watermark, no score.
-        let (finalized, start, events, arrivals) = if played {
-            (record.finalized, record.start, record.events, arrivals)
+        // ending without a played attempt) keeps its opening and its input,
+        // with no finalized watermark and no score.
+        let finalized = if played {
+            record.finalized
         } else {
-            (
-                Some(TimeUs(0)),
-                InputStart::default(),
-                Vec::new(),
-                Vec::new(),
-            )
+            Some(TimeUs(0))
         };
+        let (start, events) = (record.start, record.events);
         let play_record = finalized.map(|finalized| PlayRecord {
             versions: Versions {
                 evaluator: preset.implementation.version(),
@@ -2114,9 +2085,6 @@ impl Loaded {
                 finalized,
                 incomplete,
             },
-            // Without the start gate the attempt's first READY is its
-            // winning opening, so none was cancelled.
-            history: history.unwrap_or_default(),
         });
         let parts = &mut self.parts;
         let saved = parts
@@ -2537,9 +2505,8 @@ struct SessionRig<'s, O> {
     /// The current READY candidate's chart time 0 on the session clock.
     origin: Option<TimeUs>,
     /// Where the script's timeline has its 0 on the session clock: the
-    /// first opening's chart time 0 (with the gate, the first one
-    /// attempted), so a rearm moves no script time. It is also the input
-    /// side's batch clock.
+    /// opening's chart time 0 (with the gate, the first one attempted). It
+    /// is also the input side's batch clock.
     script_origin: Option<TimeUs>,
     /// Each participant with its connection at the opening.
     participants: Vec<(input::DeviceId, Option<u64>)>,
@@ -2549,8 +2516,7 @@ struct SessionRig<'s, O> {
     sealed: bool,
     /// What restores a round's audio, as the player's rig keeps one.
     restorer: Option<crate::Restorer>,
-    /// A round's restore, planned at its opening and again in place at
-    /// each rearm, applied with each start.
+    /// A round's restore, planned at its opening, applied with its start.
     restore: Option<Box<crate::Restore>>,
     /// The start gate, in a gated session.
     gate: Option<crate::start_gate::ScriptedGate<'s>>,
@@ -2569,7 +2535,7 @@ struct SessionRig<'s, O> {
 
 impl<O: AudioOutput + Wakes> SessionRig<'_, O> {
     /// Starts the play's audio with chart time 0 at `origin`, as the audio
-    /// thread starts a play or a rearmed candidate: the engine restarted,
+    /// thread starts a play: the engine restarted,
     /// a round's restore applied (the lead-in's start, else its fallback,
     /// else silence: design.md "Mid-Chart Start and Section Repeat"), and,
     /// in a gated session, the transport held for the candidate's commit.
@@ -2809,54 +2775,6 @@ impl<O: AudioOutput + Wakes> Rig for SessionRig<'_, O> {
         }
     }
 
-    fn rearm_candidate(
-        &mut self,
-        readers: &mut Vec<Self::Reader>,
-        lead_in: TimeUs,
-        generation: u32,
-        history: &mut crate::HistoryRecorder,
-        start: &mut InputStart,
-    ) -> Result<crate::live::Rearm, InputWaitError> {
-        let (Some(script_origin), Some(origin)) = (self.script_origin, self.origin) else {
-            return Err(InputWaitError::Gone);
-        };
-        // At one boundary of the input side: both roles released, the
-        // cancelled opening sealed with its last events, the next opened.
-        if self.sources.holding() {
-            return Ok(crate::live::Rearm::Held);
-        }
-        let now = TimeUs(self.clock.now().0 - script_origin.0);
-        let chart0 = TimeUs(now.0 + lead_in.0);
-        let drained = history.drain(readers);
-        let closed = TimeUs(now.0 - (origin.0 - script_origin.0));
-        let sealed = history.seal(closed, self.sources.arrivals(), replay::CancelReason::Held);
-        // A history that ran out seals the capture: no candidate follows.
-        if drained.is_err() || sealed.is_err() {
-            return Ok(crate::live::Rearm::Held);
-        }
-        self.sources.return_readers(std::mem::take(readers));
-        let reopened = self
-            .sources
-            .reopen_candidate(now, chart0, generation)
-            .map(|s| {
-                start.opened_at = s.opened_at;
-                start.held.clear();
-                start.held.extend_from_slice(&s.held);
-            });
-        *readers = self.sources.take_readers();
-        match reopened {
-            Ok(()) => {}
-            Err(input::ReopenError::Held) => return Ok(crate::live::Rearm::Held),
-            Err(_) => return Err(InputWaitError::Gone),
-        }
-        let origin = TimeUs(script_origin.0 + chart0.0);
-        self.origin = Some(origin);
-        if let Some(g) = &mut self.gate {
-            g.opened(generation);
-        }
-        Ok(crate::live::Rearm::Opened { origin })
-    }
-
     fn begin_presentation(
         &mut self,
         loaded: &Loaded,
@@ -2883,14 +2801,6 @@ impl<O: AudioOutput + Wakes> Rig for SessionRig<'_, O> {
         if let Some(g) = &mut self.gate {
             g.adjust.invalidate();
         }
-    }
-
-    fn restart_candidate(&mut self, origin: TimeUs, _generation: u32) {
-        self.restart_audio(origin);
-    }
-
-    fn snapshot_capacity(&self) -> usize {
-        self.sources.snapshot_capacity()
     }
 
     fn start(&mut self, origin: TimeUs, sounds: AudioQueue, screen: RenderSide) {
@@ -2965,11 +2875,7 @@ impl<O: AudioOutput + Wakes> Rig for SessionRig<'_, O> {
         let restorer = self.restorer.as_ref().ok_or(RestoreError::NotPrepared)?;
         // On the line of the opening's origin, before the play starts there.
         let line = self.audio.engine().frame_line_at(origin);
-        // A rearmed candidate's restore is planned again in the same storage.
-        match self.restore.as_deref_mut() {
-            Some(restore) => restorer.replan(restore, line, at)?,
-            None => self.restore = Some(restorer.plan(line, at)?),
-        }
+        self.restore = Some(restorer.plan(line, at)?);
         Ok(())
     }
 
@@ -3166,42 +3072,6 @@ impl Reservation {
         }
     }
 
-    /// This reservation with an attempt's history of cancelled READY
-    /// openings added to its fixed part: the arenas a
-    /// [`HistoryRecorder`](crate::HistoryRecorder) reserves for `held`
-    /// entries per held snapshot, allocated once before the first READY
-    /// opens and reused by every opening, never charged per opening.
-    #[must_use]
-    pub const fn with_history(self, held: usize) -> Self {
-        Self {
-            fixed: self
-                .fixed
-                .saturating_add(crate::HistoryRecorder::bytes(held)),
-            ..self
-        }
-    }
-
-    /// This reservation with a gated play's own storage (design.md "Play
-    /// Lifecycle", the start gate): the history of cancelled openings
-    /// ([`with_history`](Self::with_history)), the two held-input
-    /// snapshots of `gate.held` entries a rearm copies into, the logic
-    /// step's and the next candidate's, and what the rig's exchange with
-    /// its input side retains (`gate.exchange`).
-    #[must_use]
-    pub const fn with_gate(self, gate: GateStorage) -> Self {
-        let snapshots = gate
-            .held
-            .saturating_mul(2 * size_of::<(eval::SourceId, ControlId, i32)>());
-        let r = self.with_history(gate.held);
-        Self {
-            fixed: r
-                .fixed
-                .saturating_add(snapshots)
-                .saturating_add(gate.exchange),
-            ..r
-        }
-    }
-
     /// Whether a capacity of `inputs` fits in [`RECORDING_MEMORY`], fixed
     /// costs included: a chart whose fixed part alone exceeds it fits no
     /// capacity, not even 0.
@@ -3221,18 +3091,6 @@ impl Reservation {
                 self.per_input
             }
     }
-}
-
-/// A gated play's storage beside its recording (design.md "Play
-/// Lifecycle", the start gate), admitted with it
-/// ([`Reservation::with_gate`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GateStorage {
-    /// The entries of the input side's held-input snapshot storage.
-    pub held: usize,
-    /// The bytes the rig's exchange with its input side retains for the
-    /// attempt's rearms: buffers it reserved, by their capacities.
-    pub exchange: usize,
 }
 
 /// The inputs each bound system control (retry, quit) of a source gets in the

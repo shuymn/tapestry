@@ -1126,7 +1126,7 @@ impl Play {
         };
         set(timer::READY, ready);
         // On from the first frame, whatever READY: it runs from the play
-        // state's screen origin, never restarted by READY or a rearm.
+        // state's screen origin, never restarted by READY.
         set(
             timer::SCREEN,
             Some(TimeUs(now.0.saturating_sub(frame.screen_us))),

@@ -98,31 +98,23 @@ fn write_log(chart: &bms_model::Chart, path: &Path) -> Vec<eval::PhysicalInputEv
             finalized: TimeUs(4_000_000),
             incomplete: replay::Incomplete::default(),
         },
-        history: Default::default(),
     };
     fs::write(path, replay::encode(&rec)).unwrap();
     events
 }
 
-/// `path` rewritten as a capture cancelled before playback: no winning
-/// opening, its one READY quit at origin 0.
+/// `path` rewritten as a capture cancelled before playback: its one
+/// READY quit with nothing pressed.
 fn cancel_log(path: &Path) {
     let mut rec = replay::decode(&fs::read(path).unwrap(), &DecodeLimits::default()).unwrap();
     rec.start = InputStart::default();
+    rec.start_tuning = None;
     rec.events.clear();
     rec.status = Status {
-        end: EndStatus::CancelledBeforePlayback,
+        end: EndStatus::CancelledBeforePlayback(replay::CancelReason::Quit),
         finalized: TimeUs(0),
         incomplete: replay::Incomplete::default(),
     };
-    rec.history.openings = vec![replay::CancelledOpening {
-        start: InputStart::default(),
-        origin: TimeUs(0),
-        closed: TimeUs(0),
-        events: 0..0,
-        arrivals: 0..0,
-        reason: replay::CancelReason::Quit,
-    }];
     fs::write(path, replay::encode(&rec)).unwrap();
 }
 
@@ -416,7 +408,7 @@ fn the_probe_marks_one_opening_through_a_hold_in_ready() {
     let saved = records(&fx.appdata);
     assert_eq!(saved.len(), 1, "{saved:?}");
     let rec = replay::decode(&fs::read(&saved[0]).unwrap(), &DecodeLimits::default()).unwrap();
-    assert!(rec.history.openings.is_empty(), "{:?}", rec.history);
+    assert!(rec.status.end.played(), "{:?}", rec.status);
     let opens: Vec<&str> = stdout
         .lines()
         .filter_map(|l| l.strip_prefix("dev: probe "))
@@ -577,7 +569,7 @@ fn an_invalid_key_config_exits_nonzero() {
 
 /// The start gate on the real threads, which every play runs (design.md
 /// "Play Lifecycle", the start gate): START (E) held from 300 ms to 100 ms
-/// before chart time 0, in READY, cancels and re-arms nothing. The play
+/// before chart time 0, in READY, cancels and restarts nothing. The play
 /// keeps its one opening and its timeline: every note judged PERFECT on
 /// time, the key sounds and BGM all sounding as a play without the hold
 /// does, E's press in the played input, and no cancelled opening in the
@@ -618,7 +610,7 @@ fn a_start_hold_in_ready_cancels_nothing_on_the_real_threads() {
     assert_eq!(saved.len(), 1, "{saved:?}");
     let rec = replay::decode(&fs::read(&saved[0]).unwrap(), &DecodeLimits::default()).unwrap();
     assert_eq!(rec.status.end, EndStatus::PlayedToEnd);
-    assert!(rec.history.openings.is_empty(), "{:?}", rec.history);
+    assert!(rec.status.end.played(), "{:?}", rec.status);
     let q_press = |e: &eval::PhysicalInputEvent| {
         e.kind
             == eval::InputKind::Control {
@@ -693,7 +685,7 @@ fn a_hold_in_ready_keeps_a_per_chart_skins_text() {
     assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
     let saved = records(&appdata);
     let rec = replay::decode(&fs::read(&saved[0]).unwrap(), &DecodeLimits::default()).unwrap();
-    assert!(rec.history.openings.is_empty(), "a candidate was cancelled");
+    assert!(rec.status.end.played(), "a candidate was cancelled");
     let shown = |name: &str| {
         [Band::Always, Band::Loading, Band::Loaded].map(|b| bars(&frames.join(name), b))
     };
@@ -1902,7 +1894,7 @@ classic_step_x100 = 25
     assert_eq!(saved.len(), 1, "{saved:?}");
     let rec = replay::decode(&fs::read(&saved[0]).unwrap(), &DecodeLimits::default()).unwrap();
     // No cancelled candidate: an opening was deferred, not cancelled.
-    assert!(rec.history.openings.is_empty(), "{:?}", rec.history);
+    assert!(rec.status.end.played(), "{:?}", rec.status);
     // The edit made while the opening was held is the play's starting
     // tuning (design.md "Input Log Format"), and F2 is recorded nowhere.
     let tuning = rec.start_tuning.expect("a played record's tuning");
@@ -1913,7 +1905,7 @@ classic_step_x100 = 25
         "{tuning:?}"
     );
     let f2 = |e: &eval::PhysicalInputEvent| matches!(e.kind, eval::InputKind::Control { control, .. } if control.0 == 0x3C);
-    assert!(!rec.events.iter().any(f2) && !rec.history.events.iter().any(f2));
+    assert!(!rec.events.iter().any(f2));
     // The script keeps the timeline of the opening first asked for; a
     // play opened later, at the release, has the log's presses that much
     // earlier on its chart time. A shift large enough to put the first
@@ -2012,9 +2004,9 @@ fn presentation_times_follow_the_process_clock_under_a_script() {
     assert_eq!(saved.len(), 1, "{saved:?}");
     let rec = replay::decode(&fs::read(&saved[0]).unwrap(), &DecodeLimits::default()).unwrap();
     assert!(
-        rec.history.openings.is_empty(),
-        "no cancelled opening: {:?}",
-        rec.history
+        rec.status.end.played(),
+        "a cancelled capture: {:?}",
+        rec.status
     );
 }
 
@@ -2105,9 +2097,8 @@ fn the_winning_capture_reevaluates_equal_to_live() {
     let saved = records(&fx.appdata);
     assert_eq!(saved.len(), 1, "{saved:?}");
     let rec = replay::decode(&fs::read(&saved[0]).unwrap(), &DecodeLimits::default()).unwrap();
-    // No cancelled opening.
-    let h = &rec.history;
-    assert!(h.openings.is_empty(), "{h:?}");
+    // No cancelled capture.
+    assert!(rec.status.end.played(), "{:?}", rec.status);
     let has = |events: &[eval::PhysicalInputEvent], c: u32| {
         events.iter().any(|e| {
             e.kind
@@ -2122,7 +2113,7 @@ fn the_winning_capture_reevaluates_equal_to_live() {
     for c in [E, W, UP] {
         assert!(has(&rec.events, c), "{c:#x}");
     }
-    assert!(!has(&rec.events, 0x3C) && !has(&h.events, 0x3C));
+    assert!(!has(&rec.events, 0x3C));
     // Every outcome, re-evaluated from the record.
     let all = all_events(&fx.chart, &rec);
     let judged: Vec<_> = all

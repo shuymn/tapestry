@@ -314,19 +314,6 @@ impl ConversionState {
         Ok(state)
     }
 
-    /// Back to the state [`init`](Self::init) makes from `start`, for the
-    /// same profile, in place: nothing is allocated.
-    pub fn reset(&mut self, start: &InputStart) {
-        for s in &mut self.sources {
-            s.pressed.fill(false);
-        }
-        for a in &mut self.axes {
-            a.clear();
-        }
-        self.held = [0; LANE_COUNT];
-        self.take_start(start);
-    }
-
     /// Takes `start`'s held controls, as from released.
     fn take_start(&mut self, start: &InputStart) {
         for &(source, control, value) in &start.held {

@@ -89,7 +89,7 @@ impl Rig {
     }
 
     /// [`play`](Self::play) with chart time 0 at `zero` on the clock: the
-    /// logic step, for a rearm.
+    /// logic step.
     fn play_from(&self, ready_state_at: TimeUs, zero: TimeUs) -> Logic<'_, SourceReader> {
         let attempt = match &self.pace {
             None => attempt(&self.chart, None),
@@ -326,65 +326,6 @@ fn an_old_frame_after_play_state_keeps_the_previous_origin() {
     let ready = rig.clock.now();
     rig.play(ready);
     assert_eq!(rig.screen_at(ready), 2_500 * MS);
-    rig.exit();
-}
-
-/// C2: a rearm draws a new candidate from its own chart origin, but the
-/// screen runs on from the lifetime's origin.
-#[test]
-fn a_rearm_keeps_the_lifetime_s_screen() {
-    let rig = Rig::new(Some(LOADEND));
-    rig.play_state(1);
-    let t = rig.begin();
-    rig.link.pause_loading().unwrap();
-    rig.link.clear_loading();
-    let mut logic = rig.play_from(after(t, 1_234), after(t, 2_234));
-    assert_eq!(rig.screen_at(after(t, 2_500)), 2_500 * MS);
-    logic.rearm(
-        &InputStart::default(),
-        TimeUs(rig.clock.now().0 + 10_000 * MS),
-    );
-    let noted = &rig.screens.screen_clocks;
-    assert!(wait_until(|| {
-        noted
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|&&(_, _, now)| now.0 < -9_000 * MS)
-            .count()
-            >= 3
-    }));
-    assert_eq!(rig.screen_at(after(t, 2_500)), 2_500 * MS);
-    drop(logic);
-    rig.exit();
-}
-
-/// C2, C4: with no lifetime the screen reads the skin's loading minimum
-/// when READY opens and runs on through a rearm: 3 500 ms a second later.
-#[test]
-fn a_rearm_keeps_the_anchored_screen() {
-    let rig = Rig::new(Some(LOADEND));
-    rig.play_state(1);
-    let ready = rig.clock.now();
-    let mut logic = rig.play_from(ready, after(ready, 1_000));
-    assert_eq!(rig.screen_at(ready), 2_500 * MS);
-    logic.rearm(
-        &InputStart::default(),
-        TimeUs(rig.clock.now().0 + 10_000 * MS),
-    );
-    rig.fresh();
-    let noted = &rig.screens.screen_clocks;
-    assert!(wait_until(|| {
-        noted
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|&&(_, _, now)| now.0 < -9_000 * MS)
-            .count()
-            >= 3
-    }));
-    assert_eq!(rig.screen_at(after(ready, 1_000)), 3_500 * MS);
-    drop(logic);
     rig.exit();
 }
 

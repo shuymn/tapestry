@@ -143,14 +143,6 @@ impl HitErrorState {
         }
     }
 
-    /// Starts over as [`new`](Self::new) does, keeping the buffers.
-    pub(crate) fn reset(&mut self) {
-        self.ema = 0.0;
-        self.seen = 0;
-        self.composed = None;
-        self.runs.clear();
-    }
-
     /// The bytes its buffers hold.
     pub(crate) fn heap_bytes(&self) -> usize {
         self.runs.capacity() * size_of::<Run>()

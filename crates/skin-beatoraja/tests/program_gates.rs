@@ -853,8 +853,7 @@ fn a_value_slider_reads_its_value_only_when_drawn() {
     assert_eq!(invoked(&mut p, 1_016, &[]), 2);
 }
 
-/// On the last note's timer (143): not before the notes' end, and not
-/// after a rearm clears it.
+/// On the last note's timer (143): not before the notes' end.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_value_slider_on_the_last_note() {
@@ -863,8 +862,6 @@ fn a_value_slider_on_the_last_note() {
     let mut p = Drawn::over_ending(skin, &chart, TimeUs(2_000_000));
     assert_eq!(invoked(&mut p, 1_999, &[]), 0);
     assert_eq!(invoked(&mut p, 2_000, &[]), 1);
-    p.play.rearm();
-    assert_eq!(invoked(&mut p, 1_000, &[]), 0);
 }
 
 #[test]
@@ -1047,8 +1044,7 @@ fn schedule_deviations_are_noted_at_their_callbacks() {
     );
 }
 
-/// On READY (40) and PLAY (41): not before the attempt's start, and not
-/// on a rearmed frame before it again.
+/// On READY (40) and PLAY (41): not before the attempt's start.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_value_slider_on_ready_and_play() {
@@ -1056,8 +1052,6 @@ fn a_value_slider_on_ready_and_play() {
         let mut p = played(&slider(timer, KEY0));
         assert_eq!(invoked(&mut p, -1, &[]), 0, "{timer}");
         assert_eq!(invoked(&mut p, 0, &[]), 1, "{timer}");
-        p.play.rearm();
-        assert_eq!(invoked(&mut p, -1, &[]), 0, "{timer}");
     }
 }
 

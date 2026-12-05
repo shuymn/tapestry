@@ -103,8 +103,8 @@ const MAX_COMBO_LATCH: &str = "local latch = (function()
 /// Each round starts fresh on both sides (design.md "beatoraja Lua
 /// Skins", the reference executor): every round's first frame is dark;
 /// rounds 1 and 3, every note on time, light the latch at their own full
-/// score; round 2, quit after note 3, stays dark throughout, its rearmed
-/// READY included; production and the reference agree.
+/// score; round 2, quit after note 3, stays dark throughout; production
+/// and the reference agree.
 #[test]
 fn rounds_start_fresh() {
     let (r, obs, inputs) = pieces(&latch_pair(), Script::rounds());
@@ -137,11 +137,10 @@ fn rounds_start_fresh() {
             .iter()
             .all(|&i| starts(&obs, i).iter().all(Option::is_none))
     );
-    assert!(r.kinds.get("rearmed ready").is_some_and(|k| k.1 > 0));
 }
 
-/// R20, C3: READY, a rearmed READY and the tail are play frames,
-/// compared; loading and the page are outside frames, bucketed.
+/// R20, C3: READY and the tail are play frames, compared; loading and the
+/// page are outside frames, bucketed.
 #[test]
 fn ready_frames_are_play_frames() {
     let body = dst(
@@ -154,7 +153,7 @@ fn ready_frames_are_play_frames() {
     assert_eq!(r.compiled.len(), 1);
     assert_eq!(r.kinds.get("loading").map(|k| k.0), Some(120));
     assert_eq!(r.kinds.get("page").map(|k| k.0), Some(480));
-    for kind in ["ready", "rearmed ready", "play", "tail"] {
+    for kind in ["ready", "play", "tail"] {
         let (frames, agreed) = r.kinds.get(kind).copied().unwrap_or_default();
         assert!(
             frames > 0 && agreed > 0,
@@ -441,12 +440,10 @@ fn screens(inputs: &[FrameInputs]) -> Vec<(i32, i64)> {
 /// A practice script's untimed elements run on the play state's screen
 /// origin, as the player resolves it: the first loading phase's `since`
 /// (the state clock at 3 210 ms, 1 234 ms of loading), kept through a
-/// rearmed round and over a later loading phase into the next round.
+/// round and over a later loading phase into the next round.
 #[test]
 fn a_practice_script_s_rounds_run_on_the_loading_origin() {
-    use crate::script::LEAD;
-    let mut r1 = Round::on_time(7, true);
-    r1.rearm_at = Some(-LEAD / 2);
+    let r1 = Round::on_time(7, true);
     let since = 3_210_000;
     let script = Script {
         name: "screen",

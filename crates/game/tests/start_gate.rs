@@ -253,7 +253,7 @@ fn lane_events(events: &[PhysicalInputEvent]) -> Vec<(i64, u32, i32)> {
 }
 
 #[test]
-fn released_ready_commits_once_and_plays_with_an_empty_history() {
+fn released_ready_commits_once_and_plays() {
     let (_dir, root) = temp_root();
     let events = Events::default();
     let mut s = session(&root, &events);
@@ -264,7 +264,6 @@ fn released_ready_commits_once_and_plays_with_an_empty_history() {
     assert_eq!(report.end, PlayEnd::Completed);
     let r = record(&report);
     assert_eq!(r.status.end, EndStatus::PlayedToEnd);
-    assert!(r.history.openings.is_empty());
     assert_eq!(count_judged(&report.live, Judgment::Perfect), 3);
     assert!(report.result.as_ref().unwrap().matches_live);
     assert_eq!(bgm_starts(&mut s), 1, "the transport started once");
@@ -298,7 +297,6 @@ fn a_hold_in_ready_cancels_nothing_and_keeps_the_timeline() {
     assert_eq!(report.end, PlayEnd::Completed);
     let r = record(&report);
     assert_eq!(r.status.end, EndStatus::PlayedToEnd);
-    assert!(r.history.openings.is_empty(), "{:?}", r.history);
     assert_eq!(r.start.opened_at, TimeUs(-1_000 * MS));
     assert_eq!(count_judged(&report.live, Judgment::Perfect), 3);
     assert!(report.result.as_ref().unwrap().matches_live);
@@ -339,7 +337,6 @@ fn a_hold_across_the_commit_cancels_nothing() {
     let report = s.play(script(items, &[])).unwrap();
 
     let r = record(&report);
-    assert!(r.history.openings.is_empty());
     assert_eq!(r.status.end, EndStatus::PlayedToEnd);
     assert_eq!(count_judged(&report.live, Judgment::Perfect), 3);
     assert_eq!(bgm_starts(&mut s), 1);
@@ -360,7 +357,6 @@ fn a_hold_after_the_commit_is_an_ordinary_adjustment() {
 
     let r = record(&report);
     assert_eq!(r.status.end, EndStatus::PlayedToEnd);
-    assert!(r.history.openings.is_empty());
     assert_eq!(count_judged(&report.live, Judgment::Perfect), 3);
     // Under START the white keys 1 and 3 step slower and the black key 2
     // faster ("Play Adjustments", dispatch), and F1 slower: 1.00 − 0.25 +
@@ -388,21 +384,17 @@ fn f1_and_f2_go_through_the_reducer() {
     assert!(!snap.adjusting);
 }
 
-/// The capture of an attempt that ended before its commit: no winning
-/// opening, no watermark, no score; its last opening at origin 0.
+/// The capture of an attempt that ended before its commit: its one
+/// opening, at −1 s, with its reason; no watermark, no score.
 fn assert_cancelled(report: &PlayReport, reason: CancelReason) {
     let r = record(report);
-    assert_eq!(r.status.end, EndStatus::CancelledBeforePlayback);
+    assert_eq!(r.status.end, EndStatus::CancelledBeforePlayback(reason));
     assert!(!report.played());
-    assert!(r.events.is_empty() && r.arrivals.is_empty());
-    assert_eq!(r.start, eval::InputStart::default());
+    assert_eq!(r.start.opened_at, TimeUs(-1_000 * MS));
     assert!(report.result.is_none() && report.best.is_none());
-    // No winning opening, so no starting tuning (design.md "Input Log
+    // No played attempt, so no starting tuning (design.md "Input Log
     // Format").
     assert_eq!(r.start_tuning, None);
-    let last = r.history.openings.last().unwrap();
-    assert_eq!(last.origin, TimeUs(0));
-    assert_eq!(last.reason, reason);
     saved_decodes(report);
 }
 
@@ -420,16 +412,13 @@ fn a_quit_before_the_commit_saves_the_capture_and_leaves_without_a_result() {
     let r = record(&report);
     // The early press advanced the speculative evaluator, and is kept.
     let l4 = code(4).0;
-    assert_eq!(
-        lane_events(&r.history.events),
-        vec![(-500, l4, 1), (-460, l4, 0)]
-    );
+    assert_eq!(lane_events(&r.events), vec![(-500, l4, 1), (-460, l4, 0)]);
     assert_eq!(bgm_starts(&mut s), 0, "no transport ran");
     assert_eq!(
         events.0.borrow().last(),
         Some(&SessionEvent::End {
             attempt: 1,
-            status: EndStatus::CancelledBeforePlayback
+            status: EndStatus::CancelledBeforePlayback(CancelReason::Quit)
         })
     );
 }
@@ -446,12 +435,10 @@ fn a_quit_with_start_held_in_ready_saves_its_opening_and_input() {
     // The hold cancelled nothing: the quit ended the one opening.
     assert_cancelled(&report, CancelReason::Quit);
     let r = record(&report);
-    assert_eq!(r.history.openings.len(), 1);
-    assert_eq!(r.history.openings[0].closed, TimeUs(-200 * MS));
     // START is recorded too.
     let l4 = code(4).0;
     assert_eq!(
-        lane_events(&r.history.events),
+        lane_events(&r.events),
         vec![(-800, E.0, 1), (-500, l4, 1), (-460, l4, 0)]
     );
     assert_eq!(bgm_starts(&mut s), 0);
@@ -516,7 +503,6 @@ fn after_the_commit_every_end_is_ended_midway() {
     assert_eq!(report.end, PlayEnd::Aborted(AbortCause::Quit));
     let r = record(&report);
     assert_eq!(r.status.end, EndStatus::EndedMidway);
-    assert!(r.history.openings.is_empty());
     assert!(report.result.is_some());
 }
 
@@ -531,10 +517,6 @@ fn a_hold_before_the_opening_defers_it_to_its_release() {
     let report = s.play(script(items, &[])).unwrap();
     let r = record(&report);
     assert_eq!(r.status.end, EndStatus::PlayedToEnd);
-    assert!(
-        r.history.openings.is_empty(),
-        "a deferred opening opened nothing"
-    );
     assert_eq!(count_judged(&report.live, Judgment::Perfect), 3);
 }
 
@@ -563,11 +545,7 @@ fn an_ending_in_the_commits_step_is_settled_by_the_gate() {
             .play(script(vec![connect(0)], &[(at, Command::Quit)]))
             .unwrap();
         let started = bgm_starts(&mut s) > 0;
-        assert_eq!(
-            record(&report).status.end != EndStatus::CancelledBeforePlayback,
-            started,
-            "quit at {at} ms"
-        );
+        assert_eq!(record(&report).played(), started, "quit at {at} ms");
         if started {
             played += 1;
         } else {
@@ -575,181 +553,6 @@ fn an_ending_in_the_commits_step_is_settled_by_the_gate() {
         }
     }
     assert!(played > 0 && unplayed > 0, "the quits straddle the commit");
-}
-
-/// The four keyboards of the admission fixtures, and the held-snapshot
-/// storage the input side reserves for them (`common::sources()`: 16 held
-/// controls and the axes per source).
-const KINDS: [DeviceKind; 4] = [DeviceKind::Keyboard; 4];
-const HELD: usize = 4 * (16 + input::hid::MAX_AXES);
-
-/// Two taps, at 1 s and at `last_s` s.
-fn two_notes(last_s: i64) -> Chart {
-    ChartBuilder::new(150_000)
-        .tap(lane(1), TimeUs(1_000 * MS))
-        .tap(lane(1), TimeUs(last_s * 1_000 * MS))
-        .build()
-        .unwrap()
-}
-
-/// Whether `chart` under `config` is admitted for four keyboards without
-/// the gate, and with its storage (`Loaded::plan_gated`).
-fn admits(root: &DataRoot, chart: Chart, config: SessionConfig) -> (bool, bool) {
-    admits_with(root, chart, config, GATE)
-}
-
-/// The gate's storage of a rig whose exchange with its input side keeps
-/// nothing of its own.
-const GATE: game::GateStorage = game::GateStorage {
-    held: HELD,
-    exchange: 0,
-};
-
-/// [`admits`] with the gate's storage `gate`.
-fn admits_with(
-    root: &DataRoot,
-    chart: Chart,
-    config: SessionConfig,
-    gate: game::GateStorage,
-) -> (bool, bool) {
-    let parts = Parts {
-        ingest: Box::new(Built(chart)),
-        ..Parts::standard(root, &tapestry_settings(root).player)
-    };
-    let loaded = Loaded::load(
-        root.clone(),
-        tapestry_settings(root),
-        &chart_file(root),
-        config,
-        parts,
-    )
-    .unwrap();
-    let axes = vec![Vec::new(); KINDS.len()];
-    (
-        loaded.plan_gated(&KINDS, &axes, None).is_ok(),
-        loaded.plan_gated(&KINDS, &axes, Some(gate)).is_ok(),
-    )
-}
-
-/// The largest `x` in `lo..hi` for which `ungated(x)` holds, `ungated`
-/// holding at `lo` and not at `hi`, by bisection.
-fn last_admitted(mut lo: i64, mut hi: i64, ungated: impl Fn(i64) -> bool) -> i64 {
-    assert!(ungated(lo) && !ungated(hi));
-    while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2;
-        if ungated(mid) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    lo
-}
-
-/// A chart length whose recording window four keyboards fit only without
-/// the gate's storage.
-fn fits_only_ungated(root: &DataRoot) -> i64 {
-    let at = |s| admits(root, two_notes(s), config());
-    let lo = last_admitted(2, 4_000, |s| at(s).0);
-    let t = (lo - 40..=lo)
-        .find(|&t| at(t) == (true, false))
-        .unwrap_or_else(|| panic!("no window fits only without the gate below {lo} s"));
-    assert_eq!(at(lo - 60), (true, true));
-    t
-}
-
-/// A gated play admits its own storage with its recording: a window that
-/// fits the reservation only without the gate's history and snapshots is
-/// refused for a gated play, while the same play without the gate is
-/// admitted (`Loaded::plan_gated`).
-#[test]
-fn the_gates_storage_counts_in_the_recording_admission() {
-    let (_dir, root) = temp_root();
-    fits_only_ungated(&root);
-}
-
-/// The rig's exchange with its input side counts too: a window that fits
-/// the gate's history and snapshots but not the exchange's buffers beside
-/// them (the player's: an events arena of `MAX_CANCELLED_EVENTS`) is
-/// refused for a gated play.
-#[test]
-fn the_rigs_exchange_counts_in_the_recording_admission() {
-    let (_dir, root) = temp_root();
-    let exchange = game::GateStorage {
-        held: HELD,
-        exchange: replay::MAX_CANCELLED_EVENTS * size_of::<eval::PhysicalInputEvent>(),
-    };
-    let at = |s| {
-        (
-            admits(&root, two_notes(s), config()).1,
-            admits_with(&root, two_notes(s), config(), exchange).1,
-        )
-    };
-    let lo = last_admitted(2, 4_000, |s| at(s).0);
-    assert!(
-        (lo - 40..=lo).any(|t| at(t) == (true, false)),
-        "no window fits only without the exchange below {lo} s"
-    );
-}
-
-/// Through the lifecycle: a gated play whose window fits only without the
-/// gate's storage is refused right after recording opens, before it is
-/// admitted or handed to audio (`game::live::open_and_play` planning with
-/// the input side's snapshot storage).
-#[test]
-fn a_gated_play_over_the_reservation_is_refused_before_it_starts() {
-    let (_dir, root) = temp_root();
-    let last = fits_only_ungated(&root);
-    let events = Events::default();
-    let device = audio::SimDevice::new(audio::SimConfig::steady(RATE, PERIOD, TimeUs(0)));
-    let out = audio::RecordingOutput::new(device, 0);
-    let mut s = session_of(
-        &root,
-        &events,
-        &two_notes(last),
-        common::sources(),
-        out,
-        true,
-    );
-    let items = (0..4).map(connect).collect();
-    // A quit early in READY keeps a play that was wrongly admitted short.
-    let ran = s.play(script(items, &[(-500, Command::Quit)]));
-    assert!(
-        matches!(
-            ran,
-            Err(game::SessionPlayError::Logic(
-                game::LogicError::RecordingTooLarge { .. }
-            ))
-        ),
-        "{ran:?}"
-    );
-    assert!(
-        !events
-            .0
-            .borrow()
-            .iter()
-            .any(|e| matches!(e, SessionEvent::Start { .. })),
-        "nothing was admitted"
-    );
-}
-
-/// An autoplay session's gated plan charges the gate's storage beside its
-/// own buffers: at the largest render effect queue an ungated autoplay
-/// plan admits, the gated one is refused, and with a smaller queue both
-/// fit; ungated admission is unchanged.
-#[test]
-fn a_gated_autoplay_plan_counts_the_gates_storage() {
-    let (_dir, root) = temp_root();
-    let auto = |effects: i64| SessionConfig {
-        autoplay: Some(game::AutoKeySounds::Scheduled),
-        effects: usize::try_from(effects).unwrap(),
-        ..config()
-    };
-    let at = |effects| admits(&root, chart(), auto(effects));
-    let most = i64::try_from(game::RECORDING_MEMORY / eval::EVENT_BYTES).unwrap();
-    let lo = last_admitted(0, most, |e| at(e).0);
-    assert_eq!(at(lo), (true, false));
-    assert_eq!(at(lo - 200_000), (true, true));
 }
 
 /// An output that renders a block and then reports a failure: the order
@@ -957,7 +760,6 @@ fn a_practice_round_commits_at_its_lead_in_start() {
     let r = record(&report);
     assert!(matches!(r.play_type, replay::PlayType::MidChartStart(_)));
     assert_eq!(r.status.end, EndStatus::PlayedToEnd);
-    assert!(r.history.openings.is_empty(), "a hold after the commit");
     assert_eq!(count_judged(&report.live, Judgment::Perfect), 2);
 
     // Held across the commit, 7.95 s to 8.2 s: nothing is cancelled and
@@ -969,7 +771,6 @@ fn a_practice_round_commits_at_its_lead_in_start() {
     let report = s.play(script(items, &[])).unwrap();
     let r = record(&report);
     assert_eq!(r.status.end, EndStatus::PlayedToEnd);
-    assert!(r.history.openings.is_empty(), "a hold across the commit");
     assert_eq!(count_judged(&report.live, Judgment::Perfect), 2);
 }
 
@@ -1049,7 +850,6 @@ fn adjustments_under_start_in_ready_follow_the_opening() {
 
     let r = record(&report);
     assert_eq!(r.status.end, EndStatus::PlayedToEnd);
-    assert!(r.history.openings.is_empty());
     let t = r.start_tuning.unwrap();
     assert_eq!(t.hispeed, h(100));
     assert_eq!(t.classic_hispeed_x100, 100);

@@ -93,7 +93,6 @@ use crate::session::{
     RECORDING_MEMORY, SessionError, Settings,
 };
 use crate::sound::{AudioQueue, audio_link_at};
-use crate::{GateStorage, HistoryRecorder};
 
 /// What opening recording gave.
 #[derive(Debug)]
@@ -390,9 +389,8 @@ pub trait Rig {
     fn start(&mut self, origin: TimeUs, sounds: AudioQueue, screen: RenderSide);
     /// A READY state opened and its timer starts (design.md "State
     /// Model", system sounds, READY): after [`start`](Self::start), for
-    /// the first play, a retry and a practice round, and after each
-    /// rearm's [`restart_candidate`](Self::restart_candidate). In-play
-    /// code: it allocates and frees nothing. Nothing by default.
+    /// the first play, a retry and a practice round. In-play code: it
+    /// allocates and frees nothing. Nothing by default.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn ready_began(&mut self) {}
     /// A play was admitted to Closing (design.md "Play Lifecycle",
@@ -722,9 +720,10 @@ pub trait Rig {
     /// Nothing by default.
     fn turntable_resumed(&mut self) {}
     /// Whether this rig's plays run the start gate (design.md "Play
-    /// Lifecycle", the start gate): each READY is a candidate that a hold
-    /// of START or SELECT before its transport commits cancels, and the
-    /// methods below take part. `false` by default: the first READY opened
+    /// Lifecycle", the start gate): the READY is a candidate that opens
+    /// only where START and SELECT are released and that an attempt ending
+    /// before its transport commits cancels, and the methods below take
+    /// part. `false` by default: the first READY opened
     /// is the play.
     fn gated(&self) -> bool {
         false
@@ -756,8 +755,8 @@ pub trait Rig {
     fn holding(&self) -> bool {
         false
     }
-    /// The start gate's state: whether the armed candidate committed or
-    /// was cancelled. Gated rigs only.
+    /// The start gate's state: whether the armed candidate committed.
+    /// Gated rigs only.
     fn candidate(&self) -> input::GateState {
         input::GateState {
             generation: 0,
@@ -778,49 +777,10 @@ pub trait Rig {
     /// Candidate `generation` was cancelled: its key sounds stop, and its
     /// scheduled chart start and audio restore are dropped; returns once
     /// the audio side acknowledged it, so no authorization of it is left
-    /// when the next candidate opens. Gated rigs only.
+    /// when the next attempt's candidate opens. Gated rigs only.
     fn cancel_candidate(&mut self, generation: u32) {
         let _ = generation;
         self.cancel_audio();
-    }
-    /// The cancelled candidate's queues, `readers`, drained of its last
-    /// events into `history`, which seals it with its closing time on its
-    /// own timeline and its arrivals; then the attempt's next candidate
-    /// `generation` opens on the same source table with chart time 0
-    /// `lead_in` after its opening and its held-input snapshot copied into
-    /// `start`, without allocating ([`input::SourceSet::reopen_candidate`]).
-    /// Gated rigs only; by default nothing opens.
-    ///
-    /// # Errors
-    ///
-    /// Why the input thread did not answer, which ends the run.
-    fn rearm_candidate(
-        &mut self,
-        readers: &mut Vec<Self::Reader>,
-        lead_in: TimeUs,
-        generation: u32,
-        history: &mut crate::HistoryRecorder,
-        start: &mut InputStart,
-    ) -> Result<Rearm, InputWaitError> {
-        let _ = (readers, lead_in, generation, history, start);
-        Ok(Rearm::Held)
-    }
-    /// Starts audio for the rearmed candidate `generation`, chart time 0
-    /// at `origin`, with the queue and screen of the first candidate: its
-    /// transport waits for the commit as the first's did. Gated rigs only.
-    fn restart_candidate(&mut self, origin: TimeUs, generation: u32) {
-        let _ = (origin, generation);
-    }
-    /// The held-input snapshot's reserved size on the input side: what a
-    /// rearmed candidate's snapshot may hold. Gated rigs only.
-    fn snapshot_capacity(&self) -> usize {
-        0
-    }
-    /// The bytes the rig's exchange with its input side retains for the
-    /// attempt's rearms, by their capacities, admitted with the recording
-    /// ([`GateStorage::exchange`](crate::GateStorage)). Gated rigs only.
-    fn gate_exchange(&self) -> usize {
-        0
     }
     /// The starting tuning of READY candidate `generation`, the attempt's
     /// winning opening, as the rig's adjustment controls took it where the
@@ -839,19 +799,6 @@ pub enum Polled {
     Ready,
     /// It is still running.
     Pending,
-}
-
-/// What a request to rearm READY gave ([`Rig::rearm_candidate`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Rearm {
-    /// The next candidate opened, its chart time 0 at `origin` on the
-    /// rig's clock.
-    Opened {
-        /// Where its chart time 0 lies.
-        origin: TimeUs,
-    },
-    /// START or SELECT is held at the input boundary: nothing changed.
-    Held,
 }
 
 /// Where the render side's cutoff before recording opens stands
@@ -2334,7 +2281,7 @@ pub(crate) fn open_and_play<R: Rig>(
     // candidate matches one of this attempt; otherwise the first READY
     // opened is the play.
     let gated = rig.gated();
-    let mut generation = rig.candidate().generation.wrapping_add(1).max(1);
+    let generation = rig.candidate().generation.wrapping_add(1).max(1);
     // A quit during the wait is latched and taken by the first step. A
     // failed opening opened nothing: its number goes back, and so does an
     // attempt left while its opening was deferred.
@@ -2356,14 +2303,9 @@ pub(crate) fn open_and_play<R: Rig>(
             return Err(e);
         }
     };
-    let mut origin = opening.origin;
+    let origin = opening.origin;
     // The refusal is the error reported; a failed close adds nothing to it.
-    // A gated play's own storage is admitted with its recording.
-    let storage = gated.then(|| GateStorage {
-        held: rig.snapshot_capacity(),
-        exchange: rig.gate_exchange(),
-    });
-    let plan = match loaded.plan_gated(&opening.kinds, &opening.axes, storage) {
+    let plan = match loaded.plan(&opening.kinds, &opening.axes) {
         Ok(plan) => plan,
         Err(e) => {
             let _ = rig.close();
@@ -2390,13 +2332,8 @@ pub(crate) fn open_and_play<R: Rig>(
     // Skins", the note snapshot): unavailable under a chart whose rows are
     // not the profile's, which then counts nothing.
     let _ = logic.bin_judgments(loaded.chart(), loaded.profile());
-    // A gated play's candidates: the history of cancelled openings and the
-    // rearmed snapshot, reserved with the play's setup and reused by every
-    // rearm.
-    let mut gate = storage.map(|GateStorage { held, .. }| {
-        logic.reserve_start(held);
-        Candidates::new(held)
-    });
+    // A gated play's candidate: whether its transport committed.
+    let mut committed = !gated;
     // A failure before the first step: a gated play's restore plan.
     let mut failed = None;
     // The restore is planned on the opening's origin, in the play's setup,
@@ -2477,65 +2414,26 @@ pub(crate) fn open_and_play<R: Rig>(
         } else {
             failed.take()
         };
-        // Before its transport commits, a gated attempt's candidate is
-        // cancelled by a hold and rearmed by a release; whatever ends the
-        // attempt ends the loop here, and the gate settles whether it was
-        // played once the loop is left (below).
-        if let Some(g) = gate.as_ref().filter(|g| !g.committed)
-            && let Some(cause) = ending
-        {
-            if !g.waiting {
-                logic.abort(cause);
-                rig.cancel_audio();
-            }
+        // Before its transport commits, whatever ends a gated attempt ends
+        // the loop here, and the gate settles whether it was played once
+        // the loop is left (below).
+        if !committed && let Some(cause) = ending {
+            logic.abort(cause);
+            rig.cancel_audio();
             last = now;
             break PlayEnd::Aborted(cause);
         }
-        if let Some(g) = gate.as_mut().filter(|g| !g.committed) {
-            let step = if g.waiting {
-                g.wait_release(rig, &mut logic, lead_in, &mut generation)
-            } else {
-                g.watch(rig, &mut logic, origin, generation)
-            };
-            match step {
-                Step::Go => {}
-                // A cancellation or a rearm discards a retained failure
-                // with the candidate's evaluation.
-                Step::Wait => {
-                    pending = false;
-                    continue;
-                }
-                Step::Rearmed(o) => {
-                    pending = false;
-                    origin = o;
-                    // The cancelled candidate's events are discarded whole.
-                    live.clear();
-                    // A round's restore is planned again on the new origin;
-                    // a plan that fails ends the attempt at the next step.
-                    if let Some(at) = restore_at
-                        && rig.restore_audio(origin, at).is_err()
-                    {
-                        failed = Some(AbortCause::RestoreFailed);
-                    }
-                    rig.restart_candidate(origin, generation);
-                    // A fresh READY: its timer starts again.
-                    rig.ready_began();
-                    continue;
-                }
-                Step::End(cause) => {
-                    if let AbortCause::InputFailed = cause {
-                        input_error = rig.input_failure().or(Some(InputWaitError::Gone));
-                    }
-                    last = now;
-                    break PlayEnd::Aborted(cause);
-                }
-            }
-        }
+        // The candidate commits once the gate shows its transport started.
+        committed = committed
+            || rig.candidate()
+                == input::GateState {
+                    generation,
+                    phase: input::GatePhase::Committed,
+                };
         // The step's phase as it enters it, before anything below ends the
         // play: playing from the chart's start on, until a terminal
         // transition. The step that processes one still enters playing. A
         // gated play plays only once its candidate committed.
-        let committed = gate.as_ref().is_none_or(|g| g.committed);
         logic.set_playing(
             committed && now >= starts_at && !logic.is_complete() && logic.aborted().is_none(),
         );
@@ -2601,9 +2499,9 @@ pub(crate) fn open_and_play<R: Rig>(
     // recording closes and disarms it, in one atomic outcome: a transport
     // that committed meanwhile makes the attempt played; otherwise the
     // candidate is cancelled and its audio acknowledged dropped.
-    if let Some(g) = gate.as_mut().filter(|g| !g.committed) {
-        if !g.waiting && rig.settle_candidate(generation) {
-            g.committed = true;
+    if !committed {
+        if rig.settle_candidate(generation) {
+            committed = true;
         } else {
             rig.cancel_candidate(generation);
         }
@@ -2612,7 +2510,7 @@ pub(crate) fn open_and_play<R: Rig>(
     // displayed survival gauge failed, or the quit key during its play (at
     // or after the chart's start, outside autoplay). Closing the window
     // vetoes it for either cause.
-    let played = gate.as_ref().is_none_or(|g| g.committed);
+    let played = committed;
     let admit = if rig.quitting() || !played {
         None
     } else if failed_closed {
@@ -2679,16 +2577,9 @@ pub(crate) fn open_and_play<R: Rig>(
     // A suspend latched in the play's last steps or at the handshake cuts
     // Closing at once.
     latches.suspend = suspended;
-    // A gated attempt still waiting after a cancellation keeps what reached
-    // the queues since in its cancelled opening.
-    let waiting = gate.as_ref().is_some_and(|g| g.waiting);
     let closing = match closed {
         Ok(closing) => {
-            if let Some(g) = gate.as_mut().filter(|_| waiting) {
-                let _ = g.history.drain(logic.readers_mut());
-            } else {
-                logic.drain_after_close();
-            }
+            logic.drain_after_close();
             closing
         }
         Err(e) => {
@@ -2696,26 +2587,12 @@ pub(crate) fn open_and_play<R: Rig>(
             Closing::default()
         }
     };
-    // A gated attempt's history: before its commit, the last opening ends
-    // the capture, cancelled before playback (design.md "Play Lifecycle",
-    // ending without a played attempt), at origin 0; after it, the
-    // cancelled openings are relative to the winning one. It is copied out
-    // once the play is over, after Closing, which copies nothing.
-    if let Some(g) = gate.as_mut().filter(|g| !g.committed) {
-        let closed_at = TimeUs(rig.now().0.saturating_sub(origin.0));
-        let reason = if waiting {
-            CancelReason::Held
-        } else {
-            let _ = g.history.begin(logic.start(), origin);
-            let _ = g.history.take(logic.popped());
-            cancel_reason(end, rig.quitting())
-        };
-        let _ = g.history.seal(closed_at, &closing.arrivals, reason);
-    }
+    // A gated attempt not played ends as a capture cancelled before
+    // playback (design.md "Play Lifecycle", ending without a played
+    // attempt), for its ending's reason.
+    let cancelled = (!played).then(|| cancel_reason(end, rig.quitting()));
     let incomplete = Incomplete {
-        overflow: logic.overflowed()
-            || closing.overflowed
-            || gate.as_ref().is_some_and(|g| g.history.exhausted()),
+        overflow: logic.overflowed() || closing.overflowed,
         source_limit: closing.source_limited,
         suspend: suspended,
         input_failed: input_error.is_some(),
@@ -2771,16 +2648,6 @@ pub(crate) fn open_and_play<R: Rig>(
     // changed nothing scored.
     let view = logic.view();
     let record = logic.into_record();
-    // A capture's last kept opening is its origin 0, even when the
-    // history had no room for the last one.
-    let history = gate.as_ref().map(|g| {
-        let last = if g.committed {
-            origin
-        } else {
-            g.history.last_origin().unwrap_or(origin)
-        };
-        g.history.history(last)
-    });
 
     // The last candidate's tuning, read before the rig's play is over;
     // the record keeps it only when that candidate played.
@@ -2803,8 +2670,7 @@ pub(crate) fn open_and_play<R: Rig>(
         arrivals: closing.arrivals,
         axis_out_of_range: closing.axis_out_of_range,
         incomplete,
-        played,
-        history,
+        cancelled,
         start_tuning,
         closing: closing_report,
     });
@@ -2899,130 +2765,8 @@ fn open_gated<R: Rig>(
     }
 }
 
-/// A gated attempt's READY candidates (design.md "Play Lifecycle", the
-/// start gate): whether the current one committed or waits after its
-/// cancellation, the history of cancelled openings, and the rearmed
-/// snapshot's storage, all reserved with the play's setup.
-struct Candidates {
-    committed: bool,
-    waiting: bool,
-    history: HistoryRecorder,
-    next: InputStart,
-}
-
-/// What one step of a gated attempt before its commit does.
-enum Step {
-    /// The candidate is live: the step advances it.
-    Go,
-    /// The attempt waits for START and SELECT to be released: nothing
-    /// advances.
-    Wait,
-    /// The next candidate opened, its chart time 0 here on the rig's
-    /// clock.
-    Rearmed(TimeUs),
-    /// The attempt ends without a played attempt.
-    End(AbortCause),
-}
-
-impl Candidates {
-    fn new(held: usize) -> Self {
-        Self {
-            committed: false,
-            waiting: false,
-            history: HistoryRecorder::new(held),
-            next: InputStart {
-                opened_at: TimeUs(0),
-                held: Vec::with_capacity(held),
-            },
-        }
-    }
-
-    /// A live candidate's step: its commit, or its cancellation by a hold,
-    /// as the start gate tells. A cancelled candidate is acknowledged by
-    /// the audio side and its opening and packets are kept: what its
-    /// evaluator popped, then what is queued. Its evaluator advances no
-    /// more.
-    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn watch<R: Rig>(
-        &mut self,
-        rig: &mut R,
-        logic: &mut Logic<'_, R::Reader>,
-        origin: TimeUs,
-        generation: u32,
-    ) -> Step {
-        let state = rig.candidate();
-        if state.generation != generation {
-            return Step::Go;
-        }
-        match state.phase {
-            input::GatePhase::Committed => {
-                self.committed = true;
-                Step::Go
-            }
-            input::GatePhase::Cancelled => {
-                rig.cancel_candidate(generation);
-                logic.set_playing(false);
-                self.waiting = true;
-                let kept = self
-                    .history
-                    .begin(logic.start(), origin)
-                    .and_then(|()| self.history.take(logic.popped()))
-                    .and_then(|()| self.history.drain(logic.readers_mut()));
-                if kept.is_err() {
-                    Step::End(AbortCause::Overflow)
-                } else {
-                    Step::Wait
-                }
-            }
-            input::GatePhase::Idle | input::GatePhase::Armed => Step::Go,
-        }
-    }
-
-    /// A step waiting after a cancellation: the capture goes on into the
-    /// cancelled opening, and once the latch reads both roles released
-    /// the input side is asked to seal it and open a fresh, full READY,
-    /// with a new origin and snapshot, at once. The evaluator is reset in
-    /// place for it, never rewound.
-    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn wait_release<R: Rig>(
-        &mut self,
-        rig: &mut R,
-        logic: &mut Logic<'_, R::Reader>,
-        lead_in: TimeUs,
-        generation: &mut u32,
-    ) -> Step {
-        if self.history.drain(logic.readers_mut()).is_err() {
-            return Step::End(AbortCause::Overflow);
-        }
-        if rig.holding() {
-            return Step::Wait;
-        }
-        let next = generation.wrapping_add(1);
-        let mut readers = logic.lend_readers();
-        let rearmed = rig.rearm_candidate(
-            &mut readers,
-            lead_in,
-            next,
-            &mut self.history,
-            &mut self.next,
-        );
-        logic.restore_readers(readers);
-        match rearmed {
-            Err(_) => Step::End(AbortCause::InputFailed),
-            Ok(Rearm::Held) if self.history.exhausted() => Step::End(AbortCause::Overflow),
-            Ok(Rearm::Held) => Step::Wait,
-            Ok(Rearm::Opened { origin }) => {
-                *generation = next;
-                self.waiting = false;
-                logic.rearm(&self.next, origin);
-                Step::Rearmed(origin)
-            }
-        }
-    }
-}
-
-/// Why the last opening of an attempt that ended before its commit was
-/// cancelled: its ending cause, `closing` when the window closed.
+/// Why an attempt that ended before its commit was cancelled: its ending
+/// cause, `closing` when the window closed.
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 const fn cancel_reason(end: PlayEnd, closing: bool) -> CancelReason {
     if closing {

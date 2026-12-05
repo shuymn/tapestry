@@ -90,8 +90,8 @@ pub fn chart_notes(chart: &Chart) -> i32 {
     timers::chart_notes(reducer::count_targets(chart, None))
 }
 
-/// A play's best and target EX scores, read once when the play began and
-/// kept by each READY rearm of its attempt (stage 3, S10-10).
+/// A play's best and target EX scores, read once when the play began
+/// (stage 3, S10-10).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScoreBasis {
     /// The best EX score before this play: 0 when known empty, unavailable
@@ -157,7 +157,7 @@ pub const OFFSET_SLOTS: usize = 100;
 /// ms, early positive (note time minus press, truncated toward 0), one per
 /// judgment PERFECT to BAD: `slots` as the ring stands, the next one going
 /// to `count % OFFSET_SLOTS`, and `count` the offsets recorded since the
-/// attempt's start or its last rearm, the overwritten ones included.
+/// attempt's start, the overwritten ones included.
 #[derive(Clone, Copy, Debug)]
 pub struct Offsets<'a> {
     pub slots: &'a [i32; OFFSET_SLOTS],
@@ -451,7 +451,7 @@ pub struct SkinFrame<'a> {
     /// The screen clock: µs since the play state's screen origin, sampled
     /// with `now` on the same clock, from which the `screen` timer, the
     /// untimed elements' timer, runs (design.md "Timers"). It runs on
-    /// through READY, a rearm, every round and every practice Start, and is
+    /// through READY, every round and every practice Start, and is
     /// not the state clock (docs/stage3.md D3).
     pub screen_us: i64,
     /// The play view's running totals.
@@ -657,14 +657,13 @@ pub struct Play {
     /// The fields, then the presentation program's outputs, two a
     /// callback.
     fields: Box<[i32]>,
-    /// The presentation program's slots: fresh at each prepare, kept by
-    /// a rearm.
+    /// The presentation program's slots: fresh at each prepare.
     bank: crate::present::Bank,
     /// Whether the attempt has had a judgment: a frame's tally was not the
-    /// zero tally. A rearm clears it.
+    /// zero tally.
     judged: bool,
     /// The attempt's exact playhead, which notes, bar lines and the beat
-    /// sample; a rearm keeps it.
+    /// sample.
     playhead: ExactPlayhead,
     /// The playhead at the last build's display time, sampled once per
     /// frame and read by the beat timer.
@@ -675,8 +674,7 @@ pub struct Play {
     lanes: Position,
     /// The display beat last seen and the µs it was crossed at.
     beat: Option<(i128, i64)>,
-    /// The rhythm clock's cursor over the playhead's timeline; a rearm
-    /// drops it.
+    /// The rhythm clock's cursor over the playhead's timeline.
     rhythm: Rhythm,
     ready_at: TimeUs,
     play_at: TimeUs,
@@ -706,11 +704,10 @@ pub struct Play {
     lane_option: i32,
     /// The context's [`PlayContext::autoplay`].
     pub(crate) autoplay: bool,
-    /// The context's play best and target ([`PlayScore::basis`]), which a
-    /// rearm keeps.
+    /// The context's play best and target ([`PlayScore::basis`]).
     score: ScoreBasis,
     /// The context's [`PlayScore::pace`], when it is this attempt's:
-    /// `targets + 1` entries ending at the best. A rearm keeps it.
+    /// `targets + 1` entries ending at the best.
     pace: Option<Box<[u32]>>,
     /// Whether the chart declares `#RANDOM` or `#SETRANDOM`: the values
     /// measured against the best are then not shown (design.md "Personal
@@ -718,7 +715,7 @@ pub struct Play {
     random: bool,
     /// The score ratios as of the last build, in
     /// [`ScoreRate::ALL`]'s order; each fill computes them afresh, so a
-    /// fresh attempt and a rearm start from their "until updated" values.
+    /// fresh attempt starts from their "until updated" values.
     ratios: [Option<Ratio>; 6],
     scratch: Side,
     /// Whether a long note's release is judged on its own (CN and HCN).
@@ -736,7 +733,7 @@ pub struct Play {
     /// The live key of the array its frames draw from, set by the frame's
     /// renderer before each build ([`set_chart_live`](Self::set_chart_live)).
     chart_live: Option<ChartKey>,
-    /// The chart's BGA on chart time; a rearm forgets its cursors.
+    /// The chart's BGA on chart time.
     bga: bga::BgaClock,
     /// What the last build's BGA destinations show.
     bga_show: bga::Show,
@@ -1123,27 +1120,6 @@ impl Play {
         })
     }
 
-    /// Starts the attempt's runtime state over for a rearmed READY
-    /// candidate (design.md "Play Lifecycle", the start gate), in place:
-    /// the reducer, the holds, every timer, the beat, the rhythm clock's
-    /// cursor and the first judgment's latch, as a fresh attempt has them.
-    /// The chart's notes,
-    /// the prepared playhead, the gauges, the attached and bitmap text, the
-    /// program's slots and a refused build stay, and
-    /// nothing is allocated.
-    pub fn rearm(&mut self) {
-        self.reducer.rearm();
-        self.judged = false;
-        self.holds = [None; LANE_COUNT];
-        self.starts.fill(None);
-        self.ms.fill(TIMER_OFF);
-        self.beat = None;
-        self.rhythm.clear();
-        self.bga.clear();
-        self.bga_show = bga::Show::Placeholder;
-        self.graphs.hits.iter_mut().for_each(HitErrorState::reset);
-    }
-
     /// Reads the frame's ring into each hit-error element's state.
     pub(crate) fn read_offsets(&mut self, offsets: Offsets<'_>) {
         let areas = self.graphs.areas;
@@ -1214,7 +1190,7 @@ impl Play {
     }
 
     /// The play's best and target, as the context gave them: fixed for
-    /// the attempt, a rearm included.
+    /// the attempt.
     #[must_use]
     pub const fn score(&self) -> ScoreBasis {
         self.score
@@ -1284,7 +1260,7 @@ impl Play {
 
     /// Sets the chart images its frames draw and whose fields
     /// (`chart.stagefile`, `chart.backbmp`) they give, from the next
-    /// frame on; kept by [`rearm`](Self::rearm). The caller sets them
+    /// frame on. The caller sets them
     /// before the attempt opens and never during it (S10-12 design §5.3).
     /// Allocates nothing.
     pub fn set_chart_images(&mut self, table: ChartTable) {
@@ -1304,9 +1280,8 @@ impl Play {
         self.chart_live = live;
     }
 
-    /// Sets the BGA pictures its frames draw, from the next frame on; kept
-    /// by [`rearm`](Self::rearm). Set before the attempt's READY and never
-    /// during it. Allocates nothing.
+    /// Sets the BGA pictures its frames draw, from the next frame on. Set
+    /// before the attempt's READY and never during it. Allocates nothing.
     pub fn set_bga_images(&mut self, table: std::sync::Arc<crate::bga::BgaTable>) {
         self.bga_table = table;
     }
@@ -1317,9 +1292,8 @@ impl Play {
         &self.bga_table
     }
 
-    /// Sets the slots the chart's videos play in, from the next frame on;
-    /// kept by [`rearm`](Self::rearm). Set before the attempt's READY and
-    /// never during it.
+    /// Sets the slots the chart's videos play in, from the next frame on.
+    /// Set before the attempt's READY and never during it.
     pub fn set_chart_videos(&mut self, videos: crate::bga::ChartVideos) {
         self.chart_videos = Some(videos);
     }
@@ -1672,9 +1646,6 @@ mod tests {
         frame(&mut play, 2_300, &[], &notes);
         assert_eq!(play.hold_note(lane(2)), None);
         assert_eq!(hold_timer(&play, 2), None);
-        // A rearm clears the holds until the next frame's facts.
-        play.rearm();
-        assert_eq!(play.hold_note(lane(5)), None);
 
         // A refused frame applies none of its effects: the hold its end
         // would close stays.
@@ -1722,58 +1693,5 @@ mod tests {
         );
         assert_eq!(play.hold_note(lane(2)), Some(0));
         assert_eq!(play.poisoned, Some(super::BuildError::InconsistentTally));
-    }
-
-    /// C12 (stage 3, S10-10): the play's best and target, as the context
-    /// gave them, stay through a READY rearm, which starts the rest of the
-    /// attempt's runtime state over.
-    #[test]
-    fn a_rearm_keeps_the_score_basis() {
-        let chart = ChartBuilder::new(150_000)
-            .tap(lane(1), TimeUs(1_000 * MS))
-            .build()
-            .unwrap();
-        let basis = super::ScoreBasis {
-            best: 7,
-            best_known: true,
-            target: 9,
-        };
-        let ctx = PlayContext {
-            meta: crate::ChartMetadata::UNKNOWN,
-            autoplay: false,
-            gauges: &[],
-            attempt: Attempt::Full {
-                lead_in: TimeUs(0),
-                finish: TimeUs(i64::MAX),
-            },
-            empty_poor_breaks_combo: false,
-            empty_poor_counted: false,
-            scratch: Side::Left,
-            ln_default: rules::LnMode::Ln,
-            last_note_end: TimeUs(1_000 * MS),
-            bpm_range: None,
-            bpm_whole_change: None,
-            play_level: None,
-            score: super::PlayScore {
-                basis,
-                ..crate::PlayScore::NONE
-            },
-            bga_shown: true,
-            lane_option: 0,
-        };
-        let mut play = super::Play::new(
-            &chart,
-            &ctx,
-            None,
-            0,
-            false,
-            0,
-            None,
-            &crate::skin::GraphPlan::default(),
-        )
-        .unwrap();
-        assert_eq!(play.score(), basis);
-        play.rearm();
-        assert_eq!(play.score(), basis);
     }
 }
