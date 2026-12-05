@@ -33,7 +33,7 @@ use bms_model::{BgmEvent, TimeUs};
 use ebur128::{EbuR128, Mode};
 
 use crate::CHANNELS;
-use crate::bank::{Sound, SoundBank};
+use crate::bank::{Phase, Sound, SoundBank};
 use crate::mixer::{Channel, HEADROOM, MAX_GAIN, MAX_VOICES, Mixer};
 
 /// Frames mixed per [`Analysis::step`].
@@ -114,14 +114,20 @@ pub fn normalize_system_sound(
     rate: u32,
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> Option<f32> {
-    let gain = system_sound_gain(sound, rate, cancel)?;
-    if gain != 1.0 {
-        sound.scale_through_clipper(gain);
-    }
-    Some(gain)
+    normalize_checked(sound, rate, &|_| cancel())
 }
 
-fn system_sound_gain(sound: &Sound, rate: u32, cancel: &(dyn Fn() -> bool + Sync)) -> Option<f32> {
+pub(crate) fn normalize_checked(
+    sound: &mut Sound,
+    rate: u32,
+    ask: &dyn Fn(Phase) -> bool,
+) -> Option<f32> {
+    let gain = system_sound_gain(sound, rate, &|| ask(Phase::Measure))?;
+    let scaled = gain == 1.0 || sound.scale_through_clipper(gain, &|| ask(Phase::Scale));
+    (scaled && !ask(Phase::Scale)).then_some(gain)
+}
+
+fn system_sound_gain(sound: &Sound, rate: u32, cancel: &dyn Fn() -> bool) -> Option<f32> {
     let Ok(mut meter) = EbuR128::new(
         CHANNELS as u32,
         rate,
