@@ -62,9 +62,9 @@ pub use engine::{
     StepReport,
 };
 pub use loudness::{
-    ANALYSIS_VERSION, Analysis, AnalysisError, BLOCK_FRAMES, CEILING_LUFS,
-    MEASUREMENT_DEPENDENCIES, MIXER_VERSION, Measurement, PEAK_CEILING_DBTP, Step, TARGET_LUFS,
-    normalization_gain,
+    ANALYSIS_VERSION, Analysis, AnalysisError, BLOCK_FRAMES, CEILING_LUFS, GATING_BLOCK_US,
+    MEASUREMENT_DEPENDENCIES, MIXER_VERSION, Measurement, PEAK_CEILING_DBTP, SILENCE_DBFS, Step,
+    TARGET_LUFS, normalization_gain, normalize_system_sound,
 };
 pub use mixer::{
     Channel, Gain, HEADROOM, InvalidGain, InvalidVolume, MAX_GAIN, MAX_PENDING_STARTS, MAX_VOICES,

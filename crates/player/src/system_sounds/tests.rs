@@ -764,11 +764,12 @@ fn a_pick_reserves_then_charges_its_bytes() {
     assert!(run.playing(SystemKind::Scratch).is_none());
 }
 
-/// The level of every sample of `kind`'s file in the source numbered
-/// `source` (1 set A, 2 set B, 3 `defaultsound\`).
+/// The length in frames of `kind`'s file in the source numbered `source`
+/// (1 set A, 2 set B, 3 `defaultsound\`), which normalization leaves as it
+/// is.
 #[cfg(feature = "dev-tools")]
-fn level(source: i16, kind: SystemKind) -> i16 {
-    source * 1_000 + i16::try_from(kind.index()).unwrap() + 1
+fn length(source: u64, kind: SystemKind) -> u64 {
+    48_000 + source * 16 + kind.index() as u64
 }
 
 /// A pick is a whole: with sets A (every kind) installed, an entry picks
@@ -781,10 +782,10 @@ fn level(source: i16, kind: SystemKind) -> i16 {
 #[test]
 fn a_new_pick_plays_none_of_the_previous_one() {
     let fx = Fixture::new();
-    let write = |dir: &str, source: i16, kind: SystemKind, ext: &str| {
+    let write = |dir: &str, source: u64, kind: SystemKind, ext: &str| {
         fx.write(
             &format!("{dir}/{}.{ext}", file_stem(kind)),
-            &wav(48_000, level(source, kind)),
+            &wav(usize::try_from(length(source, kind)).unwrap(), 1_000),
         );
     };
     for kind in SystemKind::ALL {
@@ -803,15 +804,10 @@ fn a_new_pick_plays_none_of_the_previous_one() {
     run.settle();
     let a = run.entry();
     assert_eq!(run.installed(), Some(a));
-    let level_of = |s: &Sound| {
-        let samples = s.samples();
-        assert!(samples.iter().all(|&v| v == samples[0]));
-        samples[0]
-    };
     let mut a_sounds: Vec<Weak<Sound>> = Vec::new();
     for kind in SystemKind::ALL {
         let sound = run.playing(kind).unwrap_or_else(|| panic!("A's {kind:?}"));
-        assert_eq!(level_of(&sound), level(1, kind), "A's {kind:?}");
+        assert_eq!(sound.frames(), length(1, kind), "A's {kind:?}");
         a_sounds.push(Arc::downgrade(&sound));
     }
 
@@ -821,11 +817,11 @@ fn a_new_pick_plays_none_of_the_previous_one() {
     assert_eq!(run.installed(), Some(b));
     for kind in SystemKind::ALL {
         let want = match kind {
-            SystemKind::Clear | SystemKind::Scratch | SystemKind::Select => Some(level(2, kind)),
-            SystemKind::OptionClose => Some(level(3, kind)),
+            SystemKind::Clear | SystemKind::Scratch | SystemKind::Select => Some(length(2, kind)),
+            SystemKind::OptionClose => Some(length(3, kind)),
             _ => None,
         };
-        let got = run.playing(kind).map(|s| level_of(&s));
+        let got = run.playing(kind).map(|s| s.frames());
         assert_eq!(got, want, "B's {kind:?}");
     }
     assert!(

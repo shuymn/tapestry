@@ -437,6 +437,13 @@ impl Sound {
         if self.stereo { 2 } else { 1 }
     }
 
+    pub(crate) fn scale_through_clipper(&mut self, gain: f32) {
+        for s in &mut self.samples {
+            let y = crate::soft_clip(f32::from(*s) / 32_768.0 * gain);
+            *s = (y * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16;
+        }
+    }
+
     /// Frame `i` as left, right in `[-1, 1)`.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     #[expect(
@@ -1654,7 +1661,15 @@ pub fn decode_one(
         taken: &budget.taken,
     };
     let index = budget.files.fetch_add(1, Ordering::Relaxed);
-    let (digest, outcome) = process(index, path, SoundId(0), &shared);
+    let (digest, mut outcome) = process(index, path, SoundId(0), &shared);
+    if let Outcome::Stored(sound) = &mut outcome
+        && crate::normalize_system_sound(sound, rate, cancel).is_none()
+    {
+        budget
+            .used
+            .fetch_sub(cap_bytes(&sound.samples), Ordering::Relaxed);
+        outcome = Outcome::Stopped(Stop::Cancelled);
+    }
     // The budget remembers only contents it stored a sound for: a copy of a
     // refused file's bytes is decoded and refused on its own, so it is
     // named too.

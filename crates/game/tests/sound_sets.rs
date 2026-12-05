@@ -1251,11 +1251,12 @@ fn identity_of_set(set: &Path) -> game::sound_sets::SourceIdentity {
         .unwrap()
 }
 
-/// The level of every sample of the WAV a test writes for `kind` in the
-/// source numbered `source` (1 the first pick, 2 the second, 3
-/// `defaultsound\`): what a decoded sound's samples say it came from.
-fn level(source: i16, kind: SystemKind) -> i16 {
-    source * 1_000 + i16::try_from(kind.index()).unwrap() + 1
+/// The length in frames of the WAV a test writes for `kind` in the source
+/// numbered `source` (1 the first pick, 2 the second, 3 `defaultsound\`):
+/// what a decoded sound's length says it came from, which normalization
+/// leaves as it is.
+fn length(source: u64, kind: SystemKind) -> u64 {
+    64 + source * 16 + kind.index() as u64
 }
 
 /// A pick is a whole: after a pick of sets A (every kind), the next pick of
@@ -1268,9 +1269,10 @@ fn level(source: i16, kind: SystemKind) -> i16 {
 fn a_pick_plays_only_its_sets_and_defaults() {
     let base = tmp();
     let data = DataRoot::new(base.path().join("data"));
-    let put_kind = |dir: &Path, source: i16, kind: SystemKind, ext: &str| {
+    let put_kind = |dir: &Path, source: u64, kind: SystemKind, ext: &str| {
         let name = format!("{}.{ext}", game::sound_sets::file_stem(kind));
-        put_bytes(dir, &name, &wav(64 + kind.index(), level(source, kind)));
+        let frames = usize::try_from(length(source, kind)).unwrap();
+        put_bytes(dir, &name, &wav(frames, 1_000));
     };
     let (a_sound, a_bgm) = (data.sound().join("a"), data.bgm().join("a"));
     for kind in SystemKind::ALL {
@@ -1302,20 +1304,15 @@ fn a_pick_plays_only_its_sets_and_defaults() {
         assert_eq!(budget.used(), generation.bytes());
         generation
     };
-    let from = |generation: &audio::SystemGeneration, kind| {
-        generation.sound(kind).map(|s| {
-            let samples = s.samples();
-            assert!(samples.iter().all(|&v| v == samples[0]));
-            samples[0]
-        })
-    };
+    let from =
+        |generation: &audio::SystemGeneration, kind| generation.sound(kind).map(|s| s.frames());
 
     let a = decode(
         &pick(Some(&a_sound), Some(&a_bgm), &defaults),
         &mut recovery,
     );
     for kind in SystemKind::ALL {
-        assert_eq!(from(&a, kind), Some(level(1, kind)), "A's {kind:?}");
+        assert_eq!(from(&a, kind), Some(length(1, kind)), "A's {kind:?}");
     }
     let b = decode(
         &pick(Some(&b_sound), Some(&b_bgm), &defaults),
@@ -1325,9 +1322,9 @@ fn a_pick_plays_only_its_sets_and_defaults() {
     for kind in SystemKind::ALL {
         let want = match kind {
             SystemKind::Clear | SystemKind::Scratch | SystemKind::Fail | SystemKind::Select => {
-                Some(level(2, kind))
+                Some(length(2, kind))
             }
-            SystemKind::OptionClose | SystemKind::PlayStop => Some(level(3, kind)),
+            SystemKind::OptionClose | SystemKind::PlayStop => Some(length(3, kind)),
             _ => None,
         };
         assert_eq!(from(&b, kind), want, "B's {kind:?}");

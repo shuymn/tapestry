@@ -8,8 +8,9 @@
 use std::sync::Arc;
 
 use audio::{
-    Analysis, BLOCK_FRAMES, Channel, HEADROOM, MAX_GAIN, MAX_VOICES, Measurement, Mixer, Sound,
-    SoundBank, Step, normalization_gain,
+    Analysis, BLOCK_FRAMES, Channel, HEADROOM, MAX_GAIN, MAX_VOICES, Measurement, Mixer,
+    PEAK_CEILING_DBTP, Sound, SoundBank, Step, TARGET_LUFS, normalization_gain,
+    normalize_system_sound,
 };
 use bms_model::{BgmEvent, SoundId, TimeUs};
 use ebur128::{EbuR128, Mode};
@@ -87,22 +88,22 @@ fn measured(integrated: Option<f64>, true_peak: f64) -> Measurement {
 }
 
 /// The gain is the smallest of the loudness term, the +6 dB cap and the
-/// −1 dBTP peak term; a measurement without integrated loudness plays at
+/// +2 dBTP peak term; a measurement without integrated loudness plays at
 /// the headroom; over the +30 LUFS ceiling the loudness is taken as the
 /// ceiling, so the gain does not jump there.
 #[test]
 fn gains_follow_the_formula_and_caps() {
     let close = |g: f32, want: f64| (f64::from(g) - want).abs() < 5e-4;
     // The design's examples: the loudness term, then the cap.
-    let g = normalization_gain(&measured(Some(-12.0), 1.6));
-    assert!(close(g, 0.501), "{g}");
+    let g = normalization_gain(&measured(Some(-10.0), 1.0));
+    assert!(close(g, 0.631), "{g}");
     let g = normalization_gain(&measured(Some(-30.0), 0.3));
     assert!(close(g, 1.995), "{g}");
     assert_eq!(g, MAX_GAIN);
-    // The peak term: −18 LUFS would take unity, a peak of 2 holds it to
-    // 10^(−1/20) / 2.
-    let g = normalization_gain(&measured(Some(-18.0), 2.0));
-    assert!(close(g, 0.445_625), "{g}");
+    // The peak term: −14 LUFS would take unity, a peak of 2 holds it to
+    // 10^(2/20) / 2.
+    let g = normalization_gain(&measured(Some(-14.0), 2.0));
+    assert!(close(g, 0.629_463), "{g}");
     // Silence, or a program too short to gate.
     assert_eq!(normalization_gain(&measured(None, 0.4)), HEADROOM);
     assert_eq!(normalization_gain(&measured(None, 0.0)), HEADROOM);
@@ -123,7 +124,7 @@ fn gains_follow_the_formula_and_caps() {
         over_range: true,
         ..measured(None, 0.01)
     });
-    assert!(close(over, 10_f64.powf(-48.0 / 20.0)), "{over}");
+    assert!(close(over, 10_f64.powf(-44.0 / 20.0)), "{over}");
 }
 
 /// Two full-scale sounds starting on the same frame sum to twice full
@@ -467,7 +468,7 @@ fn a_window_crossing_the_ceiling_between_blocks_is_over_range() {
     assert!(early < 30.0 && late < 30.0, "{early} {late}");
     let (m, _) = analyze(&Arc::new(bank), &events);
     assert!(m.over_range);
-    assert!(f64::from(normalization_gain(&m)) <= 10_f64.powf(-48.0 / 20.0) * 1.000_1);
+    assert!(f64::from(normalization_gain(&m)) <= 10_f64.powf(-44.0 / 20.0) * 1.000_1);
 }
 
 /// 64 coherent near-full-scale voices sum far past the histogram's
@@ -604,4 +605,185 @@ fn nothing_to_sound_is_done_at_once() {
     ));
     let (m, steps) = analyze(&bank, &[]);
     assert_eq!((m.integrated, m.frames, steps), (None, 0, 1));
+}
+
+#[test]
+fn a_chart_of_known_loudness_is_normalized_to_the_target() {
+    const RATE: u32 = 48_000;
+    let bank = Arc::new(SoundBank::from_sounds(
+        RATE,
+        vec![sine(RATE, 1_000.0, 4_100.0, 2 * RATE as usize)],
+    ));
+    let events = [event(0, 0)];
+    let (m, _) = analyze(&bank, &events);
+    let g = normalization_gain(&m);
+    let raw = raw_mix(&bank, &events, m.frames);
+    let gained: Vec<f32> = raw.iter().map(|x| x * g).collect();
+    let l = meter(RATE, Mode::I, &gained).loudness_global().unwrap();
+    assert!((l - TARGET_LUFS).abs() < 0.1, "{l} at gain {g}");
+}
+
+#[test]
+fn one_short_peak_keeps_the_gain_at_the_relaxed_ceiling() {
+    const RATE: u32 = 48_000;
+    let bank = Arc::new(SoundBank::from_sounds(
+        RATE,
+        vec![
+            sine(RATE, 1_000.0, 4_600.0, 3 * RATE as usize),
+            sine(RATE, 1_000.0, 23_000.0, RATE as usize / 100),
+        ],
+    ));
+    let (m, _) = analyze(&bank, &[event(0, 0), event(1_500_000, 1)]);
+    let l = m.integrated.unwrap();
+    let by_loudness = 10_f64.powf((TARGET_LUFS - l) / 20.0);
+    assert!(by_loudness < f64::from(MAX_GAIN), "{l}");
+    assert!(
+        by_loudness > 10_f64.powf(-1.0 / 20.0) / m.true_peak,
+        "a −1 dBTP ceiling would not lower {by_loudness} for a peak of {}",
+        m.true_peak
+    );
+    let g = f64::from(normalization_gain(&m));
+    assert!(
+        (g / by_loudness - 1.0).abs() < 1e-4,
+        "{g} against {by_loudness}"
+    );
+}
+
+const SYSTEM_RATE: u32 = 48_000;
+
+fn frames_of(sound: &Sound) -> Vec<f32> {
+    let to = |s: i16| f32::from(s) / 32_768.0;
+    if sound.is_stereo() {
+        sound.samples().iter().map(|&s| to(s)).collect()
+    } else {
+        sound
+            .samples()
+            .iter()
+            .flat_map(|&s| [to(s), to(s)])
+            .collect()
+    }
+}
+
+fn rms_lufs(frames: &[f32]) -> f64 {
+    let energy: f64 = frames.iter().map(|&x| f64::from(x).powi(2)).sum();
+    10.0 * (energy / (frames.len() / 2) as f64).log10()
+}
+
+fn silence(ms: usize) -> impl Iterator<Item = i16> {
+    std::iter::repeat_n(0, SYSTEM_RATE as usize * ms / 1_000)
+}
+
+fn normalized(mut sound: Sound) -> (Sound, f32) {
+    let g = normalize_system_sound(&mut sound, SYSTEM_RATE, &|| false).unwrap();
+    (sound, g)
+}
+
+#[test]
+fn a_short_system_sound_is_normalized_by_the_rms_of_its_sounding_span() {
+    let tone = sine(SYSTEM_RATE, 5_000.0, 4_000.0, SYSTEM_RATE as usize / 5);
+    let samples: Vec<i16> = silence(100)
+        .chain(tone.samples().iter().copied())
+        .chain(silence(50))
+        .collect();
+    let (sound, g) = normalized(Sound::mono(samples));
+    assert!(g > 1.0, "{g}");
+    let frames = frames_of(&sound);
+    let span = &frames[2 * 4_800..2 * (4_800 + 9_600)];
+    let l = rms_lufs(span);
+    assert!((l - TARGET_LUFS).abs() < 0.1, "{l} at gain {g}");
+}
+
+#[test]
+fn a_long_system_sound_is_normalized_by_its_integrated_loudness() {
+    let (sound, g) = normalized(sine(SYSTEM_RATE, 5_000.0, 4_000.0, SYSTEM_RATE as usize));
+    let frames = frames_of(&sound);
+    let l = meter(SYSTEM_RATE, Mode::I, &frames)
+        .loudness_global()
+        .unwrap();
+    assert!((l - TARGET_LUFS).abs() < 0.1, "{l} at gain {g}");
+    assert!(
+        (rms_lufs(&frames) - TARGET_LUFS).abs() > 2.0,
+        "the 5 kHz tone must tell the two measures apart"
+    );
+}
+
+#[test]
+fn a_system_sound_peak_is_capped_by_the_ceiling_and_clipped_within_full_scale() {
+    let mut samples = sine(SYSTEM_RATE, 1_000.0, 300.0, SYSTEM_RATE as usize / 4)
+        .samples()
+        .to_vec();
+    let spike = sine(SYSTEM_RATE, 1_000.0, 29_500.0, 48);
+    for (s, &p) in samples[6_000..].iter_mut().zip(spike.samples()) {
+        *s = p;
+    }
+    let before = Sound::mono(samples);
+    let p = peak(&meter(SYSTEM_RATE, Mode::TRUE_PEAK, &{
+        let mut f = frames_of(&before);
+        f.extend([0.0; 64]);
+        f
+    }));
+    let (sound, g) = normalized(before);
+    let want = 10_f64.powf(PEAK_CEILING_DBTP / 20.0) / p;
+    assert!(want < f64::from(MAX_GAIN), "{p}");
+    assert!(
+        (f64::from(g) / want - 1.0).abs() < 1e-3,
+        "{g} against {want}"
+    );
+    let top = sound
+        .samples()
+        .iter()
+        .map(|s| s.unsigned_abs())
+        .max()
+        .unwrap();
+    assert!(top > 32_000, "{top}");
+}
+
+#[test]
+fn a_silent_or_near_silent_system_sound_gets_a_bounded_gain() {
+    let tone =
+        |amp: f64, ms: usize| sine(SYSTEM_RATE, 1_000.0, amp, SYSTEM_RATE as usize * ms / 1_000);
+    for (name, sound, want) in [
+        (
+            "short silence",
+            Sound::mono(silence(100).collect()),
+            Some(1.0),
+        ),
+        (
+            "long silence",
+            Sound::mono(silence(1_000).collect()),
+            Some(1.0),
+        ),
+        ("short, under the floor", tone(20.0, 100), Some(1.0)),
+        ("long, under the gate", tone(5.0, 1_000), Some(1.0)),
+        (
+            "short, just over the floor",
+            tone(40.0, 100),
+            Some(MAX_GAIN),
+        ),
+        (
+            "long, just over the gate",
+            tone(40.0, 1_000),
+            Some(MAX_GAIN),
+        ),
+        ("empty", Sound::mono(Vec::new()), Some(1.0)),
+    ] {
+        let original = sound.samples().to_vec();
+        let (sound, g) = normalized(sound);
+        assert!(g.is_finite() && g > 0.0 && g <= MAX_GAIN, "{name}: {g}");
+        assert_eq!(Some(g), want, "{name}");
+        if g == 1.0 {
+            assert_eq!(sound.samples(), original, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_normalization_leaves_the_sound_as_it_was() {
+    let mut sound = sine(SYSTEM_RATE, 1_000.0, 800.0, SYSTEM_RATE as usize);
+    let original = sound.samples().to_vec();
+    assert_eq!(
+        normalize_system_sound(&mut sound, SYSTEM_RATE, &|| true),
+        None
+    );
+    assert_eq!(sound.samples(), original);
 }
