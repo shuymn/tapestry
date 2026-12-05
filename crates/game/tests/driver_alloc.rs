@@ -153,10 +153,9 @@ fn the_driver_drains_without_allocating() {
                 .reopen_acceptance(&mut Pump(&mut set, TimeUs(at + 250_000)))
                 .unwrap();
         }
-        driver
-            .enter_closing(&mut Pump(&mut set, TimeUs(at + 260_000)))
-            .unwrap();
+        driver.enter_closing(TimeUs(at + 260_000));
         batch(&mut set, at + 270_000, &[(f2, 1), (f2, 0)]);
+        let _ = driver.drain(round * 1_000);
         driver
             .reopen_acceptance(&mut Pump(&mut set, TimeUs(at + 280_000)))
             .unwrap();

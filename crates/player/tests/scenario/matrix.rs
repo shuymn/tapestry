@@ -1323,12 +1323,6 @@ fn matrix_retry_keeps_chart_and_settings() {
     assert_eq!(seeds.len(), 3, "a retry draws a seed of its own");
 }
 
-/// M-CLOSING-INPUT: Closing takes no adjustment (design.md "Play
-/// Lifecycle", Closing; "Play Adjustments", tempo): quit into Closing by
-/// START and SELECT held, START held there with the white key 1 and the
-/// scratch, under SUDDEN+ 300, draws the hi-speed and the cover as before
-/// Closing with no hold shown; START's release there still retries, and
-/// `player.toml` keeps the cover.
 #[test]
 fn matrix_closing_takes_no_adjustment() {
     let fx = Fixture::new();

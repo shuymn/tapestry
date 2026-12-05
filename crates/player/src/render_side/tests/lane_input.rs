@@ -919,10 +919,6 @@ fn tail_presses_reach_both_skins_and_the_audio() {
     link.exit();
 }
 
-/// Lane and scratch presses during Closing reach neither skin (design.md
-/// "Play Lifecycle", Closing): the beams and press timers stay as
-/// Closing's start froze them, key 3 held, through presses of key 5, the
-/// scratch and key 3's release that Closing drains into the record.
 #[test]
 fn closing_presses_reach_neither_skin() {
     let chart = ChartBuilder::new(150_000)

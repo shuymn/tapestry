@@ -210,7 +210,7 @@ impl Rig for Counted {
         self.readies += 1;
     }
 
-    fn closing_began(&mut self) {
+    fn closing_began(&mut self, _at: TimeUs) {
         self.on();
         self.closings += 1;
     }

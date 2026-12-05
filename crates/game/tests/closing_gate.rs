@@ -365,12 +365,6 @@ fn a_quit_while_cached_uncommitted_follows_the_settled_gate() {
     }
 }
 
-/// Closing ends the play adjustments (design.md "Play Lifecycle",
-/// Closing; "Play Adjustments", tempo): a fine hi-speed gesture begun
-/// before the failure stops at Closing's start, and in Closing F2, START
-/// with an auxiliary key, a START double press and the scratch held with
-/// START change nothing, and the snapshot shows neither START held nor the
-/// scratch.
 #[test]
 fn closing_ends_the_adjustments() {
     let keyboard = DeviceSettings::default().keyboard;
@@ -416,9 +410,6 @@ fn closing_ends_the_adjustments() {
     assert_eq!(s.adjustments().unwrap().options(), snap.options);
 }
 
-/// With START held into Closing and pressed with the scratch there, a
-/// retry still ends Closing with no result, and closing the window still
-/// cuts it and ends the run (design.md "Play Lifecycle", Closing).
 #[test]
 fn retry_and_close_still_end_closing() {
     let scratch = ControlId(DeviceSettings::default().keyboard.scratch_positive.unwrap());

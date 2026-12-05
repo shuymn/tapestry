@@ -398,7 +398,7 @@ pub trait Rig {
     /// Closing's start is published. In-play code: it allocates and frees
     /// nothing. Nothing by default.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn closing_began(&mut self) {}
+    fn closing_began(&mut self, _at: TimeUs) {}
     /// Whether the focus gate has tripped since recording opened.
     fn focus_lost(&self) -> bool;
     /// Whether a device that took part is still connected.
@@ -2529,11 +2529,12 @@ pub(crate) fn open_and_play<R: Rig>(
     // publication, on the play clock; its sound is asked first, after the
     // chart's audio was cut above, so the cut, the sound and the `failed`
     // timer come in that order.
-    let closing_at = admit.map(|_| TimeUs(rig.now().0 - origin.0));
-    match closing_at {
-        Some(at) => {
+    let closing_now = admit.map(|_| rig.now());
+    let closing_at = closing_now.map(|now| TimeUs(now.0 - origin.0));
+    match closing_now.zip(closing_at) {
+        Some((now, at)) => {
             // Source: SF-013
-            rig.closing_began();
+            rig.closing_began(now);
             logic.enter_closing(at);
         }
         None => logic.stop_playing(),

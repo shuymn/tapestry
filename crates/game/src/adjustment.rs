@@ -267,8 +267,6 @@ pub enum Acceptance {
     /// acts on nothing, as while closed; F1 and F2 with neither held act
     /// as when open.
     Panels,
-    /// A play's Closing: as [`Self::Closed`], and the snapshot shows no hold
-    /// and no scratch.
     Ended,
 }
 
@@ -507,8 +505,8 @@ pub struct Adjustment {
     /// Whether START and SELECT are the option panels'
     /// ([`Acceptance::Panels`]).
     panels: bool,
-    /// Whether the play is in Closing ([`Acceptance::Ended`]).
     ended: bool,
+    closing_from: Option<TimeUs>,
     /// Whether the observations taken now were stamped with the current
     /// ingress word ([`Event::Ingress`]).
     ingress: bool,
@@ -554,6 +552,7 @@ impl Adjustment {
             accepting: true,
             panels: false,
             ended: false,
+            closing_from: None,
             ingress: true,
             accepted: 0,
         };
@@ -814,6 +813,11 @@ impl Adjustment {
         }
     }
 
+    pub const fn end_at(&mut self, at: TimeUs) {
+        self.ended = true;
+        self.closing_from = Some(at);
+    }
+
     /// The scratch directions the next snapshot publishes.
     pub const fn set_scratch(&mut self, scratch: crate::turntable::ScratchInput) {
         self.scratch = scratch;
@@ -891,6 +895,12 @@ impl Adjustment {
         if self.group.open && self.group.time != time {
             self.close(tempo);
         }
+        if self.closing_from.is_some_and(|from| time >= from) {
+            self.closing_from = None;
+            self.close(tempo);
+            self.accepting = false;
+            self.panels = false;
+        }
         match event {
             Event::Press(c) => self.press(c, time, tempo),
             Event::Release(c) => self.release(c, time, true, tempo),
@@ -932,6 +942,7 @@ impl Adjustment {
                     self.accepting = true;
                     self.panels = false;
                     self.ended = false;
+                    self.closing_from = None;
                 }
             }
             Event::Acceptance(a) => {
@@ -939,6 +950,7 @@ impl Adjustment {
                 self.accepting = !matches!(a, Acceptance::Closed | Acceptance::Ended);
                 self.panels = a == Acceptance::Panels;
                 self.ended = a == Acceptance::Ended;
+                self.closing_from = None;
             }
             Event::Ingress(open) => {
                 self.close(tempo);

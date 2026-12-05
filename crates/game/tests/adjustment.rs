@@ -1092,6 +1092,27 @@ fn ended_acceptance_changes_and_shows_nothing_until_reopened() {
 }
 
 #[test]
+fn closing_ends_adjustments_by_observation_time() {
+    let covers = sudden(100);
+    let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
+    rig.at(0).press(START);
+    let before = rig.snap();
+    rig.a.end_at(TimeUs(100 * MS));
+    assert!(!rig.snap().adjusting);
+    rig.at(90 * MS).tap(F2);
+    let stepped = rig.snap();
+    assert_ne!(stepped.hispeed, before.hispeed);
+    rig.at(100 * MS).tap(F2).tap(AUX_POS);
+    rig.at(150 * MS).release(START);
+    rig.at(200 * MS).tap(START).press(START);
+    rig.at(250 * MS).release(START);
+    let ended = rig.snap();
+    assert_eq!(ended.hispeed, stepped.hispeed);
+    assert_eq!(ended.options, stepped.options);
+    assert!(!ended.adjusting);
+}
+
+#[test]
 fn a_wrapping_axis_accumulates_exactly_from_a_fresh_baseline() {
     // 256 counts a revolution: 9·256/2000 = 1.152 counts a step.
     let q = AxisQuantum::wrapping(256).unwrap();

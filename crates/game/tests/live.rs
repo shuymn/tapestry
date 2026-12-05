@@ -1019,7 +1019,7 @@ impl Rig for Fake {
         self.readies += 1;
     }
 
-    fn closing_began(&mut self) {
+    fn closing_began(&mut self, _at: TimeUs) {
         let closing = self.side.as_mut().and_then(|s| s.view().closing);
         self.closings.push((self.cancels, closing));
     }

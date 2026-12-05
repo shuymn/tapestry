@@ -578,3 +578,62 @@ fn the_probe_marks_each_opening_at_its_call() {
         assert_eq!(opens(t1 + 1, t2), [1], "the round's candidate");
     });
 }
+
+#[test]
+fn closing_drops_a_press_observed_after_its_start_before_the_fence_answers() {
+    on_input_rig(|rig, _| {
+        rig.reopen_acceptance().unwrap();
+        let base = fenced(rig);
+        let start = rig.clock.now();
+        let at = TimeUs(start.0 + 1_000);
+        let (reached, _reached) = std::sync::mpsc::channel();
+        let (resume_tx, resume) = std::sync::mpsc::channel();
+        resume_tx.send(()).unwrap();
+        rig.input.fence_gate(crate::input_side::FenceGate {
+            before: Box::new(move |s: &mut input::SourceSet| {
+                for (code, value) in [(SELECT, 1), (START, 1), (START, 0), (SELECT, 0)] {
+                    s.begin_batch(at);
+                    s.packet(&input::Packet {
+                        device: input::DeviceId(1),
+                        control: eval::ControlId(code),
+                        value,
+                        background: false,
+                    });
+                    s.end_batch(at);
+                }
+            }),
+            reached,
+            resume,
+        });
+        rig.closing_began(start);
+        assert_eq!(fenced(rig), base);
+        assert!(!rig.adjust.as_ref().unwrap().snapshot().adjusting);
+    });
+}
+
+#[test]
+fn closing_begins_without_waiting_for_the_input_thread() {
+    on_input_rig(|rig, keys| {
+        rig.reopen_acceptance().unwrap();
+        fenced(rig);
+        keys.key(START, 1);
+        fenced(rig);
+        assert!(rig.adjust.as_ref().unwrap().snapshot().adjusting);
+        let (held_tx, held) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release) = std::sync::mpsc::channel::<()>();
+        let _ = keys.jobs.send(Box::new(move |_: &mut input::SourceSet| {
+            let _ = held_tx.send(());
+            let _ = release.recv();
+        }));
+        keys.waker.wake();
+        held.recv_timeout(watchdog())
+            .expect("the input thread held");
+        rig.closing_began(rig.clock.now());
+        let driver = rig.adjust.as_ref().unwrap();
+        let failure = driver.failure();
+        let adjusting = driver.snapshot().adjusting;
+        release_tx.send(()).unwrap();
+        assert_eq!(failure, None);
+        assert!(!adjusting);
+    });
+}
