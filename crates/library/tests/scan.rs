@@ -541,8 +541,9 @@ fn schema_12_reads_preview_profiles_again() {
 /// frame reads (design.md "Loading and Song Selection", Summaries): MAIN
 /// 150.5 BPM exactly where the preview shows 150, the last note's end
 /// before a background sound that outlasts it, the initial tempo as MAIN
-/// for a chart of mines alone, and neither for a refused seed-0 branch. A
-/// library of schema 14, which had neither, is refused with the line that
+/// for a chart of mines alone, and neither for a refused seed-0 branch;
+/// and its `#TEXT` and STOP facts, none for the refused branch. A library
+/// of schema 14, which had none of these, is refused with the line that
 /// says so and rebuilt by a full scan.
 #[test]
 fn schema_14_reads_main_tempos_and_note_ends_again() {
@@ -550,6 +551,11 @@ fn schema_14_reads_main_tempos_and_note_ends_again() {
     let exact = fx.write(
         "exact.bms",
         b"#WAV01 a.wav\n#BPM 150.5\n#00111:0101\n#00201:01\n",
+    );
+    // A `#TEXT` shown and a one-beat STOP before the last note.
+    let facts = fx.write(
+        "facts.bms",
+        b"#BPM 120\n#TEXT01 hi\n#STOP01 48\n#00109:01\n#00199:01\n#00111:01\n#00211:01\n",
     );
     let mines = fx.write("mines.bms", b"#BPM 133.25\n#001D1:01\n");
     let refused = fx.write(
@@ -568,19 +574,37 @@ fn schema_14_reads_main_tempos_and_note_ends_again() {
             .into_iter()
             .map(|c| {
                 let ends = c.summary.map(|s| (s.last_note_end, s.length));
-                (c.path, c.tempo_main, ends, c.info.and_then(|i| i.main_bpm))
+                let facts = c.facts.map(|f| (f.text, f.stop));
+                let main = c.info.and_then(|i| i.main_bpm);
+                (c.path, c.tempo_main, ends, main, facts)
             })
             .collect::<Vec<_>>()
     };
+    // At 120 BPM the last note at beat 8, half a second later for the STOP.
+    let stopped = bms_model::TimeUs(4_500_000);
     let want = vec![
         (
             exact,
             Some(tempo(150_500)),
             Some((beat(6), beat(8))),
             Some(150),
+            Some((false, false)),
         ),
-        (mines, Some(tempo(133_250)), Some((mine, mine)), Some(0)),
-        (refused, None, None, None),
+        (
+            facts,
+            Some(tempo(120_000)),
+            Some((stopped, stopped)),
+            Some(120),
+            Some((true, true)),
+        ),
+        (
+            mines,
+            Some(tempo(133_250)),
+            Some((mine, mine)),
+            Some(0),
+            Some((false, false)),
+        ),
+        (refused, None, None, None, None),
     ];
     {
         let (lib, _) = fx.open();
@@ -592,6 +616,8 @@ fn schema_14_reads_main_tempos_and_note_ends_again() {
         old.execute_batch(
             "ALTER TABLE charts DROP COLUMN tempo_main;
              ALTER TABLE charts DROP COLUMN last_note_end_us;
+             ALTER TABLE charts DROP COLUMN has_text;
+             ALTER TABLE charts DROP COLUMN has_stop;
              PRAGMA user_version = 14;",
         )
         .unwrap();
@@ -607,7 +633,7 @@ fn schema_14_reads_main_tempos_and_note_ends_again() {
     );
     assert_eq!(lib.charts().unwrap(), Vec::new());
     let report = scan(&lib, std::slice::from_ref(&fx.root));
-    assert_eq!((report.found, report.read), (3, 3), "a full scan");
+    assert_eq!((report.found, report.read), (4, 4), "a full scan");
     assert_eq!(read(&lib), want);
 }
 

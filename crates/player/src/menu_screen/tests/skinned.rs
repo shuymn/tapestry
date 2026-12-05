@@ -555,6 +555,7 @@ fn a_short_list_fills_every_slot_around_the_cursor() {
         bga: false,
         summary: None,
         tempo_main: None,
+        facts: None,
         rank: None,
         images: None,
         info: None,

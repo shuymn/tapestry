@@ -524,6 +524,7 @@ fn read_chart(root: i64, path: String, limits: &Limits, options: &ScanOptions) -
                 .rank
         }),
         tempo_main: main_tempo(&scanned.summary, scanned.main),
+        facts: scanned.facts,
         summary: scanned.summary.ok(),
         images: scanned.labels.as_ref().map(crate::ChartNames::of),
         info: scanned

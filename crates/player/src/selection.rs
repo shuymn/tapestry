@@ -5577,6 +5577,7 @@ pub(crate) mod tests {
             bga,
             summary: None,
             tempo_main: None,
+            facts: None,
             rank: None,
             images: None,
             info: None,

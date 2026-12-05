@@ -101,6 +101,11 @@ pub struct Source {
     /// Each measure's poor sequence (channel 06), its frames as
     /// [`poor_frames`] reads the measure's last line holding an id.
     pub poor: BTreeMap<u16, Vec<Option<u16>>>,
+    /// The `#TEXTxx` ids whose last definition has a non-empty value, for
+    /// the song list's `#TEXT` fact alone ([`ChartFacts::text`](crate::ChartFacts::text)).
+    pub texts: BTreeSet<u16>,
+    /// The ids channel-99 events name, for the same fact.
+    pub text_refs: BTreeSet<u16>,
 }
 
 /// Headers read and ignored without a warning: descriptive ones, and ones
@@ -358,6 +363,9 @@ fn parse_channel(
         match channel {
             [b'0', b'4'] => source.bga_base.push(preview(id)),
             [b'0', b'7'] => source.bga_layer.push(preview(id)),
+            [b'9', b'9'] => {
+                source.text_refs.insert(id);
+            }
             _ => {}
         }
         match kind {
@@ -521,6 +529,15 @@ fn parse_header(
             source.labels.bga = true;
             if let Some(id) = defined_id(upper, "BMP") {
                 source.bmp.insert(id, value.to_owned());
+            }
+        }
+        // Read for the song list's `#TEXT` fact alone; the last definition
+        // of an id counts.
+        _ if let Some(id) = defined_id(upper, "TEXT") => {
+            if value.is_empty() {
+                source.texts.remove(&id);
+            } else {
+                source.texts.insert(id);
             }
         }
         _ if IGNORED_HEADERS.contains(&upper)

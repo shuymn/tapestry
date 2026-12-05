@@ -534,6 +534,8 @@ pub fn view(rows: Vec<RowView>, cursor: Option<usize>) -> SelectionView {
             score: r.score,
             judge_class: None,
             bga: false,
+            text: false,
+            stop: false,
             clears: 0,
             best: None,
             info: None,

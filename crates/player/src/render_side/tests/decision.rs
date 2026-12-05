@@ -120,6 +120,8 @@ fn view_on(chart: &str, title: &str) -> SelectionView {
             score: RowScore::Unplayed,
             judge_class: None,
             bga: false,
+            text: false,
+            stop: false,
             clears: 0,
             best: None,
             info: None,
