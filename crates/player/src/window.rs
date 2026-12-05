@@ -1493,17 +1493,17 @@ fn send_menu(
 
 /// Hands the pointer's `input` to the select screen, stamped with the
 /// ingress word as keys are, and wakes the game thread when it was
-/// admitted; the presses admitted so far, or none when it was refused.
-fn send_pointer(menu: &MenuQueue, controls: &Controls, input: MenuInput) -> Option<u64> {
+/// queued; what became of it.
+fn send_pointer(menu: &MenuQueue, controls: &Controls, input: MenuInput) -> crate::select::Pushed {
     let observed = crate::select::Observed {
         stamp: controls.ingress(),
         at: controls.now(),
     };
-    let admitted = menu.push_stamped(input, Some(observed));
-    if admitted.is_some() {
+    let pushed = menu.push_stamped(input, Some(observed));
+    if pushed.queued().is_some() {
         controls.wake_game();
     }
-    admitted
+    pushed
 }
 
 /// The pointer's button for a mouse button; none for another.

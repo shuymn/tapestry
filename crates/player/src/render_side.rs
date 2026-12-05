@@ -2194,11 +2194,11 @@ struct ChartTargets {
 
 impl Shared {
     /// The launch screen ended at `at` on the clock: the first one
-    /// recorded stands.
-    fn end_launch(&self, at: TimeUs) {
-        let _ =
-            self.launch_end
-                .compare_exchange(i64::MIN, at.0, Ordering::AcqRel, Ordering::Acquire);
+    /// recorded stands. Whether this was it.
+    fn end_launch(&self, at: TimeUs) -> bool {
+        self.launch_end
+            .compare_exchange(i64::MIN, at.0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
     }
 
     /// The present a chart acknowledgment of `generation` is checked
@@ -2230,7 +2230,8 @@ impl Shared {
 
 /// What wakes the game thread ([`RenderLink::set_game_wake`]): for a
 /// decision takeover, READY's cutoff given or its screen lost, a result
-/// atlas leaving the report, and the render thread's end.
+/// atlas leaving the report, the launch screen's end, and the render
+/// thread's end.
 #[derive(Default)]
 struct GameWake(Mutex<Option<Arc<dyn Fn() + Send + Sync>>>);
 
@@ -3924,10 +3925,10 @@ impl RenderLink {
         }
     }
 
-    /// When the launch screen ended on the clock, if it has: what follows
-    /// it drew from then on, and selection's input counts from then
-    /// (design.md "Input", Menu input). A screen whose launch screen does
-    /// not hold ended it as it was built.
+    /// When the launch screen ended on the clock, if it has: the first
+    /// frame of what follows it was presented then, and selection takes its
+    /// input over at its next look (design.md "Input", Menu input). A
+    /// screen whose launch screen does not hold ended it as it was built.
     pub fn launch_ended(&self) -> Option<TimeUs> {
         let at = self.shared.launch_end.load(Ordering::Acquire);
         (at != i64::MIN).then_some(TimeUs(at))
@@ -5800,7 +5801,7 @@ impl RenderLink {
     /// What wakes the game thread ([`crate::controls::Controls::wake_game`]):
     /// when the decision skin's takeover is produced, when READY's cutoff
     /// is given or its screen lost, when a result atlas leaves the report,
-    /// and when the render thread ends.
+    /// when the launch screen ends, and when the render thread ends.
     pub fn set_game_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         *self
             .shared
@@ -11431,10 +11432,6 @@ impl Run {
             // a view, or it is the built-in page of an entry without a
             // result lifetime.
             let mut result_picture: Option<u64> = None;
-            // What follows the launch screen draws from here: its end.
-            if !matches!(mode, Mode::Splash { .. } | Mode::Idle) {
-                self.shared.end_launch(self.clock.now());
-            }
             let drawn = match &mut mode {
                 Mode::Idle => continue,
                 Mode::Splash { pending } => {
@@ -12538,6 +12535,16 @@ impl Run {
                 && timing.presented()
             {
                 self.app.presented(self.clock.now());
+                // What follows the launch screen reached the screen: the
+                // launch screen ends here, and the game's next look, which
+                // this wakes, hands selection its input (design.md "Input",
+                // Menu input). A frame not presented (`Retry`, a stall)
+                // ends nothing.
+                if !matches!(mode, Mode::Splash { .. } | Mode::Idle)
+                    && self.shared.end_launch(self.clock.now())
+                {
+                    self.shared.game_wake.wake();
+                }
             }
             // The play state's turntable ticks on each presented frame of
             // the practice page, loading and play, after it drew; a
@@ -25087,7 +25094,7 @@ pub(crate) mod tests {
             let refused = (state.is_some() && self.shared.refuse_selection.load(Ordering::Acquire))
                 .then(|| "refused for the test".to_owned());
             Ok(crate::selection_skin::SelectionDrawn {
-                timing: timing(true),
+                timing: timing(!self.shared.unpresented_selection.load(Ordering::Acquire)),
                 skinned: skinned && refused.is_none(),
                 refused,
             })
@@ -25432,6 +25439,9 @@ pub(crate) mod tests {
         log: Log,
         /// Selection frames refuse while set, as a skin refusing one.
         pub(crate) refuse_selection: Arc<AtomicBool>,
+        /// Selection frames return not presented while set, as on an
+        /// outdated swap chain.
+        pub(crate) unpresented_selection: Arc<AtomicBool>,
         /// Whether each attempt prepared shows the chart's BGA, in order.
         pub(crate) bga_shown: Arc<std::sync::Mutex<Vec<bool>>>,
         /// Frames are paced while set: each wait takes one of `permits`,

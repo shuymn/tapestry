@@ -1557,6 +1557,7 @@ fn the_pointer_keeps_its_order_and_its_bounds() {
                         },
                         None,
                     )
+                    .queued()
                     .is_some()
             );
         }

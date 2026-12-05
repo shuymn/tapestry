@@ -33,7 +33,7 @@ use skin_model::{
     Button, PointerHit, PressHit, RatioSource, RowRefKind, SearchBoxes, SliderCommand,
 };
 
-use crate::select::{MenuInput, MenuKey};
+use crate::select::{MenuInput, MenuKey, Pushed};
 use crate::selection_skin::SelectionLogic;
 
 /// The presses and notches one batch holds at most: the queue's pointer
@@ -772,7 +772,8 @@ impl Capture {
 
     /// `button` pressed or released: a press is queued at the pointer's
     /// position and, admitted, held until released or until its word or
-    /// scene changes; a refused press is counted and holds nothing.
+    /// scene changes; a press refused for room is counted, one refused by
+    /// the queue's bound is not, and neither holds anything.
     pub fn button(
         &mut self,
         shared: &PointerShared,
@@ -780,7 +781,7 @@ impl Capture {
         pressed: bool,
         word: u64,
         scene: u64,
-        admit: impl FnOnce(MenuInput) -> Option<u64>,
+        admit: impl FnOnce(MenuInput) -> Pushed,
     ) {
         if !self.check(shared, word, scene) {
             return;
@@ -795,7 +796,7 @@ impl Capture {
             return;
         };
         match admit(MenuInput::Pointer { button, at, word }) {
-            Some(hold) => {
+            Pushed::Queued(hold) => {
                 self.held = Some(Held {
                     button,
                     word,
@@ -810,22 +811,24 @@ impl Capture {
                     moves: 0,
                 };
             }
-            None => {
+            Pushed::Full => {
                 shared.refused();
                 self.drop_held(shared);
             }
+            Pushed::Refused => self.drop_held(shared),
         }
     }
 
     /// The wheel turned `lines` (away from the user positive, fractions
-    /// summed): each whole notch is queued, a row down toward the user.
+    /// summed): each whole notch is queued, a row down toward the user;
+    /// notches refused for room are counted, as a press is.
     pub fn wheel(
         &mut self,
         shared: &PointerShared,
         lines: f32,
         word: u64,
         scene: u64,
-        admit: impl FnOnce(MenuInput) -> Option<u64>,
+        admit: impl FnOnce(MenuInput) -> Pushed,
     ) {
         if !self.check(shared, word, scene) {
             return;
@@ -839,7 +842,7 @@ impl Capture {
             reason = "a whole number, saturated at i32's ends"
         )]
         let notches = (-whole) as i32;
-        if notches != 0 && admit(MenuInput::Wheel { notches, word }).is_none() {
+        if notches != 0 && admit(MenuInput::Wheel { notches, word }) == Pushed::Full {
             shared.refused();
         }
     }
@@ -1138,13 +1141,13 @@ mod tests {
     fn admitting<'a>(
         presses: &'a std::cell::Cell<u64>,
         queued: &'a std::cell::RefCell<Vec<MenuInput>>,
-    ) -> impl FnOnce(MenuInput) -> Option<u64> + 'a {
+    ) -> impl FnOnce(MenuInput) -> Pushed + 'a {
         move |input| {
             if matches!(input, MenuInput::Pointer { .. }) {
                 presses.set(presses.get() + 1);
             }
             queued.borrow_mut().push(input);
-            Some(presses.get())
+            Pushed::Queued(presses.get())
         }
     }
 
@@ -1293,9 +1296,9 @@ mod tests {
         assert_eq!(s.drag_now().held, None);
         // A release of another button keeps the hold; its own drops it.
         c.button(&s, Button::Right, true, W8, 4, admitting(&presses, &queued));
-        c.button(&s, Button::Left, false, W8, 4, |_| None);
+        c.button(&s, Button::Left, false, W8, 4, |_| Pushed::Full);
         assert_eq!(s.drag_now().held, Some(Button::Right));
-        c.button(&s, Button::Right, false, W8, 4, |_| None);
+        c.button(&s, Button::Right, false, W8, 4, |_| Pushed::Full);
         assert_eq!(s.drag_now().held, None);
         assert_eq!(s.dropped(), 0);
     }
@@ -1388,11 +1391,17 @@ mod tests {
         let s = PointerShared::default();
         let mut c = Capture::default();
         c.moved(&s, [1, 1], W7, 0);
-        c.button(&s, Button::Left, true, W7, 0, |_| None);
+        c.button(&s, Button::Left, true, W7, 0, |_| Pushed::Full);
         assert_eq!(s.dropped(), 1);
         assert_eq!(s.drag_now().held, None);
-        c.wheel(&s, 1.0, W7, 0, |_| None);
+        c.wheel(&s, 1.0, W7, 0, |_| Pushed::Full);
         assert_eq!(s.dropped(), 2);
+        // Refused by the queue's bound (no screen owns the input): neither
+        // counted nor held.
+        c.button(&s, Button::Left, true, W7, 0, |_| Pushed::Refused);
+        c.wheel(&s, 1.0, W7, 0, |_| Pushed::Refused);
+        assert_eq!(s.dropped(), 2);
+        assert_eq!(s.drag_now().held, None);
     }
 
     #[test]
@@ -2069,7 +2078,7 @@ mod tests {
         // Moved, released and pressed again with no frame between: the
         // earlier hold's movement is not the new hold's.
         c.moved(&s, [4, 1], W7, 0);
-        c.button(&s, Button::Left, false, W7, 0, |_| None);
+        c.button(&s, Button::Left, false, W7, 0, |_| Pushed::Full);
         c.button(&s, Button::Left, true, W7, 0, admitting(&presses, &queued));
         assert_eq!(s.moved(&mut seen), None);
         c.moved(&s, [5, 1], W7, 0);
