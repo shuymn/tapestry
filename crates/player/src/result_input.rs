@@ -180,6 +180,21 @@ impl ResultInput {
         self.takeover.store(i64::MIN, Ordering::Release);
     }
 
+    /// `owner` takes the queues once the launch screen has ended at `at`
+    /// (design.md "Input", Menu input): what was observed by then is
+    /// dropped, queued or still to come, and so are the drops counted
+    /// meanwhile, which no screen reports; what was observed after it is
+    /// the owner's, however late it takes them.
+    pub fn take_over_from(&mut self, owner: Owner, at: bms_model::TimeUs) {
+        self.refuse_until(at);
+        self.menu.drop_all_until(at);
+        self.pad.drop_until(at);
+        self.menu.settle_dropped();
+        self.pad.settle();
+        self.owner = owner;
+        self.takeover.store(i64::MIN, Ordering::Release);
+    }
+
     /// A result shows: on entry, what was queued during the play is
     /// dropped; drawn again, it keeps what came since. Whether this was the
     /// entry.

@@ -583,6 +583,30 @@ impl MenuQueue {
         });
     }
 
+    /// Drops every input queued that was observed at or before `at`:
+    /// keys, presses, notches and text alike, each counted out as a pop
+    /// counts it; the rest keep their order (selection's takeover at the
+    /// launch screen's end, design.md "Input", Menu input).
+    pub fn drop_all_until(&self, at: bms_model::TimeUs) {
+        let mut q = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        let Queued {
+            entries,
+            pointers,
+            presses_out,
+            ..
+        } = &mut *q;
+        entries.retain(|(input, observed)| {
+            let gone = observed.is_some_and(|o| o.at.0 <= at.0);
+            if gone && input.is_pointer() {
+                *pointers = pointers.saturating_sub(1);
+            }
+            if gone && matches!(input, MenuInput::Pointer { .. }) {
+                *presses_out = presses_out.wrapping_add(1);
+            }
+            !gone
+        });
+    }
+
     /// The keys dropped so far are no screen's to report (design.md
     /// "Input", Menu input: they were dropped while no screen read the
     /// queue).

@@ -151,6 +151,16 @@ pub struct Launch {
 }
 
 impl Launch {
+    /// The launch screen of a screen that does not hold it
+    /// ([`crate::render_side::Screen::launch_holds`]): its fade out
+    /// begins at [`SPLASH`] less [`SPLASH_FADE`] whatever follows, and it
+    /// is over at [`SPLASH`], however late what follows comes.
+    pub fn fixed() -> Self {
+        Self {
+            fade: Some(SPLASH.saturating_sub(SPLASH_FADE)),
+        }
+    }
+
     /// What follows arrived `elapsed` after the launch screen began: its
     /// fade out begins then, or at [`SPLASH`] less [`SPLASH_FADE`] if that
     /// is later. A later arrival changes nothing.
@@ -423,6 +433,9 @@ pub struct MenuScreen {
     sent: Option<Option<[f32; 4]>>,
     /// The launch screen, once drawn.
     splash: Option<Splash>,
+    /// Built for the song selection launch, whose launch screen holds
+    /// until what follows it arrives ([`Screen::launch_holds`]).
+    launch: bool,
     /// The target changed size since the text was last prepared: the
     /// page shown is prepared again before its next frame.
     stale: bool,
@@ -793,15 +806,18 @@ impl MenuScreen {
         saved: &mut Option<PageFont>,
         read: impl FnOnce() -> Result<Fonts, render::text::TextError>,
     ) -> Result<Self, render::text::TextError> {
-        match saved.take() {
-            Some(PageFont::Read(fonts)) => Ok(Self::new(renderer, Some(*fonts))),
+        let mut screen = match saved.take() {
+            Some(PageFont::Read(fonts)) => Self::new(renderer, Some(*fonts)),
             Some(PageFont::Reading(job)) => {
                 let mut screen = Self::new(renderer, None);
                 screen.font_ahead = Some(job);
-                Ok(screen)
+                screen
             }
-            None => Ok(Self::new(renderer, Some(read()?))),
-        }
+            None => Self::new(renderer, Some(read()?)),
+        };
+        // The song selection launch's screen.
+        screen.launch = true;
+        Ok(screen)
     }
 
     /// `renderer`, drawing menus in `fonts`; a screen for plays only has
@@ -823,6 +839,7 @@ impl MenuScreen {
             presented: None,
             sent: None,
             splash: None,
+            launch: false,
             stale: false,
             chosen: ChosenTextState {
                 current: None,
@@ -2140,6 +2157,10 @@ impl Screen for MenuScreen {
 
     fn page_font_ready(&mut self) -> bool {
         self.font_now()
+    }
+
+    fn launch_holds(&self) -> bool {
+        self.launch && self.sink.is_some()
     }
 
     fn read_font_ahead(&mut self) {

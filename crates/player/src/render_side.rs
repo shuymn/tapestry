@@ -684,6 +684,15 @@ pub trait Screen: Send {
     /// Begins reading the font a page will need, off the frame, when the
     /// screen has none (a screen for plays only); nothing by default.
     fn read_font_ahead(&mut self) {}
+    /// Whether its launch screen holds until what follows it arrives and
+    /// fades out then, with selection's input taken only from its end
+    /// (design.md "Rendering and Skins", the launch screen): the song
+    /// selection launch's window. Otherwise the launch screen, if any,
+    /// keeps its fixed time and selection may read input at once; not by
+    /// default.
+    fn launch_holds(&self) -> bool {
+        false
+    }
     /// The page font this screen read or is reading, taken as it is
     /// dropped for the screen built in its place; none by default.
     fn take_page_font(&mut self) -> Option<crate::menu_screen::PageFont> {
@@ -2184,6 +2193,14 @@ struct ChartTargets {
 }
 
 impl Shared {
+    /// The launch screen ended at `at` on the clock: the first one
+    /// recorded stands.
+    fn end_launch(&self, at: TimeUs) {
+        let _ =
+            self.launch_end
+                .compare_exchange(i64::MIN, at.0, Ordering::AcqRel, Ordering::Acquire);
+    }
+
     /// The present a chart acknowledgment of `generation` is checked
     /// against: the live targets the render thread mirrored last.
     fn chart_now(&self, generation: u64) -> crate::chart_images::ChartNow {
@@ -2637,6 +2654,9 @@ struct Shared {
     /// The step startup is in, which the launch screen shows; the newest
     /// replaces it ([`RenderLink::launch_step`]).
     launch_step: Mutex<String>,
+    /// When the launch screen ended on the clock, `i64::MIN` while it
+    /// shows ([`RenderLink::launch_ended`]).
+    launch_end: AtomicI64,
     /// The result screen's newest presentation and its lifetime.
     result: Mutex<ResultSlot>,
     /// The result's barrier, with the view presented, which the commit
@@ -2949,6 +2969,7 @@ impl Shared {
             #[cfg(test)]
             launch_elapsed: Mutex::new(None),
             launch_step: Mutex::new(String::new()),
+            launch_end: AtomicI64::new(i64::MIN),
             result: Mutex::new(ResultSlot::default()),
             barrier: Mutex::new(ResultBarrier::default()),
             result_entries: ResultEntries::default(),
@@ -3901,6 +3922,15 @@ impl RenderLink {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
         }
+    }
+
+    /// When the launch screen ended on the clock, if it has: what follows
+    /// it drew from then on, and selection's input counts from then
+    /// (design.md "Input", Menu input). A screen whose launch screen does
+    /// not hold ended it as it was built.
+    pub fn launch_ended(&self) -> Option<TimeUs> {
+        let at = self.shared.launch_end.load(Ordering::Acquire);
+        (at != i64::MIN).then_some(TimeUs(at))
     }
 
     /// The step startup is in, `step`, which the launch screen shows
@@ -7070,6 +7100,11 @@ pub fn spawn_until(
             let screen = match built {
                 Ok(screen) => {
                     thread_shared.built(screen.as_ref());
+                    // A launch screen that does not hold ends for input at
+                    // once: selection reads it from its entry.
+                    if !screen.launch_holds() {
+                        thread_shared.end_launch(clock.now());
+                    }
                     let _ = ready_tx.send(Ok(()));
                     screen
                 }
@@ -7080,6 +7115,11 @@ pub fn spawn_until(
             };
             // The startup build is no rebuild: the allowance starts free.
             let heavy_seen = screen.heavy_ops().count;
+            let launch = if screen.launch_holds() {
+                Launch::default()
+            } else {
+                Launch::fixed()
+            };
             let handoffs = crate::retire_worker::Handoffs::start(
                 #[cfg(test)]
                 Arc::clone(&thread_shared.worker_gate),
@@ -7088,7 +7128,7 @@ pub fn spawn_until(
                 _unwinding: Unwinding(Arc::clone(&thread_shared)),
                 screen: Some(screen),
                 started: Instant::now(),
-                launch: Launch::default(),
+                launch,
                 launch_step: String::new(),
                 make,
                 chart,
@@ -11391,6 +11431,10 @@ impl Run {
             // a view, or it is the built-in page of an entry without a
             // result lifetime.
             let mut result_picture: Option<u64> = None;
+            // What follows the launch screen draws from here: its end.
+            if !matches!(mode, Mode::Splash { .. } | Mode::Idle) {
+                self.shared.end_launch(self.clock.now());
+            }
             let drawn = match &mut mode {
                 Mode::Idle => continue,
                 Mode::Splash { pending } => {
@@ -19954,11 +19998,13 @@ pub(crate) mod tests {
     }
 
     /// A screen with a splash page: it counts its splash and menu frames,
-    /// and keeps the last splash frame's opacity and step.
+    /// and keeps the last splash frame's opacity and step; its launch
+    /// screen holds when `holds`, as the song selection launch's does.
     struct Splashes {
         splashes: Arc<AtomicU32>,
         menus: Arc<AtomicU32>,
         last: Arc<std::sync::Mutex<(u8, String)>>,
+        holds: bool,
     }
 
     impl Screen for Splashes {
@@ -19983,6 +20029,9 @@ pub(crate) mod tests {
         }
         fn text(&mut self, _lines: &[&str]) -> Result<bool, RenderError> {
             Ok(true)
+        }
+        fn launch_holds(&self) -> bool {
+            self.holds
         }
         fn splash(
             &mut self,
@@ -20018,6 +20067,7 @@ pub(crate) mod tests {
                 splashes: Arc::clone(&s),
                 menus: Arc::clone(&m),
                 last: Arc::default(),
+                holds: true,
             }) as Box<dyn Screen>)
         });
         let clock = QpcClock::start();
@@ -20051,6 +20101,7 @@ pub(crate) mod tests {
     /// loaded machine's pace.
     #[test]
     fn the_launch_screen_holds_until_a_page_follows_then_fades() {
+        let holds = true;
         let (splashes, menus) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
         let last = Arc::new(std::sync::Mutex::new((0_u8, String::new())));
         let (s, m, l) = (Arc::clone(&splashes), Arc::clone(&menus), Arc::clone(&last));
@@ -20059,6 +20110,7 @@ pub(crate) mod tests {
                 splashes: Arc::clone(&s),
                 menus: Arc::clone(&m),
                 last: Arc::clone(&l),
+                holds,
             }) as Box<dyn Screen>)
         });
         let clock = QpcClock::start();
@@ -20097,6 +20149,47 @@ pub(crate) mod tests {
         assert_eq!(splashes.load(Ordering::SeqCst), drawn);
     }
 
+    /// A launch screen that does not hold (`tapestry play`'s, design.md
+    /// "Rendering and Skins", the launch screen) keeps its fixed time: a
+    /// page sent after it, a slow direct start's first page, shows at once,
+    /// with no fade on the launch screen's clock, which stands still here.
+    #[test]
+    fn a_launch_screen_that_does_not_hold_gives_a_late_page_at_once() {
+        let (splashes, menus) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let (s, m) = (Arc::clone(&splashes), Arc::clone(&menus));
+        let make: MakeScreen = Box::new(move |_| {
+            Ok(Box::new(Splashes {
+                splashes: Arc::clone(&s),
+                menus: Arc::clone(&m),
+                last: Arc::default(),
+                holds: false,
+            }) as Box<dyn Screen>)
+        });
+        let clock = QpcClock::start();
+        let link = spawn(
+            make,
+            None,
+            None,
+            clock,
+            view(),
+            measure(clock),
+            Box::new(NoFrames),
+        )
+        .unwrap();
+        // Its input reads from the start: nothing to wait for.
+        assert!(link.launch_ended().is_some());
+        link.set_launch_elapsed(Some(Duration::from_secs(5)));
+        let drawn = splashes.load(Ordering::SeqCst);
+        assert!(wait_until(|| splashes.load(Ordering::SeqCst) >= drawn + 2));
+        link.send(RenderMsg::Menu(Box::default()));
+        assert!(wait_until(|| menus.load(Ordering::SeqCst) >= 1));
+        let drawn = splashes.load(Ordering::SeqCst);
+        let shown = menus.load(Ordering::SeqCst);
+        assert!(wait_until(|| menus.load(Ordering::SeqCst) >= shown + 2));
+        link.exit();
+        assert_eq!(splashes.load(Ordering::SeqCst), drawn);
+    }
+
     /// The launch screen draws the step the game published last, from its
     /// next frame, each replacing the one before.
     #[test]
@@ -20109,6 +20202,7 @@ pub(crate) mod tests {
                 splashes: Arc::clone(&s),
                 menus: Arc::new(AtomicU32::new(0)),
                 last: Arc::clone(&l),
+                holds: true,
             }) as Box<dyn Screen>)
         });
         let clock = QpcClock::start();
@@ -20148,6 +20242,7 @@ pub(crate) mod tests {
                     splashes: Arc::clone(&s),
                     menus: Arc::new(AtomicU32::new(0)),
                     last: Arc::default(),
+                    holds: false,
                 }) as Box<dyn Screen>)
             });
             let clock = QpcClock::start();
@@ -24916,6 +25011,9 @@ pub(crate) mod tests {
         fn paced(&self) -> bool {
             self.shared.pace.load(Ordering::Acquire)
         }
+        fn launch_holds(&self) -> bool {
+            self.shared.launch.load(Ordering::Acquire)
+        }
         fn splash(
             &mut self,
             _alpha: u8,
@@ -25348,6 +25446,10 @@ pub(crate) mod tests {
         pub(crate) splash: Arc<AtomicBool>,
         /// The launch screen frames drawn.
         pub(crate) splashes: Arc<AtomicU32>,
+        /// The screens' launch screen holds, as the song selection
+        /// launch's does ([`Screen::launch_holds`]), when set as they are
+        /// built.
+        pub(crate) launch: Arc<AtomicBool>,
         /// Each selection frame: its update's lifetime and revision, the
         /// skin state's number (none without one), whether it was laid out
         /// again, and its timers.
@@ -25473,8 +25575,24 @@ pub(crate) mod tests {
             self.spawn_with(Box::new(NoFrames))
         }
 
+        /// [`spawn_bare`](Self::spawn_bare) on `clock`, a rig's own, so the
+        /// render thread's instants and the rig's compare.
+        #[cfg(feature = "dev-tools")]
+        pub(crate) fn spawn_bare_on(&self, clock: QpcClock) -> super::RenderLink {
+            self.spawn_with_on(Box::new(NoFrames), clock)
+        }
+
         /// [`spawn_bare`](Self::spawn_bare) with the frame sink `frames`.
         pub(crate) fn spawn_with(&self, frames: Box<dyn super::FrameSink>) -> super::RenderLink {
+            self.spawn_with_on(frames, QpcClock::start())
+        }
+
+        /// [`spawn_with`](Self::spawn_with) on `clock`.
+        fn spawn_with_on(
+            &self,
+            frames: Box<dyn super::FrameSink>,
+            clock: QpcClock,
+        ) -> super::RenderLink {
             let shared = self.clone();
             let make: MakeScreen = Box::new(move |_| {
                 shared.build_calls.fetch_add(1, Ordering::AcqRel);
@@ -25505,7 +25623,6 @@ pub(crate) mod tests {
                     staged_token: None,
                 }) as Box<dyn Screen>)
             });
-            let clock = QpcClock::start();
             spawn(make, None, None, clock, view(), measure(clock), frames).unwrap()
         }
 
