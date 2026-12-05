@@ -538,6 +538,17 @@ impl AdjustDriver {
         self.fence_with(Some(Acceptance::Open), input)
     }
 
+    /// A play's Closing begins: acceptance ends where the fence's answer is
+    /// ([`Acceptance::Ended`]) until the next attempt's entry or scene
+    /// change. Publishes the result.
+    ///
+    /// # Errors
+    ///
+    /// Why the input thread did not answer the fence: the run ends with it.
+    pub fn enter_closing(&mut self, input: &mut impl InputPump) -> Result<(), InputWaitError> {
+        self.fence_with(Some(Acceptance::Ended), input)
+    }
+
     /// Whether the play adjustments take presses.
     #[must_use]
     pub const fn accepting(&self) -> bool {

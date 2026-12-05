@@ -365,30 +365,86 @@ fn a_quit_while_cached_uncommitted_follows_the_settled_gate() {
     }
 }
 
-/// An adjustment during Closing works as in the tail, with no scene
-/// change at Closing's entry: a fine hi-speed gesture (START with the
-/// scratch held, +0.01 at the press and every 50 ms after) begun at 2.1 s,
-/// before the failure, goes on repeating through Closing until its
-/// release at 3.4 s: the press and 25 repeats, 1.26. A scene change at the
-/// entry would end its context, and the held scratch would act no more.
+/// Closing ends the play adjustments (design.md "Play Lifecycle",
+/// Closing; "Play Adjustments", tempo): a fine hi-speed gesture begun
+/// before the failure stops at Closing's start, and in Closing F2, START
+/// with an auxiliary key, a START double press and the scratch held with
+/// START change nothing, and the snapshot shows neither START held nor the
+/// scratch.
 #[test]
-fn an_adjustment_in_closing_keeps_its_gesture() {
-    let scratch = ControlId(DeviceSettings::default().keyboard.scratch_positive.unwrap());
+fn closing_ends_the_adjustments() {
+    let keyboard = DeviceSettings::default().keyboard;
+    let scratch = ControlId(keyboard.scratch_positive.unwrap());
+    let aux = ControlId(keyboard.aux_positive.unwrap());
+    let f2 = ControlId(game::SPEED_KEYS[1]);
     let (_dir, root) = temp_root();
     let mut s = session(&root, &notes(16), 0);
     let items = vec![
         connect(),
         raw(2_000, E, 1),
         raw(2_100, scratch, 1),
-        raw(3_400, scratch, 0),
+        raw(2_900, f2, 1),
+        raw(2_950, f2, 0),
+        raw(3_000, aux, 1),
+        raw(3_050, aux, 0),
+        raw(3_100, scratch, 0),
+        raw(3_150, E, 0),
+        raw(3_200, E, 1),
+        raw(3_250, E, 0),
+        raw(3_300, E, 1),
+        raw(3_350, E, 0),
+        raw(3_400, E, 1),
+        raw(3_450, scratch, 1),
     ];
     let report = s.play(script(items, &[])).unwrap();
     let closing = report.closing.unwrap();
-    assert!(closing.started_at < TimeUs(2_700 * MS), "{closing:?}");
-    assert!(TimeUs(3_400 * MS) < closing.ended_at, "{closing:?}");
-    let snap = s.presentation().unwrap();
-    assert!(snap.adjusting, "START is still held");
-    assert_eq!(snap.hispeed, Some(game::Ratio::from_hundredths(126)));
+    let started = closing.started_at.0 / MS;
+    assert!((2_580..2_700).contains(&started), "{closing:?}");
+    assert!(TimeUs(3_450 * MS) < closing.ended_at, "{closing:?}");
+    let before = s.presentation().unwrap();
+    let snap = *before;
+    let repeats = (started - 2_100) / 50;
+    assert_eq!(
+        snap.hispeed,
+        Some(game::Ratio::from_hundredths(
+            101 + u32::try_from(repeats).unwrap()
+        ))
+    );
+    assert!(!snap.options.covers().sudden.on);
+    assert!(!snap.adjusting, "START is held, and shown as not");
+    assert_eq!(snap.scratch, game::ScratchInput::NONE);
+    assert_eq!(s.adjustments().unwrap().options(), snap.options);
+}
+
+/// With START held into Closing and pressed with the scratch there, a
+/// retry still ends Closing with no result, and closing the window still
+/// cuts it and ends the run (design.md "Play Lifecycle", Closing).
+#[test]
+fn retry_and_close_still_end_closing() {
+    let scratch = ControlId(DeviceSettings::default().keyboard.scratch_positive.unwrap());
+    let items = || {
+        vec![
+            connect(),
+            raw(2_000, E, 1),
+            raw(2_900, scratch, 1),
+            raw(2_950, scratch, 0),
+        ]
+    };
+    let (_dir, root) = temp_root();
+    let mut s = session(&root, &notes(16), 0);
+    let report = s.play(script(items(), &[(3_000, Command::Retry)])).unwrap();
+    let closing = report.closing.unwrap();
+    assert_eq!(closing.end, ClosingEnd::Retry);
+    assert_eq!(closing.ended_at, TimeUs(3_000 * MS));
+    let (_dir, root) = temp_root();
+    let mut s = session(&root, &notes(16), 0);
+    let report = s
+        .play_until(script(items(), &[]), Some(TimeUs(3_000 * MS)))
+        .unwrap()
+        .unwrap();
+    let closing = report.closing.unwrap();
+    assert_eq!(closing.end, ClosingEnd::Cut(AbortCause::Quit));
+    assert_eq!(closing.ended_at, TimeUs(3_000 * MS));
 }
 
 /// The record's source-limit flag is the one recording had when Closing
