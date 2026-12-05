@@ -562,6 +562,22 @@ fn load(chart: &Path, input: &PlayInput) -> anyhow::Result<Loaded> {
         ),
     };
     let config = session_config(receive, autoplay);
+    #[cfg(feature = "dev-tools")]
+    let (config, parts) = match input {
+        PlayInput::Script(dev::ScriptInput {
+            seed: Some(seed), ..
+        }) => (
+            SessionConfig {
+                seed: *seed,
+                ..config
+            },
+            Parts {
+                seeds: Box::new(game::FixedSeeds::new(seed.wrapping_add(1))),
+                ..parts
+            },
+        ),
+        _ => (config, parts),
+    };
     let loaded = Loaded::load(root, settings, chart, config, parts)
         .with_context(|| chart.display().to_string())?;
     let warnings = loaded.warnings();
@@ -739,11 +755,18 @@ fn start_engine(
 ) -> anyhow::Result<(audio_side::AudioLink, audio::Gain)> {
     let chart = loaded.chart();
     // At the speed the chart was loaded at, so the sounds keep its real time.
-    let bank = load_bank_at(
-        chart,
+    let reuse = audio::Reuse::fresh(
         opened.rate,
         loaded.config().speed,
+        crate::selection::stamp_sound,
+    );
+    let bank = audio::load_bank_reusing(
+        chart,
         &BankLimits::default(),
+        &reuse,
+        &|_, _| {},
+        &|| false,
+        &audio::FullWidth,
     )
     .context("the sounds cannot be loaded")?;
     log_file::warnings("sounds", bank.warnings().iter().map(|w| format!("{w:?}")));
@@ -3782,6 +3805,7 @@ mod tests {
             log: std::path::PathBuf::from("log.tprl"),
             speed: Vec::new(),
             loading: Vec::new(),
+            seed: None,
         });
         assert_eq!(
             launched(script, crate::dev::Options::default(), &device),

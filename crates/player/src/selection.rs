@@ -254,7 +254,17 @@ impl audio::Width for PermitWidth<'_, '_> {
     }
 }
 
-/// Decodes `chart`'s bank at `speed` on `ctx`'s job: on its own thread and
+/// A sound file's binding as a bank reads it: its size, modification time
+/// and file identity (design.md "Load Pipeline", Freshness).
+pub(crate) fn stamp_sound(file: &std::fs::File) -> Option<audio::FileStamp> {
+    audio::FileStamp::of(file).map(|stamp| audio::FileStamp {
+        identity: crate::chart_images::file_identity(file).map(|id| id.0),
+        ..stamp
+    })
+}
+
+/// Decodes `chart`'s bank at `reuse`'s rate and speed, taking again the
+/// sounds `reuse` holds, on `ctx`'s job: on its own thread and
 /// permit, and on other workers on the foreground permits free as it goes
 /// ([`PermitWidth`]), at most [`audio::BankLimits`]' default thread count,
 /// fewer on fewer cores or files. Every permit taken for those workers is
@@ -263,11 +273,13 @@ impl audio::Width for PermitWidth<'_, '_> {
 pub(crate) fn decode_on_permits(
     ctx: &game::coord::Ctx<'_>,
     coord: &game::coord::Coordinator,
-    (chart, rate, speed): (&bms_model::Chart, u32, bms_model::Speed),
+    (chart, reuse): (&bms_model::Chart, &audio::Reuse),
     progress: &(dyn Fn(usize, usize) + Sync),
     cancel: &(dyn Fn() -> bool + Sync),
     #[cfg(test)] hooks: DecodeProbe<'_>,
 ) -> Result<audio::SoundBank, audio::BankError> {
+    #[cfg(test)]
+    let (rate, speed) = (reuse.rate(), reuse.speed());
     #[cfg(test)]
     if let Some((d, controls)) = hooks.load {
         d.begun
@@ -289,7 +301,7 @@ pub(crate) fn decode_on_permits(
         at_file: hooks.at_file,
     };
     let limits = audio::BankLimits::default();
-    let bank = audio::load_bank_width(chart, rate, speed, &limits, progress, cancel, &width);
+    let bank = audio::load_bank_reusing(chart, &limits, reuse, progress, cancel, &width);
     #[cfg(test)]
     if let Some((d, _)) = hooks.load {
         if let Ok(bank) = &bank {
@@ -4080,6 +4092,128 @@ impl PlayerRig<'_> {
         sel.loading = Some(page);
     }
 
+    /// Arrange's bank for a retry's new draw (design.md "Seeds per
+    /// Attempt"): assembled from the engine's sounds when they cover it;
+    /// otherwise built with what is missing decoded, through a loading
+    /// state on the selection path and in Arrange for `tapestry play`.
+    /// Either way the previous bank's other sounds go before the decode.
+    pub(crate) fn redraw_bank(
+        &mut self,
+        loaded: &Loaded,
+    ) -> Result<game::Preparation, game::LiveError<ScreenError>> {
+        let refused = |reason: String| {
+            game::Preparation::Refused(game::PreparationRefusal {
+                location: None,
+                reason,
+            })
+        };
+        let chart = loaded.chart();
+        let schedule = match loaded.engine_schedule() {
+            Ok(schedule) => audio::BgmSchedule::new(schedule),
+            Err(e) => return Ok(refused(Chain(&ChartLoadError::Autoplay(e)).to_string())),
+        };
+        let reuse = self.audio.control.seek_source().bank().reusable(chart);
+        let shared = reuse.files();
+        let covered = reuse.covers(chart);
+        let bank = if !covered && self.selection.is_some() {
+            match self.redraw_detour(loaded, reuse)? {
+                Ok(bank) => bank,
+                Err(preparation) => return Ok(preparation),
+            }
+        } else {
+            if !covered && let Err(e) = self.audio.control.unload() {
+                return Ok(refused(Chain(&ChartLoadError::Audio(e)).to_string()));
+            }
+            let controls = self.controls;
+            match audio::load_bank_reusing(
+                chart,
+                &audio::BankLimits::default(),
+                &reuse,
+                &|_, _| {},
+                &|| !covered && (controls.quitting() || controls.leaving()),
+                &audio::FullWidth,
+            ) {
+                Ok(bank) => Arc::new(bank),
+                Err(audio::BankError::Cancelled) => return Ok(game::Preparation::Cancelled),
+                Err(e) => return Ok(refused(Chain(&ChartLoadError::Sounds(e)).to_string())),
+            }
+        };
+        println!(
+            "retry: the draw's bank shares {shared} files and decoded {}",
+            bank.stats().files
+        );
+        log_file::warnings("sounds", bank.warnings().iter().map(|w| format!("{w:?}")));
+        if let Err(e) = self.audio.control.load(bank, schedule) {
+            return Ok(refused(Chain(&ChartLoadError::Audio(e)).to_string()));
+        }
+        Ok(game::Preparation::Ready)
+    }
+
+    /// The loading detour of a retry whose draw the bank does not cover:
+    /// a loading state of its own shows the sounds' progress while the
+    /// release barrier lets the previous bank go and the files not kept
+    /// are decoded. The bank, or how the attempt ends.
+    fn redraw_detour(
+        &mut self,
+        loaded: &Loaded,
+        reuse: audio::Reuse,
+    ) -> Result<Result<Arc<audio::SoundBank>, game::Preparation>, game::LiveError<ScreenError>>
+    {
+        let refused = |e: ChartLoadError| {
+            Ok(Err(game::Preparation::Refused(game::PreparationRefusal {
+                location: None,
+                reason: Chain(&e).to_string(),
+            })))
+        };
+        let Some(sel) = &mut self.selection else {
+            return refused(ChartLoadError::NoSelection);
+        };
+        let page = loading_text(
+            sel,
+            loaded.path(),
+            self.autoplay,
+            self.files.choices().lane_option,
+        );
+        let gauge = sel
+            .screen
+            .bests_preset()
+            .and_then(|p| crate::play::loading_gauge(p, self.gauge));
+        self.render
+            .begin_loading(&page, gauge, loading_settings(self.adjust.as_ref()));
+        println!("retry: the draw's sounds load");
+        show_stage(
+            &self.render,
+            Some(&page),
+            Stage::Sounds { done: 0, files: 0 },
+        );
+        sel.loading = Some(page.clone());
+        let progress = Arc::new(Progress::new(self.render.loading(), Some(page)));
+        match self.release_banks(None) {
+            Err(e) => return refused(ChartLoadError::Audio(e)),
+            Ok(game::Served::Left(_)) => return Ok(Err(game::Preparation::Cancelled)),
+            Ok(game::Served::Done(settled)) => {
+                if let Some(failure) = settled.failure() {
+                    return Err(game::LiveError::Load(failure));
+                }
+            }
+        }
+        if cancelled(self.controls) {
+            return Ok(Err(game::Preparation::Cancelled));
+        }
+        let speed = loaded.config().speed;
+        match self.decode_bank(
+            (loaded.path(), loaded.chart()),
+            speed,
+            Some(reuse),
+            &progress,
+        ) {
+            Ok(Got::Ready(bank)) => Ok(Ok(bank)),
+            Ok(Got::Cancelled) => Ok(Err(game::Preparation::Cancelled)),
+            Ok(Got::Failed(failure)) => Err(game::LiveError::Load(failure)),
+            Err(e) => refused(e),
+        }
+    }
+
     /// The decision lifetime the choice claimed ended (its step, the
     /// practice page's entry, a leave, a refused load's return):
     /// the label book is told, so the render thread retires its pinned
@@ -4408,7 +4542,7 @@ impl PlayerRig<'_> {
             }
             let bank = match reused {
                 Some(bank) => bank,
-                None => match self.decode_bank((loaded.path(), chart), speed, &progress)? {
+                None => match self.decode_bank((loaded.path(), chart), speed, None, &progress)? {
                     Got::Ready(bank) => bank,
                     Got::Cancelled => {
                         println!("load: cancelled");

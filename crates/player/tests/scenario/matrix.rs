@@ -1372,6 +1372,58 @@ fn matrix_closing_takes_no_adjustment() {
     assert!(toml.contains("sudden = 300"), "{toml}");
 }
 
+/// M-RETRY-RANDOM: the controller's retries of a `#RANDOM` chart draw its
+/// branches anew (design.md "Controller Play Loop", "Seeds per Attempt"):
+/// quit by START and SELECT held into Closing, START alone retries; that
+/// retry played to its end, its result's key 5 retries again. The three
+/// attempts record the seeds 1, 2 and 3 and the draws 2, 1 and 2: the
+/// first retry's bank shares the sounds decoded, the second loads the one
+/// it lacks.
+#[test]
+fn matrix_retry_redraws_a_random_chart() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_retry_redraws_a_random_chart");
+    write_text_chart(&fx, "r", RANDOM_SOUNDS);
+    write_wav_at(&fx.library().join("r").join("other.wav"), 4_000);
+    write_log(&fx.base.join("logs").join("none.tprl"), &[], 1);
+    write_pad_device(&fx);
+    write_player(&fx, &closing_skin(&fx));
+    let stdout = run_ok(
+        &fx,
+        &[
+            "pad = { on = \"chart\", presses = [[\"start\", 500, 1700], [\"select\", 500, 1700], \
+             [\"start\", 2200, 2250]] }",
+            "select = { path = \"library/r/r.bms\" }",
+            "play = { input = \"logs/none.tprl\", until = { by = \"pad\", lands = \"retry\" } }",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "result = \"pad-retry\"",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "result = \"pad-back\"",
+            "quit = {}",
+        ],
+    );
+    eprintln!("M-RETRY-RANDOM\n{stdout}");
+    assert_eq!(
+        lines(&stdout, "retry: the draw's"),
+        [
+            "retry: the draw's bank shares 1 files and decoded 0",
+            "retry: the draw's sounds load",
+            "retry: the draw's bank shares 1 files and decoded 1",
+        ],
+        "{stdout}"
+    );
+    let records = played(&fx);
+    assert_eq!(records.len(), 3, "{stdout}");
+    for (n, r) in records.iter().enumerate() {
+        let seed = n as u64 + 1;
+        assert_eq!(r.chart.random_seed, seed);
+        assert_eq!(
+            r.chart.identity.random_results,
+            random_results(RANDOM_SOUNDS, seed)
+        );
+    }
+}
+
 /// A selection skin with a song list of seven slots, three on each side of
 /// the cursor's, each row's text in a self-made bitmap font whose `a` and
 /// `b` are solid red cells, over dark slot images, as the

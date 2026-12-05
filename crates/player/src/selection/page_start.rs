@@ -110,7 +110,12 @@ impl PlayerRig<'_> {
         if cancelled(self.controls) {
             return Ok(Got::Cancelled);
         }
-        let got = self.decode_bank((&page.path, &page.chart), audio::Speed::NORMAL, progress)?;
+        let got = self.decode_bank(
+            (&page.path, &page.chart),
+            audio::Speed::NORMAL,
+            None,
+            progress,
+        )?;
         if let Got::Ready(bank) = &got {
             let sel = self.selection.as_mut().ok_or(ChartLoadError::NoSelection)?;
             sel.page.keep_bank(&mut sel.shelf, page, Arc::clone(bank));
@@ -224,12 +229,14 @@ impl PlayerRig<'_> {
     /// The sounds of `chart` (the chart at `path`) decoded at `speed` on
     /// the Bank job's thread while this one serves the adjustments, so one
     /// made during a long decode is published before loading ends
-    /// (design.md "Play Adjustments"). The quit key or a close stops the
-    /// decode at the next file or packet, and no bank is made.
+    /// (design.md "Play Adjustments"); those `kept` holds are taken again,
+    /// not decoded. The quit key or a close stops the decode at the next
+    /// file or packet, and no bank is made.
     pub(super) fn decode_bank(
         &mut self,
         (path, chart): (&std::path::Path, &bms_model::Chart),
         speed: audio::Speed,
+        kept: Option<audio::Reuse>,
         progress: &Arc<Progress>,
     ) -> Result<Got<Arc<audio::SoundBank>>, ChartLoadError> {
         let controls = self.controls;
@@ -243,6 +250,7 @@ impl PlayerRig<'_> {
             .is_some_and(|s| std::mem::take(&mut s.quit_decoding));
         let sel = self.selection.as_ref().ok_or(ChartLoadError::NoSelection)?;
         let (coord, spawner, rate) = (sel.coord.clone(), sel.spawner, sel.rate);
+        let reuse = kept.unwrap_or_else(|| audio::Reuse::fresh(rate, speed, super::stamp_sound));
         #[cfg(test)]
         let decodes = sel.decodes.clone();
         let (adjust, input) = (&mut self.adjust, &self.input);
@@ -257,7 +265,7 @@ impl PlayerRig<'_> {
                 decode_on_permits(
                     ctx,
                     &coord,
-                    (chart, rate, speed),
+                    (chart, &reuse),
                     &|done, files| {
                         #[cfg(feature = "dev-tools")]
                         crate::dev::hold_decoding();

@@ -265,7 +265,10 @@ pub fn spawn_page_bank(
             let bank = crate::selection::decode_on_permits(
                 ctx,
                 &pool,
-                (&chart, rate, Speed::NORMAL),
+                (
+                    &chart,
+                    &audio::Reuse::fresh(rate, Speed::NORMAL, crate::selection::stamp_sound),
+                ),
                 &progress,
                 &cancel,
                 #[cfg(test)]

@@ -686,6 +686,8 @@ pub struct Options {
     /// Play a mid-chart start from this time of the chart's 1× time to its
     /// end (`--dev-start <ms>`; design.md "Shortening Launch-Based Checks").
     pub start: Option<TimeUs>,
+    /// A scripted play's seeds from this one on (`--dev-seed <n>`).
+    pub seed: Option<u64>,
 }
 
 impl Options {
@@ -745,6 +747,7 @@ impl Options {
                     log,
                     speed: self.speed_keys.iter().map(|&k| (k, at)).collect(),
                     loading: self.loading_keys.clone(),
+                    seed: self.seed,
                 })
             })),
         }
@@ -788,6 +791,11 @@ impl Options {
             "dev-size" => self.size = Some(size(p, "--dev-size")?),
             "dev-render-timeout" => self.render_timeout = Some(render_timeout(p)?),
             "dev-start" => self.start = Some(start(p)?),
+            "dev-seed" => {
+                self.seed = Some(p.value()?.to_string_lossy().parse().map_err(|_| {
+                    UsageError::Usage("--dev-seed takes a non-negative integer".to_owned())
+                })?);
+            }
             "dev-result" => {
                 let steps = p.value()?;
                 self.result =
@@ -2391,6 +2399,9 @@ pub struct ScriptInput {
     pub speed: Vec<(u32, TimeUs)>,
     /// Keys held while loading, with their press and release times.
     pub loading: Vec<(u32, TimeUs, TimeUs)>,
+    /// The first play's seed and each retry's one more (`--dev-seed`), in
+    /// place of the run's generator.
+    pub seed: Option<u64>,
 }
 
 /// The keys of `list` held while loading, comma-separated as

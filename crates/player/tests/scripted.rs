@@ -2320,3 +2320,69 @@ fn a_refused_specialization_fails_the_direct_path() {
     assert!(!stdout.contains("play started"), "{stdout}");
     assert!(!appdata.join("tapestry").join("records").exists());
 }
+
+/// [`CHART`]'s lanes 1 and the scratch with a `#RANDOM` choosing lane 3's
+/// notes: value 1 sounds `click.wav`, value 2 `other.wav`. Seeds 2 and 3
+/// draw 1 and 2.
+const RANDOM_CHART: &str = "#PLAYER 1\n#TITLE random\n#BPM 120\n#WAV01 click.wav\n#WAV02 other.wav\n\
+                            #00111:01010101\n#00116:01000000\n#RANDOM 2\n#IF 1\n#00113:00010001\n\
+                            #ENDIF\n#IF 2\n#00113:00020002\n#ENDIF\n#ENDRANDOM\n";
+
+/// `tapestry play` of a `#RANDOM` chart retried once with the seeds 2 and
+/// 3 (`--dev-seed`): the retry's draw needs `other.wav`, which the first
+/// play's bank did not decode, so its bank is built in Arrange with that
+/// file alone decoded, and no loading presentation shows (design.md
+/// "Seeds per Attempt"). Both records carry their own seed and draw and
+/// verify on their own.
+#[test]
+fn a_direct_play_builds_an_uncovered_retry_s_bank_in_arrange() {
+    let fx = fixture_of(RANDOM_CHART);
+    write_click_at(&fx.chart_path.with_file_name("other.wav"), 4_000);
+    let draw = |seed| {
+        bms_parser::load_bms(
+            RANDOM_CHART.as_bytes(),
+            Path::new("."),
+            &bms_parser::LoadOptions {
+                seed,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .chart
+        .identity
+        .random_results
+    };
+    assert_eq!((draw(2), draw(3)), (vec![1], vec![2]));
+    let out = scripted_play(&fx.chart_path, &fx.log, &fx.appdata)
+        .args(["--dev-auto-retry", "--dev-seed", "2"])
+        .output()
+        .expect("run tapestry");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    let banks: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.starts_with("retry: the draw's"))
+        .collect();
+    assert_eq!(
+        banks,
+        ["retry: the draw's bank shares 1 files and decoded 1"],
+        "{stdout}"
+    );
+    let mut paths = records(&fx.appdata);
+    paths.sort_by_key(|p| fs::metadata(p).unwrap().modified().unwrap());
+    assert_eq!(paths.len(), 2, "{stdout}");
+    let bytes = fs::read(&fx.chart_path).unwrap();
+    let dir = fx.chart_path.parent().unwrap();
+    for (path, seed) in paths.iter().zip([2, 3]) {
+        let record = replay::decode(&fs::read(path).unwrap(), &DecodeLimits::default()).unwrap();
+        assert_eq!(record.chart.random_seed, seed);
+        assert_eq!(record.chart.identity.random_results, draw(seed));
+        let chart = replay::verify::load_recorded_chart(&record, &bytes, dir).unwrap();
+        assert!(
+            replay::verify::evaluate_record(&record, &chart, None)
+                .unwrap()
+                .as_played
+        );
+    }
+}

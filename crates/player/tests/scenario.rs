@@ -6300,6 +6300,90 @@ fn render_app_zero_with_video_bga() {
     );
 }
 
+/// A `#RANDOM` chart whose value 1 sounds `key.wav` alone and whose value 2
+/// sounds `other.wav` too. A scenario's seeds 1, 2 and 3 draw 2, 1 and 2.
+const RANDOM_SOUNDS: &str = "#PLAYER 1\n#TITLE random\n#BPM 120\n#WAV01 key.wav\n#WAV02 other.wav\n\
+                             #00138:01\n#00111:01010101\n#RANDOM 2\n#IF 1\n#00113:00010001\n#ENDIF\n\
+                             #IF 2\n#00113:00020002\n#ENDIF\n#ENDRANDOM\n";
+
+/// The `#RANDOM` results `text` draws with `seed`.
+fn random_results(text: &str, seed: u64) -> Vec<u32> {
+    bms_parser::load_bms(
+        text.as_bytes(),
+        Path::new("."),
+        &bms_parser::LoadOptions {
+            seed,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .chart
+    .identity
+    .random_results
+}
+
+/// Each retry of a `#RANDOM` chart from its result draws its branches with
+/// a seed of its own (design.md "Seeds per Attempt"): the first retry's
+/// draw needs only a sound the bank decoded, so its bank shares it and
+/// decodes nothing; the second's needs one the first retry's bank does not
+/// hold, so it takes the loading detour, decodes that file alone and plays.
+/// Every record carries its attempt's seed and draw and verifies on its
+/// own through `replay::verify`.
+#[test]
+fn a_random_chart_s_retries_draw_anew_sharing_or_loading_their_sounds() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "random_retries");
+    write_text_chart(&fx, "r", RANDOM_SOUNDS);
+    let dir = fx.library().join("r");
+    write_wav_at(&dir.join("other.wav"), 4_000);
+    write_log(&fx.base.join("logs").join("none.tprl"), &[], 1);
+    let draws: Vec<Vec<u32>> = (1..=3).map(|s| random_results(RANDOM_SOUNDS, s)).collect();
+    assert_eq!(draws, [vec![2], vec![1], vec![2]]);
+    let (out, stdout, stderr) = fx.run_drained(
+        &mut fx.command(&scenario(&[
+            "select = { path = \"library/r/r.bms\" }",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "result = \"retry\"",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "result = \"retry\"",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "result = \"back\"",
+            "quit = {}",
+        ])),
+        RUN_LIMIT,
+    );
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    let banks: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.starts_with("retry: the draw's"))
+        .collect();
+    assert_eq!(
+        banks,
+        [
+            "retry: the draw's bank shares 1 files and decoded 0",
+            "retry: the draw's sounds load",
+            "retry: the draw's bank shares 1 files and decoded 1",
+        ],
+        "{stdout}"
+    );
+    let (played, cancelled) = fx.played_records();
+    assert_eq!((played.len(), cancelled), (3, 0), "{stdout}");
+    let bytes = fs::read(dir.join("r.bms")).unwrap();
+    for (n, path) in played.iter().enumerate() {
+        let record = replay::decode(&fs::read(path).unwrap(), &DecodeLimits::default()).unwrap();
+        let seed = n as u64 + 1;
+        assert_eq!(record.chart.random_seed, seed);
+        assert_eq!(record.chart.identity.random_results, draws[n]);
+        let chart = replay::verify::load_recorded_chart(&record, &bytes, &dir).unwrap();
+        assert_eq!(chart.identity.random_results, draws[n]);
+        assert!(
+            replay::verify::evaluate_record(&record, &chart, None)
+                .unwrap()
+                .as_played
+        );
+    }
+}
+
 #[path = "support/chroma.rs"]
 mod chroma;
 #[path = "scenario/faults.rs"]
