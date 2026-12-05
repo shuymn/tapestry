@@ -10,7 +10,8 @@
 //! the loader version, the
 //! load with the recorded seed and speed, the resolved-chart hash, the
 //! played-chart hash, and the chart transform, which is then applied to
-//! the loaded chart with the record's seed. [`load_recorded_chart`]
+//! the loaded chart with the record's seed and its output validated
+//! ([`Chart::validate`]). [`load_recorded_chart`]
 //! runs every check and [`evaluate_record`] the first three again, so each
 //! entry point refuses in that order on its own. The chart file's SHA-256
 //! is not compared: an edited file that resolves to the same chart, at
@@ -20,14 +21,14 @@
 
 use std::path::Path;
 
-use bms_model::{Chart, TimeUs};
+use bms_model::{Chart, ModelError, TimeUs};
 use bms_parser::{LOADER_VERSION, LoadError, LoadOptions};
 use eval::{
     EvalError, EvalInput, Evaluation, Evaluator, Section, accepts_initial, evaluation_time,
 };
 use rules::{CanonicalError, Implementation, RulePreset};
 
-use chart_transform::{ChartTransform as _, LaneOption};
+use chart_transform::{ChartTransform, LaneOption};
 
 use crate::{EndStatus, PlayRecord, preset_hash};
 
@@ -68,6 +69,10 @@ pub enum VerifyError {
         /// The version of its rules.
         version: u32,
     },
+    /// The recorded transform's output breaks a chart invariant
+    /// ([`Chart::validate`]).
+    #[error("the transformed chart is invalid")]
+    InvalidTransformedChart(#[source] ModelError),
     /// The evaluator refused the record.
     #[error("the record cannot be evaluated")]
     Eval(#[source] EvalError),
@@ -227,8 +232,9 @@ pub fn admit(
 /// read), [`UnsupportedLoader`](VerifyError::UnsupportedLoader),
 /// [`Load`](VerifyError::Load) with the recorded `#RANDOM` seed and speed,
 /// [`ResolvedChartMismatch`](VerifyError::ResolvedChartMismatch),
-/// [`PlayedChartMismatch`](VerifyError::PlayedChartMismatch) and
-/// [`UnknownTransform`](VerifyError::UnknownTransform).
+/// [`PlayedChartMismatch`](VerifyError::PlayedChartMismatch),
+/// [`UnknownTransform`](VerifyError::UnknownTransform) and
+/// [`InvalidTransformedChart`](VerifyError::InvalidTransformedChart).
 pub fn load_recorded_chart(
     record: &PlayRecord,
     bytes: &[u8],
@@ -260,7 +266,19 @@ pub fn load_recorded_chart(
             version: recorded.transform.version,
         });
     };
-    Ok(transform.apply(loaded.chart, recorded.random_seed))
+    transformed(&transform, loaded.chart, recorded.random_seed)
+}
+
+fn transformed(
+    transform: &dyn ChartTransform,
+    chart: Chart,
+    seed: u64,
+) -> Result<Chart, VerifyError> {
+    let chart = transform.apply(chart, seed);
+    chart
+        .validate()
+        .map_err(VerifyError::InvalidTransformedChart)?;
+    Ok(chart)
 }
 
 /// Evaluates the record's input on `chart` (from [`load_recorded_chart`])
