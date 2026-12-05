@@ -64,6 +64,8 @@ pub enum Label {
     ScreenSelection,
     ScreenDecision,
     ScreenResult,
+    /// The launch screen's last step: selection's first entry prepared.
+    PreparingSelection,
     /// The loading lines' heading, of a play and of a practice.
     NowLoading,
     NowLoadingPractice,
@@ -119,6 +121,13 @@ pub enum Message<'a> {
     SaveFailed { why: &'a str },
     /// A non-play kind's skin refused or unconfigured: its built-in screen.
     SkinBuiltIn { screen: Label, why: &'a str },
+    /// The launch screen's step while a kind's skin is imported and
+    /// installed: the `place`th of the `of` kinds configured.
+    StartupSkin {
+        screen: Label,
+        place: usize,
+        of: usize,
+    },
     /// A kind's re-import for a changed `[bga]` refused: the skin
     /// installed before is kept.
     SkinKept { screen: Label, why: &'a str },
@@ -253,6 +262,7 @@ mod ja {
             Label::ScreenSelection => "選曲",
             Label::ScreenDecision => "決定",
             Label::ScreenResult => "リザルト",
+            Label::PreparingSelection => "選曲画面を準備しています",
             Label::NowLoading => "NOW LOADING",
             Label::NowLoadingPractice => "NOW LOADING (練習)",
             Label::ReadingChart => "譜面を読み込んでいます",
@@ -336,6 +346,13 @@ mod ja {
                 write!(
                     out,
                     "{}のスキンは使えません（内蔵画面）: {why}",
+                    label(screen)
+                )
+            }
+            Message::StartupSkin { screen, place, of } => {
+                write!(
+                    out,
+                    "{}のスキンを読み込んでいます（{place}/{of}）",
                     label(screen)
                 )
             }

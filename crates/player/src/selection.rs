@@ -2313,6 +2313,25 @@ pub(crate) fn report_captures(
     controls.close();
 }
 
+/// Whether selection reads its input at this look: once the launch
+/// screen has ended, its first frame presented, selection takes over the
+/// queues withheld while that screen showed, at a reading of the controls'
+/// clock ([`ResultInput::take_over_at`]; design.md "Input", Menu input).
+/// Selection owns them otherwise.
+fn take_launch_input(
+    menus: &mut ResultInput,
+    render: &RenderLink,
+    controls: &crate::controls::Controls,
+) -> bool {
+    if menus.owner() == Owner::None {
+        if render.launch_ended().is_none() {
+            return false;
+        }
+        menus.take_over_at(Owner::Select, || controls.now());
+    }
+    true
+}
+
 /// The routine of every entry into a menu screen, selection's or the
 /// practice page's: `owner` takes the menus' queues and what was queued
 /// is dropped, whatever owned them; the end screen is gone; nothing plays,
@@ -3341,6 +3360,9 @@ impl PlayerRig<'_> {
         // The panel the keys find open, then the one they leave (a search
         // box taking focus closes it).
         sel.panels(self.panels.as_ref(), self.clock.now());
+        let reads = take_launch_input(&mut self.result_input, &self.render, self.controls);
+        #[cfg(not(feature = "dev-tools"))]
+        let _ = reads;
         #[cfg_attr(
             not(feature = "dev-tools"),
             expect(unused_mut, reason = "scripts choose too")
@@ -3357,6 +3379,7 @@ impl PlayerRig<'_> {
         }
         #[cfg(feature = "dev-tools")]
         if chosen.is_none()
+            && reads
             && sel.script(
                 self.controls,
                 self.input.wakes(),
@@ -3602,6 +3625,9 @@ impl PlayerRig<'_> {
     /// again ([`presets_changed`](game::AppRig::presets_changed)), the
     /// same.
     pub(crate) fn startup_ended(&mut self, shelf: Result<&game::Shelf, &game::ShelfError>) {
+        // The launch screen's last step (design.md "Rendering and Skins").
+        self.render
+            .launch_step(crate::ui_text::Label::PreparingSelection.text());
         let (name, error) = shelf_shown(shelf);
         if let Some(sel) = &mut self.selection {
             sel.presets(name, error.map(|(shown, _)| shown), shelf.is_ok());
@@ -5159,14 +5185,25 @@ impl AppRig for PlayerRig<'_> {
             driver.invalidate();
         }
         self.show_cursor(true);
+        // Selection reads no input while the launch screen still shows:
+        // the queues refuse everything until it takes them over at a look
+        // once that has ended ([`take_launch_input`]).
+        let launching = self.render.launch_ended().is_none();
         recover(
             &mut self.result_input,
-            Owner::Select,
+            if launching {
+                Owner::None
+            } else {
+                Owner::Select
+            },
             &self.input,
             &mut self.in_play,
             &mut self.end_page,
             self.selection.as_mut().map(|s| &mut s.shelf),
         );
+        if launching {
+            self.result_input.withhold();
+        }
         self.render.clear_end();
         self.render.clear_loading();
         // The play options as the play before left them.
@@ -9671,6 +9708,91 @@ pub(crate) mod tests {
             f(rig)
         });
         out
+    }
+
+    /// A startup past the launch screen's shortest time: selection's first
+    /// update has come and the launch screen fades out to it, and an Enter
+    /// pressed during that fade confirms nothing, neither then nor once
+    /// selection's first frame has drawn, where it is refused as observed
+    /// before the takeover. Selection's first frames end `Retry`, not
+    /// presented: the launch screen has not ended and an Enter meanwhile,
+    /// after a look, confirms nothing either. Once one is presented an
+    /// Enter chooses (design.md "Input", Menu input; "Rendering and
+    /// Skins", the launch screen) (dev-tools).
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn a_press_during_the_launch_screen_s_fade_confirms_nothing() {
+        use game::AppRig as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut sel, roots) = tree(dir.path(), &[&["a.bms"]]);
+        // The cursor on the chart: an Enter would choose it.
+        sel.screen.show_all();
+        assert!(sel.screen.select_path(&roots[0].join("a.bms")));
+        let screens = crate::render_side::tests::Installers::default();
+        use bms_model::TimeSource as _;
+        use std::sync::atomic::Ordering;
+        screens.splash.store(true, Ordering::Release);
+        screens.launch.store(true, Ordering::Release);
+        let clock = input::QpcClock::start();
+        let render = screens.spawn_bare_on(clock);
+        // Five seconds of startup: past the launch screen's 1.5 s.
+        render.set_launch_elapsed(Some(Duration::from_secs(5)));
+        let settings = game::Settings {
+            device: game::DeviceSettings::default(),
+            player: game::PlayerSettings::default(),
+        };
+        let enter = |rig: &mut crate::play::PlayerRig<'_>| {
+            let at = rig.clock.now();
+            rig.selection.as_ref().unwrap().menu.push_stamped(
+                MenuInput::Key(MenuKey::Enter),
+                Some(crate::select::Observed {
+                    stamp: input::Ingress::INITIAL,
+                    at,
+                }),
+            );
+        };
+        let drawn = || {
+            screens
+                .selections
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|s| s.lifetime == 1)
+                .count()
+        };
+        let (out, _) = crate::tests::on_rig_hooked(settings, render, clock, |rig, _, _| {
+            rig.adjust = None;
+            // The window's queue shared with the menus' input, as a run's.
+            rig.result_input = ResultInput::new(Arc::clone(&sel.menu), None);
+            rig.selection = Some(sel);
+            rig.entered_selection();
+            // The render thread took the first update: the fade begins.
+            assert!(rig.render.fence(Duration::from_secs(60)));
+            assert_eq!(rig.render.launch_ended(), None);
+            enter(rig);
+            assert!(rig.choose().is_none(), "chose under the launch screen");
+            assert_eq!(drawn(), 0);
+            // The fade's end: selection's first frames draw, not presented.
+            screens.unpresented_selection.store(true, Ordering::Release);
+            rig.render
+                .set_launch_elapsed(Some(Duration::from_millis(5_300)));
+            assert!(crate::render_side::tests::wait_until(|| drawn() >= 3));
+            assert_eq!(rig.render.launch_ended(), None, "ended unpresented");
+            assert!(rig.choose().is_none(), "the press under it chose");
+            enter(rig);
+            assert!(rig.choose().is_none(), "chose before selection showed");
+            // A frame presented: the launch screen ends there.
+            screens
+                .unpresented_selection
+                .store(false, Ordering::Release);
+            assert!(crate::render_side::tests::wait_until(|| {
+                rig.render.launch_ended().is_some()
+            }));
+            assert!(rig.choose().is_none(), "a press before it chose");
+            enter(rig);
+            rig.choose().is_some()
+        });
+        assert!(out, "a press after selection showed chose nothing");
     }
 
     /// Closes the window when dropped, so a run waiting on it ends even

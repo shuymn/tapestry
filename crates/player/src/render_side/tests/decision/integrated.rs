@@ -579,8 +579,12 @@ impl Screen for Noted {
         self.note(p == render::FrameOutcome::Shown, Frame::End);
         Ok(p)
     }
-    fn splash(&mut self, elapsed: Duration) -> Option<Result<render::FrameOutcome, RenderError>> {
-        self.menu.splash(elapsed)
+    fn splash(
+        &mut self,
+        alpha: u8,
+        step: &str,
+    ) -> Option<Result<render::FrameOutcome, RenderError>> {
+        self.menu.splash(alpha, step)
     }
     fn loading_text(
         &mut self,

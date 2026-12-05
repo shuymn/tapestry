@@ -445,7 +445,11 @@ impl Screen for Timed {
             skinned: false,
         })
     }
-    fn splash(&mut self, _elapsed: Duration) -> Option<Result<render::FrameOutcome, RenderError>> {
+    fn splash(
+        &mut self,
+        _alpha: u8,
+        _step: &str,
+    ) -> Option<Result<render::FrameOutcome, RenderError>> {
         if self.0.lose.swap(false, Ordering::SeqCst) {
             return Some(Err(RenderError::DeviceLost));
         }
@@ -625,7 +629,7 @@ impl Rig {
     /// Past the launch screen.
     fn new() -> Self {
         let r = Self::launching();
-        r.link.set_launch_elapsed(Some(Duration::from_secs(3_600)));
+        r.link.skip_launch();
         r
     }
 
@@ -1771,7 +1775,7 @@ fn play_passes_destroy_nothing() {
         Box::new(NoFrames),
     )
     .unwrap();
-    link.set_launch_elapsed(Some(Duration::from_secs(3_600)));
+    link.skip_launch();
     let r = Rig { link, fake };
     let ready = r.link.prepare_attempt(attempt(&chart, None), || false);
     assert_eq!(ready.unwrap(), Preparation::Ready);

@@ -180,6 +180,44 @@ impl ResultInput {
         self.takeover.store(i64::MIN, Ordering::Release);
     }
 
+    /// No screen reads the queues while the launch screen shows (design.md
+    /// "Input", Menu input): what was queued is dropped now, and until a
+    /// screen takes them over ([`take_over_at`](Self::take_over_at))
+    /// everything is refused as it comes and counted nowhere, so nothing
+    /// observed meanwhile takes the room of what comes after.
+    pub fn withhold(&mut self) {
+        self.release();
+        self.refuse_until(bms_model::TimeUs(i64::MAX));
+    }
+
+    /// `owner` takes the queues over at the clock's reading `now` gives,
+    /// after the launch screen ([`withhold`](Self::withhold); design.md
+    /// "Input", Menu input), as a full play's result takes them at its fade
+    /// phase's end ([`fade_saving`](Self::fade_saving),
+    /// [`fade_saved`](Self::fade_saved)): the controller's refusal is lifted
+    /// before the reading, so an event observed after it is never refused;
+    /// the window's is moved to the reading under its queue's lock
+    /// ([`MenuQueue::cut`]), so no input joins or is admitted across it;
+    /// then what was observed by it is refused, what was queued of it
+    /// dropped, and the drops counted until now, all of it, are no
+    /// screen's. What was observed after it is the owner's. The reading.
+    pub fn take_over_at(
+        &mut self,
+        owner: Owner,
+        now: impl FnOnce() -> bms_model::TimeUs,
+    ) -> bms_model::TimeUs {
+        self.pad.refuse_until(bms_model::TimeUs(i64::MIN));
+        std::sync::atomic::fence(Ordering::SeqCst);
+        let at = self.menu.cut(now);
+        self.pad.refuse_until(at);
+        self.pad.drop_until(at);
+        self.menu.settle_dropped();
+        self.pad.settle();
+        self.owner = owner;
+        self.takeover.store(i64::MIN, Ordering::Release);
+        at
+    }
+
     /// A result shows: on entry, what was queued during the play is
     /// dropped; drawn again, it keeps what came since. Whether this was the
     /// entry.
@@ -508,6 +546,7 @@ mod tests {
         });
         assert!(
             menu.push_stamped(MenuInput::Key(MenuKey::Down), fresh)
+                .queued()
                 .is_some()
         );
         assert_eq!(input.pad.unreported(), 0, "no drop is the result's");
@@ -545,7 +584,11 @@ mod tests {
                 stamp: input::Ingress::INITIAL,
                 at: TimeUs(at),
             });
-            assert!(menu.push_stamped(MenuInput::Key(key), fresh).is_some());
+            assert!(
+                menu.push_stamped(MenuInput::Key(key), fresh)
+                    .queued()
+                    .is_some()
+            );
         }
         assert!(input.enter_from(TimeUs(3_000)));
         assert_eq!(input.pad.unreported(), 0, "no drop is the result's");
@@ -589,6 +632,7 @@ mod tests {
         });
         assert!(
             menu.push_stamped(MenuInput::Key(MenuKey::Down), fresh)
+                .queued()
                 .is_some()
         );
         input.fade_saved(TimeUs(3_000), TimeUs(3_000));
@@ -599,6 +643,59 @@ mod tests {
         assert_eq!(input.take(), Some(MenuCommand::Retry));
         assert_eq!(input.take(), Some(MenuCommand::NextPreset));
         assert_eq!(input.take(), None);
+    }
+
+    /// design.md "Input", Menu input: while the launch screen shows, the
+    /// queues refuse everything uncounted, so a scratch burst and keys then
+    /// take no room; selection's takeover reads the clock with the
+    /// controller's refusal lifted, so a late press of the launch screen's
+    /// sent as it reads is dropped, and the fresh press and key observed
+    /// after it are served, with none of the launch screen's input or drops
+    /// selection's.
+    #[test]
+    fn selection_takes_fresh_input_after_the_launch_screen_filled_the_queues() {
+        let (mut set, receiver) = controller();
+        let menu = Arc::new(MenuQueue::default());
+        let mut input = ResultInput::new(Arc::clone(&menu), Some(receiver));
+        input.withhold();
+        overfill(&mut set, &menu, 1_000);
+        assert_eq!(menu.queued_keys(), 0);
+        assert_eq!(menu.dropped(), 0);
+        assert_eq!(input.pad.unreported(), 0);
+        let at = input.take_over_at(super::Owner::Select, || {
+            // Sent while the clock is read: the launch screen's.
+            press(&mut set, 1, 2_900);
+            TimeUs(3_000)
+        });
+        assert_eq!(at, TimeUs(3_000));
+        assert_eq!(input.owner(), super::Owner::Select);
+        // A press observed by the takeover and sent after it: refused.
+        press(&mut set, 1, 2_950);
+        press(&mut set, 5, 3_100);
+        let observed = |at| {
+            Some(Observed {
+                stamp: input::Ingress::INITIAL,
+                at: TimeUs(at),
+            })
+        };
+        assert_eq!(
+            menu.push_stamped(MenuInput::Key(MenuKey::Up), observed(2_990)),
+            crate::select::Pushed::Refused
+        );
+        assert!(
+            menu.push_stamped(MenuInput::Key(MenuKey::Down), observed(3_200))
+                .queued()
+                .is_some()
+        );
+        assert_eq!(input.pad.unreported(), 0, "no drop is selection's");
+        assert_eq!(menu.take_dropped(), 0, "no key drop is selection's");
+        assert_eq!(
+            input.pad.pop_stamped().map(|(e, ..)| e),
+            Some(input::MenuEvent::Key(5))
+        );
+        assert_eq!(input.pad.pop(), None);
+        assert_eq!(menu.pop(), Some(MenuInput::Key(MenuKey::Down)));
+        assert_eq!(menu.pop(), None);
     }
 
     /// A skip the fade phase takes moves the takeover to its receipt (the

@@ -19,9 +19,11 @@
 //! sends what to draw ([`Screen::splash`]), and tells the window when a
 //! frame was presented: the window stays hidden until then, so the empty
 //! window is never seen. With the menu font (the select screen's launch)
-//! it is the game's name and version, fading in from black and out again
-//! over [`SPLASH`], and the first page follows it; a screen for plays
-//! only draws black, so `tapestry play` starts at once.
+//! it is the game's name and version and the step startup is in, fading
+//! in from black, holding until what follows it has arrived and fading
+//! out again, at least [`SPLASH`] in all ([`Launch`]), and the first page
+//! follows it; a screen for plays only draws black, so `tapestry play`
+//! starts at once.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -134,47 +136,104 @@ pub trait WindowSink: Send {
 
 /// The launch screen's fade in from black, and its fade out.
 const SPLASH_FADE: Duration = Duration::from_millis(300);
-/// How long the launch screen shows, fades included: the select screen's
-/// first page comes after it, or once startup is done if that is later.
+/// The shortest time the launch screen shows, fades included: its fade
+/// out begins no earlier than [`SPLASH_FADE`] before it.
 pub const SPLASH: Duration = Duration::from_millis(1_500);
 
-/// The launch screen's opacity `elapsed` after it began: up from 0 over
-/// [`SPLASH_FADE`], 255 while it holds, down to 0 over the last
-/// [`SPLASH_FADE`] of [`SPLASH`], and 0 after.
-pub fn splash_alpha(elapsed: Duration) -> u8 {
-    let fade = SPLASH_FADE.as_micros();
-    let at = elapsed.as_micros();
-    let left = SPLASH.as_micros().saturating_sub(at);
-    let ramp = at.min(left).min(fade);
-    // At most 255 × fade / fade.
-    u8::try_from(ramp * 255 / fade).unwrap_or(u8::MAX)
+/// The launch screen's course (design.md "Rendering and Skins", the
+/// launch screen): it fades in, holds until what follows it has arrived,
+/// then fades out, and what follows draws from the fade's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    /// When its fade out begins, after it began; none until what follows
+    /// arrived.
+    fade: Option<Duration>,
 }
 
-/// The launch screen's text, laid out once, and the opacity last
-/// prepared.
+impl Launch {
+    /// The launch screen of a screen that does not hold it
+    /// ([`crate::render_side::Screen::launch_holds`]): its fade out
+    /// begins at [`SPLASH`] less [`SPLASH_FADE`] whatever follows, and it
+    /// is over at [`SPLASH`], however late what follows comes.
+    pub fn fixed() -> Self {
+        Self {
+            fade: Some(SPLASH.saturating_sub(SPLASH_FADE)),
+        }
+    }
+
+    /// What follows arrived `elapsed` after the launch screen began: its
+    /// fade out begins then, or at [`SPLASH`] less [`SPLASH_FADE`] if that
+    /// is later. A later arrival changes nothing.
+    pub fn followed(&mut self, elapsed: Duration) {
+        if self.fade.is_none() {
+            self.fade = Some(elapsed.max(SPLASH.saturating_sub(SPLASH_FADE)));
+        }
+    }
+
+    /// Whether the launch screen is over `elapsed` after it began: its
+    /// fade out has ended. An end past the clock's range is over at the
+    /// range's end.
+    pub fn over(self, elapsed: Duration) -> bool {
+        self.fade
+            .is_some_and(|fade| elapsed >= fade.saturating_add(SPLASH_FADE))
+    }
+
+    /// Its opacity `elapsed` after it began: up from 0 over
+    /// [`SPLASH_FADE`], 255 while it holds, down to 0 over [`SPLASH_FADE`]
+    /// from its fade out's start, and 0 after.
+    pub fn alpha(self, elapsed: Duration) -> u8 {
+        let fade = SPLASH_FADE.as_micros();
+        let at = elapsed.as_micros();
+        let left = self.fade.map_or(fade, |start| {
+            start
+                .saturating_add(SPLASH_FADE)
+                .as_micros()
+                .saturating_sub(at)
+        });
+        let ramp = at.min(left).min(fade);
+        // At most 255 × fade / fade.
+        u8::try_from(ramp * 255 / fade).unwrap_or(u8::MAX)
+    }
+}
+
+/// `text` laid out in `fonts` centred on the 1920-pixel layout at `top`.
+fn centered(fonts: &mut Fonts, text: &str, top: f32, size: f32, color: [u8; 4]) -> TextBlock {
+    let style = |left| TextStyle {
+        left,
+        top,
+        size,
+        color,
+    };
+    let width = TextBlock::new(fonts, text, style(0.0)).width();
+    TextBlock::new(fonts, text, style((1920.0 - width) / 2.0))
+}
+
+/// The launch screen's step line: its top and size in layout pixels, and
+/// its colour, the version's.
+const STEP_TOP: f32 = 760.0;
+const STEP_SIZE: f32 = 30.0;
+const STEP_COLOR: [u8; 4] = [150, 150, 150, 0];
+
+/// The launch screen's text, the name and version laid out once and the
+/// step line each time it changes, and the opacity last prepared.
 struct Splash {
     name: TextBlock,
     version: TextBlock,
+    /// The step line as last laid out, and its block (none while empty).
+    step_text: String,
+    step: Option<TextBlock>,
     alpha: Option<u8>,
 }
 
 impl Splash {
-    /// The game's name and version, centered.
+    /// The game's name and version, centered, with no step line.
     fn new(fonts: &mut Fonts) -> Self {
-        let centered = |fonts: &mut Fonts, text: &str, top: f32, size: f32, color: [u8; 4]| {
-            let style = |left| TextStyle {
-                left,
-                top,
-                size,
-                color,
-            };
-            let width = TextBlock::new(fonts, text, style(0.0)).width();
-            TextBlock::new(fonts, text, style((1920.0 - width) / 2.0))
-        };
         let version = format!("version {}", env!("CARGO_PKG_VERSION"));
         Self {
             name: centered(fonts, "tapestry", 420.0, 120.0, [255, 255, 255, 0]),
-            version: centered(fonts, &version, 590.0, 30.0, [150, 150, 150, 0]),
+            version: centered(fonts, &version, 590.0, 30.0, STEP_COLOR),
+            step_text: String::new(),
+            step: None,
             alpha: None,
         }
     }
@@ -374,6 +433,9 @@ pub struct MenuScreen {
     sent: Option<Option<[f32; 4]>>,
     /// The launch screen, once drawn.
     splash: Option<Splash>,
+    /// Built for the song selection launch, whose launch screen holds
+    /// until what follows it arrives ([`Screen::launch_holds`]).
+    launch: bool,
     /// The target changed size since the text was last prepared: the
     /// page shown is prepared again before its next frame.
     stale: bool,
@@ -744,15 +806,18 @@ impl MenuScreen {
         saved: &mut Option<PageFont>,
         read: impl FnOnce() -> Result<Fonts, render::text::TextError>,
     ) -> Result<Self, render::text::TextError> {
-        match saved.take() {
-            Some(PageFont::Read(fonts)) => Ok(Self::new(renderer, Some(*fonts))),
+        let mut screen = match saved.take() {
+            Some(PageFont::Read(fonts)) => Self::new(renderer, Some(*fonts)),
             Some(PageFont::Reading(job)) => {
                 let mut screen = Self::new(renderer, None);
                 screen.font_ahead = Some(job);
-                Ok(screen)
+                screen
             }
-            None => Ok(Self::new(renderer, Some(read()?))),
-        }
+            None => Self::new(renderer, Some(read()?)),
+        };
+        // The song selection launch's screen.
+        screen.launch = true;
+        Ok(screen)
     }
 
     /// `renderer`, drawing menus in `fonts`; a screen for plays only has
@@ -774,6 +839,7 @@ impl MenuScreen {
             presented: None,
             sent: None,
             splash: None,
+            launch: false,
             stale: false,
             chosen: ChosenTextState {
                 current: None,
@@ -2093,6 +2159,10 @@ impl Screen for MenuScreen {
         self.font_now()
     }
 
+    fn launch_holds(&self) -> bool {
+        self.launch && self.sink.is_some()
+    }
+
     fn read_font_ahead(&mut self) {
         if self.fonts.is_some() || self.font_ahead.is_some() || self.font_failed {
             return;
@@ -2550,11 +2620,11 @@ impl Screen for MenuScreen {
         Ok(timing.outcome)
     }
 
-    fn splash(&mut self, elapsed: Duration) -> Option<Result<FrameOutcome, RenderError>> {
+    fn splash(&mut self, alpha: u8, step: &str) -> Option<Result<FrameOutcome, RenderError>> {
         self.sink.as_ref()?;
         self.movies.drawn(Drawn::Other, &mut self.renderer);
         Some(if self.fonts.is_some() {
-            self.fade_splash(splash_alpha(elapsed))
+            self.fade_splash(alpha, step)
                 .and_then(|()| self.splash_frame())
         } else {
             // A screen for plays only: black, so the window shows.
@@ -2932,20 +3002,38 @@ impl Screen for MenuScreen {
 impl MenuScreen {
     /// Prepares the launch screen at opacity `alpha`, laid out the first
     /// time only and prepared again only when `alpha` changed.
-    fn fade_splash(&mut self, alpha: u8) -> Result<(), RenderError> {
+    fn fade_splash(&mut self, alpha: u8, step: &str) -> Result<(), RenderError> {
         let Some(fonts) = self.fonts.as_mut() else {
             return Ok(());
         };
         let splash = self.splash.get_or_insert_with(|| Splash::new(fonts));
-        if splash.alpha == Some(alpha) {
+        let restep = splash.step_text != step;
+        if splash.alpha == Some(alpha) && !restep {
             return Ok(());
+        }
+        // A new step is laid out once, as it comes.
+        if restep {
+            splash.step_text.clear();
+            splash.step_text.push_str(step);
+            splash.step =
+                (!step.is_empty()).then(|| centered(fonts, step, STEP_TOP, STEP_SIZE, STEP_COLOR));
         }
         splash.name.set_alpha(alpha);
         splash.version.set_alpha(alpha);
+        if let Some(line) = &mut splash.step {
+            line.set_alpha(alpha);
+        }
         let text = self
             .text
             .get_or_insert_with(|| MenuText::new(&self.renderer));
-        text.prepare(&self.renderer, fonts, &[&splash.name, &splash.version])?;
+        match &splash.step {
+            Some(line) => text.prepare(
+                &self.renderer,
+                fonts,
+                &[&splash.name, &splash.version, line],
+            )?,
+            None => text.prepare(&self.renderer, fonts, &[&splash.name, &splash.version])?,
+        }
         splash.alpha = Some(alpha);
         self.stale = false;
         // The page prepared before, if any, is gone from the text.
@@ -3384,20 +3472,88 @@ mod tests {
         .unwrap()
     }
 
-    /// The launch screen fades in from black over 0.3 s, holds, and fades
-    /// out over its last 0.3 s, black after.
+    /// The launch screen fades in from black over 0.3 s and holds until
+    /// what follows it arrives, never fading to black on its own; then it
+    /// fades out over 0.3 s, begun no earlier than 1.2 s, and is over at
+    /// the fade's end. A later arrival changes nothing.
     #[test]
-    fn the_splash_fades_in_and_out() {
+    fn the_launch_screen_holds_until_followed_then_fades() {
         use std::time::Duration;
-        let at = |ms| super::splash_alpha(Duration::from_millis(ms));
-        assert_eq!(at(0), 0);
-        assert_eq!(at(150), 127);
-        assert_eq!(at(300), 255);
-        assert_eq!(at(750), 255);
-        assert_eq!(at(1_200), 255);
-        assert_eq!(at(1_350), 127);
-        assert_eq!(at(1_500), 0);
-        assert_eq!(at(5_000), 0);
+        let ms = Duration::from_millis;
+        let waiting = super::Launch::default();
+        let at = |l: super::Launch, t| l.alpha(ms(t));
+        assert_eq!(at(waiting, 0), 0);
+        assert_eq!(at(waiting, 150), 127);
+        assert_eq!(at(waiting, 300), 255);
+        assert_eq!(at(waiting, 1_500), 255);
+        assert_eq!(at(waiting, 60_000), 255);
+        assert!(!waiting.over(ms(60_000)));
+
+        // Followed early: the fade out keeps the shortest time, 1.5 s.
+        let mut early = super::Launch::default();
+        early.followed(ms(400));
+        assert_eq!(at(early, 750), 255);
+        assert_eq!(at(early, 1_200), 255);
+        assert_eq!(at(early, 1_350), 127);
+        assert_eq!(at(early, 1_500), 0);
+        assert!(!early.over(ms(1_499)));
+        assert!(early.over(ms(1_500)));
+
+        // Followed late: it held until then, and fades out from there.
+        let mut late = super::Launch::default();
+        late.followed(ms(5_000));
+        late.followed(ms(9_000));
+        assert_eq!(at(late, 5_000), 255);
+        assert_eq!(at(late, 5_150), 127);
+        assert_eq!(at(late, 5_300), 0);
+        assert!(!late.over(ms(5_299)));
+        assert!(late.over(ms(5_300)));
+
+        // The clock's end: over at once.
+        let mut end = super::Launch::default();
+        end.followed(Duration::MAX);
+        assert!(end.over(Duration::MAX));
+    }
+
+    /// The launch screen draws the step startup is in under the game's
+    /// name, laid out again when the step changes; a screen for plays only
+    /// draws black whatever the step (`tapestry play` has no launch
+    /// screen's text).
+    #[test]
+    fn the_launch_screen_draws_its_step_line() {
+        // Lit pixels in rows `rows` of the 1920-pixel-wide target.
+        let lit = |screen: &MenuScreen, rows: std::ops::Range<usize>| {
+            screen
+                .renderer
+                .read_back()
+                .chunks(4 * 1920)
+                .skip(rows.start)
+                .take(rows.end - rows.start)
+                .flat_map(|row| row.chunks(4))
+                .filter(|p| p[0] > 100)
+                .count()
+        };
+        let step = super::STEP_TOP as usize..super::STEP_TOP as usize + 60;
+        let fonts = Some(Fonts::runtime().unwrap());
+        let mut screen = MenuScreen::new(warp(), fonts).with_sink(Box::new(Sent::default()));
+        assert!(screen.splash(255, "").is_some());
+        assert_eq!(lit(&screen, step.clone()), 0);
+        assert!(screen.splash(255, "選曲画面を準備しています").is_some());
+        let first = lit(&screen, step.clone());
+        assert!(first > 100, "{first}");
+        assert!(
+            screen
+                .splash(255, "選曲画面を準備しています。。。。")
+                .is_some()
+        );
+        assert!(lit(&screen, step.clone()) > first);
+        // The name stays where it was.
+        assert!(lit(&screen, 420..560) > 100);
+
+        let mut screen = MenuScreen::new(warp(), None).with_sink(Box::new(Sent::default()));
+        assert!(screen.splash(255, "選曲画面を準備しています").is_some());
+        assert_eq!(lit(&screen, 0..1080), 0);
+        assert!(screen.fonts.is_none());
     }
 
     /// A screen with a window to tell draws the launch screen, the game's
@@ -3407,7 +3563,6 @@ mod tests {
     /// the splash's first frame does, black as it is.
     #[test]
     fn the_splash_tells_the_window_of_its_frame() {
-        use std::time::Duration;
         let lit = |screen: &MenuScreen| {
             screen
                 .renderer
@@ -3421,13 +3576,13 @@ mod tests {
         let mut screen = MenuScreen::new(warp(), fonts).with_sink(Box::new(sent.clone()));
         assert!(!sent.1.load(Ordering::Acquire));
         assert!(matches!(
-            screen.splash(Duration::ZERO),
+            screen.splash(0, ""),
             Some(Ok(render::FrameOutcome::Shown))
         ));
         assert_eq!(lit(&screen), 0);
         assert!(!sent.1.load(Ordering::Acquire));
         assert!(matches!(
-            screen.splash(Duration::from_millis(750)),
+            screen.splash(255, ""),
             Some(Ok(render::FrameOutcome::Shown))
         ));
         assert!(lit(&screen) > 100);
@@ -3438,13 +3593,13 @@ mod tests {
         let sent = Sent::default();
         let mut screen = MenuScreen::new(warp(), None).with_sink(Box::new(sent.clone()));
         assert!(matches!(
-            screen.splash(Duration::from_millis(750)),
+            screen.splash(255, ""),
             Some(Ok(render::FrameOutcome::Shown))
         ));
         assert_eq!(lit(&screen), 0);
         assert!(!sent.1.load(Ordering::Acquire));
         let mut screen = MenuScreen::new(warp(), None);
-        assert!(screen.splash(Duration::ZERO).is_none());
+        assert!(screen.splash(0, "").is_none());
 
         let told = crate::test_window::on_own_desktop(|| {
             let popup = crate::test_window::Popup::new(320, 180);
@@ -3453,7 +3608,7 @@ mod tests {
             let mut screen = MenuScreen::new(r, None).with_sink(Box::new(sent.clone()));
             // A swap chain may skip its first frames; a few are enough.
             for _ in 0..10 {
-                assert!(screen.splash(Duration::ZERO).is_some());
+                assert!(screen.splash(0, "").is_some());
                 if sent.1.load(Ordering::Acquire) {
                     break;
                 }
@@ -3491,10 +3646,9 @@ mod tests {
     /// launch screen and its text frames: only its first page does.
     #[test]
     fn a_screen_for_plays_only_opens_no_font_without_a_page() {
-        use std::time::Duration;
         let mut screen = MenuScreen::new(warp(), None).with_sink(Box::new(Sent::default()));
         assert!(matches!(
-            screen.splash(Duration::from_millis(750)),
+            screen.splash(255, ""),
             Some(Ok(render::FrameOutcome::Shown))
         ));
         screen.text(&["play"]).unwrap();
@@ -3508,23 +3662,27 @@ mod tests {
     /// in the atlas, a step allocates only inside wgpu's write of the
     /// glyphs' vertices (its staging, as every frame's sprite upload has),
     /// a few, where laying the text out would allocate per glyph; a frame
-    /// at the same opacity prepares nothing.
+    /// at the same opacity and step, the launch screen holding while
+    /// startup imports, prepares nothing, with or without a step line.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_splash_fade_lays_nothing_out_again_alloc() {
+        const STEP: &str = "プレイのスキンを読み込んでいます（1/4）";
         let _warp = crate::warp_turn::take();
         let mut screen = MenuScreen::new(warp(), Some(Fonts::runtime().unwrap()));
-        screen.fade_splash(255).unwrap();
-        screen.fade_splash(254).unwrap();
-        let before = crate::alloc_count::this_thread();
-        for _ in 0..100 {
-            screen.fade_splash(254).unwrap();
+        for step in ["", STEP] {
+            screen.fade_splash(255, step).unwrap();
+            screen.fade_splash(254, step).unwrap();
+            let before = crate::alloc_count::this_thread();
+            for _ in 0..100 {
+                screen.fade_splash(254, step).unwrap();
+            }
+            assert_eq!(crate::alloc_count::this_thread() - before, 0, "{step}");
         }
-        assert_eq!(crate::alloc_count::this_thread() - before, 0);
         let mut steps = Vec::with_capacity(254);
         for alpha in (0..=253).rev() {
             let before = crate::alloc_count::this_thread();
-            screen.fade_splash(alpha).unwrap();
+            screen.fade_splash(alpha, STEP).unwrap();
             steps.push(crate::alloc_count::this_thread() - before);
         }
         assert!(steps.iter().all(|&n| n <= 8), "{steps:?}");

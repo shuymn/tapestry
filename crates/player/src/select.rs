@@ -318,7 +318,7 @@ pub struct MenuQueue {
     /// The keys dropped as last reported or settled
     /// ([`take_dropped`](Self::take_dropped)).
     reported: AtomicU64,
-    /// Keys observed at or before it are refused and not counted
+    /// Inputs observed at or before it are refused and not counted
     /// ([`refuse_until`](Self::refuse_until)); `i64::MIN`: none.
     refused_until: AtomicI64,
     /// The tuning whose ingress word validates stamped inputs; none: every
@@ -369,6 +369,30 @@ impl Queued {
     }
 }
 
+/// What became of an input handed to the queue
+/// ([`MenuQueue::push_stamped`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pushed {
+    /// Queued, or joined to the one before it: the presses admitted so
+    /// far.
+    Queued(u64),
+    /// Refused for room: past its bound.
+    Full,
+    /// Refused, and counted nowhere: observed by the refusal bound, while
+    /// no screen owns the input or before a screen's takeover.
+    Refused,
+}
+
+impl Pushed {
+    /// The presses admitted so far, when it was queued.
+    pub const fn queued(self) -> Option<u64> {
+        match self {
+            Self::Queued(n) => Some(n),
+            Self::Full | Self::Refused => None,
+        }
+    }
+}
+
 /// How the window observed an input: the ingress word then, and when, on
 /// the clock (design.md "Play Lifecycle", the decision screen).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,12 +421,22 @@ impl MenuQueue {
 
     /// Queues `input` as it was `observed` (none: the game thread's own).
     /// Text, a composition and a wheel notch join only one observed under
-    /// the same word. The presses admitted so far, this one included, or
-    /// none when the input was refused: a key past [`QUEUED_KEYS`], or a
-    /// press or a notch past [`QUEUED_POINTER`] (counted by the caller).
-    pub fn push_stamped(&self, input: MenuInput, observed: Option<Observed>) -> Option<u64> {
+    /// the same word. What became of it: queued, with the presses admitted
+    /// so far, this one included; refused for room, a key past
+    /// [`QUEUED_KEYS`] (counted here) or a press or a notch past
+    /// [`QUEUED_POINTER`] (counted by the caller); or refused uncounted,
+    /// whatever it is, when it was observed by the refusal bound
+    /// ([`refuse_until`](Self::refuse_until)), before it could join one
+    /// before it.
+    pub fn push_stamped(&self, input: MenuInput, observed: Option<Observed>) -> Pushed {
         let stamp = observed.map(|o| o.stamp);
         let mut q = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        if observed.is_some_and(|o| {
+            let bound = self.refused_until.load(Ordering::SeqCst);
+            bound != i64::MIN && o.at.0 <= bound
+        }) {
+            return Pushed::Refused;
+        }
         let last = q
             .entries
             .back_mut()
@@ -418,14 +452,6 @@ impl MenuQueue {
                     word: last_word,
                 }),
             ) if word == *last_word => *last = last.saturating_add(notches),
-            (MenuInput::Key(_) | MenuInput::Pad { .. }, _)
-                if observed.is_some_and(|o| {
-                    let bound = self.refused_until.load(Ordering::SeqCst);
-                    bound != i64::MIN && o.at.0 <= bound
-                }) =>
-            {
-                return None;
-            }
             (key @ (MenuInput::Key(_) | MenuInput::Pad { .. }), _) => {
                 let keys = q
                     .entries
@@ -434,13 +460,13 @@ impl MenuQueue {
                     .count();
                 if keys >= QUEUED_KEYS {
                     self.dropped.fetch_add(1, Ordering::Relaxed);
-                    return None;
+                    return Pushed::Full;
                 }
                 q.entries.push_back((key, observed));
             }
             (pointer @ (MenuInput::Pointer { .. } | MenuInput::Wheel { .. }), _) => {
                 if q.pointers >= QUEUED_POINTER {
-                    return None;
+                    return Pushed::Full;
                 }
                 q.pointers += 1;
                 if matches!(pointer, MenuInput::Pointer { .. }) {
@@ -450,7 +476,7 @@ impl MenuQueue {
             }
             (input, _) => q.entries.push_back((input, observed)),
         }
-        Some(q.presses_in)
+        Pushed::Queued(q.presses_in)
     }
 
     /// Takes the oldest input whose stamp is valid now, dropping the
@@ -520,8 +546,8 @@ impl MenuQueue {
         presses
     }
 
-    /// The entries queued (dev-tools tests).
-    #[cfg(all(test, feature = "dev-tools"))]
+    /// The entries queued (tests).
+    #[cfg(test)]
     pub fn queued(&self) -> usize {
         self.inputs
             .lock()
@@ -564,11 +590,11 @@ impl MenuQueue {
         dropped.saturating_sub(self.reported.swap(dropped, Ordering::Relaxed))
     }
 
-    /// From now on, keys observed at or before `at` are refused and not
+    /// From now on, inputs observed at or before `at` are refused and not
     /// counted as dropped (`TimeUs(i64::MIN)`: none is, `TimeUs(i64::MAX)`:
-    /// all are): the reader drops them anyway. A key's time is read before
-    /// it is pushed, so one observed after a clock reading taken once this
-    /// returns is judged by this bound or a later one.
+    /// all are): the reader drops them anyway. An input's time is read
+    /// before it is pushed, so one observed after a clock reading taken
+    /// once this returns is judged by this bound or a later one.
     pub fn refuse_until(&self, at: bms_model::TimeUs) {
         self.refused_until.store(at.0, Ordering::SeqCst);
     }
@@ -581,6 +607,38 @@ impl MenuQueue {
             !(matches!(i, MenuInput::Key(_) | MenuInput::Pad { .. })
                 && o.is_some_and(|o| o.at.0 <= at.0))
         });
+    }
+
+    /// The boundary at the clock's reading `now` gives, taken under the
+    /// queue's lock (selection's takeover from the launch screen, design.md
+    /// "Input", Menu input): what was observed by it is refused from now on
+    /// and what is queued of it dropped, keys, presses, notches and text
+    /// alike, each counted out as a pop counts it; the rest keep their
+    /// order. An input observed after the reading is pushed after the lock
+    /// is let go, so it finds no earlier input to join and is never
+    /// refused; one observed by it and pushed after is refused. The
+    /// reading.
+    pub fn cut(&self, now: impl FnOnce() -> bms_model::TimeUs) -> bms_model::TimeUs {
+        let mut q = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = now();
+        self.refused_until.store(at.0, Ordering::SeqCst);
+        let Queued {
+            entries,
+            pointers,
+            presses_out,
+            ..
+        } = &mut *q;
+        entries.retain(|(input, observed)| {
+            let gone = observed.is_some_and(|o| o.at.0 <= at.0);
+            if gone && input.is_pointer() {
+                *pointers = pointers.saturating_sub(1);
+            }
+            if gone && matches!(input, MenuInput::Pointer { .. }) {
+                *presses_out = presses_out.wrapping_add(1);
+            }
+            !gone
+        });
+        at
     }
 
     /// The keys dropped so far are no screen's to report (design.md
@@ -2215,7 +2273,8 @@ mod tests {
     use library::{ChartEntry, Header, Sort};
 
     use super::{
-        Acted, MenuInput, MenuKey, MenuQueue, Observed, QUEUED_KEYS, QUEUED_POINTER, SelectScreen,
+        Acted, MenuInput, MenuKey, MenuQueue, Observed, Pushed, QUEUED_KEYS, QUEUED_POINTER,
+        SelectScreen,
     };
     use crate::menu_screen::LineStyle;
 
@@ -2824,35 +2883,35 @@ mod tests {
     fn the_pointer_is_admitted_apart_from_the_keys() {
         let q = MenuQueue::default();
         for _ in 0..QUEUED_KEYS {
-            assert!(q.push_stamped(key(MenuKey::Down), None).is_some());
+            assert!(q.push_stamped(key(MenuKey::Down), None).queued().is_some());
         }
-        assert_eq!(q.push_stamped(key(MenuKey::Down), None), None);
+        assert_eq!(q.push_stamped(key(MenuKey::Down), None), Pushed::Full);
         assert_eq!(q.dropped(), 1);
         for n in 1..=QUEUED_POINTER as u64 {
             assert_eq!(
                 q.push_stamped(press(skin_model::Button::Left, 3), None),
-                Some(n)
+                Pushed::Queued(n)
             );
         }
         assert_eq!(
             q.push_stamped(press(skin_model::Button::Left, 3), None),
-            None
+            Pushed::Full
         );
         let notch = MenuInput::Wheel {
             notches: 1,
             word: 3,
         };
-        assert_eq!(q.push_stamped(notch.clone(), None), None);
+        assert_eq!(q.push_stamped(notch.clone(), None), Pushed::Full);
         // A refused pointer entry is not a dropped key.
         assert_eq!(q.dropped(), 1);
         // The keys taken out free no pointer room; a press taken out does.
         for _ in 0..QUEUED_KEYS {
             assert_eq!(q.pop(), Some(key(MenuKey::Down)));
         }
-        assert_eq!(q.push_stamped(notch.clone(), None), None);
+        assert_eq!(q.push_stamped(notch.clone(), None), Pushed::Full);
         assert_eq!(q.pop(), Some(press(skin_model::Button::Left, 3)));
         assert_eq!(q.presses_taken(), 1);
-        assert!(q.push_stamped(notch, None).is_some());
+        assert!(q.push_stamped(notch, None).queued().is_some());
     }
 
     /// A notch joins the notch queued just before it under the same word
@@ -2875,7 +2934,7 @@ mod tests {
             at: bms_model::TimeUs(0),
         };
         // Another stamp: not joined.
-        assert!(q.push_stamped(wheel(1, 5), Some(stamp)).is_some());
+        assert!(q.push_stamped(wheel(1, 5), Some(stamp)).queued().is_some());
         let all: Vec<MenuInput> = std::iter::from_fn(|| q.pop()).collect();
         assert_eq!(
             all,
@@ -2890,6 +2949,55 @@ mod tests {
             ]
         );
         assert_eq!(q.presses_taken(), 1);
+    }
+
+    /// design.md "Input", Menu input: every input the window observed by
+    /// the refusal bound is refused uncounted, a press, a notch, text and a
+    /// composition as a key is, before it could join one queued before it;
+    /// the cut at a reading drops what was queued by it, so a notch or text
+    /// observed after it never joins one observed before, and refuses what
+    /// comes of it later.
+    #[test]
+    fn the_bound_refuses_every_input_by_its_observation() {
+        let q = MenuQueue::default();
+        let at = |us| {
+            Some(Observed {
+                stamp: input::Ingress::INITIAL,
+                at: bms_model::TimeUs(us),
+            })
+        };
+        let wheel = |notches| MenuInput::Wheel { notches, word: 3 };
+        let text = |t: &str| MenuInput::Text(t.to_owned());
+        let all = [
+            key(MenuKey::Enter),
+            press(skin_model::Button::Left, 3),
+            wheel(1),
+            text("a"),
+            MenuInput::Preedit("b".to_owned()),
+        ];
+        q.refuse_until(bms_model::TimeUs(i64::MAX));
+        for input in all.clone() {
+            assert_eq!(q.push_stamped(input, at(100)), Pushed::Refused);
+        }
+        assert_eq!((q.queued(), q.dropped()), (0, 0));
+        // Unrefused, a notch and text queue before the cut, and the same
+        // kinds come after it under the same stamp.
+        q.refuse_until(bms_model::TimeUs(i64::MIN));
+        assert!(q.push_stamped(wheel(2), at(900)).queued().is_some());
+        assert!(q.push_stamped(text("x"), at(950)).queued().is_some());
+        assert_eq!(q.cut(|| bms_model::TimeUs(1_000)), bms_model::TimeUs(1_000));
+        assert_eq!(q.queued(), 0);
+        assert!(q.push_stamped(text("y"), at(1_100)).queued().is_some());
+        assert!(q.push_stamped(wheel(1), at(1_150)).queued().is_some());
+        // Observed by the cut, published after it: refused, joining nothing.
+        for input in all {
+            assert_eq!(q.push_stamped(input, at(990)), Pushed::Refused);
+        }
+        assert!(q.push_stamped(wheel(1), at(1_200)).queued().is_some());
+        assert_eq!(q.pop(), Some(text("y")));
+        assert_eq!(q.pop(), Some(wheel(2)));
+        assert_eq!(q.pop(), None);
+        assert_eq!(q.dropped(), 0);
     }
 
     /// The storage is reserved once for both bounds and kept: filling both
@@ -2916,6 +3024,7 @@ mod tests {
         for _ in 0..QUEUED_POINTER {
             assert!(
                 q.push_stamped(press(skin_model::Button::Left, 3), None)
+                    .queued()
                     .is_some()
             );
         }
