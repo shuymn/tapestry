@@ -425,6 +425,12 @@ pub struct SelectedChart {
     /// Its library entry's BGA flag: whether it defines a `#BMPxx` image
     /// (design.md "Differences from the source", BGA flag).
     pub bga: bool,
+    /// Whether its library entry's seed-0 branch shows a `#TEXT` (design.md
+    /// "Loading and Song Selection", Summaries); false without a summary.
+    pub text: bool,
+    /// Whether that branch stops: a STOP of positive length stays in its
+    /// play timeline; false without a summary.
+    pub stop: bool,
     /// Its judgment class from its library entry's rank, 0 the hardest to
     /// 4 the easiest; `None` without one, or for a rank in no class. A
     /// value above 4 is none.
@@ -540,6 +546,7 @@ mod tests {
             longs,
             mines,
             length: TimeUs(1),
+            last_note_end: TimeUs(1),
             tempo_start: tempo,
             tempo_min: tempo,
             tempo_max: tempo,

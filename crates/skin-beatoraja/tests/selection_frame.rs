@@ -1183,6 +1183,56 @@ fn the_judgment_class_options_read_the_selected_charts_class() {
     assert_eq!(shown(&mut s), [3], "a folder row");
 }
 
+/// The `#TEXT` and STOP options on selection (design.md "Rendering and
+/// Skins", chart metadata): 175 and 1177 drawn on a chart row whose
+/// library facts hold them, 174 on a chart with a summary and no `#TEXT`;
+/// none on a chart whose seed-0 draw was refused (no summary) nor on a
+/// folder row, where the negated -175 draws.
+#[test]
+fn the_text_and_stop_options_read_the_selected_charts_facts() {
+    let ops = ["174", "175", "1177", "-175"];
+    let dsts: Vec<String> = ops
+        .iter()
+        .enumerate()
+        .map(|(i, op)| {
+            format!(
+                r#"{{"id": "dot", "op": [{op}], "dst": [{}]}}"#,
+                at(10 * i as i32, 1000, 8, 8)
+            )
+        })
+        .collect();
+    let d = folder(&minimal(&format!(
+        r#""destination": [{{"id": "list", "dst": [{{"x": 0, "y": 0, "w": 0, "h": 0}}]}}, {}]"#,
+        dsts.join(",")
+    )));
+    let mut s = Sel::of(d.path());
+    let shown = |s: &mut Sel| -> Vec<usize> {
+        s.drawn(0)
+            .into_iter()
+            .filter(|(t, _)| *t == DOT)
+            .map(|(_, r)| (r[0] / 10.0) as usize)
+            .collect()
+    };
+    let rows = || vec![chart("a"), folder_row("f", 3)];
+    for (summarized, text, stop, want) in [
+        (true, false, false, vec![0, 3]),
+        (true, true, false, vec![1]),
+        (true, false, true, vec![0, 2, 3]),
+        (true, true, true, vec![1, 2]),
+        (false, false, false, vec![3]),
+    ] {
+        let summary = summarized.then(|| summary(10, 0, 60, 150, 150));
+        let mut v = view(rows(), Some(0), None, summary);
+        let selected = v.selected.as_mut().unwrap();
+        (selected.text, selected.stop) = (text, stop);
+        s.view(&v);
+        assert_eq!(shown(&mut s), want, "{summarized} {text} {stop}");
+    }
+    let summary = Some(summary(10, 0, 60, 150, 150));
+    s.view(&view(rows(), Some(1), None, summary));
+    assert_eq!(shown(&mut s), [3], "a folder row");
+}
+
 /// The settings indices the source reads from its player config and the
 /// selected bar's play config, which a folder row has too, the mode
 /// filter's (`skin/property/IntegerPropertyFactory.java:1111-1112`,

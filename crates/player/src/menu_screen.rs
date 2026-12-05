@@ -3388,6 +3388,8 @@ mod tests {
             bga: Some(true),
             length_us: Some(bms_model::TimeUs(125_400_000)),
             tempo: None,
+            last_note_end: None,
+            main: None,
         };
         assert_eq!(fields_changed(&chart, &chart.clone()), TextSlots::NONE);
         // The play level, the difficulty, the BGA flag, the length and the

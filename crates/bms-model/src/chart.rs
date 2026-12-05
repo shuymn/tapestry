@@ -282,6 +282,9 @@ pub struct ChartSummary {
     /// The latest of every note's end and every BGM event's time, without
     /// any sound's duration.
     pub length: TimeUs,
+    /// The latest note's end, mines included, 0 without notes: a played
+    /// chart's finish anchor (design.md "Play Lifecycle", Audio tail).
+    pub last_note_end: TimeUs,
     /// The tempo before time 0.
     pub tempo_start: Tempo,
     /// The slowest tempo.
@@ -295,7 +298,7 @@ impl ChartSummary {
     #[must_use]
     pub fn of(chart: &Chart) -> Self {
         let (mut taps, mut longs, mut mines) = (0_u32, 0_u32, 0_u32);
-        let mut length = chart.bgm.iter().map(|e| e.time).max().unwrap_or(TimeUs(0));
+        let mut last_note_end = TimeUs(0);
         for note in chart.lanes.iter().flatten() {
             let count = match note.kind {
                 NoteKind::Tap => &mut taps,
@@ -303,14 +306,16 @@ impl ChartSummary {
                 NoteKind::Mine { .. } => &mut mines,
             };
             *count = count.saturating_add(1);
-            length = length.max(note.end());
+            last_note_end = last_note_end.max(note.end());
         }
+        let bgm = chart.bgm.iter().map(|e| e.time).max().unwrap_or(TimeUs(0));
         let meta = chart.timeline.meta();
         Self {
             taps,
             longs,
             mines,
-            length,
+            length: bgm.max(last_note_end),
+            last_note_end,
             tempo_start: meta.initial,
             tempo_min: meta.min,
             tempo_max: meta.max,

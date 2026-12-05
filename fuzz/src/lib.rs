@@ -696,6 +696,8 @@ fn draw_selection(skin: &skin_model::Skin) -> Vec<usize> {
             score: RowScore::NoBest { plays: 1 },
             judge_class: Some(3),
             bga: true,
+            text: false,
+            stop: false,
             clears: 0,
             best: None,
             info: None,

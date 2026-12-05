@@ -73,9 +73,10 @@ pub fn project(
 }
 
 /// The original tempos a loading frame knows of the chosen chart, from its
-/// library entry's summary (design.md "Rendering and Skins", the loading
-/// frame's speed readouts): its initial, lowest and highest tempo. MAIN is
-/// not among them: the library keeps it in whole BPM only.
+/// library entry (design.md "Rendering and Skins", the loading frame's
+/// speed readouts): its summary's initial, lowest and highest tempo, and
+/// its exact MAIN where the entry gives the one the attempt's preparation
+/// solves from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChosenTempos {
     /// The initial tempo, the START reference.
@@ -84,18 +85,24 @@ pub struct ChosenTempos {
     pub minimum: Ratio,
     /// The highest tempo, the MAX reference.
     pub maximum: Ratio,
+    /// The MAIN reference; `None` where it is unknown (a practice Start's,
+    /// which its section weighs) or has no exact ratio.
+    pub main: Option<Ratio>,
 }
 
 impl ChosenTempos {
-    /// The tempos of `meta` as exact ratios; `None` when any has none, as
-    /// an attempt's references are unavailable as a whole.
+    /// The tempos of `meta` and the MAIN tempo `main` as exact ratios;
+    /// `None` when any of `meta`'s has none, as an attempt's references are
+    /// unavailable as a whole, and MAIN alone unknown without `main` or its
+    /// exact ratio.
     #[must_use]
-    pub fn of(meta: &bms_model::TempoMeta) -> Option<Self> {
+    pub fn of(meta: &bms_model::TempoMeta, main: Option<bms_model::Tempo>) -> Option<Self> {
         let exact = |t: bms_model::Tempo| t.ratio().and_then(|(n, d)| Ratio::new(n, d));
         Some(Self {
             start: exact(meta.initial)?,
             minimum: exact(meta.min)?,
             maximum: exact(meta.max)?,
+            main: main.and_then(exact),
         })
     }
 }
@@ -108,9 +115,9 @@ impl ChosenTempos {
 /// its saved multiplier, which needs no tempo; Floating's is
 /// `Solve(R, G, v)` from the selected reference at `speed`. Neither is the
 /// snapshot's own `H`, which may be an earlier chart's solve or another
-/// mode's, the settings having changed since. A Floating `H` referenced to MAIN, which
-/// `tempos` lacks, is unknown, and so are the MAIN variants. Allocates
-/// nothing.
+/// mode's, the settings having changed since. A Floating `H` referenced to
+/// MAIN, where `tempos` lacks it, is unknown, and so are the MAIN variants.
+/// Allocates nothing.
 #[must_use]
 pub fn project_loading(
     snapshot: &PresentationSnapshot,
@@ -125,7 +132,7 @@ pub fn project_loading(
                 HiSpeedReference::Start => Some(t.start),
                 HiSpeedReference::Maximum => Some(t.maximum),
                 HiSpeedReference::Minimum => Some(t.minimum),
-                HiSpeedReference::Main => None,
+                HiSpeedReference::Main => t.main,
             })
             .and_then(|r| {
                 playback(r, speed)
@@ -143,7 +150,7 @@ pub fn project_loading(
         &s,
         [
             tempos.map(|t| t.start),
-            None,
+            tempos.and_then(|t| t.main),
             tempos.map(|t| t.minimum),
             tempos.map(|t| t.maximum),
         ],
@@ -290,6 +297,7 @@ mod tests {
             start: Ratio::integer(start),
             minimum: Ratio::integer(minimum),
             maximum: Ratio::integer(maximum),
+            main: None,
         })
     }
 
@@ -364,9 +372,9 @@ mod tests {
         assert_eq!(ms(p.duration), Some(500));
     }
 
-    /// A Floating `H` referenced to MAIN, or with no tempos, is unknown,
-    /// and so is everything that depends on it; the tempo needs the tempos
-    /// alone.
+    /// A Floating `H` referenced to MAIN, with no MAIN or no tempos, is
+    /// unknown, and so is everything that depends on it; the tempo needs
+    /// the tempos alone.
     #[test]
     fn floating_without_its_reference_is_unknown() {
         let none = Covers::default();
@@ -378,6 +386,52 @@ mod tests {
         let start = snapshot(floating(HiSpeedReference::Start), none, None);
         let p = project_loading(&start, None, Speed::NORMAL);
         assert_eq!((p.gain, p.bpm_current_x100, p.duration), (None, None, None));
+    }
+
+    /// A Floating `H` referenced to a MAIN that is no whole BPM (150.5)
+    /// solves from it exactly, and the hi-speed, the duration and every
+    /// variant, MAIN's included, equal the play's own projection once the
+    /// preparation has set that `H` from the same references.
+    #[test]
+    fn a_floating_loading_frame_solves_from_the_chosen_main() {
+        let covers = Covers {
+            sudden: Cover {
+                amount: 250,
+                on: true,
+            },
+            ..Covers::default()
+        };
+        let main = Ratio::new(301, 2).unwrap();
+        let chosen = tempos(120, 60, 240).map(|t| ChosenTempos {
+            main: Some(main),
+            ..t
+        });
+        let s = snapshot(floating(HiSpeedReference::Main), covers, Ratio::new(9, 1));
+        let p = project_loading(&s, chosen, Speed::NORMAL);
+        let h = crate::hispeed::solve(main, 300, &covers).unwrap();
+        assert_eq!(p.gain, Some(h));
+        assert!(p.hispeed_x100.is_some() && p.duration.is_some());
+        assert!(p.variants.iter().all(Option::is_some));
+        let refs = References {
+            start: Ratio::integer(120),
+            maximum: Ratio::integer(240),
+            main,
+            minimum: Ratio::integer(60),
+        };
+        let prepared = PresentationSnapshot {
+            hispeed: Some(h),
+            ..s
+        };
+        let play = project(
+            &prepared,
+            Some(Ratio::integer(120)),
+            Some(refs),
+            Speed::NORMAL,
+        );
+        assert_eq!(
+            (play.gain, play.hispeed_x100, play.duration, play.variants),
+            (p.gain, p.hispeed_x100, p.duration, p.variants)
+        );
     }
 
     /// Classic takes its saved multiplier whatever the reference and
@@ -445,7 +499,8 @@ mod tests {
         }
     }
 
-    /// The chosen tempos are the summary's, exact.
+    /// The chosen tempos are the summary's and the entry's MAIN, exact;
+    /// without a MAIN the others stay known.
     #[test]
     fn chosen_tempos_are_exact() {
         let t = |bpm: i64| Tempo::from_milli(bpm * 1_000).unwrap();
@@ -455,6 +510,11 @@ mod tests {
             max: t(300),
             speed: Speed::NORMAL,
         };
-        assert_eq!(ChosenTempos::of(&meta), tempos(150, 75, 300));
+        assert_eq!(ChosenTempos::of(&meta, None), tempos(150, 75, 300));
+        let main = Tempo::from_milli(150_500).unwrap();
+        assert_eq!(
+            ChosenTempos::of(&meta, Some(main)).and_then(|t| t.main),
+            Ratio::new(301, 2)
+        );
     }
 }

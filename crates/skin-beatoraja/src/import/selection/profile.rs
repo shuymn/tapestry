@@ -532,6 +532,12 @@ pub(crate) fn option(id: i32) -> Option<Class<SelOption>> {
         171 => Expr("selected.bga"),
         176 => Expr("selected.summary && !selected.bpm_change"),
         177 => Expr("selected.bpm_change"),
+        // The cursor's chart's `#TEXT` and STOP facts, from its library
+        // entry, guarded by its summary as 176 and 177 are (design.md
+        // "Rendering and Skins", chart metadata).
+        174 => Expr("selected.summary && !selected.text"),
+        175 => Expr("selected.text"),
+        1177 => Expr("selected.stop"),
         // The selected chart's judgment class, from its library entry.
         180..=184 => judge_class(id - 180),
         // The cursor's chart's stage file and banner, as the selection's
@@ -546,14 +552,12 @@ pub(crate) fn option(id: i32) -> Option<Class<SelOption>> {
         300..=307 => rank(id - 300),
         // Offline: no IR, no rivals.
         50 | 624 => Constant(true),
-        // No grade rows, courses, IR, replays, option-specific clear
-        // history, `#TEXT` or STOP facts on selection.
+        // No grade rows, courses, IR, replays or option-specific clear
+        // history on selection.
         3
         | 51
         | 60
         | 126..=131
-        | 174
-        | 175
         | 197
         | 352..=354
         | 606
@@ -561,7 +565,6 @@ pub(crate) fn option(id: i32) -> Option<Class<SelOption>> {
         | 1002..=1007
         | 1010..=1017
         | 1128..=1131
-        | 1177
         | 1197
         | 1200
         | 1203
@@ -842,13 +845,14 @@ mod tests {
         (100, 105),
         (160, 164),
         (170, 171),
-        (176, 177),
+        (174, 177),
         (180, 184),
         (190, 193),
         (200, 207),
         (300, 307),
         (1100, 1104),
         (1160, 1161),
+        (1177, 1177),
     ];
     const OPTION_D: &[(i32, i32, bool)] = &[
         (3, 3, false),
@@ -856,7 +860,6 @@ mod tests {
         (51, 51, false),
         (60, 60, false),
         (126, 131, false),
-        (174, 175, false),
         (197, 197, false),
         (352, 354, false),
         (606, 606, false),
@@ -865,7 +868,6 @@ mod tests {
         (1002, 1007, false),
         (1010, 1017, false),
         (1128, 1131, false),
-        (1177, 1177, false),
         (1197, 1197, false),
         (1200, 1200, false),
         (1203, 1203, false),

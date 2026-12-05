@@ -6,7 +6,7 @@
 //! the bests phase of a scan pass; and the cached loudness measurements of
 //! the charts played (design.md "Algorithms").
 //!
-//! # Schema version 14
+//! # Schema version 15
 //!
 //! [`SCHEMA_VERSION`] is kept in `PRAGMA user_version`.
 //!
@@ -14,11 +14,12 @@
 //! - `charts(id, root, path UNIQUE, size, mtime_ns, sha256, md5, title,
 //!   subtitle, artist, subartist, genre, playlevel, level, difficulty, bpm,
 //!   norm_text, title_key, artist_key, folder, mode, random, bga, loader,
-//!   taps, longs, mines, length_us, tempo_start, tempo_min, tempo_max,
-//!   rank_kind, rank_value, stagefile, banner, image_names, key_taps,
-//!   key_longs, scratch_taps, scratch_longs, density_peak, density_end,
-//!   density_end_x100, density_average, density_average_x100, gauge_total,
-//!   main_bpm, difficulty_level)`: the
+//!   taps, longs, mines, length_us, last_note_end_us, tempo_start,
+//!   tempo_min, tempo_max, tempo_main, has_text, has_stop, rank_kind,
+//!   rank_value, stagefile,
+//!   banner, image_names, key_taps, key_longs, scratch_taps, scratch_longs,
+//!   density_peak, density_end, density_end_x100, density_average,
+//!   density_average_x100, gauge_total, main_bpm, difficulty_level)`: the
 //!   header values as [`bms_parser::read_scanned`] reads them, `NULL` when
 //!   undeclared; the integer `playlevel` reads as `level`
 //!   ([`bms_parser::header_integer`]), `NULL` when it reads none or is
@@ -30,7 +31,11 @@
 //!   `#RANDOM`; the flag of a top-level BGA image definition
 //!   ([`bms_parser::Listing::bga`]); the loader version that wrote the row, and a row of another is
 //!   read again; and the seed-0 branch's summary ([`ChartSummary`]), `NULL`
-//!   when the loader refuses it, its tempos 16 big-endian bytes; and the
+//!   when the loader refuses it, its tempos 16 big-endian bytes; and that
+//!   branch's exact MAIN tempo ([`ChartEntry::tempo_main`]), 16 big-endian
+//!   bytes, `NULL` when the branch is refused or MAIN is unavailable; and
+//!   that branch's facts ([`ChartEntry::facts`]), `NULL` when it is
+//!   refused; and the
 //!   rank the beatoraja-style header policy reads from that branch
 //!   ([`ChartEntry::rank`]): `rank_kind` `NULL` when the branch is refused,
 //!   0 with no rank header, 1 a `#RANK` as written in `rank_value`, 2 a
@@ -152,7 +157,7 @@ pub use bests::{
     Totals, TotalsByKind, Verified, counts_for_best, ineligible,
 };
 pub use bms_model::ChartSummary;
-pub use bms_parser::{ChartMode, Header};
+pub use bms_parser::{ChartFacts, ChartMode, Header};
 pub use db::Tuple;
 pub use loudness::{LoudnessKey, LoudnessRow};
 pub use preview::{ChartInfoView, GaugeTotal};
@@ -164,7 +169,7 @@ pub use search::{FolderKey, FolderRow, Level, SEPARATOR, Search, Sort};
 pub use stored_profile::{MAX_PROFILE_BYTES, MAX_ROWS, StoredProfile};
 
 /// The schema version this build reads and writes.
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// Why the library database cannot be opened, read or scanned.
 #[derive(Debug, thiserror::Error)]
@@ -275,6 +280,17 @@ pub struct ChartEntry {
     /// Its seed-0 branch's summary; `None` when the loader refuses that
     /// branch.
     pub summary: Option<ChartSummary>,
+    /// Its seed-0 branch's MAIN tempo, exactly, as a full play's
+    /// preparation takes it (design.md "Loading and Song Selection",
+    /// Summaries): the tempo weighted by the most notes
+    /// ([`bms_model::main_tempo`], every note weighed), the initial tempo
+    /// when no note weighs; `None` when the loader refuses that branch or
+    /// MAIN's histogram was not allocated.
+    pub tempo_main: Option<bms_model::Tempo>,
+    /// Its seed-0 branch's facts a song list shows, whether it shows a
+    /// `#TEXT` and whether it stops (design.md "Loading and Song
+    /// Selection", Summaries); `None` when the loader refuses that branch.
+    pub facts: Option<ChartFacts>,
     /// Its rank as the beatoraja-style header policy reads its seed-0
     /// branch's declarations ([`rules::HeaderPolicy::DefExRankFirst`]):
     /// `Some(None)` with no rank header (read as `#RANK 2`), `None` when

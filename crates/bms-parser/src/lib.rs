@@ -340,7 +340,7 @@ pub fn load_bms(bytes: &[u8], chart_dir: &Path, opts: &LoadOptions) -> Result<Lo
         preview: false,
         bga: true,
     };
-    build(&text, Some((bytes, chart_dir)), opts, warnings, reads).map(|(loaded, _)| loaded)
+    build(&text, Some((bytes, chart_dir)), opts, warnings, reads).map(|(loaded, ..)| loaded)
 }
 
 /// A chart's listing and, as far as the loader takes its seed-0 branch, its
@@ -368,6 +368,22 @@ pub struct Scanned {
     /// note weighed): `Some(None)` when no note weighs anything; none when
     /// the branch is refused or the histogram was not allocated.
     pub main: Option<Option<bms_model::Tempo>>,
+    /// The seed-0 branch's facts a song list shows; none when the branch
+    /// is refused.
+    pub facts: Option<ChartFacts>,
+}
+
+/// Facts of a loaded branch that a song list shows and nothing plays
+/// (design.md "Loading and Song Selection", Summaries): read beside the
+/// play chart, they are no part of its identity or its hashes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChartFacts {
+    /// Whether it shows a `#TEXT`: at least one channel-99 event names a
+    /// `#TEXTxx` whose last definition is non-empty.
+    pub text: bool,
+    /// Whether it stops: at least one STOP of positive length stays in its
+    /// play timeline.
+    pub stop: bool,
 }
 
 /// Reads what a song list stores of a chart: [`read_listing`] and
@@ -383,8 +399,8 @@ pub fn read_scanned(bytes: &[u8], limits: &Limits) -> Result<Scanned, LoadError>
     }
     let text = decode(bytes, &mut Vec::new());
     let built = built_at_1x(text.as_ref(), limits, true);
-    let (summary, judgment_headers, labels, profile, main) = match built {
-        Ok((loaded, preview)) => {
+    let (summary, judgment_headers, labels, profile, main, facts) = match built {
+        Ok((loaded, preview, facts)) => {
             let summary = ChartSummary::of(&loaded.chart);
             let main =
                 bms_model::main_tempo(&loaded.chart, |_| true, bms_model::MAIN_HISTOGRAM_LIMIT)
@@ -395,9 +411,10 @@ pub fn read_scanned(bytes: &[u8], limits: &Limits) -> Result<Scanned, LoadError>
                 Some(loaded.labels),
                 preview,
                 main,
+                Some(facts),
             )
         }
-        Err(e) => (Err(e), Vec::new(), None, None, None),
+        Err(e) => (Err(e), Vec::new(), None, None, None, None),
     };
     Ok(Scanned {
         listing: header::listing(&text),
@@ -406,6 +423,7 @@ pub fn read_scanned(bytes: &[u8], limits: &Limits) -> Result<Scanned, LoadError>
         labels,
         profile,
         main,
+        facts,
     })
 }
 
@@ -426,7 +444,7 @@ pub fn summarize(bytes: &[u8], limits: &Limits) -> Result<ChartSummary, LoadErro
 }
 
 fn summary_of(text: &str, limits: &Limits) -> Result<ChartSummary, LoadError> {
-    built_at_1x(text, limits, false).map(|(loaded, _)| ChartSummary::of(&loaded.chart))
+    built_at_1x(text, limits, false).map(|(loaded, ..)| ChartSummary::of(&loaded.chart))
 }
 
 /// The seed-0 branch at 1×, with no file system ([`summarize`]).
@@ -435,7 +453,7 @@ fn built_at_1x(
     text: &str,
     limits: &Limits,
     preview: bool,
-) -> Result<(Loaded, Option<ChartProfile>), LoadError> {
+) -> Result<(Loaded, Option<ChartProfile>, ChartFacts), LoadError> {
     let opts = LoadOptions {
         limits: *limits,
         ..LoadOptions::default()
@@ -463,14 +481,15 @@ struct Reads {
 /// `reads.preview`, also the preview profile at 1× ([`ChartProfile::preview`]),
 /// its objects timed apart ([`preview::inputs`]); one whose timing fails is
 /// the play chart's. With `reads.bga`, the chart's BGA structure, timed
-/// apart too ([`bga::read`]); without, the chart has none.
+/// apart too ([`bga::read`]); without, the chart has none. Beside them, the
+/// chart's [`ChartFacts`].
 fn build(
     text: &str,
     files: Option<(&[u8], &Path)>,
     opts: &LoadOptions,
     mut warnings: Vec<Warning>,
     reads: Reads,
-) -> Result<(Loaded, Option<ChartProfile>), LoadError> {
+) -> Result<(Loaded, Option<ChartProfile>, ChartFacts), LoadError> {
     let limits = &opts.limits;
     let mut source = parse::parse(text, limits, opts.seed, &mut warnings)?;
     let inputs = reads
@@ -546,6 +565,10 @@ fn build(
         })
     };
     let stops = std::mem::take(&mut timeline.stops);
+    let facts = ChartFacts {
+        text: source.text_refs.iter().any(|id| source.texts.contains(id)),
+        stop: !stops.is_empty(),
+    };
     let real_scroll = timeline.real.take();
     let real_rows = timeline.real_rows.take();
     let scroll = compile(timeline.initial_rate, timeline.segments)?;
@@ -625,6 +648,7 @@ fn build(
             seeded,
         },
         shown,
+        facts,
     ))
 }
 

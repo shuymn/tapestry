@@ -963,6 +963,8 @@ fn fields(view: &SelectionView, cursor: Option<&RowView>) -> [i32; field::COUNT]
         c.labels.level_value.clamp(-VALUE_MAX, VALUE_MAX),
     );
     set(field::SELECTED_BGA, i32::from(c.bga));
+    set(field::SELECTED_TEXT, i32::from(c.text));
+    set(field::SELECTED_STOP, i32::from(c.stop));
     if let Some(i) = c.info {
         set(field::SELECTED_INFO_VALID, 1);
         for (slot, (v, max)) in (field::SELECTED_KEY_TAPS..).zip([

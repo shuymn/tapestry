@@ -197,6 +197,7 @@ fn a_summary_ends_at_a_long_notes_tail_with_exact_tempos() {
         longs: 1,
         mines: 0,
         length: TimeUs(7_000_000),
+        last_note_end: TimeUs(7_000_000),
         tempo_start: exact(120),
         tempo_min: exact(60),
         tempo_max: exact(240),
@@ -257,6 +258,48 @@ fn read_scanned_is_the_listing_and_the_summary() {
     let refused = read_scanned(b"#BPM 0\n#00138:01\n", &limits).unwrap();
     assert_eq!(refused.listing.mode, ChartMode::SevenKey);
     assert!(refused.summary.is_err());
+}
+
+/// The scan's facts (design.md "Loading and Song Selection", Summaries):
+/// a `#TEXT` is a channel-99 event naming a `#TEXTxx` whose last
+/// definition is non-empty, and a STOP one of positive length that stays
+/// in the play timeline; a refused seed-0 branch has none, and a
+/// `#RANDOM` chart's are its seed-0 branch's.
+#[test]
+fn read_scanned_reads_the_text_and_stop_facts() {
+    let facts = |extra: &str| {
+        let text = format!("#BPM 120\n#00111:01\n#00211:01\n{extra}");
+        read_scanned(text.as_bytes(), &Limits::default())
+            .unwrap()
+            .facts
+            .map(|f| (f.text, f.stop))
+    };
+    let some = |text, stop| Some((text, stop));
+    assert_eq!(facts(""), some(false, false));
+    // `#TEXT`: shown, unused, naming an undefined or an empty one, and
+    // emptied by a later definition.
+    assert_eq!(facts("#TEXT01 hello\n#00199:01\n"), some(true, false));
+    assert_eq!(facts("#TEXT01 hello\n"), some(false, false));
+    assert_eq!(facts("#TEXT01 hello\n#00199:02\n"), some(false, false));
+    assert_eq!(facts("#TEXT01\n#00199:01\n"), some(false, false));
+    assert_eq!(
+        facts("#TEXT01 hello\n#TEXT01\n#00199:01\n"),
+        some(false, false)
+    );
+    // STOP: kept, zero-length, unused, naming an undefined one, and after
+    // the last note, where the play timeline drops it.
+    assert_eq!(facts("#STOP01 48\n#00109:01\n"), some(false, true));
+    assert_eq!(facts("#STOP01 0\n#00109:01\n"), some(false, false));
+    assert_eq!(facts("#STOP01 48\n"), some(false, false));
+    assert_eq!(facts("#STOP01 48\n#00109:02\n"), some(false, false));
+    assert_eq!(facts("#STOP01 48\n#00509:01\n"), some(false, false));
+    // The seed-0 branch's: seed 0 draws 2 from `#RANDOM 2`.
+    let branch = |n| format!("#STOP01 48\n#RANDOM 2\n#IF {n}\n#00109:01\n#ENDIF\n");
+    assert_eq!(facts(&branch(2)), some(false, true));
+    assert_eq!(facts(&branch(1)), some(false, false));
+    // A refused branch has no facts.
+    let refused = read_scanned(b"#BPM 0\n#00138:01\n", &Limits::default()).unwrap();
+    assert_eq!(refused.facts, None);
 }
 
 /// The scan's profile and MAIN tempo are the loader's: the profile a

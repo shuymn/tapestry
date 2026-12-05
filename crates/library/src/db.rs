@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bms_model::{ChartSummary, Tempo, TimeUs};
-use bms_parser::{ChartMode, Header};
+use bms_parser::{ChartFacts, ChartMode, Header};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 
 use crate::search::Keys;
@@ -186,9 +186,13 @@ pub fn create(conn: &Connection) -> rusqlite::Result<()> {
              longs INTEGER,
              mines INTEGER,
              length_us INTEGER,
+             last_note_end_us INTEGER,
              tempo_start BLOB,
              tempo_min BLOB,
              tempo_max BLOB,
+             tempo_main BLOB,
+             has_text INTEGER,
+             has_stop INTEGER,
              rank_kind INTEGER,
              rank_value INTEGER,
              stagefile TEXT,
@@ -402,6 +406,10 @@ pub struct Row {
     pub random: bool,
     pub bga: bool,
     pub summary: Option<ChartSummary>,
+    /// [`ChartEntry::tempo_main`].
+    pub tempo_main: Option<Tempo>,
+    /// [`ChartEntry::facts`].
+    pub facts: Option<ChartFacts>,
     /// [`ChartEntry::rank`].
     pub rank: Option<Option<rules::JudgeRank>>,
     /// [`ChartEntry::images`].
@@ -572,10 +580,12 @@ pub fn commit(
                  length_us, tempo_start, tempo_min, tempo_max, rank_kind, rank_value,
                  stagefile, banner, image_names, key_taps, key_longs, scratch_taps,
                  scratch_longs, density_peak, density_end, density_end_x100, density_average,
-                 density_average_x100, gauge_total, main_bpm, level, difficulty_level)
+                 density_average_x100, gauge_total, main_bpm, level, difficulty_level,
+                 last_note_end_us, tempo_main, has_text, has_stop)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
                  ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
-                 ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47)
+                 ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48,
+                 ?49, ?50, ?51)
              ON CONFLICT (path) DO UPDATE SET root = excluded.root, size = excluded.size,
                  mtime_ns = excluded.mtime_ns, sha256 = excluded.sha256, md5 = excluded.md5,
                  title = excluded.title, subtitle = excluded.subtitle,
@@ -599,7 +609,10 @@ pub fn commit(
                  density_average = excluded.density_average,
                  density_average_x100 = excluded.density_average_x100,
                  gauge_total = excluded.gauge_total, main_bpm = excluded.main_bpm,
-                 level = excluded.level, difficulty_level = excluded.difficulty_level
+                 level = excluded.level, difficulty_level = excluded.difficulty_level,
+                 last_note_end_us = excluded.last_note_end_us,
+                 tempo_main = excluded.tempo_main, has_text = excluded.has_text,
+                 has_stop = excluded.has_stop
              RETURNING id",
         )?;
         let mut put_profile = tx.prepare(
@@ -667,6 +680,10 @@ pub fn commit(
                     info.and_then(|i| i.main_bpm),
                     h.playlevel.as_deref().and_then(bms_parser::header_integer),
                     crate::difficulty::of(h, summary),
+                    summary.map(|s| s.last_note_end.0),
+                    row.tempo_main.map(tempo_bytes),
+                    row.facts.map(|f| f.text),
+                    row.facts.map(|f| f.stop),
                 ],
                 |r| r.get(0),
             )?;
@@ -699,27 +716,35 @@ pub const ENTRY_COLUMNS: &str = "c.path, c.size, c.mtime_ns, c.sha256, c.md5, c.
      c.bga, c.taps, c.longs, c.mines, c.length_us, c.tempo_start, c.tempo_min, c.tempo_max, \
      c.rank_kind, c.rank_value, c.stagefile, c.banner, c.image_names, c.key_taps, c.key_longs, \
      c.scratch_taps, c.scratch_longs, c.density_peak, c.density_end, c.density_end_x100, \
-     c.density_average, c.density_average_x100, c.gauge_total, c.main_bpm, c.difficulty_level";
+     c.density_average, c.density_average_x100, c.gauge_total, c.main_bpm, c.difficulty_level, \
+     c.last_note_end_us, c.tempo_main, c.has_text, c.has_stop";
 
 /// A tempo as a summary column stores it: `u128` does not fit an integer.
 const fn tempo_bytes(tempo: Tempo) -> [u8; 16] {
     tempo.units().to_be_bytes()
 }
 
-/// The summary in the columns from `first` of [`ENTRY_COLUMNS`]; none when any
-/// is missing or a tempo is out of range, which no row this build wrote holds.
-fn summary(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<ChartSummary>> {
-    let tempo = |i: usize| -> rusqlite::Result<Option<Tempo>> {
-        let bytes: Option<[u8; 16]> = r.get(first + i)?;
-        Ok(bytes.and_then(|b| Tempo::from_units(u128::from_be_bytes(b))))
-    };
-    let counts: (Option<u32>, Option<u32>, Option<u32>, Option<i64>) = (
-        r.get(first)?,
-        r.get(first + 1)?,
-        r.get(first + 2)?,
-        r.get(first + 3)?,
-    );
-    let (Some(taps), Some(longs), Some(mines), Some(length)) = counts else {
+/// The tempo in column `i` of `r`; none when it is `NULL` or out of range.
+fn tempo_at(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Tempo>> {
+    let bytes: Option<[u8; 16]> = r.get(i)?;
+    Ok(bytes.and_then(|b| Tempo::from_units(u128::from_be_bytes(b))))
+}
+
+/// The summary in the columns from `first` of [`ENTRY_COLUMNS`], its last
+/// note's end at `last_note_end`; none when any is missing or a tempo is out
+/// of range, which no row this build wrote holds.
+fn summary(
+    r: &rusqlite::Row<'_>,
+    first: usize,
+    last_note_end: usize,
+) -> rusqlite::Result<Option<ChartSummary>> {
+    let tempo = |i: usize| tempo_at(r, first + i);
+    let counts: (Option<u32>, Option<u32>, Option<u32>) =
+        (r.get(first)?, r.get(first + 1)?, r.get(first + 2)?);
+    let ends: (Option<i64>, Option<i64>) = (r.get(first + 3)?, r.get(last_note_end)?);
+    let ((Some(taps), Some(longs), Some(mines)), (Some(length), Some(last_note_end))) =
+        (counts, ends)
+    else {
         return Ok(None);
     };
     let (Some(tempo_start), Some(tempo_min), Some(tempo_max)) = (tempo(4)?, tempo(5)?, tempo(6)?)
@@ -731,6 +756,7 @@ fn summary(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<Chart
         longs,
         mines,
         length: TimeUs(length),
+        last_note_end: TimeUs(last_note_end),
         tempo_start,
         tempo_min,
         tempo_max,
@@ -774,6 +800,15 @@ fn info(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<ChartInf
     }))
 }
 
+/// The facts `charts.has_text` and `has_stop` store; none when either is
+/// `NULL`, as for a refused seed-0 branch.
+fn facts_of(text: Option<bool>, stop: Option<bool>) -> Option<ChartFacts> {
+    Some(ChartFacts {
+        text: text?,
+        stop: stop?,
+    })
+}
+
 /// A chart from a row of [`ENTRY_COLUMNS`].
 pub fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChartEntry> {
     let size: i64 = r.get(1)?;
@@ -795,7 +830,9 @@ pub fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChartEntry> {
         },
         random: r.get(13)?,
         bga: r.get(14)?,
-        summary: summary(r, 15)?,
+        summary: summary(r, 15, 39)?,
+        tempo_main: tempo_at(r, 40)?,
+        facts: facts_of(r.get(41)?, r.get(42)?),
         rank: rank_of(r.get(22)?, r.get(23)?),
         images: images_of(r.get(24)?, r.get(25)?, r.get(26)?),
         info: info(r, 27)?,

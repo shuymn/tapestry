@@ -1969,6 +1969,8 @@ impl SelectScreen {
             max_ex: max_ex(e, self.bests_preset.as_ref()),
             score: self.score_of(e),
             bga: e.bga,
+            text: e.facts.is_some_and(|f| f.text),
+            stop: e.facts.is_some_and(|f| f.stop),
             // The stored rank (the seed-0 parse's) classed by the rule
             // play and result class their parse's rank with (design.md
             // "Rendering and Skins", chart metadata).
@@ -2292,6 +2294,8 @@ mod tests {
             random: false,
             bga: false,
             summary: None,
+            tempo_main: None,
+            facts: None,
             rank: None,
             images: None,
             info: None,
@@ -2322,6 +2326,30 @@ mod tests {
                 ..entry(r"C:\charts\a\1.bms", "a")
             };
             assert_eq!(s.selected_chart(&e).judge_class, class, "{rank:?}");
+        }
+    }
+
+    /// The selected chart's `#TEXT` and STOP facts are its library entry's,
+    /// as a scan of its file stores them (design.md "Loading and Song
+    /// Selection", Summaries): a shown `#TEXT` and a kept STOP hold, an
+    /// unused `#TEXTxx` and a zero-length STOP do not, and a refused
+    /// seed-0 draw has neither.
+    #[test]
+    fn the_selected_charts_facts_come_from_its_entry() {
+        let s = SelectScreen::new(Vec::new());
+        for (extra, want) in [
+            (
+                "#TEXT01 hi\n#00199:01\n#STOP01 48\n#00109:01\n",
+                (true, true),
+            ),
+            ("#TEXT01 hi\n#STOP01 0\n#00109:01\n", (false, false)),
+            ("#LNTYPE 2\n", (false, false)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let text = format!("#BPM 120\n#00111:01\n#00211:01\n{extra}");
+            std::fs::write(dir.path().join("a.bms"), text).unwrap();
+            let c = s.selected_chart(&scanned(dir.path()));
+            assert_eq!((c.text, c.stop), want, "{extra:?}");
         }
     }
 
@@ -3880,6 +3908,7 @@ mod tests {
             longs: 5,
             mines: 3,
             length: TimeUs(1),
+            last_note_end: TimeUs(1),
             tempo_start: tempo,
             tempo_min: tempo,
             tempo_max: tempo,
@@ -4041,6 +4070,7 @@ mod tests {
             longs,
             mines,
             length: TimeUs(1),
+            last_note_end: TimeUs(1),
             tempo_start: tempo,
             tempo_min: tempo,
             tempo_max: tempo,

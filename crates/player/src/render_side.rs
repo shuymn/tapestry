@@ -7447,7 +7447,8 @@ fn take_loading(
 /// a loading frame has none of; the speed readouts those settings give at
 /// the chosen chart's tempos ([`render::presentation::loading`]); a full
 /// play's remaining time to its finish point from the chosen chart's
-/// library length, none for a practice Start; the application's readouts
+/// library entry, its length in autoplay and its last note's end
+/// otherwise, none for a practice Start; the application's readouts
 /// `app`. Without a state yet it is the lifetime's
 /// first moment: from `now`, nothing loaded. Allocates nothing.
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
@@ -7487,16 +7488,24 @@ pub(crate) fn loading_frame_of(
     let (difficulty, bga, length) = update.map_or((None, None, None), |u| {
         (u.chart.difficulty, u.chart.bga, u.chart.length_us)
     });
-    // A full play's finish point from its library length; a practice
-    // Start's section sets its own end.
+    // A full play's finish point from its library finish anchor
+    // (`game::finish_anchor`): the last object in autoplay, the last
+    // note's end otherwise; a practice Start's section sets its own end.
     let remaining = update
         .filter(|u| !u.practice)
-        .and(length)
+        .and_then(|u| {
+            if u.autoplay {
+                length
+            } else {
+                u.chart.last_note_end
+            }
+        })
         .map(game::finish_point);
     let tempo = update.and_then(|u| u.chart.tempo.as_ref());
     let speed = render::presentation::loading(
         settings,
         tempo,
+        update.and_then(|u| u.chart.main),
         tempo.and_then(crate::attempt_context::bpm_range),
     );
     LoadingFrame {
@@ -26442,6 +26451,44 @@ pub(crate) mod tests {
         assert_eq!(read(2, Some(&update(2, None))), None);
     }
 
+    /// A full play's loading frame gives its remaining time to the finish
+    /// point its library entry gives: 5 s past the last note's end when
+    /// played, past the length (the last object, background sounds
+    /// included) in autoplay; none for a practice Start or without the
+    /// entry's value.
+    #[test]
+    fn a_loading_frames_remaining_time_runs_to_its_finish_anchor() {
+        let read = |autoplay, practice, last_note_end| {
+            let text = LoadingText {
+                autoplay,
+                practice,
+                chart: ChosenChart {
+                    length_us: Some(TimeUs(25_000_000)),
+                    last_note_end,
+                    ..ChosenChart::default()
+                },
+                ..LoadingText::default()
+            };
+            let u = crate::loading_state::LifetimeState::new(1, TimeUs(0), &text, None, None)
+                .apply(LoadInput::Stage(Stage::Chart));
+            let f = super::loading_frame_of(
+                1,
+                TimeUs(1_000),
+                Some(&u),
+                None,
+                0,
+                skin_model::AppReadouts::LAUNCH,
+            );
+            assert_eq!(f.model().remaining, f.remaining);
+            f.remaining
+        };
+        let notes = Some(TimeUs(18_200_000));
+        assert_eq!(read(false, false, notes), Some(TimeUs(23_200_000)));
+        assert_eq!(read(true, false, notes), Some(TimeUs(30_000_000)));
+        assert_eq!(read(false, true, notes), None);
+        assert_eq!(read(false, false, None), None);
+    }
+
     /// The settings of a loading frame's tests: Floating from START with
     /// G 300 and SUDDEN+ at `sudden` ‰, on, and no `H` of its own.
     fn floating_snapshot(sudden: u16) -> game::adjustment::PresentationSnapshot {
@@ -26465,8 +26512,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The published state of lifetime 1 for a chart of 120 BPM throughout
-    /// at `speed`, begun with `settings`.
+    /// The published state of lifetime 1 for a chart of 120 BPM throughout,
+    /// MAIN included, at `speed`, begun with `settings`.
     fn tempo_update(
         speed: bms_model::Speed,
         settings: Option<game::adjustment::PresentationSnapshot>,
@@ -26480,6 +26527,7 @@ pub(crate) mod tests {
                     max: bpm,
                     speed,
                 }),
+                main: Some(bpm),
                 ..ChosenChart::default()
             },
             ..LoadingText::default()
@@ -26492,9 +26540,10 @@ pub(crate) mod tests {
     /// tempos with the settings it reads, from the lifetime's first
     /// publication: at 120 BPM, G 300 and SUDDEN+ 300 Floating solves to
     /// `H` 2.8, the hi-speed 280 and 500 ms; the newest snapshot's covers
-    /// win over the update's; a practice speed of 150 % plays the tempo at
-    /// 180 BPM; without settings only the tempo is known, and without the
-    /// tempos nothing; the model's frame carries them.
+    /// win over the update's; MAIN's variants are known with the entry's
+    /// MAIN; a practice speed of 150 % plays the tempo at 180 BPM; without
+    /// settings only the tempo is known, and without the tempos nothing;
+    /// the model's frame carries them.
     #[test]
     fn a_loading_frame_projects_its_lifetimes_tempos() {
         let read = |u: Option<&LoadingUpdate>,
@@ -26518,7 +26567,8 @@ pub(crate) mod tests {
         assert_eq!(r.hispeed_x100, Some(280));
         assert_eq!(ms(r), Some(500));
         let [covered, uncovered, main, ..] = r.duration_variants;
-        assert!(covered.is_some() && uncovered.is_some() && main.is_none());
+        assert!(covered.is_some() && uncovered.is_some());
+        assert_eq!(main, covered, "MAIN is 120 BPM too");
         // The newest snapshot: SUDDEN+ 0 solves to `H` 4, still 500 ms.
         let r = read(Some(&first), Some(&floating_snapshot(0)));
         assert_eq!((r.hispeed_x100, ms(r)), (Some(400), Some(500)));
@@ -29595,9 +29645,10 @@ pub(crate) mod tests {
     /// Through the render thread, a real menu screen, its renderer and a
     /// declarative skin: a full play's first skin-drawn loading frame
     /// already gives the skin `time.remaining_s` at its READY value from
-    /// the chosen chart's library length, 18.2 s plus the 5 s finish
-    /// margin rounded up to 24 s (design.md "Rendering and Skins", play
-    /// readouts); a practice Start's frames give none.
+    /// the chosen chart's library entry, its last note's end at 18.2 s
+    /// plus the 5 s finish margin rounded up to 24 s, though a background
+    /// sound outlasts the notes to 25 s (design.md "Rendering and Skins",
+    /// play readouts); a practice Start's frames give none.
     #[test]
     fn the_first_loading_frame_gives_a_full_plays_remaining_time() {
         let (link, rec) = Recording::new();
@@ -29613,9 +29664,9 @@ pub(crate) mod tests {
             link.select(ScreenKind::Play, Some(skin)).wait().unwrap(),
             Preparation::Ready
         );
-        let length = TimeUs(18_200_000);
         let mut full = chosen("A");
-        full.chart.length_us = Some(length);
+        full.chart.length_us = Some(TimeUs(25_000_000));
+        full.chart.last_note_end = Some(TimeUs(18_200_000));
         link.begin_loading(&full, None, None);
         link.loading()
             .report(LoadInput::Stage(Stage::Chart), Some(one_line("A")));
