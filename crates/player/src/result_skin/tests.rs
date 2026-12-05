@@ -108,6 +108,7 @@ pub(crate) fn chart() -> ResultChart {
         images: skin_model::ImageFacts::default(),
         target: 0,
         lane_option: 0,
+        lane_sources: [0; 7],
     }
 }
 
@@ -387,6 +388,48 @@ fn the_attempts_lane_option_is_projected() {
             false,
         );
         assert_eq!(attempt.context().lane_option, option.index(), "{option:?}");
+    }
+}
+
+/// Each key's source key under the attempt's lane option is projected
+/// (image indices 450 to 456): under RANDOM and R-RANDOM a permutation of
+/// 1 to 7 naming the key whose notes the attempt's chart put on each key,
+/// and 0 on every key under OFF, MIRROR and S-RANDOM.
+#[test]
+fn the_attempts_lane_sources_are_projected() {
+    let one_per_key = "#00212:01
+#00313:01
+#00414:01
+#00515:01
+#00618:01
+#00719:01
+";
+    let measure = bms_model::TimeUs(2_000_000);
+    for option in game::LaneOptionSetting::ALL {
+        let (_dir, loaded) = crate::imports::facts::tests::loaded_under(one_per_key, option);
+        let c = super::attempt_chart(&loaded).resolved(skin_model::ImageFacts::default());
+        let drawn = matches!(
+            option,
+            game::LaneOptionSetting::Random | game::LaneOptionSetting::RRandom
+        );
+        if !drawn {
+            assert_eq!(c.lane_sources, [0; 7], "{option:?}");
+            continue;
+        }
+        let mut sorted = c.lane_sources;
+        sorted.sort_unstable();
+        assert_eq!(sorted, [1, 2, 3, 4, 5, 6, 7], "{option:?}");
+        assert_ne!(c.lane_sources, [1, 2, 3, 4, 5, 6, 7], "{option:?}");
+        for (key, &source) in (1..).zip(&c.lane_sources) {
+            let lane = bms_model::Lane::new(key).unwrap();
+            let notes = &loaded.chart().lanes[lane.index()];
+            assert_eq!(notes.len(), 1, "{option:?} key {key}");
+            assert_eq!(
+                notes[0].time.0 / measure.0,
+                i64::from(source),
+                "{option:?} key {key}"
+            );
+        }
     }
 }
 

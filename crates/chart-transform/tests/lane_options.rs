@@ -153,6 +153,27 @@ fn r_random_rotates_the_keys_by_1_to_6() {
     assert_eq!(shifts, (1..=6).collect(), "every rotation is drawn");
 }
 
+#[test]
+fn drawn_sources_name_each_key_s_source_under_a_whole_chart_draw() {
+    for option in [LaneOption::Random, LaneOption::RRandom] {
+        for seed in 0..200 {
+            let map = drawn(option, seed);
+            let mut expected = [0; 7];
+            for (source, &key) in map.iter().enumerate().skip(1) {
+                expected[key - 1] = u8::try_from(source).unwrap();
+            }
+            assert_eq!(
+                option.drawn_sources(seed),
+                Some(expected),
+                "{option:?} {seed}"
+            );
+        }
+    }
+    for option in [LaneOption::Off, LaneOption::Mirror, LaneOption::SRandom] {
+        assert_eq!(option.drawn_sources(3), None, "{option:?}");
+    }
+}
+
 /// The keys S-RANDOM gives a row whose source keys `sources` (in
 /// increasing order) each draw, none held, under the stream for `seed`:
 /// the spec's draw order, independent of the implementation's.

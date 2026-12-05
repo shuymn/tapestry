@@ -18,7 +18,7 @@ pub(crate) mod view;
 
 use bms_model::TimeUs;
 
-use self::schema::{HIDDEN, VALUE_MAX, field, timer};
+use self::schema::{HIDDEN, LANE_SOURCE_MAX, VALUE_MAX, field, timer};
 use self::view::{
     BestView, DEVIATION_SLOTS, GRAPH_COLUMNS, GaugeColumn, GaugeHistory, ResultLabels,
     ResultNumber, ResultStatus, ResultView, Timelines, TimingStats,
@@ -554,6 +554,9 @@ fn fields(view: &ResultView) -> [i32; field::COUNT] {
         field::LANE_OPTION,
         i32::from(c.lane_option).min(crate::LANE_OPTION_MAX),
     );
+    for (slot, &source) in (field::LANE_SOURCE_1..).zip(&c.lane_sources) {
+        set(slot, i32::from(source).min(LANE_SOURCE_MAX));
+    }
     if let Some(k) = c.judge_class.filter(|&k| i32::from(k) <= JUDGE_CLASS_MAX) {
         set(field::CHART_JUDGE_CLASS, i32::from(k));
         set(field::CHART_JUDGE_CLASS_VALID, 1);

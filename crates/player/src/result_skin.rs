@@ -2786,7 +2786,9 @@ impl Drop for ResultSkin {
 /// with 108, 128, 153 and options 352-354 against it), the attempt's own
 /// `score.target`, which its play skin takes too, the same in every view.
 /// A practice round's is 0. The lane option the attempt was arranged by
-/// (image index 42), as its play skin shows it.
+/// (image index 42), as its play skin shows it, and the source key each
+/// key plays under a drawn whole-chart arrangement (image indices 450 to
+/// 456), from the attempt's transform and seed.
 pub fn attempt_chart(loaded: &game::Loaded) -> PendingChart {
     let attempt = loaded.attempt();
     let labels = &attempt.labels;
@@ -2807,6 +2809,9 @@ pub fn attempt_chart(loaded: &game::Loaded) -> PendingChart {
         images: ImageFacts::default(),
         target: attempt.score.target,
         lane_option: crate::attempt_context::lane_option_of(attempt.transform),
+        lane_sources: game::LaneOptionSetting::of(attempt.transform)
+            .and_then(|s| s.option().drawn_sources(loaded.seed()))
+            .unwrap_or_default(),
     })
 }
 

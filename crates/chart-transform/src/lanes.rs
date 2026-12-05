@@ -70,6 +70,29 @@ impl LaneOption {
             known.id == id && known.version == version
         })
     }
+
+    /// For an option that draws one arrangement of the keys for the whole
+    /// chart (RANDOM, R-RANDOM), the source key (1 to 7) whose notes each
+    /// key 1 to 7 plays under `seed`, by key; `None` for the others.
+    #[must_use]
+    pub fn drawn_sources(self, seed: u64) -> Option<[u8; KEYS as usize]> {
+        let mut stream = Stream::new(seed);
+        let map = match self {
+            Self::Random => random(&mut stream),
+            Self::RRandom => rotation(&mut stream),
+            Self::Off | Self::Mirror | Self::SRandom => return None,
+        };
+        let mut sources = [0; KEYS as usize];
+        for (source, &key) in (1..=KEYS).zip(map.iter().skip(1)) {
+            if let Some(slot) = usize::from(key)
+                .checked_sub(1)
+                .and_then(|i| sources.get_mut(i))
+            {
+                *slot = source;
+            }
+        }
+        Some(sources)
+    }
 }
 
 impl ChartTransform for LaneOption {
