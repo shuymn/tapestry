@@ -101,8 +101,7 @@ pub const MAX_SKIN_KEYS: usize = 65_536;
 pub const MAX_COORD: i32 = 1 << 20;
 /// The most quads one frame's widgets other than the lanes may push,
 /// summed over their elements' worst cases.
-#[expect(clippy::cast_possible_truncation, reason = "16 384")]
-pub const MAX_WIDGET_QUADS: u32 = MAX_ELEMENTS as u32;
+pub const MAX_WIDGET_QUADS: u32 = 32_768;
 
 /// What an element draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2660,7 +2659,7 @@ impl Skin {
         // Text slots in draw order; at most `MAX_TEXT_ELEMENTS`.
         let mut text_slots = 0_u16;
         // Pointer targets in draw order, and the row hit cells: at most
-        // 16 384 / 5 song list slots in all, since each slot's quads count
+        // `MAX_WIDGET_QUADS` / 5 song list slots in all, since each slot's quads count
         // against `MAX_WIDGET_QUADS`, so a list's first cell fits a `u16`.
         let (mut targets, mut row_hits) = (0_usize, 0_usize);
         // Search texts in draw order: text elements, so at most

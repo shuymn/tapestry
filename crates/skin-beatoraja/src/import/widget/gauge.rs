@@ -1,6 +1,6 @@
 //! The gauge (`JsonSkinObjectLoader.java:509-556`, `play/SkinGauge.java`
 //! at `0.8.9`): its nodes mapped to the model's looks and parts, its
-//! motion, and its segments: up to `MAX_SEGMENTS` (16 384), as the source
+//! motion, and its segments: up to `MAX_SEGMENTS` (32 768), as the source
 //! passes the authored count without a cap (`:551-554`), within the
 //! skin-wide widget quad budget.
 

@@ -850,8 +850,8 @@ fn play_judge_graph_types_1_and_2_are_imported() {
 
 /// C39 at import: a play type 2 graph with its background is charged its
 /// 5 120 chips, 582 background quads and 6 cursor quads, 5 708, where a
-/// result one is charged 5 702; two fit the budget of 16 384 and three
-/// (17 124) refuse the skin with the widget quad limit.
+/// result one is charged 5 702; five fit the budget of 32 768 and six
+/// (34 248) refuse the skin with the widget quad limit.
 #[test]
 fn a_play_judge_graph_is_charged_its_cursors_at_import() {
     let play = |n: usize| {
@@ -874,8 +874,8 @@ fn a_play_judge_graph_is_charged_its_cursors_at_import() {
     };
     let base = quads(&play(0));
     assert_eq!(quads(&play(1)) - base, 5_708);
-    assert_eq!(quads(&play(2)) - base, 2 * 5_708);
-    match play(3) {
+    assert_eq!(quads(&play(5)) - base, 5 * 5_708);
+    match play(6) {
         Err(skin_beatoraja::ImportError::Limit { limit, .. }) => {
             assert_eq!(limit, skin_beatoraja::ImportLimit::WidgetQuads);
         }

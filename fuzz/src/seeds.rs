@@ -1083,13 +1083,13 @@ pub fn skin_jsons() -> Vec<Seed> {
         (
             "gauge_over_budget",
             play_skin(&large_gauge_body(
-                r#""parts": 16384, "type": 3, "cycle": 100"#,
+                r#""parts": 32768, "type": 3, "cycle": 100"#,
                 1,
             )),
         ),
         (
             "gauge_too_many_parts",
-            play_skin(&large_gauge_body(r#""parts": 16385, "range": 0"#, 1)),
+            play_skin(&large_gauge_body(r#""parts": 32769, "range": 0"#, 1)),
         ),
         (
             "gauge_fractional_parts",
@@ -1780,19 +1780,19 @@ pub fn skin_imports() -> Vec<Seed> {
         ),
         (
             "gauge_max_still",
-            play_skin(&large_gauge_body(r#""parts": 16384, "range": 0"#, 1)),
+            play_skin(&large_gauge_body(r#""parts": 32768, "range": 0"#, 1)),
         ),
         (
             "gauge_max_flicker",
             play_skin(&large_gauge_body(
-                r#""parts": 16383, "type": 3, "cycle": 100"#,
+                r#""parts": 32767, "type": 3, "cycle": 100"#,
                 1,
             )),
         ),
         (
             "gauge_shared",
             play_skin(&large_gauge_body(
-                r#""parts": 8191, "type": 3, "cycle": 100"#,
+                r#""parts": 16383, "type": 3, "cycle": 100"#,
                 2,
             )),
         ),

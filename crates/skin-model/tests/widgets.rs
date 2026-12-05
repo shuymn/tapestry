@@ -136,10 +136,10 @@ fn capacity_holds_each_widget_s_worst_case() {
 
 #[test]
 fn widget_quads_are_capped_per_skin() {
-    // 16 flicker gauges of 1 000 segments push 16 016; numbers of 368
+    // 32 flicker gauges of 1 000 segments push 32 032; numbers of 736
     // cells reach the cap exactly.
     let numbers = |last: u8| {
-        let mut cells = vec![11; 33];
+        let mut cells = vec![11; 66];
         cells.push(last);
         cells
             .into_iter()
@@ -147,10 +147,10 @@ fn widget_quads_are_capped_per_skin() {
             .collect::<Vec<_>>()
     };
     let with = |last: u8| {
-        let mut elements: Vec<ElementDef> = (0..16)
+        let mut elements: Vec<ElementDef> = (0..32)
             .map(|_| element(Source::Gauge(0), [0, 0, 1_000, 10], Place::SCREEN))
             .collect();
-        elements.extend((0..34).map(|i| element(Source::Number(i), [0, 0, 10, 10], Place::SCREEN)));
+        elements.extend((0..67).map(|i| element(Source::Number(i), [0, 0, 10, 10], Place::SCREEN)));
         load(
             elements,
             WidgetDefs {
@@ -165,22 +165,22 @@ fn widget_quads_are_capped_per_skin() {
             },
         )
     };
-    assert_eq!(16 * 1_001 + 33 * 11 + 5, MAX_WIDGET_QUADS);
-    let skin = with(5).unwrap();
+    assert_eq!(32 * 1_001 + 66 * 11 + 10, MAX_WIDGET_QUADS);
+    let skin = with(10).unwrap();
     assert_eq!(skin.quad_capacity(), MAX_WIDGET_QUADS);
     assert!(matches!(
-        with(6),
-        Err(LoadError::TooManyWidgetQuads { n: 16_385 })
+        with(11),
+        Err(LoadError::TooManyWidgetQuads { n: 32_769 })
     ));
 }
 
 #[test]
 fn large_gauges_share_the_widget_budget_per_element() {
-    // One definition of 8 191 flickering segments drawn by two elements,
-    // the second never visible, reserves 2 · 8 192: the whole budget. A
+    // One definition of 16 383 flickering segments drawn by two elements,
+    // the second never visible, reserves 2 · 16 384: the whole budget. A
     // number of one cell more refuses.
     let flicker = gauge(
-        8_191,
+        16_383,
         Motion::Flicker {
             period: TimeUs(1_000),
         },
@@ -212,14 +212,14 @@ fn large_gauges_share_the_widget_budget_per_element() {
     assert_eq!(skin.quad_capacity(), MAX_WIDGET_QUADS);
     assert!(matches!(
         with(true),
-        Err(LoadError::TooManyWidgetQuads { n: 16_385 })
+        Err(LoadError::TooManyWidgetQuads { n: 32_769 })
     ));
     // Both draw in element order, each its own segments, the tip right
     // after the last lit one.
     let mut h = harness(with(false).unwrap());
     h.gauges[0].value = play_support::pct(50);
     h.frame(500, &[]);
-    assert_eq!(h.batch.quads().len(), 8_192);
+    assert_eq!(h.batch.quads().len(), 16_384);
     assert_eq!(h.batch.dropped(), 0);
     // A third element of the same definition, though the parameter
     // allows it, does not fit.
@@ -234,7 +234,7 @@ fn large_gauges_share_the_widget_budget_per_element() {
     );
     assert!(matches!(
         three,
-        Err(LoadError::TooManyWidgetQuads { n: 24_576 })
+        Err(LoadError::TooManyWidgetQuads { n: 49_152 })
     ));
 }
 

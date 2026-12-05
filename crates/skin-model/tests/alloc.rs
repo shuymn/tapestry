@@ -3786,7 +3786,7 @@ fn grade_attachments_do_not_allocate(ctx: &PlayContext<'_>) {
 }
 
 /// Gauges at the widget budget build without allocating, in a play and
-/// while loading: 16 383 flickering segments and 16 384 falling over all
+/// while loading: 32 767 flickering segments and 32 768 falling over all
 /// of them each step of 1 µs, both following the covers, at zero, tiny,
 /// half and full values as the shown gauge switches, on every target and
 /// view, into a full batch and a short one. The skins are prepared before
@@ -3923,9 +3923,9 @@ fn large_gauges_do_not_allocate(ctx: &PlayContext<'_>, views: &Views, descs: &[G
     // The flicker's tip beside its segments, and every segment of the
     // other; the short batch dropped the rest; loading drew every segment
     // at the descriptor's start, the flicker's tip with them.
-    assert_eq!(most, [16_384, 16_384]);
+    assert_eq!(most, [32_768, 32_768]);
     assert!(drops > 0);
-    assert_eq!(loading_quads, [16_384, 16_384]);
+    assert_eq!(loading_quads, [32_768, 32_768]);
 }
 
 /// The readouts a stretch's frame `frame_no` gives with `view`: nothing

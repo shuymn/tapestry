@@ -246,11 +246,11 @@ fn fonts_cap() {
     );
 }
 
-/// `full` eleven-cell counts, a five-cell one, and `extra` one-cell ones.
+/// `full` eleven-cell counts, a ten-cell one, and `extra` one-cell ones.
 fn quads_skin(full: usize, extra: usize) -> String {
     let dsts = join(
         std::iter::repeat_n("v11", full)
-            .chain(["v5"])
+            .chain(["v10"])
             .chain(std::iter::repeat_n("v1", extra))
             .map(|id| format!(r#"{{"id": "{id}", "dst": [{KEY}]}}"#)),
     );
@@ -263,15 +263,15 @@ fn quads_skin(full: usize, extra: usize) -> String {
     format!(
         r#""value": [{}, {}, {}], "destination": [{dsts}]"#,
         value("v11", 11),
-        value("v5", 5),
+        value("v10", 10),
         value("v1", 1)
     )
 }
 
 #[test]
 fn widget_quads() {
-    let full = (MAX_WIDGET_QUADS as usize - 5) / 11;
-    assert_eq!(full * 11 + 5, MAX_WIDGET_QUADS as usize);
+    let full = (MAX_WIDGET_QUADS as usize - 10) / 11;
+    assert_eq!(full * 11 + 10, MAX_WIDGET_QUADS as usize);
     let l = load(&quads_skin(full, 0), |_| {});
     assert_eq!(l.report().usage.widget_quads, MAX_WIDGET_QUADS);
     assert_eq!(l.ok().skin.quad_capacity(), MAX_WIDGET_QUADS);
@@ -501,7 +501,7 @@ fn judge_parts_charge_their_ops() {
     limit(skin(1), ImportLimit::Ops);
 }
 
-/// Sixteen draws of a 1,000-part flickering gauge (1,001 quads each),
+/// Sixteen draws of a 2,024-part flickering gauge (2,025 quads each),
 /// 122 judges of a grade and a 2-digit combo (3 each), and a last judge
 /// whose combo has `last` digits.
 fn quads_play(last: u32) -> Loaded {
@@ -515,7 +515,7 @@ fn quads_play(last: u32) -> Loaded {
     let objects = format!(
         r#""value": [{{"id": "v2", "src": "a", "w": 60, "h": 1, "divx": 10, "digit": 2}},
                      {{"id": "vl", "src": "a", "w": 60, "h": 1, "divx": 10, "digit": {last}}}],
-           "gauge": {{"id": "gg", "nodes": ["g0", "g1", "g2", "g3"], "parts": 1000,
+           "gauge": {{"id": "gg", "nodes": ["g0", "g1", "g2", "g3"], "parts": 2024,
                       "type": 3, "cycle": 100}},
            "judge": [{judges}]"#
     );

@@ -1662,7 +1662,7 @@ fn the_song_lists_bounds_are_checked() {
     q.level = levels([0, -10, 10, 10], 11);
     let per = 60 * (2 + 1 + 11 + 3);
     let elements = |n: usize| (0..n).map(|_| list_element()).collect::<Vec<_>>();
-    let fit = 16_384 / per;
+    let fit = skin_model::MAX_WIDGET_QUADS as usize / per;
     assert!(load(elements(fit), WidgetDefs::default(), sel(q.clone())).is_ok());
     assert!(matches!(
         load(elements(fit + 1), WidgetDefs::default(), sel(q)),

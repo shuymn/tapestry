@@ -26,7 +26,7 @@ use crate::track::MAX_KEY_US;
 const _: () = assert!(MAX_WIDGET_QUADS <= u16::MAX as u32);
 
 /// The most segments a gauge may have: every widget quad a frame may push
-/// (16 384), independent of the gauge field's ‰. A referenced gauge also
+/// (32 768), independent of the gauge field's ‰. A referenced gauge also
 /// shares that budget ([`MAX_WIDGET_QUADS`]) with every other widget, a
 /// flicker's tip among them, so a flickering gauge fits one segment fewer.
 #[expect(
@@ -256,7 +256,7 @@ pub(crate) fn mix(k: u64) -> u64 {
 }
 
 /// The lit segments of `p` for `value` against `max`. `|value| ≤ 2^63`
-/// and `p ≤ 2^14`, so `value·p` stays within `2^77`, inside `i128`.
+/// and `p ≤ 2^15`, so `value·p` stays within `2^78`, inside `i128`.
 pub(crate) fn lit(value: GaugeValue, max: GaugeValue, p: u16) -> u16 {
     let (v, m, p) = (i128::from(value.0), i128::from(max.0), i128::from(p));
     if v <= 0 || m <= 0 {
