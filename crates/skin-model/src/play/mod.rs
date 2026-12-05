@@ -102,6 +102,10 @@ pub struct ScoreBasis {
     pub best_known: bool,
     /// The target EX score: 0 in a practice round.
     pub target: u32,
+    /// Whether a `#RANDOM` drew from the attempt's seed: its best may come
+    /// from another draw, so nothing is measured against it (design.md
+    /// "Personal Bests", skin projections).
+    pub seeded: bool,
 }
 
 /// What an attempt's score figures and graphs read: the play's best and
@@ -141,6 +145,7 @@ impl PlayScore<'static> {
             best: 0,
             best_known: false,
             target: 0,
+            seeded: false,
         },
         pace: None,
         profile: None,
@@ -709,9 +714,7 @@ pub struct Play {
     /// The context's [`PlayScore::pace`], when it is this attempt's:
     /// `targets + 1` entries ending at the best.
     pace: Option<Box<[u32]>>,
-    /// Whether the chart declares `#RANDOM` or `#SETRANDOM`: the values
-    /// measured against the best are then not shown (design.md "Personal
-    /// Bests", skin projections).
+    /// The context's [`ScoreBasis::seeded`].
     random: bool,
     /// The score ratios as of the last build, in
     /// [`ScoreRate::ALL`]'s order; each fill computes them afresh, so a
@@ -1091,7 +1094,7 @@ impl Play {
             autoplay: ctx.autoplay,
             score: ctx.score.basis,
             pace,
-            random: !chart.identity.random_results.is_empty(),
+            random: ctx.score.basis.seeded,
             ratios: [None; 6],
             scratch: ctx.scratch,
             // As eval decides the chart's mode (evaluator.rs, `ln_mode`):

@@ -124,7 +124,7 @@ fn summary(
         &r.evaluation,
         chart,
         preset,
-        game::ResultBasis::of(chart, None),
+        game::ResultBasis::of(chart, None, false),
         axis,
         r.coverage,
         r.as_played,
@@ -490,6 +490,7 @@ fn emphasis_screen(dir: &std::path::Path) -> (Chart, game::PlayReport, ResultScr
     let tally = result.evaluation.as_ref().unwrap().tally;
     let report = game::PlayReport {
         attempt: 1,
+        seeded: false,
         end: game::PlayEnd::Completed,
         tail_cut: None,
         tail_skipped: false,
@@ -665,7 +666,7 @@ fn the_views_clear_follows_its_lamp_not_the_emphasized_gauge() {
         &r.evaluation,
         &chart,
         &preset,
-        game::ResultBasis::of(&chart, None),
+        game::ResultBasis::of(&chart, None, false),
         Axis {
             origin: TimeUs(0),
             end,
@@ -711,6 +712,7 @@ fn the_first_what_if_fixes_the_axis_without_an_own_evaluation() {
     let tally = re(&chart, &rec, &preset).evaluation.tally;
     let report = game::PlayReport {
         attempt: 1,
+        seeded: false,
         end: game::PlayEnd::Completed,
         tail_cut: None,
         tail_skipped: false,
@@ -900,7 +902,7 @@ fn every_channel_and_the_wide_bins() {
         .tap(lane(1), TimeUs(600_000_000))
         .build()
         .unwrap();
-    let basis = game::ResultBasis::of(&long, None);
+    let basis = game::ResultBasis::of(&long, None, false);
     assert_eq!(
         (basis.timeline.width, basis.timeline.count, basis.notes),
         (TimeUs(2_000_000), 301, 2)
@@ -914,7 +916,7 @@ fn every_channel_and_the_wide_bins() {
         .long(lane(3), TimeUs(0), TimeUs(500_000))
         .build()
         .unwrap();
-    let basis = game::ResultBasis::of(&chart, None);
+    let basis = game::ResultBasis::of(&chart, None, false);
     let judged =
         |lane: bms_model::Lane, note, judgment, deviation: Option<i64>, release: Option<i64>| {
             JudgeEvent {
@@ -1035,6 +1037,7 @@ fn the_own_view_lamp_per_outcome() {
         });
         game::PlayReport {
             attempt: 1,
+            seeded: false,
             end: played,
             tail_cut: None,
             tail_skipped: false,

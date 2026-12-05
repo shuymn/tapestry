@@ -335,7 +335,7 @@ impl ResultScreen {
             .and_then(|r| r.play_type.practice())
             .map(|p| (p.start, p.end));
         let origin = section.map_or(TimeUs(0), |(start, _)| start);
-        let basis = ResultBasis::of(chart, section);
+        let basis = ResultBasis::of(chart, section, report.seeded);
         let axis = report
             .result
             .as_ref()

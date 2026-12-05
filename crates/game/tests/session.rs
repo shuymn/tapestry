@@ -85,6 +85,33 @@ impl ChartIngest for Built {
     }
 }
 
+/// [`Built`], as a chart a `#RANDOM` drew from the seed.
+struct Drew(Chart);
+
+impl ChartIngest for Drew {
+    fn max_bytes(&self) -> usize {
+        1 << 20
+    }
+
+    fn accepts(&self, path: &Path) -> bool {
+        path.extension().is_some_and(|e| e == "chart")
+    }
+
+    fn ingest(
+        &self,
+        bytes: &[u8],
+        dir: &Path,
+        seed: u64,
+        speed: bms_model::Speed,
+    ) -> Result<Ingested, IngestError> {
+        let ingested = Built(self.0.clone()).ingest(bytes, dir, seed, speed)?;
+        Ok(Ingested {
+            seeded: true,
+            ..ingested
+        })
+    }
+}
+
 /// Collects session events.
 #[derive(Clone, Default)]
 struct Events(Rc<RefCell<Vec<SessionEvent>>>);
@@ -2961,7 +2988,7 @@ type Asked = Arc<std::sync::Mutex<Vec<game::BestKey>>>;
 /// `autoplay`; and the keys asked.
 fn scored(
     root: &DataRoot,
-    chart: Chart,
+    ingest: Box<dyn ChartIngest>,
     target: game::ScoreTarget,
     answer: Option<game::BestLookup>,
     autoplay: bool,
@@ -2970,7 +2997,7 @@ fn scored(
     settings.player.target = target;
     let asked = Asked::default();
     let parts = Parts {
-        ingest: Box::new(Built(chart)),
+        ingest,
         records: answer.map(|answer| {
             Box::new(Lookup {
                 local: game::LocalRecords::new(root.records()),
@@ -2992,9 +3019,10 @@ fn scored(
 /// the result's key (the chart file's and the play preset's SHA-256): a
 /// known best gives its EX, a known-empty one 0, both known; a failed read
 /// or no library gives 0, not known, the target still from the setting;
-/// an autoplay reads as a play does; a `#RANDOM` chart's `"next"` is the
-/// maximum, its ranks over the drawn chart's notes. 27 notes: a maximum of
-/// 54, rank `k` at `2k`.
+/// an autoplay reads as a play does; a chart a `#RANDOM` drew has
+/// `"next"` at the maximum, its ranks over the drawn chart's notes, and a
+/// chart whose values all come from `#SETRANDOM` reads as one without
+/// `#RANDOM`. 27 notes: a maximum of 54, rank `k` at `2k`.
 #[test]
 fn a_play_begins_with_its_best_and_target_by_case() {
     use game::{BestLookup, ScoreBasis, ScoreTarget};
@@ -3010,18 +3038,25 @@ fn a_play_begins_with_its_best_and_target_by_case() {
         best_known,
         target,
         setting: None,
+        seeded: false,
     };
-    let random = || {
+    let drawn = |best, target| ScoreBasis {
+        seeded: true,
+        ..basis(best, true, target)
+    };
+    let fixed = || {
         let mut chart = taps_n(27);
         chart.identity.random_results = vec![1];
         chart
     };
+    let built = |chart| Box::new(Built(chart)) as Box<dyn ChartIngest>;
+    let random = || Box::new(Drew(fixed())) as Box<dyn ChartIngest>;
     let next = ScoreTarget::Next;
     let cases = [
         // `"next"` above 40: rank 21, 42.
         (
             "known",
-            taps_n(27),
+            built(taps_n(27)),
             Some(known.clone()),
             next,
             false,
@@ -3031,7 +3066,7 @@ fn a_play_begins_with_its_best_and_target_by_case() {
         // `"next"` above 0: rank 15, 30.
         (
             "known empty",
-            taps_n(27),
+            built(taps_n(27)),
             Some(BestLookup::KnownEmpty),
             next,
             false,
@@ -3040,7 +3075,7 @@ fn a_play_begins_with_its_best_and_target_by_case() {
         ),
         (
             "failed read",
-            taps_n(27),
+            built(taps_n(27)),
             Some(BestLookup::Unavailable),
             next,
             false,
@@ -3049,7 +3084,7 @@ fn a_play_begins_with_its_best_and_target_by_case() {
         ),
         (
             "no library",
-            taps_n(27),
+            built(taps_n(27)),
             None,
             ScoreTarget::AMinus,
             false,
@@ -3058,7 +3093,7 @@ fn a_play_begins_with_its_best_and_target_by_case() {
         ),
         (
             "autoplay",
-            taps_n(27),
+            built(taps_n(27)),
             Some(known.clone()),
             next,
             true,
@@ -3071,22 +3106,31 @@ fn a_play_begins_with_its_best_and_target_by_case() {
             Some(known.clone()),
             next,
             false,
-            basis(40, true, 54),
+            drawn(40, 54),
             1,
         ),
         (
             "random rank",
             random(),
-            Some(known),
+            Some(known.clone()),
             ScoreTarget::AMinus,
             false,
-            basis(40, true, 34),
+            drawn(40, 34),
+            1,
+        ),
+        (
+            "setrandom next",
+            built(fixed()),
+            Some(known),
+            next,
+            false,
+            basis(40, true, 42),
             1,
         ),
     ];
-    for (name, chart, answer, target, autoplay, expected, reads) in cases {
+    for (name, ingest, answer, target, autoplay, expected, reads) in cases {
         let (_dir, root) = temp_root();
-        let (mut loaded, asked) = scored(&root, chart, target, answer, autoplay);
+        let (mut loaded, asked) = scored(&root, ingest, target, answer, autoplay);
         assert_eq!(
             loaded.attempt().score,
             ScoreBasis::default(),
@@ -3121,7 +3165,13 @@ fn a_practice_round_reads_no_best() {
         max_combo: None,
         clear: None,
     });
-    let (mut loaded, asked) = scored(&root, taps_n(27), ScoreTarget::Max, Some(known), false);
+    let (mut loaded, asked) = scored(
+        &root,
+        Box::new(Built(taps_n(27))),
+        ScoreTarget::Max,
+        Some(known),
+        false,
+    );
     let practice = game::Practice {
         start: TimeUs(0),
         end: TimeUs(2_000 * MS),
@@ -3142,6 +3192,7 @@ fn a_practice_round_reads_no_best() {
             best_known: true,
             target: 54,
             setting: Some(ScoreTarget::Max),
+            seeded: false,
         }
     );
     assert_eq!(asked.lock().unwrap().len(), 1);
@@ -3189,11 +3240,15 @@ type PacedAsked = (
 );
 
 /// `chart` loaded with its play reads answered by `answers` in turn.
-fn paced(root: &DataRoot, chart: Chart, answers: Vec<game::PlayBest>) -> (Loaded, PacedAsked) {
+fn paced(
+    root: &DataRoot,
+    ingest: Box<dyn ChartIngest>,
+    answers: Vec<game::PlayBest>,
+) -> (Loaded, PacedAsked) {
     let settings = tapestry_settings(root);
     let asked = PacedAsked::default();
     let parts = Parts {
-        ingest: Box::new(Built(chart)),
+        ingest,
         records: Some(Box::new(Paced {
             local: game::LocalRecords::new(root.records()),
             answers,
@@ -3255,8 +3310,9 @@ fn cumulative(judgments: &[rules::Judgment]) -> Vec<u32> {
 
 /// A play reads its best and its progress in one read when it begins: a
 /// known best with a known progress gives the attempt the progress's
-/// series under the play preset; a chart that declares `#RANDOM` asks for
-/// no progress; a known-empty or unavailable best, a missing or refused
+/// series under the play preset; a chart a `#RANDOM` drew asks for no
+/// progress, and one whose values all come from `#SETRANDOM` asks as one
+/// without `#RANDOM`; a known-empty or unavailable best, a missing or refused
 /// progress, or one that does not end at the best give none, the best
 /// still read. A practice round reads nothing.
 #[test]
@@ -3271,17 +3327,18 @@ fn the_play_reads_its_progress_with_its_best() {
         targets: 27,
         empty_poor_counted: false,
     });
-    let random = || {
+    let fixed = || {
         let mut chart = taps_n(27);
         chart.identity.random_results = vec![1];
         chart
     };
+    let built = |chart| Box::new(Built(chart)) as Box<dyn ChartIngest>;
     let answer = |best, progress| PlayBest { best, progress };
     let known = || ProgressLookup::Known(progress.clone());
     let cases = [
         (
             "known",
-            taps_n(27),
+            built(taps_n(27)),
             answer(known_best(40), known()),
             Some(series.clone()),
             40,
@@ -3289,15 +3346,23 @@ fn the_play_reads_its_progress_with_its_best() {
         ),
         (
             "random",
-            random(),
+            Box::new(Drew(fixed())),
             answer(known_best(40), known()),
             None,
             40,
             None,
         ),
         (
+            "setrandom",
+            built(fixed()),
+            answer(known_best(40), known()),
+            Some(series.clone()),
+            40,
+            query,
+        ),
+        (
             "known empty",
-            taps_n(27),
+            built(taps_n(27)),
             answer(BestLookup::KnownEmpty, ProgressLookup::Missing),
             None,
             0,
@@ -3305,7 +3370,7 @@ fn the_play_reads_its_progress_with_its_best() {
         ),
         (
             "unavailable",
-            taps_n(27),
+            built(taps_n(27)),
             answer(BestLookup::Unavailable, ProgressLookup::Unavailable),
             None,
             0,
@@ -3313,7 +3378,7 @@ fn the_play_reads_its_progress_with_its_best() {
         ),
         (
             "missing",
-            taps_n(27),
+            built(taps_n(27)),
             answer(known_best(40), ProgressLookup::Missing),
             None,
             40,
@@ -3321,7 +3386,7 @@ fn the_play_reads_its_progress_with_its_best() {
         ),
         (
             "refused",
-            taps_n(27),
+            built(taps_n(27)),
             answer(known_best(40), ProgressLookup::Refused("why".to_owned())),
             None,
             40,
@@ -3329,16 +3394,16 @@ fn the_play_reads_its_progress_with_its_best() {
         ),
         (
             "another best",
-            taps_n(27),
+            built(taps_n(27)),
             answer(known_best(41), known()),
             None,
             41,
             query,
         ),
     ];
-    for (name, chart, answer, pace, best, asked_query) in cases {
+    for (name, ingest, answer, pace, best, asked_query) in cases {
         let (_dir, root) = temp_root();
-        let (mut loaded, (asked, before)) = paced(&root, chart, vec![answer]);
+        let (mut loaded, (asked, before)) = paced(&root, ingest, vec![answer]);
         loaded.begin_play();
         let attempt = loaded.attempt();
         assert_eq!(attempt.pace.as_deref(), pace.as_deref(), "{name}");
@@ -3352,7 +3417,11 @@ fn the_play_reads_its_progress_with_its_best() {
     }
     // A practice round reads nothing; the full play after it does.
     let (_dir, root) = temp_root();
-    let (mut loaded, (asked, _)) = paced(&root, taps_n(27), vec![answer(known_best(40), known())]);
+    let (mut loaded, (asked, _)) = paced(
+        &root,
+        Box::new(Built(taps_n(27))),
+        vec![answer(known_best(40), known())],
+    );
     let practice = game::Practice {
         start: TimeUs(0),
         end: TimeUs(2_000 * MS),
@@ -3383,7 +3452,7 @@ fn the_best_and_its_pace_come_from_one_read() {
     let (_dir, root) = temp_root();
     let (mut loaded, (asked, before)) = paced(
         &root,
-        taps_n(27),
+        Box::new(Built(taps_n(27))),
         vec![
             PlayBest {
                 best: known_best(40),
@@ -3421,7 +3490,7 @@ fn a_hold_in_ready_reads_no_best_again() {
     let chart = taps(&NOTES[..3]);
     let (loaded, asked) = scored(
         &root,
-        chart.clone(),
+        Box::new(Built(chart.clone())),
         game::ScoreTarget::Max,
         Some(game::BestLookup::KnownEmpty),
         false,

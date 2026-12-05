@@ -43,8 +43,8 @@ pub struct ResultBasis {
     /// The judged notes of the attempt in each timeline bin, by their
     /// time; bins past `timeline.count` stay 0.
     pub notes_per_bin: [u32; MAX_TIMELINE_BINS],
-    /// Whether the chart declares `#RANDOM` or `#SETRANDOM`: its best may
-    /// come from a draw with another note count, so no best rate is known.
+    /// Whether a `#RANDOM` drew from the attempt's seed: its best may come
+    /// from a draw with another note count, so no best rate is known.
     pub random: bool,
     /// Whether the attempt was a practice round's section: its notes are
     /// the section's while a best is the whole chart's, so nothing is
@@ -54,11 +54,12 @@ pub struct ResultBasis {
 
 impl ResultBasis {
     /// The basis of an attempt at `chart`, within `section` (its start and
-    /// the time just past it) for a practice round. The last note, which
+    /// the time just past it) for a practice round, `seeded` when a
+    /// `#RANDOM` drew from its seed. The last note, which
     /// fixes the bins' width, is known only once every lane is read, so
     /// the notes are binned in a second pass.
     #[must_use]
-    pub fn of(chart: &Chart, section: Option<(TimeUs, TimeUs)>) -> Self {
+    pub fn of(chart: &Chart, section: Option<(TimeUs, TimeUs)>, seeded: bool) -> Self {
         let judged = |note: &&bms_model::Note| {
             !matches!(note.kind, NoteKind::Mine { .. })
                 && section.is_none_or(|(start, end)| {
@@ -86,7 +87,7 @@ impl ResultBasis {
             notes,
             timeline,
             notes_per_bin,
-            random: !chart.identity.random_results.is_empty(),
+            random: seeded,
             sectioned: section.is_some(),
         }
     }

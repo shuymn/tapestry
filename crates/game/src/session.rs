@@ -362,6 +362,9 @@ pub struct ClosingReport {
 pub struct PlayReport {
     /// The play's number in the session, from 1.
     pub attempt: u32,
+    /// Whether a `#RANDOM` drew from the play's seed
+    /// ([`Ingested::seeded`](crate::Ingested::seeded)).
+    pub seeded: bool,
     /// How the play ended.
     pub end: PlayEnd,
     /// What ended the audio tail of a completed play early, if anything;
@@ -1576,13 +1579,14 @@ impl Loaded {
     /// best gives its EX, a known-empty one 0, and an unavailable one (no
     /// sink, a failed read) 0, not known. The target is
     /// [`score_target`] of the player's setting over the chart's judged
-    /// notes and that best, a chart that declares `#RANDOM` or
-    /// `#SETRANDOM` a random one. The coming play reads at most once per
-    /// key: a best already read for it under the same key is taken again.
+    /// notes and that best, a chart a `#RANDOM` drew
+    /// ([`Ingested::seeded`](crate::Ingested::seeded)) a random one. The
+    /// coming play reads at most once per key: a best already read for it
+    /// under the same key is taken again.
     ///
     /// The best's progress is read with it, in the same read
-    /// ([`RecordSink::play_best`]), for a chart that declares no
-    /// `#RANDOM`, whose best always has this chart's notes; the pace is
+    /// ([`RecordSink::play_best`]), for a chart no `#RANDOM` drew, whose
+    /// best always has this chart's notes; the pace is
     /// [`best_series`](crate::best_series) of it under the play preset, and
     /// none when the progress is not known or not this best's.
     fn read_score(&mut self) -> (ScoreBasis, Option<Arc<[u32]>>) {
@@ -1593,9 +1597,8 @@ impl Loaded {
             chart_sha256: self.chart_record.identity.sha256,
             preset_sha256: replay::preset_hash(&self.preset),
         };
-        // The chart's judged notes, its taps and long notes, and whether it
-        // declares `#RANDOM`, as `ResultBasis` counts them for the whole
-        // chart.
+        // The chart's judged notes, its taps and long notes, as
+        // `ResultBasis` counts them for the whole chart.
         let notes = self
             .chart
             .lanes
@@ -1603,7 +1606,7 @@ impl Loaded {
             .flatten()
             .filter(|n| !matches!(n.kind, bms_model::NoteKind::Mine { .. }))
             .fold(0_u32, |n, _| n.saturating_add(1));
-        let random = !self.chart.identity.random_results.is_empty();
+        let random = self.seeded;
         let (lookup, pace) = match self.coming.take() {
             Some(c) if c.preset == key.preset_sha256 => (c.best, c.pace),
             _ => match self.parts.records.as_mut() {
@@ -1647,6 +1650,7 @@ impl Loaded {
             best_known,
             target: score_target(self.settings.player.target, notes, best, play),
             setting: Some(self.settings.player.target),
+            seeded: random,
         };
         (score, pace)
     }
@@ -2129,6 +2133,7 @@ impl Loaded {
         self.events.on_event(&SessionEvent::End { attempt, status });
         PlayReport {
             attempt,
+            seeded: self.seeded,
             end,
             tail_cut,
             tail_skipped,

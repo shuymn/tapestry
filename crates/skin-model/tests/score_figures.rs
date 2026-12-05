@@ -98,7 +98,7 @@ fn skin() -> Skin {
 }
 
 /// A chart of `n` taps, 100 ms apart from 1 s; `random` records one
-/// `#RANDOM` draw.
+/// `#RANDOM` or `#SETRANDOM` value.
 fn chart(n: usize, random: bool) -> Chart {
     let mut b = ChartBuilder::new(150_000);
     for i in 0..n {
@@ -144,6 +144,13 @@ const KNOWN: ScoreBasis = ScoreBasis {
     best: 11,
     best_known: true,
     target: 13,
+    seeded: false,
+};
+
+/// [`KNOWN`] on a chart a `#RANDOM` drew.
+const SEEDED: ScoreBasis = ScoreBasis {
+    seeded: true,
+    ..KNOWN
 };
 
 /// A tally of `perfect` PERFECTs, `great` GREATs, `poor` POORs and
@@ -349,13 +356,13 @@ fn the_figures_follow_the_best_and_the_target() {
     assert_eq!(fx.figures().target_diff, 7 - 13);
 }
 
-/// A chart that declares `#RANDOM` hides what compares against its best:
+/// A chart a `#RANDOM` drew hides what compares against its best:
 /// `best.valid` is false, the best's rate in ppm (Lua `float_number(113)`)
 /// is 0, and bars 112 and 113 draw nothing. B, T and the target's figures
-/// stay.
+/// stay. A chart whose values all come from `#SETRANDOM` shows them.
 #[test]
 fn random_hides_the_comparisons_with_the_best() {
-    let mut fx = Fx::new(&chart(7, true), &ctx(KNOWN));
+    let mut fx = Fx::new(&chart(7, true), &ctx(SEEDED));
     fx.frame(1_300, tally(2, 1, 0, 0));
     let f = fx.figures();
     assert!(!f.valid);
@@ -369,15 +376,15 @@ fn random_hides_the_comparisons_with_the_best() {
     fx.bar(4, Some((5, 14)));
     fx.bar(5, Some((13, 14)));
     // With the best play's series too: still hidden.
-    let mut fx = Fx::new(&chart(7, true), &paced_ctx(KNOWN, &PACE));
+    let mut fx = Fx::new(&chart(7, true), &paced_ctx(SEEDED, &PACE));
     fx.frame(1_300, tally(2, 1, 0, 0));
     assert!(!fx.figures().valid);
     assert!(!fx.lit(705.0, 105.0));
     fx.bar(2, None);
     fx.bar(3, None);
     fx.bar(4, Some((5, 14)));
-    // The same chart without the draw shows them.
-    let mut fx = Fx::new(&chart(7, false), &ctx(KNOWN));
+    // The same values fixed by `#SETRANDOM` show them.
+    let mut fx = Fx::new(&chart(7, true), &ctx(KNOWN));
     fx.frame(1_300, tally(2, 1, 0, 0));
     assert!(fx.figures().valid);
     assert!(fx.lit(705.0, 105.0));
@@ -447,6 +454,7 @@ fn an_unavailable_best_shows_as_the_empty_score() {
             best: 0,
             best_known: false,
             target,
+            seeded: false,
         };
         let mut fx = Fx::new(&chart(7, false), &ctx(basis));
         fx.frame(1_300, tally(2, 1, 0, 0));
@@ -525,6 +533,7 @@ fn the_pass_timers_start_where_the_score_reaches() {
         best: 0,
         best_known: true,
         target: 13,
+        seeded: false,
     };
     let when = |fx: &Fx, w: u16| fx.h.start_ms(timer::BUILTIN + w);
     let mut fx = Fx::new(&chart(7, false), &ctx(basis));

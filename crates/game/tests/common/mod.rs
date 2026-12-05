@@ -275,6 +275,33 @@ pub fn onsets(left: &[f32]) -> Vec<usize> {
 /// made in code, loaded through `Loaded::load`.
 pub struct Built(pub Chart);
 
+/// [`Built`], as a chart a `#RANDOM` drew from the seed.
+pub struct Drew(pub Chart);
+
+impl game::ChartIngest for Drew {
+    fn max_bytes(&self) -> usize {
+        1 << 20
+    }
+
+    fn accepts(&self, path: &std::path::Path) -> bool {
+        path.extension().is_some_and(|e| e == "chart")
+    }
+
+    fn ingest(
+        &self,
+        bytes: &[u8],
+        dir: &std::path::Path,
+        seed: u64,
+        speed: bms_model::Speed,
+    ) -> Result<game::Ingested, game::IngestError> {
+        let ingested = Built(self.0.clone()).ingest(bytes, dir, seed, speed)?;
+        Ok(game::Ingested {
+            seeded: true,
+            ..ingested
+        })
+    }
+}
+
 impl game::ChartIngest for Built {
     fn max_bytes(&self) -> usize {
         1 << 20

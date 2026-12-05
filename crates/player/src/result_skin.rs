@@ -2802,7 +2802,7 @@ pub fn attempt_chart(loaded: &game::Loaded) -> PendingChart {
         }),
         difficulty: Some(difficulty).filter(|d| (1..=5).contains(d)),
         length: Some(loaded.chart().meta.length),
-        notes: Some(game::ResultBasis::of(loaded.chart(), None).notes),
+        notes: Some(game::ResultBasis::of(loaded.chart(), None, false).notes),
         judge_class: attempt_class(loaded).map(JudgeClass::index),
         images: ImageFacts::default(),
         target: attempt.score.target,

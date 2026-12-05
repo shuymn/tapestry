@@ -626,7 +626,7 @@ fn result_totals(
     section: Option<(TimeUs, TimeUs)>,
     coverage: Coverage,
 ) -> Channels {
-    let basis = ResultBasis::of(chart, section);
+    let basis = ResultBasis::of(chart, section, false);
     let mut tl = Timelines::EMPTY;
     tl.fill(stream, chart, basis.timeline, coverage);
     totals(tl.used())

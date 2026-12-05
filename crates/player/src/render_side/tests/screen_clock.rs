@@ -520,6 +520,7 @@ fn paced_attempt(chart: &Chart, pace: Arc<[u32]>) -> AttemptContext {
             best_known: true,
             target: best,
             setting: Some(game::ScoreTarget::Max),
+            seeded: false,
         },
         pace: Some(pace),
         ..game::Attempt::new(

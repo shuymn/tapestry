@@ -560,6 +560,7 @@ fn scored_by(body: &str, random: bool, best: u32, target: u32) -> Drawn {
                 best,
                 best_known: best > 0,
                 target,
+                seeded: random,
             },
             ..PlayScore::NONE
         },

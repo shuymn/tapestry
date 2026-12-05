@@ -81,6 +81,10 @@ pub struct ScoreBasis {
     /// the choice whatever `target` came to (design.md "Personal Bests",
     /// Target).
     pub setting: Option<ScoreTarget>,
+    /// Whether a `#RANDOM` drew from the attempt's seed
+    /// ([`Ingested::seeded`](crate::Ingested::seeded)): its best may come
+    /// from another draw, so the play measures nothing against it.
+    pub seeded: bool,
 }
 
 /// What an attempt plays.
