@@ -2852,6 +2852,17 @@ impl<O: AudioOutput + Wakes> Rig for SessionRig<'_, O> {
             self.hooks.closing += 1;
             self.hooks.cuts_at_closing = self.cuts;
         }
+        if let Some(g) = &mut self.gate {
+            let global = self.clock.now();
+            let now = self
+                .script_origin
+                .map_or(global, |o| TimeUs(global.0 - o.0));
+            let _ = g.adjust.enter_closing(&mut crate::start_gate::SessionPump {
+                sources: self.sources,
+                now,
+                display_offset_us: self.display_offset_us,
+            });
+        }
     }
 
     fn seal_audio(&mut self) {
