@@ -146,6 +146,10 @@ fn the_reducer_and_its_publication_allocate_nothing() {
         o(617, Event::Press(c(8))),
         o(618, Event::Acceptance(Acceptance::Open)),
         o(619, Event::Release(c(8))),
+        o(620, Event::Acceptance(Acceptance::Ended)),
+        o(621, Event::Press(c(8))),
+        o(622, Event::Acceptance(Acceptance::Open)),
+        o(623, Event::Release(c(8))),
     ];
     let mut b = Adjustment::new(classic, roles, TimeUs(-2_000_000), 0);
     let (mut wb, mut rb) = presentation_link(&b.snapshot());

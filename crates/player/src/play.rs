@@ -3882,6 +3882,16 @@ impl Rig for PlayerRig<'_> {
         if let Some(sounds) = self.system_sounds.as_mut() {
             sounds.start(&mut self.audio.control, audio::SystemKind::PlayStop, None);
         }
+        if self.adjustments_failure().is_none()
+            && let Some(driver) = self.adjust.as_mut()
+        {
+            let _ = driver.enter_closing(&mut PlayerPump {
+                input: &self.input,
+                tuning: self.controls.tuning(),
+                look: None,
+                since: None,
+            });
+        }
     }
 
     fn restore_ready(&mut self, at: TimeUs) -> Result<(), RestoreError> {

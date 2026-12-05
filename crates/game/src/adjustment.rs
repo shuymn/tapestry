@@ -267,6 +267,9 @@ pub enum Acceptance {
     /// acts on nothing, as while closed; F1 and F2 with neither held act
     /// as when open.
     Panels,
+    /// A play's Closing: as [`Self::Closed`], and the snapshot shows no hold
+    /// and no scratch.
+    Ended,
 }
 
 /// An observation: an event at a receive time, with its packet sequence.
@@ -504,6 +507,8 @@ pub struct Adjustment {
     /// Whether START and SELECT are the option panels'
     /// ([`Acceptance::Panels`]).
     panels: bool,
+    /// Whether the play is in Closing ([`Acceptance::Ended`]).
+    ended: bool,
     /// Whether the observations taken now were stamped with the current
     /// ingress word ([`Event::Ingress`]).
     ingress: bool,
@@ -548,6 +553,7 @@ impl Adjustment {
             scratch: crate::turntable::ScratchInput::NONE,
             accepting: true,
             panels: false,
+            ended: false,
             ingress: true,
             accepted: 0,
         };
@@ -766,11 +772,15 @@ impl Adjustment {
             hispeed: self.hispeed,
             target: self.target(),
             display_offset_us: self.display_offset_us,
-            adjusting: !self.lost && (self.starts > 0 || self.selects > 0),
+            adjusting: !self.lost && !self.ended && (self.starts > 0 || self.selects > 0),
             generation: self.generation,
             sequence: self.published,
             epoch: self.epoch,
-            scratch: self.scratch,
+            scratch: if self.ended {
+                crate::turntable::ScratchInput::NONE
+            } else {
+                self.scratch
+            },
         }
     }
 
@@ -921,12 +931,14 @@ impl Adjustment {
                     self.opened = Some(self.snapshot());
                     self.accepting = true;
                     self.panels = false;
+                    self.ended = false;
                 }
             }
             Event::Acceptance(a) => {
                 self.close(tempo);
-                self.accepting = a != Acceptance::Closed;
+                self.accepting = !matches!(a, Acceptance::Closed | Acceptance::Ended);
                 self.panels = a == Acceptance::Panels;
+                self.ended = a == Acceptance::Ended;
             }
             Event::Ingress(open) => {
                 self.close(tempo);
