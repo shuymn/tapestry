@@ -227,8 +227,7 @@ pub struct SlotDef {
     pub domain: Domain,
 }
 
-/// The slots of one attempt, prepared with the attempt and kept by a
-/// rearm.
+/// The slots of one attempt, prepared with the attempt.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bank {
     vals: Box<[Val]>,

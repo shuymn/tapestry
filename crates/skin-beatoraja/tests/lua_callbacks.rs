@@ -1613,8 +1613,8 @@ fn full_score(p: &mut Drawn, notes: u32) {
 
 /// The latch shape, the MAX line's timer on two destinations: compiled
 /// into the program; dark until the point reaches 200 000, then lit from
-/// the state clock of that frame and kept, whatever the score after it,
-/// through a rearm; fresh at a retry.
+/// the state clock of that frame and kept, whatever the score after it;
+/// fresh at a retry.
 #[test]
 fn the_latch_starts_once_and_keeps_its_start() {
     use skin_model::present::{OFF, Val};
@@ -1634,9 +1634,6 @@ fn the_latch_starts_once_and_keeps_its_start() {
     p.state_us = 3_500_000;
     assert_eq!(p.frame(1_032, &[]).len(), 2);
     assert_eq!(bank(&p), [Val::Int(2_000_000)]);
-    p.play.rearm();
-    assert_eq!(bank(&p), [Val::Int(2_000_000)]);
-    assert_eq!(p.frame(0, &[]).len(), 2);
     // A retry prepares the play again: dark until reached again.
     p.retry(4);
     assert_eq!(bank(&p), [OFF]);
@@ -2168,26 +2165,6 @@ fn a_program_reading_other_fields_runs_fresh_in_round_2() {
         assert_eq!(r2.frame(1_016, &[]).len(), lit, "{read}: round 2");
         assert_eq!(bank(&r2), [Val::Int(5_000_000)], "{read}: round 2");
     }
-}
-
-/// A rearm (the start gate's) keeps its attempt's slots, and the score
-/// data reads the frame's own tally: after a full score and a rearm the
-/// latch keeps its start while the point is 0 again.
-#[test]
-fn a_rearm_keeps_the_slots() {
-    use skin_model::present::Val;
-    let d = timer_skin(STATE, LATCH_BODY, 1);
-    let skin = import(&d, 905).unwrap().imported.skin;
-    let mut p = Drawn::over_section(skin, 4, &round());
-    full_score(&mut p, 4);
-    p.state_us = 2_000_000;
-    assert_eq!(p.frame(1_000, &[]).len(), 1);
-    p.play.rearm();
-    p.tally = common::play::tally(0, 0);
-    p.state_us = 3_000_000;
-    assert_eq!(p.frame(1_016, &[]).len(), 1);
-    assert_eq!(bank(&p), [Val::Int(2_000_000)]);
-    assert_eq!(scores(&p), [0, 0, 10_000, 0]);
 }
 
 /// A round reads its own score data for no judgment before its first:

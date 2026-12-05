@@ -2,7 +2,7 @@
 //! release step of CI (design.md "Scope of No Allocation").
 //!
 //! An allocation guard is a workspace package's integration test named
-//! `alloc` or `*_alloc` (`tests/alloc.rs`, `tests/rearm_alloc.rs`). The
+//! `alloc` or `*_alloc` (`tests/alloc.rs`, `tests/closing_alloc.rs`). The
 //! check finds guards by name alone: a test that bounds an in-play
 //! allocation count under another name is not seen, so such a test takes
 //! the name. Tests that bound allocation sizes or order rather than count

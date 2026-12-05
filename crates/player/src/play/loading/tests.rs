@@ -202,9 +202,9 @@ fn a_press_in_the_closed_gap_is_discarded_and_rearms_through_the_input_thread() 
 
 /// A19: deferred (acceptance reopened after the opening's close), a
 /// settings key and a play adjustment both act, and the release's close
-/// carries them into the starting settings the rearm opens with.
+/// carries them into the starting settings the next opening opens with.
 #[test]
-fn an_adjustment_during_a_deferral_reaches_the_rearms_tuning() {
+fn an_adjustment_during_a_deferral_reaches_the_next_openings_tuning() {
     on_input_rig(|rig, keys| {
         let base = fenced(rig);
         let at_o1 = rig.tuning_snapshot().unwrap();
@@ -231,12 +231,12 @@ fn an_adjustment_during_a_deferral_reaches_the_rearms_tuning() {
         keys.both();
         assert_eq!(fenced(rig), base + 1);
         // Released: closed again on a fresh copy, applied.
-        let rearm = rig.close_acceptance(1).unwrap();
+        let starting = rig.close_acceptance(1).unwrap();
         assert!(!accepting(rig));
-        assert_eq!(rearm.revision.reducer, base + 1);
+        assert_eq!(starting.revision.reducer, base + 1);
         let offset = at_o1.values.unwrap().display_offset_us + 1_000;
-        assert_eq!(rearm.values.unwrap().display_offset_us, offset);
-        rig.apply_snapshot(&rearm, &mut settings);
+        assert_eq!(starting.values.unwrap().display_offset_us, offset);
+        rig.apply_snapshot(&starting, &mut settings);
         assert_eq!(settings.device.display_offset_us, offset);
         assert_eq!(rig.accepted_at_o1, Some(base + 1));
     });

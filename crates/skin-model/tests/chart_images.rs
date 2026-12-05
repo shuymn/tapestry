@@ -248,10 +248,6 @@ fn a_play_draws_its_images_and_reads_their_fields() {
         ),
         (1, 1)
     );
-    // A rearm keeps them.
-    h.play.rearm();
-    h.frame(20, &[]);
-    assert_eq!(drawn(&h.batch).len(), 3);
 }
 
 /// Each stretch meets the destination against the native size as the

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use bms_model::{Chart, ChartBuilder, TimeUs};
 use common::{GAUGES, attempt, context, input, offscreen, view};
-use decl_support::{FULL_LANES, Look, bundle, full_readouts, lane_chart, part_counts};
+use decl_support::{Look, bundle, lane_chart};
 use eval::GaugeState;
 use render::{
     BundleError, CommitError, DeclSkin, FrameInput, MAX_SPRITES, PlaySkin, PreparedToken,
@@ -451,66 +451,6 @@ fn a_retry_reuses_the_resources_with_a_fresh_attempt() {
     let f = input(&v, TimeUs(0), TimeUs(0), &[]);
     let timing = r.frame(&f).unwrap();
     assert_eq!(timing.sprites, 2);
-    halves(&read_back(&r), RED, BLACK);
-}
-
-/// Repeated READY rearms (design.md "Play Lifecycle", the start gate) keep
-/// the renderer's memory witness flat: the attempt's prepared resources and
-/// text stay attached, never prepared again, while its runtime starts
-/// over, and every frame after a rearm draws as the attempt's first. The
-/// skin is the full lane fixture, which first draws every note category,
-/// its bar group and each cover paint as quads.
-#[test]
-fn repeated_rearms_keep_the_memory_witness_flat() {
-    let chart = lane_chart();
-    let dir = tempfile::tempdir().unwrap();
-    let mut r = offscreen(1_920, 1_080);
-    let look = Look {
-        text: true,
-        structure: true,
-        full_lanes: true,
-        ..red()
-    };
-    let (a, text) = bundle(&r, dir.path(), &look);
-    let text = text.unwrap();
-    let ctx = context(&GAUGES, false);
-    let v = view(0, 0);
-    let at = |ms: i64| FrameInput {
-        lanes: FULL_LANES,
-        readouts: full_readouts(FULL_LANES),
-        ..input(&v, TimeUs(ms * 1_000), TimeUs(0), &[])
-    };
-    // What the attempt's first frame draws, staged apart.
-    let mut skin = DeclSkin::new(a.clone());
-    skin.prepare(r.gpu(), &attempt(&r, &chart, &ctx)).unwrap();
-    let canvas = skin.canvas([1_920, 1_080]);
-    let mut staging = Staging::with_runs(skin.capacity(), skin.run_capacity(), &canvas);
-    staging.set_clips(a.clips().clone());
-    staging.build(&mut skin, &at(900)).unwrap();
-    let counts = part_counts(&r, &a, staging.instances());
-    assert!(counts.iter().all(|&n| n > 0), "{counts:?}");
-    let prepared = text.calls.load(Ordering::SeqCst);
-    let token = r.stage(&a, &attempt(&r, &chart, &ctx), 1).unwrap();
-    r.commit(token).unwrap();
-    let generation = r.resource_generation();
-    let first = r.frame(&at(900)).unwrap();
-    // The staging attaches the text element's line; the skin staged
-    // apart has none.
-    assert_eq!(first.sprites, staging.instances().len() + 1);
-    let memory = r.memory();
-    for k in 0..50 {
-        r.frame(&at(900 + k * 17)).unwrap();
-        r.rearm();
-        let again = r.frame(&at(900)).unwrap();
-        assert_eq!(again.sprites, first.sprites, "rearm {k}");
-        assert_eq!(r.memory(), memory, "rearm {k}");
-    }
-    assert_eq!(r.resource_generation(), generation);
-    assert_eq!(
-        text.calls.load(Ordering::SeqCst),
-        prepared + 1,
-        "the text was prepared again"
-    );
     halves(&read_back(&r), RED, BLACK);
 }
 

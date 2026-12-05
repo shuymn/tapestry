@@ -6,9 +6,8 @@
 //!
 //! The input side is the session's [`SourceSet`] with its adjustment tap:
 //! it opens a candidate only where START and SELECT are verifiably
-//! released and cancels the armed candidate as it accepts a hold, marking
-//! both in the tap's stream, which the driver turns into the head's
-//! phases. The audio side's engine holds the candidate's transport, and
+//! released, marking the opening in the tap's stream, which the driver
+//! turns into the head's phase. The audio side's engine holds the candidate's transport, and
 //! the pass whose block reaches the commit point (chart time 0, or a
 //! round's lead-in start), by its own wake, commits it by generation
 //! before anything of the schedule starts; a commit that finds the

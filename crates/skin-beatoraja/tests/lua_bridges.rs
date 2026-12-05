@@ -500,13 +500,12 @@ fn loading_reads_no_counts_and_the_selector_follows_the_descriptor() {
 }
 
 /// The bridges read each frame's snapshot: its counts, then the zero a
-/// rearmed candidate's evaluator starts from, then the new attempt's.
+/// later snapshot gives, then the next counts.
 #[test]
 fn combo_break_follows_each_snapshot() {
     let mut d = drawn(&reading("ms.number(425)"), 20);
     d.tally = counts(1, [1, 1], 0);
     assert_eq!(read(&mut d), [3]);
-    d.play.rearm();
     d.tally = counts(0, [0, 0], 0);
     assert_eq!(read(&mut d), [0]);
     d.tally = counts(1, [0, 1], 0);

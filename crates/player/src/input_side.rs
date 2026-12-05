@@ -62,9 +62,9 @@ pub const INPUT_TIMEOUT: Duration = Duration::from_secs(2);
 /// again.
 const WAIT_SLICE: Duration = Duration::from_millis(50);
 
-/// How long the game thread sleeps between looks for a rearm's answer,
+/// How long the game thread sleeps between looks for a handoff's answer,
 /// which the input thread gives at its next boundary.
-const REARM_POLL: Duration = Duration::from_micros(200);
+const HANDOFF_POLL: Duration = Duration::from_micros(200);
 
 /// The time the system has been awake, which stands still during a suspend
 /// (`QueryUnbiasedInterruptTime`), so a suspend during a handshake does
@@ -121,7 +121,7 @@ pub enum Request {
     /// boundary ([`input::TapEvent::Fence`]). Not answered otherwise.
     Fence(u64),
     /// The adjustment controls' tap from now on, whose hold latch and
-    /// start gate the gated openings and rearms use. Not answered.
+    /// start gate the gated openings use. Not answered.
     Tap(Box<input::AdjustmentTap>),
     /// Nothing waits on the input thread's publications until the next
     /// open: it stops its heartbeat. Not answered; ignored while
@@ -197,54 +197,6 @@ pub enum Reply {
     /// A gated opening found START or SELECT held, or possibly held:
     /// nothing opened.
     Deferred,
-}
-
-/// A rearm of the READY candidate (design.md "Play Lifecycle", the start
-/// gate), exchanged whole between the game thread and the input thread
-/// through a bounded queue, so the exchange allocates nothing: the
-/// readers go to the input thread and come back, and the buffers, reserved
-/// with the play's setup, carry what the input thread found.
-#[derive(Debug)]
-pub struct Rearm {
-    /// The attempt's readers, drained by the game thread into the
-    /// cancelled opening's history.
-    pub readers: Vec<SourceReader>,
-    /// READY's length.
-    pub lead_in: TimeUs,
-    /// The next candidate's generation.
-    pub generation: u32,
-    /// The next opening's held-input snapshot, copied within its capacity.
-    pub start: eval::InputStart,
-    /// The sealed opening's arrivals, within the capacity.
-    pub arrivals: Vec<input::Arrival>,
-    /// The sealed opening's events pushed after the game thread's last
-    /// drain, within the capacity.
-    pub leftover: Vec<eval::PhysicalInputEvent>,
-    /// How many of them the history still takes: more refuses the rearm.
-    pub room: usize,
-    /// What the input thread did.
-    pub outcome: RearmOutcome,
-}
-
-/// What a [`Rearm`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RearmOutcome {
-    /// Not yet taken.
-    Pending,
-    /// START or SELECT is held: nothing changed.
-    Held,
-    /// The cancelled opening was sealed at `closed` on its own timeline,
-    /// and the next opened with chart time 0 at `origin` on the clock.
-    Opened {
-        /// Where the next candidate's chart time 0 lies.
-        origin: TimeUs,
-        /// When the sealed opening closed, on its timeline.
-        closed: TimeUs,
-    },
-    /// The sealed opening's events or arrivals did not fit their buffers,
-    /// or the queues did not reopen: nothing opened, and the capture is
-    /// sealed.
-    Refused,
 }
 
 /// What a handoff does with the play's sources once its closing is made.
@@ -376,9 +328,6 @@ pub struct InputLink {
     timeout: Duration,
     /// The awake-time clock the wait is measured on.
     awake: fn() -> Duration,
-    /// Rearms to the input thread, and back ([`rearm`](Self::rearm)).
-    rearms: rtrb::Producer<Box<Rearm>>,
-    rearmed: rtrb::Consumer<Box<Rearm>>,
     /// Handoffs asked of the input thread, and their answers
     /// ([`hand_off`](Self::hand_off), [`abort_close`](Self::abort_close)).
     handoffs: rtrb::Producer<HandoffKind>,
@@ -530,46 +479,9 @@ impl InputLink {
         move || state.gone.store(true, Ordering::Release)
     }
 
-    /// Asks the input thread to seal the cancelled READY candidate's
-    /// opening and open the next at its next boundary ([`Rearm`]), and
-    /// waits for the answer as [`open`](Self::open) does. Allocates
-    /// nothing: `rearm` goes through a bounded queue and comes back.
-    ///
-    /// # Errors
-    ///
-    /// As [`open`](Self::open); `rearm` and its readers are then lost with
-    /// the link.
-    pub fn rearm(&mut self, mut rearm: Box<Rearm>) -> Result<Box<Rearm>, InputWaitError> {
-        if let Some(e) = self.state.failed.get().copied() {
-            return Err(e);
-        }
-        rearm.outcome = RearmOutcome::Pending;
-        let sent = self.rearms.push(rearm).map_err(|_| InputWaitError::Gone);
-        let answer = sent.and_then(|()| {
-            self.waker.wake();
-            let since = (self.awake)();
-            loop {
-                if let Ok(r) = self.rearmed.pop() {
-                    return Ok(r);
-                }
-                if self.state.gone.load(Ordering::Acquire) || self.rearmed.is_abandoned() {
-                    return Err(InputWaitError::Gone);
-                }
-                if (self.awake)().saturating_sub(since) >= self.timeout {
-                    return Err(InputWaitError::Timeout);
-                }
-                std::thread::sleep(REARM_POLL);
-            }
-        });
-        if let Err(e) = answer {
-            let _ = self.state.failed.set(e);
-        }
-        answer
-    }
-
     /// Hands a completed play's recording off to its tail at the input
     /// thread's next boundary ([`input::SourceSet::hand_off`]), and waits
-    /// for the closing as [`rearm`](Self::rearm) waits. Allocates nothing:
+    /// for the closing as [`open`](Self::open) does. Allocates nothing:
     /// the request and the answer go through bounded queues, and the
     /// answer's storage is kept until [`close`](Self::close).
     ///
@@ -615,7 +527,7 @@ impl InputLink {
                 if (self.awake)().saturating_sub(since) >= self.timeout {
                     return Err(InputWaitError::Timeout);
                 }
-                std::thread::sleep(REARM_POLL);
+                std::thread::sleep(HANDOFF_POLL);
             }
         });
         match answer {
@@ -786,10 +698,6 @@ pub struct Script {
     /// The keys held while the play loads, before its first opening
     /// ([`Request::LoadingScript`]), if any.
     pub loading: Option<input::ScriptedInput>,
-    /// How long after the release the script is held at a rearm is
-    /// answered at the earliest (`--dev-rearm-delay`): a late game thread,
-    /// made on purpose.
-    pub rearm_delay: TimeUs,
 }
 
 /// The input thread's end: called at every boundary between batches.
@@ -810,18 +718,8 @@ pub struct Hook {
     /// panels held across it.
     ingress_seen: input::Ingress,
     /// A script's timeline: the first opening's chart time 0 on the
-    /// clock, which a rearm moves by the wait between the release the
-    /// script is held at and the rearm (dev-tools).
+    /// clock, which an opening deferred before keeps (dev-tools).
     script_origin: Option<TimeUs>,
-    /// A scripted release (dev-tools): the script time of the batch where
-    /// a cancelled READY candidate's hold read released, which the script
-    /// is fed no further than until the rearm opens there, and the clock
-    /// time it was seen at.
-    #[cfg(feature = "dev-tools")]
-    released: Option<(TimeUs, TimeUs)>,
-    /// Rearms from the game thread, and back.
-    rearms: rtrb::Consumer<Box<Rearm>>,
-    rearmed: rtrb::Producer<Box<Rearm>>,
     /// Handoffs from the game thread, and their answers.
     handoffs: rtrb::Consumer<HandoffKind>,
     handed: rtrb::Producer<Box<Handoff>>,
@@ -895,9 +793,6 @@ pub fn link(controls: Arc<Controls>, mode: Mode, waker: Waker) -> (Hook, InputLi
     let (req_tx, req_rx) = mpsc::channel();
     let (rep_tx, rep_rx) = mpsc::channel();
     let state = Arc::new(InputState::default());
-    // One rearm is in flight at a time.
-    let (rearm_tx, rearm_rx) = rtrb::RingBuffer::new(1);
-    let (rearmed_tx, rearmed_rx) = rtrb::RingBuffer::new(1);
     // One handoff is in flight at a time.
     let (handoff_tx, handoff_rx) = rtrb::RingBuffer::new(1);
     let (handed_tx, handed_rx) = rtrb::RingBuffer::new(1);
@@ -914,10 +809,6 @@ pub fn link(controls: Arc<Controls>, mode: Mode, waker: Waker) -> (Hook, InputLi
             phase: Phase::Tail,
             ingress_seen: input::Ingress::INITIAL,
             script_origin: None,
-            #[cfg(feature = "dev-tools")]
-            released: None,
-            rearms: rearm_rx,
-            rearmed: rearmed_tx,
             handoffs: handoff_rx,
             handed: handed_tx,
             handoff: None,
@@ -937,8 +828,6 @@ pub fn link(controls: Arc<Controls>, mode: Mode, waker: Waker) -> (Hook, InputLi
             waker,
             timeout: INPUT_TIMEOUT,
             awake: awake_time,
-            rearms: rearm_tx,
-            rearmed: rearmed_rx,
             handoffs: handoff_tx,
             handed: handed_rx,
             spent: None,
@@ -967,21 +856,19 @@ impl Hook {
                 input::InputAdapter::poll(feeder, TimeUs(now.0 - origin.0), sources);
             }
             (Mode::Autoplay(_), None) => sources.end_batch(now),
-            // A script runs on its own timeline, held at a release until the
-            // rearm opens there; before its first opening a loading script
-            // runs on its own.
+            // A script runs on its own timeline; before its first opening a
+            // loading script runs on its own.
             #[cfg(feature = "dev-tools")]
             (Mode::Script(script), origin) => {
                 if let Some((loading, at)) = &mut self.loading {
                     sources.set_presentation_offset(*at);
                     input::InputAdapter::poll(loading, TimeUs(now.0 - at.0), sources);
-                } else if let Some((released, _)) = self.released {
-                    input::InputAdapter::poll(&mut script.current, released, sources);
-                } else if let Some(origin) = self.script_origin.or(origin)
-                    && let Some(released) =
-                        feed_to_release(&mut script.current, TimeUs(now.0 - origin.0), sources)
-                {
-                    self.released = Some((released, now));
+                } else if let Some(origin) = self.script_origin.or(origin) {
+                    input::InputAdapter::poll(
+                        &mut script.current,
+                        TimeUs(now.0 - origin.0),
+                        sources,
+                    );
                 }
             }
             _ => {}
@@ -1114,14 +1001,6 @@ impl Hook {
         // A scenario's controller, its changes due by now.
         #[cfg(feature = "dev-tools")]
         self.feed_pad(sources, now);
-        // A rearm, at this boundary: one in flight at a time, so the
-        // answer always has room.
-        if self.rearm_due(now)
-            && let Ok(mut rearm) = self.rearms.pop()
-        {
-            self.rearm(sources, now, &mut rearm);
-            let _ = self.rearmed.push(rearm);
-        }
         // A handoff, at this boundary: one in flight at a time, so the
         // answer always has room. Only an opening reserved its storage; a
         // handoff without one answers an empty closing.
@@ -1406,7 +1285,6 @@ impl Hook {
                 // A loading script's devices are the play's: the play's
                 // script takes over on the same set, its held state kept.
                 let loading = self.loading.is_some();
-                self.released = None;
                 let script_origin = match self.script_origin.filter(|_| gate.is_some()) {
                     Some(o) => o,
                     None if loading => {
@@ -1492,110 +1370,6 @@ impl Hook {
         Some((opening, lines))
     }
 
-    /// Seals the cancelled READY candidate's opening and opens the next on
-    /// the attempt's source table at this boundary (design.md "Play
-    /// Lifecycle", the start gate), only where START and SELECT are
-    /// verifiably released: the readers come back drained of what was
-    /// pushed since the game thread's last drain, the sealed opening's
-    /// arrivals and closing time, and the next opening's snapshot, all
-    /// within the buffers `rearm` carries. Allocates nothing.
-    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn rearm(&mut self, sources: &mut SourceSet, now: TimeUs, rearm: &mut Rearm) {
-        rearm.leftover.clear();
-        // A scripted release is taken here: a rearm that does not open
-        // lets the script go on from it.
-        #[cfg(feature = "dev-tools")]
-        let released = self.released.take().map(|(at, _)| at);
-        #[cfg(not(feature = "dev-tools"))]
-        let released: Option<TimeUs> = None;
-        let Some(old) = self.origin else {
-            rearm.outcome = RearmOutcome::Refused;
-            return;
-        };
-        if sources.holding() {
-            rearm.outcome = RearmOutcome::Held;
-            return;
-        }
-        // Everything the sealed opening still holds, in source order.
-        let mut fits = true;
-        for reader in &mut rearm.readers {
-            while let Some(ev) = reader.pop() {
-                if rearm.leftover.len() < rearm.leftover.capacity().min(rearm.room) {
-                    rearm.leftover.push(ev);
-                } else {
-                    fits = false;
-                }
-            }
-        }
-        let arrivals = sources.arrivals();
-        rearm.arrivals.clear();
-        let room = rearm.arrivals.capacity();
-        rearm.arrivals.extend(arrivals.iter().take(room).copied());
-        fits &= arrivals.len() <= room;
-        if !fits {
-            rearm.outcome = RearmOutcome::Refused;
-            return;
-        }
-        // The input side's batch clock: the clock, or a script's timeline.
-        // A script held at a release opens the rearm at the release, its
-        // timeline moved by the wait since, so its later items keep their
-        // chart times however late the rearm came.
-        let (batch, script_origin) = match released {
-            Some(at) => (at, Some(TimeUs(now.0.saturating_sub(at.0)))),
-            None => (
-                TimeUs(now.0 - self.script_origin.map_or(0, |o| o.0)),
-                self.script_origin,
-            ),
-        };
-        if let Some(o) = script_origin {
-            sources.set_presentation_offset(o);
-        }
-        let chart0 = TimeUs(batch.0.saturating_add(rearm.lead_in.0));
-        sources.return_readers(std::mem::take(&mut rearm.readers));
-        let opened = sources.reopen_candidate(batch, chart0, rearm.generation);
-        rearm.outcome = match opened {
-            Ok(start) => {
-                published_opening(&self.controls, rearm.generation);
-                self.script_origin = script_origin;
-                rearm.start.opened_at = start.opened_at;
-                rearm.start.held.clear();
-                let room = rearm.start.held.capacity();
-                rearm
-                    .start
-                    .held
-                    .extend(start.held.iter().take(room).copied());
-                let origin = TimeUs(now.0.saturating_add(rearm.lead_in.0));
-                self.origin = Some(origin);
-                RearmOutcome::Opened {
-                    origin,
-                    closed: TimeUs(now.0.saturating_sub(old.0)),
-                }
-            }
-            Err(input::ReopenError::Held) => RearmOutcome::Held,
-            Err(_) => RearmOutcome::Refused,
-        };
-        // Nothing opened: the script's timeline stays where it was.
-        if !matches!(rearm.outcome, RearmOutcome::Opened { .. })
-            && let Some(o) = self.script_origin
-        {
-            sources.set_presentation_offset(o);
-        }
-        rearm.readers = sources.take_readers();
-    }
-
-    /// Whether a rearm may be answered at this boundary at `now`: always,
-    /// but for a script held at a release, not before its rearm delay has
-    /// passed since the release was seen (dev-tools).
-    fn rearm_due(&self, now: TimeUs) -> bool {
-        #[cfg(feature = "dev-tools")]
-        if let (Mode::Script(script), Some((_, seen))) = (&self.mode, self.released) {
-            return now.0 >= seen.0.saturating_add(script.rearm_delay.0);
-        }
-        #[cfg(not(feature = "dev-tools"))]
-        let _ = (self, now);
-        true
-    }
-
     fn close(&mut self, sources: &mut SourceSet) -> (Closing, Vec<String>) {
         let closed = Closing {
             arrivals: sources.arrivals().to_vec(),
@@ -1610,57 +1384,13 @@ impl Hook {
         // Between plays every batch is on the clock.
         sources.set_presentation_offset(TimeUs(0));
         self.script_origin = None;
-        #[cfg(feature = "dev-tools")]
-        {
-            self.released = None;
-        }
         self.handoff = None;
         (closed, lines)
     }
 }
 
-/// Feeds `script` up to `now` on its timeline, as far as the batch where a
-/// cancelled READY candidate's hold reads released (design.md "Shortening
-/// Launch-Based Checks", scripted input): that batch's time, which the
-/// script is then held at for the rearm to open there. While the
-/// candidate can still be cancelled, or waits cancelled, the items go one
-/// batch at a time, so a hold and its release are found at their own
-/// times even when one wake reaches both (dev-tools).
-#[cfg(feature = "dev-tools")]
-fn feed_to_release(
-    script: &mut input::ScriptedInput,
-    now: TimeUs,
-    sources: &mut SourceSet,
-) -> Option<TimeUs> {
-    fn phase(sources: &mut SourceSet) -> Option<input::GatePhase> {
-        sources
-            .adjustment_mut()
-            .map(|t| t.start_gate().state().phase)
-    }
-    // Cancelled with both roles released: where a rearm may open.
-    fn free(sources: &mut SourceSet) -> bool {
-        phase(sources) == Some(input::GatePhase::Cancelled) && !sources.holding()
-    }
-    let mut was_free = free(sources);
-    while matches!(
-        phase(sources),
-        Some(input::GatePhase::Armed | input::GatePhase::Cancelled)
-    ) && let Some(at) = script.next_at().filter(|&at| at <= now)
-    {
-        input::InputAdapter::poll(script, at, sources);
-        let is_free = free(sources);
-        if is_free && !was_free {
-            return Some(at);
-        }
-        was_free = is_free;
-    }
-    input::InputAdapter::poll(script, now, sources);
-    None
-}
-
 /// A gated opening's snapshot, with the storage the input side reserved for
-/// the attempt's snapshots, so the game thread copies a rearm's into it
-/// without allocating; `None` when the opening was deferred.
+/// the attempt's snapshots; `None` when the opening was deferred.
 fn candidate(start: Option<&eval::InputStart>) -> Option<eval::InputStart> {
     let start = start?;
     let mut copy = eval::InputStart {
@@ -3135,24 +2865,21 @@ mod menu_tests {
 
 /// The input thread's side of the start gate (design.md "Play Lifecycle",
 /// the start gate), through `Hook::wake` as the clocked input thread calls
-/// it: a gated opening deferred while START is held, the input side's
-/// cancellation, and a rearm at one boundary that seals the cancelled
-/// opening with what came since the game thread's drain and opens the next
-/// on the same source table, a device removed and reconnected meanwhile
-/// keeping its source id, allocating nothing.
+/// it: a gated opening deferred while START is held, opened once both
+/// roles are released, and a hold in READY that cancels nothing.
 #[cfg(test)]
 mod gate_tests {
     use std::sync::Arc;
 
     use bms_model::TimeUs;
-    use eval::{ControlId, InputKind, InputStart, SourceId};
+    use eval::{ControlId, InputKind, SourceId};
     use input::{
         AdjustmentBindings, DeviceId, DeviceKind, GatePhase, Packet, QpcClock, SourceConfig,
         SourceSet, StartGate, TapControl, Waker, adjustment_queue,
     };
 
     use super::autoplay_tests::{LEAD_IN, recorded};
-    use super::{Hook, InputLink, Mode, Rearm, RearmOutcome, Reply, Request, link};
+    use super::{Hook, InputLink, Mode, Reply, Request, link};
     use crate::controls::Controls;
 
     const MS: i64 = 1_000;
@@ -3487,154 +3214,11 @@ mod gate_tests {
         );
     }
 
-    fn rearm_buffers(readers: Vec<input::SourceReader>, snapshot: usize) -> Box<Rearm> {
-        Box::new(Rearm {
-            readers,
-            lead_in: LEAD_IN,
-            generation: 2,
-            start: InputStart {
-                opened_at: TimeUs(0),
-                held: Vec::with_capacity(snapshot),
-            },
-            arrivals: Vec::with_capacity(16),
-            leftover: Vec::with_capacity(64),
-            room: 64,
-            outcome: RearmOutcome::Pending,
-        })
-    }
-
-    #[test]
-    fn a_rearm_seals_the_cancelled_opening_and_opens_the_next_at_one_boundary_alloc() {
-        let (mut sources, mut hook, mut link, gate) = rig();
-        // START held: the opening is deferred, nothing opens.
-        batch(&mut hook, &mut sources, 10, &[packet(1, Q, 1)]);
-        assert!(open(&mut hook, &link, &mut sources, 20).is_none());
-        assert!(!sources.is_recording());
-        // Released: candidate 1 opens and is armed.
-        batch(&mut hook, &mut sources, 30, &[packet(1, Q, 0)]);
-        let opening = open(&mut hook, &link, &mut sources, 40).unwrap();
-        assert_eq!(gate.state().phase, GatePhase::Armed);
-        let snapshot = opening.start.held.capacity();
-        let mut readers = opening.readers;
-        assert_eq!(readers.len(), 2);
-        // A lane press, then START, which cancels nothing; the candidate
-        // is cancelled on its gate. Provisional (until #793): a hold no
-        // longer cancels one, so the rearm is unreachable in a play.
-        batch(&mut hook, &mut sources, 100, &[packet(2, Z, 1)]);
-        batch(&mut hook, &mut sources, 110, &[packet(1, Q, 1)]);
-        assert_eq!(gate.state().phase, GatePhase::Armed);
-        assert!(gate.cancel().is_some());
-        // The game thread drains what came so far; Z's release comes after.
-        for r in &mut readers {
-            while r.pop().is_some() {}
-        }
-        batch(&mut hook, &mut sources, 120, &[packet(2, Z, 0)]);
-        // Keyboard 2 removed and connected again while waiting.
-        sources.begin_batch(TimeUs(130 * MS));
-        sources.disconnect(DeviceId(2));
-        sources.connect(DeviceId(2), DeviceKind::Keyboard);
-        sources.end_batch(TimeUs(130 * MS + 1));
-        // Still held: the rearm changes nothing.
-        let rearm = rearm_buffers(readers, snapshot);
-        link.rearms.push(rearm).unwrap();
-        batch(&mut hook, &mut sources, 140, &[]);
-        let rearm = link.rearmed.pop().unwrap();
-        assert_eq!(rearm.outcome, RearmOutcome::Held);
-        // Released: one boundary seals and reopens, allocating nothing.
-        batch(&mut hook, &mut sources, 150, &[packet(1, Q, 0)]);
-        link.rearms.push(rearm).unwrap();
-        // The positive control: this thread's allocations are counted.
-        #[cfg(feature = "dev-tools")]
-        {
-            let control = crate::alloc_count::this_thread();
-            drop(std::hint::black_box(vec![1_u8; 8]));
-            assert!(
-                crate::alloc_count::this_thread() > control,
-                "the allocation was not counted"
-            );
-        }
-        #[cfg(feature = "dev-tools")]
-        let before = crate::alloc_count::this_thread();
-        batch(&mut hook, &mut sources, 160, &[]);
-        #[cfg(feature = "dev-tools")]
-        assert_eq!(
-            crate::alloc_count::this_thread(),
-            before,
-            "the rearm allocated"
-        );
-        let rearm = link.rearmed.pop().unwrap();
-        let origin = TimeUs(160 * MS + 1 + LEAD_IN.0);
-        assert_eq!(
-            rearm.outcome,
-            RearmOutcome::Opened {
-                origin,
-                closed: TimeUs(160 * MS + 1 - opening.origin.0),
-            }
-        );
-        assert_eq!(gate.state().phase, GatePhase::Armed);
-        assert_eq!(gate.state().generation, 2);
-        // What came since the drain: Z's release, and keyboard 2's removal.
-        let kinds: Vec<_> = rearm.leftover.iter().map(|e| (e.source, e.kind)).collect();
-        assert!(kinds.contains(&(
-            SourceId(1),
-            InputKind::Control {
-                control: Z,
-                value: 0
-            }
-        )));
-        assert!(kinds.contains(&(SourceId(1), InputKind::Disconnected)));
-        // Its reconnection is an arrival of the sealed opening.
-        assert_eq!(rearm.arrivals.len(), 1);
-        // The same source table: two readers, keyboard 2 still source 1 and
-        // absent in the next opening, which opened at −1 s.
-        assert_eq!(rearm.readers.len(), 2);
-        assert_eq!(rearm.start.opened_at, TimeUs(-LEAD_IN.0));
-        let mut readers = rearm.readers;
-        batch(&mut hook, &mut sources, 170, &[packet(1, Z, 1)]);
-        let next: Vec<_> = readers
-            .iter_mut()
-            .flat_map(|r| std::iter::from_fn(move || r.pop()))
-            .map(|e| (e.source, e.kind))
-            .collect();
-        assert!(next.contains(&(SourceId(1), InputKind::Disconnected)));
-        assert!(next.contains(&(
-            SourceId(0),
-            InputKind::Control {
-                control: Z,
-                value: 1
-            }
-        )));
-    }
-
-    /// A rearm whose sealed opening holds more than the history takes is
-    /// refused: nothing opens, and the capture is sealed.
-    #[test]
-    fn a_rearm_past_the_historys_room_opens_nothing() {
-        let (mut sources, mut hook, mut link, gate) = rig();
-        let opening = open(&mut hook, &link, &mut sources, 10).unwrap();
-        batch(&mut hook, &mut sources, 20, &[packet(1, Q, 1)]);
-        batch(
-            &mut hook,
-            &mut sources,
-            30,
-            &[packet(2, Z, 1), packet(2, Z, 0)],
-        );
-        batch(&mut hook, &mut sources, 40, &[packet(1, Q, 0)]);
-        let mut rearm = rearm_buffers(opening.readers, opening.start.held.capacity());
-        rearm.room = 1;
-        link.rearms.push(rearm).unwrap();
-        batch(&mut hook, &mut sources, 50, &[]);
-        let rearm = link.rearmed.pop().unwrap();
-        assert_eq!(rearm.outcome, RearmOutcome::Refused);
-        assert_eq!(gate.state().generation, 1, "nothing was armed");
-    }
-
     /// START pressed at −300 ms and released at 200 ms by a scripted play
     /// cancels nothing and holds nothing (design.md "Play Lifecycle", the
     /// start gate; "Shortening Launch-Based Checks", scripted input): the
-    /// candidate stays armed, the script is never held at the release, and
-    /// Z, pressed at 1.7 s on the script's timeline, lands at 1.7 s of the
-    /// one opening, as the log has it.
+    /// candidate stays armed, and Z, pressed at 1.7 s on the script's
+    /// timeline, lands at 1.7 s of the one opening, as the log has it.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_scripted_hold_in_ready_moves_nothing() {
@@ -3642,7 +3226,6 @@ mod gate_tests {
         for at in [-299_500, 100_000, 200_500, 1_700_000, 1_755_000] {
             hook.wake(&mut sources, script_clock(at));
             assert_eq!(gate.state().phase, GatePhase::Armed, "at {at}");
-            assert_eq!(hook.released, None, "at {at}");
         }
         let mut readers = opening.readers;
         let fed: Vec<_> = readers
@@ -3657,100 +3240,6 @@ mod gate_tests {
         assert_eq!(at(key(Z, 0)), Some(TimeUs(1_750 * MS)), "{fed:?}");
     }
 
-    /// A scripted play's rearm opens at the release the script reads, not
-    /// at the boundary that answers it: READY, cancelled on its gate with
-    /// START pressed at −300 ms, is released at 200 ms, which holds the
-    /// script there; the rearm, asked late and answered no sooner than the
-    /// rearm delay after the release, opens chart time 0 at 1.2 s on the
-    /// script's timeline, so Z pressed at 1.7 s on it lands at 500 ms, 40 ms
-    /// of clock after the script would have fed it. The stamps go on rising
-    /// across the sealed and the new opening. Provisional (until #793): a
-    /// hold in READY no longer cancels a candidate, so the test cancels it
-    /// on the gate and the rearm is unreachable in a play; removed by #793.
-    #[cfg(feature = "dev-tools")]
-    #[test]
-    fn a_late_rearm_opens_at_the_scripted_release() {
-        let (mut sources, mut hook, mut link, gate, opening) = scripted();
-        // START held, and READY cancelled on its gate.
-        hook.wake(&mut sources, script_clock(-299_500));
-        assert_eq!(gate.cancel(), Some(1));
-        let mut readers = opening.readers;
-        let mut sealed: Vec<_> = readers
-            .iter_mut()
-            .flat_map(|r| std::iter::from_fn(move || r.pop()))
-            .collect();
-        // Released at 200 ms, seen 0.5 ms later at a heartbeat.
-        hook.wake(&mut sources, script_clock(100_000));
-        hook.wake(&mut sources, script_clock(200_500));
-        // The game thread asks 15 ms later; the delay holds the answer
-        // until 30 ms after the release was seen.
-        link.rearms
-            .push(rearm_buffers(readers, opening.start.held.capacity()))
-            .unwrap();
-        hook.wake(&mut sources, script_clock(215_000));
-        assert!(link.rearmed.pop().is_err(), "answered before the delay");
-        hook.wake(&mut sources, script_clock(240_000));
-        let rearm = link.rearmed.pop().unwrap();
-        assert_eq!(
-            rearm.outcome,
-            RearmOutcome::Opened {
-                origin: TimeUs(script_clock(240_000).0 + LEAD_IN.0),
-                closed: TimeUs(240_000),
-            }
-        );
-        assert_eq!(rearm.start.opened_at, TimeUs(-LEAD_IN.0));
-        sealed.extend(rearm.leftover.iter().copied());
-        // Z at 1.7 s on the script's timeline, now 40 ms later on the clock.
-        let mut readers = rearm.readers;
-        let next = feed_z(&mut hook, &mut sources, &mut readers, 40_000);
-        // On the script's timeline (the sealed opening's chart time 0 at
-        // its 0, the next one's at 1.2 s), every stamp of the sealed
-        // opening lies at or before the release and every one of the next
-        // after it.
-        let release = TimeUs(200 * MS);
-        assert!(
-            sealed.iter().any(|e| e.kind
-                == InputKind::Control {
-                    control: Q,
-                    value: 1
-                }),
-            "{sealed:?}"
-        );
-        assert!(sealed.iter().all(|e| e.received <= release), "{sealed:?}");
-        assert!(
-            next.iter().all(|e| e.received.0 + 1_200 * MS >= release.0),
-            "{next:?}"
-        );
-    }
-
-    /// A rearm that opens nothing leaves the script's timeline as it was:
-    /// the release is let go, the presentation offset is the script's
-    /// origin again, and Z is fed at 1.7 s on the old timeline. The
-    /// candidate is cancelled on its gate, as in
-    /// `a_late_rearm_opens_at_the_scripted_release`.
-    #[cfg(feature = "dev-tools")]
-    #[test]
-    fn a_refused_scripted_rearm_keeps_the_scripts_timeline() {
-        let (mut sources, mut hook, mut link, gate, _opening) = scripted();
-        hook.wake(&mut sources, script_clock(-299_500));
-        assert_eq!(gate.cancel(), Some(1));
-        hook.wake(&mut sources, script_clock(200_500));
-        assert!(hook.released.is_some());
-        // No readers: the reopening is refused after the offset moved.
-        link.rearms.push(rearm_buffers(Vec::new(), 4)).unwrap();
-        hook.wake(&mut sources, script_clock(240_000));
-        let rearm = link.rearmed.pop().unwrap();
-        assert_eq!(rearm.outcome, RearmOutcome::Refused);
-        assert_eq!(hook.released, None);
-        assert_eq!(hook.script_origin, Some(script_clock(0)));
-        assert_eq!(sources.presentation_time(TimeUs(0)), script_clock(0));
-        hook.wake(&mut sources, script_clock(1_700_000));
-        let Mode::Script(script) = &hook.mode else {
-            panic!("not a script");
-        };
-        assert_eq!(script.current.next_at(), Some(TimeUs(1_750 * MS)));
-    }
-
     /// Where the scripted play of [`scripted`] opens on the clock: 10 s.
     #[cfg(feature = "dev-tools")]
     const SCRIPT_OPENED: i64 = 10_000 * MS;
@@ -3761,35 +3250,10 @@ mod gate_tests {
         TimeUs(SCRIPT_OPENED + LEAD_IN.0 + us)
     }
 
-    /// Feeds the script until Z's release on the clock, its timeline moved
-    /// `moved` µs by the rearm, and checks that Z landed as the log has it:
-    /// pressed at 500 ms and released at 550 ms of the rearmed READY.
-    /// Returns what the readers held.
-    #[cfg(feature = "dev-tools")]
-    fn feed_z(
-        hook: &mut Hook,
-        sources: &mut SourceSet,
-        readers: &mut [input::SourceReader],
-        moved: i64,
-    ) -> Vec<eval::PhysicalInputEvent> {
-        for at in [1_700_000, 1_705_000 + moved, 1_755_000 + moved] {
-            hook.wake(sources, script_clock(at));
-        }
-        let next: Vec<_> = readers
-            .iter_mut()
-            .flat_map(|r| std::iter::from_fn(move || r.pop()))
-            .collect();
-        let z = |value| InputKind::Control { control: Z, value };
-        let at = |kind| next.iter().find(|e| e.kind == kind).map(|e| e.received);
-        assert_eq!(at(z(1)), Some(TimeUs(500 * MS)), "{next:?}");
-        assert_eq!(at(z(0)), Some(TimeUs(550 * MS)), "{next:?}");
-        next
-    }
-
     /// A scripted play's hook, opened at [`SCRIPT_OPENED`] on a keyboard
     /// that holds START at −300 ms and releases it at 200 ms, then presses
-    /// Z at 1.7 s and releases it at 1.75 s, with a rearm delay of 30 ms;
-    /// its START tap's gate, and the first opening.
+    /// Z at 1.7 s and releases it at 1.75 s; its START tap's gate, and the
+    /// first opening.
     #[cfg(feature = "dev-tools")]
     fn scripted() -> (
         SourceSet,
@@ -3825,7 +3289,6 @@ mod gate_tests {
             current: script,
             sources: config.clone(),
             loading: None,
-            rearm_delay: TimeUs(30 * MS),
         }));
         let mut sources = SourceSet::new(config).unwrap();
         let controls = Arc::new(Controls::new(QpcClock::start()));
@@ -3911,7 +3374,6 @@ mod gate_tests {
             current: script,
             sources: config.clone(),
             loading: Some(loading),
-            rearm_delay: TimeUs(0),
         }));
         let mut sources = SourceSet::new(config).unwrap();
         let controls = Arc::new(Controls::new(QpcClock::start()));
@@ -4035,141 +3497,6 @@ mod gate_tests {
         assert_eq!(controls.take_closing(), None, "nothing at the press");
         batch(&mut hook, &mut sources, 40, &[packet(1, Q, 0)]);
         assert_eq!(controls.take_closing(), Some(game::Command::Retry));
-    }
-
-    /// The player's gate admits what its exchange with the input side
-    /// keeps, by the capacities reserved at the opening: an attempt whose
-    /// recording fills the reservation exactly with the history and the
-    /// snapshots is refused once the exchange is counted.
-    #[test]
-    fn the_player_gates_exchange_counts_in_the_admission() {
-        let (mut sources, mut hook, link, _) = rig();
-        let (mut tap, _rx) = adjustment_queue(AdjustmentBindings {
-            controls: vec![(TapControl::Key(Q), 0)],
-            latched: 1,
-            ..AdjustmentBindings::default()
-        })
-        .unwrap();
-        tap.set_active(true);
-        let mut gate = crate::start_gate::PlayerGate::install(&link, tap);
-        let opening = open(&mut hook, &link, &mut sources, 10).unwrap();
-        gate.opened(1, &opening);
-        assert!(
-            gate.exchange()
-                >= replay::MAX_CANCELLED_EVENTS * size_of::<eval::PhysicalInputEvent>()
-                    + replay::MAX_OPENING_ARRIVALS * size_of::<input::Arrival>(),
-            "{}",
-            gate.exchange()
-        );
-        let base = game::Reservation {
-            fixed: 4_096,
-            per_input: 1,
-            judge_bins: 0,
-            note_bins: 0,
-        };
-        let without = base.with_gate(game::GateStorage {
-            held: gate.snapshot(),
-            exchange: 0,
-        });
-        let with = base.with_gate(game::GateStorage {
-            held: gate.snapshot(),
-            exchange: gate.exchange(),
-        });
-        let inputs = without.capacity();
-        assert!(without.fits(inputs));
-        assert!(!with.fits(inputs), "the exchange was not admitted");
-    }
-
-    /// The same refusal through the player's gate, with one event of room
-    /// left in the history and two arriving between its drain and the
-    /// input side's boundary: the capture is sealed, and the history the
-    /// record saves keeps the one that fits.
-    #[test]
-    fn a_refused_rearm_keeps_in_the_capture_what_fits_the_history() {
-        let mut sources = SourceSet::new(SourceConfig {
-            max_devices: 4,
-            max_sources: 4,
-            max_held: 4,
-            queue_capacity: 16,
-            max_arrivals: 4,
-        })
-        .unwrap();
-        sources.begin_batch(TimeUs(0));
-        sources.connect(DeviceId(1), DeviceKind::Keyboard);
-        sources.connect(DeviceId(2), DeviceKind::Keyboard);
-        sources.end_batch(TimeUs(1));
-        let controls = Arc::new(Controls::new(QpcClock::start()));
-        controls.set_latch(sources.gate().handle());
-        let (mut hook, mut link) = link(controls, Mode::Clock, Waker::new().unwrap());
-        let (mut tap, _rx) = adjustment_queue(AdjustmentBindings {
-            controls: vec![(TapControl::Key(Q), 0)],
-            latched: 1,
-            ..AdjustmentBindings::default()
-        })
-        .unwrap();
-        tap.set_active(true);
-        let mut gate = crate::start_gate::PlayerGate::install(&link, tap);
-        let opening = open(&mut hook, &link, &mut sources, 10).unwrap();
-        gate.opened(1, &opening);
-        batch(&mut hook, &mut sources, 20, &[packet(1, Q, 1)]);
-        // Cancelled on its gate: a hold no longer cancels it.
-        assert!(!gate.settle(1));
-        assert_eq!(gate.state().phase, GatePhase::Cancelled);
-        batch(&mut hook, &mut sources, 40, &[packet(1, Q, 0)]);
-        // The history: the cancelled opening begun, one event of room left.
-        let mut history = game::HistoryRecorder::new(4);
-        history.begin(&opening.start, opening.origin).unwrap();
-        let filler = eval::PhysicalInputEvent {
-            received: TimeUs(0),
-            source: SourceId(0),
-            kind: InputKind::Disconnected,
-        };
-        history
-            .take(&vec![filler; replay::MAX_CANCELLED_EVENTS - 1])
-            .unwrap();
-        assert_eq!(history.room(), 1);
-        let mut readers = opening.readers;
-        let mut start = InputStart {
-            opened_at: TimeUs(0),
-            held: Vec::with_capacity(opening.start.held.capacity()),
-        };
-        let answer = std::thread::scope(|s| {
-            // The input thread: Z pressed and released after the game
-            // thread's drain, at the boundary that takes the rearm.
-            s.spawn(|| {
-                while hook.rearms.is_empty() {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                batch(
-                    &mut hook,
-                    &mut sources,
-                    50,
-                    &[packet(2, Z, 1), packet(2, Z, 0)],
-                );
-            });
-            gate.rearm(
-                &mut link,
-                &mut readers,
-                LEAD_IN,
-                2,
-                &mut history,
-                &mut start,
-            )
-        });
-        assert_eq!(answer, Ok(game::Rearm::Held));
-        assert!(history.exhausted(), "the capture was not sealed");
-        let saved = history.history(opening.origin);
-        assert_eq!(
-            saved.events.last().map(|e| (e.source, e.kind)),
-            Some((
-                SourceId(1),
-                InputKind::Control {
-                    control: Z,
-                    value: 1
-                }
-            )),
-            "the event that fits was dropped"
-        );
     }
 
     /// A completed play's handoff, served at the input thread's boundary

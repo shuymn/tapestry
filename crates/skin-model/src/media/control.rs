@@ -90,8 +90,7 @@ pub enum Command {
 /// Where a seek lands (design.md "Rendering and Skins", Video frames).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeekTo {
-    /// On the first frame at or after the seek's time: a restart's, a
-    /// rearm's.
+    /// On the first frame at or after the seek's time: a restart's.
     From,
     /// On the newest frame at or before the seek's time, the frame after it
     /// kept and published next: a practice round's landing.

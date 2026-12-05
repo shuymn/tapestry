@@ -70,8 +70,7 @@ impl Screen for Frames {
 fn a_play_frame_s_time_is_after_what_its_view_finalized() {
     let clock = QpcClock::start();
     let origin = clock.now();
-    let mut initial = crate::render_common::view(0, 0);
-    initial.origin = Some(origin);
+    let initial = crate::render_common::view(0, 0);
     let (_sink, mut writer, side) = game::render_link(16, &initial);
     let stamped: Stamped = Arc::new(Mutex::new(Vec::new()));
     let make: MakeScreen = Box::new(|_| Ok(Box::new(Frames) as Box<dyn Screen>));
@@ -108,8 +107,6 @@ fn a_play_frame_s_time_is_after_what_its_view_finalized() {
     std::thread::sleep(Duration::from_millis(2));
     let finalized = TimeUs(clock.now().0 - origin.0 - 1);
     let v = writer.input_buffer_mut();
-    v.generation = 0;
-    v.origin = Some(origin);
     v.finalized = Some(finalized);
     writer.publish();
     held.store(false, Ordering::SeqCst);
@@ -150,8 +147,7 @@ fn a_play_frame_s_time_is_after_what_its_view_finalized() {
 fn a_fade_frame_sampled_past_its_deadline_is_not_drawn() {
     let clock = QpcClock::start();
     let origin = clock.now();
-    let mut initial = crate::render_common::view(0, 0);
-    initial.origin = Some(origin);
+    let initial = crate::render_common::view(0, 0);
     let (_sink, _writer, side) = game::render_link(16, &initial);
     let stamped: Stamped = Arc::new(Mutex::new(Vec::new()));
     let make: MakeScreen = Box::new(|_| Ok(Box::new(Frames) as Box<dyn Screen>));

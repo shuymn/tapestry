@@ -230,7 +230,7 @@ pub struct SimpleSkin {
     bar_lines: Vec<Position>,
     /// The prepared attempt's playhead; `None` with no attempt prepared
     /// (none yet, a chart loaded since, or a refused preparation), which
-    /// draws no note and no bar line. A rearm keeps it.
+    /// draws no note and no bar line.
     playhead: Option<ExactPlayhead>,
     /// Notes never drawn: with a practice round's section, every note
     /// that is not one of its targets. The rest are drawn by the play
@@ -709,15 +709,6 @@ impl PlaySkin for SimpleSkin {
         let w = LANES_RIGHT - LANE_LEFT;
         rect(out, Blend::Alpha, LANE_LEFT, GAUGE_Y, w, GAUGE_H, GAUGE_BG);
         Ok(())
-    }
-
-    /// What the effects built up starts over: no lane hit and no
-    /// judgment shown; the chart, the section's mask and the prepared
-    /// playhead stay, and the notes and the key beams follow the next
-    /// frame's view.
-    fn rearm(&mut self) {
-        self.hit = [None; LANE_COUNT];
-        self.judgment = None;
     }
 
     /// Refuses only a frame whose readouts are malformed
@@ -2233,51 +2224,6 @@ mod tests {
         let moved = drawn(&mut s, 16 * MS);
         let dy = moved.1[0][1] - start.1[0][1];
         assert!((dy - 16.0 * 800.0 / 600.0).abs() < 1e-3, "{dy}");
-    }
-
-    #[test]
-    fn a_rearm_keeps_the_playhead_and_starts_the_feedback_over() {
-        // A whole play and a practice round: a judged tap (key 1's at
-        // 1.1 s, a target of both) is hidden; each rearm keeps the very
-        // representatives, the attempt's memory and the section's mask,
-        // and the rearmed candidate's fresh facts draw the tap again.
-        let (chart, round) = sectioned();
-        for section in [None, Some(&round)] {
-            let mut s = SimpleSkin::new();
-            s.prepare_attempt(&chart, section).unwrap();
-            let reps = s.playhead.as_ref().unwrap().representatives().as_ptr();
-            let bytes = s.attempt_bytes();
-            let fresh = notes_drawn(&mut s);
-            let judged = event(
-                0,
-                900 * MS,
-                Some(900 * MS),
-                JudgeEventKind::Judged {
-                    lane: lane(1),
-                    note: 1,
-                    judgment: Judgment::Perfect,
-                    deviation: Some(TimeUs(-200 * MS)),
-                    release: None,
-                    combo: 1,
-                    presses: 0,
-                },
-            );
-            let judged_view = view_of(&chart, &[judged]);
-            build(&mut s, &frame(&judged_view, 900 * MS, &[judged]));
-            assert_eq!(
-                notes_drawn_in(&mut s, &judged_view).0,
-                fresh.0 - 1,
-                "{section:?}"
-            );
-            for k in 0..3 {
-                s.rearm();
-                let playhead = s.playhead.as_ref().unwrap();
-                assert_eq!(playhead.representatives().as_ptr(), reps, "rearm {k}");
-                assert_eq!(s.attempt_bytes(), bytes, "rearm {k}");
-                assert_eq!((s.judgment, s.hit), (None, [None; 8]));
-                assert_eq!(notes_drawn(&mut s), fresh, "rearm {k}");
-            }
-        }
     }
 
     #[test]

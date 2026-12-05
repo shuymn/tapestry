@@ -3,7 +3,7 @@
 //! once in its head row's bin of the play's 1× profile and in the result
 //! timelines' channel, whatever effects are lost; nothing else counts;
 //! every view buffer carries the counts of the step that wrote it; a
-//! rearm clears them; a chart whose rows are not the profile's leaves
+//! chart whose rows are not the profile's leaves
 //! them unavailable; and the play's last counts agree with the result's
 //! timelines in their per-channel totals.
 
@@ -312,10 +312,9 @@ fn the_side_is_the_tallys_and_a_bad_head_counts_at_its_press() {
 /// T3: with the effect queue holding one effect, all 130 judgments count;
 /// each view buffer carries the counts of the step that wrote it, an idle
 /// step after a judging one bringing a stale buffer up to date; the
-/// terminal view equals the last publication; a rearm empties the bins
-/// and keeps them available.
+/// terminal view equals the last publication.
 #[test]
-fn no_count_is_lost_every_buffer_is_current_and_a_rearm_empties_them() {
+fn no_count_is_lost_and_every_buffer_is_current() {
     let (chart, all) = offset_taps(130);
     let chart = with_length(chart);
     let profile = ChartProfile::of(&chart, &[]);
@@ -345,16 +344,6 @@ fn no_count_is_lost_every_buffer_is_current_and_a_rearm_empties_them() {
     assert_eq!(full.bins[1], ch(&[(PG, 9), (GR_L, 1)]));
     assert_eq!(sum(&full.bins[13]), 10);
     assert_eq!(*p.logic.view().judge_bins, full);
-
-    drop(p.logic.lend_readers());
-    let (writer, reader) = source_queue(16);
-    p.logic.restore_readers(vec![reader]);
-    p.writer = writer;
-    p.logic.rearm(&InputStart::default(), TimeUs(20_000 * MS));
-    let rearmed = p.bins();
-    assert!(rearmed.available);
-    assert!(rearmed.revision > full.revision);
-    assert_eq!(totals(&rearmed.bins), [0; JUDGE_CHANNELS]);
 }
 
 /// A BMS text at 120 BPM, a measure 2 s long in 100 slots of 20 ms, with

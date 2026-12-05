@@ -17,13 +17,13 @@
 //!
 //! State × event table (each cell pinned by the test named):
 //!
-//! | State \ event | fresh press | release / scratch | staged, input offset | audio done | stale done | rearm |
-//! |---|---|---|---|---|---|---|
-//! | Playing | judged (existing) | judged (existing) | merged by the watermark (existing) | — | — | fresh opening (`rearm_alloc`) |
-//! | Completion step | ≤ watermark judged; beyond it staged | as press | staged kept, record holds it (`tail_feedback`) | — | — | — |
-//! | Audio tail | sounds, lights, unjudged (`tail_presses_sound_and_light`) | lane off, deadline at its time (`tail_feedback`) | converted first, evaluation time (`tail_feedback`) | ends the tail (`tail_presses_sound_and_light`) | ignored until consumed (`a_stale_audio_report_does_not_end_the_tail`) | none: committed |
-//! | Fade-out | not converted, silent (`the_fade_out_converts_no_press`) | not converted | not converted | — | — | — |
-//! | Exit: ran out, retry, skip, close, suspend, focus loss, device loss, input, audio or screen failure, in the hold or the fade-out | not converted, silent (`every_ending_exit_ends_the_feedback_first`) | not converted | dropped with the sources | — | — | retry: next attempt's fresh opening |
+//! | State \ event | fresh press | release / scratch | staged, input offset | audio done | stale done |
+//! |---|---|---|---|---|---|
+//! | Playing | judged (existing) | judged (existing) | merged by the watermark (existing) | — | — |
+//! | Completion step | ≤ watermark judged; beyond it staged | as press | staged kept, record holds it (`tail_feedback`) | — | — |
+//! | Audio tail | sounds, lights, unjudged (`tail_presses_sound_and_light`) | lane off, deadline at its time (`tail_feedback`) | converted first, evaluation time (`tail_feedback`) | ends the tail (`tail_presses_sound_and_light`) | ignored until consumed (`a_stale_audio_report_does_not_end_the_tail`) |
+//! | Fade-out | not converted, silent (`the_fade_out_converts_no_press`) | not converted | not converted | — | — |
+//! | Exit: ran out, retry, skip, close, suspend, focus loss, device loss, input, audio or screen failure, in the hold or the fade-out | not converted, silent (`every_ending_exit_ends_the_feedback_first`) | not converted | dropped with the sources | — | — |
 //! | Exit: practice ring-out | before its end: faded; after: silent (`a_rounds_ring_out_keeps_its_limits`) | — | — | with the play time at its end | as above | — |
 
 mod common;

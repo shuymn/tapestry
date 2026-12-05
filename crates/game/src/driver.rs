@@ -6,15 +6,13 @@
 //! reads it, and publishes one snapshot per drain.
 //!
 //! - **Markers**: [`TapEvent::Opened`] is the head following the opened
-//!   READY candidate's clock, [`TapEvent::Cancelled`] the head frozen at
-//!   the attempt's opening again, and [`TapEvent::Fence`] the answer to a
+//!   READY candidate's clock, and [`TapEvent::Fence`] the answer to a
 //!   fence the driver asked for: everything the input thread observed
 //!   before the request was taken before it.
-//! - **Credits**: the game thread asks the input thread for an opening or
-//!   a rearm only once it has taken the previous one's
-//!   [`TapEvent::Opened`], a rearm only once it has taken the cancelled
-//!   candidate's [`TapEvent::Cancelled`], and one fence at a time, so the
-//!   tap never owes more than one marker of each kind.
+//! - **Credits**: the game thread asks the input thread for an opening
+//!   only once it has taken the previous one's [`TapEvent::Opened`], and
+//!   one fence at a time, so the tap never owes more than one marker of
+//!   each kind.
 //! - **Waits**: a fence or a credit is waited for in one loop that drains,
 //!   wakes the input thread when the tap is owed room, and parks for a
 //!   millisecond at most ([`InputPump::park`]), until the pump's awake
@@ -118,8 +116,6 @@ pub struct AdjustDriver {
     scratch: ScratchDevice,
     writer: PresentationWriter,
     tempo: Option<AttemptTempo>,
-    /// Where the attempt opens, in chart time: the frozen head's base.
-    opens_at: TimeUs,
     /// The display offset the stream has, µs.
     offset: i64,
     /// The last fence asked for, and the last answered.
@@ -137,10 +133,8 @@ pub struct AdjustDriver {
     /// succeeded: set by a successful attachment, cleared by any other
     /// and by [`enter_attempt`](Self::enter_attempt).
     attached: Option<(Speed, TimeUs)>,
-    /// An opening or a rearm was asked for and its marker not yet taken.
+    /// An opening was asked for and its marker not yet taken.
     opening: bool,
-    /// The generation of the last cancellation taken.
-    cancelled: Option<u32>,
     /// Whether the last observation validated was stamped with the
     /// current ingress word: the reducer is told when it flips.
     admitted: bool,
@@ -207,7 +201,6 @@ impl AdjustDriver {
                 scratch: ScratchDevice::new(plan),
                 writer,
                 tempo: None,
-                opens_at: TimeUs(0),
                 offset: display_offset_us,
                 fence_asked: 0,
                 fence_answered: 0,
@@ -216,7 +209,6 @@ impl AdjustDriver {
                 holding: false,
                 attached: None,
                 opening: false,
-                cancelled: None,
                 admitted: true,
                 next_epoch: 1,
                 pending: None,
@@ -261,13 +253,11 @@ impl AdjustDriver {
             scratch,
             writer,
             tempo,
-            opens_at,
             offset,
             fence_answered,
             at_fence,
             hold_after,
             opening,
-            cancelled,
             admitted,
             ..
         } = self;
@@ -276,7 +266,6 @@ impl AdjustDriver {
             *offset = display_offset_us;
             Augmented::Cut(display_offset_us)
         });
-        let opens_at = *opens_at;
         let popped = std::iter::from_fn(|| if stopped.get() { None } else { receiver.pop() });
         let mut one = |o: input::TapObservation| -> Option<Augmented> {
             // Every movement of the scratch axis turns the turntable,
@@ -299,10 +288,6 @@ impl AdjustDriver {
                         },
                         generation,
                     )
-                }
-                TapEvent::Cancelled { generation } => {
-                    *cancelled = Some(generation);
-                    phase(Head::Frozen { opens_at }, generation)
                 }
                 TapEvent::Fence(n) => {
                     *fence_answered = n;
@@ -567,8 +552,8 @@ impl AdjustDriver {
         self.reducer.accepted()
     }
 
-    /// Before asking for an opening or a rearm: the previous one's marker
-    /// is taken first, so the tap owes at most one.
+    /// Before asking for an opening: the previous one's marker is taken
+    /// first, so the tap owes at most one.
     ///
     /// # Errors
     ///
@@ -583,20 +568,6 @@ impl AdjustDriver {
     /// marker is coming for it.
     pub const fn no_opening(&mut self) {
         self.opening = false;
-    }
-
-    /// Before rearming after candidate `generation` was cancelled: its
-    /// cancellation's marker is taken first.
-    ///
-    /// # Errors
-    ///
-    /// Why the input thread did not answer.
-    pub fn after_cancel(
-        &mut self,
-        generation: u32,
-        input: &mut impl InputPump,
-    ) -> Result<(), InputWaitError> {
-        self.wait_until(input, |d| d.cancelled == Some(generation))
     }
 
     /// An attempt's entry (design.md "Play Adjustments", preparation):
@@ -640,9 +611,6 @@ impl AdjustDriver {
         }
         self.tempo = None;
         self.attached = None;
-        if let Some(opens_at) = opens_at {
-            self.opens_at = opens_at;
-        }
         self.invalidate();
         self.reducer.set_epoch(0);
         self.pump(input);
@@ -692,7 +660,6 @@ impl AdjustDriver {
         opens_at: TimeUs,
         input: &mut impl InputPump,
     ) -> Result<u64, Result<AttachError, InputWaitError>> {
-        self.opens_at = opens_at;
         self.attached = attached.is_ok().then(|| (tempo.speed(), opens_at));
         self.tempo = Some(tempo);
         let epoch = self.next_epoch;

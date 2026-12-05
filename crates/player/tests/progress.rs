@@ -5,7 +5,7 @@
 //! acknowledged before the next advance. The slider's x is the drawn
 //! progress: 0 in READY, the share of the way from the attempt's start to
 //! its finish point, 1 at and after it, through manual and autoplay input,
-//! a practice speed, a rearm and a retry.
+//! a practice speed and a retry.
 
 use bms_model::{Chart, Lane, Speed, TimeUs};
 use eval::{
@@ -111,8 +111,6 @@ struct Rig<'a> {
     play: skin_model::Play,
     batch: QuadBatch,
     effects: Vec<JudgeEvent>,
-    /// The view generation the skin drew last.
-    generation: u64,
 }
 
 impl<'a> Rig<'a> {
@@ -143,7 +141,6 @@ impl<'a> Rig<'a> {
             play: skin.prepare(chart, ctx).unwrap(),
             batch: QuadBatch::with_capacity(skin.quad_capacity(), skin.run_capacity()),
             effects: Vec::with_capacity(CONFIG.effects),
-            generation: 0,
         }
     }
 
@@ -157,18 +154,13 @@ impl<'a> Rig<'a> {
     }
 
     /// The slider's x in the frame at `now` from the render side's
-    /// acquisition, rearming the skin when the view is a new candidate's,
-    /// as the render thread does; `emitted` effects are expected.
+    /// acquisition; `emitted` effects are expected.
     fn frame(&mut self, skin: &Skin, uvs: &UvTable, now: TimeUs, emitted: usize) -> f64 {
         self.effects.clear();
         let effects = &mut self.effects;
         let room = effects.capacity();
-        let view = self.side.acquire(room, |e| effects.push(*e)).unwrap();
+        let view = self.side.acquire(room, |e| effects.push(*e));
         assert_eq!(self.effects.len(), emitted, "an effect split or dropped");
-        if view.generation != self.generation {
-            self.generation = view.generation;
-            self.play.rearm();
-        }
         let f = FrameInput {
             app: skin_model::AppReadouts::LAUNCH,
             state_us: 0,
@@ -241,8 +233,7 @@ fn context<'a>(
 /// autoplay input of the production profile): READY reads 0, the slider
 /// moves with the play clock to the finish point, 8.5 s played and 9 s
 /// autoplayed, and stays whole after it; judgments move nothing. A
-/// rearmed candidate's READY reads 0 again, and a retry's fresh attempt
-/// starts at 0.
+/// retry's fresh attempt starts at 0.
 #[test]
 fn the_progress_reaches_the_skin_through_logic_and_the_frame() {
     let dir = tempfile::tempdir().unwrap();
@@ -297,17 +288,6 @@ fn the_progress_reaches_the_skin_through_logic_and_the_frame() {
         assert!(
             r.logic.view().tally.counts.perfect > 0,
             "{autoplay}: nothing hit"
-        );
-        // A rearmed candidate: its view is the next generation, its READY
-        // before chart time 0.
-        r.logic.rearm(&InputStart::default(), TimeUs(0));
-        let rearmed = r.frame(&skin, &uvs, TimeUs(-300 * MS), 0);
-        assert_eq!(r.generation, 1);
-        assert_near(rearmed, at(0.0), &what("rearmed"));
-        assert_near(
-            r.step(&skin, &uvs, 1_000),
-            at(share(1_000)),
-            &what("after the rearm"),
         );
         // A retry: a fresh attempt and preparation.
         let mut r = Rig::new(&chart, &rule, &dev, &skin, &ctx, None);

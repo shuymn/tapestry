@@ -1,8 +1,7 @@
 //! After construction, a whole play allocates nothing: scripted input,
 //! publication, the logic step, the audio step and draining the render side,
 //! including a play whose output is mostly input-driven and an overflow over
-//! several sources, and the judgment offsets ring through 130 judgments and
-//! a rearm.
+//! several sources, and the judgment offsets ring through 130 judgments.
 //!
 //! A counting global allocator counts allocations made on threads that opted
 //! in (a thread-local flag), so the test harness's own threads do not
@@ -20,7 +19,7 @@ use common::{
     MS, count_judged, device, lane, offset_taps, press, tap_offset_ms, tap_time, window_capacity,
 };
 use eval::{InputKind, InputStart, JudgeEventKind, PhysicalInputEvent, SourceId};
-use game::{AbortCause, Logic, LogicConfig, OffsetRing, RunOutcome, Runner};
+use game::{AbortCause, Logic, LogicConfig, RunOutcome, Runner};
 use input::{
     AutoplayInput, DeviceKind, InputAdapter, ScriptedInput, SourceConfig, SourceSet, autoplay,
     autoplay_count, source_queue,
@@ -246,9 +245,8 @@ fn logic_does_not_allocate_during_play() {
     // The judgment offsets ring (design.md "Rendering and Skins"): 130
     // judgments through the step and the publish, one step each, with the
     // effect queue full from the first; the render side reads each view's
-    // ring, and a rearm clears it. The judgment bins likewise: mapped
-    // before the play, each judgment counted and copied into the view,
-    // and cleared by the rearm.
+    // ring. The judgment bins likewise: mapped before the play, each
+    // judgment counted and copied into the view.
     let (mut taps, inputs) = offset_taps(130);
     taps.meta.length = bms_model::ChartSummary::of(&taps).length;
     let profile = bms_model::ChartProfile::of(&taps, &[]);
@@ -290,26 +288,15 @@ fn logic_does_not_allocate_during_play() {
             .sum::<u64>();
     }
     let full = side.view().offsets;
-    ringed.rearm(&InputStart::default(), TimeUs(20_000 * MS));
-    let cleared = side.view().offsets;
-    let bins_cleared = side
-        .view()
-        .judge_bins
-        .bins
-        .iter()
-        .flatten()
-        .all(|&c| c == 0);
     TRACK.with(|t| t.set(false));
     assert_eq!(ALLOCS.load(Ordering::Relaxed), 0);
     assert!(side.dropped() > 0);
     // Each step's view counted its own judgment: 1 + 2 + … + 130.
     assert_eq!(counts, 130 * 131 / 2);
     assert_eq!(binned, 130 * 131 / 2);
-    assert!(bins_cleared);
     assert_eq!(full.count(), 130);
     let newest: Vec<i32> = (30..130)
         .map(|i| i32::try_from(tap_offset_ms(i)).unwrap())
         .collect();
     assert_eq!(full.recorded().collect::<Vec<_>>(), newest);
-    assert_eq!(cleared, OffsetRing::EMPTY);
 }

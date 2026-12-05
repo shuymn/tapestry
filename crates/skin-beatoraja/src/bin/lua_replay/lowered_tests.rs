@@ -282,7 +282,7 @@ fn unmodelled_lowered_stays_listed() {
 }
 
 /// L7: comparisons on the frame's own state over the rounds: a threshold
-/// crossing (the first PGREAT), the rearmed READY and the quit's frame.
+/// crossing (the first PGREAT), READY and the quit's frame.
 #[test]
 fn lowered_consumers_follow_the_rounds() {
     let body = dst(
@@ -292,7 +292,7 @@ fn lowered_consumers_follow_the_rounds() {
     );
     let (r, obs, inputs) = pieces(&body, &covered(&body, options(Script::rounds())));
     assert!(r.passes(), "{}", r.text(0, true, true));
-    for kind in ["ready", "rearmed ready", "play", "tail"] {
+    for kind in ["ready", "play", "tail"] {
         assert!(
             r.lowered.get(&(kind, "draw")).is_some_and(|n| *n > 0),
             "{kind}"

@@ -534,8 +534,6 @@ pub struct SelectionValues {
 #[cfg(feature = "dev-tools")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ViewStamp {
-    /// The READY candidate it is of.
-    pub generation: u64,
     /// The chart time its evaluation had finalized.
     pub finalized: Option<TimeUs>,
     /// The judgment events it had published.

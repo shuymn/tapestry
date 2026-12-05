@@ -139,7 +139,7 @@ fn a_played_record_without_its_tuning_section_is_refused() {
 #[test]
 fn a_capture_cancelled_before_playback_writes_and_reads_no_tuning() {
     let mut rec = golden();
-    rec.status.end = EndStatus::CancelledBeforePlayback;
+    rec.status.end = EndStatus::CancelledBeforePlayback(crate::CancelReason::Quit);
     // A tuning given with no played attempt is not written.
     let mut sections = split_sections(&body_bytes(&rec));
     assert!(sections[Section::Tuning as usize].is_empty());

@@ -278,7 +278,6 @@ fn a_hold_in_ready_keeps_a_retained_failure() {
     assert_eq!(closing.started_at, TimeUs(3_001 * MS));
     let record = report.record.as_ref().unwrap();
     assert_eq!(record.status.end, EndStatus::EndedMidway);
-    assert!(record.history.openings.is_empty());
 }
 
 /// C26-1: holds of START in READY open no further READY: two holds before
@@ -298,7 +297,7 @@ fn holds_in_ready_open_no_other_ready() {
     ];
     let report = s.play(script(items, &[])).unwrap();
     assert_eq!(report.end, PlayEnd::Aborted(AbortCause::GaugeFailed));
-    assert!(report.record.as_ref().unwrap().history.openings.is_empty());
+    assert!(report.played());
     let hooks = s.sound_hooks();
     assert_eq!((hooks.ready, hooks.closing), (1, 1));
     assert!(hooks.cuts_at_closing >= 1, "{hooks:?}");
@@ -359,7 +358,7 @@ fn a_quit_while_cached_uncommitted_follows_the_settled_gate() {
             if closes {
                 EndStatus::EndedMidway
             } else {
-                EndStatus::CancelledBeforePlayback
+                EndStatus::CancelledBeforePlayback(replay::CancelReason::Quit)
             },
             "{quit}"
         );

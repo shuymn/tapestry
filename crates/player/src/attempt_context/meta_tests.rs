@@ -141,7 +141,7 @@ fn try_drawn(
     )?;
     let mut play = skin.prepare(loaded.chart(), &ctx).unwrap();
     let mut batch = QuadBatch::with_capacity(skin.quad_capacity(), skin.run_capacity());
-    let view = side.acquire(16, |_| {}).unwrap();
+    let view = side.acquire(16, |_| {});
     let f = FrameInput {
         app: skin_model::AppReadouts::LAUNCH,
         state_us: 0,

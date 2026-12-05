@@ -155,11 +155,11 @@ fn input_at_the_deadline_extends_the_release() {
     );
 }
 
-/// A control held at the opening holds its lane without a press, and a
-/// reset starts the facts over from the next opening; a section's input
-/// before its lead-in, converted but never judged, still counts.
+/// A control held at the opening holds its lane without a press; a
+/// section's input before its lead-in, converted but never judged, still
+/// counts.
 #[test]
-fn the_opening_holds_without_a_press_and_a_reset_starts_over() {
+fn the_opening_holds_without_a_press() {
     let chart = chart();
     let dev = device(&[0]);
     let rule = rules::tapestry();
@@ -188,11 +188,4 @@ fn the_opening_holds_without_a_press_and_a_reset_starts_over() {
         ev.input().lane(lane(6)),
         lane_input(true, Some(600 * MS), None)
     );
-    ev.reset(&InputStart {
-        opened_at: TimeUs(0),
-        held: vec![(SourceId(0), control(6), 1)],
-    });
-    assert_eq!(ev.input().converted(), None);
-    assert_eq!(ev.input().lane(lane(4)), LaneInput::default());
-    assert_eq!(ev.input().lane(lane(6)), lane_input(true, None, None));
 }

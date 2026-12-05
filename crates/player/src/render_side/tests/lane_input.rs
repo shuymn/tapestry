@@ -7,8 +7,8 @@
 //! drains anything and so drops all but one of its effects (later steps
 //! drop whatever the frames have not drained yet), and with a roomy one:
 //! the beams and timers are the same, since they come from the view. A
-//! lifecycle test keeps the thread's own frame clock through real opening,
-//! rearm and cancelled-wait boundaries.
+//! lifecycle test keeps the thread's own frame clock through a real
+//! opening, a wait with no step and the steps after it.
 
 use std::sync::Mutex;
 
@@ -33,7 +33,6 @@ fn lane(n: u8) -> Lane {
 /// What one frame showed.
 #[derive(Clone, Debug, PartialEq)]
 struct Seen {
-    generation: u64,
     finalized: Option<TimeUs>,
     /// How far the view's conversion went: its finalized watermark in
     /// play, beyond it in the audio tail.
@@ -152,7 +151,6 @@ impl Screen for Skins {
             elapsed,
         };
         let seen = Seen {
-            generation: f.view.generation,
             finalized: f.view.finalized,
             converted: f.view.input.converted(),
             beams: beams(&batch),
@@ -167,12 +165,6 @@ impl Screen for Skins {
     }
     fn text(&mut self, _lines: &[&str]) -> Result<bool, RenderError> {
         Ok(true)
-    }
-    fn rearm(&mut self) {
-        self.simple.rearm();
-        if let Some(play) = &mut self.play {
-            play.rearm();
-        }
     }
     #[cfg(feature = "dev-tools")]
     fn read_back(&self) -> Option<(u32, u32, Vec<u8>)> {
@@ -249,18 +241,16 @@ struct Step {
 }
 
 /// Plays `steps` over `chart` from the opening `start` with an effect
-/// queue of `effects`, then rearms with `rearm` held at the next opening
-/// if given; each frame is drawn at the chart time `now` gives its view.
-/// Returns the last frame seen of each step, and of the rearmed
-/// candidate. The first step runs before the render thread takes its
-/// side, so a queue of one drops all but one of its effects.
+/// queue of `effects`; each frame is drawn at the chart time `now` gives
+/// its view. Returns the last frame seen of each step. The first step runs
+/// before the render thread takes its side, so a queue of one drops all
+/// but one of its effects.
 fn played(
     chart: &Chart,
     device: &DeviceProfile,
     start: &InputStart,
     steps: &[Step],
     effects: usize,
-    rearm: Option<&InputStart>,
     now: fn(Option<TimeUs>) -> TimeUs,
 ) -> Vec<Seen> {
     let rule = rules::tapestry();
@@ -321,32 +311,28 @@ fn played(
         gauge: 0,
         measure: play_measure(clock.now()),
     });
-    let last = |generation: u64, finalized: Option<TimeUs>| {
+    let last = |finalized: Option<TimeUs>| {
         assert!(wait_until(|| seen
             .lock()
             .unwrap()
             .iter()
-            .filter(|(s, _)| (s.generation, s.finalized) == (generation, finalized))
+            .filter(|(s, _)| s.finalized == finalized)
             .count()
             >= 2));
         let seen = seen.lock().unwrap();
         let frames: Vec<&Seen> = seen
             .iter()
             .map(|(s, _)| s)
-            .filter(|s| (s.generation, s.finalized) == (generation, finalized))
+            .filter(|s| s.finalized == finalized)
             .collect();
         // Every frame of one view shows the same, whatever was drained.
         assert!(frames.windows(2).all(|w| w[0] == w[1]), "{frames:?}");
         frames[0].clone()
     };
-    let mut out = vec![last(0, Some(TimeUs(first.watermark * MS)))];
+    let mut out = vec![last(Some(TimeUs(first.watermark * MS)))];
     for s in rest {
         step(&mut logic, s);
-        out.push(last(0, Some(TimeUs(s.watermark * MS))));
-    }
-    if let Some(start) = rearm {
-        logic.rearm(start, TimeUs(clock.now().0 + 10_000_000));
-        out.push(last(1, None));
+        out.push(last(Some(TimeUs(s.watermark * MS))));
     }
     let _ = link.finish(clock.now());
     link.exit();
@@ -410,7 +396,7 @@ fn at(ms: i64) -> Option<TimeUs> {
 /// Lanes with and without notes, a silent note, a key held at the
 /// opening, a key's repeat, two controls on one lane, a second source, a
 /// scratch hold moving its release deadline, a reversal, the deadline's
-/// expiry with no input, a disconnect and a rearm, each frame drawn 0 to
+/// expiry with no input and a disconnect, each frame drawn 0 to
 /// 40 ms after its step's watermark: each lane's beam is whole while it
 /// is held, past 100 ms included, and fades from its release, and its
 /// key-on and key-off exclude each other.
@@ -474,10 +460,6 @@ fn lane_input_reaches_both_skins() {
             close_second: true,
         },
     ];
-    let rearmed = InputStart {
-        opened_at: TimeUs(0),
-        held: vec![(SourceId(0), ControlId(1), 1)],
-    };
     let now = |finalized: Option<TimeUs>| match finalized.map(|t| t.0 / MS) {
         Some(320) => TimeUs(320 * MS),
         Some(400) => TimeUs(400 * MS),
@@ -486,15 +468,7 @@ fn lane_input_reaches_both_skins() {
         _ => TimeUs(100 * MS),
     };
     for effects in [1, 4_096] {
-        let seen = played(
-            &chart,
-            &device(),
-            &start,
-            &steps,
-            effects,
-            Some(&rearmed),
-            now,
-        );
+        let seen = played(&chart, &device(), &start, &steps, effects, now);
         let ready = seen[0].ready;
         assert!(ready.is_some());
         let none = (None, None);
@@ -533,15 +507,7 @@ fn lane_input_reaches_both_skins() {
         fourth[5] = (off(800), lit(0.2));
         fourth[2] = (on(850), lit(1.0));
         fourth[6] = (off(550), None);
-        // The rearmed candidate: key 1 held at its opening, the rest
-        // fresh.
-        let mut fifth = [(none, None); 8];
-        fifth[1] = ((ready, None), lit(1.0));
-        for (i, (s, want)) in seen
-            .iter()
-            .zip([want, second, third, fourth, fifth])
-            .enumerate()
-        {
+        for (i, (s, want)) in seen.iter().zip([want, second, third, fourth]).enumerate() {
             let keys: [_; 8] = std::array::from_fn(|l| want[l].0);
             let beams: [_; 8] = std::array::from_fn(|l| want[l].1);
             assert_eq!(s.keys, keys, "effects {effects}, frame {i}");
@@ -551,7 +517,7 @@ fn lane_input_reaches_both_skins() {
                 s.beams
             );
         }
-        assert_eq!(seen.len(), 5);
+        assert_eq!(seen.len(), 4);
     }
 }
 
@@ -605,7 +571,6 @@ fn autoplays_stream_lights_the_beams() {
             &InputStart::default(),
             &steps,
             effects,
-            None,
             now,
         );
         let beams = |b: [Option<f32>; 3]| {
@@ -634,14 +599,12 @@ fn autoplays_stream_lights_the_beams() {
 /// The real lifecycle's clocks, the render thread's own frame time kept:
 /// a candidate opened 1 s before its chart time 0 (the attempt's
 /// lead-in, so its opening is its READY start) with key 6 held, a press,
-/// a cancellation whose READY wait lasts 2 s with no step, a rearm from
-/// the wait's opening with key 5 held, a press and 2 s of steps, then a
-/// rearm straight from them with key 7 held. Each candidate's frames run
-/// on its own origin (checked against the QPC read as each frame is
-/// built), `ready` starts at its opening, a key held at an opening runs
-/// key-on from there, and every reading is the frame's time since its
-/// start. Prints the time from just before each step's advance (or
-/// rearm) to the first frame built with its view; no bound is asserted.
+/// a READY wait of 2 s with no step, then a press and 2 s of steps. The
+/// frames run on the candidate's origin (checked against the QPC read as
+/// each frame is built), `ready` starts at its opening, a key held at the
+/// opening runs key-on from there, and every reading is the frame's time
+/// since its start. Prints the time from just before each step's advance
+/// to the first frame built with its view; no bound is asserted.
 #[test]
 fn key_timers_follow_the_lifecycles_own_clocks() {
     const LEAD: i64 = 1_000 * MS;
@@ -660,7 +623,7 @@ fn key_timers_follow_the_lifecycles_own_clocks() {
         held: vec![(SourceId(0), ControlId(n), 1)],
     };
     let opened = clock.now();
-    let mut origin = TimeUs(opened.0 + LEAD);
+    let origin = TimeUs(opened.0 + LEAD);
     let (mut writer, reader) = input::source_queue(64);
     let (mut logic, side) = Logic::<SourceReader>::new(
         &chart,
@@ -675,7 +638,6 @@ fn key_timers_follow_the_lifecycles_own_clocks() {
         Vec::new(),
     )
     .unwrap();
-    logic.reserve_start(4);
     let (seen, make) = screen(None, clock);
     let shared = Arc::new(chart.clone());
     let link = spawn(
@@ -696,17 +658,16 @@ fn key_timers_follow_the_lifecycles_own_clocks() {
         gauge: 0,
         measure: play_measure(origin),
     });
-    // The first frame of `generation` built with a view finalized at
-    // `finalized`.
-    let frame = |generation: u64, finalized: Option<TimeUs>| {
-        assert!(wait_until(|| seen.lock().unwrap().iter().any(|(s, _)| (
-            s.generation,
-            s.finalized
-        )
-            == (generation, finalized))));
+    // The first frame built with a view finalized at `finalized`.
+    let frame = |finalized: Option<TimeUs>| {
+        assert!(wait_until(|| seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(s, _)| s.finalized == finalized)));
         let seen = seen.lock().unwrap();
         seen.iter()
-            .find(|(s, _)| (s.generation, s.finalized) == (generation, finalized))
+            .find(|(s, _)| s.finalized == finalized)
             .cloned()
             .unwrap()
     };
@@ -757,16 +718,15 @@ fn key_timers_follow_the_lifecycles_own_clocks() {
         (at, before)
     };
     let mut latencies = Vec::new();
-    // Candidate 0: key 3 pressed in READY.
+    // Key 3 pressed in READY.
     let (pressed, before) = step(&mut logic, &mut writer, origin, Some(3));
-    let first = frame(0, Some(pressed));
+    let first = frame(Some(pressed));
     latencies.push(first.1.at.0 - before.0);
     check(&first, origin, 6, &[(3, pressed)]);
-    // Cancelled: no step for 2 s, the readers lent; the frames go on
-    // drawing the cancelled candidate on its origin, its timers ageing.
-    drop(logic.lend_readers());
+    // No step for 2 s: the frames go on drawing the candidate on its
+    // origin, its timers ageing.
     let waited_until = TimeUs(pressed.0 + 2_000 * MS);
-    let past = |(s, c): &(Seen, Clocked)| s.generation == 0 && c.now >= waited_until;
+    let past = |(_, c): &(Seen, Clocked)| c.now >= waited_until;
     assert!(wait_until(|| seen.lock().unwrap().iter().any(past)));
     let waited = seen
         .lock()
@@ -776,44 +736,20 @@ fn key_timers_follow_the_lifecycles_own_clocks() {
         .cloned()
         .unwrap();
     check(&waited, origin, 6, &[(3, pressed)]);
-    // Released: the next candidate opens now, with key 5 held, on a
-    // reopened queue.
-    let (w, reader) = input::source_queue(64);
-    writer = w;
-    logic.restore_readers(vec![reader]);
-    let rearm = |logic: &mut Logic<'_, SourceReader>, n: u32, origin: &mut TimeUs| {
-        let opening = clock.now();
-        let previous = *origin;
-        *origin = TimeUs(opening.0 + LEAD);
-        assert!(origin.0 - previous.0 >= 2_000 * MS);
-        let before = clock.now();
-        logic.rearm(&held(n), *origin);
-        before
-    };
-    let before = rearm(&mut logic, 5, &mut origin);
-    let rearmed = frame(1, None);
-    latencies.push(rearmed.1.at.0 - before.0);
-    check(&rearmed, origin, 5, &[]);
     // Key 2 pressed, then 2 s of steps.
     let (at, before) = step(&mut logic, &mut writer, origin, Some(2));
-    let pressed = frame(1, Some(at));
-    latencies.push(pressed.1.at.0 - before.0);
-    check(&pressed, origin, 5, &[(2, at)]);
+    let second = frame(Some(at));
+    latencies.push(second.1.at.0 - before.0);
+    let keys = [(3, pressed), (2, at)];
+    check(&second, origin, 6, &keys);
     let until = clock.now().0 + 2_000 * MS;
     while clock.now().0 < until {
         let (w, before) = step(&mut logic, &mut writer, origin, None);
-        let f = frame(1, Some(w));
+        let f = frame(Some(w));
         latencies.push(f.1.at.0 - before.0);
-        check(&f, origin, 5, &[(2, at)]);
+        check(&f, origin, 6, &keys);
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Rearmed straight from the steps, key 7 held at its opening.
-    let readers = logic.lend_readers();
-    logic.restore_readers(readers);
-    let before = rearm(&mut logic, 7, &mut origin);
-    let rearmed = frame(2, None);
-    latencies.push(rearmed.1.at.0 - before.0);
-    check(&rearmed, origin, 7, &[]);
     let _ = link.finish(clock.now());
     link.exit();
     latencies.sort_unstable();

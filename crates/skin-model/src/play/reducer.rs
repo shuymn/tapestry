@@ -135,8 +135,6 @@ pub(crate) struct Reducer {
     /// Per gauge: when it reached its maximum, if it is there by the
     /// effects delivered so far.
     pub(crate) gauge_max: Box<[Option<TimeUs>]>,
-    /// Per gauge: `gauge_max` as the attempt starts, for a rearm.
-    gauge_start: Box<[Option<TimeUs>]>,
     /// Per gauge: its maximum.
     pub(crate) gauge_top: Box<[GaugeValue]>,
     empty_poor_breaks_combo: bool,
@@ -179,10 +177,7 @@ impl Reducer {
     /// gauge's maximum and when it reached it.
     pub(crate) fn heap_bytes(&self) -> usize {
         let notes: usize = self.notes.iter().map(|l| size_of_val(&**l)).sum();
-        notes
-            + size_of_val(&*self.gauge_max)
-            + size_of_val(&*self.gauge_start)
-            + size_of_val(&*self.gauge_top)
+        notes + size_of_val(&*self.gauge_max) + size_of_val(&*self.gauge_top)
     }
 
     /// A clean reducer for one attempt: `initial` gives each gauge's
@@ -234,29 +229,11 @@ impl Reducer {
             targets,
             whole,
             full_combo: None,
-            gauge_start: gauge_max.clone().into_boxed_slice(),
             gauge_max: gauge_max.into_boxed_slice(),
             gauge_top: gauge_top.into_boxed_slice(),
             empty_poor_breaks_combo,
             bomb_up_to,
         }
-    }
-
-    /// Back to the clean reducer [`new`](Self::new) made, in place, for a
-    /// rearmed READY candidate (design.md "Play Lifecycle", the start
-    /// gate): no lane bombed or hit by a mine, nothing judged, the recent
-    /// timing and every lane's visual state 0, and each gauge's maximum as
-    /// the attempt started. Allocates nothing.
-    pub(crate) fn rearm(&mut self) {
-        self.bomb = [None; LANE_COUNT];
-        self.mine = [None; LANE_COUNT];
-        self.judge = None;
-        self.recent = Recent::default();
-        self.lanes = [LaneJudge::default(); LANE_COUNT];
-        self.combo_up = None;
-        self.miss = None;
-        self.full_combo = None;
-        self.gauge_max.copy_from_slice(&self.gauge_start);
     }
 
     /// The attempt's target count.

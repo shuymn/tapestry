@@ -4,8 +4,8 @@
 //! score bars in both orientations, every score number at the most cells
 //! a strip takes, the sixteen rank flags and both pass timers, with the
 //! best paced by its play's series, over the frames before the first
-//! judgment, after an empty POOR, mid-play, at the end, after a rearm and
-//! in a second practice round. Then skins B to
+//! judgment, after an empty POOR, mid-play, at the end and in a second
+//! practice round. Then skins B to
 //! D and a one-hour chart's notes graph over the same frames: a BPM graph
 //! at 2 048 columns, every column at its four runs; a timing visualizer at
 //! jw 1 000 beside a hit-error visualizer 4 096 texels wide over a wrapped
@@ -393,10 +393,6 @@ fn score_frames_do_not_allocate() {
         },
         "end",
     );
-    // After a rearm: as before the first judgment.
-    h.play.rearm();
-    assert_eq!(frame(&mut h, 0, tally(0, 0, 0)), 0);
-    check(&h, &atlas, &ready, "rearm");
 
     // A second practice round over the same seven targets: no best, no
     // target, its projections fresh at READY and its own mid-play.
@@ -501,8 +497,7 @@ type Check<'a> = &'a dyn Fn(&Harness, &Atlas, &str);
 /// Builds `skin`'s frames over `chart` with `score` at zero allocations,
 /// checking each with `check`: during READY, after an empty POOR, mid-play
 /// with three offsets recorded, at the end with 130 recorded (the ring
-/// wrapped), after a rearm, and in a second practice round's READY and its
-/// mid-play.
+/// wrapped), and in a second practice round's READY and its mid-play.
 fn graph_frames(name: &str, skin: Skin, chart: &Chart, score: PlayScore<'_>, check: Check<'_>) {
     let atlas = skin
         .sheet()
@@ -529,10 +524,6 @@ fn graph_frames(name: &str, skin: Skin, chart: &Chart, score: PlayScore<'_>, che
     }
     assert_eq!(frame(&mut h, 3_000, tally(7, 0, 0)), 0);
     check(&h, &atlas, &label("end"));
-    h.play.rearm();
-    h.clear_ring();
-    assert_eq!(frame(&mut h, -500, tally(0, 0, 0)), 0);
-    check(&h, &atlas, &label("rearm"));
     let section = Section {
         start: TimeUs(900 * MS),
         end: TimeUs(2_000 * MS),
@@ -626,8 +617,8 @@ fn hit_x(v: i64) -> i64 {
 /// The offsets skin C's average has taken by stage ([`graph_frames`]):
 /// none before mid-play; 600, −700 (outside the BAD window, read and
 /// skipped) and 7 then; at the end the newest 100 of the
-/// 127 recorded after them (the first 27 overwritten unread); after a
-/// rearm and in a fresh round none, then 20.
+/// 127 recorded after them (the first 27 overwritten unread); in a fresh
+/// round none, then 20.
 fn ema_inputs(at: &str) -> Vec<i64> {
     let tail: Vec<i64> = (0..127).map(|k| (k * 17 % 300) - 150).collect();
     if at.ends_with(": mid-play") && !at.contains("second round") {
@@ -704,7 +695,7 @@ fn hit_error_output(h: &Harness, atlas: &Atlas, at: &str) {
             .into_iter()
             .chain((0..27).map(|k| (k * 17 % 300) - 150))
             .collect()
-    } else if at.ends_with(": rearm") || at.ends_with("second round, READY") {
+    } else if at.ends_with("second round, READY") {
         (0..127).map(|k| (k * 17 % 300) - 150).collect()
     } else {
         Vec::new()
@@ -723,7 +714,7 @@ fn hit_error_output(h: &Harness, atlas: &Atlas, at: &str) {
             checked += 1;
         }
     }
-    if at.ends_with(": end") || at.ends_with(": rearm") {
+    if at.ends_with(": end") {
         assert!(checked > 0, "{at}: no expired offset was checked");
     }
 }
@@ -1018,7 +1009,7 @@ fn skin_notes() {
             3
         } else if at.ends_with("second round, READY") {
             2
-        } else if at.ends_with(": ready") || at.ends_with(": rearm") {
+        } else if at.ends_with(": ready") {
             0
         } else {
             1
@@ -1125,9 +1116,4 @@ fn skin_live() {
     assert_eq!(chips(&h), 512 * 10, "live: ready");
     assert_eq!(frame(&mut h, 1_300, tally(2, 1, 0)), 0, "live: mid-play");
     assert_eq!(chips(&h), 512 * 10, "live: mid-play");
-    h.play.rearm();
-    h.judgments = Some(vec![[0; 9]; 512]);
-    assert_eq!(frame(&mut h, -500, tally(0, 0, 0)), 0, "live: rearm");
-    // Every note grey: one run a bin.
-    assert_eq!(chips(&h), 512, "live: rearm");
 }

@@ -128,7 +128,7 @@ fn the_handoff_and_the_tails_feedback_allocate_nothing() {
         logic.feedback_to().unwrap();
         audio_to(&mut worker, &mut out, at);
         assert!(!audio.done());
-        let v = side.acquire(64, |_| {}).unwrap();
+        let v = side.acquire(64, |_| {});
         lit += usize::from(v.input.lane(lane(1)).held);
         assert!(v.input.lane(lane(3)).held);
     }

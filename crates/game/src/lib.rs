@@ -42,7 +42,6 @@ pub mod presets;
 pub mod probe;
 mod queue;
 pub mod readouts;
-mod ready_history;
 mod render;
 mod restore;
 mod result_figures;
@@ -103,7 +102,7 @@ pub use keys::{
 };
 pub use live::{
     AudioReadiness, CLOSE_FLOOR, Closing, ClosingEnd, Cutoff, FINISH_MARGIN, FadeEnd,
-    InputWaitError, Leave, LiveError, Opening, Outro, OutroReveal, PlayEnding, Polled, Rearm,
+    InputWaitError, Leave, LiveError, Opening, Outro, OutroReveal, PlayEnding, Polled,
     ResultTiming, Rig, closing_deadline, closing_time, fade_deadline, finish_point, gated,
     hold_until,
 };
@@ -138,7 +137,6 @@ pub use presets::{
     Entry, POLL_INTERVAL, PollDeadline, PresetChange, PresetStep, Shelf, ShelfError, UnknownPreset,
 };
 pub use queue::{DEFAULT_QUEUED_PERIODS, QUEUED_PERIODS, QueueChoice, RAISED_QUEUED_PERIODS};
-pub use ready_history::{HistoryFull, HistoryRecorder};
 pub use render::{
     OFFSET_SLOTS, OffsetRing, PlayView, RenderSide, RenderSink, ViewWriter, render_link,
 };
@@ -173,11 +171,10 @@ pub use seeds::{FixedSeeds, RunSeeds, SeedSource};
 #[cfg(feature = "dev-tools")]
 pub use session::SoundHooks;
 pub use session::{
-    AutoKeySounds, ChartReader, ChartSource, ClosingReport, Command, GateStorage, Loaded,
-    MenuCommand, Parts, PlayEnd, PlayOutcome, PlayPlan, PlayReport, PlayScript, PlayStart,
-    RECORDING_MEMORY, Reservation, SMALL_PARTS_BYTES, SYSTEM_CONTROL_INPUTS, Session,
-    SessionConfig, SessionError, SessionPlayError, Settings, VIEW_NOTE_COPIES, resolve_displayed,
-    wake_policy,
+    AutoKeySounds, ChartReader, ChartSource, ClosingReport, Command, Loaded, MenuCommand, Parts,
+    PlayEnd, PlayOutcome, PlayPlan, PlayReport, PlayScript, PlayStart, RECORDING_MEMORY,
+    Reservation, SMALL_PARTS_BYTES, SYSTEM_CONTROL_INPUTS, Session, SessionConfig, SessionError,
+    SessionPlayError, Settings, VIEW_NOTE_COPIES, resolve_displayed, wake_policy,
 };
 pub use settings::{
     BgaExpand, BgaMode, BgaSession, BgaSettings, ControlSettings, ControllerDevice, CoverSettings,

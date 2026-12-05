@@ -471,7 +471,7 @@ impl Harness {
         self.ring_count += 1;
     }
 
-    /// Clears the ring, as a rearm does.
+    /// Clears the ring, as a fresh attempt's is.
     pub fn clear_ring(&mut self) {
         self.ring = [0; skin_model::OFFSET_SLOTS];
         self.ring_count = 0;

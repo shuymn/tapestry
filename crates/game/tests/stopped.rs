@@ -1,7 +1,6 @@
 //! The play view's stopped fact (dev-tools): published once the play left
-//! its playing phase, by a stop and by Closing alike, and false again for
-//! each new READY candidate, so a view neither playing nor stopped is
-//! READY's.
+//! its playing phase, by a stop and by Closing alike, and false before, so
+//! a view neither playing nor stopped is READY's.
 #![cfg(feature = "dev-tools")]
 
 mod common;
@@ -30,10 +29,10 @@ fn published(side: &mut RenderSide) -> (bool, bool) {
     (v.playing, v.stopped)
 }
 
-/// A stop and Closing each publish that the play stopped; the candidate a
-/// rearm starts publishes that it has not, and a play's first view too.
+/// A stop and Closing each publish that the play stopped; a play's first
+/// view publishes that it has not.
 #[test]
-fn a_stop_publishes_stopped_until_a_new_candidate() {
+fn a_stop_publishes_stopped() {
     let chart = chart();
     let rule = rules::tapestry();
     let dev = device(&[0]);
@@ -50,21 +49,15 @@ fn a_stop_publishes_stopped_until_a_new_candidate() {
         )
         .unwrap();
         assert_eq!(published(&mut side), (false, false), "the first view");
-        for round in 0..2 {
-            logic.set_playing(true);
-            writer.publish(TimeUs(200 * MS));
-            logic.advance_to(TimeUs(200 * MS));
-            assert_eq!(published(&mut side), (true, false), "{closing} {round}");
-            if closing {
-                logic.enter_closing(TimeUs(250 * MS));
-            } else {
-                logic.stop_playing();
-            }
-            assert_eq!(published(&mut side), (false, true), "{closing} {round}");
-            let readers = logic.lend_readers();
-            logic.restore_readers(readers);
-            logic.rearm(&InputStart::default(), TimeUs(10_000 * MS));
-            assert_eq!(published(&mut side), (false, false), "{closing} {round}");
+        logic.set_playing(true);
+        writer.publish(TimeUs(200 * MS));
+        logic.advance_to(TimeUs(200 * MS));
+        assert_eq!(published(&mut side), (true, false), "{closing}");
+        if closing {
+            logic.enter_closing(TimeUs(250 * MS));
+        } else {
+            logic.stop_playing();
         }
+        assert_eq!(published(&mut side), (false, true), "{closing}");
     }
 }

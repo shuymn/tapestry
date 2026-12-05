@@ -950,21 +950,8 @@ fn a_capture_cancelled_before_playback_counts_nothing() {
     // Its one opening, quit before its transport committed, holds the
     // input of a full play; there is no played attempt.
     let mut record = played(0);
-    let events = std::mem::take(&mut record.events);
-    let n = u32::try_from(events.len()).unwrap();
-    record.history = replay::ReadyHistory {
-        openings: vec![replay::CancelledOpening {
-            start: std::mem::take(&mut record.start),
-            origin: bms_model::TimeUs(0),
-            closed: bms_model::TimeUs(4_100 * MS),
-            events: 0..n,
-            arrivals: 0..0,
-            reason: replay::CancelReason::Quit,
-        }],
-        events,
-        arrivals: Vec::new(),
-    };
-    record.status.end = EndStatus::CancelledBeforePlayback;
+    record.start_tuning = None;
+    record.status.end = EndStatus::CancelledBeforePlayback(replay::CancelReason::Quit);
     record.status.finalized = bms_model::TimeUs(0);
     assert_eq!(
         library::ineligible(&record, None, true),
@@ -1037,10 +1024,13 @@ fn rebuild_equals_live_in_another_order() {
     let best = live.best.as_ref().unwrap();
     assert_eq!((live.plays, live.clears), (3, 3));
     assert_eq!((best.ex, best.play.ex, best.max_combo), (6, 6, 3));
-    assert_eq!(
-        best.play.body_sha256,
-        PlayId::of(String::new(), &plays[2].1, 0, 0).body_sha256
-    );
+    // Of plays with equal EX, the lowest body hash is kept.
+    let lowest = plays
+        .iter()
+        .map(|(_, r)| PlayId::of(String::new(), r, 0, 0).body_sha256)
+        .min()
+        .unwrap();
+    assert_eq!(best.play.body_sha256, lowest);
     drop(lib);
     sql(&fx.db(), "UPDATE meta SET bests = bests + 1");
     let lib = fx.open();

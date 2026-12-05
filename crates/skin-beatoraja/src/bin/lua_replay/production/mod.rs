@@ -129,7 +129,6 @@ fn skew() -> i32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Ready,
-    RearmedReady,
     Play,
     Tail,
     /// A full play's fade-out, after its tail's hold.
@@ -153,7 +152,6 @@ impl FrameKind {
         match self {
             Self::Play { stage, .. } => match stage {
                 Stage::Ready => "ready",
-                Stage::RearmedReady => "rearmed ready",
                 Stage::Play => "play",
                 Stage::Tail => "tail",
                 Stage::FadeOut => "fadeout",
@@ -457,7 +455,6 @@ pub fn record(
                     score.set(None);
                     let mut first = true;
                     let round = rounds.len();
-                    let mut rearmed = false;
                     let base = clock;
                     // READY opens at the round's first frame, `base`.
                     let screen_origin = *screen_origin
@@ -483,10 +480,6 @@ pub fn record(
                         (end.0, shown, ending),
                         &judged,
                         |st| {
-                            if st.rearmed && !rearmed {
-                                play.rearm();
-                                rearmed = true;
-                            }
                             let now = st.now;
                             let state_us = base + st.rel_us;
                             let ready = now.0 < 0;
@@ -553,14 +546,13 @@ pub fn record(
                                     .with_score(score.get())
                                     .starting_round(std::mem::take(&mut first)),
                             );
-                            let stage = match (st.closing, ready, st.rearmed) {
-                                (Some(_), _, _) if r.end == End::Fail => Stage::Failed,
-                                (Some(_), _, _) => Stage::Closing,
-                                (None, _, _) if st.fading.is_some() => Stage::FadeOut,
-                                (None, true, false) => Stage::Ready,
-                                (None, true, true) => Stage::RearmedReady,
-                                (None, false, _) if now > end => Stage::Tail,
-                                (None, false, _) => Stage::Play,
+                            let stage = match (st.closing, ready) {
+                                (Some(_), _) if r.end == End::Fail => Stage::Failed,
+                                (Some(_), _) => Stage::Closing,
+                                (None, _) if st.fading.is_some() => Stage::FadeOut,
+                                (None, true) => Stage::Ready,
+                                (None, false) if now > end => Stage::Tail,
+                                (None, false) => Stage::Play,
                             };
                             frames.push(FrameTrace {
                                 events: trace::take(),

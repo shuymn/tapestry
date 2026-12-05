@@ -114,7 +114,6 @@ fn played_with(chart: &str, seed: u64) -> PlayRecord {
             finalized: TimeUs(4_180 * MS),
             incomplete: Incomplete::default(),
         },
-        history: Default::default(),
     }
 }
 
@@ -865,21 +864,8 @@ fn a_record_over_the_memory_budget_is_refused() {
 /// opening, quit before its transport committed, holds the input.
 fn cancelled(chart: &str) -> PlayRecord {
     let mut record = played(chart);
-    let events = std::mem::take(&mut record.events);
-    let n = u32::try_from(events.len()).unwrap();
-    record.history = replay::ReadyHistory {
-        openings: vec![replay::CancelledOpening {
-            start: std::mem::take(&mut record.start),
-            origin: TimeUs(0),
-            closed: TimeUs(4_100 * MS),
-            events: 0..n,
-            arrivals: 0..0,
-            reason: replay::CancelReason::Quit,
-        }],
-        events,
-        arrivals: Vec::new(),
-    };
-    record.status.end = EndStatus::CancelledBeforePlayback;
+    record.start_tuning = None;
+    record.status.end = EndStatus::CancelledBeforePlayback(replay::CancelReason::Quit);
     record.status.finalized = TimeUs(0);
     record
 }

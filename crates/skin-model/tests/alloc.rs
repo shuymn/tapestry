@@ -9,7 +9,7 @@
 //! and the readouts per round: known and unknown metrics, READY,
 //! a STOP, control changes, an invalid frame and the poisoned play; the
 //! rhythm clock across bar lines, a tempo change, a STOP, the tail past
-//! its end, a rearm and Closing; and
+//! its end, a fresh attempt and Closing; and
 //! the presentation program's callbacks on every path: the first frame and
 //! later ones, a float result, a caught error, a false gate, a false
 //! guard, a sentinel suppressing the draws after it, and a poisoned play;
@@ -3009,51 +3009,6 @@ fn timeline_lanes_do_not_allocate(full: &PlayContext<'_>) {
                     held += usize::from(key == held_key);
                 }
             }
-            // Repeated READY rearms, each followed by frames across the
-            // STOP: the runtime starts over in place, the prepared exact
-            // playhead is kept, and nothing allocates.
-            let reps = play.playhead().representatives().as_ptr();
-            for r in 0..3_i64 {
-                play.rearm();
-                notes.reset();
-                for k in 0..5_i64 {
-                    let lanes = LaneView {
-                        gain: Gain::new(8, 3),
-                        cover: 0,
-                        lift: 0,
-                        hidden: 0,
-                    };
-                    let frame = SkinFrame {
-                        judgments: None,
-                        app: skin_model::AppReadouts::LAUNCH,
-                        state_us: 0,
-                        screen_us: 0,
-                        now: TimeUs(from + (k + 1) * 700 * MS),
-                        display_offset: TimeUs(0),
-                        tally: &t,
-                        gauges: &gauges,
-                        gauge: 0,
-                        effects: &[],
-                        notes: &notes,
-                        offsets: skin_model::Offsets::NONE,
-                        input: &eval::InputFacts::NONE,
-                        complete: false,
-                        target: TARGETS[0],
-                        layout: &layout,
-                        turntable: 0,
-                        lanes,
-                        readouts: readouts_for(lanes),
-                        playing: true,
-                        closing: None,
-                        fading: None,
-                    };
-                    batch.clear();
-                    skin.build(&mut play, &frame, &uvs, &mut batch)
-                        .expect("a rearmed frame builds");
-                    assert!(!batch.quads().is_empty(), "rearm {r} frame {k}");
-                }
-            }
-            assert_eq!(play.playhead().representatives().as_ptr(), reps);
             // An invalid frame poisons the play; every later build refuses.
             let lanes = LaneView {
                 gain: Gain::new(8, 3),
@@ -4207,9 +4162,9 @@ fn readouts_do_not_allocate(loaded: &Loaded, descs: &[GaugeDesc]) {
 
 /// The rhythm clock (`rhythm`) read by an element and a `when` timer,
 /// frame by frame across bar lines, a tempo change, a STOP, the completed
-/// tail past the play's finish point, a READY rearm whose `now` goes back,
-/// Closing and a terminal frame without it: nothing allocates; with a
-/// positive control.
+/// tail past the play's finish point, then a retry's fresh attempt
+/// (prepared untracked) into Closing and a terminal frame without it:
+/// nothing allocates; with a positive control.
 fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
     let chart = ChartBuilder::new(150_000)
         .bar(TimeUs(0))
@@ -4302,9 +4257,11 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
         results = results.and(skin.build(&mut play, &f, &uvs, &mut batch));
         read(&play, &batch);
     }
-    // A rearm: READY again from below the cursor's row, then play into
-    // Closing at 3 s, then a terminal frame without Closing.
-    play.rearm();
+    // A retry's fresh attempt, prepared untracked: READY again, then play
+    // into Closing at 3 s, then a terminal frame without Closing.
+    TRACK.with(|t| t.set(false));
+    play = skin.prepare(&chart, &ctx).unwrap();
+    TRACK.with(|t| t.set(true));
     for now in (-1_000 * MS..=4_500 * MS).step_by(16 * MS as usize) {
         batch.clear();
         let closing = (now >= 3_000 * MS).then_some(TimeUs(3_000 * MS));
@@ -4337,7 +4294,7 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
 
 /// The whole chart's MAIN tempo (`chart.main_bpm`, 150.7 BPM shown as 150)
 /// read by a `when` timer's program and its validity by an element, over a
-/// play's frames, a rearm and a practice round at k = 10: nothing
+/// play's frames and a practice round at k = 10: nothing
 /// allocates; with a positive control.
 fn main_bpm_does_not_allocate(descs: &[GaugeDesc]) {
     let chart = ChartBuilder::new(120_000)
@@ -4429,22 +4386,17 @@ fn main_bpm_does_not_allocate(descs: &[GaugeDesc]) {
     let mut results = Ok(());
     TRACK.with(|t| t.set(true));
     for play in &mut plays {
-        for pass in 0..2 {
-            if pass == 1 {
-                play.rearm();
+        for now in (-500 * MS..=2_500 * MS).step_by(16 * MS as usize) {
+            batch.clear();
+            results = results.and(skin.build(play, &frame(now), &uvs, &mut batch));
+            let fields = play.state().fields;
+            if read.len() < read.capacity() {
+                read.push((
+                    fields[usize::from(field::CHART_MAIN_BPM)],
+                    fields[usize::from(field::CHART_MAIN_BPM_VALID)],
+                ));
             }
-            for now in (-500 * MS..=2_500 * MS).step_by(16 * MS as usize) {
-                batch.clear();
-                results = results.and(skin.build(play, &frame(now), &uvs, &mut batch));
-                let fields = play.state().fields;
-                if read.len() < read.capacity() {
-                    read.push((
-                        fields[usize::from(field::CHART_MAIN_BPM)],
-                        fields[usize::from(field::CHART_MAIN_BPM_VALID)],
-                    ));
-                }
-                drawn += batch.quads().len();
-            }
+            drawn += batch.quads().len();
         }
     }
     TRACK.with(|t| t.set(false));
@@ -4466,8 +4418,8 @@ fn main_bpm_does_not_allocate(descs: &[GaugeDesc]) {
 /// The load's and the play's progress bars (graphs 102 and 101) and the
 /// chart's 1× length (`chart.length_ms`, read by a `when` timer's
 /// program), over a play's frames from READY past its finish point, a
-/// rearm, a practice round at k = 10 and loading frames with and without a
-/// chosen length and a full play's remaining time: nothing allocates; each
+/// practice round at k = 10 and loading frames with and without a chosen
+/// length and a full play's remaining time: nothing allocates; each
 /// bar draws, the length reads 125 400 in every frame of each attempt, and
 /// `time.remaining_s` 131 in each loading frame that gives 130.4 s, each
 /// kept in its own store reserved before counting; with a positive
@@ -4625,25 +4577,20 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
     ];
     let mut loading = skin.prepare_loading(Side::Left);
     let span = (-500 * MS..=8_000 * MS).step_by(16 * MS as usize);
-    // Each attempt's readings, one a frame of its two passes, reserved
-    // before counting starts.
-    let frames = 2 * span.clone().count();
+    // Each attempt's readings, one a frame, reserved before counting
+    // starts.
+    let frames = span.clone().count();
     let mut read = [Vec::with_capacity(frames), Vec::with_capacity(frames)];
     let mut loading_read = Vec::with_capacity(300);
     let (mut drawn, mut loading_drawn) = (0, 0);
     let mut results = Ok(());
     TRACK.with(|t| t.set(true));
     for (play, read) in plays.iter_mut().zip(&mut read) {
-        for pass in 0..2 {
-            if pass == 1 {
-                play.rearm();
-            }
-            for now in span.clone() {
-                batch.clear();
-                results = results.and(skin.build(play, &frame(now), &uvs, &mut batch));
-                read.push(play.state().fields[usize::from(field::CHART_LENGTH_MS)]);
-                drawn += batch.quads().len();
-            }
+        for now in span.clone() {
+            batch.clear();
+            results = results.and(skin.build(play, &frame(now), &uvs, &mut batch));
+            read.push(play.state().fields[usize::from(field::CHART_LENGTH_MS)]);
+            drawn += batch.quads().len();
         }
     }
     for no in 0..300 {
@@ -5687,8 +5634,8 @@ fn app_readouts_do_not_allocate(
 }
 
 /// A latch on a slot, the timer of two objects of one closure, built
-/// frame after frame as its condition comes and goes, through a rearm:
-/// slots, timer callbacks' runs and their timers allocate nothing;
+/// frame after frame as its condition comes and goes: slots, timer
+/// callbacks' runs and their timers allocate nothing;
 /// with a positive control.
 fn slots_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     use present_support::{Builder, Cb, read};
@@ -5788,9 +5735,6 @@ fn slots_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     let mut seen = [false; 2];
     TRACK.with(|t| t.set(true));
     for (i, now) in (0..3_000 * MS).step_by(16 * MS as usize).enumerate() {
-        if i == 100 {
-            play.rearm();
-        }
         batch.clear();
         skin.build(
             &mut play,

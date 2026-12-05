@@ -139,13 +139,6 @@ impl NoteFacts {
         }
     }
 
-    /// No note decided and no hold, in place: the revision advances.
-    pub fn reset(&mut self) {
-        self.words.fill(0);
-        self.holds = [None; LANE_COUNT];
-        self.revision += 1;
-    }
-
     /// The word of `note` of lane `l`.
     fn word(&self, l: usize, note: usize) -> Option<u64> {
         self.words.get(self.index(l, note)?).copied()
@@ -320,9 +313,6 @@ mod tests {
         copy.copy_from(&f);
         assert_eq!(copy, f);
         assert_eq!(copy.words.as_ptr(), words);
-        f.reset();
-        assert_eq!((f.hold(lane(2)), f.revision()), (None, 3));
-        assert!(!f.is_done(lane(1), 129));
     }
 
     /// The presses at one µs stop at `u32::MAX` and stay there; a press at

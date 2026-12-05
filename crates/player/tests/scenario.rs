@@ -136,7 +136,6 @@ fn write_log(path: &Path, events: &[PhysicalInputEvent], sources: usize) {
             finalized: TimeUs(4_000_000),
             incomplete: replay::Incomplete::default(),
         },
-        history: Default::default(),
     };
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, replay::encode(&rec)).unwrap();
@@ -2912,10 +2911,7 @@ fn a_play_skin_reads_the_recent_timing() {
             (rec, events)
         })
         .collect();
-    assert!(
-        played[2].0.history.openings.is_empty(),
-        "no cancelled opening"
-    );
+    assert!(played[2].0.status.end.played(), "a cancelled capture");
     // What a frame shows after `events`' first `n` (docs/stage3.md R3, the
     // recent timing), each value from its own re-evaluated event, so a
     // play whose input landed elsewhere on its clock still agrees: a

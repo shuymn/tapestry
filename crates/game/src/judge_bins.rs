@@ -29,8 +29,8 @@ pub struct JudgeBins {
     /// Each bin's judgments by channel, the bins of the play's profile
     /// ([`ChartProfile::bins`]) first; the rest stay 0.
     pub bins: [[u32; JUDGE_CHANNELS]; NOTE_BINS],
-    /// Advances with every change: a step that counts, the mapping's
-    /// installation and a rearm's clearing. Never goes back.
+    /// Advances with every change: a step that counts and the mapping's
+    /// installation. Never goes back.
     pub revision: u64,
     /// Whether the attempt's notes were mapped to the profile's bins
     /// ([`crate::Logic::bin_judgments`]): without it nothing counts and

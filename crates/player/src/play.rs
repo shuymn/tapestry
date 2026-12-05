@@ -360,8 +360,8 @@ pub struct PlayerRig<'a> {
     pub ready_state_at: Option<TimeUs>,
     /// Where the current play's chart time 0 lies on the clock.
     pub origin: Option<TimeUs>,
-    /// The current attempt's origin as its play message gave it, a rearm
-    /// leaving it: a windowed run's record names the attempt by it, and the
+    /// The current attempt's origin as its play message gave it: a
+    /// windowed run's record names the attempt by it, and the
     /// play's and outro's marks name theirs (dev-tools).
     #[cfg(feature = "dev-tools")]
     pub attempt: Option<TimeUs>,
@@ -3718,8 +3718,8 @@ impl Rig for PlayerRig<'_> {
             crate::dev::loop_probe::opened(p_open, 1);
             Self::print_lua("open");
         }
-        if let (Some(opening), Some(gate)) = (&opened, &mut self.gate) {
-            gate.opened(generation, opening);
+        if let (Some(_), Some(gate)) = (&opened, &mut self.gate) {
+            gate.opened(generation);
             gate.end_paused_loading(&self.render);
         }
         if opened.is_none()
@@ -3771,78 +3771,6 @@ impl Rig for PlayerRig<'_> {
         if let Some(gate) = &mut self.gate {
             crate::start_gate::wait_dropped(&self.audio.control, gate, generation);
         }
-    }
-
-    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn rearm_candidate(
-        &mut self,
-        readers: &mut Vec<SourceReader>,
-        lead_in: TimeUs,
-        generation: u32,
-        history: &mut game::HistoryRecorder,
-        start: &mut eval::InputStart,
-    ) -> Result<game::Rearm, InputWaitError> {
-        // The rearm's opening time (dev-tools): marked only if it opens.
-        #[cfg(feature = "dev-tools")]
-        let p_open = crate::dev::loop_probe::stamp();
-        // The cancellation's and the previous opening's markers are taken
-        // first: the tap owes one of each at most.
-        let cancelled = self.gate.as_ref().map(|g| g.state().generation);
-        if let (Some(cancelled), Some((driver, mut pump))) = (cancelled, self.adjustments()) {
-            driver.after_cancel(cancelled, &mut pump)?;
-            driver.before_opening(&mut pump)?;
-        }
-        let Some(gate) = &mut self.gate else {
-            return Ok(game::Rearm::Held);
-        };
-        let rearmed = gate.rearm(
-            &mut self.input,
-            readers,
-            lead_in,
-            generation,
-            history,
-            start,
-        )?;
-        if let game::Rearm::Opened { origin } = rearmed {
-            self.origin = Some(origin);
-            self.ready_state_at = Some(TimeUs(origin.0 - lead_in.0));
-            #[cfg(feature = "dev-tools")]
-            crate::dev::loop_probe::opened(p_open, 2);
-        }
-        if rearmed == game::Rearm::Held
-            && let Some(driver) = &mut self.adjust
-        {
-            driver.no_opening();
-        }
-        Ok(rearmed)
-    }
-
-    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn restart_candidate(&mut self, origin: TimeUs, generation: u32) {
-        let commit_at = self.restore_at.unwrap_or(TimeUs(0));
-        let round = self.restore_at.is_some();
-        if let Some(gate) = &mut self.gate {
-            gate.restart(
-                &mut self.audio.control,
-                origin,
-                generation,
-                commit_at,
-                round,
-            );
-        }
-    }
-
-    fn gate_exchange(&self) -> usize {
-        self.gate
-            .as_ref()
-            .map_or(0, crate::start_gate::PlayerGate::exchange)
-    }
-
-    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn snapshot_capacity(&self) -> usize {
-        self.gate
-            .as_ref()
-            .map_or(0, crate::start_gate::PlayerGate::snapshot)
     }
 
     fn start(&mut self, origin: TimeUs, sounds: AudioQueue, screen: RenderSide) {
@@ -3899,7 +3827,6 @@ impl Rig for PlayerRig<'_> {
         let commit_at = self.restore_at.unwrap_or(TimeUs(0));
         let _ = match &mut self.gate {
             Some(gate) => {
-                gate.started(&mut self.audio.control, restore.as_deref());
                 let transport = gate.transport(commit_at);
                 self.audio
                     .control
@@ -3971,11 +3898,6 @@ impl Rig for PlayerRig<'_> {
 
     fn restore_audio(&mut self, origin: TimeUs, at: TimeUs) -> Result<(), RestoreError> {
         let restorer = self.restorer.as_ref().ok_or(RestoreError::NotPrepared)?;
-        // A rearmed round's restore is planned again in the gate's spare
-        // box, allocating nothing.
-        if let Some(gate) = self.gate.as_mut().filter(|g| g.is_started()) {
-            return gate.replan(restorer, &mut self.audio.control, origin, at);
-        }
         self.restore = Some(plan_restore(
             restorer,
             &self.audio.control.counters(),

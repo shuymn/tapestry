@@ -35,7 +35,7 @@ use super::reducer::is_target;
 
 /// The prepared playhead of one attempt: the chart's shared timeline, one
 /// representative row per stored µs, and the extrapolation rates.
-/// Immutable once prepared; a READY rearm keeps it.
+/// Immutable once prepared.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExactPlayhead {
     timeline: ChartTimeline,

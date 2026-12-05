@@ -1064,7 +1064,7 @@ fn shown_ema(fx: &Fx, k: usize) -> i64 {
 /// C26: every entry still in the ring is consumed, in order, whatever the
 /// frames: one a frame and all at once agree; exactly 100 new in a frame
 /// are all taken; of 130 at once only the newest 100; an empty ring leaves
-/// 0; two elements keep their own averages; a rearm starts over.
+/// 0; two elements keep their own averages.
 #[test]
 fn each_average_consumes_the_ring_once() {
     let values: Vec<i32> = (0..60)
@@ -1114,11 +1114,6 @@ fn each_average_consumes_the_ring_once() {
         shown_ema(&fresh, 0),
         reference_ema(0.5, many[30..].iter().copied())
     );
-    // A rearm starts over at 0.
-    fresh.h.play.rearm();
-    fresh.h.clear_ring();
-    fresh.frame(10);
-    assert_eq!(shown_ema(&fresh, 0), 0);
 }
 
 /// C26: the average is kept unrounded. At the weight 0.1, five offsets of

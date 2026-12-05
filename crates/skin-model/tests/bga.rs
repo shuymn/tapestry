@@ -150,7 +150,7 @@ fn base_image_follows_chart_time() {
     assert_eq!(at(1_000), [base(1), layer(2)]);
     // A cleared base shows the placeholder, the layer over it.
     assert_eq!(at(2_000), [PLACEHOLDER, layer(2)]);
-    // Back in time (a rearm's new origin): placed again.
+    // Back in time: placed again.
     assert_eq!(at(600), [base(0), layer(2)]);
 }
 
@@ -237,10 +237,6 @@ fn poor_replaces_base_and_layer_for_500ms_after_a_combo_break() {
     // An empty POOR with the combo at 0 opens it too.
     h.frame(4_000, &[ev(4_000, empty_poor(1))]);
     assert_eq!(drawn(h.batch.quads()), [base(3)]);
-    // A rearm forgets the miss.
-    h.play.rearm();
-    h.frame(4_100, &[]);
-    assert_eq!(drawn(h.batch.quads()), [PLACEHOLDER, layer(2)]);
 }
 
 #[test]

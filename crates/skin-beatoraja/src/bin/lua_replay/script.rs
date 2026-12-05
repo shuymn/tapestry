@@ -77,8 +77,6 @@ pub struct Round {
     pub ghosts: Vec<i64>,
     /// Further frame times (chart µs).
     pub extra: Vec<i64>,
-    /// The start gate's rearm at this READY time (chart µs).
-    pub rearm_at: Option<i64>,
     pub end: End,
     /// The frames show the survival gauge, started at 1 %.
     pub survival: bool,
@@ -92,8 +90,6 @@ pub struct Step<'e, 'a> {
     pub rel_us: i64,
     pub effects: &'e [JudgeEvent],
     pub ev: &'e Evaluator<'a>,
-    /// After the start gate's rearm.
-    pub rearmed: bool,
     /// Where Closing began, on the play clock.
     pub closing: Option<TimeUs>,
     /// Where a full play's fade-out began, on the play clock.
@@ -132,7 +128,6 @@ impl Round {
             presses: vec![Some(0); notes],
             ghosts: Vec::new(),
             extra: Vec::new(),
-            rearm_at: None,
             end: End::Tail,
             survival: false,
         }
@@ -203,12 +198,11 @@ impl Script {
         }
     }
 
-    /// `rounds`: R1 every note on time; R2 rearmed in its
-    /// READY and quit after note 3; R3 every note on time.
+    /// `rounds`: R1 every note on time; R2 quit after note 3; R3 every
+    /// note on time.
     pub fn rounds() -> Self {
         let r1 = Round::on_time(7, true);
         let mut r2 = Round::on_time(7, true);
-        r2.rearm_at = Some(-LEAD / 2);
         r2.end = End::Quit(Self::note_time(2) + 100_000);
         let r3 = Round::on_time(7, true);
         Self::practice("rounds", vec![r1, r2, r3])
@@ -380,24 +374,6 @@ impl Round {
                 .map_err(|e| format!("evaluator: {e:?}"))
         };
         let mut out = Vec::new();
-        let mut base = 0;
-        let mut rearmed = false;
-        if let Some(r) = self.rearm_at {
-            let ev = new_ev()?;
-            for now in self.times(r) {
-                frame(&Step {
-                    now: TimeUs(now),
-                    rel_us: now + LEAD,
-                    effects: &[],
-                    ev: &ev,
-                    rearmed: false,
-                    closing: None,
-                    fading: None,
-                })?;
-            }
-            base = r + LEAD + STEP;
-            rearmed = true;
-        }
         let mut ev = new_ev()?;
         let mut next = 0;
         let cut = match self.end {
@@ -429,10 +405,9 @@ impl Round {
             judged(ev.tally());
             frame(&Step {
                 now: TimeUs(now),
-                rel_us: base + now + LEAD,
+                rel_us: now + LEAD,
                 effects: &out,
                 ev: &ev,
-                rearmed,
                 closing: None,
                 fading: fade.filter(|f| now >= f.0),
             })?;
@@ -448,18 +423,17 @@ impl Round {
             End::Fail => failed,
             _ => None,
         };
-        let mut last_rel = base + cut + LEAD;
+        let mut last_rel = cut + LEAD;
         if let Some(c) = closing {
             let mut now = c.0;
             while now + STEP <= c.0 + CLOSING {
                 now += STEP;
-                last_rel = base + now + LEAD;
+                last_rel = now + LEAD;
                 frame(&Step {
                     now: TimeUs(now),
                     rel_us: last_rel,
                     effects: &[],
                     ev: &ev,
-                    rearmed,
                     closing,
                     fading: None,
                 })?;
@@ -476,7 +450,7 @@ impl Round {
             // The source updates its score data at every judgment, built
             // frame or not (s7-06e-3-design.md §2a).
             judged(ev.tally());
-            last_rel = base + end + LEAD;
+            last_rel = end + LEAD;
         }
         Ok((*ev.tally(), last_rel + STEP, ending_cut))
     }

@@ -61,8 +61,8 @@ impl std::fmt::Display for PreparationRefusal {
 }
 
 /// A play's best and target EX scores, read once when the play begins
-/// ([`crate::Loaded::begin_play`]) and kept by every preparation and READY
-/// rearm of its attempt (stage 3, S10-10; design.md "Personal Bests",
+/// ([`crate::Loaded::begin_play`]) and kept by every preparation of its
+/// attempt (stage 3, S10-10; design.md "Personal Bests",
 /// skin projections).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScoreBasis {

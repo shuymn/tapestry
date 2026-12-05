@@ -166,7 +166,6 @@ fn sample(n_events: usize) -> PlayRecord {
                 ..Incomplete::default()
             },
         },
-        history: Default::default(),
     }
 }
 
@@ -205,17 +204,10 @@ fn an_event_takes_at_most_max_event_bytes() {
     };
     assert_eq!(len(control), crate::MAX_EVENT_BYTES);
     assert_eq!(len(InputKind::Disconnected), 12);
-    // A full history: 64 openings of 1040 held controls and 16 arrivals,
-    // and 65,536 events.
-    assert_eq!(
-        crate::HISTORY_MAX_BYTES,
-        64 * (64 + 1040 * 13 + 16 * 11) + 65_536 * 22 + 30
-    );
-    // The standard limits leave room for about 2.9 Mi worst-case events
-    // beside a full history.
+    // The standard limits leave room for about 2.9 Mi worst-case events.
     assert_eq!(
         crate::max_record_events(&DecodeLimits::STANDARD),
-        ((64 << 20) - (1 << 20) - crate::HISTORY_MAX_BYTES) / 22
+        ((64 << 20) - (1 << 20)) / 22
     );
 }
 
@@ -606,7 +598,7 @@ fn section_length_beyond_remaining_bytes_is_an_error() {
     assert_eq!(
         decode(&wrap(&over, 3), &limits()),
         Err(DecodeError::SectionLength {
-            section: Section::History,
+            section: Section::Status,
             len: u32::try_from(remaining + 1).unwrap(),
             remaining,
         })
@@ -725,7 +717,6 @@ fn golden_base() -> PlayRecord {
                 input_failed: false,
             },
         },
-        history: Default::default(),
     }
 }
 
@@ -761,9 +752,11 @@ fn golden() -> PlayRecord {
 
 /// SHA-256 of `body_bytes(&golden())`: format 8's golden body
 /// ([`GOLDEN_BODY_SHA256_8`]) with [`GOLDEN_TUNING`] inserted as its
-/// tuning section, which `golden_body` checks piece by piece.
-const GOLDEN_BODY_SHA256: &str = "0e85d830f5db1279d5fa79cb49878211e882e8262ab8a3632f17864888d7b6d3";
-/// The same body without its tuning section: format 8's golden body,
+/// tuning section and its empty history section (three zero counts) taken
+/// out, which `golden_body` checks piece by piece.
+const GOLDEN_BODY_SHA256: &str = "01c5ed894dc10e12aa110f45abf6ab09f8f5498d1b1df266aac397f2a1f9fdb5";
+/// The same body without its tuning section and with the empty history
+/// section: format 8's golden body,
 /// computed by a separate encoder written from the layout in the crate
 /// documentation.
 const GOLDEN_BODY_SHA256_8: &str =
@@ -776,10 +769,11 @@ fn golden_body() {
     assert_eq!(file[4..6], FORMAT_VERSION.to_le_bytes());
     let body = body_bytes(&rec);
     // The tuning section, then the rest: format 8's body with that section
-    // taken out is unchanged.
+    // taken out and its empty history section put back is unchanged.
     let mut sections = split_sections(&body);
     assert_eq!(sections[Section::Tuning as usize], GOLDEN_TUNING);
     sections.remove(Section::Tuning as usize);
+    sections.push(vec![0, 0, 0]);
     assert_eq!(
         hex(&Sha256::digest(join_sections(&sections))),
         GOLDEN_BODY_SHA256_8
@@ -1082,7 +1076,7 @@ fn split_sections(body: &[u8]) -> Vec<Vec<u8>> {
         out.push(rest[4..4 + len].to_vec());
         rest = &rest[4 + len..];
     }
-    assert_eq!(out.len(), 11);
+    assert_eq!(out.len(), 10);
     out
 }
 
@@ -1154,5 +1148,5 @@ fn forged_counts_are_refused_before_allocating() {
     }
 }
 
-mod history;
+mod cancelled;
 mod tuning;

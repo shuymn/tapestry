@@ -142,7 +142,7 @@ fn frames(
     let mut batch = QuadBatch::with_capacity(skin.quad_capacity(), skin.run_capacity());
     let mut shown = Vec::new();
     for &ms in at_ms {
-        let view = side.acquire(16, |_| {}).unwrap();
+        let view = side.acquire(16, |_| {});
         let f = FrameInput {
             app: skin_model::AppReadouts::LAUNCH,
             state_us: 0,

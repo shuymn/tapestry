@@ -185,7 +185,6 @@ fn a_folded_text_agrees_with_its_closure() {
         if name == "rounds" {
             // Every round's play frames are among those agreed above.
             assert!(r.rounds.len() > 1, "{}", r.text(0, true, true));
-            assert!(r.kinds.get("rearmed ready").is_some_and(|k| k.0 > 0));
         }
     }
     // 7 notes and no `#TOTAL`: 260, the whole chart's 100 %.

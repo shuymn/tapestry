@@ -554,9 +554,6 @@ impl Screen for Noted {
     fn paced(&self) -> bool {
         self.seen.gate.pacing() || self.menu.paced()
     }
-    fn rearm(&mut self) {
-        self.menu.rearm();
-    }
     fn build(&mut self, f: &render::FrameInput<'_>) -> Result<(), BuildError> {
         if f.view.playing {
             self.seen.playing.fetch_add(1, Ordering::AcqRel);

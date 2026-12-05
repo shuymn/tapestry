@@ -441,7 +441,9 @@ struct Loader {
     holds: Vec<(i64, i64)>,
     gated: bool,
     generation: u32,
-    exchange: usize,
+    /// The opening names so many keyboards that the logic step refuses
+    /// the play.
+    too_many_sources: bool,
     deferred_for_focus: bool,
     refresh_refuses: bool,
     restore_refuses: bool,
@@ -528,7 +530,7 @@ impl Loader {
             holds: Vec::new(),
             gated: true,
             generation: 0,
-            exchange: 0,
+            too_many_sources: false,
             deferred_for_focus: false,
             refresh_refuses: false,
             restore_refuses: false,
@@ -940,17 +942,17 @@ impl Rig for Loader {
             origin,
             start,
             readers: self.sources.take_readers(),
-            kinds: self.sources.participants().map(|(_, k)| k).collect(),
+            kinds: if self.too_many_sources {
+                vec![DeviceKind::Keyboard; 4_096]
+            } else {
+                self.sources.participants().map(|(_, k)| k).collect()
+            },
             axes: Vec::new(),
         })
     }
 
     fn gated(&self) -> bool {
         self.gated
-    }
-
-    fn gate_exchange(&self) -> usize {
-        self.exchange
     }
 
     fn open_candidate(
@@ -3260,15 +3262,9 @@ fn a_logic_refusal_after_a_loading_opening_returns_with_tuning() {
     let dir = tempfile::tempdir().unwrap();
     let mut loaded = loaded(dir.path());
     let mut rig = Loader::new(&loaded);
-    rig.exchange = game::RECORDING_MEMORY;
+    rig.too_many_sources = true;
     let ran = run(&mut loaded, &mut rig);
-    assert!(
-        matches!(
-            ran,
-            Err(LiveError::Logic(game::LogicError::RecordingTooLarge { .. }))
-        ),
-        "{ran:?}"
-    );
+    assert!(matches!(ran, Err(LiveError::Logic(_))), "{ran:?}");
     assert_eq!(rig.count("open"), 1);
     assert!(rig.reports.is_empty());
     assert_tuning_open(&mut rig);
@@ -3306,10 +3302,7 @@ fn every_nonterminal_return_reopens_tuning() {
                 r.at_step.push(("close", Happen::Quit));
             }),
         ),
-        (
-            "logic refusal",
-            Box::new(|r| r.exchange = game::RECORDING_MEMORY),
-        ),
+        ("logic refusal", Box::new(|r| r.too_many_sources = true)),
     ];
     for (name, set) in cases {
         let dir = tempfile::tempdir().unwrap();

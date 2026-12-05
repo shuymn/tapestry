@@ -144,13 +144,6 @@ pub enum TapEvent {
         /// Its chart time 0.
         origin: TimeUs,
     },
-    /// READY candidate `generation` was cancelled. Provisional (until
-    /// #793): the tap no longer sends it, since a hold in READY cancels
-    /// nothing; removed by #793.
-    Cancelled {
-        /// The candidate's generation.
-        generation: u32,
-    },
     /// The answer to fence `n`: everything observed before it was sent
     /// before it.
     Fence(u64),
@@ -258,7 +251,7 @@ pub enum GatePhase {
     Armed,
     /// The candidate committed: its transport started.
     Committed,
-    /// A hold cancelled the candidate before its commit.
+    /// The attempt ended before the candidate's commit.
     Cancelled,
 }
 
@@ -275,9 +268,8 @@ pub struct GateState {
 /// shared by the input thread, the game thread and whatever starts the
 /// transport: a candidate is armed by generation, and exactly one of its
 /// commit and its cancellation wins, each a compare-and-swap from armed.
-/// The input thread cancels as it accepts a hold
-/// ([`AdjustmentTap::start_gate`]); the transport commits only its own
-/// generation, so a stale authorization starts nothing. Nothing allocates
+/// An attempt that ends before its commit cancels its candidate; the
+/// transport commits only its own generation, so a stale authorization starts nothing. Nothing allocates
 /// after [`new`](Self::new).
 #[derive(Clone, Debug)]
 pub struct StartGate(Arc<AtomicU64>);

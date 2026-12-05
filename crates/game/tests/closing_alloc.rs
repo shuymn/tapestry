@@ -8,8 +8,7 @@
 //! close, and every Closing wake's drain of commands, its failure polls
 //! and its exit, up to the final close. A quit admitted to Closing,
 //! repeated in it and ended by a retry, takes the same path, and so do
-//! gated plays (the start gate), one of them after a READY candidate
-//! cancelled and rearmed, whose history Closing must not copy. The rig's
+//! gated plays (the start gate). The rig's
 //! own waits, standing in for the other threads, are not counted. This
 //! file holds a single test, so the harness's other threads are not
 //! tracked.
@@ -49,8 +48,6 @@ struct Counted {
     checked: bool,
     /// Whether the play runs the start gate.
     gated: bool,
-    /// The first candidate is cancelled from this clock time on.
-    cancel_at: Option<i64>,
     /// The current candidate's generation.
     generation: u32,
     /// Where the current candidate's chart time 0 lies.
@@ -82,7 +79,6 @@ impl Counted {
             screen: None,
             checked: false,
             gated: false,
-            cancel_at: None,
             generation: 0,
             origin: TimeUs(0),
             readies: 0,
@@ -90,12 +86,10 @@ impl Counted {
         }
     }
 
-    /// [`new`](Self::new) with the start gate, its first candidate
-    /// cancelled at `cancel_at` if given.
-    fn gated(commands: [(i64, Command); 4], cancel_at: Option<i64>) -> Self {
+    /// [`new`](Self::new) with the start gate.
+    fn gated(commands: [(i64, Command); 4]) -> Self {
         Self {
             gated: true,
-            cancel_at,
             ..Self::new(commands)
         }
     }
@@ -194,51 +188,16 @@ impl Rig for Counted {
         }))
     }
 
-    /// The first candidate is cancelled at `cancel_at`; each commits at
-    /// its chart time 0.
+    /// The candidate commits at its chart time 0.
     fn candidate(&self) -> input::GateState {
-        let cancelled = self.generation == 1 && self.cancel_at.is_some_and(|at| self.now >= at);
         input::GateState {
             generation: self.generation,
-            phase: if cancelled {
-                input::GatePhase::Cancelled
-            } else if self.now >= self.origin.0 {
+            phase: if self.now >= self.origin.0 {
                 input::GatePhase::Committed
             } else {
                 input::GatePhase::Armed
             },
         }
-    }
-
-    fn rearm_candidate(
-        &mut self,
-        readers: &mut Vec<SourceReader>,
-        lead_in: TimeUs,
-        generation: u32,
-        history: &mut game::HistoryRecorder,
-        start: &mut eval::InputStart,
-    ) -> Result<game::Rearm, InputWaitError> {
-        let now = TimeUs(self.now);
-        let _ = history.drain(readers);
-        let closed = TimeUs(now.0 - self.origin.0);
-        let _ = history.seal(closed, self.sources.arrivals(), replay::CancelReason::Held);
-        self.sources.return_readers(std::mem::take(readers));
-        let origin = TimeUs(now.0 + lead_in.0);
-        let s = self
-            .sources
-            .reopen_candidate(now, origin, generation)
-            .expect("nothing is held");
-        start.opened_at = s.opened_at;
-        start.held.clear();
-        start.held.extend_from_slice(&s.held);
-        *readers = self.sources.take_readers();
-        self.generation = generation;
-        self.origin = origin;
-        Ok(game::Rearm::Opened { origin })
-    }
-
-    fn snapshot_capacity(&self) -> usize {
-        self.sources.snapshot_capacity()
     }
 
     fn start(&mut self, _origin: TimeUs, sounds: AudioQueue, screen: RenderSide) {
@@ -373,46 +332,31 @@ fn closing_allocates_nothing() {
     assert_eq!(rig.calls, 0, "the quit's Closing allocated");
     assert_eq!((rig.readies, rig.closings), (1, 1));
 
-    // Gated: committed at once, and after the first candidate was
-    // cancelled at 0.5 s and rearmed, its opening kept in the history;
-    // for the failure and for the quit (the rearmed chart time 0 lies at
-    // 1.5 s, so the quit at 3 s is during play).
-    for cancel_at in [None, Some(500 * MS)] {
+    // Gated, committed at its chart time 0: for the failure and for the
+    // quit at 3 s, during play.
+    {
         let dir = tempfile::tempdir().unwrap();
         let mut failed = loaded(dir.path(), sixteen.clone());
-        let mut rig = Counted::gated([never; 4], cancel_at);
+        let mut rig = Counted::gated([never; 4]);
         let report = game::live::play(&mut failed, &mut rig).unwrap().unwrap();
         assert_eq!(report.end, PlayEnd::Aborted(game::AbortCause::GaugeFailed));
         assert_eq!(report.closing.map(|c| c.end), Some(ClosingEnd::RanOut));
-        let openings = report.record.as_ref().unwrap().history.openings.len();
-        assert_eq!(openings, usize::from(cancel_at.is_some()), "{cancel_at:?}");
-        assert_eq!(
-            rig.calls, 0,
-            "a gated failure's Closing allocated ({cancel_at:?})"
-        );
-        // A rearm's READY too.
-        let readies = 1 + u32::from(cancel_at.is_some());
-        assert_eq!((rig.readies, rig.closings), (readies, 1), "{cancel_at:?}");
+        assert!(report.played());
+        assert_eq!(rig.calls, 0, "a gated failure's Closing allocated");
+        assert_eq!((rig.readies, rig.closings), (1, 1));
 
         let dir = tempfile::tempdir().unwrap();
         let mut quit = loaded(dir.path(), sixteen.clone());
-        let mut rig = Counted::gated(
-            [
-                (3_000 * MS, Command::Quit),
-                (3_300 * MS, Command::Quit),
-                never,
-                never,
-            ],
-            cancel_at,
-        );
+        let mut rig = Counted::gated([
+            (3_000 * MS, Command::Quit),
+            (3_300 * MS, Command::Quit),
+            never,
+            never,
+        ]);
         let report = game::live::play(&mut quit, &mut rig).unwrap().unwrap();
         assert_eq!(report.end, PlayEnd::Aborted(game::AbortCause::Quit));
         assert_eq!(report.closing.map(|c| c.end), Some(ClosingEnd::RanOut));
-        let openings = report.record.as_ref().unwrap().history.openings.len();
-        assert_eq!(openings, usize::from(cancel_at.is_some()), "{cancel_at:?}");
-        assert_eq!(
-            rig.calls, 0,
-            "a gated quit's Closing allocated ({cancel_at:?})"
-        );
+        assert!(report.played());
+        assert_eq!(rig.calls, 0, "a gated quit's Closing allocated");
     }
 }

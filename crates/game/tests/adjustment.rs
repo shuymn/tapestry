@@ -1631,7 +1631,7 @@ fn opening(at: i64, generation: u32) -> Event {
 /// The starting tuning (design.md "Input Log Format") is the state where
 /// the opening's phase is reduced: a step ordered before it in the same
 /// microsecond is in it, its open group closed by the new generation, and
-/// one ordered after is not; a cancel keeps it until the rearm's opening
+/// one ordered after is not; a cancel keeps it until the next opening
 /// replaces it.
 #[test]
 fn an_openings_tuning_is_taken_where_its_phase_is_reduced() {
@@ -1656,13 +1656,13 @@ fn an_openings_tuning_is_taken_where_its_phase_is_reduced() {
     });
     rig.at(30 * MS).tap(F2);
     assert_eq!(rig.a.opened().unwrap().hispeed, Some(r(125, 100)));
-    // The rearm's opening takes what was adjusted while waiting.
+    // The next opening takes what was adjusted while waiting.
     rig.at(40 * MS).ev(opening(40 * MS, 2));
-    let rearmed = *rig.a.opened().unwrap();
-    assert_eq!(rearmed.generation, 2);
-    assert_eq!(rearmed.hispeed, Some(r(175, 100)));
+    let next = *rig.a.opened().unwrap();
+    assert_eq!(next.generation, 2);
+    assert_eq!(next.hispeed, Some(r(175, 100)));
     assert_eq!(
-        rearmed.start_tuning().hispeed,
+        next.start_tuning().hispeed,
         Some(replay::HiSpeedRatio { num: 7, den: 4 })
     );
 }

@@ -1,8 +1,8 @@
 //! The BGA a play frame shows (design.md "Rendering and Skins", BGA): the
 //! base and layer events and the poor sequence in effect at the frame's
 //! chart time, and the miss window. A pure function of chart time and the
-//! latest miss, kept by cursors that a rearm, or any step back in time,
-//! places again; nothing is allocated.
+//! latest miss, kept by cursors that any step back in time places again;
+//! nothing is allocated.
 
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
@@ -79,14 +79,6 @@ impl BgaClock {
             poor: Cursor::default(),
             last: None,
         }
-    }
-
-    /// Forgets the cursors, for a rearm: the next frame places them again.
-    pub(crate) fn clear(&mut self) {
-        self.base = Cursor::default();
-        self.layer = Cursor::default();
-        self.poor = Cursor::default();
-        self.last = None;
     }
 
     /// What the frame at chart time `now` shows, the latest miss at `miss`.

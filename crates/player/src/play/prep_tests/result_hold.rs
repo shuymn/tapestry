@@ -1964,8 +1964,7 @@ fn pending_skin(rig: &mut PlayerRig<'_>, a: &game::Loaded) -> tempfile::TempDir 
 /// kept while it draws.
 fn playing(rig: &PlayerRig<'_>) -> (game::RenderSink, game::ViewWriter) {
     let origin = bms_model::TimeSource::now(&QpcClock::start());
-    let mut initial = crate::render_common::view(0, 0);
-    initial.origin = Some(origin);
+    let initial = crate::render_common::view(0, 0);
     let (sink, writer, side) = game::render_link(16, &initial);
     rig.render.send(RenderMsg::Play {
         side,

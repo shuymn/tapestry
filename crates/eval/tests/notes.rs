@@ -59,7 +59,7 @@ fn chart() -> bms_model::Chart {
 /// A judged tap, a missed one, a held head ended by an early release, a
 /// BAD head held through its end, and a mine hit: each fact lands with
 /// the step that decides it; holding a lane on does not bring an ended
-/// hold back; a reset clears everything and advances the revision.
+/// hold back.
 #[test]
 fn facts_follow_the_judgments() {
     let chart = chart();
@@ -122,13 +122,4 @@ fn facts_follow_the_judgments() {
     assert_eq!(got, want);
     // Each long note's head is taken.
     assert!(ev.notes().is_done(lane(2), 0) && ev.notes().is_done(lane(2), 1));
-    let revision = ev.notes().revision();
-    ev.reset(&InputStart::default());
-    assert!(ev.notes().revision() > revision);
-    let n = ev.notes();
-    for (l, notes) in chart.lanes.iter().enumerate() {
-        let l = lane(u8::try_from(l).unwrap());
-        assert!((0..notes.len()).all(|i| !n.is_done(l, i)), "{l:?}");
-        assert_eq!(n.hold(l), None);
-    }
 }

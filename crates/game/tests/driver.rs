@@ -328,7 +328,7 @@ fn a_loss_survives_the_attempts_entry_and_a_verified_baseline_ends_it() {
 }
 
 #[test]
-fn a_select_before_a_cancelling_hold_solves_under_the_candidate_clock_across_a_tempo_change() {
+fn a_select_in_ready_solves_under_the_candidate_clock_across_a_tempo_change() {
     // 150 BPM, 300 from chart time 57.85 s; SUDDEN+ 200, G 300.
     for split in [false, true] {
         let mut rig = Rig::new(options(SpeedMode::Floating, 100, 300, sudden(200)));
@@ -340,16 +340,15 @@ fn a_select_before_a_cancelling_hold_solves_under_the_candidate_clock_across_a_t
         if split {
             rig.drain();
         }
-        // SELECT and a white key at 57.86 s: the hold cancels the candidate
-        // after its batch, so G−1 is made under the candidate's clock;
-        // START held at 57.87 s cancels nothing more.
+        // SELECT and a white key at 57.86 s: G−1 is made under the
+        // candidate's clock; START held at 57.87 s changes nothing more.
         rig.keys(1_060_000, &[(W, true), (Z, true)]);
         if split {
             rig.drain();
         }
         rig.keys(1_070_000, &[(W, false), (Z, false), (E, true)]);
         let s = rig.snap();
-        // 144000 · 0.8 / (300 · 299) = 384/299, then frozen.
+        // 144000 · 0.8 / (300 · 299) = 384/299.
         assert_eq!(s.hispeed, Some(r(384, 299)), "split {split}");
         assert_eq!(s.options.hispeed().green_target, 299);
         assert_eq!(rig.driver.diagnostics().out_of_order, 0);
@@ -621,23 +620,6 @@ impl Rig {
         );
         self
     }
-
-    /// Rearms READY candidate `generation` at `at`, its chart time 0 at
-    /// `origin` on the clock: the cancelled one sealed, readers back.
-    fn rearm(&mut self, at: i64, origin: i64, generation: u32) -> &mut Self {
-        assert!(at > self.now);
-        self.now = at;
-        self.set.begin_batch(TimeUs(at));
-        let readers = self.set.take_readers();
-        self.set.return_readers(readers);
-        assert!(
-            self.set
-                .reopen_candidate(TimeUs(at), TimeUs(origin), generation)
-                .is_ok()
-        );
-        self.set.end_batch(TimeUs(at + 1));
-        self
-    }
 }
 
 const AUX_UP: u32 = 0xE050;
@@ -652,8 +634,8 @@ fn ready_adjustments_use_the_candidate_clock() {
     assert_eq!(rig.drain().hispeed, Some(r(64, 25)), "at the frozen head");
     // READY's chart time 0 at 0.5 s on the clock; at 2 s it is 1.5 s, past
     // the change: a START + auxiliary cover step solves at 300.
-    // START is a hold that cancels the candidate, after its batch: the
-    // step pressed with it is made under the candidate's clock.
+    // START held in READY: the step pressed with it is made under the
+    // candidate's clock.
     rig.open(100 * MS, 500_000, 1);
     rig.keys(2_000_000, &[(E, true), (AUX_UP, true)])
         .keys(2_020_000, &[(AUX_UP, false), (E, false)]);
@@ -662,30 +644,6 @@ fn ready_adjustments_use_the_candidate_clock() {
     // 144000 · 0.79 / (300 · 300) = 158/125.
     assert_eq!(s.hispeed, Some(r(158, 125)));
     assert_eq!(rig.driver.diagnostics().out_of_order, 0);
-}
-
-#[test]
-fn a_rearm_keeps_h_and_the_double_press() {
-    let mut rig = Rig::new(PlayOptions::default());
-    rig.enter(-1_000_000);
-    rig.attach(tempo(150, None), -1_000_000).unwrap();
-    rig.open(100 * MS, 1_100_000, 1);
-    rig.tap(200 * MS, F2);
-    assert_eq!(rig.snap().hispeed, Some(r(37, 10)));
-    // START cancels the candidate; released, READY rearms.
-    rig.keys(300 * MS, &[(E, true)])
-        .keys(350 * MS, &[(E, false)]);
-    rig.drain();
-    rig.rearm(400 * MS, 1_400_000, 2);
-    let s = rig.snap();
-    assert_eq!(s.hispeed, Some(r(37, 10)), "no new solve at the rearm");
-    assert_eq!(s.generation, 2);
-    assert!(!s.options.covers().sudden.on);
-    // The press that cancelled and one after the rearm, 300 ms apart: a
-    // double press.
-    rig.keys(600 * MS, &[(E, true)])
-        .keys(610 * MS, &[(E, false)]);
-    assert!(rig.snap().options.covers().sudden.on);
 }
 
 #[test]
@@ -790,10 +748,10 @@ fn a_device_change_while_loading_is_a_new_baseline() {
 }
 
 #[test]
-fn a_gesture_accepted_with_the_cancelling_hold_keeps_repeating() {
+fn a_gesture_accepted_with_start_in_ready_keeps_repeating() {
     // START and the scratch's positive direction in one batch during an
-    // armed READY: START cancels the candidate after the batch, and the
-    // scratch's fine steps go on repeating every 50 ms.
+    // armed READY: START cancels nothing, and the scratch's fine steps go
+    // on repeating every 50 ms.
     let mut rig = Rig::new(PlayOptions::default());
     rig.enter(-1_000_000);
     rig.attach(tempo(150, None), -1_000_000).unwrap();
@@ -1019,8 +977,8 @@ fn a_wait_ends_only_at_the_pumps_awake_deadline() {
 
 #[test]
 fn a_failed_wait_is_terminal_even_when_the_input_recovers() {
-    // The cancellation's marker never comes before the awake deadline:
-    // the wait fails, and the failure is latched.
+    // A fence's answer never comes before the awake deadline: the wait
+    // fails, and the failure is latched.
     let mut rig = Rig::new(PlayOptions::default());
     let now = TimeUs(rig.now);
     let mut stalled = Slow {
@@ -1031,10 +989,7 @@ fn a_failed_wait_is_terminal_even_when_the_input_recovers() {
         stall: u32::MAX,
         deadline: 10,
     };
-    assert_eq!(
-        rig.driver.after_cancel(1, &mut stalled),
-        Err(InputWaitError::Timeout)
-    );
+    assert_eq!(rig.driver.fence(&mut stalled), Err(InputWaitError::Timeout));
     assert_eq!(rig.driver.failure(), Some(InputWaitError::Timeout));
     // The input thread recovers: nothing more is asked of it, and every
     // later wait (a retry's entry, a scene change, an opening) answers
