@@ -3602,6 +3602,9 @@ impl PlayerRig<'_> {
     /// again ([`presets_changed`](game::AppRig::presets_changed)), the
     /// same.
     pub(crate) fn startup_ended(&mut self, shelf: Result<&game::Shelf, &game::ShelfError>) {
+        // The launch screen's last step (design.md "Rendering and Skins").
+        self.render
+            .launch_step(crate::ui_text::Label::PreparingSelection.text());
         let (name, error) = shelf_shown(shelf);
         if let Some(sel) = &mut self.selection {
             sel.presets(name, error.map(|(shown, _)| shown), shelf.is_ok());

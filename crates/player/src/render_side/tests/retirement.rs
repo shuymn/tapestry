@@ -140,7 +140,7 @@ fn the_cutoff_reads_and_publishes_nothing_until_finish_alloc() {
         Box::new(NoFrames),
     )
     .unwrap();
-    link.set_launch_elapsed(Some(Duration::from_secs(3_600)));
+    link.skip_launch();
     let gate = link.worker_gate();
     gate.hold(true);
     let pages = Arc::clone(bundle().atlas_pages());

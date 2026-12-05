@@ -93,7 +93,7 @@ use crate::loading_text::LoadingText;
 #[cfg(test)]
 use crate::loading_text::Stage;
 use crate::measure::{Drawn, Figures, Measure, PlayMeasure};
-use crate::menu_screen::{MenuPage, SPLASH};
+use crate::menu_screen::{Launch, MenuPage};
 use crate::result_present::{
     Overlay, ResultBarrier, ResultPresentation, ResultReport, ResultSlot, ViewKey, ViewPayload,
 };
@@ -1394,16 +1394,16 @@ pub trait Screen: Send {
     ) -> Result<FrameTiming, RenderError> {
         self.menu(page, changed)
     }
-    /// Draws the launch screen `elapsed` after the render thread started,
-    /// as [`text`](Self::text), until the game sends what to draw, and
-    /// says what became of the frame; `None` draws nothing instead (no
-    /// launch screen).
+    /// Draws the launch screen at opacity `alpha` with the step startup
+    /// is in, `step` (empty: none), as [`text`](Self::text), until what
+    /// follows it takes over, and says what became of the frame; `None`
+    /// draws nothing instead (no launch screen).
     ///
     /// # Errors
     ///
     /// As [`menu`](Self::menu).
-    fn splash(&mut self, elapsed: Duration) -> Option<Result<FrameOutcome, RenderError>> {
-        let _ = elapsed;
+    fn splash(&mut self, alpha: u8, step: &str) -> Option<Result<FrameOutcome, RenderError>> {
+        let _ = (alpha, step);
         None
     }
     /// Applies the window's newest physical size between frames: a zero
@@ -2634,6 +2634,9 @@ struct Shared {
     /// reading, while set (tests: [`RenderLink::set_launch_elapsed`]).
     #[cfg(test)]
     launch_elapsed: Mutex<Option<Duration>>,
+    /// The step startup is in, which the launch screen shows; the newest
+    /// replaces it ([`RenderLink::launch_step`]).
+    launch_step: Mutex<String>,
     /// The result screen's newest presentation and its lifetime.
     result: Mutex<ResultSlot>,
     /// The result's barrier, with the view presented, which the commit
@@ -2945,6 +2948,7 @@ impl Shared {
             notice_gate: TestGate::default(),
             #[cfg(test)]
             launch_elapsed: Mutex::new(None),
+            launch_step: Mutex::new(String::new()),
             result: Mutex::new(ResultSlot::default()),
             barrier: Mutex::new(ResultBarrier::default()),
             result_entries: ResultEntries::default(),
@@ -3876,6 +3880,40 @@ impl RenderLink {
             .launch_elapsed
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = elapsed;
+    }
+
+    /// Ends the launch screen for good (tests): its time reads as the
+    /// clock's end, so what follows it shows at once.
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub(crate) fn skip_launch(&self) {
+        self.set_launch_elapsed(Some(Duration::MAX));
+    }
+
+    /// The launch screen's step as last published, read from any thread
+    /// (tests).
+    #[cfg(test)]
+    pub(crate) fn launch_steps(&self) -> impl Fn() -> String + Send + Sync + 'static {
+        let shared = Arc::clone(&self.shared);
+        move || {
+            shared
+                .launch_step
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+    }
+
+    /// The step startup is in, `step`, which the launch screen shows
+    /// under the game's name from its next frame, replacing the one
+    /// before (design.md "Rendering and Skins", the launch screen).
+    pub fn launch_step(&self, step: &str) {
+        let mut slot = self
+            .shared
+            .launch_step
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        slot.clear();
+        slot.push_str(step);
     }
 
     /// Selection lifetime `lifetime` begins: updates of it are taken from
@@ -7050,6 +7088,8 @@ pub fn spawn_until(
                 _unwinding: Unwinding(Arc::clone(&thread_shared)),
                 screen: Some(screen),
                 started: Instant::now(),
+                launch: Launch::default(),
+                launch_step: String::new(),
                 make,
                 chart,
                 section,
@@ -9160,6 +9200,10 @@ struct Run {
     screen: Option<Box<dyn Screen>>,
     /// When the render thread started: the launch screen's time runs from it.
     started: Instant,
+    /// The launch screen's course, and the step it shows as last copied
+    /// from [`Shared::launch_step`].
+    launch: Launch,
+    launch_step: String,
     make: MakeScreen,
     chart: Option<Arc<Chart>>,
     /// The section of the chart a practice round draws only the targets of.
@@ -10041,7 +10085,8 @@ impl Run {
                     // no play state's presentation: no turntable.
                     self.page_turns = false;
                     self.clear_decision();
-                    mode = Self::menu_mode(mode, page, &self.shared, self.started);
+                    mode =
+                        Self::menu_mode(mode, page, &self.shared, self.started, &mut self.launch);
                 }
                 Ok(RenderMsg::Decision { page, shown }) => {
                     #[cfg(test)]
@@ -10079,7 +10124,7 @@ impl Run {
                     mode = if self.decision_skinned() {
                         Mode::Decision
                     } else {
-                        Self::menu_mode(mode, page, &self.shared, self.started)
+                        Self::menu_mode(mode, page, &self.shared, self.started, &mut self.launch)
                     };
                 }
                 Ok(RenderMsg::PracticePage(page)) => {
@@ -10088,7 +10133,8 @@ impl Run {
                     self.page_turns = true;
                     self.clear_decision();
                     self.turntable.practice_page();
-                    mode = Self::menu_mode(mode, page, &self.shared, self.started);
+                    mode =
+                        Self::menu_mode(mode, page, &self.shared, self.started, &mut self.launch);
                 }
                 Ok(RenderMsg::HoldResult {
                     number,
@@ -10150,14 +10196,15 @@ impl Run {
                 Ok(RenderMsg::SelectionChanged) => {
                     self.clear_decision();
                     self.take_selection();
+                    // Selection follows the launch screen, which fades out
+                    // then; the select screen after it.
+                    let elapsed = Self::launch_elapsed(&self.shared, self.started);
+                    if matches!(mode, Mode::Splash { .. }) && self.selection.is_some() {
+                        self.launch.followed(elapsed);
+                    }
+                    let launching = !self.launch.over(elapsed);
                     mode = match mode {
-                        // The launch screen shows out its time, the
-                        // select screen after it.
-                        Mode::Splash { .. }
-                            if Self::launch_elapsed(&self.shared, self.started) < SPLASH =>
-                        {
-                            Mode::Splash { pending: None }
-                        }
+                        Mode::Splash { .. } if launching => Mode::Splash { pending: None },
                         _ if self.selection.is_some() => Mode::Selection,
                         other => other,
                     };
@@ -11153,9 +11200,15 @@ impl Run {
                 Mode::Menu { loading, .. } => loading,
                 _ => None,
             };
-            // The launch screen's time is over: the page waiting replaces it.
+            // The launch screen is over: the page waiting replaces it.
+            // What follows it, waiting, has begun its fade out.
             let elapsed = Self::launch_elapsed(&self.shared, self.started);
-            if elapsed >= SPLASH
+            if let Mode::Splash { pending } = &mode
+                && (pending.is_some() || self.selection.is_some())
+            {
+                self.launch.followed(elapsed);
+            }
+            if self.launch.over(elapsed)
                 && let Mode::Splash { pending } = &mut mode
             {
                 if let Some(page) = pending.take() {
@@ -11341,7 +11394,19 @@ impl Run {
             let drawn = match &mut mode {
                 Mode::Idle => continue,
                 Mode::Splash { pending } => {
-                    let Some(drawn) = screen.splash(elapsed) else {
+                    // The step startup is in, copied only when it changed.
+                    {
+                        let step = self
+                            .shared
+                            .launch_step
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if *step != self.launch_step {
+                            self.launch_step.clone_from(&step);
+                        }
+                    }
+                    let alpha = self.launch.alpha(elapsed);
+                    let Some(drawn) = screen.splash(alpha, &self.launch_step) else {
                         // No launch screen: the page waiting, if any, at
                         // once; else the frame granted waits for what
                         // comes next.
@@ -12669,11 +12734,21 @@ impl Run {
         }
     }
 
-    /// The mode a page sent now draws in: the launch screen shows out its
-    /// time with the page waiting, else the page.
-    fn menu_mode(mode: Mode, page: Box<MenuPage>, shared: &Shared, started: Instant) -> Mode {
+    /// The mode a page sent now draws in: a page follows the launch screen
+    /// `launch`, which fades out then with the page waiting, else the page.
+    fn menu_mode(
+        mode: Mode,
+        page: Box<MenuPage>,
+        shared: &Shared,
+        started: Instant,
+        launch: &mut Launch,
+    ) -> Mode {
+        let elapsed = Self::launch_elapsed(shared, started);
+        if matches!(mode, Mode::Splash { .. }) {
+            launch.followed(elapsed);
+        }
         match mode {
-            Mode::Splash { .. } if Self::launch_elapsed(shared, started) < SPLASH => Mode::Splash {
+            Mode::Splash { .. } if !launch.over(elapsed) => Mode::Splash {
                 pending: Some(page),
             },
             _ => Mode::Menu {
@@ -19878,10 +19953,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// A screen with a splash page: it counts its splash and menu frames.
+    /// A screen with a splash page: it counts its splash and menu frames,
+    /// and keeps the last splash frame's opacity and step.
     struct Splashes {
         splashes: Arc<AtomicU32>,
         menus: Arc<AtomicU32>,
+        last: Arc<std::sync::Mutex<(u8, String)>>,
     }
 
     impl Screen for Splashes {
@@ -19909,8 +19986,10 @@ pub(crate) mod tests {
         }
         fn splash(
             &mut self,
-            _elapsed: Duration,
+            alpha: u8,
+            step: &str,
         ) -> Option<Result<render::FrameOutcome, RenderError>> {
+            *self.last.lock().unwrap() = (alpha, step.to_owned());
             self.splashes.fetch_add(1, Ordering::SeqCst);
             Some(Ok(render::FrameOutcome::Shown))
         }
@@ -19938,6 +20017,7 @@ pub(crate) mod tests {
             Ok(Box::new(Splashes {
                 splashes: Arc::clone(&s),
                 menus: Arc::clone(&m),
+                last: Arc::default(),
             }) as Box<dyn Screen>)
         });
         let clock = QpcClock::start();
@@ -19963,17 +20043,22 @@ pub(crate) mod tests {
         assert_eq!(splashes.load(Ordering::SeqCst), drawn);
     }
 
-    /// A page that comes after the launch screen's time replaces it at
-    /// once: the frame after the page was taken draws it, and no splash
-    /// frame follows.
+    /// The launch screen holds at full opacity past its shortest time
+    /// while nothing follows it, never fading to black on its own; a page
+    /// that comes then begins its fade out, which runs its 300 ms on the
+    /// launch screen's clock before the page replaces it, and no splash
+    /// frame follows. The clock is the test's, so nothing hangs on a
+    /// loaded machine's pace.
     #[test]
-    fn a_page_after_the_splash_time_shows_at_once() {
+    fn the_launch_screen_holds_until_a_page_follows_then_fades() {
         let (splashes, menus) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
-        let (s, m) = (Arc::clone(&splashes), Arc::clone(&menus));
+        let last = Arc::new(std::sync::Mutex::new((0_u8, String::new())));
+        let (s, m, l) = (Arc::clone(&splashes), Arc::clone(&menus), Arc::clone(&last));
         let make: MakeScreen = Box::new(move |_| {
             Ok(Box::new(Splashes {
                 splashes: Arc::clone(&s),
                 menus: Arc::clone(&m),
+                last: Arc::clone(&l),
             }) as Box<dyn Screen>)
         });
         let clock = QpcClock::start();
@@ -19987,16 +20072,66 @@ pub(crate) mod tests {
             Box::new(NoFrames),
         )
         .unwrap();
-        std::thread::sleep(crate::menu_screen::SPLASH + Duration::from_millis(100));
+        let ms = Duration::from_millis;
+        let alpha_at = |elapsed| {
+            link.set_launch_elapsed(Some(elapsed));
+            let drawn = splashes.load(Ordering::SeqCst);
+            assert!(wait_until(|| splashes.load(Ordering::SeqCst) >= drawn + 2));
+            last.lock().unwrap().0
+        };
+        // Long past the shortest time, nothing has followed: it holds.
+        assert_eq!(alpha_at(ms(5_000)), 255);
+        assert_eq!(alpha_at(ms(60_000)), 255);
         assert_eq!(menus.load(Ordering::SeqCst), 0);
+        // A page follows: the fade out begins at its arrival.
         link.send(RenderMsg::Menu(Box::default()));
         assert!(link.fence(super::hook_bound()));
-        assert!(menus.load(Ordering::SeqCst) >= 1);
+        assert_eq!(alpha_at(ms(60_150)), 127);
+        assert_eq!(menus.load(Ordering::SeqCst), 0);
+        link.set_launch_elapsed(Some(ms(60_300)));
+        assert!(wait_until(|| menus.load(Ordering::SeqCst) >= 1));
         let drawn = splashes.load(Ordering::SeqCst);
         let shown = menus.load(Ordering::SeqCst);
         assert!(wait_until(|| menus.load(Ordering::SeqCst) >= shown + 2));
         link.exit();
         assert_eq!(splashes.load(Ordering::SeqCst), drawn);
+    }
+
+    /// The launch screen draws the step the game published last, from its
+    /// next frame, each replacing the one before.
+    #[test]
+    fn the_launch_screen_draws_the_newest_step() {
+        let splashes = Arc::new(AtomicU32::new(0));
+        let last = Arc::new(std::sync::Mutex::new((0_u8, String::new())));
+        let (s, l) = (Arc::clone(&splashes), Arc::clone(&last));
+        let make: MakeScreen = Box::new(move |_| {
+            Ok(Box::new(Splashes {
+                splashes: Arc::clone(&s),
+                menus: Arc::new(AtomicU32::new(0)),
+                last: Arc::clone(&l),
+            }) as Box<dyn Screen>)
+        });
+        let clock = QpcClock::start();
+        let link = spawn(
+            make,
+            None,
+            None,
+            clock,
+            view(),
+            measure(clock),
+            Box::new(NoFrames),
+        )
+        .unwrap();
+        assert!(wait_until(|| splashes.load(Ordering::SeqCst) >= 1));
+        assert_eq!(last.lock().unwrap().1, "");
+        for step in ["one (1/2)", "two (2/2)", "last"] {
+            link.launch_step(step);
+            assert!(wait_until(|| last.lock().unwrap().1 == step), "{step}");
+        }
+        link.launch_step("a");
+        link.launch_step("b");
+        assert!(wait_until(|| last.lock().unwrap().1 == "b"));
+        link.exit();
     }
 
     /// A preparation (a play's, before it opens) leaves the splash drawn,
@@ -20012,6 +20147,7 @@ pub(crate) mod tests {
                 Ok(Box::new(Splashes {
                     splashes: Arc::clone(&s),
                     menus: Arc::new(AtomicU32::new(0)),
+                    last: Arc::default(),
                 }) as Box<dyn Screen>)
             });
             let clock = QpcClock::start();
@@ -24782,7 +24918,8 @@ pub(crate) mod tests {
         }
         fn splash(
             &mut self,
-            _elapsed: Duration,
+            _alpha: u8,
+            _step: &str,
         ) -> Option<Result<render::FrameOutcome, RenderError>> {
             let shown = self.shared.splash.load(Ordering::Acquire);
             if shown {

@@ -1539,13 +1539,33 @@ pub fn line(kind: ScreenKind, shown: &Shown) -> String {
 /// The select screen's notice of a refused kind other than play: one line naming the kind and the reason. Play's refusal is its
 /// admission notice instead ([`crate::render_side::SkinState`]).
 pub fn notice(kind: ScreenKind, why: &str) -> String {
-    let screen = match kind {
+    Message::SkinBuiltIn {
+        screen: screen_label(kind),
+        why,
+    }
+    .text()
+}
+
+/// The launch screen's step while `kind`'s skin is imported and
+/// installed, the `place`th of the `of` kinds configured (design.md
+/// "Rendering and Skins", the launch screen).
+pub fn step(kind: ScreenKind, place: usize, of: usize) -> String {
+    Message::StartupSkin {
+        screen: screen_label(kind),
+        place,
+        of,
+    }
+    .text()
+}
+
+/// `kind`'s name on the player's screens.
+const fn screen_label(kind: ScreenKind) -> Label {
+    match kind {
         ScreenKind::Play => Label::ScreenPlay,
         ScreenKind::Selection => Label::ScreenSelection,
         ScreenKind::Decision => Label::ScreenDecision,
         ScreenKind::Result => Label::ScreenResult,
-    };
-    Message::SkinBuiltIn { screen, why }.text()
+    }
 }
 
 /// An installed bundle's atlas array: its level-0 texels
@@ -1779,8 +1799,10 @@ pub enum StartupEnd {
 /// order, one kind at a time: each job is joined, and each selection
 /// answered, before the next kind's job starts, so at most one candidate
 /// exists beside the committed installations. An unconfigured kind sends
-/// nothing. Each kind's outcome is one `skin:` line on stdout and in the
-/// log, and an installed skin's summary is logged ([`log_installed`]).
+/// nothing. Before each configured kind's job, the launch screen is told
+/// the step ([`step`]); none follows a close. Each kind's outcome is one
+/// `skin:` line on stdout and in the log, and an installed skin's summary
+/// is logged ([`log_installed`]).
 ///
 /// - A play skin that cannot be used refuses every chart on the song
 ///   selection path ([`Started::play`]); on the direct path it fails the
@@ -1810,6 +1832,12 @@ pub fn startup(
     };
     let mut notices = Vec::new();
     let mut committed = 0_u64;
+    let configured = launch
+        .kinds()
+        .iter()
+        .filter(|&&kind| choice_of(skins, kind).is_some())
+        .count();
+    let mut place = 0;
     for &kind in launch.kinds() {
         let Some(choice) = choice_of(skins, kind) else {
             continue;
@@ -1817,6 +1845,8 @@ pub fn startup(
         if stop() {
             return Err(StartupEnd::Closed);
         }
+        place += 1;
+        render.launch_step(&step(kind, place, configured));
         let Some((limits, size)) = render.atlas_limits() else {
             return Err(StartupEnd::Failed(anyhow::anyhow!(
                 "the screen packs no skin"

@@ -475,6 +475,73 @@ fn a_pending_play_skin_is_marked_pending_at_startup() {
     }
 }
 
+/// Before each configured kind's build, the launch screen is told its
+/// step, numbered among the kinds configured, whether the kind then
+/// installs, is refused or ends pending; and none follows a close.
+#[test]
+fn each_configured_kind_names_its_launch_step_before_its_build() {
+    let _serial = serial();
+    let play = super::lua_skin("x = ms.number(96)");
+    let (_dir, others) = skins(&[ScreenKind::Decision, ScreenKind::Result]);
+    let choices = SkinChoices {
+        play: Some(choice(play.path(), "play.luaskin")),
+        ..others
+    };
+    let expected = [
+        "プレイのスキンを読み込んでいます（1/3）",
+        "決定のスキンを読み込んでいます（2/3）",
+        "リザルトのスキンを読み込んでいます（3/3）",
+    ];
+    // Play ends pending, and the render thread refuses the others.
+    for close_at in [None, Some(ScreenKind::Decision)] {
+        let screens = Installers::default();
+        screens.refuse_install.store(true, Ordering::SeqCst);
+        let link = screens.spawn_bare();
+        let steps = link.launch_steps();
+        let builds = Builds::default();
+        let stop = stop_flag();
+        let theirs = Arc::clone(&stop);
+        let notes = builds.clone();
+        let build = builds.of(move |kind, c, a, t, cancel| {
+            notes.note(steps());
+            if close_at == Some(kind) {
+                theirs.store(true, Ordering::SeqCst);
+            }
+            match kind {
+                ScreenKind::Play => build(kind, c, a, t, cancel),
+                _ => bundled(kind, c, a, t, cancel),
+            }
+        });
+        let r = startup(
+            &link,
+            &choices,
+            Launch::Selection,
+            crate::imports::SkinSession::default(),
+            &build,
+            || stop.load(Ordering::SeqCst),
+        );
+        let seen: Vec<String> = builds
+            .events()
+            .into_iter()
+            .filter(|e| !e.starts_with("build "))
+            .collect();
+        match close_at {
+            None => {
+                let started = r.unwrap();
+                assert!(started.pending.is_some());
+                assert!(started.notice.is_some());
+                assert_eq!(seen, expected);
+            }
+            Some(_) => {
+                assert!(matches!(r, Err(StartupEnd::Closed)), "{r:?}");
+                assert_eq!(seen, expected[..2]);
+                assert_eq!(link.launch_steps()(), expected[1]);
+            }
+        }
+        link.exit();
+    }
+}
+
 /// A close during startup ends it within the stop bound, with no further
 /// build or selection: while play's job runs Lua, while the result kind's
 /// job runs after play's skin was committed, and while play's selection
