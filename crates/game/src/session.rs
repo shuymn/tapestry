@@ -1589,7 +1589,11 @@ impl Loaded {
     /// none when the progress is not known or not this best's.
     fn read_score(&mut self) -> (ScoreBasis, Option<Arc<[u32]>>) {
         if self.practice.is_some() {
-            return (ScoreBasis::default(), None);
+            let score = ScoreBasis {
+                seeded: self.seeded,
+                ..ScoreBasis::default()
+            };
+            return (score, None);
         }
         let key = BestKey {
             chart_sha256: self.chart_record.identity.sha256,

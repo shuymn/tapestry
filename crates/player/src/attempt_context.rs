@@ -274,6 +274,9 @@ pub(crate) mod meta_tests;
 mod finish_tests;
 
 #[cfg(test)]
+mod practice_tests;
+
+#[cfg(test)]
 mod tests {
     use bms_model::TimeUs;
     use game::{Attempt, ChartLabels};

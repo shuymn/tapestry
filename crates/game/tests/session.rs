@@ -3151,6 +3151,47 @@ fn a_play_begins_with_its_best_and_target_by_case() {
     }
 }
 
+#[test]
+fn a_practice_round_keeps_whether_a_random_drew() {
+    use game::{BestLookup, ScoreBasis, ScoreTarget};
+    let fixed = || {
+        let mut chart = taps_n(27);
+        chart.identity.random_results = vec![1];
+        chart
+    };
+    for (ingest, seeded) in [
+        (Box::new(Drew(fixed())) as Box<dyn ChartIngest>, true),
+        (Box::new(Built(fixed())), false),
+    ] {
+        let (_dir, root) = temp_root();
+        let (mut loaded, asked) = scored(
+            &root,
+            ingest,
+            ScoreTarget::Max,
+            Some(BestLookup::KnownEmpty),
+            false,
+        );
+        let practice = game::Practice {
+            start: TimeUs(0),
+            end: TimeUs(2_000 * MS),
+            lead_in: TimeUs(1_000 * MS),
+            initial_gauges: loaded.preset().gauges.iter().map(|g| g.start).collect(),
+            repeat: true,
+        };
+        loaded.set_practice(Some(practice)).unwrap();
+        loaded.begin_play();
+        assert_eq!(
+            loaded.attempt().score,
+            ScoreBasis {
+                seeded,
+                ..ScoreBasis::default()
+            },
+            "{seeded}"
+        );
+        assert!(asked.lock().unwrap().is_empty());
+    }
+}
+
 /// C11: a practice round reads nothing and has neither a best nor a
 /// target; the full play after it reads again.
 #[test]
