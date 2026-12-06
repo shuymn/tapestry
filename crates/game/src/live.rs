@@ -260,6 +260,10 @@ pub trait Rig {
         let _ = loaded;
         Ok(())
     }
+    fn redrawn(&mut self, loaded: &Loaded) -> Result<Preparation, LiveError<Self::ScreenError>> {
+        let _ = loaded;
+        Ok(Preparation::Ready)
+    }
     /// Begins preparing the screen for the attempt [`Loaded::attempt`]
     /// describes, with what `key` holds (design.md "Play Lifecycle",
     /// preparing each attempt), and returns at once: its subjobs run until
@@ -2219,6 +2223,21 @@ fn ready_standard<R: Rig>(
     }
     if loaded.take_rearranged() {
         rig.arranged(loaded).map_err(LiveError::Screen)?;
+    }
+    if loaded.take_redrawn() {
+        match rig.redrawn(loaded)? {
+            Preparation::Ready => {}
+            Preparation::Cancelled | Preparation::Missed => {
+                drop_carried(rig, outro.as_ref());
+                threads_over(rig)?;
+                while rig.take().is_some() {}
+                return Ok(None);
+            }
+            Preparation::Refused(why) => {
+                drop_carried(rig, outro.as_ref());
+                return Err(refused(rig, LiveError::Preparation(why)));
+            }
+        }
     }
     rig.before_play(loaded.settings_mut());
     // The play preset is refreshed here, so the attempt is prepared with

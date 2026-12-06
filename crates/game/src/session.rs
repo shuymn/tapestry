@@ -31,7 +31,9 @@ use replay::{
 };
 use rules::{GaugeKind, GaugeValue, RulePreset};
 
-use crate::attempt::{Attempt, NoteEnd, ScoreBasis, finish_anchor};
+use crate::attempt::{
+    Attempt, NoteEnd, Preparation, PreparationRefusal, ScoreBasis, finish_anchor,
+};
 use crate::autoplay::{Autoplay, AutoplayError};
 use crate::bests::{
     BestKey, BestLookup, BestScore, BestView, PlayerTotals, ProgressLookup, ProgressQuery,
@@ -438,9 +440,10 @@ pub struct Loaded {
     /// `None` under the pass-through, whose output is `chart` itself.
     ingested: Option<Chart>,
     /// The seed chose how the chart resolved
-    /// ([`Ingested::seeded`](crate::Ingested::seeded)): a retry keeps its
-    /// draw.
+    /// ([`Ingested::seeded`](crate::Ingested::seeded)).
     seeded: bool,
+    bytes: Option<Arc<[u8]>>,
+    redrawn: bool,
     /// The seed `chart` was drawn with: the choice's, then each retry's.
     seed: u64,
     /// Whether the coming attempt's draw is made: at the load (the
@@ -542,6 +545,7 @@ pub(crate) struct ReadChart {
     ingested: Option<Chart>,
     /// [`Ingested::seeded`](crate::Ingested::seeded).
     seeded: bool,
+    bytes: Option<Arc<[u8]>>,
     record: ChartRecord,
     labels: ChartLabels,
     profile: ChartProfile,
@@ -712,6 +716,7 @@ impl PendingLoad {
                 chart,
                 ingested,
                 seeded,
+                bytes,
                 record: chart_record,
                 labels,
                 profile,
@@ -734,6 +739,8 @@ impl PendingLoad {
                     chart,
                     ingested,
                     seeded,
+                    bytes,
+                    redrawn: false,
                     drawn: true,
                     draws: 0,
                     rearranged: false,
@@ -981,6 +988,7 @@ impl Loaded {
             chart,
             ingested: untransformed,
             seeded: ingested.seeded,
+            bytes: ingested.seeded.then(|| Arc::from(bytes)),
             record: chart_record,
             labels: ingested.labels,
             profile: ingested.profile,
@@ -1438,30 +1446,36 @@ impl Loaded {
     /// the draw its page was read with; a retry takes a new seed from
     /// [`Parts::seeds`] and applies the transform to the ingested chart
     /// with it, never to a previous arrangement, so the record's seed alone
-    /// reproduces it. Nothing is read again: a chart the seed did not
-    /// resolve ([`Ingested::seeded`](crate::Ingested::seeded)), one whose
-    /// branches only `#SETRANDOM` fixes included, keeps its ingestion.
-    /// Whether the chart changed, which the rig then takes
-    /// ([`take_rearranged`](Self::take_rearranged)).
-    ///
-    /// Provisional (design.md "Seeds per Attempt"): a chart a `#RANDOM`
-    /// drew keeps its draw on a retry, its seed and so its branches and
-    /// arrangement.
+    /// reproduces it. A chart the seed did not resolve
+    /// ([`Ingested::seeded`](crate::Ingested::seeded)), one whose branches
+    /// only `#SETRANDOM` fixes included, keeps its ingestion; one it did is
+    /// ingested again from its kept file bytes with the new seed
+    /// ([`take_redrawn`](Self::take_redrawn)). Whether the chart changed,
+    /// which the rig then takes ([`take_rearranged`](Self::take_rearranged)).
     ///
     /// # Errors
     ///
-    /// What the transform's output breaks ([`SessionError::Transform`],
-    /// [`SessionError::TransformLinks`]) or what play does not admit at the
-    /// chart's speed; nothing changes then.
+    /// What the ingestion refuses, what the transform's output breaks
+    /// ([`SessionError::Transform`], [`SessionError::TransformLinks`]) or
+    /// what play does not admit at the chart's speed; nothing changes then.
     pub fn arrange(&mut self) -> Result<bool, SessionError> {
         if self.drawn {
             return Ok(false);
         }
         self.drawn = true;
-        if self.practice.is_some() || self.seeded {
+        if self.practice.is_some() || (self.seeded && self.bytes.is_none()) {
             return Ok(false);
         }
         let seed = self.parts.seeds.take();
+        if self.bytes.is_some() {
+            return match self.redraw(seed) {
+                Ok(()) => Ok(true),
+                Err(e) => {
+                    self.drawn = false;
+                    Err(e)
+                }
+            };
+        }
         let Some(ingested) = &self.ingested else {
             // The pass-through: the chart is its ingestion whatever the
             // seed, which is recorded.
@@ -1488,6 +1502,49 @@ impl Loaded {
         self.draws += 1;
         self.rearranged = true;
         Ok(true)
+    }
+
+    fn redraw(&mut self, seed: u64) -> Result<(), SessionError> {
+        let Some(bytes) = &self.bytes else {
+            return Ok(());
+        };
+        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let ingested = self
+            .parts
+            .ingest
+            .ingest(bytes, dir, seed, self.config.speed)
+            .map_err(SessionError::Ingest)?;
+        let identity = ingested.chart.identity.clone();
+        let (chart, untransformed) = arranged(&*self.parts.transform, ingested.chart, seed)?;
+        admit(&chart, self.config.speed)?;
+        self.main = crate::tempo::whole_main(&chart, crate::MAIN_HISTOGRAM_LIMIT).ok();
+        (self.finish_anchor, self.finish) = finish_of(&chart, self.config.autoplay.is_some());
+        self.chart = chart;
+        self.ingested = untransformed;
+        self.seeded = ingested.seeded;
+        self.seed = seed;
+        self.chart_record.identity = identity;
+        self.chart_record.random_seed = seed;
+        self.labels = ingested.labels;
+        self.warnings = ingested.warnings;
+        self.profile = Arc::new(ingested.profile);
+        self.draws += 1;
+        self.rearranged = true;
+        self.redrawn = true;
+        Ok(())
+    }
+
+    pub const fn take_redrawn(&mut self) -> bool {
+        let r = self.redrawn;
+        self.redrawn = false;
+        r
+    }
+
+    pub fn engine_schedule(&self) -> Result<Vec<ScheduledSound>, AutoplayError> {
+        match self.config.autoplay {
+            Some(_) => self.autoplay().map(|made| made.schedule),
+            None => Ok(self.audio_schedule()),
+        }
     }
 
     /// Whether a draw changed the chart since the last call: the screen's
@@ -2646,6 +2703,47 @@ impl<O: AudioOutput + Wakes> Rig for SessionRig<'_, O> {
     type Reader = input::SourceReader;
     type ScreenError = std::convert::Infallible;
     type ResultPrep = ();
+
+    fn redrawn(&mut self, loaded: &Loaded) -> Result<Preparation, LiveError<Self::ScreenError>> {
+        let refused = |reason: String| {
+            Preparation::Refused(PreparationRefusal {
+                location: None,
+                reason,
+            })
+        };
+        let schedule = match loaded.engine_schedule() {
+            Ok(schedule) => schedule,
+            Err(e) => return Ok(refused(crate::Chain(&e).to_string())),
+        };
+        let engine = self.audio.engine_mut();
+        let reuse = engine.seek_source().bank().reusable(loaded.chart());
+        if !reuse.covers(loaded.chart()) {
+            let released = Arc::new(::audio::SoundBank::from_sounds(reuse.rate(), Vec::new()));
+            if engine
+                .replace(released, ::audio::BgmSchedule::new(Vec::new()))
+                .is_err()
+            {
+                return Ok(refused("the previous bank is at another rate".to_owned()));
+            }
+        }
+        let bank = match ::audio::load_bank_reusing(
+            loaded.chart(),
+            &::audio::BankLimits::default(),
+            &reuse,
+            &|_, _| {},
+            &|| false,
+            &::audio::FullWidth,
+        ) {
+            Ok(bank) => bank,
+            Err(e) => return Ok(refused(crate::Chain(&e).to_string())),
+        };
+        Ok(
+            match engine.replace(Arc::new(bank), ::audio::BgmSchedule::new(schedule)) {
+                Ok(_) => Preparation::Ready,
+                Err(_) => refused("the draw's bank is at another rate".to_owned()),
+            },
+        )
+    }
 
     fn now(&self) -> TimeUs {
         self.clock.now()

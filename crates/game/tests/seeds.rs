@@ -7,8 +7,8 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use audio::{AudioEngine, MAX_VOICES, RecordingOutput, SimConfig, SimDevice};
 use bms_model::{Chart, Speed, TimeUs};
@@ -248,21 +248,56 @@ fn practice_rounds_keep_their_seed() {
     assert_eq!(counts.taken.load(Ordering::Relaxed), 0);
 }
 
-/// Provisional: a chart a `#RANDOM` drew keeps its draw on a retry, its
-/// branches and arrangement with it.
+fn drawn(text: &str, seed: u64) -> Vec<u32> {
+    bms_parser::load_bms(
+        text.as_bytes(),
+        Path::new("."),
+        &bms_parser::LoadOptions {
+            seed,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .chart
+    .identity
+    .random_results
+}
+
+fn seed_drawing(text: &str, results: &[u32], from: u64) -> u64 {
+    (from..from + 1_000)
+        .find(|&seed| drawn(text, seed) == results)
+        .unwrap()
+}
+
 #[test]
-fn a_random_chart_keeps_its_draw_on_a_retry() {
+fn a_random_chart_draws_its_branches_anew_on_a_retry() {
     let (_dir, root) = temp_root();
     let path = write_chart(&root, RANDOM);
     let counts = Counts::default();
     let mut loaded = load(&root, &path, LaneOptionSetting::Random, &counts);
-    let chart = loaded.chart().clone();
-    assert!(!chart.identity.random_results.is_empty());
-    assert!(!retry(&mut loaded));
-    assert_eq!(loaded.seed(), CHOICE);
-    assert_eq!(*loaded.chart(), chart);
-    assert_eq!(counts.taken.load(Ordering::Relaxed), 0);
-    assert_eq!(counts.ingests.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        loaded.chart().identity.random_results,
+        drawn(RANDOM, CHOICE)
+    );
+    fs::write(&path, KEYS).unwrap();
+    let mut seen = vec![drawn(RANDOM, CHOICE)];
+    for (n, seed) in (RETRY..RETRY + 8).enumerate() {
+        assert!(retry(&mut loaded), "seed {seed}");
+        assert!(loaded.take_redrawn());
+        assert_eq!(loaded.seed(), seed);
+        assert_eq!(
+            *loaded.chart(),
+            expected(&path, RANDOM, LaneOption::Random, seed),
+            "seed {seed}"
+        );
+        assert_eq!(loaded.chart().identity.random_results, drawn(RANDOM, seed));
+        assert_eq!(counts.taken.load(Ordering::Relaxed), n + 1);
+        assert_eq!(counts.ingests.load(Ordering::Relaxed), n + 2);
+        seen.push(drawn(RANDOM, seed));
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen, [vec![1], vec![2]]);
 }
 
 /// OFF and MIRROR take a seed per retry too, which is recorded, and leave
@@ -386,4 +421,183 @@ fn a_fixed_branch_chart_draws_anew_on_each_retry() {
     }
     assert_eq!(counts.taken.load(Ordering::Relaxed), 2);
     assert_eq!(counts.ingests.load(Ordering::Relaxed), 1);
+}
+
+const SOUNDED: &str = "#PLAYER 1\n#TITLE sounded\n#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n\
+                       #00113:01000000\n\
+                       #RANDOM 2\n#IF 1\n#00111:00000100\n#ENDIF\n\
+                       #IF 2\n#00112:00000002\n#ENDIF\n";
+
+fn wav(frames: usize, value: i16) -> Vec<u8> {
+    let data = u32::try_from(frames * 2).unwrap();
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&48_000u32.to_le_bytes());
+    b.extend_from_slice(&96_000u32.to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data.to_le_bytes());
+    for _ in 0..frames {
+        b.extend_from_slice(&value.to_le_bytes());
+    }
+    b
+}
+
+fn sounded(
+    root: &DataRoot,
+    (first, then): (u32, u32),
+    stamper: audio::Stamper,
+) -> (PathBuf, u64, u64, Session<Out>) {
+    let path = write_chart(root, SOUNDED);
+    let dir = path.parent().unwrap();
+    fs::write(dir.join("a.wav"), wav(480, 1_000)).unwrap();
+    fs::write(dir.join("b.wav"), wav(480, 2_000)).unwrap();
+    let choice = seed_drawing(SOUNDED, &[first], 1);
+    let again = seed_drawing(SOUNDED, &[then], choice + 1);
+    let mut settings = tapestry_settings(root);
+    settings.player.lane_option = LaneOptionSetting::Random;
+    let parts = Parts {
+        seeds: Box::new(FixedSeeds::new(again)),
+        ..Parts::standard(root, &settings.player)
+    };
+    let config = SessionConfig {
+        seed: choice,
+        ..config()
+    };
+    let loaded = Loaded::load(root.clone(), settings, &path, config, parts).unwrap();
+    let bank = audio::load_bank_reusing(
+        loaded.chart(),
+        &audio::BankLimits::default(),
+        &audio::Reuse::fresh(RATE, Speed::NORMAL, stamper),
+        &|_, _| {},
+        &|| false,
+        &audio::FullWidth,
+    )
+    .unwrap();
+    let engine = AudioEngine::new(
+        Arc::new(bank),
+        &loaded.chart().bgm,
+        RATE,
+        PERIOD,
+        MAX_VOICES,
+        64,
+    )
+    .unwrap();
+    let device = SimDevice::new(SimConfig::steady(RATE, PERIOD, TimeUs(0)));
+    let audio = RunnerAudio::new(engine, RecordingOutput::new(device, 0));
+    let s = loaded.start(audio, SourceSet::new(common::sources()).unwrap());
+    (path, choice, again, s)
+}
+
+fn verified(report: &PlayReport, path: &Path, played: &Chart) -> replay::PlayRecord {
+    let saved = &report.saved.as_ref().unwrap().as_ref().unwrap().path;
+    let record = replay::decode(&fs::read(saved).unwrap(), &DecodeLimits::STANDARD).unwrap();
+    let chart = replay::verify::load_recorded_chart(
+        &record,
+        &fs::read(path).unwrap(),
+        path.parent().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(chart, *played);
+    let r = replay::verify::evaluate_record(&record, &chart, None).unwrap();
+    assert!(r.as_played);
+    assert_eq!(
+        r.evaluation.tally.counts.perfect,
+        count_judged(&report.live, Judgment::Perfect) as u32
+    );
+    record
+}
+
+fn bank_of(s: &Session<Out>) -> Arc<audio::SoundBank> {
+    Arc::clone(s.audio().engine().seek_source().bank())
+}
+
+#[test]
+fn a_covered_retry_draws_anew_and_shares_the_decoded_sounds() {
+    let (_dir, root) = temp_root();
+    let (path, choice, again, mut s) = sounded(&root, (2, 1), audio::FileStamp::of);
+    let first = bank_of(&s);
+    for (seed, results) in [(choice, vec![2]), (again, vec![1])] {
+        let played = expected(&path, SOUNDED, LaneOption::Random, seed);
+        assert_eq!(played.identity.random_results, results);
+        let report = s.play(perfect_on(&played)).unwrap();
+        assert_eq!(
+            count_judged(&report.live, Judgment::Perfect),
+            2,
+            "seed {seed}"
+        );
+        let record = verified(&report, &path, &played);
+        assert_eq!(record.chart.random_seed, seed);
+        assert_eq!(record.chart.identity.random_results, results);
+    }
+    let bank = bank_of(&s);
+    assert!(!Arc::ptr_eq(&bank, &first));
+    assert_eq!(bank.stats().files, 0);
+    let a = |b: &audio::SoundBank, chart: &Chart| {
+        let id = chart.sounds.iter().position(|r| r.name == "a.wav").unwrap();
+        std::ptr::from_ref(
+            b.get(bms_model::SoundId(u16::try_from(id).unwrap()))
+                .unwrap(),
+        )
+    };
+    let chart = expected(&path, SOUNDED, LaneOption::Random, again);
+    let at_load = expected(&path, SOUNDED, LaneOption::Random, choice);
+    assert_eq!(a(&bank, &chart), a(&first, &at_load));
+}
+
+#[test]
+fn an_uncovered_retry_decodes_what_is_missing_and_plays() {
+    let (_dir, root) = temp_root();
+    let (path, choice, again, mut s) = sounded(&root, (1, 2), audio::FileStamp::of);
+    for (seed, results) in [(choice, vec![1]), (again, vec![2])] {
+        let played = expected(&path, SOUNDED, LaneOption::Random, seed);
+        assert_eq!(played.identity.random_results, results);
+        let report = s.play(perfect_on(&played)).unwrap();
+        assert_eq!(
+            count_judged(&report.live, Judgment::Perfect),
+            2,
+            "seed {seed}"
+        );
+        let record = verified(&report, &path, &played);
+        assert_eq!(record.chart.random_seed, seed);
+    }
+    let bank = bank_of(&s);
+    assert_eq!(bank.stats().files, 1);
+    assert_eq!(bank.stored_count(), 2);
+}
+
+static WATCHED: Mutex<Option<Weak<audio::SoundBank>>> = Mutex::new(None);
+static HELD_AT_READS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+fn watching(file: &fs::File) -> Option<audio::FileStamp> {
+    if let Some(w) = WATCHED.lock().unwrap().as_ref() {
+        HELD_AT_READS.lock().unwrap().push(w.strong_count() > 0);
+    }
+    audio::FileStamp::of(file)
+}
+
+#[test]
+fn an_uncovered_retry_releases_the_previous_bank_before_decoding() {
+    let (_dir, root) = temp_root();
+    let (path, choice, again, mut s) = sounded(&root, (1, 2), watching);
+    *WATCHED.lock().unwrap() = Some(Arc::downgrade(&bank_of(&s)));
+    for seed in [choice, again] {
+        let played = expected(&path, SOUNDED, LaneOption::Random, seed);
+        let report = s.play(perfect_on(&played)).unwrap();
+        assert_eq!(
+            count_judged(&report.live, Judgment::Perfect),
+            2,
+            "seed {seed}"
+        );
+    }
+    assert_eq!(*HELD_AT_READS.lock().unwrap(), [true, false]);
+    let bank = bank_of(&s);
+    assert_eq!(bank.stats().files, 1);
+    assert_eq!(bank.stored_count(), 2);
 }

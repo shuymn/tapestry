@@ -813,6 +813,52 @@ fn closing_while_the_bank_decodes_ends_the_run() {
 /// key pressed as the decode begins, the game thread's wait held so that it
 /// never stops the job, stops the Bank's decode by itself. No bank is made.
 #[test]
+fn a_pad_hold_during_a_retry_s_decode_cancels_the_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = song(dir.path(), "");
+    let loaded = loaded(dir.path(), &path, Speed::NORMAL);
+    let posted = Arc::new(AtomicBool::new(false));
+    let set = Arc::clone(&posted);
+    let decodes = decodes_with(hook(move |p, controls, stop| {
+        if p != Probe::Decode(Speed::NORMAL) {
+            return;
+        }
+        let mut hold = input::pad::PadHold::new();
+        hold.set_scene(controls.pad_scene().clone());
+        let at = controls.now();
+        hold.press(input::pad::START, at, true);
+        hold.press(input::pad::SELECT, at, true);
+        let Some(due) = hold.due() else {
+            return;
+        };
+        until("the hold's deadline", || controls.now() >= due);
+        if let Some(post) = hold.take(controls.now()) {
+            controls.pad_command(post);
+            until("the job's stop", stop);
+            set.store(true, Ordering::SeqCst);
+        }
+    }));
+    let mut b = bench(dir.path(), decodes, Spawner::SYSTEM);
+    let (got, installed) = on_rig(
+        b.sel.take().unwrap(),
+        &Installers::default(),
+        false,
+        |rig| {
+            rig.controls.quit_leaves();
+            rig.controls.set_quit_hold(300_000);
+            rig.controls.enter_pad(input::PadMeaning::None);
+            let got = rig.redraw_bank(&loaded).unwrap();
+            (got, installed(rig, &loaded))
+        },
+    );
+    assert_eq!(got, game::Preparation::Cancelled);
+    assert!(posted.load(Ordering::SeqCst), "no quit was posted");
+    assert!(!installed);
+    assert_eq!(decoded(&b.decodes), []);
+    assert_eq!(b.coord.held(Class::Foreground), 0);
+}
+
+#[test]
 fn a_quit_stops_the_scoped_decode_by_itself() {
     let (speed, kind, ends) = (Speed::NORMAL, JobKind::Bank, 1);
     {

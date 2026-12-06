@@ -6,7 +6,8 @@ mod common;
 use std::thread;
 
 use audio::{
-    BankError, BankLimits, BankWarning, Cap, Found, Speed, load_bank, load_bank_at, plan_conversion,
+    BankError, BankLimits, BankWarning, Cap, Found, FullWidth, Reuse, SoundBank, Speed, load_bank,
+    load_bank_at, load_bank_reusing, plan_conversion,
 };
 use bms_model::SoundId;
 use common::{chart_of, put, ramp, tmp, wav, wav_declaring, wav_padded, wav_streaming};
@@ -616,5 +617,136 @@ fn generated_bank_load_time_is_reported() {
         bank.bytes(),
         stats.decode_threads,
         stats.elapsed
+    );
+}
+
+fn reusing(
+    chart: &bms_model::Chart,
+    reuse: &Reuse,
+    limits: &BankLimits,
+) -> Result<SoundBank, BankError> {
+    load_bank_reusing(chart, limits, reuse, &|_, _| {}, &|| false, &FullWidth)
+}
+
+#[test]
+fn a_covered_draw_shares_the_decoded_sounds_and_reads_no_file() {
+    let dir = tmp();
+    let a = put(dir.path(), "a.wav", &wav(RATE, 1, &ramp(300, -9_000, 61)));
+    let b = put(dir.path(), "b.wav", &wav(RATE, 1, &ramp(200, 4_000, -37)));
+    let first = load_bank(
+        &chart_of(&[Some(a.clone()), Some(b.clone())]),
+        RATE,
+        &BankLimits::default(),
+    )
+    .unwrap();
+    let next = chart_of(&[Some(b), None, Some(a)]);
+    let reuse = first.reusable(&next);
+    assert!(reuse.covers(&next));
+    let bank = reusing(&next, &reuse, &BankLimits::default()).unwrap();
+    assert_eq!(bank.stats().files, 0);
+    assert!(std::ptr::eq(
+        bank.get(SoundId(0)).unwrap(),
+        first.get(SoundId(1)).unwrap()
+    ));
+    assert!(std::ptr::eq(
+        bank.get(SoundId(2)).unwrap(),
+        first.get(SoundId(0)).unwrap()
+    ));
+    assert!(bank.get(SoundId(1)).is_none());
+    assert_eq!(
+        bank.sound_digest(),
+        load_bank(&next, RATE, &BankLimits::default())
+            .unwrap()
+            .sound_digest()
+    );
+}
+
+#[test]
+fn an_uncovered_draw_decodes_only_the_files_not_held() {
+    let dir = tmp();
+    let a = put(dir.path(), "a.wav", &wav(RATE, 1, &ramp(300, -9_000, 61)));
+    let b = put(dir.path(), "b.wav", &wav(RATE, 1, &ramp(200, 4_000, -37)));
+    let first = load_bank(&chart_of(&[Some(a.clone())]), RATE, &BankLimits::default()).unwrap();
+    let next = chart_of(&[Some(a), Some(b)]);
+    let reuse = first.reusable(&next);
+    assert!(!reuse.covers(&next));
+    assert_eq!(reuse.files(), 1);
+    let bank = reusing(&next, &reuse, &BankLimits::default()).unwrap();
+    assert_eq!(bank.stats().files, 1);
+    assert!(std::ptr::eq(
+        bank.get(SoundId(0)).unwrap(),
+        first.get(SoundId(0)).unwrap()
+    ));
+    assert_eq!(
+        bank.get(SoundId(1)).unwrap().samples(),
+        &ramp(200, 4_000, -37)[..]
+    );
+}
+
+#[test]
+fn a_file_bound_otherwise_since_its_read_is_decoded_again() {
+    let dir = tmp();
+    let a = put(dir.path(), "a.wav", &wav(RATE, 1, &ramp(300, -9_000, 61)));
+    let first = load_bank(&chart_of(&[Some(a.clone())]), RATE, &BankLimits::default()).unwrap();
+    put(dir.path(), "a.wav", &wav(RATE, 1, &ramp(400, 4_000, -37)));
+    let next = chart_of(&[Some(a)]);
+    let reuse = first.reusable(&next);
+    assert!(!reuse.covers(&next));
+    let bank = reusing(&next, &reuse, &BankLimits::default()).unwrap();
+    assert_eq!(bank.stats().files, 1);
+    assert_eq!(
+        bank.get(SoundId(0)).unwrap().samples(),
+        &ramp(400, 4_000, -37)[..]
+    );
+}
+
+#[test]
+fn shared_sounds_count_against_the_bank_cap() {
+    let dir = tmp();
+    let a = put(dir.path(), "a.wav", &wav(RATE, 1, &ramp(300, -9_000, 61)));
+    let b = put(dir.path(), "b.wav", &wav(RATE, 1, &ramp(300, 4_000, -37)));
+    let first = load_bank(&chart_of(&[Some(a.clone())]), RATE, &BankLimits::default()).unwrap();
+    let next = chart_of(&[Some(a), Some(b)]);
+    let limits = BankLimits {
+        max_bank_bytes: 600 + 599,
+        ..BankLimits::default()
+    };
+    let e = reusing(&next, &first.reusable(&next), &limits).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BankError::OverCap {
+                cap: Cap::BankMemory,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_bank_reusing_every_file_keeps_the_bank_cap() {
+    let dir = tmp();
+    let a = put(dir.path(), "a.wav", &wav(RATE, 1, &ramp(300, -9_000, 61)));
+    let b = put(dir.path(), "b.wav", &wav(RATE, 1, &ramp(300, 4_000, -37)));
+    let paths = [Some(a), Some(b)];
+    let first = load_bank(&chart_of(&paths), RATE, &BankLimits::default()).unwrap();
+    let next = chart_of(&paths);
+    let reuse = first.reusable(&next);
+    assert!(reuse.covers(&next));
+    let limits = BankLimits {
+        max_bank_bytes: 1_199,
+        ..BankLimits::default()
+    };
+    let e = reusing(&next, &reuse, &limits).unwrap_err();
+    assert_eq!(
+        e,
+        BankError::OverCap {
+            cap: Cap::BankMemory,
+            found: Found::Declared,
+            sound: SoundId(1),
+            amount: 1_200,
+            limit: 1_199,
+        }
     );
 }

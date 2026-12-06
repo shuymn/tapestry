@@ -52,9 +52,10 @@ mod system;
 mod wasapi;
 
 pub use bank::{
-    BankError, BankLimits, BankWarning, Cap, Conversion, Decoded, FileRefusal, Found, LoadStats,
-    MAX_RATE, MIN_RATE, PickBudget, Sound, SoundBank, Speed, Stage, Width, decode_one, load_bank,
-    load_bank_at, load_bank_reporting, load_bank_width, plan_conversion,
+    BankError, BankLimits, BankWarning, Cap, Conversion, Decoded, FileRefusal, FileStamp, Found,
+    FullWidth, LoadStats, MAX_RATE, MIN_RATE, PickBudget, Reuse, Sound, SoundBank, Speed, Stage,
+    Stamper, Width, decode_one, load_bank, load_bank_at, load_bank_reporting, load_bank_reusing,
+    load_bank_width, plan_conversion,
 };
 pub use clock::{MIX_CLOCK_REBASE_AFTER, MIX_CLOCK_WINDOW, MixClock};
 pub use engine::{

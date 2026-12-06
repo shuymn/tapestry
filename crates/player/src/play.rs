@@ -3230,6 +3230,13 @@ impl Rig for PlayerRig<'_> {
         }
     }
 
+    fn redrawn(
+        &mut self,
+        loaded: &Loaded,
+    ) -> Result<game::Preparation, game::LiveError<ScreenError>> {
+        self.redraw_bank(loaded)
+    }
+
     /// A retry's draw arranged the chart anew (design.md "Seeds per
     /// Attempt", Arrange): the render thread prepares the screen's chart
     /// for it before the attempt's preparation, and autoplay's generated
