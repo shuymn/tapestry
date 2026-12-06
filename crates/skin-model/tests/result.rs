@@ -667,7 +667,7 @@ fn result_text_drops_control_characters_before_cutting() {
 fn an_image_choice_selects_by_a_result_field() {
     let choice = ImageChoiceDef {
         value: rint("result.clear"),
-        choices: (0..9)
+        choices: (0..11)
             .map(|i| {
                 Some(skin_model::ImageChoicePart {
                     span: skin_model::ImageSpan {
@@ -699,6 +699,16 @@ fn an_image_choice_selects_by_a_result_field() {
     fx.frame(0);
     // NORMAL's clear type, 5.
     assert_eq!(fx.at_y(0.0), vec![(5, 0)]);
+    for (clear, image) in [
+        (skin_model::LampKey::Perfect, 9),
+        (skin_model::LampKey::Max, 10),
+    ] {
+        let mut v = ready(1, BestView::Unavailable, 1);
+        v.score.clear = clear;
+        fx.view(&v);
+        fx.frame(0);
+        assert_eq!(fx.at_y(0.0), vec![(image, 0)], "{clear:?}");
+    }
 }
 
 /// On result and on selection a number draws nothing for `i32::MIN` or

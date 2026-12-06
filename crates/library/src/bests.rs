@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use bms_model::{Chart, ChartSummary, Note, Speed, TimeUs};
-use eval::{Evaluation, JudgeEventKind};
+use eval::{ComboLamp, Evaluation, JudgeEventKind};
 use replay::{EndStatus, PlayRecord, PlayType};
 use rules::{Judgment, PerJudgment, RulePreset};
 use rusqlite::types::{Type, ValueRef};
@@ -17,7 +17,7 @@ use sha2::{Digest as _, Sha256};
 /// how a play is identified, and the layout of the bests tables. A change
 /// bumps it, and opening the database then clears every best and rebuilds
 /// them from the records.
-pub const BESTS_VERSION: i64 = 6;
+pub const BESTS_VERSION: i64 = 7;
 
 /// The most judgments a stored progress holds: the loader's object cap
 /// (design.md "Loading Limits"), which bounds a chart's judged targets.
@@ -260,7 +260,8 @@ impl Breakdown {
 
 /// What a play can set: its EX score, BP and max combo, the preset's
 /// gauges it cleared (bit `i` of byte `i / 8` for gauge `i`, in the
-/// preset's order), whether it was a FULL COMBO, and its breakdown. As a
+/// preset's order), the highest of FULL COMBO, PERFECT and MAX it reached,
+/// and its breakdown. As a
 /// best, each of the first five is the best of any eligible play,
 /// independently, and the breakdown is the one play that set the best EX
 /// score, the lowest body hash among equals.
@@ -274,8 +275,7 @@ pub struct Best {
     pub max_combo: u32,
     /// The gauges cleared, as a bit set.
     pub cleared: Vec<u8>,
-    /// FULL COMBO.
-    pub full_combo: bool,
+    pub combo_lamp: ComboLamp,
     /// The play that set `ex`.
     pub play: Breakdown,
 }
@@ -289,11 +289,11 @@ impl Best {
             .is_some_and(|byte| byte & (1 << (i % 8)) != 0)
     }
 
-    /// Whether the lamp is not FAILED: a FULL COMBO or a cleared gauge
-    /// (design.md "Personal Bests").
+    /// Whether the lamp is not FAILED: a FULL COMBO or higher, or a cleared
+    /// gauge (design.md "Personal Bests").
     #[must_use]
     pub fn lamp_cleared(&self) -> bool {
-        self.full_combo || self.cleared.iter().any(|b| *b != 0)
+        self.combo_lamp != ComboLamp::None || self.cleared.iter().any(|b| *b != 0)
     }
 
     /// The best of both, value by value: in any order, the same.
@@ -307,7 +307,7 @@ impl Best {
             cleared: (0..len)
                 .map(|i| byte(&self.cleared, i) | byte(&other.cleared, i))
                 .collect(),
-            full_combo: self.full_combo || other.full_combo,
+            combo_lamp: self.combo_lamp.max(other.combo_lamp),
             play: if other.play.beats(&self.play) {
                 other.play
             } else {
@@ -502,10 +502,7 @@ pub struct Contribution {
 impl Contribution {
     /// The contribution of `record`, saved as `id`, which verification
     /// accepted with `verified`, from its as-played `evaluation` of `chart`
-    /// (as drawn) under its `preset`. A FULL COMBO needs a completed
-    /// evaluation, no judgment the preset counts as breaking the combo,
-    /// and, when an empty POOR breaks it, no empty POOR. The progress is
-    /// the judgment of each `Judged` event in emitted order: empty POORs
+    /// (as drawn) under its `preset`. The progress is the judgment of each `Judged` event in emitted order: empty POORs
     /// and mines judge no target and have none.
     #[must_use]
     pub fn of(
@@ -531,21 +528,14 @@ impl Contribution {
                     *byte |= 1 << (i % 8);
                 }
             }
-            // The progress, each `Judged` event's judgment in emitted
-            // order, and whether any of them breaks the combo, in one pass.
-            let mut broken = false;
             let progress: Box<[Judgment]> = evaluation
                 .events
                 .iter()
                 .filter_map(|e| match e.kind {
-                    JudgeEventKind::Judged { judgment, .. } => {
-                        broken |= *preset.score.breaks_combo.get(judgment);
-                        Some(judgment)
-                    }
+                    JudgeEventKind::Judged { judgment, .. } => Some(judgment),
                     _ => None,
                 })
                 .collect();
-            let empty_poor = preset.empty_poor.breaks_combo && evaluation.tally.empty_poor > 0;
             let t = &evaluation.tally;
             let summary = ChartSummary::of(chart);
             let best = Best {
@@ -553,7 +543,7 @@ impl Contribution {
                 bp: t.bp,
                 max_combo: t.max_combo,
                 cleared,
-                full_combo: evaluation.completed && !broken && !empty_poor,
+                combo_lamp: evaluation.combo_lamp(preset),
                 play: Breakdown {
                     body_sha256: id.body_sha256,
                     notes: summary.taps.saturating_add(summary.longs),
@@ -598,6 +588,25 @@ const fn judgment_byte(j: Judgment) -> u8 {
         Judgment::Bad => 3,
         Judgment::Poor => 4,
     }
+}
+
+const fn combo_lamp_byte(c: ComboLamp) -> u8 {
+    match c {
+        ComboLamp::None => 0,
+        ComboLamp::FullCombo => 1,
+        ComboLamp::Perfect => 2,
+        ComboLamp::Max => 3,
+    }
+}
+
+const fn combo_lamp_of(byte: u8) -> Option<ComboLamp> {
+    Some(match byte {
+        0 => ComboLamp::None,
+        1 => ComboLamp::FullCombo,
+        2 => ComboLamp::Perfect,
+        3 => ComboLamp::Max,
+        _ => return None,
+    })
 }
 
 /// The columns of a key's play counts and sums: [`PlayKind::Normal`]'s,
@@ -676,7 +685,7 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
         &b.map(|b| b.bp),
         &b.map(|b| b.max_combo),
         &cleared,
-        &b.is_some_and(|b| b.full_combo),
+        &b.map_or(0, |b| combo_lamp_byte(b.combo_lamp)),
         &b.map(|b| b.play.body_sha256),
         &play,
     ];
@@ -696,12 +705,12 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
     conn.execute(
         &format!(
             "INSERT INTO scores (preset_sha256, ln_mode, chart_sha256, clears, best_ex,
-                 best_bp, best_combo, cleared, full_combo, play_sha256, play, {parts})
+                 best_bp, best_combo, cleared, combo_lamp, play_sha256, play, {parts})
              VALUES ({placeholders})
              ON CONFLICT (preset_sha256, ln_mode, chart_sha256) DO UPDATE SET
                  clears = excluded.clears, best_ex = excluded.best_ex,
                  best_bp = excluded.best_bp, best_combo = excluded.best_combo,
-                 cleared = excluded.cleared, full_combo = excluded.full_combo,
+                 cleared = excluded.cleared, combo_lamp = excluded.combo_lamp,
                  play_sha256 = excluded.play_sha256, play = excluded.play, {added}",
             parts = parts.join(", "),
             added = added.collect::<Vec<_>>().join(", "),
@@ -784,7 +793,8 @@ fn score_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Score> {
                 bp: r.get(at + 3)?,
                 max_combo: r.get(at + 4)?,
                 cleared: r.get::<_, Option<Vec<u8>>>(at + 5)?.unwrap_or_default(),
-                full_combo: r.get(at + 6)?,
+                combo_lamp: combo_lamp_of(r.get(at + 6)?)
+                    .ok_or_else(|| inconsistent(6, "an unknown combo lamp"))?,
                 play: Breakdown::from_bytes(sha, &bytes),
             };
             // The play is the best EX's, and the best BP and max combo are
@@ -844,7 +854,7 @@ impl fmt::Display for Inconsistent {
 impl std::error::Error for Inconsistent {}
 
 /// The columns [`score_of`] reads, in its order.
-const SCORE_COLUMNS: &str = "plays, clears, best_ex, best_bp, best_combo, cleared, full_combo, \
+const SCORE_COLUMNS: &str = "plays, clears, best_ex, best_bp, best_combo, cleared, combo_lamp, \
      play_sha256, play, practice_plays";
 
 /// The stored score of `key`.
@@ -910,7 +920,7 @@ pub(crate) fn play_best(
     };
     conn.query_row(
         "SELECT s.plays, s.clears, s.best_ex, s.best_bp, s.best_combo, s.cleared,
-             s.full_combo, s.play_sha256, s.play, s.practice_plays, p.play_sha256,
+             s.combo_lamp, s.play_sha256, s.play, s.practice_plays, p.play_sha256,
              length(p.judgments),
              CASE WHEN length(p.judgments) = ?4 THEN p.judgments END
          FROM scores s LEFT JOIN progress p USING (preset_sha256, ln_mode, chart_sha256)
@@ -1064,6 +1074,8 @@ pub(crate) fn scores(
 mod tests {
     use rusqlite::Connection;
 
+    use eval::ComboLamp;
+
     use super::{
         BREAKDOWN_BYTES, Best, Breakdown, Contribution, Key, LN_MODE, PlayId, PlayKind, Score,
         Sums, Totals, TotalsByKind, Verified,
@@ -1093,13 +1105,13 @@ mod tests {
 
     /// The best one play of `p` sets, its BP, clears and FULL COMBO given:
     /// its values are its play's own, as a counted play's are.
-    fn best(p: Breakdown, bp: u32, cleared: u8, full_combo: bool) -> Best {
+    fn best(p: Breakdown, bp: u32, cleared: u8, combo_lamp: ComboLamp) -> Best {
         Best {
             ex: p.ex,
             bp,
             max_combo: p.max_combo,
             cleared: vec![cleared],
-            full_combo,
+            combo_lamp,
             play: Breakdown { bp, ..p },
         }
     }
@@ -1191,7 +1203,7 @@ mod tests {
             bp: 5,
             max_combo: 3,
             cleared: vec![0b01],
-            full_combo: false,
+            combo_lamp: ComboLamp::Perfect,
             play: play(9, 10, 3),
         };
         let b = Best {
@@ -1199,7 +1211,7 @@ mod tests {
             bp: 2,
             max_combo: 7,
             cleared: vec![0b10, 0b1],
-            full_combo: true,
+            combo_lamp: ComboLamp::FullCombo,
             play: play(1, 8, 7),
         };
         let both = Best {
@@ -1207,13 +1219,19 @@ mod tests {
             bp: 2,
             max_combo: 7,
             cleared: vec![0b11, 0b1],
-            full_combo: true,
+            combo_lamp: ComboLamp::Perfect,
             play: play(9, 10, 3),
         };
         assert_eq!(a.merged(&b), both);
         assert_eq!(b.merged(&a), both);
         assert!(both.cleared(0) && both.cleared(1) && both.cleared(8));
         assert!(!both.cleared(2) && !both.cleared(64));
+        let max = Best {
+            combo_lamp: ComboLamp::Max,
+            ..b
+        };
+        assert_eq!(both.merged(&max).combo_lamp, ComboLamp::Max);
+        assert_eq!(max.merged(&both).combo_lamp, ComboLamp::Max);
     }
 
     /// Every value has its own slot, in the stored order, and only the
@@ -1256,7 +1274,7 @@ mod tests {
     #[test]
     fn a_malformed_breakdown_is_a_read_error() {
         let conn = database();
-        let c = contribution(3, Some(best(play(3, 6, 3), 0, 1, true)));
+        let c = contribution(3, Some(best(play(3, 6, 3), 0, 1, ComboLamp::FullCombo)));
         super::ingest(&conn, &c).unwrap();
         // Past the length checks, as a file written by other means could be.
         conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
@@ -1303,7 +1321,7 @@ mod tests {
     fn an_inconsistent_score_is_a_read_error() {
         let conn = database();
         // One play, cleared, its own BP and max combo the best's.
-        let c = contribution(3, Some(best(play(3, 6, 3), 103, 1, false)));
+        let c = contribution(3, Some(best(play(3, 6, 3), 103, 1, ComboLamp::None)));
         super::ingest(&conn, &c).unwrap();
         let score = || super::score(&conn, &c.key);
         assert_eq!(score().unwrap().map(|s| (s.plays, s.clears)), Some((1, 1)));
@@ -1397,8 +1415,8 @@ mod tests {
 
     #[test]
     fn the_higher_ex_play_keeps_its_breakdown() {
-        let low = contribution(1, Some(best(play(1, 4, 2), 3, 1, false)));
-        let high = contribution(9, Some(best(play(9, 6, 2), 3, 1, false)));
+        let low = contribution(1, Some(best(play(1, 4, 2), 3, 1, ComboLamp::None)));
+        let high = contribution(9, Some(best(play(9, 6, 2), 3, 1, ComboLamp::None)));
         for order in [[&low, &high], [&high, &low]] {
             assert_eq!(fold(&order).best.unwrap().play, play_of(&high));
         }
@@ -1406,8 +1424,8 @@ mod tests {
 
     #[test]
     fn equal_ex_keeps_the_lowest_body_hash() {
-        let a = contribution(4, Some(best(play(4, 6, 2), 3, 1, false)));
-        let b = contribution(8, Some(best(play(8, 6, 3), 3, 1, false)));
+        let a = contribution(4, Some(best(play(4, 6, 2), 3, 1, ComboLamp::None)));
+        let b = contribution(8, Some(best(play(8, 6, 3), 3, 1, ComboLamp::None)));
         for order in [[&a, &b], [&b, &a]] {
             assert_eq!(fold(&order).best.unwrap().play, play_of(&a));
         }
@@ -1418,8 +1436,8 @@ mod tests {
     /// another play's 100.
     #[test]
     fn a_better_combo_leaves_the_breakdown() {
-        let ex = contribution(2, Some(best(play(2, 90, 50), 30, 1, false)));
-        let combo = contribution(3, Some(best(play(3, 80, 100), 30, 1, false)));
+        let ex = contribution(2, Some(best(play(2, 90, 50), 30, 1, ComboLamp::None)));
+        let combo = contribution(3, Some(best(play(3, 80, 100), 30, 1, ComboLamp::None)));
         for order in [[&ex, &combo], [&combo, &ex]] {
             let b = fold(&order).best.unwrap();
             assert_eq!((b.max_combo, b.play), (100, play_of(&ex)));
@@ -1432,10 +1450,10 @@ mod tests {
     #[test]
     fn bests_fold_alike_in_every_order() {
         let cs = [
-            contribution(5, Some(best(play(5, 6, 2), 4, 0b01, false))),
-            contribution(4, Some(best(play(4, 6, 3), 3, 0, false))),
-            contribution(6, Some(best(play(6, 4, 9), 5, 0b10, false))),
-            contribution(7, Some(best(play(7, 2, 1), 1, 0, true))),
+            contribution(5, Some(best(play(5, 6, 2), 4, 0b01, ComboLamp::None))),
+            contribution(4, Some(best(play(4, 6, 3), 3, 0, ComboLamp::None))),
+            contribution(6, Some(best(play(6, 4, 9), 5, 0b10, ComboLamp::None))),
+            contribution(7, Some(best(play(7, 2, 1), 1, 0, ComboLamp::FullCombo))),
             contribution(8, None),
         ];
         let refs: Vec<&Contribution> = cs.iter().collect();
@@ -1457,7 +1475,10 @@ mod tests {
             (first.plays, first.clears, b.ex, b.bp, b.max_combo),
             (5, 3, 6, 1, 9)
         );
-        assert_eq!((b.cleared.clone(), b.full_combo), (vec![0b11], true));
+        assert_eq!(
+            (b.cleared.clone(), b.combo_lamp),
+            (vec![0b11], ComboLamp::FullCombo)
+        );
         assert_eq!(b.play, play_of(&cs[1]));
         assert_eq!(b.ex, b.play.ex);
         for order in &all[1..] {
@@ -1470,7 +1491,7 @@ mod tests {
     /// Counting a play identity again changes nothing.
     #[test]
     fn a_play_counted_again_changes_nothing() {
-        let c = contribution(5, Some(best(play(5, 6, 2), 4, 1, false)));
+        let c = contribution(5, Some(best(play(5, 6, 2), 4, 1, ComboLamp::None)));
         assert_eq!(fold(&[&c, &c]), fold(&[&c]));
     }
 
@@ -1638,7 +1659,7 @@ mod tests {
     #[test]
     fn a_practice_round_counts_in_its_own_part() {
         let conn = database();
-        let normal = contribution(5, Some(best(play(5, 6, 2), 4, 1, false)));
+        let normal = contribution(5, Some(best(play(5, 6, 2), 4, 1, ComboLamp::None)));
         let mut practice = contribution(7, None);
         practice.kind = PlayKind::Practice;
         super::ingest(&conn, &normal).unwrap();
@@ -1743,9 +1764,9 @@ mod tests {
     /// Only an eligible play whose own lamp is not FAILED is a clear.
     #[test]
     fn only_eligible_clears_count() {
-        let cleared = contribution(1, Some(best(play(1, 6, 2), 0, 0b1, false)));
-        let fc = contribution(2, Some(best(play(2, 6, 2), 0, 0, true)));
-        let failed = contribution(3, Some(best(play(3, 6, 2), 0, 0, false)));
+        let cleared = contribution(1, Some(best(play(1, 6, 2), 0, 0b1, ComboLamp::None)));
+        let fc = contribution(2, Some(best(play(2, 6, 2), 0, 0, ComboLamp::FullCombo)));
+        let failed = contribution(3, Some(best(play(3, 6, 2), 0, 0, ComboLamp::None)));
         let ineligible = contribution(4, None);
         assert!(cleared.clear && fc.clear && !failed.clear && !ineligible.clear);
         let s = fold(&[&cleared, &failed, &fc, &ineligible]);

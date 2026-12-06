@@ -31,10 +31,13 @@ pub struct SavedPlay<'a> {
     pub preset: &'a RulePreset,
 }
 
-/// A best's lamp, or a view's: FULL COMBO, else the cleared gauge with the
-/// highest lamp rank, else failed (design.md "Personal Bests").
+/// A best's lamp, or a view's: MAX, else PERFECT, else FULL COMBO, else the
+/// cleared gauge with the highest lamp rank, else failed (design.md
+/// "Personal Bests").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BestLamp {
+    Max,
+    Perfect,
     FullCombo,
     /// The gauge's index in the preset.
     Cleared {

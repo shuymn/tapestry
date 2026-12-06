@@ -9036,7 +9036,7 @@ pub(crate) mod tests {
                 ex: 2,
                 bp: 0,
                 cleared: vec![0b1],
-                full_combo: false,
+                combo_lamp: eval::ComboLamp::None,
                 // Its own play, as a counted one is: the read refuses a
                 // best whose EX is not its play's.
                 play: library::Breakdown {
@@ -9227,7 +9227,7 @@ pub(crate) mod tests {
                 ex: 2,
                 bp: 0,
                 cleared: vec![0b1],
-                full_combo: false,
+                combo_lamp: eval::ComboLamp::None,
                 play: library::Breakdown {
                     body_sha256: [7; 32],
                     ex: 2,
@@ -11272,7 +11272,7 @@ pub(crate) mod tests {
                     ex: 3,
                     bp: 1,
                     cleared: vec![1],
-                    full_combo: false,
+                    combo_lamp: eval::ComboLamp::None,
                     ..Default::default()
                 }),
             },

@@ -418,6 +418,8 @@ fn lamps_follow_the_typed_lamp() {
         (cleared(GaugeLook::ExHard), LampKey::ExHard),
         (cleared(GaugeLook::Hazard), LampKey::FullCombo),
         (best(OwnLamp::FullCombo), LampKey::FullCombo),
+        (best(OwnLamp::Perfect), LampKey::Perfect),
+        (best(OwnLamp::Max), LampKey::Max),
     ] {
         assert_eq!(LampKey::of(score), key, "{score:?}");
         let mut def = list(1, 0);

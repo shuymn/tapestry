@@ -75,8 +75,8 @@ impl RowStyle {
 }
 
 /// A row's own lamp, as a skin's lamp images are chosen: unplayed, failed,
-/// a cleared gauge's look, or a full combo. A hazard clear shows as a full
-/// combo, as the source's clear types do.
+/// a cleared gauge's look, a full combo, PERFECT or MAX. A hazard clear
+/// shows as a full combo, as the source's clear types do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LampKey {
     NoPlay,
@@ -87,10 +87,12 @@ pub enum LampKey {
     Hard,
     ExHard,
     FullCombo,
+    Perfect,
+    Max,
 }
 
 impl LampKey {
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 10;
     /// Every key, in index order.
     pub const ALL: [Self; Self::COUNT] = [
         Self::NoPlay,
@@ -101,6 +103,8 @@ impl LampKey {
         Self::Hard,
         Self::ExHard,
         Self::FullCombo,
+        Self::Perfect,
+        Self::Max,
     ];
 
     /// The lamp a row's score shows: `NoPlay` without a best.
@@ -111,6 +115,8 @@ impl LampKey {
             RowScore::Best { lamp, .. } => match lamp {
                 OwnLamp::Failed => Self::Failed,
                 OwnLamp::FullCombo => Self::FullCombo,
+                OwnLamp::Perfect => Self::Perfect,
+                OwnLamp::Max => Self::Max,
                 OwnLamp::Cleared { look, .. } => match look {
                     GaugeLook::AssistEasy => Self::AssistEasy,
                     GaugeLook::Easy => Self::Easy,
@@ -131,7 +137,7 @@ impl LampKey {
 
     /// The source's clear type index of this key (`ClearType.java`): an
     /// assist clear is its light assist-easy clear (3), and the
-    /// assist-option clear (2), PERFECT (9) and MAX (10) are never given.
+    /// assist-option clear (2) is never given.
     #[must_use]
     pub const fn clear_type(self) -> i32 {
         match self {
@@ -143,6 +149,8 @@ impl LampKey {
             Self::Hard => 6,
             Self::ExHard => 7,
             Self::FullCombo => 8,
+            Self::Perfect => 9,
+            Self::Max => 10,
         }
     }
 }

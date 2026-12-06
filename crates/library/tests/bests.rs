@@ -11,6 +11,7 @@ use common::{
     CHART, Fixture, MS, RANDOM_CHART, TOTALS_CHART, contribution, hex, hits, key, played,
     record_of, refused, score_of, sql, tables, totals_hits,
 };
+use eval::ComboLamp;
 use library::{Best, BestsState, Ineligible, Ingested, LN_MODE, PlayId, Score, Totals, Tuple};
 use replay::{EndStatus, InitialGauge, PlayRecord, PlayType, Practice};
 
@@ -93,7 +94,7 @@ fn completed_full_play_updates_the_best() {
             bp: 0,
             max_combo: 3,
             cleared: vec![0b11],
-            full_combo: true,
+            combo_lamp: ComboLamp::Perfect,
             play: late_play,
         }),
     };
@@ -116,7 +117,7 @@ fn completed_full_play_updates_the_best() {
             bp: 0,
             max_combo: 3,
             cleared: vec![0b11],
-            full_combo: true,
+            combo_lamp: ComboLamp::Max,
             play: best_play,
         }),
     };
@@ -333,12 +334,12 @@ fn random_chart_draws_share_the_file_best() {
         saved.push((rel, record));
     }
     assert_eq!(
-        (bests[0].ex, bests[0].bp, bests[0].full_combo),
-        (3, 0, true)
+        (bests[0].ex, bests[0].bp, bests[0].combo_lamp),
+        (3, 0, ComboLamp::Perfect)
     );
     assert_eq!(
-        (bests[1].ex, bests[1].bp, bests[1].full_combo),
-        (6, 1, false)
+        (bests[1].ex, bests[1].bp, bests[1].combo_lamp),
+        (6, 1, ComboLamp::None)
     );
     // Each value comes from the draw that holds it: EX from the longer one,
     // BP and FULL COMBO from the shorter one.
@@ -357,7 +358,7 @@ fn random_chart_draws_share_the_file_best() {
                 .zip(&bests[1].cleared)
                 .map(|(a, b)| a | b)
                 .collect(),
-            full_combo: true,
+            combo_lamp: ComboLamp::Perfect,
         }),
     };
     // Live plays in the reverse of the order the rebuild lists them.
@@ -581,7 +582,8 @@ fn full_combo_needs_no_combo_break_including_empty_poor() {
         contribution(&fx.records, &rel, CHART, record)
             .best
             .unwrap()
-            .full_combo
+            .combo_lamp
+            != ComboLamp::None
     };
     assert!(fc(&played(0), "1-1.tprl"));
     // A press of key 1 300 ms before its note at 4 s: past the BAD window,
@@ -616,7 +618,7 @@ fn full_combo_needs_no_combo_break_including_empty_poor() {
             assert_eq!(tally.empty_poor, 1, "{breaks_combo} {counted}");
             assert_eq!(tally.counts.poor, u32::from(counted));
             assert_eq!(
-                c.best.unwrap().full_combo,
+                c.best.unwrap().combo_lamp != ComboLamp::None,
                 !breaks_combo,
                 "{breaks_combo} {counted}"
             );
@@ -1239,7 +1241,7 @@ fn a_bests_5_database_is_recreated_without_reading_it() {
         panic!("{:?}", lib.bests_state());
     };
     assert_eq!(old.bests, 5);
-    assert_eq!(library::BESTS_VERSION, 6);
+    assert_eq!(library::BESTS_VERSION, 7);
     // This version's layout, empty; the other bests tables cleared.
     sql(
         &fx.db(),

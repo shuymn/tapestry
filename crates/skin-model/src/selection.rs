@@ -379,6 +379,8 @@ pub enum OwnLamp {
         look: GaugeLook,
     },
     FullCombo,
+    Perfect,
+    Max,
 }
 
 /// A chart's descriptive header, each field as stored, empty when absent.

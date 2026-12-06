@@ -3326,7 +3326,7 @@ mod tests {
                         ex: 1234,
                         bp: 5,
                         cleared: vec![1 << hard],
-                        full_combo: false,
+                        combo_lamp: eval::ComboLamp::None,
                         ..Default::default()
                     }),
                 },
@@ -3709,6 +3709,7 @@ mod tests {
     /// name for the title.
     #[test]
     fn the_page_is_drawn_from_the_view() {
+        use eval::ComboLamp;
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
         let mut a = entry(r"C:\charts\x\1.bms", "あ");
         a.sha256 = [1; 32];
@@ -3722,6 +3723,7 @@ mod tests {
         c.header.title = None;
         // Present but empty: no level, no subtitle, no artist, the file name.
         let mut d = entry(r"C:\charts\y\4.bms", "");
+        d.sha256 = [4; 32];
         d.header.playlevel = Some(String::new());
         d.header.subtitle = Some(String::new());
         d.header.artist = Some(String::new());
@@ -3729,21 +3731,23 @@ mod tests {
         let mut preset = rules::tapestry();
         preset.gauges[0].id = "easy".to_owned();
         let easy = 0;
-        let best = |ex, bp, cleared: Vec<u8>, full_combo| library::Score {
+        let best = |ex, bp, cleared: Vec<u8>, combo_lamp| library::Score {
             plays: 4,
             clears: 0,
             best: Some(library::Best {
                 ex,
                 bp,
                 cleared,
-                full_combo,
+                combo_lamp,
                 ..Default::default()
             }),
         };
         s.set_bests_preset(Some(preset));
         s.set_bests(std::collections::HashMap::from([
-            ([1; 32], best(1234, 5, vec![1 << easy], false)),
-            ([2; 32], best(99, 0, Vec::new(), true)),
+            ([1; 32], best(1234, 5, vec![1 << easy], ComboLamp::None)),
+            ([2; 32], best(99, 0, Vec::new(), ComboLamp::FullCombo)),
+            ([3; 32], best(8, 0, Vec::new(), ComboLamp::Max)),
+            ([4; 32], best(7, 0, Vec::new(), ComboLamp::Perfect)),
         ]));
         s.input(key(MenuKey::Down));
         let page = s.page("");
@@ -3758,8 +3762,8 @@ mod tests {
                 ("    EASY         1234 ☆12  あ [A]  / art", LineStyle::Chart),
                 ("    FC             99 ☆-   い", LineStyle::Cursor),
                 ("▼ y", LineStyle::Folder),
-                ("                      ☆-   3.bms", LineStyle::Chart),
-                ("                      ☆-   4.bms", LineStyle::Chart),
+                ("    MAX             8 ☆-   3.bms", LineStyle::Chart),
+                ("    PERFECT         7 ☆-   4.bms", LineStyle::Chart),
             ]
         );
     }
@@ -3847,7 +3851,7 @@ mod tests {
                 bp: 1,
                 max_combo: 9,
                 cleared: vec![1],
-                full_combo: false,
+                combo_lamp: eval::ComboLamp::None,
                 play: library::Breakdown {
                     body_sha256: [7; 32],
                     notes: 7,
@@ -3929,7 +3933,7 @@ mod tests {
                         ex: 40,
                         bp: 0,
                         cleared: Vec::new(),
-                        full_combo: false,
+                        combo_lamp: eval::ComboLamp::None,
                         ..Default::default()
                     }),
                 },
