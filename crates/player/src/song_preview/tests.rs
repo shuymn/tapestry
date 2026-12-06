@@ -12,9 +12,11 @@ use bms_model::TimeUs;
 use game::sound_sets::{DecodeFile, OneFile};
 use game::{AudioWorker, OutputProbe, audio_control};
 
-use super::{PreviewKey, SongPreview};
+use super::{PREVIEW_REST, PreviewKey, SongPreview};
 
 const RATE: u32 = 48_000;
+const T0: TimeUs = TimeUs(0);
+const RESTED: TimeUs = PREVIEW_REST;
 const PATIENCE: Duration = Duration::from_secs(60);
 const LONG_FRAMES: usize = 30 * 48_000;
 const STOP_BOUND: Duration = Duration::from_secs(15);
@@ -147,7 +149,7 @@ impl Drop for Audio {
 
 fn playing(audio: &mut Audio, preview: &mut SongPreview) {
     wait("the preview playing", || {
-        preview.poll(&mut audio.control);
+        preview.poll(&mut audio.control, RESTED);
         matches!(audio.probe.preview(), Some(PreviewState::Playing(_)))
     });
 }
@@ -164,7 +166,7 @@ fn stopped_within(what: &str, since: Instant, mut cond: impl FnMut() -> bool) {
 fn silent(audio: &mut Audio, preview: &mut SongPreview) {
     let from = audio.shared.steps.load(Ordering::Acquire);
     wait("the preview stopped", || {
-        preview.poll(&mut audio.control);
+        preview.poll(&mut audio.control, RESTED);
         audio.probe.preview().is_none()
     });
     let steps = audio.shared.steps.load(Ordering::Acquire) - from;
@@ -196,9 +198,9 @@ fn a_resting_cursor_plays_its_preview_normalized_toward_the_target() {
     );
     let mut audio = Audio::new();
     let mut preview = SongPreview::new(RATE);
-    preview.cursor(&mut audio.control, Some(key));
+    preview.cursor(&mut audio.control, Some(key), T0);
     wait("the preview handed over", || {
-        preview.poll(&mut audio.control);
+        preview.poll(&mut audio.control, RESTED);
         audio.probe.preview().is_some()
     });
     playing(&mut audio, &mut preview);
@@ -222,17 +224,17 @@ fn a_cursor_move_leaving_and_closing_each_stop_it() {
     let mut audio = Audio::new();
     let mut preview = SongPreview::new(RATE);
 
-    preview.cursor(&mut audio.control, Some(a.clone()));
+    preview.cursor(&mut audio.control, Some(a.clone()), T0);
     playing(&mut audio, &mut preview);
-    preview.cursor(&mut audio.control, None);
+    preview.cursor(&mut audio.control, None, T0);
     silent(&mut audio, &mut preview);
 
-    preview.cursor(&mut audio.control, Some(a.clone()));
+    preview.cursor(&mut audio.control, Some(a.clone()), T0);
     playing(&mut audio, &mut preview);
     let first = audio.probe.preview();
-    preview.cursor(&mut audio.control, Some(b));
+    preview.cursor(&mut audio.control, Some(b), T0);
     wait("the next chart's preview", || {
-        preview.poll(&mut audio.control);
+        preview.poll(&mut audio.control, RESTED);
         matches!(audio.probe.preview(), Some(PreviewState::Playing(_)))
             && audio.probe.preview() != first
     });
@@ -240,7 +242,7 @@ fn a_cursor_move_leaving_and_closing_each_stop_it() {
     preview.leave(&mut audio.control);
     silent(&mut audio, &mut preview);
 
-    preview.cursor(&mut audio.control, Some(a));
+    preview.cursor(&mut audio.control, Some(a), T0);
     playing(&mut audio, &mut preview);
     preview.close(&mut audio.control);
     silent(&mut audio, &mut preview);
@@ -297,11 +299,11 @@ impl DecodeFile for Gated {
 
 fn nothing_plays(audio: &mut Audio, preview: &mut SongPreview) {
     wait("the decode settled", || {
-        preview.poll(&mut audio.control);
+        preview.poll(&mut audio.control, RESTED);
         !preview.waiting()
     });
     audio.steps(20);
-    preview.poll(&mut audio.control);
+    preview.poll(&mut audio.control, RESTED);
     audio.steps(20);
     assert_eq!(audio.probe.preview(), None);
     assert_eq!(audio.probe.previews_played(), 0);
@@ -316,17 +318,18 @@ fn a_move_during_the_decode_cancels_it_and_nothing_it_made_plays() {
         let mut audio = Audio::new();
         let gate = Gated::new(ignore_cancel);
         let mut preview = SongPreview::with_decoder(RATE, Arc::clone(&gate) as super::Decoder);
-        preview.cursor(&mut audio.control, Some(key));
+        preview.cursor(&mut audio.control, Some(key), T0);
+        preview.poll(&mut audio.control, RESTED);
         wait("the decode started", || {
             gate.started.load(Ordering::Acquire)
         });
-        preview.cursor(&mut audio.control, None);
+        preview.cursor(&mut audio.control, None, T0);
         wait("the cancel seen", || {
             gate.saw_cancel.load(Ordering::Acquire)
         });
         gate.release.store(true, Ordering::Release);
         wait("the decode returned", || {
-            preview.poll(&mut audio.control);
+            preview.poll(&mut audio.control, RESTED);
             gate.returned.load(Ordering::Acquire)
         });
         nothing_plays(&mut audio, &mut preview);
@@ -350,7 +353,7 @@ fn a_preview_escaping_its_folder_or_missing_plays_nothing() {
             name: charts.path("outside.wav").display().to_string(),
         },
     ] {
-        preview.cursor(&mut audio.control, Some(key));
+        preview.cursor(&mut audio.control, Some(key), T0);
         nothing_plays(&mut audio, &mut preview);
     }
     preview.close(&mut audio.control);
@@ -369,9 +372,10 @@ fn leaving_selection_stops_the_preview() {
         input::QpcClock::start(),
         |rig, _, _| {
             let probe = rig.audio.control.failure_probe();
-            rig.song_preview.cursor(&mut rig.audio.control, Some(key));
+            rig.song_preview
+                .cursor(&mut rig.audio.control, Some(key), T0);
             wait("the preview playing on the rig", || {
-                rig.song_preview.poll(&mut rig.audio.control);
+                rig.song_preview.poll(&mut rig.audio.control, RESTED);
                 probe.preview().is_some()
             });
             let since = Instant::now();
@@ -382,4 +386,101 @@ fn leaving_selection_stops_the_preview() {
             assert!(!rig.song_preview.waiting());
         },
     );
+}
+
+struct Recording {
+    started: Mutex<Vec<PathBuf>>,
+}
+
+impl Recording {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            started: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn started(&self) -> Vec<PathBuf> {
+        self.started.lock().unwrap().clone()
+    }
+}
+
+impl DecodeFile for Recording {
+    fn decode(
+        &self,
+        path: &Path,
+        rate: u32,
+        budget: &PickBudget,
+        limits: &BankLimits,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Decoded, FileRefusal> {
+        self.started.lock().unwrap().push(path.to_owned());
+        OneFile.decode(path, rate, budget, limits, cancel)
+    }
+}
+
+fn preview_path(key: &PreviewKey) -> PathBuf {
+    key.chart.with_file_name(&key.name).canonicalize().unwrap()
+}
+
+fn settled(audio: &mut Audio, preview: &mut SongPreview, now: TimeUs) {
+    wait("the decode settled", || {
+        preview.poll(&mut audio.control, now);
+        !preview.waiting()
+    });
+}
+
+#[test]
+fn only_a_rest_of_300_ms_starts_the_decode() {
+    let charts = Charts::new();
+    let wav = sine_wav(4_800, 0.2);
+    let a = charts.chart("a", "p.wav", Some(&wav));
+    let b = charts.chart("b", "q.wav", Some(&wav));
+    let mut audio = Audio::new();
+    let recording = Recording::new();
+    let mut preview = SongPreview::with_decoder(RATE, Arc::clone(&recording) as super::Decoder);
+    let just_short = TimeUs(PREVIEW_REST.0 - 1);
+    preview.cursor(&mut audio.control, Some(a), T0);
+    preview.poll(&mut audio.control, just_short);
+    assert!(!preview.waiting(), "no decode before the rest");
+    assert_eq!(preview.asks(), 0);
+    preview.cursor(&mut audio.control, Some(b.clone()), just_short);
+    assert_eq!(preview.due(), Some(TimeUs(just_short.0 + PREVIEW_REST.0)));
+    preview.poll(
+        &mut audio.control,
+        TimeUs(just_short.0 + PREVIEW_REST.0 - 1),
+    );
+    assert_eq!(preview.asks(), 0);
+    let rested = TimeUs(just_short.0 + PREVIEW_REST.0);
+    preview.poll(&mut audio.control, rested);
+    assert_eq!(preview.asks(), 1);
+    assert_eq!(preview.due(), None);
+    settled(&mut audio, &mut preview, rested);
+    assert_eq!(recording.started(), [preview_path(&b)]);
+    preview.close(&mut audio.control);
+}
+
+#[test]
+fn a_fast_run_decodes_only_the_newest_chart() {
+    let charts = Charts::new();
+    let wav = sine_wav(4_800, 0.2);
+    let keys: Vec<PreviewKey> = (0..40)
+        .map(|i| charts.chart(&format!("r{i}"), "p.wav", Some(&wav)))
+        .collect();
+    let mut audio = Audio::new();
+    let recording = Recording::new();
+    let mut preview = SongPreview::with_decoder(RATE, Arc::clone(&recording) as super::Decoder);
+    let step = TimeUs(50_000);
+    let mut now = T0;
+    for key in &keys {
+        preview.cursor(&mut audio.control, Some(key.clone()), now);
+        preview.poll(&mut audio.control, now);
+        now = TimeUs(now.0 + step.0);
+    }
+    assert_eq!(preview.asks(), 0, "the rows passed in between ask nothing");
+    let rested = TimeUs(now.0 - step.0 + PREVIEW_REST.0);
+    preview.poll(&mut audio.control, rested);
+    settled(&mut audio, &mut preview, rested);
+    assert_eq!(preview.asks(), 1);
+    assert_eq!(recording.started(), [preview_path(keys.last().unwrap())]);
+    preview.close(&mut audio.control);
 }

@@ -3500,8 +3500,9 @@ impl PlayerRig<'_> {
                 .screen
                 .selected()
                 .and_then(crate::song_preview::PreviewKey::of);
-            self.song_preview.cursor(&mut self.audio.control, preview);
-            self.song_preview.poll(&mut self.audio.control);
+            self.song_preview
+                .cursor(&mut self.audio.control, preview, now);
+            self.song_preview.poll(&mut self.audio.control, now);
             // When this look published a page (its admission's refusal
             // included), the notices set since the last such page, each
             // taken once and joined in the order set, are on it; the next
@@ -5600,15 +5601,18 @@ impl AppRig for PlayerRig<'_> {
         let sel = self.selection.as_ref()?;
         let slice = i64::try_from(crate::play::IMAGE_SLICE.as_micros()).unwrap_or(i64::MAX);
         let slice_from_now = || TimeUs(self.clock.now().0.saturating_add(slice));
-        if !self.selection_chart {
-            return self.song_preview.waiting().then(slice_from_now);
-        }
-        let waiting = (self.chart_images.cursor_waiting() || self.song_preview.waiting())
-            .then(slice_from_now);
-        match (sel.rest_due(), waiting) {
-            (Some(due), Some(slice)) => Some(TimeUs(due.0.min(slice.0))),
-            (due, slice) => due.or(slice),
-        }
+        let images = self.selection_chart;
+        let waiting = ((images && self.chart_images.cursor_waiting())
+            || self.song_preview.waiting())
+        .then(slice_from_now);
+        [
+            images.then(|| sel.rest_due()).flatten(),
+            waiting,
+            self.song_preview.due(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn take_practice(&mut self) -> Option<PracticeInput> {

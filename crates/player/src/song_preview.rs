@@ -6,6 +6,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use audio::{BankLimits, Decoded, FileRefusal, PickBudget, Sound};
+use bms_model::TimeUs;
 use game::sound_sets::{DecodeFile, OneFile, PICK_BYTES};
 use game::{AudioControl, PreviewStartError};
 
@@ -48,12 +49,16 @@ struct Worker {
 
 pub type Decoder = Arc<dyn DecodeFile + Send + Sync>;
 
+pub const PREVIEW_REST: TimeUs = TimeUs(300_000);
+
 pub struct SongPreview {
     rate: u32,
     decoder: Decoder,
     worker: Option<Worker>,
     asked: u64,
     cursor: Option<PreviewKey>,
+    since: TimeUs,
+    rested: bool,
     flight: Option<(u64, Arc<AtomicBool>)>,
     ready: Option<Arc<Sound>>,
     sent: bool,
@@ -81,7 +86,11 @@ fn decode(
 }
 
 fn work(rate: u32, decoder: &Decoder, asks: &Receiver<Ask>, replies: &SyncSender<Reply>) {
-    while let Ok(Ask { id, key, cancel }) = asks.recv() {
+    while let Ok(mut newest) = asks.recv() {
+        while let Ok(newer) = asks.try_recv() {
+            newest = newer;
+        }
+        let Ask { id, key, cancel } = newest;
         if cancel.load(Ordering::Acquire) {
             continue;
         }
@@ -110,21 +119,27 @@ impl SongPreview {
             worker: None,
             asked: 0,
             cursor: None,
+            since: TimeUs(0),
+            rested: false,
             flight: None,
             ready: None,
             sent: false,
         }
     }
 
-    pub fn cursor(&mut self, control: &mut AudioControl, key: Option<PreviewKey>) {
+    pub fn cursor(&mut self, control: &mut AudioControl, key: Option<PreviewKey>, now: TimeUs) {
         if key == self.cursor {
             return;
         }
         self.stop(control);
         self.cursor = key;
-        if let Some(key) = self.cursor.clone() {
-            self.ask(key);
-        }
+        self.since = now;
+        self.rested = false;
+    }
+
+    pub fn due(&self) -> Option<TimeUs> {
+        (self.cursor.is_some() && !self.rested)
+            .then(|| TimeUs(self.since.0.saturating_add(PREVIEW_REST.0)))
     }
 
     pub fn leave(&mut self, control: &mut AudioControl) {
@@ -132,7 +147,13 @@ impl SongPreview {
         self.cursor = None;
     }
 
-    pub fn poll(&mut self, control: &mut AudioControl) {
+    pub fn poll(&mut self, control: &mut AudioControl, now: TimeUs) {
+        if self.due().is_some_and(|due| now >= due)
+            && let Some(key) = self.cursor.clone()
+        {
+            self.rested = true;
+            self.ask(key);
+        }
         while let Some(reply) = self.next_reply() {
             if self.flight.as_ref().is_none_or(|(id, _)| *id != reply.id) {
                 continue;
@@ -178,6 +199,11 @@ impl SongPreview {
         if let Some(handle) = worker.handle.take() {
             let _ = handle.join();
         }
+    }
+
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub const fn asks(&self) -> u64 {
+        self.asked
     }
 
     fn stop(&mut self, control: &mut AudioControl) {
