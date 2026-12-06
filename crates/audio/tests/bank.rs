@@ -723,3 +723,30 @@ fn shared_sounds_count_against_the_bank_cap() {
         "{e:?}"
     );
 }
+
+#[test]
+fn a_bank_reusing_every_file_keeps_the_bank_cap() {
+    let dir = tmp();
+    let a = put(dir.path(), "a.wav", &wav(RATE, 1, &ramp(300, -9_000, 61)));
+    let b = put(dir.path(), "b.wav", &wav(RATE, 1, &ramp(300, 4_000, -37)));
+    let paths = [Some(a), Some(b)];
+    let first = load_bank(&chart_of(&paths), RATE, &BankLimits::default()).unwrap();
+    let next = chart_of(&paths);
+    let reuse = first.reusable(&next);
+    assert!(reuse.covers(&next));
+    let limits = BankLimits {
+        max_bank_bytes: 1_199,
+        ..BankLimits::default()
+    };
+    let e = reusing(&next, &reuse, &limits).unwrap_err();
+    assert_eq!(
+        e,
+        BankError::OverCap {
+            cap: Cap::BankMemory,
+            found: Found::Declared,
+            sound: SoundId(1),
+            amount: 1_200,
+            limit: 1_199,
+        }
+    );
+}

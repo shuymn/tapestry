@@ -1604,6 +1604,15 @@ pub fn load_bank_reusing(
         {
             seen.push(Arc::as_ptr(sound));
             shared_bytes += sound.bytes();
+            if shared_bytes > limits.max_bank_bytes {
+                return Err(BankError::OverCap {
+                    cap: Cap::BankMemory,
+                    found: Found::Declared,
+                    sound: paths[i].1[0],
+                    amount: shared_bytes,
+                    limit: limits.max_bank_bytes,
+                });
+            }
         }
     }
     let cores = thread::available_parallelism().map_or(1, usize::from);
