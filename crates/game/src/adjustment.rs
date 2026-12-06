@@ -267,6 +267,7 @@ pub enum Acceptance {
     /// acts on nothing, as while closed; F1 and F2 with neither held act
     /// as when open.
     Panels,
+    Ended,
 }
 
 /// An observation: an event at a receive time, with its packet sequence.
@@ -504,6 +505,8 @@ pub struct Adjustment {
     /// Whether START and SELECT are the option panels'
     /// ([`Acceptance::Panels`]).
     panels: bool,
+    ended: bool,
+    closing_from: Option<TimeUs>,
     /// Whether the observations taken now were stamped with the current
     /// ingress word ([`Event::Ingress`]).
     ingress: bool,
@@ -548,6 +551,8 @@ impl Adjustment {
             scratch: crate::turntable::ScratchInput::NONE,
             accepting: true,
             panels: false,
+            ended: false,
+            closing_from: None,
             ingress: true,
             accepted: 0,
         };
@@ -766,11 +771,15 @@ impl Adjustment {
             hispeed: self.hispeed,
             target: self.target(),
             display_offset_us: self.display_offset_us,
-            adjusting: !self.lost && (self.starts > 0 || self.selects > 0),
+            adjusting: !self.lost && !self.ended && (self.starts > 0 || self.selects > 0),
             generation: self.generation,
             sequence: self.published,
             epoch: self.epoch,
-            scratch: self.scratch,
+            scratch: if self.ended {
+                crate::turntable::ScratchInput::NONE
+            } else {
+                self.scratch
+            },
         }
     }
 
@@ -802,6 +811,11 @@ impl Adjustment {
                 options.hispeed().classic_hispeed_x100,
             ));
         }
+    }
+
+    pub const fn end_at(&mut self, at: TimeUs) {
+        self.ended = true;
+        self.closing_from = Some(at);
     }
 
     /// The scratch directions the next snapshot publishes.
@@ -881,6 +895,12 @@ impl Adjustment {
         if self.group.open && self.group.time != time {
             self.close(tempo);
         }
+        if self.closing_from.is_some_and(|from| time >= from) {
+            self.closing_from = None;
+            self.close(tempo);
+            self.accepting = false;
+            self.panels = false;
+        }
         match event {
             Event::Press(c) => self.press(c, time, tempo),
             Event::Release(c) => self.release(c, time, true, tempo),
@@ -921,12 +941,16 @@ impl Adjustment {
                     self.opened = Some(self.snapshot());
                     self.accepting = true;
                     self.panels = false;
+                    self.ended = false;
+                    self.closing_from = None;
                 }
             }
             Event::Acceptance(a) => {
                 self.close(tempo);
-                self.accepting = a != Acceptance::Closed;
+                self.accepting = !matches!(a, Acceptance::Closed | Acceptance::Ended);
                 self.panels = a == Acceptance::Panels;
+                self.ended = a == Acceptance::Ended;
+                self.closing_from = None;
             }
             Event::Ingress(open) => {
                 self.close(tempo);

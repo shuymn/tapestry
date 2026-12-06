@@ -1959,7 +1959,7 @@ fn ready_and_closing_sounds_alloc() {
                 if ready {
                     rig.ready_began();
                 } else {
-                    rig.closing_began();
+                    rig.closing_began(bms_model::TimeUs(0));
                 }
                 allocated += this_thread() - allocs;
                 freed += this_thread_frees() - frees;

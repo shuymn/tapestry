@@ -919,6 +919,79 @@ fn tail_presses_reach_both_skins_and_the_audio() {
     link.exit();
 }
 
+#[test]
+fn closing_presses_reach_neither_skin() {
+    let chart = ChartBuilder::new(150_000)
+        .tap(lane(1), TimeUs(5_000 * MS))
+        .build()
+        .unwrap();
+    let rule = rules::tapestry();
+    let mut device = device();
+    device.sources.truncate(1);
+    let (mut writer, reader) = input::source_queue(64);
+    let (mut logic, side) = Logic::<SourceReader>::new(
+        &chart,
+        &rule,
+        &device,
+        &InputStart::default(),
+        vec![reader],
+        LogicConfig {
+            inputs: 64,
+            effects: 16,
+        },
+        Vec::new(),
+    )
+    .unwrap();
+    writer.push(key(100, 3, 1)).unwrap();
+    writer.publish(TimeUs(320 * MS));
+    logic.advance_to(TimeUs(320 * MS));
+    logic.abort(game::AbortCause::Quit);
+    logic.enter_closing(TimeUs(320 * MS));
+
+    let clock = QpcClock::start();
+    let (seen, make) = screen(Some(|c| c.unwrap_or(TimeUs(0))), clock);
+    let shared = Arc::new(chart.clone());
+    let link = spawn(
+        make,
+        Some(Arc::clone(&shared)),
+        None,
+        clock,
+        view(),
+        measure(clock),
+        Box::new(NoFrames),
+    )
+    .unwrap();
+    link.send(RenderMsg::Play {
+        state_origin: TimeUs(0),
+        side,
+        gauge: 0,
+        measure: play_measure(clock.now()),
+    });
+    let frames_after = |n: usize| {
+        let drawn = seen.lock().unwrap().len();
+        assert!(wait_until(|| seen.lock().unwrap().len() >= drawn + n));
+    };
+    frames_after(2);
+    for ev in [key(400, 5, 1), axis(400, 10), axis(420, 20), key(450, 3, 0)] {
+        writer.push(ev).unwrap();
+    }
+    writer.publish(TimeUs(500 * MS));
+    logic.drain_after_close();
+    frames_after(3);
+    let _ = link.finish(clock.now());
+    link.exit();
+    let mut beams = [None; 8];
+    beams[3] = lit(1.0);
+    let mut keys = [(None, None); 8];
+    keys[3] = (at(100), None);
+    let seen = seen.lock().unwrap();
+    for (s, _) in seen.iter() {
+        assert_eq!(s.keys, keys, "{s:?}");
+        assert!(close(s.beams, beams), "{s:?}");
+    }
+    assert_eq!(logic.record().events.len(), 5);
+}
+
 /// A frame past the play's start drawn with a view the logic step
 /// published before it entered playing is READY's in the transition
 /// record, not the tail's: the render thread acquires the view before it

@@ -3877,10 +3877,13 @@ impl Rig for PlayerRig<'_> {
     /// cut, for a failure and a quit alike; never stopped (design.md
     /// "State Model", system sounds, Closing).
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn closing_began(&mut self) {
+    fn closing_began(&mut self, at: TimeUs) {
         self.controls.enter_pad(input::PadMeaning::Closing);
         if let Some(sounds) = self.system_sounds.as_mut() {
             sounds.start(&mut self.audio.control, audio::SystemKind::PlayStop, None);
+        }
+        if let Some(driver) = self.adjust.as_mut() {
+            driver.enter_closing(at);
         }
     }
 

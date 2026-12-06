@@ -538,6 +538,11 @@ impl AdjustDriver {
         self.fence_with(Some(Acceptance::Open), input)
     }
 
+    pub fn enter_closing(&mut self, at: TimeUs) {
+        self.reducer.end_at(at);
+        self.reducer.publish(&mut self.writer);
+    }
+
     /// Whether the play adjustments take presses.
     #[must_use]
     pub const fn accepting(&self) -> bool {

@@ -2846,11 +2846,14 @@ impl<O: AudioOutput + Wakes> Rig for SessionRig<'_, O> {
     }
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn closing_began(&mut self) {
+    fn closing_began(&mut self, at: TimeUs) {
         #[cfg(feature = "dev-tools")]
         {
             self.hooks.closing += 1;
             self.hooks.cuts_at_closing = self.cuts;
+        }
+        if let Some(g) = &mut self.gate {
+            g.adjust.enter_closing(at);
         }
     }
 

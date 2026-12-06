@@ -1323,6 +1323,55 @@ fn matrix_retry_keeps_chart_and_settings() {
     assert_eq!(seeds.len(), 3, "a retry draws a seed of its own");
 }
 
+#[test]
+fn matrix_closing_takes_no_adjustment() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "matrix_closing_takes_no_adjustment");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_log(&fx.base.join("logs").join("none.tprl"), &[], 1);
+    write_pad_device(&fx);
+    write_player(
+        &fx,
+        &format!(
+            "[covers]\nsudden = 300\nsudden_on = true\n{}",
+            closing_skin(&fx)
+        ),
+    );
+    let stdout = run_ok(
+        &fx,
+        &[
+            "pad = { on = \"chart\", presses = [[\"start\", 500, 1700], [\"select\", 500, 1700], \
+             [\"start\", 2000, 4000], [\"key1\", 2100, 2150], [\"scratch+\", 2200, 2400]] }",
+            "capture = { at = 1000, file = \"before.png\" }",
+            "capture = { closing_at = 1000, file = \"closing.png\" }",
+            "select = { path = \"library/a/a.bms\" }",
+            "play = { input = \"logs/none.tprl\", until = { by = \"pad\", lands = \"retry\" } }",
+            "play = { input = \"logs/none.tprl\", until = \"end\" }",
+            "result = \"back\"",
+            "quit = {}",
+        ],
+    );
+    eprintln!("M-CLOSING-INPUT\n{stdout}");
+    let closings = lines(&stdout, "closing: ");
+    assert_eq!(closings.len(), 1, "{stdout}");
+    assert!(closings[0].ends_with(", retried"), "{stdout}");
+    let before = values(&fx, "before.json");
+    let closing = values(&fx, "closing.json");
+    assert_eq!(val(&closing, "state"), "closing", "{closing}");
+    assert_eq!(val(&closing, "cover.adjusting"), "false", "{closing}");
+    for v in [&before, &closing] {
+        assert_eq!(val(v, "cover.enabled"), "true", "{v}");
+        assert_eq!(num(v, "cover.permille"), 300, "{v}");
+    }
+    assert_eq!(
+        num(&closing, "hispeed.x100"),
+        num(&before, "hispeed.x100"),
+        "{before}\n{closing}"
+    );
+    let toml = fs::read_to_string(fx.data().join("player.toml")).unwrap();
+    assert!(toml.contains("sudden = 300"), "{toml}");
+}
+
 /// A selection skin with a song list of seven slots, three on each side of
 /// the cursor's, each row's text in a self-made bitmap font whose `a` and
 /// `b` are solid red cells, over dark slot images, as the

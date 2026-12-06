@@ -1249,7 +1249,7 @@ impl Rig for Headless {
         self.readies += 1;
     }
 
-    fn closing_began(&mut self) {
+    fn closing_began(&mut self, _at: TimeUs) {
         self.closings += 1;
     }
 

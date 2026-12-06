@@ -1048,7 +1048,7 @@ fn the_double_press_toggles_at_the_second_release() {
     assert!(!on(&mut rig));
     // A release while the adjustments take no START press toggles nothing
     // and ends the pair.
-    for acceptance in [Acceptance::Closed, Acceptance::Panels] {
+    for acceptance in [Acceptance::Closed, Acceptance::Panels, Acceptance::Ended] {
         let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
         rig.at(0).tap(START);
         rig.at(100 * MS).press(START);
@@ -1059,6 +1059,57 @@ fn the_double_press_toggles_at_the_second_release() {
         rig.at(300 * MS).tap(START);
         assert!(on(&mut rig), "{acceptance:?}");
     }
+}
+
+#[test]
+fn ended_acceptance_changes_and_shows_nothing_until_reopened() {
+    let covers = sudden(100);
+    let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
+    rig.a.set_scratch(game::ScratchInput {
+        positive: true,
+        ..game::ScratchInput::NONE
+    });
+    rig.at(0).press(START).press(SCRATCH_POS);
+    let before = rig.snap();
+    assert!(before.adjusting);
+    assert!(before.scratch.positive);
+    rig.at(10 * MS).ev(Event::Acceptance(Acceptance::Ended));
+    rig.at(60 * MS).ev(Event::Tick);
+    rig.at(110 * MS).tap(F1).tap(F2).tap(WHITE).tap(AUX_POS);
+    rig.at(200 * MS).release(START);
+    rig.at(300 * MS).tap(START);
+    rig.at(400 * MS).tap(START).press(START);
+    let ended = rig.snap();
+    assert_eq!(ended.options, before.options);
+    assert_eq!(ended.hispeed, before.hispeed);
+    assert!(!ended.adjusting);
+    assert_eq!(ended.scratch, game::ScratchInput::NONE);
+    rig.at(500 * MS).ev(Event::Acceptance(Acceptance::Open));
+    let open = rig.snap();
+    assert!(open.adjusting);
+    assert!(open.scratch.positive);
+    assert_eq!(open.options, before.options);
+}
+
+#[test]
+fn closing_ends_adjustments_by_observation_time() {
+    let covers = sudden(100);
+    let mut rig = Rig::prepared(options(SpeedMode::Classic, 200, 300, covers), constant(150));
+    rig.at(0).press(START);
+    let before = rig.snap();
+    rig.a.end_at(TimeUs(100 * MS));
+    assert!(!rig.snap().adjusting);
+    rig.at(90 * MS).tap(F2);
+    let stepped = rig.snap();
+    assert_ne!(stepped.hispeed, before.hispeed);
+    rig.at(100 * MS).tap(F2).tap(AUX_POS);
+    rig.at(150 * MS).release(START);
+    rig.at(200 * MS).tap(START).press(START);
+    rig.at(250 * MS).release(START);
+    let ended = rig.snap();
+    assert_eq!(ended.hispeed, stepped.hispeed);
+    assert_eq!(ended.options, stepped.options);
+    assert!(!ended.adjusting);
 }
 
 #[test]
