@@ -88,7 +88,7 @@ ffmpeg-sys-next = { version = "=9.1.1", default-features = false, features = ["a
 bytemuck = { version = "1.25.2", features = ["derive"] }
 pollster = "1.0.1"
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "dx12", "wgsl"] }
-wgpu-hal = { version = "30.0.1", features = ["dx12"] }
+wgpu-hal = { version = "31.0.0", features = ["dx12"] }
 # Menu text: `cosmic-text` layout (re-exported) and its glyph atlas on wgpu 30.
 glyphon = "0.12.0"
 # render: swash, the outline scaler and rasterizer at the version cosmic-text
