@@ -6,7 +6,7 @@
 //! integers, and is a fixed size whatever the play.
 
 use bms_model::{Chart, NoteKind, TimeUs};
-use eval::{Evaluation, JudgeEvent, JudgeEventKind, side_deviation};
+use eval::{ComboLamp, Evaluation, JudgeEvent, JudgeEventKind, side_deviation};
 use replay::verify::Coverage;
 use rules::{GaugeValue, Judgment, RulePreset};
 
@@ -159,8 +159,8 @@ pub struct ResultFigures {
     pub rate: Option<Rate>,
     /// The EX score to the next grade ([`next_rank`]).
     pub next_rank: u32,
-    /// The view's lamp, by the bests' rule: FULL COMBO, else the cleared
-    /// gauge of the highest lamp rank, else failed.
+    /// The view's lamp, by the bests' rule: MAX, PERFECT or FULL COMBO, else
+    /// the cleared gauge of the highest lamp rank, else failed.
     pub clear: BestLamp,
     /// Whether the view cleared: its lamp ([`clear`](Self::clear)) is not
     /// failed, so the clear and fail options never disagree with the lamp,
@@ -249,17 +249,12 @@ pub(crate) fn permille(v: GaugeValue) -> u16 {
     u16::try_from(p).unwrap_or(u16::MAX)
 }
 
-/// The lamp of `e` under `preset`, as a best's is drawn: a FULL COMBO needs
-/// a completed evaluation, no judgment the preset counts as breaking the
-/// combo and, when an empty POOR breaks it, no empty POOR.
 fn lamp(e: &Evaluation, preset: &RulePreset) -> BestLamp {
-    let broken = e.events.iter().any(|ev| {
-        matches!(ev.kind, JudgeEventKind::Judged { judgment, .. }
-            if *preset.score.breaks_combo.get(judgment))
-    });
-    let empty_poor = preset.empty_poor.breaks_combo && e.tally.empty_poor > 0;
-    if e.completed && !broken && !empty_poor {
-        return BestLamp::FullCombo;
+    match e.combo_lamp(preset) {
+        ComboLamp::Max => return BestLamp::Max,
+        ComboLamp::Perfect => return BestLamp::Perfect,
+        ComboLamp::FullCombo => return BestLamp::FullCombo,
+        ComboLamp::None => {}
     }
     preset
         .gauges

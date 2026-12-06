@@ -558,7 +558,10 @@ fn exit_scenario_plays_select_result_retry_repeatedly() {
     let score = scores.values().next().unwrap();
     assert_eq!(score.plays, 4);
     let best = score.best.as_ref().unwrap();
-    assert_eq!((best.ex, best.bp, best.full_combo), (4, 2, false));
+    assert_eq!(
+        (best.ex, best.bp, best.combo_lamp),
+        (4, 2, eval::ComboLamp::None)
+    );
 
     // The capture: a PNG of the first play after its step, the log's.
     let png = fs::read(fx.base.join("out").join("a-log.png")).unwrap();

@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use eval::ComboLamp;
 use game::{
     BestKey, BestLamp, BestLookup, BestScore, BestView, Chain, LocalRecords, PlayBest,
     PlayerTotals, ProgressLookup, ProgressQuery, RecordRef, RecordSink, SaveError, SavedPlay,
@@ -279,6 +280,8 @@ pub fn shown(score: &Score, preset: &RulePreset) -> BestScore {
 /// A lamp as `game` types it, without its look.
 pub fn best_lamp(lamp: OwnLamp) -> BestLamp {
     match lamp {
+        OwnLamp::Max => BestLamp::Max,
+        OwnLamp::Perfect => BestLamp::Perfect,
         OwnLamp::FullCombo => BestLamp::FullCombo,
         OwnLamp::Cleared { gauge, .. } => BestLamp::Cleared { gauge },
         OwnLamp::Failed => BestLamp::Failed,
@@ -288,6 +291,8 @@ pub fn best_lamp(lamp: OwnLamp) -> BestLamp {
 /// A typed lamp's text under `preset`, as [`lamp_name`].
 pub fn clear_name(lamp: BestLamp, preset: &RulePreset) -> String {
     match lamp {
+        BestLamp::Max => "MAX".to_owned(),
+        BestLamp::Perfect => "PERFECT".to_owned(),
         BestLamp::FullCombo => "FC".to_owned(),
         BestLamp::Failed => "FAILED".to_owned(),
         BestLamp::Cleared { gauge } => preset
@@ -297,11 +302,15 @@ pub fn clear_name(lamp: BestLamp, preset: &RulePreset) -> String {
     }
 }
 
-/// The lamp of `best` under `preset`: a FULL COMBO, else the cleared gauge
-/// with the highest `lamp` rank, with its look, else failed.
+/// The lamp of `best` under `preset`: MAX, PERFECT or a FULL COMBO, else
+/// the cleared gauge with the highest `lamp` rank, with its look, else
+/// failed.
 pub fn own_lamp(best: &Best, preset: &RulePreset) -> OwnLamp {
-    if best.full_combo {
-        return OwnLamp::FullCombo;
+    match best.combo_lamp {
+        ComboLamp::Max => return OwnLamp::Max,
+        ComboLamp::Perfect => return OwnLamp::Perfect,
+        ComboLamp::FullCombo => return OwnLamp::FullCombo,
+        ComboLamp::None => {}
     }
     preset
         .gauges
@@ -319,8 +328,8 @@ pub fn own_lamp(best: &Best, preset: &RulePreset) -> OwnLamp {
         .unwrap_or(OwnLamp::Failed)
 }
 
-/// A lamp's text under `preset`: `FC`, the cleared gauge's ID uppercased, or
-/// `FAILED`.
+/// A lamp's text under `preset`: `MAX`, `PERFECT`, `FC`, the cleared gauge's
+/// ID uppercased, or `FAILED`.
 pub fn lamp_name(lamp: OwnLamp, preset: &RulePreset) -> String {
     clear_name(best_lamp(lamp), preset)
 }
@@ -455,6 +464,7 @@ mod tests {
 
     use super::common;
 
+    use eval::ComboLamp;
     use game::{BestLamp, BestScore, BestView, RecordSink as _};
     use library::{Best, Score};
 
@@ -477,7 +487,9 @@ mod tests {
         p
     }
 
-    fn cleared(gauges: &[usize], full_combo: bool) -> Best {
+    const NONE: ComboLamp = ComboLamp::None;
+
+    fn cleared(gauges: &[usize], combo_lamp: ComboLamp) -> Best {
         let mut bits = vec![0_u8];
         for &i in gauges {
             bits[0] |= 1 << i;
@@ -486,7 +498,7 @@ mod tests {
             ex: 10,
             bp: 0,
             cleared: bits,
-            full_combo,
+            combo_lamp,
             ..Default::default()
         }
     }
@@ -495,11 +507,16 @@ mod tests {
     fn lamp_text_follows_rank_not_vector_order() {
         let p = ranked();
         // Easy (rank 1, third) and normal (rank 2, first) cleared.
-        assert_eq!(lamp_text(&cleared(&[0, 2], false), &p), "NORMAL");
-        assert_eq!(lamp_text(&cleared(&[1, 2], false), &p), "EASY");
-        assert_eq!(lamp_text(&cleared(&[0, 3], false), &p), "HARD");
-        assert_eq!(lamp_text(&cleared(&[0, 2], true), &p), "FC");
-        assert_eq!(lamp_text(&cleared(&[], false), &p), "FAILED");
+        assert_eq!(lamp_text(&cleared(&[0, 2], NONE), &p), "NORMAL");
+        assert_eq!(lamp_text(&cleared(&[1, 2], NONE), &p), "EASY");
+        assert_eq!(lamp_text(&cleared(&[0, 3], NONE), &p), "HARD");
+        assert_eq!(lamp_text(&cleared(&[0, 2], ComboLamp::FullCombo), &p), "FC");
+        assert_eq!(
+            lamp_text(&cleared(&[0, 2], ComboLamp::Perfect), &p),
+            "PERFECT"
+        );
+        assert_eq!(lamp_text(&cleared(&[0, 2], ComboLamp::Max), &p), "MAX");
+        assert_eq!(lamp_text(&cleared(&[], NONE), &p), "FAILED");
     }
 
     /// The typed lamp agrees with its text in every case of
@@ -510,11 +527,13 @@ mod tests {
         let p = ranked();
         let cleared_as = |gauge, rank, look| OwnLamp::Cleared { gauge, rank, look };
         for (gauges, fc, want) in [
-            (&[0, 2][..], false, cleared_as(0, 2, GaugeLook::Normal)),
-            (&[1, 2][..], false, cleared_as(2, 1, GaugeLook::Easy)),
-            (&[0, 3][..], false, cleared_as(3, 3, GaugeLook::Hard)),
-            (&[0, 2][..], true, OwnLamp::FullCombo),
-            (&[][..], false, OwnLamp::Failed),
+            (&[0, 2][..], NONE, cleared_as(0, 2, GaugeLook::Normal)),
+            (&[1, 2][..], NONE, cleared_as(2, 1, GaugeLook::Easy)),
+            (&[0, 3][..], NONE, cleared_as(3, 3, GaugeLook::Hard)),
+            (&[0, 2][..], ComboLamp::FullCombo, OwnLamp::FullCombo),
+            (&[0, 2][..], ComboLamp::Perfect, OwnLamp::Perfect),
+            (&[0, 2][..], ComboLamp::Max, OwnLamp::Max),
+            (&[][..], NONE, OwnLamp::Failed),
         ] {
             let best = cleared(gauges, fc);
             assert_eq!(own_lamp(&best, &p), want, "{gauges:?}");
@@ -527,7 +546,7 @@ mod tests {
     #[test]
     fn own_lamp_carries_the_gauge_look() {
         use super::own_lamp;
-        let look_of = |p: &rules::RulePreset, i: usize| match own_lamp(&cleared(&[i], false), p) {
+        let look_of = |p: &rules::RulePreset, i: usize| match own_lamp(&cleared(&[i], NONE), p) {
             OwnLamp::Cleared { gauge, look, .. } => {
                 assert_eq!(usize::from(gauge), i);
                 look
@@ -644,7 +663,7 @@ mod tests {
         let scored = Score {
             plays: 2,
             clears: 0,
-            best: Some(cleared(&[3], false)),
+            best: Some(cleared(&[3], NONE)),
         };
         let cell = |score: Option<&Score>, p| chart_cell(&super::row_score(score, p), Some(p));
         assert_eq!(cell(Some(&scored), &p), "HARD           10");
@@ -717,7 +736,7 @@ mod tests {
         let view = finish(&mut sink, &common::played(0));
         assert_eq!(
             best_line(&view, &rules::tapestry()),
-            "BEST EX 6  BP 0  FC  PLAYS 1  NEW BEST"
+            "BEST EX 6  BP 0  MAX  PLAYS 1  NEW BEST"
         );
         let view = finish(&mut sink, &common::played(30));
         assert!(
@@ -725,7 +744,7 @@ mod tests {
             "{view:?}"
         );
         assert!(
-            best_line(&view, &rules::tapestry()).ends_with("FC  PLAYS 2"),
+            best_line(&view, &rules::tapestry()).ends_with("MAX  PLAYS 2"),
             "{view:?}"
         );
         // A database failure: the play is not counted, and a catch-up is
@@ -825,7 +844,7 @@ mod tests {
                 ex: Some(6),
                 bp: Some(0),
                 max_combo: Some(3),
-                clear: Some(BestLamp::FullCombo),
+                clear: Some(BestLamp::Max),
             })
         );
         let other = BestKey {
@@ -953,7 +972,7 @@ mod tests {
         let scored = Score {
             plays: 3,
             clears: 0,
-            best: Some(cleared(&[0, 3], false)),
+            best: Some(cleared(&[0, 3], NONE)),
         };
         assert_eq!(
             super::lookup(Some(&scored), &p),

@@ -453,7 +453,7 @@ const RANKS: [&str; 8] = [
 
 /// The selected row's lamp conditions: the cursor on a chart, its lamp
 /// the [`skin_model::LampKey`] index.
-const LAMPS: [&str; 8] = [
+const LAMPS: [&str; 10] = [
     "cursor.chart && selected.lamp == 0",
     "cursor.chart && selected.lamp == 1",
     "cursor.chart && selected.lamp == 2",
@@ -462,6 +462,8 @@ const LAMPS: [&str; 8] = [
     "cursor.chart && selected.lamp == 5",
     "cursor.chart && selected.lamp == 6",
     "cursor.chart && selected.lamp == 7",
+    "cursor.chart && selected.lamp == 8",
+    "cursor.chart && selected.lamp == 9",
 ];
 
 /// The lamp condition of [`skin_model::LampKey`] index `k`.
@@ -512,8 +514,8 @@ pub(crate) fn option(id: i32) -> Option<Class<SelOption>> {
         41 => Expr("settings.bga_shown"),
         // The selected row's lamp (docs/stage3.md S10-09d, D7): 100 no
         // play, 101 failed, 1101 the assist-easy gauge's clear, 102 easy,
-        // 103 normal, 104 hard, 1102 ex-hard, 105 a full combo; 1100,
-        // 1103 and 1104 are never met.
+        // 103 normal, 104 hard, 1102 ex-hard, 105 a full combo, 1103
+        // PERFECT, 1104 MAX; 1100 is never met.
         100 => lamp(0),
         101 => lamp(1),
         1101 => lamp(2),
@@ -522,7 +524,9 @@ pub(crate) fn option(id: i32) -> Option<Class<SelOption>> {
         104 => lamp(5),
         1102 => lamp(6),
         105 => lamp(7),
-        1100 | 1103 | 1104 => Constant(false),
+        1103 => lamp(8),
+        1104 => lamp(9),
+        1100 => Constant(false),
         // Other modes are not listed.
         161..=164 | 1160 | 1161 => Constant(false),
         // The cursor's chart's BGA flag, from its library entry; neither

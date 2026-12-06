@@ -77,6 +77,37 @@ pub struct Evaluation {
     pub final_deadline: TimeUs,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ComboLamp {
+    #[default]
+    None,
+    FullCombo,
+    Perfect,
+    Max,
+}
+
+impl Evaluation {
+    #[must_use]
+    pub fn combo_lamp(&self, preset: &RulePreset) -> ComboLamp {
+        let broken = self.events.iter().any(|ev| {
+            matches!(ev.kind, JudgeEventKind::Judged { judgment, .. }
+                if *preset.score.breaks_combo.get(judgment))
+        });
+        let empty_poor = preset.empty_poor.breaks_combo && self.tally.empty_poor > 0;
+        if !self.completed || broken || empty_poor {
+            return ComboLamp::None;
+        }
+        let c = &self.tally.counts;
+        if c.good != 0 || c.bad != 0 || c.poor != 0 {
+            ComboLamp::FullCombo
+        } else if c.great != 0 {
+            ComboLamp::Perfect
+        } else {
+            ComboLamp::Max
+        }
+    }
+}
+
 /// Evaluates a recorded play: merges its sources' events as live play does,
 /// pushes them into an [`Evaluator`] with the input's section, if any, and
 /// advances to the finalized watermark of an aborted play, or else past

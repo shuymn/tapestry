@@ -58,7 +58,7 @@ pub static SELECTION: Schema = Schema {
             "selected.lamp",
             0,
             // `LampKey::COUNT - 1`.
-            7,
+            9,
         ),
         flag("selected.max_ex_valid"),
         value("selected.max_ex"),

@@ -65,7 +65,7 @@
 //!   requested, completed)`: the interpretation the bests were derived under
 //!   ([`Tuple`]), and the catch-up counters.
 //! - `scores(preset_sha256, ln_mode, chart_sha256, plays, clears, best_ex,
-//!   best_bp, best_combo, cleared, full_combo, play_sha256, play,
+//!   best_bp, best_combo, cleared, combo_lamp, play_sha256, play,
 //!   sum_perfect, sum_great, sum_good, sum_bad, sum_poor, sum_play_us,
 //!   practice_plays, practice_sum_perfect, ..., practice_sum_play_us)`: one
 //!   [`Score`] per [`Key`], the best play's [`Breakdown`] in `play`

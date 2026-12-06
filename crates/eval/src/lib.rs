@@ -57,7 +57,7 @@ mod notes;
 #[path = "../lint-fixtures/crate/mod.rs"]
 mod lint_fixtures;
 
-pub use batch::{EvalInput, Evaluation, GaugePoint, GaugeResult, evaluate};
+pub use batch::{ComboLamp, EvalInput, Evaluation, GaugePoint, GaugeResult, evaluate};
 pub use convert::{AxisDirection, AxisTurn, ConversionState, Edges, LaneEdge, TurnStep};
 pub use error::EvalError;
 pub use evaluator::{

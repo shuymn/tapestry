@@ -439,6 +439,32 @@ fn the_profile_draws_the_view_through_the_production_path() {
     assert!(options.contains(&100));
 }
 
+#[test]
+fn full_combo_perfect_and_max_draw_their_options_and_clear_types() {
+    let d = folder(&profile_skin());
+    let mut s = Sel::of(d.path());
+    for (lamp, option, clear_type) in [
+        (OwnLamp::FullCombo, 105, 8),
+        (OwnLamp::Perfect, 1103, 9),
+        (OwnLamp::Max, 1104, 10),
+    ] {
+        let mut row = chart("a");
+        row.score = RowScore::Best {
+            plays: 1,
+            ex: 0,
+            bp: 0,
+            lamp,
+        };
+        s.view(&view(vec![row], Some(0), None, None));
+        let (_, options, clear) = profile_frame(&mut s);
+        let lamps: Vec<i32> = options
+            .into_iter()
+            .filter(|o| (100..=105).contains(o) || (1100..=1104).contains(o))
+            .collect();
+        assert_eq!((lamps, clear), (vec![option], Some(clear_type)), "{lamp:?}");
+    }
+}
+
 /// 154 counts to the next grade: a best of EX 10 of 150, below 1/9, is
 /// `⌈6 · 150 / 27⌉ − 10` from grade E.
 #[test]
@@ -572,14 +598,14 @@ fn lamps_follow_the_typed_own_lamp() {
     );
     let d = folder(&with_list(&list, ""));
     let i = import_selection(d.path()).unwrap();
-    // Indices 2, 9 and 10 are never met: noted.
+    // Index 2 is never met: noted.
     let ignored = i
         .report
         .notes
         .iter()
         .filter(|n| n.kind == skin_beatoraja::NoteKind::Ignored { field: "lamp" })
         .count();
-    assert_eq!(ignored, 3);
+    assert_eq!(ignored, 1);
     let mut s = Sel::new(i.skin);
     for (score, index) in [
         (RowScore::Unplayed, 0),
@@ -602,6 +628,24 @@ fn lamps_follow_the_typed_own_lamp() {
                 lamp: OwnLamp::FullCombo,
             },
             8,
+        ),
+        (
+            RowScore::Best {
+                plays: 1,
+                ex: 0,
+                bp: 0,
+                lamp: OwnLamp::Perfect,
+            },
+            9,
+        ),
+        (
+            RowScore::Best {
+                plays: 1,
+                ex: 0,
+                bp: 0,
+                lamp: OwnLamp::Max,
+            },
+            10,
         ),
     ] {
         let mut row = chart("a");

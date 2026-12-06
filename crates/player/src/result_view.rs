@@ -147,6 +147,8 @@ fn saturated(v: i64) -> i32 {
 pub fn lamp_key(lamp: Option<BestLamp>, preset: &RulePreset) -> LampKey {
     let own = match lamp {
         None => return LampKey::NoPlay,
+        Some(BestLamp::Max) => OwnLamp::Max,
+        Some(BestLamp::Perfect) => OwnLamp::Perfect,
         Some(BestLamp::FullCombo) => OwnLamp::FullCombo,
         Some(BestLamp::Failed) => OwnLamp::Failed,
         Some(BestLamp::Cleared { gauge }) => match preset.gauges.get(usize::from(gauge)) {
@@ -241,6 +243,8 @@ mod tests {
         let p = rules::tapestry();
         assert_eq!(lamp_key(None, &p), LampKey::NoPlay);
         assert_eq!(lamp_key(Some(BestLamp::FullCombo), &p), LampKey::FullCombo);
+        assert_eq!(lamp_key(Some(BestLamp::Perfect), &p), LampKey::Perfect);
+        assert_eq!(lamp_key(Some(BestLamp::Max), &p), LampKey::Max);
         assert_eq!(lamp_key(Some(BestLamp::Failed), &p), LampKey::Failed);
         let cleared = |gauge| lamp_key(Some(BestLamp::Cleared { gauge }), &p);
         assert_eq!(cleared(0), LampKey::Normal);

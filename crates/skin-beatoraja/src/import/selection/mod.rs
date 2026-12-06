@@ -58,8 +58,7 @@ const SOURCE_LAMPS: usize = 11;
 const SOURCE_LABELS: usize = 5;
 
 /// The model's lamp of the source's clear type index (docs/stage3.md
-/// S10-09d, D7): the assist-option clear (2), PERFECT (9) and MAX (10)
-/// are never met.
+/// S10-09d, D7): the assist-option clear (2) is never met.
 fn lamp_key(index: usize) -> Option<LampKey> {
     Some(match index {
         0 => LampKey::NoPlay,
@@ -70,6 +69,8 @@ fn lamp_key(index: usize) -> Option<LampKey> {
         6 => LampKey::Hard,
         7 => LampKey::ExHard,
         8 => LampKey::FullCombo,
+        9 => LampKey::Perfect,
+        10 => LampKey::Max,
         _ => return None,
     })
 }

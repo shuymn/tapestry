@@ -106,7 +106,7 @@ pub(crate) fn bests_ddl() -> String {
              best_bp INTEGER,
              best_combo INTEGER,
              cleared BLOB,
-             full_combo INTEGER NOT NULL DEFAULT 0,
+             combo_lamp INTEGER NOT NULL DEFAULT 0 CHECK (combo_lamp BETWEEN 0 AND 3),
              play_sha256 BLOB CHECK (play_sha256 IS NULL OR length(play_sha256) = 32),
              play BLOB CHECK (play IS NULL OR length(play) = {len}),
              sum_perfect INTEGER NOT NULL DEFAULT 0 CHECK (sum_perfect >= 0),
