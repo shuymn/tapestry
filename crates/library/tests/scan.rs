@@ -1014,14 +1014,17 @@ fn the_scan_stores_each_charts_image_names() {
             Some(ChartNames {
                 stagefile: named("st\\age.png"),
                 banner: named("ban.bmp"),
+                preview: Name::None,
             }),
             Some(ChartNames {
                 stagefile: Name::None,
                 banner: Name::None,
+                preview: Name::None,
             }),
             Some(ChartNames {
                 stagefile: named("two.png"),
                 banner: named("top.png"),
+                preview: Name::None,
             }),
             None,
         ]
@@ -1037,6 +1040,7 @@ fn the_scan_stores_each_charts_image_names() {
         Some(ChartNames {
             stagefile: Name::None,
             banner: named("other.jpg"),
+            preview: Name::None,
         }),
         "the old names kept"
     );
@@ -1068,10 +1072,12 @@ fn an_overlong_image_name_is_stored_overlong_never_shortened() {
             Some(ChartNames {
                 stagefile: Name::Named(at),
                 banner: Name::Overlong,
+                preview: Name::None,
             }),
             Some(ChartNames {
                 stagefile: Name::Overlong,
                 banner: named("b.png"),
+                preview: Name::None,
             }),
         ]
     );
@@ -1107,8 +1113,46 @@ fn schema_8_reads_image_names_again() {
         [Some(ChartNames {
             stagefile: named("s.png"),
             banner: Name::None,
+            preview: Name::None,
         })]
     );
+}
+
+#[test]
+fn the_scan_stores_each_charts_preview_sound_name() {
+    let fx = Fixture::new();
+    let body = "#BPM 120\n#00111:01\n";
+    let over = format!("{}.ogg", "p".repeat(IMAGE_NAME_BYTES + 1 - 4));
+    fx.write(
+        "a-named.bms",
+        format!("#PREVIEW  pre\\view.ogg \n{body}").as_bytes(),
+    );
+    fx.write("b-none.bms", body.as_bytes());
+    fx.write("c-over.bms", format!("#PREVIEW {over}\n{body}").as_bytes());
+    fx.write("d-refused.bms", b"#PREVIEW p.ogg\n#BPM 0\n#00138:01\n");
+    let (lib, _) = fx.open();
+    scan(&lib, std::slice::from_ref(&fx.root));
+    let previews = |lib: &Library| {
+        images(lib)
+            .into_iter()
+            .map(|n| n.map(|n| n.preview))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        previews(&lib),
+        [
+            Some(named("pre\\view.ogg")),
+            Some(Name::None),
+            Some(Name::Overlong),
+            None,
+        ]
+    );
+    fx.write(
+        "a-named.bms",
+        format!("#PREVIEW other.wav\n{body}#00112:01\n").as_bytes(),
+    );
+    scan(&lib, std::slice::from_ref(&fx.root));
+    assert_eq!(previews(&lib)[0], Some(named("other.wav")));
 }
 
 /// Fixture A as a file: 240 BPM, so a measure is a second, holding 5, 13,

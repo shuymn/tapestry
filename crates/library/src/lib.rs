@@ -6,7 +6,7 @@
 //! the bests phase of a scan pass; and the cached loudness measurements of
 //! the charts played (design.md "Algorithms").
 //!
-//! # Schema version 15
+//! # Schema version 16
 //!
 //! [`SCHEMA_VERSION`] is kept in `PRAGMA user_version`.
 //!
@@ -17,7 +17,7 @@
 //!   taps, longs, mines, length_us, last_note_end_us, tempo_start,
 //!   tempo_min, tempo_max, tempo_main, has_text, has_stop, rank_kind,
 //!   rank_value, stagefile,
-//!   banner, image_names, key_taps, key_longs, scratch_taps, scratch_longs,
+//!   banner, preview, image_names, key_taps, key_longs, scratch_taps, scratch_longs,
 //!   density_peak, density_end, density_end_x100, density_average,
 //!   density_average_x100, gauge_total, main_bpm, difficulty_level)`: the
 //!   header values as [`bms_parser::read_scanned`] reads them, `NULL` when
@@ -40,10 +40,11 @@
 //!   ([`ChartEntry::rank`]): `rank_kind` `NULL` when the branch is refused,
 //!   0 with no rank header, 1 a `#RANK` as written in `rank_value`, 2 a
 //!   `#DEFEXRANK` in thousandths in `rank_value`; and the image names that
-//!   branch declares ([`ChartEntry::images`]): `stagefile` and `banner`,
-//!   `NULL` when undeclared or overlong, and `image_names` `NULL` when the
-//!   branch is refused, else a bitmask of the overlong ones (1 the stage
-//!   file, 2 the banner), never shortened; and the values a song list
+//!   branch declares ([`ChartEntry::images`]): `stagefile`, `banner` and
+//!   the preview sound's `preview`, `NULL` when undeclared or overlong, and
+//!   `image_names` `NULL` when the branch is refused, else a bitmask of the
+//!   overlong ones (1 the stage file, 2 the banner, 4 the preview), never
+//!   shortened; and the values a song list
 //!   previews of that branch ([`ChartInfoView`]), all `NULL` when the
 //!   branch is refused, `main_bpm` also when the MAIN tempo was
 //!   unavailable, and 0 when no note weighs one; and the difficulty
@@ -169,7 +170,7 @@ pub use search::{FolderKey, FolderRow, Level, SEPARATOR, Search, Sort};
 pub use stored_profile::{MAX_PROFILE_BYTES, MAX_ROWS, StoredProfile};
 
 /// The schema version this build reads and writes.
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// Why the library database cannot be opened, read or scanned.
 #[derive(Debug, thiserror::Error)]
@@ -350,6 +351,7 @@ impl Name {
 pub struct ChartNames {
     pub stagefile: Name,
     pub banner: Name,
+    pub preview: Name,
 }
 
 impl ChartNames {
@@ -359,6 +361,7 @@ impl ChartNames {
         Self {
             stagefile: Name::of(&labels.stagefile),
             banner: Name::of(&labels.banner),
+            preview: Name::of(&labels.preview),
         }
     }
 }

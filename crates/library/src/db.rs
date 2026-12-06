@@ -197,6 +197,7 @@ pub fn create(conn: &Connection) -> rusqlite::Result<()> {
              rank_value INTEGER,
              stagefile TEXT,
              banner TEXT,
+             preview TEXT,
              image_names INTEGER,
              key_taps INTEGER,
              key_longs INTEGER,
@@ -438,13 +439,14 @@ fn rank_columns(rank: Option<Option<rules::JudgeRank>>) -> (Option<i64>, Option<
 const OVERLONG_STAGEFILE: i64 = 1;
 /// `image_names`' bit of an overlong banner.
 const OVERLONG_BANNER: i64 = 2;
+const OVERLONG_PREVIEW: i64 = 4;
 
 /// Image names as `charts.stagefile`, `banner` and `image_names` store
 /// them: no mask when the seed-0 branch is refused; a name only when it is
 /// [`Name::Named`], an overlong one by its bit, never its text.
-fn image_columns(images: Option<&ChartNames>) -> (Option<&str>, Option<&str>, Option<i64>) {
+fn image_columns(images: Option<&ChartNames>) -> ImageColumns<'_> {
     let Some(images) = images else {
-        return (None, None, None);
+        return ImageColumns::default();
     };
     fn column(name: &Name, bit: i64) -> (Option<&str>, i64) {
         match name {
@@ -455,13 +457,28 @@ fn image_columns(images: Option<&ChartNames>) -> (Option<&str>, Option<&str>, Op
     }
     let (stagefile, a) = column(&images.stagefile, OVERLONG_STAGEFILE);
     let (banner, b) = column(&images.banner, OVERLONG_BANNER);
-    (stagefile, banner, Some(a | b))
+    let (preview, c) = column(&images.preview, OVERLONG_PREVIEW);
+    ImageColumns {
+        stagefile,
+        banner,
+        preview,
+        mask: Some(a | b | c),
+    }
+}
+
+#[derive(Default)]
+struct ImageColumns<'a> {
+    stagefile: Option<&'a str>,
+    banner: Option<&'a str>,
+    preview: Option<&'a str>,
+    mask: Option<i64>,
 }
 
 /// The names of [`image_columns`].
 fn images_of(
     stagefile: Option<String>,
     banner: Option<String>,
+    preview: Option<String>,
     mask: Option<i64>,
 ) -> Option<ChartNames> {
     let mask = mask?;
@@ -475,6 +492,7 @@ fn images_of(
     Some(ChartNames {
         stagefile: name(stagefile, OVERLONG_STAGEFILE),
         banner: name(banner, OVERLONG_BANNER),
+        preview: name(preview, OVERLONG_PREVIEW),
     })
 }
 
@@ -581,11 +599,11 @@ pub fn commit(
                  stagefile, banner, image_names, key_taps, key_longs, scratch_taps,
                  scratch_longs, density_peak, density_end, density_end_x100, density_average,
                  density_average_x100, gauge_total, main_bpm, level, difficulty_level,
-                 last_note_end_us, tempo_main, has_text, has_stop)
+                 last_note_end_us, tempo_main, has_text, has_stop, preview)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
                  ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
                  ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48,
-                 ?49, ?50, ?51)
+                 ?49, ?50, ?51, ?52)
              ON CONFLICT (path) DO UPDATE SET root = excluded.root, size = excluded.size,
                  mtime_ns = excluded.mtime_ns, sha256 = excluded.sha256, md5 = excluded.md5,
                  title = excluded.title, subtitle = excluded.subtitle,
@@ -612,7 +630,7 @@ pub fn commit(
                  level = excluded.level, difficulty_level = excluded.difficulty_level,
                  last_note_end_us = excluded.last_note_end_us,
                  tempo_main = excluded.tempo_main, has_text = excluded.has_text,
-                 has_stop = excluded.has_stop
+                 has_stop = excluded.has_stop, preview = excluded.preview
              RETURNING id",
         )?;
         let mut put_profile = tx.prepare(
@@ -626,7 +644,7 @@ pub fn commit(
             let keys = Keys::of(h);
             let summary = row.summary.as_ref();
             let (rank_kind, rank_value) = rank_columns(row.rank);
-            let (stagefile, banner, image_names) = image_columns(row.images.as_ref());
+            let names = image_columns(row.images.as_ref());
             let info = row.info.as_ref();
             let id: i64 = upsert.query_row(
                 params![
@@ -664,9 +682,9 @@ pub fn commit(
                     summary.map(|s| tempo_bytes(s.tempo_max)),
                     rank_kind,
                     rank_value,
-                    stagefile,
-                    banner,
-                    image_names,
+                    names.stagefile,
+                    names.banner,
+                    names.mask,
                     info.map(|i| i.key_taps),
                     info.map(|i| i.key_longs),
                     info.map(|i| i.scratch_taps),
@@ -684,6 +702,7 @@ pub fn commit(
                     row.tempo_main.map(tempo_bytes),
                     row.facts.map(|f| f.text),
                     row.facts.map(|f| f.stop),
+                    names.preview,
                 ],
                 |r| r.get(0),
             )?;
@@ -717,7 +736,7 @@ pub const ENTRY_COLUMNS: &str = "c.path, c.size, c.mtime_ns, c.sha256, c.md5, c.
      c.rank_kind, c.rank_value, c.stagefile, c.banner, c.image_names, c.key_taps, c.key_longs, \
      c.scratch_taps, c.scratch_longs, c.density_peak, c.density_end, c.density_end_x100, \
      c.density_average, c.density_average_x100, c.gauge_total, c.main_bpm, c.difficulty_level, \
-     c.last_note_end_us, c.tempo_main, c.has_text, c.has_stop";
+     c.last_note_end_us, c.tempo_main, c.has_text, c.has_stop, c.preview";
 
 /// A tempo as a summary column stores it: `u128` does not fit an integer.
 const fn tempo_bytes(tempo: Tempo) -> [u8; 16] {
@@ -834,7 +853,7 @@ pub fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChartEntry> {
         tempo_main: tempo_at(r, 40)?,
         facts: facts_of(r.get(41)?, r.get(42)?),
         rank: rank_of(r.get(22)?, r.get(23)?),
-        images: images_of(r.get(24)?, r.get(25)?, r.get(26)?),
+        images: images_of(r.get(24)?, r.get(25)?, r.get(43)?, r.get(26)?),
         info: info(r, 27)?,
         difficulty: r.get(38)?,
     })
