@@ -1072,3 +1072,99 @@ fn a_waiting_restart_keeps_its_generation_and_a_stop_drops_it() {
     assert!(!voices.restart_waiting());
     assert!(mix(&mut voices, 2 * FLOOR, 1.0).iter().all(|&x| x == 0.0));
 }
+
+fn previews() -> (
+    rtrb::Producer<audio::PreviewStart>,
+    rtrb::Consumer<audio::PreviewStart>,
+) {
+    rtrb::RingBuffer::new(audio::PREVIEW_STARTS)
+}
+
+fn left(buf: &[f32], frame: usize) -> f32 {
+    buf[2 * frame]
+}
+
+fn bgm_looping(voices: &mut SystemVoices, rig: &mut Rig) {
+    rig.install(
+        1,
+        generation(1, &[(SystemKind::Select, constant(16_384, 48_000))]),
+    );
+    rig.looped(2, SystemKind::Select, GenId(1));
+    rig.apply(voices, 2);
+}
+
+#[test]
+fn a_preview_fades_the_bgm_out_then_plays_once_and_the_bgm_returns() {
+    use audio::PreviewState::{Fading, Playing};
+    let fade = usize::try_from(u64::from(RATE) * audio::PREVIEW_FADE_US / 1_000_000).unwrap();
+    let mut voices = SystemVoices::new(RATE);
+    let mut rig = Rig::new();
+    bgm_looping(&mut voices, &mut rig);
+    let bgm = left(&mix(&mut voices, 4, 1.0), 0);
+    assert!((bgm - 0.5).abs() < 1e-4, "{bgm}");
+    let (mut tx, mut rx) = previews();
+    let preview = constant(8_192, 2_400);
+    tx.push(audio::PreviewStart {
+        sound: Arc::clone(&preview),
+        seq: 3,
+    })
+    .unwrap();
+    voices.apply_previews(0, rx.slots(), &mut rx);
+    assert_eq!(voices.preview_state(), Some(Fading(3)));
+    let faded = mix(&mut voices, fade, 1.0);
+    assert!((left(&faded, 0) - 0.5).abs() < 1e-4);
+    assert!((left(&faded, fade / 2) - 0.25).abs() < 1e-3);
+    assert!(left(&faded, fade - 1) < 1e-3);
+    for w in (0..fade).collect::<Vec<_>>().windows(2) {
+        assert!(left(&faded, w[1]) <= left(&faded, w[0]) + 1e-6, "{w:?}");
+    }
+    assert_eq!(voices.preview_state(), Some(Playing(3)));
+    assert_eq!(voices.previews_played(), 0);
+    let played = mix(&mut voices, 2_400 + 100, 1.0);
+    assert_eq!(voices.previews_played(), 1);
+    assert!((left(&played, 0) - 0.25).abs() < 1e-4, "the preview alone");
+    assert!((left(&played, 2_399) - 0.25).abs() < 1e-4);
+    assert!((left(&played, 2_400) - 0.5).abs() < 1e-4, "the BGM at once");
+    assert_eq!(voices.preview_state(), None);
+    assert_eq!(Arc::strong_count(&preview), 1, "released");
+}
+
+#[test]
+fn a_stop_ends_a_preview_at_once_and_a_stale_start_never_plays() {
+    let fade = usize::try_from(u64::from(RATE) * audio::PREVIEW_FADE_US / 1_000_000).unwrap();
+    let mut voices = SystemVoices::new(RATE);
+    let mut rig = Rig::new();
+    bgm_looping(&mut voices, &mut rig);
+    let (mut tx, mut rx) = previews();
+    let preview = constant(8_192, 48_000);
+    tx.push(audio::PreviewStart {
+        sound: Arc::clone(&preview),
+        seq: 5,
+    })
+    .unwrap();
+    voices.apply_previews(0, rx.slots(), &mut rx);
+    let playing = mix(&mut voices, fade + 10, 1.0);
+    assert!((left(&playing, fade + 5) - 0.25).abs() < 1e-4);
+    voices.apply_previews(6, rx.slots(), &mut rx);
+    assert_eq!(voices.preview_state(), None);
+    assert!((left(&mix(&mut voices, 4, 1.0), 0) - 0.5).abs() < 1e-4);
+    tx.push(audio::PreviewStart {
+        sound: Arc::clone(&preview),
+        seq: 4,
+    })
+    .unwrap();
+    voices.apply_previews(6, rx.slots(), &mut rx);
+    assert_eq!(voices.preview_state(), None);
+    let after = mix(&mut voices, fade + 10, 1.0);
+    assert!((left(&after, fade + 5) - 0.5).abs() < 1e-4);
+    assert_eq!(voices.previews_played(), 1);
+    tx.push(audio::PreviewStart {
+        sound: Arc::clone(&preview),
+        seq: 7,
+    })
+    .unwrap();
+    voices.apply_previews(6, rx.slots(), &mut rx);
+    voices.fail();
+    assert_eq!(voices.preview_state(), None);
+    assert_eq!(Arc::strong_count(&preview), 1);
+}

@@ -68,6 +68,133 @@ pub const SYSTEM_INSTALLS: usize = 2;
 pub const SYSTEM_RETURNS: usize = 3;
 /// The kinds a generation can hold.
 pub const SYSTEM_KINDS: usize = 13;
+pub const PREVIEW_FADE_US: u64 = 150_000;
+pub const PREVIEW_STARTS: usize = 4;
+
+#[derive(Debug)]
+pub struct PreviewStart {
+    pub sound: Arc<Sound>,
+    pub seq: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewState {
+    Fading(u64),
+    Playing(u64),
+}
+
+#[derive(Debug)]
+struct Preview {
+    sound: Option<Arc<Sound>>,
+    seq: u64,
+    pos: u64,
+    fade: u64,
+    faded: u64,
+}
+
+impl Preview {
+    fn new(rate: u32) -> Self {
+        Self {
+            sound: None,
+            seq: 0,
+            pos: 0,
+            fade: (u64::from(rate) * PREVIEW_FADE_US).div_ceil(1_000_000),
+            faded: 0,
+        }
+    }
+
+    fn release(&mut self) {
+        if let Some(sound) = self.sound.take() {
+            debug_assert!(
+                Arc::strong_count(&sound) > 1 || std::thread::panicking(),
+                "a song preview freed on the audio thread"
+            );
+            drop(sound);
+        }
+    }
+
+    fn duck(&self, frames: usize) -> Duck {
+        let Some(sound) = &self.sound else {
+            return Duck::OFF;
+        };
+        let start_at = usize::try_from(self.fade.saturating_sub(self.faded))
+            .unwrap_or(usize::MAX)
+            .min(frames);
+        let remaining =
+            usize::try_from(sound.frames().saturating_sub(self.pos)).unwrap_or(usize::MAX);
+        Duck {
+            faded: self.faded,
+            fade: self.fade,
+            start_at,
+            end_at: start_at.saturating_add(remaining),
+        }
+    }
+
+    fn mix(&mut self, duck: Duck, block: &mut [[f32; CHANNELS]], volume: f32) -> bool {
+        let Some(sound) = &self.sound else {
+            return false;
+        };
+        let end = duck.end_at.min(block.len());
+        let began = self.pos == 0 && duck.start_at < end;
+        for frame in block.iter_mut().take(end).skip(duck.start_at) {
+            let at = usize::try_from(self.pos).unwrap_or(usize::MAX);
+            let (l, r) = sound.frame(at);
+            for (x, s) in frame.iter_mut().zip([l, r]) {
+                *x += s * volume;
+            }
+            self.pos += 1;
+        }
+        let frames = u64::try_from(block.len()).unwrap_or(u64::MAX);
+        self.faded = self.faded.saturating_add(frames).min(self.fade);
+        if self.pos >= sound.frames() {
+            self.release();
+        }
+        began
+    }
+
+    fn state(&self) -> Option<PreviewState> {
+        self.sound.as_ref()?;
+        Some(if self.faded < self.fade {
+            PreviewState::Fading(self.seq)
+        } else {
+            PreviewState::Playing(self.seq)
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Duck {
+    faded: u64,
+    fade: u64,
+    start_at: usize,
+    end_at: usize,
+}
+
+impl Duck {
+    const OFF: Self = Self {
+        faded: 0,
+        fade: 0,
+        start_at: 0,
+        end_at: 0,
+    };
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a fade of 150 ms of frames is exact in an f32"
+    )]
+    fn gain(&self, i: usize) -> f32 {
+        if i >= self.end_at {
+            1.0
+        } else if i >= self.start_at {
+            0.0
+        } else {
+            let done = self
+                .faded
+                .saturating_add(u64::try_from(i).unwrap_or(u64::MAX));
+            1.0 - done as f32 / self.fade as f32
+        }
+    }
+}
 
 /// Whether a start numbered `seq` of `kind` falls below its kind's stop.
 fn stopped(stops: &[u64; SYSTEM_KINDS], kind: SystemKind, seq: u64) -> bool {
@@ -486,6 +613,15 @@ fn mix_voice(
     block: &mut [[f32; CHANNELS]],
     volume: f32,
 ) {
+    mix_voice_at(v, generations, block, |_| volume);
+}
+
+fn mix_voice_at(
+    v: &mut Voice,
+    generations: [Option<&SystemGeneration>; 2],
+    block: &mut [[f32; CHANNELS]],
+    volume: impl Fn(usize) -> f32,
+) {
     if !v.active {
         return;
     }
@@ -499,7 +635,7 @@ fn mix_voice(
         return;
     };
     let frames = sound.frames();
-    for frame in block {
+    for (i, frame) in block.iter_mut().enumerate() {
         if v.pos >= frames {
             if !v.looped {
                 break;
@@ -508,8 +644,9 @@ fn mix_voice(
         }
         let at = usize::try_from(v.pos).unwrap_or(usize::MAX);
         let (l, r) = sound.frame(at);
+        let gain = volume(i);
         for (x, s) in frame.iter_mut().zip([l, r]) {
-            *x += s * volume;
+            *x += s * gain;
         }
         v.pos += 1;
     }
@@ -610,6 +747,8 @@ pub struct SystemVoices {
     /// A loop waiting for its later generation.
     pending: Option<SystemStart>,
     tone: Tone,
+    preview: Preview,
+    previews_played: u64,
     /// A tone request taken in a step whose merge ended at a blocked
     /// install: it starts once a later step's merge reaches its cutoff.
     tone_held: bool,
@@ -653,6 +792,8 @@ impl SystemVoices {
             retired: None,
             pending: None,
             tone: Tone::new(rate),
+            preview: Preview::new(rate),
+            previews_played: 0,
             tone_held: false,
             failed: false,
             refused: 0,
@@ -1075,6 +1216,53 @@ impl SystemVoices {
         }
     }
 
+    pub fn apply_previews(
+        &mut self,
+        stop: u64,
+        readable: usize,
+        previews: &mut Consumer<PreviewStart>,
+    ) {
+        let _stepping = Stepping::enter();
+        if self.preview.sound.is_some() && self.preview.seq < stop {
+            self.preview.release();
+        }
+        for _ in 0..readable {
+            let Ok(start) = previews.pop() else {
+                break;
+            };
+            let PreviewStart { sound, seq } = start;
+            let mut next = Preview {
+                sound: Some(sound),
+                seq,
+                pos: 0,
+                fade: self.preview.fade,
+                faded: 0,
+            };
+            if self.failed || seq < stop {
+                next.release();
+                continue;
+            }
+            self.preview.release();
+            self.preview = next;
+        }
+    }
+
+    #[must_use]
+    pub fn preview_state(&self) -> Option<PreviewState> {
+        self.preview.state()
+    }
+
+    #[must_use]
+    pub const fn previews_played(&self) -> u64 {
+        self.previews_played
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[must_use]
+    pub const fn preview_sound(&self) -> Option<&Arc<Sound>> {
+        self.preview.sound.as_ref()
+    }
+
     /// Sends a retired generation that no voice plays from any more back
     /// through `returns`: after the mix, and at each control step after
     /// the output failed. With no free slot it stays retired until a later
@@ -1103,6 +1291,7 @@ impl SystemVoices {
         }
         self.tone.at = None;
         self.tone_held = false;
+        self.preview.release();
         self.failed = true;
     }
 
@@ -1114,6 +1303,7 @@ impl SystemVoices {
         let _stepping = Stepping::enter();
         let (block, _) = buf.as_chunks_mut::<CHANNELS>();
         let sounds = self.tone.sounding()
+            || self.preview.sound.is_some()
             || self.restarting.due(block.len()).is_some()
             || self.every().any(|v| v.active);
         let Self {
@@ -1123,6 +1313,8 @@ impl SystemVoices {
             current,
             retired,
             tone,
+            preview,
+            previews_played,
             ..
         } = self;
         let generations = [current.as_ref(), retired.as_ref()];
@@ -1131,8 +1323,19 @@ impl SystemVoices {
             restarting.mix(generations, block, volume);
             return;
         }
-        for v in voices.iter_mut().chain(reserved) {
+        let duck = preview.duck(block.len());
+        for v in voices.iter_mut() {
             mix_voice(v, generations, block, volume);
+        }
+        for v in reserved.iter_mut() {
+            if v.kind == SystemKind::Select {
+                mix_voice_at(v, generations, block, |i| volume * duck.gain(i));
+            } else {
+                mix_voice(v, generations, block, volume);
+            }
+        }
+        if preview.mix(duck, block, volume) {
+            *previews_played += 1;
         }
         restarting.mix(generations, block, volume);
         for frame in block {
