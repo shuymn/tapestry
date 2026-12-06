@@ -111,7 +111,7 @@ pub struct Source {
 /// Headers read and ignored without a warning: descriptive ones, and ones
 /// for what stage 1 does not show or use.
 const IGNORED_HEADERS: &[&str] = &[
-    "VOLWAV", "COMMENT", "PREVIEW",
+    "VOLWAV", "COMMENT",
     // Read by other players for things stage 1 does not show or use.
     "BASEBPM", "CHARFILE", "EXTCHR", "MAKER",
 ];
@@ -443,6 +443,7 @@ fn parse_header(
         "STAGEFILE" => source.labels.stagefile = value.to_owned(),
         "BACKBMP" => source.labels.backbmp = value.to_owned(),
         "BANNER" => source.labels.banner = value.to_owned(),
+        "PREVIEW" => source.labels.preview = value.to_owned(),
         "PLAYLEVEL" => source.labels.playlevel = value.to_owned(),
         "DIFFICULTY" if sets_difficulty(value) => source.labels.difficulty = value.to_owned(),
         "DIFFICULTY" => {}
