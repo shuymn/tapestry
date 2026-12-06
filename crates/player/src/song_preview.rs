@@ -114,6 +114,7 @@ pub struct SongPreview {
     asked: u64,
     cursor: Option<PreviewKey>,
     since: TimeUs,
+    shown_from: Option<TimeUs>,
     rested: bool,
     flight: Option<(u64, Arc<AtomicBool>)>,
     ready: Option<Arc<Sound>>,
@@ -177,6 +178,7 @@ impl SongPreview {
             asked: 0,
             cursor: None,
             since: TimeUs(0),
+            shown_from: None,
             rested: false,
             flight: None,
             ready: None,
@@ -196,9 +198,14 @@ impl SongPreview {
         self.rested = false;
     }
 
+    pub const fn shown(&mut self, at: Option<TimeUs>) {
+        self.shown_from = at;
+    }
+
     pub fn due(&self) -> Option<TimeUs> {
+        let from = self.since.max(self.shown_from?);
         (self.cursor.is_some() && !self.rested)
-            .then(|| TimeUs(self.since.0.saturating_add(PREVIEW_REST.0)))
+            .then(|| TimeUs(from.0.saturating_add(PREVIEW_REST.0)))
     }
 
     pub fn leave(&mut self, control: &mut AudioControl) {

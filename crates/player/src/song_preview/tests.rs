@@ -22,6 +22,11 @@ const LONG_FRAMES: usize = 30 * 48_000;
 const STOP_BOUND: Duration = Duration::from_secs(15);
 const STOP_STEPS: u64 = 1_000;
 
+fn shown(mut preview: SongPreview) -> SongPreview {
+    preview.shown(Some(T0));
+    preview
+}
+
 fn wait(what: &str, mut cond: impl FnMut() -> bool) {
     let until = Instant::now() + PATIENCE;
     while !cond() {
@@ -197,7 +202,7 @@ fn a_resting_cursor_plays_its_preview_normalized_toward_the_target() {
         Some(&sine_wav(48_000, 10_f64.powf(source_db / 20.0))),
     );
     let mut audio = Audio::new();
-    let mut preview = SongPreview::new(RATE);
+    let mut preview = shown(SongPreview::new(RATE));
     preview.cursor(&mut audio.control, Some(key), T0);
     wait("the preview handed over", || {
         preview.poll(&mut audio.control, RESTED);
@@ -222,7 +227,7 @@ fn a_cursor_move_leaving_and_closing_each_stop_it() {
     let a = charts.chart("a", "p.wav", Some(&wav));
     let b = charts.chart("b", "q.wav", Some(&wav));
     let mut audio = Audio::new();
-    let mut preview = SongPreview::new(RATE);
+    let mut preview = shown(SongPreview::new(RATE));
 
     preview.cursor(&mut audio.control, Some(a.clone()), T0);
     playing(&mut audio, &mut preview);
@@ -317,7 +322,10 @@ fn a_move_during_the_decode_cancels_it_and_nothing_it_made_plays() {
         let key = charts.chart("a", "p.wav", Some(&sine_wav(48_000, 0.2)));
         let mut audio = Audio::new();
         let gate = Gated::new(ignore_cancel);
-        let mut preview = SongPreview::with_decoder(RATE, Arc::clone(&gate) as super::Decoder);
+        let mut preview = shown(SongPreview::with_decoder(
+            RATE,
+            Arc::clone(&gate) as super::Decoder,
+        ));
         preview.cursor(&mut audio.control, Some(key), T0);
         preview.poll(&mut audio.control, RESTED);
         wait("the decode started", || {
@@ -343,7 +351,7 @@ fn a_preview_escaping_its_folder_or_missing_plays_nothing() {
     let wav = sine_wav(48_000, 0.2);
     std::fs::write(charts.path("outside.wav"), &wav).unwrap();
     let mut audio = Audio::new();
-    let mut preview = SongPreview::new(RATE);
+    let mut preview = shown(SongPreview::new(RATE));
     for key in [
         charts.chart("a", "../outside.wav", None),
         charts.chart("b", "..\\outside.wav", None),
@@ -372,6 +380,7 @@ fn leaving_selection_stops_the_preview() {
         input::QpcClock::start(),
         |rig, _, _| {
             let probe = rig.audio.control.failure_probe();
+            rig.song_preview.shown(Some(T0));
             rig.song_preview
                 .cursor(&mut rig.audio.control, Some(key), T0);
             wait("the preview playing on the rig", || {
@@ -437,7 +446,10 @@ fn only_a_rest_of_300_ms_starts_the_decode() {
     let b = charts.chart("b", "q.wav", Some(&wav));
     let mut audio = Audio::new();
     let recording = Recording::new();
-    let mut preview = SongPreview::with_decoder(RATE, Arc::clone(&recording) as super::Decoder);
+    let mut preview = shown(SongPreview::with_decoder(
+        RATE,
+        Arc::clone(&recording) as super::Decoder,
+    ));
     let just_short = TimeUs(PREVIEW_REST.0 - 1);
     preview.cursor(&mut audio.control, Some(a), T0);
     preview.poll(&mut audio.control, just_short);
@@ -468,7 +480,10 @@ fn a_fast_run_decodes_only_the_newest_chart() {
         .collect();
     let mut audio = Audio::new();
     let recording = Recording::new();
-    let mut preview = SongPreview::with_decoder(RATE, Arc::clone(&recording) as super::Decoder);
+    let mut preview = shown(SongPreview::with_decoder(
+        RATE,
+        Arc::clone(&recording) as super::Decoder,
+    ));
     let step = TimeUs(50_000);
     let mut now = T0;
     for key in &keys {
@@ -523,7 +538,10 @@ fn rests_during_a_held_decode_keep_one_request_waiting_and_the_last_decodes_next
         started: Mutex::new(Vec::new()),
         release: AtomicBool::new(false),
     });
-    let mut preview = SongPreview::with_decoder(RATE, Arc::clone(&held) as super::Decoder);
+    let mut preview = shown(SongPreview::with_decoder(
+        RATE,
+        Arc::clone(&held) as super::Decoder,
+    ));
     let mut now = T0;
     for (i, key) in keys.iter().enumerate() {
         preview.cursor(&mut audio.control, Some(key.clone()), now);
@@ -549,4 +567,61 @@ fn rests_during_a_held_decode_keep_one_request_waiting_and_the_last_decodes_next
         [preview_path(&keys[0]), preview_path(&keys[7])]
     );
     preview.close(&mut audio.control);
+}
+
+#[test]
+fn the_rest_counts_from_selection_s_first_presented_frame() {
+    use bms_model::TimeSource as _;
+    use game::AppRig as _;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root0");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("a.bms"),
+        "#TITLE a\n#BPM 120\n#PREVIEW hidden.wav\n#00138:01\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("hidden.wav"), sine_wav(LONG_FRAMES, 0.2)).unwrap();
+    let (mut sel, roots) = crate::selection::tests::over(dir.path(), vec![root]);
+    sel.screen.show_all();
+    assert!(sel.screen.select_path(&roots[0].join("a.bms")));
+    let screens = crate::render_side::tests::Installers::default();
+    screens.splash.store(true, Ordering::Release);
+    screens.launch.store(true, Ordering::Release);
+    let clock = input::QpcClock::start();
+    let render = screens.spawn_bare_on(clock);
+    render.set_launch_elapsed(Some(Duration::from_secs(5)));
+    let settings = game::Settings {
+        device: game::DeviceSettings::default(),
+        player: game::PlayerSettings::default(),
+    };
+    crate::tests::on_rig_hooked(settings, render, clock, |rig, _, _| {
+        rig.adjust = None;
+        rig.result_input = crate::result_input::ResultInput::new(Arc::clone(&sel.menu), None);
+        rig.selection = Some(sel);
+        rig.entered_selection();
+        assert!(rig.render.fence(PATIENCE));
+        screens.unpresented_selection.store(true, Ordering::Release);
+        rig.render
+            .set_launch_elapsed(Some(Duration::from_millis(5_300)));
+        let held_past = TimeUs(rig.clock.now().0 + PREVIEW_REST.0 + 200_000);
+        while rig.clock.now() < held_past {
+            assert!(rig.choose().is_none());
+            assert_eq!(rig.render.launch_ended(), None);
+            assert_eq!(rig.song_preview.asks(), 0, "asked under the launch screen");
+            thread::sleep(Duration::from_millis(1));
+        }
+        screens
+            .unpresented_selection
+            .store(false, Ordering::Release);
+        assert!(crate::render_side::tests::wait_until(|| {
+            rig.render.launch_ended().is_some()
+        }));
+        let probe = rig.audio.control.failure_probe();
+        wait("the preview after selection showed", || {
+            assert!(rig.choose().is_none());
+            probe.preview().is_some()
+        });
+        assert_eq!(rig.song_preview.asks(), 1);
+    });
 }

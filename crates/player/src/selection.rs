@@ -3500,6 +3500,7 @@ impl PlayerRig<'_> {
                 .screen
                 .selected()
                 .and_then(crate::song_preview::PreviewKey::of);
+            self.song_preview.shown(self.render.launch_ended());
             self.song_preview
                 .cursor(&mut self.audio.control, preview, now);
             self.song_preview.poll(&mut self.audio.control, now);
