@@ -1095,7 +1095,7 @@ fn bgm_looping(voices: &mut SystemVoices, rig: &mut Rig) {
 
 #[test]
 fn a_preview_fades_the_bgm_out_then_plays_once_and_the_bgm_returns() {
-    use audio::PreviewState::{Fading, Playing};
+    use audio::PreviewState::Fading;
     let fade = usize::try_from(u64::from(RATE) * audio::PREVIEW_FADE_US / 1_000_000).unwrap();
     let mut voices = SystemVoices::new(RATE);
     let mut rig = Rig::new();
@@ -1118,7 +1118,7 @@ fn a_preview_fades_the_bgm_out_then_plays_once_and_the_bgm_returns() {
     for w in (0..fade).collect::<Vec<_>>().windows(2) {
         assert!(left(&faded, w[1]) <= left(&faded, w[0]) + 1e-6, "{w:?}");
     }
-    assert_eq!(voices.preview_state(), Some(Playing(3)));
+    assert_eq!(voices.preview_state(), Some(Fading(3)));
     assert_eq!(voices.previews_played(), 0);
     let played = mix(&mut voices, 2_400 + 100, 1.0);
     assert_eq!(voices.previews_played(), 1);
@@ -1145,6 +1145,10 @@ fn a_stop_ends_a_preview_at_once_and_a_stale_start_never_plays() {
     voices.apply_previews(0, rx.slots(), &mut rx);
     let playing = mix(&mut voices, fade + 10, 1.0);
     assert!((left(&playing, fade + 5) - 0.25).abs() < 1e-4);
+    assert_eq!(
+        voices.preview_state(),
+        Some(audio::PreviewState::Playing(5))
+    );
     voices.apply_previews(6, rx.slots(), &mut rx);
     assert_eq!(voices.preview_state(), None);
     assert!((left(&mix(&mut voices, 4, 1.0), 0) - 0.5).abs() < 1e-4);

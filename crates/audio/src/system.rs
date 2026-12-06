@@ -154,7 +154,7 @@ impl Preview {
 
     fn state(&self) -> Option<PreviewState> {
         self.sound.as_ref()?;
-        Some(if self.faded < self.fade {
+        Some(if self.pos == 0 {
             PreviewState::Fading(self.seq)
         } else {
             PreviewState::Playing(self.seq)
