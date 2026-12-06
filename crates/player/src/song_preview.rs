@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,8 @@ struct Ask {
     id: u64,
     key: PreviewKey,
     cancel: Arc<AtomicBool>,
+    #[cfg(all(test, feature = "dev-tools"))]
+    _alive: Arc<()>,
 }
 
 struct Reply {
@@ -41,8 +43,62 @@ struct Reply {
     decoded: Result<Arc<Sound>, String>,
 }
 
+#[derive(Default)]
+struct Slot {
+    waiting: Option<Ask>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Mailbox {
+    slot: Mutex<Slot>,
+    put: Condvar,
+}
+
+impl Mailbox {
+    fn lock(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn put(&self, ask: Ask) -> bool {
+        let replaced = {
+            let mut slot = self.lock();
+            if slot.closed {
+                return false;
+            }
+            slot.waiting.replace(ask)
+        };
+        drop(replaced);
+        self.put.notify_one();
+        true
+    }
+
+    fn take(&self) -> Option<Ask> {
+        let mut slot = self.lock();
+        loop {
+            if let Some(ask) = slot.waiting.take() {
+                return Some(ask);
+            }
+            if slot.closed {
+                return None;
+            }
+            slot = self.put.wait(slot).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn close(&self) {
+        let dropped = {
+            let mut slot = self.lock();
+            slot.closed = true;
+            slot.waiting.take()
+        };
+        drop(dropped);
+        self.put.notify_all();
+    }
+}
+
 struct Worker {
-    asks: Option<Sender<Ask>>,
+    mailbox: Arc<Mailbox>,
     replies: Receiver<Reply>,
     handle: Option<JoinHandle<()>>,
 }
@@ -62,6 +118,8 @@ pub struct SongPreview {
     flight: Option<(u64, Arc<AtomicBool>)>,
     ready: Option<Arc<Sound>>,
     sent: bool,
+    #[cfg(all(test, feature = "dev-tools"))]
+    alive: Arc<()>,
 }
 
 fn decode(
@@ -85,12 +143,11 @@ fn decode(
     }
 }
 
-fn work(rate: u32, decoder: &Decoder, asks: &Receiver<Ask>, replies: &SyncSender<Reply>) {
-    while let Ok(mut newest) = asks.recv() {
-        while let Ok(newer) = asks.try_recv() {
-            newest = newer;
-        }
-        let Ask { id, key, cancel } = newest;
+fn work(rate: u32, decoder: &Decoder, mailbox: &Mailbox, replies: &SyncSender<Reply>) {
+    while let Some(Ask {
+        id, key, cancel, ..
+    }) = mailbox.take()
+    {
         if cancel.load(Ordering::Acquire) {
             continue;
         }
@@ -124,6 +181,8 @@ impl SongPreview {
             flight: None,
             ready: None,
             sent: false,
+            #[cfg(all(test, feature = "dev-tools"))]
+            alive: Arc::new(()),
         }
     }
 
@@ -186,7 +245,7 @@ impl SongPreview {
         let Some(mut worker) = self.worker.take() else {
             return;
         };
-        worker.asks = None;
+        worker.mailbox.close();
         let until = Instant::now() + STOP_WAIT;
         while worker.handle.as_ref().is_some_and(|h| !h.is_finished()) {
             while worker.replies.try_recv().is_ok() {}
@@ -206,6 +265,11 @@ impl SongPreview {
         self.asked
     }
 
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub fn requests_alive(&self) -> usize {
+        Arc::strong_count(&self.alive) - 1
+    }
+
     fn stop(&mut self, control: &mut AudioControl) {
         if std::mem::take(&mut self.sent) {
             control.preview_stop();
@@ -217,7 +281,7 @@ impl SongPreview {
     }
 
     fn ask(&mut self, key: PreviewKey) {
-        let Some(asks) = self.worker().and_then(|w| w.asks.clone()) else {
+        let Some(mailbox) = self.worker().map(|w| Arc::clone(&w.mailbox)) else {
             return;
         };
         self.asked += 1;
@@ -226,25 +290,28 @@ impl SongPreview {
             id: self.asked,
             key,
             cancel: Arc::clone(&cancel),
+            #[cfg(all(test, feature = "dev-tools"))]
+            _alive: Arc::clone(&self.alive),
         };
-        if asks.send(ask).is_ok() {
+        if mailbox.put(ask) {
             self.flight = Some((self.asked, cancel));
         }
     }
 
     fn worker(&mut self) -> Option<&Worker> {
         if self.worker.is_none() {
-            let (ask_tx, ask_rx) = mpsc::channel::<Ask>();
+            let mailbox = Arc::new(Mailbox::default());
             let (reply_tx, reply_rx) = mpsc::sync_channel::<Reply>(0);
             let rate = self.rate;
             let decoder = Arc::clone(&self.decoder);
+            let theirs = Arc::clone(&mailbox);
             let spawned = thread::Builder::new()
                 .name("song-preview".to_owned())
-                .spawn(move || work(rate, &decoder, &ask_rx, &reply_tx));
+                .spawn(move || work(rate, &decoder, &theirs, &reply_tx));
             match spawned {
                 Ok(handle) => {
                     self.worker = Some(Worker {
-                        asks: Some(ask_tx),
+                        mailbox,
                         replies: reply_rx,
                         handle: Some(handle),
                     });
@@ -271,8 +338,8 @@ impl SongPreview {
 
 impl Drop for SongPreview {
     fn drop(&mut self) {
-        if let Some(worker) = &mut self.worker {
-            worker.asks = None;
+        if let Some(worker) = &self.worker {
+            worker.mailbox.close();
             if let Some((_, cancel)) = &self.flight {
                 cancel.store(true, Ordering::Release);
             }

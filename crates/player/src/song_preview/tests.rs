@@ -484,3 +484,69 @@ fn a_fast_run_decodes_only_the_newest_chart() {
     assert_eq!(recording.started(), [preview_path(keys.last().unwrap())]);
     preview.close(&mut audio.control);
 }
+
+struct HeldFirst {
+    started: Mutex<Vec<PathBuf>>,
+    release: AtomicBool,
+}
+
+impl DecodeFile for HeldFirst {
+    fn decode(
+        &self,
+        path: &Path,
+        rate: u32,
+        budget: &PickBudget,
+        limits: &BankLimits,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Decoded, FileRefusal> {
+        let first = {
+            let mut started = self.started.lock().unwrap();
+            started.push(path.to_owned());
+            started.len() == 1
+        };
+        while first && !self.release.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        OneFile.decode(path, rate, budget, limits, cancel)
+    }
+}
+
+#[test]
+fn rests_during_a_held_decode_keep_one_request_waiting_and_the_last_decodes_next() {
+    let charts = Charts::new();
+    let wav = sine_wav(4_800, 0.2);
+    let keys: Vec<PreviewKey> = (0..8)
+        .map(|i| charts.chart(&format!("h{i}"), "p.wav", Some(&wav)))
+        .collect();
+    let mut audio = Audio::new();
+    let held = Arc::new(HeldFirst {
+        started: Mutex::new(Vec::new()),
+        release: AtomicBool::new(false),
+    });
+    let mut preview = SongPreview::with_decoder(RATE, Arc::clone(&held) as super::Decoder);
+    let mut now = T0;
+    for (i, key) in keys.iter().enumerate() {
+        preview.cursor(&mut audio.control, Some(key.clone()), now);
+        now = TimeUs(now.0 + PREVIEW_REST.0);
+        preview.poll(&mut audio.control, now);
+        if i == 0 {
+            wait("the first decode held", || {
+                !held.started.lock().unwrap().is_empty()
+            });
+        }
+        assert!(
+            preview.requests_alive() <= 2,
+            "{} requests after {} rests",
+            preview.requests_alive(),
+            i + 1
+        );
+    }
+    assert_eq!(preview.asks(), 8);
+    held.release.store(true, Ordering::Release);
+    settled(&mut audio, &mut preview, now);
+    assert_eq!(
+        held.started.lock().unwrap().clone(),
+        [preview_path(&keys[0]), preview_path(&keys[7])]
+    );
+    preview.close(&mut audio.control);
+}
