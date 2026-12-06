@@ -1268,6 +1268,36 @@ fn timers_and_panels_come_from_the_frame() {
     }
 }
 
+#[test]
+fn a_skin_draws_a_panel_only_with_an_element_on_its_timer() {
+    let on = |timer: u16| {
+        let mut e = element(Source::Image(4), [0, 0, 10, 10]);
+        e.timer = TimerRef::Builtin(timer);
+        e
+    };
+    let drawn = |elements| {
+        let skin = load(elements, WidgetDefs::default(), SelectionDefs::default()).unwrap();
+        [0, 1, 2, 3].map(|p| skin.draws_panel(p))
+    };
+    let mut option_only = element(Source::Image(5), [0, 0, 10, 10]);
+    option_only.visible = Some(boolean("on(panel1)"));
+    assert_eq!(
+        drawn(vec![on(selection_timer::CHANGE), option_only]),
+        [false; 4]
+    );
+    assert_eq!(
+        drawn(vec![on(selection_timer::PANEL3)]),
+        [false, false, true, false]
+    );
+    assert_eq!(
+        drawn(vec![
+            on(selection_timer::PANEL1),
+            on(selection_timer::PANEL2)
+        ]),
+        [true, true, false, false]
+    );
+}
+
 /// The requests hold one line per text element and one per row slot.
 #[test]
 fn requests_hold_the_texts_and_one_line_per_row() {

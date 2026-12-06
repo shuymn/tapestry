@@ -339,25 +339,38 @@ impl SelectionKey {
 
 /// The strip's sprites over a selection skin, in layout pixels: a dark
 /// band under each line shown (the search line, the notice and the
-/// list-cut line) and the composition's underline; none without a line.
-/// At most
+/// list-cut line), one under the `panel` lines that end the `lines`, and
+/// the composition's underline; none without a line. At most
 /// [`render::STRIP_SPRITES`]; allocates nothing.
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 fn strip_sprites(
     lines: usize,
+    panel: usize,
     underline: Option<[f32; 4]>,
     out: &mut [Sprite; render::STRIP_SPRITES],
 ) -> usize {
-    let band = |i: usize| Sprite {
-        rect: [0.0, line_top(i) - 3.0, 1_920.0, LINE_STEP],
+    let band = |i: usize, height: usize| Sprite {
+        rect: [
+            0.0,
+            line_top(i) - 3.0,
+            1_920.0,
+            line_top(i + height) - line_top(i),
+        ],
         uv: solid_uv(),
         color: [0.0, 0.0, 0.0, 0.75],
         ..Sprite::default()
     };
+    let native = lines.saturating_sub(panel);
     let mut n = 0;
-    let bands = lines.min(render::STRIP_SPRITES - 1);
+    let bands = native.min(render::STRIP_SPRITES - 2);
     for (i, slot) in out.iter_mut().take(bands).enumerate() {
-        *slot = band(i);
+        *slot = band(i, 1);
+        n += 1;
+    }
+    if panel > 0
+        && let Some(slot) = out.get_mut(n)
+    {
+        *slot = band(native, panel);
         n += 1;
     }
     if let (Some(rect), Some(slot)) = (underline, out.get_mut(n)) {
@@ -445,6 +458,8 @@ pub struct MenuScreen {
     strip: Option<MenuText>,
     /// The strip's lines prepared.
     strip_lines: usize,
+    /// The open panel's lines that end them.
+    strip_panel: usize,
     /// The strip's lines last prepared, and whether the last selection
     /// frame drew the strip (tests).
     #[cfg(all(test, feature = "dev-tools"))]
@@ -850,6 +865,7 @@ impl MenuScreen {
             },
             strip: None,
             strip_lines: 0,
+            strip_panel: 0,
             #[cfg(all(test, feature = "dev-tools"))]
             strip_shown: (Vec::new(), false),
             #[cfg(all(test, feature = "dev-tools"))]
@@ -1093,15 +1109,16 @@ impl MenuScreen {
             .adopted
             .take()
             .is_some_and(|(k, id)| k == key.entry() && u.prefetched == Some(id));
+        let overlay = u.strip.panel_overlay(logic.bundle.skin());
         if adopted && !self.stale {
-            self.prepare_strip(&u.strip, notice)?;
+            self.prepare_strip(&u.strip, notice, overlay)?;
             self.page_owed = true;
             self.selection_key = Some(key);
             return Ok(Ok(()));
         }
         self.page_owed = false;
         self.page_caret = self.prepare_page(&u.page, LEFT, TOP)?;
-        self.prepare_strip(&u.strip, notice)?;
+        self.prepare_strip(&u.strip, notice, overlay)?;
         let skin = Arc::clone(logic.bundle.skin());
         #[cfg(all(test, feature = "dev-tools"))]
         {
@@ -1143,7 +1160,12 @@ impl MenuScreen {
         #[cfg(all(test, feature = "dev-tools"))]
         self.probe_alloc();
         let mut sprites = [Sprite::default(); render::STRIP_SPRITES];
-        let n = strip_sprites(self.strip_lines, self.strip_underline, &mut sprites);
+        let n = strip_sprites(
+            self.strip_lines,
+            self.strip_panel,
+            self.strip_underline,
+            &mut sprites,
+        );
         #[cfg(all(test, feature = "dev-tools"))]
         {
             self.strip_staged = n;
@@ -1412,17 +1434,20 @@ impl MenuScreen {
     ) -> Result<(), RenderError> {
         crate::render_report::report(format_args!("render: selection skin: {}", stop.notice()));
         logic.script_stop = Some(stop);
-        self.prepare_strip(&u.strip, Some(stop.notice()))
+        let overlay = u.strip.panel_overlay(logic.bundle.skin());
+        self.prepare_strip(&u.strip, Some(stop.notice()), overlay)
     }
 
     /// Lays out the strip `strip` over a selection skin: its search line,
-    /// notice and list-cut line from the top; the caret's area goes to the
-    /// window. `script`, the runtime's stop notice, is the notice line
-    /// while `strip` has none, above the list-cut line.
+    /// notice and list-cut line from the top, then the `panel` lines; the
+    /// caret's area goes to the window. `script`, the runtime's stop
+    /// notice, is the notice line while `strip` has none, above the
+    /// list-cut line.
     fn prepare_strip(
         &mut self,
         strip: &StripText,
         script: Option<&str>,
+        panel: Option<&[String]>,
     ) -> Result<(), RenderError> {
         let fonts = match &mut self.fonts {
             Some(fonts) => fonts,
@@ -1444,6 +1469,11 @@ impl MenuScreen {
                 },
             );
         }
+        let panel = panel.unwrap_or_default();
+        page.lines.extend(panel.iter().map(|text| MenuLine {
+            text: text.clone(),
+            style: LineStyle::Chart,
+        }));
         #[cfg(all(test, feature = "dev-tools"))]
         {
             self.strip_shown.0 = page.lines.iter().map(|l| l.text.clone()).collect();
@@ -1463,6 +1493,7 @@ impl MenuScreen {
             text.prepare(&self.renderer, fonts, &refs)?;
         }
         self.strip_lines = page.lines.len();
+        self.strip_panel = panel.len();
         self.strip_underline = underline(&page, area);
         self.send(area);
         Ok(())

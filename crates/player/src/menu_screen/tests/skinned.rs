@@ -139,6 +139,99 @@ fn the_strip_shows_the_search_and_its_composition_over_the_skin() {
     assert_eq!(sent.0.lock().unwrap().last(), Some(&None));
 }
 
+fn panel_view() -> crate::select::PanelView {
+    crate::select::PanelView {
+        values: game::PanelValues {
+            options: game::PlayOptions::default(),
+            lane_option: game::LaneOptionSetting::Off,
+            gauge: 0,
+            gauges: 2,
+            target: game::ScoreTarget::Max,
+            on_failure: game::FailureAction::Close,
+            bga: game::BgaSettings::default(),
+            cover: game::CoverKind::Sudden,
+        },
+        gauge: Some("normal".to_owned()),
+        order: crate::ui_text::Label::SortArtist,
+    }
+}
+
+fn with_panel_open(
+    feed: &mut SkinFeed,
+    view: &crate::select::PanelView,
+    panel: usize,
+) -> SelectionUpdate {
+    let mut u = update(feed, &SelectScreen::new(Vec::new()), 0);
+    u.events.panels[panel] = Some(TimeUs(0));
+    u.strip.panel = Some((panel, crate::select::panel_lines(panel, view)));
+    u
+}
+
+#[test]
+fn a_skin_drawing_no_panel_shows_the_open_panels_items_over_it() {
+    let (_dir, mut screen, mut logic, _) = skinned();
+    let mut feed = SkinFeed::default();
+    feed.enter(TimeUs(0));
+    let mut view = panel_view();
+    let before = crate::select::panel_lines(0, &view);
+    drawn(
+        &mut screen,
+        &mut logic,
+        &with_panel_open(&mut feed, &view, 0),
+        true,
+        0,
+    );
+    assert_eq!(screen.selection_strip(), (before.clone(), true));
+    assert_eq!(screen.selection_strip_staged(), 1, "one band under them");
+    let edit = game::panel_edit(0, game::PanelControl::Key(5)).unwrap();
+    assert!(view.values.apply(edit));
+    let after = crate::select::panel_lines(0, &view);
+    assert!(
+        after.iter().any(|l| l.ends_with("[hispeed] mode: classic")),
+        "{after:?}"
+    );
+    assert_ne!(after, before);
+    drawn(
+        &mut screen,
+        &mut logic,
+        &with_panel_open(&mut feed, &view, 0),
+        true,
+        0,
+    );
+    assert_eq!(screen.selection_strip(), (after, true));
+    drawn(
+        &mut screen,
+        &mut logic,
+        &with_panel_open(&mut feed, &view, 1),
+        true,
+        0,
+    );
+    assert_eq!(
+        screen.selection_strip(),
+        (crate::select::panel_lines(1, &view), true)
+    );
+}
+
+#[test]
+fn a_skin_drawing_the_open_panel_shows_no_overlay() {
+    let (_dir, mut screen, mut logic, _) =
+        skinned_with(warp(), crate::selection_skin::panels_fixture(), "s.json");
+    let mut feed = SkinFeed::default();
+    feed.enter(TimeUs(0));
+    let view = panel_view();
+    for panel in 0..3 {
+        drawn(
+            &mut screen,
+            &mut logic,
+            &with_panel_open(&mut feed, &view, panel),
+            true,
+            0,
+        );
+        assert_eq!(screen.selection_strip(), (Vec::new(), false), "{panel}");
+        assert_eq!(screen.selection_strip_staged(), 0, "{panel}");
+    }
+}
+
 /// A refused frame with the search box focused draws the page prepared
 /// with the update, and sends the caret's area on the page's search line,
 /// not the strip's.
@@ -321,7 +414,8 @@ fn the_memory_witness_counts_the_selection_lines_and_state() {
 }
 
 /// A selection frame's app work (the readouts and timers, the skin's
-/// build and the strip's sprites, all four shown) allocates nothing,
+/// build and the strip's sprites, all five shown, the open panel's
+/// overlay among them) allocates nothing,
 /// the readouts moving every frame: the first build after the update's
 /// preparation, each later one, the first after a resize prepared
 /// outside the count, and refused, with the fallback page's own build;
@@ -377,6 +471,9 @@ fn selection_frame_alloc() {
         }
         .text(),
     );
+    u.events.panels[0] = Some(TimeUs(0));
+    let panel = crate::select::panel_lines(0, &panel_view());
+    u.strip.panel = Some((0, panel.clone()));
     let counted = |f: &mut dyn FnMut()| {
         let before = crate::alloc_count::this_thread();
         f();
@@ -408,11 +505,9 @@ fn selection_frame_alloc() {
     };
     prepare(&mut screen, &mut logic, true);
     assert_eq!(build(&mut screen, &mut logic, 0), 0, "first");
-    // The search line, the notice, the list-cut line and the underline:
-    // every strip sprite.
-    assert_eq!(screen.selection_strip().0.len(), 3);
-    assert_eq!(screen.selection_strip_staged(), 4);
-    const { assert!(render::STRIP_SPRITES == 4) };
+    assert_eq!(screen.selection_strip().0.len(), 3 + panel.len());
+    assert_eq!(screen.selection_strip_staged(), 5);
+    const { assert!(render::STRIP_SPRITES == 5) };
     for k in 1..100 {
         assert_eq!(build(&mut screen, &mut logic, k), 0, "{k}");
         let q = screen.renderer.selection_quads().unwrap();
@@ -614,7 +709,7 @@ fn a_short_list_fills_every_slot_around_the_cursor() {
         cut: Some(cut.clone()),
         ..Default::default()
     };
-    screen.prepare_strip(&strip, Some("stopped")).unwrap();
+    screen.prepare_strip(&strip, Some("stopped"), None).unwrap();
     assert_eq!(screen.selection_strip().0, ["stopped".to_owned(), cut]);
 }
 
@@ -693,7 +788,7 @@ fn measure_on(adapter: render::AdapterChoice) {
         // The fallback page and the strip, laid out with glyphon.
         let begun = Instant::now();
         screen.prepare_page(&u.page, 60.0, 30.0).unwrap();
-        screen.prepare_strip(&u.strip, None).unwrap();
+        screen.prepare_strip(&u.strip, None, None).unwrap();
         times.push(begun.elapsed());
         // The skin's lines: the rows not cached rasterized and uploaded.
         let skin = std::sync::Arc::clone(logic.bundle.skin());

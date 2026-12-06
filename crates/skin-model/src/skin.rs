@@ -707,6 +707,7 @@ pub struct Skin {
     /// Its chart layer was given up because the atlas could not hold it
     /// ([`without_chart_layer`](Skin::without_chart_layer)).
     chart_layer_dropped: bool,
+    panels_drawn: [bool; 3],
 }
 
 /// `rect` (reference pixels) placed by `affine` and then on `canvas`'s
@@ -2774,7 +2775,7 @@ impl Skin {
             *n += 1;
             *n - 1
         };
-        let elements = def
+        let elements: Box<[Element]> = def
             .elements
             .into_iter()
             .zip(slots)
@@ -2903,6 +2904,12 @@ impl Skin {
             })
             .collect();
         let whens_need = def.whens.iter().map(|w| Need::of(Some(w))).collect();
+        let panels_drawn = std::array::from_fn(|p| {
+            kind == ScreenKind::Selection
+                && elements
+                    .iter()
+                    .any(|e| e.slot == usize::from(selection_timer::PANEL1) + p)
+        });
         Ok(Self {
             elements,
             whens: def.whens.into_boxed_slice(),
@@ -2944,6 +2951,7 @@ impl Skin {
             outputs: 0,
             id: NEXT_SKIN.fetch_add(1, Ordering::Relaxed),
             chart_layer_dropped: false,
+            panels_drawn,
         })
     }
 
@@ -3884,6 +3892,11 @@ impl Skin {
     #[must_use]
     pub fn kind(&self) -> ScreenKind {
         self.kind
+    }
+
+    #[must_use]
+    pub fn draws_panel(&self, panel: usize) -> bool {
+        self.panels_drawn.get(panel).copied().unwrap_or(false)
     }
 
     /// The song list's slots: the rows a selection view places around
