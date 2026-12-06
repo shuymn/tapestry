@@ -4108,6 +4108,9 @@ impl PlayerRig<'_> {
         let reuse = self.audio.control.seek_source().bank().reusable(chart);
         let shared = reuse.files();
         let covered = reuse.covers(chart);
+        if !covered {
+            self.controls.enter_pad(input::PadMeaning::Leave);
+        }
         let bank = if !covered && self.selection.is_some() {
             match self.redraw_detour(loaded, reuse)? {
                 Ok(bank) => bank,
