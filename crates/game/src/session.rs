@@ -1534,21 +1534,12 @@ impl Loaded {
         Ok(())
     }
 
-    /// Whether a retry's draw resolved the chart's branches again since
-    /// the last call: the bank must then cover the draw's sounds
-    /// ([`Rig::redrawn`]).
     pub const fn take_redrawn(&mut self) -> bool {
         let r = self.redrawn;
         self.redrawn = false;
         r
     }
 
-    /// The schedule the engine plays for the coming attempt: autoplay's
-    /// generated one, or [`audio_schedule`](Self::audio_schedule).
-    ///
-    /// # Errors
-    ///
-    /// What autoplay refuses of the chart.
     pub fn engine_schedule(&self) -> Result<Vec<ScheduledSound>, AutoplayError> {
         match self.config.autoplay {
             Some(_) => self.autoplay().map(|made| made.schedule),

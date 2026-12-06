@@ -2321,19 +2321,10 @@ fn a_refused_specialization_fails_the_direct_path() {
     assert!(!appdata.join("tapestry").join("records").exists());
 }
 
-/// [`CHART`]'s lanes 1 and the scratch with a `#RANDOM` choosing lane 3's
-/// notes: value 1 sounds `click.wav`, value 2 `other.wav`. Seeds 2 and 3
-/// draw 1 and 2.
 const RANDOM_CHART: &str = "#PLAYER 1\n#TITLE random\n#BPM 120\n#WAV01 click.wav\n#WAV02 other.wav\n\
                             #00111:01010101\n#00116:01000000\n#RANDOM 2\n#IF 1\n#00113:00010001\n\
                             #ENDIF\n#IF 2\n#00113:00020002\n#ENDIF\n#ENDRANDOM\n";
 
-/// `tapestry play` of a `#RANDOM` chart retried once with the seeds 2 and
-/// 3 (`--dev-seed`): the retry's draw needs `other.wav`, which the first
-/// play's bank did not decode, so its bank is built in Arrange with that
-/// file alone decoded, and no loading presentation shows (design.md
-/// "Seeds per Attempt"). Both records carry their own seed and draw and
-/// verify on their own.
 #[test]
 fn a_direct_play_builds_an_uncovered_retry_s_bank_in_arrange() {
     let fx = fixture_of(RANDOM_CHART);

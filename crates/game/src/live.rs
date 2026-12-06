@@ -260,18 +260,6 @@ pub trait Rig {
         let _ = loaded;
         Ok(())
     }
-    /// A retry's draw resolved the chart's branches again (design.md
-    /// "Seeds per Attempt"): the engine plays the draw's bank and
-    /// schedule before the attempt's preparation, the bank assembled from
-    /// the sounds already decoded when they cover the draw, else built
-    /// with what is missing decoded. [`Preparation::Cancelled`] leaves the
-    /// chart, and a refusal refuses the attempt. Ready by default, for
-    /// rigs whose engine has no chart bank.
-    ///
-    /// # Errors
-    ///
-    /// What ends the run: a job of the bank's build that could not start
-    /// or panicked, or a thread's failure.
     fn redrawn(&mut self, loaded: &Loaded) -> Result<Preparation, LiveError<Self::ScreenError>> {
         let _ = loaded;
         Ok(Preparation::Ready)

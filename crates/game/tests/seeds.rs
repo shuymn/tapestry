@@ -248,7 +248,6 @@ fn practice_rounds_keep_their_seed() {
     assert_eq!(counts.taken.load(Ordering::Relaxed), 0);
 }
 
-/// The `#RANDOM` results `text` resolves to with `seed`.
 fn drawn(text: &str, seed: u64) -> Vec<u32> {
     bms_parser::load_bms(
         text.as_bytes(),
@@ -264,16 +263,12 @@ fn drawn(text: &str, seed: u64) -> Vec<u32> {
     .random_results
 }
 
-/// The first seed from `from` on whose draw of `text` is `results`.
 fn seed_drawing(text: &str, results: &[u32], from: u64) -> u64 {
     (from..from + 1_000)
         .find(|&seed| drawn(text, seed) == results)
         .unwrap()
 }
 
-/// A retry of a `#RANDOM` chart resolves its branches again with the
-/// retry's seed from the file bytes kept at the load: the file is neither
-/// read nor checked again, so its new contents do not reach the retry.
 #[test]
 fn a_random_chart_draws_its_branches_anew_on_a_retry() {
     let (_dir, root) = temp_root();
@@ -428,14 +423,11 @@ fn a_fixed_branch_chart_draws_anew_on_each_retry() {
     assert_eq!(counts.ingests.load(Ordering::Relaxed), 1);
 }
 
-/// Two sounds, `a.wav` under every draw and `b.wav` only under the
-/// `#RANDOM` value 2, each with a note of its own on a key of its own.
 const SOUNDED: &str = "#PLAYER 1\n#TITLE sounded\n#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n\
                        #00113:01000000\n\
                        #RANDOM 2\n#IF 1\n#00111:00000100\n#ENDIF\n\
                        #IF 2\n#00112:00000002\n#ENDIF\n";
 
-/// A 16-bit mono WAV at 48 kHz of `frames` frames of `value`.
 fn wav(frames: usize, value: i16) -> Vec<u8> {
     let data = u32::try_from(frames * 2).unwrap();
     let mut b = Vec::new();
@@ -494,9 +486,6 @@ fn sounded(root: &DataRoot, first: u32, then: u32) -> (PathBuf, u64, u64, Sessio
     (path, choice, again, s)
 }
 
-/// `report`'s record verified on its own through `replay::verify`: loaded
-/// with its seed, it is `played`, on which its input evaluates as played
-/// with every note PERFECT.
 fn verified(report: &PlayReport, path: &Path, played: &Chart) -> replay::PlayRecord {
     let saved = &report.saved.as_ref().unwrap().as_ref().unwrap().path;
     let record = replay::decode(&fs::read(saved).unwrap(), &DecodeLimits::STANDARD).unwrap();
@@ -520,10 +509,6 @@ fn bank_of(s: &Session<Out>) -> Arc<audio::SoundBank> {
     Arc::clone(s.audio().engine().seek_source().bank())
 }
 
-/// The retry of a `#RANDOM` chart plays the branches its seed draws and
-/// records that seed, and its record verifies on its own. Its bank is
-/// assembled from the sounds the first play decoded, which cover its draw:
-/// shared, and no file decoded again.
 #[test]
 fn a_covered_retry_draws_anew_and_shares_the_decoded_sounds() {
     let (_dir, root) = temp_root();
@@ -557,9 +542,6 @@ fn a_covered_retry_draws_anew_and_shares_the_decoded_sounds() {
     assert_eq!(a(&bank, &chart), a(&first, &at_load));
 }
 
-/// A retry whose draw references a sound the first play's bank did not
-/// decode has its bank built before the attempt: the sound it lacks is
-/// decoded, the one it holds shared, and the retry plays its draw.
 #[test]
 fn an_uncovered_retry_decodes_what_is_missing_and_plays() {
     let (_dir, root) = temp_root();

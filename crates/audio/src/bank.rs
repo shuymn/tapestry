@@ -470,8 +470,6 @@ impl Sound {
     }
 }
 
-/// A sound file's binding as the bank read it (design.md "Load Pipeline",
-/// Freshness): an equal stamp counts as unchanged content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStamp {
     pub len: u64,
@@ -506,8 +504,6 @@ struct BankFile {
     kept: Kept,
 }
 
-/// The files of an earlier bank a draw takes again ([`SoundBank::reusable`]),
-/// or none ([`Reuse::fresh`]).
 #[derive(Clone, Debug)]
 pub struct Reuse {
     rate: u32,
@@ -598,8 +594,6 @@ impl SoundBank {
         }
     }
 
-    /// The files `chart` references that are bound as this bank read them,
-    /// each opened and stamped again, nothing read.
     #[must_use]
     pub fn reusable(&self, chart: &Chart) -> Reuse {
         let mut files = HashMap::new();
@@ -1570,13 +1564,6 @@ pub fn load_bank_width(
     load_bank_reusing(chart, limits, &reuse, progress, cancel, width)
 }
 
-/// [`load_bank_width`] at `reuse`'s rate and speed, sharing the sounds of
-/// the files `reuse` holds, which count against the bank cap first; only
-/// the other files are read, and `progress` counts those.
-///
-/// # Errors
-///
-/// As [`load_bank_width`].
 pub fn load_bank_reusing(
     chart: &Chart,
     limits: &BankLimits,

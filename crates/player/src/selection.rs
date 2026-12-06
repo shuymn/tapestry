@@ -254,8 +254,6 @@ impl audio::Width for PermitWidth<'_, '_> {
     }
 }
 
-/// A sound file's binding as a bank reads it: its size, modification time
-/// and file identity (design.md "Load Pipeline", Freshness).
 pub(crate) fn stamp_sound(file: &std::fs::File) -> Option<audio::FileStamp> {
     audio::FileStamp::of(file).map(|stamp| audio::FileStamp {
         identity: crate::chart_images::file_identity(file).map(|id| id.0),
@@ -4092,11 +4090,6 @@ impl PlayerRig<'_> {
         sel.loading = Some(page);
     }
 
-    /// Arrange's bank for a retry's new draw (design.md "Seeds per
-    /// Attempt"): assembled from the engine's sounds when they cover it;
-    /// otherwise built with what is missing decoded, through a loading
-    /// state on the selection path and in Arrange for `tapestry play`.
-    /// Either way the previous bank's other sounds go before the decode.
     pub(crate) fn redraw_bank(
         &mut self,
         loaded: &Loaded,
@@ -4149,10 +4142,6 @@ impl PlayerRig<'_> {
         Ok(game::Preparation::Ready)
     }
 
-    /// The loading detour of a retry whose draw the bank does not cover:
-    /// a loading state of its own shows the sounds' progress while the
-    /// release barrier lets the previous bank go and the files not kept
-    /// are decoded. The bank, or how the attempt ends.
     fn redraw_detour(
         &mut self,
         loaded: &Loaded,

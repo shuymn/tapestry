@@ -6300,13 +6300,10 @@ fn render_app_zero_with_video_bga() {
     );
 }
 
-/// A `#RANDOM` chart whose value 1 sounds `key.wav` alone and whose value 2
-/// sounds `other.wav` too. A scenario's seeds 1, 2 and 3 draw 2, 1 and 2.
 const RANDOM_SOUNDS: &str = "#PLAYER 1\n#TITLE random\n#BPM 120\n#WAV01 key.wav\n#WAV02 other.wav\n\
                              #00138:01\n#00111:01010101\n#RANDOM 2\n#IF 1\n#00113:00010001\n#ENDIF\n\
                              #IF 2\n#00113:00020002\n#ENDIF\n#ENDRANDOM\n";
 
-/// The `#RANDOM` results `text` draws with `seed`.
 fn random_results(text: &str, seed: u64) -> Vec<u32> {
     bms_parser::load_bms(
         text.as_bytes(),
@@ -6322,13 +6319,6 @@ fn random_results(text: &str, seed: u64) -> Vec<u32> {
     .random_results
 }
 
-/// Each retry of a `#RANDOM` chart from its result draws its branches with
-/// a seed of its own (design.md "Seeds per Attempt"): the first retry's
-/// draw needs only a sound the bank decoded, so its bank shares it and
-/// decodes nothing; the second's needs one the first retry's bank does not
-/// hold, so it takes the loading detour, decodes that file alone and plays.
-/// Every record carries its attempt's seed and draw and verifies on its
-/// own through `replay::verify`.
 #[test]
 fn a_random_chart_s_retries_draw_anew_sharing_or_loading_their_sounds() {
     let fx = Fixture::new();

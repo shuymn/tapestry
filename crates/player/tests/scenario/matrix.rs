@@ -1372,13 +1372,6 @@ fn matrix_closing_takes_no_adjustment() {
     assert!(toml.contains("sudden = 300"), "{toml}");
 }
 
-/// M-RETRY-RANDOM: the controller's retries of a `#RANDOM` chart draw its
-/// branches anew (design.md "Controller Play Loop", "Seeds per Attempt"):
-/// quit by START and SELECT held into Closing, START alone retries; that
-/// retry played to its end, its result's key 5 retries again. The three
-/// attempts record the seeds 1, 2 and 3 and the draws 2, 1 and 2: the
-/// first retry's bank shares the sounds decoded, the second loads the one
-/// it lacks.
 #[test]
 fn matrix_retry_redraws_a_random_chart() {
     let fx = Fixture::new();
