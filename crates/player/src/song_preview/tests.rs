@@ -1,0 +1,368 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use audio::{
+    AudioEngine, BankLimits, Decoded, FileRefusal, PickBudget, PreviewState, RecordingOutput,
+    SimConfig, SimDevice, Sound, SoundBank,
+};
+use bms_model::TimeUs;
+use game::sound_sets::{DecodeFile, OneFile};
+use game::{AudioWorker, OutputProbe, audio_control};
+
+use super::{PreviewKey, SongPreview};
+
+const RATE: u32 = 48_000;
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn wait(what: &str, mut cond: impl FnMut() -> bool) {
+    let until = Instant::now() + PATIENCE;
+    while !cond() {
+        assert!(Instant::now() < until, "waited too long for {what}");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn sine_wav(frames: usize, amplitude: f64) -> Vec<u8> {
+    let data = u32::try_from(frames * 2).unwrap();
+    let mut b = Vec::with_capacity(44 + frames * 2);
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16_u32.to_le_bytes());
+    b.extend_from_slice(&[1, 0, 1, 0]);
+    b.extend_from_slice(&RATE.to_le_bytes());
+    b.extend_from_slice(&(RATE * 2).to_le_bytes());
+    b.extend_from_slice(&[2, 0, 16, 0]);
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data.to_le_bytes());
+    for i in 0..frames {
+        let t = i as f64 / f64::from(RATE);
+        let s = amplitude * (std::f64::consts::TAU * 1_000.0 * t).sin();
+        b.extend_from_slice(&((s * 32_767.0).round() as i16).to_le_bytes());
+    }
+    b
+}
+
+struct Charts {
+    dir: tempfile::TempDir,
+}
+
+impl Charts {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn chart(&self, folder: &str, preview: &str, sound: Option<&[u8]>) -> PreviewKey {
+        let dir = self.dir.path().join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let chart = dir.join("x.bms");
+        std::fs::write(&chart, format!("#PREVIEW {preview}\n#BPM 120\n#00111:01\n")).unwrap();
+        if let Some(bytes) = sound {
+            std::fs::write(dir.join(preview), bytes).unwrap();
+        }
+        PreviewKey {
+            chart,
+            name: preview.to_owned(),
+        }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.path().join(rel)
+    }
+}
+
+struct Audio {
+    control: game::AudioControl,
+    probe: OutputProbe,
+    shared: Arc<Stepped>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+struct Stepped {
+    worker: Mutex<(AudioWorker, RecordingOutput<SimDevice>)>,
+    stop: AtomicBool,
+    steps: AtomicU64,
+}
+
+impl Audio {
+    fn new() -> Self {
+        let bank = Arc::new(SoundBank::from_sounds(RATE, Vec::new()));
+        let engine = AudioEngine::new(bank, &[], RATE, 480, 64, 64).unwrap();
+        let (control, worker) = audio_control(engine);
+        let out = RecordingOutput::new(SimDevice::new(SimConfig::steady(RATE, 480, TimeUs(0))), 0);
+        let shared = Arc::new(Stepped {
+            worker: Mutex::new((worker, out)),
+            stop: AtomicBool::new(false),
+            steps: AtomicU64::new(0),
+        });
+        let theirs = Arc::clone(&shared);
+        let thread = thread::spawn(move || {
+            while !theirs.stop.load(Ordering::Acquire) {
+                {
+                    let mut w = theirs.worker.lock().unwrap();
+                    let (worker, out) = &mut *w;
+                    worker.step(out).unwrap();
+                }
+                theirs.steps.fetch_add(1, Ordering::AcqRel);
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Self {
+            probe: control.failure_probe(),
+            control,
+            shared,
+            thread: Some(thread),
+        }
+    }
+
+    fn steps(&self, n: u64) {
+        let from = self.shared.steps.load(Ordering::Acquire);
+        wait("the audio worker's steps", || {
+            self.shared.steps.load(Ordering::Acquire) >= from + n
+        });
+    }
+
+    fn preview_sound(&self) -> Option<Arc<Sound>> {
+        let w = self.shared.worker.lock().unwrap();
+        w.0.engine().system().preview_sound().cloned()
+    }
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn playing(audio: &mut Audio, preview: &mut SongPreview) {
+    wait("the preview playing", || {
+        preview.poll(&mut audio.control);
+        matches!(audio.probe.preview(), Some(PreviewState::Playing(_)))
+    });
+}
+
+fn silent(audio: &mut Audio, preview: &mut SongPreview) {
+    wait("the preview stopped", || {
+        preview.poll(&mut audio.control);
+        audio.probe.preview().is_none()
+    });
+}
+
+fn level_db(sound: &Sound) -> f64 {
+    let channels = if sound.is_stereo() { 2 } else { 1 };
+    let frames = usize::try_from(sound.frames()).unwrap();
+    let span = frames / 4..frames * 3 / 4;
+    let n = span.len() as f64;
+    let energy: f64 = span
+        .map(|i| (f64::from(sound.samples()[i * channels]) / 32_768.0).powi(2))
+        .sum::<f64>();
+    20.0 * ((energy / n).sqrt() * std::f64::consts::SQRT_2).log10()
+}
+
+#[test]
+fn a_resting_cursor_plays_its_preview_normalized_toward_the_target() {
+    let charts = Charts::new();
+    let source_db = -18.0;
+    let key = charts.chart(
+        "a",
+        "p.wav",
+        Some(&sine_wav(48_000, 10_f64.powf(source_db / 20.0))),
+    );
+    let mut audio = Audio::new();
+    let mut preview = SongPreview::new(RATE);
+    preview.cursor(&mut audio.control, Some(key));
+    wait("the preview handed over", || {
+        preview.poll(&mut audio.control);
+        audio.probe.preview().is_some()
+    });
+    playing(&mut audio, &mut preview);
+    assert_eq!(audio.probe.previews_played(), 1);
+    let sound = audio.preview_sound().expect("the preview sounds");
+    let level = level_db(&sound);
+    assert!(
+        (level - audio::TARGET_LUFS).abs() < 0.5,
+        "{level:.2} dB against {} LUFS, from {source_db} dB",
+        audio::TARGET_LUFS
+    );
+    preview.close(&mut audio.control);
+}
+
+#[test]
+fn a_cursor_move_leaving_and_closing_each_stop_it() {
+    let charts = Charts::new();
+    let wav = sine_wav(10 * 48_000, 0.2);
+    let a = charts.chart("a", "p.wav", Some(&wav));
+    let b = charts.chart("b", "q.wav", Some(&wav));
+    let mut audio = Audio::new();
+    let mut preview = SongPreview::new(RATE);
+
+    preview.cursor(&mut audio.control, Some(a.clone()));
+    playing(&mut audio, &mut preview);
+    preview.cursor(&mut audio.control, None);
+    silent(&mut audio, &mut preview);
+
+    preview.cursor(&mut audio.control, Some(a.clone()));
+    playing(&mut audio, &mut preview);
+    let first = audio.probe.preview();
+    preview.cursor(&mut audio.control, Some(b));
+    wait("the next chart's preview", || {
+        preview.poll(&mut audio.control);
+        matches!(audio.probe.preview(), Some(PreviewState::Playing(_)))
+            && audio.probe.preview() != first
+    });
+
+    preview.leave(&mut audio.control);
+    silent(&mut audio, &mut preview);
+
+    preview.cursor(&mut audio.control, Some(a));
+    playing(&mut audio, &mut preview);
+    preview.close(&mut audio.control);
+    wait("the preview stopped at close", || {
+        audio.probe.preview().is_none()
+    });
+    audio.steps(5);
+    assert!(!audio.control.previews_unreleased());
+}
+
+struct Gated {
+    started: AtomicBool,
+    release: AtomicBool,
+    saw_cancel: AtomicBool,
+    returned: AtomicBool,
+    ignore_cancel: bool,
+}
+
+impl Gated {
+    fn new(ignore_cancel: bool) -> Arc<Self> {
+        Arc::new(Self {
+            started: AtomicBool::new(false),
+            release: AtomicBool::new(false),
+            saw_cancel: AtomicBool::new(false),
+            returned: AtomicBool::new(false),
+            ignore_cancel,
+        })
+    }
+}
+
+impl DecodeFile for Gated {
+    fn decode(
+        &self,
+        path: &Path,
+        rate: u32,
+        budget: &PickBudget,
+        limits: &BankLimits,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Decoded, FileRefusal> {
+        self.started.store(true, Ordering::Release);
+        let decoded = loop {
+            if cancel() {
+                self.saw_cancel.store(true, Ordering::Release);
+                if !self.ignore_cancel {
+                    break Err(FileRefusal::Cancelled);
+                }
+            }
+            if self.release.load(Ordering::Acquire) {
+                break OneFile.decode(path, rate, budget, limits, &|| false);
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        self.returned.store(true, Ordering::Release);
+        decoded
+    }
+}
+
+fn nothing_plays(audio: &mut Audio, preview: &mut SongPreview) {
+    wait("the decode settled", || {
+        preview.poll(&mut audio.control);
+        !preview.waiting()
+    });
+    audio.steps(20);
+    preview.poll(&mut audio.control);
+    audio.steps(20);
+    assert_eq!(audio.probe.preview(), None);
+    assert_eq!(audio.probe.previews_played(), 0);
+    assert!(!audio.control.previews_unreleased(), "nothing handed over");
+}
+
+#[test]
+fn a_move_during_the_decode_cancels_it_and_nothing_it_made_plays() {
+    for ignore_cancel in [false, true] {
+        let charts = Charts::new();
+        let key = charts.chart("a", "p.wav", Some(&sine_wav(48_000, 0.2)));
+        let mut audio = Audio::new();
+        let gate = Gated::new(ignore_cancel);
+        let mut preview = SongPreview::with_decoder(RATE, Arc::clone(&gate) as super::Decoder);
+        preview.cursor(&mut audio.control, Some(key));
+        wait("the decode started", || {
+            gate.started.load(Ordering::Acquire)
+        });
+        preview.cursor(&mut audio.control, None);
+        wait("the cancel seen", || {
+            gate.saw_cancel.load(Ordering::Acquire)
+        });
+        gate.release.store(true, Ordering::Release);
+        wait("the decode returned", || {
+            preview.poll(&mut audio.control);
+            gate.returned.load(Ordering::Acquire)
+        });
+        nothing_plays(&mut audio, &mut preview);
+        preview.close(&mut audio.control);
+    }
+}
+
+#[test]
+fn a_preview_escaping_its_folder_or_missing_plays_nothing() {
+    let charts = Charts::new();
+    let wav = sine_wav(48_000, 0.2);
+    std::fs::write(charts.path("outside.wav"), &wav).unwrap();
+    let mut audio = Audio::new();
+    let mut preview = SongPreview::new(RATE);
+    for key in [
+        charts.chart("a", "../outside.wav", None),
+        charts.chart("b", "..\\outside.wav", None),
+        charts.chart("c", "missing.wav", None),
+        PreviewKey {
+            chart: charts.path("d/x.bms"),
+            name: charts.path("outside.wav").display().to_string(),
+        },
+    ] {
+        preview.cursor(&mut audio.control, Some(key));
+        nothing_plays(&mut audio, &mut preview);
+    }
+    preview.close(&mut audio.control);
+}
+
+#[test]
+fn leaving_selection_stops_the_preview() {
+    let charts = Charts::new();
+    let key = charts.chart("a", "p.wav", Some(&sine_wav(10 * 48_000, 0.2)));
+    crate::tests::on_rig_hooked(
+        game::Settings {
+            device: game::DeviceSettings::default(),
+            player: game::PlayerSettings::default(),
+        },
+        crate::render_side::tests::Installers::default().spawn_bare(),
+        input::QpcClock::start(),
+        |rig, _, _| {
+            let probe = rig.audio.control.failure_probe();
+            rig.song_preview.cursor(&mut rig.audio.control, Some(key));
+            wait("the preview playing on the rig", || {
+                rig.song_preview.poll(&mut rig.audio.control);
+                probe.preview().is_some()
+            });
+            rig.left_selection();
+            wait("the preview stopped on leaving", || {
+                probe.preview().is_none()
+            });
+            assert!(!rig.song_preview.waiting());
+        },
+    );
+}

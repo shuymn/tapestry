@@ -1,0 +1,258 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use audio::{BankLimits, Decoded, FileRefusal, PickBudget, Sound};
+use game::sound_sets::{DecodeFile, OneFile, PICK_BYTES};
+use game::{AudioControl, PreviewStartError};
+
+use crate::imports::STOP_WAIT;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewKey {
+    pub chart: PathBuf,
+    pub name: String,
+}
+
+impl PreviewKey {
+    pub fn of(entry: &library::ChartEntry) -> Option<Self> {
+        match &entry.images.as_ref()?.preview {
+            library::Name::Named(name) => Some(Self {
+                chart: entry.path.clone(),
+                name: name.clone(),
+            }),
+            library::Name::None | library::Name::Overlong => None,
+        }
+    }
+}
+
+struct Ask {
+    id: u64,
+    key: PreviewKey,
+    cancel: Arc<AtomicBool>,
+}
+
+struct Reply {
+    id: u64,
+    decoded: Result<Arc<Sound>, String>,
+}
+
+struct Worker {
+    asks: Option<Sender<Ask>>,
+    replies: Receiver<Reply>,
+    handle: Option<JoinHandle<()>>,
+}
+
+pub type Decoder = Arc<dyn DecodeFile + Send + Sync>;
+
+pub struct SongPreview {
+    rate: u32,
+    decoder: Decoder,
+    worker: Option<Worker>,
+    asked: u64,
+    cursor: Option<PreviewKey>,
+    flight: Option<(u64, Arc<AtomicBool>)>,
+    ready: Option<Arc<Sound>>,
+    sent: bool,
+}
+
+fn decode(
+    key: &PreviewKey,
+    rate: u32,
+    decoder: &dyn DecodeFile,
+    cancel: &AtomicBool,
+) -> Result<Arc<Sound>, String> {
+    let dir = key.chart.parent().unwrap_or_else(|| Path::new(""));
+    let path = match bms_parser::resolve_sound(&key.name, dir) {
+        Ok(Some(path)) => path,
+        Ok(None) => return Err("it does not exist".to_owned()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let budget = PickBudget::new(PICK_BYTES);
+    let cancelled = || cancel.load(Ordering::Acquire);
+    match decoder.decode(&path, rate, &budget, &BankLimits::default(), &cancelled) {
+        Ok(Decoded::Sound { sound, .. }) if !cancelled() => Ok(Arc::new(sound)),
+        Ok(_) | Err(FileRefusal::Cancelled) => Err(FileRefusal::Cancelled.to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn work(rate: u32, decoder: &Decoder, asks: &Receiver<Ask>, replies: &SyncSender<Reply>) {
+    while let Ok(Ask { id, key, cancel }) = asks.recv() {
+        if cancel.load(Ordering::Acquire) {
+            continue;
+        }
+        let decoded = decode(&key, rate, &**decoder, &cancel).map_err(|why| {
+            format!(
+                "song preview: {} of {} is not played: {why}",
+                key.name,
+                key.chart.display()
+            )
+        });
+        if replies.send(Reply { id, decoded }).is_err() {
+            return;
+        }
+    }
+}
+
+impl SongPreview {
+    pub fn new(rate: u32) -> Self {
+        Self::with_decoder(rate, Arc::new(OneFile))
+    }
+
+    pub fn with_decoder(rate: u32, decoder: Decoder) -> Self {
+        Self {
+            rate,
+            decoder,
+            worker: None,
+            asked: 0,
+            cursor: None,
+            flight: None,
+            ready: None,
+            sent: false,
+        }
+    }
+
+    pub fn cursor(&mut self, control: &mut AudioControl, key: Option<PreviewKey>) {
+        if key == self.cursor {
+            return;
+        }
+        self.stop(control);
+        self.cursor = key;
+        if let Some(key) = self.cursor.clone() {
+            self.ask(key);
+        }
+    }
+
+    pub fn leave(&mut self, control: &mut AudioControl) {
+        self.stop(control);
+        self.cursor = None;
+    }
+
+    pub fn poll(&mut self, control: &mut AudioControl) {
+        while let Some(reply) = self.next_reply() {
+            if self.flight.as_ref().is_none_or(|(id, _)| *id != reply.id) {
+                continue;
+            }
+            self.flight = None;
+            match reply.decoded {
+                Ok(sound) => self.ready = Some(sound),
+                Err(line) => log::info!("{line}"),
+            }
+        }
+        let Some(sound) = self.ready.take() else {
+            control.previews_unreleased();
+            return;
+        };
+        match control.preview_start(sound) {
+            Ok(_) => self.sent = true,
+            Err(PreviewStartError::Unreleased(sound) | PreviewStartError::Full(sound)) => {
+                self.ready = Some(sound);
+            }
+            Err(e @ PreviewStartError::Exhausted(_)) => log::warn!("song preview: {e}"),
+        }
+    }
+
+    pub const fn waiting(&self) -> bool {
+        self.flight.is_some() || self.ready.is_some()
+    }
+
+    pub fn close(&mut self, control: &mut AudioControl) {
+        self.leave(control);
+        let Some(mut worker) = self.worker.take() else {
+            return;
+        };
+        worker.asks = None;
+        let until = Instant::now() + STOP_WAIT;
+        while worker.handle.as_ref().is_some_and(|h| !h.is_finished()) {
+            while worker.replies.try_recv().is_ok() {}
+            if Instant::now() >= until {
+                log::warn!("song preview: the worker was left to end with the process");
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        if let Some(handle) = worker.handle.take() {
+            let _ = handle.join();
+        }
+    }
+
+    fn stop(&mut self, control: &mut AudioControl) {
+        if std::mem::take(&mut self.sent) {
+            control.preview_stop();
+        }
+        if let Some((_, cancel)) = self.flight.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.ready = None;
+    }
+
+    fn ask(&mut self, key: PreviewKey) {
+        let Some(asks) = self.worker().and_then(|w| w.asks.clone()) else {
+            return;
+        };
+        self.asked += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let ask = Ask {
+            id: self.asked,
+            key,
+            cancel: Arc::clone(&cancel),
+        };
+        if asks.send(ask).is_ok() {
+            self.flight = Some((self.asked, cancel));
+        }
+    }
+
+    fn worker(&mut self) -> Option<&Worker> {
+        if self.worker.is_none() {
+            let (ask_tx, ask_rx) = mpsc::channel::<Ask>();
+            let (reply_tx, reply_rx) = mpsc::sync_channel::<Reply>(0);
+            let rate = self.rate;
+            let decoder = Arc::clone(&self.decoder);
+            let spawned = thread::Builder::new()
+                .name("song-preview".to_owned())
+                .spawn(move || work(rate, &decoder, &ask_rx, &reply_tx));
+            match spawned {
+                Ok(handle) => {
+                    self.worker = Some(Worker {
+                        asks: Some(ask_tx),
+                        replies: reply_rx,
+                        handle: Some(handle),
+                    });
+                }
+                Err(e) => log::warn!("song preview: the worker cannot start: {e}"),
+            }
+        }
+        self.worker.as_ref()
+    }
+
+    fn next_reply(&mut self) -> Option<Reply> {
+        let worker = self.worker.as_mut()?;
+        match worker.replies.try_recv() {
+            Ok(reply) => Some(reply),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.worker = None;
+                self.flight = None;
+                None
+            }
+        }
+    }
+}
+
+impl Drop for SongPreview {
+    fn drop(&mut self) {
+        if let Some(worker) = &mut self.worker {
+            worker.asks = None;
+            if let Some((_, cancel)) = &self.flight {
+                cancel.store(true, Ordering::Release);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "dev-tools"))]
+mod tests;

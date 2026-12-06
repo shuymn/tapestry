@@ -3003,7 +3003,7 @@ impl PlayerRig<'_> {
     /// waiting for its generation included (design.md "State Model",
     /// system sounds, Selection, a difference from the source's deferred
     /// stop).
-    fn left_selection(&mut self) {
+    pub(crate) fn left_selection(&mut self) {
         if let Some(sel) = &self.selection {
             self.chart_images.leave_selection(&sel.coord);
         }
@@ -3015,6 +3015,7 @@ impl PlayerRig<'_> {
         if let Some(sounds) = &mut self.system_sounds {
             sounds.stop(&mut self.audio.control, audio::SystemKind::Select);
         }
+        self.song_preview.leave(&mut self.audio.control);
     }
 
     /// The release barrier (design.md "Load Pipeline"), on the game thread
@@ -3495,6 +3496,12 @@ impl PlayerRig<'_> {
                 sel.dirty = true;
             }
             sel.show(&self.render, images, None, now);
+            let preview = sel
+                .screen
+                .selected()
+                .and_then(crate::song_preview::PreviewKey::of);
+            self.song_preview.cursor(&mut self.audio.control, preview);
+            self.song_preview.poll(&mut self.audio.control);
             // When this look published a page (its admission's refusal
             // included), the notices set since the last such page, each
             // taken once and joined in the order set, are on it; the next
@@ -5591,14 +5598,13 @@ impl AppRig for PlayerRig<'_> {
     /// it moves on within a slice of that (D2, ST15).
     fn selection_wake(&self) -> Option<TimeUs> {
         let sel = self.selection.as_ref()?;
-        if !self.selection_chart {
-            return None;
-        }
         let slice = i64::try_from(crate::play::IMAGE_SLICE.as_micros()).unwrap_or(i64::MAX);
-        let waiting = self
-            .chart_images
-            .cursor_waiting()
-            .then(|| TimeUs(self.clock.now().0.saturating_add(slice)));
+        let slice_from_now = || TimeUs(self.clock.now().0.saturating_add(slice));
+        if !self.selection_chart {
+            return self.song_preview.waiting().then(slice_from_now);
+        }
+        let waiting = (self.chart_images.cursor_waiting() || self.song_preview.waiting())
+            .then(slice_from_now);
         match (sel.rest_due(), waiting) {
             (Some(due), Some(slice)) => Some(TimeUs(due.0.min(slice.0))),
             (due, slice) => due.or(slice),
