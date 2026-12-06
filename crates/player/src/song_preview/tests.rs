@@ -16,6 +16,9 @@ use super::{PreviewKey, SongPreview};
 
 const RATE: u32 = 48_000;
 const PATIENCE: Duration = Duration::from_secs(60);
+const LONG_FRAMES: usize = 30 * 48_000;
+const STOP_BOUND: Duration = Duration::from_secs(15);
+const STOP_STEPS: u64 = 1_000;
 
 fn wait(what: &str, mut cond: impl FnMut() -> bool) {
     let until = Instant::now() + PATIENCE;
@@ -149,11 +152,26 @@ fn playing(audio: &mut Audio, preview: &mut SongPreview) {
     });
 }
 
+fn stopped_within(what: &str, since: Instant, mut cond: impl FnMut() -> bool) {
+    wait(what, &mut cond);
+    assert!(
+        since.elapsed() < STOP_BOUND,
+        "{what} took {:?}, as long as the preview ending by itself",
+        since.elapsed()
+    );
+}
+
 fn silent(audio: &mut Audio, preview: &mut SongPreview) {
+    let from = audio.shared.steps.load(Ordering::Acquire);
     wait("the preview stopped", || {
         preview.poll(&mut audio.control);
         audio.probe.preview().is_none()
     });
+    let steps = audio.shared.steps.load(Ordering::Acquire) - from;
+    assert!(
+        steps < STOP_STEPS,
+        "the stop took {steps} audio steps, as long as the preview ending by itself"
+    );
 }
 
 fn level_db(sound: &Sound) -> f64 {
@@ -198,7 +216,7 @@ fn a_resting_cursor_plays_its_preview_normalized_toward_the_target() {
 #[test]
 fn a_cursor_move_leaving_and_closing_each_stop_it() {
     let charts = Charts::new();
-    let wav = sine_wav(10 * 48_000, 0.2);
+    let wav = sine_wav(LONG_FRAMES, 0.2);
     let a = charts.chart("a", "p.wav", Some(&wav));
     let b = charts.chart("b", "q.wav", Some(&wav));
     let mut audio = Audio::new();
@@ -225,9 +243,7 @@ fn a_cursor_move_leaving_and_closing_each_stop_it() {
     preview.cursor(&mut audio.control, Some(a));
     playing(&mut audio, &mut preview);
     preview.close(&mut audio.control);
-    wait("the preview stopped at close", || {
-        audio.probe.preview().is_none()
-    });
+    silent(&mut audio, &mut preview);
     audio.steps(5);
     assert!(!audio.control.previews_unreleased());
 }
@@ -343,7 +359,7 @@ fn a_preview_escaping_its_folder_or_missing_plays_nothing() {
 #[test]
 fn leaving_selection_stops_the_preview() {
     let charts = Charts::new();
-    let key = charts.chart("a", "p.wav", Some(&sine_wav(10 * 48_000, 0.2)));
+    let key = charts.chart("a", "p.wav", Some(&sine_wav(LONG_FRAMES, 0.2)));
     crate::tests::on_rig_hooked(
         game::Settings {
             device: game::DeviceSettings::default(),
@@ -358,8 +374,9 @@ fn leaving_selection_stops_the_preview() {
                 rig.song_preview.poll(&mut rig.audio.control);
                 probe.preview().is_some()
             });
+            let since = Instant::now();
             rig.left_selection();
-            wait("the preview stopped on leaving", || {
+            stopped_within("the preview stopped on leaving", since, || {
                 probe.preview().is_none()
             });
             assert!(!rig.song_preview.waiting());
