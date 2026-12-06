@@ -2425,6 +2425,7 @@ impl PlayerRig<'_> {
     /// must stay open until the process exits), and what the practice
     /// page's jobs left that the run ends with.
     pub fn shut_down(mut self) -> Shutdown {
+        self.song_preview.leave(&mut self.audio.control);
         // The run ends: a result or selection shown is left, and its
         // captures whose frame was not taken fail (dev-tools).
         #[cfg(feature = "dev-tools")]
