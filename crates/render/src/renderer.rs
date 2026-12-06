@@ -64,9 +64,10 @@ pub const RETAINED_ATLASES: usize = 3 + ENTRIES;
 
 /// The most sprites the selection screen's strip draws over its skin (a
 /// band under its search line, one under its notice, one under its
-/// list-cut line, and the composition's underline), from the reserve the
-/// skin cannot fill ([`Renderer::build_selection`]).
-pub const STRIP_SPRITES: usize = 4;
+/// list-cut line, one under an option panel's lines, and the
+/// composition's underline), from the reserve the skin cannot fill
+/// ([`Renderer::build_selection`]).
+pub const STRIP_SPRITES: usize = 5;
 
 const _: () = assert!(STRIP_SPRITES <= OVERLAY_SPRITES as usize);
 

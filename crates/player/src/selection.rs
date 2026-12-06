@@ -1283,9 +1283,12 @@ impl Selection {
             self.dirty = false;
             let shelf = self.shelf.status();
             let mut page = self.screen.page(status.unwrap_or(&shelf));
-            // An open panel lists its items in place of the list.
-            if let (Some(panel), Some(view)) = (self.shown_panel(), &self.panel_view) {
-                page = crate::select::with_panel(page, crate::select::panel_lines(panel, view));
+            let panel = self
+                .shown_panel()
+                .zip(self.panel_view.as_ref())
+                .map(|(panel, view)| (panel, crate::select::panel_lines(panel, view)));
+            if let Some((_, lines)) = &panel {
+                page = crate::select::with_panel(page, lines.clone());
             }
             // Where the cursor shows, for a script's checks (dev-tools).
             #[cfg(feature = "dev-tools")]
@@ -1319,6 +1322,7 @@ impl Selection {
                 }
             }
             let mut update = self.update_of(page, now);
+            update.strip.panel = panel;
             // The cursor row's chart images, as sent: a refreshed list
             // keeping the cursor on its row is a use of its entry.
             if images.drawn {
@@ -8019,6 +8023,113 @@ pub(crate) mod tests {
                 opened_since(since, want);
             }
         });
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[derive(Clone, Default)]
+    struct StripFrames(Arc<std::sync::Mutex<Vec<Vec<String>>>>);
+
+    #[cfg(feature = "dev-tools")]
+    impl crate::render_side::FrameSink for StripFrames {
+        fn frame(
+            &mut self,
+            screen: &dyn crate::render_side::Screen,
+            _drawn: &crate::measure::Drawn<'_>,
+        ) {
+            if screen.selection_observations().is_some() {
+                self.0.lock().unwrap().push(screen.selection_strip().0);
+            }
+        }
+    }
+
+    #[cfg(feature = "dev-tools")]
+    fn panel_edit_over(dir: &tempfile::TempDir) -> (game::ScoreTarget, Vec<String>, Vec<String>) {
+        use game::AppRig as _;
+        use game::Preparation;
+        use skin_model::ScreenKind;
+
+        let limits = crate::render_common::offscreen(1_920, 1_080);
+        let skin = crate::selection_skin::fixture_bundle(&limits, dir.path(), "s.json");
+        let frames = StripFrames::default();
+        let make: crate::render_side::MakeScreen = Box::new(|_| {
+            let r = render::Renderer::new(
+                render::Target::Offscreen {
+                    width: 1_920,
+                    height: 1_080,
+                },
+                render::AdapterChoice::Warp,
+            )?;
+            Ok(Box::new(crate::menu_screen::MenuScreen::new(
+                r,
+                Some(render::text::Fonts::runtime()?),
+            )) as Box<dyn crate::render_side::Screen>)
+        });
+        let clock = input::QpcClock::start();
+        let link = crate::render_side::spawn(
+            make,
+            None,
+            None,
+            clock,
+            crate::render_side::tests::view(),
+            crate::render_side::tests::measure(clock),
+            Box::new(frames.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            link.select(ScreenKind::Selection, Some(skin))
+                .wait()
+                .unwrap(),
+            Preparation::Ready
+        );
+        let charts = tempfile::tempdir().unwrap();
+        let (sel, _) = tree(charts.path(), &[&["a.bms"]]);
+        let (mut set, level) = panel_keys();
+        let settings = game::Settings {
+            device: game::DeviceSettings::default(),
+            player: game::PlayerSettings::default(),
+        };
+        crate::tests::on_rig_hooked(settings, link, clock, |rig, _, _| {
+            rig.adjust = None;
+            rig.panels = Some(level);
+            rig.selection = Some(sel);
+            panel_key(&mut set, 0x12, 1);
+            rig.entered_selection();
+            let menu = Arc::clone(&rig.selection.as_ref().unwrap().menu);
+            menu.push(MenuInput::Key(MenuKey::Down));
+            assert!(rig.look().is_none());
+            assert!(rig.render.fence(Duration::from_secs(60)));
+            let seen = frames.0.lock().unwrap().len();
+            assert!(
+                crate::render_side::tests::wait_until(|| frames.0.lock().unwrap().len() > seen),
+                "no frame"
+            );
+            let sel = rig.selection.as_ref().unwrap();
+            assert_eq!(sel.feed.panel(), Some(0));
+            let listed = crate::select::panel_lines(0, sel.panel_view.as_ref().unwrap());
+            let strip = frames.0.lock().unwrap().last().cloned().unwrap();
+            (rig.files.target(), listed, strip)
+        })
+        .0
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn the_panel_overlay_follows_the_skin_and_the_key_table_does_not() {
+        let target = game::PlayerSettings::default().target.offset(1);
+        let target_line = format!("target: {}", crate::ui_text::Label::Target(target).text());
+        let (bare_target, bare_listed, bare_strip) =
+            panel_edit_over(&crate::selection_skin::fixture());
+        assert_eq!(bare_target, target);
+        assert!(
+            bare_listed.iter().any(|l| l.ends_with(&target_line)),
+            "{bare_listed:?}"
+        );
+        assert_eq!(bare_strip, bare_listed);
+        let (drawn_target, drawn_listed, drawn_strip) =
+            panel_edit_over(&crate::selection_skin::panels_fixture());
+        assert_eq!(drawn_target, target);
+        assert_eq!(drawn_listed, bare_listed);
+        assert_eq!(drawn_strip, Vec::<String>::new());
     }
 
     /// The select loop drains result commands on every look; while no

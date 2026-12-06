@@ -88,8 +88,9 @@ impl SelectionUpdate {
 }
 
 /// The strip's text: the search line while the search box has focus,
-/// with where its composition lies, the notice, and the line saying the
-/// list is cut at its bound while it is.
+/// with where its composition lies, the notice, the line saying the
+/// list is cut at its bound while it is, and the open option panel's
+/// lines as the built-in page lists them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StripText {
     /// The search line and its caret's bytes in it, while the box has
@@ -100,6 +101,7 @@ pub struct StripText {
     /// The list-cut line, while the list is cut at its bound
     /// ([`SelectScreen::cut_line`](crate::select::SelectScreen::cut_line)).
     pub cut: Option<String>,
+    pub panel: Option<(usize, Vec<String>)>,
 }
 
 impl StripText {
@@ -120,7 +122,16 @@ impl StripText {
             search,
             notice,
             cut: None,
+            panel: None,
         }
+    }
+
+    #[must_use]
+    pub fn panel_overlay(&self, skin: &skin_model::Skin) -> Option<&[String]> {
+        self.panel
+            .as_ref()
+            .filter(|(p, _)| !skin.draws_panel(*p))
+            .map(|(_, lines)| lines.as_slice())
     }
 
     /// The strip's lines as a page, top down: the search line with its
