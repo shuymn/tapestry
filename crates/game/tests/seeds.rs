@@ -7,8 +7,8 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use audio::{AudioEngine, MAX_VOICES, RecordingOutput, SimConfig, SimDevice};
 use bms_model::{Chart, Speed, TimeUs};
@@ -449,10 +449,11 @@ fn wav(frames: usize, value: i16) -> Vec<u8> {
     b
 }
 
-/// [`SOUNDED`] chosen with the seed drawing `first` and retried with the
-/// seed drawing `then`, its sounds written beside it; its first play's
-/// bank is decoded from the files.
-fn sounded(root: &DataRoot, first: u32, then: u32) -> (PathBuf, u64, u64, Session<Out>) {
+fn sounded(
+    root: &DataRoot,
+    (first, then): (u32, u32),
+    stamper: audio::Stamper,
+) -> (PathBuf, u64, u64, Session<Out>) {
     let path = write_chart(root, SOUNDED);
     let dir = path.parent().unwrap();
     fs::write(dir.join("a.wav"), wav(480, 1_000)).unwrap();
@@ -470,7 +471,15 @@ fn sounded(root: &DataRoot, first: u32, then: u32) -> (PathBuf, u64, u64, Sessio
         ..config()
     };
     let loaded = Loaded::load(root.clone(), settings, &path, config, parts).unwrap();
-    let bank = audio::load_bank(loaded.chart(), RATE, &audio::BankLimits::default()).unwrap();
+    let bank = audio::load_bank_reusing(
+        loaded.chart(),
+        &audio::BankLimits::default(),
+        &audio::Reuse::fresh(RATE, Speed::NORMAL, stamper),
+        &|_, _| {},
+        &|| false,
+        &audio::FullWidth,
+    )
+    .unwrap();
     let engine = AudioEngine::new(
         Arc::new(bank),
         &loaded.chart().bgm,
@@ -512,7 +521,7 @@ fn bank_of(s: &Session<Out>) -> Arc<audio::SoundBank> {
 #[test]
 fn a_covered_retry_draws_anew_and_shares_the_decoded_sounds() {
     let (_dir, root) = temp_root();
-    let (path, choice, again, mut s) = sounded(&root, 2, 1);
+    let (path, choice, again, mut s) = sounded(&root, (2, 1), audio::FileStamp::of);
     let first = bank_of(&s);
     for (seed, results) in [(choice, vec![2]), (again, vec![1])] {
         let played = expected(&path, SOUNDED, LaneOption::Random, seed);
@@ -545,7 +554,7 @@ fn a_covered_retry_draws_anew_and_shares_the_decoded_sounds() {
 #[test]
 fn an_uncovered_retry_decodes_what_is_missing_and_plays() {
     let (_dir, root) = temp_root();
-    let (path, choice, again, mut s) = sounded(&root, 1, 2);
+    let (path, choice, again, mut s) = sounded(&root, (1, 2), audio::FileStamp::of);
     for (seed, results) in [(choice, vec![1]), (again, vec![2])] {
         let played = expected(&path, SOUNDED, LaneOption::Random, seed);
         assert_eq!(played.identity.random_results, results);
@@ -558,6 +567,36 @@ fn an_uncovered_retry_decodes_what_is_missing_and_plays() {
         let record = verified(&report, &path, &played);
         assert_eq!(record.chart.random_seed, seed);
     }
+    let bank = bank_of(&s);
+    assert_eq!(bank.stats().files, 1);
+    assert_eq!(bank.stored_count(), 2);
+}
+
+static WATCHED: Mutex<Option<Weak<audio::SoundBank>>> = Mutex::new(None);
+static HELD_AT_READS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+fn watching(file: &fs::File) -> Option<audio::FileStamp> {
+    if let Some(w) = WATCHED.lock().unwrap().as_ref() {
+        HELD_AT_READS.lock().unwrap().push(w.strong_count() > 0);
+    }
+    audio::FileStamp::of(file)
+}
+
+#[test]
+fn an_uncovered_retry_releases_the_previous_bank_before_decoding() {
+    let (_dir, root) = temp_root();
+    let (path, choice, again, mut s) = sounded(&root, (1, 2), watching);
+    *WATCHED.lock().unwrap() = Some(Arc::downgrade(&bank_of(&s)));
+    for seed in [choice, again] {
+        let played = expected(&path, SOUNDED, LaneOption::Random, seed);
+        let report = s.play(perfect_on(&played)).unwrap();
+        assert_eq!(
+            count_judged(&report.live, Judgment::Perfect),
+            2,
+            "seed {seed}"
+        );
+    }
+    assert_eq!(*HELD_AT_READS.lock().unwrap(), [true, false]);
     let bank = bank_of(&s);
     assert_eq!(bank.stats().files, 1);
     assert_eq!(bank.stored_count(), 2);

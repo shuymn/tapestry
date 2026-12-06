@@ -2717,6 +2717,15 @@ impl<O: AudioOutput + Wakes> Rig for SessionRig<'_, O> {
         };
         let engine = self.audio.engine_mut();
         let reuse = engine.seek_source().bank().reusable(loaded.chart());
+        if !reuse.covers(loaded.chart()) {
+            let released = Arc::new(::audio::SoundBank::from_sounds(reuse.rate(), Vec::new()));
+            if engine
+                .replace(released, ::audio::BgmSchedule::new(Vec::new()))
+                .is_err()
+            {
+                return Ok(refused("the previous bank is at another rate".to_owned()));
+            }
+        }
         let bank = match ::audio::load_bank_reusing(
             loaded.chart(),
             &::audio::BankLimits::default(),
