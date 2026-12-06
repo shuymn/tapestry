@@ -391,10 +391,6 @@ fn the_attempts_lane_option_is_projected() {
     }
 }
 
-/// Each key's source key under the attempt's lane option is projected
-/// (image indices 450 to 456): under RANDOM and R-RANDOM a permutation of
-/// 1 to 7 naming the key whose notes the attempt's chart put on each key,
-/// and 0 on every key under OFF, MIRROR and S-RANDOM.
 #[test]
 fn the_attempts_lane_sources_are_projected() {
     let one_per_key = "#00212:01

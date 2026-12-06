@@ -147,7 +147,6 @@ const KNOWN: ScoreBasis = ScoreBasis {
     seeded: false,
 };
 
-/// [`KNOWN`] on a chart a `#RANDOM` drew.
 const SEEDED: ScoreBasis = ScoreBasis {
     seeded: true,
     ..KNOWN

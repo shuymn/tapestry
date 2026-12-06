@@ -395,9 +395,6 @@ pub(crate) fn image_index(id: i32) -> Option<Class<&'static str>> {
         // The lane option the play was arranged by, as its play skin reads
         // it (`IntegerPropertyFactory.java:1136-1143`).
         42 => Bridge("lane_option"),
-        // Keys 1 to 7 each read the source key their notes come from under
-        // a drawn whole-chart arrangement, else 0; 457 is the scratch's slot
-        // and reads 0 (design.md "Rendering and Skins").
         450 => Bridge("lane_source.1"),
         451 => Bridge("lane_source.2"),
         452 => Bridge("lane_source.3"),

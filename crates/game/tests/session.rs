@@ -85,7 +85,6 @@ impl ChartIngest for Built {
     }
 }
 
-/// [`Built`], as a chart a `#RANDOM` drew from the seed.
 struct Drew(Chart);
 
 impl ChartIngest for Drew {

@@ -24,7 +24,6 @@ pub const HIDDEN: i32 = i32::MIN;
 pub const CLEAR_MAX: i32 = 10;
 /// The largest grade: AAA.
 pub const GRADE_MAX: i32 = 7;
-/// The largest source key a key reads: key 7.
 pub const LANE_SOURCE_MAX: i32 = 7;
 
 const T: Export = Export::TapestryOnly;
@@ -321,9 +320,6 @@ pub mod field {
     /// ([`ResultChart::lane_option`](crate::ResultChart::lane_option)),
     /// numbered as play's `lane_option`, under every status.
     pub const LANE_OPTION: u16 = TARGET_RATE_BP + 1;
-    /// The source key each key 1 to 7 plays, in key order
-    /// ([`ResultChart::lane_sources`](crate::ResultChart::lane_sources)),
-    /// under every status.
     pub const LANE_SOURCE_1: u16 = LANE_OPTION + 1;
     pub const LANE_SOURCE_7: u16 = LANE_SOURCE_1 + 6;
     /// The number of fields.

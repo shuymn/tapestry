@@ -69,8 +69,6 @@ pub enum VerifyError {
         /// The version of its rules.
         version: u32,
     },
-    /// The recorded transform's output breaks a chart invariant
-    /// ([`Chart::validate`]).
     #[error("the transformed chart is invalid")]
     InvalidTransformedChart(#[source] ModelError),
     /// The evaluator refused the record.

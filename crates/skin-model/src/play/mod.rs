@@ -102,9 +102,6 @@ pub struct ScoreBasis {
     pub best_known: bool,
     /// The target EX score: 0 in a practice round.
     pub target: u32,
-    /// Whether a `#RANDOM` drew from the attempt's seed: its best may come
-    /// from another draw, so nothing is measured against it (design.md
-    /// "Personal Bests", skin projections).
     pub seeded: bool,
 }
 

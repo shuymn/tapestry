@@ -275,7 +275,6 @@ pub fn onsets(left: &[f32]) -> Vec<usize> {
 /// made in code, loaded through `Loaded::load`.
 pub struct Built(pub Chart);
 
-/// [`Built`], as a chart a `#RANDOM` drew from the seed.
 pub struct Drew(pub Chart);
 
 impl game::ChartIngest for Drew {

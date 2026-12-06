@@ -148,10 +148,6 @@ pub struct ResultChart {
     /// [`PlayContext::lane_option`](crate::PlayContext::lane_option): the
     /// same in every view and under every status.
     pub lane_option: u8,
-    /// The source key (1 to 7) whose notes each key 1 to 7 plays, by key,
-    /// when the lane option drew one arrangement of the keys for the whole
-    /// chart (RANDOM, R-RANDOM); 0 on every key otherwise. A value above 7
-    /// reads 7.
     pub lane_sources: [u8; 7],
 }
 

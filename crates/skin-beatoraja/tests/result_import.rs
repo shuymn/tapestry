@@ -1917,10 +1917,6 @@ fn a_result_concatenation_keeps_its_outcome() {
     }
 }
 
-/// Image indices 450 to 456 show the source key each key 1 to 7 plays
-/// under a drawn whole-chart arrangement, 0 otherwise, and 457 always
-/// reads 0, under every status: each image set draws `DOT` only at the
-/// value it expects and `B0` at every other.
 #[test]
 fn result_450_to_457_show_each_key_s_source_key() {
     let y = |k: u8| 600 + 20 * u16::from(k);

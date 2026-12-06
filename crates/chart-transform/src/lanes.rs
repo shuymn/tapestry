@@ -71,9 +71,6 @@ impl LaneOption {
         })
     }
 
-    /// For an option that draws one arrangement of the keys for the whole
-    /// chart (RANDOM, R-RANDOM), the source key (1 to 7) whose notes each
-    /// key 1 to 7 plays under `seed`, by key; `None` for the others.
     #[must_use]
     pub fn drawn_sources(self, seed: u64) -> Option<[u8; KEYS as usize]> {
         let mut stream = Stream::new(seed);

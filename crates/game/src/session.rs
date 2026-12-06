@@ -362,8 +362,6 @@ pub struct ClosingReport {
 pub struct PlayReport {
     /// The play's number in the session, from 1.
     pub attempt: u32,
-    /// Whether a `#RANDOM` drew from the play's seed
-    /// ([`Ingested::seeded`](crate::Ingested::seeded)).
     pub seeded: bool,
     /// How the play ended.
     pub end: PlayEnd,
