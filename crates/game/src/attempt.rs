@@ -81,6 +81,7 @@ pub struct ScoreBasis {
     /// the choice whatever `target` came to (design.md "Personal Bests",
     /// Target).
     pub setting: Option<ScoreTarget>,
+    pub seeded: bool,
 }
 
 /// What an attempt plays.

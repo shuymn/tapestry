@@ -149,6 +149,7 @@ pub fn chart() -> ResultChart {
         images: skin_model::ImageFacts::default(),
         target: 0,
         lane_option: 0,
+        lane_sources: [0; 7],
     }
 }
 

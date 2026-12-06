@@ -11,6 +11,7 @@ publish.workspace = true
 bms-model.workspace = true
 
 [dev-dependencies]
+bms-parser.workspace = true
 proptest.workspace = true
 
 [lints]

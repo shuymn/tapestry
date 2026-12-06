@@ -1917,6 +1917,60 @@ fn a_result_concatenation_keeps_its_outcome() {
     }
 }
 
+#[test]
+fn result_450_to_457_show_each_key_s_source_key() {
+    let y = |k: u8| 600 + 20 * u16::from(k);
+    let body = |expected: [u8; 8]| {
+        let mut sets = Vec::new();
+        let mut dsts = Vec::new();
+        for (k, v) in (0..8).zip(expected) {
+            let images: Vec<&str> = (0..8)
+                .map(|i| if i == v { r#""dot""# } else { r#""b0""# })
+                .collect();
+            let (r, images, y) = (450 + u16::from(k), images.join(", "), y(k));
+            sets.push(format!(
+                r#"{{"id": "k{r}", "ref": {r}, "images": [{images}]}}"#
+            ));
+            dsts.push(format!(
+                r#"{{"id": "k{r}", "dst": [{{"x": 0, "y": {y}, "w": 8, "h": 8}}]}}"#
+            ));
+        }
+        format!(
+            r#""imageset": [{}],
+               "value": [{}],
+               "destination": [{}, {}, {}]"#,
+            sets.join(", "),
+            value("ex", r#""ref": 71"#),
+            dst("ex", ""),
+            dst("dot", r#""op": [90],"#),
+            dsts.join(", ")
+        )
+    };
+    for sources in [[3, 1, 4, 7, 5, 2, 6], [4, 5, 6, 7, 1, 2, 3], [0; 7]] {
+        let mut expected = [0; 8];
+        expected[..7].copy_from_slice(&sources);
+        let d = folder(&body(expected));
+        let i = import_result(d.path()).unwrap_or_else(|e| panic!("{e:?}"));
+        let mut r = Res::new(i.skin);
+        for mut v in [
+            ready(1_000, true, best(ResultNumber::Shown(1))),
+            unavailable(),
+        ] {
+            v.chart.lane_sources = sources;
+            r.view(&v);
+            for k in 0..8 {
+                assert_eq!(
+                    r.at(0, top(f32::from(y(k)), 8.0)),
+                    [DOT],
+                    "index {} {sources:?} {:?}",
+                    450 + u16::from(k),
+                    v.status
+                );
+            }
+        }
+    }
+}
+
 /// Image index 42 shows the lane option the play was arranged by, as its
 /// play skin read it (design.md "Lane Options"), under every status: the
 /// result's chart facts carry it.

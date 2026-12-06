@@ -448,7 +448,7 @@ mod tests {
             .build()
             .unwrap();
         let p = seven_gauges();
-        let b = ResultBasis::of(&chart, None);
+        let b = ResultBasis::of(&chart, None, false);
         let event = JudgeEvent {
             seq: 0,
             time: TimeUs(998_000),

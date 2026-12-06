@@ -206,8 +206,7 @@ pub struct BestFigures {
     /// Whether the view's BP beats it; true when empty.
     pub bp_updated: bool,
     /// The best's rate over the view's largest EX score; `None` for a
-    /// chart that declares `#RANDOM` or `#SETRANDOM`, or a largest EX
-    /// score of 0.
+    /// chart a `#RANDOM` drew, or a largest EX score of 0.
     pub rate: Option<BestRate>,
 }
 

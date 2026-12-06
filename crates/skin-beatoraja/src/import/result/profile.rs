@@ -395,10 +395,14 @@ pub(crate) fn image_index(id: i32) -> Option<Class<&'static str>> {
         // The lane option the play was arranged by, as its play skin reads
         // it (`IntegerPropertyFactory.java:1136-1143`).
         42 => Bridge("lane_option"),
-        // Provisional (until a lane mapping readout): each lane's source
-        // key under the option reads 0, the source's answer without a
-        // shuffle (`:1436-1482`).
-        450..=457 => Bridge("0"),
+        450 => Bridge("lane_source.1"),
+        451 => Bridge("lane_source.2"),
+        452 => Bridge("lane_source.3"),
+        453 => Bridge("lane_source.4"),
+        454 => Bridge("lane_source.5"),
+        455 => Bridge("lane_source.6"),
+        456 => Bridge("lane_source.7"),
+        457 => Bridge("0"),
         _ => return None,
     })
 }

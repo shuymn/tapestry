@@ -1,6 +1,6 @@
 use bms_model::{Lane, Speed, TimeUs};
 use bms_parser::{LOADER_VERSION, LoadError, LoadOptions, load_bms};
-use chart_transform::{ChartTransform as _, LaneOption, PASSTHROUGH};
+use chart_transform::{ChartTransform, LaneOption, PASSTHROUGH, TransformId};
 use eval::{
     Binding, ControlId, InputKind, InputStart, PhysicalInputEvent, SourceId, SourceProfile,
 };
@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 use super::{
     Coverage, VerifyError, admit, batch_bytes, check_record, evaluate_record, load_recorded_chart,
+    transformed,
 };
 use crate::{
     BuildProvenance, ChartRecord, DecodeError, DecodeLimits, DeviceKind, DeviceRecord, EndStatus,
@@ -368,6 +369,35 @@ fn refuses_an_unknown_transform() {
     }
 }
 
+struct ReversesKey1;
+
+impl ChartTransform for ReversesKey1 {
+    fn id(&self) -> TransformId {
+        TransformId {
+            id: "reverses-key-1",
+            version: 1,
+        }
+    }
+
+    fn apply(&self, mut chart: bms_model::Chart, _seed: u64) -> bms_model::Chart {
+        chart.lanes[Lane::new(1).unwrap().index()].reverse();
+        chart
+    }
+}
+
+#[test]
+fn refuses_a_transformed_chart_that_breaks_an_invariant() {
+    let dir = tempfile::tempdir().unwrap();
+    let chart = load_bms(CHART.as_bytes(), dir.path(), &LoadOptions::default())
+        .unwrap()
+        .chart;
+    assert!(transformed(&LaneOption::Mirror, chart.clone(), 0).is_ok());
+    assert!(matches!(
+        transformed(&ReversesKey1, chart, 0),
+        Err(VerifyError::InvalidTransformedChart(_))
+    ));
+}
+
 /// Taps on key 1 at 2 s, key 2 at 4 s, and keys 1 and 3 at 6 s.
 const KEYS_CHART: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00311:01\n#00313:01\n";
 
@@ -476,6 +506,10 @@ fn verify_errors_say_what_was_refused() {
                 version: 2,
             },
             "the record's chart transform \"mirror\" version 2 is unknown",
+        ),
+        (
+            VerifyError::InvalidTransformedChart(bms_model::ModelError::Overflow),
+            "the transformed chart is invalid",
         ),
     ];
     for (e, message) in cases {

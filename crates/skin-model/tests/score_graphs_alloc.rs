@@ -299,6 +299,7 @@ fn score_frames_do_not_allocate() {
         best: 11,
         best_known: true,
         target: 13,
+        seeded: false,
     };
     // The best play's EX after each judged target, not the line: at p = 3
     // it is 6 where the line gives 4.

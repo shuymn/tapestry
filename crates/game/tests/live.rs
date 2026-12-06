@@ -9,7 +9,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use bms_model::{Chart, ChartBuilder, TimeSource, TimeUs, VirtualClock};
-use common::{Built, MS, lane, tapestry_settings};
+use common::{Built, Drew, MS, lane, tapestry_settings};
 use eval::{ControlId, InputKind, JudgeEventKind, SourceId};
 use game::{
     AbortCause, AudioControl, AudioQueue, AudioWaitError, Closing, Command, DataRoot,
@@ -6114,7 +6114,7 @@ fn the_result_reads_the_totals_once_after_the_count() {
 /// [`loaded`] of `chart` with a [`BestsSink`].
 fn loaded_with_bests(
     dir: &Path,
-    chart: Chart,
+    ingest: Box<dyn game::ChartIngest>,
     count: Option<game::BestView>,
     answers: Vec<([u8; 32], game::BestLookup)>,
 ) -> (Loaded, std::sync::Arc<std::sync::Mutex<Vec<game::BestKey>>>) {
@@ -6125,7 +6125,7 @@ fn loaded_with_bests(
     std::fs::write(&chart_path, b"built in code").unwrap();
     let asked = std::sync::Arc::default();
     let parts = Parts {
-        ingest: Box::new(Built(chart)),
+        ingest,
         records: Some(Box::new(BestsSink {
             local: game::LocalRecords::new(root.records()),
             count,
@@ -6196,7 +6196,8 @@ fn each_view_compares_with_its_presets_best_before_the_play() {
         // Never asked: the own view takes the count's previous best.
         (hash(&rules::tapestry()), BestLookup::KnownEmpty),
     ];
-    let (mut loaded, asked) = loaded_with_bests(dir.path(), chart(), Some(count), answers);
+    let (mut loaded, asked) =
+        loaded_with_bests(dir.path(), Box::new(Built(chart())), Some(count), answers);
     let items = vec![key(9_303_000, Z, 1), key(9_353_000, Z, 0)];
     let mut rig = Fake::new(items, &[(18_000_000, Command::Retry)], 21_000_000);
     rig.menu = vec![
@@ -6335,33 +6336,47 @@ fn an_uncounted_play_reads_its_own_best_and_a_random_chart_has_no_best_rate() {
     let not_counted = || Some(BestView::NotCounted("not saved".to_owned()));
     // Unavailable: nothing answers for the key.
     let dir = tempfile::tempdir().unwrap();
-    let (mut loaded, asked) = loaded_with_bests(dir.path(), chart(), not_counted(), Vec::new());
+    let (mut loaded, asked) = loaded_with_bests(
+        dir.path(),
+        Box::new(Built(chart())),
+        not_counted(),
+        Vec::new(),
+    );
     let mut rig = Fake::new(items(), &[(16_000_000, Command::Retry)], 17_000_000);
     game::live::run_chart(&mut loaded, &mut rig).unwrap();
     assert_eq!(compared(shown(&rig, 15_999_000)), BestCompare::Unavailable);
     // The play's begin read first, then the own view's.
     assert_eq!(asked.lock().unwrap()[1].preset_sha256, tapestry);
-    // Known on a `#RANDOM` chart: the differences, no rate.
-    let dir = tempfile::tempdir().unwrap();
-    let mut random = chart();
-    random.identity.random_results = vec![2];
-    let answers = vec![(
-        tapestry,
-        BestLookup::Known(best(1, 5, game::BestLamp::Failed)),
-    )];
-    let (mut loaded, _) = loaded_with_bests(dir.path(), random, not_counted(), answers);
-    let mut rig = Fake::new(items(), &[(16_000_000, Command::Retry)], 17_000_000);
-    game::live::run_chart(&mut loaded, &mut rig).unwrap();
-    let own = ready(shown(&rig, 15_999_000));
-    let BestCompare::Known(b) = compared(shown(&rig, 15_999_000)) else {
-        panic!("unavailable");
-    };
-    assert_eq!(b.ex_diff, i64::from(own.tally.ex_score) - 1);
-    assert_eq!(b.bp_diff, Some(i64::from(own.tally.bp) - 5));
-    assert_eq!(b.clear, Some(game::BestLamp::Failed));
-    assert_eq!(b.rate, None);
-    // The view's own rate still shows.
-    assert!(own.figures.rate.is_some());
+    // Known on a chart a `#RANDOM` drew: the differences, no rate; on one
+    // whose values all come from `#SETRANDOM`, the rate too.
+    let mut fixed = chart();
+    fixed.identity.random_results = vec![2];
+    for (ingest, rated) in [
+        (
+            Box::new(Drew(fixed.clone())) as Box<dyn game::ChartIngest>,
+            false,
+        ),
+        (Box::new(Built(fixed)), true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let answers = vec![(
+            tapestry,
+            BestLookup::Known(best(1, 5, game::BestLamp::Failed)),
+        )];
+        let (mut loaded, _) = loaded_with_bests(dir.path(), ingest, not_counted(), answers);
+        let mut rig = Fake::new(items(), &[(16_000_000, Command::Retry)], 17_000_000);
+        game::live::run_chart(&mut loaded, &mut rig).unwrap();
+        let own = ready(shown(&rig, 15_999_000));
+        let BestCompare::Known(b) = compared(shown(&rig, 15_999_000)) else {
+            panic!("unavailable");
+        };
+        assert_eq!(b.ex_diff, i64::from(own.tally.ex_score) - 1);
+        assert_eq!(b.bp_diff, Some(i64::from(own.tally.bp) - 5));
+        assert_eq!(b.clear, Some(game::BestLamp::Failed));
+        assert_eq!(b.rate.is_some(), rated);
+        // The view's own rate still shows.
+        assert!(own.figures.rate.is_some());
+    }
 }
 
 /// The clock time the result of [`outro_rig`]'s play shows at: the same in
@@ -7543,12 +7558,14 @@ fn a_play_reads_its_best_once_however_often_it_is_prepared() {
         best_known: true,
         target: 3,
         setting: Some(game::ScoreTarget::Next),
+        seeded: false,
     };
     let retry = game::ScoreBasis {
         best: 3,
         best_known: true,
         target: 4,
         setting: Some(game::ScoreTarget::Next),
+        seeded: false,
     };
     assert_eq!(scores, [first, first, first, retry]);
     // One read per play, under the play preset.

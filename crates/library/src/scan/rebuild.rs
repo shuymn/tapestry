@@ -68,7 +68,8 @@ pub enum Refusal {
     Resolved,
     /// Its chart plays otherwise at the record's speed.
     Played,
-    /// Its chart transform is unknown.
+    /// Its chart transform is unknown, or its output is not a valid
+    /// chart.
     Transform,
     /// Evaluating it would hold more than the budget.
     TooLarge,
@@ -139,7 +140,9 @@ impl Refusal {
             VerifyError::Load(_) => Self::Load,
             VerifyError::ResolvedChartMismatch => Self::Resolved,
             VerifyError::PlayedChartMismatch => Self::Played,
-            VerifyError::UnknownTransform { .. } => Self::Transform,
+            VerifyError::UnknownTransform { .. } | VerifyError::InvalidTransformedChart(_) => {
+                Self::Transform
+            }
             VerifyError::Eval(_) => Self::Eval,
             VerifyError::TooLarge { .. } => Self::TooLarge,
         }

@@ -444,6 +444,7 @@ fn json_score_figures_read_the_play() {
                 best: 11,
                 best_known: true,
                 target: 13,
+                seeded: false,
             },
             ..skin_model::PlayScore::NONE
         },

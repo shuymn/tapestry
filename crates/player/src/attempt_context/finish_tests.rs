@@ -43,7 +43,7 @@ const GRAPH_W: f32 = 200.0;
 
 /// The skin: a type-6 slider 10 × 10 at x 100 moving right by 1 000, graph
 /// 101 across 200 × 20 at y 340, and a top-level `finishmargin`.
-fn skin(dir: &std::path::Path) -> (Skin, UvTable) {
+pub(super) fn skin(dir: &std::path::Path) -> (Skin, UvTable) {
     std::fs::write(
         dir.join("s.json"),
         format!(
@@ -83,7 +83,7 @@ fn skin(dir: &std::path::Path) -> (Skin, UvTable) {
 }
 
 /// One source binding control `n` to lane `n`.
-fn device() -> DeviceProfile {
+pub(super) fn device() -> DeviceProfile {
     DeviceProfile {
         sources: vec![SourceProfile {
             input_offset: TimeUs(0),

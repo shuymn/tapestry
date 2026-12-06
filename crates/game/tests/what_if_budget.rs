@@ -291,7 +291,7 @@ fn of(
         &r.evaluation,
         chart,
         preset,
-        game::ResultBasis::of(chart, None),
+        game::ResultBasis::of(chart, None, false),
         game::Axis {
             origin: bms_model::TimeUs(0),
             end: r.evaluation.final_deadline,

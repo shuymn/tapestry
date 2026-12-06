@@ -3911,6 +3911,7 @@ pub(crate) mod tests {
         });
         game::PlayReport {
             attempt: 1,
+            seeded: false,
             end,
             tail_cut: None,
             tail_skipped: false,

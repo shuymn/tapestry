@@ -50,6 +50,7 @@ fn play_score(main: Option<Tempo>) -> skin_model::PlayScore<'static> {
                 best,
                 best_known: true,
                 target,
+                seeded: false,
             },
             main,
             ..skin_model::PlayScore::NONE

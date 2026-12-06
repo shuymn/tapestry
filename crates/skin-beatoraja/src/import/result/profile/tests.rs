@@ -80,8 +80,13 @@ const TEXT: &[(i32, i32, C)] = &[
     (1020, 1020, C::D),
 ];
 
-/// §A's image indices: 3 N, 8 constants.
-const IMAGE_INDEX: &[(i32, i32, C)] = &[(42, 42, C::N), (370, 371, C::N), (450, 457, C::K(0))];
+/// §A's image indices: 10 N, 1 constant.
+const IMAGE_INDEX: &[(i32, i32, C)] = &[
+    (42, 42, C::N),
+    (370, 371, C::N),
+    (450, 456, C::N),
+    (457, 457, C::K(0)),
+];
 
 /// §A's built-in options: 47 N (180 to 184 the chart's judgment class,
 /// 190, 191, 194 and 195 its stage file and back image, 352 to 354 the

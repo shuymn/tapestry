@@ -918,6 +918,7 @@ pub(crate) mod tests {
             .collect();
         game::PlayReport {
             attempt: 2,
+            seeded: false,
             end: game::PlayEnd::Completed,
             tail_cut: None,
             tail_skipped: false,

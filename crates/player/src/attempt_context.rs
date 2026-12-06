@@ -112,6 +112,7 @@ impl AttemptContext {
                 best: attempt.score.best,
                 best_known: attempt.score.best_known,
                 target: attempt.score.target,
+                seeded: attempt.score.seeded,
             },
             pace: attempt.pace,
             profile: attempt.profile,
@@ -271,6 +272,9 @@ pub(crate) mod meta_tests;
 
 #[cfg(test)]
 mod finish_tests;
+
+#[cfg(test)]
+mod practice_tests;
 
 #[cfg(test)]
 mod tests {
@@ -445,6 +449,7 @@ mod tests {
                 best_known: true,
                 target: 8,
                 setting: Some(game::ScoreTarget::Max),
+                seeded: true,
             },
             pace: Some(std::sync::Arc::from([0, 5])),
             profile: Some(std::sync::Arc::clone(&profile)),
@@ -460,7 +465,8 @@ mod tests {
             skin_model::ScoreBasis {
                 best: 5,
                 best_known: true,
-                target: 8
+                target: 8,
+                seeded: true,
             }
         );
         assert!(std::ptr::eq(ctx.score.profile.unwrap(), &*profile));

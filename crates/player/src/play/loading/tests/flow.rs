@@ -465,6 +465,7 @@ fn the_committed_play_skin_has_the_plays_best_and_target() {
                     best,
                     best_known,
                     target: t,
+                    seeded: false,
                 }],
                 "{target:?}"
             );

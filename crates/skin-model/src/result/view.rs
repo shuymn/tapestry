@@ -148,6 +148,7 @@ pub struct ResultChart {
     /// [`PlayContext::lane_option`](crate::PlayContext::lane_option): the
     /// same in every view and under every status.
     pub lane_option: u8,
+    pub lane_sources: [u8; 7],
 }
 
 /// Whether a chart's stage file and back image are images: each `true`

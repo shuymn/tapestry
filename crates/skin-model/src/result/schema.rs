@@ -24,6 +24,7 @@ pub const HIDDEN: i32 = i32::MIN;
 pub const CLEAR_MAX: i32 = 10;
 /// The largest grade: AAA.
 pub const GRADE_MAX: i32 = 7;
+pub const LANE_SOURCE_MAX: i32 = 7;
 
 const T: Export = Export::TapestryOnly;
 
@@ -157,6 +158,13 @@ pub static RESULT: Schema = Schema {
         value("target.ex"),
         value("target.rate_bp"),
         int("lane_option", 0, LANE_OPTION_MAX),
+        int("lane_source.1", 0, LANE_SOURCE_MAX),
+        int("lane_source.2", 0, LANE_SOURCE_MAX),
+        int("lane_source.3", 0, LANE_SOURCE_MAX),
+        int("lane_source.4", 0, LANE_SOURCE_MAX),
+        int("lane_source.5", 0, LANE_SOURCE_MAX),
+        int("lane_source.6", 0, LANE_SOURCE_MAX),
+        int("lane_source.7", 0, LANE_SOURCE_MAX),
     ],
     timers: &[timer("screen"), timer("fadeout")],
     enums: &[],
@@ -312,8 +320,10 @@ pub mod field {
     /// ([`ResultChart::lane_option`](crate::ResultChart::lane_option)),
     /// numbered as play's `lane_option`, under every status.
     pub const LANE_OPTION: u16 = TARGET_RATE_BP + 1;
+    pub const LANE_SOURCE_1: u16 = LANE_OPTION + 1;
+    pub const LANE_SOURCE_7: u16 = LANE_SOURCE_1 + 6;
     /// The number of fields.
-    pub const COUNT: usize = LANE_OPTION as usize + 1;
+    pub const COUNT: usize = LANE_SOURCE_7 as usize + 1;
 }
 
 /// The built-in timer slots of [`RESULT`]; `when` timers follow from
@@ -380,6 +390,9 @@ mod tests {
             (field::PLAYER_NOTES, "player.notes"),
             (field::TARGET_EX, "target.ex"),
             (field::TARGET_RATE_BP, "target.rate_bp"),
+            (field::LANE_OPTION, "lane_option"),
+            (field::LANE_SOURCE_1, "lane_source.1"),
+            (field::LANE_SOURCE_7, "lane_source.7"),
         ] {
             assert_eq!(names[usize::from(slot)], name);
         }

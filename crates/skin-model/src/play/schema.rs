@@ -607,9 +607,9 @@ pub mod field {
     /// T's rate alike.
     pub const TARGET_RATE_BP: u16 = 118;
     /// Whether the values measured against the best are shown: false for a
-    /// chart that declares `#RANDOM` or `#SETRANDOM`, whose best may come
-    /// from another draw. Not whether the best was read: an unavailable
-    /// best is the empty score, shown.
+    /// chart a `#RANDOM` drew, whose best may come from another draw. Not
+    /// whether the best was read: an unavailable best is the empty score,
+    /// shown.
     pub const BEST_VALID: u16 = 119;
     /// B's rate in parts per million, `⌊10⁶ · B / 2n⌋`: 0 at `n = 0` and
     /// while `best.valid` is false. Nonzero for any best above 0 while
