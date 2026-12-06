@@ -24,7 +24,8 @@
 //!   measurement over range; its loudness is then taken as +30 LUFS, a
 //!   lower bound.
 //!
-//! This module is not in-play: it allocates in [`Analysis::new`] only.
+//! This module is not in-play: it allocates in [`Analysis::new`] and
+//! [`normalize_system_sound`] only.
 
 use std::sync::Arc;
 
@@ -32,7 +33,7 @@ use bms_model::{BgmEvent, TimeUs};
 use ebur128::{EbuR128, Mode};
 
 use crate::CHANNELS;
-use crate::bank::SoundBank;
+use crate::bank::{Phase, Sound, SoundBank};
 use crate::mixer::{Channel, HEADROOM, MAX_GAIN, MAX_VOICES, Mixer};
 
 /// Frames mixed per [`Analysis::step`].
@@ -55,12 +56,12 @@ pub const MEASUREMENT_DEPENDENCIES: &str =
     "5b22868cf844730d038fc2c853f86258c8b51ab5d244898911a7dca6d6e74b52";
 
 /// The integrated loudness the normalization aims at, LUFS.
-pub const TARGET_LUFS: f64 = -18.0;
+pub const TARGET_LUFS: f64 = -14.0;
 /// The ceiling of the meter's histogram, LUFS: a gating block at or above
 /// it saturates the top bin.
 pub const CEILING_LUFS: f64 = 30.0;
 /// The true peak the normalization keeps below, dBTP.
-pub const PEAK_CEILING_DBTP: f64 = -1.0;
+pub const PEAK_CEILING_DBTP: f64 = 2.0;
 
 /// What an analysis measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,8 +79,8 @@ pub struct Measurement {
     pub frames: u64,
 }
 
-/// The play's gain for a chart measured `m`: `min(10^((−18 − L)/20),
-/// 10^(6/20), 10^(−1/20) / P)`, with L taken as +30 LUFS when the
+/// The play's gain for a chart measured `m`: `min(10^((−14 − L)/20),
+/// 10^(6/20), 10^(2/20) / P)`, with L taken as +30 LUFS when the
 /// measurement is over range, and [`HEADROOM`] when it has no integrated
 /// loudness.
 #[must_use]
@@ -103,6 +104,108 @@ pub fn normalization_gain(m: &Measurement) -> f32 {
         return HEADROOM;
     }
     (g as f32).clamp(f32::MIN_POSITIVE, MAX_GAIN)
+}
+
+pub const SILENCE_DBFS: f64 = -60.0;
+pub const GATING_BLOCK_US: u64 = 400_000;
+
+pub fn normalize_system_sound(
+    sound: &mut Sound,
+    rate: u32,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Option<f32> {
+    normalize_checked(sound, rate, &|_| cancel())
+}
+
+pub(crate) fn normalize_checked(
+    sound: &mut Sound,
+    rate: u32,
+    ask: &dyn Fn(Phase) -> bool,
+) -> Option<f32> {
+    let gain = system_sound_gain(sound, rate, &|| ask(Phase::Measure))?;
+    let scaled = gain == 1.0 || sound.scale_through_clipper(gain, &|| ask(Phase::Scale));
+    (scaled && !ask(Phase::Scale)).then_some(gain)
+}
+
+fn system_sound_gain(sound: &Sound, rate: u32, cancel: &dyn Fn() -> bool) -> Option<f32> {
+    let Ok(mut meter) = EbuR128::new(
+        CHANNELS as u32,
+        rate,
+        Mode::I | Mode::TRUE_PEAK | Mode::HISTOGRAM,
+    ) else {
+        return Some(1.0);
+    };
+    let frames = sound.frames();
+    let mut block = vec![0.0_f32; BLOCK_FRAMES * CHANNELS];
+    let mut at = 0_u64;
+    while at < frames {
+        if cancel() {
+            return None;
+        }
+        let n = usize::try_from((frames - at).min(BLOCK_FRAMES as u64)).unwrap_or(BLOCK_FRAMES);
+        let first = usize::try_from(at).unwrap_or(usize::MAX);
+        for (i, out) in block
+            .as_chunks_mut::<CHANNELS>()
+            .0
+            .iter_mut()
+            .take(n)
+            .enumerate()
+        {
+            let (l, r) = sound.frame(first + i);
+            *out = [l, r];
+        }
+        if meter
+            .add_frames_f32(block.get(..n * CHANNELS).unwrap_or_default())
+            .is_err()
+        {
+            return Some(1.0);
+        }
+        at += n as u64;
+    }
+    block.fill(0.0);
+    let delay = true_peak_delay(rate) * CHANNELS;
+    if meter
+        .add_frames_f32(block.get(..delay).unwrap_or_default())
+        .is_err()
+    {
+        return Some(1.0);
+    }
+    let (Ok(left), Ok(right)) = (meter.true_peak(0), meter.true_peak(1)) else {
+        return Some(1.0);
+    };
+    let long = u128::from(frames) * 1_000_000 >= u128::from(GATING_BLOCK_US) * u128::from(rate);
+    let loudness = if long {
+        meter.loudness_global().ok().filter(|l| l.is_finite())
+    } else {
+        active_loudness(sound)
+    };
+    let Some(loudness) = loudness else {
+        return Some(1.0);
+    };
+    Some(normalization_gain(&Measurement {
+        integrated: Some(loudness),
+        true_peak: left.max(right),
+        over_range: false,
+        frames,
+    }))
+}
+
+fn active_loudness(sound: &Sound) -> Option<f64> {
+    let floor = 10_f64.powf(SILENCE_DBFS / 20.0);
+    let frames = usize::try_from(sound.frames()).unwrap_or(usize::MAX);
+    let loud = |i: &usize| {
+        let (l, r) = sound.frame(*i);
+        f64::from(l.abs().max(r.abs())) > floor
+    };
+    let first = (0..frames).find(loud)?;
+    let last = (first..frames).rev().find(loud)?;
+    let energy: f64 = (first..=last)
+        .map(|i| {
+            let (l, r) = sound.frame(i);
+            f64::from(l).powi(2) + f64::from(r).powi(2)
+        })
+        .sum();
+    Some(10.0 * (energy / (last - first + 1) as f64).log10())
 }
 
 /// Why an analysis stopped.

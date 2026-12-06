@@ -437,6 +437,22 @@ impl Sound {
         if self.stereo { 2 } else { 1 }
     }
 
+    pub(crate) fn scale_through_clipper(&mut self, gain: f32, cancel: &dyn Fn() -> bool) -> bool {
+        for chunk in self
+            .samples
+            .chunks_mut(crate::BLOCK_FRAMES * crate::CHANNELS)
+        {
+            if cancel() {
+                return false;
+            }
+            for s in chunk {
+                let y = crate::soft_clip(f32::from(*s) / 32_768.0 * gain);
+                *s = (y * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16;
+            }
+        }
+        true
+    }
+
     /// Frame `i` as left, right in `[-1, 1)`.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     #[expect(
@@ -781,10 +797,11 @@ enum Stop {
 /// Where a decode asks whether it was cancelled: before each file, after
 /// its blocking read returns, before the probe, before the codec is built,
 /// before each packet, before the resampler is built and before each
-/// converted chunk. Each check comes before the work it names, so a cancel
-/// builds nothing past it.
+/// converted chunk; for a system sound also before each measured block,
+/// before each scaled chunk and once before it is stored. Each check comes
+/// before the work it names, so a cancel builds nothing past it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
+pub(crate) enum Phase {
     File,
     AfterRead,
     BeforeProbe,
@@ -792,6 +809,8 @@ enum Phase {
     Packet,
     BeforeResampler,
     Chunk,
+    Measure,
+    Scale,
 }
 
 impl From<String> for Stop {
@@ -1616,9 +1635,10 @@ pub enum Decoded {
 /// `budget`, which it charges before each allocation, as a bank charges its
 /// cap. The file must be a regular file on its opened handle. `cancel` is
 /// asked before the file, after its read returns, before the probe, before
-/// the codec is built, before each packet, before the resampler is built
-/// and before each converted chunk, so a cancel builds nothing past the
-/// check it is seen at. A decoder panic is contained and refuses the file.
+/// the codec is built, before each packet, before the resampler is built,
+/// before each converted chunk, before each block of the loudness
+/// measurement, before each scaled chunk and once before the sound is
+/// stored, so a cancel builds nothing past the check it is seen at. A decoder panic is contained and refuses the file.
 ///
 /// # Errors
 ///
@@ -1654,7 +1674,16 @@ pub fn decode_one(
         taken: &budget.taken,
     };
     let index = budget.files.fetch_add(1, Ordering::Relaxed);
-    let (digest, outcome) = process(index, path, SoundId(0), &shared);
+    let (digest, mut outcome) = process(index, path, SoundId(0), &shared);
+    if let Outcome::Stored(sound) = &mut outcome
+        && crate::loudness::normalize_checked(sound, rate, &|phase| shared.asks(path, phase))
+            .is_none()
+    {
+        budget
+            .used
+            .fetch_sub(cap_bytes(&sound.samples), Ordering::Relaxed);
+        outcome = Outcome::Stopped(Stop::Cancelled);
+    }
     // The budget remembers only contents it stored a sound for: a copy of a
     // refused file's bytes is decoded and refused on its own, so it is
     // named too.
@@ -2125,7 +2154,9 @@ mod tests {
                 Phase::BeforeCodec,
                 Phase::Packet,
                 Phase::BeforeResampler,
-                Phase::Chunk
+                Phase::Chunk,
+                Phase::Measure,
+                Phase::Scale
             ],
             "{all:?}"
         );
@@ -2144,6 +2175,36 @@ mod tests {
             if phase == Phase::BeforeResampler {
                 assert_eq!(count(&log, Phase::Packet), packets, "every packet decoded");
             }
+        }
+    }
+
+    #[test]
+    fn a_cancel_after_the_measurement_refuses_the_file_and_returns_its_charge() {
+        let dir = unit_dir();
+        let bytes = wav_at(48_000, 48_000);
+        let limits = BankLimits::default();
+        let unarmed = dir.path().join("unarmed.wav");
+        std::fs::write(&unarmed, &bytes).unwrap();
+        let budget = PickBudget::new(128 * 1024 * 1024);
+        let whole = decode_one(&unarmed, 48_000, &budget, &limits, &|| false);
+        assert!(matches!(whole, Ok(Decoded::Sound { .. })), "{whole:?}");
+        let scales = count(&inject::asked(&unarmed), Phase::Scale);
+        assert!(scales > 1, "{scales}");
+        for n in [1, scales] {
+            let path = dir.path().join(format!("scale-{n}.wav"));
+            std::fs::write(&path, &bytes).unwrap();
+            inject::arm_phase(&path, Phase::Scale, n);
+            let budget = PickBudget::new(128 * 1024 * 1024);
+            let got = decode_one(&path, 48_000, &budget, &limits, &|| false);
+            assert_eq!(got, Err(FileRefusal::Cancelled), "{n}");
+            let log = inject::asked(&path);
+            assert_eq!(log.last(), Some(&Phase::Scale), "{n}: {log:?}");
+            assert!(log.contains(&Phase::Measure), "{n}: {log:?}");
+            assert_eq!(budget.used(), 0, "{n}");
+            let copy = dir.path().join(format!("copy-{n}.wav"));
+            std::fs::write(&copy, &bytes).unwrap();
+            let again = decode_one(&copy, 48_000, &budget, &limits, &|| false);
+            assert!(matches!(again, Ok(Decoded::Sound { .. })), "{n}: {again:?}");
         }
     }
 
