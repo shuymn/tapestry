@@ -988,13 +988,7 @@ impl Loaded {
         (mut config, mut parts): (SessionConfig, Parts),
         playback: Arc<crate::Playback>,
     ) -> Result<Self, SessionError> {
-        if config.autoplay.is_some() {
-            return Err(SessionError::ReplayInAutoplay);
-        }
-        if playback.record.start.opened_at != TimeUs(-config.lead_in.0) {
-            return Err(SessionError::ReplayLeadIn);
-        }
-        playback.configure(&mut config, &mut parts);
+        playback.configure(&mut config, &mut parts)?;
         Self::load_with(root, settings, chart_path, (config, parts), Some(playback))
     }
 

@@ -803,10 +803,9 @@ impl App {
             config.speed = Speed::NORMAL;
         }
         if let Some(playback) = playback {
-            if config.autoplay.is_some() {
-                return Err(Refused::Chart(SessionError::ReplayInAutoplay));
-            }
-            playback.configure(&mut config, &mut parts);
+            playback
+                .configure(&mut config, &mut parts)
+                .map_err(Refused::Chart)?;
         }
         Ok((config, parts))
     }

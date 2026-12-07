@@ -107,12 +107,23 @@ impl Playback {
             && chart.played_hash == recorded.played_hash
     }
 
-    pub fn configure(&self, config: &mut crate::SessionConfig, parts: &mut crate::Parts) {
+    pub fn configure(
+        &self,
+        config: &mut crate::SessionConfig,
+        parts: &mut crate::Parts,
+    ) -> Result<(), crate::SessionError> {
+        if config.autoplay.is_some() {
+            return Err(crate::SessionError::ReplayInAutoplay);
+        }
+        if self.record.start.opened_at != bms_model::TimeUs(-config.lead_in.0) {
+            return Err(crate::SessionError::ReplayLeadIn);
+        }
         config.seed = self.seed();
         config.speed = Speed::NORMAL;
         parts.seeds = Box::new(RecordSeed(self.seed()));
         parts.transform = Box::new(self.transform);
         parts.records = None;
+        Ok(())
     }
 
     #[must_use]
