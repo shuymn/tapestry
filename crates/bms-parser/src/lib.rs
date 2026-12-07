@@ -10,9 +10,9 @@
 //! wrap, or lose the sign; they cover the library and its unit tests, not
 //! the integration tests.
 //!
-//! # Loader version 10
+//! # Loader version 11
 //!
-//! These rules are fixed for [`LOADER_VERSION`] 10; changing any of them
+//! These rules are fixed for [`LOADER_VERSION`] 11; changing any of them
 //! changes the version.
 //!
 //! - **Text encoding:** a UTF-8 or UTF-16 BOM decides the encoding. Without
@@ -137,7 +137,9 @@
 //!   `#ENDIF` or `#ENDRANDOM` is ignored with a warning, and an `#IF` still
 //!   open at the end of the file is a warning. The stacks are bounded by the
 //!   line limit.
-//! - **Unsupported:** `#LNTYPE` 2 or higher, `#LNMODE` other than 1, negative
+//! - **LN mode:** `#LNMODE` 1, 2 and 3 declare LN, CN and HCN; another
+//!   value is refused.
+//! - **Unsupported:** `#LNTYPE` 2 or higher, `#LNMODE` other than 1 to 3, negative
 //!   `#STOPxx`, `#ELSEIF`, and `#SWITCH`/`#CASE`/`#SKIP`/`#DEF`/`#ENDSW`.
 //!   The branching ones are refused even inside a branch not taken.
 //! - **Resolved hash:** covers what the chart resolved to at 1×, display
@@ -226,7 +228,7 @@ pub fn resolve_sound(name: &str, chart_dir: &Path) -> Result<Option<PathBuf>, Lo
 }
 
 /// Version of the loader rules recorded in [`ChartIdentity::loader_version`].
-pub const LOADER_VERSION: u32 = 10;
+pub const LOADER_VERSION: u32 = 11;
 
 /// Bounds on the work a chart may cause (design.md "Loading Limits"). The
 /// defaults sit far above real charts.
@@ -379,6 +381,10 @@ pub struct Scanned {
     /// The seed-0 branch's facts a song list shows; none when the branch
     /// is refused.
     pub facts: Option<ChartFacts>,
+    /// The seed-0 branch's `#LNMODE` ([`ChartMeta::ln_mode`](bms_model::ChartMeta::ln_mode)),
+    /// which a song list looks the chart's bests up by; none when it
+    /// declares none or the branch is refused.
+    pub ln_mode: Option<bms_model::LnMode>,
 }
 
 /// Facts of a loaded branch that a song list shows and nothing plays
@@ -407,7 +413,7 @@ pub fn read_scanned(bytes: &[u8], limits: &Limits) -> Result<Scanned, LoadError>
     }
     let text = decode(bytes, &mut Vec::new());
     let built = built_at_1x(text.as_ref(), limits, true);
-    let (summary, judgment_headers, labels, profile, main, facts) = match built {
+    let (summary, judgment_headers, labels, profile, main, facts, ln_mode) = match built {
         Ok((loaded, preview, facts)) => {
             let summary = ChartSummary::of(&loaded.chart);
             let main =
@@ -420,9 +426,10 @@ pub fn read_scanned(bytes: &[u8], limits: &Limits) -> Result<Scanned, LoadError>
                 preview,
                 main,
                 Some(facts),
+                loaded.chart.meta.ln_mode,
             )
         }
-        Err(e) => (Err(e), Vec::new(), None, None, None, None),
+        Err(e) => (Err(e), Vec::new(), None, None, None, None, None),
     };
     Ok(Scanned {
         listing: header::listing(&text),
@@ -432,6 +439,7 @@ pub fn read_scanned(bytes: &[u8], limits: &Limits) -> Result<Scanned, LoadError>
         profile,
         main,
         facts,
+        ln_mode,
     })
 }
 

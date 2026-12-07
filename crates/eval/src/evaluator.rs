@@ -5,17 +5,15 @@
 
 use std::collections::VecDeque;
 
-use bms_model::{
-    Chart, DOMAIN, LANE_COUNT, Lane, LnMode as ChartLnMode, NoteKind, SoundId, TimeUs,
-};
+use bms_model::{Chart, DOMAIN, LANE_COUNT, Lane, LnMode, NoteKind, SoundId, TimeUs};
 use rules::{
-    Assignment, Denominator, GaugeValue, JudgeWindows, Judgment, LaneTable, LateHeadRule, LnMode,
-    MissRule, PerJudgment, PerLaneClass, RulePreset, SameTimeOrder, TotalMode,
+    Assignment, Denominator, GaugeValue, JudgeWindows, Judgment, LaneTable, LateHeadRule, MissRule,
+    PerJudgment, PerLaneClass, RulePreset, SameTimeOrder, TotalMode,
 };
 
 use crate::EvalError;
 use crate::batch::{GaugePoint, GaugeResult};
-use crate::convert::{ConversionState, LaneEdge};
+use crate::convert::{ConversionState, LaneEdge, PressInput};
 use crate::gauge::{Cause, GaugeState, Gauges};
 use crate::input::{
     ControlId, DeviceProfile, InputStart, PhysicalInputEvent, Section, SourceId, evaluation_time,
@@ -75,9 +73,11 @@ pub fn side_deviation(deviation: Option<TimeUs>, release: Option<TimeUs>) -> Opt
 /// What a [`JudgeEvent`] reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JudgeEventKind {
-    /// A note was judged: the only event that scores a note, emitted once
-    /// per judgeable note. A long note is judged once, at the press that
-    /// decides it, at the release that finishes it, or at its end.
+    /// A note was judged: the only event that scores a note. A tap is
+    /// judged once; a long note once under LN, at the press that decides
+    /// it, at the release that finishes it, or at its end; and twice under
+    /// CN and HCN, its head and then its end (design.md "LN Judgment
+    /// Modes").
     Judged {
         /// The note's lane.
         lane: Lane,
@@ -86,7 +86,8 @@ pub enum JudgeEventKind {
         /// The judgment.
         judgment: Judgment,
         /// Press time minus note time (a long note's head press), or `None`
-        /// for a miss.
+        /// for a miss. For a charge note's end, the time of the input that
+        /// ended it minus its end.
         deviation: Option<TimeUs>,
         /// For a long note finished by a release, release time minus its
         /// end (not positive; `Some(0)` for a release exactly at the end);
@@ -101,6 +102,20 @@ pub enum JudgeEventKind {
         ///
         /// [`LaneInput::presses`]: crate::LaneInput::presses
         presses: u32,
+        /// Whether this judges a charge note's end (CN, HCN); `false` for a
+        /// tap, a long note's one judgment under LN and a charge note's
+        /// head.
+        end: bool,
+    },
+    /// An HCN body moved the gauges: every gauge changes after it.
+    HcnTick {
+        /// The note's lane.
+        lane: Lane,
+        /// The note's index in its lane of [`Chart::lanes`].
+        note: usize,
+        /// Whether the body gained (held, or its end judged GOOD or
+        /// better) rather than lost.
+        gain: bool,
     },
     /// A long note's head was pressed before its end and graded GOOD or
     /// better, and the long note is held now. Feedback only: it changes no
@@ -305,10 +320,16 @@ enum DeadlineKind {
     /// It stands for the release the player made by stopping, so it comes
     /// first among deadlines, as a release input would.
     ScratchRelease,
+    /// An HCN body's next tick (input-dependent, not stored per lane), before
+    /// its end at the same µs, so a tick due at the end counts.
+    HcnTick,
     /// The end of a long note not yet finished. Before misses, so the notes
     /// of a lane are judged in note order even when a scaled late window
     /// puts a later note's miss at this µs.
     LnEnd,
+    /// A charge note's end not ended by its late LN-end BAD edge: a missed
+    /// end (input-dependent, not stored per lane).
+    ChargeEnd,
     /// The late edge of an unjudged note's miss window.
     Miss,
     /// A mine passing.
@@ -324,7 +345,8 @@ struct Deadline {
     time: TimeUs,
     kind: DeadlineKind,
     /// Index into the lane's targets for `Miss` and `LnEnd`; into the chart
-    /// lane for `Mine`; the axis for `ScratchRelease`.
+    /// lane for `Mine`; the axis for `ScratchRelease`; the lane for
+    /// `HcnTick` and `ChargeEnd`.
     index: usize,
 }
 
@@ -338,6 +360,39 @@ struct Held {
     judgment: Judgment,
     /// The head's press time minus note time.
     deviation: TimeUs,
+}
+
+/// A charge note (CN, HCN) whose head is judged and whose end is not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Charge {
+    /// Its position in the lane's targets.
+    target: usize,
+    /// Its end.
+    end: TimeUs,
+    /// Its end's late BAD edge, and never before its head's: a missed end
+    /// there.
+    missed: TimeUs,
+    /// For a directional scratch end, the input that pressed the head:
+    /// another input ends it, and a release inside the end's BAD window
+    /// does not.
+    pressed_by: Option<PressInput>,
+}
+
+/// An HCN body moving the gauges, from its head's judgment to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Body {
+    /// Its position in the lane's targets.
+    target: usize,
+    /// Its end.
+    end: TimeUs,
+    /// Net µs held (positive) or released (negative) since the last tick,
+    /// within the preset's interval.
+    acc: i64,
+    /// Up to when `acc` counts.
+    since: TimeUs,
+    /// Whether its end was judged GOOD or better, which gains as holding
+    /// does.
+    kept: bool,
 }
 
 /// What a press's candidate scan found.
@@ -366,6 +421,10 @@ struct LaneState {
     judged: Vec<bool>,
     /// The long note held and not yet judged.
     holding: Option<Held>,
+    /// The charge note whose end is still to judge.
+    charge: Option<Charge>,
+    /// The HCN body moving the gauges.
+    body: Option<Body>,
     /// The long note whose head press started or decided it before its
     /// end, while its lane stays held and its end has not passed: the
     /// visual hold, reported by [`JudgeEventKind::LnHoldEnded`] when a
@@ -394,9 +453,10 @@ impl LaneState {
     }
 
     /// The first deadline still to process, skipping those whose own
-    /// condition says so: a miss deadline of a taken note, and an LN end of
-    /// a taken long note neither held nor visually held. A mine is never
-    /// skipped.
+    /// condition says so: a miss deadline of a taken note, an LN end of a
+    /// taken long note neither held, visually held nor moving the gauges,
+    /// and a charge note's missed end once its end is judged. A mine is
+    /// never skipped.
     fn head(&mut self) -> Option<Deadline> {
         while let Some(&d) = self.deadlines.get(self.next) {
             #[expect(
@@ -409,8 +469,13 @@ impl LaneState {
                     self.judged[d.index]
                         && self.holding.map(|h| h.target) != Some(d.index)
                         && self.visual != Some(d.index)
+                        && self.body.map(|b| b.target) != Some(d.index)
                 }
-                DeadlineKind::Mine | DeadlineKind::ScratchRelease | DeadlineKind::SongEnd => false,
+                DeadlineKind::Mine
+                | DeadlineKind::ScratchRelease
+                | DeadlineKind::HcnTick
+                | DeadlineKind::ChargeEnd
+                | DeadlineKind::SongEnd => false,
             };
             if !skip {
                 return Some(d);
@@ -453,6 +518,11 @@ pub struct Evaluator<'a> {
     chart: &'a Chart,
     rule: &'a RulePreset,
     device: &'a DeviceProfile,
+    /// The LN mode the chart is judged in.
+    ln_mode: LnMode,
+    /// The charge notes' ends and the HCN ticks a whole play can judge at
+    /// most, beside the targets ([`max_events`](Self::max_events)).
+    charge_events: usize,
     /// Each lane class's table after the window policy.
     tables: PerLaneClass<LaneTable>,
     lanes: [LaneState; LANE_COUNT],
@@ -525,18 +595,20 @@ impl<'a> Evaluator<'a> {
     /// gauge increment, the default `#TOTAL` and the corrections still count
     /// the whole chart's judgeable notes.
     /// `input_capacity` sizes the ring of inputs pushed but not yet
-    /// processed.
+    /// processed. `ln_mode` is the LN mode the chart is judged in
+    /// ([`Chart::ln_mode_in_effect`]).
     ///
     /// # Errors
     ///
     /// An invalid preset (including an implementation version this build
-    /// does not run), a rank whose scale is unusable, a long-note mode the
-    /// preset cannot judge, a note time or long-note end outside `±2^32` µs,
-    /// a chart without judgeable notes, an unusable section, or a source
+    /// does not run), a rank whose scale is unusable, an LN mode the chart
+    /// contradicts, a note time or long-note end outside `±2^32` µs, a
+    /// chart without judgeable notes, an unusable section, or a source
     /// binding one control twice.
     pub fn new(
         chart: &'a Chart,
         rule: &'a RulePreset,
+        ln_mode: LnMode,
         device: &'a DeviceProfile,
         start: &InputStart,
         section: Option<&Section>,
@@ -586,12 +658,18 @@ impl<'a> Evaluator<'a> {
         {
             return Err(EvalError::TimeOverflow);
         }
-        match (rule.ln_mode.default, chart.meta.ln_mode) {
-            (LnMode::Ln, None | Some(ChartLnMode::Ln)) => {}
-            (LnMode::Ln, Some(mode)) => return Err(EvalError::UnsupportedLnMode(mode)),
+        let in_effect = chart.ln_mode_in_effect(ln_mode);
+        if in_effect != ln_mode {
+            return Err(EvalError::LnModeMismatch {
+                given: ln_mode,
+                in_effect,
+            });
         }
+        let charge = ln_mode != LnMode::Ln;
         let judgeable =
             |n: &bms_model::Note| matches!(n.kind, NoteKind::Tap | NoteKind::Long { .. });
+        let mut charge_events = 0_usize;
+        let mut charge_final: Option<TimeUs> = None;
         let mut lanes: [LaneState; LANE_COUNT] = Default::default();
         for (lane, (state, notes)) in lanes.iter_mut().zip(&chart.lanes).enumerate() {
             let judgeable = |n: &bms_model::Note| judgeable(n) && in_section(n);
@@ -611,6 +689,7 @@ impl<'a> Evaluator<'a> {
                     .map(|(i, _)| i),
             );
             state.judged = vec![false; state.targets.len()];
+            let table = tables.of_lane(lane_of(lane));
             let mut deadlines = Vec::with_capacity(notes.len() * 2);
             for (target, &i) in state.targets.iter().enumerate() {
                 #[expect(
@@ -633,6 +712,22 @@ impl<'a> Evaluator<'a> {
                         kind: DeadlineKind::LnEnd,
                         index: target,
                     });
+                    if charge {
+                        let missed = end
+                            .checked_add(table.ln_end.bad.late)
+                            .ok_or(EvalError::TimeOverflow)?
+                            .max(miss);
+                        charge_final = charge_final.max(Some(missed));
+                        charge_events = charge_events.saturating_add(1);
+                    }
+                    if ln_mode == LnMode::Hcn {
+                        // A body starts no earlier than its head's early BAD
+                        // edge and ticks once per interval at most.
+                        let body = end.0 - note.time.0 + table.windows.bad.early.0;
+                        let ticks = body / rule.hcn.interval.0.max(1);
+                        charge_events =
+                            charge_events.saturating_add(usize::try_from(ticks).unwrap_or(0));
+                    }
                 }
             }
             for (i, note) in notes.iter().enumerate() {
@@ -652,12 +747,17 @@ impl<'a> Evaluator<'a> {
         // The whole chart's notes, also for a section, so a note moves the
         // gauges as far as in a full play.
         let notes = match rule.denominator {
-            Denominator::TapsAndLnHeads => chart
+            Denominator::Judgments => chart
                 .lanes
                 .iter()
                 .flatten()
-                .filter(|n| judgeable(n))
-                .count(),
+                .map(|n| match n.kind {
+                    NoteKind::Tap => 1,
+                    NoteKind::Long { .. } if charge => 2,
+                    NoteKind::Long { .. } => 1,
+                    NoteKind::Mine { .. } => 0,
+                })
+                .sum(),
         };
         if notes == 0 {
             return Err(EvalError::NoJudgeableNotes);
@@ -667,6 +767,7 @@ impl<'a> Evaluator<'a> {
         let final_deadline = lanes
             .iter()
             .filter_map(|l| l.deadlines.last().map(|d| d.time))
+            .chain(charge_final)
             .max()
             .or(section.map(|s| s.start))
             .unwrap_or(TimeUs(0));
@@ -684,6 +785,8 @@ impl<'a> Evaluator<'a> {
             chart,
             rule,
             device,
+            ln_mode,
+            charge_events,
             tables,
             lanes,
             conversion,
@@ -716,6 +819,12 @@ impl<'a> Evaluator<'a> {
     /// The table of the lane at `index`, below [`LANE_COUNT`].
     fn lane_table(&self, index: usize) -> &LaneTable {
         self.tables.of_lane(lane_of(index))
+    }
+
+    /// The LN mode the chart is judged in.
+    #[must_use]
+    pub const fn ln_mode(&self) -> LnMode {
+        self.ln_mode
     }
 
     /// The running totals.
@@ -777,7 +886,9 @@ impl<'a> Evaluator<'a> {
     /// visual holds), which plays a sound and may be an empty POOR (1 plus
     /// one per gauge). A scratch release deadline only judges long notes
     /// and ends visual holds. Each mine hits at most once (1 plus one per
-    /// gauge). The song ends once.
+    /// gauge). Under CN and HCN a long note's end is judged too, and an
+    /// HCN body ticks at most once per interval of its body (1 plus one per
+    /// gauge each). The song ends once.
     #[must_use]
     pub fn max_events(&self, inputs: usize) -> usize {
         let g = self.gauges.states().len();
@@ -786,6 +897,7 @@ impl<'a> Evaluator<'a> {
             .saturating_mul(3 + g)
             .saturating_add(inputs.saturating_mul(2 + g))
             .saturating_add(mines.saturating_mul(1 + g))
+            .saturating_add(self.charge_events.saturating_mul(1 + g))
             .saturating_add(1)
     }
 
@@ -837,7 +949,10 @@ impl<'a> Evaluator<'a> {
     pub fn batch_bytes(&self, inputs: usize, held: usize) -> usize {
         let g = self.gauges.states().len();
         let (notes, mines) = self.targets_and_mines();
-        let points = notes.saturating_add(inputs).saturating_add(mines);
+        let points = notes
+            .saturating_add(inputs)
+            .saturating_add(mines)
+            .saturating_add(self.charge_events);
         let history = points
             .saturating_mul(2)
             .max(MIN_HISTORY_CAPACITY)
@@ -963,7 +1078,8 @@ impl<'a> Evaluator<'a> {
             let edges = self.conversion.apply(ev, t);
             for &edge in edges.as_slice() {
                 match edge {
-                    LaneEdge::Press(lane) => {
+                    LaneEdge::Turn(..) => {}
+                    LaneEdge::Press(lane, _) => {
                         self.input.press(lane, t);
                         let table = *self.lane_table(lane.index());
                         let scan = self.scan(lane.index(), t, &table);
@@ -1004,6 +1120,35 @@ impl<'a> Evaluator<'a> {
                 offer(d, lane);
             }
         }
+        let interval = self.rule.hcn.interval.0;
+        for (lane, state) in self.lanes.iter().enumerate() {
+            if let Some(charge) = state.charge {
+                let d = Deadline {
+                    time: charge.missed,
+                    kind: DeadlineKind::ChargeEnd,
+                    index: lane,
+                };
+                offer(d, lane);
+            }
+            let Some(body) = state.body else {
+                continue;
+            };
+            let gaining = body.kept || self.conversion.is_held(lane_of(lane));
+            let left = if gaining {
+                interval - body.acc
+            } else {
+                interval + body.acc
+            };
+            let time = TimeUs(body.since.0.saturating_add(left));
+            if time <= body.end {
+                let d = Deadline {
+                    time,
+                    kind: DeadlineKind::HcnTick,
+                    index: lane,
+                };
+                offer(d, lane);
+            }
+        }
         if let Some((time, lane, axis)) = self.conversion.next_release() {
             let d = Deadline {
                 time,
@@ -1031,9 +1176,23 @@ impl<'a> Evaluator<'a> {
                 return;
             }
             DeadlineKind::ScratchRelease => {
+                self.settle_bodies(d.time, out);
                 if let Some(LaneEdge::Release(lane)) = self.conversion.release_due(d.index) {
                     self.input.release(lane, d.time);
                     self.release(lane.index(), d.time, None, out);
+                }
+                return;
+            }
+            DeadlineKind::HcnTick => {
+                self.settle(lane, d.time, out);
+                return;
+            }
+            DeadlineKind::ChargeEnd => {
+                // Not ended by the late BAD edge: a missed end.
+                if let Some(charge) = self.lanes.get_mut(lane).and_then(|s| s.charge.take()) {
+                    self.end_visual(lane, charge.target, d.time, None, out);
+                    let (t, target) = (d.time, charge.target);
+                    self.score(lane, target, Judgment::Poor, None, None, true, t, None, out);
                 }
                 return;
             }
@@ -1050,11 +1209,14 @@ impl<'a> Evaluator<'a> {
             reason = "`lane` is below LANE_COUNT; a miss or LN end deadline holds a position in `targets`, a mine one an index into the chart lane"
         )]
         match d.kind {
-            DeadlineKind::Miss => {
-                // A missed head is the long note's one judgment.
-                self.judge(lane, d.index, Judgment::Poor, None, d.time, None, out);
-            }
+            DeadlineKind::Miss => self.miss(lane, d.index, d.time, None, out),
             DeadlineKind::LnEnd => {
+                // An HCN body stops at its end.
+                if state.body.is_some_and(|b| b.target == d.index) {
+                    self.settle(lane, d.time, out);
+                    self.lanes[lane].body = None;
+                }
+                let state = &mut self.lanes[lane];
                 // An unjudged head still waits for its press or its miss. A
                 // taken one is still held here, since a release would have
                 // ended both holds: the visual hold ends, and a long note
@@ -1083,6 +1245,7 @@ impl<'a> Evaluator<'a> {
                         held.judgment,
                         Some(held.deviation),
                         None,
+                        false,
                         d.time,
                         None,
                         out,
@@ -1104,7 +1267,210 @@ impl<'a> Evaluator<'a> {
                     self.change_gauges(Cause::Mine(damage), d.time, None, out);
                 }
             }
-            DeadlineKind::ScratchRelease | DeadlineKind::SongEnd => {}
+            DeadlineKind::ScratchRelease
+            | DeadlineKind::HcnTick
+            | DeadlineKind::ChargeEnd
+            | DeadlineKind::SongEnd => {}
+        }
+    }
+
+    /// Settles every HCN body up to `t` ([`settle`](Self::settle)), before
+    /// an input changes which lanes are held.
+    fn settle_bodies(&mut self, t: TimeUs, out: &mut Vec<JudgeEvent>) {
+        for lane in 0..LANE_COUNT {
+            self.settle(lane, t, out);
+        }
+    }
+
+    /// Counts lane `lane`'s HCN body's hold or release up to `t`, at most
+    /// its end, and ticks once it reaches the preset's interval either way
+    /// (design.md "LN Judgment Modes"). A tick never passes unseen: each is
+    /// a deadline, so the count reaches the interval at most exactly.
+    fn settle(&mut self, lane: usize, t: TimeUs, out: &mut Vec<JudgeEvent>) {
+        let held = self.conversion.is_held(lane_of(lane));
+        let interval = self.rule.hcn.interval.0;
+        let Some(state) = self.lanes.get_mut(lane) else {
+            return;
+        };
+        let Some(mut body) = state.body else {
+            return;
+        };
+        let t = t.min(body.end);
+        if t <= body.since {
+            return;
+        }
+        let dt = t.0 - body.since.0;
+        body.acc = if held || body.kept {
+            body.acc.saturating_add(dt)
+        } else {
+            body.acc.saturating_sub(dt)
+        };
+        body.since = t;
+        let gain = match body.acc {
+            a if a >= interval => Some(true),
+            a if a <= -interval => Some(false),
+            _ => None,
+        };
+        if gain.is_some() {
+            body.acc = 0;
+        }
+        state.body = Some(body);
+        let note = state.targets.get(body.target).copied().unwrap_or(0);
+        if let Some(gain) = gain {
+            let kind = JudgeEventKind::HcnTick {
+                lane: lane_of(lane),
+                note,
+                gain,
+            };
+            self.emit(t, None, kind, out);
+            let hcn = self.rule.hcn;
+            let cause = Cause::HcnTick {
+                gain,
+                num: hcn.num,
+                den: hcn.den,
+            };
+            self.change_gauges(cause, t, None, out);
+        }
+    }
+
+    /// Lane `lane`'s target `k` missed at `t`: one POOR, or under CN and
+    /// HCN for a long note two, its head's and its end's; an HCN body
+    /// still moves the gauges from there to its end.
+    fn miss(
+        &mut self,
+        lane: usize,
+        k: usize,
+        t: TimeUs,
+        origin: Option<TimeUs>,
+        out: &mut Vec<JudgeEvent>,
+    ) {
+        self.judge(lane, k, Judgment::Poor, None, t, origin, out);
+        // Source: SF-030
+        if let Some(end) = self.charge_end(lane, k) {
+            self.score(lane, k, Judgment::Poor, None, None, true, t, origin, out);
+            self.start_body(lane, k, end, t, out);
+        }
+    }
+
+    /// Under CN and HCN, the end of lane `lane`'s target `k` when it is a
+    /// long note; `None` otherwise.
+    fn charge_end(&self, lane: usize, k: usize) -> Option<TimeUs> {
+        if self.ln_mode == LnMode::Ln {
+            return None;
+        }
+        let state = self.lanes.get(lane)?;
+        let &i = state.targets.get(k)?;
+        match self.chart.lanes.get(lane)?.get(i)?.kind {
+            NoteKind::Long { end, .. } => Some(end),
+            NoteKind::Tap | NoteKind::Mine { .. } => None,
+        }
+    }
+
+    /// Under HCN, starts lane `lane`'s body of target `k` at `t`, before
+    /// its end; a body still running there is settled first.
+    fn start_body(
+        &mut self,
+        lane: usize,
+        k: usize,
+        end: TimeUs,
+        t: TimeUs,
+        out: &mut Vec<JudgeEvent>,
+    ) {
+        if self.ln_mode != LnMode::Hcn || t >= end {
+            return;
+        }
+        self.settle(lane, t, out);
+        if let Some(state) = self.lanes.get_mut(lane) {
+            state.body = Some(Body {
+                target: k,
+                end,
+                acc: 0,
+                since: t,
+                kept: false,
+            });
+        }
+    }
+
+    /// Ends lane `lane`'s visual hold if it is target `k`'s, reporting it.
+    fn end_visual(
+        &mut self,
+        lane: usize,
+        k: usize,
+        t: TimeUs,
+        origin: Option<TimeUs>,
+        out: &mut Vec<JudgeEvent>,
+    ) {
+        let Some(state) = self.lanes.get_mut(lane) else {
+            return;
+        };
+        if state.visual != Some(k) {
+            return;
+        }
+        state.visual = None;
+        let note = state.targets.get(k).copied().unwrap_or(0);
+        self.notes.set_hold(lane_of(lane), None);
+        let kind = JudgeEventKind::LnHoldEnded {
+            lane: lane_of(lane),
+            note,
+        };
+        self.emit(t, origin, kind, out);
+    }
+
+    /// Ends lane `lane`'s charge note by an input at `t`: its end is judged
+    /// by both sides of the LN-end windows, POOR outside BAD, and an HCN
+    /// body whose end is GOOD or better gains from there.
+    fn end_charge(
+        &mut self,
+        lane: usize,
+        t: TimeUs,
+        origin: Option<TimeUs>,
+        out: &mut Vec<JudgeEvent>,
+    ) {
+        let Some(charge) = self.lanes.get_mut(lane).and_then(|s| s.charge.take()) else {
+            return;
+        };
+        // Within ±3·2^32 µs: the input lies inside the head's BAD window or
+        // after it, and at most the end's late BAD edge.
+        let d = TimeUs(t.0 - charge.end.0);
+        let judgment = self.lane_table(lane).ln_end.judgment_of(d);
+        if let Some(body) = self.lanes.get_mut(lane).and_then(|s| s.body.as_mut())
+            && body.target == charge.target
+            && judgment <= Judgment::Good
+        {
+            body.kept = true;
+        }
+        self.end_visual(lane, charge.target, t, origin, out);
+        self.score(
+            lane,
+            charge.target,
+            judgment,
+            Some(d),
+            None,
+            true,
+            t,
+            origin,
+            out,
+        );
+    }
+
+    /// Another scratch input on lane `lane` while a control holds it: it
+    /// ends a directional charge note pressed by another input.
+    fn turn(
+        &mut self,
+        lane: usize,
+        t: TimeUs,
+        origin: TimeUs,
+        input: PressInput,
+        out: &mut Vec<JudgeEvent>,
+    ) {
+        let ends = self
+            .lanes
+            .get(lane)
+            .and_then(|s| s.charge)
+            .and_then(|c| c.pressed_by)
+            .is_some_and(|by| by != input);
+        if ends {
+            self.end_charge(lane, t, Some(origin), out);
         }
     }
 
@@ -1112,6 +1478,7 @@ impl<'a> Evaluator<'a> {
         let Some((t, ev)) = self.inputs.pop_front() else {
             return;
         };
+        self.settle_bodies(t, out);
         let edges = self.conversion.apply(&ev, t);
         let acceptance = self.acceptance(t);
         let lead_in = acceptance == Acceptance::LeadIn;
@@ -1120,15 +1487,21 @@ impl<'a> Evaluator<'a> {
         // judgment, so each event carries the presses before it.
         for &edge in edges.as_slice() {
             match edge {
-                LaneEdge::Press(lane) => self.input.press(lane, t),
+                LaneEdge::Press(lane, _) => self.input.press(lane, t),
                 LaneEdge::Release(lane) => self.input.release(lane, t),
+                LaneEdge::Turn(..) => {}
             }
             if acceptance == Acceptance::ConversionOnly {
                 continue;
             }
             match edge {
-                LaneEdge::Press(lane) => self.press(lane.index(), t, ev.received, lead_in, out),
+                LaneEdge::Press(lane, input) => {
+                    self.press(lane.index(), t, ev.received, lead_in, input, out);
+                }
                 LaneEdge::Release(lane) => self.release(lane.index(), t, Some(ev.received), out),
+                LaneEdge::Turn(lane, input) => {
+                    self.turn(lane.index(), t, ev.received, input, out);
+                }
             }
         }
     }
@@ -1249,16 +1622,25 @@ impl<'a> Evaluator<'a> {
         self.chart.lanes.get(lane)?.get(i)?.sound
     }
 
-    /// A press edge on `lane` at evaluation time `t`. In a section's
-    /// lead-in (`lead_in`), a press that judges no target is ignored.
+    /// A press edge on `lane` at evaluation time `t` by `input`. In a
+    /// section's lead-in (`lead_in`), a press that judges no target is
+    /// ignored. While a directional charge note waits for its end, another
+    /// input only ends it, and the same input only holds it again.
     fn press(
         &mut self,
         lane: usize,
         t: TimeUs,
         origin: TimeUs,
         lead_in: bool,
+        input: PressInput,
         out: &mut Vec<JudgeEvent>,
     ) {
+        if let Some(charge) = self.lanes.get(lane).and_then(|s| s.charge) {
+            if charge.pressed_by.is_some_and(|by| by != input) {
+                self.end_charge(lane, t, Some(origin), out);
+            }
+            return;
+        }
         let table = *self.lane_table(lane);
         #[expect(
             clippy::indexing_slicing,
@@ -1317,7 +1699,7 @@ impl<'a> Evaluator<'a> {
                         reason = "`lane` comes from `Lane::index`, below LANE_COUNT"
                     )]
                     for j in self.lanes[lane].cursor..k {
-                        self.judge(lane, j, Judgment::Poor, None, t, Some(origin), out);
+                        self.miss(lane, j, t, Some(origin), out);
                     }
                 }
             }
@@ -1332,6 +1714,12 @@ impl<'a> Evaluator<'a> {
             // Within the BAD window, at most 2^32 µs, so it fits in i64.
             let deviation = TimeUs(i64::try_from(deviation).unwrap_or(i64::MAX));
             let judgment = judgment_of(&table.windows, deviation);
+            if let Some(end) = self.charge_end(lane, k) {
+                self.take_charge_head(
+                    lane, k, index, end, judgment, deviation, t, origin, input, out,
+                );
+                return;
+            }
             let before_end = match note.kind {
                 NoteKind::Long { end, .. } => match self.rule.ln_mode.late_head {
                     // A head pressed at or after its end decides the long
@@ -1445,6 +1833,15 @@ impl<'a> Evaluator<'a> {
             };
             self.emit(t, origin, kind, out);
         }
+        if let Some(charge) = self.lanes.get(lane).and_then(|s| s.charge) {
+            // A directional end ignores a release inside its BAD window; a
+            // release before that window is a POOR end in every case.
+            let early = charge.end.0 - self.lane_table(lane).ln_end.bad.early.0;
+            // Source: SF-031
+            if charge.pressed_by.is_none() || t.0 < early {
+                self.end_charge(lane, t, origin, out);
+            }
+        }
         let Some(held) = held else {
             return;
         };
@@ -1460,17 +1857,63 @@ impl<'a> Evaluator<'a> {
         let before = TimeUs(t.0 - end.0);
         let judgment = held
             .judgment
-            .max(self.lane_table(lane).ln_end.judgment_of(before));
+            .max(self.lane_table(lane).ln_end.early_judgment(before));
         self.score(
             lane,
             held.target,
             judgment,
             Some(held.deviation),
             Some(before),
+            false,
             t,
             origin,
             out,
         );
+    }
+
+    /// Under CN and HCN, lane `lane`'s long note at target `k` (chart index
+    /// `index`, ending at `end`) taken by a press at `t` graded `judgment`:
+    /// its head is judged now, a BAD head included, and its end waits for
+    /// the input that ends it (design.md "LN Judgment Modes").
+    #[allow(clippy::too_many_arguments)]
+    fn take_charge_head(
+        &mut self,
+        lane: usize,
+        k: usize,
+        index: usize,
+        end: TimeUs,
+        judgment: Judgment,
+        deviation: TimeUs,
+        t: TimeUs,
+        origin: TimeUs,
+        input: PressInput,
+        out: &mut Vec<JudgeEvent>,
+    ) {
+        let directional = lane_of(lane) == Lane::SCRATCH && input.directional;
+        let table = *self.lane_table(lane);
+        // Within ±2^34 µs: note times, ends and window edges are each
+        // within ±2^32 µs.
+        let head_miss = t.0 - deviation.0 + table.windows.bad.late.0;
+        let missed = TimeUs((end.0 + table.ln_end.bad.late.0).max(head_miss));
+        if let Some(state) = self.lanes.get_mut(lane) {
+            state.charge = Some(Charge {
+                target: k,
+                end,
+                missed,
+                pressed_by: directional.then_some(input),
+            });
+            if t < end {
+                state.visual = Some(k);
+                let hold = NoteHold {
+                    note: index,
+                    start: t,
+                    end,
+                };
+                self.notes.set_hold(lane_of(lane), Some(hold));
+            }
+        }
+        self.judge(lane, k, judgment, Some(deviation), t, Some(origin), out);
+        self.start_body(lane, k, end, t, out);
     }
 
     /// Takes and scores a target whose judgment is decided now: a tap, a
@@ -1495,11 +1938,14 @@ impl<'a> Evaluator<'a> {
         if let Some(&note) = state.targets.get(target) {
             self.notes.set_done(lane_of(lane), note);
         }
-        self.score(lane, target, judgment, deviation, None, time, origin, out);
+        self.score(
+            lane, target, judgment, deviation, None, false, time, origin, out,
+        );
     }
 
-    /// Scores a taken target: counts and their early and late sides, EX
-    /// score, combo, BP, its [`JudgeEventKind::Judged`] and the gauges.
+    /// Scores a taken target, or a charge note's end (`end`): counts and
+    /// their early and late sides, EX score, combo, BP, its
+    /// [`JudgeEventKind::Judged`] and the gauges.
     #[allow(clippy::too_many_arguments)]
     fn score(
         &mut self,
@@ -1508,6 +1954,7 @@ impl<'a> Evaluator<'a> {
         judgment: Judgment,
         deviation: Option<TimeUs>,
         release: Option<TimeUs>,
+        end: bool,
         time: TimeUs,
         origin: Option<TimeUs>,
         out: &mut Vec<JudgeEvent>,
@@ -1544,6 +1991,7 @@ impl<'a> Evaluator<'a> {
             release,
             combo: self.tally.combo,
             presses: self.presses_at(lane, time),
+            end,
         };
         self.emit(time, origin, kind, out);
         self.change_gauges(Cause::Judged(judgment), time, origin, out);

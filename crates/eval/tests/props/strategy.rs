@@ -628,10 +628,12 @@ fn table_of(raw: &RawTable) -> LaneTable {
     }
 }
 
-/// Valid LN-end edges for the note windows' `early` edges: each at least
-/// its judgment's early edge and the better one, by 0, a grid multiple, or
-/// any µs count more; or, with the first's top bit set, all three at
-/// GOOD's (LR2-style's tie).
+/// Valid LN-end windows for the note windows' `early` edges, the same on
+/// both sides: each at least its judgment's early edge and the better one,
+/// by 0, a grid multiple, or any µs count more; or, with the first's top
+/// bit set, all three at GOOD's (LR2-style's tie). BAD is GOOD's or the
+/// note BAD's early edge, the wider: under LN only the early PERFECT to
+/// GOOD edges judge.
 fn ln_end_of(raw: [u32; 3], early: [i64; 4]) -> LnEndWindows {
     let mut e = [0; 3];
     let mut floor = 0;
@@ -649,9 +651,10 @@ fn ln_end_of(raw: [u32; 3], early: [i64; 4]) -> LnEndWindows {
         e = [e[2]; 3];
     }
     LnEndWindows {
-        perfect: TimeUs(e[0]),
-        great: TimeUs(e[1]),
-        good: TimeUs(e[2]),
+        perfect: Window::symmetric(e[0]),
+        great: Window::symmetric(e[1]),
+        good: Window::symmetric(e[2]),
+        bad: Window::symmetric(e[2].max(early[3])),
     }
 }
 
@@ -1263,6 +1266,7 @@ fn target(
     raw: u64,
 ) -> (usize, TimeUs) {
     let base = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events: interleave(logs, &[]),
         device: device.clone(),
         start: start.clone(),
@@ -1302,7 +1306,16 @@ pub fn build_play(raw: &RawPlay) -> Play {
         .as_ref()
         .map(|r| build_section(&chart, &preset, r));
     let (windows, final_deadline) = {
-        let ev = Evaluator::new(&chart, &preset, &device, &start, section.as_ref(), 0).unwrap();
+        let ev = Evaluator::new(
+            &chart,
+            &preset,
+            bms_model::LnMode::Ln,
+            &device,
+            &start,
+            section.as_ref(),
+            0,
+        )
+        .unwrap();
         (lane_windows(&ev), ev.final_deadline())
     };
     let (sel, param) = raw.joint;
@@ -1410,6 +1423,7 @@ pub fn build_play(raw: &RawPlay) -> Play {
         .collect();
     let events = interleave(&logs, &raw.log.interleave);
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events,
         device,
         start,
@@ -1594,6 +1608,7 @@ pub fn build_excerpt(raw: &RawExcerpt) -> Excerpt {
     let mid_events = interleave(&mid_logs, order);
     mid_start.opened_at = opened_before(&mid_events);
     let input = |events, start| EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events,
         device: device.clone(),
         start,
@@ -1824,15 +1839,16 @@ pub fn build_widening(raw: &RawWidening) -> Widening {
         let mut floor = 0;
         let mut add = 0;
         let mut end = [0; 3];
-        for (k, (_, edge)) in narrow.ln_end.table().into_iter().enumerate() {
+        for (k, (_, edge)) in narrow.ln_end.table().into_iter().take(3).enumerate() {
             add += widen_step(raw.widen.2[k]);
-            end[k] = (edge.0 + add).max(early[k]).max(floor);
+            end[k] = (edge.early.0 + add).max(early[k]).max(floor);
             floor = end[k] + 1;
         }
         table.ln_end = LnEndWindows {
-            perfect: TimeUs(end[0]),
-            great: TimeUs(end[1]),
-            good: TimeUs(end[2]),
+            perfect: Window::symmetric(end[0]),
+            great: Window::symmetric(end[1]),
+            good: Window::symmetric(end[2]),
+            bad: Window::symmetric(end[2].max(early[3])),
         };
     }
     // Distinct lanes, one judgeable note each.
@@ -1863,7 +1879,18 @@ pub fn build_widening(raw: &RawWidening) -> Widening {
     let off = offset(raw.offset);
     let device = crate::common::device(&[off]);
     let scaled = |p: &RulePreset| {
-        lane_windows(&Evaluator::new(&chart, p, &device, &InputStart::default(), None, 0).unwrap())
+        lane_windows(
+            &Evaluator::new(
+                &chart,
+                p,
+                bms_model::LnMode::Ln,
+                &device,
+                &InputStart::default(),
+                None,
+                0,
+            )
+            .unwrap(),
+        )
     };
     let (wn, ww) = (scaled(&narrow), scaled(&wide));
     let mut log = Vec::new();
@@ -1899,6 +1926,7 @@ pub fn build_widening(raw: &RawWidening) -> Widening {
         narrow,
         wide,
         input: EvalInput {
+            ln_mode: bms_model::LnMode::Ln,
             events: log,
             device,
             start,
@@ -1987,6 +2015,7 @@ pub fn build_held_through(raw: &RawHeldThrough) -> HeldThrough {
         chart,
         preset,
         input: EvalInput {
+            ln_mode: bms_model::LnMode::Ln,
             start: InputStart {
                 opened_at: opened_before(&events),
                 held: Vec::new(),

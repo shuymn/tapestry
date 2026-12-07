@@ -140,14 +140,31 @@ fn advance_does_not_allocate() {
         },
     });
     let end = 1_000 * MS + NOTES * 50 * MS + 1_000 * MS;
-    let mut ev = Evaluator::new(&chart, &preset, &dev, &InputStart::default(), None, 64).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &preset,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        64,
+    )
+    .unwrap();
     let bound = ev.max_events(inputs.len());
     let mut out = Vec::with_capacity(bound);
     let capacity = out.capacity();
     // A second evaluator whose ring a burst fills to capacity.
     const BURST: usize = 4;
-    let mut burst =
-        Evaluator::new(&chart, &preset, &dev, &InputStart::default(), None, BURST).unwrap();
+    let mut burst = Evaluator::new(
+        &chart,
+        &preset,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        BURST,
+    )
+    .unwrap();
     let mut burst_out = Vec::with_capacity(burst.max_events(BURST + 1));
     // A third evaluating the section [21 s, 51 s) with a 2 s lead-in, over
     // the same inputs: they feed only conversion before 19 s, the lead-in
@@ -162,6 +179,7 @@ fn advance_does_not_allocate() {
     let mut sec = Evaluator::new(
         &chart,
         &preset,
+        bms_model::LnMode::Ln,
         &dev,
         &InputStart::default(),
         Some(&section),
@@ -184,7 +202,16 @@ fn advance_does_not_allocate() {
     };
     scaled.correction = rules::TotalCorrection::ScaleDamage;
     gauged.gauges.push(scaled);
-    let mut gev = Evaluator::new(&chart, &gauged, &dev, &InputStart::default(), None, 64).unwrap();
+    let mut gev = Evaluator::new(
+        &chart,
+        &gauged,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        64,
+    )
+    .unwrap();
     let mut gauged_out = Vec::with_capacity(gev.max_events(inputs.len()));
     let gauged_capacity = gauged_out.capacity();
     // A sixth under LR2-style (combo priority, the 1 s
@@ -197,9 +224,42 @@ fn advance_does_not_allocate() {
         name: bms_model::JudgmentHeaderName::Rank,
         value: bms_model::HeaderValue::integer(0),
     }];
-    let mut lev = Evaluator::new(&lr2_chart, &lr2, &dev, &InputStart::default(), None, 64).unwrap();
+    let mut lev = Evaluator::new(
+        &lr2_chart,
+        &lr2,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        64,
+    )
+    .unwrap();
     let mut lr2_out = Vec::with_capacity(lev.max_events(inputs.len()));
     let lr2_capacity = lr2_out.capacity();
+    // A seventh and an eighth under beatoraja-style in CN and HCN (each
+    // long note's end judged on both sides, HCN ticks every 200 ms of a
+    // body, the scratch's ends by its axis or button), over the same
+    // inputs.
+    let charge = rules::beatoraja_style();
+    let charged = |mode| {
+        Evaluator::new(
+            &chart,
+            &charge,
+            mode,
+            &dev,
+            &InputStart::default(),
+            None,
+            64,
+        )
+        .unwrap()
+    };
+    let (mut cn, mut hcn) = (
+        charged(bms_model::LnMode::Cn),
+        charged(bms_model::LnMode::Hcn),
+    );
+    let mut cn_out = Vec::with_capacity(cn.max_events(inputs.len()));
+    let mut hcn_out = Vec::with_capacity(hcn.max_events(inputs.len()));
+    let charge_capacity = (cn_out.capacity(), hcn_out.capacity());
     // A fifth under beatoraja-style's combo priority, on a dense lane:
     // key 1 has a note every 100 ms, and every other note is pressed
     // 170 ms late. At its absent rank (75 %: GOOD ±112.5 ms), the press is
@@ -222,6 +282,7 @@ fn advance_does_not_allocate() {
     let mut dense = Evaluator::new(
         &dense_chart,
         &style,
+        bms_model::LnMode::Ln,
         &dense_dev,
         &InputStart::default(),
         None,
@@ -245,12 +306,16 @@ fn advance_does_not_allocate() {
             sec.push_input(inputs[next]).unwrap();
             gev.push_input(inputs[next]).unwrap();
             lev.push_input(inputs[next]).unwrap();
+            cn.push_input(inputs[next]).unwrap();
+            hcn.push_input(inputs[next]).unwrap();
             next += 1;
         }
         ev.advance_to(TimeUs(w), &mut out).unwrap();
         sec.advance_to(TimeUs(w), &mut sec_out).unwrap();
         gev.advance_to(TimeUs(w), &mut gauged_out).unwrap();
         lev.advance_to(TimeUs(w), &mut lr2_out).unwrap();
+        cn.advance_to(TimeUs(w), &mut cn_out).unwrap();
+        hcn.advance_to(TimeUs(w), &mut hcn_out).unwrap();
         w += MS;
     }
     let elapsed = started.elapsed();
@@ -328,6 +393,20 @@ fn advance_does_not_allocate() {
     assert!(lev.is_complete());
     assert_eq!(lr2_out.capacity(), lr2_capacity);
     assert!(lev.tally().counts.perfect > 0 && lev.tally().empty_poor > 0);
+    // Each long note's end is a judgment of its own; HCN's bodies tick.
+    let ends = |out: &[eval::JudgeEvent]| {
+        out.iter()
+            .filter(|e| matches!(e.kind, JudgeEventKind::Judged { end: true, .. }))
+            .count()
+    };
+    assert!(cn.is_complete() && hcn.is_complete());
+    assert_eq!((ends(&cn_out), ends(&hcn_out)), (500, 500));
+    assert!(
+        hcn_out
+            .iter()
+            .any(|e| matches!(e.kind, JudgeEventKind::HcnTick { .. }))
+    );
+    assert_eq!((cn_out.capacity(), hcn_out.capacity()), charge_capacity);
     let gauges = gev.gauges();
     assert_eq!(gauges.len(), 7);
     assert!(gauges[3..].iter().all(|g| g.failed_at.is_some()));

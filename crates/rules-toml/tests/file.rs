@@ -282,6 +282,30 @@ fn head_eligibility_is_refused() {
     assert!(e.to_string().contains("older version"), "{e}");
 }
 
+/// The LN mode is the play's, not the preset's (design.md "LN Judgment
+/// Modes"): a file that still chooses one is a file from an older version,
+/// and the HCN ticks and the late LN-end edges are written and read back.
+#[test]
+fn an_ln_mode_default_is_refused() {
+    let text = preset_to_toml(&rules::tapestry());
+    let late_head = "late_head = \"completes_at_press\"\n";
+    assert!(!text.contains("default = \"ln\""), "{text}");
+    assert!(
+        text.contains("[hcn]\ninterval_us = 200000\nnum = 1\nden = 2\n"),
+        "{text}"
+    );
+    let older = text.replacen(late_head, &format!("default = \"ln\"\n{late_head}"), 1);
+    let e = load(&older).unwrap_err();
+    assert!(
+        matches!(&e, PresetError::Parse(m) if m.message().contains("default")),
+        "{e}"
+    );
+    assert!(e.to_string().contains("older version"), "{e}");
+    let mut wide = rules::tapestry();
+    wide.tables.keys.ln_end.bad.late = bms_model::TimeUs(300_000);
+    assert_eq!(load(&preset_to_toml(&wide)), Ok(mine(wide)));
+}
+
 #[test]
 fn the_largest_generated_presets_fit_the_file_limit() {
     let mut p = mine(rules::tapestry());

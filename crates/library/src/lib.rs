@@ -13,7 +13,7 @@
 //! - `roots(id, path UNIQUE)`: the roots of the latest scan.
 //! - `charts(id, root, path UNIQUE, size, mtime_ns, sha256, md5, title,
 //!   subtitle, artist, subartist, genre, playlevel, level, difficulty, bpm,
-//!   norm_text, title_key, artist_key, folder, mode, random, bga, loader,
+//!   norm_text, title_key, artist_key, folder, mode, random, ln_mode, bga, loader,
 //!   taps, longs, mines, length_us, last_note_end_us, tempo_start,
 //!   tempo_min, tempo_max, tempo_main, has_text, has_stop, rank_kind,
 //!   rank_value, stagefile,
@@ -28,7 +28,8 @@
 //!   normalized title and artist, by which [`Sort::Title`] and [`Sort::Artist`]
 //!   order; the folder of the path, by which [`Search::by_folder`] groups; the
 //!   mode ([`ChartMode`]), of which only 7-key is ever listed; the flag of
-//!   `#RANDOM`; the flag of a top-level BGA image definition
+//!   `#RANDOM`; the seed-0 branch's `#LNMODE` ([`ChartEntry::ln_mode`]: 0
+//!   LN, 1 CN, 2 HCN, `NULL` undeclared or refused); the flag of a top-level BGA image definition
 //!   ([`bms_parser::Listing::bga`]); the loader version that wrote the row, and a row of another is
 //!   read again; and the seed-0 branch's summary ([`ChartSummary`]), `NULL`
 //!   when the loader refuses it, its tempos 16 big-endian bytes; and that
@@ -155,8 +156,8 @@ use rusqlite::Connection;
 
 pub use bests::{
     BESTS_VERSION, BREAKDOWN_BYTES, Best, Breakdown, Contribution, Ineligible, Ingested, Key,
-    LN_MODE, MAX_PROGRESS, PlayBest, PlayId, PlayKind, Progress, ProgressQuery, Score, Sums,
-    Totals, TotalsByKind, Verified, counts_for_best, ineligible,
+    MAX_PROGRESS, PlayBest, PlayId, PlayKind, Progress, ProgressQuery, Score, Sums, Totals,
+    TotalsByKind, Verified, counts_for_best, ineligible,
 };
 pub use bms_model::ChartSummary;
 pub use bms_parser::{ChartFacts, ChartMode, Header};
@@ -171,7 +172,7 @@ pub use search::{FolderKey, FolderRow, Level, SEPARATOR, Search, Sort};
 pub use stored_profile::{MAX_PROFILE_BYTES, MAX_ROWS, StoredProfile};
 
 /// The schema version this build reads and writes.
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// Why the library database cannot be opened, read or scanned.
 #[derive(Debug, thiserror::Error)]
@@ -276,6 +277,9 @@ pub struct ChartEntry {
     pub header: Header,
     /// Whether it declares `#RANDOM` or `#SETRANDOM`, in any branch.
     pub random: bool,
+    /// Its seed-0 branch's `#LNMODE`; `None` when it declares none or the
+    /// loader refuses that branch.
+    pub ln_mode: Option<bms_model::LnMode>,
     /// Whether it defines a BGA image at the top level
     /// ([`bms_parser::Listing::bga`]).
     pub bga: bool,
@@ -311,6 +315,18 @@ pub struct ChartEntry {
     /// the scan infers from its subtitle, its title and its seed-0
     /// branch's note count, 0 when no step gives one.
     pub difficulty: u8,
+}
+
+impl ChartEntry {
+    /// The LN mode its seed-0 branch is judged in when the player chose
+    /// `chosen` ([`bms_model::LnMode::in_effect`]): LN without long notes,
+    /// else its `#LNMODE`, else `chosen`. A refused branch, whose notes are
+    /// unknown, counts as having long notes.
+    #[must_use]
+    pub fn ln_mode_in_effect(&self, chosen: bms_model::LnMode) -> bms_model::LnMode {
+        let long = self.summary.is_none_or(|s| s.longs > 0);
+        bms_model::LnMode::in_effect(long, self.ln_mode, chosen)
+    }
 }
 
 /// The longest image name the library keeps, in bytes: the chart-image
@@ -699,7 +715,7 @@ impl Library {
     pub fn bests(
         &self,
         preset_sha256: &[u8; 32],
-        ln_mode: i64,
+        ln_mode: bms_model::LnMode,
     ) -> Result<HashMap<[u8; 32], Score>, LibraryError> {
         bests::scores(&self.reader, preset_sha256, ln_mode).map_err(|e| self.database(e))
     }

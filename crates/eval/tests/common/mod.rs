@@ -5,11 +5,31 @@
 use bms_model::{Chart, HeaderValue, JudgmentHeader, JudgmentHeaderName, Lane, TimeUs};
 use eval::{
     Binding, ControlId, DeviceProfile, Evaluation, Evaluator, InputKind, InputStart, JudgeEvent,
-    JudgeEventKind, PhysicalInputEvent, SourceId, SourceProfile, Tally,
+    JudgeEventKind, LaneEdge, PhysicalInputEvent, SourceId, SourceProfile, Tally,
 };
 use rules::{Judgment, RulePreset};
 
 pub const MS: i64 = 1_000;
+
+/// A lane edge without the input that caused it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Press(Lane),
+    Release(Lane),
+    Turn(Lane),
+}
+
+/// `edges` without their inputs.
+pub fn edges(edges: &[LaneEdge]) -> Vec<Edge> {
+    edges
+        .iter()
+        .map(|e| match *e {
+            LaneEdge::Press(lane, _) => Edge::Press(lane),
+            LaneEdge::Release(lane) => Edge::Release(lane),
+            LaneEdge::Turn(lane, _) => Edge::Turn(lane),
+        })
+        .collect()
+}
 
 /// The declaration `#RANK n`, an integer token.
 pub fn rank(n: i64) -> JudgmentHeader {
@@ -121,7 +141,16 @@ pub fn run_with(
     inputs: &[PhysicalInputEvent],
     watermark: i64,
 ) -> (Vec<JudgeEvent>, Tally) {
-    let mut ev = Evaluator::new(chart, preset, device, start, None, 64).unwrap();
+    let mut ev = Evaluator::new(
+        chart,
+        preset,
+        bms_model::LnMode::Ln,
+        device,
+        start,
+        None,
+        64,
+    )
+    .unwrap();
     for &i in inputs {
         ev.push_input(i).unwrap();
     }

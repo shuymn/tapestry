@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use bms_model::{Chart, Lane, SoundId, TimeUs};
+use bms_model::{Chart, Lane, LnMode, SoundId, TimeUs};
 use eval::{
     DeviceProfile, EvalError, EvalInput, Evaluator, GaugeState, InputStart, JudgeEvent,
     PhysicalInputEvent, Published, SourceId, SourceState, Staged, merge, watermark,
@@ -56,7 +56,7 @@ impl SourceRead for SourceReader {
     }
 }
 
-/// Fixed sizes of a [`Logic`].
+/// Fixed sizes of a [`Logic`], and the LN mode it judges in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogicConfig {
     /// The control events of the whole play: the capacity of the recording
@@ -68,6 +68,9 @@ pub struct LogicConfig {
     pub inputs: usize,
     /// The effects the render queue holds.
     pub effects: usize,
+    /// The LN mode the chart is judged in
+    /// ([`Chart::ln_mode_in_effect`](bms_model::Chart::ln_mode_in_effect)).
+    pub ln_mode: LnMode,
 }
 
 /// Why [`Logic::new`] refused to start.
@@ -165,6 +168,8 @@ pub struct Record {
     /// The watermark the evaluator last finalized; `None` if it never
     /// advanced.
     pub finalized: Option<TimeUs>,
+    /// The LN mode the chart was judged in.
+    pub ln_mode: LnMode,
 }
 
 impl Record {
@@ -179,6 +184,7 @@ impl Record {
             start: self.start.clone(),
             finalized: Some(finalized),
             section: None,
+            ln_mode: self.ln_mode,
         })
     }
 }
@@ -305,7 +311,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
         // participant, which the rates of design.md "Recording Capacity" do not
         // count.
         let budget = config.inputs.saturating_add(n);
-        let evaluator = Evaluator::new(chart, rule, device, start, section, budget)
+        let evaluator = Evaluator::new(chart, rule, config.ln_mode, device, start, section, budget)
             .map_err(LogicError::Eval)?;
         // Each buffer holds every control event of the window and its own
         // source's disconnect; a source beyond that exceeds the window, and
@@ -800,6 +806,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
     #[must_use]
     pub fn into_record(self) -> Record {
         Record {
+            ln_mode: self.evaluator.ln_mode(),
             events: self.record,
             device: self.device.clone(),
             start: self.start,
@@ -821,6 +828,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             device: self.device.clone(),
             start: self.start.clone(),
             finalized: self.finalized,
+            ln_mode: self.evaluator.ln_mode(),
         }
     }
 

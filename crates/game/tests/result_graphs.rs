@@ -43,6 +43,7 @@ fn record(
 ) -> PlayRecord {
     let dev = device(&[0]);
     PlayRecord {
+        ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {
             evaluator: Implementation::STANDARD_VERSION,
@@ -85,6 +86,7 @@ fn deadline(chart: &Chart, preset: &RulePreset) -> TimeUs {
     eval::Evaluator::new(
         chart,
         preset,
+        bms_model::LnMode::Ln,
         &device(&[0]),
         &eval::InputStart::default(),
         None,
@@ -124,7 +126,7 @@ fn summary(
         &r.evaluation,
         chart,
         preset,
-        game::ResultBasis::of(chart, None, false),
+        game::ResultBasis::of(chart, bms_model::LnMode::Ln, None, false),
         axis,
         r.coverage,
         r.as_played,
@@ -370,6 +372,7 @@ fn timing_counts_the_judged_presses() {
         time: TimeUs(0),
         origin: None,
         kind: JudgeEventKind::Judged {
+            end: false,
             lane: lane(1),
             note: 0,
             judgment,
@@ -666,7 +669,7 @@ fn the_views_clear_follows_its_lamp_not_the_emphasized_gauge() {
         &r.evaluation,
         &chart,
         &preset,
-        game::ResultBasis::of(&chart, None, false),
+        game::ResultBasis::of(&chart, bms_model::LnMode::Ln, None, false),
         Axis {
             origin: TimeUs(0),
             end,
@@ -902,7 +905,7 @@ fn every_channel_and_the_wide_bins() {
         .tap(lane(1), TimeUs(600_000_000))
         .build()
         .unwrap();
-    let basis = game::ResultBasis::of(&long, None, false);
+    let basis = game::ResultBasis::of(&long, bms_model::LnMode::Ln, None, false);
     assert_eq!(
         (basis.timeline.width, basis.timeline.count, basis.notes),
         (TimeUs(2_000_000), 301, 2)
@@ -916,7 +919,7 @@ fn every_channel_and_the_wide_bins() {
         .long(lane(3), TimeUs(0), TimeUs(500_000))
         .build()
         .unwrap();
-    let basis = game::ResultBasis::of(&chart, None, false);
+    let basis = game::ResultBasis::of(&chart, bms_model::LnMode::Ln, None, false);
     let judged =
         |lane: bms_model::Lane, note, judgment, deviation: Option<i64>, release: Option<i64>| {
             JudgeEvent {
@@ -924,6 +927,7 @@ fn every_channel_and_the_wide_bins() {
                 time: TimeUs(0),
                 origin: None,
                 kind: JudgeEventKind::Judged {
+                    end: false,
                     lane,
                     note,
                     judgment,

@@ -2624,6 +2624,7 @@ fn result_switches_presets_and_labels_what_if() {
     let full = eval::evaluate(
         &chart(),
         &eval::EvalInput {
+            ln_mode: bms_model::LnMode::Ln,
             events: record.events.clone(),
             device: record.devices.profile(),
             start: record.start.clone(),
@@ -6318,6 +6319,7 @@ fn each_view_compares_with_its_presets_best_before_the_play() {
             hash(&rules::tapestry()),
         ]
         .map(|preset_sha256| game::BestKey {
+            ln_mode: bms_model::LnMode::Ln,
             chart_sha256: chart_sha,
             preset_sha256,
         })
@@ -7570,6 +7572,7 @@ fn a_play_reads_its_best_once_however_often_it_is_prepared() {
     assert_eq!(scores, [first, first, first, retry]);
     // One read per play, under the play preset.
     let tapestry = game::BestKey {
+        ln_mode: bms_model::LnMode::Ln,
         chart_sha256: rig.reports[0]
             .record
             .as_ref()

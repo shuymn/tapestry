@@ -5,10 +5,10 @@ use bms_model::TimeUs;
 
 use crate::{
     Assignment, DefaultTotal, Denominator, EmptyPoorRange, EmptyPoorRule, GaugeDelta, GaugeKind,
-    GaugeRule, GaugeValue, HeaderPolicy, Implementation, JudgeWindows, LaneTable, LateHeadRule,
-    LnEndWindows, LnMode, LnModeRule, LowDamage, MineRule, MissRule, PerJudgment, PerLaneClass,
-    RankScale, RulePreset, SameTimeOrder, ScoreWeights, TotalCorrection, TotalMode, Window,
-    WindowPolicy,
+    GaugeRule, GaugeValue, HcnTicks, HeaderPolicy, Implementation, JudgeWindows, LaneTable,
+    LateHeadRule, LnEndWindows, LnModeRule, LowDamage, MineRule, MissRule, PerJudgment,
+    PerLaneClass, RankScale, RulePreset, SameTimeOrder, ScoreWeights, TotalCorrection, TotalMode,
+    Window, WindowPolicy,
 };
 
 const MS: i64 = 1_000;
@@ -73,8 +73,8 @@ pub fn tapestry() -> RulePreset {
     };
     RulePreset {
         id: "tapestry".to_owned(),
-        version: 3,
-        implementation: Implementation::Standard { version: 4 },
+        version: 4,
+        implementation: Implementation::Standard { version: 5 },
         // One table for every lane: the scratch states the keys' table.
         tables: PerLaneClass::both(LaneTable {
             windows: JudgeWindows {
@@ -84,9 +84,10 @@ pub fn tapestry() -> RulePreset {
                 bad: Window::symmetric(180 * MS),
             },
             ln_end: LnEndWindows {
-                perfect: TimeUs(100 * MS),
-                great: TimeUs(150 * MS),
-                good: TimeUs(200 * MS),
+                perfect: Window::symmetric(100 * MS),
+                great: Window::symmetric(150 * MS),
+                good: Window::symmetric(200 * MS),
+                bad: Window::symmetric(250 * MS),
             },
             empty_poor: EmptyPoorRange {
                 ahead: TimeUs(500 * MS),
@@ -105,7 +106,7 @@ pub fn tapestry() -> RulePreset {
             absent_milli: 100_000,
         }),
         default_total: DefaultTotal::Fixed { milli: 160_000 },
-        denominator: Denominator::TapsAndLnHeads,
+        denominator: Denominator::Judgments,
         gauges: vec![normal, survival],
         score: ScoreWeights {
             ex: PerJudgment {
@@ -133,8 +134,12 @@ pub fn tapestry() -> RulePreset {
         same_time_order: SameTimeOrder::InputsFirst,
         assignment: Assignment::NearestTiesEarlier,
         ln_mode: LnModeRule {
-            default: LnMode::Ln,
             late_head: LateHeadRule::CompletesAtPress,
+        },
+        hcn: HcnTicks {
+            interval: TimeUs(200 * MS),
+            num: 1,
+            den: 2,
         },
         total_mode: TotalMode::ScalesIncrease,
         mine: MineRule::WhileHeld {
@@ -149,10 +154,10 @@ mod tests {
 
     use crate::{
         Assignment, DefaultTotal, Denominator, EmptyPoorRange, EmptyPoorRule, GaugeDelta,
-        GaugeKind, GaugeRule, GaugeValue, Implementation, JudgeWindows, LaneTable, LateHeadRule,
-        LnEndWindows, LnMode, LnModeRule, LowDamage, MineRule, MissRule, PerJudgment, PerLaneClass,
-        RankScale, RulePreset, SameTimeOrder, ScoreWeights, TotalCorrection, TotalMode, Window,
-        WindowPolicy,
+        GaugeKind, GaugeRule, GaugeValue, HcnTicks, Implementation, JudgeWindows, LaneTable,
+        LateHeadRule, LnEndWindows, LnModeRule, LowDamage, MineRule, MissRule, PerJudgment,
+        PerLaneClass, RankScale, RulePreset, SameTimeOrder, ScoreWeights, TotalCorrection,
+        TotalMode, Window, WindowPolicy,
     };
 
     const fn pj<T>(perfect: T, great: T, good: T, bad: T, poor: T) -> PerJudgment<T> {
@@ -182,9 +187,10 @@ mod tests {
                 bad: w(180_000),
             },
             ln_end: LnEndWindows {
-                perfect: TimeUs(100_000),
-                great: TimeUs(150_000),
-                good: TimeUs(200_000),
+                perfect: w(100_000),
+                great: w(150_000),
+                good: w(200_000),
+                bad: w(250_000),
             },
             empty_poor: EmptyPoorRange {
                 ahead: TimeUs(500_000),
@@ -193,8 +199,8 @@ mod tests {
         };
         let expected = RulePreset {
             id: "tapestry".to_owned(),
-            version: 3,
-            implementation: Implementation::Standard { version: 4 },
+            version: 4,
+            implementation: Implementation::Standard { version: 5 },
             tables: PerLaneClass {
                 keys: table,
                 scratch: table,
@@ -211,7 +217,7 @@ mod tests {
                 absent_milli: 100_000,
             }),
             default_total: DefaultTotal::Fixed { milli: 160_000 },
-            denominator: Denominator::TapsAndLnHeads,
+            denominator: Denominator::Judgments,
             gauges: vec![
                 GaugeRule {
                     id: "normal".to_owned(),
@@ -260,8 +266,12 @@ mod tests {
             same_time_order: SameTimeOrder::InputsFirst,
             assignment: Assignment::NearestTiesEarlier,
             ln_mode: LnModeRule {
-                default: LnMode::Ln,
                 late_head: LateHeadRule::CompletesAtPress,
+            },
+            hcn: HcnTicks {
+                interval: TimeUs(200_000),
+                num: 1,
+                den: 2,
             },
             total_mode: TotalMode::ScalesIncrease,
             mine: MineRule::WhileHeld {

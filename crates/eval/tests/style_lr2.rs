@@ -99,6 +99,7 @@ fn from_values(
         initial[g] = GaugeValue(v);
     }
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events,
         device: device(&[0]),
         start: InputStart::default(),
@@ -185,7 +186,16 @@ fn lr2_default_total_matches_the_source() {
         .unwrap();
     let dev = device(&[0]);
     assert_eq!(
-        Evaluator::new(&mines, &preset, &dev, &InputStart::default(), None, 0).map(|_| ()),
+        Evaluator::new(
+            &mines,
+            &preset,
+            bms_model::LnMode::Ln,
+            &dev,
+            &InputStart::default(),
+            None,
+            0
+        )
+        .map(|_| ()),
         Err(EvalError::NoJudgeableNotes)
     );
 }
@@ -386,6 +396,7 @@ fn chart(build: impl FnOnce(ChartBuilder) -> ChartBuilder) -> Chart {
 
 fn play_with(chart: &Chart, preset: &RulePreset, events: Vec<PhysicalInputEvent>) -> Evaluation {
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events,
         device: device(&[0]),
         start: InputStart::default(),
@@ -581,7 +592,16 @@ fn prepared(rank: Option<JudgmentHeader>) -> [rules::LaneTable; 2] {
     let chart = ranked(rank, |b| b.tap(lane(1), TimeUs(T)));
     let preset = preset();
     let dev = device(&[0]);
-    let ev = Evaluator::new(&chart, &preset, &dev, &InputStart::default(), None, 0).unwrap();
+    let ev = Evaluator::new(
+        &chart,
+        &preset,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        0,
+    )
+    .unwrap();
     [*ev.table(lane(1)), *ev.table(Lane::SCRATCH)]
 }
 
@@ -675,7 +695,7 @@ fn scaled_windows_clamp_to_the_next_wider() {
             let l = t.ln_end;
             (
                 [w.perfect, w.great, w.good, w.bad].map(|w| (w.early.0, w.late.0)),
-                [l.perfect.0, l.great.0, l.good.0],
+                [l.perfect, l.great, l.good].map(|w| (w.early.0, w.late.0)),
             )
         })
     };
@@ -687,7 +707,7 @@ fn scaled_windows_clamp_to_the_next_wider() {
                 (200 * MS, 200 * MS),
                 (200 * MS, 200 * MS),
             ],
-            [200 * MS; 3],
+            [(200 * MS, 200 * MS); 3],
         )
     };
     let at_300 = Some(common::defexrank(400));

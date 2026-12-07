@@ -44,6 +44,7 @@ fn eval_with(
     section: Option<Section>,
 ) -> Evaluation {
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events,
         device: device.clone(),
         start,
@@ -202,7 +203,16 @@ fn ln_crossing_a_section_edge_is_excluded() {
         1
     );
     // The final deadline is the one long note's end.
-    let ev = Evaluator::new(&chart, &preset, &dev, &InputStart::default(), Some(&s), 0).unwrap();
+    let ev = Evaluator::new(
+        &chart,
+        &preset,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        Some(&s),
+        0,
+    )
+    .unwrap();
     assert_eq!(ev.final_deadline(), TimeUs(20 * S - 1));
 }
 
@@ -431,8 +441,16 @@ fn section_finalizes_through_its_final_deadline() {
     let dev = device(&[0]);
     let s = ten_to_twenty(&preset);
     let held = [press(18 * S, 0, 2), release(20_500 * MS, 0, 2)];
-    let mut ev =
-        Evaluator::new(&chart, &preset, &dev, &InputStart::default(), Some(&s), 8).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &preset,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        Some(&s),
+        8,
+    )
+    .unwrap();
     assert_eq!(ev.final_deadline(), TimeUs(19_900 * MS));
     for e in held {
         ev.push_input(e).unwrap();
@@ -517,7 +535,15 @@ fn gauges_after(press_it: bool, initial: [i64; 2]) -> Result<Vec<GaugeValue>, Ev
         initial_gauges: initial.map(GaugeValue).to_vec(),
         ..ten_to_twenty(&preset)
     };
-    let ev = Evaluator::new(&chart, &preset, &dev, &InputStart::default(), Some(&s), 0)?;
+    let ev = Evaluator::new(
+        &chart,
+        &preset,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        Some(&s),
+        0,
+    )?;
     let before: Vec<_> = ev.gauges().iter().map(|g| g.value).collect();
     assert_eq!(before, initial.map(GaugeValue));
     let deadline = ev.final_deadline();
@@ -591,7 +617,16 @@ fn initial_gauges_outside_the_bounds_are_refused() {
         ..ten_to_twenty(&preset)
     };
     let new = |s: &Section| {
-        Evaluator::new(&chart, &preset, &dev, &InputStart::default(), Some(s), 0).map(|_| ())
+        Evaluator::new(
+            &chart,
+            &preset,
+            bms_model::LnMode::Ln,
+            &dev,
+            &InputStart::default(),
+            Some(s),
+            0,
+        )
+        .map(|_| ())
     };
     assert_eq!(
         new(&s),

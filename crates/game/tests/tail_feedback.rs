@@ -21,6 +21,7 @@ use input::{
 };
 
 const CONFIG: LogicConfig = LogicConfig {
+    ln_mode: bms_model::LnMode::Ln,
     inputs: 64,
     effects: 64,
 };

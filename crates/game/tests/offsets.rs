@@ -29,6 +29,7 @@ fn play<'a>(
         &InputStart::default(),
         vec![reader],
         LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
             inputs: 1_024,
             effects,
         },

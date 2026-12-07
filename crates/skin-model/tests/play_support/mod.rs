@@ -51,6 +51,7 @@ pub fn judged(
         release: release_ms.map(|r| TimeUs(r * MS)),
         combo,
         presses: 0,
+        end: false,
     }
 }
 
@@ -108,6 +109,7 @@ pub fn follow(notes: &mut NoteFacts, chart: &Chart, ev: &JudgeEvent) {
                 notes.set_hold(lane, None);
             }
         }
+        JudgeEventKind::HcnTick { .. } => {}
         JudgeEventKind::MineHit { lane, note } => notes.set_done(lane, note),
         JudgeEventKind::EmptyPoor { .. }
         | JudgeEventKind::PlaySound { .. }
@@ -224,7 +226,7 @@ pub fn full(lead_in_ms: i64) -> PlayContext<'static> {
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: NO_END,
         bpm_range: None,
         bpm_whole_change: None,

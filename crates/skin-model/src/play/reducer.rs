@@ -14,9 +14,9 @@
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 #![deny(clippy::float_arithmetic, clippy::float_cmp)]
 
-use bms_model::{Chart, LANE_COUNT, NoteKind, TimeUs};
+use bms_model::{Chart, LANE_COUNT, LnMode, NoteKind, TimeUs};
 use eval::{JudgeEvent, JudgeEventKind, Section};
-use rules::{GaugeValue, Judgment, LnMode};
+use rules::{GaugeValue, Judgment};
 
 use super::schema::{Grade, READOUT_MAX};
 
@@ -115,8 +115,8 @@ impl LaneJudge {
 pub(crate) struct Reducer {
     /// Per lane and note: its time, and its end for a long note.
     notes: [Box<[Times]>; LANE_COUNT],
-    /// The long-note judgment mode the notes are drawn by: LN, the only
-    /// mode judged (design.md "LN Judgment Modes").
+    /// The LN mode the chart is judged in (design.md "LN Judgment
+    /// Modes"), which the notes are drawn by.
     pub(crate) ln_mode: LnMode,
     pub(crate) bomb: [Option<TimeUs>; LANE_COUNT],
     pub(crate) mine: [Option<TimeUs>; LANE_COUNT],
@@ -128,8 +128,8 @@ pub(crate) struct Reducer {
     /// included: the BGA's miss window starts there.
     pub(crate) miss: Option<TimeUs>,
     targets: u32,
-    /// The whole chart's taps and long notes, whatever the section: the
-    /// count the full combo is judged against.
+    /// The whole chart's judgments, whatever the section: the count the
+    /// full combo is judged against.
     whole: u32,
     pub(crate) full_combo: Option<TimeUs>,
     /// Per gauge: when it reached its maximum, if it is there by the
@@ -143,10 +143,10 @@ pub(crate) struct Reducer {
 }
 
 /// Whether a long note's body is drawn active under `mode`, given whether
-/// it is held: in LN mode exactly while held.
+/// it is held: in every mode exactly while held.
 pub(crate) const fn body_active(mode: LnMode, held: bool) -> bool {
     match mode {
-        LnMode::Ln => held,
+        LnMode::Ln | LnMode::Cn | LnMode::Hcn => held,
     }
 }
 
@@ -157,16 +157,26 @@ pub(crate) fn is_target(section: Option<(TimeUs, TimeUs)>, time: TimeUs, end: Ti
 }
 
 /// The targets of `chart` within `section` (every tap and long note of
-/// the whole chart without one): with the attempt's section, its target
-/// count, which its point is over; without one, the whole chart's note
-/// count, which its full combo is judged against.
-pub(crate) fn count_targets(chart: &Chart, section: Option<(TimeUs, TimeUs)>) -> u32 {
+/// the whole chart without one), counted as judgments under `mode`: a long
+/// note once under LN and twice, head and end, under CN and HCN. With the
+/// attempt's section, its target count, which its point is over; without
+/// one, the whole chart's, which its full combo is judged against. `mode`
+/// is the player's; the chart's mode in effect counts.
+pub(crate) fn count_targets(chart: &Chart, section: Option<(TimeUs, TimeUs)>, mode: LnMode) -> u32 {
+    let long = if chart.ln_mode_in_effect(mode) == LnMode::Ln {
+        1
+    } else {
+        2
+    };
     let mut targets: u32 = 0;
     for note in chart.lanes.iter().flatten() {
-        if matches!(note.kind, NoteKind::Tap | NoteKind::Long { .. })
-            && is_target(section, note.time, note.end())
-        {
-            targets = targets.saturating_add(1);
+        let judgments = match note.kind {
+            NoteKind::Tap => 1,
+            NoteKind::Long { .. } => long,
+            NoteKind::Mine { .. } => 0,
+        };
+        if judgments > 0 && is_target(section, note.time, note.end()) {
+            targets = targets.saturating_add(judgments);
         }
     }
     targets
@@ -184,18 +194,20 @@ impl Reducer {
     /// initial value and maximum, and a gauge whose initial value is at its
     /// maximum reads on from `play_at`, the attempt's start after
     /// READY.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         chart: &Chart,
+        ln_mode: LnMode,
         section: Option<&Section>,
         initial: impl Iterator<Item = (GaugeValue, GaugeValue)>,
         play_at: TimeUs,
         empty_poor_breaks_combo: bool,
         bomb_up_to: Option<Grade>,
     ) -> Self {
-        let targets = count_targets(chart, section.map(|s| (s.start, s.end)));
+        let targets = count_targets(chart, section.map(|s| (s.start, s.end)), ln_mode);
         // Source: SF-018
         let whole = if section.is_some() {
-            count_targets(chart, None)
+            count_targets(chart, None, ln_mode)
         } else {
             targets
         };
@@ -218,7 +230,7 @@ impl Reducer {
             .unzip();
         Self {
             notes,
-            ln_mode: LnMode::Ln,
+            ln_mode,
             bomb: [None; LANE_COUNT],
             mine: [None; LANE_COUNT],
             judge: None,
@@ -241,7 +253,7 @@ impl Reducer {
         self.targets
     }
 
-    /// The whole chart's note count, whatever the attempt's section.
+    /// The whole chart's judgment count, whatever the attempt's section.
     pub(crate) fn whole(&self) -> u32 {
         self.whole
     }
@@ -260,6 +272,7 @@ impl Reducer {
                 release,
                 combo,
                 presses,
+                end: _,
             } => {
                 let l = lane.index();
                 self.judge = Some((Grade::of(judgment), t));
@@ -352,6 +365,7 @@ impl Reducer {
                 }
             }
             JudgeEventKind::LnHoldEnded { .. }
+            | JudgeEventKind::HcnTick { .. }
             | JudgeEventKind::SongEnd
             | JudgeEventKind::PlaySound { .. } => {}
         }

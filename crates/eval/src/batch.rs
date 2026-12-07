@@ -1,7 +1,7 @@
 //! Batch evaluation of a recorded play, through the same merge and the same
 //! [`Evaluator`] as live play.
 
-use bms_model::{Chart, TimeUs};
+use bms_model::{Chart, LnMode, TimeUs};
 use rules::{GaugeKind, GaugeValue, RulePreset};
 
 use crate::EvalError;
@@ -26,6 +26,9 @@ pub struct EvalInput {
     /// The section to evaluate (design.md "Section Evaluation"); `None`
     /// evaluates the whole chart.
     pub section: Option<Section>,
+    /// The LN mode the chart is judged in
+    /// ([`Chart::ln_mode_in_effect`]).
+    pub ln_mode: LnMode,
 }
 
 /// One point of a gauge's history.
@@ -125,6 +128,7 @@ pub fn evaluate(
     let mut ev = Evaluator::new(
         chart,
         rule,
+        input.ln_mode,
         &input.device,
         &input.start,
         input.section.as_ref(),

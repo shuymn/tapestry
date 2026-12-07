@@ -266,9 +266,11 @@ pub(crate) fn check(
     let device = DeviceProfile {
         sources: Vec::new(),
     };
+    // Every mode judges the same targets: the chart's own mode, or LN.
     Evaluator::new(
         chart,
         preset,
+        chart.ln_mode_in_effect(bms_model::LnMode::Ln),
         &device,
         &InputStart::default(),
         Some(section),

@@ -125,6 +125,7 @@ pub const IN_PLAY: &[Site] = &[
             "PerJudgment::get",
             "JudgeWindows::table",
             "LnEndWindows::table",
+            "LnEndWindows::early_judgment",
             "LnEndWindows::judgment_of",
             "LowDamage::applies_at",
             "MineRule::change",

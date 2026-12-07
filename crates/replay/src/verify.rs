@@ -9,9 +9,10 @@
 //! nothing to evaluate), the evaluator version, the recorded preset copy,
 //! the loader version, the
 //! load with the recorded seed and speed, the resolved-chart hash, the
-//! played-chart hash, and the chart transform, which is then applied to
-//! the loaded chart with the record's seed and its output validated
-//! ([`Chart::validate`]). [`load_recorded_chart`]
+//! played-chart hash, the chart transform, which is then applied to the
+//! loaded chart with the record's seed and its output validated
+//! ([`Chart::validate`]), and the LN mode the record was judged in, which
+//! must be the one in effect for that chart. [`load_recorded_chart`]
 //! runs every check and [`evaluate_record`] the first three again, so each
 //! entry point refuses in that order on its own. The chart file's SHA-256
 //! is not compared: an edited file that resolves to the same chart, at
@@ -21,7 +22,7 @@
 
 use std::path::Path;
 
-use bms_model::{Chart, ModelError, TimeUs};
+use bms_model::{Chart, LnMode, ModelError, TimeUs};
 use bms_parser::{LOADER_VERSION, LoadError, LoadOptions};
 use eval::{
     EvalError, EvalInput, Evaluation, Evaluator, Section, accepts_initial, evaluation_time,
@@ -71,6 +72,16 @@ pub enum VerifyError {
     },
     #[error("the transformed chart is invalid")]
     InvalidTransformedChart(#[source] ModelError),
+    /// The record's LN mode is not the one in effect for the chart
+    /// ([`Chart::ln_mode_in_effect`]): LN for a chart without long notes,
+    /// the chart's `#LNMODE` when it declares one.
+    #[error("the record was judged in {recorded:?}, but the chart is judged in {in_effect:?}")]
+    LnModeMismatch {
+        /// The record's mode.
+        recorded: LnMode,
+        /// The mode in effect for the chart.
+        in_effect: LnMode,
+    },
     /// The evaluator refused the record.
     #[error("the record cannot be evaluated")]
     Eval(#[source] EvalError),
@@ -192,7 +203,15 @@ pub fn batch_bytes(
     preset: &RulePreset,
 ) -> Result<usize, EvalError> {
     let device = record.devices.profile();
-    let probe = Evaluator::new(chart, preset, &device, &record.start, None, 0)?;
+    let probe = Evaluator::new(
+        chart,
+        preset,
+        record.ln_mode,
+        &device,
+        &record.start,
+        None,
+        0,
+    )?;
     Ok(probe.batch_bytes(record.events.len(), record.start.held.len()))
 }
 
@@ -231,8 +250,9 @@ pub fn admit(
 /// [`Load`](VerifyError::Load) with the recorded `#RANDOM` seed and speed,
 /// [`ResolvedChartMismatch`](VerifyError::ResolvedChartMismatch),
 /// [`PlayedChartMismatch`](VerifyError::PlayedChartMismatch),
-/// [`UnknownTransform`](VerifyError::UnknownTransform) and
-/// [`InvalidTransformedChart`](VerifyError::InvalidTransformedChart).
+/// [`UnknownTransform`](VerifyError::UnknownTransform),
+/// [`InvalidTransformedChart`](VerifyError::InvalidTransformedChart) and
+/// [`LnModeMismatch`](VerifyError::LnModeMismatch).
 pub fn load_recorded_chart(
     record: &PlayRecord,
     bytes: &[u8],
@@ -264,7 +284,15 @@ pub fn load_recorded_chart(
             version: recorded.transform.version,
         });
     };
-    transformed(&transform, loaded.chart, recorded.random_seed)
+    let chart = transformed(&transform, loaded.chart, recorded.random_seed)?;
+    let in_effect = chart.ln_mode_in_effect(record.ln_mode);
+    if in_effect != record.ln_mode {
+        return Err(VerifyError::LnModeMismatch {
+            recorded: record.ln_mode,
+            in_effect,
+        });
+    }
+    Ok(chart)
 }
 
 fn transformed(
@@ -346,8 +374,16 @@ pub fn evaluate_under(
             .filter(|e| evaluation_time(e, &device) <= watermark)
             .copied()
             .collect();
-        let deadline = Evaluator::new(chart, preset, &device, &record.start, section.as_ref(), 0)?
-            .final_deadline();
+        let deadline = Evaluator::new(
+            chart,
+            preset,
+            record.ln_mode,
+            &device,
+            &record.start,
+            section.as_ref(),
+            0,
+        )?
+        .final_deadline();
         (played, deadline, Some(watermark).filter(|&w| deadline > w))
     };
     let input = EvalInput {
@@ -356,6 +392,7 @@ pub fn evaluate_under(
         start: record.start.clone(),
         finalized: Some(finalized),
         section,
+        ln_mode: record.ln_mode,
     };
     let mut evaluation = eval::evaluate(chart, &input, preset)?;
     let coverage = if aborted {

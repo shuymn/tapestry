@@ -362,13 +362,18 @@ impl Shelf {
         }
     }
 
-    /// Every chart's score under the preset of SHA-256 `preset`.
+    /// Every chart's score under the preset of SHA-256 `preset` and
+    /// `ln_mode`.
     ///
     /// # Errors
     ///
     /// Why the database refused the query.
-    pub fn bests(&self, preset: &[u8; 32]) -> Result<HashMap<[u8; 32], Score>, LibraryError> {
-        self.library.bests(preset, library::LN_MODE)
+    pub fn bests(
+        &self,
+        preset: &[u8; 32],
+        ln_mode: bms_model::LnMode,
+    ) -> Result<HashMap<[u8; 32], Score>, LibraryError> {
+        self.library.bests(preset, ln_mode)
     }
 
     /// The player's totals over every counted play, every preset's

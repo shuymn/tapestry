@@ -335,7 +335,11 @@ impl ResultScreen {
             .and_then(|r| r.play_type.practice())
             .map(|p| (p.start, p.end));
         let origin = section.map_or(TimeUs(0), |(start, _)| start);
-        let basis = ResultBasis::of(chart, section, report.seeded);
+        let ln_mode = report.record.as_ref().map_or_else(
+            || chart.ln_mode_in_effect(bms_model::LnMode::Ln),
+            |r| r.ln_mode,
+        );
+        let basis = ResultBasis::of(chart, ln_mode, section, report.seeded);
         let axis = report
             .result
             .as_ref()
@@ -723,6 +727,7 @@ impl ResultScreen {
                 &BestKey {
                     chart_sha256: record.chart.identity.sha256,
                     preset_sha256: hash,
+                    ln_mode: record.ln_mode,
                 },
                 &preset,
             ),

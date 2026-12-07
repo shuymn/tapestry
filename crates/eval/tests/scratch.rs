@@ -10,7 +10,7 @@
 mod common;
 
 use bms_model::{Chart, ChartBuilder, Lane, TimeUs};
-use common::{MS, device, disconnect, lane, press, release};
+use common::{Edge, MS, device, disconnect, lane, press, release};
 use eval::{
     AxisBinding, AxisMode, Binding, ControlId, ConversionState, DeviceProfile, EvalError,
     EvalInput, Evaluator, InputKind, InputStart, JudgeEvent, JudgeEventKind, LaneEdge,
@@ -64,12 +64,12 @@ impl Conv {
         Self(ConversionState::init(&axis_device(scratch), start).unwrap())
     }
 
-    fn step(&mut self, ev: PhysicalInputEvent) -> Vec<LaneEdge> {
-        self.0.apply(&ev, ev.received).as_slice().to_vec()
+    fn step(&mut self, ev: PhysicalInputEvent) -> Vec<Edge> {
+        common::edges(self.0.apply(&ev, ev.received).as_slice())
     }
 
     /// Edges of reports `(time µs, value)` in order, one list per report.
-    fn reports(&mut self, rs: &[(i64, i32)]) -> Vec<Vec<LaneEdge>> {
+    fn reports(&mut self, rs: &[(i64, i32)]) -> Vec<Vec<Edge>> {
         rs.iter().map(|&(t, v)| self.step(report(t, v))).collect()
     }
 
@@ -78,8 +78,8 @@ impl Conv {
     }
 }
 
-const P: LaneEdge = LaneEdge::Press(SCRATCH);
-const R: LaneEdge = LaneEdge::Release(SCRATCH);
+const P: Edge = Edge::Press(SCRATCH);
+const R: Edge = Edge::Release(SCRATCH);
 
 /// Evaluates in one step up to `watermark`.
 fn run(
@@ -89,7 +89,16 @@ fn run(
     to: i64,
 ) -> Vec<JudgeEvent> {
     let rule = rules::tapestry();
-    let mut ev = Evaluator::new(chart, &rule, dev, &InputStart::default(), None, 256).unwrap();
+    let mut ev = Evaluator::new(
+        chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        dev,
+        &InputStart::default(),
+        None,
+        256,
+    )
+    .unwrap();
     for &i in inputs {
         ev.push_input(i).unwrap();
     }
@@ -209,7 +218,16 @@ fn release_after_stop_is_a_deadline_not_a_frame() {
     let chart = scratch_ln();
     let dev = axis_device(TURNTABLE);
     let rule = rules::tapestry();
-    let mut ev = Evaluator::new(&chart, &rule, &dev, &InputStart::default(), None, 8).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        8,
+    )
+    .unwrap();
     ev.push_input(report(900 * MS, 10)).unwrap();
     ev.push_input(report(1_000 * MS, 12)).unwrap(); // press: head PERFECT
     let mut out = Vec::new();
@@ -258,7 +276,16 @@ fn movement_moves_pending_release_deadline() {
     let chart = scratch_ln();
     let dev = axis_device(TURNTABLE);
     let rule = rules::tapestry();
-    let mut ev = Evaluator::new(&chart, &rule, &dev, &InputStart::default(), None, 8).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        8,
+    )
+    .unwrap();
     for e in [
         report(900 * MS, 10),
         report(1_000 * MS, 12), // press; release due at 1100 ms
@@ -316,9 +343,9 @@ fn hid_disconnect_releases_scratch_and_buttons() {
         [
             vec![],
             vec![P],
-            vec![LaneEdge::Press(lane(3))],
+            vec![Edge::Press(lane(3))],
             vec![],
-            vec![R, LaneEdge::Release(lane(3))]
+            vec![R, Edge::Release(lane(3))]
         ]
     );
     assert_eq!(c.deadline(), None);
@@ -339,7 +366,16 @@ fn axis_capacity_holds_a_song_of_1khz_reports() {
     let chart = b.build().unwrap();
     let dev = axis_device(TURNTABLE);
     let rule = rules::tapestry();
-    let probe = Evaluator::new(&chart, &rule, &dev, &InputStart::default(), None, 0).unwrap();
+    let probe = Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        0,
+    )
+    .unwrap();
     assert_eq!(probe.final_deadline(), TimeUs(180_180 * MS));
     let lead_in = 1_000 * MS;
     let span = TimeUs(lead_in + probe.final_deadline().0);
@@ -348,8 +384,16 @@ fn axis_capacity_holds_a_song_of_1khz_reports() {
 
     // The axis turns forward one position every millisecond from the start
     // of READY to the final deadline: 181_181 reports.
-    let mut ev =
-        Evaluator::new(&chart, &rule, &dev, &InputStart::default(), None, capacity).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        capacity,
+    )
+    .unwrap();
     let mut pushed = 0;
     let mut t = -lead_in;
     let mut value = 0;
@@ -452,7 +496,7 @@ fn hold_threshold_and_reversal_threshold() {
     // The deadline releases it.
     let (_, l, axis) = c.0.next_release().unwrap();
     assert_eq!(l, SCRATCH);
-    assert_eq!(c.0.release_due(axis), Some(R));
+    assert_eq!(c.0.release_due(axis), Some(LaneEdge::Release(SCRATCH)));
     assert_eq!(c.deadline(), None);
     // Releasing again, or an axis that does not exist, changes nothing.
     assert_eq!(c.0.release_due(axis), None);
@@ -522,16 +566,23 @@ fn button_and_axis_on_one_lane_combine() {
         },
     };
     let mut c = ConversionState::init(&dev, &InputStart::default()).unwrap();
-    let mut step = |e: PhysicalInputEvent| c.apply(&e, e.received).as_slice().to_vec();
+    let mut step = |e: PhysicalInputEvent| common::edges(c.apply(&e, e.received).as_slice());
     assert_eq!(step(report(0, 0)), []);
     assert_eq!(step(report(1, 2)), [P]);
-    assert_eq!(step(button(2, 1)), [], "already held by the axis");
-    // A reversal while the button holds is no edge of the lane.
-    assert_eq!(step(report(3, 0)), []);
+    assert_eq!(
+        step(button(2, 1)),
+        [Edge::Turn(SCRATCH)],
+        "already held by the axis"
+    );
+    // A reversal while the button holds changes no state of the lane.
+    assert_eq!(step(report(3, 0)), [Edge::Turn(SCRATCH)]);
     let (_, _, axis) = c.next_release().unwrap();
     assert_eq!(c.release_due(axis), None, "the button still holds it");
     assert!(c.is_held(SCRATCH));
-    assert_eq!(c.apply(&button(4, 0), TimeUs(4)).as_slice(), [R]);
+    assert_eq!(
+        common::edges(c.apply(&button(4, 0), TimeUs(4)).as_slice()),
+        [R]
+    );
 }
 
 #[test]
@@ -636,6 +687,7 @@ fn aborted_and_incremental_scratch_match_batch() {
     events.push(report(2_001 * MS, 40));
     events.push(release(2_050 * MS, 0, 2));
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events: events.clone(),
         device: dev.clone(),
         start: InputStart::default(),
@@ -657,7 +709,16 @@ fn aborted_and_incremental_scratch_match_batch() {
     assert_eq!(ln_ends(&batch.events), [(1_500 * MS, Perfect, None, None)]);
     for step in [MS, 7 * MS] {
         let rule = rules::tapestry();
-        let mut ev = Evaluator::new(&chart, &rule, &dev, &InputStart::default(), None, 64).unwrap();
+        let mut ev = Evaluator::new(
+            &chart,
+            &rule,
+            bms_model::LnMode::Ln,
+            &dev,
+            &InputStart::default(),
+            None,
+            64,
+        )
+        .unwrap();
         let mut out = Vec::new();
         let mut next = 0;
         let mut t = 0;
@@ -715,14 +776,14 @@ fn axes_are_found_by_source_and_control() {
                 value,
             },
         };
-        c.apply(&e, e.received).as_slice().to_vec()
+        common::edges(c.apply(&e, e.received).as_slice())
     };
     for (source, control) in [(1, 0x1_0030), (0, 0x1_0035), (0, 0x1_0030)] {
         assert_eq!(turn(source, control, 1, 0), []);
     }
-    assert_eq!(turn(1, 0x1_0030, 2, 2), [LaneEdge::Press(lane(6))]);
-    assert_eq!(turn(0, 0x1_0030, 3, 2), [LaneEdge::Press(lane(5))]);
-    assert_eq!(turn(0, 0x1_0035, 4, 2), [LaneEdge::Press(lane(2))]);
+    assert_eq!(turn(1, 0x1_0030, 2, 2), [Edge::Press(lane(6))]);
+    assert_eq!(turn(0, 0x1_0030, 3, 2), [Edge::Press(lane(5))]);
+    assert_eq!(turn(0, 0x1_0035, 4, 2), [Edge::Press(lane(2))]);
     // An unbound control of a source with axes, and a source with no
     // profile, change nothing.
     assert_eq!(turn(0, 0x1_0031, 5, 50), []);
@@ -734,8 +795,8 @@ fn axes_are_found_by_source_and_control() {
         kind: InputKind::Disconnected,
     };
     assert_eq!(
-        c.apply(&gone, gone.received).as_slice(),
-        [LaneEdge::Release(lane(5)), LaneEdge::Release(lane(2))]
+        common::edges(c.apply(&gone, gone.received).as_slice()),
+        [Edge::Release(lane(5)), Edge::Release(lane(2))]
     );
     assert!(c.is_held(lane(6)));
 }

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use bms_model::{Chart, ChartSummary, Note, Speed, TimeUs};
+use bms_model::{Chart, ChartSummary, LnMode, Note, Speed, TimeUs};
 use eval::{ComboLamp, Evaluation, JudgeEventKind};
 use replay::{EndStatus, PlayRecord, PlayType};
 use rules::{Judgment, PerJudgment, RulePreset};
@@ -22,9 +22,6 @@ pub const BESTS_VERSION: i64 = 7;
 /// The most judgments a stored progress holds: the loader's object cap
 /// (design.md "Loading Limits"), which bounds a chart's judged targets.
 pub const MAX_PROGRESS: usize = 500_000;
-
-/// The LN mode bests are keyed by: the only one the evaluator judges, LN.
-pub const LN_MODE: i64 = 1;
 
 /// What verification established about a play, on either path: whether its
 /// evaluation completed.
@@ -335,8 +332,9 @@ pub struct Score {
 pub struct Key {
     /// SHA-256 of the preset's canonical encoding.
     pub preset_sha256: [u8; 32],
-    /// [`LN_MODE`].
-    pub ln_mode: i64,
+    /// The LN mode the play was judged in, stored as
+    /// [`ln_mode_value`](crate::db::ln_mode_value) gives it.
+    pub ln_mode: LnMode,
     /// SHA-256 of the chart file.
     pub chart_sha256: [u8; 32],
 }
@@ -546,7 +544,10 @@ impl Contribution {
                 combo_lamp: evaluation.combo_lamp(preset),
                 play: Breakdown {
                     body_sha256: id.body_sha256,
-                    notes: summary.taps.saturating_add(summary.longs),
+                    notes: summary.taps.saturating_add(match record.ln_mode {
+                        LnMode::Ln => summary.longs,
+                        LnMode::Cn | LnMode::Hcn => summary.longs.saturating_mul(2),
+                    }),
                     ex: t.ex_score,
                     bp: t.bp,
                     max_combo: t.max_combo,
@@ -564,7 +565,7 @@ impl Contribution {
         Self {
             key: Key {
                 preset_sha256: record.preset.sha256,
-                ln_mode: LN_MODE,
+                ln_mode: record.ln_mode,
                 chart_sha256: record.chart.identity.sha256,
             },
             id,
@@ -676,9 +677,10 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
     let values =
         [PlayKind::Normal, PlayKind::Practice].map(|k| if k == c.kind { own } else { [0; 7] });
     let (cleared, play) = (b.map(|b| b.cleared.clone()), b.map(|b| b.play.to_bytes()));
+    let ln_mode = crate::db::ln_mode_value(k.ln_mode);
     let best: [&dyn rusqlite::ToSql; 11] = [
         &k.preset_sha256,
-        &k.ln_mode,
+        &ln_mode,
         &k.chart_sha256,
         &count(current.clears),
         &b.map(|b| b.ex),
@@ -730,7 +732,7 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![
                         k.preset_sha256,
-                        k.ln_mode,
+                        crate::db::ln_mode_value(k.ln_mode),
                         k.chart_sha256,
                         id.body_sha256,
                         bytes
@@ -741,7 +743,11 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
                 conn.execute(
                     "DELETE FROM progress
                      WHERE preset_sha256 = ?1 AND ln_mode = ?2 AND chart_sha256 = ?3",
-                    params![k.preset_sha256, k.ln_mode, k.chart_sha256],
+                    params![
+                        k.preset_sha256,
+                        crate::db::ln_mode_value(k.ln_mode),
+                        k.chart_sha256
+                    ],
                 )?;
             }
         }
@@ -864,7 +870,11 @@ pub(crate) fn score(conn: &Connection, key: &Key) -> rusqlite::Result<Option<Sco
             "SELECT {SCORE_COLUMNS} FROM scores
              WHERE preset_sha256 = ?1 AND ln_mode = ?2 AND chart_sha256 = ?3"
         ),
-        params![key.preset_sha256, key.ln_mode, key.chart_sha256],
+        params![
+            key.preset_sha256,
+            crate::db::ln_mode_value(key.ln_mode),
+            key.chart_sha256
+        ],
         |r| score_of(r, 0),
     )
     .optional()
@@ -925,7 +935,12 @@ pub(crate) fn play_best(
              CASE WHEN length(p.judgments) = ?4 THEN p.judgments END
          FROM scores s LEFT JOIN progress p USING (preset_sha256, ln_mode, chart_sha256)
          WHERE s.preset_sha256 = ?1 AND s.ln_mode = ?2 AND s.chart_sha256 = ?3",
-        params![key.preset_sha256, key.ln_mode, key.chart_sha256, q.targets],
+        params![
+            key.preset_sha256,
+            crate::db::ln_mode_value(key.ln_mode),
+            key.chart_sha256,
+            q.targets
+        ],
         |r| {
             let score = score_of(r, 0)?;
             let progress = match &score.best {
@@ -1058,15 +1073,16 @@ pub(crate) fn totals(conn: &Connection) -> rusqlite::Result<TotalsByKind> {
 pub(crate) fn scores(
     conn: &Connection,
     preset_sha256: &[u8; 32],
-    ln_mode: i64,
+    ln_mode: LnMode,
 ) -> rusqlite::Result<HashMap<[u8; 32], Score>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT chart_sha256, {SCORE_COLUMNS} FROM scores
          WHERE preset_sha256 = ?1 AND ln_mode = ?2"
     ))?;
-    let rows = stmt.query_map(params![preset_sha256, ln_mode], |r| {
-        Ok((r.get::<_, [u8; 32]>(0)?, score_of(r, 1)?))
-    })?;
+    let rows = stmt.query_map(
+        params![preset_sha256, crate::db::ln_mode_value(ln_mode)],
+        |r| Ok((r.get::<_, [u8; 32]>(0)?, score_of(r, 1)?)),
+    )?;
     rows.collect()
 }
 
@@ -1077,8 +1093,8 @@ mod tests {
     use eval::ComboLamp;
 
     use super::{
-        BREAKDOWN_BYTES, Best, Breakdown, Contribution, Key, LN_MODE, PlayId, PlayKind, Score,
-        Sums, Totals, TotalsByKind, Verified,
+        BREAKDOWN_BYTES, Best, Breakdown, Contribution, Key, PlayId, PlayKind, Score, Sums, Totals,
+        TotalsByKind, Verified,
     };
     use crate::test_common as common;
 
@@ -1137,7 +1153,7 @@ mod tests {
         Contribution {
             key: Key {
                 preset_sha256: [1; 32],
-                ln_mode: LN_MODE,
+                ln_mode: bms_model::LnMode::Ln,
                 chart_sha256: [2; 32],
             },
             id: PlayId {
@@ -1782,6 +1798,6 @@ mod tests {
         assert_eq!(size_of::<Breakdown>(), 120);
         assert_eq!(size_of::<Best>(), 160);
         assert_eq!(size_of::<Score>(), 176);
-        assert_eq!(size_of::<Contribution>(), 360);
+        assert_eq!(size_of::<Contribution>(), 352);
     }
 }

@@ -19,7 +19,8 @@ use std::sync::Arc;
 
 use ::audio::{AudioOutput, OutputError, ScheduledSound};
 use bms_model::{
-    Chart, ChartProfile, ModelError, PresentationError, Speed, TimeSource, TimeUs, VirtualClock,
+    Chart, ChartProfile, LnMode, ModelError, PresentationError, Speed, TimeSource, TimeUs,
+    VirtualClock,
 };
 use eval::{ControlId, Evaluator, GaugeState, InputStart, JudgeEvent, Section, Tally};
 use input::hid::is_axis;
@@ -278,6 +279,7 @@ fn playback_admits(
     let probe = Evaluator::new(
         chart,
         &playback.preset,
+        playback.record.ln_mode,
         &device,
         &InputStart::default(),
         None,
@@ -1717,19 +1719,17 @@ impl Loaded {
             };
             return (score, None);
         }
+        let ln_mode = self.ln_mode();
         let key = BestKey {
             chart_sha256: self.chart_record.identity.sha256,
             preset_sha256: replay::preset_hash(&self.preset),
+            ln_mode,
         };
-        // The chart's judged notes, its taps and long notes, as
-        // `ResultBasis` counts them for the whole chart.
-        let notes = self
-            .chart
-            .lanes
-            .iter()
-            .flatten()
-            .filter(|n| !matches!(n.kind, bms_model::NoteKind::Mine { .. }))
-            .fold(0_u32, |n, _| n.saturating_add(1));
+        // The chart's judgments in the mode, as `ResultBasis` counts them
+        // for the whole chart.
+        let notes = self.chart.lanes.iter().flatten().fold(0_u32, |n, note| {
+            n.saturating_add(ln_mode.judgments(&note.kind))
+        });
         let random = self.seeded;
         let (lookup, pace) = match self.coming.take() {
             Some(c) if c.preset == key.preset_sha256 => (c.best, c.pace),
@@ -1849,7 +1849,21 @@ impl Loaded {
                 self.finish,
                 &self.labels,
                 &self.chart,
+                self.ln_mode(),
             )
+        }
+    }
+
+    /// The LN mode the coming attempt is judged in: a replay's recorded
+    /// one, else the one in effect for the chart under the player's
+    /// `ln_mode` ([`Chart::ln_mode_in_effect`]).
+    #[must_use]
+    pub fn ln_mode(&self) -> LnMode {
+        match &self.playback {
+            Some(p) => p.record.ln_mode,
+            None => self
+                .chart
+                .ln_mode_in_effect(self.settings.player.ln_mode.mode()),
         }
     }
 
@@ -1955,9 +1969,11 @@ impl Loaded {
         // probe is built with its section, so its window ends at the
         // section's final deadline (design.md "Recording Capacity").
         let section = self.section();
+        let ln_mode = self.ln_mode();
         let probe = Evaluator::new(
             &self.chart,
             &self.preset,
+            ln_mode,
             &device,
             &InputStart::default(),
             section,
@@ -1986,6 +2002,7 @@ impl Loaded {
         let logic = LogicConfig {
             inputs,
             effects: self.config.effects,
+            ln_mode,
         };
         Ok(PlayPlan {
             device,
@@ -2019,6 +2036,7 @@ impl Loaded {
             logic: LogicConfig {
                 inputs: playback.inputs(),
                 effects: self.config.effects,
+                ln_mode: playback.record.ln_mode,
             },
             window: TimeUs(end.0.saturating_sub(self.opens_at().0).max(0)),
         })
@@ -2056,9 +2074,11 @@ impl Loaded {
         };
         // A profile the evaluator refuses is reported here, before the
         // session makes its stream: autoplay is never admitted unchecked.
+        let ln_mode = self.ln_mode();
         let probe = Evaluator::new(
             &self.chart,
             &self.preset,
+            ln_mode,
             &device,
             &InputStart::default(),
             None,
@@ -2077,6 +2097,7 @@ impl Loaded {
         let logic = LogicConfig {
             inputs,
             effects: self.config.effects,
+            ln_mode,
         };
         // An autoplay session plays whole charts only.
         let end = probe.final_deadline().max(TimeUs(0));
@@ -2209,8 +2230,9 @@ impl Loaded {
         } else {
             Some(TimeUs(0))
         };
-        let (start, events) = (record.start, record.events);
+        let (start, events, ln_mode) = (record.start, record.events, record.ln_mode);
         let play_record = finalized.map(|finalized| PlayRecord {
+            ln_mode,
             versions: Versions {
                 evaluator: preset.implementation.version(),
                 app: config.app_version.clone(),
@@ -3214,17 +3236,27 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    /// The reservation of a play of `chart` under `preset` with the
+    /// The reservation of a play of `chart` under `preset` in `ln_mode` with the
     /// sources of `device` and a render effect queue of `effects`; `None`
     /// when the evaluator refuses them, which the play then reports.
     #[must_use]
     pub fn of(
         chart: &Chart,
         preset: &RulePreset,
+        ln_mode: LnMode,
         device: &eval::DeviceProfile,
         effects: usize,
     ) -> Option<Self> {
-        let probe = Evaluator::new(chart, preset, device, &InputStart::default(), None, 0).ok()?;
+        let probe = Evaluator::new(
+            chart,
+            preset,
+            ln_mode,
+            device,
+            &InputStart::default(),
+            None,
+            0,
+        )
+        .ok()?;
         Some(Self::from_probe(&probe, chart, device, effects))
     }
 

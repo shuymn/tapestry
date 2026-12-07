@@ -766,7 +766,7 @@ fn combo_up_follows_judgments_and_the_empty_poor_policy() {
         let ctx = PlayContext {
             empty_poor_breaks_combo: breaks,
             scratch: Side::Left,
-            ln_default: rules::LnMode::Ln,
+            ln_mode: bms_model::LnMode::Ln,
             ..full(0)
         };
         let mut h = Harness::empty(&chart, &ctx);
@@ -825,8 +825,16 @@ fn real_streams_without_ln_held() {
         },
     };
     let stream = |inputs: &[PhysicalInputEvent]| -> Vec<JudgeEvent> {
-        let mut ev =
-            Evaluator::new(&chart, &preset, &device, &InputStart::default(), None, 16).unwrap();
+        let mut ev = Evaluator::new(
+            &chart,
+            &preset,
+            bms_model::LnMode::Ln,
+            &device,
+            &InputStart::default(),
+            None,
+            16,
+        )
+        .unwrap();
         for &i in inputs {
             ev.push_input(i).unwrap();
         }
@@ -895,6 +903,7 @@ fn judged_us(
     release: Option<i64>,
 ) -> JudgeEventKind {
     JudgeEventKind::Judged {
+        end: false,
         lane: lane(l),
         note,
         judgment,

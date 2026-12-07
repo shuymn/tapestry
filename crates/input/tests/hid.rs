@@ -486,10 +486,10 @@ fn absolute_axis_at_zero_is_in_the_snapshot_across_retry() {
             value: 2,
         },
     };
-    assert_eq!(
+    assert!(matches!(
         c.apply(&turn, turn.received).as_slice(),
-        [eval::LaneEdge::Press(bms_model::Lane::SCRATCH)]
-    );
+        [eval::LaneEdge::Press(bms_model::Lane::SCRATCH, _)]
+    ));
 }
 
 #[test]

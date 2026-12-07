@@ -71,7 +71,16 @@ fn every_edge_reaches_the_lane_facts() {
     let chart = chart();
     let dev = bound();
     let rule = rules::tapestry();
-    let mut ev = Evaluator::new(&chart, &rule, &dev, &InputStart::default(), None, 64).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        64,
+    )
+    .unwrap();
     assert_eq!(ev.input().converted(), None);
     for i in [
         // Key 3, a lane without notes, pressed, repeated, released.
@@ -134,7 +143,16 @@ fn input_at_the_deadline_extends_the_release() {
     let chart = chart();
     let dev = bound();
     let rule = rules::tapestry();
-    let mut ev = Evaluator::new(&chart, &rule, &dev, &InputStart::default(), None, 8).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        8,
+    )
+    .unwrap();
     for i in [
         report(900 * MS, 10),
         report(1_000 * MS, 12),
@@ -173,7 +191,16 @@ fn the_opening_holds_without_a_press() {
         lead_in: TimeUs(1_000 * MS),
         initial_gauges: rule.gauges.iter().map(|g| g.start).collect(),
     };
-    let mut ev = Evaluator::new(&chart, &rule, &dev, &held, Some(&section), 8).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        &dev,
+        &held,
+        Some(&section),
+        8,
+    )
+    .unwrap();
     assert_eq!(ev.input().lane(lane(4)), lane_input(true, None, None));
     ev.push_input(release(500 * MS, 0, 4)).unwrap();
     ev.push_input(press(600 * MS, 0, 6)).unwrap();

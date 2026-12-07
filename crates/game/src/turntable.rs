@@ -254,11 +254,11 @@ pub struct ScratchNote {
 /// The scratch lane's taps and long notes of `chart` as autoplay's
 /// presentation crosses them, in time order (a long note's start and end
 /// apart, mines left out): a long note is a charge note (CN or HCN) when
-/// the chart's mode `ln_mode` says so, a plain LN otherwise. Built before
-/// READY: it allocates.
+/// the LN mode the chart is judged in, `ln_mode`, says so, a plain LN
+/// otherwise. Built before READY: it allocates.
 #[must_use]
-pub fn scratch_notes(chart: &Chart, ln_mode: Option<LnMode>) -> Vec<ScratchNote> {
-    let charge = matches!(ln_mode, Some(LnMode::Cn | LnMode::Hcn));
+pub fn scratch_notes(chart: &Chart, ln_mode: LnMode) -> Vec<ScratchNote> {
+    let charge = ln_mode != LnMode::Ln;
     let mut out = Vec::new();
     for note in chart.lanes.get(Lane::SCRATCH.index()).into_iter().flatten() {
         match note.kind {

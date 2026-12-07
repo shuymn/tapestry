@@ -103,9 +103,11 @@ fn frozen_input() -> EvalInput {
 /// The evaluation as printed, less what only presentation reads (design.md
 /// "Policies, Combinations and Versions"): an empty POOR's deviation and
 /// each event's presses before it in its µs, so a change of results changes
-/// the digest and a presentation value does not.
+/// the digest and a presentation value does not. A judgment's `end: false`,
+/// which every judgment under LN carries, is left out too, so LN results
+/// keep the digests version 4 pinned.
 fn results(evaluation: &Evaluation) -> String {
-    let full = format!("{evaluation:?}");
+    let full = format!("{evaluation:?}").replace(", end: false", "");
     let mut printed = String::with_capacity(full.len());
     let mut rest = full.as_str();
     while let Some(i) = rest.find(", presses: ") {
@@ -141,7 +143,8 @@ fn digest(evaluation: &Evaluation) -> String {
         .collect()
 }
 
-/// The digests pin the results of standard evaluator version 4, its
+/// The digests pin the results of standard evaluator version 4, unchanged
+/// in version 5 under LN, its
 /// events as printed less presentation-only values ([`results`]); display
 /// geometry takes no part in it.
 #[test]

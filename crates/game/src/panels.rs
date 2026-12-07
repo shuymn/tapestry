@@ -8,7 +8,7 @@
 use crate::bests::ScoreTarget;
 use crate::hispeed::{CoverKind, HiSpeedReference, PlayOptions, SpeedMode};
 use crate::policy::FailureAction;
-use crate::settings::{BgaExpand, BgaMode, BgaSettings, LaneOptionSetting};
+use crate::settings::{BgaExpand, BgaMode, BgaSettings, LaneOptionSetting, LnModeSetting};
 
 /// A control of an open panel: a lane key's fresh press, or one line of
 /// the scratch (the keyboard's Up and Down act as its up and down steps).
@@ -60,6 +60,8 @@ pub enum PanelEdit {
     BgaExpand(Step),
     /// `on_failure`: close ↔ play-to-end.
     OnFailure,
+    /// `ln_mode`, around LN, CN, HCN.
+    LnMode(Step),
 }
 
 /// The panels: 0 is START's, 1 SELECT's, 2 both held.
@@ -67,8 +69,8 @@ pub const PANELS: usize = 3;
 
 /// What `control` does under `panel` (0 to 2), or `None` where the table
 /// leaves it empty (design.md "Input", Option panels). SELECT's panel has
-/// no controls: it is kept for the assist options, which tapestry does
-/// not have.
+/// only its scratch: its keys are kept for the assist options, which
+/// tapestry does not have.
 #[must_use]
 pub const fn edit(panel: usize, control: PanelControl) -> Option<PanelEdit> {
     use PanelControl::{Down, Key, Up};
@@ -84,6 +86,8 @@ pub const fn edit(panel: usize, control: PanelControl) -> Option<PanelEdit> {
         (0, Key(7)) => E::Order,
         (0, Down) => E::Target(Next),
         (0, Up) => E::Target(Prev),
+        (1, Down) => E::LnMode(Next),
+        (1, Up) => E::LnMode(Prev),
         (2, Key(1)) => E::BgaMode(Next),
         (2, Key(2)) => E::BgaMode(Prev),
         (2, Key(3)) => E::BgaExpand(Next),
@@ -104,6 +108,8 @@ pub struct PanelValues {
     pub options: PlayOptions,
     /// `lane_option`.
     pub lane_option: LaneOptionSetting,
+    /// `ln_mode`.
+    pub ln_mode: LnModeSetting,
     /// The displayed gauge, by its index in a preset.
     pub gauge: usize,
     /// How many gauges the chosen preset has; none without one.
@@ -139,6 +145,9 @@ impl PanelValues {
             PanelEdit::Order => {}
             PanelEdit::LaneOption(step) => {
                 self.lane_option = wrap(&LaneOptionSetting::ALL, self.lane_option, step);
+            }
+            PanelEdit::LnMode(step) => {
+                self.ln_mode = wrap(&LnModeSetting::ALL, self.ln_mode, step);
             }
             PanelEdit::Gauge(step) => {
                 if self.gauges > 0 {
@@ -254,12 +263,13 @@ mod tests {
     use crate::bests::ScoreTarget;
     use crate::hispeed::{CoverKind, HiSpeedReference, PlayOptions, SpeedMode};
     use crate::policy::FailureAction;
-    use crate::settings::{BgaExpand, BgaMode, BgaSettings, LaneOptionSetting};
+    use crate::settings::{BgaExpand, BgaMode, BgaSettings, LaneOptionSetting, LnModeSetting};
 
     fn values() -> PanelValues {
         PanelValues {
             options: PlayOptions::default(),
             lane_option: LaneOptionSetting::Off,
+            ln_mode: LnModeSetting::Ln,
             gauge: 0,
             gauges: 3,
             target: ScoreTarget::Max,
@@ -288,7 +298,17 @@ mod tests {
                 Some(E::Target(Next)),
                 Some(E::Target(Prev)),
             ],
-            [None; 9],
+            [
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(E::LnMode(Next)),
+                Some(E::LnMode(Prev)),
+            ],
             [
                 Some(E::BgaMode(Next)),
                 Some(E::BgaMode(Prev)),
@@ -323,6 +343,24 @@ mod tests {
         for control in controls {
             assert_eq!(edit(3, control), None);
         }
+    }
+
+    /// Panel 2's scratch steps `ln_mode` through LN, CN and HCN, wrapping
+    /// at both ends (design.md "Input", option panels).
+    #[test]
+    fn the_ln_mode_wraps_both_ways() {
+        let mut v = values();
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            assert!(v.apply(PanelEdit::LnMode(Step::Next)));
+            seen.push(v.ln_mode);
+        }
+        assert_eq!(
+            seen,
+            [LnModeSetting::Cn, LnModeSetting::Hcn, LnModeSetting::Ln]
+        );
+        assert!(v.apply(PanelEdit::LnMode(Step::Prev)));
+        assert_eq!(v.ln_mode, LnModeSetting::Hcn);
     }
 
     /// The order changes no stored value.

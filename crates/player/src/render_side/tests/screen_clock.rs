@@ -105,6 +105,7 @@ impl Rig {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
             },
@@ -532,6 +533,7 @@ fn paced_attempt(chart: &Chart, pace: Arc<[u32]>) -> AttemptContext {
             game::finish_point(game::finish_anchor(chart, false)),
             &game::ChartLabels::default(),
             chart,
+            bms_model::LnMode::Ln,
         )
     };
     AttemptContext::new(attempt, crate::attempt_context::SIMPLE_SCRATCH, 1, false)

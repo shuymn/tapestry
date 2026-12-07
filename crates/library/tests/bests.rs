@@ -12,7 +12,7 @@ use common::{
     record_of, refused, score_of, sql, tables, totals_hits,
 };
 use eval::ComboLamp;
-use library::{Best, BestsState, Ineligible, Ingested, LN_MODE, PlayId, Score, Totals, Tuple};
+use library::{Best, BestsState, Ineligible, Ingested, PlayId, Score, Totals, Tuple};
 use replay::{EndStatus, InitialGauge, PlayRecord, PlayType, Practice};
 
 /// A database of the version before: deleted and rebuilt; its loudness goes,
@@ -828,15 +828,53 @@ fn bests_are_listed_by_chart_for_a_preset() {
     fx.save(&record, "1-1.tprl");
     let lib = fx.open();
     fx.pass(&lib);
-    let all = lib.bests(&record.preset.sha256, LN_MODE).unwrap();
+    let all = lib
+        .bests(&record.preset.sha256, bms_model::LnMode::Ln)
+        .unwrap();
     assert_eq!(all.len(), 1);
     assert!(all.contains_key(&record.chart.identity.sha256));
-    assert!(lib.bests(&[0; 32], LN_MODE).unwrap().is_empty());
     assert!(
-        lib.bests(&record.preset.sha256, LN_MODE + 1)
+        lib.bests(&[0; 32], bms_model::LnMode::Ln)
             .unwrap()
             .is_empty()
     );
+    assert!(
+        lib.bests(&record.preset.sha256, bms_model::LnMode::Cn)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// A play is counted under the LN mode its record was judged in (design.md
+/// "Personal Bests"), and a chart's entry keeps its declared `#LNMODE`: a
+/// CN chart's play counts its long note's head and end, under CN alone.
+#[test]
+fn a_play_counts_under_its_ln_mode() {
+    use bms_model::LnMode;
+    let fx = Fixture::new();
+    let text = format!(
+        "#LNMODE 2
+{CHART}"
+    );
+    fx.chart("a.bms", &text);
+    let record = common::record_of(&text, 0, common::hits(0));
+    assert_eq!(record.ln_mode, LnMode::Cn);
+    fx.save(&record, "1-1.tprl");
+    let lib = fx.open();
+    fx.pass(&lib);
+    assert_eq!(lib.charts().unwrap()[0].ln_mode, Some(LnMode::Cn));
+    let sha = record.chart.identity.sha256;
+    for mode in [LnMode::Ln, LnMode::Hcn] {
+        assert!(lib.bests(&record.preset.sha256, mode).unwrap().is_empty());
+    }
+    let score = lib
+        .bests(&record.preset.sha256, LnMode::Cn)
+        .unwrap()
+        .remove(&sha)
+        .unwrap();
+    assert_eq!(score.plays, 1);
+    // Two taps and a long note's head and end, each PERFECT (2 each).
+    assert_eq!(score.best.unwrap().ex, 8);
 }
 
 /// A trigger refusing every change of `requested`.
@@ -1027,8 +1065,9 @@ fn rebuild_equals_live_in_another_order() {
     let best = live.best.as_ref().unwrap();
     assert_eq!((live.plays, live.clears), (3, 3));
     assert_eq!((best.ex, best.play.ex, best.max_combo), (6, 6, 3));
-    // Of plays with equal EX, the lowest body hash is kept.
-    let lowest = plays
+    // Of the plays with equal EX, 10 ms and 0 ms late (30 ms late is
+    // GREAT), the lowest body hash is kept.
+    let lowest = plays[1..]
         .iter()
         .map(|(_, r)| PlayId::of(String::new(), r, 0, 0).body_sha256)
         .min()

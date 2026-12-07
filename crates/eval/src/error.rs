@@ -17,8 +17,16 @@ pub enum EvalError {
     /// The chart's rank gives no usable window scale (a `#DEFEXRANK` that is
     /// not positive, or a window or LN-end edge scaled beyond 2^32 µs).
     InvalidRank,
-    /// The chart declares a long-note mode the preset cannot judge.
-    UnsupportedLnMode(LnMode),
+    /// The LN mode given is not the one the chart is judged in
+    /// ([`Chart::ln_mode_in_effect`](bms_model::Chart::ln_mode_in_effect)):
+    /// LN for a chart without long notes, the chart's `#LNMODE` when it
+    /// declares one.
+    LnModeMismatch {
+        /// The mode given.
+        given: LnMode,
+        /// The mode the chart is judged in.
+        in_effect: LnMode,
+    },
     /// The chart has no note to judge, so the gauge has no denominator.
     NoJudgeableNotes,
     /// A note time or long-note end lies outside `±2^32` µs, the chart time
@@ -54,8 +62,8 @@ impl fmt::Display for EvalError {
         match self {
             Self::InvalidPreset(_) => f.write_str("invalid preset"),
             Self::InvalidRank => f.write_str("the chart's rank gives no usable judgment window"),
-            Self::UnsupportedLnMode(mode) => {
-                write!(f, "the chart's long-note mode {mode:?} is not supported")
+            Self::LnModeMismatch { given, in_effect } => {
+                write!(f, "the chart is judged in {in_effect:?}, not {given:?}")
             }
             Self::NoJudgeableNotes => f.write_str("the chart has no notes to play"),
             Self::TimeOverflow => f.write_str("a note is outside the time range"),

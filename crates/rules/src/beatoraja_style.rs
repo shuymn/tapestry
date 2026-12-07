@@ -17,10 +17,10 @@
 //! | Value | Source |
 //! | --- | --- |
 //! | Note windows PERFECT ±20, GREAT ±60, GOOD ±150 ms, BAD 220 ms early and 280 ms late | `play/JudgeProperty.java:23`; pairs are {late edge, early edge} (`:58-59`), deviation is note − press (`play/JudgeManager.java:386`, `:403`) |
-//! | LN-end edges PERFECT 120, GREAT 160, GOOD 200 ms before the end | `play/JudgeProperty.java:25` |
+//! | LN-end windows PERFECT ±120, GREAT ±160, GOOD ±200 ms, BAD 220 ms early and 280 ms late; under LN only the early PERFECT, GREAT and GOOD edges are read | `play/JudgeProperty.java:25` at `0.8.9` |
 //! | Release earlier than the GOOD edge is BAD, never POOR | `play/JudgeManager.java:533-541` (`lnendJudge = 3`; the release margin is 0, `play/JudgeProperty.java:26`) |
 //! | Release: the worse of head and release; held through the end keeps the head | `play/JudgeManager.java:534`, `:572-573` |
-//! | Scratch notes: PERFECT ±30, GREAT ±70, GOOD ±160 ms, BAD 230 ms early and 290 ms late; scratch LN-end edges 130, 170, 210 ms; scratch empty POOR 160 ms behind | `play/JudgeProperty.java:24` (scratch notes and MS pair), `:27` (scratch LN ends), `:191-197` (the table per note type); a scratch press, release and miss read it (`play/JudgeManager.java:380`, `:494`, `:595`) |
+//! | Scratch notes: PERFECT ±30, GREAT ±70, GOOD ±160 ms, BAD 230 ms early and 290 ms late; scratch LN-end windows ±130, ±170, ±210 ms, BAD 230 ms early and 290 ms late; scratch empty POOR 160 ms behind | `play/JudgeProperty.java:24` (scratch notes and MS pair), `:27` at `0.8.9` (scratch LN ends), `:191-197` (the table per note type); a scratch press, release and miss read it (`play/JudgeManager.java:380`, `:494`, `:595`) |
 //! | Note assignment ([`Assignment::ComboPriority`]): the unjudged notes inside BAD in time order, the first taken, and a later one taking over only when the press is past the taken note's late GOOD edge and the later note is not before its early GOOD edge; an LN head is a candidate like a tap; mines and LN ends are never candidates | `play/JudgeAlgorithm.java:17-20` (`Combo`), the default `PlayConfig.java:103`; the candidate loop `play/JudgeManager.java:385-417` |
 //! | Empty POOR when no note is taken, from the same scan: a judged note inside the MS pair, or an unjudged one inside it but outside every window (the same range for both) | `play/JudgeManager.java:400-404`, `:419` |
 //! | Empty POOR: a note at most 500 ms after the press or 150 ms before it (160 ms on the scratch), inclusive (the scan's far end: see the known differences) | `play/JudgeProperty.java:23-24` (MS pairs), `play/JudgeManager.java:401` |
@@ -34,7 +34,7 @@
 //! | Empty POOR distances not scaled | `play/JudgeProperty.java:210` (`fixjudge`) |
 //! | `#TOTAL` absent ([`DefaultTotal::NotesCurve`]): `max(260, 7.605 N / (0.01 N + 6.5))` over the whole chart's notes, 260 up to 337 notes | `play/BMSPlayerRule.java:68-78` (a `#TOTAL` not above 0 counts as absent), `:85`; jbms-parser `BMSModel.java:75,79` (a chart without `#TOTAL` keeps the bmson total type, whose 100 % is that value) |
 //! | A `#TOTAL` not above 0 is refused and an earlier one stays | jbms-parser `BMSDecoder.java:730-743` |
-//! | Gauge denominator: taps and LN heads, mines excluded | jbms-parser `TimeLine.java:139-155` |
+//! | Gauge denominator: taps and long notes under LN, taps and twice the long notes under CN and HCN, mines excluded ([`Denominator::Judgments`]) | jbms-parser `TimeLine.java:139-155`, `getTotalNotes(lntype)` at `e19bcc2` |
 //! | Gauges, `{min, max, start, clear}` and changes `{PG, GR, GD, BD, PR, MS}` | `play/GaugeProperty.java:87-92`, field order `:157` |
 //! | Increases of ASSIST EASY, EASY and NORMAL are `value × TOTAL / notes` | `play/GrooveGauge.java:260` (`TOTAL` modifier) |
 //! | Increases of HARD and EX HARD × `max(0, min(0.15, (2 × TOTAL − 320) / notes)) / 0.15` ([`TotalCorrection::LimitIncrease`]), computed once per chart from the `#TOTAL` in effect | `play/GaugeProperty.java:90-91` (`LIMIT_INCREMENT`), `play/GrooveGauge.java:264-270`; applied to the per-judgment values when the gauge is made, `:207-211` (`play/BMSPlayer.java:386`), from the `#TOTAL` the chart's load set, the default included (`PlayerResource.java:215`) |
@@ -45,6 +45,9 @@
 //! | Mines: 1 % per unit of the chart's value, while the lane is held as it passes, not reduced by the gauge | `play/JudgeManager.java:244-246`, `play/GrooveGauge.java:63-66`; jbms-parser `Section.java:513`, `MineNote.java` |
 //! | EX score: PERFECT 2, GREAT 1 | `ScoreData.java:421-422` |
 //! | LN mode | `play/JudgeManager.java:425-441` |
+//! | CN and HCN: the head judged at its press, a BAD head still held and its end judged later; a missed head two POORs; the end graded on both sides | `play/JudgeManager.java:437-446`, `:603-608` at `0.8.9` |
+//! | A scratch charge note ends by the other direction; a plain release inside the end's BAD window does not end it | `play/JudgeManager.java:363-373`, `:513-520` at `0.8.9` |
+//! | HCN ticks ([`HcnTicks`]): every 200 ms of the body, half a GREAT's change while held or once its end is judged GOOD or better, half a BAD's while released | `play/JudgeManager.java:81`, `:310`, `:322` at `0.8.9` |
 //!
 //! # Known differences
 //!
@@ -144,6 +147,12 @@
 //!   460.909 09… there. These are arithmetic examples, not runs of the
 //!   source.
 //!
+//! - **A scratch charge note on one button.** The source ends a scratch
+//!   charge note only by the other direction, so a source with one scratch
+//!   button could never end it; here a head pressed on a source whose only
+//!   scratch control is that button ends at its release, graded as a key's
+//!   end (design.md "LN Judgment Modes").
+//!
 //! The digits and whitespace differences are examples in
 //! `crates/bms-parser/tests/judgment_headers.rs`; the `#DEFEXRANK`, scan
 //! and 2^32 µs differences are examples in
@@ -156,8 +165,8 @@ use bms_model::TimeUs;
 use crate::gauge_rules::{end_gauge, pct, survival_gauge};
 
 use crate::{
-    Assignment, DefaultTotal, Denominator, EmptyPoorRange, EmptyPoorRule, GaugeValue, HeaderPolicy,
-    Implementation, JudgeWindows, LaneTable, LateHeadRule, LnEndWindows, LnMode, LnModeRule,
+    Assignment, DefaultTotal, Denominator, EmptyPoorRange, EmptyPoorRule, GaugeValue, HcnTicks,
+    HeaderPolicy, Implementation, JudgeWindows, LaneTable, LateHeadRule, LnEndWindows, LnModeRule,
     LowDamage, MineRule, MissRule, PerJudgment, PerLaneClass, RulePreset, SameTimeOrder,
     ScaledRank, ScoreWeights, TotalCorrection, TotalMode, Window, WindowPolicy,
 };
@@ -218,8 +227,8 @@ pub fn beatoraja_style() -> RulePreset {
     ];
     RulePreset {
         id: "beatoraja-style".to_owned(),
-        version: 2,
-        implementation: Implementation::Standard { version: 4 },
+        version: 3,
+        implementation: Implementation::Standard { version: 5 },
         tables: PerLaneClass {
             keys: LaneTable {
                 windows: JudgeWindows {
@@ -232,9 +241,13 @@ pub fn beatoraja_style() -> RulePreset {
                     },
                 },
                 ln_end: LnEndWindows {
-                    perfect: TimeUs(120 * MS),
-                    great: TimeUs(160 * MS),
-                    good: TimeUs(200 * MS),
+                    perfect: Window::symmetric(120 * MS),
+                    great: Window::symmetric(160 * MS),
+                    good: Window::symmetric(200 * MS),
+                    bad: Window {
+                        early: TimeUs(220 * MS),
+                        late: TimeUs(280 * MS),
+                    },
                 },
                 empty_poor: EmptyPoorRange {
                     ahead: TimeUs(500 * MS),
@@ -252,9 +265,13 @@ pub fn beatoraja_style() -> RulePreset {
                     },
                 },
                 ln_end: LnEndWindows {
-                    perfect: TimeUs(130 * MS),
-                    great: TimeUs(170 * MS),
-                    good: TimeUs(210 * MS),
+                    perfect: Window::symmetric(130 * MS),
+                    great: Window::symmetric(170 * MS),
+                    good: Window::symmetric(210 * MS),
+                    bad: Window {
+                        early: TimeUs(230 * MS),
+                        late: TimeUs(290 * MS),
+                    },
                 },
                 empty_poor: EmptyPoorRange {
                     ahead: TimeUs(500 * MS),
@@ -275,7 +292,7 @@ pub fn beatoraja_style() -> RulePreset {
             defexrank_percent: 75,
         }),
         default_total: DefaultTotal::NotesCurve,
-        denominator: Denominator::TapsAndLnHeads,
+        denominator: Denominator::Judgments,
         gauges,
         score: ScoreWeights {
             ex: PerJudgment {
@@ -303,8 +320,12 @@ pub fn beatoraja_style() -> RulePreset {
         same_time_order: SameTimeOrder::InputsFirst,
         assignment: Assignment::ComboPriority,
         ln_mode: LnModeRule {
-            default: LnMode::Ln,
             late_head: LateHeadRule::CompletesAtPress,
+        },
+        hcn: HcnTicks {
+            interval: TimeUs(200 * MS),
+            num: 1,
+            den: 2,
         },
         total_mode: TotalMode::ScalesIncrease,
         mine: MineRule::WhileHeld { per_unit: pct(1) },

@@ -103,6 +103,7 @@ pub fn judged(ms: i64, judgment: Judgment, combo: u32) -> JudgeEvent {
             release: None,
             combo,
             presses: 0,
+            end: false,
         },
     }
 }
@@ -223,6 +224,7 @@ pub fn follow(notes: &mut NoteFacts, chart: &Chart, ev: &JudgeEvent) {
         JudgeEventKind::EmptyPoor { .. }
         | JudgeEventKind::PlaySound { .. }
         | JudgeEventKind::Gauge { .. }
+        | JudgeEventKind::HcnTick { .. }
         | JudgeEventKind::SongEnd => {}
     }
 }
@@ -258,7 +260,7 @@ pub fn context_with(
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: NO_END,
         bpm_range,
         bpm_whole_change,

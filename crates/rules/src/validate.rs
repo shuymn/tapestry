@@ -48,6 +48,10 @@ impl RulePreset {
                 return Err(RuleError::OutOfRange { field });
             }
         }
+        let hcn = self.hcn;
+        if !(1..=crate::MAX_WINDOW_EDGE.0).contains(&hcn.interval.0) || hcn.den == 0 {
+            return Err(RuleError::OutOfRange { field: "hcn" });
+        }
         if let DefaultTotal::Fixed { milli } = self.default_total
             && milli <= 0
         {
@@ -137,26 +141,34 @@ fn check_windows(class: LaneClass, windows: &JudgeWindows) -> Result<(), RuleErr
     Ok(())
 }
 
-/// The LN-end edges are not negative, do not narrow from PERFECT to GOOD
-/// (they may tie: edges all at one width keep the head's judgment inside
-/// it and make an earlier release BAD), and are each at least the note
-/// window's early edge of the same judgment: a press held at least as long
-/// as its long note releases at `d = h + hold − length ≥ h` from its end,
-/// which then never grades below the head.
+/// The LN-end windows are not negative and, on each side, do not narrow
+/// from PERFECT to BAD (they may tie: edges all at one width keep the
+/// head's judgment inside it and make an earlier release BAD under LN), and
+/// the early PERFECT, GREAT and GOOD edges are each at least the note
+/// window's early edge of the same judgment: under LN a press held at least
+/// as long as its long note releases at `d = h + hold − length ≥ h` from
+/// its end, which then never grades below the head.
 fn check_ln_end(
     class: LaneClass,
     ln_end: &LnEndWindows,
     windows: &JudgeWindows,
 ) -> Result<(), RuleError> {
-    let mut previous = 0;
-    for (judgment, edge) in ln_end.table() {
-        if edge.0 < previous {
-            return Err(RuleError::LnEndFalling { class, judgment });
+    for side in [Side::Early, Side::Late] {
+        let mut previous = 0;
+        for (judgment, window) in ln_end.table() {
+            let edge = match side {
+                Side::Early => window.early,
+                Side::Late => window.late,
+            };
+            if edge.0 < previous {
+                return Err(RuleError::LnEndFalling { class, judgment });
+            }
+            previous = edge.0;
         }
-        previous = edge.0;
     }
-    for ((judgment, edge), (_, window)) in ln_end.table().into_iter().zip(windows.table()) {
-        if edge < window.early {
+    let early = ln_end.table().into_iter().zip(windows.table());
+    for ((judgment, edge), (_, window)) in early {
+        if edge.early < window.early {
             return Err(RuleError::LnEndNarrowerThanNote { class, judgment });
         }
     }
@@ -364,8 +376,8 @@ mod tests {
             preset.implementation = crate::Implementation::Standard { version };
             preset.validate()
         };
-        assert_eq!(with(4), Ok(()));
-        for version in [0, 1, 2, 3, 5, u32::MAX] {
+        assert_eq!(with(5), Ok(()));
+        for version in [0, 1, 2, 3, 4, 6, u32::MAX] {
             assert_eq!(
                 with(version),
                 Err(RuleError::UnsupportedImplementation {
@@ -379,17 +391,33 @@ mod tests {
     /// design.md "LN Judgment Modes": LN-end edges tied at one width keep
     /// the head inside it and make an earlier release BAD (LR2-style's 120,
     /// 120, 120 ms), so they may tie; a narrower edge after a wider one is
-    /// refused, as is a negative one.
+    /// refused on either side, BAD included, as is a negative one.
     #[test]
     fn ln_end_edges_may_tie_but_not_fall() {
         let with = |p: i64, g: i64, d: i64| {
             let mut preset = tapestry();
             let ln_end = &mut preset.tables.scratch.ln_end;
-            ln_end.perfect = TimeUs(p);
-            ln_end.great = TimeUs(g);
-            ln_end.good = TimeUs(d);
+            ln_end.perfect.early = TimeUs(p);
+            ln_end.great.early = TimeUs(g);
+            ln_end.good.early = TimeUs(d);
             preset.validate()
         };
+        let late = |good: i64, bad: i64| {
+            let mut preset = tapestry();
+            let ln_end = &mut preset.tables.keys.ln_end;
+            ln_end.good.late = TimeUs(good);
+            ln_end.bad.late = TimeUs(bad);
+            preset.validate()
+        };
+        assert_eq!(late(250_000, 250_000), Ok(()));
+        assert_eq!(late(200_000, 400_000), Ok(()));
+        assert_eq!(
+            late(200_000, 199_999),
+            Err(RuleError::LnEndFalling {
+                class: LaneClass::Keys,
+                judgment: Judgment::Bad,
+            })
+        );
         let falls = |judgment| {
             Err(RuleError::LnEndFalling {
                 class: LaneClass::Scratch,
@@ -398,6 +426,8 @@ mod tests {
         };
         // The note windows' early edges are 20, 45 and 100 ms.
         assert_eq!(with(100_000, 150_000, 200_000), Ok(()));
+        assert_eq!(with(100_000, 150_000, 250_000), Ok(()));
+        assert_eq!(with(100_000, 150_000, 250_001), falls(Judgment::Bad));
         assert_eq!(with(100_000, 100_001, 100_002), Ok(()));
         assert_eq!(with(100_000, 100_000, 200_000), Ok(()));
         assert_eq!(with(100_000, 150_000, 150_000), Ok(()));
@@ -416,9 +446,9 @@ mod tests {
         let with = |p: i64, g: i64, d: i64| {
             let mut preset = preset.clone();
             let ln_end = &mut preset.tables.keys.ln_end;
-            ln_end.perfect = TimeUs(p);
-            ln_end.great = TimeUs(g);
-            ln_end.good = TimeUs(d);
+            ln_end.perfect.early = TimeUs(p);
+            ln_end.great.early = TimeUs(g);
+            ln_end.good.early = TimeUs(d);
             preset.validate()
         };
         let narrower = |class, judgment| Err(RuleError::LnEndNarrowerThanNote { class, judgment });
@@ -428,15 +458,19 @@ mod tests {
         assert_eq!(with(0, 45_000, 100_000), Ok(()));
         assert_eq!(with(0, 44_999, 100_000), narrower(keys, Judgment::Great));
         assert_eq!(with(0, 45_000, 99_999), narrower(keys, Judgment::Good));
+        // BAD too, so a derived GOOD clamped to it stays as wide.
+        let mut bad = preset.clone();
+        bad.tables.keys.windows.bad.early = TimeUs(bad.tables.keys.ln_end.bad.early.0 + 1);
+        assert_eq!(bad.validate(), narrower(keys, Judgment::Bad));
         // Each class against its own windows.
         let mut wide = preset.clone();
         wide.tables.scratch.windows.perfect.early = TimeUs(30_000);
-        wide.tables.scratch.ln_end.perfect = TimeUs(29_999);
+        wide.tables.scratch.ln_end.perfect.early = TimeUs(29_999);
         assert_eq!(
             wide.validate(),
             narrower(LaneClass::Scratch, Judgment::Perfect)
         );
-        wide.tables.scratch.ln_end.perfect = TimeUs(30_000);
+        wide.tables.scratch.ln_end.perfect.early = TimeUs(30_000);
         assert_eq!(wide.validate(), Ok(()));
     }
 
@@ -467,7 +501,7 @@ mod tests {
         );
         let with_good_end = |top: i64| {
             let mut preset = unscaled();
-            preset.tables.scratch.ln_end.good = TimeUs(top);
+            preset.tables.scratch.ln_end.bad.late = TimeUs(top);
             preset.validate()
         };
         assert_eq!(with_good_end(cap), Ok(()));
@@ -483,9 +517,9 @@ mod tests {
         let scaled = |edge: i64, ln_end: bool| {
             let mut preset = tapestry();
             if ln_end {
-                preset.tables.scratch.ln_end.good = TimeUs(edge);
+                preset.tables.scratch.ln_end.bad.late = TimeUs(edge);
             } else {
-                preset.tables.keys.windows.bad.early = TimeUs(edge);
+                preset.tables.keys.windows.bad.late = TimeUs(edge);
             }
             preset.validate()
         };
@@ -509,6 +543,23 @@ mod tests {
                 field: "rank_percent"
             })
         );
+    }
+
+    #[test]
+    fn hcn_ticks_need_a_usable_interval_and_rate() {
+        let with = |interval: i64, den: u32| {
+            let mut preset = tapestry();
+            preset.hcn.interval = TimeUs(interval);
+            preset.hcn.den = den;
+            preset.validate()
+        };
+        let refused = Err(RuleError::OutOfRange { field: "hcn" });
+        assert_eq!(with(1, 1), Ok(()));
+        assert_eq!(with(1 << 32, 2), Ok(()));
+        assert_eq!(with(0, 2), refused);
+        assert_eq!(with(-1, 2), refused);
+        assert_eq!(with((1 << 32) + 1, 2), refused);
+        assert_eq!(with(200_000, 0), refused);
     }
 
     #[test]

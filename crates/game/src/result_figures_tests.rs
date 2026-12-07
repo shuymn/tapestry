@@ -159,6 +159,7 @@ fn judged(deviation: Option<TimeUs>, release: Option<TimeUs>) -> JudgeEvent {
 /// A note judged `judgment`, its head's deviation and its release's.
 fn judged_as(judgment: Judgment, deviation: Option<TimeUs>, release: Option<TimeUs>) -> JudgeEvent {
     event(JudgeEventKind::Judged {
+        end: false,
         lane: Lane::SCRATCH,
         note: 0,
         judgment,

@@ -529,13 +529,17 @@ fn parse_header(
             }
         }
         "LNMODE" => {
-            if value != "1" {
-                return Err(LoadError::Unsupported {
-                    line,
-                    what: format!("#LNMODE {value}"),
-                });
-            }
-            source.meta.ln_mode = Some(LnMode::Ln);
+            source.meta.ln_mode = Some(match value {
+                "1" => LnMode::Ln,
+                "2" => LnMode::Cn,
+                "3" => LnMode::Hcn,
+                _ => {
+                    return Err(LoadError::Unsupported {
+                        line,
+                        what: format!("#LNMODE {value}"),
+                    });
+                }
+            });
         }
         "PLAYER" => {
             if value != "1" {

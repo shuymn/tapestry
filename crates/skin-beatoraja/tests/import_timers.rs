@@ -61,6 +61,7 @@ fn judgetimer_is_the_bomb_threshold() {
         origin: None,
         kind: match grades.get(g) {
             Some(&judgment) => JudgeEventKind::Judged {
+                end: false,
                 lane: Lane::new(1).unwrap(),
                 note: 0,
                 judgment,

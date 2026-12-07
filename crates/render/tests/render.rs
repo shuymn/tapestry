@@ -202,7 +202,8 @@ fn a_note_travels_500_ms_at_3_2() {
 fn the_native_line_shows_the_presented_values() {
     let chart = ChartBuilder::new(150_000).build().unwrap();
     let mut skin = SimpleSkin::new();
-    skin.prepare_attempt(&chart, None).unwrap();
+    skin.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
+        .unwrap();
     let v = view(0, 0);
     let (lanes, readouts) = presented(sudden(250));
     let f = render::FrameInput {
@@ -286,6 +287,7 @@ fn judged_note_disappears() {
         time: TimeUs(1_790 * MS),
         origin: Some(TimeUs(1_789 * MS)),
         kind: JudgeEventKind::Judged {
+            end: false,
             lane: lane(7),
             note: 0,
             judgment: Judgment::Perfect,

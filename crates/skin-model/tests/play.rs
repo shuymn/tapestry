@@ -48,7 +48,7 @@ fn in_section(s: &Section) -> PlayContext<'_> {
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(0),
         bpm_range: None,
         bpm_whole_change: None,
@@ -196,7 +196,16 @@ fn key_on_and_key_off_follow_the_lane_input() {
         opened_at: TimeUs(0),
         held: vec![(eval::SourceId(0), eval::ControlId(3), 1)],
     };
-    let ev = eval::Evaluator::new(&chart, &rule, &device, &start, None, 4).unwrap();
+    let ev = eval::Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        &device,
+        &start,
+        None,
+        4,
+    )
+    .unwrap();
     h.input = *ev.input();
     h.offset = TimeUs(150 * MS);
     h.playing = false;
@@ -644,7 +653,7 @@ fn targets_match_the_evaluators() {
         empty_poor_breaks_combo: preset.empty_poor.breaks_combo,
         empty_poor_counted: preset.empty_poor.counted,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(0),
         bpm_range: None,
         bpm_whole_change: None,
@@ -1200,15 +1209,21 @@ fn the_attempt_targets_are_prepared_per_attempt() {
 #[test]
 fn the_note_count_fact_is_the_plays_field() {
     let chart = practice_chart();
-    assert_eq!(skin_model::chart_notes(&chart), 7);
+    assert_eq!(skin_model::chart_notes(&chart, bms_model::LnMode::Ln), 7);
     let mut h = Harness::empty(&chart, &full(0));
     h.frame(0, &[]);
-    assert_eq!(h.field(field::CHART_NOTES), skin_model::chart_notes(&chart));
+    assert_eq!(
+        h.field(field::CHART_NOTES),
+        skin_model::chart_notes(&chart, bms_model::LnMode::Ln)
+    );
     let s = section(10_000, 20_000, 2_000);
     h.play = h.skin.prepare(&chart, &in_section(&s)).unwrap();
     h.frame(0, &[]);
     assert_eq!(h.field(field::NOTES), 3);
-    assert_eq!(h.field(field::CHART_NOTES), skin_model::chart_notes(&chart));
+    assert_eq!(
+        h.field(field::CHART_NOTES),
+        skin_model::chart_notes(&chart, bms_model::LnMode::Ln)
+    );
 }
 
 #[test]

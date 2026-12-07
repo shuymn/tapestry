@@ -1,4 +1,4 @@
-use bms_model::{ChartIdentity, Lane, Speed, TimeUs};
+use bms_model::{ChartIdentity, Lane, LnMode, Speed, TimeUs};
 use eval::{
     AxisBinding, AxisMode, Binding, ControlId, InputKind, InputStart, PhysicalInputEvent,
     ScratchSettings, SourceId, SourceProfile,
@@ -104,6 +104,7 @@ fn sample(n_events: usize) -> PlayRecord {
         events.push(control(src, at, 0x1e + (i % 8) as u32, value));
     }
     PlayRecord {
+        ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(crate::StartTuning::default()),
         versions: Versions {
             evaluator: 1,
@@ -418,8 +419,8 @@ fn practice_rounds_round_trip_and_a_repeated_gauge_id_is_refused() {
     let mut other = sections.clone();
     let session = &mut other[Section::Session as usize];
     let n = session.len();
-    assert_eq!(session[n - 2..], [0, 13]);
-    session[n - 2] = 3;
+    assert_eq!(session[n - 3..], [0, 13, 2]);
+    session[n - 3] = 3;
     assert_eq!(
         decode(&wrap(&join_sections(&other), 3), &limits()),
         Err(DecodeError::InvalidValue("play type"))
@@ -435,7 +436,7 @@ fn initial_gauges_beyond_the_data_are_refused_before_allocating() {
     let mut other = sections.clone();
     let session = &mut other[Section::Session as usize];
     let n = session.len();
-    session.truncate(n - 2);
+    session.truncate(n - 3);
     let mut w = Writer::default();
     w.uint(2);
     for v in [10_000_000, 20_000_000, 2_000_000] {
@@ -444,6 +445,7 @@ fn initial_gauges_beyond_the_data_are_refused_before_allocating() {
     w.uint(1);
     w.uint(u64::MAX);
     w.uint(13);
+    w.uint(2);
     session.extend_from_slice(&w.0);
     assert_eq!(
         decode(&wrap(&join_sections(&other), 3), &limits()),
@@ -458,23 +460,42 @@ fn every_speed_round_trips_and_one_off_the_ladder_is_refused() {
         rec.speed = speed;
         assert_eq!(decode(&encode(&rec), &limits()), Ok(rec));
     }
-    // The session section ends with the speed's k; 9, 31 and a k past u32
-    // name no speed.
+    // The session section ends with the speed's k, then the LN mode; 9, 31
+    // and a k past u32 name no speed.
     let rec = golden();
     let sections = split_sections(&body_bytes(&rec));
     let session = &sections[Section::Session as usize];
-    assert_eq!(session.last(), Some(&13));
+    assert_eq!(session[session.len() - 2..], [13, 2]);
     for k in [&[9][..], &[31], &[0x80, 0x80, 0x80, 0x80, 0x10]] {
         let mut sections = sections.clone();
         let session = &mut sections[Section::Session as usize];
-        session.pop();
+        session.truncate(session.len() - 2);
         session.extend_from_slice(k);
+        session.push(2);
         assert_eq!(
             decode(&wrap(&join_sections(&sections), 3), &limits()),
             Err(DecodeError::InvalidValue("speed")),
             "{k:?}"
         );
     }
+}
+
+#[test]
+fn every_ln_mode_round_trips_and_another_is_refused() {
+    for mode in LnMode::ALL {
+        let mut rec = sample(5);
+        rec.ln_mode = mode;
+        assert_eq!(decode(&encode(&rec), &limits()), Ok(rec));
+    }
+    let mut sections = split_sections(&body_bytes(&golden()));
+    let session = &mut sections[Section::Session as usize];
+    assert_eq!(session.last(), Some(&2));
+    session.pop();
+    session.push(3);
+    assert_eq!(
+        decode(&wrap(&join_sections(&sections), 3), &limits()),
+        Err(DecodeError::InvalidValue("LN mode"))
+    );
 }
 
 #[test]
@@ -648,6 +669,7 @@ const GOLDEN_TUNING: [u8; 19] = [
 /// The fixed record of [`golden`], before its axes.
 fn golden_base() -> PlayRecord {
     PlayRecord {
+        ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(golden_tuning()),
         versions: Versions {
             evaluator: 3,
@@ -747,14 +769,16 @@ fn golden() -> PlayRecord {
     rec.events.insert(5, control(1, 1_250_000, 0x1_0035, -4));
     // The absolute axis reported 4 values outside its declared range.
     rec.devices.sources[1].axis_out_of_range = 4;
+    rec.ln_mode = LnMode::Hcn;
     rec
 }
 
 /// SHA-256 of `body_bytes(&golden())`: format 8's golden body
 /// ([`GOLDEN_BODY_SHA256_8`]) with [`GOLDEN_TUNING`] inserted as its
-/// tuning section and its empty history section (three zero counts) taken
-/// out, which `golden_body` checks piece by piece.
-const GOLDEN_BODY_SHA256: &str = "01c5ed894dc10e12aa110f45abf6ab09f8f5498d1b1df266aac397f2a1f9fdb5";
+/// tuning section, its empty history section (three zero counts) taken
+/// out and the LN mode (2, HCN) after the session's speed, which
+/// `golden_body` checks piece by piece.
+const GOLDEN_BODY_SHA256: &str = "c11ce2de5f6a20a9b65af2c471087ca7d44edb356278f04b80bf9422ff1de2b9";
 /// The same body without its tuning section and with the empty history
 /// section: format 8's golden body,
 /// computed by a separate encoder written from the layout in the crate
@@ -768,11 +792,13 @@ fn golden_body() {
     let file = encode(&rec);
     assert_eq!(file[4..6], FORMAT_VERSION.to_le_bytes());
     let body = body_bytes(&rec);
-    // The tuning section, then the rest: format 8's body with that section
-    // taken out and its empty history section put back is unchanged.
+    // The tuning section and the LN mode, then the rest: format 8's body
+    // with both taken out and its empty history section put back is
+    // unchanged.
     let mut sections = split_sections(&body);
     assert_eq!(sections[Section::Tuning as usize], GOLDEN_TUNING);
     sections.remove(Section::Tuning as usize);
+    assert_eq!(sections[Section::Session as usize].pop(), Some(2));
     sections.push(vec![0, 0, 0]);
     assert_eq!(
         hex(&Sha256::digest(join_sections(&sections))),

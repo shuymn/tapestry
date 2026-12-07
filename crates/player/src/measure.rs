@@ -1973,6 +1973,7 @@ mod frame_tests {
             time: TimeUs(origin),
             origin: Some(TimeUs(origin)),
             kind: JudgeEventKind::Judged {
+                end: false,
                 lane: Lane::new(1).unwrap(),
                 note: 0,
                 judgment: Judgment::Great,
@@ -2010,6 +2011,7 @@ mod frame_tests {
                 judged(1, 20_000),
                 Some(20_000),
                 JudgeEventKind::Judged {
+                    end: false,
                     lane,
                     note: 0,
                     judgment: Judgment::Good,
@@ -2025,6 +2027,7 @@ mod frame_tests {
                 judged(3, 40_000),
                 None,
                 JudgeEventKind::Judged {
+                    end: false,
                     lane,
                     note: 1,
                     judgment: Judgment::Poor,

@@ -241,6 +241,7 @@ fn record() -> impl Strategy<Value = PlayRecord> {
             prop_oneof![Just(EndStatus::PlayedToEnd), Just(EndStatus::EndedMidway)],
             i64s(),
             any::<[bool; 4]>(),
+            prop::sample::select(bms_model::LnMode::ALL.to_vec()),
         ),
     )
         .prop_map(
@@ -250,11 +251,12 @@ fn record() -> impl Strategy<Value = PlayRecord> {
                 (opened_at, held),
                 events,
                 arrivals,
-                (end, finalized, [overflow, source_limit, suspend, input_failed]),
+                (end, finalized, [overflow, source_limit, suspend, input_failed], ln_mode),
             )| {
                 let n = u16::try_from(sources.len()).unwrap();
                 let source = |raw: u16| SourceId(raw % n);
                 PlayRecord {
+                    ln_mode,
                     start_tuning: Some(replay::StartTuning::default()),
                     versions,
                     chart,

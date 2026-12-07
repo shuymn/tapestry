@@ -6,10 +6,10 @@
 
 use std::sync::Arc;
 
-use bms_model::{Chart, ChartProfile, JudgmentHeader, NoteKind, Speed, Tempo, TimeUs};
+use bms_model::{Chart, ChartProfile, JudgmentHeader, LnMode, Speed, Tempo, TimeUs};
 use chart_transform::TransformId;
 use eval::Section;
-use rules::{DefaultTotal, GaugeRule, HeaderPolicy, LnMode, RulePreset};
+use rules::{DefaultTotal, GaugeRule, HeaderPolicy, RulePreset};
 
 use crate::bests::ScoreTarget;
 use crate::policy::GaugeIndex;
@@ -118,8 +118,9 @@ pub struct Attempt {
     pub empty_poor_breaks_combo: bool,
     /// Whether an empty POOR is counted as a POOR.
     pub empty_poor_counted: bool,
-    /// The long-note mode for a chart that declares none.
-    pub ln_default: LnMode,
+    /// The LN mode the chart is judged in
+    /// ([`Chart::ln_mode_in_effect`]).
+    pub ln_mode: LnMode,
     /// The whole chart or a section.
     pub kind: AttemptKind,
     /// The end of the attempt's notes on its play clock ([`NoteEnd`]):
@@ -238,6 +239,7 @@ impl Attempt {
         finish: TimeUs,
         labels: &ChartLabels,
         chart: &Chart,
+        ln_mode: LnMode,
     ) -> Self {
         let kind = match section {
             Some(s) => AttemptKind::Section(s.clone()),
@@ -250,12 +252,12 @@ impl Attempt {
             displayed: GaugeIndex(0),
             empty_poor_breaks_combo: preset.empty_poor.breaks_combo,
             empty_poor_counted: preset.empty_poor.counted,
-            ln_default: preset.ln_mode.default,
+            ln_mode,
             kind,
             last_note_end,
             finish,
             labels: labels.clone(),
-            song_total: song_total(chart),
+            song_total: song_total(chart, ln_mode),
             judgment_headers: chart.meta.judgment_headers.clone(),
             tempo: AttemptTempo::prepare(chart, section),
             score: ScoreBasis::default(),
@@ -284,7 +286,7 @@ impl Attempt {
 /// `double`), a byproduct not reproduced (design.md "Design Principles").
 /// Past `i32` it saturates.
 #[must_use]
-pub fn song_total(chart: &Chart) -> i32 {
+pub fn song_total(chart: &Chart, ln_mode: LnMode) -> i32 {
     if let Some(milli) = HeaderPolicy::DefExRankFirst
         .read(&chart.meta.judgment_headers)
         .total_milli
@@ -295,8 +297,8 @@ pub fn song_total(chart: &Chart) -> i32 {
         .lanes
         .iter()
         .flatten()
-        .filter(|n| !matches!(n.kind, NoteKind::Mine { .. }))
-        .count();
+        .map(|n| ln_mode.judgments(&n.kind) as usize)
+        .sum();
     i32::try_from(DefaultTotal::NotesCurve.milli(notes) / 1_000).unwrap_or(i32::MAX)
 }
 
@@ -412,7 +414,9 @@ mod tests {
     #[test]
     fn the_song_total_is_the_references() {
         use bms_model::HeaderValue;
-        let total = |taps, headers: &[HeaderValue]| super::song_total(&counted(taps, headers));
+        let total = |taps, headers: &[HeaderValue]| {
+            super::song_total(&counted(taps, headers), bms_model::LnMode::Ln)
+        };
         assert_eq!(total(3, &[]), 260);
         // 336 taps and the long note: 337 notes; one more passes 260.
         assert_eq!(total(336, &[]), 260);

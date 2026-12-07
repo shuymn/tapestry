@@ -423,7 +423,10 @@ pub fn record(
                         // The chart's gauge total, which a play text's
                         // fold and the reference's number 368 read.
                         meta: ChartMetadata {
-                            total: Some(game::song_total(&chart)),
+                            total: Some(game::song_total(
+                                &chart,
+                                chart.ln_mode_in_effect(bms_model::LnMode::Ln),
+                            )),
                             ..ChartMetadata::UNKNOWN
                         },
                         autoplay: false,
@@ -439,7 +442,7 @@ pub fn record(
                         empty_poor_breaks_combo: false,
                         empty_poor_counted: false,
                         scratch: Side::Left,
-                        ln_default: rules::LnMode::Ln,
+                        ln_mode: bms_model::LnMode::Ln,
                         last_note_end: end,
                         bpm_range: tempo.range,
                         bpm_whole_change: None,
@@ -461,7 +464,7 @@ pub fn record(
                     // READY opens at the round's first frame, `base`.
                     let screen_origin = *screen_origin
                         .get_or_insert(base - game::loading_minimum(skin.loadend()).0);
-                    let targets = skin_model::attempt_targets(&chart, &ctx.attempt);
+                    let targets = skin_model::attempt_targets(&chart, ctx.ln_mode, &ctx.attempt);
                     let fresh = skin_model::score_fields(
                         &eval::Tally::default(),
                         targets,

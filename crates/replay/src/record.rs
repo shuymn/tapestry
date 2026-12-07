@@ -1,6 +1,6 @@
 //! The play record: everything needed to re-evaluate a play.
 
-use bms_model::{ChartIdentity, Speed, TimeUs};
+use bms_model::{ChartIdentity, LnMode, Speed, TimeUs};
 use chart_transform::TransformId;
 use eval::{DeviceProfile, InputStart, PhysicalInputEvent, SourceProfile};
 use rules::{GaugeValue, RulePreset};
@@ -320,6 +320,9 @@ pub struct PlayRecord {
     /// The practice speed the chart was loaded at: its times, and so the
     /// input's, are real times at it.
     pub speed: Speed,
+    /// The LN mode the chart was judged in
+    /// ([`Chart::ln_mode_in_effect`](bms_model::Chart::ln_mode_in_effect)).
+    pub ln_mode: LnMode,
     /// The controls held when the opening's recording opened.
     pub start: InputStart,
     /// The play adjustments the opening started with: present exactly

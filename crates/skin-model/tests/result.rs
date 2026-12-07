@@ -124,7 +124,7 @@ fn result_entry_points_refuse_other_kinds() {
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(0),
         bpm_range: None,
         bpm_whole_change: None,

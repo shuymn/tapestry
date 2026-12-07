@@ -14,10 +14,32 @@ use crate::input::{
 /// A lane's state change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaneEdge {
-    /// The lane went from released to pressed.
-    Press(Lane),
+    /// The lane went from released to pressed, by `PressInput`.
+    Press(Lane, PressInput),
     /// The lane went from pressed to released.
     Release(Lane),
+    /// A control pressed the lane, or an axis turned the other way, while
+    /// another control kept it held: no change of the lane's state, but an
+    /// input a directional scratch end reads (design.md "LN Judgment
+    /// Modes").
+    Turn(Lane, PressInput),
+}
+
+/// Which input pressed a lane: the control, and for an axis the direction
+/// it turned. Two presses with the same `PressInput` are the same input
+/// again; any other is another input, which ends a directional scratch
+/// charge note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PressInput {
+    /// The source.
+    pub source: SourceId,
+    /// The button or axis.
+    pub control: ControlId,
+    /// For an axis, the direction it turned; `None` for a button.
+    pub direction: Option<AxisDirection>,
+    /// Whether a charge note's end on this lane is directional: pressed on
+    /// an axis, or by a source with two or more controls bound to the lane.
+    pub directional: bool,
 }
 
 /// The edges one input produced, in order: a disconnect releases each lane
@@ -65,6 +87,8 @@ struct SourceState {
     /// The source's axes sorted by control, with their index in
     /// [`ConversionState::axes`].
     axes: Vec<(ControlId, usize)>,
+    /// How many controls, buttons and axes, the source binds to each lane.
+    controls: [u16; LANE_COUNT],
 }
 
 /// Which way an axis moved: toward higher values (or a positive relative
@@ -185,6 +209,8 @@ impl AxisTurn {
 /// One bound axis's scratch conversion.
 #[derive(Clone, Debug)]
 struct AxisState {
+    source: SourceId,
+    control: ControlId,
     lane: Lane,
     mode: AxisMode,
     /// The last absolute report; `None` until the first.
@@ -293,12 +319,22 @@ impl ConversionState {
                 .map(|(i, a)| (a.control, axes.len() + i))
                 .collect();
             own.sort_unstable();
+            let mut lanes = [0_u16; LANE_COUNT];
+            let bound = profile.bindings.iter().map(|b| b.lane);
+            for lane in bound.chain(profile.axes.iter().map(|a| a.lane)) {
+                if let Some(n) = lanes.get_mut(lane.index()) {
+                    *n = n.saturating_add(1);
+                }
+            }
             sources.push(SourceState {
                 bindings,
                 pressed,
                 axes: own,
+                controls: lanes,
             });
             axes.extend(profile.axes.iter().map(|a| AxisState {
+                source,
+                control: a.control,
                 lane: a.lane,
                 mode: a.scratch.mode,
                 last: None,
@@ -325,7 +361,7 @@ impl ConversionState {
                 continue;
             }
             // Held controls start pressed; no edge is reported for them.
-            self.set(source.index(), control, value != 0);
+            self.set(source, control, value != 0);
         }
     }
 
@@ -373,7 +409,7 @@ impl ConversionState {
             InputKind::Control { control, value } => {
                 if let Some(i) = self.axis_of(ev.source, control) {
                     self.axis_report(i, value, at, &mut edges);
-                } else if let Some(edge) = self.set(ev.source.index(), control, value != 0) {
+                } else if let Some(edge) = self.set(ev.source, control, value != 0) {
                     edges.push(edge);
                 }
             }
@@ -439,35 +475,41 @@ impl ConversionState {
         )]
         let a = &mut self.axes[i];
         let d = a.movement(value);
-        let lane = a.lane;
-        match a.turn.step(d, at) {
+        let (lane, source, control) = (a.lane, a.source, a.control);
+        let step = a.turn.step(d, at);
+        let input = PressInput {
+            source,
+            control,
+            direction: a.turn.pressed().map(|(direction, _)| direction),
+            directional: true,
+        };
+        match step {
             TurnStep::None | TurnStep::Hold => {}
-            TurnStep::Press => {
-                if let Some(edge) = self.hold(lane) {
-                    edges.push(edge);
-                }
-            }
+            TurnStep::Press => edges.push(self.hold(lane, input)),
             // A reversal is a new press.
             TurnStep::Reverse => {
                 if let Some(edge) = self.unhold(lane) {
                     edges.push(edge);
                 }
-                if let Some(edge) = self.hold(lane) {
-                    edges.push(edge);
-                }
+                edges.push(self.hold(lane, input));
             }
         }
     }
 
-    /// One more control holds `lane`: a press edge if it was released.
-    fn hold(&mut self, lane: Lane) -> Option<LaneEdge> {
+    /// One more control, `input`, holds `lane`: a press edge if it was
+    /// released, else a turn.
+    fn hold(&mut self, lane: Lane, input: PressInput) -> LaneEdge {
         #[expect(
             clippy::indexing_slicing,
             reason = "`Lane::index` is below LANE_COUNT, the length of `held`"
         )]
         let held = &mut self.held[lane.index()];
         *held += 1;
-        (*held == 1).then_some(LaneEdge::Press(lane))
+        if *held == 1 {
+            LaneEdge::Press(lane, input)
+        } else {
+            LaneEdge::Turn(lane, input)
+        }
     }
 
     /// One control fewer holds `lane`: a release edge if none is left.
@@ -482,8 +524,8 @@ impl ConversionState {
     }
 
     /// Sets one button and returns the lane edge it caused, if any.
-    fn set(&mut self, source: usize, control: ControlId, pressed: bool) -> Option<LaneEdge> {
-        let state = self.sources.get_mut(source)?;
+    fn set(&mut self, source: SourceId, control: ControlId, pressed: bool) -> Option<LaneEdge> {
+        let state = self.sources.get_mut(source.index())?;
         let i = state
             .bindings
             .binary_search_by_key(&control, |&(c, _)| c)
@@ -499,8 +541,15 @@ impl ConversionState {
         *was = pressed;
         #[expect(clippy::indexing_slicing, reason = "`i` is a binding's position")]
         let lane = state.bindings[i].1;
+        let controls = state.controls.get(lane.index()).copied().unwrap_or(0);
         if pressed {
-            self.hold(lane)
+            let input = PressInput {
+                source,
+                control,
+                direction: None,
+                directional: controls >= 2,
+            };
+            Some(self.hold(lane, input))
         } else {
             self.unhold(lane)
         }

@@ -63,7 +63,16 @@ fn each_event_counts_the_presses_before_it_in_its_microsecond() {
     let chart = chart();
     let dev = device(&[0]);
     let rule = rules::tapestry();
-    let mut ev = Evaluator::new(&chart, &rule, &dev, &InputStart::default(), None, 64).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        64,
+    )
+    .unwrap();
     let t1 = 1_160 * MS;
     let t2 = 2_000 * MS;
     let t3 = 3_400 * MS;
@@ -204,7 +213,16 @@ fn a_reversal_judges_its_release_before_its_press() {
         },
     });
     let rule = rules::tapestry();
-    let mut ev = Evaluator::new(&chart, &rule, &dev, &InputStart::default(), None, 64).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        64,
+    )
+    .unwrap();
     // At rest, +2 on the head, a step forward every 60 ms, then back by 2.
     let mut inputs = vec![report(900 * MS, 100), report(1_000 * MS, 102)];
     inputs.extend((0..6).map(|k| report((1_060 + 60 * k) * MS, 103 + i32::try_from(k).unwrap())));

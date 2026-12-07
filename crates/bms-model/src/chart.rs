@@ -189,15 +189,55 @@ pub struct JudgmentHeader {
     pub value: HeaderValue,
 }
 
-/// The long-note judgment mode a chart declares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A long-note judgment mode: one a chart declares, one a player chooses,
+/// or the one a play is judged in (design.md "LN Judgment Modes").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LnMode {
-    /// Judged at the start only.
+    /// One judgment per long note.
+    #[default]
     Ln,
-    /// Judged at the start and the end.
+    /// The head and the end judged.
     Cn,
-    /// Judged at the start and the end, with the gauge changing while held.
+    /// The head and the end judged, with the gauge changing while held.
     Hcn,
+}
+
+impl LnMode {
+    /// Every mode, in the order a player steps through them.
+    pub const ALL: [Self; 3] = [Self::Ln, Self::Cn, Self::Hcn];
+
+    /// The mode a play is judged in: LN for a chart without long notes,
+    /// which every mode plays alike, else the chart's `declared` mode, else
+    /// the player's `chosen` one.
+    #[must_use]
+    pub const fn in_effect(has_long_notes: bool, declared: Option<Self>, chosen: Self) -> Self {
+        match (has_long_notes, declared) {
+            (false, _) => Self::Ln,
+            (true, Some(declared)) => declared,
+            (true, None) => chosen,
+        }
+    }
+
+    /// The judgments a long note gives in this mode: its head and end are
+    /// two under CN and HCN.
+    #[must_use]
+    pub const fn long_judgments(self) -> u32 {
+        match self {
+            Self::Ln => 1,
+            Self::Cn | Self::Hcn => 2,
+        }
+    }
+
+    /// The judgments a note of `kind` gives in this mode: a tap one, a long
+    /// note [`long_judgments`](Self::long_judgments), a mine none.
+    #[must_use]
+    pub const fn judgments(self, kind: &NoteKind) -> u32 {
+        match kind {
+            NoteKind::Tap => 1,
+            NoteKind::Long { .. } => self.long_judgments(),
+            NoteKind::Mine { .. } => 0,
+        }
+    }
 }
 
 /// Header values of a chart.
@@ -324,6 +364,18 @@ impl ChartSummary {
 }
 
 impl Chart {
+    /// The LN mode this chart is judged in when the player chose `chosen`
+    /// ([`LnMode::in_effect`]).
+    #[must_use]
+    pub fn ln_mode_in_effect(&self, chosen: LnMode) -> LnMode {
+        let long = self
+            .lanes
+            .iter()
+            .flatten()
+            .any(|n| matches!(n.kind, NoteKind::Long { .. }));
+        LnMode::in_effect(long, self.meta.ln_mode, chosen)
+    }
+
     /// The chart's last resolved object: the latest note end (mines
     /// included) or background sound start, at least 0. A sound's tail is
     /// not an object.
@@ -393,5 +445,26 @@ impl Chart {
         } else {
             Err(ModelError::UnknownSound { sound })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LnMode;
+
+    #[test]
+    fn the_mode_in_effect_is_ln_without_long_notes_then_the_charts_then_the_players() {
+        use LnMode::{Cn, Hcn, Ln};
+        for chosen in LnMode::ALL {
+            for declared in [None, Some(Ln), Some(Cn), Some(Hcn)] {
+                assert_eq!(LnMode::in_effect(false, declared, chosen), Ln);
+                assert_eq!(
+                    LnMode::in_effect(true, declared, chosen),
+                    declared.unwrap_or(chosen)
+                );
+            }
+        }
+        assert_eq!(LnMode::in_effect(true, Some(Cn), Hcn), Cn);
+        assert_eq!(LnMode::in_effect(true, None, Hcn), Hcn);
     }
 }

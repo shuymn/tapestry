@@ -763,12 +763,15 @@ impl Selection {
         let Some(preset) = self.screen.bests_preset() else {
             return;
         };
-        match self.shelf.bests(&replay::preset_hash(preset)) {
-            Ok(bests) => self.screen.set_bests(bests),
-            Err(e) => {
-                let line = format!("library: the bests cannot be read: {}", Chain(&e));
-                eprintln!("{line}");
-                log::warn!("{line}");
+        let hash = replay::preset_hash(preset);
+        for ln_mode in bms_model::LnMode::ALL {
+            match self.shelf.bests(&hash, ln_mode) {
+                Ok(bests) => self.screen.set_bests(ln_mode, bests),
+                Err(e) => {
+                    let line = format!("library: the bests cannot be read: {}", Chain(&e));
+                    eprintln!("{line}");
+                    log::warn!("{line}");
+                }
             }
         }
         self.dirty = true;
@@ -831,6 +834,11 @@ impl Selection {
                         None
                     }
                 }
+            }
+            Acted::LnMode => {
+                self.panel_edits
+                    .push(game::PanelEdit::LnMode(game::PanelStep::Next));
+                None
             }
             Acted::Preset(step) => {
                 self.preset_steps.push_back(step);
@@ -3198,12 +3206,14 @@ impl PlayerRig<'_> {
         let choices = self.files.choices();
         let cover = self.selection.as_ref().map(|s| s.panel_cover);
         if let Some(sel) = &mut self.selection {
+            sel.screen.set_ln_mode(choices.ln_mode.mode());
             sel.panel_view = options.zip(cover).map(|(options, cover)| {
                 let preset = sel.screen.bests_preset();
                 crate::select::PanelView {
                     values: game::PanelValues {
                         options,
                         lane_option: choices.lane_option,
+                        ln_mode: choices.ln_mode,
                         gauge: choices.gauge,
                         gauges: preset.map_or(0, |p| p.gauges.len()),
                         target: choices.target,
@@ -3296,12 +3306,13 @@ impl PlayerRig<'_> {
     /// "Input", option panels), through the store the files are read
     /// through: the play options in the driver, or in the options
     /// `player.toml` is to hold where there is none; the lane option, the
-    /// displayed gauge, `on_failure`, `target` and `[bga]` in the files,
-    /// the rig's gauge and its BGA setting, from which the next chart's
-    /// attempts are prepared; each written at the next settings write
-    /// (design.md "Settings Files"). Then the next update shows them. Each
-    /// edit that changed a value sounds `o-change`; one at a clamped end,
-    /// or one the store refuses, nothing.
+    /// LN mode, the displayed gauge, `on_failure`, `target` and `[bga]` in
+    /// the files, the rig's gauge and its BGA setting, from which the next
+    /// chart's attempts are prepared; each written at the next settings
+    /// write (design.md "Settings Files"). Then the next update shows them,
+    /// and a changed LN mode reads the list's bests again. Each edit that
+    /// changed a value sounds `o-change`; one at a clamped end, or one the
+    /// store refuses, nothing.
     fn edit_panels(&mut self) {
         let Some(sel) = &mut self.selection else {
             return;
@@ -3323,6 +3334,7 @@ impl PlayerRig<'_> {
         let mut values = game::PanelValues {
             options,
             lane_option: choices.lane_option,
+            ln_mode: choices.ln_mode,
             gauge: choices.gauge,
             gauges: sel.screen.bests_preset().map_or(0, |p| p.gauges.len()),
             target: choices.target,
@@ -3351,6 +3363,7 @@ impl PlayerRig<'_> {
         }
         self.files.set_choices(crate::tuning::PanelChoices {
             lane_option: values.lane_option,
+            ln_mode: values.ln_mode,
             gauge: values.gauge,
             on_failure: values.on_failure,
             target: values.target,
@@ -3361,6 +3374,9 @@ impl PlayerRig<'_> {
         sel.panel_cover = values.cover;
         self.feed_settings();
         if let Some(sel) = &mut self.selection {
+            if values.ln_mode != choices.ln_mode {
+                sel.refresh_bests();
+            }
             sel.dirty = true;
             // Source: SF-012
             sel.cues.add(audio::SystemKind::OptionChange, changed);
@@ -5779,6 +5795,7 @@ pub(crate) mod tests {
     /// A library entry with `header` and BGA flag `bga`.
     fn entry(header: library::Header, bga: bool) -> library::ChartEntry {
         library::ChartEntry {
+            ln_mode: None,
             path: std::path::PathBuf::from("a.bms"),
             size: 0,
             mtime_ns: 0,
@@ -6704,17 +6721,33 @@ pub(crate) mod tests {
         assert!(!sel.screen.searching());
         assert_eq!(sel.preset_steps.len(), 1, "F12 stepped the preset");
         sel.preset_steps.clear();
-        // Panel 2 (SELECT) has no controls: every key, the scratch and
-        // Down and Up edit nothing, and nothing moves the list.
+        // Panel 2 (SELECT): the scratch, and Down and Up, step the LN
+        // mode; its keys and the LN mode key `3` edit nothing, and nothing
+        // moves the list.
         look(&mut sel, &mut set, 0x12, 0);
         look(&mut sel, &mut set, 0x11, 1);
         assert_eq!(sel.feed.panel(), Some(1));
-        keys(&mut sel, &[MenuKey::Down, MenuKey::Up]);
+        keys(
+            &mut sel,
+            &[
+                MenuKey::Down,
+                MenuKey::Up,
+                MenuKey::Digit(game::ReplaySlot::ALL[2]),
+            ],
+        );
         for control in 1..=9 {
             send(Some(1), control);
         }
         assert_eq!(sel.drain(&mut pad), None);
-        assert_eq!(sel.panel_edits, []);
+        assert_eq!(
+            std::mem::take(&mut sel.panel_edits),
+            [
+                E::LnMode(Next),
+                E::LnMode(Prev),
+                E::LnMode(Next),
+                E::LnMode(Prev),
+            ]
+        );
         assert_eq!(cursor(&sel), before, "nothing moved the list");
         // Panel 3 (both): Down and Up step the cover's amount; the order
         // key still steps the order, and back.
@@ -7270,7 +7303,8 @@ pub(crate) mod tests {
                 "{:?}",
                 page(rig)
             );
-            // Panel 2 (SELECT alone): no key or step edits or sounds.
+            // Panel 2 (SELECT alone): no key edits or sounds; Down, Down and
+            // Up, as the scratch's steps, step the LN mode, each sounding.
             panel_key(&mut set, 0x12, 0);
             assert!(look(rig, &[]).is_none());
             assert_eq!(rig.selection.as_ref().unwrap().feed.panel(), Some(1));
@@ -7280,16 +7314,30 @@ pub(crate) mod tests {
                 send(Some(1), control);
             }
             let sel = rig.selection.as_mut().unwrap();
-            for k in [MenuKey::Down, MenuKey::Up] {
-                sel.menu.push(MenuInput::Key(k));
-            }
             assert!(sel.drain(&mut rig.result_input.pad).is_none());
             assert_eq!(sel.panel_edits, []);
             rig.edit_panels();
             assert_eq!(took(rig.selection.as_mut().unwrap()), [0; 6]);
-            assert_eq!(rig.files.play_options(), options);
             assert_eq!(rig.files.choices(), choices);
-            assert_eq!(page(rig), ["オプションパネル 2 (SELECT)"]);
+            let sel = rig.selection.as_mut().unwrap();
+            for k in [MenuKey::Down, MenuKey::Down, MenuKey::Up] {
+                sel.menu.push(MenuInput::Key(k));
+            }
+            assert!(sel.drain(&mut rig.result_input.pad).is_none());
+            rig.edit_panels();
+            assert_eq!(took(rig.selection.as_mut().unwrap()), [0, 0, 0, 0, 0, 3]);
+            assert_eq!(rig.files.play_options(), options);
+            assert_eq!(
+                rig.files.choices(),
+                crate::tuning::PanelChoices {
+                    ln_mode: game::LnModeSetting::Cn,
+                    ..choices
+                }
+            );
+            assert_eq!(
+                page(rig),
+                ["オプションパネル 2 (SELECT)", "  皿↓/皿↑  ln_mode: cn"]
+            );
             // Closed: nothing chose; not written until the next write.
             panel_key(&mut set, 0x12, 0);
             panel_key(&mut set, 0x11, 0);
@@ -7299,6 +7347,7 @@ pub(crate) mod tests {
             rig.panel_settings(&mut next);
             assert_eq!(next.target, game::ScoreTarget::Next);
             assert_eq!(next.lane_option, game::LaneOptionSetting::SRandom);
+            assert_eq!(next.ln_mode, game::LnModeSetting::Cn);
             // The next chart's parts arrange its attempts by it.
             assert_eq!(game::Parts::unsaved(&next).transform.id().id, "s-random");
             assert_eq!(next.on_failure, game::FailureAction::PlayToEnd);
@@ -7310,6 +7359,7 @@ pub(crate) mod tests {
             let written: game::PlayerSettings = game::load_settings(&path).unwrap();
             assert_eq!(written.target, game::ScoreTarget::Next);
             assert_eq!(written.lane_option, game::LaneOptionSetting::SRandom);
+            assert_eq!(written.ln_mode, game::LnModeSetting::Cn);
             assert_eq!(written.on_failure, game::FailureAction::PlayToEnd);
             assert_eq!(written.bga.mode, game::BgaMode::Autoplay);
             assert_eq!(written.hispeed.mode, game::SpeedMode::Classic);
@@ -9154,6 +9204,21 @@ pub(crate) mod tests {
         assert_eq!(sel.screen.listed(), 1);
     }
 
+    /// The top-row `3` alone steps the LN mode, as panel 2's scratch down
+    /// step does (design.md "Play Lifecycle", Selection, other keys).
+    #[test]
+    fn the_ln_mode_key_steps_the_mode_as_panel_two_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sel = selection(dir.path());
+        sel.menu
+            .push(MenuInput::Key(MenuKey::Digit(game::ReplaySlot::ALL[2])));
+        assert!(sel.drain(&mut Pad::default()).is_none());
+        assert_eq!(
+            sel.panel_edits,
+            [game::PanelEdit::LnMode(game::PanelStep::Next)]
+        );
+    }
+
     /// A play counted while the chart played shows on the select screen
     /// once selection is entered again, which searches the list and reads
     /// the bests of the chosen preset anew.
@@ -9178,7 +9243,7 @@ pub(crate) mod tests {
         let c = library::Contribution {
             key: library::Key {
                 preset_sha256: replay::preset_hash(&preset),
-                ln_mode: library::LN_MODE,
+                ln_mode: bms_model::LnMode::Ln,
                 chart_sha256: chart,
             },
             id: library::PlayId {
@@ -9369,7 +9434,7 @@ pub(crate) mod tests {
         library::Contribution {
             key: library::Key {
                 preset_sha256: replay::preset_hash(preset),
-                ln_mode: library::LN_MODE,
+                ln_mode: bms_model::LnMode::Ln,
                 chart_sha256: chart,
             },
             id: library::PlayId {
@@ -9427,7 +9492,7 @@ pub(crate) mod tests {
             let c = library::Contribution {
                 key: library::Key {
                     preset_sha256: replay::preset_hash(&preset),
-                    ln_mode: library::LN_MODE,
+                    ln_mode: bms_model::LnMode::Ln,
                     chart_sha256: [n; 32],
                 },
                 id: library::PlayId {
@@ -10943,6 +11008,7 @@ pub(crate) mod tests {
             version: 1,
         };
         replay::PlayRecord {
+            ln_mode: bms_model::LnMode::Ln,
             start_tuning: Some(replay::StartTuning::default()),
             versions: replay::Versions {
                 evaluator: rules::Implementation::STANDARD_VERSION,
@@ -11517,20 +11583,23 @@ pub(crate) mod tests {
             .unwrap()
             .remove(0);
         sel.screen.set_bests_preset(Some(preset));
-        sel.screen.set_bests(std::collections::HashMap::from([(
-            c.sha256,
-            library::Score {
-                plays: 3,
-                clears: 0,
-                best: Some(library::Best {
-                    ex: 3,
-                    bp: 1,
-                    cleared: vec![1],
-                    combo_lamp: eval::ComboLamp::None,
-                    ..Default::default()
-                }),
-            },
-        )]));
+        sel.screen.set_bests(
+            bms_model::LnMode::Ln,
+            std::collections::HashMap::from([(
+                c.sha256,
+                library::Score {
+                    plays: 3,
+                    clears: 0,
+                    best: Some(library::Best {
+                        ex: 3,
+                        bp: 1,
+                        cleared: vec![1],
+                        combo_lamp: eval::ComboLamp::None,
+                        ..Default::default()
+                    }),
+                },
+            )]),
+        );
         keys(&mut sel, &[MenuKey::Down, MenuKey::Down]);
         let bpm =
             |n: u128| bms_model::Tempo::from_units(n * bms_model::Tempo::UNITS_PER_BPM).unwrap();

@@ -1011,7 +1011,7 @@ impl PlayerRig<'_> {
             images,
             // Autoplay's turntable presses its scratch notes.
             scratch_notes: if self.autoplay {
-                game::scratch_notes(loaded.chart(), loaded.chart().meta.ln_mode)
+                game::scratch_notes(loaded.chart(), loaded.ln_mode())
             } else {
                 Vec::new()
             },
