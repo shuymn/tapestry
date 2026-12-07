@@ -501,3 +501,63 @@ fn a_selection_concatenation_keeps_its_outcome() {
         )]
     );
 }
+
+fn panels(skin: &skin_model::Skin) -> [bool; 3] {
+    [0, 1, 2].map(|p| skin.draws_panel(p))
+}
+
+#[test]
+fn json_panel_ops_draw_their_panels_when_positive() {
+    let body = |ops: &[&str]| {
+        let dsts: String = ops
+            .iter()
+            .map(|op| {
+                format!(r#", {{"id": "dot", "op": [{op}], "dst": [{{"x": 500, "y": 0, "w": 8, "h": 8}}]}}"#)
+            })
+            .collect();
+        format!(
+            r#""imageset": [{SET}], "text": [{TEXT_T}],
+               "songlist": {{"id": "list", "center": 0,
+                   "liston": [{{"id": "set", "dst": [{{"x": 0, "y": 900, "w": 300, "h": 40}}]}}],
+                   "listoff": [{{"id": "set", "dst": [{{"x": 0, "y": 900, "w": 300, "h": 40}}]}}],
+                   "text": [{{"id": "t", "dst": [{{"x": 0, "y": 0, "w": 100, "h": 10}}]}}]}},
+               "destination": [{{"id": "list", "dst": [{{"x": 0, "y": 0, "w": 0, "h": 0}}]}}{dsts}]"#
+        )
+    };
+    for (ops, want) in [
+        (&["21"][..], [true, false, false]),
+        (&["2, 23"][..], [false, false, true]),
+        (&["-22"][..], [false; 3]),
+        (&["21, -22"][..], [true, false, false]),
+        (&["-21, -23"][..], [false; 3]),
+    ] {
+        let d = common::selection::folder(&body(ops));
+        let i = common::selection::import_selection(d.path()).unwrap();
+        assert_eq!(panels(&i.skin), want, "{ops:?}");
+    }
+}
+
+#[test]
+fn lua_panel_ops_draw_their_panels_when_positive() {
+    let el = |cond: &str| {
+        format!(
+            "table.insert(skin.destination, {{ id = \"b1\", {cond},\n\
+               dst = {{ {{ x = 700, y = 0, w = 8, h = 8 }} }} }})\n"
+        )
+    };
+    for (cond, want) in [
+        ("op = { 22 }".to_owned(), [false, true, false]),
+        (
+            "draw = function() return ms.option(21) end".to_owned(),
+            [true, false, false],
+        ),
+        (
+            "draw = function() return not ms.option(23) end".to_owned(),
+            [false; 3],
+        ),
+        ("op = { -21 }".to_owned(), [false; 3]),
+    ] {
+        let i = import_lua(&lua_skin("", &el(&cond))).unwrap();
+        assert_eq!(panels(&i.imported.skin), want, "{cond}");
+    }
+}
