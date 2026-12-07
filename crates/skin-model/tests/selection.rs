@@ -1271,21 +1271,48 @@ fn timers_and_panels_come_from_the_frame() {
 }
 
 #[test]
-fn a_skin_draws_a_panel_only_with_an_element_on_its_timer() {
+fn a_skin_draws_a_panel_with_an_element_on_its_timer_or_shown_while_it_is_open() {
     let on = |timer: u16| {
         let mut e = element(Source::Image(4), [0, 0, 10, 10]);
         e.timer = TimerRef::Builtin(timer);
+        e
+    };
+    let shown = |src: &str| {
+        let mut e = element(Source::Image(5), [0, 0, 10, 10]);
+        e.visible = Some(boolean(src));
         e
     };
     let drawn = |elements| {
         let skin = load(elements, WidgetDefs::default(), SelectionDefs::default()).unwrap();
         [0, 1, 2, 3].map(|p| skin.draws_panel(p))
     };
-    let mut option_only = element(Source::Image(5), [0, 0, 10, 10]);
-    option_only.visible = Some(boolean("on(panel1)"));
     assert_eq!(
-        drawn(vec![on(selection_timer::CHANGE), option_only]),
+        drawn(vec![on(selection_timer::CHANGE), shown("cursor.chart")]),
         [false; 4]
+    );
+    for (src, want) in [
+        ("on(panel1)", [true, false, false, false]),
+        ("on(panel2)", [false, true, false, false]),
+        ("on(panel3)", [false, false, true, false]),
+        ("!on(panel1)", [false; 4]),
+        ("!(on(panel2))", [false; 4]),
+        ("!on(panel3)", [false; 4]),
+        ("cursor.chart && on(panel2)", [false, true, false, false]),
+        (
+            "(cursor.folder || on(panel3)) && cursor.chart",
+            [false, false, true, false],
+        ),
+        ("!!on(panel1)", [true, false, false, false]),
+        ("on(panel1) && !(on(panel2))", [true, false, false, false]),
+        ("!on(panel3) && on(panel2)", [false, true, false, false]),
+        ("!on(panel1) && !on(panel2) && !on(panel3)", [false; 4]),
+        ("!(on(panel1) || on(panel2))", [false; 4]),
+    ] {
+        assert_eq!(drawn(vec![shown(src)]), want, "{src}");
+    }
+    assert_eq!(
+        drawn(vec![shown("!on(panel1)"), shown("on(panel3)")]),
+        [false, false, true, false]
     );
     assert_eq!(
         drawn(vec![on(selection_timer::PANEL3)]),

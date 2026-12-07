@@ -2904,11 +2904,19 @@ impl Skin {
             })
             .collect();
         let whens_need = def.whens.iter().map(|w| Need::of(Some(w))).collect();
-        let panels_drawn = std::array::from_fn(|p| {
+        let panels_drawn = [
+            selection_timer::PANEL1,
+            selection_timer::PANEL2,
+            selection_timer::PANEL3,
+        ]
+        .map(|timer| {
             kind == ScreenKind::Selection
-                && elements
-                    .iter()
-                    .any(|e| e.slot == usize::from(selection_timer::PANEL1) + p)
+                && elements.iter().any(|e| {
+                    e.slot == usize::from(timer)
+                        || e.visible
+                            .as_ref()
+                            .is_some_and(|v| v.reads_on_positively(timer))
+                })
         });
         Ok(Self {
             elements,

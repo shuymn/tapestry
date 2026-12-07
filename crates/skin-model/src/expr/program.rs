@@ -174,6 +174,37 @@ impl Program {
         })
     }
 
+    pub(crate) fn reads_on_positively(&self, t: u16) -> bool {
+        let mut st: Vec<Polarity> = Vec::with_capacity(usize::from(self.stack));
+        for op in &self.ops {
+            let p = match *op {
+                Op::On(s) if s == t => Polarity::POS,
+                Op::Const(_) | Op::Load { .. } | Op::Output { .. } | Op::Elapsed(_) | Op::On(_) => {
+                    Polarity::NONE
+                }
+                Op::Un(Unary::Not) => st.pop().unwrap_or(Polarity::NONE).not(),
+                Op::Un(Unary::Neg | Unary::Abs) => st.pop().unwrap_or(Polarity::NONE).mixed(),
+                Op::Bin(b) => {
+                    let rhs = st.pop().unwrap_or(Polarity::NONE);
+                    let lhs = st.pop().unwrap_or(Polarity::NONE);
+                    let both = lhs.join(rhs);
+                    match b {
+                        Binary::And | Binary::Or => both,
+                        _ => both.mixed(),
+                    }
+                }
+                Op::Select => {
+                    let b = st.pop().unwrap_or(Polarity::NONE);
+                    let a = st.pop().unwrap_or(Polarity::NONE);
+                    let c = st.pop().unwrap_or(Polarity::NONE);
+                    c.mixed().join(a).join(b)
+                }
+            };
+            st.push(p);
+        }
+        st.pop().is_some_and(|p| p.pos)
+    }
+
     /// The stack slots evaluation uses.
     #[must_use]
     pub fn stack_depth(&self) -> usize {
@@ -247,6 +278,42 @@ pub fn evaluations() -> u64 {
     EVALUATIONS.with(std::cell::Cell::get)
 }
 
+#[derive(Clone, Copy)]
+struct Polarity {
+    pos: bool,
+    neg: bool,
+}
+
+impl Polarity {
+    const NONE: Self = Self {
+        pos: false,
+        neg: false,
+    };
+    const POS: Self = Self {
+        pos: true,
+        neg: false,
+    };
+
+    fn not(self) -> Self {
+        Self {
+            pos: self.neg,
+            neg: self.pos,
+        }
+    }
+
+    fn join(self, o: Self) -> Self {
+        Self {
+            pos: self.pos || o.pos,
+            neg: self.neg || o.neg,
+        }
+    }
+
+    fn mixed(self) -> Self {
+        let any = self.pos || self.neg;
+        Self { pos: any, neg: any }
+    }
+}
+
 /// Timer `t`'s reading: clamped elapsed ms, or [`TIMER_OFF`].
 fn timer(state: &State<'_>, t: u16) -> i32 {
     match state.timers.get(usize::from(t)) {
@@ -284,7 +351,31 @@ impl Stack {
 
 #[cfg(test)]
 mod tests {
-    use super::{Op, OutTy, Program, Ty};
+    use super::{Binary, Op, OutTy, Program, Ty, Unary};
+
+    #[test]
+    fn a_timer_read_is_positive_unless_only_negated() {
+        let load = Op::Load {
+            slot: 0,
+            lo: 0,
+            hi: 1,
+        };
+        let not = Op::Un(Unary::Not);
+        for (ops, want) in [
+            (vec![Op::On(2)], true),
+            (vec![Op::On(3)], false),
+            (vec![Op::Elapsed(2)], false),
+            (vec![Op::On(2), not], false),
+            (vec![Op::On(2), not, not], true),
+            (vec![Op::On(2), not, load, Op::Bin(Binary::Or)], false),
+            (vec![Op::On(2), Op::Const(1), Op::Bin(Binary::Eq)], true),
+            (vec![Op::On(2), not, Op::Const(1), load, Op::Select], true),
+            (vec![load, Op::On(2), not, Op::Const(0), Op::Select], false),
+            (vec![load, Op::Const(0), Op::On(2), Op::Select], true),
+        ] {
+            assert_eq!(program(ops.clone()).reads_on_positively(2), want, "{ops:?}");
+        }
+    }
 
     fn program(ops: Vec<Op>) -> Program {
         Program {
