@@ -1547,8 +1547,6 @@ impl SelectScreen {
         self.bests = bests;
     }
 
-    /// Chart `e`'s best EX score under the chosen preset, 0 without one;
-    /// `None` without a preset.
     pub fn best_ex(&self, e: &ChartEntry) -> Option<u32> {
         self.bests_preset.as_ref()?;
         Some(

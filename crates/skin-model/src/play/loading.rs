@@ -82,7 +82,7 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Unavailable, // notes
         Descriptor,  // gauge: the descriptor's start
         Live,        // load.percent
-        Before,      // rate.current_bp: 10 000, READY's
+        Before,      // rate.current_bp
         Before,      // rate.whole_bp
         Descriptor,  // gauge.kind
         Descriptor,  // gauge.valid
@@ -199,13 +199,10 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Chosen,      // chart.bga_valid
         Unavailable, // chart.judge_class
         Unavailable, // chart.judge_class_valid
-        // The point, 110: 0 until the first judgment, as the counts.
-        Before, // point
+        Before,      // point
         // The chart's images, 111 and 112: given once they are published.
         Chosen, // chart.stagefile
         Chosen, // chart.backbmp
-        // The best and the target, 113 to 122, with their rates and the
-        // flags that compare against them: the frame's `LoadingScore`.
         Chosen, // best.ex
         Chosen, // target.ex
         // The paced differences: 0 until the first judgment, as in READY.
@@ -461,16 +458,10 @@ impl LoadingReadouts {
     };
 }
 
-/// The best and the target a loading frame shows (design.md "Rendering and
-/// Skins", score figures): the values READY's first frame gives them, for
-/// a play whose target count is known before its chart is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadingScore {
-    /// The best EX score, 0 without one.
     pub best: u32,
-    /// The target EX score.
     pub target: u32,
-    /// The attempt's targets, the rates' `n`.
     pub targets: u32,
 }
 
@@ -544,8 +535,6 @@ pub struct LoadingFrame<'a> {
     /// play readouts). `None` (a practice Start, a chart without a library
     /// length) leaves what depends on it undrawn.
     pub remaining: Option<TimeUs>,
-    /// The best and the target; `None` leaves what depends on them
-    /// undrawn.
     pub score: Option<LoadingScore>,
     /// Whether the attempt being loaded is autoplay.
     pub autoplay: bool,
@@ -615,7 +604,6 @@ pub struct Loading {
     /// Per timer slot: elapsed ms, or [`TIMER_OFF`].
     ms: Box<[i32]>,
     fields: [i32; field::COUNT],
-    /// The score rates its ratio bars draw, in [`ScoreRate::ALL`]'s order.
     ratios: [Option<Ratio>; 6],
     scratch: Side,
     /// The installed rasterized lines, one per text slot.
@@ -771,7 +759,6 @@ impl Loading {
         self.poisoned
     }
 
-    /// Score rate `rate` as of the last build.
     pub(crate) fn score_ratio(&self, rate: ScoreRate) -> Option<Ratio> {
         self.ratios.get(rate.index()).copied().flatten()
     }
@@ -1032,7 +1019,6 @@ mod tests {
             assert_eq!(class(name), Some(LoadingField::Setting), "{name}");
         }
         assert_eq!(class("time.progress_ppm"), Some(LoadingField::Before));
-        // The values a play starts at read their READY value.
         let mut before: Vec<String> = [
             "combo",
             "max_combo",

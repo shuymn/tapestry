@@ -131,9 +131,6 @@ pub struct ChosenChart {
     /// once the entry is and gives one; `None` for a practice Start, whose
     /// section weighs MAIN.
     pub main: Option<bms_model::Tempo>,
-    /// The best and the target READY will show, known only for a full play
-    /// chosen on selection whose target count its entry fixes (design.md
-    /// "Rendering and Skins", score figures).
     pub score: Option<skin_model::LoadingScore>,
 }
 

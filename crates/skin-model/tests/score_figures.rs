@@ -261,7 +261,6 @@ impl Fx {
     }
 }
 
-/// Every score field from `best.ex` on, as `field` reads them.
 fn figures(field: &dyn Fn(u16) -> i32) -> Figures {
     let on = |base: u16| -> Vec<usize> {
         (0..8)
@@ -622,14 +621,12 @@ fn a_new_round_starts_its_projections_fresh() {
     }
 }
 
-/// The hand-worked chart's B, T and n as a loading frame gives them.
 const LOADING_KNOWN: LoadingScore = LoadingScore {
     best: 11,
     target: 13,
     targets: 7,
 };
 
-/// The markers [`loading_skin`] draws at y = 300, each with its condition.
 const MARKERS: [(&str, f32); 5] = [
     ("best.valid", 700.0),
     ("best.ex >= 0", 720.0),
@@ -643,9 +640,6 @@ const MARKERS: [(&str, f32); 5] = [
     ),
 ];
 
-/// [`skin`]'s six bars in both orientations, the [`MARKERS`], and markers
-/// on the pass timers at x = 780 (`best.reached`) and 800
-/// (`target.reached`), y = 300.
 fn loading_skin() -> Skin {
     let mut d = def(
         vec![bool_program("best.reached"), bool_program("target.reached")],
@@ -683,7 +677,6 @@ fn loading_skin() -> Skin {
     .unwrap()
 }
 
-/// [`loading_skin`]'s first loading frame, given `score`.
 struct LoadingFx {
     atlas: Atlas,
     loading: Loading,
@@ -742,12 +735,10 @@ impl LoadingFx {
         graph_support::composite(self.batch.quads(), &self.atlas, x, y, None).1 > 0
     }
 
-    /// Whether the marker at `x` drew.
     fn marker(&self, x: f32) -> bool {
         self.lit(x + 5.0, 305.0)
     }
 
-    /// Horizontal bar `i` shows exactly `n / d` of its box.
     #[track_caller]
     fn bar(&self, i: usize, (n, d): (u32, u32)) {
         let [x, y, ..] = bar_rect(i, false).map(|v| v as f32);
@@ -759,10 +750,6 @@ impl LoadingFx {
     }
 }
 
-/// The values a play starts at (the combo, the score, the BP, the point,
-/// every count, both score rates, the differences and the ranks) read
-/// READY's first values from the first loading frame, given a best or
-/// not: 0, and 10 000 for `rate.current_bp`.
 #[test]
 fn the_loading_frames_start_the_counts_where_ready_does() {
     let mut ready = Fx::new(&chart(7, false), &ctx(KNOWN));
@@ -783,10 +770,6 @@ fn the_loading_frames_start_the_counts_where_ready_does() {
     }
 }
 
-/// A loading frame that gives the best and the target shows them as
-/// READY's first frame does: B, T, their rates, `best.valid` and the
-/// best's ppm rate, the reached flags false and the pass timers off, and
-/// bars 113 and 115 at B and T over `2n`, the others at 0.
 #[test]
 fn the_loading_frames_show_a_known_best_and_target_as_ready() {
     let mut ready = Fx::new(&chart(7, false), &ctx(KNOWN));

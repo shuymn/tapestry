@@ -111,8 +111,6 @@ pub struct LoadingFrame<'a> {
     /// library entry gives it ([`skin_model::LoadingFrame::remaining`]);
     /// `None` leaves what depends on it undrawn.
     pub remaining: Option<TimeUs>,
-    /// The best and the target ([`skin_model::LoadingFrame::score`]);
-    /// `None` leaves what depends on them undrawn.
     pub score: Option<skin_model::LoadingScore>,
     /// Whether the play loaded is autoplay.
     pub autoplay: bool,

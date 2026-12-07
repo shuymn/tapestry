@@ -2856,12 +2856,6 @@ pub(crate) fn loading_text(
     }
 }
 
-/// The best and the target READY will show for `chart` chosen on
-/// selection (design.md "Rendering and Skins", score figures): its stored
-/// best under the chosen preset and `target` over its summary's judged
-/// notes. `None` where READY's could differ: a practice Start, autoplay,
-/// which reads no best, a chart that draws, one without a summary, and no
-/// preset.
 fn loading_score(
     screen: &crate::select::SelectScreen,
     chart: &std::path::Path,
@@ -6050,13 +6044,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A chart chosen to play loads with the best and the target its READY
-    /// shows (design.md "Rendering and Skins", score figures): the stored
-    /// best under the chosen preset, and the target over the judged notes
-    /// of the chart as loaded, taps and long notes without mines, carried
-    /// into the lifetime's loading frames. A practice Start, autoplay, a
-    /// chart that declares `#RANDOM` and a selection without a preset give
-    /// none.
     #[test]
     fn a_chosen_charts_loading_frame_has_readys_best_and_target() {
         use crate::loading_state::{LifetimeState, LoadInput};
