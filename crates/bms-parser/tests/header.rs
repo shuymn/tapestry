@@ -118,6 +118,7 @@ fn the_loaders_labels_come_from_the_taken_branches() {
             stagefile: String::new(),
             backbmp: String::new(),
             banner: String::new(),
+            preview: String::new(),
             playlevel: "9a".to_owned(),
             difficulty: "4".to_owned(),
             bga: false,
@@ -335,4 +336,57 @@ fn the_banner_follows_the_branch_taken() {
         one.warnings
     );
     assert_eq!(load(2).labels.banner, "two\\banner.bmp");
+}
+
+#[test]
+fn the_preview_sound_follows_the_branch_taken() {
+    let chart = |set: u32| {
+        format!(
+            "#PLAYER 1\n#TITLE t\n#BPM 120\n#PREVIEW top.ogg\n\
+             #SETRANDOM {set}\n\
+             #IF 2\n#PREVIEW \u{3000}two/preview.wav \t\n#ENDIF\n#ENDRANDOM\n#00111:01\n"
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let load = |set| {
+        bms_parser::load_bms(chart(set).as_bytes(), dir.path(), &LoadOptions::default()).unwrap()
+    };
+    let one = load(1);
+    assert_eq!(one.labels.preview, "top.ogg");
+    assert!(
+        one.warnings.iter().all(|w| w.line != Some(4)),
+        "{:?}",
+        one.warnings
+    );
+    assert_eq!(load(2).labels.preview, "two/preview.wav");
+    let plain = bms_parser::load_bms(
+        b"#PLAYER 1\n#TITLE t\n#BPM 120\n#00111:01\n",
+        dir.path(),
+        &LoadOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(plain.labels.preview, "");
+}
+
+#[test]
+fn a_preview_sound_resolves_inside_its_chart_folder_only() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("chart");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("p.ogg"), b"x").unwrap();
+    std::fs::write(root.path().join("outside.wav"), b"x").unwrap();
+    let found = bms_parser::resolve_sound("p.wav", &dir).unwrap().unwrap();
+    assert_eq!(found, dir.join("p.ogg").canonicalize().unwrap());
+    assert_eq!(bms_parser::resolve_sound("none.wav", &dir).unwrap(), None);
+    for escaping in ["../outside.wav", r"..\outside.wav", "sub/../../outside.wav"] {
+        assert!(
+            matches!(
+                bms_parser::resolve_sound(escaping, &dir),
+                Err(bms_parser::LoadError::SoundPathRejected { .. })
+            ),
+            "{escaping}"
+        );
+    }
+    let absolute = root.path().join("outside.wav");
+    assert!(bms_parser::resolve_sound(absolute.to_str().unwrap(), &dir).is_err());
 }

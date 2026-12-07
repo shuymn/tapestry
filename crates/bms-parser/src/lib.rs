@@ -207,7 +207,7 @@ mod timing;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bms_model::{
     Chart, ChartIdentity, ChartProfile, ChartSummary, ChartTimeline, MAX_TIMELINE_POINTS,
@@ -217,6 +217,13 @@ use bms_model::{
 pub use error::{LoadError, Warning, WarningKind};
 pub use header::{ChartMode, Header, Listing, read_header, read_listing};
 pub use parse::header_integer;
+
+pub fn resolve_sound(name: &str, chart_dir: &Path) -> Result<Option<PathBuf>, LoadError> {
+    let dir = chart_dir
+        .canonicalize()
+        .map_err(|e| LoadError::ChartDir { kind: e.kind() })?;
+    sound::resolve(name, 0, &dir)
+}
 
 /// Version of the loader rules recorded in [`ChartIdentity::loader_version`].
 pub const LOADER_VERSION: u32 = 10;
@@ -294,6 +301,7 @@ pub struct Labels {
     pub backbmp: String,
     /// `#BANNER`: the name of the chart's banner, as `stagefile`.
     pub banner: String,
+    pub preview: String,
     /// `#PLAYLEVEL`, as text: a reader parses it by its own rules.
     pub playlevel: String,
     /// `#DIFFICULTY`, as text: the last one [`header_integer`] reads;

@@ -563,6 +563,7 @@ pub struct PlayerRig<'a> {
     /// What the system sounds name for the player, not yet shown:
     /// selection's notice line takes them.
     pub system_notices: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pub song_preview: crate::song_preview::SongPreview,
     /// Tests: the system sounds' receipts made while a play ran.
     #[cfg(test)]
     pub system_polls_in_play: u32,
@@ -2424,6 +2425,7 @@ impl PlayerRig<'_> {
     /// must stay open until the process exits), and what the practice
     /// page's jobs left that the run ends with.
     pub fn shut_down(mut self) -> Shutdown {
+        self.song_preview.leave(&mut self.audio.control);
         // The run ends: a result or selection shown is left, and its
         // captures whose frame was not taken fail (dev-tools).
         #[cfg(feature = "dev-tools")]
@@ -2447,6 +2449,7 @@ impl PlayerRig<'_> {
         // the run's.
         self.chart_images.end();
         self.bga.end();
+        self.song_preview.close(&mut self.audio.control);
         // The system sounds' worker, ended within its bound, and what the
         // game thread holds of theirs dropped, before the audio thread
         // ends: what it holds drops with it, after its last step.

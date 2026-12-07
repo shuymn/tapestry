@@ -27,9 +27,9 @@ use std::time::{Duration, Instant};
 
 use ::audio::{
     AudioEngine, AudioOutput, BgmSchedule, Channel, FrameLine, Gain, GenId, InvalidVolume,
-    MAX_VOLUME, OutputError, RESERVED_KINDS, SYSTEM_INSTALLS, SYSTEM_KINDS, SYSTEM_RETURNS,
-    SYSTEM_STARTS, ScheduledKind, SeekSource, SoundBank, SystemGeneration, SystemInstall,
-    SystemKind, SystemSnapshot, SystemStart,
+    MAX_VOLUME, OutputError, PREVIEW_STARTS, PreviewStart, RESERVED_KINDS, SYSTEM_INSTALLS,
+    SYSTEM_KINDS, SYSTEM_RETURNS, SYSTEM_STARTS, ScheduledKind, SeekSource, Sound, SoundBank,
+    SystemGeneration, SystemInstall, SystemKind, SystemSnapshot, SystemStart,
 };
 use bms_model::TimeUs;
 
@@ -163,6 +163,16 @@ pub enum SystemInstallError {
         /// The output's rate.
         output: u32,
     },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PreviewStartError {
+    #[error("the previous song preview is still held by the audio thread")]
+    Unreleased(Arc<Sound>),
+    #[error("the song preview ring is full")]
+    Full(Arc<Sound>),
+    #[error("the system sounds' request sequence is exhausted")]
+    Exhausted(Arc<Sound>),
 }
 
 /// Where a test hook runs inside the audio thread's snapshot of the system
@@ -493,6 +503,11 @@ struct Shared {
     sounded: [AtomicU64; RESERVED_KINDS.len()],
     /// Steps so far whose system requests waited behind a blocked install.
     system_install_waits: AtomicU64,
+    preview_stop: AtomicU64,
+    #[cfg(feature = "dev-tools")]
+    preview_state: AtomicU64,
+    #[cfg(feature = "dev-tools")]
+    previews_played: AtomicU64,
     /// The latest report that the sealed play's audio has ended: its
     /// generation in the high 32 bits, the key-sound commands the audio
     /// thread had taken from its queue in the low 32.
@@ -629,6 +644,23 @@ impl OutputProbe {
         (word != 0).then_some((GenId(word >> 1), word & 1 == 1))
     }
 
+    #[cfg(feature = "dev-tools")]
+    #[must_use]
+    pub fn preview(&self) -> Option<::audio::PreviewState> {
+        let word = self.0.preview_state.load(Ordering::Acquire);
+        match word & 3 {
+            1 => Some(::audio::PreviewState::Fading(word >> 2)),
+            2 => Some(::audio::PreviewState::Playing(word >> 2)),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[must_use]
+    pub fn previews_played(&self) -> u64 {
+        self.0.previews_played.load(Ordering::Acquire)
+    }
+
     /// The latest voice reserved for `kind` that a control step of the
     /// audio thread saw sounding, as [`reserved`](Self::reserved) gives
     /// it, kept after it ends: a one-shot that a test reads after the audio
@@ -715,6 +747,8 @@ pub struct AudioControl {
     /// System generations handed to the audio thread and not taken back:
     /// queued, current, retired or in the return ring.
     system_held: usize,
+    previews: rtrb::Producer<PreviewStart>,
+    preview_held: Vec<Arc<Sound>>,
 }
 
 /// The audio thread's end: the engine and the play it is playing.
@@ -754,6 +788,7 @@ pub struct AudioWorker {
     system_starts: rtrb::Consumer<SystemStart>,
     system_installs: rtrb::Consumer<SystemInstall>,
     system_returns: rtrb::Producer<SystemGeneration>,
+    previews: rtrb::Consumer<PreviewStart>,
     /// A test hook inside the system snapshot (dev-tools).
     #[cfg(feature = "dev-tools")]
     snapshot_hook: Option<SnapshotHook>,
@@ -772,6 +807,7 @@ pub fn audio_control(mut engine: AudioEngine) -> (AudioControl, AudioWorker) {
     let (starts_tx, starts_rx) = rtrb::RingBuffer::new(SYSTEM_STARTS);
     let (installs_tx, installs_rx) = rtrb::RingBuffer::new(SYSTEM_INSTALLS);
     let (returns_tx, returns_rx) = rtrb::RingBuffer::new(SYSTEM_RETURNS);
+    let (previews_tx, previews_rx) = rtrb::RingBuffer::new(PREVIEW_STARTS);
     let shared = Arc::new(Shared {
         rate: line.rate,
         period: line.period,
@@ -797,6 +833,8 @@ pub fn audio_control(mut engine: AudioEngine) -> (AudioControl, AudioWorker) {
         system_installs: installs_tx,
         system_returns: returns_rx,
         system_held: 0,
+        previews: previews_tx,
+        preview_held: Vec::with_capacity(1),
     };
     let worker = AudioWorker {
         engine,
@@ -822,6 +860,7 @@ pub fn audio_control(mut engine: AudioEngine) -> (AudioControl, AudioWorker) {
         system_starts: starts_rx,
         system_installs: installs_rx,
         system_returns: returns_tx,
+        previews: previews_rx,
         #[cfg(feature = "dev-tools")]
         snapshot_hook: None,
     };
@@ -1390,11 +1429,48 @@ impl AudioControl {
         for word in &self.shared.system_stops {
             word.fetch_max(seq.unwrap_or(TERMINAL), Ordering::Release);
         }
+        self.shared
+            .preview_stop
+            .fetch_max(seq.unwrap_or(TERMINAL), Ordering::Release);
         #[cfg(feature = "dev-tools")]
         for n in &self.shared.stops_drawn {
             n.fetch_add(1, Ordering::AcqRel);
         }
         seq
+    }
+
+    pub fn preview_stop(&self) -> Option<u64> {
+        let seq = self.system_seq();
+        self.shared
+            .preview_stop
+            .fetch_max(seq.unwrap_or(TERMINAL), Ordering::Release);
+        seq
+    }
+
+    pub fn previews_unreleased(&mut self) -> bool {
+        self.preview_held.retain(|s| Arc::strong_count(s) > 1);
+        !self.preview_held.is_empty()
+    }
+
+    /// # Errors
+    ///
+    /// [`PreviewStartError`] with the sound, unqueued.
+    pub fn preview_start(&mut self, sound: Arc<Sound>) -> Result<u64, PreviewStartError> {
+        if self.previews_unreleased() {
+            return Err(PreviewStartError::Unreleased(sound));
+        }
+        if self.previews.is_full() {
+            return Err(PreviewStartError::Full(sound));
+        }
+        let Some(seq) = self.system_seq() else {
+            return Err(PreviewStartError::Exhausted(sound));
+        };
+        let held = Arc::clone(&sound);
+        if let Err(rtrb::PushError::Full(start)) = self.previews.push(PreviewStart { sound, seq }) {
+            return Err(PreviewStartError::Full(start.sound));
+        }
+        self.preview_held.push(held);
+        Ok(seq)
     }
 
     /// Whether the audio thread has ended: nothing it was handed is
@@ -1635,6 +1711,7 @@ impl AudioWorker {
             system_starts,
             system_installs,
             system_returns,
+            previews,
             #[cfg(feature = "dev-tools")]
             snapshot_hook,
             ..
@@ -1666,8 +1743,11 @@ impl AudioWorker {
             installs,
             stops,
         };
+        let preview_stop = shared.preview_stop.load(Ordering::Acquire);
+        let preview_starts = previews.slots();
         let system = engine.system_mut();
         let report = system.apply(&snap, system_starts, system_installs, system_returns);
+        system.apply_previews(preview_stop, preview_starts, previews);
         if let Some(id) = report.installed {
             shared.system_installed.store(id.0, Ordering::Release);
         }
@@ -1682,6 +1762,15 @@ impl AudioWorker {
             shared
                 .tones_started
                 .store(system.tones_started(), Ordering::Release);
+            let preview = match system.preview_state() {
+                Some(::audio::PreviewState::Fading(seq)) => (seq << 2) | 1,
+                Some(::audio::PreviewState::Playing(seq)) => (seq << 2) | 2,
+                None => 0,
+            };
+            shared.preview_state.store(preview, Ordering::Release);
+            shared
+                .previews_played
+                .store(system.previews_played(), Ordering::Release);
             for ((word, sounded), kind) in shared
                 .reserved
                 .iter()

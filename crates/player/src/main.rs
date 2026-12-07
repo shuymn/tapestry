@@ -79,6 +79,7 @@ mod select;
 mod selection;
 mod selection_skin;
 mod shelf;
+mod song_preview;
 mod sound_sets_disk;
 mod start_gate;
 mod state_clock;
@@ -1007,6 +1008,7 @@ fn rig<'a>(
     controls.serve_images(crate::controls::ImageService(Box::new(move || {
         served.service();
     })));
+    let song_preview = song_preview::SongPreview::new(audio.rate);
     let mut rig = PlayerRig {
         failures,
         input,
@@ -1151,6 +1153,7 @@ fn rig<'a>(
         ended_closings: Vec::new(),
         system_sounds: None,
         system_notices: Arc::default(),
+        song_preview,
         #[cfg(test)]
         system_polls_in_play: 0,
     };

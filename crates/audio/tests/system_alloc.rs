@@ -290,3 +290,67 @@ fn a_full_return_ring_holds_every_generation() {
     assert_eq!(ids, (1..=6).map(GenId).collect::<Vec<_>>());
     assert_eq!(voices.current(), Some(GenId(10)));
 }
+
+#[test]
+fn song_preview_steps_neither_allocate_nor_free() {
+    let bgm = audio::SystemGeneration::new(GenId(1), RATE)
+        .with(SystemKind::Select, constant(1_000, 4_800));
+    let previews: Vec<Arc<audio::Sound>> =
+        (0..8).map(|k| constant(2_000, 2_000 + 1_000 * k)).collect();
+    let (mut tx, mut rx) = rtrb::RingBuffer::<audio::PreviewStart>::new(audio::PREVIEW_STARTS);
+    let mut voices = SystemVoices::new(RATE);
+    let mut rig = Rig::new();
+    rig.install(1, bgm);
+    rig.looped(2, SystemKind::Select, GenId(1));
+    rig.apply(&mut voices, 2);
+    let mut buf = vec![0.0_f32; 2 * 480];
+    let mut seq = 2_u64;
+    let mut stop = 0_u64;
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    counting::track(true);
+    counting::self_check();
+    let (allocations, frees) = (counting::allocations(), counting::frees());
+    for step in 0..STEPS {
+        let k = usize::try_from(step / 40).unwrap() % previews.len();
+        if step % 40 == 0 {
+            seq += 1;
+            let _ = tx.push(audio::PreviewStart {
+                sound: Arc::clone(&previews[k]),
+                seq,
+            });
+        }
+        if step % 40 == 30 && step % 80 == 30 {
+            seq += 1;
+            stop = seq;
+        }
+        if step % 40 == 35 {
+            let _ = tx.push(audio::PreviewStart {
+                sound: Arc::clone(&previews[k]),
+                seq: stop.saturating_sub(1),
+            });
+        }
+        if step == STEPS - 100 {
+            voices.fail();
+        }
+        rig.apply(&mut voices, seq);
+        voices.apply_previews(stop, rx.slots(), &mut rx);
+        voices.mix_into(&mut buf, 0.5);
+    }
+    let counted = (
+        counting::allocations() - allocations,
+        counting::frees() - frees,
+    );
+    counting::track(false);
+    assert_eq!(counted, (0, 0), "allocations and frees in the window");
+    assert!(
+        voices.previews_played() > 10,
+        "{}",
+        voices.previews_played()
+    );
+    assert_eq!(voices.preview_state(), None);
+    for p in &previews {
+        assert_eq!(Arc::strong_count(p), 1);
+    }
+}
