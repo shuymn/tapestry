@@ -26,6 +26,7 @@ use audio::SystemKind;
 use eval::ControlId;
 use input::hid::{HidProduct, is_axis};
 use input::{MenuAction, MenuBindings, MenuEvent};
+use library::tables::Table;
 use library::{ChartEntry, FolderKey, FolderRow, Level, Score, Search, Sort};
 use rules::RulePreset;
 use skin_model::{
@@ -774,8 +775,82 @@ enum Row {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum RowId {
     All,
-    Folder(FolderKey),
+    Folder(FolderTo),
     Chart(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum FolderTo {
+    Library(FolderKey),
+    Table(usize),
+    Level(usize, usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Folder {
+    to: FolderTo,
+    name: String,
+    charts: u64,
+}
+
+impl From<FolderRow> for Folder {
+    fn from(row: FolderRow) -> Self {
+        Self {
+            to: FolderTo::Library(row.key),
+            name: row.name,
+            charts: row.charts,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct Tables {
+    tables: Arc<[(Table, Vec<[u8; 16]>)]>,
+    counts: Arc<HashMap<[u8; 16], u64>>,
+}
+
+impl Tables {
+    fn table(&self, at: usize) -> Option<&Table> {
+        self.tables.get(at).map(|(t, _)| t)
+    }
+
+    fn listed(&self, md5s: &[[u8; 16]]) -> u64 {
+        md5s.iter().filter_map(|m| self.counts.get(m)).sum()
+    }
+
+    fn rows(&self) -> Vec<Folder> {
+        let rows = self.tables.iter().enumerate();
+        rows.map(|(at, (table, md5s))| Folder {
+            to: FolderTo::Table(at),
+            name: table.name.clone(),
+            charts: self.listed(md5s),
+        })
+        .collect()
+    }
+
+    fn levels(&self, at: usize) -> Vec<Folder> {
+        let Some(table) = self.table(at) else {
+            return Vec::new();
+        };
+        let levels = table.levels.iter().enumerate();
+        levels
+            .map(|(level, l)| Folder {
+                to: FolderTo::Level(at, level),
+                name: table.label(l),
+                charts: self.listed(&l.md5s),
+            })
+            .collect()
+    }
+
+    fn name(&self, at: usize) -> String {
+        self.table(at).map_or_else(String::new, |t| t.name.clone())
+    }
+
+    fn label(&self, at: usize, level: usize) -> String {
+        self.table(at)
+            .and_then(|t| t.levels.get(level).map(|l| t.label(l)))
+            .unwrap_or_default()
+    }
 }
 
 /// A list as the cursor left it: its selectable rows in order, the cursor's
@@ -812,9 +887,14 @@ enum Place {
     /// A folder's level. A configured root stays a level while it has rows,
     /// however it was reached; any other folder also stops being one when it
     /// becomes a song folder.
-    Folder { key: FolderKey, name: String },
+    Folder {
+        key: FolderKey,
+        name: String,
+    },
     /// The all-chart list.
     All,
+    Table(usize),
+    Level(usize, usize),
 }
 
 /// Where the cursor goes when the next list arrives.
@@ -838,9 +918,21 @@ pub enum ListQuery<'a> {
     Search(Search<'a>),
     /// Top: [`SelectScreen::set_top`], of the one root's level when `one_root`
     /// and the library has rows of it, else of the rows of the roots.
-    Top { one_root: bool, sort: Sort },
+    Top {
+        one_root: bool,
+        sort: Sort,
+        counts: bool,
+    },
     /// A folder's level: [`SelectScreen::set_level`].
-    Level { key: FolderKey, sort: Sort },
+    Level {
+        key: FolderKey,
+        sort: Sort,
+    },
+    Table,
+    TableLevel {
+        md5s: &'a [[u8; 16]],
+        sort: Sort,
+    },
 }
 
 /// The select screen.
@@ -856,7 +948,7 @@ pub struct SelectScreen {
     /// Whether the list starts with the "all charts" row, and its count.
     all_row: Option<u64>,
     /// The folder rows, after it.
-    folders: Vec<FolderRow>,
+    folders: Vec<Folder>,
     /// The charts listed, after them; with the folder rows at most [`LIMIT`].
     entries: Vec<ChartEntry>,
     /// Whether there were more rows than [`LIMIT`].
@@ -907,6 +999,7 @@ pub struct SelectScreen {
     bests: HashMap<[u8; 32], Score>,
     /// The player's totals over every counted play, every preset's.
     totals: skin_model::PlayerTotals,
+    tables: Tables,
 }
 
 impl SelectScreen {
@@ -918,6 +1011,20 @@ impl SelectScreen {
         }
     }
 
+    pub fn set_tables(&mut self, tables: Vec<Table>) {
+        let tables = tables.into_iter().map(|t| {
+            let mut seen = std::collections::HashSet::new();
+            let md5s = t.levels.iter().flat_map(|l| &l.md5s);
+            let md5s = md5s.filter(|m| seen.insert(**m)).copied().collect();
+            (t, md5s)
+        });
+        self.tables.tables = tables.collect();
+    }
+
+    pub fn set_counts(&mut self, counts: HashMap<[u8; 16], u64>) {
+        self.tables.counts = Arc::new(counts);
+    }
+
     /// How the current list is read.
     pub fn list_query(&self) -> ListQuery<'_> {
         let sort = self.sort_key();
@@ -927,9 +1034,19 @@ impl SelectScreen {
             Place::Top => ListQuery::Top {
                 one_root: self.roots.len() == 1,
                 sort,
+                counts: !self.tables.tables.is_empty(),
             },
             Place::Folder { key, .. } => ListQuery::Level {
                 key: key.clone(),
+                sort,
+            },
+            Place::Table(_) => ListQuery::Table,
+            &Place::Level(at, level) => ListQuery::TableLevel {
+                md5s: self
+                    .tables
+                    .table(at)
+                    .and_then(|t| t.levels.get(level))
+                    .map_or(&[], |l| &l.md5s),
                 sort,
             },
         }
@@ -993,7 +1110,21 @@ impl SelectScreen {
     /// Top's list: the "all charts" row of the library's `charts` listed, then
     /// `level`, which is the one root's or the rows of the roots.
     pub fn set_top(&mut self, level: Level, charts: u64) {
-        self.arrive(Some(charts), level.folders, level.charts, level.more, false);
+        let mut folders = self.tables.rows();
+        folders.extend(level.folders.into_iter().map(Folder::from));
+        self.arrive(Some(charts), folders, level.charts, level.more, false);
+    }
+
+    pub fn set_table(&mut self) {
+        let folders = match self.place {
+            Place::Table(at) => self.tables.levels(at),
+            _ => Vec::new(),
+        };
+        self.arrive(None, folders, Vec::new(), false, false);
+    }
+
+    pub fn set_table_level(&mut self, level: Level) {
+        self.arrive(None, Vec::new(), level.charts, level.more, false);
     }
 
     /// A folder's level, read for [`ListQuery::Level`]: `true` when it is
@@ -1021,7 +1152,8 @@ impl SelectScreen {
             self.go_back_a_place();
             return false;
         }
-        self.arrive(None, level.folders, level.charts, level.more, false);
+        let folders = level.folders.into_iter().map(Folder::from).collect();
+        self.arrive(None, folders, level.charts, level.more, false);
         true
     }
 
@@ -1031,7 +1163,7 @@ impl SelectScreen {
     fn arrive(
         &mut self,
         all_row: Option<u64>,
-        mut folders: Vec<FolderRow>,
+        mut folders: Vec<Folder>,
         mut entries: Vec<ChartEntry>,
         more: bool,
         headings: bool,
@@ -1085,7 +1217,7 @@ impl SelectScreen {
         self.all_row
             .iter()
             .map(|_| RowId::All)
-            .chain(self.folders.iter().map(|f| RowId::Folder(f.key.clone())))
+            .chain(self.folders.iter().map(|f| RowId::Folder(f.to.clone())))
             .chain(self.entries.iter().map(|e| RowId::Chart(e.path.clone())))
     }
 
@@ -1594,9 +1726,13 @@ impl SelectScreen {
                 let Some(row) = self.folders.get(i) else {
                     return Acted::Nothing;
                 };
-                let place = Place::Folder {
-                    key: row.key.clone(),
-                    name: row.name.clone(),
+                let place = match &row.to {
+                    FolderTo::Library(key) => Place::Folder {
+                        key: key.clone(),
+                        name: row.name.clone(),
+                    },
+                    &FolderTo::Table(at) => Place::Table(at),
+                    &FolderTo::Level(at, level) => Place::Level(at, level),
                 };
                 self.enter(place)
             }
@@ -1676,10 +1812,11 @@ impl SelectScreen {
         let sort = SORTS
             .get(self.sort)
             .map_or(Label::SortTitle, |&(_, label)| label);
+        let name = self.breadcrumb().pop().unwrap_or_default();
         let place = if self.query.is_empty() {
             match &self.place {
                 Place::Top => None,
-                Place::Folder { name, .. } => Some(name.as_str()),
+                Place::Folder { .. } | Place::Table(_) | Place::Level(..) => Some(name.as_str()),
                 Place::All => Some(Label::AllCharts.text()),
             }
         } else {
@@ -1790,7 +1927,9 @@ impl SelectScreen {
         let place = match &self.place {
             _ if !self.query.is_empty() => SelectionPlace::Results,
             Place::Top => SelectionPlace::Top,
-            Place::Folder { .. } => SelectionPlace::Folder(self.breadcrumb()),
+            Place::Folder { .. } | Place::Table(_) | Place::Level(..) => {
+                SelectionPlace::Folder(self.breadcrumb())
+            }
             Place::All => SelectionPlace::All,
         };
         SelectionView {
@@ -1863,6 +2002,8 @@ impl SelectScreen {
             .chain(std::iter::once(&self.place))
             .filter_map(|place| match place {
                 Place::Folder { name, .. } => Some(name.clone()),
+                &Place::Table(at) => Some(self.tables.name(at)),
+                &Place::Level(at, level) => Some(self.tables.label(at, level)),
                 Place::Top | Place::All => None,
             })
             .collect()
@@ -1896,8 +2037,19 @@ impl SelectScreen {
             Row::Folder(i) => self.folders.get(i).map_or_else(
                 || blank(RowKey::All, RowKind::Heading, String::new()),
                 |f| {
+                    let key = match &f.to {
+                        FolderTo::Library(key) => RowKey::Folder(FolderId::new(key.path())),
+                        &FolderTo::Table(at) => RowKey::Table {
+                            table: self.tables.name(at),
+                            level: None,
+                        },
+                        &FolderTo::Level(at, _) => RowKey::Table {
+                            table: self.tables.name(at),
+                            level: Some(f.name.clone()),
+                        },
+                    };
                     blank(
-                        RowKey::Folder(FolderId::new(f.key.path())),
+                        key,
                         RowKind::Folder {
                             charts: count(f.charts),
                         },
@@ -3361,6 +3513,7 @@ mod tests {
                 RowKey::Folder(f) => format!("folder {}", f.path().display()),
                 RowKey::Heading(f) => format!("heading {}", f.path().display()),
                 RowKey::Chart(p) => p.file_name().unwrap().to_string_lossy().into_owned(),
+                RowKey::Table { table, level } => format!("table {table} {level:?}"),
             })
             .collect()
     }

@@ -192,6 +192,7 @@ fn main() -> ExitCode {
         #[cfg(not(feature = "dev-tools"))]
         Command::Keys(args::Keys {}) => report(keys::run(clock)),
         Command::Play(p) => play_command(p, clock),
+        Command::Table(t) => report(table_command(t)),
         Command::Select(s) => report(select(s, clock)),
         #[cfg(feature = "dev-tools")]
         Command::DevToolsProbe => dev::probe(),
@@ -220,6 +221,7 @@ fn logged(command: &Command) -> Option<&'static str> {
         Command::DevToolsProbe | Command::TestDevice(_) => None,
         Command::Keys(_) => Some("keys"),
         Command::Play(_) => Some("play"),
+        Command::Table(_) => Some("table"),
         Command::Select(_) => Some("select"),
         #[cfg(feature = "dev-tools")]
         Command::Measure { .. } | Command::MeasureSelect => Some("measure"),
@@ -486,6 +488,49 @@ fn report(result: anyhow::Result<()>) -> ExitCode {
 /// A failure and each of its causes, once, on one line.
 fn diagnostic(e: &anyhow::Error) -> String {
     format!("{e:#}")
+}
+
+fn table_command(command: args::Table) -> anyhow::Result<()> {
+    let store = library::tables::TableStore::new(data_root()?.tables());
+    let line = |t: &library::tables::Table| {
+        format!(
+            "{}  ({} levels, {} charts)",
+            t.name,
+            t.levels.len(),
+            t.entries()
+        )
+    };
+    match command {
+        args::Table::Import { header, data } => {
+            let imported = store.import(&header, data.as_deref())?;
+            let done = if imported.replaced {
+                "replaced"
+            } else {
+                "imported"
+            };
+            println!("{done} {}", line(&imported.table));
+            if imported.skipped > 0 {
+                println!(
+                    "skipped {} entries without a 32-hex-digit md5 or a level",
+                    imported.skipped
+                );
+            }
+        }
+        args::Table::List => {
+            let loaded = store.load();
+            for t in &loaded.tables {
+                println!("{}", line(t));
+            }
+            for e in loaded.errors {
+                eprintln!("{}", diagnostic(&e.into()));
+            }
+        }
+        args::Table::Remove(name) => {
+            store.remove(&name)?;
+            println!("removed {name}");
+        }
+    }
+    Ok(())
 }
 
 /// `%LOCALAPPDATA%\tapestry\`.
@@ -2337,8 +2382,18 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
     rig.render.pointer(Arc::clone(&pointer));
     rig.queue_most = opened.most_queued_periods;
     rig.result_input = menus.sharing(rig.controls.takeover_mark());
-    #[cfg_attr(not(feature = "dev-tools"), allow(unused_mut))]
     let mut screen = select::SelectScreen::new(roots);
+    let tables = library::tables::TableStore::new(root.tables()).load();
+    screen.set_tables(tables.tables);
+    let table_notices: Vec<String> = tables
+        .errors
+        .iter()
+        .map(|e| {
+            let why = format!("{}", game::Chain(e));
+            log::warn!("table: {why}");
+            ui_text::Message::TableUnread { why: &why }.text()
+        })
+        .collect();
     // A script opens on the all-chart list, where its steps pick by name.
     #[cfg(feature = "dev-tools")]
     if s.dev.script.is_some() {
@@ -2433,6 +2488,7 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
             // latch) joins the skins' notices.
             let mut notices: Vec<String> = started.notice.into_iter().collect();
             notices.extend(rig.receive_system_sounds());
+            notices.extend(table_notices);
             if let Some(sel) = &mut rig.selection {
                 sel.started(notices, started.selection);
             }

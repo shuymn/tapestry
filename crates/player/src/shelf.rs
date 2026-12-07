@@ -417,6 +417,19 @@ impl Shelf {
         self.library.level(key, sort, limit)
     }
 
+    pub fn listed_md5s(&self) -> Result<HashMap<[u8; 16], u64>, LibraryError> {
+        self.library.listed_md5s()
+    }
+
+    pub fn charts_by_md5(
+        &self,
+        md5s: &[[u8; 16]],
+        sort: Sort,
+        limit: usize,
+    ) -> Result<Level, LibraryError> {
+        self.library.charts_by_md5(md5s, sort, limit)
+    }
+
     /// `entry`'s stored preview profile, when one is current for its file
     /// ([`Library::profile`]).
     ///

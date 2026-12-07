@@ -103,6 +103,11 @@ impl DataRoot {
     pub fn sound_sets_lock(&self) -> PathBuf {
         self.0.join("sound-sets.lock")
     }
+
+    #[must_use]
+    pub fn tables(&self) -> PathBuf {
+        self.0.join("tables")
+    }
 }
 
 /// Why a settings file could not be read or written.
