@@ -451,6 +451,7 @@ pub struct Selection {
     pub rest: CursorRest,
     /// The cursor's preview graphs, read from the library.
     pub graphs: crate::preview_graphs::GraphCache,
+    pub replays: crate::replay_cache::ReplayCache,
     /// The next entry's rows, prepared while a result shows.
     pub prefetch: EntryPrefetch,
     /// What the load's decodes report (tests).
@@ -774,6 +775,7 @@ impl Selection {
                 self.preset_refusal = false;
                 Some(Pick::Practice(path))
             }
+            Acted::Replay { .. } => None,
             Acted::Preset(step) => {
                 self.preset_steps.push_back(step);
                 // A preset step changes an option the screen shows.
@@ -1438,8 +1440,10 @@ impl Selection {
     ) -> crate::selection_skin::SelectionUpdate {
         let mut update = self.feed.update(&self.screen, page, now);
         let graphs = self.graphs.sync(self.screen.selected(), &self.shelf);
+        let replays = self.replays.sync(self.screen.selected().map(|e| &e.sha256));
         if let Some(selected) = update.view.selected.as_mut() {
             selected.graphs = graphs;
+            selected.replays = replays;
         }
         update
     }
@@ -3011,6 +3015,7 @@ impl PlayerRig<'_> {
         if let Some(sel) = &mut self.selection {
             sel.pointer.leave();
             sel.graphs.clear();
+            sel.replays.clear();
         }
         if let Some(sounds) = &mut self.system_sounds {
             sounds.stop(&mut self.audio.control, audio::SystemKind::Select);
@@ -6251,6 +6256,7 @@ pub(crate) mod tests {
             page: crate::page_jobs::PageJobs::new(Arc::new(crate::priority::Unchanged)),
             rest: crate::selection::CursorRest::default(),
             graphs: crate::preview_graphs::GraphCache::default(),
+            replays: crate::replay_cache::ReplayCache::default(),
             prefetch: crate::selection::EntryPrefetch::default(),
             decodes: None,
             after_bank: None,
@@ -9861,6 +9867,7 @@ pub(crate) mod tests {
             page: crate::page_jobs::PageJobs::new(Arc::new(crate::priority::Unchanged)),
             rest: crate::selection::CursorRest::default(),
             graphs: crate::preview_graphs::GraphCache::default(),
+            replays: crate::replay_cache::ReplayCache::default(),
             prefetch: crate::selection::EntryPrefetch::default(),
             decodes: None,
             after_bank: None,

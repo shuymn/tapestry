@@ -447,6 +447,7 @@ pub fn record(
                         score: play_score(tempo.main),
                         bga_shown: true,
                         lane_option: 0,
+                        replay: false,
                     };
                     let mut play = skin
                         .prepare(&chart, &ctx)

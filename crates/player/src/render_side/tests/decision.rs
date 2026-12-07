@@ -126,6 +126,7 @@ fn view_on(chart: &str, title: &str) -> SelectionView {
             best: None,
             info: None,
             graphs: None,
+            replays: [false; 4],
         }),
         ..SelectionView::default()
     }

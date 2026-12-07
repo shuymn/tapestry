@@ -86,6 +86,11 @@ pub enum MenuKey {
     PrevPreset,
     /// F12: the next play preset.
     NextPreset,
+    /// A top-row `1` to `4`: the order key's `2` on the select screen, and
+    /// a slot to save to on a result (design.md "Replay Slots").
+    Digit(game::ReplaySlot),
+    /// Shift with a top-row `1` to `4`: the slot to play back.
+    Replay(game::ReplaySlot),
 }
 
 /// What the window hands the select screen.
@@ -246,12 +251,14 @@ pub const fn acts_under_panel(key: MenuKey, panel: Option<usize>) -> bool {
             | MenuKey::BackspaceHeld
             | MenuKey::Escape
             | MenuKey::Practice
-            | MenuKey::PracticeOrEnter,
+            | MenuKey::PracticeOrEnter
+            | MenuKey::Replay(_),
         ) => false,
         (
             Some(_),
             MenuKey::Order
             | MenuKey::OrderBack
+            | MenuKey::Digit(_)
             | MenuKey::Tab
             | MenuKey::PrevPreset
             | MenuKey::NextPreset,
@@ -266,6 +273,7 @@ pub const fn result_key(key: MenuKey) -> Option<game::MenuCommand> {
     match key {
         MenuKey::Left | MenuKey::Up => Some(game::MenuCommand::PrevPreset),
         MenuKey::Right | MenuKey::Down => Some(game::MenuCommand::NextPreset),
+        MenuKey::Digit(slot) => Some(game::MenuCommand::SaveSlot(slot)),
         _ => None,
     }
 }
@@ -665,6 +673,12 @@ pub enum Acted {
     Choose(PathBuf),
     /// The chart under the cursor is to be practiced.
     Practice(PathBuf),
+    /// The chart under the cursor's replay slot is to be played back.
+    Replay {
+        path: PathBuf,
+        sha256: [u8; 32],
+        slot: game::ReplaySlot,
+    },
     /// The play preset is to step: the game thread's flow, which holds
     /// the presets, takes it.
     Preset(game::PresetStep),
@@ -1434,7 +1448,13 @@ impl SelectScreen {
         // A ring step or a page step: none with nothing listed.
         let step = |forward, steps| self.ring_to(forward, steps).map(|to| (to, true));
         let page = |forward| self.page_to(forward).map(|to| (to, true));
+        let key = match key {
+            MenuKey::Digit(slot) if slot.number() == 2 => MenuKey::Order,
+            k => k,
+        };
         let to = match key {
+            MenuKey::Digit(_) => return Acted::Nothing,
+            MenuKey::Replay(slot) => return self.replay_on_row(slot),
             MenuKey::Up => step(false, 1),
             MenuKey::Down => step(true, 1),
             MenuKey::PageUp => page(false),
@@ -1602,6 +1622,18 @@ impl SelectScreen {
             }
             _ => Acted::Nothing,
         }
+    }
+
+    fn replay_on_row(&mut self, slot: game::ReplaySlot) -> Acted {
+        let Some(Row::Chart(i)) = self.row_at_cursor() else {
+            return Acted::Nothing;
+        };
+        let Some(e) = self.entries.get(i) else {
+            return Acted::Nothing;
+        };
+        let (path, sha256) = (e.path.clone(), e.sha256);
+        self.clear_notice();
+        Acted::Replay { path, sha256, slot }
     }
 
     /// Back, outside the search box: results clear their query, a place
@@ -1971,6 +2003,7 @@ impl SelectScreen {
             bga: e.bga,
             text: e.facts.is_some_and(|f| f.text),
             stop: e.facts.is_some_and(|f| f.stop),
+            replays: [false; 4],
             // The stored rank (the seed-0 parse's) classed by the rule
             // play and result class their parse's rank with (design.md
             // "Rendering and Skins", chart metadata).
@@ -2529,6 +2562,13 @@ mod tests {
         ] {
             assert_eq!(super::result_key(key), command, "{key:?}");
         }
+        for slot in game::ReplaySlot::ALL {
+            assert_eq!(
+                super::result_key(MenuKey::Digit(slot)),
+                Some(game::MenuCommand::SaveSlot(slot))
+            );
+            assert_eq!(super::result_key(MenuKey::Replay(slot)), None);
+        }
         for (event, command) in [
             (MenuEvent::Up, Some(PrevPreset)),
             (MenuEvent::Down, Some(NextPreset)),
@@ -2819,6 +2859,42 @@ mod tests {
         assert_eq!(page.lines.last(), plain.lines.last());
         assert_eq!(page.lines[3].text, "オプションパネル 3 (START+SELECT)");
         assert_eq!(page.lines[10].text, "");
+    }
+
+    #[test]
+    fn the_replay_keys_play_the_cursor_chart_s_slot_back() {
+        let mut s = screen();
+        s.input(key(MenuKey::Down));
+        let sha256 = s.selected().unwrap().sha256;
+        s.set_notice(Some("refused".to_owned()));
+        let [one, two, _, four] = game::ReplaySlot::ALL;
+        assert_eq!(
+            s.input(key(MenuKey::Replay(four))),
+            Acted::Replay {
+                path: PathBuf::from(r"C:\charts\a\2.bms"),
+                sha256,
+                slot: four,
+            }
+        );
+        assert_eq!(s.page("").lines[2].text, "");
+        assert_eq!(s.search().sort, Sort::Title);
+        assert_eq!(
+            s.input(key(MenuKey::Replay(two))),
+            Acted::Replay {
+                path: PathBuf::from(r"C:\charts\a\2.bms"),
+                sha256,
+                slot: two,
+            }
+        );
+        assert_eq!(s.search().sort, Sort::Title, "Shift+2 is no order key");
+        assert_eq!(s.input(key(MenuKey::Digit(one))), Acted::Nothing);
+        assert_eq!(s.input(key(MenuKey::Digit(two))), Acted::Search);
+        assert_eq!(s.search().sort, Sort::Artist);
+        assert_eq!(s.input(key(MenuKey::Tab)), Acted::Focus(true));
+        assert_eq!(s.input(key(MenuKey::Replay(one))), Acted::Nothing);
+        let mut empty = SelectScreen::new(Vec::new());
+        assert_eq!(empty.input(key(MenuKey::Replay(one))), Acted::Nothing);
+        assert!(!super::acts_under_panel(MenuKey::Replay(one), Some(0)));
     }
 
     /// P picks the chart under the cursor for practice; while the search

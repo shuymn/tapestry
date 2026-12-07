@@ -540,6 +540,7 @@ pub fn view(rows: Vec<RowView>, cursor: Option<usize>) -> SelectionView {
             best: None,
             info: None,
             graphs: None,
+            replays: [false; 4],
         });
     SelectionView {
         position: None,

@@ -537,6 +537,9 @@ pub(crate) fn option(facts: &ImportFacts, n: i32, bga: crate::import::Bga) -> Op
         AUTOPLAY_OFF | AUTOPLAY_ON => FactId::Autoplay,
         _ if JudgeClass::of_option(id).is_some() => FactId::JudgeClass,
         // The result profile's: a constant, or a result fact.
+        _ if facts.scene == ScreenKind::Result && profile::REPLAY_SLOTS.contains(&id) => {
+            return OptionRead::LiveState;
+        }
         _ if facts.scene == ScreenKind::Result => match profile::option(id) {
             Some(Class::Bridge(ResOption::Constant(b))) => return constant(b),
             Some(Class::Bridge(ResOption::Expr(_))) => FactId::ResultOption(id),

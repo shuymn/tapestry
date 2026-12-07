@@ -163,10 +163,9 @@ fn widths(rects: &[[i32; 4]]) -> Vec<i32> {
     w
 }
 
-/// Options 84 (a replay playing), 280-283 and 289 (the course's stage)
-/// and 400 (constant mode), by id and by name.
-const CONSTANTS: [(i32, &str); 7] = [
-    (84, "replay_playing"),
+/// Options 280-283 and 289 (the course's stage) and 400 (constant mode),
+/// by id and by name.
+const CONSTANTS: [(i32, &str); 6] = [
     (280, "course_stage1"),
     (281, "course_stage2"),
     (282, "course_stage3"),

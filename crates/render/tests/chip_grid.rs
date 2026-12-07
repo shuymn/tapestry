@@ -159,6 +159,7 @@ fn quads(skin: &Skin, r: &Renderer, perfect: u32) -> (Vec<Sprite>, skin_model::A
             fadeout: None,
         },
         app: skin_model::AppReadouts::LAUNCH,
+        replay_slots: [0; 4],
     };
     skin.build_result(&mut res, &frame, atlas.uvs(), &mut out)
         .unwrap();

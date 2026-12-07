@@ -556,23 +556,22 @@ pub(crate) fn option(id: i32) -> Option<Class<SelOption>> {
         300..=307 => rank(id - 300),
         // Offline: no IR, no rivals.
         50 | 624 => Constant(true),
-        // No grade rows, courses, IR, replays or option-specific clear
-        // history on selection.
+        197 | 1205 => Expr("selected.replay.1"),
+        1197 | 1206 => Expr("selected.replay.2"),
+        1200 | 1207 => Expr("selected.replay.3"),
+        1203 | 1208 => Expr("selected.replay.4"),
+        // No grade rows, courses, IR or option-specific clear history on
+        // selection.
         3
         | 51
         | 60
         | 126..=131
-        | 197
         | 352..=354
         | 606
         | 625
         | 1002..=1007
         | 1010..=1017
-        | 1128..=1131
-        | 1197
-        | 1200
-        | 1203
-        | 1205..=1208 => Constant(false),
+        | 1128..=1131 => Constant(false),
         _ => return None,
     }))
 }
@@ -690,10 +689,10 @@ pub(crate) fn graph(ty: i32) -> Option<Class<RatioSource>> {
 pub(crate) fn event(id: i32) -> Option<Class<()>> {
     use Class::{Bridge, Omit};
     Some(match id {
-        // Sort, play, practice and the cover switches.
-        12 | 15 | 315 | 330..=332 => Bridge(()),
+        // Sort, play, practice, replay playback and the cover switches.
+        12 | 15 | 19 | 315..=318 | 330..=332 => Bridge(()),
         // No native contract.
-        11 | 13 | 14 | 16 | 17 | 19 | 308 | 316..=318 | 340..=342 => Omit,
+        11 | 13 | 14 | 16 | 17 | 308 | 340..=342 => Omit,
         _ => return None,
     })
 }
@@ -831,10 +830,9 @@ mod tests {
         (13, 14, C::D),
         (15, 15, C::N),
         (16, 17, C::D),
-        (19, 19, C::D),
+        (19, 19, C::N),
         (308, 308, C::D),
-        (315, 315, C::N),
-        (316, 318, C::D),
+        (315, 318, C::N),
         (330, 332, C::N),
         (340, 342, C::D),
     ];
@@ -852,11 +850,16 @@ mod tests {
         (174, 177),
         (180, 184),
         (190, 193),
+        (197, 197),
         (200, 207),
         (300, 307),
         (1100, 1104),
         (1160, 1161),
         (1177, 1177),
+        (1197, 1197),
+        (1200, 1200),
+        (1203, 1203),
+        (1205, 1208),
     ];
     const OPTION_D: &[(i32, i32, bool)] = &[
         (3, 3, false),
@@ -864,7 +867,6 @@ mod tests {
         (51, 51, false),
         (60, 60, false),
         (126, 131, false),
-        (197, 197, false),
         (352, 354, false),
         (606, 606, false),
         (624, 624, true),
@@ -872,10 +874,6 @@ mod tests {
         (1002, 1007, false),
         (1010, 1017, false),
         (1128, 1131, false),
-        (1197, 1197, false),
-        (1200, 1200, false),
-        (1203, 1203, false),
-        (1205, 1208, false),
     ];
 
     /// The judgment class options read the selected chart's class, play's

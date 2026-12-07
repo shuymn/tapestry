@@ -105,6 +105,7 @@ pub fn context(gauges: &[GaugeDesc], counted: bool) -> PlayContext<'_> {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     }
 }
 

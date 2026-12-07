@@ -2469,7 +2469,7 @@ fn result_frame_alloc() {
             Some(&mut side),
             now,
             fadeout,
-            &skin_model::AppReadouts::LAUNCH,
+            (&skin_model::AppReadouts::LAUNCH, &[0; 4]),
         );
         assert!(
             side.presented.as_ref().is_some_and(|h| h.script.runs()),
@@ -2482,7 +2482,7 @@ fn result_frame_alloc() {
             now,
             fadeout,
             false,
-            &skin_model::AppReadouts::LAUNCH,
+            (&skin_model::AppReadouts::LAUNCH, &[0; 4]),
         );
         counts.push(commit + crate::alloc_count::this_thread() - before);
         assert_eq!(drawn, ResultDrawn::Built);
@@ -2514,7 +2514,7 @@ fn result_frame_alloc() {
         TimeUs(1_600_000),
         fadeout,
         false,
-        &skin_model::AppReadouts::LAUNCH,
+        (&skin_model::AppReadouts::LAUNCH, &[0; 4]),
     );
     counts.push(crate::alloc_count::this_thread() - before);
     assert_eq!(drawn, ResultDrawn::Built);
@@ -2530,7 +2530,7 @@ fn result_frame_alloc() {
         TimeUs(2_000_000),
         fadeout,
         false,
-        &skin_model::AppReadouts::LAUNCH,
+        (&skin_model::AppReadouts::LAUNCH, &[0; 4]),
     );
     counts.push(crate::alloc_count::this_thread() - before);
     assert!(matches!(drawn, ResultDrawn::Refused(_)), "{drawn:?}");
@@ -2558,7 +2558,7 @@ fn result_frame_alloc() {
             TimeUs(3_000_000 + 16_000 * frame),
             None,
             true,
-            &skin_model::AppReadouts::LAUNCH,
+            (&skin_model::AppReadouts::LAUNCH, &[0; 4]),
         );
         counts.push(crate::alloc_count::this_thread() - before);
         assert_eq!(drawn, ResultDrawn::Pending);
@@ -3803,7 +3803,7 @@ fn the_build_mark_precedes_the_result_build() {
             Some(&mut side),
             now,
             fadeout,
-            &skin_model::AppReadouts::LAUNCH,
+            (&skin_model::AppReadouts::LAUNCH, &[0; 4]),
         );
         let _ = crate::dev::take_build_mark();
         let _ = render::take_build_start();
@@ -3813,7 +3813,7 @@ fn the_build_mark_precedes_the_result_build() {
             now,
             fadeout,
             false,
-            &skin_model::AppReadouts::LAUNCH,
+            (&skin_model::AppReadouts::LAUNCH, &[0; 4]),
         );
         assert_eq!(drawn, ResultDrawn::Built);
         screen.submit_result().unwrap();

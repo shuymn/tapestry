@@ -62,6 +62,7 @@ pub struct AttemptContext {
     epoch: u64,
     /// Whether the attempt is autoplay.
     autoplay: bool,
+    replay: bool,
     /// The play's best and target, read when it began.
     score: skin_model::ScoreBasis,
     /// The best paced by its play, read with the best ([`Attempt::pace`]).
@@ -108,6 +109,7 @@ impl AttemptContext {
             tempo: attempt.tempo,
             epoch,
             autoplay,
+            replay: attempt.replay,
             score: skin_model::ScoreBasis {
                 best: attempt.score.best,
                 best_known: attempt.score.best_known,
@@ -213,6 +215,7 @@ impl AttemptContext {
         PlayContext {
             meta: self.meta,
             autoplay: self.autoplay,
+            replay: self.replay,
             bga_shown: self.bga_shown,
             gauges: &self.gauges,
             attempt: match &self.kind {

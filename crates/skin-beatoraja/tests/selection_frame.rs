@@ -2032,3 +2032,67 @@ fn selection_42_follows_the_lane_option() {
         }
     }
 }
+
+/// Options 197, 1197, 1200 and 1203, and 1205 to 1208 alike, hold for each
+/// of the cursor chart's replay slots that holds a record, and none on a
+/// folder row (design.md "Replay Slots").
+#[test]
+fn the_replay_options_follow_the_cursor_chart_s_slots() {
+    const OPS: [i32; 8] = [197, 1197, 1200, 1203, 1205, 1206, 1207, 1208];
+    let dsts: Vec<String> = OPS
+        .iter()
+        .enumerate()
+        .map(|(i, op)| {
+            format!(
+                r#"{{"id": "dot", "op": [{op}], "dst": [{}]}}"#,
+                at(10 * i as i32, 1000, 8, 8)
+            )
+        })
+        .collect();
+    let list = song_list(&[&at(0, 900, 300, 40)], &[&at(0, 900, 300, 40)], 0, TITLE);
+    let body = format!(
+        r#""imageset": [{SET}], "text": [{TEXT_T}], {list},
+           "image": [{}],
+           "destination": [{{"id": "list", "dst": [{{"x": 0, "y": 0, "w": 0, "h": 0}}]}}, {}]"#,
+        common::selection::IMAGES,
+        dsts.join(",")
+    );
+    let d = folder(&body);
+    let i = import_selection(d.path()).unwrap();
+    let mut s = Sel::new(i.skin);
+    for replays in [
+        [true, false, true, false],
+        [false; 4],
+        [false, true, false, true],
+        [true; 4],
+    ] {
+        for chart_row in [true, false] {
+            let mut v = if chart_row {
+                view(vec![chart("a")], Some(0), None, None)
+            } else {
+                view(vec![folder_row("f", 2)], Some(0), None, None)
+            };
+            if let Some(selected) = v.selected.as_mut() {
+                selected.replays = replays;
+            }
+            s.view(&v);
+            let mut drawn: Vec<i32> = s
+                .drawn(0)
+                .into_iter()
+                .filter(|(t, _)| *t == DOT)
+                .map(|(_, r)| OPS[(r[0] / 10.0) as usize])
+                .collect();
+            drawn.sort_unstable();
+            let mut want: Vec<i32> = if chart_row {
+                (0..4)
+                    .filter(|&k| replays[k])
+                    .flat_map(|k| [OPS[k], OPS[k + 4]])
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            want.sort_unstable();
+            assert_eq!(drawn, want, "{replays:?} chart row {chart_row}");
+        }
+    }
+}

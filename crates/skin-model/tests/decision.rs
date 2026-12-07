@@ -271,6 +271,7 @@ fn decision_entry_points_refuse_other_kinds() {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     };
     assert!(matches!(
         fx.skin.prepare(&chart, &ctx),
@@ -293,6 +294,7 @@ fn decision_entry_points_refuse_other_kinds() {
         layout: &fx.layout,
         timers: skin_model::ResultTimers::default(),
         app: skin_model::AppReadouts::LAUNCH,
+        replay_slots: [0; 4],
     };
     assert_eq!(
         fx.skin

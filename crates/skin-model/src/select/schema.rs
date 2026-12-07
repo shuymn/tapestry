@@ -140,6 +140,10 @@ pub static SELECTION: Schema = Schema {
         flag("selected.bga"),
         flag("selected.text"),
         flag("selected.stop"),
+        flag("selected.replay.1"),
+        flag("selected.replay.2"),
+        flag("selected.replay.3"),
+        flag("selected.replay.4"),
         int("settings.display_offset", -VALUE_MAX, VALUE_MAX),
         int("settings.volume_system", 0, 100),
         flag("settings.floating"),
@@ -328,11 +332,15 @@ pub mod field {
     /// Whether that branch stops: a STOP of positive length stays in its
     /// play timeline; false without a summary.
     pub const SELECTED_STOP: u16 = SELECTED_BGA + 2;
+    /// Whether each of its four replay slots holds a record
+    /// ([`SelectedChart::replays`](crate::SelectedChart::replays)).
+    pub const SELECTED_REPLAY_1: u16 = SELECTED_STOP + 1;
+    pub const SELECTED_REPLAY_4: u16 = SELECTED_REPLAY_1 + 3;
     /// The settings' fields, then the application's readouts, from here
     /// on, which a view leaves as they are
     /// ([`SelectionSettings`](crate::SelectionSettings),
     /// [`SelectionFrame::app`](crate::SelectionFrame::app)).
-    pub const SETTINGS: u16 = SELECTED_STOP + 1;
+    pub const SETTINGS: u16 = SELECTED_REPLAY_4 + 1;
     /// The display offset in whole ms.
     pub const SETTINGS_DISPLAY_OFFSET: u16 = SETTINGS;
     /// The system volume's number, its whole percent rounded half up.
@@ -486,6 +494,8 @@ mod tests {
             (field::SELECTED_BGA, "selected.bga"),
             (field::SELECTED_TEXT, "selected.text"),
             (field::SELECTED_STOP, "selected.stop"),
+            (field::SELECTED_REPLAY_1, "selected.replay.1"),
+            (field::SELECTED_REPLAY_4, "selected.replay.4"),
             (field::SETTINGS, "settings.display_offset"),
             (field::SETTINGS_DISPLAY_OFFSET, "settings.display_offset"),
             (field::SETTINGS_VOLUME_SYSTEM, "settings.volume_system"),
@@ -521,7 +531,7 @@ mod tests {
                 "selected.info_valid"
             ]
         );
-        assert_eq!(field::SETTINGS, field::SELECTED_STOP + 1);
+        assert_eq!(field::SETTINGS, field::SELECTED_REPLAY_4 + 1);
         assert_eq!(
             SELECTION.timers[usize::from(timer::CHANGE)].name,
             "select.change"

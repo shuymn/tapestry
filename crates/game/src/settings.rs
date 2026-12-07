@@ -72,6 +72,11 @@ impl DataRoot {
         self.0.join("records")
     }
 
+    #[must_use]
+    pub fn replays(&self) -> PathBuf {
+        self.0.join("replays")
+    }
+
     /// `sound/`, the sound sets' root when `[sounds]` names none.
     #[must_use]
     pub fn sound(&self) -> PathBuf {
@@ -456,6 +461,8 @@ pub const NEXT_PRESET_KEY: u32 = crate::keys::KEEP_KEY;
 /// Lifecycle", Selection, other keys).
 pub const ORDER_KEY: u32 = 0x03;
 
+pub const SLOT_KEYS: [u32; 4] = [0x02, ORDER_KEY, 0x04, 0x05];
+
 /// What the game reserves keyboard key `code` (a scan code) for, if
 /// anything: the settings keys, the overlay key, the preset keys, the
 /// order key and the key config's keep key are never bound.
@@ -472,6 +479,9 @@ pub fn reserved_key(code: u32) -> Option<&'static str> {
     }
     if code == ORDER_KEY {
         return Some("the select screen's order");
+    }
+    if SLOT_KEYS.contains(&code) {
+        return Some("the replay slots");
     }
     if SPEED_KEYS.contains(&code) {
         return Some("hi-speed");

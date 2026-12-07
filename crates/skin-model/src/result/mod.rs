@@ -76,6 +76,10 @@ pub struct ResultFrame<'a> {
     /// that gave `now`: the frames presented in the last second, the local
     /// date and time, and the uptime.
     pub app: crate::AppReadouts,
+    /// Each replay slot's state, `replay.slot.N`
+    /// ([`SLOT_EMPTY`](crate::result::schema::SLOT_EMPTY) to
+    /// [`SLOT_SAVED`](crate::result::schema::SLOT_SAVED)).
+    pub replay_slots: [i32; 4],
 }
 
 /// Why a result call was refused.
@@ -412,13 +416,22 @@ impl ResultScreen {
         &mut self,
         now: TimeUs,
         timers: &ResultTimers,
-        app: &crate::AppReadouts,
+        (app, slots): (&crate::AppReadouts, &[i32; 4]),
         whens: &[crate::expr::Program],
     ) -> Result<(), crate::BuildError> {
         let app = crate::play::timers::app_fields(app).ok_or(crate::BuildError::InvalidReadouts)?;
         let at = usize::from(field::APP_FPS);
         if let Some(to) = self.fields.get_mut(at..at + app.len()) {
             to.copy_from_slice(&app);
+        }
+        let at = usize::from(field::REPLAY_SLOT_1);
+        if let Some(to) = self.fields.get_mut(at..at + slots.len()) {
+            for (to, &s) in to.iter_mut().zip(slots) {
+                *to = s.clamp(
+                    crate::result::schema::SLOT_EMPTY,
+                    crate::result::schema::SLOT_SAVED,
+                );
+            }
         }
         for (start, at) in self.starts.iter_mut().zip([timers.screen, timers.fadeout]) {
             *start = at;

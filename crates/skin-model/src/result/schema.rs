@@ -25,6 +25,11 @@ pub const CLEAR_MAX: i32 = 10;
 /// The largest grade: AAA.
 pub const GRADE_MAX: i32 = 7;
 pub const LANE_SOURCE_MAX: i32 = 7;
+/// A replay slot's `replay.slot.N`: empty, holding a record, holding this
+/// play saved from this result.
+pub const SLOT_EMPTY: i32 = 0;
+pub const SLOT_HELD: i32 = 1;
+pub const SLOT_SAVED: i32 = 2;
 
 const T: Export = Export::TapestryOnly;
 
@@ -165,6 +170,10 @@ pub static RESULT: Schema = Schema {
         int("lane_source.5", 0, LANE_SOURCE_MAX),
         int("lane_source.6", 0, LANE_SOURCE_MAX),
         int("lane_source.7", 0, LANE_SOURCE_MAX),
+        int("replay.slot.1", 0, SLOT_SAVED),
+        int("replay.slot.2", 0, SLOT_SAVED),
+        int("replay.slot.3", 0, SLOT_SAVED),
+        int("replay.slot.4", 0, SLOT_SAVED),
     ],
     timers: &[timer("screen"), timer("fadeout")],
     enums: &[],
@@ -322,8 +331,12 @@ pub mod field {
     pub const LANE_OPTION: u16 = TARGET_RATE_BP + 1;
     pub const LANE_SOURCE_1: u16 = LANE_OPTION + 1;
     pub const LANE_SOURCE_7: u16 = LANE_SOURCE_1 + 6;
+    /// The four replay slots' states ([`ResultFrame::replay_slots`](crate::ResultFrame::replay_slots)),
+    /// filled per frame, never from the view.
+    pub const REPLAY_SLOT_1: u16 = LANE_SOURCE_7 + 1;
+    pub const REPLAY_SLOT_4: u16 = REPLAY_SLOT_1 + 3;
     /// The number of fields.
-    pub const COUNT: usize = LANE_SOURCE_7 as usize + 1;
+    pub const COUNT: usize = REPLAY_SLOT_4 as usize + 1;
 }
 
 /// The built-in timer slots of [`RESULT`]; `when` timers follow from

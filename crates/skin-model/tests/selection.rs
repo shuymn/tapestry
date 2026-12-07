@@ -1465,6 +1465,7 @@ fn the_other_kinds_entry_points_draw_nothing() {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     };
     assert!(matches!(
         skin.prepare(&chart, &ctx),

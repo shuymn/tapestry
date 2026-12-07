@@ -323,6 +323,7 @@ pub static PLAY: Schema = Schema {
         int("chart.length_ms", i32::MAX, T),
         count("chart.notes", T),
         int("lane_option", LANE_OPTION_MAX, T),
+        flag("replay", T),
     ],
     timers: &[
         timer("ready", E),
@@ -673,8 +674,11 @@ pub mod field {
     /// the same in every attempt of a load. While loading, the one the
     /// chart is loaded with.
     pub const LANE_OPTION: u16 = 155;
+    /// Whether the attempt plays a replay slot back (design.md "Replay
+    /// Slots"); false while loading.
+    pub const REPLAY: u16 = 156;
     /// The number of fields.
-    pub const COUNT: usize = 156;
+    pub const COUNT: usize = 157;
 
     /// The `rank.current.K` slot, `k` below 8.
     #[must_use]
@@ -1188,7 +1192,8 @@ mod tests {
             PLAY.field("lane_option").map(|(_, f)| (f.ty, f.export)),
             Some((FieldTy::Int { lo: 0, hi: 4 }, T))
         );
-        assert_eq!(field::COUNT, 156);
+        assert_eq!(slot("replay"), Some(field::REPLAY));
+        assert_eq!(field::COUNT, 157);
     }
 
     #[test]

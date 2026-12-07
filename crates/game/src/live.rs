@@ -590,6 +590,12 @@ pub trait Rig {
     fn accept_leaving(&mut self, cmd: MenuCommand) {
         let _ = cmd;
     }
+    /// Saves the shown result's play to `slot` (design.md "Replay Slots");
+    /// whether the result's page changed. By default, nothing.
+    fn save_slot(&mut self, slot: crate::ReplaySlot, report: &PlayReport) -> bool {
+        let _ = (slot, report);
+        false
+    }
     /// The timing of the result skin on screen now (design.md "State
     /// Model", Result): `None` while the built-in presentation shows, or
     /// the skin fell back, so commands take effect at once. Read at every
@@ -1523,6 +1529,7 @@ fn run_from<R: Rig>(
                             dirty |= screen.step(-1, &report, loaded.chart());
                         }
                         MenuCommand::NextGauge => dirty |= screen.step_gauge(),
+                        MenuCommand::SaveSlot(slot) => dirty |= rig.save_slot(slot, &report),
                     }
                 }
                 if accepted.is_none()
@@ -1776,7 +1783,10 @@ fn withdrawn<R: Rig>(rig: &mut R) -> Option<Prepared> {
         let withdrawn = match c {
             MenuCommand::Retry => Prepared::Retry,
             MenuCommand::Back => Prepared::Leave,
-            MenuCommand::NextPreset | MenuCommand::PrevPreset | MenuCommand::NextGauge => {
+            MenuCommand::NextPreset
+            | MenuCommand::PrevPreset
+            | MenuCommand::NextGauge
+            | MenuCommand::SaveSlot(_) => {
                 continue;
             }
         };

@@ -323,6 +323,7 @@ pub enum MenuCommand {
     /// Emphasize the view's next listed gauge in its graph (design.md
     /// "Play Lifecycle", a view shows); it never leaves or retries.
     NextGauge,
+    SaveSlot(crate::ReplaySlot),
 }
 
 /// What one play receives: device input and system controls, both on the

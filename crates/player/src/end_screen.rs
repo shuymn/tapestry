@@ -157,8 +157,54 @@ fn incomplete_line(i: replay::Incomplete) -> Option<String> {
 pub const COLUMNS: usize = 76;
 
 /// Lines of the summary, the key hints last; the settings lines follow,
-/// for 27 in all.
-pub const SUMMARY_LINES: usize = 25;
+/// for 28 in all.
+pub const SUMMARY_LINES: usize = 26;
+
+/// What a result keeps: nothing from autoplay (design.md "Autoplay") or a
+/// replay slot's playback, and the replay slots (design.md "Replay Slots").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub autoplay: bool,
+    pub states: game::SlotStates,
+    pub savable: bool,
+    pub playback: bool,
+    pub notice: Option<String>,
+}
+
+fn slots_line(slots: &Kept) -> String {
+    if let Some(notice) = &slots.notice {
+        return notice.clone();
+    }
+    let states: Vec<String> = game::ReplaySlot::ALL
+        .iter()
+        .zip(slots.states)
+        .map(|(slot, state)| {
+            let state = match state {
+                game::SlotState::Empty => "-",
+                game::SlotState::Held => "HELD",
+                game::SlotState::Saved => "SAVED",
+            };
+            format!("{} {state}", slot.number())
+        })
+        .collect();
+    let hint = if slots.savable { "  1-4: SAVE" } else { "" };
+    format!("REPLAY SLOTS {}{hint}", states.join("  "))
+}
+
+/// A slot's failure as the screens show it, never naming a path.
+pub fn slot_error_text(e: &game::SlotError) -> &'static str {
+    match e {
+        game::SlotError::Empty(_) => "the slot is empty",
+        game::SlotError::Link(_) => "a link is in the way",
+        game::SlotError::NotAFile(_) => "not a regular file",
+        game::SlotError::TooLarge(_) => "the record is too large",
+        game::SlotError::Io(_) => "the slot cannot be read or written",
+        game::SlotError::Decode(_) => "the record cannot be decoded",
+        game::SlotError::Verify(_) => "the record cannot be played back",
+        game::SlotError::OtherChart => "the record is another chart's",
+        game::SlotError::NotFullPlay => "the record is not a full play at 1x",
+    }
+}
 
 /// Columns of a gauge cell: two cells and the two spaces between them
 /// fill a line.
@@ -387,10 +433,10 @@ fn timing_lines(tally: &eval::Tally, t: &Timing, speed: bms_model::Speed) -> [St
 /// cut to [`COLUMNS`], the view of `screen` among them. `input_offset_us`
 /// is the input offset the play used, to which the recommendation adds the
 /// median deviation; whether the play matches the live stream and the
-/// recommendation stay the play's own, whatever is viewed. An `autoplay`
-/// play (design.md "Autoplay") says it was not saved in place of the saved
-/// line and recommends no input offset: its deviations say nothing about
-/// the player's.
+/// recommendation stay the play's own, whatever is viewed. An autoplay
+/// play or a playback says it was not saved in place of the saved line and
+/// recommends no input offset: its deviations say nothing about the
+/// player's.
 pub fn lines(
     report: &PlayReport,
     screen: &ResultScreen,
@@ -398,7 +444,7 @@ pub fn lines(
     times: LoadTimes,
     queue: QueueLine,
     hints: &Hints,
-    autoplay: bool,
+    slots: &Kept,
 ) -> Vec<String> {
     let viewed = screen.viewed();
     let name = viewed.map_or(String::new(), |e| e.name.clone());
@@ -494,7 +540,7 @@ pub fn lines(
             .to_owned(),
         );
     }
-    if let Some(s) = summary.filter(|_| !autoplay) {
+    if let Some(s) = summary.filter(|_| !slots.autoplay && !slots.playback) {
         set(
             17,
             match s.recommended_offset {
@@ -537,7 +583,8 @@ pub fn lines(
             set(20, format!("SAVED AS RECORD {name}"));
         }
         Some(Err(e)) => set(20, format!("NOT SAVED: {}", Chain(e))),
-        None if autoplay => set(20, "AUTOPLAY: NOT SAVED".to_owned()),
+        None if slots.autoplay => set(20, "AUTOPLAY: NOT SAVED".to_owned()),
+        None if slots.playback => set(20, "REPLAY: NOT SAVED".to_owned()),
         None => {}
     }
     let failures: Vec<String> = report
@@ -553,6 +600,7 @@ pub fn lines(
         23,
         format!("LOAD {} MS  RETRY {} MS", ms(times.first), ms(times.retry)),
     );
+    set(SUMMARY_LINES - 2, slots_line(slots));
     set(
         SUMMARY_LINES - 1,
         format!(
@@ -962,7 +1010,10 @@ pub(crate) mod tests {
             LoadTimes::default(),
             QUEUE,
             &hints(),
-            autoplay,
+            &super::Kept {
+                autoplay,
+                ..super::Kept::default()
+            },
         )
     }
 
@@ -1499,10 +1550,10 @@ pub(crate) mod tests {
             cells.get(render::RESULT_CELL_COLUMN..),
             Some("SURVIVAL 61.234% NOT CLEAR")
         );
-        assert_eq!(page.len(), 27);
+        assert_eq!(page.len(), 28);
 
         assert_eq!(
-            page[26],
+            page[27],
             "F5/F6 DISPLAY -12.0 MS  F7/F8 INPUT -7.5 MS (NEXT PLAY)  F9 OVERLAY"
         );
         assert!(page.iter().all(|l| l.len() <= COLUMNS), "{page:?}");
@@ -1620,5 +1671,61 @@ pub(crate) mod tests {
         let saved = lines_of(&played, &s, false);
         assert!(!saved.iter().any(|l| l.contains("AUTOPLAY")), "{saved:?}");
         assert_eq!(recommends(&saved), 2, "{saved:?}");
+    }
+
+    #[test]
+    fn the_result_shows_its_replay_slots_and_a_playback_is_not_saved() {
+        use game::SlotState::{Empty, Held, Saved};
+        let dir = tempfile::tempdir().unwrap();
+        let mut played = report(rules::tapestry());
+        played.result.as_mut().unwrap().recommended_offset = Some(game::RecommendedOffset {
+            median: TimeUs(0),
+            spread: TimeUs(0),
+            samples: 40,
+        });
+        let s = screen(dir.path(), &played);
+        let with = |slots: &super::Kept| {
+            super::lines(&played, &s, 0, LoadTimes::default(), QUEUE, &hints(), slots)
+        };
+        let mut slots = super::Kept {
+            autoplay: false,
+            states: [Held, Empty, Saved, Empty],
+            savable: true,
+            playback: false,
+            notice: None,
+        };
+        let page = with(&slots);
+        assert_eq!(
+            page[SUMMARY_LINES - 2],
+            "REPLAY SLOTS 1 HELD  2 -  3 SAVED  4 -  1-4: SAVE"
+        );
+        assert!(
+            page.iter()
+                .any(|l| l.starts_with("RECOMMENDED INPUT OFFSET"))
+        );
+        slots.savable = false;
+        assert_eq!(
+            with(&slots)[SUMMARY_LINES - 2],
+            "REPLAY SLOTS 1 HELD  2 -  3 SAVED  4 -"
+        );
+        slots.notice = Some("SLOT 2 NOT SAVED: not a regular file".to_owned());
+        assert_eq!(
+            with(&slots)[SUMMARY_LINES - 2],
+            "SLOT 2 NOT SAVED: NOT A REGULAR FILE"
+        );
+        let playback = with(&super::Kept {
+            playback: true,
+            ..super::Kept::default()
+        });
+        assert!(
+            playback.iter().any(|l| l == "REPLAY: NOT SAVED"),
+            "{playback:?}"
+        );
+        assert!(
+            !playback
+                .iter()
+                .any(|l| l.contains("RECOMMENDED INPUT OFFSET")),
+            "{playback:?}"
+        );
     }
 }

@@ -263,7 +263,8 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Unavailable, // chart.notes
         // The lane option, 155: the one the chart is loaded with, from the
         // frame.
-        Live, // lane_option
+        Live,        // lane_option
+        Unavailable, // replay
     ]
 };
 

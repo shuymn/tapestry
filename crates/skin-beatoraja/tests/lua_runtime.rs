@@ -1524,7 +1524,13 @@ fn a_result_runtime_reads_number_27_from_the_prepared_frame() {
             ..skin_model::AppReadouts::LAUNCH
         };
         r.skin
-            .prepare_result_frame(&mut r.res, bms_model::TimeUs(ms * 1_000), &r.timers, &r.app)
+            .prepare_result_frame(
+                &mut r.res,
+                bms_model::TimeUs(ms * 1_000),
+                &r.timers,
+                &r.app,
+                &[0; 4],
+            )
             .unwrap();
         let (fields, timers) = r.res.runtime_parts();
         rt.frame(fields, timers);
