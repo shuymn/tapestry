@@ -670,7 +670,15 @@ impl Selection {
                     self.screen.set_entries(found);
                     return Ok(());
                 }
-                ListQuery::Top { one_root, sort } => {
+                ListQuery::Top {
+                    one_root,
+                    sort,
+                    counts,
+                } => {
+                    if counts {
+                        let counts = self.shelf.listed_md5s()?;
+                        self.screen.set_counts(counts);
+                    }
                     let roots = self.shelf.top()?;
                     let charts = roots.iter().map(|r| r.charts).sum();
                     let level = match roots.as_slice() {
@@ -688,6 +696,17 @@ impl Selection {
                     if self.screen.set_level(level) {
                         return Ok(());
                     }
+                }
+                ListQuery::Table => {
+                    let counts = self.shelf.listed_md5s()?;
+                    self.screen.set_counts(counts);
+                    self.screen.set_table();
+                    return Ok(());
+                }
+                ListQuery::TableLevel { md5s, sort } => {
+                    let level = self.shelf.charts_by_md5(md5s, sort, limit)?;
+                    self.screen.set_table_level(level);
+                    return Ok(());
                 }
             }
         }
@@ -6293,6 +6312,78 @@ pub(crate) mod tests {
         }
         let chosen = sel.drain(&mut Pad::default()).expect("Enter chooses");
         assert_eq!(played(chosen).file_name().unwrap(), "c.bms");
+    }
+
+    #[test]
+    fn a_tables_levels_and_charts_list_and_its_chart_plays() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sel = selection(dir.path());
+        let listed = sel
+            .shelf
+            .search(&library::Search {
+                text: "",
+                sort: library::Sort::Title,
+                by_folder: false,
+                limit: 10,
+            })
+            .unwrap();
+        let md5 = |title: &str| {
+            let e = listed
+                .iter()
+                .find(|e| e.header.title.as_deref() == Some(title));
+            e.unwrap()
+                .md5
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let header = library::tables::Header::parse(
+            br#"{"name": "T", "symbol": "*", "level_order": ["2", "1"]}"#,
+        )
+        .unwrap();
+        let data = format!(
+            r#"[{{"level": "3", "md5": "{c}"}}, {{"level": "1", "md5": "{a}"}},
+               {{"level": "2", "md5": "{b}"}}, {{"level": "2", "md5": "{unknown}"}}]"#,
+            a = md5("A"),
+            b = md5("B"),
+            c = md5("C"),
+            unknown = "ab".repeat(16),
+        );
+        let table = header.with_data(data.as_bytes()).unwrap().table;
+        sel.screen.set_tables(vec![table]);
+        let rows = |sel: &Selection| {
+            let after = sel.screen.selectable().saturating_sub(1);
+            let view = sel.screen.view(0, after, false);
+            view.rows
+                .into_iter()
+                .map(|r| match r.kind {
+                    skin_model::RowKind::Folder { charts } => format!("{} {charts}", r.title),
+                    _ => r.title,
+                })
+                .collect::<Vec<_>>()
+        };
+        let press = |sel: &mut Selection, keys: &[MenuKey]| {
+            for &key in keys {
+                sel.menu.push(MenuInput::Key(key));
+            }
+            sel.drain(&mut Pad::default())
+        };
+        assert!(press(&mut sel, &[MenuKey::Escape]).is_none());
+        assert_eq!(rows(&sel), ["", "T 3", "A", "B", "C"]);
+        assert!(press(&mut sel, &[MenuKey::Down, MenuKey::Enter]).is_none());
+        assert_eq!(rows(&sel), ["*2 1", "*1 1", "*3 1"]);
+        assert_eq!(
+            sel.screen.view(0, 0, false).place,
+            skin_model::SelectionPlace::Folder(vec!["T".to_owned()])
+        );
+        assert!(press(&mut sel, &[MenuKey::Enter]).is_none());
+        assert_eq!(rows(&sel), ["B"]);
+        let chosen = played(press(&mut sel, &[MenuKey::Enter]).expect("Enter chooses"));
+        assert_eq!(chosen.file_name().unwrap(), "b.bms");
+        assert_eq!(
+            super::chosen_difficulty(&sel, &chosen).map(|(path, _)| path),
+            Some(chosen)
+        );
     }
 
     /// The controller's events act as the keys they stand for: Down twice
