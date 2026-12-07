@@ -560,8 +560,7 @@ pub struct SoundBank {
     sounds: Vec<Arc<Sound>>,
     warnings: Vec<BankWarning>,
     stats: LoadStats,
-    /// What the referenced sounds' files held ([`SoundBank::sound_digest`]).
-    sound_digest: Option<[u8; 32]>,
+    chart_sounds: Option<[u8; 32]>,
     files: HashMap<PathBuf, BankFile>,
     stamper: Stamper,
 }
@@ -575,7 +574,7 @@ impl Default for SoundBank {
             sounds: Vec::new(),
             warnings: Vec::new(),
             stats: LoadStats::default(),
-            sound_digest: None,
+            chart_sounds: None,
             files: HashMap::new(),
             stamper: FileStamp::of,
         }
@@ -681,57 +680,21 @@ impl SoundBank {
         self.stats
     }
 
-    /// The sound-content digest of a loaded bank: SHA-256 over the domain
-    /// `tapestry sounds v1` and, for each referenced sound id in ascending
-    /// order, the id (`u16` little-endian) and a tag: 0 when the sound has
-    /// no file, 1 when its file could not be read, 2 followed by the
-    /// SHA-256 of the file's bytes when it was read, decodable or not. It
-    /// changes when any referenced file's contents change, at no cost: the
-    /// files are hashed for deduplication anyway. Part of the loudness
-    /// cache key (design.md "Algorithms"); `None` for a bank made in code
-    /// ([`from_sounds`](Self::from_sounds)), which is never cached.
     #[must_use]
-    pub fn sound_digest(&self) -> Option<[u8; 32]> {
-        self.sound_digest
+    pub fn file_hash(&self, path: &Path) -> Option<[u8; 32]> {
+        self.files.get(path).map(|f| f.hash)
     }
-}
 
-/// The domain of [`SoundBank::sound_digest`].
-const SOUND_DIGEST_DOMAIN: &[u8] = b"tapestry sounds v1";
-
-/// [`SoundBank::sound_digest`] of `chart`'s referenced sounds, given the
-/// hash of each distinct path's bytes (`None` when it was not read).
-fn sound_digest(
-    chart: &Chart,
-    path_index: &HashMap<&Path, usize>,
-    hashes: &[Option<[u8; 32]>],
-) -> [u8; 32] {
-    let mut d = Sha256::new();
-    d.update(SOUND_DIGEST_DOMAIN);
-    for id in referenced(chart) {
-        d.update(id.0.to_le_bytes());
-        let path = chart
-            .sounds
-            .get(usize::from(id.0))
-            .and_then(|s| s.path.as_deref());
-        let Some(path) = path else {
-            d.update([0]);
-            continue;
-        };
-        match path_index
-            .get(path)
-            .and_then(|&i| hashes.get(i))
-            .copied()
-            .flatten()
-        {
-            Some(hash) => {
-                d.update([2]);
-                d.update(hash);
-            }
-            None => d.update([1]),
-        }
+    #[must_use]
+    pub const fn with_chart_sounds(mut self, digest: [u8; 32]) -> Self {
+        self.chart_sounds = Some(digest);
+        self
     }
-    d.finalize().into()
+
+    #[must_use]
+    pub const fn chart_sounds(&self) -> Option<[u8; 32]> {
+        self.chart_sounds
+    }
 }
 
 /// Frames at `rate` for `frames` at `src_rate`, rounded up.
@@ -1731,14 +1694,13 @@ pub fn load_bank_reusing(
         }
     }
     warnings.sort_by_key(|BankWarning::Undecodable { sound, .. }| *sound);
-    let sound_digest = Some(sound_digest(chart, &path_index, &hashes));
     Ok(SoundBank {
         rate,
         speed,
         slots,
         sounds,
         warnings,
-        sound_digest,
+        chart_sounds: None,
         stats: LoadStats {
             decode_threads: workers,
             files: todo.len(),

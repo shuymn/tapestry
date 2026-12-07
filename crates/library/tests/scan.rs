@@ -695,7 +695,8 @@ fn loudness_round_trips_by_its_whole_key() {
     fx.write("a.bms", chart_text("Alpha").as_bytes());
     let (mut lib, _) = fx.open();
     let key = LoudnessKey {
-        resolved_hash: [1; 32],
+        chart_sha256: [1; 32],
+        loader_version: 10,
         sounds: [2; 32],
         mixer_version: 1,
         analysis_version: 1,
@@ -711,7 +712,11 @@ fn loudness_round_trips_by_its_whole_key() {
     assert_eq!(lib.loudness(&key).unwrap(), Some(row));
     let others = [
         LoudnessKey {
-            resolved_hash: [9; 32],
+            chart_sha256: [9; 32],
+            ..key
+        },
+        LoudnessKey {
+            loader_version: 11,
             ..key
         },
         LoudnessKey {
@@ -769,6 +774,52 @@ fn loudness_round_trips_by_its_whole_key() {
     assert_eq!(lib.loudness(&newer).unwrap(), Some(row));
     assert_eq!(lib.loudness(&key).unwrap(), None);
     assert_eq!(lib.loudness(&over).unwrap(), None);
+}
+
+#[test]
+fn schema_16_loudness_by_draw_is_rebuilt() {
+    use library::{LoudnessKey, LoudnessRow};
+    let fx = Fixture::new();
+    fx.write("a.bms", chart_text("Alpha").as_bytes());
+    drop(fx.open());
+    {
+        let old = rusqlite::Connection::open(fx.db()).unwrap();
+        old.execute_batch(
+            "DROP TABLE loudness;
+             CREATE TABLE loudness (
+                 resolved_hash BLOB NOT NULL CHECK (length(resolved_hash) = 32),
+                 sounds BLOB NOT NULL CHECK (length(sounds) = 32),
+                 mixer_version INTEGER NOT NULL,
+                 analysis_version INTEGER NOT NULL,
+                 rate INTEGER NOT NULL,
+                 integrated REAL,
+                 true_peak REAL NOT NULL,
+                 over_range INTEGER NOT NULL,
+                 PRIMARY KEY (resolved_hash, sounds, mixer_version, analysis_version, rate)
+             ) WITHOUT ROWID;
+             INSERT INTO loudness VALUES (zeroblob(32), zeroblob(32), 1, 1, 48000, -14.0, 1.0, 0);
+             PRAGMA user_version = 16;",
+        )
+        .unwrap();
+    }
+    let (mut lib, opened) = fx.open();
+    assert_eq!(opened, Opened::Rebuilt { old_version: 16 });
+    let key = LoudnessKey {
+        chart_sha256: [0; 32],
+        loader_version: 10,
+        sounds: [0; 32],
+        mixer_version: 1,
+        analysis_version: 1,
+        rate: 48_000,
+    };
+    assert_eq!(lib.loudness(&key).unwrap(), None);
+    let row = LoudnessRow {
+        integrated: Some(-20.0),
+        true_peak: 0.5,
+        over_range: false,
+    };
+    lib.store_loudness(&key, &row).unwrap();
+    assert_eq!(lib.loudness(&key).unwrap(), Some(row));
 }
 
 #[test]

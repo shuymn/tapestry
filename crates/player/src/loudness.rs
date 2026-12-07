@@ -2,10 +2,10 @@
 //! gain of the loaded chart's plays, the cache it is read from, and the
 //! analysis a load runs when the cache misses.
 //!
-//! - **Lookup at load.** A chart's key is its resolved hash, its bank's
-//!   sound-content digest, the mixer and analysis versions and the device
-//!   rate. A measurement kept in memory, then the library's `loudness`
-//!   table, gives the gain of the chart's plays.
+//! - **Lookup at load.** A chart's key is its file's SHA-256 and loader
+//!   version, its sounds' digest ([`chart_sounds`]), the mixer and analysis
+//!   versions and the device rate. A measurement kept in memory, then the
+//!   library's `loudness` table, gives the gain of the chart's plays.
 //! - **Measured at load.** On a miss the load measures the chart before its
 //!   first play ([`measure`]): its 1× autoplay schedule mixed offline and
 //!   metered ([`audio::Analysis`]) on the loading thread, block by block,
@@ -25,7 +25,9 @@
 //!   play`) each load measures and nothing is stored.
 
 use std::collections::HashMap;
+use std::io::Read as _;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,7 @@ use game::Chain;
 #[cfg(test)]
 use game::Loading;
 use library::{Library, LoudnessKey, LoudnessRow};
+use sha2::{Digest as _, Sha256};
 
 /// What a load lends its loudness measurement.
 pub trait Host {
@@ -216,12 +219,122 @@ pub fn gain(row: &LoudnessRow) -> Gain {
 /// digest.
 pub fn key(chart: &Chart, bank: &SoundBank) -> Option<LoudnessKey> {
     Some(LoudnessKey {
-        resolved_hash: chart.identity.resolved_hash,
-        sounds: bank.sound_digest()?,
+        chart_sha256: chart.identity.sha256,
+        loader_version: chart.identity.loader_version,
+        sounds: bank.chart_sounds()?,
         mixer_version: audio::MIXER_VERSION,
         analysis_version: audio::ANALYSIS_VERSION,
         rate: bank.rate(),
     })
+}
+
+const CHART_SOUNDS_DOMAIN: &[u8] = b"tapestry chart sounds v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SoundFile {
+    None,
+    Refused,
+    Unreadable,
+    OverBound,
+    Read([u8; 32]),
+}
+
+impl SoundFile {
+    fn feed(self, d: &mut Sha256) {
+        match self {
+            Self::None => d.update([0]),
+            Self::Refused => d.update([1]),
+            Self::Unreadable => d.update([2]),
+            Self::OverBound => d.update([3]),
+            Self::Read(hash) => {
+                d.update([4]);
+                d.update(hash);
+            }
+        }
+    }
+}
+
+pub fn chart_sounds(
+    path: &Path,
+    sha256: [u8; 32],
+    bank: &SoundBank,
+    max_file_bytes: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<[u8; 32]>, Cancelled> {
+    let limits = bms_parser::Limits::default();
+    let mut bytes = Vec::new();
+    let cap = u64::try_from(limits.max_file_bytes).unwrap_or(u64::MAX);
+    if std::fs::File::open(path)
+        .and_then(|f| f.take(cap.saturating_add(1)).read_to_end(&mut bytes))
+        .is_err()
+        || <[u8; 32]>::from(Sha256::digest(&bytes)) != sha256
+    {
+        return Ok(None);
+    }
+    let Ok(names) = bms_parser::declared_sounds(&bytes, &limits) else {
+        return Ok(None);
+    };
+    drop(bytes);
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut seen: HashMap<PathBuf, SoundFile> = HashMap::new();
+    let mut d = Sha256::new();
+    d.update(CHART_SOUNDS_DOMAIN);
+    for name in &names {
+        if cancelled() {
+            return Err(Cancelled);
+        }
+        d.update((name.len() as u64).to_le_bytes());
+        d.update(name.as_bytes());
+        let file = match bms_parser::resolve_sound(name, dir) {
+            Err(_) => SoundFile::Refused,
+            Ok(None) => SoundFile::None,
+            Ok(Some(found)) => {
+                if let Some(&file) = seen.get(&found) {
+                    file
+                } else {
+                    let file = match bank.file_hash(&found) {
+                        Some(hash) => SoundFile::Read(hash),
+                        None => hash_file(&found, max_file_bytes, cancelled)?,
+                    };
+                    seen.insert(found, file);
+                    file
+                }
+            }
+        };
+        file.feed(&mut d);
+    }
+    Ok(Some(d.finalize().into()))
+}
+
+fn hash_file(
+    path: &Path,
+    max_file_bytes: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<SoundFile, Cancelled> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Ok(SoundFile::Unreadable);
+    };
+    match file.metadata() {
+        Ok(m) if !m.is_file() => return Ok(SoundFile::Unreadable),
+        Ok(m) if m.len() > max_file_bytes => return Ok(SoundFile::OverBound),
+        Ok(_) => {}
+        Err(_) => return Ok(SoundFile::Unreadable),
+    }
+    let mut reader = file.take(max_file_bytes);
+    let mut d = Sha256::new();
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        if cancelled() {
+            return Err(Cancelled);
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => d.update(chunk.get(..n).unwrap_or_default()),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Ok(SoundFile::Unreadable),
+        }
+    }
+    Ok(SoundFile::Read(d.finalize().into()))
 }
 
 pub(crate) fn log_line(line: &str, warn: bool) {
@@ -433,6 +546,7 @@ pub(crate) mod fixture {
 
     use audio::{SoundBank, Speed};
     use bms_model::{Chart, ChartBuilder, SoundId, TimeUs};
+    use sha2::{Digest as _, Sha256};
 
     /// The rate the test banks are decoded at: low, so a debug build
     /// analyzes seconds of sound quickly.
@@ -480,14 +594,39 @@ pub(crate) mod fixture {
             .bgm(TimeUs(0), SoundId(0))
             .build()
             .unwrap();
+        let text = format!(
+            "#TITLE {id}
+#WAV01 key.wav
+#00101:01
+"
+        );
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("chart.bms"), &text).unwrap();
         chart.sounds[0].path = Some(dir.join("key.wav"));
         chart.identity.resolved_hash = [id; 32];
+        chart.identity.sha256 = Sha256::digest(text.as_bytes()).into();
+        chart.identity.loader_version = bms_parser::LOADER_VERSION;
         chart
+    }
+
+    pub fn keyed(path: &Path, chart: &Chart, bank: SoundBank) -> SoundBank {
+        let digest = super::chart_sounds(
+            path,
+            chart.identity.sha256,
+            &bank,
+            audio::BankLimits::default().max_file_bytes,
+            &|| false,
+        )
+        .unwrap()
+        .unwrap();
+        bank.with_chart_sounds(digest)
     }
 
     /// `chart`'s sounds, decoded at [`RATE`] and `speed`.
     pub fn bank_at(chart: &Chart, speed: Speed) -> Arc<SoundBank> {
-        Arc::new(audio::load_bank_at(chart, RATE, speed, &audio::BankLimits::default()).unwrap())
+        let bank = audio::load_bank_at(chart, RATE, speed, &audio::BankLimits::default()).unwrap();
+        let dir = chart.sounds[0].path.as_deref().unwrap().parent().unwrap();
+        Arc::new(keyed(&dir.join("chart.bms"), chart, bank))
     }
 
     /// `chart`'s sounds, decoded at [`RATE`].
@@ -534,9 +673,10 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use audio::{Gain, Speed};
+    use audio::{Gain, SoundBank, Speed};
     use game::DataRoot;
     use library::Library;
+    use sha2::Digest as _;
 
     use super::fixture::{Host, bank, bank_at, chart, square, write_sound};
     use super::{Loading, Loudness};
@@ -758,6 +898,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_sound_over_the_bound_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.bms");
+        let text = "#WAV01 big.wav
+#00101:01
+";
+        std::fs::write(&path, text).unwrap();
+        let sha: [u8; 32] = sha2::Sha256::digest(text.as_bytes()).into();
+        let empty = SoundBank::from_sounds(8_000, Vec::new());
+        let digest = |bound: u64| {
+            let asked = std::cell::Cell::new(0);
+            let d = super::chart_sounds(&path, sha, &empty, bound, &|| {
+                asked.set(asked.get() + 1);
+                false
+            })
+            .unwrap()
+            .unwrap();
+            (d, asked.get())
+        };
+        let big = dir.path().join("big.wav");
+        std::fs::write(&big, [1; 64]).unwrap();
+        let (over, asked) = digest(63);
+        assert_eq!(asked, 1);
+        std::fs::write(&big, [2; 64]).unwrap();
+        assert_eq!(digest(63), (over, 1));
+        let (at, asked) = digest(64);
+        assert!(asked > 1);
+        std::fs::write(&big, [1; 64]).unwrap();
+        assert_ne!(digest(64).0, at);
+        assert_ne!(at, over);
+    }
+
     /// A chart and its `key.wav` in a folder, measured and stored; the file
     /// is then overwritten with other samples of the same size and its old
     /// modification time, which the chart's resolved hash (sound names
@@ -793,7 +966,7 @@ mod tests {
         let c = chart(&songs, 1);
         let b = bank(&c);
         let second = super::key(&c, &b).unwrap();
-        assert_eq!(second.resolved_hash, first.resolved_hash);
+        assert_eq!(second.chart_sha256, first.chart_sha256);
         assert_ne!(second.sounds, first.sounds);
         assert_eq!(lib.loudness(&second).unwrap(), None);
         let mut host = Host::default();

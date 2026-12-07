@@ -28,7 +28,8 @@ fn schema_5_is_rebuilt_with_its_bests_from_the_records() {
     fx.live(&lib, &rel, CHART, &record);
     let best = score_of(&lib, &record).unwrap();
     let loudness_key = library::LoudnessKey {
-        resolved_hash: [1; 32],
+        chart_sha256: [1; 32],
+        loader_version: 1,
         sounds: [2; 32],
         mixer_version: 1,
         analysis_version: 1,
@@ -1213,7 +1214,8 @@ fn a_bests_5_database_is_recreated_without_reading_it() {
     fx.pass(&lib);
     assert_eq!(refused(&fx.db()).len(), 1);
     let loudness_key = library::LoudnessKey {
-        resolved_hash: [1; 32],
+        chart_sha256: [1; 32],
+        loader_version: 1,
         sounds: [2; 32],
         mixer_version: 1,
         analysis_version: 1,
