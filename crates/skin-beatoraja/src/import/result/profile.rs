@@ -317,6 +317,29 @@ const DIFFICULTIES: [&str; 6] = [
     "chart.difficulty == 5",
 ];
 
+pub(crate) const REPLAY_SLOTS: [i32; 12] = [
+    196, 197, 198, 1196, 1197, 1198, 1199, 1200, 1201, 1202, 1203, 1204,
+];
+const REPLAY_SLOT_STATES: [&str; 12] = [
+    "replay.slot.1 == 0",
+    "replay.slot.1 == 1",
+    "replay.slot.1 == 2",
+    "replay.slot.2 == 0",
+    "replay.slot.2 == 1",
+    "replay.slot.2 == 2",
+    "replay.slot.3 == 0",
+    "replay.slot.3 == 1",
+    "replay.slot.3 == 2",
+    "replay.slot.4 == 0",
+    "replay.slot.4 == 1",
+    "replay.slot.4 == 2",
+];
+
+fn replay_slot(id: i32) -> Option<ResOption> {
+    let k = REPLAY_SLOTS.iter().position(|&s| s == id)?;
+    Some(ResOption::Expr(REPLAY_SLOT_STATES.get(k)?))
+}
+
 fn from(table: &'static [&'static str], k: i32) -> ResOption {
     let k = usize::try_from(k).unwrap_or(usize::MAX);
     ResOption::Expr(table.get(k).copied().unwrap_or("false"))
@@ -356,9 +379,7 @@ pub(crate) fn option(id: i32) -> Option<Class<ResOption>> {
         // Offline: no IR.
         50 => Constant(true),
         51 => Constant(false),
-        // No replay slots: each slot absent.
-        196 | 1196 | 1199 | 1202 => Constant(true),
-        197 | 198 | 1197 | 1198 | 1200 | 1201 | 1203 | 1204 => Constant(false),
+        196..=198 | 1196..=1204 => replay_slot(id)?,
         // The chart's stage file and back image, as the attempt resolved
         // them before any result import (`BooleanPropertyFactory.java:
         // 529-540`, static on this screen, `:219`).

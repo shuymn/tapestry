@@ -237,6 +237,7 @@ pub struct Res {
     pub timers: ResultTimers,
     /// The application's readouts each frame is built with.
     pub app: skin_model::AppReadouts,
+    pub replay_slots: [i32; 4],
 }
 
 impl Res {
@@ -256,6 +257,7 @@ impl Res {
                 fadeout: None,
             },
             app: skin_model::AppReadouts::LAUNCH,
+            replay_slots: [0; 4],
         }
     }
 
@@ -274,6 +276,7 @@ impl Res {
             layout: &Layout::AUTHOR,
             timers: self.timers,
             app: self.app,
+            replay_slots: self.replay_slots,
         };
         self.skin
             .build_result(&mut self.res, &frame, &self.uvs, &mut self.batch)

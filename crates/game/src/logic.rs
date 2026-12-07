@@ -98,6 +98,8 @@ pub enum LogicError {
         /// Whether the play was a practice round of a section.
         section: bool,
     },
+    #[error("the record's {recorded} sources did not open as recorded ({opened} opened)")]
+    ReplaySources { recorded: usize, opened: usize },
 }
 
 /// Why a play was aborted. It ends at the watermark already finalized

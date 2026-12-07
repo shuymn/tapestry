@@ -268,6 +268,7 @@ impl GFx {
             layout: &self.layout,
             timers: self.timers,
             app: skin_model::AppReadouts::LAUNCH,
+            replay_slots: [0; 4],
         };
         self.skin
             .build_result(&mut self.res, &frame, self.atlas.uvs(), &mut self.batch)

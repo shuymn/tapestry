@@ -1996,6 +1996,7 @@ fn build_does_not_allocate() {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     };
     let round = Section {
         start: TimeUs(30_000 * MS),
@@ -4030,6 +4031,7 @@ fn readouts_do_not_allocate(loaded: &Loaded, descs: &[GaugeDesc]) {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     };
     let round = PlayContext {
         attempt: Attempt::Section(&section),
@@ -4204,6 +4206,7 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     };
     let t = tally(0);
     let gauges = [descs[0].start, descs[1].start].map(state);
@@ -4337,6 +4340,7 @@ fn main_bpm_does_not_allocate(descs: &[GaugeDesc]) {
         score,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     };
     let full = ctx(Attempt::Full {
         lead_in: TimeUs(500 * MS),
@@ -4505,6 +4509,7 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
         },
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     };
     // The tap at 2 s plus 5 s.
     let full = ctx(

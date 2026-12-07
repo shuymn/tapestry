@@ -294,6 +294,7 @@ impl RFx {
             layout: &self.layout,
             timers: self.timers,
             app: self.app,
+            replay_slots: [0; 4],
         };
         self.skin
             .build_result(&mut self.res, &frame, &self.uvs, &mut self.batch)

@@ -4487,13 +4487,14 @@ impl Skin {
         now: TimeUs,
         timers: &ResultTimers,
         app: &AppReadouts,
+        replay_slots: &[i32; 4],
     ) -> Result<(), BuildError> {
         if self.kind != ScreenKind::Result {
             return Err(BuildError::Kind);
         }
         if self.owns_result(res) {
             res.prepared = None;
-            res.fill(now, timers, app, &self.whens)?;
+            res.fill(now, timers, (app, replay_slots), &self.whens)?;
             res.prepared = Some(now);
         }
         Ok(())
@@ -4529,7 +4530,12 @@ impl Skin {
             return Ok(());
         }
         if res.prepared.take() != Some(frame.now) {
-            res.fill(frame.now, &frame.timers, &frame.app, &self.whens)?;
+            res.fill(
+                frame.now,
+                &frame.timers,
+                (&frame.app, &frame.replay_slots),
+                &self.whens,
+            )?;
         }
         let res = &*res;
         let rt = Runtime {
@@ -5713,6 +5719,7 @@ mod tests {
             score: crate::PlayScore::NONE,
             bga_shown: true,
             lane_option: 0,
+            replay: false,
         };
         let mut play = skin.prepare(&chart, &ctx).unwrap();
         skin.attach_bitmap_text(&mut play, &ChartText::default());

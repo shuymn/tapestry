@@ -43,6 +43,7 @@ pub mod probe;
 mod queue;
 pub mod readouts;
 mod render;
+mod replay_slots;
 mod restore;
 mod result_figures;
 mod result_graphs;
@@ -140,6 +141,10 @@ pub use queue::{DEFAULT_QUEUED_PERIODS, QUEUED_PERIODS, QueueChoice, RAISED_QUEU
 pub use render::{
     OFFSET_SLOTS, OffsetRing, PlayView, RenderSide, RenderSink, ViewWriter, render_link,
 };
+pub use replay_slots::{
+    Playback, ReplaySlot, ReplaySlots, SlotError, SlotState, SlotStates, playback,
+    queue_capacity as replay_queue_capacity,
+};
 pub use restore::{Restore, RestoreError, RestoreRefusal, Restored, Restorer};
 pub use result_figures::{
     MAX_TIMELINE_BINS, Rate, ResultBasis, ResultFigures, TIMELINE_BIN_US, TIMELINE_CHANNELS,
@@ -180,7 +185,7 @@ pub use settings::{
     BgaExpand, BgaMode, BgaSession, BgaSettings, ControlSettings, ControllerDevice, CoverSettings,
     DEVICE_SETTINGS_VERSION, DataRoot, DeviceSettings, DeviceSettingsError, KeyConfig, KeyError,
     LaneKey, LaneOptionSetting, Language, LibrarySettings, NEXT_PRESET_KEY, ORDER_KEY, OVERLAY_KEY,
-    PLAYER_SETTINGS_VERSION, PREV_PRESET_KEY, PlayerSettings, PlayerSettingsError, Role,
+    PLAYER_SETTINGS_VERSION, PREV_PRESET_KEY, PlayerSettings, PlayerSettingsError, Role, SLOT_KEYS,
     ScratchConfig, SettingsError, SettingsFile, SkinChoice, SkinChoices, load_settings,
     reserved_key, save_settings, volume_key,
 };

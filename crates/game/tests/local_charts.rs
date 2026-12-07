@@ -162,6 +162,11 @@ fn category(e: &SessionError) -> &'static str {
             _ => "invariant failure",
         },
         SessionError::ChartChanged(_) => "chart changed",
+        SessionError::ReplayChart
+        | SessionError::ReplayInAutoplay
+        | SessionError::ReplayLeadIn
+        | SessionError::ReplayUnfinished
+        | SessionError::ReplayPlan(_) => "replay refused",
     }
 }
 

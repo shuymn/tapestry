@@ -169,6 +169,7 @@ pub struct Attempt {
     /// which a skin shows as the lane option: the pass-through from
     /// [`Attempt::new`], the load's from [`crate::Loaded::attempt`].
     pub transform: TransformId,
+    pub replay: bool,
 }
 
 /// What an attempt's notes end at (design.md "Play Lifecycle"; the skin
@@ -264,6 +265,7 @@ impl Attempt {
             areas: crate::judge_areas(chart, preset),
             speed: Speed::NORMAL,
             transform: chart_transform::PASSTHROUGH,
+            replay: false,
         }
     }
 }

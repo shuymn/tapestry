@@ -250,6 +250,7 @@ pub struct PlayContext<'a> {
     /// `lane_option` reads: 0 OFF, 1 MIRROR, 2 RANDOM, 3 R-RANDOM, 4
     /// S-RANDOM; a larger value reads as 4.
     pub lane_option: u8,
+    pub replay: bool,
     /// The chart's metadata the `chart.*` fields read.
     pub meta: ChartMetadata,
     /// The play's best and target, the chart's profile and its MAIN tempo.
@@ -704,6 +705,7 @@ pub struct Play {
     /// The context's [`PlayContext::lane_option`], at most
     /// [`LANE_OPTION_MAX`](schema::LANE_OPTION_MAX).
     lane_option: i32,
+    replay: bool,
     /// The context's [`PlayContext::autoplay`].
     pub(crate) autoplay: bool,
     /// The context's play best and target ([`PlayScore::basis`]).
@@ -1088,6 +1090,7 @@ impl Play {
             length_ms: timers::length_ms(chart.meta.length),
             chart_notes,
             lane_option: i32::from(ctx.lane_option).min(schema::LANE_OPTION_MAX),
+            replay: ctx.replay,
             autoplay: ctx.autoplay,
             score: ctx.score.basis,
             pace,
@@ -1548,6 +1551,7 @@ mod tests {
             score: crate::PlayScore::NONE,
             bga_shown: true,
             lane_option: 0,
+            replay: false,
         };
         let mut play = skin.prepare(&chart, &ctx).unwrap();
         let zero = PerJudgment {

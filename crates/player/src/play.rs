@@ -266,6 +266,9 @@ pub struct PlayerRig<'a> {
     /// Whether the session plays generated input (design.md "Autoplay"):
     /// no recommended input offset, and "not saved" when nothing was.
     pub autoplay: bool,
+    pub replay_slots: game::ReplaySlots,
+    pub slots: crate::result_slots::ResultSlots,
+    pub playing_back: bool,
     /// The BGA setting with the session's autoplay, fixed for the session:
     /// what the skin imports and a play's BGA read. A scenario (dev-tools)
     /// is an autoplay session whose charts play their `play` step's input:
@@ -4139,6 +4142,14 @@ impl Rig for PlayerRig<'_> {
         }
     }
 
+    fn save_slot(&mut self, slot: game::ReplaySlot, report: &PlayReport) -> bool {
+        if !self.slots.save(&self.replay_slots, slot, report) {
+            return false;
+        }
+        self.render.set_replay_slots(self.slots.shown());
+        true
+    }
+
     fn ended(&mut self, report: &PlayReport) {
         #[cfg(test)]
         self.ended_plays.push((report.end, report.record.clone()));
@@ -4182,7 +4193,14 @@ impl Rig for PlayerRig<'_> {
     /// the save: what was queued during the play and the save is no
     /// result's, and what comes from here on is fresh. The built-in result
     /// needs nothing more, so the preparation is ready at once.
-    fn begin_result(&mut self, _report: &PlayReport, _screen: &ResultScreen) {
+    fn begin_result(&mut self, report: &PlayReport, _screen: &ResultScreen) {
+        self.slots = crate::result_slots::ResultSlots::of(
+            report,
+            &self.replay_slots,
+            self.autoplay,
+            self.playing_back,
+        );
+        self.render.set_replay_slots(self.slots.shown());
         // G3's start (dev-tools): the save phase's drain is over.
         #[cfg(feature = "dev-tools")]
         {
@@ -4291,7 +4309,7 @@ impl Rig for PlayerRig<'_> {
                 self.times,
                 queue,
                 &self.hints,
-                self.autoplay,
+                &self.slots.line,
             ),
             graphs: end_screen::view_graphs(screen),
             // The result this page is of: what draws from it names it.

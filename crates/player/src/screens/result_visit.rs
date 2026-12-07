@@ -31,9 +31,9 @@ pub(crate) fn result_visit(
     res: &mut ResultScreen,
     now: TimeUs,
     timers: &ResultTimers,
-    app: &AppReadouts,
+    (app, replay_slots): (&AppReadouts, &[i32; 4]),
 ) -> Result<Option<ScriptStop>, BuildError> {
-    skin.prepare_result_frame(res, now, timers, app)?;
+    skin.prepare_result_frame(res, now, timers, app, replay_slots)?;
     // The switches' `off` (dev-tools): no runtime taken.
     #[cfg(feature = "dev-tools")]
     if super::probe::off() {

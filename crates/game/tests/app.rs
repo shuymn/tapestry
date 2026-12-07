@@ -315,6 +315,7 @@ enum Act {
     Choose(usize),
     /// P on chart `.0`: its practice screen.
     Practice(usize),
+    Replay(usize),
     /// An input on the practice screen.
     Page(PracticeInput),
     Retry,
@@ -401,6 +402,7 @@ struct Headless {
     due: i64,
     quitting: bool,
     chosen: Option<usize>,
+    playback: Option<Arc<game::Playback>>,
     /// Charts whose plays the hook leaves unsaved, and each chart the hook
     /// was asked about, in order (dev-tools).
     #[cfg(feature = "dev-tools")]
@@ -777,6 +779,7 @@ impl Headless {
             due,
             quitting: false,
             chosen: None,
+            playback: None,
             #[cfg(feature = "dev-tools")]
             unsaved: Vec::new(),
             #[cfg(feature = "dev-tools")]
@@ -1472,9 +1475,10 @@ impl AppRig for Headless {
             }
             self.steps.push_back(step);
         }
-        let (i, practice) = match self.due_act()? {
-            Act::Choose(i) => (i, false),
-            Act::Practice(i) => (i, true),
+        let (i, practice, replay) = match self.due_act()? {
+            Act::Choose(i) => (i, false, false),
+            Act::Practice(i) => (i, true, false),
+            Act::Replay(i) => (i, false, true),
             _ => return None,
         };
         self.consume();
@@ -1488,6 +1492,8 @@ impl AppRig for Headless {
         let path = self.paths[i].clone();
         Some(if practice {
             Pick::Practice(path)
+        } else if let Some(playback) = self.playback.clone().filter(|_| replay) {
+            Pick::Replay(path, playback)
         } else {
             Pick::Play(path)
         })
@@ -1630,6 +1636,7 @@ impl AppRig for Headless {
             Refused::Chart(SessionError::Ingest(IngestError::Load(
                 bms_parser::LoadError::TooLongAtSpeed { .. },
             ))) => "too long at speed",
+            Refused::Chart(SessionError::ReplayLeadIn) => "replay lead-in",
             Refused::Chart(e) => panic!("{e:?}"),
             Refused::Bank(BankLost) => "bank",
             Refused::Play(LogicError::Eval(eval::EvalError::NoJudgeableNotes)) => "no notes",
@@ -2087,6 +2094,88 @@ fn run(
 
 fn attempts(reports: &[PlayReport]) -> Vec<u32> {
     reports.iter().map(|r| r.attempt).collect()
+}
+
+fn slot_record(root: &DataRoot, path: &Path, opened_at: TimeUs) -> replay::PlayRecord {
+    let mut settings = Settings::load(root).unwrap();
+    settings.player.preset = "tapestry".to_owned();
+    let config = SessionConfig {
+        lead_in: TimeUs(1_000 * MS),
+        step: TimeUs(MS),
+        start: TimeUs(0),
+        effects: 4_096,
+        seed: 3,
+        speed: Speed::NORMAL,
+        app_version: "0.0.0-test".to_owned(),
+        provenance: BuildProvenance::Development,
+        receive: ReceiveMethod::Scripted,
+        autoplay: None,
+    };
+    let parts = Parts {
+        ingest: Box::new(Charts),
+        ..Parts::standard(root, &settings.player)
+    };
+    let loaded = Loaded::load(root.clone(), settings, path, config, parts).unwrap();
+    let mut chart = replay::ChartRecord::default();
+    chart.identity = loaded.chart().identity.clone();
+    chart.identity.loader_version = bms_parser::LOADER_VERSION;
+    chart.random_seed = 3;
+    chart.transform = chart_transform::LaneOption::Off.transform_id().into();
+    let profile = DeviceSettings::default().profile(&[DeviceKind::Keyboard], &[]);
+    replay::PlayRecord {
+        start_tuning: Some(replay::StartTuning::default()),
+        versions: replay::Versions {
+            evaluator: rules::Implementation::STANDARD_VERSION,
+            app: "0.0.0-test".to_owned(),
+            provenance: BuildProvenance::Development,
+        },
+        chart,
+        preset: replay::PresetRecord::of(&rules::tapestry()),
+        session_policy: "default".to_owned(),
+        devices: replay::DeviceRecord {
+            sources: vec![replay::SourceRecord {
+                kind: replay::DeviceKind::Keyboard,
+                receive: ReceiveMethod::Scripted,
+                profile: profile.sources[0].clone(),
+                axis_out_of_range: 0,
+            }],
+            audio_offset: TimeUs(0),
+            display_offset: TimeUs(0),
+            wake: replay::WakePolicy::Timer {
+                heartbeat_us: 1_000,
+            },
+        },
+        play_type: replay::PlayType::Full,
+        speed: Speed::NORMAL,
+        start: eval::InputStart {
+            opened_at,
+            held: Vec::new(),
+        },
+        events: Vec::new(),
+        arrivals: Vec::new(),
+        status: replay::Status {
+            end: replay::EndStatus::PlayedToEnd,
+            finalized: TimeUs(60_000 * MS),
+            incomplete: replay::Incomplete::default(),
+        },
+    }
+}
+
+#[test]
+fn a_replay_slot_of_another_lead_in_is_refused_on_the_select_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let events = Events::default();
+    let mut app = app(dir.path(), Refusal::Missing, &events);
+    let acts = vec![(0, Act::Replay(0)), (500, Act::Close)];
+    let mut rig = Headless::new(dir.path(), Refusal::Missing, acts);
+    let root = DataRoot::new(dir.path().to_owned());
+    let record = slot_record(&root, &rig.paths[0], TimeUs(-2_000 * MS));
+    let chart = record.chart.identity.sha256;
+    let slot = game::ReplaySlot::ALL[0];
+    rig.playback = Some(Arc::new(game::playback(slot, record, &chart).unwrap()));
+    app.run(&mut rig).unwrap();
+    assert_eq!(rig.refusals, ["replay lead-in"]);
+    assert_eq!(rig.seen, [Seen::Select, Seen::Select, Seen::Refused(0)]);
 }
 
 /// Choose A, play it to the result, retry it, go back, choose B and play

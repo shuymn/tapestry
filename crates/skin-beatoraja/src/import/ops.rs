@@ -328,8 +328,9 @@ const LOADED: i32 = 81;
 /// difficulty tables and outside one the source's table name is empty
 /// (`PlayerResource.java:128-129`).
 pub(crate) const TABLE_SONG: i32 = 1_008;
-/// `replay_playing` (`BooleanPropertyFactory.java:422-423`): a replay is
-/// playing, false, as a play never replays a record.
+/// `replay_off` and `replay_playing` (`BooleanPropertyFactory.java:
+/// 422-423`): whether the attempt plays a replay slot back.
+const REPLAY_OFF: i32 = 82;
 const REPLAY_PLAYING: i32 = 84;
 /// `course_stage1` to `course_stage4` and `course_stage_final`
 /// (`BooleanPropertyFactory.java:521-525`): the course's stage, false, as
@@ -360,8 +361,7 @@ pub(crate) const fn bga_setting(id: i32, bga: Bga) -> Option<bool> {
 /// Whether play's built-in `id` (positive) is a constant false: a feature
 /// tapestry does not have, shown in its empty state (stage3.md §1).
 pub(crate) fn play_constant_false(id: i32) -> bool {
-    matches!(id, TABLE_SONG | COURSE_MODE | REPLAY_PLAYING | CONSTANT)
-        || COURSE_STAGES.contains(&id)
+    matches!(id, TABLE_SONG | COURSE_MODE | CONSTANT) || COURSE_STAGES.contains(&id)
 }
 
 /// A condition as the importer reads it.
@@ -475,6 +475,8 @@ fn builtin(id: i32) -> Option<(Body, bool)> {
         POOR_EXIST => (Body::Text("count.early.poor + count.late.poor > 0"), false),
         AUTOPLAY_OFF => (Body::Text("!autoplay"), false),
         AUTOPLAY_ON => (Body::Text("autoplay"), false),
+        REPLAY_OFF => (Body::Text("!replay"), false),
+        REPLAY_PLAYING => (Body::Text("replay"), false),
         COVER_CHANGING => (Body::Text("cover.adjusting"), false),
         COVER_ON => (Body::Text("cover.enabled"), false),
         LIFT_ON => (Body::Text("lift.enabled"), false),
@@ -863,6 +865,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_replay_options_read_whether_a_slot_plays_back() {
+        let none = BTreeMap::new();
+        for (op, src) in [(84, "replay"), (82, "!replay"), (-84, "!(replay)")] {
+            assert_eq!(numeric(op, &none), expr(src, false), "{op}");
+            let scope = skin_model::Scope::new(&skin_model::PLAY);
+            assert!(skin_model::compile(src, &scope, skin_model::Ty::Bool).is_ok());
+        }
+    }
+
     /// Every supported condition, each sign, joined as one destination's
     /// visibility: past the compiler's source limit.
     #[test]
@@ -875,7 +887,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(exprs.len(), 128);
+        assert_eq!(exprs.len(), 132);
         let joined: usize =
             exprs.iter().map(|e| e.len() + 2).sum::<usize>() + 4 * (exprs.len() - 1);
         assert!(joined > skin_model::MAX_SOURCE_BYTES, "{joined}");

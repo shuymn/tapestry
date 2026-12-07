@@ -849,7 +849,7 @@ pub fn text_screen(lines: &[&str], out: &mut SpriteBatch) {
 
 /// Left edge and top of the result screen's first line, the scale of its
 /// glyphs and the distance between its lines: the measurement overlay's
-/// size, so 27 lines end above the graphs.
+/// size, so 28 lines end above the graphs.
 const RESULT_SCALE: f32 = 3.0;
 const RESULT_LINE: f32 = 28.0;
 
@@ -3137,7 +3137,7 @@ mod tests {
     }
 
     /// The worst page: six gauges, each failed, an input end, every bin
-    /// pressed, and 27 lines of 76 glyphs, the text stopping above the
+    /// pressed, and 28 lines of 76 glyphs, the text stopping above the
     /// graphs; it fits the renderer's batch with room left.
     #[test]
     fn a_full_result_page_drops_no_sprite() {
@@ -3149,7 +3149,7 @@ mod tests {
         g.timing.bins = [1; game::TIMING_BINS];
         g.timing.earlier = 1;
         g.timing.later = 1;
-        let lines = vec!["W".repeat(76); 27];
+        let lines = vec!["W".repeat(76); 28];
         let mut batch = SpriteBatch::with_capacity(crate::MAX_SPRITES);
         result_screen(&lines, Some(&g), &mut batch);
         assert_eq!(batch.dropped(), 0);
@@ -3157,7 +3157,7 @@ mod tests {
             .blended(Blend::Alpha)
             .filter(|s| s.uv == glyph_uv(b'W'))
             .collect::<Vec<_>>();
-        assert_eq!(glyphs.len(), 27 * 76);
+        assert_eq!(glyphs.len(), 28 * 76);
         let lowest = glyphs
             .iter()
             .map(|s| s.rect[1] + s.rect[3])

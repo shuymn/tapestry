@@ -363,6 +363,16 @@ pub enum Pick {
     Play(PathBuf),
     /// Open its practice screen.
     Practice(PathBuf),
+    Replay(PathBuf, std::sync::Arc<crate::Playback>),
+}
+
+impl Pick {
+    #[must_use]
+    pub fn chart(&self) -> &Path {
+        match self {
+            Self::Play(chart) | Self::Practice(chart) | Self::Replay(chart, _) => chart,
+        }
+    }
 }
 
 /// How a chart's load ([`AppRig::load_chart`]) ended.
@@ -668,15 +678,16 @@ impl App {
                 ));
             };
             refusal = None;
-            let (chart, practice) = match &pick {
-                Pick::Play(chart) => (chart.clone(), false),
-                Pick::Practice(chart) => (chart.clone(), true),
+            let (chart, practice) = (pick.chart().to_owned(), matches!(pick, Pick::Practice(_)));
+            let playback = match &pick {
+                Pick::Replay(_, playback) => Some(std::sync::Arc::clone(playback)),
+                Pick::Play(_) | Pick::Practice(_) => None,
             };
             // What the chart loads with, and autoplay's P refused on the
             // select screen, before any decision screen (design.md "Play
             // Lifecycle", the decision screen).
             let mut decision = Decision::off();
-            let went = match self.session_for(practice, rig) {
+            let went = match self.session_for(practice, playback.as_deref(), rig) {
                 Err(reason) => Chosen::Refused(reason),
                 Ok(session) => {
                     // The lifetime first, so the presentation chosen for
@@ -692,7 +703,13 @@ impl App {
                     // A look inside the choice's own wait left the screen.
                     match decision.take_left() {
                         Some(left) => left_by(Ok(next_of(left)), rig)?,
-                        None => self.play_chart(&chart, practice, session, &mut decision, rig)?,
+                        None => self.play_chart(
+                            &chart,
+                            (practice, playback),
+                            session,
+                            &mut decision,
+                            rig,
+                        )?,
                     }
                 }
             };
@@ -737,7 +754,7 @@ impl App {
     fn play_chart<R: AppRig>(
         &mut self,
         chart: &Path,
-        practice: bool,
+        (practice, playback): (bool, Option<std::sync::Arc<crate::Playback>>),
         session: (SessionConfig, Parts),
         decision: &mut Decision,
         rig: &mut R,
@@ -750,7 +767,8 @@ impl App {
             }
         };
         // The one way back for the shelf, whatever the chart did.
-        let (shelf, chosen) = self.play_on(shelf, chart, practice, session, decision, rig);
+        let (shelf, chosen) =
+            self.play_on(shelf, chart, (practice, playback), session, decision, rig);
         self.shelf = Ok(shelf);
         chosen
     }
@@ -764,6 +782,7 @@ impl App {
     fn session_for<R: AppRig>(
         &mut self,
         practice: bool,
+        playback: Option<&crate::Playback>,
         rig: &mut R,
     ) -> Result<(SessionConfig, Parts), Refused<R::BankError>> {
         let mut config = self.config.clone();
@@ -783,6 +802,11 @@ impl App {
             // The screen's measures are the chart's 1× times.
             config.speed = Speed::NORMAL;
         }
+        if let Some(playback) = playback {
+            playback
+                .configure(&mut config, &mut parts)
+                .map_err(Refused::Chart)?;
+        }
         Ok((config, parts))
     }
 
@@ -792,7 +816,7 @@ impl App {
         &mut self,
         shelf: Shelf,
         chart: &Path,
-        practice: bool,
+        (practice, playback): (bool, Option<std::sync::Arc<crate::Playback>>),
         (config, parts): (SessionConfig, Parts),
         d: &mut Decision,
         rig: &mut R,
@@ -813,7 +837,7 @@ impl App {
             self.events.clone(),
             shelf,
         ) {
-            Ok(pending) => pending,
+            Ok(pending) => pending.with_playback(playback),
             Err(refused) => {
                 let (e, shelf) = *refused;
                 return (shelf, Ok(Chosen::Refused(Refused::Chart(e))));

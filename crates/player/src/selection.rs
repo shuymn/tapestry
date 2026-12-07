@@ -466,6 +466,7 @@ pub struct Selection {
     pub rest: CursorRest,
     /// The cursor's preview graphs, read from the library.
     pub graphs: crate::preview_graphs::GraphCache,
+    pub replays: crate::replay_cache::ReplayCache,
     /// The next entry's rows, prepared while a result shows.
     pub prefetch: EntryPrefetch,
     /// What the load's decodes report (tests).
@@ -807,6 +808,29 @@ impl Selection {
             Acted::Practice(path) => {
                 self.preset_refusal = false;
                 Some(Pick::Practice(path))
+            }
+            Acted::Replay { path, sha256, slot } => {
+                self.preset_refusal = false;
+                match self.replays.read(&sha256, slot) {
+                    Ok(playback) => Some(Pick::Replay(path, Arc::new(playback))),
+                    Err(e) => {
+                        let line = format!(
+                            "select: replay slot {} of {} refused: {}",
+                            slot.number(),
+                            path.display(),
+                            Chain(&e)
+                        );
+                        eprintln!("{line}");
+                        log::warn!("{line}");
+                        self.notice(format!(
+                            "REPLAY SLOT {} REFUSED: {}",
+                            slot.number(),
+                            crate::end_screen::slot_error_text(&e)
+                        ));
+                        self.dirty = true;
+                        None
+                    }
+                }
             }
             Acted::Preset(step) => {
                 self.preset_steps.push_back(step);
@@ -1293,7 +1317,7 @@ impl Selection {
         let Err(notice) = skin.ready() else {
             return Some(pick);
         };
-        let (Pick::Play(path) | Pick::Practice(path)) = &pick;
+        let path = pick.chart();
         println!("select: not admitted {}: {notice}", file_name(path));
         self.refused(path, notice, false);
         self.show(render, images, None, now);
@@ -1472,8 +1496,10 @@ impl Selection {
     ) -> crate::selection_skin::SelectionUpdate {
         let mut update = self.feed.update(&self.screen, page, now);
         let graphs = self.graphs.sync(self.screen.selected(), &self.shelf);
+        let replays = self.replays.sync(self.screen.selected().map(|e| &e.sha256));
         if let Some(selected) = update.view.selected.as_mut() {
             selected.graphs = graphs;
+            selected.replays = replays;
         }
         update
     }
@@ -3045,6 +3071,7 @@ impl PlayerRig<'_> {
         if let Some(sel) = &mut self.selection {
             sel.pointer.leave();
             sel.graphs.clear();
+            sel.replays.clear();
         }
         if let Some(sounds) = &mut self.system_sounds {
             sounds.stop(&mut self.audio.control, audio::SystemKind::Select);
@@ -3474,11 +3501,13 @@ impl PlayerRig<'_> {
         };
         let chosen = sel.admit(chosen, &mut self.skin, &self.render, images, now);
         if let Some(pick) = &chosen {
-            let (Pick::Play(path) | Pick::Practice(path)) = pick;
-            let what = if matches!(pick, Pick::Practice(_)) {
-                " to practice"
-            } else {
-                ""
+            let path = pick.chart();
+            let what = match pick {
+                Pick::Practice(_) => " to practice".to_owned(),
+                Pick::Replay(_, playback) => {
+                    format!(" to play replay slot {} back", playback.slot.number())
+                }
+                Pick::Play(_) => String::new(),
             };
             #[cfg(feature = "dev-tools")]
             if let Some(script) = &mut sel.script {
@@ -3492,7 +3521,7 @@ impl PlayerRig<'_> {
             // A choice to play claims the result skin's preload before
             // its pause (design.md "State Model", the decision screen).
             self.preload_claim = match pick {
-                Pick::Play(_) => sel.shelf.claim_preload(),
+                Pick::Play(_) | Pick::Replay(..) => sel.shelf.claim_preload(),
                 Pick::Practice(_) => None,
             };
             sel.shelf.choose(path);
@@ -4719,6 +4748,12 @@ impl PlayerRig<'_> {
             self.input.feed(input, capacity);
             self.recorded.keyboard = recorded;
         }
+        self.playing_back = loaded.playback().is_some();
+        self.input.replay(
+            loaded
+                .playback()
+                .map(|p| crate::input_side::ReplayFeed::of(&p.record)),
+        );
         // This chart's load times run from its choice.
         self.times = LoadTimes::default();
         self.load_start = chosen_at;
@@ -4851,7 +4886,7 @@ impl AppRig for PlayerRig<'_> {
         pick: &Pick,
         lifetime: game::DecisionLifetime,
     ) -> Option<game::DecisionShown> {
-        let (Pick::Play(chart) | Pick::Practice(chart)) = pick;
+        let chart = pick.chart();
         // The chart's labels as the cursor's preparation asked for them:
         // their revision, and their strings, which the slot pinned must
         // have been prepared from.
@@ -4961,7 +4996,7 @@ impl AppRig for PlayerRig<'_> {
         if let Some(ime) = self.selection.as_ref().and_then(|s| s.ime.as_ref()) {
             ime.set(false);
         }
-        let (Pick::Play(chart) | Pick::Practice(chart)) = pick;
+        let chart = pick.chart();
         let Some(sel) = &mut self.selection else {
             return d;
         };
@@ -6203,7 +6238,7 @@ pub(crate) mod tests {
     fn played(pick: game::Pick) -> std::path::PathBuf {
         match pick {
             game::Pick::Play(path) => path,
-            other @ game::Pick::Practice(_) => panic!("{other:?}"),
+            other @ (game::Pick::Practice(_) | game::Pick::Replay(..)) => panic!("{other:?}"),
         }
     }
 
@@ -6287,6 +6322,7 @@ pub(crate) mod tests {
             page: crate::page_jobs::PageJobs::new(Arc::new(crate::priority::Unchanged)),
             rest: crate::selection::CursorRest::default(),
             graphs: crate::preview_graphs::GraphCache::default(),
+            replays: crate::replay_cache::ReplayCache::default(),
             prefetch: crate::selection::EntryPrefetch::default(),
             decodes: None,
             after_bank: None,
@@ -9969,6 +10005,7 @@ pub(crate) mod tests {
             page: crate::page_jobs::PageJobs::new(Arc::new(crate::priority::Unchanged)),
             rest: crate::selection::CursorRest::default(),
             graphs: crate::preview_graphs::GraphCache::default(),
+            replays: crate::replay_cache::ReplayCache::default(),
             prefetch: crate::selection::EntryPrefetch::default(),
             decodes: None,
             after_bank: None,
@@ -10893,6 +10930,104 @@ pub(crate) mod tests {
         assert_eq!(sel.screen.listed(), 2);
         keys(&mut sel, &[MenuKey::Backspace]);
         assert_eq!(cursor(&sel), (all_row(2), 0));
+    }
+
+    fn slot_record(chart: [u8; 32]) -> replay::PlayRecord {
+        let preset = rules::tapestry();
+        let profile = game::DeviceSettings::default().profile(&[input::DeviceKind::Keyboard], &[]);
+        let mut chart_record = replay::ChartRecord::default();
+        chart_record.identity.sha256 = chart;
+        chart_record.identity.loader_version = bms_parser::LOADER_VERSION;
+        chart_record.transform = replay::TransformRecord {
+            id: "passthrough".to_owned(),
+            version: 1,
+        };
+        replay::PlayRecord {
+            start_tuning: Some(replay::StartTuning::default()),
+            versions: replay::Versions {
+                evaluator: rules::Implementation::STANDARD_VERSION,
+                app: "0.0.0-test".to_owned(),
+                provenance: replay::BuildProvenance::Development,
+            },
+            chart: chart_record,
+            preset: replay::PresetRecord::of(&preset),
+            session_policy: "default".to_owned(),
+            devices: replay::DeviceRecord {
+                sources: vec![replay::SourceRecord {
+                    kind: replay::DeviceKind::Keyboard,
+                    receive: replay::ReceiveMethod::RawInput,
+                    profile: profile.sources[0].clone(),
+                    axis_out_of_range: 0,
+                }],
+                audio_offset: TimeUs(0),
+                display_offset: TimeUs(0),
+                wake: replay::WakePolicy::Timer {
+                    heartbeat_us: 1_000,
+                },
+            },
+            play_type: replay::PlayType::Full,
+            speed: bms_model::Speed::NORMAL,
+            start: eval::InputStart {
+                opened_at: TimeUs(-1_000_000),
+                held: Vec::new(),
+            },
+            events: Vec::new(),
+            arrivals: Vec::new(),
+            status: replay::Status {
+                end: replay::EndStatus::PlayedToEnd,
+                finalized: TimeUs(1_000_000),
+                incomplete: replay::Incomplete::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn the_replay_keys_pick_a_checked_slot_or_refuse_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut sel, _) = tree(dir.path(), &[&["s/song/a.bms", "b.bms"]]);
+        let store = game::ReplaySlots::new(
+            dir.path().join("replays"),
+            crate::sound_sets_disk::link_count,
+        );
+        sel.replays = crate::replay_cache::ReplayCache::new(store.clone());
+        let [one, two, three, four] = game::ReplaySlot::ALL;
+        assert!(keys(&mut sel, &[MenuKey::Down, MenuKey::Replay(two)]).is_none());
+        let chart = keys(&mut sel, &[MenuKey::Down]).map_or_else(
+            || sel.screen.selected().unwrap().sha256,
+            |p| panic!("{p:?}"),
+        );
+        let record = slot_record(chart);
+        store.save(&chart, two, &replay::encode(&record)).unwrap();
+        store.save(&chart, three, b"TPRL not a record").unwrap();
+        store
+            .save(&chart, four, &replay::encode(&slot_record([0x11; 32])))
+            .unwrap();
+        assert_eq!(sel.replays.sync(Some(&chart)), [false, true, true, true]);
+
+        let picked = keys(&mut sel, &[MenuKey::Replay(two)]).expect("played back");
+        let game::Pick::Replay(path, playback) = picked else {
+            panic!("{picked:?}");
+        };
+        assert_eq!(path, sel.screen.selected().unwrap().path);
+        assert_eq!(playback.slot, two);
+        assert_eq!(playback.record, record);
+
+        for (slot, why) in [
+            (one, "THE SLOT IS EMPTY"),
+            (three, "THE RECORD CANNOT BE DECODED"),
+            (four, "THE RECORD IS ANOTHER CHART'S"),
+        ] {
+            assert!(keys(&mut sel, &[MenuKey::Replay(slot)]).is_none());
+            let page = sel.screen.page("");
+            let notice = format!("REPLAY SLOT {} REFUSED: {why}", slot.number());
+            assert!(
+                page.lines
+                    .iter()
+                    .any(|l| l.text.to_uppercase().ends_with(&notice)),
+                "{notice}: {:?}",
+                page.lines.iter().map(|l| &l.text).collect::<Vec<_>>()
+            );
+        }
     }
 
     /// P does nothing on a folder row or the "all charts" row, and picks a

@@ -69,9 +69,11 @@ mod refresh_rate;
 mod reimport;
 mod render_report;
 mod render_side;
+mod replay_cache;
 mod result_input;
 mod result_present;
 mod result_skin;
+mod result_slots;
 mod result_view;
 mod retire_worker;
 mod screens;
@@ -1079,6 +1081,9 @@ fn rig<'a>(
         gauge: settings.player.displayed_gauge,
         attempt_gauge: settings.player.displayed_gauge,
         autoplay,
+        replay_slots: game::ReplaySlots::new(root.replays(), sound_sets_disk::link_count),
+        slots: crate::result_slots::ResultSlots::default(),
+        playing_back: false,
         bga_session: bga_session(settings, autoplay),
         play_states: game::PlayStates::default(),
         input_offset_us: device.input_offset_us,
@@ -2434,6 +2439,7 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
         page: crate::page_jobs::PageJobs::new(Arc::new(crate::priority::Checked::SYSTEM)),
         rest: crate::selection::CursorRest::default(),
         graphs: crate::preview_graphs::GraphCache::default(),
+        replays: crate::replay_cache::ReplayCache::new(rig.replay_slots.clone()),
         prefetch: crate::selection::EntryPrefetch::default(),
         #[cfg(test)]
         decodes: None,

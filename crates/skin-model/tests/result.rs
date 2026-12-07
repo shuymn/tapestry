@@ -105,6 +105,7 @@ fn result_entry_points_refuse_other_kinds() {
         layout: &fx.layout,
         timers: fx.timers,
         app: fx.app,
+        replay_slots: [0; 4],
     };
     assert_eq!(
         play.build_result(&mut inert, &frame, &fx.uvs, &mut fx.batch),
@@ -131,6 +132,7 @@ fn result_entry_points_refuse_other_kinds() {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     };
     assert!(matches!(
         fx.skin.prepare(&chart, &ctx),
@@ -858,7 +860,13 @@ fn a_prepared_result_frame_is_built_without_its_timers_filled_again() {
     fx.view(&ready(1, BestView::Unavailable, 1));
     let prepare = |fx: &mut RFx, ms: i64| {
         fx.skin
-            .prepare_result_frame(&mut fx.res, TimeUs(ms * 1_000), &fx.timers, &fx.app)
+            .prepare_result_frame(
+                &mut fx.res,
+                TimeUs(ms * 1_000),
+                &fx.timers,
+                &fx.app,
+                &[0; 4],
+            )
             .unwrap();
     };
     prepare(&mut fx, 16);
@@ -875,7 +883,7 @@ fn a_prepared_result_frame_is_built_without_its_timers_filled_again() {
     let sel =
         selection_support::load(Vec::new(), WidgetDefs::default(), Default::default()).unwrap();
     assert_eq!(
-        sel.prepare_result_frame(&mut fx.res, TimeUs(0), &fx.timers, &fx.app),
+        sel.prepare_result_frame(&mut fx.res, TimeUs(0), &fx.timers, &fx.app, &[0; 4]),
         Err(BuildError::Kind)
     );
 }
@@ -985,7 +993,7 @@ fn an_invalid_readout_refuses_the_result_frame() {
     };
     assert_eq!(
         fx.skin
-            .prepare_result_frame(&mut fx.res, TimeUs(0), &fx.timers, &bad),
+            .prepare_result_frame(&mut fx.res, TimeUs(0), &fx.timers, &bad, &[0; 4]),
         Err(BuildError::InvalidReadouts)
     );
     fx.batch.clear();
@@ -995,6 +1003,7 @@ fn an_invalid_readout_refuses_the_result_frame() {
         layout: &fx.layout,
         timers: fx.timers,
         app: bad,
+        replay_slots: [0; 4],
     };
     assert_eq!(
         fx.skin

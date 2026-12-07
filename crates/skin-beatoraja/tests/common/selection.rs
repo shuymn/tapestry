@@ -393,6 +393,7 @@ pub fn view(
             best: None,
             info: None,
             graphs: None,
+            replays: [false; 4],
         });
     SelectionView {
         position: None,

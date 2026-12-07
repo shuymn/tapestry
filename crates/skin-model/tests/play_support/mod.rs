@@ -232,6 +232,7 @@ pub fn full(lead_in_ms: i64) -> PlayContext<'static> {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     }
 }
 

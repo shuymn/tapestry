@@ -317,6 +317,7 @@ fn frames(
                 fadeout: None,
             },
             app: skin_model::AppReadouts::LAUNCH,
+            replay_slots: [0; 4],
         };
         skin.build_result(&mut res, &frame, atlas.uvs(), &mut batch)
             .ok()?;

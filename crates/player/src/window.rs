@@ -604,6 +604,9 @@ impl ApplicationHandler<Ask> for App {
                     crate::dev::print_foreground(self.controls.now());
                 }
             }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.keys.shift = modifiers.state().shift_key();
+            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic,
@@ -1327,6 +1330,7 @@ struct Keys {
     /// The last key pressed for the menus and the scene epoch it was
     /// pressed in: only it repeats, while that epoch is current.
     menu_press: Option<(PhysicalKey, u64)>,
+    shift: bool,
 }
 
 impl Keys {
@@ -1340,6 +1344,7 @@ impl Keys {
             speed: game::SPEED_KEYS.map(window_key),
             pressed_in: [None; 6],
             menu_press: None,
+            shift: false,
         }
     }
 
@@ -1403,7 +1408,7 @@ fn keyboard(controls: &Controls, keys: &mut Keys, menu: Option<&MenuQueue>, e: K
     let Some(menu) = menu else {
         return;
     };
-    let key = menu_key(e.key, e.repeat).map(MenuInput::Key);
+    let key = menu_key(e.key, e.repeat, keys.shift).map(MenuInput::Key);
     // Printable text only: control characters come as keys.
     let text = e
         .text
@@ -1574,12 +1579,27 @@ impl ImeSession {
     }
 }
 
-/// The select screen's key for a key pressed in the window: navigation
-/// repeats while held, the others act on the first press only.
-fn menu_key(key: PhysicalKey, repeat: bool) -> Option<MenuKey> {
+/// The select screen's key for a key pressed in the window, with Shift held
+/// or not: navigation repeats while held, the others act on the first
+/// press only.
+fn menu_key(key: PhysicalKey, repeat: bool, shift: bool) -> Option<MenuKey> {
     let PhysicalKey::Code(code) = key else {
         return None;
     };
+    let digit = match code {
+        KeyCode::Digit1 => game::ReplaySlot::new(1),
+        KeyCode::Digit2 => game::ReplaySlot::new(2),
+        KeyCode::Digit3 => game::ReplaySlot::new(3),
+        KeyCode::Digit4 => game::ReplaySlot::new(4),
+        _ => None,
+    };
+    if let Some(slot) = digit {
+        return (!repeat).then_some(if shift {
+            MenuKey::Replay(slot)
+        } else {
+            MenuKey::Digit(slot)
+        });
+    }
     let (key, repeats) = match code {
         KeyCode::ArrowUp => (MenuKey::Up, true),
         KeyCode::ArrowDown => (MenuKey::Down, true),
@@ -1595,7 +1615,6 @@ fn menu_key(key: PhysicalKey, repeat: bool) -> Option<MenuKey> {
         KeyCode::Tab => (MenuKey::Tab, false),
         KeyCode::Escape => (MenuKey::Escape, false),
         KeyCode::KeyP => (MenuKey::Practice, false),
-        KeyCode::Digit2 => (MenuKey::Order, false),
         KeyCode::F11 => (MenuKey::PrevPreset, false),
         KeyCode::F12 => (MenuKey::NextPreset, false),
         _ => return None,
@@ -2511,29 +2530,55 @@ mod tests {
     fn p_is_the_practice_key_on_its_first_press() {
         use crate::select::MenuKey;
         let p = PhysicalKey::Code(KeyCode::KeyP);
-        assert_eq!(super::menu_key(p, false), Some(MenuKey::Practice));
-        assert_eq!(super::menu_key(p, true), None);
+        assert_eq!(super::menu_key(p, false, false), Some(MenuKey::Practice));
+        assert_eq!(super::menu_key(p, true, false), None);
     }
 
-    /// F11 and F12 step the play preset and the top-row `2` the order, on
-    /// their first press only; they are keys the game reserves, so no
-    /// binding takes them, and the numpad's `2` is another key.
+    /// F11 and F12 step the play preset and the top-row `1` to `4` are the
+    /// order key and the replay slots' keys, alone or with Shift, on their
+    /// first press only; they are keys the game reserves, so no binding
+    /// takes them, and the numpad's `2` is another key.
     #[test]
-    fn the_preset_and_order_keys_act_on_their_first_press() {
+    fn the_preset_order_and_slot_keys_act_on_their_first_press() {
         use crate::select::MenuKey;
         for (code, key, raw) in [
             (KeyCode::F11, MenuKey::PrevPreset, game::PREV_PRESET_KEY),
             (KeyCode::F12, MenuKey::NextPreset, game::NEXT_PRESET_KEY),
-            (KeyCode::Digit2, MenuKey::Order, game::ORDER_KEY),
         ] {
             let pressed = PhysicalKey::Code(code);
-            assert_eq!(super::menu_key(pressed, false), Some(key));
-            assert_eq!(super::menu_key(pressed, true), None);
+            assert_eq!(super::menu_key(pressed, false, false), Some(key));
+            assert_eq!(super::menu_key(pressed, true, false), None);
             assert_eq!(window_key(raw), pressed);
             assert!(game::reserved_key(raw).is_some());
         }
+        let digits = [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+        ];
+        for ((code, raw), slot) in digits
+            .into_iter()
+            .zip(game::SLOT_KEYS)
+            .zip(game::ReplaySlot::ALL)
+        {
+            let pressed = PhysicalKey::Code(code);
+            assert_eq!(
+                super::menu_key(pressed, false, false),
+                Some(MenuKey::Digit(slot))
+            );
+            assert_eq!(
+                super::menu_key(pressed, false, true),
+                Some(MenuKey::Replay(slot))
+            );
+            assert_eq!(super::menu_key(pressed, true, false), None);
+            assert_eq!(super::menu_key(pressed, true, true), None);
+            assert_eq!(window_key(raw), pressed);
+            assert!(game::reserved_key(raw).is_some());
+        }
+        assert_eq!(game::SLOT_KEYS[1], game::ORDER_KEY);
         assert_eq!(
-            super::menu_key(PhysicalKey::Code(KeyCode::Numpad2), false),
+            super::menu_key(PhysicalKey::Code(KeyCode::Numpad2), false, false),
             None
         );
     }
@@ -2544,9 +2589,12 @@ mod tests {
     fn a_held_backspace_is_its_own_key() {
         use crate::select::MenuKey;
         let backspace = PhysicalKey::Code(KeyCode::Backspace);
-        assert_eq!(super::menu_key(backspace, false), Some(MenuKey::Backspace));
         assert_eq!(
-            super::menu_key(backspace, true),
+            super::menu_key(backspace, false, false),
+            Some(MenuKey::Backspace)
+        );
+        assert_eq!(
+            super::menu_key(backspace, true, false),
             Some(MenuKey::BackspaceHeld)
         );
     }

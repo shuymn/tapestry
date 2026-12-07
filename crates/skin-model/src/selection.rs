@@ -437,6 +437,7 @@ pub struct SelectedChart {
     /// Whether that branch stops: a STOP of positive length stays in its
     /// play timeline; false without a summary.
     pub stop: bool,
+    pub replays: [bool; 4],
     /// Its judgment class from its library entry's rank, 0 the hardest to
     /// 4 the easiest; `None` without one, or for a rank in no class. A
     /// value above 4 is none.

@@ -163,10 +163,9 @@ fn widths(rects: &[[i32; 4]]) -> Vec<i32> {
     w
 }
 
-/// Options 84 (a replay playing), 280-283 and 289 (the course's stage)
-/// and 400 (constant mode), by id and by name.
-const CONSTANTS: [(i32, &str); 7] = [
-    (84, "replay_playing"),
+/// Options 280-283 and 289 (the course's stage) and 400 (constant mode),
+/// by id and by name.
+const CONSTANTS: [(i32, &str); 6] = [
     (280, "course_stage1"),
     (281, "course_stage2"),
     (282, "course_stage3"),
@@ -341,4 +340,20 @@ fn the_configured_pass_reads_the_constants_false() {
     let i = lua_import(&h);
     let mut p = Drawn::new(i.imported.skin, 10);
     assert_eq!(widths(&p.rects(1_000)), [10]);
+}
+
+#[test]
+fn the_replay_options_follow_a_playback() {
+    for (on, off) in [("84", "82"), (r#""replay_playing""#, r#""replay_off""#)] {
+        let l = drawn_under(&[(on.to_owned(), 10), (off.to_owned(), 11)]);
+        assert!(!dropped(&l), "{on}: {:?}", l.report().notes);
+        let mut d = l.drawn();
+        assert_eq!(widths(&d.rects(1_000)), [11], "{on}");
+        let ctx = skin_model::PlayContext {
+            replay: true,
+            ..common::play::context()
+        };
+        d.play = d.skin.prepare(&common::play::chart(100), &ctx).unwrap();
+        assert_eq!(widths(&d.rects(1_000)), [10], "{on} in a playback");
+    }
 }

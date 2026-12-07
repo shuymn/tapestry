@@ -212,8 +212,8 @@ pub use pointer::{
 };
 pub use quad::{Blend, ClipId, ClipRect, Filter, MovieSampling, Quad, QuadBatch, Run, RunKey};
 pub use result::schema::{
-    CLEAR_MAX, GRADE_MAX, HIDDEN, RESULT, VALUE_MAX as RESULT_VALUE_MAX, field as result_field,
-    timer as result_timer,
+    CLEAR_MAX, GRADE_MAX, HIDDEN, RESULT, SLOT_EMPTY, SLOT_HELD, SLOT_SAVED,
+    VALUE_MAX as RESULT_VALUE_MAX, field as result_field, timer as result_timer,
 };
 pub use result::view::{
     BestFigures, BestRate, BestView, DEVIATION_SLOTS, GRAPH_COLUMNS, GaugeColumn, GaugeHistory,

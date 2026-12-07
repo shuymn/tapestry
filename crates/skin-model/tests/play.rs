@@ -56,6 +56,7 @@ fn in_section(s: &Section) -> PlayContext<'_> {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     }
 }
 
@@ -651,6 +652,7 @@ fn targets_match_the_evaluators() {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     };
     let section_ctx = PlayContext {
         attempt: Attempt::Section(&edge),

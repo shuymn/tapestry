@@ -2004,3 +2004,40 @@ fn result_42_shows_the_play_s_lane_option() {
         }
     }
 }
+
+#[test]
+fn the_replay_slot_options_follow_each_slot() {
+    let ids = [
+        196, 197, 198, 1196, 1197, 1198, 1199, 1200, 1201, 1202, 1203, 1204,
+    ];
+    let y = |k: usize| 600.0 + 20.0 * k as f32;
+    let dsts: Vec<String> = ids
+        .iter()
+        .enumerate()
+        .map(|(k, id)| {
+            format!(
+                r#"{{"id": "dot", "op": [{id}], "dst": [{{"x": 0, "y": {}, "w": 8, "h": 8}}]}}"#,
+                y(k)
+            )
+        })
+        .collect();
+    let d = folder(&format!(
+        r#""value": [{}],
+           "destination": [{}, {}, {}]"#,
+        value("ex", r#""ref": 71"#),
+        dst("ex", ""),
+        dst("dot", r#""op": [90],"#),
+        dsts.join(", "),
+    ));
+    let i = import_result(d.path()).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut r = Res::new(i.skin);
+    r.view(&ready(1_000, true, best(ResultNumber::Shown(1))));
+    for slots in [[0, 1, 2, 0], [2, 2, 1, 1], [1, 0, 0, 2]] {
+        r.replay_slots = slots;
+        for k in 0..ids.len() {
+            let state = slots[k / 3];
+            let drawn = !r.at(1_000, top(y(k), 8.0)).is_empty();
+            assert_eq!(drawn, k % 3 == state as usize, "{slots:?} {}", ids[k]);
+        }
+    }
+}

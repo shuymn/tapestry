@@ -298,6 +298,7 @@ fn the_recent_timing_reaches_the_skin_through_logic_and_the_frame() {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        replay: false,
     };
     let mut r = Rig::new(&chart, &rule, &dev, &skin, &ctx);
     assert_eq!(

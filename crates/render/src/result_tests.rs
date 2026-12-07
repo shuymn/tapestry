@@ -351,6 +351,7 @@ fn at_zero(layout: &Layout) -> ResultFrame<'_> {
             fadeout: None,
         },
         app: skin_model::AppReadouts::LAUNCH,
+        replay_slots: [0; 4],
     }
 }
 

@@ -623,6 +623,7 @@ fn result_frames() {
                     fadeout: (k >= 30).then_some(TimeUs(30 * 16_667)),
                 },
                 app: skin_model::AppReadouts::LAUNCH,
+                replay_slots: [0; 4],
             };
             r.build_result(&mut res, &f, &strip).unwrap();
         }

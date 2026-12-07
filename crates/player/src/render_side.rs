@@ -2348,6 +2348,7 @@ impl std::fmt::Debug for GameWake {
 #[derive(Debug)]
 struct Shared {
     failed: AtomicBool,
+    replay_slots: AtomicU32,
     /// The report line of the first failure since [`failed`](Self::failed)
     /// was last cleared, for the startup's outcome to say why
     /// ([`RenderLink::failure`]): a fixed record, so a frame's failure
@@ -2820,6 +2821,7 @@ impl Shared {
     fn new() -> Self {
         Self {
             failed: AtomicBool::new(false),
+            replay_slots: AtomicU32::new(0),
             cause: Mutex::new(None),
             recovery: Mutex::new(Recovery::Idle),
             chart_generation: Arc::default(),
@@ -3153,6 +3155,19 @@ impl Shared {
             std::thread::sleep(Duration::from_millis(1));
         }
         waiting.store(false, Ordering::SeqCst);
+    }
+
+    fn replay_slots(&self) -> [i32; 4] {
+        self.replay_slots
+            .load(Ordering::Acquire)
+            .to_le_bytes()
+            .map(i32::from)
+    }
+
+    fn set_replay_slots(&self, slots: [i32; 4]) {
+        let bytes = slots.map(|s| u8::try_from(s).unwrap_or(0));
+        self.replay_slots
+            .store(u32::from_le_bytes(bytes), Ordering::Release);
     }
 
     fn result_slot(&self) -> std::sync::MutexGuard<'_, ResultSlot> {
@@ -4074,6 +4089,10 @@ impl RenderLink {
             until,
         });
         number
+    }
+
+    pub fn set_replay_slots(&self, slots: [i32; 4]) {
+        self.shared.set_replay_slots(slots);
     }
 
     /// The result's hold is released with no lifetime begun (the
@@ -11998,7 +12017,8 @@ impl Run {
                         .as_ref()
                         .is_some_and(|s| s.presented.is_some())
                         .then_some(entry);
-                    Self::result_visit(self.result.as_mut(), now, fadeout, &app);
+                    let replay_slots = self.shared.replay_slots();
+                    Self::result_visit(self.result.as_mut(), now, fadeout, (&app, &replay_slots));
                     // A test holds the frame here, its view committed and
                     // its barrier written, before it is built.
                     #[cfg(test)]
@@ -12019,7 +12039,7 @@ impl Run {
                         now,
                         fadeout,
                         self.result_hold.is_some(),
-                        &app,
+                        (&app, &replay_slots),
                     );
                     // A frame under the barrier refused (dev-tools: the
                     // fallback during an outro).
@@ -17949,7 +17969,7 @@ impl Run {
         side: Option<&mut ResultSide>,
         now: TimeUs,
         fadeout: Option<TimeUs>,
-        app: &skin_model::AppReadouts,
+        (app, replay_slots): (&skin_model::AppReadouts, &[i32; 4]),
     ) {
         let Some(side) = side else {
             return;
@@ -17971,7 +17991,7 @@ impl Run {
             state,
             now,
             &timers,
-            app,
+            (app, replay_slots),
         ) && side.stop.is_none()
         {
             side.stop = Some(stop);
@@ -17988,7 +18008,7 @@ impl Run {
         now: TimeUs,
         fadeout: Option<TimeUs>,
         held: bool,
-        app: &skin_model::AppReadouts,
+        (app, replay_slots): (&skin_model::AppReadouts, &[i32; 4]),
     ) -> ResultDrawn {
         let Some(side) = side else {
             return ResultDrawn::BuiltIn;
@@ -18018,6 +18038,7 @@ impl Run {
                     fadeout,
                 },
                 app: *app,
+                replay_slots: *replay_slots,
             };
             // The frame's preparation ends here (dev-tools: the S7-07d
             // gate's whole frames).
@@ -21609,6 +21630,22 @@ pub(crate) mod tests {
     /// staged, a shorter successor's and a placeholder frame's
     /// acknowledgements and a commit's declaration, lifetime after
     /// lifetime.
+    #[test]
+    fn the_result_s_replay_slots_reach_the_render_thread() {
+        let shared = super::Shared::new();
+        assert_eq!(shared.replay_slots(), [0; 4]);
+        let slots = [
+            skin_model::SLOT_SAVED,
+            skin_model::SLOT_EMPTY,
+            skin_model::SLOT_HELD,
+            skin_model::SLOT_SAVED,
+        ];
+        shared.set_replay_slots(slots);
+        assert_eq!(shared.replay_slots(), slots);
+        shared.set_replay_slots([-1, 300, 1, 0]);
+        assert_eq!(shared.replay_slots(), [0, 0, 1, 0]);
+    }
+
     #[cfg(feature = "dev-tools")]
     #[test]
     fn the_drawn_skin_s_declaration_alloc() {

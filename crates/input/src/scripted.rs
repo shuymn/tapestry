@@ -10,6 +10,8 @@ use crate::gate::{DeviceId, Packet};
 use crate::hid::AxisCap;
 use crate::sources::{DeviceKind, SourceSet};
 
+pub const REPLAY_DEVICES: u64 = u64::MAX - 0x100;
+
 /// Something that happens to the input side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -47,6 +49,7 @@ pub struct ScriptedInput {
     connect_lists: Vec<Option<Vec<ControlId>>>,
     /// The axes each `Connect` item declares, by item index.
     connect_axes: Vec<Vec<AxisCap>>,
+    fed: bool,
 }
 
 impl ScriptedInput {
@@ -62,7 +65,27 @@ impl ScriptedInput {
             next: 0,
             connect_lists,
             connect_axes,
+            fed: false,
         }
+    }
+
+    #[must_use]
+    pub const fn fed(mut self) -> Self {
+        self.fed = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn log_bytes(sources: usize, held: usize, events: usize) -> usize {
+        let items = sources.saturating_add(held).saturating_add(events);
+        let item = size_of::<ScriptItem>()
+            + size_of::<Option<Vec<ControlId>>>()
+            + size_of::<Vec<AxisCap>>();
+        let control = size_of::<ControlId>();
+        items
+            .saturating_mul(item)
+            .saturating_add(held.saturating_add(events).saturating_mul(3 * control))
+            .saturating_add(sources.saturating_mul(crate::hid::MAX_AXES * size_of::<AxisCap>()))
     }
 
     /// Declares `axes` for `device` each time the script connects it, as
@@ -116,14 +139,25 @@ impl ScriptedInput {
         events: &[PhysicalInputEvent],
         kinds: &[DeviceKind],
     ) -> Self {
-        let device = |s: SourceId| DeviceId(u64::from(s.0));
-        let first = TimeUs(i64::MIN);
+        Self::from_log_on(start, events, kinds, (0, TimeUs(i64::MIN), TimeUs(0)))
+    }
+
+    #[must_use]
+    pub fn from_log_on(
+        start: &InputStart,
+        events: &[PhysicalInputEvent],
+        kinds: &[DeviceKind],
+        (first_device, held_at, offset): (u64, TimeUs, TimeUs),
+    ) -> Self {
+        let id = |i: u64| DeviceId(first_device.wrapping_add(i));
+        let device = |s: SourceId| id(u64::from(s.0));
+        let first = held_at;
         let mut items: Vec<ScriptItem> = kinds
             .iter()
             .enumerate()
             .map(|(i, &kind)| ScriptItem {
                 at: first,
-                action: Action::Connect(DeviceId(i as u64), kind),
+                action: Action::Connect(id(i as u64), kind),
             })
             .collect();
         items.extend(start.held.iter().map(|&(s, control, value)| ScriptItem {
@@ -136,7 +170,7 @@ impl ScriptedInput {
             }),
         }));
         items.extend(events.iter().map(|ev| ScriptItem {
-            at: ev.received,
+            at: TimeUs(ev.received.0.saturating_add(offset.0)),
             action: match ev.kind {
                 InputKind::Control { control, value } => Action::Packet(Packet {
                     device: device(ev.source),
@@ -166,7 +200,7 @@ impl ScriptedInput {
         for (i, mut bucket) in buckets.into_iter().enumerate() {
             bucket.sort_unstable();
             bucket.dedup();
-            script = script.with_recorded(DeviceId(i as u64), bucket);
+            script = script.with_recorded(id(i as u64), bucket);
         }
         script
     }
@@ -175,6 +209,15 @@ impl ScriptedInput {
     #[must_use]
     pub fn next_at(&self) -> Option<TimeUs> {
         self.items.get(self.next).map(|i| i.at)
+    }
+
+    #[must_use]
+    pub fn next_after(&self, now: TimeUs) -> Option<TimeUs> {
+        self.items
+            .get(self.next..)?
+            .iter()
+            .map(|i| i.at)
+            .find(|&at| at > now)
     }
 
     /// Whether every item has been fed.
@@ -197,7 +240,11 @@ impl InputAdapter for ScriptedInput {
                 self.next += 1;
                 match item.action {
                     Action::Connect(device, kind) => {
-                        sources.connect(device, kind);
+                        if self.fed {
+                            sources.connect_fed(device, kind);
+                        } else {
+                            sources.connect(device, kind);
+                        }
                         if let Some(controls) = self.connect_lists[index].take() {
                             sources.set_recorded(device, controls);
                         }

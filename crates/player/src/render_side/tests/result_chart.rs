@@ -984,7 +984,7 @@ fn result_chart_frame_alloc() {
             now,
             fadeout,
             false,
-            &skin_model::AppReadouts::LAUNCH,
+            (&skin_model::AppReadouts::LAUNCH, &[0; 4]),
         );
         counts.push(crate::alloc_count::this_thread() - before);
         assert_eq!(drawn, ResultDrawn::Built);

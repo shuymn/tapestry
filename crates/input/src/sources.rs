@@ -89,6 +89,7 @@ struct Device {
     /// recording, else a device that would be one if recording opened now
     /// ([`SourceSet::set_adjustment`]).
     adjusts: bool,
+    fed: bool,
     /// A held control did not fit, so `held` may miss one. Kept until the
     /// device is removed; every play it takes part in is incomplete.
     state_lost: bool,
@@ -181,6 +182,7 @@ pub struct SourceSet {
     /// Held lists for devices still to connect, allocated up front so a
     /// device that arrives during play allocates nothing.
     spare_held: Vec<Vec<(ControlId, i32)>>,
+    fed_spare: Vec<Vec<(ControlId, i32)>>,
     /// Connected devices the state table had no room for.
     untracked: usize,
     /// Devices the adapter has no room to read, connected now; each is
@@ -211,6 +213,7 @@ pub struct SourceSet {
     presentation_offset: TimeUs,
     /// A wake due besides the tap's ([`set_wake_at`](Self::set_wake_at)).
     wake_at: Option<TimeUs>,
+    publish_limit: Option<TimeUs>,
 }
 
 /// The mode `device.toml` sets for a controller model's bound axes.
@@ -242,6 +245,7 @@ impl SourceSet {
             config,
             devices,
             spare_held,
+            fed_spare: Vec::new(),
             untracked: 0,
             unread,
             next_connection: 0,
@@ -255,6 +259,7 @@ impl SourceSet {
             focus: PresentationFocus::new(),
             presentation_offset: TimeUs(0),
             wake_at: None,
+            publish_limit: None,
         })
     }
 
@@ -264,6 +269,11 @@ impl SourceSet {
     /// recording's queues keep their size.
     pub const fn set_queue_capacity(&mut self, capacity: usize) {
         self.config.queue_capacity = capacity;
+    }
+
+    #[must_use]
+    pub const fn queue_capacity(&self) -> usize {
+        self.config.queue_capacity
     }
 
     /// Starts over with `config`, between plays: every device and its
@@ -341,7 +351,10 @@ impl SourceSet {
         let Some(rec) = &self.recording else {
             return;
         };
-        let up_to = TimeUs(rec.play_time(fresh).0.saturating_sub(1));
+        let fresh = self
+            .publish_limit
+            .map_or(rec.play_time(fresh), |l| rec.play_time(fresh).min(l));
+        let up_to = TimeUs(fresh.0.saturating_sub(1));
         for p in rec.participants.iter().filter(|p| !p.closed) {
             p.writer.publish(up_to);
         }
@@ -373,7 +386,7 @@ impl SourceSet {
             return admit;
         };
         let source = device.source;
-        let reaches = device.adjusts;
+        let reaches = device.adjusts && !device.fed;
         let tapped = self
             .adjust
             .as_ref()
@@ -597,6 +610,10 @@ impl SourceSet {
         menu.tick(TimeUs(now.0.saturating_sub(self.presentation_offset.0)));
     }
 
+    pub const fn set_publish_limit(&mut self, limit: Option<TimeUs>) {
+        self.publish_limit = limit;
+    }
+
     /// A wake the input thread is due at `at` on the presentation clock
     /// besides the tap's, such as a timed script's next item; `None` for
     /// none.
@@ -646,13 +663,40 @@ impl SourceSet {
     /// A device was found. While recording is open it does not take part;
     /// it goes to the arrivals list, which drops what exceeds its bound.
     pub fn connect(&mut self, device: DeviceId, kind: DeviceKind) {
+        self.connect_with(device, kind, false);
+    }
+
+    pub fn reserve_fed(&mut self, n: usize) {
+        let connected = self.devices.iter().filter(|d| d.fed).count();
+        let spare = n.saturating_sub(connected);
+        let max_held = self.config.max_held;
+        self.fed_spare.truncate(spare);
+        self.fed_spare
+            .reserve_exact(n.saturating_sub(self.fed_spare.len()));
+        self.fed_spare
+            .resize_with(spare, || Vec::with_capacity(max_held));
+        let devices = self.config.max_devices.saturating_add(n);
+        self.devices
+            .reserve(devices.saturating_sub(self.devices.len()));
+    }
+
+    pub fn connect_fed(&mut self, device: DeviceId, kind: DeviceKind) {
+        self.connect_with(device, kind, true);
+    }
+
+    fn connect_with(&mut self, device: DeviceId, kind: DeviceKind, fed: bool) {
         if self.devices.iter().any(|d| d.id == device) {
             return;
         }
         // An unread device is not connected: read now, it leaves the
         // exclusion table.
         self.forget_unread(device);
-        if let Some(held) = self.spare_held.pop() {
+        let spare = if fed {
+            &mut self.fed_spare
+        } else {
+            &mut self.spare_held
+        };
+        if let Some(held) = spare.pop() {
             self.devices.push(Device {
                 id: device,
                 kind,
@@ -674,6 +718,7 @@ impl SourceSet {
                 product: None,
                 takes_part: true,
                 adjusts: false,
+                fed,
                 state_lost: false,
                 connection: self.next_connection,
             });
@@ -925,6 +970,14 @@ impl SourceSet {
             .is_some_and(|d| d.product == Some(product))
     }
 
+    #[must_use]
+    pub fn takes_part(&self, device: DeviceId) -> Option<bool> {
+        self.devices
+            .iter()
+            .find(|d| d.id == device)
+            .map(|d| d.takes_part)
+    }
+
     /// Sets whether `device` is a source of the next opening. A device
     /// that takes no part is left out of the play as if it were not
     /// connected: nothing of it is recorded, it is not counted against
@@ -973,6 +1026,7 @@ impl SourceSet {
         let at = self.presentation_time(self.batch_at);
         if let Some(tap) = &mut self.adjust
             && removed.adjusts
+            && !removed.fed
         {
             // What it held is released; a hold to quit, or a START or
             // SELECT pressed alone, ends with nothing posted.
@@ -987,7 +1041,11 @@ impl SourceSet {
         // reaches the tap.
         self.recount_adjustment(removed.adjusts);
         removed.held.clear();
-        self.spare_held.push(removed.held);
+        if removed.fed {
+            self.fed_spare.push(removed.held);
+        } else {
+            self.spare_held.push(removed.held);
+        }
         let Some(source) = removed.source else {
             return;
         };
@@ -1419,7 +1477,7 @@ fn recount(
     let Some(tap) = tap else {
         return;
     };
-    let reaching = || devices.iter().filter(|d| d.adjusts);
+    let reaching = || devices.iter().filter(|d| d.adjusts && !d.fed);
     tap.recount(
         reaching().flat_map(|d| d.held.iter().map(|&(c, _)| (d.kind, d.product, c))),
         reaching().any(|d| d.state_lost),
