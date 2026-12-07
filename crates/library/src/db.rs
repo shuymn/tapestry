@@ -266,7 +266,8 @@ pub fn create(conn: &Connection) -> rusqlite::Result<()> {
              waits_for BLOB
          ) WITHOUT ROWID;
          CREATE TABLE loudness (
-             resolved_hash BLOB NOT NULL CHECK (length(resolved_hash) = 32),
+             chart_sha256 BLOB NOT NULL CHECK (length(chart_sha256) = 32),
+             loader_version INTEGER NOT NULL,
              sounds BLOB NOT NULL CHECK (length(sounds) = 32),
              mixer_version INTEGER NOT NULL,
              analysis_version INTEGER NOT NULL,
@@ -274,7 +275,8 @@ pub fn create(conn: &Connection) -> rusqlite::Result<()> {
              integrated REAL,
              true_peak REAL NOT NULL,
              over_range INTEGER NOT NULL,
-             PRIMARY KEY (resolved_hash, sounds, mixer_version, analysis_version, rate)
+             PRIMARY KEY (chart_sha256, loader_version, sounds, mixer_version,
+                          analysis_version, rate)
          ) WITHOUT ROWID;
          PRAGMA user_version = {SCHEMA_VERSION};
          COMMIT;"

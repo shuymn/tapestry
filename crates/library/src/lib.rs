@@ -86,8 +86,8 @@
 //!   ([`PlayId`]).
 //! - `refused(path, size, mtime_ns, reason, waits_for)`: records refused for
 //!   a terminal reason, or waiting for the chart of hash `waits_for`.
-//! - `loudness(resolved_hash, sounds, mixer_version, analysis_version, rate,
-//!   integrated, true_peak, over_range)`: one loudness measurement
+//! - `loudness(chart_sha256, loader_version, sounds, mixer_version,
+//!   analysis_version, rate, integrated, true_peak, over_range)`: one loudness measurement
 //!   ([`LoudnessRow`]) per [`LoudnessKey`], unlinked from `charts`.
 //!
 //! A change of [`Search`]'s normalization, or of how
@@ -171,7 +171,7 @@ pub use search::{FolderKey, FolderRow, Level, SEPARATOR, Search, Sort};
 pub use stored_profile::{MAX_PROFILE_BYTES, MAX_ROWS, StoredProfile};
 
 /// The schema version this build reads and writes.
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// Why the library database cannot be opened, read or scanned.
 #[derive(Debug, thiserror::Error)]

@@ -225,6 +225,7 @@ pub fn spawn_page_bank(
     (mode, sink, token): (Arc<JobMode>, PageSink, PageToken),
     #[cfg(test)] probe: Option<PageProbe>,
 ) -> Result<OwnedJob<PageBank>, LoadFailure> {
+    let file = path.clone();
     let key = JobKey {
         kind: JobKind::Bank,
         path,
@@ -268,6 +269,7 @@ pub fn spawn_page_bank(
                 (
                     &chart,
                     &audio::Reuse::fresh(rate, Speed::NORMAL, crate::selection::stamp_sound),
+                    Some(&file),
                 ),
                 &progress,
                 &cancel,

@@ -271,7 +271,7 @@ pub(crate) fn stamp_sound(file: &std::fs::File) -> Option<audio::FileStamp> {
 pub(crate) fn decode_on_permits(
     ctx: &game::coord::Ctx<'_>,
     coord: &game::coord::Coordinator,
-    (chart, reuse): (&bms_model::Chart, &audio::Reuse),
+    (chart, reuse, keyed): (&bms_model::Chart, &audio::Reuse, Option<&std::path::Path>),
     progress: &(dyn Fn(usize, usize) + Sync),
     cancel: &(dyn Fn() -> bool + Sync),
     #[cfg(test)] hooks: DecodeProbe<'_>,
@@ -299,7 +299,22 @@ pub(crate) fn decode_on_permits(
         at_file: hooks.at_file,
     };
     let limits = audio::BankLimits::default();
-    let bank = audio::load_bank_reusing(chart, &limits, reuse, progress, cancel, &width);
+    let bank = audio::load_bank_reusing(chart, &limits, reuse, progress, cancel, &width).and_then(
+        |bank| match keyed {
+            None => Ok(bank),
+            Some(path) => match crate::loudness::chart_sounds(
+                path,
+                chart,
+                &bank,
+                limits.max_file_bytes,
+                cancel,
+            ) {
+                Ok(Some(digest)) => Ok(bank.with_chart_sounds(digest)),
+                Ok(None) => Ok(bank),
+                Err(crate::loudness::Cancelled) => Err(audio::BankError::Cancelled),
+            },
+        },
+    );
     #[cfg(test)]
     if let Some((d, _)) = hooks.load {
         if let Ok(bank) = &bank {
@@ -4226,7 +4241,7 @@ impl PlayerRig<'_> {
         }
         let speed = loaded.config().speed;
         match self.decode_bank(
-            (loaded.path(), loaded.chart()),
+            (loaded.path(), loaded.chart(), false),
             speed,
             Some(reuse),
             &progress,
@@ -4566,14 +4581,16 @@ impl PlayerRig<'_> {
             }
             let bank = match reused {
                 Some(bank) => bank,
-                None => match self.decode_bank((loaded.path(), chart), speed, None, &progress)? {
-                    Got::Ready(bank) => bank,
-                    Got::Cancelled => {
-                        println!("load: cancelled");
-                        return Ok(Loading::Cancelled);
+                None => {
+                    match self.decode_bank((loaded.path(), chart, true), speed, None, &progress)? {
+                        Got::Ready(bank) => bank,
+                        Got::Cancelled => {
+                            println!("load: cancelled");
+                            return Ok(Loading::Cancelled);
+                        }
+                        Got::Failed(failure) => return Ok(Loading::Failed(failure)),
                     }
-                    Got::Failed(failure) => return Ok(Loading::Failed(failure)),
-                },
+                }
             };
             if practised.is_some()
                 && speed != bms_model::Speed::NORMAL
