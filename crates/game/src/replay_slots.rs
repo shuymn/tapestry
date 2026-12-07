@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use bms_model::Speed;
 use chart_transform::LaneOption;
 use replay::verify::VerifyError;
-use replay::{DecodeError, DecodeLimits, PlayRecord, PlayType};
+use replay::{DecodeError, DecodeLimits, EndStatus, PlayRecord, PlayType};
 use rules::RulePreset;
 
 use crate::error::IoFailure;
@@ -73,6 +73,10 @@ pub enum SlotError {
     OtherChart,
     #[error("the record is not a full play at 1x")]
     NotFullPlay,
+    #[error("the record did not play to the end")]
+    NotPlayedToEnd,
+    #[error("the record's input is incomplete")]
+    Incomplete,
 }
 
 impl From<io::Error> for SlotError {
@@ -112,12 +116,46 @@ impl Playback {
     }
 
     #[must_use]
+    pub fn feed_bytes(&self) -> usize {
+        let record = &self.record;
+        let sources = record.devices.sources.len();
+        let (held, events) = (record.start.held.len(), record.events.len());
+        let copy = events
+            .saturating_mul(size_of::<eval::PhysicalInputEvent>())
+            .saturating_add(
+                held.saturating_mul(size_of::<(eval::SourceId, eval::ControlId, i32)>()),
+            );
+        let queues = sources
+            .saturating_mul(queue_capacity(record))
+            .saturating_mul(size_of::<eval::PhysicalInputEvent>());
+        copy.saturating_add(queues)
+            .saturating_add(input::ScriptedInput::log_bytes(sources, held, events))
+    }
+
+    #[must_use]
     pub fn inputs(&self) -> usize {
         self.record
             .events
             .len()
             .saturating_add(self.record.start.held.len())
     }
+}
+
+#[must_use]
+pub fn queue_capacity(record: &PlayRecord) -> usize {
+    let mut counts = vec![0_usize; record.devices.sources.len()];
+    let sources = record
+        .start
+        .held
+        .iter()
+        .map(|h| h.0)
+        .chain(record.events.iter().map(|e| e.source));
+    for source in sources {
+        if let Some(n) = counts.get_mut(source.index()) {
+            *n += 1;
+        }
+    }
+    counts.into_iter().max().unwrap_or(0)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -231,6 +269,12 @@ pub fn playback(
     }
     if record.play_type != PlayType::Full || record.speed != Speed::NORMAL {
         return Err(SlotError::NotFullPlay);
+    }
+    if record.status.end != EndStatus::PlayedToEnd {
+        return Err(SlotError::NotPlayedToEnd);
+    }
+    if record.status.incomplete.any() {
+        return Err(SlotError::Incomplete);
     }
     let recorded = &record.chart.transform;
     let Some(transform) = LaneOption::of(&recorded.id, recorded.version) else {

@@ -89,6 +89,7 @@ struct Device {
     /// recording, else a device that would be one if recording opened now
     /// ([`SourceSet::set_adjustment`]).
     adjusts: bool,
+    fed: bool,
     /// A held control did not fit, so `held` may miss one. Kept until the
     /// device is removed; every play it takes part in is incomplete.
     state_lost: bool,
@@ -181,6 +182,7 @@ pub struct SourceSet {
     /// Held lists for devices still to connect, allocated up front so a
     /// device that arrives during play allocates nothing.
     spare_held: Vec<Vec<(ControlId, i32)>>,
+    fed_spare: Vec<Vec<(ControlId, i32)>>,
     /// Connected devices the state table had no room for.
     untracked: usize,
     /// Devices the adapter has no room to read, connected now; each is
@@ -243,6 +245,7 @@ impl SourceSet {
             config,
             devices,
             spare_held,
+            fed_spare: Vec::new(),
             untracked: 0,
             unread,
             next_connection: 0,
@@ -383,7 +386,7 @@ impl SourceSet {
             return admit;
         };
         let source = device.source;
-        let reaches = device.adjusts;
+        let reaches = device.adjusts && !device.fed;
         let tapped = self
             .adjust
             .as_ref()
@@ -660,13 +663,40 @@ impl SourceSet {
     /// A device was found. While recording is open it does not take part;
     /// it goes to the arrivals list, which drops what exceeds its bound.
     pub fn connect(&mut self, device: DeviceId, kind: DeviceKind) {
+        self.connect_with(device, kind, false);
+    }
+
+    pub fn reserve_fed(&mut self, n: usize) {
+        let connected = self.devices.iter().filter(|d| d.fed).count();
+        let spare = n.saturating_sub(connected);
+        let max_held = self.config.max_held;
+        self.fed_spare.truncate(spare);
+        self.fed_spare
+            .reserve_exact(n.saturating_sub(self.fed_spare.len()));
+        self.fed_spare
+            .resize_with(spare, || Vec::with_capacity(max_held));
+        let devices = self.config.max_devices.saturating_add(n);
+        self.devices
+            .reserve(devices.saturating_sub(self.devices.len()));
+    }
+
+    pub fn connect_fed(&mut self, device: DeviceId, kind: DeviceKind) {
+        self.connect_with(device, kind, true);
+    }
+
+    fn connect_with(&mut self, device: DeviceId, kind: DeviceKind, fed: bool) {
         if self.devices.iter().any(|d| d.id == device) {
             return;
         }
         // An unread device is not connected: read now, it leaves the
         // exclusion table.
         self.forget_unread(device);
-        if let Some(held) = self.spare_held.pop() {
+        let spare = if fed {
+            &mut self.fed_spare
+        } else {
+            &mut self.spare_held
+        };
+        if let Some(held) = spare.pop() {
             self.devices.push(Device {
                 id: device,
                 kind,
@@ -688,6 +718,7 @@ impl SourceSet {
                 product: None,
                 takes_part: true,
                 adjusts: false,
+                fed,
                 state_lost: false,
                 connection: self.next_connection,
             });
@@ -995,6 +1026,7 @@ impl SourceSet {
         let at = self.presentation_time(self.batch_at);
         if let Some(tap) = &mut self.adjust
             && removed.adjusts
+            && !removed.fed
         {
             // What it held is released; a hold to quit, or a START or
             // SELECT pressed alone, ends with nothing posted.
@@ -1009,7 +1041,11 @@ impl SourceSet {
         // reaches the tap.
         self.recount_adjustment(removed.adjusts);
         removed.held.clear();
-        self.spare_held.push(removed.held);
+        if removed.fed {
+            self.fed_spare.push(removed.held);
+        } else {
+            self.spare_held.push(removed.held);
+        }
         let Some(source) = removed.source else {
             return;
         };
@@ -1441,7 +1477,7 @@ fn recount(
     let Some(tap) = tap else {
         return;
     };
-    let reaching = || devices.iter().filter(|d| d.adjusts);
+    let reaching = || devices.iter().filter(|d| d.adjusts && !d.fed);
     tap.recount(
         reaching().flat_map(|d| d.held.iter().map(|&(c, _)| (d.kind, d.product, c))),
         reaching().any(|d| d.state_lost),

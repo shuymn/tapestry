@@ -49,6 +49,7 @@ pub struct ScriptedInput {
     connect_lists: Vec<Option<Vec<ControlId>>>,
     /// The axes each `Connect` item declares, by item index.
     connect_axes: Vec<Vec<AxisCap>>,
+    fed: bool,
 }
 
 impl ScriptedInput {
@@ -64,7 +65,27 @@ impl ScriptedInput {
             next: 0,
             connect_lists,
             connect_axes,
+            fed: false,
         }
+    }
+
+    #[must_use]
+    pub const fn fed(mut self) -> Self {
+        self.fed = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn log_bytes(sources: usize, held: usize, events: usize) -> usize {
+        let items = sources.saturating_add(held).saturating_add(events);
+        let item = size_of::<ScriptItem>()
+            + size_of::<Option<Vec<ControlId>>>()
+            + size_of::<Vec<AxisCap>>();
+        let control = size_of::<ControlId>();
+        items
+            .saturating_mul(item)
+            .saturating_add(held.saturating_add(events).saturating_mul(3 * control))
+            .saturating_add(sources.saturating_mul(crate::hid::MAX_AXES * size_of::<AxisCap>()))
     }
 
     /// Declares `axes` for `device` each time the script connects it, as
@@ -219,7 +240,11 @@ impl InputAdapter for ScriptedInput {
                 self.next += 1;
                 match item.action {
                     Action::Connect(device, kind) => {
-                        sources.connect(device, kind);
+                        if self.fed {
+                            sources.connect_fed(device, kind);
+                        } else {
+                            sources.connect(device, kind);
+                        }
                         if let Some(controls) = self.connect_lists[index].take() {
                             sources.set_recorded(device, controls);
                         }

@@ -200,6 +200,8 @@ pub fn slot_error_text(e: &game::SlotError) -> &'static str {
         game::SlotError::Verify(_) => "the record cannot be played back",
         game::SlotError::OtherChart => "the record is another chart's",
         game::SlotError::NotFullPlay => "the record is not a full play at 1x",
+        game::SlotError::NotPlayedToEnd => "the record did not play to the end",
+        game::SlotError::Incomplete => "the record's input is incomplete",
     }
 }
 

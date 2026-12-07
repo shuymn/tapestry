@@ -260,6 +260,40 @@ pub enum SessionError {
     ReplayChart,
     #[error("an autoplay session plays no replay")]
     ReplayInAutoplay,
+    #[error("the record's lead-in is not this player's")]
+    ReplayLeadIn,
+    #[error("the record's evaluation stops before the chart's end")]
+    ReplayUnfinished,
+    #[error("the record cannot be played back")]
+    ReplayPlan(#[source] LogicError),
+}
+
+fn playback_admits(
+    chart: &Chart,
+    playback: &crate::Playback,
+    effects: usize,
+) -> Result<TimeUs, LogicError> {
+    let device = playback.record.devices.profile();
+    let inputs = playback.inputs();
+    let probe = Evaluator::new(
+        chart,
+        &playback.preset,
+        &device,
+        &InputStart::default(),
+        None,
+        0,
+    )
+    .map_err(LogicError::Eval)?;
+    let r = Reservation::from_probe(&probe, chart, &device, effects)
+        .with_playback(playback.feed_bytes());
+    if !r.fits(inputs) {
+        return Err(LogicError::RecordingTooLarge {
+            needed: inputs,
+            allowed: r.capacity(),
+            section: false,
+        });
+    }
+    Ok(probe.final_deadline())
 }
 
 /// A full play's finish anchor on `chart` and its finish point, for an
@@ -728,7 +762,12 @@ impl PendingLoad {
         } = self;
         let read = read.and_then(|r| match &playback {
             Some(p) if !p.plays(&r.record.identity) => Err(SessionError::ReplayChart),
-            _ => Ok(r),
+            Some(p) => match playback_admits(&r.chart, p, config.effects) {
+                Err(e) => Err(SessionError::ReplayPlan(e)),
+                Ok(end) if p.record.status.finalized < end => Err(SessionError::ReplayUnfinished),
+                Ok(_) => Ok(r),
+            },
+            None => Ok(r),
         });
         match read {
             Ok(ReadChart {
@@ -951,6 +990,9 @@ impl Loaded {
     ) -> Result<Self, SessionError> {
         if config.autoplay.is_some() {
             return Err(SessionError::ReplayInAutoplay);
+        }
+        if playback.record.start.opened_at != TimeUs(-config.lead_in.0) {
+            return Err(SessionError::ReplayLeadIn);
         }
         playback.configure(&mut config, &mut parts);
         Self::load_with(root, settings, chart_path, (config, parts), Some(playback))
@@ -1888,7 +1930,7 @@ impl Loaded {
             return self.autoplay_plan(kinds, axes);
         }
         if let Some(playback) = &self.playback {
-            return self.playback_plan(playback);
+            return self.playback_plan(playback, kinds);
         }
         let device = self.settings.device.profile(kinds, axes);
         // Per source: its recorded lane buttons and keys, and its recorded
@@ -1958,31 +2000,30 @@ impl Loaded {
         })
     }
 
-    fn playback_plan(&self, playback: &crate::Playback) -> Result<PlayPlan, LogicError> {
-        let device = playback.record.devices.profile();
-        let inputs = playback.inputs();
-        let probe = Evaluator::new(
-            &self.chart,
-            &self.preset,
-            &device,
-            &InputStart::default(),
-            None,
-            0,
-        )
-        .map_err(LogicError::Eval)?;
-        let r = Reservation::from_probe(&probe, &self.chart, &device, self.config.effects);
-        if !r.fits(inputs) {
-            return Err(LogicError::RecordingTooLarge {
-                needed: inputs,
-                allowed: r.capacity(),
-                section: false,
+    fn playback_plan(
+        &self,
+        playback: &crate::Playback,
+        kinds: &[DeviceKind],
+    ) -> Result<PlayPlan, LogicError> {
+        let recorded = &playback.record.devices.sources;
+        let opened = recorded.len() == kinds.len()
+            && recorded.iter().zip(kinds).all(|(s, &k)| {
+                k == match s.kind {
+                    replay::DeviceKind::Keyboard => DeviceKind::Keyboard,
+                    replay::DeviceKind::Controller => DeviceKind::Controller,
+                }
+            });
+        if !opened {
+            return Err(LogicError::ReplaySources {
+                recorded: recorded.len(),
+                opened: kinds.len(),
             });
         }
-        let end = probe.final_deadline().max(TimeUs(0));
+        let end = playback_admits(&self.chart, playback, self.config.effects)?.max(TimeUs(0));
         Ok(PlayPlan {
-            device,
+            device: playback.record.devices.profile(),
             logic: LogicConfig {
-                inputs,
+                inputs: playback.inputs(),
                 effects: self.config.effects,
             },
             window: TimeUs(end.0.saturating_sub(self.opens_at().0).max(0)),
@@ -2090,6 +2131,9 @@ impl Loaded {
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn closes_on(&self, gauges: &[GaugeState]) -> bool {
+        if self.playback.is_some() {
+            return false;
+        }
         let i = self.displayed.0;
         let failed = gauges
             .get(i)
@@ -3248,6 +3292,14 @@ impl Reservation {
             .saturating_add(schedule.saturating_mul(size_of::<ScheduledSound>()));
         Self {
             fixed: self.fixed.saturating_add(own),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn with_playback(self, feed: usize) -> Self {
+        Self {
+            fixed: self.fixed.saturating_add(feed),
             ..self
         }
     }

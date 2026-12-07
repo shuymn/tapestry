@@ -215,6 +215,19 @@ fn a_slot_that_cannot_be_played_back_is_refused() {
         SlotError::NotFullPlay
     );
 
+    let mut midway = record(CHART);
+    midway.status.end = EndStatus::EndedMidway;
+    assert_eq!(
+        game::playback(one, midway, &CHART).unwrap_err(),
+        SlotError::NotPlayedToEnd
+    );
+    let mut incomplete = record(CHART);
+    incomplete.status.incomplete.overflow = true;
+    assert_eq!(
+        game::playback(one, incomplete, &CHART).unwrap_err(),
+        SlotError::Incomplete
+    );
+
     let mut unknown = record(CHART);
     unknown.chart.transform.id = "sideways".to_owned();
     slots.save(&CHART, four, &replay::encode(&unknown)).unwrap();
@@ -235,6 +248,11 @@ const RANDOM: &str = "#PLAYER 1\n#TITLE random\n#BPM 120\n#WAV01 a.wav\n\
                       #00119:0000000000000100\n#00116:0100010000000000\n\
                       #RANDOM 2\n#IF 1\n#00211:0001000000000000\n#ENDIF\n\
                       #IF 2\n#00212:0000010000000000\n#ENDIF\n";
+
+const FAILING: &str = "#PLAYER 1\n#TITLE failing\n#BPM 120\n#WAV01 a.wav\n\
+                       #00111:0101010101010101\n#00112:0101010101010101\n\
+                       #00113:0101010101010101\n#00211:0101010101010101\n\
+                       #00311:0100000001000000\n#00312:0001000000010000\n";
 
 const PLAIN: &str = "#PLAYER 1\n#TITLE plain\n#BPM 120\n#WAV01 a.wav\n\
                      #00111:0100000000000000\n#00112:0001000000000000\n\
@@ -281,8 +299,17 @@ fn chart_file(root: &DataRoot, text: &str) -> PathBuf {
 }
 
 fn recorded_play(root: &DataRoot, path: &Path, option: LaneOptionSetting) -> Vec<u8> {
+    recorded_with(root, path, |s| s.player.lane_option = option, |_| true)
+}
+
+fn recorded_with(
+    root: &DataRoot,
+    path: &Path,
+    setup: impl Fn(&mut game::Settings),
+    keep: impl Fn(&eval::PhysicalInputEvent) -> bool,
+) -> Vec<u8> {
     let mut settings = common::tapestry_settings(root);
-    settings.player.lane_option = option;
+    setup(&mut settings);
     settings.device.input_offset_us = 4_000;
     let parts = Parts::standard(root, &settings.player);
     let loaded = Loaded::load(root.clone(), settings.clone(), path, config(7), parts).unwrap();
@@ -298,6 +325,7 @@ fn recorded_play(root: &DataRoot, path: &Path, option: LaneOptionSetting) -> Vec
         }
     }
     events.sort_by_key(|e| e.received);
+    events.retain(|e| keep(e));
     let audio = steady(&loaded);
     let mut session = loaded.start(audio, SourceSet::new(common::sources()).unwrap());
     let report = session
@@ -331,10 +359,24 @@ fn played_back(record: &PlayRecord) -> PlayScript {
 }
 
 fn assert_plays_as_verified(text: &str, option: LaneOptionSetting) {
+    plays_as_verified(
+        text,
+        |s| s.player.lane_option = option,
+        |_| true,
+        |s| s.player.lane_option = LaneOptionSetting::Mirror,
+    );
+}
+
+fn plays_as_verified(
+    text: &str,
+    record_setup: impl Fn(&mut game::Settings),
+    keep: impl Fn(&eval::PhysicalInputEvent) -> bool,
+    playback_setup: impl Fn(&mut game::Settings),
+) -> eval::Evaluation {
     let dir = tempfile::tempdir().unwrap();
     let root = DataRoot::new(dir.path().to_owned());
     let path = chart_file(&root, text);
-    let bytes = recorded_play(&root, &path, option);
+    let bytes = recorded_with(&root, &path, record_setup, keep);
     let original = replay::decode(&bytes, &replay::DecodeLimits::STANDARD).unwrap();
     let chart = original.chart.identity.sha256;
     let slots = ReplaySlots::new(root.replays(), one_name);
@@ -349,7 +391,7 @@ fn assert_plays_as_verified(text: &str, option: LaneOptionSetting) {
         .evaluation;
 
     let mut settings = common::tapestry_settings(&root);
-    settings.player.lane_option = LaneOptionSetting::Mirror;
+    playback_setup(&mut settings);
     settings.device.input_offset_us = -25_000;
     let parts = Parts::standard(&root, &settings.player);
     let loaded = Loaded::load_playback(
@@ -385,6 +427,7 @@ fn assert_plays_as_verified(text: &str, option: LaneOptionSetting) {
         1,
         "only the player's own play is saved: {saved:?}"
     );
+    verified
 }
 
 fn walk(dir: &Path) -> Vec<PathBuf> {
@@ -411,6 +454,122 @@ fn a_playback_of_a_random_chart_under_a_lane_option_equals_its_verification() {
 #[test]
 fn a_playback_of_a_plain_chart_equals_its_verification() {
     assert_plays_as_verified(PLAIN, LaneOptionSetting::Off);
+}
+
+#[test]
+fn a_playback_runs_to_the_end_its_record_played_to_whatever_on_failure_says_now() {
+    let verified = plays_as_verified(
+        FAILING,
+        |s| {
+            s.player.displayed_gauge = 1;
+            s.player.on_failure = game::FailureAction::PlayToEnd;
+        },
+        |e| e.received >= TimeUs(6_000 * MS),
+        |s| {
+            s.player.displayed_gauge = 1;
+            s.player.on_failure = game::FailureAction::Close;
+        },
+    );
+    let failed = verified.gauges[1].failed_at.unwrap();
+    assert!(failed < TimeUs(6_000 * MS), "it failed at {failed:?}");
+    assert!(verified.completed);
+    assert!(
+        verified.tally.ex_score > 0,
+        "the notes after the failure are judged"
+    );
+}
+
+fn playback_load(
+    root: &DataRoot,
+    path: &Path,
+    record: PlayRecord,
+    config: SessionConfig,
+) -> Result<Loaded, SessionError> {
+    let chart = record.chart.identity.sha256;
+    let playback = Arc::new(game::playback(ReplaySlot::ALL[0], record, &chart).unwrap());
+    let settings = common::tapestry_settings(root);
+    let parts = Parts::standard(root, &settings.player);
+    Loaded::load_playback(root.clone(), settings, path, (config, parts), playback)
+}
+
+#[test]
+fn a_record_playback_would_not_reproduce_is_refused_at_its_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = DataRoot::new(dir.path().to_owned());
+    let path = chart_file(&root, PLAIN);
+    let bytes = recorded_play(&root, &path, LaneOptionSetting::Off);
+    let record = replay::decode(&bytes, &replay::DecodeLimits::STANDARD).unwrap();
+    assert!(playback_load(&root, &path, record.clone(), config(1)).is_ok());
+
+    let mut lead_in = record.clone();
+    lead_in.start.opened_at = TimeUs(-2_000 * MS);
+    assert!(matches!(
+        playback_load(&root, &path, lead_in, config(1)),
+        Err(SessionError::ReplayLeadIn)
+    ));
+
+    let mut short = record.clone();
+    short.status.finalized = TimeUs(1_000 * MS);
+    assert!(matches!(
+        playback_load(&root, &path, short, config(1)),
+        Err(SessionError::ReplayUnfinished)
+    ));
+
+    let loaded = playback_load(&root, &path, record, config(1)).unwrap();
+    assert!(matches!(
+        loaded.plan(&[input::DeviceKind::Controller], &[Vec::new()]),
+        Err(game::LogicError::ReplaySources {
+            recorded: 1,
+            opened: 1
+        })
+    ));
+    assert!(matches!(
+        loaded.plan(&[], &[]),
+        Err(game::LogicError::ReplaySources {
+            recorded: 1,
+            opened: 0
+        })
+    ));
+    assert!(
+        loaded
+            .plan(&[input::DeviceKind::Keyboard], &[Vec::new()])
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_record_whose_feed_is_over_the_budget_is_refused_at_its_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = DataRoot::new(dir.path().to_owned());
+    let path = chart_file(&root, PLAIN);
+    let bytes = recorded_play(&root, &path, LaneOptionSetting::Off);
+    let mut record = replay::decode(&bytes, &replay::DecodeLimits::STANDARD).unwrap();
+    let preset = replay::verify::check_record(&record).unwrap();
+    let loaded = playback_load(&root, &path, record.clone(), config(1)).unwrap();
+    let profile = record.devices.profile();
+    let capacity = game::Reservation::of(loaded.chart(), &preset, &profile, config(1).effects)
+        .unwrap()
+        .capacity();
+    drop(loaded);
+    let last = record.events.last().unwrap().received;
+    let control = eval::ControlId(0x2c);
+    let extra = capacity - record.events.len();
+    record
+        .events
+        .extend((0..extra).map(|i| eval::PhysicalInputEvent {
+            received: TimeUs(last.0 + 1 + i as i64),
+            source: eval::SourceId(0),
+            kind: eval::InputKind::Control {
+                control,
+                value: i32::from(i % 2 == 0),
+            },
+        }));
+    assert!(matches!(
+        playback_load(&root, &path, record, config(1)),
+        Err(SessionError::ReplayPlan(
+            game::LogicError::RecordingTooLarge { .. }
+        ))
+    ));
 }
 
 #[test]

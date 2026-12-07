@@ -683,6 +683,7 @@ pub struct ReplayFeed {
     events: Vec<eval::PhysicalInputEvent>,
     kinds: Vec<DeviceKind>,
     axes: Vec<Vec<input::hid::AxisCap>>,
+    queue: usize,
 }
 
 impl ReplayFeed {
@@ -705,27 +706,12 @@ impl ReplayFeed {
                 .iter()
                 .map(|s| input::declared_axes(&s.profile))
                 .collect(),
+            queue: game::replay_queue_capacity(record),
         }
     }
 
     fn device(i: usize) -> DeviceId {
         DeviceId(input::REPLAY_DEVICES.wrapping_add(i as u64))
-    }
-
-    fn queue_capacity(&self) -> usize {
-        let mut counts = vec![0_usize; self.kinds.len()];
-        let sources = self
-            .start
-            .held
-            .iter()
-            .map(|h| h.0)
-            .chain(self.events.iter().map(|e| e.source));
-        for source in sources {
-            if let Some(n) = counts.get_mut(source.index()) {
-                *n += 1;
-            }
-        }
-        counts.into_iter().max().unwrap_or(0)
     }
 
     fn script(&self, held_at: TimeUs, origin: TimeUs) -> input::ScriptedInput {
@@ -734,7 +720,8 @@ impl ReplayFeed {
             &self.events,
             &self.kinds,
             (input::REPLAY_DEVICES, held_at, origin),
-        );
+        )
+        .fed();
         for (i, axes) in self.axes.iter().enumerate() {
             script = script.with_axes(Self::device(i), axes);
         }
@@ -1063,9 +1050,10 @@ impl Hook {
                     if let Some((_, capacity)) = self.replay.take() {
                         sources.set_queue_capacity(capacity);
                     }
+                    sources.reserve_fed(feed.as_ref().map_or(0, |f| f.kinds.len()));
                     if let Some(feed) = feed {
                         let capacity = sources.queue_capacity();
-                        sources.set_queue_capacity(capacity.max(feed.queue_capacity()));
+                        sources.set_queue_capacity(capacity.max(feed.queue));
                         self.replay = Some((feed, capacity));
                     }
                     continue;
@@ -4474,5 +4462,47 @@ mod replay_tests {
             "its own Z, still held"
         );
         assert_eq!(sources.queue_capacity(), queue);
+    }
+
+    #[test]
+    fn a_playback_opens_its_sources_with_the_device_table_full() {
+        let (mut sources, _controls, mut hook, link) = hooked();
+        sources.begin_batch(TimeUs(MS));
+        for d in 2..=4 {
+            sources.connect(DeviceId(d), DeviceKind::Keyboard);
+        }
+        sources.end_batch(TimeUs(MS));
+        sources.begin_batch(TimeUs(2 * MS));
+        sources.connect(DeviceId(5), DeviceKind::Keyboard);
+        sources.end_batch(TimeUs(2 * MS));
+        assert_eq!(sources.takes_part(DeviceId(5)), None, "the table is full");
+        link.replay(Some(ReplayFeed::of(&record())));
+        let opening = open(&mut hook, &link, &mut sources, 10_000 * MS);
+        assert_eq!(opening.kinds, [DeviceKind::Keyboard]);
+        let participants: Vec<_> = sources.participants().map(|(d, _)| d).collect();
+        assert_eq!(participants, [REPLAYED]);
+        assert_eq!(opening.start.held, [(SourceId(0), S, 1)]);
+    }
+
+    #[test]
+    fn a_played_back_key_bound_to_start_now_reaches_no_adjustment() {
+        let mut device = game::DeviceSettings::default();
+        device.keyboard.lanes.retain(|l| l.control != Z.0);
+        device.keyboard.start = Some(Z.0);
+        let keys = game::KeyConfigs::from(&device);
+        let plan = game::AdjustmentConfig::default()
+            .plan(&keys, None, None)
+            .unwrap();
+        let options =
+            game::PlayOptions::new(game::HiSpeedSettings::default(), game::Covers::default())
+                .unwrap();
+        let (_driver, tap, _reader) = game::AdjustDriver::new(&plan, options, 0).unwrap();
+        let (mut sources, _controls, mut hook, link) = hooked();
+        sources.set_adjustment(tap);
+        link.replay(Some(ReplayFeed::of(&record())));
+        let t = 10_000 * MS;
+        let _opening = open(&mut hook, &link, &mut sources, t);
+        hook.wake(&mut sources, TimeUs(t + LEAD_IN.0 + 520 * MS));
+        assert!(!sources.holding());
     }
 }

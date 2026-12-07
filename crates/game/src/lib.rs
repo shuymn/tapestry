@@ -143,6 +143,7 @@ pub use render::{
 };
 pub use replay_slots::{
     Playback, ReplaySlot, ReplaySlots, SlotError, SlotState, SlotStates, playback,
+    queue_capacity as replay_queue_capacity,
 };
 pub use restore::{Restore, RestoreError, RestoreRefusal, Restored, Restorer};
 pub use result_figures::{
