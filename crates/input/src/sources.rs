@@ -211,8 +211,6 @@ pub struct SourceSet {
     presentation_offset: TimeUs,
     /// A wake due besides the tap's ([`set_wake_at`](Self::set_wake_at)).
     wake_at: Option<TimeUs>,
-    /// The play time no publication reaches
-    /// ([`set_publish_limit`](Self::set_publish_limit)).
     publish_limit: Option<TimeUs>,
 }
 
@@ -270,7 +268,6 @@ impl SourceSet {
         self.config.queue_capacity = capacity;
     }
 
-    /// The events each source's queue holds from the next opening.
     #[must_use]
     pub const fn queue_capacity(&self) -> usize {
         self.config.queue_capacity
@@ -610,10 +607,6 @@ impl SourceSet {
         menu.tick(TimeUs(now.0.saturating_sub(self.presentation_offset.0)));
     }
 
-    /// Publications stay below `limit` on the play's timeline, whatever the
-    /// batch's clock: an input fed apart from the batches, such as a
-    /// replayed log, sets it to its next event's time until it has fed it.
-    /// `None` lifts it.
     pub const fn set_publish_limit(&mut self, limit: Option<TimeUs>) {
         self.publish_limit = limit;
     }
@@ -946,8 +939,6 @@ impl SourceSet {
             .is_some_and(|d| d.product == Some(product))
     }
 
-    /// Whether `device` takes part in the next opening; `None` when it is
-    /// not connected.
     #[must_use]
     pub fn takes_part(&self, device: DeviceId) -> Option<bool> {
         self.devices

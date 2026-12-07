@@ -228,8 +228,6 @@ fn a_slot_that_cannot_be_played_back_is_refused() {
 
 type Out = RecordingOutput<SimDevice>;
 
-/// One note on each key in measure 1, and a `#RANDOM` choosing key 1's
-/// second note or a note on key 2 in measure 2.
 const RANDOM: &str = "#PLAYER 1\n#TITLE random\n#BPM 120\n#WAV01 a.wav\n\
                       #00111:0100000000000000\n#00112:0001000000000000\n\
                       #00113:0000010000000000\n#00114:0000000100000000\n\
@@ -282,9 +280,6 @@ fn chart_file(root: &DataRoot, text: &str) -> PathBuf {
     path
 }
 
-/// The player's own play of the chart at `path` with `option` and an input
-/// offset of 4 ms: every note pressed, every fourth 30 ms late. Its saved
-/// record's bytes.
 fn recorded_play(root: &DataRoot, path: &Path, option: LaneOptionSetting) -> Vec<u8> {
     let mut settings = common::tapestry_settings(root);
     settings.player.lane_option = option;
@@ -319,7 +314,6 @@ fn recorded_play(root: &DataRoot, path: &Path, option: LaneOptionSetting) -> Vec
     fs::read(saved).unwrap()
 }
 
-/// The record's input fed again, as the input thread feeds a playback.
 fn played_back(record: &PlayRecord) -> PlayScript {
     let kinds: Vec<input::DeviceKind> = record
         .devices
@@ -354,8 +348,6 @@ fn assert_plays_as_verified(text: &str, option: LaneOptionSetting) {
         .unwrap()
         .evaluation;
 
-    // The player's settings since: another lane option and input offset,
-    // and another seed at the choice; the playback takes none of them.
     let mut settings = common::tapestry_settings(&root);
     settings.player.lane_option = LaneOptionSetting::Mirror;
     settings.device.input_offset_us = -25_000;
@@ -386,7 +378,6 @@ fn assert_plays_as_verified(text: &str, option: LaneOptionSetting) {
         assert_eq!(record.preset, original.preset);
     };
     check(&session.play(played_back(&original)).unwrap());
-    // A retry plays the record again.
     check(&session.play(played_back(&original)).unwrap());
     let saved: Vec<_> = walk(&root.records());
     assert_eq!(

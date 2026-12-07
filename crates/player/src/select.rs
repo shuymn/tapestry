@@ -86,10 +86,7 @@ pub enum MenuKey {
     PrevPreset,
     /// F12: the next play preset.
     NextPreset,
-    /// A top-row `1` to `4`: the order key's `2` on the select screen, and
-    /// a slot to save to on a result (design.md "Replay Slots").
     Digit(game::ReplaySlot),
-    /// Shift with a top-row `1` to `4`: the slot to play back.
     Replay(game::ReplaySlot),
 }
 
@@ -673,7 +670,6 @@ pub enum Acted {
     Choose(PathBuf),
     /// The chart under the cursor is to be practiced.
     Practice(PathBuf),
-    /// The chart under the cursor's replay slot is to be played back.
     Replay {
         path: PathBuf,
         sha256: [u8; 32],

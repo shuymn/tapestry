@@ -76,9 +76,6 @@ pub struct ResultFrame<'a> {
     /// that gave `now`: the frames presented in the last second, the local
     /// date and time, and the uptime.
     pub app: crate::AppReadouts,
-    /// Each replay slot's state, `replay.slot.N`
-    /// ([`SLOT_EMPTY`](crate::result::schema::SLOT_EMPTY) to
-    /// [`SLOT_SAVED`](crate::result::schema::SLOT_SAVED)).
     pub replay_slots: [i32; 4],
 }
 

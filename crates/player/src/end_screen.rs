@@ -160,8 +160,6 @@ pub const COLUMNS: usize = 76;
 /// for 28 in all.
 pub const SUMMARY_LINES: usize = 26;
 
-/// What a result keeps: nothing from autoplay (design.md "Autoplay") or a
-/// replay slot's playback, and the replay slots (design.md "Replay Slots").
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub autoplay: bool,
@@ -191,7 +189,6 @@ fn slots_line(slots: &Kept) -> String {
     format!("REPLAY SLOTS {}{hint}", states.join("  "))
 }
 
-/// A slot's failure as the screens show it, never naming a path.
 pub fn slot_error_text(e: &game::SlotError) -> &'static str {
     match e {
         game::SlotError::Empty(_) => "the slot is empty",

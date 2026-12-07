@@ -2,8 +2,6 @@ use game::PlayReport;
 
 use crate::end_screen;
 
-/// A result's replay slots (design.md "Replay Slots"): their states, and
-/// the chart a save goes to while the play may be kept.
 #[derive(Clone, Debug, Default)]
 pub struct ResultSlots {
     pub line: end_screen::Kept,

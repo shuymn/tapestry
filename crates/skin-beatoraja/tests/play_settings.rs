@@ -342,8 +342,6 @@ fn the_configured_pass_reads_the_constants_false() {
     assert_eq!(widths(&p.rects(1_000)), [10]);
 }
 
-/// Options 84 (`replay_playing`) and 82 (`replay_off`) tell a replay slot's
-/// playback from any other play.
 #[test]
 fn the_replay_options_follow_a_playback() {
     for (on, off) in [("84", "82"), (r#""replay_playing""#, r#""replay_off""#)] {

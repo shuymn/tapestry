@@ -2005,9 +2005,6 @@ fn result_42_shows_the_play_s_lane_option() {
     }
 }
 
-/// Options 196 to 198 and 1196 to 1204 follow each replay slot's state per
-/// frame: empty, holding a record, or holding this play saved now
-/// (design.md "Replay Slots").
 #[test]
 fn the_replay_slot_options_follow_each_slot() {
     let ids = [

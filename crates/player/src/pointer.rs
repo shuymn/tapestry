@@ -1648,7 +1648,6 @@ mod tests {
             PointerAct::Key(MenuKey::Practice)
         );
         assert_eq!(act(l, action(315, 1), &on_chart), PointerAct::Nothing);
-        // The replay events play slots 1 to 4 back, on the drawn chart only.
         for (event, slot) in [(19, 1), (316, 2), (317, 3), (318, 4)] {
             let slot = game::ReplaySlot::new(slot).unwrap();
             assert_eq!(

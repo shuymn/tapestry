@@ -590,8 +590,6 @@ pub trait Rig {
     fn accept_leaving(&mut self, cmd: MenuCommand) {
         let _ = cmd;
     }
-    /// Saves the shown result's play to `slot` (design.md "Replay Slots");
-    /// whether the result's page changed. By default, nothing.
     fn save_slot(&mut self, slot: crate::ReplaySlot, report: &PlayReport) -> bool {
         let _ = (slot, report);
         false

@@ -674,8 +674,6 @@ pub mod field {
     /// the same in every attempt of a load. While loading, the one the
     /// chart is loaded with.
     pub const LANE_OPTION: u16 = 155;
-    /// Whether the attempt plays a replay slot back (design.md "Replay
-    /// Slots"); false while loading.
     pub const REPLAY: u16 = 156;
     /// The number of fields.
     pub const COUNT: usize = 157;

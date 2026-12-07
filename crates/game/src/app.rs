@@ -363,12 +363,10 @@ pub enum Pick {
     Play(PathBuf),
     /// Open its practice screen.
     Practice(PathBuf),
-    /// Play a replay slot of it back (design.md "Replay Slots").
     Replay(PathBuf, std::sync::Arc<crate::Playback>),
 }
 
 impl Pick {
-    /// The chart chosen.
     #[must_use]
     pub fn chart(&self) -> &Path {
         match self {

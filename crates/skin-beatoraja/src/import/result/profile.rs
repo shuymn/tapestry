@@ -317,8 +317,6 @@ const DIFFICULTIES: [&str; 6] = [
     "chart.difficulty == 5",
 ];
 
-/// Result options 196 to 198 and 1196 to 1204: slot N's empty, held and
-/// saved states, three ids a slot, filled per frame.
 pub(crate) const REPLAY_SLOTS: [i32; 12] = [
     196, 197, 198, 1196, 1197, 1198, 1199, 1200, 1201, 1202, 1203, 1204,
 ];

@@ -256,11 +256,8 @@ pub enum SessionError {
     /// it is not read again at another speed. Opening it anew loads it.
     #[error("the chart file changed since it was loaded; open it again")]
     ChartChanged(PathBuf),
-    /// The chart no longer loads as the replay slot's record played it
-    /// (design.md "Replay Slots").
     #[error("the chart is no longer the one the replay played")]
     ReplayChart,
-    /// An autoplay session plays no replay slot back.
     #[error("an autoplay session plays no replay")]
     ReplayInAutoplay,
 }
@@ -529,8 +526,6 @@ pub struct Loaded {
     /// begins, reads no more ([`finish_play`](Self::finish_play) forgets
     /// it).
     coming: Option<Coming>,
-    /// The replay slot every play plays back (design.md "Replay Slots"):
-    /// its preset, device profiles and input instead of the player's.
     playback: Option<Arc<crate::Playback>>,
 }
 
@@ -695,7 +690,6 @@ impl PendingLoad {
         })
     }
 
-    /// The load plays `playback` back (design.md "Replay Slots").
     pub(crate) fn with_playback(mut self, playback: Option<Arc<crate::Playback>>) -> Self {
         self.playback = playback;
         self
@@ -948,14 +942,6 @@ impl Loaded {
         Self::load_with(root, settings, chart_path, (config, parts), None)
     }
 
-    /// [`load`](Self::load) of a chart that plays `playback` back
-    /// ([`crate::Playback::configure`]; design.md "Replay Slots").
-    ///
-    /// # Errors
-    ///
-    /// As [`load`](Self::load), [`SessionError::ReplayInAutoplay`] in an
-    /// autoplay session, and [`SessionError::ReplayChart`] for a chart that
-    /// is not the one the record played.
     pub fn load_playback(
         root: DataRoot,
         settings: Settings,
@@ -970,10 +956,6 @@ impl Loaded {
         Self::load_with(root, settings, chart_path, (config, parts), Some(playback))
     }
 
-    /// [`load`](Self::load), playing `playback` back if any: the session
-    /// events go to the run's own sink, and the shelf is checked first, its
-    /// chosen preset playing unless the playback's does; the chosen file's
-    /// standing error goes with the first play's report.
     fn load_with(
         root: DataRoot,
         settings: Settings,
@@ -1976,8 +1958,6 @@ impl Loaded {
         })
     }
 
-    /// [`plan`](Self::plan) for a playback: the record's device profiles,
-    /// and a window of the record's input.
     fn playback_plan(&self, playback: &crate::Playback) -> Result<PlayPlan, LogicError> {
         let device = playback.record.devices.profile();
         let inputs = playback.inputs();
@@ -2009,7 +1989,6 @@ impl Loaded {
         })
     }
 
-    /// The replay slot this load plays back, if any.
     #[must_use]
     pub fn playback(&self) -> Option<&Arc<crate::Playback>> {
         self.playback.as_ref()

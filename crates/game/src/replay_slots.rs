@@ -95,8 +95,6 @@ impl Playback {
         self.record.chart.random_seed
     }
 
-    /// Whether `chart`, as a load identified it, is the one the record
-    /// played.
     #[must_use]
     pub fn plays(&self, chart: &bms_model::ChartIdentity) -> bool {
         let recorded = &self.record.chart.identity;
@@ -105,8 +103,6 @@ impl Playback {
             && chart.played_hash == recorded.played_hash
     }
 
-    /// A session that plays the record back: every attempt with its seed,
-    /// lane option and speed, saving nothing (design.md "Replay Slots").
     pub fn configure(&self, config: &mut crate::SessionConfig, parts: &mut crate::Parts) {
         config.seed = self.seed();
         config.speed = Speed::NORMAL;
@@ -115,8 +111,6 @@ impl Playback {
         parts.records = None;
     }
 
-    /// The physical inputs a playback feeds: the record's events and held
-    /// controls.
     #[must_use]
     pub fn inputs(&self) -> usize {
         self.record
@@ -126,7 +120,6 @@ impl Playback {
     }
 }
 
-/// Every attempt's seed is the record's.
 #[derive(Clone, Copy, Debug)]
 struct RecordSeed(u64);
 
@@ -227,9 +220,6 @@ impl ReplaySlots {
     }
 }
 
-/// # Errors
-///
-/// The first check `record` fails as a playback of `chart`.
 pub fn playback(
     slot: ReplaySlot,
     record: PlayRecord,

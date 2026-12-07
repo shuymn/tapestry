@@ -2033,9 +2033,6 @@ fn selection_42_follows_the_lane_option() {
     }
 }
 
-/// Options 197, 1197, 1200 and 1203, and 1205 to 1208 alike, hold for each
-/// of the cursor chart's replay slots that holds a record, and none on a
-/// folder row (design.md "Replay Slots").
 #[test]
 fn the_replay_options_follow_the_cursor_chart_s_slots() {
     const OPS: [i32; 8] = [197, 1197, 1200, 1203, 1205, 1206, 1207, 1208];

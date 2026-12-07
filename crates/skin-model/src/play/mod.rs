@@ -250,7 +250,6 @@ pub struct PlayContext<'a> {
     /// `lane_option` reads: 0 OFF, 1 MIRROR, 2 RANDOM, 3 R-RANDOM, 4
     /// S-RANDOM; a larger value reads as 4.
     pub lane_option: u8,
-    /// Whether the attempt plays a replay slot back, which `replay` reads.
     pub replay: bool,
     /// The chart's metadata the `chart.*` fields read.
     pub meta: ChartMetadata,

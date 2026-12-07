@@ -137,9 +137,6 @@ pub enum Request {
         /// Its source queue's size.
         queue_capacity: usize,
     },
-    /// A replay slot's record that every play of the chart plays back in
-    /// place of the devices (design.md "Replay Slots"), or none from now
-    /// on; between plays, in the clocked mode. Not answered.
     Replay(Option<Box<ReplayFeed>>),
     /// Another chart of a development scenario, between plays: the input
     /// thread starts over from a source set of `sources`, keeping its focus
@@ -593,9 +590,6 @@ impl InputLink {
         }
     }
 
-    /// Every play of the chart from now on plays `feed` back, or none
-    /// (design.md "Replay Slots"): sent without waiting, between plays, as
-    /// [`feed`](Self::feed). A failed link sends nothing.
     pub fn replay(&self, feed: Option<ReplayFeed>) {
         let request = Request::Replay(feed.map(Box::new));
         if self.state.failed.get().is_none() && self.requests.send(request).is_ok() {
@@ -683,10 +677,6 @@ fn print_lines(lines: &[String]) {
     }
 }
 
-/// A record's physical input as the input thread plays it back: its
-/// sources connect as devices of their own with their held controls before
-/// each opening, the devices connected take no part, and its events follow
-/// on the clock at their receive times from the play's origin.
 #[derive(Debug)]
 pub struct ReplayFeed {
     start: eval::InputStart,
@@ -722,7 +712,6 @@ impl ReplayFeed {
         DeviceId(input::REPLAY_DEVICES.wrapping_add(i as u64))
     }
 
-    /// The most events one source's queue takes.
     fn queue_capacity(&self) -> usize {
         let mut counts = vec![0_usize; self.kinds.len()];
         let sources = self
@@ -739,8 +728,6 @@ impl ReplayFeed {
         counts.into_iter().max().unwrap_or(0)
     }
 
-    /// The script of a play whose time 0 lies at `origin` on the clock, its
-    /// devices connecting at `held_at`.
     fn script(&self, held_at: TimeUs, origin: TimeUs) -> input::ScriptedInput {
         let mut script = input::ScriptedInput::from_log_on(
             &self.start,
@@ -824,10 +811,7 @@ pub struct Hook {
     /// A scenario's scripted controller (dev-tools).
     #[cfg(feature = "dev-tools")]
     pad: Option<PadFeed>,
-    /// The replay slot the clocked plays play back, and the source queues'
-    /// size it replaced.
     replay: Option<(Box<ReplayFeed>, usize)>,
-    /// The open play's playback, and the devices it left out.
     replaying: Option<(input::ScriptedInput, Vec<DeviceId>)>,
 }
 
@@ -951,8 +935,6 @@ impl Hook {
             (Mode::Autoplay(_), None) => sources.end_batch(now),
             (Mode::Clock, Some(origin)) => {
                 if let Some((script, _)) = &mut self.replaying {
-                    // Nothing is published past the record's next event
-                    // until it is fed.
                     sources.set_publish_limit(
                         script
                             .next_after(now)
@@ -1488,10 +1470,6 @@ impl Hook {
         Some((opening, lines))
     }
 
-    /// A playback's devices connect with the record's held controls just
-    /// before the opening at `now`, in place of the devices connected, and
-    /// its script follows from the play's `origin`. A deferred opening
-    /// connects them again at the next.
     fn play_back(&mut self, sources: &mut SourceSet, now: TimeUs, origin: TimeUs) {
         let Some((feed, _)) = &self.replay else {
             return;
@@ -1521,8 +1499,6 @@ impl Hook {
         self.replaying = Some((script, benched));
     }
 
-    /// A playback's devices go once its recording closes, and the devices
-    /// it left out take part again.
     fn end_playback(&mut self, sources: &mut SourceSet) {
         let Some((_, benched)) = self.replaying.take() else {
             return;
@@ -4348,8 +4324,6 @@ mod replay_tests {
     const KEYBOARD: DeviceId = DeviceId(1);
     const REPLAYED: DeviceId = DeviceId(REPLAY_DEVICES);
 
-    /// A keyboard's record: S held at the opening, Z pressed at 0.5 s and
-    /// released at 0.55 s on the play's timeline.
     fn record() -> replay::PlayRecord {
         let profile = game::DeviceSettings::default().profile(&[DeviceKind::Keyboard], &[]);
         let events = [(500, 1), (550, 0)]
@@ -4398,7 +4372,6 @@ mod replay_tests {
         }
     }
 
-    /// A clocked hook whose set knows the player's keyboard.
     fn hooked() -> (SourceSet, Arc<Controls>, Hook, InputLink) {
         let mut sources = set();
         sources.begin_batch(TimeUs(0));
@@ -4433,8 +4406,6 @@ mod replay_tests {
         }
     }
 
-    /// A Raw Input batch of the player's keyboard pressing Z at clock `at`,
-    /// as the input thread receives one before the hook's wake.
     fn raw_press(sources: &mut SourceSet, at: i64) {
         sources.begin_batch(TimeUs(at));
         sources.packet(&Packet {
@@ -4446,11 +4417,6 @@ mod replay_tests {
         sources.end_batch(TimeUs(at));
     }
 
-    /// Every play of a playback opens on the record's devices and held
-    /// controls alone, its events reach the play's queue at their recorded
-    /// times, and nothing is published past an event not yet fed, whatever
-    /// the clocked batches between; at the close the player's devices take
-    /// part again, and a cleared feed leaves the next play to them.
     #[test]
     fn a_playback_feeds_the_record_on_the_clock_in_place_of_the_devices() {
         let (mut sources, _controls, mut hook, link) = hooked();

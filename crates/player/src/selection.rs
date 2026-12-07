@@ -4712,7 +4712,6 @@ impl PlayerRig<'_> {
             self.input.feed(input, capacity);
             self.recorded.keyboard = recorded;
         }
-        // A replay slot's record plays every play of the chart, or none.
         self.playing_back = loaded.playback().is_some();
         self.input.replay(
             loaded
@@ -10825,7 +10824,6 @@ pub(crate) mod tests {
         assert_eq!(cursor(&sel), (all_row(2), 0));
     }
 
-    /// A record of `chart` that a slot plays back.
     fn slot_record(chart: [u8; 32]) -> replay::PlayRecord {
         let preset = rules::tapestry();
         let profile = game::DeviceSettings::default().profile(&[input::DeviceKind::Keyboard], &[]);
@@ -10875,9 +10873,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Shift with 1 to 4 picks the cursor chart's slot to play back, read
-    /// and checked first; a slot that is empty, unreadable or another
-    /// chart's is refused with a notice, and nothing is picked.
     #[test]
     fn the_replay_keys_pick_a_checked_slot_or_refuse_it() {
         let dir = tempfile::tempdir().unwrap();

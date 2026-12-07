@@ -10,8 +10,6 @@ use crate::gate::{DeviceId, Packet};
 use crate::hid::AxisCap;
 use crate::sources::{DeviceKind, SourceSet};
 
-/// The first device number a replayed log's sources take, above any device
-/// Raw Input names and below the generated and scripted ones.
 pub const REPLAY_DEVICES: u64 = u64::MAX - 0x100;
 
 /// Something that happens to the input side.
@@ -123,10 +121,6 @@ impl ScriptedInput {
         Self::from_log_on(start, events, kinds, (0, TimeUs(i64::MIN), TimeUs(0)))
     }
 
-    /// [`from_log`](Self::from_log) with source `i` as device
-    /// `DeviceId(first + i)`, connected with its held controls at `held_at`,
-    /// and every event `offset` later: a log replayed on a batch clock whose
-    /// play time 0 lies at `offset`, among devices numbered below `first`.
     #[must_use]
     pub fn from_log_on(
         start: &InputStart,
@@ -196,7 +190,6 @@ impl ScriptedInput {
         self.items.get(self.next).map(|i| i.at)
     }
 
-    /// The time of the first item still to feed that is after `now`.
     #[must_use]
     pub fn next_after(&self, now: TimeUs) -> Option<TimeUs> {
         self.items

@@ -169,8 +169,6 @@ pub struct Attempt {
     /// which a skin shows as the lane option: the pass-through from
     /// [`Attempt::new`], the load's from [`crate::Loaded::attempt`].
     pub transform: TransformId,
-    /// Whether the attempt plays a replay slot back (design.md "Replay
-    /// Slots"): `false` from [`Attempt::new`].
     pub replay: bool,
 }
 

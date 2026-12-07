@@ -332,8 +332,6 @@ pub mod field {
     /// Whether that branch stops: a STOP of positive length stays in its
     /// play timeline; false without a summary.
     pub const SELECTED_STOP: u16 = SELECTED_BGA + 2;
-    /// Whether each of its four replay slots holds a record
-    /// ([`SelectedChart::replays`](crate::SelectedChart::replays)).
     pub const SELECTED_REPLAY_1: u16 = SELECTED_STOP + 1;
     pub const SELECTED_REPLAY_4: u16 = SELECTED_REPLAY_1 + 3;
     /// The settings' fields, then the application's readouts, from here
