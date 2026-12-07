@@ -297,11 +297,11 @@ fn outside_hosts_answer_only_their_fields() {
         "{}",
         r.text(0, true, true)
     );
-    // The cover and the play level on the page only; the max combo and
-    // the loading timer on both; the point never.
+    // The cover, the max combo, which loading reads as 0, and the play
+    // level on the page only; the loading timer on both; the point never.
     assert_eq!(
         counts,
-        [page, loading + page, loading + page, page],
+        [page, page, loading + page, page],
         "{}",
         r.text(0, true, true)
     );
