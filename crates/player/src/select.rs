@@ -39,6 +39,10 @@ use crate::ui_text::{Label, Message};
 
 /// The most charts one search lists; a search that finds more says so.
 pub const LIMIT: usize = 5_000;
+
+pub fn table_store(root: &game::DataRoot) -> library::tables::TableStore {
+    library::tables::TableStore::new(root.tables(), LIMIT)
+}
 /// The list's lines on a page: the rest are the title, the search box, the
 /// notice and the keys.
 const LIST_LINES: usize = PAGE_LINES - 4;
@@ -2460,6 +2464,37 @@ mod tests {
     /// `#DEFEXRANK 1` very hard (0), `#DEFEXRANK 10` in no class (7),
     /// `#DEFEXRANK 30000000` and `57266231` very easy (22 500 000 and
     /// 42 949 673, past `i32`), no header normal, a refused draw none.
+    #[test]
+    fn a_table_keeps_no_more_levels_than_a_list_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::table_store(&game::DataRoot::new(dir.path().join("data")));
+        let header = dir.path().join("header.json");
+        std::fs::write(&header, r#"{"name": "T", "data_url": "data.json"}"#).unwrap();
+        let data = |levels: usize| {
+            let entries: Vec<String> = (0..levels)
+                .map(|i| format!(r#"{{"level": "{i}", "md5": "{}"}}"#, "ab".repeat(16)))
+                .collect();
+            std::fs::write(
+                dir.path().join("data.json"),
+                format!("[{}]", entries.join(",")),
+            )
+            .unwrap();
+        };
+        data(super::LIMIT + 1);
+        assert!(matches!(
+            store.import(&header, None),
+            Err(library::tables::TableError::TooManyLevels(super::LIMIT))
+        ));
+        data(super::LIMIT);
+        let imported = store.import(&header, None).unwrap();
+        let mut s = SelectScreen::new(Vec::new());
+        s.set_tables(vec![imported.table]);
+        s.place = super::Place::Table(0);
+        s.set_table();
+        assert_eq!(s.selectable(), super::LIMIT);
+        assert!(!s.more);
+    }
+
     #[test]
     fn the_selected_charts_class_takes_one_validation() {
         use rules::JudgeRank::{DefExRankMilli, Rank};

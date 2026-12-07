@@ -491,7 +491,7 @@ fn diagnostic(e: &anyhow::Error) -> String {
 }
 
 fn table_command(command: args::Table) -> anyhow::Result<()> {
-    let store = library::tables::TableStore::new(data_root()?.tables());
+    let store = select::table_store(&data_root()?);
     let line = |t: &library::tables::Table| {
         format!(
             "{}  ({} levels, {} charts)",
@@ -2383,7 +2383,7 @@ fn select(s: args::Select, clock: QpcClock) -> anyhow::Result<()> {
     rig.queue_most = opened.most_queued_periods;
     rig.result_input = menus.sharing(rig.controls.takeover_mark());
     let mut screen = select::SelectScreen::new(roots);
-    let tables = library::tables::TableStore::new(root.tables()).load();
+    let tables = select::table_store(&root).load();
     screen.set_tables(tables.tables);
     let table_notices: Vec<String> = tables
         .errors

@@ -93,6 +93,10 @@ pub enum TableError {
     DataUrlLink { url: String, path: PathBuf },
     #[error("{MAX_TABLES} tables are kept already: remove one first")]
     TooManyTables,
+    #[error("the table has more than {0} levels, more than selection lists")]
+    TooManyLevels(usize),
+    #[error("the table would be stored in more than {MAX_FILE_BYTES} bytes")]
+    StoredTooLarge,
     #[error("no table is named {0:?}")]
     NotFound(String),
     #[error(
@@ -150,7 +154,7 @@ fn level_text(v: &Value) -> Option<String> {
 
 fn md5_of(text: &str) -> Option<[u8; 16]> {
     let digits = text.as_bytes();
-    if digits.len() != 32 {
+    if digits.len() != 32 || !digits.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
     let mut md5 = [0; 16];
@@ -440,12 +444,13 @@ pub struct Loaded {
 #[derive(Clone, Debug)]
 pub struct TableStore {
     dir: PathBuf,
+    max_levels: usize,
 }
 
 impl TableStore {
     #[must_use]
-    pub const fn new(dir: PathBuf) -> Self {
-        Self { dir }
+    pub const fn new(dir: PathBuf, max_levels: usize) -> Self {
+        Self { dir, max_levels }
     }
 
     fn file_of(&self, name: &str) -> PathBuf {
@@ -489,12 +494,10 @@ impl TableStore {
     }
 
     pub fn save(&self, table: &Table) -> Result<bool, TableError> {
-        let file = self.file_of(&table.name);
-        let files = self.files()?;
-        let replaced = files.contains(&file);
-        if !replaced && files.len() >= MAX_TABLES {
-            return Err(TableError::TooManyTables);
+        if table.levels.len() > self.max_levels {
+            return Err(TableError::TooManyLevels(self.max_levels));
         }
+        let file = self.file_of(&table.name);
         let stored = Stored {
             version: STORE_VERSION,
             name: table.name.clone(),
@@ -512,7 +515,18 @@ impl TableStore {
             path: file.clone(),
             source: io::Error::other(e),
         })?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(TableError::StoredTooLarge);
+        }
         fs::create_dir_all(&self.dir).map_err(io_error(&self.dir))?;
+        let lock_path = self.dir.join("tables.lock");
+        let lock = File::create(&lock_path).map_err(io_error(&lock_path))?;
+        lock.lock().map_err(io_error(&lock_path))?;
+        let files = self.files()?;
+        let replaced = files.contains(&file);
+        if !replaced && files.len() >= MAX_TABLES {
+            return Err(TableError::TooManyTables);
+        }
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir).map_err(io_error(&self.dir))?;
         tmp.write_all(&bytes).map_err(io_error(&file))?;
         tmp.as_file().sync_all().map_err(io_error(&file))?;
@@ -549,7 +563,7 @@ impl TableStore {
                 loaded.errors.push(TableError::TooManyTables);
                 break;
             }
-            match Self::read_stored(&file) {
+            match self.read_stored(&file) {
                 Ok(table) => loaded.tables.push(table),
                 Err(e) => loaded.errors.push(e),
             }
@@ -558,7 +572,7 @@ impl TableStore {
         loaded
     }
 
-    fn read_stored(path: &Path) -> Result<Table, TableError> {
+    fn read_stored(&self, path: &Path) -> Result<Table, TableError> {
         let bytes = read_capped(path)?;
         let stored_error = |reason: String| TableError::Stored {
             path: path.to_owned(),
@@ -575,7 +589,8 @@ impl TableStore {
         let stored: Stored =
             serde_json::from_slice(&bytes).map_err(|e| stored_error(e.to_string()))?;
         let entries: usize = stored.levels.iter().map(|l| l.md5.len()).sum();
-        if stored.name.is_empty() || entries > MAX_ENTRIES {
+        if stored.name.is_empty() || entries > MAX_ENTRIES || stored.levels.len() > self.max_levels
+        {
             return Err(stored_error(
                 "its name is empty or it is past the limits".into(),
             ));

@@ -6,6 +6,7 @@ use super::*;
 const A: &str = "0123456789abcdef0123456789abcdef";
 const B: &str = "fedcba9876543210FEDCBA9876543210";
 const C: &str = "00000000000000000000000000000001";
+const LEVELS: usize = 5_000;
 
 fn md5(text: &str) -> [u8; 16] {
     md5_of(text).unwrap()
@@ -23,7 +24,11 @@ impl Fixture {
     }
 
     fn store(&self) -> TableStore {
-        TableStore::new(self.dir.path().join("data").join("tables"))
+        self.store_of(LEVELS)
+    }
+
+    fn store_of(&self, max_levels: usize) -> TableStore {
+        TableStore::new(self.dir.path().join("data").join("tables"), max_levels)
     }
 
     fn write(&self, relative: &str, text: &str) -> PathBuf {
@@ -38,7 +43,10 @@ impl Fixture {
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
         };
-        entries.map(|e| e.unwrap().path()).collect()
+        let paths = entries.map(|e| e.unwrap().path());
+        paths
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .collect()
     }
 }
 
@@ -330,4 +338,98 @@ fn a_stored_table_of_another_version_is_refused() {
         "{:?}",
         loaded.errors
     );
+}
+
+#[test]
+fn an_md5_that_is_not_32_hex_digits_is_skipped() {
+    let header = Header::parse(br#"{"name": "T"}"#).unwrap();
+    let parsed = header
+        .with_data(
+            format!(
+                r#"[{{"level": "1", "md5": "+123456789abcdef0123456789abcdef"}},
+                   {{"level": "1", "md5": "0x23456789abcdef0123456789abcdef"}},
+                   {{"level": "1", "md5": "{A}"}}]"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(parsed.skipped, 2);
+    assert_eq!(parsed.table.levels[0].md5s, [md5(A)]);
+}
+
+#[test]
+fn a_table_past_its_stored_bound_is_refused_and_the_one_it_replaces_kept() {
+    let fx = Fixture::new();
+    let name = format!("T{}", "x".repeat(9 << 20));
+    let header = fx.write("header.json", &header_text(&name, "data.json"));
+    fx.write("data.json", &data_text(&[("1", A)]));
+    let store = fx.store();
+    let kept = store.import(&header, None).unwrap().table;
+    let levels: Vec<String> = (0..4_000)
+        .map(|i| format!("{i:04}{}", "l".repeat(2_200)))
+        .collect();
+    let entries: Vec<(&str, &str)> = levels.iter().map(|l| (l.as_str(), B)).collect();
+    fx.write("data.json", &data_text(&entries));
+    let e = store.import(&header, None).unwrap_err();
+    assert!(matches!(e, TableError::StoredTooLarge), "{e}");
+    let loaded = store.load();
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    assert_eq!(loaded.tables, [kept]);
+}
+
+#[test]
+fn a_table_of_more_levels_than_selection_lists_is_refused() {
+    let fx = Fixture::new();
+    let header = fx.write("header.json", &header_text("T", "data.json"));
+    let entries = [("1", A), ("2", A), ("3", A), ("4", A)];
+    fx.write("data.json", &data_text(&entries));
+    let e = fx.store_of(3).import(&header, None).unwrap_err();
+    assert!(matches!(e, TableError::TooManyLevels(3)), "{e}");
+    assert!(fx.stored().is_empty());
+    fx.write("data.json", &data_text(&entries[..3]));
+    fx.store_of(3).import(&header, None).unwrap();
+}
+
+#[test]
+fn concurrent_imports_keep_at_most_64_tables() {
+    let fx = Fixture::new();
+    let data = fx.write("data.json", &data_text(&[("1", A)]));
+    let store = fx.store();
+    for i in 0..MAX_TABLES - 1 {
+        let header = fx.write("header.json", &header_text(&format!("T{i}"), "data.json"));
+        store.import(&header, Some(&data)).unwrap();
+    }
+    let headers: Vec<PathBuf> = (0..8)
+        .map(|i| {
+            fx.write(
+                &format!("h{i}.json"),
+                &header_text(&format!("New {i}"), "x.json"),
+            )
+        })
+        .collect();
+    let barrier = std::sync::Barrier::new(headers.len());
+    let results: Vec<Result<Imported, TableError>> = std::thread::scope(|s| {
+        let runs: Vec<_> = headers
+            .iter()
+            .map(|header| {
+                let (store, data, barrier) = (&store, &data, &barrier);
+                s.spawn(move || {
+                    barrier.wait();
+                    store.import(header, Some(data))
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let stored = results.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(stored, 1, "{results:?}");
+    assert!(
+        results
+            .iter()
+            .filter_map(|r| r.as_ref().err())
+            .all(|e| matches!(e, TableError::TooManyTables)),
+        "{results:?}"
+    );
+    assert_eq!(fx.stored().len(), MAX_TABLES);
+    assert_eq!(store.load().tables.len(), MAX_TABLES);
 }
