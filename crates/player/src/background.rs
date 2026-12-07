@@ -755,7 +755,7 @@ pub fn measure(job: &Job, stop: &(dyn Fn() -> bool + Sync)) -> Outcome {
     };
     let bank = match loudness::chart_sounds(
         job.source.path(),
-        chart.identity.sha256,
+        &chart,
         &bank,
         limits.max_file_bytes,
         stop,

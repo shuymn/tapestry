@@ -256,18 +256,23 @@ impl SoundFile {
 
 pub fn chart_sounds(
     path: &Path,
-    sha256: [u8; 32],
+    chart: &Chart,
     bank: &SoundBank,
     max_file_bytes: u64,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<[u8; 32]>, Cancelled> {
+    if cancelled() {
+        return Err(Cancelled);
+    }
     let limits = bms_parser::Limits::default();
-    let mut bytes = Vec::new();
     let cap = u64::try_from(limits.max_file_bytes).unwrap_or(u64::MAX);
-    if std::fs::File::open(path)
-        .and_then(|f| f.take(cap.saturating_add(1)).read_to_end(&mut bytes))
-        .is_err()
-        || <[u8; 32]>::from(Sha256::digest(&bytes)) != sha256
+    let Ok(file) = std::fs::File::open(path) else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    if !read_chunks(file.take(cap.saturating_add(1)), cancelled, |c| {
+        bytes.extend_from_slice(c);
+    })? || <[u8; 32]>::from(Sha256::digest(&bytes)) != chart.identity.sha256
     {
         return Ok(None);
     }
@@ -275,6 +280,11 @@ pub fn chart_sounds(
         return Ok(None);
     };
     drop(bytes);
+    let bound: HashMap<&str, Option<&Path>> = chart
+        .sounds
+        .iter()
+        .map(|s| (s.name.as_str(), s.path.as_deref()))
+        .collect();
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut seen: HashMap<PathBuf, SoundFile> = HashMap::new();
     let mut d = Sha256::new();
@@ -285,15 +295,20 @@ pub fn chart_sounds(
         }
         d.update((name.len() as u64).to_le_bytes());
         d.update(name.as_bytes());
-        let file = match bms_parser::resolve_sound(name, dir) {
+        let resolved = match bound.get(name.as_str()) {
+            Some(binding) => Ok(binding.map(Path::to_owned)),
+            None => bms_parser::resolve_sound(name, dir),
+        };
+        let file = match resolved {
             Err(_) => SoundFile::Refused,
             Ok(None) => SoundFile::None,
             Ok(Some(found)) => {
                 if let Some(&file) = seen.get(&found) {
                     file
                 } else {
-                    let file = match bank.file_hash(&found) {
-                        Some(hash) => SoundFile::Read(hash),
+                    let file = match bank.file_read(&found) {
+                        Some(audio::FileRead::Read(hash)) => SoundFile::Read(hash),
+                        Some(audio::FileRead::Unreadable) => SoundFile::Unreadable,
                         None => hash_file(&found, max_file_bytes, cancelled)?,
                     };
                     seen.insert(found, file);
@@ -303,7 +318,29 @@ pub fn chart_sounds(
         };
         file.feed(&mut d);
     }
+    if cancelled() {
+        return Err(Cancelled);
+    }
     Ok(Some(d.finalize().into()))
+}
+
+fn read_chunks(
+    mut reader: impl std::io::Read,
+    cancelled: &dyn Fn() -> bool,
+    mut each: impl FnMut(&[u8]),
+) -> Result<bool, Cancelled> {
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        if cancelled() {
+            return Err(Cancelled);
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok(true),
+            Ok(n) => each(chunk.get(..n).unwrap_or_default()),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Ok(false),
+        }
+    }
 }
 
 fn hash_file(
@@ -320,21 +357,12 @@ fn hash_file(
         Ok(_) => {}
         Err(_) => return Ok(SoundFile::Unreadable),
     }
-    let mut reader = file.take(max_file_bytes);
     let mut d = Sha256::new();
-    let mut chunk = vec![0; 64 * 1024];
-    loop {
-        if cancelled() {
-            return Err(Cancelled);
-        }
-        match reader.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => d.update(chunk.get(..n).unwrap_or_default()),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return Ok(SoundFile::Unreadable),
-        }
+    if read_chunks(file.take(max_file_bytes), cancelled, |c| d.update(c))? {
+        Ok(SoundFile::Read(d.finalize().into()))
+    } else {
+        Ok(SoundFile::Unreadable)
     }
-    Ok(SoundFile::Read(d.finalize().into()))
 }
 
 pub(crate) fn log_line(line: &str, warn: bool) {
@@ -612,7 +640,7 @@ pub(crate) mod fixture {
     pub fn keyed(path: &Path, chart: &Chart, bank: SoundBank) -> SoundBank {
         let digest = super::chart_sounds(
             path,
-            chart.identity.sha256,
+            chart,
             &bank,
             audio::BankLimits::default().max_file_bytes,
             &|| false,
@@ -906,11 +934,13 @@ mod tests {
 #00101:01
 ";
         std::fs::write(&path, text).unwrap();
-        let sha: [u8; 32] = sha2::Sha256::digest(text.as_bytes()).into();
+        let big = dir.path().join("big.wav");
+        std::fs::write(&big, [1; 64]).unwrap();
+        let chart = loaded(dir.path(), text);
         let empty = SoundBank::from_sounds(8_000, Vec::new());
         let digest = |bound: u64| {
             let asked = std::cell::Cell::new(0);
-            let d = super::chart_sounds(&path, sha, &empty, bound, &|| {
+            let d = super::chart_sounds(&path, &chart, &empty, bound, &|| {
                 asked.set(asked.get() + 1);
                 false
             })
@@ -918,17 +948,126 @@ mod tests {
             .unwrap();
             (d, asked.get())
         };
-        let big = dir.path().join("big.wav");
-        std::fs::write(&big, [1; 64]).unwrap();
         let (over, asked) = digest(63);
-        assert_eq!(asked, 1);
         std::fs::write(&big, [2; 64]).unwrap();
-        assert_eq!(digest(63), (over, 1));
-        let (at, asked) = digest(64);
-        assert!(asked > 1);
+        assert_eq!(digest(63), (over, asked));
+        let (at, read) = digest(64);
+        assert!(read > asked);
         std::fs::write(&big, [1; 64]).unwrap();
         assert_ne!(digest(64).0, at);
         assert_ne!(at, over);
+        std::fs::remove_file(&big).unwrap();
+        assert_eq!(digest(64).1, asked);
+    }
+
+    fn loaded(dir: &Path, text: &str) -> bms_model::Chart {
+        bms_parser::load_bms(text.as_bytes(), dir, &bms_parser::LoadOptions::default())
+            .unwrap()
+            .chart
+    }
+
+    fn digest_of(path: &Path, chart: &bms_model::Chart, bank: &SoundBank) -> [u8; 32] {
+        super::chart_sounds(
+            path,
+            chart,
+            bank,
+            audio::BankLimits::default().max_file_bytes,
+            &|| false,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_used_sound_that_appears_after_the_decode_keys_as_the_bank_had_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.bms");
+        let text = "#WAV01 key.wav
+#00101:01
+";
+        std::fs::write(&path, text).unwrap();
+        let missing = loaded(dir.path(), text);
+        assert_eq!(missing.sounds[0].path, None);
+        let silent = audio::load_bank(&missing, 8_000, &audio::BankLimits::default()).unwrap();
+        let before = digest_of(&path, &missing, &silent);
+        write_sound(dir.path(), &square(0.5, 1_000));
+        assert_eq!(digest_of(&path, &missing, &silent), before);
+        let found = loaded(dir.path(), text);
+        let sounding = audio::load_bank(&found, 8_000, &audio::BankLimits::default()).unwrap();
+        assert_ne!(digest_of(&path, &found, &sounding), before);
+    }
+
+    #[test]
+    fn a_used_sound_the_bank_could_not_read_keys_as_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.bms");
+        let text = "#WAV01 key.wav
+#00101:01
+";
+        std::fs::write(&path, text).unwrap();
+        write_sound(dir.path(), &square(0.5, 1_000));
+        let chart = loaded(dir.path(), text);
+        let read = audio::load_bank(&chart, 8_000, &audio::BankLimits::default()).unwrap();
+        let wav = chart.sounds[0].path.clone().unwrap();
+        std::fs::remove_file(&wav).unwrap();
+        std::fs::create_dir(&wav).unwrap();
+        let unreadable = audio::load_bank(&chart, 8_000, &audio::BankLimits::default()).unwrap();
+        assert_eq!(
+            unreadable.file_read(&wav),
+            Some(audio::FileRead::Unreadable)
+        );
+        let before = digest_of(&path, &chart, &unreadable);
+        std::fs::remove_dir(&wav).unwrap();
+        write_sound(dir.path(), &square(0.5, 1_000));
+        assert_eq!(digest_of(&path, &chart, &unreadable), before);
+        assert_ne!(digest_of(&path, &chart, &read), before);
+    }
+
+    #[test]
+    fn a_cancelled_digest_opens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.bms");
+        let text = "#TITLE quiet
+";
+        std::fs::write(&path, text).unwrap();
+        let mut chart = chart(dir.path(), 9);
+        chart.identity.sha256 = sha2::Sha256::digest(text.as_bytes()).into();
+        let empty = SoundBank::from_sounds(8_000, Vec::new());
+        let max = audio::BankLimits::default().max_file_bytes;
+        assert!(
+            super::chart_sounds(&path, &chart, &empty, max, &|| false)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            super::chart_sounds(&path, &chart, &empty, max, &|| true),
+            Err(super::Cancelled)
+        );
+        let gone = dir.path().join("gone.bms");
+        assert_eq!(
+            super::chart_sounds(&gone, &chart, &empty, max, &|| false),
+            Ok(None)
+        );
+        assert_eq!(
+            super::chart_sounds(&gone, &chart, &empty, max, &|| true),
+            Err(super::Cancelled)
+        );
+        let asked = std::cell::Cell::new(0);
+        let at_end = std::cell::Cell::new(None);
+        super::chart_sounds(&path, &chart, &empty, max, &|| {
+            asked.set(asked.get() + 1);
+            false
+        })
+        .unwrap();
+        let checks = asked.get();
+        assert!(checks >= 2);
+        assert_eq!(
+            super::chart_sounds(&path, &chart, &empty, max, &|| {
+                at_end.set(Some(at_end.get().unwrap_or(0) + 1));
+                at_end.get() == Some(checks)
+            }),
+            Err(super::Cancelled)
+        );
     }
 
     /// A chart and its `key.wav` in a folder, measured and stored; the file

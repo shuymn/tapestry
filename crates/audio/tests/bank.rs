@@ -60,7 +60,8 @@ fn identical_files_are_stored_once() {
 }
 
 #[test]
-fn file_hashes_follow_what_the_bank_read() {
+fn file_reads_follow_what_the_bank_read() {
+    use audio::FileRead;
     use sha2::{Digest, Sha256};
     let dir = tmp();
     let first = wav(RATE, 1, &ramp(300, -9_000, 61));
@@ -80,14 +81,14 @@ fn file_hashes_follow_what_the_bank_read() {
     )
     .unwrap();
     let hash: [u8; 32] = Sha256::digest(&first).into();
-    assert_eq!(bank.file_hash(&a), Some(hash));
-    assert_eq!(bank.file_hash(&b), Some(hash));
+    assert_eq!(bank.file_read(&a), Some(FileRead::Read(hash)));
+    assert_eq!(bank.file_read(&b), Some(FileRead::Read(hash)));
     assert_eq!(
-        bank.file_hash(&junk),
-        Some(Sha256::digest(b"not a sound").into())
+        bank.file_read(&junk),
+        Some(FileRead::Read(Sha256::digest(b"not a sound").into()))
     );
-    assert_eq!(bank.file_hash(&gone), None);
-    assert_eq!(bank.file_hash(&dir.path().join("other.wav")), None);
+    assert_eq!(bank.file_read(&gone), Some(FileRead::Unreadable));
+    assert_eq!(bank.file_read(&dir.path().join("other.wav")), None);
     assert_eq!(bank.chart_sounds(), None);
     assert_eq!(
         bank.with_chart_sounds([7; 32]).chart_sounds(),
@@ -620,8 +621,11 @@ fn a_covered_draw_shares_the_decoded_sounds_and_reads_no_file() {
     assert!(bank.get(SoundId(1)).is_none());
     let fresh = load_bank(&next, RATE, &BankLimits::default()).unwrap();
     for path in [&a, &b] {
-        assert_eq!(bank.file_hash(path), fresh.file_hash(path));
-        assert!(bank.file_hash(path).is_some());
+        assert_eq!(bank.file_read(path), fresh.file_read(path));
+        assert!(matches!(
+            bank.file_read(path),
+            Some(audio::FileRead::Read(_))
+        ));
     }
 }
 

@@ -304,7 +304,7 @@ pub(crate) fn decode_on_permits(
             None => Ok(bank),
             Some(path) => match crate::loudness::chart_sounds(
                 path,
-                chart.identity.sha256,
+                chart,
                 &bank,
                 limits.max_file_bytes,
                 cancel,

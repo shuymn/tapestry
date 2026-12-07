@@ -561,6 +561,7 @@ pub struct SoundBank {
     warnings: Vec<BankWarning>,
     stats: LoadStats,
     chart_sounds: Option<[u8; 32]>,
+    reads: HashMap<PathBuf, FileRead>,
     files: HashMap<PathBuf, BankFile>,
     stamper: Stamper,
 }
@@ -575,6 +576,7 @@ impl Default for SoundBank {
             warnings: Vec::new(),
             stats: LoadStats::default(),
             chart_sounds: None,
+            reads: HashMap::new(),
             files: HashMap::new(),
             stamper: FileStamp::of,
         }
@@ -681,8 +683,8 @@ impl SoundBank {
     }
 
     #[must_use]
-    pub fn file_hash(&self, path: &Path) -> Option<[u8; 32]> {
-        self.files.get(path).map(|f| f.hash)
+    pub fn file_read(&self, path: &Path) -> Option<FileRead> {
+        self.reads.get(path).copied()
     }
 
     #[must_use]
@@ -695,6 +697,12 @@ impl SoundBank {
     pub const fn chart_sounds(&self) -> Option<[u8; 32]> {
         self.chart_sounds
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileRead {
+    Read([u8; 32]),
+    Unreadable,
 }
 
 /// Frames at `rate` for `frames` at `src_rate`, rounded up.
@@ -1673,7 +1681,12 @@ pub fn load_bank_reusing(
     let mut slots = vec![None; chart.sounds.len()];
     let mut warnings = Vec::new();
     let mut files = HashMap::new();
+    let mut reads = HashMap::new();
     for (i, (path, ids)) in paths.iter().enumerate() {
+        reads.insert(
+            (*path).to_owned(),
+            hashes[i].map_or(FileRead::Unreadable, FileRead::Read),
+        );
         let from = dup_of[i].unwrap_or(i);
         for &id in ids {
             match stored[from] {
@@ -1701,6 +1714,7 @@ pub fn load_bank_reusing(
         sounds,
         warnings,
         chart_sounds: None,
+        reads,
         stats: LoadStats {
             decode_threads: workers,
             files: todo.len(),
