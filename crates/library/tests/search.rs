@@ -869,3 +869,42 @@ fn schema_1_is_rebuilt_and_searchable() {
     let path: &Path = &fx.root.join("a.bms");
     assert_eq!(search(&lib, "alpha", Sort::Title, false), [path]);
 }
+
+#[test]
+fn the_md5_lookup_finds_only_listed_charts() {
+    let fx = Fixture::new();
+    let same = fx.chart("a/same.bms", &["TITLE Same"]);
+    let copy = fx.root.join("b").join("copy.bms");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::copy(&same, &copy).unwrap();
+    let other = fx.chart("c/other.bms", &["TITLE Other"]);
+    let five = fx.root.join("five.bms");
+    fs::write(&five, "#TITLE Five\n#00111:01\n").unwrap();
+    let lib = fx.scanned();
+    let md5 = |path: &Path| {
+        lib.charts()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.path == path)
+            .unwrap()
+            .md5
+    };
+    let (same_md5, other_md5, five_md5) = (md5(&same), md5(&other), md5(&five));
+    let unknown = [0xAB; 16];
+
+    let found = lib
+        .charts_by_md5(&[same_md5, five_md5, unknown], Sort::Title, 100)
+        .unwrap();
+    let mut paths: Vec<PathBuf> = found.charts.into_iter().map(|c| c.path).collect();
+    paths.sort();
+    assert_eq!(paths, [same.clone(), copy]);
+    assert!(!found.more);
+    let cut = lib.charts_by_md5(&[same_md5], Sort::Title, 1).unwrap();
+    assert_eq!((cut.charts.len(), cut.more), (1, true));
+
+    let counts = lib.listed_md5s().unwrap();
+    assert_eq!(counts.get(&same_md5), Some(&2));
+    assert_eq!(counts.get(&other_md5), Some(&1));
+    assert_eq!(counts.get(&five_md5), None);
+    assert_eq!(counts.len(), 2);
+}

@@ -9,9 +9,9 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 /// Everything a loudness measurement depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LoudnessKey {
-    /// The chart's resolved hash (its notes, BGM and sound names).
-    pub resolved_hash: [u8; 32],
-    /// The sound-content digest of its bank (what its sound files hold).
+    pub chart_sha256: [u8; 32],
+    pub loader_version: u32,
+    /// The sound-content digest of every sound its file can reference.
     pub sounds: [u8; 32],
     /// The mixer's version.
     pub mixer_version: u32,
@@ -36,10 +36,11 @@ pub struct LoudnessRow {
 pub fn get(conn: &Connection, key: &LoudnessKey) -> rusqlite::Result<Option<LoudnessRow>> {
     conn.query_row(
         "SELECT integrated, true_peak, over_range FROM loudness
-         WHERE resolved_hash = ?1 AND sounds = ?2 AND mixer_version = ?3
-           AND analysis_version = ?4 AND rate = ?5",
+         WHERE chart_sha256 = ?1 AND loader_version = ?2 AND sounds = ?3
+           AND mixer_version = ?4 AND analysis_version = ?5 AND rate = ?6",
         params![
-            key.resolved_hash,
+            key.chart_sha256,
+            i64::from(key.loader_version),
             key.sounds,
             i64::from(key.mixer_version),
             i64::from(key.analysis_version),
@@ -63,11 +64,12 @@ pub fn put(conn: &mut Connection, key: &LoudnessKey, row: &LoudnessRow) -> rusql
     let tx = conn.transaction()?;
     tx.execute(
         "INSERT OR REPLACE INTO loudness
-             (resolved_hash, sounds, mixer_version, analysis_version, rate,
-              integrated, true_peak, over_range)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (chart_sha256, loader_version, sounds, mixer_version,
+              analysis_version, rate, integrated, true_peak, over_range)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
-            key.resolved_hash,
+            key.chart_sha256,
+            i64::from(key.loader_version),
             key.sounds,
             i64::from(key.mixer_version),
             i64::from(key.analysis_version),

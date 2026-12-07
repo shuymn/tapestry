@@ -109,18 +109,31 @@ pub enum Message<'a> {
         status: &'a str,
     },
     /// The search line while the box has focus, before the composition.
-    SearchEditing { query: &'a str },
+    SearchEditing {
+        query: &'a str,
+    },
     /// The search line without focus.
-    SearchIdle { query: &'a str },
+    SearchIdle {
+        query: &'a str,
+    },
     /// The "all charts" row with its count.
-    AllChartsRow { charts: u64 },
+    AllChartsRow {
+        charts: u64,
+    },
     /// The list is cut at its bound: only its first `limit` rows are
     /// listed (the strip over a selection skin).
-    ListCut { limit: usize },
+    ListCut {
+        limit: usize,
+    },
     /// `player.toml` could not be written, for the reason.
-    SaveFailed { why: &'a str },
+    SaveFailed {
+        why: &'a str,
+    },
     /// A non-play kind's skin refused or unconfigured: its built-in screen.
-    SkinBuiltIn { screen: Label, why: &'a str },
+    SkinBuiltIn {
+        screen: Label,
+        why: &'a str,
+    },
     /// The launch screen's step while a kind's skin is imported and
     /// installed: the `place`th of the `of` kinds configured.
     StartupSkin {
@@ -130,28 +143,55 @@ pub enum Message<'a> {
     },
     /// A kind's re-import for a changed `[bga]` refused: the skin
     /// installed before is kept.
-    SkinKept { screen: Label, why: &'a str },
+    SkinKept {
+        screen: Label,
+        why: &'a str,
+    },
     /// The play skin refused.
-    SkinUnusable { why: &'a str },
+    SkinUnusable {
+        why: &'a str,
+    },
     /// The play skin could not be installed.
-    SkinCannotPrepare { why: &'a str },
+    SkinCannotPrepare {
+        why: &'a str,
+    },
+    TableUnread {
+        why: &'a str,
+    },
     /// The bests rebuilt so far.
-    BestsRebuilding { counted: u64 },
+    BestsRebuilding {
+        counted: u64,
+    },
     /// The sounds decoded so far.
-    SoundsProgress { done: usize, files: usize },
+    SoundsProgress {
+        done: usize,
+        files: usize,
+    },
     /// The play preset's name.
-    Preset { name: &'a str },
+    Preset {
+        name: &'a str,
+    },
     /// The practice page's title, of the chart's file.
-    PracticeTitle { name: &'a str },
+    PracticeTitle {
+        name: &'a str,
+    },
     /// The end measure when it is the chart's last.
-    PracticeToEnd { to: usize },
+    PracticeToEnd {
+        to: usize,
+    },
     /// The lead-in in seconds, already formatted.
-    PracticeLeadInValue { seconds: &'a str },
+    PracticeLeadInValue {
+        seconds: &'a str,
+    },
     /// The initial gauge row's label, with the gauge's id or `-`.
-    PracticeGauge { gauge: &'a str },
+    PracticeGauge {
+        gauge: &'a str,
+    },
     /// An option panel's heading, of panel 0 to 2 (design.md "Input",
     /// option panels).
-    PanelTitle { panel: usize },
+    PanelTitle {
+        panel: usize,
+    },
     /// An option panel's line: the controls that edit `item`, and its
     /// `value` (data: a `player.toml` key and value, or a name).
     PanelItem {
@@ -365,6 +405,7 @@ mod ja {
             }
             Message::SkinUnusable { why } => write!(out, "スキンを使えません: {why}"),
             Message::SkinCannotPrepare { why } => write!(out, "スキンを準備できません: {why}"),
+            Message::TableUnread { why } => write!(out, "難易度表を読めません: {why}"),
             Message::BestsRebuilding { counted } => write!(out, "ベスト再構築中 {counted}"),
             Message::SoundsProgress { done, files } => {
                 write!(out, "{}  {done} / {files}", label(Label::LoadingSounds))

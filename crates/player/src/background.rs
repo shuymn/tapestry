@@ -749,9 +749,20 @@ pub fn measure(job: &Job, stop: &(dyn Fn() -> bool + Sync)) -> Outcome {
         &|_, _| {},
         stop,
     ) {
-        Ok(bank) => Arc::new(bank),
+        Ok(bank) => bank,
         Err(BankError::Cancelled) => return Outcome::Stopped,
         Err(e) => return Outcome::Failed(format!("the 1× sounds cannot be read: {e:#}")),
+    };
+    let bank = match loudness::chart_sounds(
+        job.source.path(),
+        &chart,
+        &bank,
+        limits.max_file_bytes,
+        stop,
+    ) {
+        Ok(Some(digest)) => Arc::new(bank.with_chart_sounds(digest)),
+        Ok(None) => Arc::new(bank),
+        Err(loudness::Cancelled) => return Outcome::Stopped,
     };
     let Some(key) = loudness::key(&chart, &bank) else {
         return Outcome::Failed("the sounds have no digest".to_owned());
@@ -872,7 +883,8 @@ pub(crate) mod tests {
     pub(crate) fn key(path: &Path) -> LoudnessKey {
         let id = path.to_string_lossy().bytes().next().unwrap_or(0);
         LoudnessKey {
-            resolved_hash: [id; 32],
+            chart_sha256: [id; 32],
+            loader_version: bms_parser::LOADER_VERSION,
             sounds: [id; 32],
             mixer_version: audio::MIXER_VERSION,
             analysis_version: audio::ANALYSIS_VERSION,
@@ -1990,13 +2002,17 @@ pub(crate) mod tests {
                     bms_model::Speed::NORMAL,
                 )
                 .unwrap();
-            let bank = audio::load_bank_at(
+            let bank = crate::loudness::fixture::keyed(
+                loaded.source().path(),
                 &chart,
-                RATE,
-                audio::Speed::NORMAL,
-                &audio::BankLimits::default(),
-            )
-            .unwrap();
+                audio::load_bank_at(
+                    &chart,
+                    RATE,
+                    audio::Speed::NORMAL,
+                    &audio::BankLimits::default(),
+                )
+                .unwrap(),
+            );
             let key = crate::loudness::key(&chart, &bank).unwrap();
             Song {
                 _dir: dir,

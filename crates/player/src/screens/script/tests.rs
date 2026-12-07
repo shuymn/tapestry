@@ -406,6 +406,24 @@ fn two_result_generations_hold_the_permits() {
     assert_eq!(scripts.permits_free(), 2);
 }
 
+#[test]
+fn a_take_after_the_play_destroys_the_runtimes_evicted_during_it() {
+    let _serial = crate::imports::tests::serial();
+    let scripts = Scripts::new();
+    let (_a, _, va) = offered(&scripts, false);
+    let (_b, _, vb) = offered(&scripts, false);
+    let interval = scripts.open_interval();
+    assert!(scripts.result_permit(&[]).is_none());
+    assert_eq!(scripts.result_entries(), 0);
+    assert!(!gone(&va) && !gone(&vb));
+    let _closed = interval.close();
+    let permit = scripts.result_permit(&[]);
+    assert!(permit.is_some());
+    assert!(gone(&va) && gone(&vb));
+    drop(permit);
+    assert_eq!(scripts.permits_free(), 2);
+}
+
 /// §4 rule 2, M5: the eviction before a take retires every parked
 /// generation but the presented one, the fixed skin's and the one kept;
 /// a view of an evicted generation is not committed, its commit not run.

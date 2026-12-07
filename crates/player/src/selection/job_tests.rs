@@ -330,6 +330,7 @@ fn key_now(loaded: &Loaded) -> (bms_model::Chart, Arc<audio::SoundBank>) {
         &audio::BankLimits::default(),
     )
     .unwrap();
+    let bank = crate::loudness::fixture::keyed(loaded.path(), loaded.chart(), bank);
     (loaded.chart().clone(), Arc::new(bank))
 }
 
@@ -1228,6 +1229,123 @@ fn a_cached_gain_begins_no_measure_job() {
             assert_eq!(sel(rig).shelf.gain(), measured);
             assert_eq!(begun(&again).len(), 1);
             assert_eq!(analysis(&again), None);
+        },
+    );
+    assert_eq!(b.coord.held(Class::Foreground), 0);
+}
+
+fn random_song(dir: &Path) -> (PathBuf, u64, u64) {
+    let songs = dir.join("song");
+    std::fs::create_dir_all(&songs).unwrap();
+    std::fs::write(songs.join("one.wav"), wav(&square(0.5, 3_000))).unwrap();
+    std::fs::write(songs.join("two.wav"), wav(&square(0.5, 300))).unwrap();
+    let text = "#PLAYER 1\n#TITLE R\n#BPM 120\n#RANDOM 2\n#IF 1\n#WAV01 one.wav\n#ENDIF\n\
+                #IF 2\n#WAV01 two.wav\n#ENDIF\n#ENDRANDOM\n#00101:01\n#00111:01\n";
+    let path = songs.join("r.bms");
+    std::fs::write(&path, text).unwrap();
+    let draws = |name: &str| {
+        (0..64)
+            .find(|&seed| {
+                let opts = bms_parser::LoadOptions {
+                    seed,
+                    ..bms_parser::LoadOptions::default()
+                };
+                bms_parser::load_bms(text.as_bytes(), &songs, &opts)
+                    .unwrap()
+                    .chart
+                    .sounds[0]
+                    .name
+                    == name
+            })
+            .unwrap()
+    };
+    (path, draws("one.wav"), draws("two.wav"))
+}
+
+fn drawn(dir: &Path, path: &Path, seed: u64) -> Loaded {
+    let settings = settings();
+    let mut config = crate::session_config(replay::ReceiveMethod::Scripted, None);
+    config.seed = seed;
+    let parts = game::Parts::unsaved(&settings.player);
+    Loaded::load(
+        DataRoot::new(dir.join("app")),
+        settings,
+        path,
+        config,
+        parts,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_random_chart_is_measured_once_whatever_its_draw() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, first, second) = random_song(dir.path());
+    let one = drawn(dir.path(), &path, first);
+    let two = drawn(dir.path(), &path, second);
+    assert_ne!(
+        one.chart().identity.resolved_hash,
+        two.chart().identity.resolved_hash
+    );
+    let mut b = bench(dir.path(), Decodes::default(), Spawner::SYSTEM);
+    on_rig(
+        b.sel.take().unwrap(),
+        &Installers::default(),
+        false,
+        |rig| {
+            assert_eq!(
+                outcome(rig.load_chart(&one, &mut game::Decision::off())),
+                Loading::Ready
+            );
+            assert!(analysis(&b.decodes).is_some());
+            let measured = sel(rig).shelf.gain();
+            assert_ne!(measured, Gain::HEADROOM);
+            let again = Arc::new(Decodes::default());
+            sel(rig).decodes = Some(Arc::clone(&again));
+            sel(rig).spawner = quiet(Spawner::refusing(&[JobKind::Measure]));
+            assert_eq!(
+                outcome(rig.load_chart(&two, &mut game::Decision::off())),
+                Loading::Ready
+            );
+            assert_eq!(analysis(&again), None);
+            assert_eq!(sel(rig).shelf.gain(), measured);
+        },
+    );
+    assert_eq!(b.coord.held(Class::Foreground), 0);
+}
+
+#[test]
+fn replacing_a_sound_of_a_branch_not_drawn_measures_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, first, _) = random_song(dir.path());
+    let one = drawn(dir.path(), &path, first);
+    let mut b = bench(dir.path(), Decodes::default(), Spawner::SYSTEM);
+    on_rig(
+        b.sel.take().unwrap(),
+        &Installers::default(),
+        false,
+        |rig| {
+            assert_eq!(
+                outcome(rig.load_chart(&one, &mut game::Decision::off())),
+                Loading::Ready
+            );
+            assert!(analysis(&b.decodes).is_some());
+            let (chart, bank) = key_now(&one);
+            let before = crate::loudness::key(&chart, &bank).unwrap();
+            std::fs::write(
+                dir.path().join("song").join("two.wav"),
+                wav(&square(0.5, 900)),
+            )
+            .unwrap();
+            let (chart, bank) = key_now(&one);
+            assert_ne!(crate::loudness::key(&chart, &bank), Some(before));
+            let again = Arc::new(Decodes::default());
+            sel(rig).decodes = Some(Arc::clone(&again));
+            assert_eq!(
+                outcome(rig.load_chart(&one, &mut game::Decision::off())),
+                Loading::Ready
+            );
+            assert!(analysis(&again).is_some());
         },
     );
     assert_eq!(b.coord.held(Class::Foreground), 0);

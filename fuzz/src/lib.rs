@@ -3665,6 +3665,54 @@ pub fn skin_cim(data: &[u8]) -> CimOutcome {
     }
 }
 
+pub fn difficulty_table(
+    data: &[u8],
+) -> Result<library::tables::Parsed, library::tables::TableError> {
+    use library::tables::{Header, MAX_ENTRIES, data_path};
+    static FOLDER: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let (header, rest) = match data.iter().position(|&b| b == 0) {
+        Some(at) => (&data[..at], &data[at + 1..]),
+        None => (data, &[][..]),
+    };
+    let header = Header::parse(header)?;
+    if let Some(url) = &header.data_url {
+        let folder = FOLDER
+            .get_or_init(|| {
+                let dir = tempfile::tempdir().expect("a temporary folder");
+                std::fs::create_dir(dir.path().join("sub")).expect("a subfolder");
+                for file in ["score.json", "sub/score.json"] {
+                    std::fs::write(dir.path().join(file), b"[]").expect("a data file");
+                }
+                dir
+            })
+            .path();
+        if let Ok(path) = data_path(&folder.join("header.json"), url) {
+            let inside = path
+                .strip_prefix(folder)
+                .expect("the data inside the folder");
+            assert!(
+                inside
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_))),
+                "a data path leaving the folder: {}",
+                path.display()
+            );
+        }
+    }
+    let parsed = header.with_data(rest)?;
+    let table = &parsed.table;
+    assert!(!table.name.is_empty(), "a table without a name");
+    assert!(table.entries() <= MAX_ENTRIES, "too many entries");
+    let mut levels = BTreeSet::new();
+    for level in &table.levels {
+        assert!(levels.insert(&level.level), "a level twice");
+        assert!(!level.md5s.is_empty(), "a level without entries");
+        let md5s: BTreeSet<_> = level.md5s.iter().collect();
+        assert_eq!(md5s.len(), level.md5s.len(), "an MD5 twice in a level");
+    }
+    Ok(parsed)
+}
+
 /// Target `skin_fnt`: a bitmap `.fnt` file's bytes, parsed with one
 /// file's caps.
 ///

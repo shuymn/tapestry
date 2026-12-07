@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use lexopt::{Arg, Parser};
 
-pub const USAGE: &str = "usage: tapestry [--auto] | tapestry play [--auto] <chart.bms> | tapestry keys | tapestry --version";
+pub const USAGE: &str = "usage: tapestry [--auto] | tapestry play [--auto] <chart.bms> | tapestry keys | tapestry table import <header.json> [--data <data.json>] | tapestry table list | tapestry table remove <name> | tapestry --version";
 
 /// What the command line asks for.
 #[derive(Debug)]
@@ -23,12 +23,16 @@ pub enum Command {
     Keys(Keys),
     /// `play <chart>`.
     Play(Play),
+    Table(Table),
     /// `--dev-tools-probe`.
     #[cfg(feature = "dev-tools")]
     DevToolsProbe,
     /// `measure play [--perfect] <chart>`.
     #[cfg(feature = "dev-tools")]
-    Measure { chart: PathBuf, perfect: bool },
+    Measure {
+        chart: PathBuf,
+        perfect: bool,
+    },
     /// `measure select`: song selection under a PresentMon capture, each
     /// select and result screen lifetime counted (the S7-07d gate).
     #[cfg(feature = "dev-tools")]
@@ -59,6 +63,16 @@ pub struct Select {
     pub input: crate::PlayInput,
     #[cfg(feature = "dev-tools")]
     pub dev: crate::dev::SelectOptions,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Table {
+    Import {
+        header: PathBuf,
+        data: Option<PathBuf>,
+    },
+    List,
+    Remove(String),
 }
 
 /// `keys`' arguments.
@@ -129,6 +143,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageE
         }
         Some(Arg::Value(v)) if v == "play" => Command::Play(play(&mut p)?),
         Some(Arg::Value(v)) if v == "keys" => Command::Keys(keys(&mut p)?),
+        Some(Arg::Value(v)) if v == "table" => Command::Table(table(&mut p)?),
         #[cfg(feature = "dev-tools")]
         Some(Arg::Value(v)) if v == "measure" => crate::dev::measure_args(&mut p)?,
         #[cfg(feature = "dev-tools")]
@@ -232,6 +247,56 @@ fn play(p: &mut Parser) -> Result<Play, UsageError> {
     })
 }
 
+fn table(p: &mut Parser) -> Result<Table, UsageError> {
+    let usage = || {
+        UsageError::Usage(format!(
+            "table needs import, list or remove
+{USAGE}"
+        ))
+    };
+    let command = match p.next()? {
+        Some(Arg::Value(v)) => v,
+        Some(other) => return Err(other.unexpected().into()),
+        None => return Err(usage()),
+    };
+    let table = match command.to_str() {
+        Some("import") => {
+            let mut header = None;
+            let mut data = None;
+            while let Some(arg) = p.next()? {
+                match arg {
+                    Arg::Value(v) if header.is_none() => header = Some(PathBuf::from(v)),
+                    Arg::Long("data") if data.is_none() => data = Some(PathBuf::from(p.value()?)),
+                    other => return Err(other.unexpected().into()),
+                }
+            }
+            let Some(header) = header else {
+                return Err(UsageError::Usage(format!(
+                    "table import needs a header file
+{USAGE}"
+                )));
+            };
+            Table::Import { header, data }
+        }
+        Some("list") => {
+            end(p)?;
+            Table::List
+        }
+        Some("remove") => {
+            let Some(Arg::Value(name)) = p.next()? else {
+                return Err(UsageError::Usage(format!(
+                    "table remove needs a table's name
+{USAGE}"
+                )));
+            };
+            end(p)?;
+            Table::Remove(name.to_string_lossy().into_owned())
+        }
+        _ => return Err(UsageError::Unknown(command.to_string_lossy().into_owned())),
+    };
+    Ok(table)
+}
+
 fn keys(p: &mut Parser) -> Result<Keys, UsageError> {
     #[cfg(not(feature = "dev-tools"))]
     end(p)?;
@@ -270,6 +335,51 @@ mod tests {
 
     fn unknown(arg: &str) -> UsageError {
         UsageError::Unknown(arg.to_owned())
+    }
+
+    #[test]
+    fn table_commands_parse() {
+        use super::Table;
+        let table = |args: &[&str]| match parsed(args) {
+            Ok(Command::Table(t)) => t,
+            other => panic!("{args:?}: {other:?}"),
+        };
+        assert_eq!(
+            table(&["table", "import", "h.json", "--data", "d.json"]),
+            Table::Import {
+                header: "h.json".into(),
+                data: Some("d.json".into())
+            }
+        );
+        assert_eq!(
+            table(&["table", "import", "h.json"]),
+            Table::Import {
+                header: "h.json".into(),
+                data: None
+            }
+        );
+        assert_eq!(table(&["table", "list"]), Table::List);
+        assert_eq!(
+            table(&["table", "remove", "Table name"]),
+            Table::Remove("Table name".to_owned())
+        );
+        for args in [
+            &["table"][..],
+            &["table", "import"],
+            &["table", "import", "--data", "d.json"],
+            &["table", "remove"],
+        ] {
+            assert!(
+                matches!(parsed(args), Err(UsageError::Usage(_))),
+                "{args:?}"
+            );
+        }
+        assert_eq!(parsed(&["table", "fetch"]).unwrap_err(), unknown("fetch"));
+        assert_eq!(parsed(&["table", "list", "x"]).unwrap_err(), unknown("x"));
+        assert_eq!(
+            parsed(&["table", "import", "h.json", "--data", "a", "--data", "b"]).unwrap_err(),
+            unknown("--data")
+        );
     }
 
     /// The chart `play` parsed to.

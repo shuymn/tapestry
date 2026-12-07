@@ -111,7 +111,7 @@ impl PlayerRig<'_> {
             return Ok(Got::Cancelled);
         }
         let got = self.decode_bank(
-            (&page.path, &page.chart),
+            (&page.path, &page.chart, true),
             audio::Speed::NORMAL,
             None,
             progress,
@@ -234,7 +234,7 @@ impl PlayerRig<'_> {
     /// file or packet, and no bank is made.
     pub(super) fn decode_bank(
         &mut self,
-        (path, chart): (&std::path::Path, &bms_model::Chart),
+        (path, chart, keyed): (&std::path::Path, &bms_model::Chart, bool),
         speed: audio::Speed,
         kept: Option<audio::Reuse>,
         progress: &Arc<Progress>,
@@ -265,7 +265,7 @@ impl PlayerRig<'_> {
                 decode_on_permits(
                     ctx,
                     &coord,
-                    (chart, &reuse),
+                    (chart, &reuse, keyed.then_some(path)),
                     &|done, files| {
                         #[cfg(feature = "dev-tools")]
                         crate::dev::hold_decoding();

@@ -282,6 +282,10 @@ pub enum RowKey {
     Chart(PathBuf),
     /// The heading of a folder's charts in the all-chart list and results.
     Heading(FolderId),
+    Table {
+        table: String,
+        level: Option<String>,
+    },
 }
 
 /// What a row is, with what it counts.

@@ -86,8 +86,8 @@
 //!   ([`PlayId`]).
 //! - `refused(path, size, mtime_ns, reason, waits_for)`: records refused for
 //!   a terminal reason, or waiting for the chart of hash `waits_for`.
-//! - `loudness(resolved_hash, sounds, mixer_version, analysis_version, rate,
-//!   integrated, true_peak, over_range)`: one loudness measurement
+//! - `loudness(chart_sha256, loader_version, sounds, mixer_version,
+//!   analysis_version, rate, integrated, true_peak, over_range)`: one loudness measurement
 //!   ([`LoudnessRow`]) per [`LoudnessKey`], unlinked from `charts`.
 //!
 //! A change of [`Search`]'s normalization, or of how
@@ -140,6 +140,7 @@ mod preview;
 mod scan;
 mod search;
 mod stored_profile;
+pub mod tables;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -170,7 +171,7 @@ pub use search::{FolderKey, FolderRow, Level, SEPARATOR, Search, Sort};
 pub use stored_profile::{MAX_PROFILE_BYTES, MAX_ROWS, StoredProfile};
 
 /// The schema version this build reads and writes.
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// Why the library database cannot be opened, read or scanned.
 #[derive(Debug, thiserror::Error)]
@@ -829,6 +830,19 @@ impl Library {
     /// [`LibraryError::Database`] when SQLite refuses the query.
     pub fn level(&self, key: &FolderKey, sort: Sort, limit: usize) -> Result<Level, LibraryError> {
         search::level(&self.reader, key, sort, limit, || {}).map_err(|e| self.database(e))
+    }
+
+    pub fn listed_md5s(&self) -> Result<HashMap<[u8; 16], u64>, LibraryError> {
+        search::listed_md5s(&self.reader).map_err(|e| self.database(e))
+    }
+
+    pub fn charts_by_md5(
+        &self,
+        md5s: &[[u8; 16]],
+        sort: Sort,
+        limit: usize,
+    ) -> Result<Level, LibraryError> {
+        search::by_md5(&self.reader, md5s, sort, limit).map_err(|e| self.database(e))
     }
 
     /// How many indexed charts are of other modes and so listed nowhere, for

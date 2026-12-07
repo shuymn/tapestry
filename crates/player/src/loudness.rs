@@ -2,10 +2,10 @@
 //! gain of the loaded chart's plays, the cache it is read from, and the
 //! analysis a load runs when the cache misses.
 //!
-//! - **Lookup at load.** A chart's key is its resolved hash, its bank's
-//!   sound-content digest, the mixer and analysis versions and the device
-//!   rate. A measurement kept in memory, then the library's `loudness`
-//!   table, gives the gain of the chart's plays.
+//! - **Lookup at load.** A chart's key is its file's SHA-256 and loader
+//!   version, its sounds' digest ([`chart_sounds`]), the mixer and analysis
+//!   versions and the device rate. A measurement kept in memory, then the
+//!   library's `loudness` table, gives the gain of the chart's plays.
 //! - **Measured at load.** On a miss the load measures the chart before its
 //!   first play ([`measure`]): its 1× autoplay schedule mixed offline and
 //!   metered ([`audio::Analysis`]) on the loading thread, block by block,
@@ -25,7 +25,9 @@
 //!   play`) each load measures and nothing is stored.
 
 use std::collections::HashMap;
+use std::io::Read as _;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,7 @@ use game::Chain;
 #[cfg(test)]
 use game::Loading;
 use library::{Library, LoudnessKey, LoudnessRow};
+use sha2::{Digest as _, Sha256};
 
 /// What a load lends its loudness measurement.
 pub trait Host {
@@ -216,12 +219,150 @@ pub fn gain(row: &LoudnessRow) -> Gain {
 /// digest.
 pub fn key(chart: &Chart, bank: &SoundBank) -> Option<LoudnessKey> {
     Some(LoudnessKey {
-        resolved_hash: chart.identity.resolved_hash,
-        sounds: bank.sound_digest()?,
+        chart_sha256: chart.identity.sha256,
+        loader_version: chart.identity.loader_version,
+        sounds: bank.chart_sounds()?,
         mixer_version: audio::MIXER_VERSION,
         analysis_version: audio::ANALYSIS_VERSION,
         rate: bank.rate(),
     })
+}
+
+const CHART_SOUNDS_DOMAIN: &[u8] = b"tapestry chart sounds v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SoundFile {
+    None,
+    Refused,
+    Unreadable,
+    OverBound,
+    Read([u8; 32]),
+}
+
+impl SoundFile {
+    fn feed(self, d: &mut Sha256) {
+        match self {
+            Self::None => d.update([0]),
+            Self::Refused => d.update([1]),
+            Self::Unreadable => d.update([2]),
+            Self::OverBound => d.update([3]),
+            Self::Read(hash) => {
+                d.update([4]);
+                d.update(hash);
+            }
+        }
+    }
+}
+
+pub fn chart_sounds(
+    path: &Path,
+    chart: &Chart,
+    bank: &SoundBank,
+    max_file_bytes: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<[u8; 32]>, Cancelled> {
+    if cancelled() {
+        return Err(Cancelled);
+    }
+    let limits = bms_parser::Limits::default();
+    let cap = u64::try_from(limits.max_file_bytes).unwrap_or(u64::MAX);
+    let Ok(file) = std::fs::File::open(path) else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    if !read_chunks(file.take(cap.saturating_add(1)), cancelled, |c| {
+        bytes.extend_from_slice(c);
+    })? || <[u8; 32]>::from(Sha256::digest(&bytes)) != chart.identity.sha256
+    {
+        return Ok(None);
+    }
+    let Ok(names) = bms_parser::declared_sounds(&bytes, &limits) else {
+        return Ok(None);
+    };
+    drop(bytes);
+    let bound: HashMap<&str, Option<&Path>> = chart
+        .sounds
+        .iter()
+        .map(|s| (s.name.as_str(), s.path.as_deref()))
+        .collect();
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut seen: HashMap<PathBuf, SoundFile> = HashMap::new();
+    let mut d = Sha256::new();
+    d.update(CHART_SOUNDS_DOMAIN);
+    for name in &names {
+        if cancelled() {
+            return Err(Cancelled);
+        }
+        d.update((name.len() as u64).to_le_bytes());
+        d.update(name.as_bytes());
+        let resolved = match bound.get(name.as_str()) {
+            Some(binding) => Ok(binding.map(Path::to_owned)),
+            None => bms_parser::resolve_sound(name, dir),
+        };
+        let file = match resolved {
+            Err(_) => SoundFile::Refused,
+            Ok(None) => SoundFile::None,
+            Ok(Some(found)) => {
+                if let Some(&file) = seen.get(&found) {
+                    file
+                } else {
+                    let file = match bank.file_read(&found) {
+                        Some(audio::FileRead::Read(hash)) => SoundFile::Read(hash),
+                        Some(audio::FileRead::Unreadable) => SoundFile::Unreadable,
+                        None => hash_file(&found, max_file_bytes, cancelled)?,
+                    };
+                    seen.insert(found, file);
+                    file
+                }
+            }
+        };
+        file.feed(&mut d);
+    }
+    if cancelled() {
+        return Err(Cancelled);
+    }
+    Ok(Some(d.finalize().into()))
+}
+
+fn read_chunks(
+    mut reader: impl std::io::Read,
+    cancelled: &dyn Fn() -> bool,
+    mut each: impl FnMut(&[u8]),
+) -> Result<bool, Cancelled> {
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        if cancelled() {
+            return Err(Cancelled);
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok(true),
+            Ok(n) => each(chunk.get(..n).unwrap_or_default()),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Ok(false),
+        }
+    }
+}
+
+fn hash_file(
+    path: &Path,
+    max_file_bytes: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<SoundFile, Cancelled> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Ok(SoundFile::Unreadable);
+    };
+    match file.metadata() {
+        Ok(m) if !m.is_file() => return Ok(SoundFile::Unreadable),
+        Ok(m) if m.len() > max_file_bytes => return Ok(SoundFile::OverBound),
+        Ok(_) => {}
+        Err(_) => return Ok(SoundFile::Unreadable),
+    }
+    let mut d = Sha256::new();
+    if read_chunks(file.take(max_file_bytes), cancelled, |c| d.update(c))? {
+        Ok(SoundFile::Read(d.finalize().into()))
+    } else {
+        Ok(SoundFile::Unreadable)
+    }
 }
 
 pub(crate) fn log_line(line: &str, warn: bool) {
@@ -433,6 +574,7 @@ pub(crate) mod fixture {
 
     use audio::{SoundBank, Speed};
     use bms_model::{Chart, ChartBuilder, SoundId, TimeUs};
+    use sha2::{Digest as _, Sha256};
 
     /// The rate the test banks are decoded at: low, so a debug build
     /// analyzes seconds of sound quickly.
@@ -480,14 +622,39 @@ pub(crate) mod fixture {
             .bgm(TimeUs(0), SoundId(0))
             .build()
             .unwrap();
+        let text = format!(
+            "#TITLE {id}
+#WAV01 key.wav
+#00101:01
+"
+        );
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("chart.bms"), &text).unwrap();
         chart.sounds[0].path = Some(dir.join("key.wav"));
         chart.identity.resolved_hash = [id; 32];
+        chart.identity.sha256 = Sha256::digest(text.as_bytes()).into();
+        chart.identity.loader_version = bms_parser::LOADER_VERSION;
         chart
+    }
+
+    pub fn keyed(path: &Path, chart: &Chart, bank: SoundBank) -> SoundBank {
+        let digest = super::chart_sounds(
+            path,
+            chart,
+            &bank,
+            audio::BankLimits::default().max_file_bytes,
+            &|| false,
+        )
+        .unwrap()
+        .unwrap();
+        bank.with_chart_sounds(digest)
     }
 
     /// `chart`'s sounds, decoded at [`RATE`] and `speed`.
     pub fn bank_at(chart: &Chart, speed: Speed) -> Arc<SoundBank> {
-        Arc::new(audio::load_bank_at(chart, RATE, speed, &audio::BankLimits::default()).unwrap())
+        let bank = audio::load_bank_at(chart, RATE, speed, &audio::BankLimits::default()).unwrap();
+        let dir = chart.sounds[0].path.as_deref().unwrap().parent().unwrap();
+        Arc::new(keyed(&dir.join("chart.bms"), chart, bank))
     }
 
     /// `chart`'s sounds, decoded at [`RATE`].
@@ -534,9 +701,10 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use audio::{Gain, Speed};
+    use audio::{Gain, SoundBank, Speed};
     use game::DataRoot;
     use library::Library;
+    use sha2::Digest as _;
 
     use super::fixture::{Host, bank, bank_at, chart, square, write_sound};
     use super::{Loading, Loudness};
@@ -758,6 +926,150 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_sound_over_the_bound_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.bms");
+        let text = "#WAV01 big.wav
+#00101:01
+";
+        std::fs::write(&path, text).unwrap();
+        let big = dir.path().join("big.wav");
+        std::fs::write(&big, [1; 64]).unwrap();
+        let chart = loaded(dir.path(), text);
+        let empty = SoundBank::from_sounds(8_000, Vec::new());
+        let digest = |bound: u64| {
+            let asked = std::cell::Cell::new(0);
+            let d = super::chart_sounds(&path, &chart, &empty, bound, &|| {
+                asked.set(asked.get() + 1);
+                false
+            })
+            .unwrap()
+            .unwrap();
+            (d, asked.get())
+        };
+        let (over, asked) = digest(63);
+        std::fs::write(&big, [2; 64]).unwrap();
+        assert_eq!(digest(63), (over, asked));
+        let (at, read) = digest(64);
+        assert!(read > asked);
+        std::fs::write(&big, [1; 64]).unwrap();
+        assert_ne!(digest(64).0, at);
+        assert_ne!(at, over);
+        std::fs::remove_file(&big).unwrap();
+        assert_eq!(digest(64).1, asked);
+    }
+
+    fn loaded(dir: &Path, text: &str) -> bms_model::Chart {
+        bms_parser::load_bms(text.as_bytes(), dir, &bms_parser::LoadOptions::default())
+            .unwrap()
+            .chart
+    }
+
+    fn digest_of(path: &Path, chart: &bms_model::Chart, bank: &SoundBank) -> [u8; 32] {
+        super::chart_sounds(
+            path,
+            chart,
+            bank,
+            audio::BankLimits::default().max_file_bytes,
+            &|| false,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_used_sound_that_appears_after_the_decode_keys_as_the_bank_had_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.bms");
+        let text = "#WAV01 key.wav
+#00101:01
+";
+        std::fs::write(&path, text).unwrap();
+        let missing = loaded(dir.path(), text);
+        assert_eq!(missing.sounds[0].path, None);
+        let silent = audio::load_bank(&missing, 8_000, &audio::BankLimits::default()).unwrap();
+        let before = digest_of(&path, &missing, &silent);
+        write_sound(dir.path(), &square(0.5, 1_000));
+        assert_eq!(digest_of(&path, &missing, &silent), before);
+        let found = loaded(dir.path(), text);
+        let sounding = audio::load_bank(&found, 8_000, &audio::BankLimits::default()).unwrap();
+        assert_ne!(digest_of(&path, &found, &sounding), before);
+    }
+
+    #[test]
+    fn a_used_sound_the_bank_could_not_read_keys_as_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.bms");
+        let text = "#WAV01 key.wav
+#00101:01
+";
+        std::fs::write(&path, text).unwrap();
+        write_sound(dir.path(), &square(0.5, 1_000));
+        let chart = loaded(dir.path(), text);
+        let read = audio::load_bank(&chart, 8_000, &audio::BankLimits::default()).unwrap();
+        let wav = chart.sounds[0].path.clone().unwrap();
+        std::fs::remove_file(&wav).unwrap();
+        std::fs::create_dir(&wav).unwrap();
+        let unreadable = audio::load_bank(&chart, 8_000, &audio::BankLimits::default()).unwrap();
+        assert_eq!(
+            unreadable.file_read(&wav),
+            Some(audio::FileRead::Unreadable)
+        );
+        let before = digest_of(&path, &chart, &unreadable);
+        std::fs::remove_dir(&wav).unwrap();
+        write_sound(dir.path(), &square(0.5, 1_000));
+        assert_eq!(digest_of(&path, &chart, &unreadable), before);
+        assert_ne!(digest_of(&path, &chart, &read), before);
+    }
+
+    #[test]
+    fn a_cancelled_digest_opens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.bms");
+        let text = "#TITLE quiet
+";
+        std::fs::write(&path, text).unwrap();
+        let mut chart = chart(dir.path(), 9);
+        chart.identity.sha256 = sha2::Sha256::digest(text.as_bytes()).into();
+        let empty = SoundBank::from_sounds(8_000, Vec::new());
+        let max = audio::BankLimits::default().max_file_bytes;
+        assert!(
+            super::chart_sounds(&path, &chart, &empty, max, &|| false)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            super::chart_sounds(&path, &chart, &empty, max, &|| true),
+            Err(super::Cancelled)
+        );
+        let gone = dir.path().join("gone.bms");
+        assert_eq!(
+            super::chart_sounds(&gone, &chart, &empty, max, &|| false),
+            Ok(None)
+        );
+        assert_eq!(
+            super::chart_sounds(&gone, &chart, &empty, max, &|| true),
+            Err(super::Cancelled)
+        );
+        let asked = std::cell::Cell::new(0);
+        let at_end = std::cell::Cell::new(None);
+        super::chart_sounds(&path, &chart, &empty, max, &|| {
+            asked.set(asked.get() + 1);
+            false
+        })
+        .unwrap();
+        let checks = asked.get();
+        assert!(checks >= 2);
+        assert_eq!(
+            super::chart_sounds(&path, &chart, &empty, max, &|| {
+                at_end.set(Some(at_end.get().unwrap_or(0) + 1));
+                at_end.get() == Some(checks)
+            }),
+            Err(super::Cancelled)
+        );
+    }
+
     /// A chart and its `key.wav` in a folder, measured and stored; the file
     /// is then overwritten with other samples of the same size and its old
     /// modification time, which the chart's resolved hash (sound names
@@ -793,7 +1105,7 @@ mod tests {
         let c = chart(&songs, 1);
         let b = bank(&c);
         let second = super::key(&c, &b).unwrap();
-        assert_eq!(second.resolved_hash, first.resolved_hash);
+        assert_eq!(second.chart_sha256, first.chart_sha256);
         assert_ne!(second.sounds, first.sounds);
         assert_eq!(lib.loudness(&second).unwrap(), None);
         let mut host = Host::default();

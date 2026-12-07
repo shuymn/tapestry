@@ -451,6 +451,13 @@ pub fn summarize(bytes: &[u8], limits: &Limits) -> Result<ChartSummary, LoadErro
     summary_of(&decode(bytes, &mut Vec::new()), limits)
 }
 
+pub fn declared_sounds(bytes: &[u8], limits: &Limits) -> Result<BTreeSet<String>, LoadError> {
+    if bytes.len() > limits.max_file_bytes {
+        return Err(LoadError::FileTooLarge { bytes: bytes.len() });
+    }
+    parse::wav_names(&decode(bytes, &mut Vec::new()), limits)
+}
+
 fn summary_of(text: &str, limits: &Limits) -> Result<ChartSummary, LoadError> {
     built_at_1x(text, limits, false).map(|(loaded, ..)| ChartSummary::of(&loaded.chart))
 }

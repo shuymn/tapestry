@@ -391,3 +391,72 @@ fn if_flags_stack_as_charts_expect() {
         ]
     );
 }
+
+#[test]
+fn declared_sounds_cover_every_branch_taken_or_not() {
+    let text = "\
+#WAV01 top.wav
+#wav02  lower.ogg  
+#WAV03
+#RANDOM 2
+#IF 1
+#WAV04 one.wav
+#RANDOM 3
+#IF 3
+#WAV05 nested.wav
+#ENDIF
+#ENDRANDOM
+#ELSE
+#WAV04 else.wav
+#ENDIF
+#IF 2
+#WAV06 two.wav
+#WAV07 top.wav
+#ENDIF
+#ENDRANDOM
+#00101:01
+#BMP01 image.bmp
+#WAVX x.wav
+";
+    let names =
+        bms_parser::declared_sounds(text.as_bytes(), &bms_parser::Limits::default()).unwrap();
+    assert_eq!(
+        names.iter().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "else.wav",
+            "lower.ogg",
+            "nested.wav",
+            "one.wav",
+            "top.wav",
+            "two.wav"
+        ]
+    );
+    for seed in 0..8 {
+        for sound in load_seeded(text, seed).unwrap().chart.sounds {
+            assert!(
+                sound.name.is_empty() || names.contains(&sound.name),
+                "{sound:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn declared_sounds_keep_the_loader_s_bounds() {
+    let limits = bms_parser::Limits {
+        max_lines: 2,
+        ..bms_parser::Limits::default()
+    };
+    assert_eq!(
+        bms_parser::declared_sounds(b"#WAV01 a.wav\n#WAV02 b.wav\n#WAV03 c.wav\n", &limits),
+        Err(LoadError::TooManyLines { line: 3 })
+    );
+    let limits = bms_parser::Limits {
+        max_file_bytes: 4,
+        ..bms_parser::Limits::default()
+    };
+    assert_eq!(
+        bms_parser::declared_sounds(b"#WAV01 a.wav", &limits),
+        Err(LoadError::FileTooLarge { bytes: 12 })
+    );
+}

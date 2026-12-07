@@ -22,7 +22,7 @@
 //! WAL mode it reads the last committed batch of a running scan and neither
 //! waits for the writer nor holds it up.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR, PathBuf};
 use std::rc::Rc;
@@ -431,6 +431,44 @@ pub fn level(
         folders,
         charts,
         more: more_folders || more_charts,
+    })
+}
+
+pub fn listed_md5s(conn: &Connection) -> rusqlite::Result<HashMap<[u8; 16], u64>> {
+    let mut stmt = conn.prepare("SELECT md5 FROM charts NOT INDEXED WHERE mode = 0")?;
+    let mut rows = stmt.query([])?;
+    let mut counts = HashMap::new();
+    while let Some(row) = rows.next()? {
+        *counts.entry(row.get::<_, [u8; 16]>(0)?).or_insert(0) += 1;
+    }
+    Ok(counts)
+}
+
+pub fn by_md5(
+    conn: &Connection,
+    md5s: &[[u8; 16]],
+    sort: Sort,
+    limit: usize,
+) -> rusqlite::Result<Level> {
+    let wanted: Vec<Value> = md5s.iter().map(|m| Value::Blob(m.to_vec())).collect();
+    let past_limit = i64::try_from(limit)
+        .unwrap_or(i64::MAX - 1)
+        .saturating_add(1);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM charts c NOT INDEXED
+         WHERE c.mode = 0 AND c.md5 IN rarray(?1)
+         ORDER BY {} LIMIT ?2",
+        db::ENTRY_COLUMNS,
+        order(sort, false),
+    ))?;
+    let rows = stmt.query(params![Rc::new(wanted), past_limit])?;
+    let mut charts: Vec<ChartEntry> = rows.mapped(db::entry).collect::<rusqlite::Result<_>>()?;
+    let more = charts.len() > limit;
+    charts.truncate(limit);
+    Ok(Level {
+        folders: Vec::new(),
+        charts,
+        more,
     })
 }
 

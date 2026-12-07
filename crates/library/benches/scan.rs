@@ -118,7 +118,7 @@ fn index(db: &Path, root: &Path) {
                 "INSERT INTO charts (root, path, size, mtime_ns, sha256, md5, title, artist,
                      genre, playlevel, norm_text, title_key, artist_key, folder, mode, random,
                      bga, loader, difficulty_level)
-                 VALUES (1, ?1, 0, ?2, zeroblob(32), zeroblob(16), ?3, ?4, 'bench', ?5,
+                 VALUES (1, ?1, 0, ?2, zeroblob(32), ?7, ?3, ?4, 'bench', ?5,
                      ?3 || char(31, 31) || ?4 || char(31, 31) || 'bench', ?3, ?4, ?6, 0, 0, 0, 0,
                      0)",
             )
@@ -135,7 +135,8 @@ fn index(db: &Path, root: &Path) {
                     title,
                     artist,
                     level,
-                    folder.to_str()
+                    folder.to_str(),
+                    md5(i)
                 ])
                 .expect("insert a chart");
         }
@@ -156,6 +157,10 @@ fn index(db: &Path, root: &Path) {
         assert_eq!(scanned, written, "written rows match scanned ones");
     }
     tx.commit().expect("commit");
+}
+
+fn md5(i: usize) -> [u8; 16] {
+    (i as u128).to_be_bytes()
 }
 
 fn bench_search(c: &mut Criterion) {
@@ -202,6 +207,19 @@ fn bench_search(c: &mut Criterion) {
     assert_eq!(level(Sort::Title).charts.len(), SHOWN);
     group.bench_function("level_of_song_folders", |b| {
         b.iter(|| level(black_box(Sort::Title)));
+    });
+    let level_md5s: Vec<[u8; 16]> = (1..=1000).map(|k| md5(k * 49)).collect();
+    let table_level = || {
+        lib.charts_by_md5(&level_md5s, Sort::Title, SHOWN)
+            .expect("the lookup")
+    };
+    assert_eq!(table_level().charts.len(), SHOWN);
+    assert_eq!(lib.listed_md5s().expect("the counts").len(), INDEXED);
+    group.bench_function("table_level_of_1000", |b| {
+        b.iter(table_level);
+    });
+    group.bench_function("table_counts", |b| {
+        b.iter(|| lib.listed_md5s().expect("the counts"));
     });
     let sorts = [
         ("sort_title", Sort::Title, false),

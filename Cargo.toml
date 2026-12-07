@@ -62,8 +62,9 @@ windows = "0.62.2"
 
 # game
 triple_buffer = "9.0.0"
+# game and library (difficulty tables)
 serde = { version = "1.0.229", features = ["derive"] }
-# player (dev-tools): `tapestry test-device`'s records
+# library (difficulty tables) and player (dev-tools): `tapestry test-device`'s records
 serde_json = "1.0.154"
 toml = "1.1.8"
 
