@@ -73,6 +73,7 @@ mod replay_cache;
 mod result_input;
 mod result_present;
 mod result_skin;
+mod result_slots;
 mod result_view;
 mod retire_worker;
 mod screens;
@@ -1036,7 +1037,7 @@ fn rig<'a>(
         attempt_gauge: settings.player.displayed_gauge,
         autoplay,
         replay_slots: game::ReplaySlots::new(root.replays(), sound_sets_disk::link_count),
-        slots: crate::play::ResultSlots::default(),
+        slots: crate::result_slots::ResultSlots::default(),
         playing_back: false,
         bga_session: bga_session(settings, autoplay),
         play_states: game::PlayStates::default(),
