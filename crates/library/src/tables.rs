@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -113,6 +113,43 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> TableError + '_ {
         path: path.to_owned(),
         source,
     }
+}
+
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+fn open_lock(path: &Path) -> Result<File, TableError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if is_link(&meta) => return Err(TableError::Link(path.to_owned())),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(TableError::Io {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let lock = options.open(path).map_err(io_error(path))?;
+    lock.lock().map_err(io_error(path))?;
+    Ok(lock)
 }
 
 fn read_capped(path: &Path) -> Result<Vec<u8>, TableError> {
@@ -520,8 +557,7 @@ impl TableStore {
         }
         fs::create_dir_all(&self.dir).map_err(io_error(&self.dir))?;
         let lock_path = self.dir.join("tables.lock");
-        let lock = File::create(&lock_path).map_err(io_error(&lock_path))?;
-        lock.lock().map_err(io_error(&lock_path))?;
+        let _lock = open_lock(&lock_path)?;
         let files = self.files()?;
         let replaced = files.contains(&file);
         if !replaced && files.len() >= MAX_TABLES {
