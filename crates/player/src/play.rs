@@ -990,6 +990,11 @@ impl PlayerRig<'_> {
         self.cutoff_asked = false;
         self.preps += 1;
         let attempt = loaded.attempt();
+        if self.loading_active() {
+            self.render
+                .loading()
+                .report(LoadInput::Score(ready_score(loaded, &attempt)), None);
+        }
         let labels = crate::result_present::labels_of(&attempt.labels, attempt.score.setting);
         let images = (
             crate::chart_images::folder(loaded.path()),
@@ -2680,6 +2685,24 @@ pub(crate) fn commit_ready(
     }
     *declared = render.commit_attempt()?;
     Ok(())
+}
+
+fn ready_score(loaded: &Loaded, attempt: &game::Attempt) -> Option<skin_model::LoadingScore> {
+    if !matches!(attempt.kind, game::AttemptKind::Full { .. }) || attempt.score.seeded {
+        return None;
+    }
+    let targets = loaded
+        .chart()
+        .lanes
+        .iter()
+        .flatten()
+        .filter(|n| !matches!(n.kind, bms_model::NoteKind::Mine { .. }))
+        .fold(0_u32, |n, _| n.saturating_add(1));
+    Some(skin_model::LoadingScore {
+        best: attempt.score.best,
+        target: attempt.score.target,
+        targets,
+    })
 }
 
 /// While a loading lifetime runs (`loading`), replaces its gauge

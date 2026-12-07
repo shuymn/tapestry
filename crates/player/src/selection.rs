@@ -2839,6 +2839,7 @@ pub(crate) fn loading_text(
         title.push_str(sub);
     }
     LoadingText {
+        score: None,
         title,
         artist: header.and_then(|h| h.artist.clone()).unwrap_or_default(),
         preset: sel.screen.preset().to_owned(),
@@ -2862,18 +2863,23 @@ fn loading_score(
     practice: bool,
     autoplay: bool,
     target: game::ScoreTarget,
-) -> Option<skin_model::LoadingScore> {
+) -> Option<crate::loading_text::ChosenScore> {
     if practice || autoplay {
         return None;
     }
     let e = screen.selected().filter(|e| e.path == chart && !e.random)?;
     let summary = e.summary?;
     let best = screen.best_ex(e)?;
+    let preset = screen.bests_preset()?;
     let targets = summary.taps.saturating_add(summary.longs);
-    Some(skin_model::LoadingScore {
-        best,
-        target: game::score_target(target, targets, best, game::TargetPlay::Fixed),
-        targets,
+    Some(crate::loading_text::ChosenScore {
+        chart_sha256: e.sha256,
+        preset_sha256: replay::preset_hash(preset),
+        score: skin_model::LoadingScore {
+            best,
+            target: game::score_target(target, targets, best, game::TargetPlay::Fixed),
+            targets,
+        },
     })
 }
 
@@ -2931,7 +2937,6 @@ fn chosen_chart(e: &library::ChartEntry) -> ChosenChart {
         length_us: e.summary.as_ref().map(|s| s.length),
         last_note_end: e.summary.as_ref().map(|s| s.last_note_end),
         main: e.tempo_main,
-        score: None,
         tempo: e.summary.as_ref().map(|s| bms_model::TempoMeta {
             initial: s.tempo_start,
             min: s.tempo_min,
@@ -4496,6 +4501,15 @@ impl PlayerRig<'_> {
         #[cfg(feature = "dev-tools")]
         let slow = sel.script.as_mut().and_then(|s| s.slow_load.take());
         let chart = loaded.chart();
+        if page.is_some() {
+            self.render.loading().report(
+                LoadInput::Read {
+                    chart_sha256: chart.identity.sha256,
+                    preset_sha256: replay::preset_hash(loaded.preset()),
+                },
+                None,
+            );
+        }
         let warnings = loaded.warnings();
         log::info!("loaded the chart ({} warnings)", warnings.len());
         log_file::warnings("chart", warnings.iter());
@@ -4882,7 +4896,7 @@ impl AppRig for PlayerRig<'_> {
         };
         sel.chosen_difficulty = chosen_difficulty(sel, chart);
         let mut page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
-        page.chart.score = loading_score(
+        page.score = loading_score(
             &sel.screen,
             chart,
             sel.practicing,
@@ -5031,7 +5045,7 @@ impl AppRig for PlayerRig<'_> {
         };
         sel.chosen_difficulty = chosen_difficulty(sel, chart);
         let mut page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
-        page.chart.score = loading_score(
+        page.score = loading_score(
             &sel.screen,
             chart,
             sel.practicing,
@@ -6106,32 +6120,47 @@ pub(crate) mod tests {
             .count();
         assert_eq!(notes, 4);
         let notes = u32::try_from(notes).unwrap();
+        let preset_sha256 = replay::preset_hash(&rules::tapestry());
         assert_eq!(
             score,
-            skin_model::LoadingScore {
-                best: 3,
-                target: game::score_target(next, notes, 3, game::TargetPlay::Fixed),
-                targets: notes,
+            crate::loading_text::ChosenScore {
+                chart_sha256: a.sha256,
+                preset_sha256,
+                score: skin_model::LoadingScore {
+                    best: 3,
+                    target: game::score_target(next, notes, 3, game::TargetPlay::Fixed),
+                    targets: notes,
+                },
             }
         );
         let text = LoadingText {
-            chart: crate::loading_text::ChosenChart {
-                score: Some(score),
-                ..chosen_chart(&a)
-            },
+            chart: chosen_chart(&a),
+            score: Some(score),
             ..LoadingText::default()
         };
-        let update = LifetimeState::new(1, TimeUs(0), &text, None, None)
-            .apply(LoadInput::Stage(Stage::Chart));
-        let frame = crate::render_side::loading_frame_of(
-            1,
-            TimeUs(0),
-            Some(&update),
-            None,
-            0,
-            skin_model::AppReadouts::LAUNCH,
-        );
-        assert_eq!(frame.score, Some(score));
+        let shown = |read: Option<LoadInput>| {
+            let mut state = LifetimeState::new(1, TimeUs(0), &text, None, None);
+            let update = state.apply(read.unwrap_or(LoadInput::Stage(Stage::Chart)));
+            crate::render_side::loading_frame_of(
+                1,
+                TimeUs(0),
+                Some(&update),
+                None,
+                0,
+                skin_model::AppReadouts::LAUNCH,
+            )
+            .score
+        };
+        let read = |chart_sha256, preset_sha256| {
+            Some(LoadInput::Read {
+                chart_sha256,
+                preset_sha256,
+            })
+        };
+        assert_eq!(shown(None), None);
+        assert_eq!(shown(read(a.sha256, preset_sha256)), Some(score.score));
+        assert_eq!(shown(read(r.sha256, preset_sha256)), None);
+        assert_eq!(shown(read(a.sha256, [0; 32])), None);
 
         assert_eq!(
             super::loading_score(&screen, &a.path, true, false, next),

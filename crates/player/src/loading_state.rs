@@ -18,7 +18,7 @@ use game::adjustment::PresentationSnapshot;
 use rules::RulePreset;
 use skin_model::{GaugeDesc, LoadingGauge};
 
-use crate::loading_text::{ChosenChart, LoadingText, Stage};
+use crate::loading_text::{ChosenChart, ChosenScore, LoadingText, Stage};
 
 /// One typed input to a loading lifetime's state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +42,11 @@ pub enum LoadInput {
     /// The chosen chart's fields, replacing those before; a change takes
     /// the next text revision.
     Chart(ChosenChart),
+    Read {
+        chart_sha256: [u8; 32],
+        preset_sha256: [u8; 32],
+    },
+    Score(Option<skin_model::LoadingScore>),
 }
 
 /// The whole state of a loading lifetime as one publication carries it
@@ -81,6 +86,7 @@ pub struct LoadingUpdate {
     /// The lane option the chart is loaded with
     /// ([`LoadingText::lane_option`]).
     pub lane_option: u8,
+    pub score: Option<skin_model::LoadingScore>,
 }
 
 /// One loading lifetime's state, accumulated from its typed inputs.
@@ -97,6 +103,9 @@ pub struct LifetimeState {
     ready: bool,
     gauge: Option<LoadingGauge>,
     chart: Arc<ChosenChart>,
+    candidate: Option<ChosenScore>,
+    chosen: bool,
+    score: Option<skin_model::LoadingScore>,
     settings: Option<PresentationSnapshot>,
     revision: u64,
     preset: String,
@@ -128,6 +137,9 @@ impl LifetimeState {
             ready: false,
             gauge,
             chart: Arc::new(text.chart.clone()),
+            candidate: text.score,
+            chosen: text.score.is_some(),
+            score: None,
             settings,
             revision: 1,
             preset: text.preset.clone(),
@@ -135,6 +147,11 @@ impl LifetimeState {
             autoplay: text.autoplay,
             lane_option: text.lane_option,
         }
+    }
+
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub const fn score(&self) -> Option<skin_model::LoadingScore> {
+        self.score
     }
 
     /// The lifetime it belongs to.
@@ -182,6 +199,22 @@ impl LifetimeState {
                     self.revision = self.revision.saturating_add(1);
                 }
             }
+            LoadInput::Read {
+                chart_sha256,
+                preset_sha256,
+            } => {
+                self.score = self
+                    .candidate
+                    .take()
+                    .filter(|c| c.chart_sha256 == chart_sha256 && c.preset_sha256 == preset_sha256)
+                    .map(|c| c.score);
+            }
+            LoadInput::Score(score) => {
+                if self.chosen {
+                    self.candidate = None;
+                    self.score = score;
+                }
+            }
         }
         self.seq = self.seq.saturating_add(1);
         LoadingUpdate {
@@ -197,6 +230,7 @@ impl LifetimeState {
             practice: self.practice,
             autoplay: self.autoplay,
             lane_option: self.lane_option,
+            score: self.score,
         }
     }
 

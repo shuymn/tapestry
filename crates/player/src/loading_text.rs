@@ -131,7 +131,13 @@ pub struct ChosenChart {
     /// once the entry is and gives one; `None` for a practice Start, whose
     /// section weighs MAIN.
     pub main: Option<bms_model::Tempo>,
-    pub score: Option<skin_model::LoadingScore>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChosenScore {
+    pub chart_sha256: [u8; 32],
+    pub preset_sha256: [u8; 32],
+    pub score: skin_model::LoadingScore,
 }
 
 /// The chart being loaded, as its lines name it.
@@ -153,6 +159,7 @@ pub struct LoadingText {
     /// The chart's own fields, which a loading lifetime's state starts
     /// from ([`crate::loading_state`]).
     pub chart: ChosenChart,
+    pub score: Option<ChosenScore>,
 }
 
 impl LoadingText {
@@ -209,6 +216,7 @@ mod tests {
     #[test]
     fn the_lines_name_the_chart_and_the_stage() {
         let text = LoadingText {
+            score: None,
             title: "譜面A".to_owned(),
             artist: "テスト".to_owned(),
             preset: "lr2-style".to_owned(),
@@ -255,6 +263,7 @@ mod tests {
     #[test]
     fn the_lines_say_each_stage_in_full() {
         let mut text = LoadingText {
+            score: None,
             title: "曲名".to_owned(),
             artist: "作者".to_owned(),
             preset: "自作プリセット".to_owned(),
