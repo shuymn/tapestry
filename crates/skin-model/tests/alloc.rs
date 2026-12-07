@@ -2368,6 +2368,7 @@ fn build_does_not_allocate() {
             bga: None,
             length: None,
             remaining: None,
+            score: None,
             autoplay: false,
             now: TimeUs(ms * MS),
             load: LoadState {
@@ -2418,6 +2419,7 @@ fn loading_frame<'a>(
         bga: (no % 4 != 3).then_some(no % 8 < 4),
         length: None,
         remaining: None,
+        score: None,
         autoplay: no.is_multiple_of(2),
         now: TimeUs(since.0 + i64::try_from(no).unwrap() * 16 * MS),
         load: LoadState {
@@ -4560,6 +4562,7 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
         bga: None,
         length: (no % 3 != 2).then_some(TimeUs(125_400 * MS)),
         remaining: (no % 3 != 2).then_some(TimeUs(130_400 * MS)),
+        score: None,
         autoplay: false,
         now: TimeUs(no * 16 * MS),
         load: LoadState {

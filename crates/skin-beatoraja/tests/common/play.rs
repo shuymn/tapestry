@@ -756,6 +756,7 @@ impl Loader {
             bga: self.bga,
             length: self.length,
             remaining: self.remaining,
+            score: None,
             autoplay: self.autoplay,
             now: TimeUs(ms * MS),
             load: LoadState {

@@ -7532,6 +7532,7 @@ pub(crate) fn loading_frame_of(
         bga,
         length,
         remaining,
+        score: update.and_then(|u| u.chart.score),
         lifetime,
         now,
         load: skin_model::LoadState { since, percent },

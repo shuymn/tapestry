@@ -10,10 +10,10 @@
 use bms_model::TimeUs;
 use rules::GaugeValue;
 
-use super::schema::{field, timer};
+use super::schema::{RATE_BASIS_POINTS, field, timer};
 use super::timers::{
-    app_fields, chart_fields, covers, gauge_permille, length_ms, level_fields, read_timers,
-    remaining_s, settings_fields, speed_fields,
+    ScoreInputs, app_fields, chart_fields, covers, gauge_permille, length_ms, level_fields,
+    read_timers, remaining_s, score_figures, score_ratios, settings_fields, speed_fields,
 };
 use super::{
     AppReadouts, BpmRange, BuildError, ChartMetadata, CoverSettings, DurationRatio, GaugeDesc,
@@ -22,6 +22,7 @@ use super::{
 use crate::chart_image::{ChartImage, ChartKey, ChartTable};
 use crate::expr::{Program, State, TIMER_OFF};
 use crate::layout::Layout;
+use crate::selection::Ratio;
 use crate::widget::Starts;
 use crate::widget::gauge::GaugeLook;
 use crate::widget::glyphs::{self, GlyphLine};
@@ -45,11 +46,11 @@ pub enum LoadingField {
     Descriptor,
     /// Available while the frame gives this datum of the chosen chart:
     /// its play level, its difficulty, whether it has a BGA, its images,
-    /// its length or a full play's remaining time.
+    /// its length, a full play's remaining time, or its best and target.
     Chosen,
     /// Known before the play starts: it reads its READY value, which a
-    /// program may read: `time.progress_ppm`, 0 (the source's
-    /// `TIMER_PLAY` is off).
+    /// program may read: the counts, the score and its rates, the ranks
+    /// and `time.progress_ppm`.
     Before,
     /// Not read: a program reading it is rejected for loading.
     Unavailable,
@@ -68,21 +69,21 @@ pub enum LoadingTimer {
 const FIELDS: [LoadingField; field::COUNT] = {
     use LoadingField::{Before, Chosen, Descriptor, Live, Setting, Unavailable};
     [
-        Unavailable, // combo
-        Unavailable, // max_combo
-        Unavailable, // ex_score
-        Unavailable, // bp
-        Unavailable, // count.perfect
-        Unavailable, // count.great
-        Unavailable, // count.good
-        Unavailable, // count.bad
-        Unavailable, // count.poor
-        Unavailable, // count.empty_poor
+        Before,      // combo
+        Before,      // max_combo
+        Before,      // ex_score
+        Before,      // bp
+        Before,      // count.perfect
+        Before,      // count.great
+        Before,      // count.good
+        Before,      // count.bad
+        Before,      // count.poor
+        Before,      // count.empty_poor
         Unavailable, // notes
         Descriptor,  // gauge: the descriptor's start
         Live,        // load.percent
-        Unavailable, // rate.current_bp
-        Unavailable, // rate.whole_bp
+        Before,      // rate.current_bp: 10 000, READY's
+        Before,      // rate.whole_bp
         Descriptor,  // gauge.kind
         Descriptor,  // gauge.valid
         Live,        // bpm.current_x100
@@ -105,20 +106,20 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Live,        // duration.ms
         Live,        // duration.green
         Live,        // duration.valid
-        Unavailable, // count.fast
-        Unavailable, // count.slow
-        Unavailable, // count.early.perfect
-        Unavailable, // count.late.perfect
-        Unavailable, // count.early.great
-        Unavailable, // count.late.great
-        Unavailable, // count.early.good
-        Unavailable, // count.late.good
-        Unavailable, // count.early.bad
-        Unavailable, // count.late.bad
-        Unavailable, // count.early.poor
-        Unavailable, // count.late.poor
-        Unavailable, // count.early.empty_poor
-        Unavailable, // count.late.empty_poor
+        Before,      // count.fast
+        Before,      // count.slow
+        Before,      // count.early.perfect
+        Before,      // count.late.perfect
+        Before,      // count.early.great
+        Before,      // count.late.great
+        Before,      // count.early.good
+        Before,      // count.late.good
+        Before,      // count.early.bad
+        Before,      // count.late.bad
+        Before,      // count.early.poor
+        Before,      // count.late.poor
+        Before,      // count.early.empty_poor
+        Before,      // count.late.empty_poor
         // The duration variants, 51 to 74: the frame's speed readouts,
         // each with its validity (MAIN's unknown for a practice Start).
         Live, // duration.current.covered.ms
@@ -198,27 +199,24 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Chosen,      // chart.bga_valid
         Unavailable, // chart.judge_class
         Unavailable, // chart.judge_class_valid
-        // The point, 110: from the counts, unavailable as they are.
-        Unavailable, // point
+        // The point, 110: 0 until the first judgment, as the counts.
+        Before, // point
         // The chart's images, 111 and 112: given once they are published.
         Chosen, // chart.stagefile
         Chosen, // chart.backbmp
-        // The best and the target, 113 to 122: read at load-ready, but not
-        // shown while the play screen loads, so they do not appear partway
-        // through its loading lifetime; with them their rates, the flags
-        // that compare against them, and whether the chart declares
-        // `#RANDOM`, which only the parsed chart knows.
-        Unavailable, // best.ex
-        Unavailable, // target.ex
+        // The best and the target, 113 to 122, with their rates and the
+        // flags that compare against them: the frame's `LoadingScore`.
+        Chosen, // best.ex
+        Chosen, // target.ex
         // The paced differences: 0 until the first judgment, as in READY.
-        Before,      // best.diff
-        Before,      // target.diff
-        Unavailable, // best.rate_bp
-        Unavailable, // target.rate_bp
-        Unavailable, // best.valid
-        Unavailable, // best.rate_ppm
-        Unavailable, // best.reached
-        Unavailable, // target.reached
+        Before, // best.diff
+        Before, // target.diff
+        Chosen, // best.rate_bp
+        Chosen, // target.rate_bp
+        Chosen, // best.valid
+        Chosen, // best.rate_ppm
+        Chosen, // best.reached
+        Chosen, // target.reached
         // The ranks, 123 to 138: false until the first judgment.
         Before, // rank.current.0
         Before, // rank.current.1
@@ -269,13 +267,13 @@ const FIELDS: [LoadingField; field::COUNT] = {
 };
 
 /// Score rate `rate`'s class while loading, as a ratio bar reads it: the
-/// best's and the target's own rates are [`LoadingField::Unavailable`] as
-/// their fields are; the others are [`LoadingField::Before`] at 0, their
-/// READY value.
+/// best's and the target's own rates are [`LoadingField::Chosen`] as their
+/// fields are; the others are [`LoadingField::Before`] at 0, their READY
+/// value.
 #[must_use]
 pub const fn loading_rate(rate: ScoreRate) -> LoadingField {
     match rate {
-        ScoreRate::Best | ScoreRate::Target => LoadingField::Unavailable,
+        ScoreRate::Best | ScoreRate::Target => LoadingField::Chosen,
         ScoreRate::Current | ScoreRate::Judged | ScoreRate::PacedBest | ScoreRate::PacedTarget => {
             LoadingField::Before
         }
@@ -291,13 +289,14 @@ pub fn loading_field(slot: u16) -> Option<LoadingField> {
 /// The chosen chart's data a loading frame may give, as bits of
 /// [`Need::chosen`]: its play level, its difficulty, whether it has a BGA,
 /// its images, which the state gives once they are published, and its
-/// length, and a full play's remaining time.
+/// length, a full play's remaining time, and its best and target.
 const CHOSEN_LEVEL: u8 = 1;
 const CHOSEN_DIFFICULTY: u8 = 2;
 const CHOSEN_BGA: u8 = 4;
 const CHOSEN_IMAGES: u8 = 8;
 const CHOSEN_LENGTH: u8 = 16;
 const CHOSEN_REMAINING: u8 = 32;
+pub(crate) const CHOSEN_SCORE: u8 = 64;
 
 /// The chosen chart's datum [`LoadingField::Chosen`] field `slot` reads.
 const fn chosen_bit(slot: u16) -> u8 {
@@ -307,6 +306,14 @@ const fn chosen_bit(slot: u16) -> u8 {
         field::CHART_STAGEFILE | field::CHART_BACKBMP => CHOSEN_IMAGES,
         field::CHART_LENGTH_MS => CHOSEN_LENGTH,
         field::TIME_REMAINING_S => CHOSEN_REMAINING,
+        field::BEST_EX
+        | field::TARGET_EX
+        | field::BEST_RATE_BP
+        | field::TARGET_RATE_BP
+        | field::BEST_VALID
+        | field::BEST_RATE_PPM
+        | field::BEST_REACHED
+        | field::TARGET_REACHED => CHOSEN_SCORE,
         _ => CHOSEN_BGA,
     }
 }
@@ -454,6 +461,40 @@ impl LoadingReadouts {
     };
 }
 
+/// The best and the target a loading frame shows (design.md "Rendering and
+/// Skins", score figures): the values READY's first frame gives them, for
+/// a play whose target count is known before its chart is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadingScore {
+    /// The best EX score, 0 without one.
+    pub best: u32,
+    /// The target EX score.
+    pub target: u32,
+    /// The attempt's targets, the rates' `n`.
+    pub targets: u32,
+}
+
+impl LoadingScore {
+    const NONE: Self = Self {
+        best: 0,
+        target: 0,
+        targets: 0,
+    };
+
+    fn inputs(self) -> ScoreInputs<'static> {
+        ScoreInputs {
+            ex: 0,
+            judged: 0,
+            targets: u64::from(self.targets),
+            updated: false,
+            best: self.best,
+            pace: None,
+            target: self.target,
+            random: false,
+        }
+    }
+}
+
 /// What one loading frame gives the skin.
 #[derive(Clone, Copy, Debug)]
 pub struct LoadingFrame<'a> {
@@ -503,6 +544,9 @@ pub struct LoadingFrame<'a> {
     /// play readouts). `None` (a practice Start, a chart without a library
     /// length) leaves what depends on it undrawn.
     pub remaining: Option<TimeUs>,
+    /// The best and the target; `None` leaves what depends on them
+    /// undrawn.
+    pub score: Option<LoadingScore>,
     /// Whether the attempt being loaded is autoplay.
     pub autoplay: bool,
     /// The lane option the chart is loaded with, as
@@ -540,6 +584,11 @@ impl LoadingFrame<'_> {
             } else {
                 0
             }
+            | if self.score.is_some() {
+                CHOSEN_SCORE
+            } else {
+                0
+            }
     }
 
     /// The chosen chart's metadata as the frame gives it: no total and no
@@ -566,6 +615,8 @@ pub struct Loading {
     /// Per timer slot: elapsed ms, or [`TIMER_OFF`].
     ms: Box<[i32]>,
     fields: [i32; field::COUNT],
+    /// The score rates its ratio bars draw, in [`ScoreRate::ALL`]'s order.
+    ratios: [Option<Ratio>; 6],
     scratch: Side,
     /// The installed rasterized lines, one per text slot.
     text: TextTable,
@@ -592,6 +643,7 @@ impl Loading {
             starts: Box::default(),
             ms: Box::default(),
             fields: [0; field::COUNT],
+            ratios: [None; 6],
             scratch,
             text: TextTable::new(Vec::new()),
             bitmap: Box::default(),
@@ -610,6 +662,7 @@ impl Loading {
             starts: vec![None; slots].into_boxed_slice(),
             ms: vec![TIMER_OFF; slots].into_boxed_slice(),
             fields: [0; field::COUNT],
+            ratios: [None; 6],
             scratch,
             text: TextTable::new(vec![None; text_slots]),
             bitmap: vec![None; text_slots].into_boxed_slice(),
@@ -680,6 +733,7 @@ impl Loading {
         self.starts.iter_mut().for_each(|s| *s = None);
         self.ms.iter_mut().for_each(|m| *m = TIMER_OFF);
         self.fields = [0; field::COUNT];
+        self.ratios = [None; 6];
         self.text.clear();
         self.bitmap.iter_mut().for_each(|b| *b = None);
     }
@@ -715,6 +769,11 @@ impl Loading {
     #[must_use]
     pub fn refused(&self) -> Option<BuildError> {
         self.poisoned
+    }
+
+    /// Score rate `rate` as of the last build.
+    pub(crate) fn score_ratio(&self, rate: ScoreRate) -> Option<Ratio> {
+        self.ratios.get(rate.index()).copied().flatten()
     }
 
     pub(crate) fn starts(&self) -> Starts<'_> {
@@ -789,6 +848,12 @@ impl Loading {
             }
         };
         set(field::LOAD_PERCENT, frame.load.percent.clamp(0, 100));
+        set(field::RATE_CURRENT_BP, RATE_BASIS_POINTS);
+        if let Some(s) = frame.score {
+            for (slot, v) in (field::BEST_EX..).zip(score_figures(s.inputs())) {
+                set(slot, v);
+            }
+        }
         let look = gauge.map_or(GaugeLook::Normal, |g| g.look);
         set(field::GAUGE, gauge.map_or(0, |g| gauge_permille(g.start)));
         set(field::GAUGE_KIND, look.schema_value());
@@ -853,6 +918,7 @@ impl Loading {
             set(field::CHART_BACKBMP, i32::from(t.present(ChartImage::Back)));
         }
         self.fields = fields;
+        self.ratios = score_ratios(frame.score.unwrap_or(LoadingScore::NONE).inputs());
         for (slot, start) in (0..timer::BUILTIN).zip(self.starts.iter_mut()) {
             *start = match loading_timer(slot) {
                 Some(LoadingTimer::Live) => Some(frame.load.since),
@@ -935,6 +1001,14 @@ mod tests {
             "chart.backbmp",
             "chart.length_ms",
             "time.remaining_s",
+            "best.ex",
+            "target.ex",
+            "best.rate_bp",
+            "target.rate_bp",
+            "best.valid",
+            "best.rate_ppm",
+            "best.reached",
+            "target.reached",
         ];
         for name in chosen {
             assert_eq!(class(name), Some(LoadingField::Chosen), "{name}");
@@ -958,10 +1032,27 @@ mod tests {
             assert_eq!(class(name), Some(LoadingField::Setting), "{name}");
         }
         assert_eq!(class("time.progress_ppm"), Some(LoadingField::Before));
-        // The values that wait for the first judgment read their READY
-        // value; the best, the target, their rates and what compares
-        // against them are unavailable (stage 3, S10-10, G1).
-        let mut before = vec!["best.diff".to_owned(), "target.diff".to_owned()];
+        // The values a play starts at read their READY value.
+        let mut before: Vec<String> = [
+            "combo",
+            "max_combo",
+            "ex_score",
+            "bp",
+            "point",
+            "rate.current_bp",
+            "rate.whole_bp",
+            "count.fast",
+            "count.slow",
+            "best.diff",
+            "target.diff",
+        ]
+        .map(str::to_owned)
+        .into();
+        for k in ["perfect", "great", "good", "bad", "poor", "empty_poor"] {
+            before.push(format!("count.{k}"));
+            before.push(format!("count.early.{k}"));
+            before.push(format!("count.late.{k}"));
+        }
         for k in 0..8 {
             before.push(format!("rank.current.{k}"));
             before.push(format!("rank.whole.{k}"));
@@ -969,17 +1060,7 @@ mod tests {
         for name in &before {
             assert_eq!(class(name), Some(LoadingField::Before), "{name}");
         }
-        for name in [
-            "best.ex",
-            "target.ex",
-            "best.rate_bp",
-            "target.rate_bp",
-            "best.valid",
-            "best.rate_ppm",
-            "best.reached",
-            "target.reached",
-            "chart.notes",
-        ] {
+        for name in ["notes", "chart.notes", "time.elapsed_s"] {
             assert_eq!(class(name), Some(LoadingField::Unavailable), "{name}");
         }
         for f in PLAY.fields {
@@ -1024,7 +1105,7 @@ mod tests {
     }
 
     /// A ratio bar's score rate reads as its fields do while loading: the
-    /// best's and the target's own rates are unavailable, the others are
+    /// best's and the target's own rates are the frame's, the others are
     /// 0 until the first judgment.
     #[test]
     fn score_rates_have_their_fields_loading_classes() {
@@ -1033,9 +1114,9 @@ mod tests {
             (ScoreRate::Current, LoadingField::Before),
             (ScoreRate::Judged, LoadingField::Before),
             (ScoreRate::PacedBest, LoadingField::Before),
-            (ScoreRate::Best, LoadingField::Unavailable),
+            (ScoreRate::Best, LoadingField::Chosen),
             (ScoreRate::PacedTarget, LoadingField::Before),
-            (ScoreRate::Target, LoadingField::Unavailable),
+            (ScoreRate::Target, LoadingField::Chosen),
         ] {
             assert_eq!(super::loading_rate(rate), want, "{rate:?}");
         }

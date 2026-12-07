@@ -3421,6 +3421,7 @@ mod tests {
             tempo: None,
             last_note_end: None,
             main: None,
+            score: None,
         };
         assert_eq!(fields_changed(&chart, &chart.clone()), TextSlots::NONE);
         // The play level, the difficulty, the BGA flag, the length and the

@@ -28,8 +28,9 @@ use bms_model::{Chart, ChartBuilder, TimeUs};
 use eval::{Section, Tally};
 use rules::PerJudgment;
 use skin_model::{
-    Atlas, Attempt, ElementDef, PlayContext, PlayDefs, PlayScore, RatioBarDef, RatioForm,
-    RatioSource, ScoreBasis, ScoreRate, Skin, Source, TimerRef, Variant, field, timer,
+    Atlas, Attempt, ElementDef, Loading, LoadingField, LoadingScore, PLAY, PlayContext, PlayDefs,
+    PlayScore, QuadBatch, RatioBarDef, RatioForm, RatioSource, ScoreBasis, ScoreRate, Skin, Source,
+    TimerRef, Variant, field, loading_field, timer,
 };
 
 use play_support::{GAUGES, Harness, MS, bool_program, def, full, lane, white_sheet};
@@ -256,26 +257,31 @@ impl Fx {
 
     /// Every score field from `best.ex` on.
     fn figures(&self) -> Figures {
-        let on = |base: u16| -> Vec<usize> {
-            (0..8)
-                .filter(|&k| self.field(base + k) != 0)
-                .map(usize::from)
-                .collect()
-        };
-        Figures {
-            best: self.field(field::BEST_EX),
-            target: self.field(field::TARGET_EX),
-            best_diff: self.field(field::BEST_DIFF),
-            target_diff: self.field(field::TARGET_DIFF),
-            best_bp: self.field(field::BEST_RATE_BP),
-            target_bp: self.field(field::TARGET_RATE_BP),
-            valid: self.field(field::BEST_VALID) != 0,
-            best_ppm: self.field(field::BEST_RATE_PPM),
-            best_reached: self.field(field::BEST_REACHED) != 0,
-            target_reached: self.field(field::TARGET_REACHED) != 0,
-            current: on(field::RANK_CURRENT),
-            whole: on(field::RANK_WHOLE),
-        }
+        figures(&|slot| self.field(slot))
+    }
+}
+
+/// Every score field from `best.ex` on, as `field` reads them.
+fn figures(field: &dyn Fn(u16) -> i32) -> Figures {
+    let on = |base: u16| -> Vec<usize> {
+        (0..8)
+            .filter(|&k| field(base + k) != 0)
+            .map(usize::from)
+            .collect()
+    };
+    Figures {
+        best: field(field::BEST_EX),
+        target: field(field::TARGET_EX),
+        best_diff: field(field::BEST_DIFF),
+        target_diff: field(field::TARGET_DIFF),
+        best_bp: field(field::BEST_RATE_BP),
+        target_bp: field(field::TARGET_RATE_BP),
+        valid: field(field::BEST_VALID) != 0,
+        best_ppm: field(field::BEST_RATE_PPM),
+        best_reached: field(field::BEST_REACHED) != 0,
+        target_reached: field(field::TARGET_REACHED) != 0,
+        current: on(field::RANK_CURRENT),
+        whole: on(field::RANK_WHOLE),
     }
 }
 
@@ -616,17 +622,31 @@ fn a_new_round_starts_its_projections_fresh() {
     }
 }
 
-/// While the first play loads, the best and the target and what reads
-/// them are not drawn (bars 113 and 115, an element reading `best.ex`,
-/// the markers on `best.valid` and on both pass timers), and the values
-/// that wait for the first judgment show their READY value: the other
-/// four bars at 0, and an element reading `best.diff` at 0.
-#[test]
-fn the_loading_frames_leave_out_the_best_and_the_target() {
-    let more = |src: &str, x| ElementDef {
-        visible: Some(bool_program(src)),
-        ..screen(Source::Image(0), [x, 300, 10, 10])
-    };
+/// The hand-worked chart's B, T and n as a loading frame gives them.
+const LOADING_KNOWN: LoadingScore = LoadingScore {
+    best: 11,
+    target: 13,
+    targets: 7,
+};
+
+/// The markers [`loading_skin`] draws at y = 300, each with its condition.
+const MARKERS: [(&str, f32); 5] = [
+    ("best.valid", 700.0),
+    ("best.ex >= 0", 720.0),
+    ("best.diff == 0", 740.0),
+    ("rank.current.0 || !rank.whole.7", 760.0),
+    (
+        "combo == 0 && max_combo == 0 && ex_score == 0 && bp == 0 && point == 0 \
+         && count.great == 0 && count.early.great == 0 && count.late.empty_poor == 0 \
+         && rate.whole_bp == 0 && rate.current_bp == 10000",
+        820.0,
+    ),
+];
+
+/// [`skin`]'s six bars in both orientations, the [`MARKERS`], and markers
+/// on the pass timers at x = 780 (`best.reached`) and 800
+/// (`target.reached`), y = 300.
+fn loading_skin() -> Skin {
     let mut d = def(
         vec![bool_program("best.reached"), bool_program("target.reached")],
         white_sheet(),
@@ -641,68 +661,174 @@ fn the_loading_frames_leave_out_the_best_and_the_target() {
                 .push(screen(Source::RatioBar(n), bar_rect(i, vertical)));
         }
     }
-    d.elements.push(more("best.valid", 700));
-    d.elements.push(more("best.ex >= 0", 720));
-    d.elements.push(more("best.diff == 0", 740));
-    d.elements
-        .push(more("rank.current.0 || !rank.whole.7", 760));
+    for (src, x) in MARKERS {
+        d.elements.push(ElementDef {
+            visible: Some(bool_program(src)),
+            ..screen(Source::Image(0), [x as i32, 300, 10, 10])
+        });
+    }
     for (w, x) in [(0, 780), (1, 800)] {
         d.elements.push(ElementDef {
             timer: TimerRef::When(w),
             ..screen(Source::Image(0), [x, 300, 10, 10])
         });
     }
-    let skin = Skin::new_play(
+    Skin::new_play(
         d,
         PlayDefs {
             ratio_bars: bars,
             ..PlayDefs::default()
         },
     )
-    .unwrap();
-    let atlas = skin
-        .sheet()
-        .atlas(Variant::Lo, graph_support::LIMITS, &|| false)
-        .unwrap();
-    let mut loading = skin.prepare_loading(skin_model::Side::Left);
-    let mut batch = skin_model::QuadBatch::with_capacity(skin.quad_capacity(), skin.run_capacity());
-    let layout = skin_model::Layout::AUTHOR;
-    let frame = skin_model::LoadingFrame {
-        app: skin_model::AppReadouts::LAUNCH,
-        display_offset: TimeUs(0),
-        fix_hispeed: 0,
-        readouts: skin_model::LoadingReadouts::UNAVAILABLE,
-        difficulty: None,
-        bga: None,
-        length: None,
-        remaining: None,
-        autoplay: false,
-        now: TimeUs(500 * MS),
-        load: skin_model::LoadState {
-            since: TimeUs(0),
-            percent: 40,
-        },
-        target: [1_920, 1_080],
-        layout: &layout,
-        turntable: 0,
-        lanes: play_support::VIEW,
-        covers: play_support::readouts_for(play_support::VIEW).covers,
-        gauge: None,
-        play_level: None,
-        lane_option: 0,
-    };
-    skin.build_loading(&mut loading, &frame, atlas.uvs(), &mut batch)
-        .unwrap();
+    .unwrap()
+}
+
+/// [`loading_skin`]'s first loading frame, given `score`.
+struct LoadingFx {
+    atlas: Atlas,
+    loading: Loading,
+    batch: QuadBatch,
+}
+
+impl LoadingFx {
+    fn first(score: Option<LoadingScore>) -> Self {
+        let skin = loading_skin();
+        let atlas = skin
+            .sheet()
+            .atlas(Variant::Lo, graph_support::LIMITS, &|| false)
+            .unwrap();
+        let mut loading = skin.prepare_loading(skin_model::Side::Left);
+        let mut batch = QuadBatch::with_capacity(skin.quad_capacity(), skin.run_capacity());
+        let layout = skin_model::Layout::AUTHOR;
+        let frame = skin_model::LoadingFrame {
+            app: skin_model::AppReadouts::LAUNCH,
+            display_offset: TimeUs(0),
+            fix_hispeed: 0,
+            readouts: skin_model::LoadingReadouts::UNAVAILABLE,
+            difficulty: None,
+            bga: None,
+            length: None,
+            remaining: None,
+            score,
+            autoplay: false,
+            now: TimeUs(0),
+            load: skin_model::LoadState {
+                since: TimeUs(0),
+                percent: 0,
+            },
+            target: [1_920, 1_080],
+            layout: &layout,
+            turntable: 0,
+            lanes: play_support::VIEW,
+            covers: play_support::readouts_for(play_support::VIEW).covers,
+            gauge: None,
+            play_level: None,
+            lane_option: 0,
+        };
+        skin.build_loading(&mut loading, &frame, atlas.uvs(), &mut batch)
+            .unwrap();
+        Self {
+            atlas,
+            loading,
+            batch,
+        }
+    }
+
+    fn field(&self, slot: u16) -> i32 {
+        self.loading.state().fields[usize::from(slot)]
+    }
+
+    fn lit(&self, x: f32, y: f32) -> bool {
+        graph_support::composite(self.batch.quads(), &self.atlas, x, y, None).1 > 0
+    }
+
+    /// Whether the marker at `x` drew.
+    fn marker(&self, x: f32) -> bool {
+        self.lit(x + 5.0, 305.0)
+    }
+
+    /// Horizontal bar `i` shows exactly `n / d` of its box.
+    #[track_caller]
+    fn bar(&self, i: usize, (n, d): (u32, u32)) {
+        let [x, y, ..] = bar_rect(i, false).map(|v| v as f32);
+        let len = LONG * n as f32 / d as f32;
+        if n > 0 {
+            assert!(self.lit(x + len - 0.5, y + 10.0), "bar {i}: {n}/{d} short");
+        }
+        assert!(!self.lit(x + len + 0.5, y + 10.0), "bar {i}: {n}/{d} long");
+    }
+}
+
+/// The values a play starts at (the combo, the score, the BP, the point,
+/// every count, both score rates, the differences and the ranks) read
+/// READY's first values from the first loading frame, given a best or
+/// not: 0, and 10 000 for `rate.current_bp`.
+#[test]
+fn the_loading_frames_start_the_counts_where_ready_does() {
+    let mut ready = Fx::new(&chart(7, false), &ctx(KNOWN));
+    ready.frame(0, tally(0, 0, 0, 0));
+    for score in [None, Some(LOADING_KNOWN)] {
+        let l = LoadingFx::first(score);
+        let mut compared = 0;
+        for (slot, f) in (0..).zip(PLAY.fields) {
+            if loading_field(slot) == Some(LoadingField::Before) {
+                assert_eq!(l.field(slot), ready.field(slot), "{}: {score:?}", f.name);
+                compared += 1;
+            }
+        }
+        assert!(compared > 40, "{compared}");
+        assert_eq!(l.field(field::RATE_CURRENT_BP), 10_000);
+        assert!(l.marker(820.0), "{score:?}");
+        assert!(l.marker(740.0) && l.marker(760.0), "{score:?}");
+    }
+}
+
+/// A loading frame that gives the best and the target shows them as
+/// READY's first frame does: B, T, their rates, `best.valid` and the
+/// best's ppm rate, the reached flags false and the pass timers off, and
+/// bars 113 and 115 at B and T over `2n`, the others at 0.
+#[test]
+fn the_loading_frames_show_a_known_best_and_target_as_ready() {
+    let mut ready = Fx::new(&chart(7, false), &ctx(KNOWN));
+    ready.frame(0, tally(0, 0, 0, 0));
+    let l = LoadingFx::first(Some(LOADING_KNOWN));
+    let shown = figures(&|slot| l.field(slot));
+    assert_eq!(shown, ready.figures());
+    assert_eq!(shown, before());
+    for (_, x) in MARKERS {
+        assert!(l.marker(x), "marker at {x}");
+    }
+    assert!(!l.marker(780.0) && !l.marker(800.0));
+    for (i, r) in ScoreRate::ALL.into_iter().enumerate() {
+        let want = match r {
+            ScoreRate::Best => (11, 14),
+            ScoreRate::Target => (13, 14),
+            ScoreRate::Judged => (0, 1),
+            _ => (0, 14),
+        };
+        l.bar(i, want);
+        ready.bar(i, Some(want));
+    }
+}
+
+/// A loading frame without the best and the target (a practice Start, a
+/// retry, autoplay, a chart that draws) leaves them and what reads them
+/// undrawn: bars 113 and 115, an element reading `best.ex`, the markers on
+/// `best.valid` and on both pass timers; the values that wait for the
+/// first judgment show their READY value: the other four bars at 0, and
+/// the markers on `best.diff`, the ranks and the counts.
+#[test]
+fn the_loading_frames_leave_out_an_unknown_best_and_target() {
+    let l = LoadingFx::first(None);
     // Bars 110, 111, 112 and 114 in both orientations, each cut to 0 (an
-    // empty quad); the `best.diff` and rank markers.
-    let quads = batch.quads();
-    assert_eq!(quads.len(), 8 + 2, "{quads:?}");
-    let lit = |x: f32, y: f32| graph_support::composite(quads, &atlas, x, y, None).1 > 0;
+    // empty quad); the `best.diff`, rank and count markers.
+    let quads = l.batch.quads();
+    assert_eq!(quads.len(), 8 + 3, "{quads:?}");
     for (i, r) in ScoreRate::ALL.into_iter().enumerate() {
         let [x, y, ..] = bar_rect(i, false).map(|v| v as f32);
-        assert!(!lit(x + 0.5, y + 10.0), "{r:?}");
+        assert!(!l.lit(x + 0.5, y + 10.0), "{r:?}");
         let [x, y, ..] = bar_rect(i, true).map(|v| v as f32);
-        assert!(!lit(x + 10.0, y + LONG - 0.5), "{r:?}");
+        assert!(!l.lit(x + 10.0, y + LONG - 0.5), "{r:?}");
     }
     for (x, shown) in [
         (700.0, false),
@@ -711,7 +837,8 @@ fn the_loading_frames_leave_out_the_best_and_the_target() {
         (760.0, true),
         (780.0, false),
         (800.0, false),
+        (820.0, true),
     ] {
-        assert_eq!(lit(x + 5.0, 305.0), shown, "marker at {x}");
+        assert_eq!(l.marker(x), shown, "marker at {x}");
     }
 }

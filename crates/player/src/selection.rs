@@ -2856,6 +2856,33 @@ pub(crate) fn loading_text(
     }
 }
 
+/// The best and the target READY will show for `chart` chosen on
+/// selection (design.md "Rendering and Skins", score figures): its stored
+/// best under the chosen preset and `target` over its summary's judged
+/// notes. `None` where READY's could differ: a practice Start, autoplay,
+/// which reads no best, a chart that draws, one without a summary, and no
+/// preset.
+fn loading_score(
+    screen: &crate::select::SelectScreen,
+    chart: &std::path::Path,
+    practice: bool,
+    autoplay: bool,
+    target: game::ScoreTarget,
+) -> Option<skin_model::LoadingScore> {
+    if practice || autoplay {
+        return None;
+    }
+    let e = screen.selected().filter(|e| e.path == chart && !e.random)?;
+    let summary = e.summary?;
+    let best = screen.best_ex(e)?;
+    let targets = summary.taps.saturating_add(summary.longs);
+    Some(skin_model::LoadingScore {
+        best,
+        target: game::score_target(target, targets, best, game::TargetPlay::Fixed),
+        targets,
+    })
+}
+
 /// The settings a loading lifetime's first update carries (design.md
 /// "Rendering and Skins", loading state): the latest state of the
 /// adjustments `adjust`, with the stored covers and their switches, the
@@ -2910,6 +2937,7 @@ fn chosen_chart(e: &library::ChartEntry) -> ChosenChart {
         length_us: e.summary.as_ref().map(|s| s.length),
         last_note_end: e.summary.as_ref().map(|s| s.last_note_end),
         main: e.tempo_main,
+        score: None,
         tempo: e.summary.as_ref().map(|s| bms_model::TempoMeta {
             initial: s.tempo_start,
             min: s.tempo_min,
@@ -4859,7 +4887,14 @@ impl AppRig for PlayerRig<'_> {
             return;
         };
         sel.chosen_difficulty = chosen_difficulty(sel, chart);
-        let page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
+        let mut page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
+        page.chart.score = loading_score(
+            &sel.screen,
+            chart,
+            sel.practicing,
+            self.autoplay,
+            self.files.target(),
+        );
         println!("load: the play screen loads {}", file_name(chart));
         let gauge = sel
             .screen
@@ -5001,7 +5036,14 @@ impl AppRig for PlayerRig<'_> {
             return d;
         };
         sel.chosen_difficulty = chosen_difficulty(sel, chart);
-        let page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
+        let mut page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
+        page.chart.score = loading_score(
+            &sel.screen,
+            chart,
+            sel.practicing,
+            self.autoplay,
+            self.files.target(),
+        );
         println!("decision: {} chosen", file_name(chart));
         let shown = page.decision();
         // What the choice claimed for this lifetime, from its choice.
@@ -6005,6 +6047,123 @@ pub(crate) mod tests {
                 max: bpm(240),
                 speed: bms_model::Speed::NORMAL,
             })
+        );
+    }
+
+    /// A chart chosen to play loads with the best and the target its READY
+    /// shows (design.md "Rendering and Skins", score figures): the stored
+    /// best under the chosen preset, and the target over the judged notes
+    /// of the chart as loaded, taps and long notes without mines, carried
+    /// into the lifetime's loading frames. A practice Start, autoplay, a
+    /// chart that declares `#RANDOM` and a selection without a preset give
+    /// none.
+    #[test]
+    fn a_chosen_charts_loading_frame_has_readys_best_and_target() {
+        use crate::loading_state::{LifetimeState, LoadInput};
+        use crate::loading_text::{LoadingText, Stage};
+        let dir = tempfile::tempdir().unwrap();
+        let songs = dir.path().join("songs");
+        std::fs::create_dir_all(&songs).unwrap();
+        let fixed = "#BPM 120\n#00111:0101\n#00112:01\n#00154:0101\n#001D3:01\n";
+        let drawn = "#BPM 120\n#RANDOM 2\n#IF 1\n#00111:01\n#ENDIF\n#IF 2\n#00111:0101\n#ENDIF\n#ENDRANDOM\n";
+        std::fs::write(songs.join("a.bms"), fixed).unwrap();
+        std::fs::write(songs.join("r.bms"), drawn).unwrap();
+        let (lib, _) = library::Library::open(&dir.path().join("library.db")).unwrap();
+        lib.scan(
+            std::slice::from_ref(&songs),
+            library::ScanOptions::default(),
+        )
+        .unwrap()
+        .finish()
+        .unwrap();
+        let charts = lib.charts().unwrap();
+        let path = |name: &str| {
+            charts
+                .iter()
+                .find(|e| e.path.ends_with(name))
+                .unwrap()
+                .clone()
+        };
+        let (a, r) = (path("a.bms"), path("r.bms"));
+        assert!(r.random && !a.random);
+        let mut screen = crate::select::SelectScreen::new(vec![songs.clone()]);
+        screen.show_all();
+        screen.set_entries(charts.clone());
+        screen.set_bests_preset(Some(rules::tapestry()));
+        screen.set_bests(std::collections::HashMap::from([(
+            a.sha256,
+            library::Score {
+                plays: 1,
+                clears: 0,
+                best: Some(library::Best {
+                    ex: 3,
+                    ..Default::default()
+                }),
+            },
+        )]));
+        assert!(screen.select_path(&a.path));
+        let next = game::ScoreTarget::Next;
+        let score = super::loading_score(&screen, &a.path, false, false, next).unwrap();
+        let loaded = bms_parser::load_bms(
+            fixed.as_bytes(),
+            &songs,
+            &bms_parser::LoadOptions::default(),
+        )
+        .unwrap();
+        let notes = loaded
+            .chart
+            .lanes
+            .iter()
+            .flatten()
+            .filter(|n| !matches!(n.kind, bms_model::NoteKind::Mine { .. }))
+            .count();
+        assert_eq!(notes, 4);
+        let notes = u32::try_from(notes).unwrap();
+        assert_eq!(
+            score,
+            skin_model::LoadingScore {
+                best: 3,
+                target: game::score_target(next, notes, 3, game::TargetPlay::Fixed),
+                targets: notes,
+            }
+        );
+        let text = LoadingText {
+            chart: crate::loading_text::ChosenChart {
+                score: Some(score),
+                ..chosen_chart(&a)
+            },
+            ..LoadingText::default()
+        };
+        let update = LifetimeState::new(1, TimeUs(0), &text, None, None)
+            .apply(LoadInput::Stage(Stage::Chart));
+        let frame = crate::render_side::loading_frame_of(
+            1,
+            TimeUs(0),
+            Some(&update),
+            None,
+            0,
+            skin_model::AppReadouts::LAUNCH,
+        );
+        assert_eq!(frame.score, Some(score));
+
+        assert_eq!(
+            super::loading_score(&screen, &a.path, true, false, next),
+            None
+        );
+        assert_eq!(
+            super::loading_score(&screen, &a.path, false, true, next),
+            None
+        );
+        assert!(screen.select_path(&r.path));
+        assert_eq!(
+            super::loading_score(&screen, &r.path, false, false, next),
+            None
+        );
+        assert!(screen.select_path(&a.path));
+        screen.set_bests_preset(None);
+        assert_eq!(
+            super::loading_score(&screen, &a.path, false, false, next),
+            None
         );
     }
 
