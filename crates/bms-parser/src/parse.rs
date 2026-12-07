@@ -203,6 +203,27 @@ pub fn parse(
     Ok(source)
 }
 
+pub fn wav_names(text: &str, limits: &Limits) -> Result<BTreeSet<String>, LoadError> {
+    let mut names = BTreeSet::new();
+    for (i, raw_line) in text.lines().enumerate() {
+        let line = i + 1;
+        if line > limits.max_lines {
+            return Err(LoadError::TooManyLines { line });
+        }
+        let Some(body) = raw_line.trim().strip_prefix('#') else {
+            continue;
+        };
+        if split_channel(body).is_some() {
+            continue;
+        }
+        let (name, value) = split_header(body);
+        if !value.is_empty() && defined_id(&name.to_ascii_uppercase(), "WAV").is_some() {
+            names.insert(value.to_owned());
+        }
+    }
+    Ok(names)
+}
+
 /// The object id a numbered definition's header name `upper` (upper-cased)
 /// defines: `prefix` and then exactly two base-36 characters.
 fn defined_id(upper: &str, prefix: &str) -> Option<u16> {
