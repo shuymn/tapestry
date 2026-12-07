@@ -1,4 +1,4 @@
-use game::{ReplaySlots, SlotState};
+use game::{Playback, ReplaySlot, ReplaySlots, SlotError, SlotState};
 
 #[derive(Debug, Default)]
 pub struct ReplayCache {
@@ -27,6 +27,13 @@ impl ReplayCache {
         let held = store.states(chart).map(SlotState::held);
         self.cached = Some((*chart, held));
         held
+    }
+
+    pub fn read(&self, chart: &[u8; 32], slot: ReplaySlot) -> Result<Playback, SlotError> {
+        self.store
+            .as_ref()
+            .ok_or(SlotError::Empty(slot.number()))?
+            .read(chart, slot)
     }
 
     pub fn clear(&mut self) {

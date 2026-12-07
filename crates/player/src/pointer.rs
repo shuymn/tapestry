@@ -1018,18 +1018,22 @@ pub fn resolve(
         }
         Some(PointerHit::Action { event: 12, arg }) => order(arg),
         Some(PointerHit::Action {
-            event: event @ (15 | 315),
+            event: event @ (15 | 19 | 315..=318),
             ..
         }) => {
             let chart = kind_at(facts.cursor) == Some(RowRefKind::Chart);
-            if chart && drawn_cursor(&built, facts) {
-                PointerAct::Key(if event == 15 {
-                    MenuKey::Enter
-                } else {
-                    MenuKey::Practice
-                })
-            } else {
-                PointerAct::Nothing
+            let replay = |n| game::ReplaySlot::new(n).map(MenuKey::Replay);
+            let key = match event {
+                15 => Some(MenuKey::Enter),
+                315 => Some(MenuKey::Practice),
+                19 => replay(1),
+                316 => replay(2),
+                317 => replay(3),
+                _ => replay(4),
+            };
+            match key {
+                Some(key) if chart && drawn_cursor(&built, facts) => PointerAct::Key(key),
+                _ => PointerAct::Nothing,
             }
         }
         // Every other action takes the press and does nothing, but the
@@ -1644,6 +1648,17 @@ mod tests {
             PointerAct::Key(MenuKey::Practice)
         );
         assert_eq!(act(l, action(315, 1), &on_chart), PointerAct::Nothing);
+        // The replay events play slots 1 to 4 back, on the drawn chart only.
+        for (event, slot) in [(19, 1), (316, 2), (317, 3), (318, 4)] {
+            let slot = game::ReplaySlot::new(slot).unwrap();
+            assert_eq!(
+                resolve(l, on(action(event, 1)), Some(chart_built), &on_chart, kinds).act,
+                PointerAct::Key(MenuKey::Replay(slot)),
+                "{event}"
+            );
+            assert_eq!(act(l, action(event, 1), &on_chart), PointerAct::Nothing);
+            assert_eq!(act(l, action(event, 1), &f), PointerAct::Nothing);
+        }
         assert_eq!(act(l, action(340, 1), &f), PointerAct::Nothing);
         let slider = |source, n| {
             Some(PointerHit::Slider(SliderCommand {

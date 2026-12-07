@@ -10,6 +10,10 @@ use crate::gate::{DeviceId, Packet};
 use crate::hid::AxisCap;
 use crate::sources::{DeviceKind, SourceSet};
 
+/// The first device number a replayed log's sources take, above any device
+/// Raw Input names and below the generated and scripted ones.
+pub const REPLAY_DEVICES: u64 = u64::MAX - 0x100;
+
 /// Something that happens to the input side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -116,14 +120,29 @@ impl ScriptedInput {
         events: &[PhysicalInputEvent],
         kinds: &[DeviceKind],
     ) -> Self {
-        let device = |s: SourceId| DeviceId(u64::from(s.0));
-        let first = TimeUs(i64::MIN);
+        Self::from_log_on(start, events, kinds, (0, TimeUs(i64::MIN), TimeUs(0)))
+    }
+
+    /// [`from_log`](Self::from_log) with source `i` as device
+    /// `DeviceId(first + i)`, connected with its held controls at `held_at`,
+    /// and every event `offset` later: a log replayed on a batch clock whose
+    /// play time 0 lies at `offset`, among devices numbered below `first`.
+    #[must_use]
+    pub fn from_log_on(
+        start: &InputStart,
+        events: &[PhysicalInputEvent],
+        kinds: &[DeviceKind],
+        (first_device, held_at, offset): (u64, TimeUs, TimeUs),
+    ) -> Self {
+        let id = |i: u64| DeviceId(first_device.wrapping_add(i));
+        let device = |s: SourceId| id(u64::from(s.0));
+        let first = held_at;
         let mut items: Vec<ScriptItem> = kinds
             .iter()
             .enumerate()
             .map(|(i, &kind)| ScriptItem {
                 at: first,
-                action: Action::Connect(DeviceId(i as u64), kind),
+                action: Action::Connect(id(i as u64), kind),
             })
             .collect();
         items.extend(start.held.iter().map(|&(s, control, value)| ScriptItem {
@@ -136,7 +155,7 @@ impl ScriptedInput {
             }),
         }));
         items.extend(events.iter().map(|ev| ScriptItem {
-            at: ev.received,
+            at: TimeUs(ev.received.0.saturating_add(offset.0)),
             action: match ev.kind {
                 InputKind::Control { control, value } => Action::Packet(Packet {
                     device: device(ev.source),
@@ -166,7 +185,7 @@ impl ScriptedInput {
         for (i, mut bucket) in buckets.into_iter().enumerate() {
             bucket.sort_unstable();
             bucket.dedup();
-            script = script.with_recorded(DeviceId(i as u64), bucket);
+            script = script.with_recorded(id(i as u64), bucket);
         }
         script
     }
@@ -175,6 +194,16 @@ impl ScriptedInput {
     #[must_use]
     pub fn next_at(&self) -> Option<TimeUs> {
         self.items.get(self.next).map(|i| i.at)
+    }
+
+    /// The time of the first item still to feed that is after `now`.
+    #[must_use]
+    pub fn next_after(&self, now: TimeUs) -> Option<TimeUs> {
+        self.items
+            .get(self.next..)?
+            .iter()
+            .map(|i| i.at)
+            .find(|&at| at > now)
     }
 
     /// Whether every item has been fed.

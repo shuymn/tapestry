@@ -76,7 +76,7 @@ pub use menu::{
 };
 pub use pad::{PadCommand, PadMeaning, PadPost, PadScene};
 pub use queue::{Overflow, SourceReader, SourceWriter, source_queue};
-pub use scripted::{Action, ScriptItem, ScriptedInput, declared_axes};
+pub use scripted::{Action, REPLAY_DEVICES, ScriptItem, ScriptedInput, declared_axes};
 pub use sources::{Arrival, ConfigError, DeviceKind, SOURCE_LIMIT, SourceConfig, SourceSet};
 pub use time::{Percentile, QpcFrequency, WAKE_HISTOGRAM_LIMIT, WakeHistogram, qpc_to_us};
 #[cfg(all(windows, feature = "dev-tools"))]

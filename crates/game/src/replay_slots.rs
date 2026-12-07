@@ -81,12 +81,59 @@ impl From<io::Error> for SlotError {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Playback {
     pub slot: ReplaySlot,
     pub record: PlayRecord,
     pub preset: RulePreset,
     pub transform: LaneOption,
+}
+
+impl Playback {
+    #[must_use]
+    pub const fn seed(&self) -> u64 {
+        self.record.chart.random_seed
+    }
+
+    /// Whether `chart`, as a load identified it, is the one the record
+    /// played.
+    #[must_use]
+    pub fn plays(&self, chart: &bms_model::ChartIdentity) -> bool {
+        let recorded = &self.record.chart.identity;
+        chart.sha256 == recorded.sha256
+            && chart.resolved_hash == recorded.resolved_hash
+            && chart.played_hash == recorded.played_hash
+    }
+
+    /// A session that plays the record back: every attempt with its seed,
+    /// lane option and speed, saving nothing (design.md "Replay Slots").
+    pub fn configure(&self, config: &mut crate::SessionConfig, parts: &mut crate::Parts) {
+        config.seed = self.seed();
+        config.speed = Speed::NORMAL;
+        parts.seeds = Box::new(RecordSeed(self.seed()));
+        parts.transform = Box::new(self.transform);
+        parts.records = None;
+    }
+
+    /// The physical inputs a playback feeds: the record's events and held
+    /// controls.
+    #[must_use]
+    pub fn inputs(&self) -> usize {
+        self.record
+            .events
+            .len()
+            .saturating_add(self.record.start.held.len())
+    }
+}
+
+/// Every attempt's seed is the record's.
+#[derive(Clone, Copy, Debug)]
+struct RecordSeed(u64);
+
+impl crate::SeedSource for RecordSeed {
+    fn take(&mut self) -> u64 {
+        self.0
+    }
 }
 
 #[derive(Clone, Debug)]

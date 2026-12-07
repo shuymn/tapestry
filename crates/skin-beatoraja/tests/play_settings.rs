@@ -341,3 +341,21 @@ fn the_configured_pass_reads_the_constants_false() {
     let mut p = Drawn::new(i.imported.skin, 10);
     assert_eq!(widths(&p.rects(1_000)), [10]);
 }
+
+/// Options 84 (`replay_playing`) and 82 (`replay_off`) tell a replay slot's
+/// playback from any other play.
+#[test]
+fn the_replay_options_follow_a_playback() {
+    for (on, off) in [("84", "82"), (r#""replay_playing""#, r#""replay_off""#)] {
+        let l = drawn_under(&[(on.to_owned(), 10), (off.to_owned(), 11)]);
+        assert!(!dropped(&l), "{on}: {:?}", l.report().notes);
+        let mut d = l.drawn();
+        assert_eq!(widths(&d.rects(1_000)), [11], "{on}");
+        let ctx = skin_model::PlayContext {
+            replay: true,
+            ..common::play::context()
+        };
+        d.play = d.skin.prepare(&common::play::chart(100), &ctx).unwrap();
+        assert_eq!(widths(&d.rects(1_000)), [10], "{on} in a playback");
+    }
+}

@@ -211,6 +211,9 @@ pub struct SourceSet {
     presentation_offset: TimeUs,
     /// A wake due besides the tap's ([`set_wake_at`](Self::set_wake_at)).
     wake_at: Option<TimeUs>,
+    /// The play time no publication reaches
+    /// ([`set_publish_limit`](Self::set_publish_limit)).
+    publish_limit: Option<TimeUs>,
 }
 
 /// The mode `device.toml` sets for a controller model's bound axes.
@@ -255,6 +258,7 @@ impl SourceSet {
             focus: PresentationFocus::new(),
             presentation_offset: TimeUs(0),
             wake_at: None,
+            publish_limit: None,
         })
     }
 
@@ -264,6 +268,12 @@ impl SourceSet {
     /// recording's queues keep their size.
     pub const fn set_queue_capacity(&mut self, capacity: usize) {
         self.config.queue_capacity = capacity;
+    }
+
+    /// The events each source's queue holds from the next opening.
+    #[must_use]
+    pub const fn queue_capacity(&self) -> usize {
+        self.config.queue_capacity
     }
 
     /// Starts over with `config`, between plays: every device and its
@@ -341,7 +351,10 @@ impl SourceSet {
         let Some(rec) = &self.recording else {
             return;
         };
-        let up_to = TimeUs(rec.play_time(fresh).0.saturating_sub(1));
+        let fresh = self
+            .publish_limit
+            .map_or(rec.play_time(fresh), |l| rec.play_time(fresh).min(l));
+        let up_to = TimeUs(fresh.0.saturating_sub(1));
         for p in rec.participants.iter().filter(|p| !p.closed) {
             p.writer.publish(up_to);
         }
@@ -595,6 +608,14 @@ impl SourceSet {
         }
         menu.set_panel(self.adjust.as_ref().and_then(|t| t.held_panels().open()));
         menu.tick(TimeUs(now.0.saturating_sub(self.presentation_offset.0)));
+    }
+
+    /// Publications stay below `limit` on the play's timeline, whatever the
+    /// batch's clock: an input fed apart from the batches, such as a
+    /// replayed log, sets it to its next event's time until it has fed it.
+    /// `None` lifts it.
+    pub const fn set_publish_limit(&mut self, limit: Option<TimeUs>) {
+        self.publish_limit = limit;
     }
 
     /// A wake the input thread is due at `at` on the presentation clock
@@ -923,6 +944,16 @@ impl SourceSet {
             .iter()
             .find(|d| d.id == device)
             .is_some_and(|d| d.product == Some(product))
+    }
+
+    /// Whether `device` takes part in the next opening; `None` when it is
+    /// not connected.
+    #[must_use]
+    pub fn takes_part(&self, device: DeviceId) -> Option<bool> {
+        self.devices
+            .iter()
+            .find(|d| d.id == device)
+            .map(|d| d.takes_part)
     }
 
     /// Sets whether `device` is a source of the next opening. A device

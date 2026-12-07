@@ -256,6 +256,13 @@ pub enum SessionError {
     /// it is not read again at another speed. Opening it anew loads it.
     #[error("the chart file changed since it was loaded; open it again")]
     ChartChanged(PathBuf),
+    /// The chart no longer loads as the replay slot's record played it
+    /// (design.md "Replay Slots").
+    #[error("the chart is no longer the one the replay played")]
+    ReplayChart,
+    /// An autoplay session plays no replay slot back.
+    #[error("an autoplay session plays no replay")]
+    ReplayInAutoplay,
 }
 
 /// A full play's finish anchor on `chart` and its finish point, for an
@@ -522,6 +529,9 @@ pub struct Loaded {
     /// begins, reads no more ([`finish_play`](Self::finish_play) forgets
     /// it).
     coming: Option<Coming>,
+    /// The replay slot every play plays back (design.md "Replay Slots"):
+    /// its preset, device profiles and input instead of the player's.
+    playback: Option<Arc<crate::Playback>>,
 }
 
 /// The coming play's best as read ([`Loaded::read_score`]).
@@ -656,6 +666,7 @@ pub(crate) struct PendingLoad {
     parts: Parts,
     events: SharedEvents,
     shelf: Shelf,
+    playback: Option<Arc<crate::Playback>>,
 }
 
 impl PendingLoad {
@@ -680,7 +691,14 @@ impl PendingLoad {
             parts,
             events,
             shelf,
+            playback: None,
         })
+    }
+
+    /// The load plays `playback` back (design.md "Replay Slots").
+    pub(crate) fn with_playback(mut self, playback: Option<Arc<crate::Playback>>) -> Self {
+        self.playback = playback;
+        self
     }
 
     /// The session's configuration.
@@ -712,7 +730,12 @@ impl PendingLoad {
             parts,
             events,
             shelf,
+            playback,
         } = self;
+        let read = read.and_then(|r| match &playback {
+            Some(p) if !p.plays(&r.record.identity) => Err(SessionError::ReplayChart),
+            _ => Ok(r),
+        });
         match read {
             Ok(ReadChart {
                 chart,
@@ -727,7 +750,9 @@ impl PendingLoad {
                 events.on_event(&SessionEvent::Load);
                 let main = crate::tempo::whole_main(&chart, crate::MAIN_HISTOGRAM_LIMIT).ok();
                 let (anchor, finish) = finish_of(&chart, config.autoplay.is_some());
-                let preset = shelf.chosen().clone();
+                let preset = playback
+                    .as_ref()
+                    .map_or_else(|| shelf.chosen().clone(), |p| p.preset.clone());
                 let displayed = resolve_displayed(parts.policy.as_ref(), &preset);
                 Ok(Loaded {
                     root,
@@ -768,6 +793,7 @@ impl PendingLoad {
                     score: ScoreBasis::default(),
                     pace: None,
                     coming: None,
+                    playback,
                 })
             }
             Err(e) => Err(Box::new((e, shelf))),
@@ -917,7 +943,43 @@ impl Loaded {
         settings: Settings,
         chart_path: &Path,
         config: SessionConfig,
-        mut parts: Parts,
+        parts: Parts,
+    ) -> Result<Self, SessionError> {
+        Self::load_with(root, settings, chart_path, (config, parts), None)
+    }
+
+    /// [`load`](Self::load) of a chart that plays `playback` back
+    /// ([`crate::Playback::configure`]; design.md "Replay Slots").
+    ///
+    /// # Errors
+    ///
+    /// As [`load`](Self::load), [`SessionError::ReplayInAutoplay`] in an
+    /// autoplay session, and [`SessionError::ReplayChart`] for a chart that
+    /// is not the one the record played.
+    pub fn load_playback(
+        root: DataRoot,
+        settings: Settings,
+        chart_path: &Path,
+        (mut config, mut parts): (SessionConfig, Parts),
+        playback: Arc<crate::Playback>,
+    ) -> Result<Self, SessionError> {
+        if config.autoplay.is_some() {
+            return Err(SessionError::ReplayInAutoplay);
+        }
+        playback.configure(&mut config, &mut parts);
+        Self::load_with(root, settings, chart_path, (config, parts), Some(playback))
+    }
+
+    /// [`load`](Self::load), playing `playback` back if any: the session
+    /// events go to the run's own sink, and the shelf is checked first, its
+    /// chosen preset playing unless the playback's does; the chosen file's
+    /// standing error goes with the first play's report.
+    fn load_with(
+        root: DataRoot,
+        settings: Settings,
+        chart_path: &Path,
+        (config, mut parts): (SessionConfig, Parts),
+        playback: Option<Arc<crate::Playback>>,
     ) -> Result<Self, SessionError> {
         let events = SharedEvents::new(std::mem::replace(
             &mut parts.events,
@@ -928,28 +990,12 @@ impl Loaded {
         }
         let shelf =
             Shelf::open(root.presets(), &settings.player.preset).map_err(SessionError::Preset)?;
-        Self::load_reporting_to(root, settings, chart_path, config, parts, events, shelf)
-            .map_err(|b| b.0)
-    }
-
-    /// [`load`](Self::load) on a shelf song selection lends, with the
-    /// session events going to `events` instead of the parts' sink. The
-    /// shelf is checked first, and its chosen preset plays; the chosen
-    /// file's standing error goes with the first play's report. A refusal
-    /// hands the shelf back with its reason.
-    pub(crate) fn load_reporting_to(
-        root: DataRoot,
-        settings: Settings,
-        chart_path: &Path,
-        config: SessionConfig,
-        parts: Parts,
-        events: SharedEvents,
-        shelf: Shelf,
-    ) -> Result<Self, Box<(SessionError, Shelf)>> {
-        let pending = PendingLoad::new(root, settings, config, parts, events, shelf)?;
+        let pending = PendingLoad::new(root, settings, config, parts, events, shelf)
+            .map_err(|b| b.0)?
+            .with_playback(playback);
         let (ingest, transform) = pending.reader();
         let read = read_for_load(chart_path, pending.config(), ingest, transform);
-        pending.finish(chart_path, read)
+        pending.finish(chart_path, read).map_err(|b| b.0)
     }
 
     /// Reads, ingests and transforms the chart at `chart_path`: the chart,
@@ -1771,6 +1817,7 @@ impl Loaded {
             main: self.main,
             speed: self.config.speed,
             transform: self.parts.transform.id(),
+            replay: self.playback.is_some(),
             ..Attempt::new(
                 if self.ahead {
                     self.attempt + 1
@@ -1808,6 +1855,9 @@ impl Loaded {
     /// the previous play. A chosen file that changed and fails to load
     /// leaves the current preset, and its error is returned.
     fn reload_preset(&mut self) -> Option<PresetFileError> {
+        if self.playback.is_some() {
+            return None;
+        }
         let error = match self.shelf.check() {
             Some(PresetChange::Failed(e)) => Some(e),
             Some(PresetChange::Reloaded) | None => None,
@@ -1854,6 +1904,9 @@ impl Loaded {
     ) -> Result<PlayPlan, LogicError> {
         if self.config.autoplay.is_some() {
             return self.autoplay_plan(kinds, axes);
+        }
+        if let Some(playback) = &self.playback {
+            return self.playback_plan(playback);
         }
         let device = self.settings.device.profile(kinds, axes);
         // Per source: its recorded lane buttons and keys, and its recorded
@@ -1921,6 +1974,45 @@ impl Loaded {
             logic,
             window,
         })
+    }
+
+    /// [`plan`](Self::plan) for a playback: the record's device profiles,
+    /// and a window of the record's input.
+    fn playback_plan(&self, playback: &crate::Playback) -> Result<PlayPlan, LogicError> {
+        let device = playback.record.devices.profile();
+        let inputs = playback.inputs();
+        let probe = Evaluator::new(
+            &self.chart,
+            &self.preset,
+            &device,
+            &InputStart::default(),
+            None,
+            0,
+        )
+        .map_err(LogicError::Eval)?;
+        let r = Reservation::from_probe(&probe, &self.chart, &device, self.config.effects);
+        if !r.fits(inputs) {
+            return Err(LogicError::RecordingTooLarge {
+                needed: inputs,
+                allowed: r.capacity(),
+                section: false,
+            });
+        }
+        let end = probe.final_deadline().max(TimeUs(0));
+        Ok(PlayPlan {
+            device,
+            logic: LogicConfig {
+                inputs,
+                effects: self.config.effects,
+            },
+            window: TimeUs(end.0.saturating_sub(self.opens_at().0).max(0)),
+        })
+    }
+
+    /// The replay slot this load plays back, if any.
+    #[must_use]
+    pub fn playback(&self) -> Option<&Arc<crate::Playback>> {
+        self.playback.as_ref()
     }
 
     /// The device settings an autoplay play is planned with: the loaded

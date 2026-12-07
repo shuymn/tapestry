@@ -441,6 +441,7 @@ mod tests {
         );
         let none = AttemptContext::new(bare.clone(), Side::Left, 0, false);
         let ctx = none.context();
+        assert!(!ctx.replay);
         assert_eq!(ctx.score.basis, skin_model::ScoreBasis::default());
         assert!(ctx.score.profile.is_none() && ctx.score.main.is_none());
         assert!(ctx.score.pace.is_none());
@@ -459,10 +460,12 @@ mod tests {
             main: Some(main),
             areas: [[-1, 2], [-3, 4], [-5, 6], [-7, 8], [-9, 10]],
             speed: bms_model::Speed::from_twentieths(30).unwrap(),
+            replay: true,
             ..bare
         };
         let owned = AttemptContext::new(attempt, Side::Left, 0, false);
         let ctx = owned.context();
+        assert!(ctx.replay, "a playback's play reads as one");
         assert_eq!(
             ctx.score.basis,
             skin_model::ScoreBasis {
