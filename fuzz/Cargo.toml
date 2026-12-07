@@ -4,7 +4,7 @@
 [package]
 name = "fuzz"
 version = "0.0.0"
-description = "Fuzz targets: chart loading, input log decoding, Raw Input packet decoding, canonical preset decoding, skin definition reading and import, Lua skins, bitmap font parsing, skin images decoded in bands, `.cim` skin images, a chart's BGA pictures read into cells, and a video's frame ring read by the game."
+description = "Fuzz targets: chart loading, difficulty table reading, input log decoding, Raw Input packet decoding, canonical preset decoding, skin definition reading and import, Lua skins, bitmap font parsing, skin images decoded in bands, `.cim` skin images, a chart's BGA pictures read into cells, and a video's frame ring read by the game."
 edition = "2024"
 # GPL because it links `input` (design.md "Licenses"). Tooling, never shipped.
 license = "GPL-3.0-or-later"
@@ -19,6 +19,7 @@ bms-model = { path = "../crates/bms-model" }
 bms-parser = { path = "../crates/bms-parser" }
 eval = { path = "../crates/eval" }
 input = { path = "../crates/input" }
+library = { path = "../crates/library" }
 replay = { path = "../crates/replay" }
 rules = { path = "../crates/rules" }
 skin-beatoraja = { path = "../crates/skin-beatoraja" }
@@ -144,6 +145,13 @@ bench = false
 [[bin]]
 name = "ring_bytes"
 path = "fuzz_targets/ring_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "difficulty_table"
+path = "fuzz_targets/difficulty_table.rs"
 test = false
 doc = false
 bench = false

@@ -1793,6 +1793,58 @@ fn present_decodes_timers_the_clock_and_slots() {
 }
 
 #[test]
+fn difficulty_table_seeds_read_or_fail_as_built() {
+    use library::tables::{Input, TableError};
+    let seeds = seeds::difficulty_tables();
+    assert_names(
+        &seeds,
+        &[
+            "table",
+            "bom",
+            "nested_url",
+            "http_url",
+            "escape_url",
+            "no_name",
+            "bad_header",
+            "bad_data",
+        ],
+    );
+    for (name, bytes) in seeds {
+        let read = crate::difficulty_table(&bytes);
+        match name {
+            "table" | "bom" | "nested_url" | "http_url" | "escape_url" => {
+                let parsed = read.unwrap_or_else(|e| panic!("{name}: {e}"));
+                let levels: Vec<_> = parsed.table.levels.iter().map(|l| &*l.level).collect();
+                assert_eq!(levels, ["2", "1"], "{name}");
+                assert_eq!(parsed.skipped, 2, "{name}");
+            }
+            "no_name" => assert!(matches!(read, Err(TableError::NoName)), "{name}"),
+            "bad_header" => assert!(
+                matches!(
+                    read,
+                    Err(TableError::Json {
+                        input: Input::Header,
+                        ..
+                    })
+                ),
+                "{name}"
+            ),
+            "bad_data" => assert!(
+                matches!(
+                    read,
+                    Err(TableError::Json {
+                        input: Input::Data,
+                        ..
+                    })
+                ),
+                "{name}"
+            ),
+            other => panic!("unexpected seed {other}"),
+        }
+    }
+}
+
+#[test]
 fn skin_fnt_seeds_parse_or_fail_as_built() {
     use skin_model::FntErrorKind as K;
     let seeds = seeds::skin_fnts();

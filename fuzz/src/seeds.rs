@@ -34,6 +34,44 @@ pub fn all() -> Vec<(&'static str, Vec<Seed>)> {
         ("present", presents()),
         ("bga_images", bga_images()),
         ("ring_bytes", rings()),
+        ("difficulty_table", difficulty_tables()),
+    ]
+}
+
+fn table_input(header: &str, data: &str) -> Vec<u8> {
+    let mut input = header.as_bytes().to_vec();
+    input.push(0);
+    input.extend_from_slice(data.as_bytes());
+    input
+}
+
+pub fn difficulty_tables() -> Vec<Seed> {
+    const HEADER: &str = r#"{"name": "Table", "symbol": "*", "level_order": ["2", 1, true],
+        "data_url": "score.json", "course": [[{"name": "c", "md5": []}]]}"#;
+    const DATA: &str = r#"[{"level": "1", "md5": "0123456789abcdef0123456789abcdef", "title": "a"},
+        {"level": 2, "md5": "FEDCBA9876543210FEDCBA9876543210"},
+        {"level": "3", "sha256": "00", "md5": ""}, {"md5": "0123456789abcdef0123456789abcdef"}]"#;
+    vec![
+        ("table", table_input(HEADER, DATA)),
+        ("bom", table_input(&format!("\u{FEFF}{HEADER}"), DATA)),
+        (
+            "nested_url",
+            table_input(&HEADER.replace("score.json", "./sub/score.json"), DATA),
+        ),
+        (
+            "http_url",
+            table_input(
+                &HEADER.replace("score.json", "https://example.invalid/s.json"),
+                DATA,
+            ),
+        ),
+        ("no_name", table_input(r#"{"symbol": "*"}"#, DATA)),
+        ("bad_header", table_input("{\"name\": ", DATA)),
+        (
+            "escape_url",
+            table_input(&HEADER.replace("score.json", "sub/../../score.json"), DATA),
+        ),
+        ("bad_data", table_input(HEADER, r#"{"level": "1"}"#)),
     ]
 }
 
