@@ -268,7 +268,7 @@ pub struct PlayerRig<'a> {
     pub autoplay: bool,
     pub replay_slots: game::ReplaySlots,
     pub slots: crate::result_slots::ResultSlots,
-    pub playing_back: bool,
+    pub playback: Option<Arc<game::Playback>>,
     /// The BGA setting with the session's autoplay, fixed for the session:
     /// what the skin imports and a play's BGA read. A scenario (dev-tools)
     /// is an autoplay session whose charts play their `play` step's input:
@@ -4198,7 +4198,7 @@ impl Rig for PlayerRig<'_> {
             report,
             &self.replay_slots,
             self.autoplay,
-            self.playing_back,
+            self.playback.is_some(),
         );
         self.render.set_replay_slots(self.slots.shown());
         // G3's start (dev-tools): the save phase's drain is over.
