@@ -140,6 +140,7 @@ mod preview;
 mod scan;
 mod search;
 mod stored_profile;
+pub mod tables;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -829,6 +830,19 @@ impl Library {
     /// [`LibraryError::Database`] when SQLite refuses the query.
     pub fn level(&self, key: &FolderKey, sort: Sort, limit: usize) -> Result<Level, LibraryError> {
         search::level(&self.reader, key, sort, limit, || {}).map_err(|e| self.database(e))
+    }
+
+    pub fn listed_md5s(&self) -> Result<HashMap<[u8; 16], u64>, LibraryError> {
+        search::listed_md5s(&self.reader).map_err(|e| self.database(e))
+    }
+
+    pub fn charts_by_md5(
+        &self,
+        md5s: &[[u8; 16]],
+        sort: Sort,
+        limit: usize,
+    ) -> Result<Level, LibraryError> {
+        search::by_md5(&self.reader, md5s, sort, limit).map_err(|e| self.database(e))
     }
 
     /// How many indexed charts are of other modes and so listed nowhere, for
