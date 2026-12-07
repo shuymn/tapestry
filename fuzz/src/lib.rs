@@ -560,6 +560,7 @@ fn draw_result(skin: &skin_model::Skin) -> Vec<usize> {
                     fadeout: (ms > 0).then_some(TimeUs(0)),
                 },
                 app: skin_model::AppReadouts::LAUNCH,
+                replay_slots: [skin_model::SLOT_EMPTY; 4],
             };
             skin.build_result(&mut res, &frame, &uvs, &mut batch)
                 .expect("an imported result skin builds");
@@ -698,6 +699,7 @@ fn draw_selection(skin: &skin_model::Skin) -> Vec<usize> {
             bga: true,
             text: false,
             stop: false,
+            replays: [false; 4],
             clears: 0,
             best: None,
             info: None,
@@ -774,6 +776,7 @@ fn draw_skin(imported: &Imported, seed: &[u8]) -> Vec<usize> {
     let ctx = PlayContext {
         autoplay: false,
         lane_option: 0,
+        replay: false,
         gauges: &gauges,
         attempt: Attempt::Full {
             lead_in: TimeUs(0),
@@ -1087,6 +1090,7 @@ fn gauge_probes(
         let ctx = PlayContext {
             autoplay: false,
             lane_option: 0,
+            replay: false,
             gauges: &descs,
             attempt: Attempt::Full {
                 lead_in: TimeUs(0),
@@ -1177,6 +1181,7 @@ pub fn judged_rects(imported: &Imported, full: bool) -> Vec<[f32; 4]> {
     let ctx = PlayContext {
         autoplay: false,
         lane_option: 0,
+        replay: false,
         gauges: &gauges,
         attempt: Attempt::Full {
             lead_in: TimeUs(0),
@@ -1815,6 +1820,7 @@ fn choice_probes(
     let ctx = PlayContext {
         autoplay: false,
         lane_option: 0,
+        replay: false,
         gauges: &descs,
         attempt: Attempt::Full {
             lead_in: TimeUs(0),
@@ -1939,6 +1945,7 @@ fn rate_and_kind_probes(
         let ctx = PlayContext {
             autoplay: false,
             lane_option: 0,
+            replay: false,
             gauges: &descs,
             attempt: Attempt::Full {
                 lead_in: TimeUs(0),
@@ -2244,6 +2251,7 @@ fn readout_probes(
         let ctx = PlayContext {
             autoplay: false,
             lane_option: 0,
+            replay: false,
             gauges: &descs,
             attempt: Attempt::Full {
                 lead_in: TimeUs(0),
@@ -4184,6 +4192,7 @@ pub fn present(data: &[u8]) -> Option<usize> {
     let ctx = PlayContext {
         autoplay: false,
         lane_option: 0,
+        replay: false,
         gauges: &gauges,
         attempt: Attempt::Full {
             lead_in: TimeUs(0),
