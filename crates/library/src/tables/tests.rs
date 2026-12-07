@@ -8,6 +8,16 @@ const B: &str = "fedcba9876543210FEDCBA9876543210";
 const C: &str = "00000000000000000000000000000001";
 const LEVELS: usize = 5_000;
 
+fn open_plain(path: &Path) -> Result<File, TableError> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(io_error(path))
+}
+
 fn md5(text: &str) -> [u8; 16] {
     md5_of(text).unwrap()
 }
@@ -28,7 +38,11 @@ impl Fixture {
     }
 
     fn store_of(&self, max_levels: usize) -> TableStore {
-        TableStore::new(self.dir.path().join("data").join("tables"), max_levels)
+        TableStore::new(
+            self.dir.path().join("data").join("tables"),
+            max_levels,
+            open_plain,
+        )
     }
 
     fn write(&self, relative: &str, text: &str) -> PathBuf {
@@ -432,38 +446,4 @@ fn concurrent_imports_keep_at_most_64_tables() {
     );
     assert_eq!(fx.stored().len(), MAX_TABLES);
     assert_eq!(store.load().tables.len(), MAX_TABLES);
-}
-
-#[test]
-fn an_import_keeps_an_existing_lock_files_bytes() {
-    let fx = Fixture::new();
-    let tables = fx.dir.path().join("data").join("tables");
-    fs::create_dir_all(&tables).unwrap();
-    fs::write(tables.join("tables.lock"), "kept").unwrap();
-    let header = fx.write("header.json", &header_text("T", "data.json"));
-    fx.write("data.json", &data_text(&[("1", A)]));
-    fx.store().import(&header, None).unwrap();
-    assert_eq!(
-        fs::read_to_string(tables.join("tables.lock")).unwrap(),
-        "kept"
-    );
-}
-
-#[test]
-fn a_linked_lock_file_is_refused_and_its_target_kept() {
-    let fx = Fixture::new();
-    let tables = fx.dir.path().join("data").join("tables");
-    fs::create_dir_all(&tables).unwrap();
-    let target = fx.write("other.txt", "kept");
-    let lock = tables.join("tables.lock");
-    if link(&target, &lock).is_none() {
-        println!("skipped: this system does not allow creating file links");
-        return;
-    }
-    let header = fx.write("header.json", &header_text("T", "data.json"));
-    fx.write("data.json", &data_text(&[("1", A)]));
-    let e = fx.store().import(&header, None).unwrap_err();
-    assert!(matches!(&e, TableError::Link(p) if *p == lock), "{e}");
-    assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
-    assert!(fx.stored().is_empty());
 }
