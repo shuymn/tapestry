@@ -690,6 +690,9 @@ impl Scripts {
                         .flatten()
                         .any(|k| k.cell == id && k.generation == e.generation)
             });
+            if host.open == 0 {
+                host.doomed.clear();
+            }
         }
         self.0.pool.take().map(ScriptPermit)
     }
