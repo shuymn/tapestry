@@ -1023,8 +1023,9 @@ fn skin_import_seeds_import_and_draw_as_built() {
             "lanes" | "lanes_overlap" => {
                 use skin_beatoraja::{DeviationId, LaneApprox};
                 // The lanes, SUDDEN+'s paint, LIFT and HIDDEN+; the notes,
-                // bar, SUDDEN+, LIFT and HIDDEN+ images over one file.
-                assert_eq!((u.elements, u.keys, u.images), (4, 5, 5), "{name}");
+                // bar, SUDDEN+, LIFT and HIDDEN+ images over one file, and the
+                // judge-area bands' white.
+                assert_eq!((u.elements, u.keys, u.images), (4, 5, 6), "{name}");
                 assert!(i.scratch.is_some(), "{name}");
                 let d9 = |a| NoteKind::Deviation(DeviationId::D9(a));
                 for a in [LaneApprox::BarLine, LaneApprox::CoverMotion] {
@@ -1049,10 +1050,10 @@ fn skin_import_seeds_import_and_draw_as_built() {
                 // noted once; the follower and SUDDEN+'s paint followed,
                 // and LIFT's and HIDDEN+'s paint moved, once each; the
                 // undefined image dropped; the image's `len` and `ref`
-                // unused.
+                // unused; the judge-area bands' white added.
                 assert_eq!(u.bar_groups, 4, "{name}");
                 assert_eq!(i.skin.bar_group_count(), 3, "{name}");
-                assert_eq!((u.elements, u.keys, u.images), (4, 8, 6), "{name}");
+                assert_eq!((u.elements, u.keys, u.images), (4, 8, 7), "{name}");
                 let d9 = |a| NoteKind::Deviation(DeviationId::D9(a));
                 let k = kinds(&i);
                 let count = |n: NoteKind| k.iter().filter(|&&m| m == n).count();
@@ -1271,10 +1272,11 @@ fn skin_import_seeds_import_and_draw_as_built() {
             "note_fallbacks" => {
                 use skin_beatoraja::{NoteFallback, Severity};
                 // Eight unresolved taps and tails and eight empty mine
-                // ids: 24 parts on three generated images beside `p`,
+                // ids: 24 parts on three generated images and the
+                // judge-area bands' white beside `p`,
                 // no file but `p`'s; the active body aliases selected.
                 assert_eq!(u.note_fallbacks, 24, "{name}");
-                assert_eq!((u.images, u.frames, u.files), (4, 4, 1), "{name}");
+                assert_eq!((u.images, u.frames, u.files), (5, 5, 1), "{name}");
                 let fallbacks: Vec<(&str, NoteFallback)> = i
                     .report
                     .notes

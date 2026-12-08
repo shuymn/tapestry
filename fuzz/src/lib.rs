@@ -661,7 +661,10 @@ fn draw_selection(skin: &skin_model::Skin) -> Vec<usize> {
         level: "12".to_owned(),
         level_value: 12,
         difficulty: Some(3),
-        score: RowScore::NoBest { plays: 1 },
+        score: RowScore::NoBest {
+            plays: 1,
+            lamp: None,
+        },
         features: None,
         random: false,
     };
@@ -694,7 +697,10 @@ fn draw_selection(skin: &skin_model::Skin) -> Vec<usize> {
             summary: None,
             random: false,
             max_ex: Some(300),
-            score: RowScore::NoBest { plays: 1 },
+            score: RowScore::NoBest {
+                plays: 1,
+                lamp: None,
+            },
             judge_class: Some(3),
             bga: true,
             text: false,
@@ -777,6 +783,7 @@ fn draw_skin(imported: &Imported, seed: &[u8]) -> Vec<usize> {
     let ctx = PlayContext {
         autoplay: false,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
         gauges: &gauges,
         attempt: Attempt::Full {
@@ -1092,6 +1099,7 @@ fn gauge_probes(
         let ctx = PlayContext {
             autoplay: false,
             lane_option: 0,
+            lane_assist: skin_model::LaneAssist::OFF,
             replay: false,
             gauges: &descs,
             attempt: Attempt::Full {
@@ -1183,6 +1191,7 @@ pub fn judged_rects(imported: &Imported, full: bool) -> Vec<[f32; 4]> {
     let ctx = PlayContext {
         autoplay: false,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
         gauges: &gauges,
         attempt: Attempt::Full {
@@ -1831,6 +1840,7 @@ fn choice_probes(
     let ctx = PlayContext {
         autoplay: false,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
         gauges: &descs,
         attempt: Attempt::Full {
@@ -1956,6 +1966,7 @@ fn rate_and_kind_probes(
         let ctx = PlayContext {
             autoplay: false,
             lane_option: 0,
+            lane_assist: skin_model::LaneAssist::OFF,
             replay: false,
             gauges: &descs,
             attempt: Attempt::Full {
@@ -2262,6 +2273,7 @@ fn readout_probes(
         let ctx = PlayContext {
             autoplay: false,
             lane_option: 0,
+            lane_assist: skin_model::LaneAssist::OFF,
             replay: false,
             gauges: &descs,
             attempt: Attempt::Full {
@@ -4254,6 +4266,7 @@ pub fn present(data: &[u8]) -> Option<usize> {
     let ctx = PlayContext {
         autoplay: false,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
         gauges: &gauges,
         attempt: Attempt::Full {
