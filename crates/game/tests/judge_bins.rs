@@ -747,6 +747,13 @@ fn at_1_5x_the_plays_last_bins_and_the_results_timelines_agree_in_totals() {
 }
 
 fn assisted_load(text: &str, assist: bms_model::AssistOptions) -> game::Loaded {
+    assisted_load_kept(text, assist).1
+}
+
+fn assisted_load_kept(
+    text: &str,
+    assist: bms_model::AssistOptions,
+) -> (tempfile::TempDir, game::Loaded) {
     let dir = tempfile::tempdir().unwrap();
     let root = game::DataRoot::new(dir.path().to_owned());
     let path = dir.path().join("chart.bms");
@@ -771,7 +778,8 @@ fn assisted_load(text: &str, assist: bms_model::AssistOptions) -> game::Loaded {
         receive: replay::ReceiveMethod::Scripted,
         autoplay: None,
     };
-    game::Loaded::load(root, settings, &path, config, parts).unwrap()
+    let loaded = game::Loaded::load(root, settings, &path, config, parts).unwrap();
+    (dir, loaded)
 }
 
 #[test]
@@ -828,4 +836,63 @@ fn an_assisted_chart_has_its_own_profile_and_both_graphs_count_it() {
             "{name}"
         );
     }
+}
+
+fn at_123(objects: &str) -> String {
+    format!("#PLAYER 1\n#BPM 123\n#WAV01 a.wav\n{objects}")
+}
+
+fn assist(set: fn(&mut bms_model::AssistOptions)) -> bms_model::AssistOptions {
+    let mut o = bms_model::AssistOptions::NONE;
+    set(&mut o);
+    o
+}
+
+fn bins_available(loaded: &game::Loaded) -> bool {
+    let (chart, profile) = (loaded.chart(), loaded.profile());
+    let rule = rules::tapestry();
+    let dev = device(&[0]);
+    let mut p = Play::new(chart, &rule, &dev, None, 1_024, autoplay(chart));
+    p.logic.bin_judgments(chart, profile)
+}
+
+#[test]
+fn a_stop_between_two_microseconds_stays_in_the_assisted_profile() {
+    let text =
+        at_123("#STOP01 96\n#LNTYPE 1\n#00111:01\n#00152:0101\n#00209:01\n#00311:01\n#003D3:01\n");
+    let plain = assisted_load(&text, bms_model::AssistOptions::NONE);
+    let stopped = plain.profile().speeds().to_vec();
+    assert!(stopped.iter().any(|r| r.tempo.is_none()), "the STOP's rows");
+    for (name, options) in [
+        ("legacy_note", assist(|o| o.legacy_note = true)),
+        ("no_mine", assist(|o| o.no_mine = true)),
+    ] {
+        let loaded = assisted_load(&text, options);
+        assert_eq!(loaded.profile().speeds().to_vec(), stopped, "{name}");
+        assert!(bins_available(&loaded), "{name}");
+    }
+}
+
+#[test]
+fn a_practice_speed_under_constant_keeps_the_1x_bins() {
+    let text = at_123("#00111:01\n#00203:96\n#00211:01\n#00311:0101\n#00411:01\n");
+    let (_dir, mut loaded) = assisted_load_kept(&text, assist(|o| o.constant = true));
+    let (row_bins, seconds) = (
+        loaded.profile().row_bins().to_vec(),
+        loaded.profile().seconds().to_vec(),
+    );
+    assert!(bins_available(&loaded));
+    loaded
+        .set_speed(Speed::from_twentieths(30).unwrap())
+        .unwrap();
+    assert!(bins_available(&loaded));
+    assert_eq!(loaded.profile().row_bins(), row_bins);
+    assert_eq!(loaded.profile().seconds(), seconds);
+}
+
+#[test]
+fn constant_rebuilds_the_profile_for_a_tempo_change_too_small_to_scroll() {
+    let text = at_123("#BPM01 123.000000000000000001\n#00008:01\n#00111:01\n#00211:01\n");
+    let loaded = assisted_load(&text, assist(|o| o.constant = true));
+    assert!(bins_available(&loaded));
 }

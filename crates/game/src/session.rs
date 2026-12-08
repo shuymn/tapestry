@@ -603,49 +603,13 @@ fn arranged(
     } else {
         (transform.apply(ingested.clone(), seed), Some(ingested))
     };
-    let before = (note_kinds(&chart), chart.scroll.clone());
+    let constant = assist.constant_applies(&chart);
     let chart = assist.apply(chart).map_err(SessionError::Transform)?;
     chart.validate().map_err(SessionError::Transform)?;
     chart
         .validate_presentation_links()
         .map_err(|e| SessionError::TransformLinks(Box::new(e)))?;
-    let changed = before != (note_kinds(&chart), chart.scroll.clone());
-    Ok((chart, kept, facts, changed))
-}
-
-fn note_kinds(chart: &Chart) -> [usize; 3] {
-    chart
-        .lanes
-        .iter()
-        .flatten()
-        .fold([0; 3], |[taps, longs, mines], n| match n.kind {
-            NoteKind::Tap => [taps + 1, longs, mines],
-            NoteKind::Long { .. } => [taps, longs + 1, mines],
-            NoteKind::Mine { .. } => [taps, longs, mines + 1],
-        })
-}
-
-pub(crate) fn stop_rows(chart: &Chart) -> Vec<bms_model::TimelineId> {
-    let stops: Vec<TimeUs> = chart
-        .scroll
-        .segments()
-        .iter()
-        .filter(|s| s.slope == 0)
-        .map(|s| s.start)
-        .collect();
-    (0_u32..)
-        .zip(chart.timeline.points())
-        .filter(|(_, p)| stops.binary_search(&p.at).is_ok())
-        .map(|(i, _)| bms_model::TimelineId(i))
-        .collect()
-}
-
-fn profile_of(chart: &Chart, profile: ChartProfile, changed: bool) -> ChartProfile {
-    if changed {
-        ChartProfile::of(chart, &stop_rows(chart))
-    } else {
-        profile
-    }
+    Ok((chart, kept, facts, constant))
 }
 
 pub(crate) fn read_for_load(
@@ -768,8 +732,10 @@ impl Loaded {
             .ingest(&bytes, dir, seed, speed)
             .map_err(SessionError::Ingest)?;
         let identity = ingested.chart.identity.clone();
-        let (chart, untransformed, facts, changed) = arranged(arrangement, ingested.chart, seed)?;
-        let profile = profile_of(&chart, ingested.profile, changed);
+        let (chart, untransformed, facts, constant) = arranged(arrangement, ingested.chart, seed)?;
+        let profile = ingested
+            .profile
+            .assisted(arrangement.1, constant, &chart.timeline);
         let chart_record = ChartRecord {
             identity,
             random_seed: seed,
@@ -833,6 +799,7 @@ impl Loaded {
         self.chart_record = read.record;
         self.labels = read.labels;
         self.warnings = read.warnings;
+        self.profile = Arc::new(read.profile);
         self.clear_practice();
         Ok(())
     }
@@ -1148,9 +1115,11 @@ impl Loaded {
             .map_err(SessionError::Ingest)?;
         let identity = ingested.chart.identity.clone();
         let arrangement = (&*self.parts.transform, self.parts.assist);
-        let (chart, untransformed, facts, changed) = arranged(arrangement, ingested.chart, seed)?;
+        let (chart, untransformed, facts, constant) = arranged(arrangement, ingested.chart, seed)?;
         admit(&chart, self.config.speed)?;
-        let profile = profile_of(&chart, ingested.profile, changed);
+        let profile = ingested
+            .profile
+            .assisted(arrangement.1, constant, &chart.timeline);
         self.main = crate::tempo::whole_main(&chart, crate::MAIN_HISTOGRAM_LIMIT).ok();
         (self.finish_anchor, self.finish) = finish_of(&chart, self.config.autoplay.is_some());
         self.chart = chart;
