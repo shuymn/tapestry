@@ -1102,7 +1102,9 @@ impl<'a> Evaluator<'a> {
                 continue;
             };
             let gaining = body.kept || self.conversion.is_held(lane_of(lane));
-            let left = if gaining {
+            let left = if body.acc >= interval || body.acc <= -interval {
+                0
+            } else if gaining {
                 interval - body.acc
             } else {
                 interval + body.acc
@@ -1144,7 +1146,7 @@ impl<'a> Evaluator<'a> {
                 return;
             }
             DeadlineKind::ScratchRelease => {
-                self.settle_bodies(d.time, out);
+                self.accrue_bodies(d.time);
                 if let Some(LaneEdge::Release(lane)) = self.conversion.release_due(d.index) {
                     self.input.release(lane, d.time);
                     self.release(lane.index(), d.time, None, out);
@@ -1241,19 +1243,15 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn settle_bodies(&mut self, t: TimeUs, out: &mut Vec<JudgeEvent>) {
+    fn accrue_bodies(&mut self, t: TimeUs) {
         for lane in 0..LANE_COUNT {
-            self.settle(lane, t, out);
+            self.accrue(lane, t);
         }
     }
 
-    fn settle(&mut self, lane: usize, t: TimeUs, out: &mut Vec<JudgeEvent>) {
+    fn accrue(&mut self, lane: usize, t: TimeUs) {
         let held = self.conversion.is_held(lane_of(lane));
-        let interval = self.rule.hcn.interval.0;
-        let Some(state) = self.lanes.get_mut(lane) else {
-            return;
-        };
-        let Some(mut body) = state.body else {
+        let Some(body) = self.lanes.get_mut(lane).and_then(|s| s.body.as_mut()) else {
             return;
         };
         let t = t.min(body.end);
@@ -1267,6 +1265,18 @@ impl<'a> Evaluator<'a> {
             body.acc.saturating_sub(dt)
         };
         body.since = t;
+    }
+
+    fn settle(&mut self, lane: usize, t: TimeUs, out: &mut Vec<JudgeEvent>) {
+        self.accrue(lane, t);
+        let interval = self.rule.hcn.interval.0;
+        let Some(state) = self.lanes.get_mut(lane) else {
+            return;
+        };
+        let Some(mut body) = state.body else {
+            return;
+        };
+        let t = body.since;
         let gain = match body.acc {
             a if a >= interval => Some(true),
             a if a <= -interval => Some(false),
@@ -1446,7 +1456,7 @@ impl<'a> Evaluator<'a> {
         let Some((t, ev)) = self.inputs.pop_front() else {
             return;
         };
-        self.settle_bodies(t, out);
+        self.accrue_bodies(t);
         let edges = self.conversion.apply(&ev, t);
         let acceptance = self.acceptance(t);
         let lead_in = acceptance == Acceptance::LeadIn;

@@ -452,6 +452,44 @@ fn a_missed_heads_body_loses_at_half_a_bads_change() {
 }
 
 #[test]
+fn an_input_comes_before_a_tick_at_its_time() {
+    let at = |ms: i64| TimeUs(T + ms * MS);
+    let mut chart = ChartBuilder::new(BPM)
+        .long(lane(1), TimeUs(T), TimeUs(END))
+        .tap(lane(2), at(250))
+        .tap(lane(2), at(300))
+        .tap(lane(2), at(380))
+        .build()
+        .unwrap();
+    chart.meta.ln_mode = None;
+    let events = [250, 300, 380]
+        .into_iter()
+        .flat_map(|ms| [press(T + ms * MS, 0, 2), release(T + (ms + 10) * MS, 0, 2)])
+        .collect();
+    let e = play(&chart, LnMode::Hcn, device(&[0]), events);
+    let at_380: Vec<_> = e
+        .events
+        .iter()
+        .filter(|ev| ev.time == at(380))
+        .map(|ev| ev.kind)
+        .filter_map(|kind| match kind {
+            JudgeEventKind::Judged { .. } => Some("judged"),
+            JudgeEventKind::HcnTick { gain: false, .. } => Some("loss"),
+            JudgeEventKind::Gauge {
+                gauge: 0, value, ..
+            } => Some(if value == GaugeValue::FULL {
+                "full"
+            } else {
+                "below"
+            }),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(at_380, ["judged", "full", "loss", "below"]);
+    assert_eq!(e.gauges[0].value, GaugeValue(10_000_000 - 100_000 * 4));
+}
+
+#[test]
 fn a_section_judges_its_charge_notes_twice() {
     let chart = long_on(lane(1), None);
     let input = EvalInput {
