@@ -1,21 +1,5 @@
-//! Clock bounds (docs/test-device.md "Clock bounds", F4).
-//!
-//! **Model:** host time = a + b·(device time), assuming both clocks keep
-//! constant rates over a run (the device's crystal and the host's counter,
-//! over minutes). Every ping gives s_i ≤ a + b·d_i ≤ r_i: s_i when the host
-//! sent it, d_i the device's µs in the pong, r_i when the host received the
-//! pong. The (a, b) satisfying all of them, with b within [`RATE_PPM`] of 1,
-//! is a convex polygon, computed exactly: each vertex is the intersection
-//! of two of the constraint lines, held as i128 fractions. A device time
-//! maps to the interval of a + b·t over the polygon's vertices. An empty
-//! polygon means the model or an observation is wrong: no ping is dropped,
-//! and the error names the pings whose removal alone would restore it.
-
-/// How far either clock's rate may be from the other's, in ppm.
 pub const RATE_PPM: i128 = 1000;
 
-/// One round trip: the host's send and receive times (µs) around the
-/// device time (µs) the pong carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ping {
     pub sent: i64,
@@ -24,8 +8,6 @@ pub struct Ping {
 }
 
 impl Ping {
-    /// A ping from host counter ticks at `freq` Hz, rounded outwards to µs
-    /// so the bounds stay conservative.
     #[must_use]
     pub fn from_ticks(sent: i64, device: u64, received: i64, freq: i64) -> Self {
         let us = |t: i64| i128::from(t) * 1_000_000;
@@ -39,25 +21,13 @@ impl Ping {
     }
 }
 
-/// Why no bounds exist.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     NoPings,
-    /// Ping `index` is not later on the device than the one before it, or
-    /// was received before it was sent.
-    Order {
-        index: usize,
-    },
-    /// No offset and rate fit every ping. `culprits` are the pings whose
-    /// removal alone makes the rest consistent (empty when no single ping
-    /// does).
-    Inconsistent {
-        culprits: Vec<usize>,
-    },
+    Order { index: usize },
+    Inconsistent { culprits: Vec<usize> },
 }
 
-/// α·a + β·b = γ, with a in host µs (relative to the first ping's send)
-/// and b the rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Line {
     alpha: i128,
@@ -65,7 +35,6 @@ struct Line {
     gamma: i128,
 }
 
-/// The intersection of two lines: (a, b) = (num_a, num_b) / den, den > 0.
 #[derive(Clone, Copy, Debug)]
 struct Vertex {
     num_a: i128,
@@ -86,7 +55,6 @@ fn meet(l: Line, m: Line) -> Option<Vertex> {
     })
 }
 
-/// A half-plane: α·a + β·b ≥ γ, or ≤ γ when `!ge`.
 #[derive(Clone, Copy, Debug)]
 struct Half {
     line: Line,
@@ -101,8 +69,6 @@ impl Half {
     }
 }
 
-/// A convex polygon as its edges' lines in order; vertex k is edge k
-/// meeting edge k+1.
 #[derive(Clone, Debug)]
 struct Polygon {
     edges: Vec<Line>,
@@ -116,7 +82,6 @@ impl Polygon {
             .collect()
     }
 
-    /// Cuts the polygon by `h`; `None` when nothing is left.
     fn clip(self, h: Half) -> Option<Self> {
         let vertices = self.vertices()?;
         let inside: Vec<bool> = vertices.iter().map(|&v| h.holds(v)).collect();
@@ -129,7 +94,6 @@ impl Polygon {
         let n = self.edges.len();
         let mut edges = Vec::with_capacity(n + 1);
         for k in 0..n {
-            // Edge k runs from vertex k-1 to vertex k.
             let start = *inside.get((k + n - 1) % n)?;
             let end = *inside.get(k)?;
             if start || end {
@@ -143,7 +107,6 @@ impl Polygon {
     }
 }
 
-/// The feasible offsets and rates of a run's pings.
 #[derive(Clone, Debug)]
 pub struct Bounds {
     vertices: Vec<Vertex>,
@@ -171,7 +134,6 @@ fn constraints(pings: &[Ping], skip: Option<usize>) -> Result<Option<Bounds>, Er
         beta: scale,
         gamma: scale + ppm,
     };
-    // With d = 0 the first ping bounds a alone: a rectangle.
     let mut poly = Some(Polygon {
         edges: vec![
             b_line(-RATE_PPM),
@@ -217,11 +179,6 @@ fn constraints(pings: &[Ping], skip: Option<usize>) -> Result<Option<Bounds>, Er
 }
 
 impl Bounds {
-    /// The bounds of `pings`, in the order sent.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`].
     pub fn fit(pings: &[Ping]) -> Result<Self, Error> {
         if pings.is_empty() {
             return Err(Error::NoPings);
@@ -245,12 +202,9 @@ impl Bounds {
         Err(Error::Inconsistent { culprits })
     }
 
-    /// The host times (µs) device time `t` may map to: the least and the
-    /// greatest a + b·t over the feasible set, rounded outwards.
     #[must_use]
     pub fn map(&self, t: u64) -> (i64, i64) {
         let dt = i128::from(t) - i128::from(self.device0);
-        // Each value as a fraction over its vertex's positive denominator.
         let values = self
             .vertices
             .iter()
@@ -273,17 +227,12 @@ impl Bounds {
         (to_i64(lo), to_i64(hi))
     }
 
-    /// The mapped interval's width at device time `t`, in µs.
     #[must_use]
     pub fn width(&self, t: u64) -> i64 {
         let (lo, hi) = self.map(t);
         hi.saturating_sub(lo)
     }
 
-    /// The device times host time `h` may be: the least t whose mapped
-    /// interval ends at `h` or later and the greatest whose interval
-    /// starts at `h` or earlier. Both ends of [`Self::map`] grow with t, so
-    /// each is a binary search.
     #[must_use]
     pub fn unmap(&self, h: i64) -> (u64, u64) {
         const TOP: u64 = 1 << 62;
@@ -305,19 +254,12 @@ impl Bounds {
     }
 }
 
-/// Host counter ticks at `freq` Hz as µs, rounded down.
 #[must_use]
 pub fn ticks_to_us(t: i64, freq: i64) -> i64 {
     let v = (i128::from(t) * 1_000_000).div_euclid(i128::from(freq.max(1)));
     i64::try_from(v).unwrap_or(if v < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// The device time (µs) a lease granted or renewed after a check at host
-/// µs `checked` runs to: `length_ms` after the least device time `checked`
-/// may be ([`Bounds::unmap`] of `pings`' bounds), shortened by the clocks'
-/// rate bound, so the device reaches it no later than `length_ms` after
-/// the check on the host's clock, however late the command arrives. `None`
-/// without round trips that bound the clock.
 #[must_use]
 pub fn deadline(pings: &[Ping], checked: i64, length_ms: u64) -> Option<u64> {
     let bounds = Bounds::fit(pings).ok()?;
@@ -331,8 +273,6 @@ pub fn deadline(pings: &[Ping], checked: i64, length_ms: u64) -> Option<u64> {
 pub(crate) mod tests {
     use super::*;
 
-    /// Round trips with the device's clock `ppm` fast against the host's,
-    /// `delay` µs each way, every 100 ms from host µs 0.
     fn even_pings(ppm: i64, delay: i64) -> Vec<Ping> {
         (0..10)
             .map(|k| {
@@ -347,21 +287,16 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// A deadline is reached, on the host's clock, no later than its
-    /// length after the check, at any rate the bounds allow and however
-    /// stale the round trips are; and not far sooner.
     #[test]
     fn a_deadline_ends_no_later_than_its_length_after_the_check() {
         for ppm in [-900, 0, 900] {
             let p = even_pings(ppm, 300);
             for checked in [900_000, 1_500_000, 20_000_000] {
                 let d = deadline(&p, checked, 250).unwrap();
-                // The true host time the device reaches the deadline.
                 let device_at_check = 5_000_000 + checked + checked * ppm / 1_000_000;
                 let ahead = i64::try_from(d).unwrap() - device_at_check;
                 let host_ahead = ahead * 1_000_000 / (1_000_000 + ppm);
                 assert!(host_ahead <= 250_000, "{ppm} {checked}: {host_ahead}");
-                // Stale round trips widen the bound by the rate's spread.
                 let slack = 1_000 + (checked - 900_000) * 2_000 / 1_000_000;
                 assert!(
                     host_ahead >= 250_000 - slack,
@@ -374,7 +309,6 @@ pub(crate) mod tests {
         assert_eq!(ticks_to_us(-1, 3), -333_334);
     }
 
-    /// A run's true clocks: host = HOST0 + (device − DEVICE0)·(5000 + k)/5000.
     pub(crate) struct Truth {
         pub k: i64,
     }
@@ -384,14 +318,11 @@ pub(crate) mod tests {
     pub(crate) const STEP: u64 = 100_000;
 
     impl Truth {
-        /// The host µs of device time `d`; exact for multiples of 5000 µs.
         pub(crate) fn host(&self, d: u64) -> i64 {
             let dt = i64::try_from(d - DEVICE0).unwrap();
             HOST0 + dt * (5000 + self.k) / 5000
         }
 
-        /// `count` pings every 100 ms (1200 make 120 s), with the outward
-        /// and return delays of ping i.
         pub(crate) fn pings(
             &self,
             count: usize,
@@ -411,14 +342,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// 3 ms out and 0.1 ms back for the first half, then the reverse.
     fn step_delays(i: usize) -> (i64, i64) {
         if i < 600 { (3_000, 100) } else { (100, 3_000) }
     }
 
-    /// Every mapped interval holds the true time. Inside the run its width
-    /// stays near one round trip (3.1 ms); 10 s past the last ping the rate's
-    /// freedom widens it.
     fn assert_contains_truth(bounds: &Bounds, truth: &Truth) {
         for (i, width) in [
             (0, 3_200),
@@ -428,7 +355,6 @@ pub(crate) mod tests {
             (1199, 3_200),
             (1300, 6_000),
         ] {
-            // Between pings as well as at them.
             let t = DEVICE0 + STEP * i + 45_000;
             let (lo, hi) = bounds.map(t);
             let want = truth.host(t);
@@ -439,7 +365,6 @@ pub(crate) mod tests {
 
     #[test]
     fn asymmetric_delays_and_rate_errors_keep_the_truth() {
-        // ±200 ppm: (5000 ± 1)/5000.
         for k in [1, -1, 0] {
             let truth = Truth { k };
             let reversed = |i| {
@@ -453,15 +378,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// The method this replaced: fit the rate to the round trips'
-    /// midpoints by least squares, then intersect the offsets that rate
-    /// allows. A step in the delay asymmetry biases the fitted rate, and
-    /// the offsets then exclude the truth.
     #[test]
     fn a_fitted_rate_then_offset_excludes_the_truth_where_the_set_does_not() {
         let truth = Truth { k: 0 };
         let pings = truth.pings(1200, step_delays);
-        // Exact least squares over i128: slope = Sxy / Sxx of midpoints.
         let n = i128::try_from(pings.len()).unwrap();
         let x = |p: &Ping| i128::from(p.device) - i128::from(DEVICE0);
         let y = |p: &Ping| i128::from(p.sent) + i128::from(p.received);
@@ -471,13 +391,11 @@ pub(crate) mod tests {
             .map(|p| (n * x(p) - sx) * (n * y(p) - sy))
             .sum();
         let sxx: i128 = pings.iter().map(|p| (n * x(p) - sx).pow(2)).sum();
-        // b = sxy / (2·sxx), since y is twice the midpoint.
         let (bn, bd) = (sxy, 2 * sxx);
         assert!(
             bn * 1_000_000 > bd * 1_000_030,
             "the fit is biased above 30 ppm"
         );
-        // The offsets at device time DEVICE0 that rate allows, in host µs.
         let off = |t: i64, p: &Ping| i128::from(t) * bd - bn * x(p);
         let lo = pings.iter().map(|p| off(p.sent, p)).max().unwrap();
         let hi = pings.iter().map(|p| off(p.received, p)).min().unwrap();
@@ -521,7 +439,6 @@ pub(crate) mod tests {
             let (lo, hi) = bounds.unmap(truth.host(d));
             assert!(lo <= d && d <= hi, "{d} not in [{lo}, {hi}]");
             assert!(hi - lo < 1_000, "width {}", hi - lo);
-            // Each end maps back over the host time.
             assert!(bounds.map(lo).1 >= truth.host(d));
             assert!(bounds.map(hi).0 <= truth.host(d));
         }

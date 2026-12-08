@@ -1,6 +1,3 @@
-//! The command line, parsed before any file is opened. A [`UsageError`] is
-//! printed with the usage line and exits 2.
-
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
@@ -10,33 +7,19 @@ use lexopt::{Arg, Parser};
 pub const USAGE: &str = "usage: eval-cli --chart <chart> [--preset <built-in|file.toml>]... \
                          <record.tprl>...\n       eval-cli preset export <built-in> <file.toml>";
 
-/// What to do.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Evaluate records.
     Evaluate(Args),
-    /// Write a built-in preset to a new user preset file.
-    Export {
-        /// The built-in's name.
-        built_in: String,
-        /// The file to write.
-        path: PathBuf,
-    },
+    Export { built_in: String, path: PathBuf },
 }
 
-/// What to evaluate.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
-    /// The chart every record is verified against.
     pub chart: PathBuf,
-    /// The presets to evaluate under, in order, each a built-in's name or
-    /// a user preset file; none means each record's own preset copy.
     pub presets: Vec<PathBuf>,
-    /// The records, in order.
     pub records: Vec<PathBuf>,
 }
 
-/// Why the arguments are refused.
 #[derive(Debug, PartialEq, Eq)]
 pub struct UsageError(String);
 
@@ -52,13 +35,6 @@ impl From<lexopt::Error> for UsageError {
     }
 }
 
-/// Parses the arguments after the program name: `preset export` first
-/// exports, anything else evaluates.
-///
-/// # Errors
-///
-/// An unknown option, an option without its value, a second `--chart`, a
-/// missing chart or record, or an export without exactly its two values.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageError> {
     let args: Vec<OsString> = args.into_iter().collect();
     if args.first().is_some_and(|a| a == "preset") {
@@ -75,7 +51,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageE
     parse_evaluate(args).map(Command::Evaluate)
 }
 
-/// Parses the arguments of an evaluation.
 fn parse_evaluate(args: Vec<OsString>) -> Result<Args, UsageError> {
     let mut p = Parser::from_args(args);
     let mut chart = None;
@@ -138,7 +113,6 @@ mod tests {
         ] {
             assert!(command(args).is_err(), "{args:?}");
         }
-        // Anywhere but first, `preset` is a record.
         let args = parsed(&["--chart", "c.bms", "preset"]).unwrap();
         assert_eq!(args.records, [PathBuf::from("preset")]);
     }

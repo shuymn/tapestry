@@ -1,39 +1,18 @@
-//! The phase-controlled revocation trial (docs/test-device.md "Revocation
-//! Trial"): `revoke-test` makes the device hand a report it then revokes,
-//! at a known point of the host's polling, so a run shows that a revoked
-//! report never arrives, that the releases after it do, and that nothing
-//! plays before the host arms again.
-//!
-//! The device's phases are in [`crate::device`]; with `std`, [`judge`]
-//! gives the host's verdict on one trial.
-
 use crate::protocol::Control;
 use crate::trace::Ep;
 
-/// k1 is handed this long after C(k0), the host's poll phase.
 pub const K1_AFTER_C0: u64 = 2_000;
-/// The lease expires this long after C(k0): after k1's handoff and before
-/// the host's next poll at 125 Hz, 8 ms after C(k0).
 pub const DISARM_AFTER_C0: u64 = 4_000;
-/// The probe item is due this long after k1's handoff, after the disarm.
 pub const PROBE_AFTER_K1: u64 = 16_000;
-/// The host withholds `arm` until this long after the probe's due time.
 pub const REARM_AFTER_PROBE: u64 = 20_000;
 
-/// The controls of a trial on one endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Controls {
-    /// Held down in k0 and k1; its release shows the neutral report
-    /// arrived.
     pub sentinel: Control,
-    /// Pressed only in k1, the revoked report.
     pub revoked: Control,
-    /// The armed pattern's only item, due after the disarm.
     pub probe: Control,
 }
 
-/// F23, F24 and F22 on the keyboard (they type nothing); buttons 15, 16
-/// and 14 on the pad.
 #[must_use]
 pub const fn controls(ep: Ep) -> Controls {
     match ep {
@@ -62,8 +41,6 @@ mod host {
     use crate::report::{KEYBOARD_REPORT, KeyboardReport, PAD_REPORT, PadReport};
     use crate::trace::{Ep, Trace, TrialRun};
 
-    /// One change the listener saw on the trial's endpoint, at a device time
-    /// (the host maps its receive time onto the device's clock).
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Seen {
         pub at: u64,
@@ -71,25 +48,13 @@ mod host {
         pub down: bool,
     }
 
-    /// Why a trial does not pass.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Failure {
-        /// The trace has no k1.
         Missing,
-        /// k1 was not still queued at the abort: the host took it first.
-        /// Not a failure of the device, but the trial shows nothing.
         NotExercised,
-        /// The listener saw the revoked report's control.
         RevokedArrived,
-        /// The trace does not show both neutral reports the disarm owes
-        /// taken.
         NeutralMissing,
-        /// The next change after the sentinel's press is not its release,
-        /// or the release came only with the second neutral report: the
-        /// toggle was not restored.
         SentinelBreakMissing,
-        /// Something was handed, or the probe seen, before the host armed
-        /// again.
         ItemBeforeRearm,
     }
 
@@ -122,9 +87,6 @@ mod host {
         }
     }
 
-    /// The changes from report `before` to report `after` on `ep` (pad
-    /// buttons, keyboard usages and modifiers; the axis is a position, not
-    /// a press). Empty for bytes that are not such a report.
     #[must_use]
     pub fn edges(ep: Ep, before: &[u8], after: &[u8]) -> Vec<(Control, bool)> {
         match ep {
@@ -159,25 +121,6 @@ mod host {
         }
     }
 
-    /// The verdict on trial `run`, from the flushed trace and the
-    /// listener's changes on its endpoint in order:
-    ///
-    /// 1. k1 was still queued at the abort: its `X` shows AVAILABLE and its
-    ///    report's LENGTH ([`Failure::NotExercised`] otherwise).
-    /// 2. The listener never saw the revoked control.
-    /// 3. The trace shows the two reports after k1, the neutral ones the
-    ///    disarm owes, taken.
-    /// 4. The next change after the sentinel's press is its release, seen
-    ///    before the second neutral report's completion: k1 was withdrawn
-    ///    between polls, so the host still expects its DATA PID, and the
-    ///    first neutral report carries it once the toggle is restored.
-    /// 5. Until [`REARM_AFTER_PROBE`] after the probe's due time, nothing
-    ///    after the neutral reports was handed on the endpoint and the
-    ///    listener saw no probe.
-    ///
-    /// # Errors
-    ///
-    /// The first [`Failure`].
     pub fn judge(run: &TrialRun, trace: &Trace, seen: &[Seen]) -> Result<(), Failure> {
         let c = controls(run.ep);
         let k1 = trace
@@ -233,9 +176,6 @@ mod tests {
         probe: 30_000,
     };
 
-    /// A trial's trace: k0 taken, k1 revoked while queued, the two neutral
-    /// reports taken at 13 000 and 21 000 µs (`neutrals` of them), then
-    /// `more` reports handed at the given times.
     fn trace(k1_available: bool, neutrals: usize, more: &[u64]) -> Trace {
         let ep = Ep::Keyboard;
         let mut bodies = vec![
@@ -266,7 +206,6 @@ mod tests {
             },
         ];
         let mut seqs = 12..;
-        // The array first: `seqs` stops at the last neutral report.
         for ((handoff, at), seq) in [(9_100, 13_000), (13_100, 21_000)]
             .into_iter()
             .take(neutrals)

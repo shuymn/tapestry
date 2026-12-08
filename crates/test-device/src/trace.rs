@@ -1,10 +1,5 @@
-//! The timing trace (docs/test-device.md "Timing trace"): per endpoint, when
-//! each report was handed to the USB controller and when the host took it,
-//! as numbered records over the control link.
-
 use core::fmt;
 
-/// An HID endpoint of the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Ep {
     Keyboard,
@@ -30,7 +25,6 @@ impl Ep {
     }
 }
 
-/// Report k's handoff and completion, both on the device's µs timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Done {
     pub seq: u32,
@@ -38,11 +32,6 @@ pub struct Done {
     pub complete: u64,
 }
 
-/// One endpoint's association of handoffs with completions.
-///
-/// Whether a report is pending is its own state: "a previous report
-/// exists" is never read off a nonzero sequence number, which would skip
-/// the completion at every wrap.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Association {
     pending: Option<(u32, u64)>,
@@ -50,7 +39,6 @@ pub struct Association {
 }
 
 impl Association {
-    /// An association whose first report is numbered `first`.
     #[must_use]
     pub const fn starting_at(first: u32) -> Self {
         Self {
@@ -59,7 +47,6 @@ impl Association {
         }
     }
 
-    /// Whether a handed report has not been seen complete yet.
     #[must_use]
     pub const fn pending(&self) -> Option<u32> {
         match self.pending {
@@ -68,7 +55,6 @@ impl Association {
         }
     }
 
-    /// The pending report completed at `at`.
     pub const fn completed(&mut self, at: u64) -> Option<Done> {
         match self.pending.take() {
             Some((seq, handoff)) => Some(Done {
@@ -80,20 +66,15 @@ impl Association {
         }
     }
 
-    /// The pending report was revoked before the host took it.
     pub fn revoked(&mut self) -> Option<u32> {
         self.pending.take().map(|(seq, _)| seq)
     }
 
-    /// The number the next report gets.
     #[must_use]
     pub const fn next_seq(&self) -> u32 {
         self.next
     }
 
-    /// The next report was handed at `at`; returns its number and the
-    /// report that was still pending, if any (a report handed over a
-    /// pending one is a firmware fault).
     pub const fn handed(&mut self, at: u64) -> (u32, Option<(u32, u64)>) {
         let seq = self.next;
         let old = self.pending.replace((seq, at));
@@ -102,9 +83,6 @@ impl Association {
     }
 }
 
-/// One revocation trial's reports ([`crate::revoke`]): `k0` held the
-/// sentinel alone, `k1` the sentinel and the revoked control, and the
-/// probe item was due at `probe` (device µs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrialRun {
     pub ep: Ep,
@@ -114,20 +92,19 @@ pub struct TrialRun {
     pub probe: u64,
 }
 
-/// A trace record's content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Body {
-    /// `T`: report `seq` was fixed at `ready` and handed at `handoff`.
     Handoff {
         ep: Ep,
         seq: u32,
         ready: u64,
         handoff: u64,
     },
-    /// `C`: the host took report `seq`; the firmware saw it at `at`.
-    Completion { ep: Ep, seq: u32, at: u64 },
-    /// `X`: report `seq` was revoked at `at`; the buffer control read at
-    /// `EP_ABORT` had AVAILABLE `available` and LENGTH `len`.
+    Completion {
+        ep: Ep,
+        seq: u32,
+        at: u64,
+    },
     Revoked {
         ep: Ep,
         seq: u32,
@@ -135,24 +112,27 @@ pub enum Body {
         len: u16,
         at: u64,
     },
-    /// `A`: the controller did not acknowledge the abort of report `seq` at
-    /// `at`; the report was not revoked and the device reboots.
-    Unacknowledged { ep: Ep, seq: u32, at: u64 },
-    /// `E`: report `seq` was pending at `at` when the host configured its
-    /// endpoint again, which left its completion unobserved, whether or not
-    /// an ACK came just before: withdrawn, not taken.
-    Dropped { ep: Ep, seq: u32, at: u64 },
-    /// `V`: a revocation trial's reports, at k1's handoff.
+    Unacknowledged {
+        ep: Ep,
+        seq: u32,
+        at: u64,
+    },
+    Dropped {
+        ep: Ep,
+        seq: u32,
+        at: u64,
+    },
     Trial(TrialRun),
-    /// `L`: `count` records were dropped because the ring was full.
-    Lost { count: u32 },
-    /// `P`: report `seq` was still pending when `flush` gave up.
-    Pending { ep: Ep, seq: u32 },
-    /// `F`: the end of a `flush`.
+    Lost {
+        count: u32,
+    },
+    Pending {
+        ep: Ep,
+        seq: u32,
+    },
     Flushed,
 }
 
-/// A numbered trace record. Numbers are consecutive, so a gap is a loss.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
     pub n: u32,
@@ -207,8 +187,6 @@ impl fmt::Display for Record {
 }
 
 impl Record {
-    /// The record a line's words hold, whatever their spacing and number
-    /// form.
     fn parse(line: &str) -> Option<Self> {
         let mut w = line.split_ascii_whitespace();
         let kind = w.next()?;
@@ -277,18 +255,12 @@ impl Record {
         w.next().is_none().then_some(Self { n, body })
     }
 
-    /// The record a line (without its line feed) holds in the one form the
-    /// device writes; any other line is malformed: `None`.
     #[must_use]
     pub fn parse_canonical(line: &str) -> Option<Self> {
         Self::parse(line).filter(|r| crate::protocol::writes_back(r, line))
     }
 }
 
-/// The firmware's trace buffer: `N` records, numbered as they are made.
-/// When it is full a record is dropped, but its number is still used, and
-/// the next record that fits is preceded by an `L` record counting the
-/// drops.
 #[derive(Debug)]
 pub struct Ring<const N: usize> {
     buf: [Record; N],
@@ -333,7 +305,6 @@ impl<const N: usize> Ring<N> {
         true
     }
 
-    /// Numbers `body` and buffers it, or drops it when the ring is full.
     pub fn push(&mut self, body: Body) {
         if self.lost > 0 && self.len < N {
             let count = core::mem::take(&mut self.lost);
@@ -342,7 +313,6 @@ impl<const N: usize> Ring<N> {
         self.put(body);
     }
 
-    /// The oldest buffered record.
     pub fn pop(&mut self) -> Option<Record> {
         if self.len == 0 {
             return None;
@@ -353,15 +323,12 @@ impl<const N: usize> Ring<N> {
         r
     }
 
-    /// Drops every buffered record and the count of dropped ones; the
-    /// numbers go on from where they were.
     pub const fn clear(&mut self) {
         self.head = 0;
         self.len = 0;
         self.lost = 0;
     }
 
-    /// Whether no record waits.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
@@ -378,51 +345,33 @@ mod check {
     use super::{Body, Ep, Record, TrialRun};
     use crate::report::PadReport;
 
-    /// One report as the trace shows it.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct Entry {
         pub ready: u64,
         pub handoff: u64,
         pub completion: Option<u64>,
-        /// The `X` record's AVAILABLE and LENGTH, when it was revoked.
         pub revoked: Option<(bool, u16)>,
-        /// Whether an `E` record dropped it.
         pub dropped: bool,
     }
 
-    /// Why a trace cannot be used: any of these fails the row.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum Problem {
-        /// Record numbers jumped: records were lost.
         Gap { expected: u32, got: u32 },
-        /// The firmware dropped `count` records.
         Lost { n: u32, count: u32 },
-        /// `flush` ended with this report still pending.
         Pending { ep: Ep, seq: u32 },
-        /// The trace does not end with `F`.
         NoFlush,
-        /// A completion, revocation or drop of a report never handed.
         Unhanded { ep: Ep, seq: u32 },
-        /// A report handed but neither taken, revoked nor dropped by the
-        /// flush.
         Unresolved { ep: Ep, seq: u32 },
-        /// A report handed twice.
         Repeated { ep: Ep, seq: u32 },
-        /// The controller did not acknowledge an abort: the device rebooted.
         Unacknowledged { ep: Ep, seq: u32 },
     }
 
-    /// A complete trace: every report of each endpoint by number.
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub struct Trace {
         pub reports: BTreeMap<(Ep, u32), Entry>,
-        /// The revocation trials, in order.
         pub trials: Vec<TrialRun>,
     }
 
-    /// Reads records in order and checks them (docs/test-device.md "Timing
-    /// trace"): consecutive numbers, no `L`, a terminal `F` with no `P`,
-    /// and every handed report taken, revoked or dropped.
     #[derive(Debug, Default)]
     pub struct Check {
         next_n: Option<u32>,
@@ -485,11 +434,6 @@ mod check {
             }
         }
 
-        /// The trace, or every problem found.
-        ///
-        /// # Errors
-        ///
-        /// The problems, in the order found.
         pub fn finish(mut self) -> Result<Trace, Vec<Problem>> {
             if !self.flushed {
                 self.problems.push(Problem::NoFlush);
@@ -509,15 +453,6 @@ mod check {
     }
 
     impl Trace {
-        /// Checks a received pad report's own fields against the trace:
-        /// its sequence number and R(k), and H(k−1) and C(k−1), which the
-        /// report carries exactly when report k−1 was taken by the host (not
-        /// after its revocation). k−1 of report 0 is the last before the u32
-        /// wrap; a k−1 handed before the trace began is not checked.
-        ///
-        /// # Errors
-        ///
-        /// Which field disagrees.
         pub fn check_pad_report(&self, seq: u32, report: &PadReport) -> Result<(), String> {
             let low16 = |v: u32| v & 0xFFFF;
             let low32 = |v: u64| v & 0xFFFF_FFFF;
@@ -540,8 +475,6 @@ mod check {
             let Some(before) = self.reports.get(&(Ep::Pad, seq.wrapping_sub(1))) else {
                 return Ok(());
             };
-            // A predecessor the host never took (revoked, dropped, or not
-            // resolved) has no completion to carry.
             let taken = Some(before).filter(|prev| prev.completion.is_some());
             match (report.previous, taken) {
                 (None, None) => Ok(()),
@@ -576,8 +509,6 @@ mod check {
 mod tests {
     use super::*;
 
-    /// Hands and completes reports the way the firmware's writer does,
-    /// starting at `first`, and returns what each completion reported.
     fn run(first: u32, reports: u32) -> Vec<Done> {
         let mut a = Association::starting_at(first);
         let mut done = Vec::new();
@@ -697,8 +628,6 @@ mod tests {
         );
     }
 
-    /// The device's records are read in the one form it writes: a second
-    /// form of a valid record is malformed.
     #[test]
     fn a_non_canonical_record_is_malformed() {
         let bad = [
@@ -714,7 +643,6 @@ mod tests {
         ];
         for line in bad {
             assert_eq!(Record::parse_canonical(line), None, "{line:?}");
-            // Each stands for a valid record read leniently.
             assert!(Record::parse(line).is_some(), "{line:?}");
         }
         assert!(Record::parse_canonical("C 1 k 2 3").is_some());
@@ -736,7 +664,6 @@ mod tests {
             got.push(r);
         }
         let ns: Vec<u32> = got.iter().map(|r| r.n).collect();
-        // 0 and 1 kept, 2 and 3 dropped, then L as 4 and F as 5.
         assert_eq!(ns, [0, 1, 4, 5]);
         assert_eq!(got[2].body, Body::Lost { count: 2 });
         for r in got {
@@ -857,7 +784,6 @@ mod tests {
         assert!(trace.check_pad_report(1, &missing).is_err());
     }
 
-    /// Report 0 after the u32 wrap is checked against report u32::MAX.
     #[test]
     fn a_pad_report_after_the_wrap_is_checked_against_the_last_before_it() {
         let last = u32::MAX;
@@ -902,8 +828,6 @@ mod tests {
         assert!(trace.check_pad_report(0, &without).is_err());
     }
 
-    /// After report k−1 was revoked, report k carries no predecessor: it
-    /// has no completion.
     #[test]
     fn a_pad_report_after_a_revocation_carries_no_predecessor() {
         let trace = records(&[

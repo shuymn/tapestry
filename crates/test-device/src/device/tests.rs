@@ -1,22 +1,3 @@
-//! The device's logic against a simulated controller and host: the host
-//! polls each endpoint at the report interval and receives a report whose
-//! AVAILABLE is set unless the endpoint is aborting. It accepts a report
-//! whose DATA PID is the one it expects and discards one that repeats the
-//! last it accepted, as a USB host does with a duplicate, and ACKs both;
-//! the controller clears AVAILABLE when the ACK reaches it, so a lost ACK
-//! leaves a report the host accepted AVAILABLE. The writers follow the
-//! firmware's loops: ask for the next report once a completion ends the
-//! last, then again only when kicked or at the time the logic named, commit
-//! it at the clock's reading and write it as embassy-rp does (the opposite
-//! PID of the register, then AVAILABLE), then wait for its completion. The
-//! link's bytes go through [`Link`]; the link's control
-//! requests and the bus's events (a reset, the host configuring the device
-//! or an interface again, which rewrites the endpoints' buffer controls as
-//! embassy-rp does, a suspend) go to the logic at their times, as the
-//! firmware's USB handler passes them on, after the host's poll in the same
-//! step and before the writers look. The lease's timer runs every 0.5 ms
-//! unless a test stalls it; a test may add the watchdog and its feeder.
-
 use std::cell::{Cell, RefCell};
 
 use super::*;
@@ -25,9 +6,7 @@ use crate::revoke::{REARM_AFTER_PROBE, Seen, judge};
 use crate::trace::{Check, Trace};
 use crate::wrap::SeqUnwrap;
 
-/// The simulation's time step, µs.
 const STEP: u64 = 50;
-/// The boot's random 64 bits in the simulated device.
 const DRAW: u64 = 0x0123_4567_89ab_cdef;
 
 const fn index(ep: Ep) -> usize {
@@ -43,30 +22,21 @@ struct SimBuffer {
     data: Vec<u8>,
 }
 
-/// The controller and the clock.
 struct Sim {
     t: Cell<u64>,
     buffers: RefCell<[SimBuffer; 2]>,
     abort: Cell<[bool; 2]>,
     done: Cell<[bool; 2]>,
-    /// Whether the controller acknowledges an abort.
     acknowledges: Cell<bool>,
-    /// Whether it acknowledges the abort of the link's IN buffer.
     link_acknowledges: Cell<bool>,
-    /// Buffer control writes by the logic.
     writes: Cell<u32>,
-    /// What the logic did to the controller and the tasks, in order.
     actions: RefCell<Vec<Action>>,
-    /// µs the clock advances after each read.
     tick: Cell<u64>,
-    /// Each endpoint's writer was kicked and has not woken since.
     kicked: Cell<[bool; 2]>,
 }
 
 impl Sim {
     fn new() -> Self {
-        // The register holds DATA1 at configuration, so the first write
-        // sends DATA0.
         let start = SimBuffer {
             control: Buffer {
                 available: false,
@@ -90,7 +60,6 @@ impl Sim {
     }
 }
 
-/// One thing the logic did through [`Hardware`] besides reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     SetBuffer(Ep),
@@ -162,7 +131,6 @@ impl Hardware for Sim {
     }
 }
 
-/// A report the host accepted.
 #[derive(Clone, Debug)]
 struct Accepted {
     ep: Ep,
@@ -170,49 +138,28 @@ struct Accepted {
     data: Vec<u8>,
 }
 
-/// What the bus brings besides the link's bytes.
 #[derive(Clone, Copy, Debug)]
 enum Event {
-    /// `SET_CONTROL_LINE_STATE` with DTR set or clear (RTS set).
     Dtr(bool),
-    /// `SET_LINE_CODING` at this rate, 8N1.
     Baud(u32),
-    /// A bus reset: the endpoints disabled, their buffers left as they
-    /// are, and each interface back at alternate setting 0.
     Reset,
-    /// The link's reader fails: a disconnect.
     Lost,
-    /// `SET_CONFIGURATION 1`: each endpoint enabled and reinitialised.
     Configure,
-    /// `SET_CONFIGURATION 0`: each endpoint disabled and reinitialised.
     Unconfigure,
-    /// `SET_INTERFACE` on the endpoint's interface: it is reinitialised.
     SetInterface(Ep),
-    /// The bus suspends (true: the host stops polling, the device
-    /// disarms) or resumes (false: polling goes on).
     Suspend(bool),
 }
 
-/// What an endpoint's writer waits for before it asks for the next report
-/// (the firmware's `wait_for_send`).
 #[derive(Clone, Copy, Debug)]
 enum Wait {
-    /// Nothing: it asks at its next turn.
     Ask,
-    /// A kick, or this time.
     At(u64),
-    /// A kick.
     Idle,
 }
 
-/// The watchdog and its feeder, as the firmware runs them: the feeder
-/// wakes every [`FEED_EVERY_US`] and feeds only when the logic says so
-/// ([`State::feed_due`]); the watchdog resets the device [`WATCHDOG_US`]
-/// after the last feed.
 #[derive(Clone, Copy, Debug)]
 struct Watchdog {
     fed: u64,
-    /// When the watchdog reset the device.
     reset: Option<u64>,
 }
 
@@ -220,39 +167,27 @@ struct World {
     hw: Sim,
     state: Box<State>,
     link: Link,
-    /// Bus events due at their times.
     events: Vec<(u64, Event)>,
-    /// Whether each endpoint is enabled: the host polls only those.
     enabled: [bool; 2],
-    /// Whether the bus is suspended: the host polls nothing.
     suspended: bool,
-    /// Whether the lease's own timer runs.
     timer: bool,
-    /// Each endpoint's writer waits for a completion.
     writing: [bool; 2],
-    /// What each endpoint's writer waits for when it is not writing.
     waiting: [Wait; 2],
     watchdog: Option<Watchdog>,
-    /// The host's first poll and its interval.
     phase: u64,
     interval: u64,
-    /// The DATA PID the host expects next on each endpoint.
     expect: [bool; 2],
     accepted: Vec<Accepted>,
     discarded: usize,
-    /// ACKs to lose on each endpoint, from its next poll.
     lose_ack: [u32; 2],
     records: Vec<Record>,
 }
 
 impl World {
-    /// A configured device at `rate`, both endpoints identified, polled by
-    /// a host at that rate from `phase`.
     fn new(rate: Rate, phase: u64) -> Self {
         Self::with_draw(rate, phase, Some(DRAW))
     }
 
-    /// As [`World::new`], the boot's random 64 bits `draw`.
     fn with_draw(rate: Rate, phase: u64, draw: Option<u64>) -> Self {
         let mut state = Box::new(State::new());
         state.set_boot(
@@ -313,7 +248,6 @@ impl World {
         } else {
             self.discarded += 1;
         }
-        // The host ACKs; the report stays AVAILABLE when the ACK is lost.
         if self.lose_ack[i] > 0 {
             self.lose_ack[i] -= 1;
         } else {
@@ -321,7 +255,6 @@ impl World {
         }
     }
 
-    /// A bus event now, as the firmware's USB handler and reader take it.
     fn event(&mut self, event: Event) {
         match event {
             Event::Dtr(on) => {
@@ -368,9 +301,7 @@ impl World {
         }
     }
 
-    /// embassy-rp's `endpoint_set_enabled`: the buffer control rewritten
-    /// to AVAILABLE clear and PID DATA1, so the next write sends DATA0,
-    /// where the host restarts the endpoint's toggle.
+    // As embassy-rp's `endpoint_set_enabled`: AVAILABLE clear and PID DATA1.
     fn reinitialise(&mut self, ep: Ep) {
         let i = index(ep);
         self.hw.buffers.borrow_mut()[i].control = Buffer {
@@ -400,7 +331,6 @@ impl World {
             return;
         }
         if !matches!(self.waiting[i], Wait::Ask) {
-            // The wait takes the kick that woke it.
             set(&self.hw.kicked, ep, false);
         }
         let kind = match self.state.next_report(&self.hw, ep) {
@@ -418,7 +348,6 @@ impl World {
         self.hand(ep, data);
     }
 
-    /// `ep`'s report of `kind`, committed at the clock's reading now.
     fn commit(&mut self, ep: Ep, kind: Kind) -> Vec<u8> {
         let now = self.hw.now();
         self.state
@@ -427,8 +356,6 @@ impl World {
             .to_vec()
     }
 
-    /// Writes `data` to `ep`'s buffer as embassy-rp does, and the logic
-    /// hears it was handed.
     fn hand(&mut self, ep: Ep, data: Vec<u8>) {
         let i = index(ep);
         {
@@ -494,10 +421,6 @@ impl World {
         }
     }
 
-    /// Bytes from the link, in one packet, through the receive loop: no
-    /// step between the commands they hold, except while `flush` waits,
-    /// which it stops doing when its connection ends (the firmware
-    /// abandons it). The answers.
     fn receive(&mut self, packet: &[u8]) -> Vec<String> {
         let mut answers = Vec::new();
         let mut at = 0;
@@ -519,7 +442,6 @@ impl World {
                     self.state.flush_end(&self.hw, connection);
                     self.drain();
                 }
-                // Held until the device reboots.
                 Outcome::Hold => break,
                 other => answers.push(format!("{other:?}")),
             }
@@ -527,24 +449,20 @@ impl World {
         answers
     }
 
-    /// One command line: its answer.
     fn send(&mut self, line: &str) -> String {
         let answers = self.receive(format!("{line}\n").as_bytes());
         assert_eq!(answers.len(), 1, "{line}: {answers:?}");
         answers.into_iter().next().unwrap()
     }
 
-    /// The current connection's token.
     fn token(&self) -> Token {
         self.state.token().expect("the boot drew a token")
     }
 
-    /// A device time `us` from now, as the device reports it.
     fn device_in(&self, us: u64) -> u64 {
         self.state.out(self.now() + us)
     }
 
-    /// A lease of `ms` ending at device time `deadline`: its id.
     fn lease_until(&mut self, ms: u32, deadline: u64) -> LeaseId {
         let a = self.send(&format!("lease {} {ms} {deadline}", self.token()));
         match Answer::parse_canonical(&a) {
@@ -553,13 +471,11 @@ impl World {
         }
     }
 
-    /// A lease of 30 s from now: its id.
     fn lease(&mut self) -> LeaseId {
         let deadline = self.device_in(30_000_000);
         self.lease_until(30_000, deadline)
     }
 
-    /// The `hello` answer.
     fn hello(&mut self) -> Hello<'static> {
         let line = self.send("hello");
         match Answer::parse_canonical(&line) {
@@ -581,7 +497,6 @@ impl World {
         }
     }
 
-    /// The flushed trace.
     fn trace(&mut self) -> Trace {
         assert_eq!(self.receive(b"flush\n"), Vec::<String>::new());
         let mut check = Check::default();
@@ -591,8 +506,6 @@ impl World {
         check.finish().expect("the trace")
     }
 
-    /// The listener's changes on `ep`: each accepted report against the
-    /// one before it.
     fn seen(&self, ep: Ep) -> Vec<Seen> {
         let mut before = vec![0; report_len(ep)];
         let mut seen = Vec::new();
@@ -609,7 +522,6 @@ impl World {
         seen
     }
 
-    /// The listener's changes on `ep` from time `from`.
     fn seen_from(&self, ep: Ep, from: u64) -> Vec<(Control, bool)> {
         self.seen(ep)
             .into_iter()
@@ -618,7 +530,6 @@ impl World {
             .collect()
     }
 
-    /// The pad reports the host accepted from time `from`, decoded.
     fn pad_from(&self, from: u64) -> Vec<(u64, PadReport)> {
         self.accepted
             .iter()
@@ -627,7 +538,6 @@ impl World {
             .collect()
     }
 
-    /// Checks every accepted pad report against the trace.
     fn check_pad_reports(&self, trace: &Trace) {
         let mut unwrap = SeqUnwrap::default();
         for a in self.accepted.iter().filter(|a| a.ep == Ep::Pad) {
@@ -645,9 +555,6 @@ const B1: Control = Control::Button(1);
 const B2: Control = Control::Button(2);
 const B3: Control = Control::Button(3);
 
-/// After a disarm, new input waits until the host has taken the neutral
-/// report: one packet that releases, leases again and arms an item
-/// pressing the same key still shows the key going up, then down.
 #[test]
 fn new_input_waits_for_the_neutral_report_a_disarm_owes() {
     let mut w = World::new(Rate::Hz1000, 300);
@@ -677,8 +584,6 @@ fn new_input_waits_for_the_neutral_report_a_disarm_owes() {
     );
 }
 
-/// An owed neutral report revoked in its turn, before the host took it,
-/// is sent again: it is owed until it is taken.
 #[test]
 fn an_owed_neutral_report_revoked_in_turn_is_sent_again() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -686,8 +591,6 @@ fn an_owed_neutral_report_revoked_in_turn_is_sent_again() {
     assert_eq!(w.send(&format!("key {id} 115 1")), "ok");
     w.run_for(10_000);
     assert_eq!(w.seen_from(Ep::Keyboard, 0), [(F24, true)]);
-    // Between polls: the neutral report is handed, then revoked by the
-    // next disarm before any poll.
     assert_eq!(w.send("release"), "ok");
     w.run_for(1_000);
     assert!(
@@ -700,9 +603,6 @@ fn an_owed_neutral_report_revoked_in_turn_is_sent_again() {
     assert_eq!(w.discarded, 0);
 }
 
-/// A pressed report the host accepted whose ACK was lost is still
-/// AVAILABLE at the disarm, so it is withdrawn and the host expects either
-/// DATA PID: the release still reaches the host, and new input after it.
 #[test]
 fn a_release_reaches_the_host_after_a_lost_ack() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -729,9 +629,6 @@ fn a_release_reaches_the_host_after_a_lost_ack() {
     );
 }
 
-/// The release property's host-visible part after a lost ACK: the host
-/// has the release within two of the endpoint's polls after the cutoff,
-/// the second owed neutral report when it dropped the first as a repeat.
 #[test]
 fn a_lost_ack_releases_within_two_polls() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -757,13 +654,6 @@ fn a_lost_ack_releases_within_two_polls() {
     assert_eq!(w.discarded, 1, "the first neutral report was a repeat");
 }
 
-/// A neutral report the USB stack drops when the host configures the
-/// device or the keyboard's interface again was never taken: after a
-/// release whose first neutral report the host discarded (its toggle was
-/// unknown after a lost ACK), the second, still queued, is dropped, and the
-/// release still reaches the host before the next press. An unconfiguration
-/// also ends the connection and its lease, so its press is held under a
-/// lease of the next connection.
 #[test]
 fn a_reconfiguration_keeps_the_release_owed() {
     for reinit in [
@@ -785,8 +675,6 @@ fn a_reconfiguration_keeps_the_release_owed() {
             w.events.push((w.now() + 1_000 * k, event));
         }
         if matches!(reinit[0], Event::Unconfigure) {
-            // The second neutral report is dropped while the device is
-            // unconfigured; the press waits for the next connection.
             w.run_for(2_500);
             assert!(w.events.is_empty());
             w.event(Event::Dtr(true));
@@ -802,9 +690,6 @@ fn a_reconfiguration_keeps_the_release_owed() {
     }
 }
 
-/// A press the host took with its ACK lost, dropped by `SET_INTERFACE`
-/// before its retry, may still be held at the host: its release goes ahead
-/// of the next input.
 #[test]
 fn a_press_dropped_by_set_interface_is_released_first() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -828,12 +713,6 @@ fn a_press_dropped_by_set_interface_is_released_first() {
     );
 }
 
-/// A bus reset leaves the buffers as they are (embassy-rp only disables
-/// the endpoints): a report the host acknowledged just before keeps its
-/// completion, and the release the disarm owes, handed while the endpoint
-/// is disabled, is dropped by the configuration that follows and sent
-/// again before the next press. The reset ends the connection, whose
-/// trace goes with it, so the completion is read from the endpoint.
 #[test]
 fn a_bus_reset_keeps_the_release_owed() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -841,8 +720,6 @@ fn a_bus_reset_keeps_the_release_owed() {
     let id = w.lease();
     assert_eq!(w.send(&format!("key {id} 115 1")), "ok");
     let press = w.state.ep_ref(ep).assoc.next_seq();
-    // The host takes the press at its poll at 27 ms; the reset comes in
-    // the same step, before the writer sees the completion.
     w.events.push((27_000, Event::Reset));
     w.run_until(30_000);
     assert!(
@@ -862,10 +739,6 @@ fn a_bus_reset_keeps_the_release_owed() {
     assert_eq!(w.seen_from(ep, 0), [(F24, true), (F24, false), (F24, true)]);
 }
 
-/// An ACK that reaches the controller just before a reconfiguration,
-/// whose completion the logic had not yet seen, still counts as dropped
-/// (`E`, no `C`): the release goes first, the current state after it, and
-/// the release at the disarm still reaches the host.
 #[test]
 fn an_ack_just_before_a_reconfiguration_counts_as_dropped() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -875,8 +748,6 @@ fn an_ack_just_before_a_reconfiguration_counts_as_dropped() {
     assert_eq!(w.send(&format!("key {id} 115 1")), "ok");
     w.run_until(27_000);
     let seq = w.state.ep_ref(ep).assoc.pending().unwrap();
-    // The host takes and ACKs the press at its poll at 27 ms; the
-    // configuration comes in the same step, before the writer looks.
     w.events.push((27_000, Event::Configure));
     w.step();
     assert_eq!(w.seen_from(ep, 0), [(F24, true)]);
@@ -906,8 +777,6 @@ fn an_ack_just_before_a_reconfiguration_counts_as_dropped() {
     );
 }
 
-/// A pad report after its predecessor was revoked agrees with the trace:
-/// it carries no H and C, since the revoked report has no completion.
 #[test]
 fn a_pad_report_after_a_revocation_agrees_with_the_trace() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -915,7 +784,6 @@ fn a_pad_report_after_a_revocation_agrees_with_the_trace() {
     let id = w.lease();
     assert_eq!(w.send(&format!("button {id} 1 1")), "ok");
     w.run_for(10_000);
-    // Handed between polls, then revoked.
     assert_eq!(w.send(&format!("button {id} 2 1")), "ok");
     w.run_for(1_000);
     assert!(w.hw.buffer(Ep::Pad).available);
@@ -933,8 +801,6 @@ fn a_pad_report_after_a_revocation_agrees_with_the_trace() {
     w.check_pad_reports(&trace);
 }
 
-/// A line that is not a command ends the lease and releases what it held:
-/// malformed, not UTF-8, or too long.
 #[test]
 fn a_malformed_line_releases_held_input() {
     let long = format!("{}\n", "a".repeat(MAX_LINE + 5));
@@ -963,10 +829,6 @@ fn a_malformed_line_releases_held_input() {
     }
 }
 
-/// Each case of the framing probe, a carriage return before the line feed
-/// and an empty line included, is answered exactly once, with its error,
-/// and ends the lease; the `ping` after it is answered `pong` with its own
-/// number.
 #[test]
 fn a_non_canonical_line_is_refused_and_the_next_answer_pairs() {
     for case in Malformed::ALL {
@@ -1001,9 +863,6 @@ fn a_non_canonical_line_is_refused_and_the_next_answer_pairs() {
     }
 }
 
-/// A partial line does not survive the link connection that sent it: its
-/// rest, arriving in the next connection, is not a command, whether the
-/// connection ended with DTR dropped, a bus reset or a failed read.
 #[test]
 fn a_partial_line_does_not_survive_its_connection() {
     for end in [Event::Dtr(false), Event::Reset, Event::Lost] {
@@ -1013,7 +872,6 @@ fn a_partial_line_does_not_survive_its_connection() {
         w.event(Event::Dtr(true));
         assert_eq!(w.receive(b"500\n"), ["err syntax"], "{end:?}");
     }
-    // Within one connection a line spans packets.
     let mut w = World::new(Rate::Hz1000, 300);
     let line = format!("lease {} 1000 {}\n", w.token(), w.device_in(1_000_000));
     let (a, rest) = line.as_bytes().split_at(3);
@@ -1027,10 +885,6 @@ fn a_partial_line_does_not_survive_its_connection() {
     );
 }
 
-/// A connection that ends while a command's outcome is awaited takes the
-/// rest of its packet with it: the port closed and opened again while
-/// `flush` waits on a pending report leaves no `detach` to complete, and
-/// the abandoned `flush` sends no `F`.
 #[test]
 fn a_connection_that_ends_during_a_command_drops_the_rest_of_its_packet() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -1052,8 +906,6 @@ fn a_connection_that_ends_during_a_command_drops_the_rest_of_its_packet() {
     assert_eq!(w.receive(b"500\n"), ["err syntax"]);
 }
 
-/// A failed read ends the connection and its lease: what was held is
-/// released.
 #[test]
 fn a_failed_read_ends_the_lease() {
     let mut w = World::new(Rate::Hz1000, 300);
@@ -1068,8 +920,6 @@ fn a_failed_read_ends_the_lease() {
     assert_eq!(hello.session.map(|t| t.count), Some(1));
 }
 
-/// An unconfiguration ends the connection and its lease (`unconfigured`):
-/// what was held is released once the device is configured again.
 #[test]
 fn an_unconfiguration_ends_the_lease() {
     let mut w = World::new(Rate::Hz1000, 300);
@@ -1089,9 +939,6 @@ fn an_unconfiguration_ends_the_lease() {
     assert_eq!(w.seen_from(Ep::Keyboard, 0), [(F24, true), (F24, false)]);
 }
 
-/// Every way a connection ends turns the trace off and drops the records
-/// it had buffered: the next connection gets none of them, and no record
-/// until it turns the trace on itself.
 #[test]
 fn a_connection_end_turns_the_trace_off_and_drops_its_records() {
     for end in [
@@ -1104,7 +951,6 @@ fn a_connection_end_turns_the_trace_off_and_drops_its_records() {
         assert_eq!(w.send("trace on"), "ok");
         let id = w.lease();
         assert_eq!(w.send(&format!("key {id} 115 1")), "ok");
-        // Handed, its `T` buffered and not yet sent.
         w.write(Ep::Keyboard);
         assert!(!w.state.ring.is_empty(), "{end:?}");
         let before = w.records.len();
@@ -1126,9 +972,6 @@ fn a_connection_end_turns_the_trace_off_and_drops_its_records() {
     }
 }
 
-/// Output carries its connection to the handoff: after the connection
-/// ends, its answer, its record and its waiting `flush` are no longer
-/// current, so the sender writes none of them; the next connection's are.
 #[test]
 fn output_of_an_ended_connection_is_not_current() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -1149,7 +992,6 @@ fn output_of_an_ended_connection_is_not_current() {
         "a flush of the ended connection"
     );
     assert_eq!(w.state.next_record(), None, "the flush wrote nothing");
-    // The next connection's output is current.
     assert_eq!(w.receive(b"ping 2\n").len(), 1);
     let next = w.link.connection();
     assert_ne!(next, answer);
@@ -1158,8 +1000,6 @@ fn output_of_an_ended_connection_is_not_current() {
     assert!(matches!(w.state.next_record(), Some((c, r)) if c == next && r.body == Body::Flushed));
 }
 
-/// A grant names its connection: a token of a connection that ended is
-/// refused `err session`, whichever boot half it has.
 #[test]
 fn a_grant_of_an_ended_connection_is_refused() {
     let mut w = World::new(Rate::Hz1000, 300);
@@ -1186,8 +1026,6 @@ fn a_grant_of_an_ended_connection_is_refused() {
     );
 }
 
-/// A grant and a hold of an earlier boot are refused: the boot's draw
-/// differs, so its token is another, and its lease id names no lease.
 #[test]
 fn an_old_grant_and_its_hold_after_a_reboot_are_refused() {
     let mut before = World::new(Rate::Hz1000, 300);
@@ -1208,8 +1046,6 @@ fn an_old_grant_and_its_hold_after_a_reboot_are_refused() {
     assert_eq!(w.seen_from(Ep::Pad, 0), []);
 }
 
-/// A boot whose random read failed has no token: `hello` reads `session -`
-/// and every grant is refused `err session`.
 #[test]
 fn a_boot_without_a_draw_refuses_every_grant() {
     let mut w = World::with_draw(Rate::Hz1000, 300, None);
@@ -1224,8 +1060,6 @@ fn a_boot_without_a_draw_refuses_every_grant() {
     assert_eq!(w.hello().lease, None);
 }
 
-/// A held change acts only under the lease it names: another number or
-/// another connection's token is refused `err wrong-id`.
 #[test]
 fn a_held_change_naming_another_lease_is_refused() {
     let mut w = World::new(Rate::Hz1000, 300);
@@ -1252,15 +1086,11 @@ fn a_held_change_naming_another_lease_is_refused() {
     assert_eq!(w.seen_from(Ep::Pad, 0), [(B1, true)]);
 }
 
-/// The release property's authority cutoff with the lease's timer
-/// stalled: after the deadline a held change is refused, no pressed report
-/// is handed, and the owed neutral report goes at the next poll.
 #[test]
 fn authority_ends_at_the_deadline_with_the_timer_stalled() {
     let mut w = World::new(Rate::Hz125, 3_000);
     w.timer = false;
     assert_eq!(w.now(), 19_000);
-    // Granted at 19 ms with its deadline at 30 ms.
     let id = w.lease_until(11, w.state.out(30_000));
     assert_eq!(w.send(&format!("button {id} 1 1")), "ok");
     w.run_until(31_000);
@@ -1278,8 +1108,6 @@ fn authority_ends_at_the_deadline_with_the_timer_stalled() {
     assert_eq!(w.hello().reason, Reason::Expired);
 }
 
-/// A renewal that reaches the device after the lease's deadline, before
-/// the timer or anything else has looked, finds the lease ended.
 #[test]
 fn a_renewal_after_the_deadline_finds_the_lease_ended_before_the_timer_runs() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -1294,19 +1122,11 @@ fn a_renewal_after_the_deadline_finds_the_lease_ended_before_the_timer_runs() {
     assert_eq!((hello.lease, hello.reason), (None, Reason::Expired));
 }
 
-/// A renewal is judged at one instant: the old deadline's expiry and the
-/// new deadline's bounds are read from the same clock sample. Here the
-/// clock advances 2 µs at every read, so a second read would fall past the
-/// old deadline, where the new deadline lies within the lease's length, while
-/// the sample the expiry check took, before the deadline, puts it past the
-/// length.
 #[test]
 fn a_renewal_is_judged_at_one_instant() {
     let mut w = World::new(Rate::Hz125, 3_000);
     w.timer = false;
     let id = w.lease_until(11, w.state.out(30_000));
-    // A debug-faults build reads the clock once more first, for the
-    // parser-off fault.
     let before = 2 * u64::from(cfg!(feature = "debug-faults"));
     w.hw.t.set(29_999 - before);
     w.hw.tick.set(2);
@@ -1316,10 +1136,6 @@ fn a_renewal_is_judged_at_one_instant() {
     assert_eq!(w.hello().lease, Some(id.n), "the lease as it was");
 }
 
-/// A report decided before the deadline and committed after it is neutral:
-/// the deadline is checked with the clock sample that stamps the report,
-/// which the firmware takes in the critical section that hands the report
-/// to the controller.
 #[test]
 fn a_report_built_after_the_deadline_is_neutral() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -1344,11 +1160,6 @@ fn a_report_built_after_the_deadline_is_neutral() {
     assert_eq!(w.hello().reason, Reason::Expired);
 }
 
-/// The guard band at the handoff: a pressed report staged before the
-/// deadline and committed with the clock inside [`COMMIT_MARGIN_US`] of it
-/// ends the lease there (`expired`) and commits the owed neutral report
-/// instead, which the host takes at its next poll; committed one µs
-/// earlier, outside the margin, it is pressed and the lease is held.
 #[test]
 fn a_report_committed_within_the_margin_of_the_deadline_is_the_release() {
     let margin = 30_000 - COMMIT_MARGIN_US;
@@ -1359,9 +1170,6 @@ fn a_report_committed_within_the_margin_of_the_deadline_is_the_release() {
         );
         let mut w = World::new(Rate::Hz125, 3_000);
         w.timer = false;
-        // Granted at 19 ms with its deadline at 30 ms; polls at 27 and
-        // 35 ms. Button 1 is taken at 27 ms, so a release is owed when the
-        // lease ends.
         let id = w.lease_until(11, w.state.out(30_000));
         assert_eq!(w.send(&format!("button {id} 1 1")), "ok");
         w.run_until(29_000);
@@ -1377,7 +1185,6 @@ fn a_report_committed_within_the_margin_of_the_deadline_is_the_release() {
         assert_eq!(buttons != 0, pressed, "committed at {at} µs: {buttons:#x}");
         let held = w.state.lease.held();
         w.hand(Ep::Pad, data);
-        // Back on the simulation's step, where the host polls.
         w.hw.t.set(30_000);
         w.run_until(60_000);
         let seen: Vec<_> = w
@@ -1386,7 +1193,6 @@ fn a_report_committed_within_the_margin_of_the_deadline_is_the_release() {
             .map(|s| (s.at, s.control, s.down))
             .collect();
         if pressed {
-            // Taken at 35 ms, after the deadline: the next ask releases.
             assert_eq!(held, Some(id.n));
             assert_eq!(
                 seen,
@@ -1409,15 +1215,10 @@ fn a_report_committed_within_the_margin_of_the_deadline_is_the_release() {
     }
 }
 
-/// A pressed report handed before the deadline and taken after it, with
-/// the timer stalled and nothing queued: the writer's next ask, at the
-/// completion, ends the lease and the release goes at the next poll.
 #[test]
 fn a_press_taken_after_the_deadline_is_released_at_the_next_poll() {
     let mut w = World::new(Rate::Hz125, 3_000);
     w.timer = false;
-    // Granted at 19 ms with its deadline at 30 ms; polls at 27, 35 and
-    // 43 ms. Button 1 is handed at 28 ms and taken at 35 ms.
     let id = w.lease_until(11, w.state.out(30_000));
     w.run_until(28_000);
     assert_eq!(w.send(&format!("button {id} 1 1")), "ok");
@@ -1433,9 +1234,6 @@ fn a_press_taken_after_the_deadline_is_released_at_the_next_poll() {
     assert_eq!(w.hello().reason, Reason::Expired);
 }
 
-/// A report staged before the host reconfigures its endpoint is committed
-/// as the neutral report the reconfiguration owes: the release goes ahead
-/// of the staged change, and the current state follows it.
 #[test]
 fn a_report_staged_before_a_reconfiguration_is_committed_as_the_release() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -1459,11 +1257,6 @@ fn a_report_staged_before_a_reconfiguration_is_committed_as_the_release() {
     );
 }
 
-/// The watchdog is fed only on the lease timer's progress: with the timer
-/// stalled before the deadline and both endpoints idle after a press the
-/// host took, nothing else ends the lease, and the device is reset within
-/// the stall's start plus the watchdog's timeout plus the feed period
-/// (or the host has the release by then).
 #[test]
 fn a_stalled_timer_ends_in_a_release_or_a_reset() {
     let mut w = World::new(Rate::Hz1000, 300);
@@ -1491,17 +1284,11 @@ fn a_stalled_timer_ends_in_a_release_or_a_reset() {
     );
 }
 
-/// Output of an ended connection may still sit in the link's IN buffer:
-/// the connection's end retires it, and the next connection's input runs
-/// once that is done. Without the controller's acknowledgement of the
-/// retirement the device recovers by rebooting and the next connection's
-/// input is held, neither acted on nor answered.
 #[test]
 fn the_next_connection_waits_until_the_ended_ones_output_is_retired() {
     for acknowledged in [true, false] {
         let mut w = World::new(Rate::Hz1000, 300);
         w.hw.link_acknowledges.set(acknowledged);
-        // A's answer, handed to the link's IN buffer.
         assert_eq!(w.receive(b"ping 1\n").len(), 1);
         w.hw.actions.borrow_mut().clear();
         w.event(Event::Dtr(false));
@@ -1532,17 +1319,12 @@ fn the_next_connection_waits_until_the_ended_ones_output_is_retired() {
     }
 }
 
-/// The link's sender asks the connection in the same poll that writes, the
-/// connection first: a packet whose connection ended is cancelled even when
-/// the IN buffer came free before that poll, and the next connection's
-/// packet is written once the buffer is free.
 #[test]
 fn a_packet_of_an_ended_connection_is_cancelled_when_the_buffer_frees_too() {
     let mut w = World::new(Rate::Hz1000, 300);
     let old = w.state.connection();
     assert_eq!(w.state.link_write(old, false), LinkWrite::Wait);
     assert_eq!(w.state.link_write(old, true), LinkWrite::Write);
-    // The end and the buffer coming free, both before the sender's poll.
     w.event(Event::Dtr(false));
     assert_eq!(
         w.state.link_write(old, true),
@@ -1555,10 +1337,6 @@ fn a_packet_of_an_ended_connection_is_cancelled_when_the_buffer_frees_too() {
     assert_eq!(w.state.link_write(next, true), LinkWrite::Write);
 }
 
-/// The connection count never wraps: the boot's last count leaves it with
-/// no token, so `hello` reads `session -` and every grant is refused
-/// `err session` until a reboot draws again; the ended connection's output
-/// stays ended.
 #[test]
 fn the_last_connection_count_leaves_the_boot_without_a_token() {
     let mut w = World::new(Rate::Hz1000, 300);
@@ -1579,10 +1357,6 @@ fn the_last_connection_count_leaves_the_boot_without_a_token() {
     }
 }
 
-/// A grant past the connection's last number reboots the device, answering
-/// nothing, instead of ending the connection in place: the connection and
-/// its token stay current until the reboot leaves the bus, nothing is
-/// retired for a next connection, and no grant number is reused.
 #[test]
 fn a_grant_past_the_last_number_reboots_the_device() {
     let mut w = World::new(Rate::Hz1000, 300);
@@ -1613,8 +1387,6 @@ fn a_grant_past_the_last_number_reboots_the_device() {
     assert_eq!(w.hello().lease, None, "a grant number reused");
 }
 
-/// A held change that reaches the device after the lease's deadline,
-/// before the timer or anything else has looked, is refused.
 #[test]
 fn a_held_change_after_the_deadline_is_refused_before_the_timer_runs() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -1627,21 +1399,13 @@ fn a_held_change_after_the_deadline_is_refused_before_the_timer_runs() {
     assert_eq!(w.seen_from(Ep::Pad, 0), []);
 }
 
-/// A change queued before the deadline whose report the writer asks for
-/// after it is never handed: the owed neutral report goes instead.
 #[test]
 fn no_pressed_report_is_handed_after_the_deadline_before_the_timer_runs() {
     let mut w = World::new(Rate::Hz125, 3_000);
     w.timer = false;
-    // Granted at 19 ms with its deadline at 45 ms; polls at 27, 35, 43,
-    // 51 and 59 ms.
     let id = w.lease_until(26, w.state.out(45_000));
     assert_eq!(w.send(&format!("button {id} 1 1")), "ok");
     w.run_until(44_000);
-    // Button 2's report is handed now, before the deadline, and taken at
-    // 51 ms; button 3's waits for it, and the writer asks for it after the
-    // deadline, which ends the lease there. Nothing else runs at the
-    // deadline: revoking a report handed before it is the timer's part.
     assert_eq!(w.send(&format!("button {id} 2 1")), "ok");
     assert_eq!(w.send(&format!("button {id} 3 1")), "ok");
     w.run_until(70_000);
@@ -1662,10 +1426,6 @@ fn no_pressed_report_is_handed_after_the_deadline_before_the_timer_runs() {
     );
 }
 
-/// A grant delayed past the deadline its host set (a check at t0, `lease
-/// <token> 250 <t0 + 250 ms>` arriving after t0 + 250 ms) is refused, so a
-/// host that holds only under the id a grant's answer gives holds nothing,
-/// and no pressed report is handed.
 #[test]
 fn a_grant_delayed_past_its_deadline_hands_no_pressed_report() {
     let mut w = World::new(Rate::Hz1000, 300);
@@ -1682,8 +1442,6 @@ fn a_grant_delayed_past_its_deadline_hands_no_pressed_report() {
     assert_eq!(w.seen_from(Ep::Pad, 0), [], "a pressed report was handed");
 }
 
-/// The suspend's release goes first at resume: input queued under a new
-/// lease while the bus is suspended follows the owed neutral report.
 #[test]
 fn a_suspend_releases_at_resume_first() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -1717,9 +1475,6 @@ fn a_suspend_releases_at_resume_first() {
     );
 }
 
-/// After an unconfiguration nothing is polled, and the release is the
-/// first report the host takes once it configures the device again, ahead
-/// of a press of the same button queued in the next connection.
 #[test]
 fn an_unconfiguration_releases_at_the_next_configuration() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -1748,17 +1503,12 @@ fn an_unconfiguration_releases_at_the_next_configuration() {
     );
 }
 
-/// `hello` says whether the build has the debug faults.
 #[test]
 fn hello_reports_the_fault_capability() {
     let mut w = World::new(Rate::Hz1000, 300);
     assert_eq!(w.hello().faults, cfg!(feature = "debug-faults"));
 }
 
-/// `hello`'s quiet counts what the host took: 0 while a release is owed or
-/// pending, 1 once the host took the neutral report; a device that never
-/// pressed anything is quiet; after a revocation both owed reports must be
-/// taken; the axis's position does not count.
 #[test]
 fn hello_is_quiet_only_once_the_host_took_a_neutral_report() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -1768,7 +1518,6 @@ fn hello_is_quiet_only_once_the_host_took_a_neutral_report() {
     assert_eq!(w.send(&format!("key {id} 115 1")), "ok");
     w.run_for(10_000);
     assert_eq!(w.seen_from(Ep::Keyboard, 0), [(F24, true)]);
-    // A press taken, then released: owed, then pending, then taken.
     let answers = w.receive(b"release\nhello\n");
     assert!(answers[1].contains(" quiet 0 "), "{answers:?}");
     w.step();
@@ -1777,8 +1526,6 @@ fn hello_is_quiet_only_once_the_host_took_a_neutral_report() {
     w.run_for(w.interval);
     assert_eq!(w.seen_from(Ep::Keyboard, 0), [(F24, true), (F24, false)]);
     assert!(w.hello().quiet, "the neutral report taken");
-    // A press handed and revoked before the host took it: two neutral
-    // reports owed, and quiet only after both are taken.
     let id = w.lease();
     assert_eq!(w.send(&format!("key {id} 4 1")), "ok");
     w.run_for(1_000);
@@ -1808,7 +1555,6 @@ fn hello_is_quiet_only_once_the_host_took_a_neutral_report() {
         quiet_at.is_some_and(|t| t > second),
         "quiet at {quiet_at:?}, the second neutral report taken at {second}"
     );
-    // The axis keeps its position.
     let id = w.lease();
     assert_eq!(w.send(&format!("axis {id} 200")), "ok");
     w.run_for(10_000);
@@ -1817,8 +1563,6 @@ fn hello_is_quiet_only_once_the_host_took_a_neutral_report() {
     assert!(w.hello().quiet, "the axis at 200");
 }
 
-/// A line coding of 1200 baud asks for BOOTSEL as it arrives, whatever the
-/// parser holds; another rate does not, nor 1200 under `baud-off`.
 #[test]
 fn a_1200_baud_line_coding_asks_for_bootsel() {
     let mut w = World::new(Rate::Hz1000, 300);
@@ -1836,9 +1580,6 @@ fn a_1200_baud_line_coding_asks_for_bootsel() {
     }
 }
 
-/// An abort the controller never acknowledges touches nothing and claims
-/// nothing: no buffer write, no revocation, the report still pending; the
-/// device records `A`, sends nothing more and reboots.
 #[test]
 fn an_unacknowledged_abort_touches_nothing_and_recovers() {
     let mut w = World::new(Rate::Hz125, 3_000);
@@ -1871,9 +1612,6 @@ fn an_unacknowledged_abort_touches_nothing_and_recovers() {
     assert!(w.state.recovery_due(w.now() + RECOVERY_US));
 }
 
-/// One revocation trial on `ep` at 125 Hz, judged on the trace flushed
-/// when the withheld window ends; when it passes, the host's rearm and a
-/// 3-item pattern: the verdict and the listener's changes after the rearm.
 fn trial(ep: Ep) -> (Result<(), &'static str>, Vec<(Control, bool)>) {
     let mut w = World::new(Rate::Hz125, 3_000);
     assert_eq!(w.send("trace on"), "ok");
@@ -1939,8 +1677,6 @@ fn a_pad_revocation_trial_passes() {
     assert_eq!(after, [(B1, true), (B1, false), (B2, true)]);
 }
 
-/// The trial is refused outside 125 Hz on change, without a lease, and
-/// while something plays.
 #[test]
 fn a_trial_needs_its_mode_and_an_idle_lease() {
     let mut w = World::new(Rate::Hz1000, 300);

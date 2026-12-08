@@ -1,44 +1,3 @@
-//! `eval-cli`: verifies play records against a chart and re-evaluates
-//! their input under presets, without the game (design.md "Verifying
-//! Without Launching the UI"), and writes built-in presets to files to
-//! edit (design.md "User Presets").
-//!
-//! `eval-cli --chart <chart> [--preset <built-in|file.toml>]... <record.tprl>...`
-//!
-//! A `--preset` is a built-in's name or else a user preset file, named by
-//! its stem as the game names it. The chart and the preset files are
-//! checked first: a file that cannot be read or is too large, a stem that
-//! cannot name a user preset, an invalid preset, or a chart that loads
-//! under none of the records' seeds ends the run before any line.
-//! Each record is then decoded, refused if it has no played attempt (a
-//! capture cancelled before playback) or its input is incomplete, and
-//! verified against the chart with `replay::verify` (design.md
-//! "Determinism"). It is evaluated under each `--preset` in order, or under
-//! its own preset copy when none is given (design.md "Extension
-//! Boundaries"), each evaluation first admitted against a memory budget
-//! and refused as too large over it, and one line per record and preset
-//! goes to stdout:
-//!
-//! `<record> | <preset> | <label> | perfect <n> great <n> good <n> bad <n>
-//! poor <n> | ex <n> | bp <n> | max combo <n> | <gauge> <value>% <cleared>...`
-//!
-//! `<preset>` is `preset <name or file>` or `recorded preset`. The label is
-//! `as played` or `what-if`, followed by the coverage when the input does
-//! not cover all of it. A refused record's lines end in
-//! `refused: <reason>` in place of the label and totals, one per preset.
-//! The output names only the paths given and nothing that varies between
-//! runs.
-//!
-//! `eval-cli preset export <built-in> <file.toml>` writes the built-in to a
-//! new file, which loads as a user preset named by the file's stem. It
-//! writes nothing when the stem is a built-in's name or not a name, or the
-//! file exists.
-//!
-//! Exit codes: 0 when every record was evaluated or the preset was written,
-//! 1 when any record was refused, the chart or a preset file cannot be
-//! used, or the export wrote nothing, and 2 for bad arguments, with the
-//! usage line.
-
 mod args;
 
 use std::borrow::Cow;
@@ -56,9 +15,6 @@ use replay::verify::{Coverage, ReEvaluation, admit, evaluate_record, load_record
 use replay::{DecodeLimits, Incomplete, PlayRecord};
 use rules::{GaugeValue, RulePreset};
 
-/// The memory budget each evaluation is admitted against, in bytes: the
-/// figure the game admits saved records' evaluations within (design.md
-/// "Determinism", "Recording Capacity").
 const EVAL_MEMORY: usize = 512 << 20;
 
 fn main() -> ExitCode {
@@ -96,21 +52,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// What a record is evaluated under, and its label.
 struct Choice {
-    /// `preset <file>` or `recorded preset`.
     label: String,
-    /// The preset file's preset, or `None` for the record's own copy.
     preset: Option<RulePreset>,
 }
 
-/// Writes every record's lines to `out`. Returns whether every record was
-/// evaluated.
-///
-/// # Errors
-///
-/// A chart or preset file that cannot be used, before any line is
-/// written, or a failed write.
 fn run(args: &args::Args, out: &mut impl io::Write) -> Result<bool, String> {
     let choices = if args.presets.is_empty() {
         vec![Choice {
@@ -157,8 +103,7 @@ fn run(args: &args::Args, out: &mut impl io::Write) -> Result<bool, String> {
     Ok(all)
 }
 
-/// The folder the chart's sounds resolve in. A bare file name's parent is
-/// the empty path, which names no folder.
+// `Path::parent` of a bare file name is the empty path, not `.`.
 fn chart_dir(chart: &Path) -> &Path {
     chart
         .parent()
@@ -166,12 +111,6 @@ fn chart_dir(chart: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-/// The chart file's bytes, read one byte past the loader's limit at most,
-/// as the game reads it.
-///
-/// # Errors
-///
-/// The file cannot be read, or is larger than the limit.
 fn read_chart(path: &Path) -> Result<Vec<u8>, String> {
     let limit = LoadOptions::default().limits.max_file_bytes;
     let bytes = read_bounded(path, limit)?;
@@ -183,19 +122,6 @@ fn read_chart(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Checks that the chart loads under the recorded seed of some record that
-/// decodes and is complete, or under the default seed when there is none.
-/// Whether a chart loads can depend on the branches its `#RANDOM` draws, so
-/// a chart refused under every seed the records draw cannot verify any of
-/// them, while a record whose own seed alone fails is refused on its own.
-///
-/// The records are decoded here one at a time, keeping only their seeds,
-/// and again when their lines are written, so one decoded record is held
-/// at a time.
-///
-/// # Errors
-///
-/// The load error under the first seed, when every seed fails.
 fn check_chart_loads(args: &args::Args, bytes: &[u8], dir: &Path) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     let mut seeds: Vec<u64> = args
@@ -224,12 +150,6 @@ fn check_chart_loads(args: &args::Args, bytes: &[u8], dir: &Path) -> Result<(), 
     Err(first.map_or_else(String::new, |e| chain(&e)))
 }
 
-/// Reads, decodes and verifies the record at `path` against the chart,
-/// returning it with its chart.
-///
-/// # Errors
-///
-/// Why the record is refused: see [`decoded`], or verification refuses it.
 fn verified(
     path: &Path,
     chart_bytes: &[u8],
@@ -240,19 +160,8 @@ fn verified(
     Ok((record, chart))
 }
 
-/// Reads and decodes the record at `path`.
-///
-/// # Errors
-///
-/// Why the record is refused: it cannot be read or decoded, it has no
-/// played attempt, or its input is incomplete. Both are checked before
-/// verification, in that order, so such a record is refused for them
-/// whatever verification would say, without loading the chart.
 fn decoded(path: &Path) -> Result<PlayRecord, String> {
     let limits = DecodeLimits::STANDARD;
-    // The limits the game saves records under. The file is untrusted, so
-    // it is read one byte past the largest file they accept at most, as the
-    // player's input log reader reads it.
     let bytes = read_bounded(path, limits.max_compressed)?;
     if bytes.len() > limits.max_compressed {
         return Err(format!(
@@ -270,21 +179,11 @@ fn decoded(path: &Path) -> Result<PlayRecord, String> {
     Ok(record)
 }
 
-/// The record evaluated under `preset`, or else under its own preset copy,
-/// as a line's label and totals, once its evaluation is admitted within
-/// [`EVAL_MEMORY`].
-///
-/// # Errors
-///
-/// Why the evaluation is refused, being too large among the reasons.
 fn evaluated(
     record: &PlayRecord,
     chart: &Chart,
     preset: Option<&RulePreset>,
 ) -> Result<String, String> {
-    // The preset the evaluation runs under, which sizes it and names the
-    // gauges; verification decoded the record's copy, so this does not
-    // fail.
     let preset = match preset {
         Some(p) => Cow::Borrowed(p),
         None => Cow::Owned(
@@ -297,7 +196,6 @@ fn evaluated(
     Ok(result_line(&r, &preset))
 }
 
-/// The reasons the input is incomplete, if any.
 fn incomplete(i: Incomplete) -> Option<String> {
     let why: Vec<&str> = [
         (i.overflow, "overflow"),
@@ -311,8 +209,6 @@ fn incomplete(i: Incomplete) -> Option<String> {
     (!why.is_empty()).then(|| why.join(", "))
 }
 
-/// A re-evaluation's label and totals, the gauges named by `preset`, the
-/// preset it ran under.
 fn result_line(r: &ReEvaluation, preset: &RulePreset) -> String {
     let mut line = if r.as_played { "as played" } else { "what-if" }.to_owned();
     match r.coverage {
@@ -343,14 +239,12 @@ fn result_line(r: &ReEvaluation, preset: &RulePreset) -> String {
     line
 }
 
-/// `us` as seconds to the millisecond, truncated: `4.180 s`.
 fn seconds(us: i64) -> String {
     let sign = if us < 0 { "-" } else { "" };
     let a = us.unsigned_abs();
     format!("{sign}{}.{:03} s", a / 1_000_000, a % 1_000_000 / 1_000)
 }
 
-/// A gauge value to a thousandth of a percent, truncated: `80.000%`.
 fn percent(v: GaugeValue) -> String {
     let sign = if v.0 < 0 { "-" } else { "" };
     let a = v.0.unsigned_abs();
@@ -358,24 +252,15 @@ fn percent(v: GaugeValue) -> String {
     format!("{sign}{}.{:03}%", a / unit, a % unit / (unit / 1_000))
 }
 
-/// The built-in named `arg`, or else the user preset file at `arg`, read
-/// and validated as the game reads it (named by its stem, within
-/// [`rules_toml::MAX_PRESET_FILE_BYTES`]).
 fn read_preset(arg: &Path) -> Result<RulePreset, String> {
     if let Some(p) = arg.to_str().and_then(rules::built_in) {
         return Ok(p);
     }
-    // The path is named by the caller; the reason follows it.
     rules_toml::read_preset_file(arg)
         .map(|(preset, _)| preset)
         .map_err(|e| chain(&e.cause))
 }
 
-/// Writes the built-in `name` to a new user preset file at `path`, named by
-/// its stem (design.md "User Presets"). Nothing is written when the name
-/// is not a built-in's, the stem cannot name a user preset, or the file
-/// exists. The text is made in full before the file is created; a write
-/// that fails after that leaves the file as far as it got, and says so.
 fn export(name: &str, path: &Path) -> Result<(), String> {
     let preset = rules::built_in(name).ok_or_else(|| {
         format!(
@@ -386,22 +271,18 @@ fn export(name: &str, path: &Path) -> Result<(), String> {
     })?;
     rules_toml::user_preset_name(path).map_err(|e| chain(&e))?;
     let text = rules_toml::preset_to_toml(&preset);
-    // `create_new` refuses an existing file in the same step that creates
-    // the new one, so nothing that appears in between is overwritten.
+    // `create_new` refuses an existing file in the same step that creates it.
     let mut file = fs::File::options()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|e| e.to_string())?;
-    // The file is never removed after this: once created it may be replaced
-    // by another process, whose file a removal would delete.
+    // Never removed once created: another process may have replaced it.
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|e| format!("{e}; the file may be partly written"))
 }
 
-/// Everything in `path` up to one byte past `limit`; a larger file comes
-/// back one byte longer than `limit`, for the caller to refuse.
 fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     let limit = u64::try_from(limit).unwrap_or(u64::MAX);
     let mut bytes = Vec::new();
@@ -411,7 +292,6 @@ fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The error and its sources, joined with `: ` (design.md "Errors").
 fn chain(e: &(dyn Error + 'static)) -> String {
     let mut s = e.to_string();
     let mut cause = e.source();
@@ -422,13 +302,10 @@ fn chain(e: &(dyn Error + 'static)) -> String {
     escaped(&s)
 }
 
-/// A path as given, on one line.
 fn shown(path: &Path) -> String {
     escaped(&path.display().to_string())
 }
 
-/// `s` with its control characters escaped, so that each output line stays
-/// one line.
 fn escaped(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {

@@ -1,28 +1,16 @@
-//! A run's provenance, every row's first check (docs/test-device.md
-//! "Verdicts"): the run names a build, and every `hello` it recorded is of
-//! this protocol version, reads `faults 0` and names the build the run
-//! expected at that point, so a verdict is about the normal build its run
-//! names.
-
 use crate::evidence::Outcome;
 use crate::protocol::{Answer, VERSION};
 
-/// The check's id in every row's expectation.
 pub const CHECK: &str = "provenance";
 
-/// What the run recorded, at a host time (one counter for the whole run),
-/// and where: the file and the record's line in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// A `hello` answer.
     Hello {
         at: i64,
         line: String,
         source: String,
         index: usize,
     },
-    /// A flash the runner finished without an error, which put `build` on
-    /// the device: the hellos after it must name it.
     Flashed {
         at: i64,
         build: String,
@@ -47,9 +35,6 @@ impl Event {
     }
 }
 
-/// Two events at one host time, recorded in two files, where the group of
-/// events at that time holds a flash: their order, and so the order of the
-/// flash against some event of the group, is not known.
 fn unordered_tie<'a>(sorted: &[&'a Event]) -> Option<(&'a Event, &'a Event)> {
     sorted
         .chunk_by(|a, b| a.at() == b.at())
@@ -61,14 +46,6 @@ fn unordered_tie<'a>(sorted: &[&'a Event]) -> Option<(&'a Event, &'a Event)> {
         })
 }
 
-/// The provenance check of a run whose build is `build`, from `events` in
-/// any order: incomplete when the run names no build or recorded no
-/// `hello`; failed by a `hello` that is not one of this protocol version,
-/// reads `faults 1`, or names another build than the one expected at its
-/// time; passed otherwise. Events at one host time keep the order they were
-/// recorded in one file; a flash at the same time as an event recorded in
-/// another file leaves the order unknown, and the check incomplete. The
-/// outcome and its detail.
 #[must_use]
 pub fn check(build: Option<&str>, events: &[Event]) -> (Outcome, String) {
     let Some(build) = build else {
@@ -223,17 +200,12 @@ mod tests {
         );
     }
 
-    /// A flash and a hello at one host time: one file's order settles it,
-    /// two files' order is not known. Every arrangement of a flash between
-    /// two hellos of the old and the new build, at times that tie or not,
-    /// in one file or two, against the order an oracle gives.
     #[test]
     fn a_tie_is_settled_by_recorded_order_only() {
         for flash_at in 0..=4 {
             for flash_index in [0, 2, 4] {
                 for same_file in [true, false] {
                     let source = if same_file { "link.jsonl" } else { "run.jsonl" };
-                    // Hellos at times 1 (old build) and 3 (new build).
                     let events = [
                         hello(1, "old", false),
                         flashed(flash_at, "new", source, flash_index),
@@ -241,8 +213,6 @@ mod tests {
                     ];
                     let got = check(Some("old"), &events).0;
                     let tie = flash_at == 1 || flash_at == 3;
-                    // Where the flash falls among the hellos, by time then
-                    // by line in one file.
                     let after_old = flash_at > 1 || (flash_at == 1 && flash_index > 1);
                     let before_new = flash_at < 3 || (flash_at == 3 && flash_index < 3);
                     let want = if tie && !same_file {
@@ -261,9 +231,6 @@ mod tests {
         }
     }
 
-    /// A flash and two hellos at one host time, the flash and one hello in
-    /// one file and the other hello in another: whatever order they sort
-    /// in, the other file's hello is unordered against the flash.
     #[test]
     fn a_tie_of_three_is_unordered_as_a_group() {
         let hello_in = |source: &str, index| {
@@ -291,7 +258,6 @@ mod tests {
                 );
             }
         }
-        // The control: all three in one file are ordered by line.
         let events = [
             flashed(1, "new", "a.jsonl", 0),
             hello_in("a.jsonl", 1),
