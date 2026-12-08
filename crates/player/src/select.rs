@@ -1577,16 +1577,6 @@ impl SelectScreen {
         self.bests = bests;
     }
 
-    pub fn best_ex(&self, e: &ChartEntry) -> Option<u32> {
-        self.bests_preset.as_ref()?;
-        Some(
-            self.bests
-                .get(&e.sha256)
-                .and_then(|s| s.best.as_ref())
-                .map_or(0, |b| b.ex),
-        )
-    }
-
     /// The player's totals the view shows on every row.
     pub const fn set_totals(&mut self, totals: skin_model::PlayerTotals) {
         self.totals = totals;

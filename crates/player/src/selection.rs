@@ -37,7 +37,7 @@ use crate::end_screen::{LoadTimes, preset_error_text, shelf_error_text, view_log
 use crate::loading_state::LoadInput;
 use crate::loading_text::{ChosenChart, LoadingText, Stage};
 use crate::log_file;
-use crate::play::{PlayerRig, since};
+use crate::play::{PlayerRig, ready_score, since};
 use crate::render_side::{LoadingSink, RenderLink, RenderMsg, ScreenError, SkinState};
 use crate::result_input::{Owner, Pad, ResultInput};
 use crate::select::{Acted, ListQuery, MenuInput, MenuKey, MenuQueue, SelectScreen};
@@ -2841,7 +2841,6 @@ pub(crate) fn loading_text(
         title.push_str(sub);
     }
     LoadingText {
-        score: None,
         title,
         artist: header.and_then(|h| h.artist.clone()).unwrap_or_default(),
         preset: playback.map_or_else(|| sel.screen.preset().to_owned(), |p| p.preset.id.clone()),
@@ -2859,32 +2858,6 @@ pub(crate) fn loading_text(
             }
         }),
     }
-}
-
-fn loading_score(
-    screen: &crate::select::SelectScreen,
-    chart: &std::path::Path,
-    practice: bool,
-    autoplay: bool,
-    target: game::ScoreTarget,
-) -> Option<crate::loading_text::ChosenScore> {
-    if practice || autoplay {
-        return None;
-    }
-    let e = screen.selected().filter(|e| e.path == chart && !e.random)?;
-    let summary = e.summary?;
-    let best = screen.best_ex(e)?;
-    let preset = screen.bests_preset()?;
-    let targets = summary.taps.saturating_add(summary.longs);
-    Some(crate::loading_text::ChosenScore {
-        chart_sha256: e.sha256,
-        preset_sha256: replay::preset_hash(preset),
-        score: skin_model::LoadingScore {
-            best,
-            target: game::score_target(target, targets, best, game::TargetPlay::Fixed),
-            targets,
-        },
-    })
 }
 
 fn loading_gauge(
@@ -4477,6 +4450,12 @@ impl PlayerRig<'_> {
     /// [`AppRig::load_chart`]'s load, its waits' stops serving the
     /// decision screen when one is watched.
     fn load_watched(&mut self, loaded: &Loaded) -> Result<Loading, ChartLoadError> {
+        if self.loading_active() {
+            self.render.loading().report(
+                LoadInput::Score(ready_score(loaded, &loaded.attempt())),
+                None,
+            );
+        }
         // A cause another load left is not this load's.
         self.screen_load_failure = None;
         // The chart, speed and section are final: the presentation solves
@@ -4519,15 +4498,6 @@ impl PlayerRig<'_> {
         #[cfg(feature = "dev-tools")]
         let slow = sel.script.as_mut().and_then(|s| s.slow_load.take());
         let chart = loaded.chart();
-        if page.is_some() {
-            self.render.loading().report(
-                LoadInput::Read {
-                    chart_sha256: chart.identity.sha256,
-                    preset_sha256: replay::preset_hash(loaded.preset()),
-                },
-                None,
-            );
-        }
         let warnings = loaded.warnings();
         log::info!("loaded the chart ({} warnings)", warnings.len());
         log_file::warnings("chart", warnings.iter());
@@ -6069,131 +6039,6 @@ pub(crate) mod tests {
                 max: bpm(240),
                 speed: bms_model::Speed::NORMAL,
             })
-        );
-    }
-
-    #[test]
-    fn a_chosen_charts_loading_frame_has_readys_best_and_target() {
-        use crate::loading_state::{LifetimeState, LoadInput};
-        use crate::loading_text::{LoadingText, Stage};
-        let dir = tempfile::tempdir().unwrap();
-        let songs = dir.path().join("songs");
-        std::fs::create_dir_all(&songs).unwrap();
-        let fixed = "#BPM 120\n#00111:0101\n#00112:01\n#00154:0101\n#001D3:01\n";
-        let drawn = "#BPM 120\n#RANDOM 2\n#IF 1\n#00111:01\n#ENDIF\n#IF 2\n#00111:0101\n#ENDIF\n#ENDRANDOM\n";
-        std::fs::write(songs.join("a.bms"), fixed).unwrap();
-        std::fs::write(songs.join("r.bms"), drawn).unwrap();
-        let (lib, _) = library::Library::open(&dir.path().join("library.db")).unwrap();
-        lib.scan(
-            std::slice::from_ref(&songs),
-            library::ScanOptions::default(),
-        )
-        .unwrap()
-        .finish()
-        .unwrap();
-        let charts = lib.charts().unwrap();
-        let path = |name: &str| {
-            charts
-                .iter()
-                .find(|e| e.path.ends_with(name))
-                .unwrap()
-                .clone()
-        };
-        let (a, r) = (path("a.bms"), path("r.bms"));
-        assert!(r.random && !a.random);
-        let mut screen = crate::select::SelectScreen::new(vec![songs.clone()]);
-        screen.show_all();
-        screen.set_entries(charts.clone());
-        screen.set_bests_preset(Some(rules::tapestry()));
-        screen.set_bests(std::collections::HashMap::from([(
-            a.sha256,
-            library::Score {
-                plays: 1,
-                clears: 0,
-                best: Some(library::Best {
-                    ex: 3,
-                    ..Default::default()
-                }),
-            },
-        )]));
-        assert!(screen.select_path(&a.path));
-        let next = game::ScoreTarget::Next;
-        let score = super::loading_score(&screen, &a.path, false, false, next).unwrap();
-        let loaded = bms_parser::load_bms(
-            fixed.as_bytes(),
-            &songs,
-            &bms_parser::LoadOptions::default(),
-        )
-        .unwrap();
-        let notes = loaded
-            .chart
-            .lanes
-            .iter()
-            .flatten()
-            .filter(|n| !matches!(n.kind, bms_model::NoteKind::Mine { .. }))
-            .count();
-        assert_eq!(notes, 4);
-        let notes = u32::try_from(notes).unwrap();
-        let preset_sha256 = replay::preset_hash(&rules::tapestry());
-        assert_eq!(
-            score,
-            crate::loading_text::ChosenScore {
-                chart_sha256: a.sha256,
-                preset_sha256,
-                score: skin_model::LoadingScore {
-                    best: 3,
-                    target: game::score_target(next, notes, 3, game::TargetPlay::Fixed),
-                    targets: notes,
-                },
-            }
-        );
-        let text = LoadingText {
-            chart: chosen_chart(&a),
-            score: Some(score),
-            ..LoadingText::default()
-        };
-        let shown = |read: Option<LoadInput>| {
-            let mut state = LifetimeState::new(1, TimeUs(0), &text, None, None);
-            let update = state.apply(read.unwrap_or(LoadInput::Stage(Stage::Chart)));
-            crate::render_side::loading_frame_of(
-                1,
-                TimeUs(0),
-                Some(&update),
-                None,
-                0,
-                skin_model::AppReadouts::LAUNCH,
-            )
-            .score
-        };
-        let read = |chart_sha256, preset_sha256| {
-            Some(LoadInput::Read {
-                chart_sha256,
-                preset_sha256,
-            })
-        };
-        assert_eq!(shown(None), None);
-        assert_eq!(shown(read(a.sha256, preset_sha256)), Some(score.score));
-        assert_eq!(shown(read(r.sha256, preset_sha256)), None);
-        assert_eq!(shown(read(a.sha256, [0; 32])), None);
-
-        assert_eq!(
-            super::loading_score(&screen, &a.path, true, false, next),
-            None
-        );
-        assert_eq!(
-            super::loading_score(&screen, &a.path, false, true, next),
-            None
-        );
-        assert!(screen.select_path(&r.path));
-        assert_eq!(
-            super::loading_score(&screen, &r.path, false, false, next),
-            None
-        );
-        assert!(screen.select_path(&a.path));
-        screen.set_bests_preset(None);
-        assert_eq!(
-            super::loading_score(&screen, &a.path, false, false, next),
-            None
         );
     }
 
@@ -11121,7 +10966,7 @@ pub(crate) mod tests {
         assert_eq!(cursor(&sel), (all_row(2), 0));
     }
 
-    fn slot_record(chart: [u8; 32]) -> replay::PlayRecord {
+    pub(crate) fn slot_record(chart: [u8; 32]) -> replay::PlayRecord {
         let preset = rules::tapestry();
         let profile = game::DeviceSettings::default().profile(&[input::DeviceKind::Keyboard], &[]);
         let mut chart_record = replay::ChartRecord::default();

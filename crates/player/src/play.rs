@@ -2687,8 +2687,15 @@ pub(crate) fn commit_ready(
     Ok(())
 }
 
-fn ready_score(loaded: &Loaded, attempt: &game::Attempt) -> Option<skin_model::LoadingScore> {
-    if !matches!(attempt.kind, game::AttemptKind::Full { .. }) || attempt.score.seeded {
+pub(crate) fn ready_score(
+    loaded: &Loaded,
+    attempt: &game::Attempt,
+) -> Option<skin_model::LoadingScore> {
+    if !(matches!(attempt.kind, game::AttemptKind::Full { .. })
+        && !attempt.score.seeded
+        && attempt.score.best_known
+        && !attempt.replay)
+    {
         return None;
     }
     let targets = loaded

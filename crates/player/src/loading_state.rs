@@ -18,7 +18,7 @@ use game::adjustment::PresentationSnapshot;
 use rules::RulePreset;
 use skin_model::{GaugeDesc, LoadingGauge};
 
-use crate::loading_text::{ChosenChart, ChosenScore, LoadingText, Stage};
+use crate::loading_text::{ChosenChart, LoadingText, Stage};
 
 /// One typed input to a loading lifetime's state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,10 +42,6 @@ pub enum LoadInput {
     /// The chosen chart's fields, replacing those before; a change takes
     /// the next text revision.
     Chart(ChosenChart),
-    Read {
-        chart_sha256: [u8; 32],
-        preset_sha256: [u8; 32],
-    },
     Score(Option<skin_model::LoadingScore>),
 }
 
@@ -103,8 +99,6 @@ pub struct LifetimeState {
     ready: bool,
     gauge: Option<LoadingGauge>,
     chart: Arc<ChosenChart>,
-    candidate: Option<ChosenScore>,
-    chosen: bool,
     score: Option<skin_model::LoadingScore>,
     settings: Option<PresentationSnapshot>,
     revision: u64,
@@ -137,8 +131,6 @@ impl LifetimeState {
             ready: false,
             gauge,
             chart: Arc::new(text.chart.clone()),
-            candidate: text.score,
-            chosen: text.score.is_some(),
             score: None,
             settings,
             revision: 1,
@@ -199,22 +191,7 @@ impl LifetimeState {
                     self.revision = self.revision.saturating_add(1);
                 }
             }
-            LoadInput::Read {
-                chart_sha256,
-                preset_sha256,
-            } => {
-                self.score = self
-                    .candidate
-                    .take()
-                    .filter(|c| c.chart_sha256 == chart_sha256 && c.preset_sha256 == preset_sha256)
-                    .map(|c| c.score);
-            }
-            LoadInput::Score(score) => {
-                if self.chosen {
-                    self.candidate = None;
-                    self.score = score;
-                }
-            }
+            LoadInput::Score(score) => self.score = score,
         }
         self.seq = self.seq.saturating_add(1);
         LoadingUpdate {
