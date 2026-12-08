@@ -1,27 +1,9 @@
-//! Presentation validity: the links from notes and bar lines to the
-//! timeline, and whether one playhead can meet every note endpoint
-//! (design.md "Chart Model", "Timeline").
-
 use crate::{
     Chart, EndpointLocation, EndpointPart, LANE_COUNT, Lane, NoteAnchors, NoteKind, Position,
     PresentationError, TimeUs, TimelineId,
 };
 
 impl Chart {
-    /// Checks the links between the notes, the bar lines and the timeline:
-    /// every endpoint names a row at its own time and position, a tap's or
-    /// a mine's two anchors are one row, a long note's end row is not
-    /// before its head row, each note's head row is not before the end row
-    /// of the note before it in its lane, and the bar lines and their rows
-    /// match one for one. Rows are checked by identity: two endpoints at
-    /// one time and position may name distinct rows. It assumes
-    /// [`Chart::validate`] passes and checks nothing that does.
-    ///
-    /// # Errors
-    ///
-    /// The first [`PresentationError`] other than
-    /// [`EndpointConflict`](PresentationError::EndpointConflict), lane by
-    /// lane, then the bar lines.
     pub fn validate_presentation_links(&self) -> Result<(), PresentationError> {
         for lane in Lane::all() {
             let mut prev_end: Option<TimelineId> = None;
@@ -73,23 +55,6 @@ impl Chart {
         Ok(())
     }
 
-    /// Checks the links ([`validate_presentation_links`]), then that the
-    /// note endpoints sitting at one playback µs, taps, mines and both ends
-    /// of long notes in every lane, all sit at one position: a chart one
-    /// playhead can present at the speed it was loaded at. Rows of BGM, bar
-    /// lines, BPM changes and STOPs take no part. The endpoints are walked
-    /// in identity order, lane then index then head before end among equal
-    /// rows, with one cursor per lane and nothing allocated; the first
-    /// endpoint of a µs is compared with each later one.
-    ///
-    /// [`validate_presentation_links`]: Self::validate_presentation_links
-    ///
-    /// # Errors
-    ///
-    /// The links' [`PresentationError`], or
-    /// [`EndpointConflict`](PresentationError::EndpointConflict) for the
-    /// first endpoint found at another position than the first endpoint of
-    /// its µs.
     pub fn validate_presentation(&self) -> Result<(), PresentationError> {
         self.validate_presentation_links()?;
         let mut cursors = [Cursor::default(); LANE_COUNT];
@@ -100,7 +65,6 @@ impl Chart {
                 let Some(e) = self.endpoint(lane, cursors[lane.index()]) else {
                     continue;
                 };
-                // Lanes are walked in order, so a tie keeps the lower lane.
                 if next.is_none_or(|n| e.timeline_id < n.timeline_id) {
                     next = Some(e);
                 }
@@ -109,7 +73,6 @@ impl Chart {
                 return Ok(());
             };
             cursors[e.lane.index()] = self.advance(e);
-            // The links passed, so every endpoint's row exists.
             let Some(row) = self.timeline.point(e.timeline_id) else {
                 return Err(PresentationError::Link { endpoint: e });
             };
@@ -130,8 +93,6 @@ impl Chart {
         }
     }
 
-    /// The endpoint at `cursor` in `lane`'s stream: each note's head, then
-    /// a long note's end.
     fn endpoint(&self, lane: Lane, cursor: Cursor) -> Option<EndpointLocation> {
         let note = self.lanes[lane.index()].get(cursor.index)?;
         Some(EndpointLocation {
@@ -145,7 +106,6 @@ impl Chart {
         })
     }
 
-    /// The cursor after `e`.
     fn advance(&self, e: EndpointLocation) -> Cursor {
         let long = self.lanes[e.lane.index()]
             .get(e.index)
@@ -163,7 +123,6 @@ impl Chart {
     }
 }
 
-/// A position in a lane's endpoint stream.
 #[derive(Clone, Copy)]
 struct Cursor {
     index: usize,
@@ -195,8 +154,6 @@ mod tests {
         Tempo::from_milli(150_000).unwrap()
     }
 
-    /// Replaces the chart's timeline with `rows` (`(µs, position)`) and
-    /// drops its bar lines.
     fn with_rows(chart: &mut Chart, rows: &[(i64, i128)]) {
         let points = rows
             .iter()
@@ -210,7 +167,6 @@ mod tests {
         chart.bar_lines.clear();
     }
 
-    /// A tap on row `id` of `rows`.
     fn tap(rows: &[(i64, i128)], id: u32) -> Note {
         let (at, pos) = rows[id as usize];
         Note {
@@ -225,7 +181,6 @@ mod tests {
         }
     }
 
-    /// A long note from row `head` to row `end` of `rows`.
     fn long(rows: &[(i64, i128)], head: u32, end: u32) -> Note {
         let (end_at, end_pos) = rows[end as usize];
         Note {
@@ -265,8 +220,6 @@ mod tests {
             .unwrap();
         assert_eq!(chart.validate_presentation(), Ok(()));
         let t = &chart.timeline;
-        // Rows: 0, 500, 1 000, 2 000 (the change and the STOP's start),
-        // 3 000 (the STOP's end and a bar line), 4 000.
         let times: Vec<i64> = t.points().iter().map(|p| p.at.0).collect();
         assert_eq!(times, [0, 500, 1_000, 2_000, 3_000, 4_000]);
         assert_eq!(
@@ -285,7 +238,6 @@ mod tests {
             chart.bar_lines,
             [Position(0), chart.scroll.position_at(TimeUs(3_000))]
         );
-        // The STOP holds the position from its start to its end.
         assert_eq!(t.points()[3].pos, t.points()[4].pos);
         let fast = Tempo::from_milli(300_000).unwrap();
         assert_eq!((t.meta().initial, t.meta().max), (tempo(), fast));
@@ -365,13 +317,10 @@ mod tests {
 
     #[test]
     fn lane_order_follows_identity_through_aliases() {
-        // Rows 1 to 3 share one µs and one position.
         let rows = [(0, 0), (1_000, 7), (1_000, 7), (1_000, 7), (2_000, 9)];
         let mut chart = ChartBuilder::new(150_000).build().unwrap();
         with_rows(&mut chart, &rows);
         let lane = key(4);
-        // Alias taps on rows [2, 1]: their times and positions agree, their
-        // identities run backwards.
         chart.lanes[4] = vec![tap(&rows, 2), tap(&rows, 1)];
         assert_eq!(chart.validate(), Ok(()));
         assert_eq!(
@@ -380,39 +329,31 @@ mod tests {
         );
         chart.lanes[4] = vec![tap(&rows, 1), tap(&rows, 2)];
         assert_eq!(chart.validate_presentation(), Ok(()));
-        // A long note on rows [1, 3], then a head on row 2: inside it by
-        // identity, though at its end's time and position.
         chart.lanes[4] = vec![long(&rows, 1, 3), tap(&rows, 2)];
         assert_eq!(chart.validate(), Ok(()));
         assert_eq!(
             chart.validate_presentation_links(),
             Err(PresentationError::LaneOrder { lane, index: 1 })
         );
-        // A head on the end's own row touches it.
         chart.lanes[4] = vec![long(&rows, 1, 3), tap(&rows, 3)];
         assert_eq!(chart.validate_presentation(), Ok(()));
     }
 
     #[test]
     fn endpoints_at_one_us_must_share_a_position() {
-        // Rows 1 and 2 share 1 000 µs at two positions; row 3 aliases row 2.
         let rows = [(0, 0), (1_000, 7), (1_000, 8), (1_000, 8), (2_000, 9)];
         let mut chart = ChartBuilder::new(150_000).build().unwrap();
         with_rows(&mut chart, &rows);
 
-        // Distinct rows at one position are no conflict.
         chart.lanes[2] = vec![tap(&rows, 2)];
         chart.lanes[5] = vec![tap(&rows, 3)];
         assert_eq!(chart.validate_presentation(), Ok(()));
-        // A row only a bar line names takes no part.
         let points = chart.timeline.points().to_vec();
         chart.timeline =
             ChartTimeline::new(points, vec![TimelineId(1)], tempo(), Speed::NORMAL).unwrap();
         chart.bar_lines = vec![Position(7)];
         assert_eq!(chart.validate_presentation(), Ok(()));
 
-        // A key at the other position conflicts: the lower row comes first,
-        // and the first endpoint found at another position is reported.
         chart.lanes[6] = vec![tap(&rows, 1)];
         assert_eq!(chart.validate(), Ok(()));
         assert_eq!(chart.validate_presentation_links(), Ok(()));
@@ -427,8 +368,6 @@ mod tests {
             })
         );
 
-        // A long note's end conflicts as a head does, and equal rows break
-        // ties by lane.
         chart.lanes[6].clear();
         chart.lanes[1] = vec![long(&rows, 0, 1)];
         chart.lanes[3] = vec![long(&rows, 0, 1)];
@@ -442,7 +381,6 @@ mod tests {
                 second_pos: Position(8),
             })
         );
-        // The scratch is a lane like the others, mines included.
         chart.lanes[1].clear();
         chart.lanes[3].clear();
         chart.lanes[0] = vec![Note {

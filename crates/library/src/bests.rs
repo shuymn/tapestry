@@ -1,7 +1,3 @@
-//! Personal bests (design.md "Personal Bests"): which plays count, what
-//! they contribute, and the one function that writes `scores` and
-//! `counted`, which live plays and the rebuild share.
-
 use std::collections::HashMap;
 use std::fmt;
 
@@ -13,44 +9,24 @@ use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use sha2::{Digest as _, Sha256};
 
-/// The version of the rules bests are derived by: eligibility, the values,
-/// how a play is identified, and the layout of the bests tables. A change
-/// bumps it, and opening the database then clears every best and rebuilds
-/// them from the records.
 pub const BESTS_VERSION: i64 = 7;
 
-/// The most judgments a stored progress holds: the loader's object cap
-/// (design.md "Loading Limits"), which bounds a chart's judged targets.
 pub const MAX_PROGRESS: usize = 500_000;
 
-/// What verification established about a play, on either path: whether its
-/// evaluation completed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verified {
-    /// The as-played evaluation reached the final deadline.
     pub completed: bool,
 }
 
-/// Why a play sets no best, in the order the clauses are checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ineligible {
-    /// A capture cancelled before playback: no played attempt, so neither
-    /// a best nor a play count.
     NoPlayedAttempt,
-    /// Verification refused the record.
     Unverified,
-    /// The record was not saved.
     NotSaved,
-    /// The recorded input is incomplete.
     Incomplete,
-    /// The play ended midway.
     EndedMidway,
-    /// The record says it was played to the end, yet its evaluation did
-    /// not complete.
     EndMismatch,
-    /// A practice round, not a full play.
     NotFullPlay,
-    /// Played at another speed than 1×.
     NotNormalSpeed,
 }
 
@@ -69,10 +45,6 @@ impl fmt::Display for Ineligible {
     }
 }
 
-/// The first reason `record` sets no best, `None` when it may: a played
-/// attempt, verified, saved, complete, played to the end (which its
-/// evaluation confirms), a full play at 1×. A `#RANDOM` chart's draws
-/// share its file's best.
 #[must_use]
 pub fn ineligible(
     record: &PlayRecord,
@@ -106,32 +78,20 @@ pub fn ineligible(
     None
 }
 
-/// Whether `record` counts for its best (design.md "Personal Bests": the
-/// one eligibility predicate).
 #[must_use]
 pub fn counts_for_best(record: &PlayRecord, verified: Option<&Verified>, saved: bool) -> bool {
     ineligible(record, verified, saved).is_none()
 }
 
-/// A play's identity: its record file's path relative to `records\`, `/`
-/// separated, and the SHA-256 of the record's canonical body; with the
-/// file's size and modification time, by which an unchanged file is
-/// skipped without reading it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlayId {
-    /// `<chart sha256 hex>/<file name>`.
     pub path: String,
-    /// SHA-256 of [`replay::body_bytes`].
     pub body_sha256: [u8; 32],
-    /// The file's size in bytes.
     pub size: i64,
-    /// The file's modification time, ns since the Unix epoch.
     pub mtime_ns: i64,
 }
 
 impl PlayId {
-    /// The identity of `record` saved at `path` (relative to `records\`),
-    /// its body hashed in memory.
     #[must_use]
     pub fn of(path: String, record: &PlayRecord, size: i64, mtime_ns: i64) -> Self {
         Self {
@@ -143,48 +103,26 @@ impl PlayId {
     }
 }
 
-/// The values a [`Breakdown`] stores, each a little-endian `u32`.
 pub const BREAKDOWN_FIELDS: usize = 22;
 
-/// The stored length of a [`Breakdown`]'s values.
 pub const BREAKDOWN_BYTES: usize = 4 * BREAKDOWN_FIELDS;
 
-/// One play's breakdown, as its as-played evaluation counted it, beside the
-/// play's identity: what the bests keep of the play that set the best EX
-/// score, so every figure of it comes from that one play (design.md
-/// "Personal Bests").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Breakdown {
-    /// SHA-256 of the record's canonical body: the second part of the
-    /// play's identity, by which equal EX scores are ordered.
     pub body_sha256: [u8; 32],
-    /// The judged notes of the chart as drawn: its taps and long notes.
     pub notes: u32,
-    /// EX score.
     pub ex: u32,
-    /// BP.
     pub bp: u32,
-    /// The highest combo.
     pub max_combo: u32,
-    /// Judgments PERFECT, GREAT, GOOD, BAD and POOR.
     pub counts: [u32; 5],
-    /// The judgments that came early, in the same order.
     pub early: [u32; 5],
-    /// The judgments that came late, in the same order.
     pub late: [u32; 5],
-    /// Empty POORs.
     pub empty_poor: u32,
-    /// Empty POORs pressed at or before their note.
     pub empty_poor_early: u32,
-    /// Empty POORs pressed after their note.
     pub empty_poor_late: u32,
 }
 
 impl Breakdown {
-    /// Its stored values in their stored order, the one definition of the
-    /// layout the encoder, the decoder and the table's length check share:
-    /// notes, EX, BP, max combo, the five counts, the five early, the five
-    /// late, then the empty POORs, early and late.
     fn fields_mut(&mut self) -> [&mut u32; BREAKDOWN_FIELDS] {
         let [c0, c1, c2, c3, c4] = &mut self.counts;
         let [e0, e1, e2, e3, e4] = &mut self.early;
@@ -215,8 +153,6 @@ impl Breakdown {
         ]
     }
 
-    /// The stored bytes: the values as little-endian `u32`s in the
-    /// layout's order.
     #[must_use]
     pub fn to_bytes(&self) -> [u8; BREAKDOWN_BYTES] {
         let mut values = *self;
@@ -232,8 +168,6 @@ impl Breakdown {
         out
     }
 
-    /// The breakdown of the play `body_sha256` from its stored bytes
-    /// ([`to_bytes`](Self::to_bytes)).
     #[must_use]
     pub fn from_bytes(body_sha256: [u8; 32], bytes: &[u8; BREAKDOWN_BYTES]) -> Self {
         let mut b = Self {
@@ -246,39 +180,23 @@ impl Breakdown {
         b
     }
 
-    /// Whether this play is kept over `other`: the higher EX score, and of
-    /// equal ones the lower body hash, so the order plays arrive in does
-    /// not matter.
     fn beats(&self, other: &Self) -> bool {
         (self.ex, std::cmp::Reverse(self.body_sha256))
             > (other.ex, std::cmp::Reverse(other.body_sha256))
     }
 }
 
-/// What a play can set: its EX score, BP and max combo, the preset's
-/// gauges it cleared (bit `i` of byte `i / 8` for gauge `i`, in the
-/// preset's order), the highest of FULL COMBO, PERFECT and MAX it reached,
-/// and its breakdown. As a
-/// best, each of the first five is the best of any eligible play,
-/// independently, and the breakdown is the one play that set the best EX
-/// score, the lowest body hash among equals.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Best {
-    /// EX score.
     pub ex: u32,
-    /// BP.
     pub bp: u32,
-    /// The highest combo, which may come from another play than `play`.
     pub max_combo: u32,
-    /// The gauges cleared, as a bit set.
     pub cleared: Vec<u8>,
     pub combo_lamp: ComboLamp,
-    /// The play that set `ex`.
     pub play: Breakdown,
 }
 
 impl Best {
-    /// Whether gauge `i` of the preset is cleared.
     #[must_use]
     pub fn cleared(&self, i: usize) -> bool {
         self.cleared
@@ -286,14 +204,11 @@ impl Best {
             .is_some_and(|byte| byte & (1 << (i % 8)) != 0)
     }
 
-    /// Whether the lamp is not FAILED: a FULL COMBO or higher, or a cleared
-    /// gauge (design.md "Personal Bests").
     #[must_use]
     pub fn lamp_cleared(&self) -> bool {
         self.combo_lamp != ComboLamp::None || self.cleared.iter().any(|b| *b != 0)
     }
 
-    /// The best of both, value by value: in any order, the same.
     fn merged(&self, other: &Self) -> Self {
         let len = self.cleared.len().max(other.cleared.len());
         let byte = |v: &[u8], i: usize| v.get(i).copied().unwrap_or(0);
@@ -314,45 +229,28 @@ impl Best {
     }
 }
 
-/// A key's stored score: the plays counted, the cleared ones among them,
-/// and the best once a play was eligible.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Score {
-    /// Saved, verified plays counted under the key, eligible or not.
     pub plays: u64,
-    /// The eligible plays among them whose own lamp is not FAILED.
     pub clears: u64,
-    /// The best values; `None` until an eligible play.
     pub best: Option<Best>,
 }
 
-/// The key bests are stored under (design.md "Personal Bests"): the chart
-/// file's SHA-256, the preset's and the LN mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
-    /// SHA-256 of the preset's canonical encoding.
     pub preset_sha256: [u8; 32],
-    /// The LN mode the play was judged in.
     pub ln_mode: LnMode,
-    /// SHA-256 of the chart file.
     pub chart_sha256: [u8; 32],
 }
 
-/// The kind of play a key's play count and sums are kept by, each in its
-/// own columns (design.md "Personal Bests"): a practice round, from a
-/// mid-chart start or a section repeat, or any other play. The totals a
-/// skin reads add both.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlayKind {
-    /// A play of the whole chart, at any speed, ended midway or not.
     #[default]
     Normal,
-    /// A practice round.
     Practice,
 }
 
 impl PlayKind {
-    /// The kind of `record`'s play.
     #[must_use]
     pub const fn of(record: &PlayRecord) -> Self {
         if record.play_type.practice().is_some() {
@@ -362,8 +260,6 @@ impl PlayKind {
         }
     }
 
-    /// The columns of its play count and sums: the count, then [`Sums`]'
-    /// order.
     const fn columns(self) -> [&'static str; 7] {
         match self {
             Self::Normal => [
@@ -388,45 +284,27 @@ impl PlayKind {
     }
 }
 
-/// What one counted play adds to its key's sums, eligible or not, and so
-/// to the player's totals (design.md "Personal Bests").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sums {
-    /// Its PERFECT, GREAT, GOOD, BAD and POOR counts, POOR as the preset's
-    /// tally counts it.
     pub counts: [u32; 5],
-    /// Its play time in µs ([`play_us`]).
     pub play_us: u64,
 }
 
-/// The player's totals over every key (design.md "Personal Bests"): the
-/// plays and clears counted, and the [`Sums`] of those plays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Totals {
-    /// Plays counted, every chart, preset and LN mode included.
     pub plays: u64,
-    /// The clears among them.
     pub clears: u64,
-    /// Their PERFECT, GREAT, GOOD, BAD and POOR totals.
     pub counts: [u64; 5],
-    /// Their play time in µs.
     pub play_us: u64,
 }
 
-/// The player's totals kept per [`PlayKind`]: practice rounds' apart from
-/// the other plays', so either can be shown alone. A practice round is
-/// never a clear.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TotalsByKind {
-    /// Every play but practice rounds.
     pub normal: Totals,
-    /// Practice rounds.
     pub practice: Totals,
 }
 
 impl TotalsByKind {
-    /// Both kinds added: the totals a skin reads. Each part is at most
-    /// SQLite's largest integer, so the sum never saturates.
     #[must_use]
     pub fn sum(&self) -> Totals {
         let (a, b) = (&self.normal, &self.practice);
@@ -443,12 +321,6 @@ impl TotalsByKind {
     }
 }
 
-/// How far into the chart `record`'s play ran, in µs: the latest end (a
-/// long note's end) among the notes `evaluation` judged, misses included,
-/// never past an aborted play's finalized watermark, less its evaluated
-/// range's start (0 for a full play, the section's start for a practice
-/// round); 0 when it judged none. `chart` is the one evaluated, at the
-/// record's speed, so the time is the time played.
 // Source: SF-014
 #[must_use]
 pub fn play_us(record: &PlayRecord, evaluation: &Evaluation, chart: &Chart) -> u64 {
@@ -472,35 +344,19 @@ pub fn play_us(record: &PlayRecord, evaluation: &Evaluation, chart: &Chart) -> u
     u64::try_from(end.0.saturating_sub(start.0)).unwrap_or(0)
 }
 
-/// One verified, saved play's contribution: one play to its key, its sums,
-/// and its values when it is eligible.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contribution {
-    /// Where it counts.
     pub key: Key,
-    /// Which play it is.
     pub id: PlayId,
-    /// Its values, when it counts for the best.
     pub best: Option<Best>,
-    /// Its progress, when it counts for the best: the judgment of each
-    /// judged target in the order its evaluation emitted them, kept when
-    /// it sets the best's breakdown (design.md "Personal Bests").
     pub progress: Option<Box<[Judgment]>>,
-    /// Whether it counts as a clear: eligible, and its own lamp not FAILED.
     pub clear: bool,
-    /// Why it sets no best, when it does not.
     pub ineligible: Option<Ineligible>,
-    /// What it adds to its key's sums, eligible or not.
     pub sums: Sums,
-    /// The kind whose play count and sums it adds to.
     pub kind: PlayKind,
 }
 
 impl Contribution {
-    /// The contribution of `record`, saved as `id`, which verification
-    /// accepted with `verified`, from its as-played `evaluation` of `chart`
-    /// (as drawn) under its `preset`. The progress is the judgment of each `Judged` event in emitted order: empty POORs
-    /// and mines judge no target and have none.
     #[must_use]
     pub fn of(
         id: PlayId,
@@ -578,8 +434,6 @@ impl Contribution {
     }
 }
 
-/// A judgment's stored byte: its index in [`Judgment::ALL`], PERFECT 0 to
-/// POOR 4.
 const fn judgment_byte(j: Judgment) -> u8 {
     match j {
         Judgment::Perfect => 0,
@@ -609,33 +463,21 @@ const fn combo_lamp_of(byte: u8) -> Option<ComboLamp> {
     })
 }
 
-/// The columns of a key's play counts and sums: [`PlayKind::Normal`]'s,
-/// then [`PlayKind::Practice`]'s.
 const PART_COLUMNS: [[&str; 7]; 2] = [PlayKind::Normal.columns(), PlayKind::Practice.columns()];
 
-/// What [`ingest`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::large_enum_variant,
     reason = "made once per play counted and read at once; boxing buys nothing"
 )]
 pub enum Ingested {
-    /// The play was counted before; nothing changed but its stored size
-    /// and modification time.
     AlreadyCounted,
-    /// The play was counted now: the key's score before and after.
     Counted {
-        /// Before, `None` for the key's first play.
         previous: Option<Score>,
-        /// After.
         current: Score,
     },
 }
 
-/// Counts `c` in the caller's transaction, the only writer of `scores`,
-/// `progress` and `counted`: once per play identity, merging its values
-/// into its key's row, and storing its progress when its breakdown is the
-/// one kept. A play counted before only has its stamp refreshed.
 pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<Ingested> {
     let id = &c.id;
     let inserted = conn.execute(
@@ -661,9 +503,6 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
     };
     let b = current.best.as_ref();
     let count = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-    // The play adds one play and its sums to its kind's columns and 0 to
-    // the other kind's, each saturating, in the same upsert: addition
-    // commutes, so live counting and a rebuild agree in any order.
     let parts = PART_COLUMNS.as_flattened();
     let added = parts.iter().map(|c| {
         format!(
@@ -718,9 +557,6 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
         ),
         params.as_slice(),
     )?;
-    // The progress follows the breakdown: replaced whole when this play's
-    // is the one kept, left alone otherwise. A kept play without a
-    // progress to store leaves none, rather than another play's.
     if c.best.is_some() && b.is_some_and(|b| b.play.body_sha256 == id.body_sha256) {
         match c.progress.as_deref().filter(|p| p.len() <= MAX_PROGRESS) {
             Some(p) => {
@@ -755,7 +591,6 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
     Ok(Ingested::Counted { previous, current })
 }
 
-/// Refreshes the stored size and modification time of a counted play.
 pub(crate) fn restamp(conn: &Connection, id: &PlayId) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE counted SET size = ?3, mtime_ns = ?4 WHERE path = ?1 AND body_sha256 = ?2",
@@ -776,8 +611,6 @@ fn score_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Score> {
         let n: i64 = r.get(at + i)?;
         u64::try_from(n).map_err(|_| inconsistent(i, what))
     };
-    // A best and its clears come from normal plays alone, so they are
-    // checked against those; the score's play count adds both kinds.
     let plays = count(0, "a negative play count")?;
     let practice_plays = count(9, "a negative play count")?;
     let clears = count(1, "a negative clear count")?;
@@ -789,8 +622,6 @@ fn score_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Score> {
         None if clears > 0 => return Err(inconsistent(1, "clears without a best")),
         None => None,
         Some(ex) => {
-            // Fixed arrays: a blob of another length is refused from its
-            // borrowed bytes, before anything is copied.
             let sha: [u8; 32] = r.get(at + 7)?;
             let bytes: [u8; BREAKDOWN_BYTES] = r.get(at + 8)?;
             let best = Best {
@@ -802,8 +633,6 @@ fn score_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Score> {
                     .ok_or_else(|| inconsistent(6, "an unknown combo lamp"))?,
                 play: Breakdown::from_bytes(sha, &bytes),
             };
-            // The play is the best EX's, and the best BP and max combo are
-            // at least as good as any one play's.
             if best.play.ex != best.ex {
                 return Err(inconsistent(2, "a best EX that is not its play's"));
             }
@@ -813,19 +642,14 @@ fn score_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Score> {
             if best.max_combo < best.play.max_combo {
                 return Err(inconsistent(4, "a best max combo below its play's"));
             }
-            // A best comes from a counted play.
             if plays == 0 {
                 return Err(inconsistent(0, "a best without a play"));
             }
-            // A clear is an eligible play whose own lamp is not FAILED, and
-            // the merged lamp is cleared exactly when one of them was.
             match (clears > 0, best.lamp_cleared()) {
                 (true, false) => return Err(inconsistent(1, "clears with a FAILED lamp")),
                 (false, true) => return Err(inconsistent(1, "a cleared lamp without clears")),
                 _ => {}
             }
-            // One play is the whole best: its BP and max combo are the
-            // best's.
             if plays == 1 && best.bp != best.play.bp {
                 return Err(inconsistent(3, "one play whose best BP is not its own"));
             }
@@ -845,8 +669,6 @@ fn score_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Score> {
     })
 }
 
-/// A stored score whose values contradict one another (design.md
-/// "Personal Bests"): a failed read, never a corrected value.
 #[derive(Debug)]
 struct Inconsistent(&'static str);
 
@@ -858,11 +680,9 @@ impl fmt::Display for Inconsistent {
 
 impl std::error::Error for Inconsistent {}
 
-/// The columns [`score_of`] reads, in its order.
 const SCORE_COLUMNS: &str = "plays, clears, best_ex, best_bp, best_combo, cleared, combo_lamp, \
      play_sha256, play, practice_plays";
 
-/// The stored score of `key`.
 pub(crate) fn score(conn: &Connection, key: &Key) -> rusqlite::Result<Option<Score>> {
     conn.query_row(
         &format!(
@@ -879,43 +699,25 @@ pub(crate) fn score(conn: &Connection, key: &Key) -> rusqlite::Result<Option<Sco
     .optional()
 }
 
-/// What a play asks of its best's progress: the judged targets of its
-/// chart, and whether its preset counts an empty POOR as a POOR, by which
-/// the breakdown's POOR count includes them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProgressQuery {
-    /// The chart's judged targets, its taps and long notes.
     pub targets: u32,
-    /// The play preset's `empty_poor.counted`.
     pub empty_poor_counted: bool,
 }
 
-/// The best's progress as [`play_best`] read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Progress {
-    /// The judgments of the best's play, consistent with its breakdown.
     Known(Box<[Judgment]>),
-    /// No best, or none stored with it.
     Missing,
-    /// A stored progress refused, for the reason given; the best stays.
     Refused(&'static str),
 }
 
-/// A play's best and its progress, from one statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlayBest {
-    /// The stored score, if a row exists.
     pub score: Option<Score>,
-    /// The progress, when asked for.
     pub progress: Option<Progress>,
 }
 
-/// The stored score of `key` and, when `query` asks, its best's progress,
-/// read in one statement so both come from one snapshot (design.md
-/// "Personal Bests"). The progress is fetched only when its length is the
-/// query's targets, checked from its borrowed bytes against the breakdown
-/// it is read with, and copied only when accepted. A refused progress
-/// leaves the score as read.
 pub(crate) fn play_best(
     conn: &Connection,
     key: &Key,
@@ -961,9 +763,6 @@ pub(crate) fn play_best(
     })
 }
 
-/// The progress in columns `at` (its play's hash), `at + 1` (its length)
-/// and `at + 2` (its bytes, when of the query's length) of `r`, checked
-/// against `play`, the breakdown it is read with.
 fn progress_of(
     r: &rusqlite::Row<'_>,
     at: usize,
@@ -996,8 +795,6 @@ fn progress_of(
         };
         *c = c.saturating_add(1);
     }
-    // An empty POOR the preset counted is in the breakdown's POOR count
-    // and judged no target.
     let [p0, p1, p2, p3, poor] = play.counts;
     let targets_poor = if q.empty_poor_counted {
         poor.checked_sub(play.empty_poor)
@@ -1014,10 +811,6 @@ fn progress_of(
     Ok(Progress::Known(judgments))
 }
 
-/// The player's totals per kind: one sum of each column over every row of
-/// `scores`, every preset and LN mode included, 0 with no row. A negative
-/// stored count or sum, or a part's total past SQLite's integer range, is
-/// a failed read, never a default.
 pub(crate) fn totals(conn: &Connection) -> rusqlite::Result<TotalsByKind> {
     let parts = PART_COLUMNS.as_flattened();
     let sums = parts
@@ -1044,8 +837,6 @@ pub(crate) fn totals(conn: &Connection) -> rusqlite::Result<TotalsByKind> {
                 let n: Option<i64> = r.get(i)?;
                 u64::try_from(n.unwrap_or(0)).map_err(|_| negative(i))
             };
-            // Each kind's play count, five counts and play time, from
-            // column `at` on.
             let part = |at: usize, clears: u64| -> rusqlite::Result<Totals> {
                 Ok(Totals {
                     plays: total(at)?,
@@ -1068,7 +859,6 @@ pub(crate) fn totals(conn: &Connection) -> rusqlite::Result<TotalsByKind> {
     )
 }
 
-/// Every chart's score under a preset and LN mode, by chart SHA-256.
 pub(crate) fn scores(
     conn: &Connection,
     preset_sha256: &[u8; 32],
@@ -1097,16 +887,12 @@ mod tests {
     };
     use crate::test_common as common;
 
-    /// A breakdown of EX `ex` and max combo `combo` for the play hashed
-    /// `body`, its other values derived from all three so plays differ.
     fn play(body: u8, ex: u32, combo: u32) -> Breakdown {
         let v = u32::from(body);
         Breakdown {
             body_sha256: [body; 32],
             notes: 10,
             ex,
-            // Above every best BP the tests give, as a best's BP never
-            // exceeds its play's.
             bp: v + 100,
             max_combo: combo,
             counts: [ex / 2, ex % 2, v, 0, 1],
@@ -1118,8 +904,6 @@ mod tests {
         }
     }
 
-    /// The best one play of `p` sets, its BP, clears and FULL COMBO given:
-    /// its values are its play's own, as a counted play's are.
     fn best(p: Breakdown, bp: u32, cleared: u8, combo_lamp: ComboLamp) -> Best {
         Best {
             ex: p.ex,
@@ -1131,13 +915,10 @@ mod tests {
         }
     }
 
-    /// The play `c` contributes.
     fn play_of(c: &Contribution) -> Breakdown {
         c.best.as_ref().unwrap().play
     }
 
-    /// The sums the play hashed `body` adds, each derived from `body` so
-    /// plays differ.
     fn sums(body: u8) -> Sums {
         let v = u32::from(body);
         Sums {
@@ -1146,8 +927,6 @@ mod tests {
         }
     }
 
-    /// A contribution of the play hashed `body`, saved as `c/<body>.tprl`;
-    /// ineligible without a best.
     fn contribution(body: u8, best: Option<Best>) -> Contribution {
         Contribution {
             key: Key {
@@ -1170,20 +949,16 @@ mod tests {
         }
     }
 
-    /// A database with the current schema, in memory.
     fn database() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::create(&conn).unwrap();
         conn
     }
 
-    /// The score that counting `cs` in order through [`super::ingest`]
-    /// stores, in a database of its own.
     fn fold(cs: &[&Contribution]) -> Score {
         fold_both(cs).0
     }
 
-    /// The score and the totals counting `cs` in order stores.
     fn fold_both(cs: &[&Contribution]) -> (Score, Totals) {
         let conn = database();
         for c in cs {
@@ -1249,8 +1024,6 @@ mod tests {
         assert_eq!(max.merged(&both).combo_lamp, ComboLamp::Max);
     }
 
-    /// Every value has its own slot, in the stored order, and only the
-    /// exact length decodes.
     #[test]
     fn a_breakdown_round_trips_in_its_layout() {
         let p = Breakdown {
@@ -1278,25 +1051,19 @@ mod tests {
         assert_eq!(super::BREAKDOWN_FIELDS * 4, BREAKDOWN_BYTES);
     }
 
-    /// The DDL checks the length the layout has.
     #[test]
     fn the_bests_ddl_checks_the_breakdown_length() {
         assert!(crate::db::bests_ddl().contains(&format!("length(play) = {BREAKDOWN_BYTES})")));
     }
 
-    /// A stored breakdown or play hash of another length is a read error,
-    /// never a default.
     #[test]
     fn a_malformed_breakdown_is_a_read_error() {
         let conn = database();
         let c = contribution(3, Some(best(play(3, 6, 3), 0, 1, ComboLamp::FullCombo)));
         super::ingest(&conn, &c).unwrap();
-        // Past the length checks, as a file written by other means could be.
         conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
             .unwrap();
         let good_play = c.best.as_ref().unwrap().play.to_bytes().to_vec();
-        // The stored values cut short or run on: read as a layout, each
-        // would still give a consistent best, so only the length refuses.
         let mut longer = good_play.clone();
         longer.push(0);
         let mut huge = good_play.clone();
@@ -1308,7 +1075,6 @@ mod tests {
                 good_play.clone(),
             ),
             ("play", longer, good_play.clone()),
-            // Refused from its borrowed bytes, never copied whole.
             ("play", huge, good_play),
             ("play_sha256", vec![3; 31], vec![3; 32]),
             ("play_sha256", vec![3; 33], vec![3; 32]),
@@ -1327,24 +1093,15 @@ mod tests {
         }
     }
 
-    /// A stored score whose values contradict one another is a read
-    /// error, never a corrected value: a negative play or clear count,
-    /// more clears than plays, clears without a best, and a best whose EX
-    /// is not its play's or whose BP or max combo is worse than its
-    /// play's.
     #[test]
     fn an_inconsistent_score_is_a_read_error() {
         let conn = database();
-        // One play, cleared, its own BP and max combo the best's.
         let c = contribution(3, Some(best(play(3, 6, 3), 103, 1, ComboLamp::None)));
         super::ingest(&conn, &c).unwrap();
         let score = || super::score(&conn, &c.key);
         assert_eq!(score().unwrap().map(|s| (s.plays, s.clears)), Some((1, 1)));
-        // Past the CHECKs, as a file written by other means could be.
         conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
             .unwrap();
-        // Each change breaks one relation only, and is read back as that
-        // one.
         for (set, undo, why) in [
             (
                 "plays = -1, clears = 0",
@@ -1411,7 +1168,6 @@ mod tests {
                 .unwrap();
             assert!(score().is_ok(), "{undo}");
         }
-        // Clears with no best: the best's columns null together.
         conn.execute(
             "UPDATE scores SET best_ex = NULL, best_bp = NULL, best_combo = NULL,
                  play_sha256 = NULL, play = NULL",
@@ -1446,9 +1202,6 @@ mod tests {
         }
     }
 
-    /// A lower-EX play with a better max combo raises the best max combo
-    /// and leaves the kept breakdown alone: the best-EX play's combo 50,
-    /// another play's 100.
     #[test]
     fn a_better_combo_leaves_the_breakdown() {
         let ex = contribution(2, Some(best(play(2, 90, 50), 30, 1, ComboLamp::None)));
@@ -1459,9 +1212,6 @@ mod tests {
         }
     }
 
-    /// Any order of the same plays stores the same score, every value
-    /// included; the best's EX is always its play's, and the merge agrees
-    /// however it is grouped.
     #[test]
     fn bests_fold_alike_in_every_order() {
         let cs = [
@@ -1475,7 +1225,6 @@ mod tests {
         let all = permutations(&refs);
         assert_eq!(all.len(), 120);
         let (first, totals) = fold_both(&all[0]);
-        // Every play's sums, added: bodies 4 to 8.
         assert_eq!(
             totals,
             Totals {
@@ -1503,14 +1252,12 @@ mod tests {
         assert_eq!(x.merged(&y).merged(&z), x.merged(&y.merged(&z)));
     }
 
-    /// Counting a play identity again changes nothing.
     #[test]
     fn a_play_counted_again_changes_nothing() {
         let c = contribution(5, Some(best(play(5, 6, 2), 4, 1, ComboLamp::None)));
         assert_eq!(fold(&[&c, &c]), fold(&[&c]));
     }
 
-    /// A play counted again adds nothing to the totals.
     #[test]
     fn a_play_counted_again_adds_no_totals() {
         let c = contribution(5, None);
@@ -1532,8 +1279,6 @@ mod tests {
         assert_eq!(super::totals(&twice).unwrap().sum(), expected);
     }
 
-    /// A sum saturates at the largest stored integer, and the totals of an
-    /// empty table are 0.
     #[test]
     fn a_sum_saturates() {
         let conn = database();
@@ -1551,9 +1296,6 @@ mod tests {
         assert_eq!((t.plays, t.counts[1]), (2, 13));
     }
 
-    /// A negative stored count or sum of either kind, even beside a larger
-    /// positive one, or a part's total past SQLite's integer range is a
-    /// failed read of the totals, never a default.
     #[test]
     fn a_negative_sum_is_a_read_error() {
         let conn = database();
@@ -1561,7 +1303,6 @@ mod tests {
         let mut other = contribution(6, None);
         other.key.chart_sha256 = [3; 32];
         super::ingest(&conn, &other).unwrap();
-        // Past the CHECKs, as a file written by other means could be.
         conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
             .unwrap();
         for column in super::PART_COLUMNS
@@ -1594,8 +1335,6 @@ mod tests {
         assert!(e.to_string().contains("integer overflow"), "{e}");
     }
 
-    /// The play time `Contribution::of` gives `record` of the chart in
-    /// `text`, as the live path makes it.
     fn time_of(text: &str, record: &replay::PlayRecord) -> u64 {
         let dir = tempfile::tempdir().unwrap();
         let chart =
@@ -1615,15 +1354,10 @@ mod tests {
         c.sums.play_us
     }
 
-    /// A play's time reaches its last judged note's end (a long note's
-    /// end, where the source counts its head: 2 s in the first three
-    /// cases), never past an aborted play's finalized watermark, less a
-    /// practice round's section start, and is 0 with no judged note.
     // Source: SF-014
     #[test]
     fn a_plays_time_reaches_its_last_judged_note() {
         use common::{MS, key, record_of};
-        // One long note on key 1 from 2 s to 10 s: the chart's last note.
         let long = "#BPM 120\n#LNTYPE 1\n#00151:01\n#00551:01\n";
         let at = |ms: i64| bms_model::TimeUs(ms * MS);
         let held = record_of(long, 0, vec![key(1, 2_000 * MS, 1), key(1, 10_010 * MS, 0)]);
@@ -1636,14 +1370,11 @@ mod tests {
         aborted.status.end = replay::EndStatus::EndedMidway;
         aborted.status.finalized = at(3_000);
         assert_eq!(time_of(long, &aborted), 3_000_000, "aborted at 3 s");
-        // Taps on key 1 at 2 s, 2.5 s and 3 s; ended at 2.9 s, the 2.5 s
-        // tap missed (judged at 2.68 s), the 3 s one not reached.
         let taps = "#BPM 120\n#00111:01010100\n";
         let mut midway = record_of(taps, 0, vec![key(1, 2_000 * MS, 1), key(1, 2_050 * MS, 0)]);
         midway.status.end = replay::EndStatus::EndedMidway;
         midway.status.finalized = at(2_900);
         assert_eq!(time_of(taps, &midway), 2_500_000, "the missed tap counts");
-        // A round of the long note from 1.5 s: 10 s less 1.5 s.
         let mut round = record_of(long, 0, vec![key(1, 2_000 * MS, 1), key(1, 10_010 * MS, 0)]);
         let preset = rules::tapestry();
         round.play_type = replay::PlayType::SectionRepeat(replay::Practice {
@@ -1661,16 +1392,12 @@ mod tests {
                 .collect(),
         });
         assert_eq!(time_of(long, &round), 8_500_000, "less the section's start");
-        // Ended before any note was judged.
         let mut none = record_of(taps, 0, Vec::new());
         none.status.end = replay::EndStatus::EndedMidway;
         none.status.finalized = at(1_000);
         assert_eq!(time_of(taps, &none), 0, "nothing judged");
     }
 
-    /// A practice round adds its play, counts and time to the practice part
-    /// only, and a normal play to the normal part only; the totals a skin
-    /// reads add both, and the key's play count (number 77) counts both.
     #[test]
     fn a_practice_round_counts_in_its_own_part() {
         let conn = database();
@@ -1713,9 +1440,6 @@ mod tests {
         assert_eq!((score.plays, score.clears), (2, 1));
     }
 
-    /// A mid-chart start and a section repeat are practice rounds at 1×,
-    /// at another speed and when quit midway; a play of the whole chart at
-    /// another speed or quit midway is a normal play.
     #[test]
     fn a_plays_kind_is_practice_only_for_a_practice_round() {
         let full = common::record_of("#BPM 120\n#00111:01\n", 0, Vec::new());
@@ -1776,7 +1500,6 @@ mod tests {
         }
     }
 
-    /// Only an eligible play whose own lamp is not FAILED is a clear.
     #[test]
     fn only_eligible_clears_count() {
         let cleared = contribution(1, Some(best(play(1, 6, 2), 0, 0b1, ComboLamp::None)));
@@ -1788,8 +1511,6 @@ mod tests {
         assert_eq!((s.plays, s.clears), (4, 2));
     }
 
-    /// The inline sizes design.md "Personal Bests" bounds a batch and the
-    /// selection's map by, on the 64-bit target.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_bounded_sizes_are_measured() {

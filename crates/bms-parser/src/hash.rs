@@ -1,27 +1,11 @@
-//! File hashes, the resolved-chart hash and the played-chart hash.
-
 use bms_model::{Chart, HeaderValue, JudgmentHeaderName, LnMode, NoteKind, SoundId, Speed};
 use md5::Md5;
 use sha2::{Digest, Sha256};
 
-/// SHA-256 and MD5 of the file bytes.
 pub fn file_hashes(bytes: &[u8]) -> ([u8; 32], [u8; 16]) {
     (Sha256::digest(bytes).into(), Md5::digest(bytes).into())
 }
 
-/// SHA-256 over a canonical encoding of the resolved 1× chart (the loader
-/// hashes it before mapping times to a speed): loader version,
-/// the scroll map (initial rate and segments), notes with their display
-/// positions and timeline rows, BGM, bar-line positions, the bar lines'
-/// rows, the timeline's rows (time, position and exact tempo), its tempo
-/// metadata (initial, slowest, fastest and the speed's k), sound names as
-/// written, the title,
-/// the judgment-header declarations in their canonical form (header, class
-/// and exact value; never the text) and the LN mode. Resolved sound paths
-/// are left out, so moving the chart folder
-/// keeps the hash, and so are the `#RANDOM` results, which identify how the
-/// chart was resolved rather than what it resolved to; they stay in
-/// `ChartIdentity` beside the hash.
 pub fn resolved_hash(chart: &Chart) -> [u8; 32] {
     let mut h = Encoder(Sha256::new());
     h.bytes(b"tapestry resolved chart");
@@ -29,9 +13,6 @@ pub fn resolved_hash(chart: &Chart) -> [u8; 32] {
     h.0.finalize().into()
 }
 
-/// The same encoding over the chart as loaded at `speed` other than 1×,
-/// under its own tag and with the speed's k, so a record pins the real
-/// timeline its input was judged on.
 pub fn played_hash(chart: &Chart, speed: Speed) -> [u8; 32] {
     let mut h = Encoder(Sha256::new());
     h.bytes(b"tapestry played chart");
@@ -135,7 +116,6 @@ fn encode_chart(h: &mut Encoder, chart: &Chart) {
     });
 }
 
-/// Fixed-width little-endian fields; byte strings carry their length.
 struct Encoder(Sha256);
 
 impl Encoder {
@@ -168,7 +148,6 @@ impl Encoder {
         self.0.update(b);
     }
 
-    /// A sound by its index; the names are encoded with the sound table.
     fn sound(&mut self, s: Option<SoundId>) {
         match s {
             None => self.u8(0),

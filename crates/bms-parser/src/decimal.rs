@@ -1,35 +1,19 @@
-//! Decimal text straight to exact rationals, and object ids.
-
 use bms_model::HeaderValue;
 use num_bigint::BigInt;
 use num_rational::Ratio;
 use num_traits::ToPrimitive;
 
-/// An exact rational of arbitrary-precision integers (design.md "Chart Time").
 pub type Rational = Ratio<BigInt>;
 
-/// Fractional digits kept, counted after the exponent applies; further digits
-/// are cut off, rounding toward zero (design.md "Chart Time").
 pub const MAX_FRACTION_DIGITS: i64 = 18;
-/// At most this many integer digits, counted after the exponent applies and
-/// without leading zeros, so every value times 10^6 fits `i64`.
 pub const MAX_INTEGER_DIGITS: i64 = 12;
-/// The largest positive exponent. A negative one only moves digits past
-/// the kept fractional digits, so it may be larger.
 pub const MAX_EXPONENT: i64 = 18;
-/// The most significant digits a negative exponent may have, so it fits
-/// `i64` with room to spare.
 const MAX_EXPONENT_DIGITS: usize = 18;
 
-/// Why a decimal was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecimalError {
-    /// Not a decimal number.
     Malformed,
-    /// A positive exponent beyond [`MAX_EXPONENT`], or a negative one of
-    /// more than 18 digits.
     ExponentOutOfRange,
-    /// More than [`MAX_INTEGER_DIGITS`] integer digits.
     TooManyIntegerDigits,
 }
 
@@ -43,7 +27,6 @@ impl DecimalError {
     }
 }
 
-/// Splits an optional leading sign: whether it is `-`, and the rest.
 fn split_sign(text: &str) -> (bool, &str) {
     match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
@@ -56,14 +39,6 @@ fn all_digits(text: &str) -> bool {
     text.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Parses `[+-]?(digits[.digits?] | .digits)([eE][+-]?digits)?` exactly.
-///
-/// The value is `digits × 10^(exponent - fractional digits written)`. Its
-/// digits are counted without the leading and trailing zeros that do not
-/// change it: `0012.50e1` has 3 integer digits and none fractional. Digits
-/// past the 18th fractional one are cut off (toward zero), so a value may
-/// become 0. Every bound is checked on these counts before any number is
-/// built, so a long run of digits costs a scan and nothing more.
 pub fn parse_decimal(text: &str) -> Result<Rational, DecimalError> {
     let (negative, body) = split_sign(text);
     let (mantissa, exponent) = match body.split_once(['e', 'E']) {
@@ -82,7 +57,6 @@ pub fn parse_decimal(text: &str) -> Result<Rational, DecimalError> {
                 return Err(DecimalError::Malformed);
             }
             let digits = digits.trim_start_matches('0');
-            // A longer run is refused before it is read.
             if digits.len() > MAX_EXPONENT_DIGITS {
                 return Err(DecimalError::ExponentOutOfRange);
             }
@@ -106,21 +80,16 @@ pub fn parse_decimal(text: &str) -> Result<Rational, DecimalError> {
     let trailing = digits().rev().take_while(|&b| b == b'0').count();
     let count = |n: usize| i64::try_from(n).map_err(|_| DecimalError::Malformed);
     let significant = count(total - leading - trailing)?;
-    // The value is `significant digits × 10^scale`. Within `i64`: the
-    // exponent has at most 18 digits and the text is far shorter than
-    // 10^18 bytes.
     let scale = exponent - count(frac.len())? + count(trailing)?;
     if significant + scale > MAX_INTEGER_DIGITS {
         return Err(DecimalError::TooManyIntegerDigits);
     }
-    // Digits past the 18th fractional one are cut off.
     let cut = (-scale - MAX_FRACTION_DIGITS).max(0);
     if cut >= significant {
         return Ok(Rational::from_integer(BigInt::from(0)));
     }
     let scale = scale + cut;
     let kept = usize::try_from(significant - cut).map_err(|_| DecimalError::Malformed)?;
-    // At most 12 + 18 = 30 digits, below 10^30 < 2^100.
     let coefficient = digits()
         .skip(leading)
         .take(kept)
@@ -131,16 +100,10 @@ pub fn parse_decimal(text: &str) -> Result<Rational, DecimalError> {
     Ok(Ratio::new(numer, power((-scale).max(0))))
 }
 
-/// A judgment header's value in canonical form (design.md "Chart Model"):
-/// an integer token (`[+-]?[0-9]+`) or another decimal, each with its exact
-/// value in units of `10^-18`, or not a number when [`parse_decimal`]
-/// refuses the text (out of bounds included).
 pub fn header_value(text: &str) -> HeaderValue {
     let Ok(v) = parse_decimal(text) else {
         return HeaderValue::NotANumber;
     };
-    // Every decimal is `n / 10^k` with `k ≤ 18` and `|n| < 10^30`, so this
-    // is exact and fits `i128`.
     let units = v * BigInt::from(HeaderValue::ONE);
     let Some(n) = units
         .is_integer()
@@ -157,7 +120,6 @@ pub fn header_value(text: &str) -> HeaderValue {
     }
 }
 
-/// Parses a two-character base-36 id (`00`-`ZZ`, any case).
 pub fn parse_base36(pair: &[u8]) -> Option<u16> {
     let digit = |b: u8| char::from(b).to_digit(36);
     match pair {
@@ -166,7 +128,6 @@ pub fn parse_base36(pair: &[u8]) -> Option<u16> {
     }
 }
 
-/// Parses a two-character hexadecimal value (`00`-`FF`, any case).
 pub fn parse_hex(pair: &[u8]) -> Option<u16> {
     let digit = |b: u8| char::from(b).to_digit(16);
     match pair {
@@ -181,7 +142,6 @@ mod tests {
 
     use super::{DecimalError, Rational, parse_base36, parse_decimal, parse_hex};
 
-    /// `n / d` as a [`Rational`].
     fn r(n: i128, d: i128) -> Rational {
         Rational::new(BigInt::from(n), BigInt::from(d))
     }
@@ -198,7 +158,6 @@ mod tests {
             ("2.", r(2, 1)),
             ("000000000000001", r(1, 1)),
             ("-0", r(0, 1)),
-            // More than 6 fractional digits, and the exponent forms.
             ("0.0078125", r(1, 128)),
             ("1.00001E+07", r(10_000_100, 1)),
             ("4.16E-02", r(26, 625)),
@@ -207,7 +166,6 @@ mod tests {
             ("0012.50e1", r(125, 1)),
             ("1e0000000000000000005", r(100_000, 1)),
             ("0e18", r(0, 1)),
-            // The bounds, reached: 18 fractional and 12 integer digits.
             ("0.000000000000000003", r(3, 1_000_000_000_000_000_000)),
             ("7E-0018", r(7, 1_000_000_000_000_000_000)),
             ("999999999999", r(999_999_999_999, 1)),
@@ -216,7 +174,6 @@ mod tests {
                 "999999999999.999999999999999999",
                 r(10_i128.pow(30) - 1, 10_i128.pow(18)),
             ),
-            // Zeros that do not change the value do not count.
             ("0.40000000000000000000000", r(2, 5)),
             ("00000000000000000000000000000000006", r(6, 1)),
             ("8000000000000000000000000e-18", r(8_000_000, 1)),
@@ -234,11 +191,9 @@ mod tests {
                 "0.7654321098765432109876543210987654321098",
                 r(765_432_109_876_543_210, e18),
             ),
-            // Toward zero for a negative value.
             ("-2.1234567890123456789", r(-2_123_456_789_012_345_678, e18)),
             (&format!("0.{ones}"), r(111_111_111_111_111_111, e18)),
             (&format!("1{}e-100018", "0".repeat(100_000)), r(1, e18)),
-            // Values below 10^-18 become 0.
             ("0.0000000000000000001", r(0, 1)),
             ("-0.0000000000000000009", r(0, 1)),
             ("0.1e-18", r(0, 1)),
@@ -264,7 +219,6 @@ mod tests {
             ("1e19", DecimalError::ExponentOutOfRange),
             ("0e19", DecimalError::ExponentOutOfRange),
             ("1e100", DecimalError::ExponentOutOfRange),
-            // Exponents too long to read as a number.
             ("1e1000000000000000000", DecimalError::ExponentOutOfRange),
             ("1e-1000000000000000000", DecimalError::ExponentOutOfRange),
             (
@@ -311,7 +265,6 @@ mod tests {
             ("1E2", Decimal(100 * one)),
             (".5", Decimal(one / 2)),
             ("0.000000000000000001", Decimal(1)),
-            // Cut off to 0, still a decimal.
             ("0.0000000000000000001", Decimal(0)),
             (
                 "-999999999999.999999999999999999",

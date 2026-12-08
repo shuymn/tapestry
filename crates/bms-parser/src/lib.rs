@@ -225,30 +225,16 @@ pub fn resolve_sound(name: &str, chart_dir: &Path) -> Result<Option<PathBuf>, Lo
     sound::resolve(name, 0, &dir)
 }
 
-/// Version of the loader rules recorded in [`ChartIdentity::loader_version`].
 pub const LOADER_VERSION: u32 = 11;
 
-/// Bounds on the work a chart may cause (design.md "Loading Limits"). The
-/// defaults sit far above real charts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Largest file accepted, in bytes.
     pub max_file_bytes: usize,
-    /// Most lines accepted.
     pub max_lines: usize,
-    /// Most non-`00` objects accepted.
     pub max_objects: usize,
-    /// Highest measure number accepted.
     pub max_measure: u16,
-    /// Longest resolved chart accepted.
     pub max_duration: TimeUs,
-    /// Most bits in the denominator of the exact running time (design.md "Chart
-    /// Time").
     pub max_time_bits: u64,
-    /// Most timeline rows: one per position kept and one per positive
-    /// STOP's end (design.md "Chart Model", "Timeline"). At most
-    /// [`MAX_TIMELINE_POINTS`], which the other defaults cannot pass:
-    /// `2 × max_objects + max_measure + 1` rows.
     pub max_timeline_points: usize,
 }
 
@@ -266,77 +252,37 @@ impl Default for Limits {
     }
 }
 
-/// Options for [`load_bms`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LoadOptions {
-    /// Seed for `#RANDOM` branches.
     pub seed: u64,
-    /// The practice speed: the chart's times are real times at it, and its
-    /// identity is the 1× chart's.
     pub speed: Speed,
-    /// Bounds on the work.
     pub limits: Limits,
 }
 
-/// The descriptive labels a chart declares besides its title
-/// ([`ChartMeta::title`](bms_model::ChartMeta::title)), as written
-/// (trimmed), from the commands left after `#RANDOM`/`#IF` resolution; the
-/// last declaration wins, and an undeclared one is empty. They are not part
-/// of the chart's identity.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Labels {
-    /// `#SUBTITLE`.
     pub subtitle: String,
-    /// `#ARTIST`.
     pub artist: String,
-    /// `#SUBARTIST`.
     pub subartist: String,
-    /// `#GENRE`.
     pub genre: String,
-    /// `#STAGEFILE`: the name of the chart's stage file in its folder, as
-    /// written (trimmed); resolved only by its reader
-    /// (`skin_model::chart_image`), never here.
     pub stagefile: String,
-    /// `#BACKBMP`: the name of the chart's back image, as `stagefile`.
     pub backbmp: String,
-    /// `#BANNER`: the name of the chart's banner, as `stagefile`.
     pub banner: String,
     pub preview: String,
-    /// `#PLAYLEVEL`, as text: a reader parses it by its own rules.
     pub playlevel: String,
-    /// `#DIFFICULTY`, as text: the last one [`header_integer`] reads;
-    /// empty when none.
     pub difficulty: String,
-    /// Whether it defines a BGA image: a `#BMPxx` definition naming a
-    /// file, in the branches taken, whether or not a channel shows it.
     pub bga: bool,
 }
 
-/// A loaded chart and what the loader skipped or assumed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loaded {
-    /// The resolved chart.
     pub chart: Chart,
-    /// Its labels besides the title, from the same resolution.
     pub labels: Labels,
-    /// Its notes by second and its tempo rows, from its 1× times whatever
-    /// the speed it was loaded at.
     pub profile: ChartProfile,
-    /// Warnings in the order they arose.
     pub warnings: Vec<Warning>,
-    /// Whether a `#RANDOM` drew a value from [`LoadOptions::seed`], so that
-    /// another seed can resolve the chart otherwise; a chart whose values
-    /// are all `#SETRANDOM`'s resolves alike whatever the seed.
     pub seeded: bool,
 }
 
-/// Loads a BMS chart from its file bytes. Sound names resolve inside
-/// `chart_dir`.
-///
-/// # Errors
-///
-/// Returns a [`LoadError`] for a broken limit, a malformed or unsupported
-/// directive, a sound path leaving the folder, or a time overflow.
 pub fn load_bms(bytes: &[u8], chart_dir: &Path, opts: &LoadOptions) -> Result<Loaded, LoadError> {
     let limits = &opts.limits;
     if bytes.len() > limits.max_file_bytes {
@@ -351,57 +297,24 @@ pub fn load_bms(bytes: &[u8], chart_dir: &Path, opts: &LoadOptions) -> Result<Lo
     build(&text, Some((bytes, chart_dir)), opts, warnings, reads).map(|(loaded, ..)| loaded)
 }
 
-/// A chart's listing and, as far as the loader takes its seed-0 branch, its
-/// summary, from one decoding of its text (design.md "Loading and Song
-/// Selection", Summaries).
 #[derive(Clone, Debug)]
 pub struct Scanned {
-    /// What the header pass found.
     pub listing: Listing,
-    /// The seed-0 branch's summary, or why it is refused.
     pub summary: Result<ChartSummary, LoadError>,
-    /// The seed-0 branch's judgment-header declarations, in file order
-    /// ([`ChartMeta::judgment_headers`](bms_model::ChartMeta::judgment_headers)),
-    /// which a song list reads the chart's rank from; none when the branch
-    /// is refused.
     pub judgment_headers: Vec<bms_model::JudgmentHeader>,
-    /// The seed-0 branch's labels, from which a song list keeps the image
-    /// names; none when the branch is refused.
     pub labels: Option<Labels>,
-    /// The seed-0 branch's preview profile at 1×
-    /// ([`ChartProfile::preview`]), from which a song list previews its
-    /// densities and graphs; none when the branch is refused.
     pub profile: Option<ChartProfile>,
-    /// The seed-0 branch's MAIN tempo ([`bms_model::main_tempo`], every
-    /// note weighed): `Some(None)` when no note weighs anything; none when
-    /// the branch is refused or the histogram was not allocated.
     pub main: Option<Option<bms_model::Tempo>>,
-    /// The seed-0 branch's facts a song list shows; none when the branch
-    /// is refused.
     pub facts: Option<ChartFacts>,
     pub ln_mode: Option<bms_model::LnMode>,
 }
 
-/// Facts of a loaded branch that a song list shows and nothing plays
-/// (design.md "Loading and Song Selection", Summaries): read beside the
-/// play chart, they are no part of its identity or its hashes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChartFacts {
-    /// Whether it shows a `#TEXT`: at least one channel-99 event names a
-    /// `#TEXTxx` whose last definition is non-empty.
     pub text: bool,
-    /// Whether it stops: at least one STOP of positive length stays in its
-    /// play timeline.
     pub stop: bool,
 }
 
-/// Reads what a song list stores of a chart: [`read_listing`] and
-/// [`summarize`] over one decoding.
-///
-/// # Errors
-///
-/// [`LoadError::FileTooLarge`] for more than [`Limits::max_file_bytes`]
-/// bytes, the loader's cap.
 pub fn read_scanned(bytes: &[u8], limits: &Limits) -> Result<Scanned, LoadError> {
     if bytes.len() > limits.max_file_bytes {
         return Err(LoadError::FileTooLarge { bytes: bytes.len() });
@@ -438,15 +351,6 @@ pub fn read_scanned(bytes: &[u8], limits: &Limits) -> Result<Scanned, LoadError>
     })
 }
 
-/// The summary of a chart's seed-0 branch at 1×, by [`load_bms`]'s pipeline
-/// with no file system: sound names are checked but not resolved, and a
-/// declared sound keeps its events. [`ChartSummary::of`] [`load_bms`]'s result
-/// equals it, except that the refusals needing the file system
-/// ([`LoadError::ChartDir`], [`LoadError::SoundPathEscapes`]) do not arise.
-///
-/// # Errors
-///
-/// What [`load_bms`] refuses, but for those.
 pub fn summarize(bytes: &[u8], limits: &Limits) -> Result<ChartSummary, LoadError> {
     if bytes.len() > limits.max_file_bytes {
         return Err(LoadError::FileTooLarge { bytes: bytes.len() });
@@ -465,8 +369,6 @@ fn summary_of(text: &str, limits: &Limits) -> Result<ChartSummary, LoadError> {
     built_at_1x(text, limits, false).map(|(loaded, ..)| ChartSummary::of(&loaded.chart))
 }
 
-/// The seed-0 branch at 1×, with no file system ([`summarize`]).
-/// With `preview`, also the branch's preview profile.
 fn built_at_1x(
     text: &str,
     limits: &Limits,
@@ -483,24 +385,12 @@ fn built_at_1x(
     build(text, None, &opts, Vec::new(), reads)
 }
 
-/// What [`build`] reads for presentation besides the play chart (crate doc,
-/// "Presentation reads").
 #[derive(Clone, Copy)]
 struct Reads {
-    /// The preview profile at 1× ([`ChartProfile::preview`]).
     preview: bool,
-    /// The BGA structure ([`Chart::bga`]).
     bga: bool,
 }
 
-/// [`load_bms`]'s pipeline over the decoded `text`. `files` gives the file's
-/// bytes and folder, from which its hashes and its sounds' paths come; with
-/// none the chart has neither, which [`summarize`] does not read. With
-/// `reads.preview`, also the preview profile at 1× ([`ChartProfile::preview`]),
-/// its objects timed apart ([`preview::inputs`]); one whose timing fails is
-/// the play chart's. With `reads.bga`, the chart's BGA structure, timed
-/// apart too ([`bga::read`]); without, the chart has none. Beside them, the
-/// chart's [`ChartFacts`].
 fn build(
     text: &str,
     files: Option<(&[u8], &Path)>,
@@ -513,7 +403,6 @@ fn build(
     let inputs = reads
         .preview
         .then(|| preview::inputs(&source, limits).unwrap_or_default());
-    // Before the play chart's timing, so its timeline is dropped first.
     let bga = if reads.bga {
         bga::read(&source, limits, opts.speed)
     } else {
@@ -598,7 +487,6 @@ fn build(
     )
     .map_err(|e| LoadError::Model(ModelError::Timeline(e)))?;
     let seeded = source.seeded;
-    // The 1× chart first: its hash is the identity at every speed.
     let mut chart = Chart {
         lanes: resolved.lanes,
         bgm: resolved.bgm,
@@ -622,7 +510,6 @@ fn build(
         .validate_presentation_links()
         .map_err(|e| LoadError::Links(Box::new(e)))?;
     chart.meta.length = bms_model::ChartSummary::of(&chart).length;
-    // Before the remap below: the only point that holds the 1× times.
     let profile = ChartProfile::of(&chart, &stops);
     let shown = inputs.map(|i| ChartProfile::preview(&chart, &stops, &i));
     drop(stops);
@@ -630,9 +517,6 @@ fn build(
         chart.identity.resolved_hash = hash::resolved_hash(&chart);
         chart.identity.played_hash = chart.identity.resolved_hash;
     }
-    // Then, at another speed, the same objects and rows at their real
-    // times, on the real timeline's scroll map. The rows are rewritten in
-    // place, so one table is held.
     if let (Some(real), Some(scroll), Some(real_rows)) = (resolved.real, real_scroll, real_rows) {
         for (lane, times) in chart.lanes.iter_mut().zip(real.lanes) {
             for (note, (head, tail)) in lane.iter_mut().zip(times) {
@@ -670,8 +554,6 @@ fn build(
     ))
 }
 
-/// Decodes the text in the encoding of the "Text encoding" rule, warning with
-/// [`WarningKind::DecodeErrors`] when it holds malformed bytes.
 fn decode<'a>(bytes: &'a [u8], warnings: &mut Vec<Warning>) -> Cow<'a, str> {
     let (text, had_errors) = decode_detected(bytes);
     if had_errors {
@@ -683,13 +565,6 @@ fn decode<'a>(bytes: &'a [u8], warnings: &mut Vec<Warning>) -> Cow<'a, str> {
     text
 }
 
-/// [`decode`]'s text and whether it held malformed bytes. Valid UTF-8 comes
-/// before Shift_JIS since Shift_JIS text with Japanese characters is almost
-/// never valid UTF-8, and Shift_JIS comes before the guess since a guess
-/// over mostly ASCII text with a few Japanese characters can name a Western
-/// or Chinese encoding. A guess of EUC-KR or EUC-JP is the exception: their
-/// two-byte characters are often valid Shift_JIS too, as pairs of half-width
-/// katakana, which Japanese text in Shift_JIS rarely holds.
 fn decode_detected(bytes: &[u8]) -> (Cow<'_, str>, bool) {
     // chardetng depends on encoding_rs without default features; the direct
     // dependency turns on the `alloc` feature that decoding needs.

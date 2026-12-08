@@ -1,6 +1,3 @@
-//! The database file: its version, its schema, and the statements the scan and
-//! the reader run.
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt;
@@ -17,11 +14,8 @@ use crate::search::Keys;
 use crate::stored_profile::{self, MAX_PROFILE_BYTES, StoredProfile};
 use crate::{ChartEntry, ChartInfoView, ChartNames, LibraryError, Name, SCHEMA_VERSION};
 
-/// How long a connection waits for another one's lock, such as a checkpoint.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The `user_version` of the database at `path`, or `None` when there is no
-/// file. Nothing else is read from it.
 pub fn stored_version(path: &Path) -> rusqlite::Result<Option<i64>> {
     match fs::metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -36,7 +30,6 @@ pub fn stored_version(path: &Path) -> rusqlite::Result<Option<i64>> {
     Ok(Some(version))
 }
 
-/// The database file and its `-wal` and `-shm` files.
 fn files(path: &Path) -> [PathBuf; 3] {
     let with = |suffix: &str| {
         let mut name = OsString::from(path.as_os_str());
@@ -46,8 +39,6 @@ fn files(path: &Path) -> [PathBuf; 3] {
     [path.to_owned(), with("-wal"), with("-shm")]
 }
 
-/// Deletes the database file and its `-wal` and `-shm` files, those that
-/// exist.
 pub fn remove(path: &Path) -> Result<(), LibraryError> {
     for file in files(path) {
         match fs::remove_file(&file) {
@@ -63,7 +54,6 @@ pub fn remove(path: &Path) -> Result<(), LibraryError> {
     Ok(())
 }
 
-/// A connection in WAL mode, creating the file when it is missing.
 pub fn connect(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -80,18 +70,6 @@ pub fn connect(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-/// The bests tables of the current bests version ([`crate::BESTS_VERSION`]),
-/// `scores` and `progress`: created with the schema, and dropped and created
-/// again when the stored bests tuple is not this build's, so a change of
-/// their columns needs no schema change. `play` is a [`crate::Breakdown`] in
-/// its fixed layout ([`crate::bests::BREAKDOWN_BYTES`] bytes, the length its
-/// check takes from the layout); the best's values are all set or all null.
-/// `plays` and the `sum_*` columns add every counted normal play's count and
-/// [`crate::Sums`], and the `practice_*` columns every practice round's
-/// ([`crate::PlayKind`]). `progress` holds the judgments of the play
-/// `play_sha256` names, one byte each ([`crate::bests::MAX_PROGRESS`] at
-/// most), beside its key's breakdown; it keeps rowids, since a row can pass
-/// a page.
 pub(crate) fn bests_ddl() -> String {
     let len = crate::bests::BREAKDOWN_BYTES;
     let max = crate::bests::MAX_PROGRESS;
@@ -139,16 +117,6 @@ pub(crate) fn bests_ddl() -> String {
     )
 }
 
-/// Creates schema [`SCHEMA_VERSION`] in an empty database, version included,
-/// in one transaction.
-///
-/// `charts_fts` is an external-content FTS5 index of `charts.norm_text`
-/// kept by triggers: every statement that inserts, updates or deletes a
-/// chart row, the scan's upserts and removals and the removal of a root's
-/// rows alike, changes the index in its own transaction. The trigram
-/// tokenizer is case-sensitive, since `norm_text` is already lowercased and
-/// a second case folding of its own would make it disagree with `LIKE`;
-/// diacritics are kept, as normalization keeps them.
 pub fn create(conn: &Connection) -> rusqlite::Result<()> {
     let scores = bests_ddl();
     conn.execute_batch(&format!(
@@ -284,19 +252,12 @@ pub fn create(conn: &Connection) -> rusqlite::Result<()> {
     ))
 }
 
-/// The versions bests are derived under (design.md "Personal Bests"): a
-/// difference in any of them makes every stored best stale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tuple {
-    /// The replay format version.
     pub replay_format: i64,
-    /// The canonical preset encoding's version.
     pub canonical: i64,
-    /// The standard evaluator's version.
     pub evaluator: i64,
-    /// The chart loader's version.
     pub loader: i64,
-    /// The bests rules' version, [`BESTS_VERSION`](crate::BESTS_VERSION).
     pub bests: i64,
 }
 
@@ -311,7 +272,6 @@ impl fmt::Display for Tuple {
 }
 
 impl Tuple {
-    /// This build's.
     #[must_use]
     pub fn current() -> Self {
         Self {
@@ -324,7 +284,6 @@ impl Tuple {
     }
 }
 
-/// The stored tuple, `None` without a `meta` row.
 pub fn stored_tuple(conn: &Connection) -> rusqlite::Result<Option<Tuple>> {
     conn.query_row(
         "SELECT replay_format, canonical, evaluator, loader, bests FROM meta WHERE id = 1",
@@ -342,11 +301,6 @@ pub fn stored_tuple(conn: &Connection) -> rusqlite::Result<Option<Tuple>> {
     .optional()
 }
 
-/// Makes the stored bests this build's: when the tuple differs or is
-/// missing, creates `scores` again in this build's layout, clears `counted`
-/// and `refused`, writes the tuple and requests a catch-up, in one
-/// transaction; no stored best is read. Returns the tuple found when it was
-/// not this build's.
 pub fn check_tuple(conn: &mut Connection) -> rusqlite::Result<Option<Option<Tuple>>> {
     let tx = conn.transaction()?;
     let stored = stored_tuple(&tx)?;
@@ -354,8 +308,6 @@ pub fn check_tuple(conn: &mut Connection) -> rusqlite::Result<Option<Option<Tupl
     if stored == Some(current) {
         return Ok(None);
     }
-    // The derived tables of another interpretation are discarded unread;
-    // the bests tables are created again in this version's layout.
     tx.execute_batch(&format!(
         "DROP TABLE IF EXISTS scores; DROP TABLE IF EXISTS progress; {} DELETE FROM counted;
          DELETE FROM refused;",
@@ -381,13 +333,11 @@ pub fn check_tuple(conn: &mut Connection) -> rusqlite::Result<Option<Option<Tupl
     Ok(Some(stored))
 }
 
-/// Requests a catch-up: `requested` rises by one, durably.
 pub fn request(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("UPDATE meta SET requested = requested + 1 WHERE id = 1", [])
         .map(|_| ())
 }
 
-/// `(requested, completed)`.
 pub fn progress(conn: &Connection) -> rusqlite::Result<(i64, i64)> {
     conn.query_row(
         "SELECT requested, completed FROM meta WHERE id = 1",
@@ -396,7 +346,6 @@ pub fn progress(conn: &Connection) -> rusqlite::Result<(i64, i64)> {
     )
 }
 
-/// A chart file as a parser read it.
 #[derive(Debug)]
 pub struct Row {
     pub root: i64,
@@ -411,25 +360,14 @@ pub struct Row {
     pub ln_mode: Option<LnMode>,
     pub bga: bool,
     pub summary: Option<ChartSummary>,
-    /// [`ChartEntry::tempo_main`].
     pub tempo_main: Option<Tempo>,
-    /// [`ChartEntry::facts`].
     pub facts: Option<ChartFacts>,
-    /// [`ChartEntry::rank`].
     pub rank: Option<Option<rules::JudgeRank>>,
-    /// [`ChartEntry::images`].
     pub images: Option<ChartNames>,
-    /// [`ChartEntry::info`].
     pub info: Option<ChartInfoView>,
-    /// The seed-0 branch's profile in its stored form
-    /// ([`stored_profile::encode`]); none when the branch is refused.
     pub profile: Option<Vec<u8>>,
 }
 
-/// A rank as `charts.rank_kind` and `rank_value` store it: no kind when the
-/// seed-0 branch is refused; kind 0 with no rank header (its value 0,
-/// unread); kind 1 a `#RANK`, as written; kind 2 a `#DEFEXRANK`, in
-/// thousandths.
 fn rank_columns(rank: Option<Option<rules::JudgeRank>>) -> (Option<i64>, Option<i64>) {
     match rank {
         None => (None, None),
@@ -439,15 +377,10 @@ fn rank_columns(rank: Option<Option<rules::JudgeRank>>) -> (Option<i64>, Option<
     }
 }
 
-/// `image_names`' bit of an overlong stage file.
 const OVERLONG_STAGEFILE: i64 = 1;
-/// `image_names`' bit of an overlong banner.
 const OVERLONG_BANNER: i64 = 2;
 const OVERLONG_PREVIEW: i64 = 4;
 
-/// Image names as `charts.stagefile`, `banner` and `image_names` store
-/// them: no mask when the seed-0 branch is refused; a name only when it is
-/// [`Name::Named`], an overlong one by its bit, never its text.
 fn image_columns(images: Option<&ChartNames>) -> ImageColumns<'_> {
     let Some(images) = images else {
         return ImageColumns::default();
@@ -478,7 +411,6 @@ struct ImageColumns<'a> {
     mask: Option<i64>,
 }
 
-/// The names of [`image_columns`].
 fn images_of(
     stagefile: Option<String>,
     banner: Option<String>,
@@ -500,8 +432,6 @@ fn images_of(
     })
 }
 
-/// The rank of [`rank_columns`]; none for an unknown kind, or a rank kind
-/// without its value, which no row this build wrote holds.
 fn rank_of(kind: Option<i64>, value: Option<i64>) -> Option<Option<rules::JudgeRank>> {
     match (kind?, value) {
         (0, _) => Some(None),
@@ -513,7 +443,6 @@ fn rank_of(kind: Option<i64>, value: Option<i64>) -> Option<Option<rules::JudgeR
     }
 }
 
-/// A mode as `charts.mode` stores it; the lists read 0 alone.
 const fn mode_value(mode: ChartMode) -> i64 {
     match mode {
         ChartMode::SevenKey => 0,
@@ -522,20 +451,13 @@ const fn mode_value(mode: ChartMode) -> i64 {
     }
 }
 
-/// What a scan starts from.
 #[derive(Debug, Default)]
 pub struct Prepared {
-    /// The roots to walk, with their ids, in the order given.
     pub roots: Vec<(i64, PathBuf)>,
-    /// The `(size, mtime_ns)` of every indexed chart under those roots.
     pub known: HashMap<String, (i64, i64)>,
-    /// Rows removed because their root is no longer configured.
     pub removed: u64,
 }
 
-/// Makes `roots` the table's roots, removing the charts of any other root,
-/// and reads what is indexed under them. A root whose path is not Unicode
-/// cannot be stored and is left out.
 pub fn prepare(conn: &mut Connection, roots: &[PathBuf]) -> rusqlite::Result<Prepared> {
     let tx = conn.transaction()?;
     let mut prepared = Prepared::default();
@@ -563,8 +485,6 @@ pub fn prepare(conn: &mut Connection, roots: &[PathBuf]) -> rusqlite::Result<Pre
         tx.execute("DELETE FROM roots WHERE id = ?1", [id])?;
     }
     {
-        // A row another loader version wrote matches no file's stamp, so it
-        // is read again: its summary is that version's.
         let mut stmt = tx.prepare(
             "SELECT path, CASE WHEN loader = ?1 THEN size ELSE -1 END, mtime_ns FROM charts",
         )?;
@@ -580,13 +500,6 @@ pub fn prepare(conn: &mut Connection, roots: &[PathBuf]) -> rusqlite::Result<Pre
     Ok(prepared)
 }
 
-/// Writes `upserts` and deletes the charts at `removals` in one
-/// transaction. Returns how many rows the deletions removed.
-///
-/// Each upsert writes its chart's profile row too, stamped with the file's
-/// SHA-256 and the loader version, or deletes it when the row has none (a
-/// refused seed-0 branch), so a chart row never keeps another file's
-/// profile; a removed chart's profile goes with it (`ON DELETE CASCADE`).
 pub fn commit(
     conn: &mut Connection,
     upserts: &[Row],
@@ -735,7 +648,6 @@ pub fn commit(
     Ok(removed)
 }
 
-/// The columns [`entry`] reads, of `charts` as `c`.
 pub const ENTRY_COLUMNS: &str = "c.path, c.size, c.mtime_ns, c.sha256, c.md5, c.title, \
      c.subtitle, c.artist, c.subartist, c.genre, c.playlevel, c.difficulty, c.bpm, c.random, \
      c.bga, c.taps, c.longs, c.mines, c.length_us, c.tempo_start, c.tempo_min, c.tempo_max, \
@@ -744,20 +656,15 @@ pub const ENTRY_COLUMNS: &str = "c.path, c.size, c.mtime_ns, c.sha256, c.md5, c.
      c.density_average, c.density_average_x100, c.gauge_total, c.main_bpm, c.difficulty_level, \
      c.last_note_end_us, c.tempo_main, c.has_text, c.has_stop, c.preview, c.ln_mode";
 
-/// A tempo as a summary column stores it: `u128` does not fit an integer.
 const fn tempo_bytes(tempo: Tempo) -> [u8; 16] {
     tempo.units().to_be_bytes()
 }
 
-/// The tempo in column `i` of `r`; none when it is `NULL` or out of range.
 fn tempo_at(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Tempo>> {
     let bytes: Option<[u8; 16]> = r.get(i)?;
     Ok(bytes.and_then(|b| Tempo::from_units(u128::from_be_bytes(b))))
 }
 
-/// The summary in the columns from `first` of [`ENTRY_COLUMNS`], its last
-/// note's end at `last_note_end`; none when any is missing or a tempo is out
-/// of range, which no row this build wrote holds.
 fn summary(
     r: &rusqlite::Row<'_>,
     first: usize,
@@ -788,8 +695,6 @@ fn summary(
     }))
 }
 
-/// The info in the columns from `first` of [`ENTRY_COLUMNS`]; none when any
-/// but MAIN is missing, which only a refused branch's row holds.
 fn info(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<ChartInfoView>> {
     let mut values = [0_i32; 10];
     for (i, v) in values.iter_mut().enumerate() {
@@ -825,8 +730,6 @@ fn info(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<ChartInf
     }))
 }
 
-/// The facts `charts.has_text` and `has_stop` store; none when either is
-/// `NULL`, as for a refused seed-0 branch.
 fn facts_of(text: Option<bool>, stop: Option<bool>) -> Option<ChartFacts> {
     Some(ChartFacts {
         text: text?,
@@ -834,7 +737,6 @@ fn facts_of(text: Option<bool>, stop: Option<bool>) -> Option<ChartFacts> {
     })
 }
 
-/// A chart from a row of [`ENTRY_COLUMNS`].
 pub fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChartEntry> {
     let size: i64 = r.get(1)?;
     Ok(ChartEntry {
@@ -885,9 +787,6 @@ pub const fn ln_mode_of(value: i64) -> Option<LnMode> {
     }
 }
 
-/// The stored profile of the chart at `path`, if its row is this file's
-/// (`sha256`) by this build's loader and decodes within the bounds; none
-/// otherwise, which the song list shows as no graphs.
 pub fn profile(
     conn: &Connection,
     path: &str,
@@ -907,7 +806,6 @@ pub fn profile(
     }))
 }
 
-/// Every indexed chart, by path.
 pub fn charts(conn: &Connection) -> rusqlite::Result<Vec<ChartEntry>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {ENTRY_COLUMNS} FROM charts c ORDER BY c.path"
