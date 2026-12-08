@@ -1,53 +1,16 @@
-//! A chart's preview profile as the library stores it for the song list's
-//! graphs (design.md "Loading and Song Selection", Summaries): its exact
-//! MAIN tempo, its notes graph's bins and its tempo rows, in a bounded
-//! encoding.
-//!
-//! The encoding is a version byte, a flags byte (bit 0: the rows were left
-//! out), the MAIN tempo (a tag: 0 unavailable, 1 none weighted, 2 a tempo,
-//! then for 2 the tempo as a row's), the content's length in whole ms
-//! ([`ChartProfile::length_ms`]), the bin width in seconds, the bin count
-//! and each bin's [`NOTE_CATEGORIES`] counts, then the row count and each
-//! row: its time as the ms since the row before it, a tag byte (0 a STOP;
-//! otherwise the tempo's power of ten plus 1) and the tempo's units over
-//! that power, then its scroll factor as a byte (the power of ten times 2,
-//! plus 1 when negative) and the factor's magnitude over that power. Every
-//! number but the bytes is unsigned LEB128; the powers of ten keep a tempo
-//! or factor of few significant digits (150 BPM, a factor of 1) to a few
-//! bytes.
-//!
-//! At most [`MAX_ROWS`] rows and [`MAX_PROFILE_BYTES`] bytes are stored, both
-//! inclusive; past either the rows are left out and the bins and MAIN kept,
-//! so the notes graph stays where the tempo graph cannot. [`decode`] refuses
-//! anything past those bounds, a value past its type, trailing bytes and a
-//! truncated blob, and allocates only what the checked counts allow.
-
 use bms_model::{ChartProfile, NOTE_BINS, NOTE_CATEGORIES, SpeedRow, Tempo};
 
-/// The encoding's version.
 const VERSION: u8 = 1;
-/// The flag of rows left out.
 const ROWS_LEFT_OUT: u8 = 1;
-/// The most tempo rows stored.
 pub const MAX_ROWS: usize = 4_096;
-/// The most bytes a stored profile takes.
 pub const MAX_PROFILE_BYTES: usize = 24 * 1_024;
 
-/// A stored profile, decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredProfile {
-    /// The exact MAIN tempo ([`bms_model::main_tempo`]): `Some(None)` when
-    /// no note weighs anything, `None` when it was unavailable.
     pub main: Option<Option<Tempo>>,
-    /// The content's length in whole ms ([`ChartProfile::length_ms`]),
-    /// which the tempo graph spans.
     pub length_ms: u32,
-    /// The seconds each bin spans ([`ChartProfile::bin_seconds`]).
     pub bin_seconds: u32,
-    /// The notes graph's bins ([`ChartProfile::bins`]).
     pub bins: Vec<[u16; NOTE_CATEGORIES]>,
-    /// The tempo rows ([`ChartProfile::speeds`]); `None` when they were
-    /// left out by the bounds.
     pub rows: Option<Vec<SpeedRow>>,
 }
 
@@ -63,8 +26,6 @@ fn put(out: &mut Vec<u8>, mut v: u128) {
     }
 }
 
-/// A magnitude as `(power, mantissa)`: the most trailing decimal zeros
-/// taken off.
 fn split(units: u128) -> (u8, u128) {
     let (mut power, mut mantissa) = (0_u8, units);
     while mantissa != 0 && mantissa % 10 == 0 && power < 38 {
@@ -74,7 +35,6 @@ fn split(units: u128) -> (u8, u128) {
     (power, mantissa)
 }
 
-/// A tempo as a tag byte (its power of ten plus 1) and its mantissa.
 fn put_tempo(out: &mut Vec<u8>, tempo: Tempo) {
     let (power, mantissa) = split(tempo.units());
     out.push(power + 1);
@@ -85,9 +45,6 @@ fn count(n: usize) -> u128 {
     u128::try_from(n).unwrap_or(u128::MAX)
 }
 
-/// The stored form of `profile` with the MAIN tempo `main`, the rows left
-/// out past [`MAX_ROWS`] or [`MAX_PROFILE_BYTES`]. `None` only for a profile
-/// past [`NOTE_BINS`] bins, which no loaded chart has.
 #[must_use]
 pub fn encode(profile: &ChartProfile, main: Option<Option<Tempo>>) -> Option<Vec<u8>> {
     encode_parts(
@@ -99,7 +56,6 @@ pub fn encode(profile: &ChartProfile, main: Option<Option<Tempo>>) -> Option<Vec
     )
 }
 
-/// [`encode`] of a profile's parts.
 fn encode_parts(
     main: Option<Option<Tempo>>,
     length_ms: u32,
@@ -159,7 +115,6 @@ fn encode_parts(
     Some(out)
 }
 
-/// A reader over a stored profile's bytes.
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
@@ -169,13 +124,11 @@ impl Reader<'_> {
         Some(b)
     }
 
-    /// An LEB128 number that fits `u128`.
     fn number(&mut self) -> Option<u128> {
         let mut v = 0_u128;
         for shift in (0..128).step_by(7) {
             let b = self.byte()?;
             let part = u128::from(b & 0x7f);
-            // The last group may hold only the bits left.
             if shift > 121 && part >> (128 - shift) != 0 {
                 return None;
             }
@@ -191,20 +144,16 @@ impl Reader<'_> {
         T::try_from(self.number()?).ok()
     }
 
-    /// `mantissa · 10^power`, if it fits.
     fn scaled(&mut self, power: u8) -> Option<u128> {
         let ten = 10_u128.checked_pow(u32::from(power))?;
         self.number()?.checked_mul(ten)
     }
 
-    /// A tempo after its tag byte `tag` (not 0).
     fn tempo(&mut self, tag: u8) -> Option<Tempo> {
         Tempo::from_units(self.scaled(tag.checked_sub(1)?)?)
     }
 }
 
-/// The profile stored in `bytes`; `None` for anything this build did not
-/// write within the bounds.
 #[must_use]
 pub fn decode(bytes: &[u8]) -> Option<StoredProfile> {
     if bytes.len() > MAX_PROFILE_BYTES {

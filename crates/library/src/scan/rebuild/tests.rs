@@ -1,9 +1,3 @@
-//! The bests phase held at its steps through the scan's test seams:
-//! admission before evaluation, pausing between the load and the
-//! evaluation, an exit mid-phase, listing failures, requests made during
-//! the phase or failing to be written, panics, and what a later catch-up
-//! reads again.
-
 use crate::test_common as common;
 
 use std::path::{Path, PathBuf};
@@ -20,7 +14,6 @@ use crate::{BEST_BATCH, Library, ScanOptions};
 const LONG: Duration = Duration::from_secs(60);
 const SHORT: Duration = Duration::from_millis(300);
 
-/// The fixture's options with the bests hook `hook`.
 fn hooked(fx: &Fixture, hook: impl Fn(Step<'_>) + Send + Sync + 'static) -> ScanOptions {
     ScanOptions {
         test: Hooks {
@@ -31,7 +24,6 @@ fn hooked(fx: &Fixture, hook: impl Fn(Step<'_>) + Send + Sync + 'static) -> Scan
     }
 }
 
-/// Counts the steps of one kind.
 fn counter(kind: fn(&Step<'_>) -> bool) -> (Arc<AtomicUsize>, impl Fn(Step<'_>) + Send + Sync) {
     let n = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&n);
@@ -42,8 +34,6 @@ fn counter(kind: fn(&Step<'_>) -> bool) -> (Arc<AtomicUsize>, impl Fn(Step<'_>) 
     })
 }
 
-/// A hook that, at the first step of one kind, reports it and waits for
-/// one go.
 struct Gate {
     held: Receiver<()>,
     go: Sender<()>,
@@ -100,10 +90,8 @@ fn over_budget_record_is_refused_before_evaluation() {
     assert_eq!(report.refused.total(), 1);
     assert_eq!(evaluated.load(Ordering::SeqCst), 0);
     assert_eq!(score_of(&lib, &record), None);
-    // Within the budget it is evaluated once and counted.
     lib.request_bests_pass().unwrap();
     let (evaluated, hook) = counter(is_evaluate);
-    // The refusal stands for the file as it is: a new name is read.
     std::fs::remove_file(
         fx.records
             .join(common::hex(&record.chart.identity.sha256))
@@ -130,7 +118,6 @@ fn rebuild_acknowledges_between_load_and_evaluation() {
     let watch = Watch::on(&mut options, Hold::default());
     let scan = scan(&fx, &lib, options);
     held.held.recv_timeout(LONG).unwrap();
-    // The load is in hand: no acknowledgment until it is done.
     scan.request_pause();
     assert!(!scan.wait_paused(SHORT));
     held.go.send(()).unwrap();
@@ -157,9 +144,6 @@ fn rebuild_acknowledges_between_load_and_evaluation() {
     assert_eq!(watch.seen(), [Told::Resumed, Told::Dropped]);
 }
 
-/// Each record folder is looked at behind a checkpoint, an empty one too: a
-/// pause requested while the first is listed is acknowledged before the
-/// second.
 #[test]
 fn a_pause_is_acknowledged_between_two_folder_listings() {
     let fx = Fixture::new();
@@ -203,8 +187,6 @@ fn rebuild_resumes_after_exit_without_clearing() {
     let (held, at_commit) = gate(is_commit);
     let scan = scan(&fx, &lib, hooked(&fx, at_commit));
     held.held.recv_timeout(LONG).unwrap();
-    // Exit while the first batch commits: it lands, and the phase ends at
-    // the next checkpoint.
     assert!(!scan.stop_within(Duration::ZERO));
     held.go.send(()).unwrap();
     drop(lib);
@@ -246,7 +228,6 @@ fn listing_error_is_not_completion() {
         ..fx.options()
     };
     let report = scan(&fx, &lib, options).finish().unwrap().bests;
-    // The rest is processed; completion is not recorded.
     assert!(!report.enumeration_complete);
     assert_eq!(report.counted, 1);
     assert_eq!(score_of(&lib, &a).unwrap().plays, 1);
@@ -257,7 +238,6 @@ fn listing_error_is_not_completion() {
     assert!(!lib.bests_pending().unwrap());
 }
 
-/// Two plays of `RANDOM_CHART`, as the integration tests make them.
 fn random_plays() -> [replay::PlayRecord; 2] {
     let rec = |seed| common::record_of(common::RANDOM_CHART, seed, Vec::new());
     [rec(0), rec(1)]
@@ -284,7 +264,6 @@ fn request_during_rebuild_survives() {
     assert!(!lib.bests_pending().unwrap());
 }
 
-/// A trigger refusing every change of `requested`.
 const REFUSE_REQUESTS: &str = "CREATE TRIGGER refuse BEFORE UPDATE ON meta
      WHEN new.requested != old.requested BEGIN SELECT RAISE(ABORT, 'injected'); END;";
 
@@ -301,8 +280,6 @@ fn a_request_failing_while_paused_is_held_until_written() {
     scan.request_pause();
     held.go.send(()).unwrap();
     assert!(scan.wait_paused(LONG));
-    // Paused in the phase, which holds no transaction: a live play is
-    // counted.
     let live = played(20);
     let (rel, _) = fx.save(&live, "9-1.tprl");
     let c = common::contribution(&fx.records, &rel, CHART, &live);
@@ -310,14 +287,12 @@ fn a_request_failing_while_paused_is_held_until_written() {
         writer.ingest(&c).unwrap(),
         crate::Ingested::Counted { .. }
     ));
-    // Then a live play's request fails to be written.
     sql(&fx.db(), REFUSE_REQUESTS);
     assert!(writer.request_pass().is_err());
     sql(&fx.db(), "DROP TRIGGER refuse;");
     scan.release();
     let report = scan.finish().unwrap().bests;
     assert!(report.enumeration_complete);
-    // The phase completed what it started from; the held request stays.
     assert!(lib.bests_pending().unwrap());
     let report = fx.pass(&lib).bests;
     assert!(report.catch_up);
@@ -335,23 +310,18 @@ fn a_forced_phase_interrupted_stays_pending() {
     assert!(lib.request_bests_pass().is_err());
     sql(&fx.db(), "DROP TRIGGER refuse;");
     assert!(lib.bests_pending().unwrap());
-    // The phase writes the held request, then the run exits mid-phase.
     let (held, at_load) = gate(is_load);
     let scan = scan(&fx, &lib, hooked(&fx, at_load));
     held.held.recv_timeout(LONG).unwrap();
     assert!(!scan.stop_within(Duration::ZERO));
     held.go.send(()).unwrap();
     drop(lib);
-    // A new run holds nothing in memory: the request was written.
     let lib = fx.reopen();
     assert!(lib.bests_pending().unwrap());
     assert_eq!(fx.pass(&lib).bests.counted, 1);
     assert!(!lib.bests_pending().unwrap());
 }
 
-/// A record gone between the listing and its read is counted missing, and
-/// an entry that is not a file unreadable; neither is stored, so the next
-/// catch-up looks at them again.
 #[test]
 fn missing_and_unreadable_records_are_counted_and_retried() {
     let fx = Fixture::new();
@@ -417,7 +387,6 @@ fn refused_records_are_not_read_again_and_waiting_ones_are_retried() {
     for n in 0..refused {
         fx.save_bytes(&old, &format!("{n}-1.tprl"), &bytes);
     }
-    // Waits for a chart not yet in the library.
     let waiting = common::record_of(common::RANDOM_CHART, 0, Vec::new());
     fx.save(&waiting, "1-1.tprl");
     let lib = fx.open();
@@ -426,13 +395,11 @@ fn refused_records_are_not_read_again_and_waiting_ones_are_retried() {
     assert_eq!(report.refused.evaluator, refused);
     assert_eq!(report.refused.chart_not_in_library, 1);
     assert_eq!(decoded.load(Ordering::SeqCst), 1_001);
-    // The next catch-up decodes only the waiting record.
     lib.request_bests_pass().unwrap();
     let (decoded, hook) = counter(is_decode);
     let report = scan(&fx, &lib, hooked(&fx, hook)).finish().unwrap().bests;
     assert_eq!(report.skipped_refused, refused);
     assert_eq!(decoded.load(Ordering::SeqCst), 1);
-    // Its chart is indexed: the pass retries it alone.
     fx.chart("r.bms", common::RANDOM_CHART);
     let (decoded, hook) = counter(is_decode);
     let report = scan(&fx, &lib, hooked(&fx, hook)).finish().unwrap().bests;

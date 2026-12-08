@@ -1,25 +1,3 @@
-//! The bests phase of a scan pass (design.md "Personal Bests"): after the
-//! chart phase, the records under `records\` are verified, evaluated and
-//! counted into `scores`, one at a time, in batches of [`BEST_BATCH`].
-//!
-//! - **When.** A full catch-up runs while one is pending: `requested`
-//!   exceeds `completed`, or a request whose write failed is held in
-//!   memory. Otherwise, when this pass's chart phase read files, only the
-//!   records waiting for those charts are retried.
-//! - **Each record** is skipped without reading when its path is counted,
-//!   or refused for a terminal reason, with the same size and
-//!   modification time; else read, decoded and hashed, and skipped when its
-//!   identity is counted; else checked, its chart looked up and loaded,
-//!   admitted against the memory budget, and evaluated. The first failure
-//!   is its refusal, and a panic is one too.
-//! - **Pausing** works as in the chart phase, with a checkpoint before each
-//!   of those steps; a chart load and an admitted evaluation are the units
-//!   that cannot be interrupted.
-//! - **Completion.** A catch-up that listed `records\` completely and
-//!   failed nowhere sets `completed` to the `requested` it read first, in
-//!   its last commit; a request made meanwhile raised `requested` beyond
-//!   it and stays pending.
-
 use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File};
@@ -37,53 +15,30 @@ use super::{Scanner, stamp};
 use crate::bests::{self, Contribution, PlayId, Verified};
 use crate::db;
 
-/// Contributions and refusals per commit.
 pub const BEST_BATCH: usize = 64;
-/// The memory each record's evaluation is admitted within, the budget of a
-/// play's recording.
 pub const REBUILD_MEMORY: usize = 512 << 20;
 
-/// Why the bests phase did not count a record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The file went before it was read.
     Missing,
-    /// The file or its name cannot be read.
     Unreadable,
-    /// The record does not decode.
     Decode,
-    /// Another evaluator version made it.
     Evaluator,
-    /// Its preset copy does not decode.
     PresetCopy,
-    /// Another loader version made it.
     Loader,
-    /// No indexed chart has its file's SHA-256.
     ChartNotInLibrary,
-    /// Its chart's file cannot be read.
     ChartUnreadable,
-    /// Its chart does not load.
     Load,
-    /// Its chart resolves to another chart.
     Resolved,
-    /// Its chart plays otherwise at the record's speed.
     Played,
-    /// Its chart transform is unknown, or its output is not a valid
-    /// chart.
     Transform,
-    /// Evaluating it would hold more than the budget.
     TooLarge,
-    /// The evaluator refused it.
     Eval,
-    /// Checking or evaluating it panicked.
     Panicked,
-    /// It is a capture cancelled before playback: no played attempt, so
-    /// nothing to count.
     NoPlayedAttempt,
 }
 
 impl Refusal {
-    /// Every refusal with its name, its index the number it is stored as.
     const TABLE: [(Self, &'static str); 16] = [
         (Self::Missing, "missing"),
         (Self::Unreadable, "unreadable"),
@@ -103,7 +58,6 @@ impl Refusal {
         (Self::NoPlayedAttempt, "no played attempt"),
     ];
 
-    /// The number it is stored as.
     fn number(self) -> i64 {
         Self::TABLE
             .iter()
@@ -112,7 +66,6 @@ impl Refusal {
             .unwrap_or(-1)
     }
 
-    /// The refusal stored as `n`.
     fn of_number(n: i64) -> Option<Self> {
         usize::try_from(n)
             .ok()
@@ -120,10 +73,6 @@ impl Refusal {
             .map(|&(r, _)| r)
     }
 
-    /// Whether the refusal stands as long as the record file and the
-    /// interpretation tuple do: such a record is skipped by its stamp. A
-    /// file that cannot be read now may be later, and a record waiting
-    /// for its chart is retried once the chart is read.
     const fn terminal(self) -> bool {
         !matches!(
             self,
@@ -149,45 +98,27 @@ impl Refusal {
     }
 }
 
-/// Refused records, by reason: one count per [`Refusal`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Refusals {
-    /// [`Refusal::Missing`].
     pub missing: u64,
-    /// [`Refusal::Unreadable`].
     pub unreadable: u64,
-    /// [`Refusal::Decode`].
     pub decode: u64,
-    /// [`Refusal::Evaluator`].
     pub evaluator: u64,
-    /// [`Refusal::PresetCopy`].
     pub preset_copy: u64,
-    /// [`Refusal::Loader`].
     pub loader: u64,
-    /// [`Refusal::ChartNotInLibrary`].
     pub chart_not_in_library: u64,
-    /// [`Refusal::ChartUnreadable`].
     pub chart_unreadable: u64,
-    /// [`Refusal::Load`].
     pub load: u64,
-    /// [`Refusal::Resolved`].
     pub resolved: u64,
-    /// [`Refusal::Played`].
     pub played: u64,
-    /// [`Refusal::Transform`].
     pub transform: u64,
-    /// [`Refusal::TooLarge`].
     pub too_large: u64,
-    /// [`Refusal::Eval`].
     pub eval: u64,
-    /// [`Refusal::Panicked`].
     pub panicked: u64,
-    /// [`Refusal::NoPlayedAttempt`].
     pub no_played_attempt: u64,
 }
 
 impl Refusals {
-    /// The count of `r`.
     const fn of(&mut self, r: Refusal) -> &mut u64 {
         match r {
             Refusal::Missing => &mut self.missing,
@@ -213,14 +144,12 @@ impl Refusals {
         *self.of(r) += 1;
     }
 
-    /// Each reason with its name and count, in [`Refusal`]'s order.
     fn counts(mut self) -> impl Iterator<Item = (&'static str, u64)> {
         Refusal::TABLE
             .map(|(r, name)| (name, *self.of(r)))
             .into_iter()
     }
 
-    /// Every refusal counted.
     #[must_use]
     pub fn total(&self) -> u64 {
         self.counts().map(|(_, n)| n).sum()
@@ -228,7 +157,6 @@ impl Refusals {
 }
 
 impl fmt::Display for Refusals {
-    /// The reasons counted, `reason n` each, comma separated.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut first = true;
         for (name, n) in self.counts().filter(|&(_, n)| n > 0) {
@@ -242,43 +170,24 @@ impl fmt::Display for Refusals {
     }
 }
 
-/// What the bests phase did, so far or in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BestsReport {
-    /// The phase is running.
     pub running: bool,
-    /// The phase ran a full catch-up.
     pub catch_up: bool,
-    /// Records retried because their chart was read this pass, outside a
-    /// catch-up.
     pub retried: u64,
-    /// Plays counted.
     pub counted: u64,
-    /// Records read whose play was counted before.
     pub already: u64,
-    /// Records skipped without reading: counted with this size and
-    /// modification time.
     pub skipped_unchanged: u64,
-    /// Records skipped without reading: refused for a terminal reason with
-    /// this size and modification time.
     pub skipped_refused: u64,
-    /// Records refused, by reason.
     pub refused: Refusals,
-    /// Batches committed.
     pub commits: u64,
-    /// The catch-up listed `records\` to its end: completing it, with no
-    /// failure, settles the requests it started from.
     pub enumeration_complete: bool,
 }
 
-/// One entry of the phase's batch.
 #[derive(Debug)]
 pub(super) enum Item {
-    /// A play to count.
     Counted(Box<Contribution>),
-    /// A play counted before, whose file changed only its stamp.
     Restamp(PlayId),
-    /// A record refused for a reason that is stored.
     Refused {
         path: String,
         size: i64,
@@ -288,30 +197,21 @@ pub(super) enum Item {
     },
 }
 
-/// What verifying one record came to.
 enum Outcome {
-    /// Its contribution.
     Counted(Box<Contribution>),
-    /// Why it was refused.
     Refused(Refusal),
-    /// The scan is being dropped.
     Stop,
 }
 
-/// How the phase goes on after a step.
 enum Flow {
     Go,
-    /// The scan is being dropped.
     Stop,
 }
 
-/// Runs `f`, a panic becoming [`Refusal::Panicked`].
 fn guarded<T>(f: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(Err(Refusal::Panicked))
 }
 
-/// Reads at most `cap` bytes of `path` and one more, so a larger file is
-/// told apart.
 fn read_capped(path: &Path, cap: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)?
@@ -320,7 +220,6 @@ fn read_capped(path: &Path, cap: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Whether `path` is counted with this stamp.
 fn counted_unchanged(
     conn: &Connection,
     path: &str,
@@ -336,7 +235,6 @@ fn counted_unchanged(
     .map(|r| r.is_some())
 }
 
-/// Whether `path` is refused for a terminal reason with this stamp.
 fn refused_unchanged(
     conn: &Connection,
     path: &str,
@@ -355,7 +253,6 @@ fn refused_unchanged(
         .is_some_and(Refusal::terminal))
 }
 
-/// Whether the play `(path, body)` is counted.
 fn is_counted(conn: &Connection, path: &str, body: &[u8; 32]) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT 1 FROM counted WHERE path = ?1 AND body_sha256 = ?2",
@@ -366,7 +263,6 @@ fn is_counted(conn: &Connection, path: &str, body: &[u8; 32]) -> rusqlite::Resul
     .map(|r| r.is_some())
 }
 
-/// The indexed chart file of `sha256`, the first by path.
 fn chart_path(conn: &Connection, sha256: &[u8; 32]) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT path FROM charts WHERE sha256 = ?1 ORDER BY path LIMIT 1",
@@ -376,7 +272,6 @@ fn chart_path(conn: &Connection, sha256: &[u8; 32]) -> rusqlite::Result<Option<S
     .optional()
 }
 
-/// The paths of records waiting for one of `charts`, by path.
 fn waiting(conn: &Connection, charts: &HashSet<[u8; 32]>) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn
         .prepare("SELECT path, waits_for FROM refused WHERE waits_for IS NOT NULL ORDER BY path")?;
@@ -393,7 +288,6 @@ fn waiting(conn: &Connection, charts: &HashSet<[u8; 32]>) -> rusqlite::Result<Ve
     Ok(paths)
 }
 
-/// Writes `items` in one transaction, and `completed` when given.
 fn commit(conn: &mut Connection, items: &[Item], completed: Option<i64>) -> rusqlite::Result<u64> {
     let tx = conn.transaction()?;
     let mut counted = 0;
@@ -430,7 +324,6 @@ fn commit(conn: &mut Connection, items: &[Item], completed: Option<i64>) -> rusq
     Ok(counted)
 }
 
-/// A chart read for the records of one folder.
 struct ChartFile {
     sha256: [u8; 32],
     file: Result<(PathBuf, Vec<u8>), Refusal>,
@@ -441,7 +334,6 @@ impl Scanner<'_> {
         self.shared.update(|state| f(&mut state.report.bests));
     }
 
-    /// Commits the bests batch, and `completed` when given.
     pub(super) fn commit_bests(&mut self, completed: Option<i64>) -> rusqlite::Result<()> {
         if self.items.is_empty() && completed.is_none() {
             return Ok(());
@@ -467,10 +359,7 @@ impl Scanner<'_> {
         Ok(())
     }
 
-    /// The bests phase, after the chart phase's last commit.
     pub(super) fn bests(&mut self, records: &Path) -> rusqlite::Result<()> {
-        // A request whose write failed is written first, and forgotten only
-        // once it is.
         if self.owner.catch_up.swap(false, Ordering::AcqRel) && db::request(&self.conn).is_err() {
             self.owner.catch_up.store(true, Ordering::Release);
         }
@@ -498,7 +387,6 @@ impl Scanner<'_> {
         ended
     }
 
-    /// Retries the records at `paths` (relative to `records`).
     fn retry(&mut self, records: &Path, paths: Vec<String>) -> rusqlite::Result<()> {
         let mut chart = None;
         for rel in paths {
@@ -511,8 +399,6 @@ impl Scanner<'_> {
         self.commit_bests(None)
     }
 
-    /// The catch-up: every record under `records`, then `completed` set to
-    /// `requested` when the listing was complete.
     fn catch_up(&mut self, records: &Path, requested: i64) -> rusqlite::Result<()> {
         let mut complete = true;
         let top = match fs::read_dir(records) {
@@ -529,7 +415,6 @@ impl Scanner<'_> {
                 break;
             };
             let folder = entry.path();
-            // Before each folder, an empty or unreadable one too.
             if let Flow::Stop = self.step()? {
                 return self.commit_bests(None);
             }
@@ -568,8 +453,6 @@ impl Scanner<'_> {
         self.commit_bests(complete.then_some(requested))
     }
 
-    /// Between two steps of a record: on a pause, commits and waits for
-    /// the release.
     fn step(&mut self) -> rusqlite::Result<Flow> {
         Ok(if self.checkpoint()? {
             Flow::Go
@@ -578,7 +461,6 @@ impl Scanner<'_> {
         })
     }
 
-    /// Processes one record file, `rel` under `records`.
     fn record(
         &mut self,
         path: &Path,
@@ -643,8 +525,6 @@ impl Scanner<'_> {
         }
     }
 
-    /// Counts a refusal, storing it when it is terminal or waits for a
-    /// chart.
     fn refuse(
         &mut self,
         path: String,
@@ -665,8 +545,6 @@ impl Scanner<'_> {
         Ok(Flow::Go)
     }
 
-    /// Checks, loads, admits and evaluates a decoded record: its
-    /// contribution, or why not.
     fn verify(
         &mut self,
         path: &Path,
@@ -749,8 +627,6 @@ impl Scanner<'_> {
     }
 }
 
-/// The record files (`*.tprl`) of a chart folder, by name, and whether it
-/// listed to its end.
 fn record_files(folder: &Path, options: &super::ScanOptions) -> (Vec<PathBuf>, bool) {
     #[cfg(test)]
     if options.test.fault(folder) == Some(super::tests::Fault::Listing) {

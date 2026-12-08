@@ -1,38 +1,22 @@
-//! The loudness cache (design.md "Algorithms", per-chart volume
-//! normalization): what an analysis measured, by everything that decides
-//! it. The key is content, not a path, so moved or copied charts share a
-//! row and a scan never touches it; the gain is not stored, so the formula
-//! can change without analyzing again.
-
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-/// Everything a loudness measurement depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LoudnessKey {
     pub chart_sha256: [u8; 32],
     pub loader_version: u32,
-    /// The sound-content digest of every sound its file can reference.
     pub sounds: [u8; 32],
-    /// The mixer's version.
     pub mixer_version: u32,
-    /// The analysis's version.
     pub analysis_version: u32,
-    /// The device rate it was mixed at.
     pub rate: u32,
 }
 
-/// What an analysis measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoudnessRow {
-    /// The integrated loudness, LUFS; `None` when every block was gated.
     pub integrated: Option<f64>,
-    /// The true peak, linear.
     pub true_peak: f64,
-    /// Whether a gating block reached the meter's ceiling.
     pub over_range: bool,
 }
 
-/// The row of `key`, if one is stored.
 pub fn get(conn: &Connection, key: &LoudnessKey) -> rusqlite::Result<Option<LoudnessRow>> {
     conn.query_row(
         "SELECT integrated, true_peak, over_range FROM loudness
@@ -57,9 +41,6 @@ pub fn get(conn: &Connection, key: &LoudnessKey) -> rusqlite::Result<Option<Loud
     .optional()
 }
 
-/// Stores `row` under `key` in one transaction, replacing a row of the same
-/// key, and removes every row of another mixer or analysis version, which
-/// no build reading these versions looks up again.
 pub fn put(conn: &mut Connection, key: &LoudnessKey, row: &LoudnessRow) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     tx.execute(
