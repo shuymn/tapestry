@@ -470,22 +470,23 @@ fn an_image_set_value_that_does_not_lower_follows_its_role() {
     }
 }
 
-/// While loading no program reading a count is evaluated, its negation
-/// included; a play frame at zero counts draws that negation. The gauge's
-/// selector follows the descriptor.
+/// While loading every count reads 0, its READY value, so a program
+/// reading one draws as a play frame at zero counts does, its negation
+/// included. The gauge's selector follows the descriptor.
 #[test]
-fn loading_reads_no_counts_and_the_selector_follows_the_descriptor() {
+fn loading_reads_zero_counts_and_the_selector_follows_the_descriptor() {
     let body = "table.insert(skin.destination, { id = \"i0\", op = { -2244 }, dst = { { w = 10, h = 10 } } })\n\
          table.insert(skin.destination, { id = \"i0\", draw = function() return ms.number(425) == 0 end,\n\
            dst = { { w = 11, h = 10 } } })\n\
          skin.value = { { id = \"v\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 8, ref = 425 } }\n\
          table.insert(skin.destination, { id = \"v\", dst = { { x = 0, y = 100, w = 6, h = 6 } } })";
     let mut l = loader(body);
-    assert!(l.rects(100).is_empty(), "while loading");
+    let loading: Vec<_> = l.rects(100).iter().map(|r| r[2]).collect();
     let mut d = drawn(body, 10);
     d.tally = counts(0, [0, 0], 0);
     let widths: Vec<_> = d.rects(1_000).iter().map(|r| r[2]).collect();
     assert_eq!(widths, [10, 11, 6], "a play frame at zero counts");
+    assert_eq!(loading, widths, "while loading");
 
     let mut l = loader(&image_set("function() return ms.gauge_type() end", ""));
     assert_eq!(entry(&l.frame(100)), Some(2), "the normal look");

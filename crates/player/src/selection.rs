@@ -37,7 +37,7 @@ use crate::end_screen::{LoadTimes, preset_error_text, shelf_error_text, view_log
 use crate::loading_state::LoadInput;
 use crate::loading_text::{ChosenChart, LoadingText, Stage};
 use crate::log_file;
-use crate::play::{PlayerRig, since};
+use crate::play::{PlayerRig, ready_score, since};
 use crate::render_side::{LoadingSink, RenderLink, RenderMsg, ScreenError, SkinState};
 use crate::result_input::{Owner, Pad, ResultInput};
 use crate::select::{Acted, Arrived, ListQuery, MenuInput, MenuKey, MenuQueue, SelectScreen};
@@ -4471,6 +4471,12 @@ impl PlayerRig<'_> {
     /// [`AppRig::load_chart`]'s load, its waits' stops serving the
     /// decision screen when one is watched.
     fn load_watched(&mut self, loaded: &Loaded) -> Result<Loading, ChartLoadError> {
+        if self.loading_active() {
+            self.render.loading().report(
+                LoadInput::Score(ready_score(loaded, &loaded.attempt())),
+                None,
+            );
+        }
         // A cause another load left is not this load's.
         self.screen_load_failure = None;
         // The chart, speed and section are final: the presentation solves
@@ -11081,7 +11087,7 @@ pub(crate) mod tests {
         assert_eq!(cursor(&sel), (all_row(2), 0));
     }
 
-    fn slot_record(chart: [u8; 32]) -> replay::PlayRecord {
+    pub(crate) fn slot_record(chart: [u8; 32]) -> replay::PlayRecord {
         let preset = rules::tapestry();
         let profile = game::DeviceSettings::default().profile(&[input::DeviceKind::Keyboard], &[]);
         let mut chart_record = replay::ChartRecord::default();

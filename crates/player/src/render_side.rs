@@ -3831,6 +3831,11 @@ pub struct RenderLink {
 }
 
 impl RenderLink {
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub(crate) fn loading_score(&self) -> Option<Option<skin_model::LoadingScore>> {
+        self.shared.producer().as_ref().map(LifetimeState::score)
+    }
+
     /// The screens' runtimes' cell.
     pub(crate) fn scripts(&self) -> &Scripts {
         &self.scripts
@@ -7532,6 +7537,7 @@ pub(crate) fn loading_frame_of(
         bga,
         length,
         remaining,
+        score: update.and_then(|u| u.score),
         lifetime,
         now,
         load: skin_model::LoadState { since, percent },

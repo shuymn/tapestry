@@ -929,6 +929,7 @@ impl App {
             // The read's facts in hand, the play's preparation that needs
             // only them may begin beside the load (a decision screen's
             // play; practice and a play without one never).
+            loaded.prepare_score();
             if d.on() {
                 rig.chart_read(&loaded);
             }
