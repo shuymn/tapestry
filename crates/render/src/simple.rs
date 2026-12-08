@@ -377,7 +377,7 @@ impl SimpleSkin {
         scale: &Scale,
         (from, to): (Position, Position),
         facts: &NoteFacts,
-        now: TimeUs,
+        (now, display): (TimeUs, TimeUs),
     ) {
         for lane in Lane::all() {
             let l = lane.index();
@@ -404,7 +404,7 @@ impl SimpleSkin {
                 let head = scale.y(note.pos);
                 if !matches!(note.kind, NoteKind::Long { .. }) && facts.is_done(lane, i) {
                     let marked =
-                        self.assist.mark_note && note.kind == NoteKind::Tap && note.time >= now;
+                        self.assist.mark_note && note.kind == NoteKind::Tap && note.time >= display;
                     if marked && !cap(out, x, w, head, NOTE_H, shade(color, MARK_DIM)) {
                         return;
                     }
@@ -614,15 +614,15 @@ impl PlaySkin for SimpleSkin {
             let (from, to) = s.positions(LANE_BOTTOM - line_y + half, line_y - LANE_TOP + half);
             (s, from, to)
         });
+        let display = TimeUs(f.now.0.max(0).saturating_add(f.display_offset.0));
         Self::lanes_and_lines(out);
         if let Some((scale, from, to)) = range {
             self.bar_lines(out, &scale, (from, to));
-            let at = TimeUs(f.now.0.max(0).saturating_add(f.display_offset.0));
-            self.judge_area(out, &scale, at);
+            self.judge_area(out, &scale, display);
         }
         Self::line(out, line_y);
         if let Some((scale, from, to)) = range {
-            self.notes(out, &scale, (from, to), &f.view.notes, f.now);
+            self.notes(out, &scale, (from, to), &f.view.notes, (f.now, display));
         }
         Self::covers(out, &field);
         self.hud(f, out, f.now);
@@ -1266,6 +1266,14 @@ mod tests {
         assert!(in_lane(&plain, lane(3), dimmed).is_empty());
         let passed = build(&mut on, &frame(&v, 1_001 * MS, &[]));
         assert!(in_lane(&passed, lane(3), dimmed).is_empty());
+        let offset = |now: i64, offset: i64| FrameInput {
+            display_offset: TimeUs(offset * MS),
+            ..frame(&v, now * MS, &[])
+        };
+        let behind = build(&mut on, &offset(1_020, -100));
+        assert_eq!(in_lane(&behind, lane(3), dimmed).len(), 1);
+        let ahead = build(&mut on, &offset(950, 100));
+        assert!(in_lane(&ahead, lane(3), dimmed).is_empty());
         let guides = |s: &mut SimpleSkin, at: i64, color: Rgba| {
             build(s, &frame(&v, at * MS, &[]))
                 .blended(Blend::Alpha)
