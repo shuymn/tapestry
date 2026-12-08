@@ -37,10 +37,10 @@ use crate::end_screen::{LoadTimes, preset_error_text, shelf_error_text, view_log
 use crate::loading_state::LoadInput;
 use crate::loading_text::{ChosenChart, LoadingText, Stage};
 use crate::log_file;
-use crate::play::{PlayerRig, since};
+use crate::play::{PlayerRig, ready_score, since};
 use crate::render_side::{LoadingSink, RenderLink, RenderMsg, ScreenError, SkinState};
 use crate::result_input::{Owner, Pad, ResultInput};
-use crate::select::{Acted, ListQuery, MenuInput, MenuKey, MenuQueue, SelectScreen};
+use crate::select::{Acted, Arrived, ListQuery, MenuInput, MenuKey, MenuQueue, SelectScreen};
 #[cfg(feature = "dev-tools")]
 use crate::{dev::SelectStep, dev::scenario::InputRef, input_side::Mode};
 
@@ -709,21 +709,38 @@ impl Selection {
                 }
                 ListQuery::Level { key, sort } => {
                     let level = self.shelf.level(&key, sort, limit)?;
-                    if self.screen.set_level(level) {
+                    let arrived = self.screen.set_level(level);
+                    if self.arrived(arrived) {
                         return Ok(());
                     }
                 }
                 ListQuery::Table => {
                     let counts = self.shelf.listed_md5s()?;
                     self.screen.set_counts(counts);
-                    self.screen.set_table();
-                    return Ok(());
+                    let arrived = self.screen.set_table();
+                    if self.arrived(arrived) {
+                        return Ok(());
+                    }
                 }
                 ListQuery::TableLevel { md5s, sort } => {
                     let level = self.shelf.charts_by_md5(md5s, sort, limit)?;
-                    self.screen.set_table_level(level);
-                    return Ok(());
+                    let arrived = self.screen.set_table_level(level);
+                    if self.arrived(arrived) {
+                        return Ok(());
+                    }
                 }
+            }
+        }
+    }
+
+    fn arrived(&mut self, arrived: Arrived) -> bool {
+        match arrived {
+            Arrived::Listed => true,
+            Arrived::Climbed => false,
+            Arrived::Unentered { path } => {
+                log::info!("select: {} lists no chart, not entered", path.join(" > "));
+                self.notice(Label::EmptyPlace.text().to_owned());
+                false
             }
         }
     }
@@ -740,6 +757,10 @@ impl Selection {
                 eprintln!("{line}");
                 log::warn!("{line}");
             }
+        }
+        if self.screen.take_entered() {
+            // Source: SF-012
+            self.cues.add(audio::SystemKind::FolderOpen, 1);
         }
         self.refresh_bests();
         self.dirty = true;
@@ -763,12 +784,15 @@ impl Selection {
         let Some(preset) = self.screen.bests_preset() else {
             return;
         };
-        match self.shelf.bests(&replay::preset_hash(preset)) {
-            Ok(bests) => self.screen.set_bests(bests),
-            Err(e) => {
-                let line = format!("library: the bests cannot be read: {}", Chain(&e));
-                eprintln!("{line}");
-                log::warn!("{line}");
+        let hash = replay::preset_hash(preset);
+        for ln_mode in bms_model::LnMode::ALL {
+            match self.shelf.bests(&hash, ln_mode) {
+                Ok(bests) => self.screen.set_bests(ln_mode, bests),
+                Err(e) => {
+                    let line = format!("library: the bests cannot be read: {}", Chain(&e));
+                    eprintln!("{line}");
+                    log::warn!("{line}");
+                }
             }
         }
         self.dirty = true;
@@ -831,6 +855,11 @@ impl Selection {
                         None
                     }
                 }
+            }
+            Acted::LnMode => {
+                self.panel_edits
+                    .push(game::PanelEdit::LnMode(game::PanelStep::Next));
+                None
             }
             Acted::Preset(step) => {
                 self.preset_steps.push_back(step);
@@ -3213,12 +3242,14 @@ impl PlayerRig<'_> {
         let choices = self.files.choices();
         let cover = self.selection.as_ref().map(|s| s.panel_cover);
         if let Some(sel) = &mut self.selection {
+            sel.screen.set_ln_mode(choices.ln_mode.mode());
             sel.panel_view = options.zip(cover).map(|(options, cover)| {
                 let preset = sel.screen.bests_preset();
                 crate::select::PanelView {
                     values: game::PanelValues {
                         options,
                         lane_option: choices.lane_option,
+                        ln_mode: choices.ln_mode,
                         gauge: choices.gauge,
                         gauges: preset.map_or(0, |p| p.gauges.len()),
                         target: choices.target,
@@ -3338,6 +3369,7 @@ impl PlayerRig<'_> {
         let mut values = game::PanelValues {
             options,
             lane_option: choices.lane_option,
+            ln_mode: choices.ln_mode,
             gauge: choices.gauge,
             gauges: sel.screen.bests_preset().map_or(0, |p| p.gauges.len()),
             target: choices.target,
@@ -3366,6 +3398,7 @@ impl PlayerRig<'_> {
         }
         self.files.set_choices(crate::tuning::PanelChoices {
             lane_option: values.lane_option,
+            ln_mode: values.ln_mode,
             gauge: values.gauge,
             on_failure: values.on_failure,
             target: values.target,
@@ -3376,6 +3409,9 @@ impl PlayerRig<'_> {
         sel.panel_cover = values.cover;
         self.feed_settings();
         if let Some(sel) = &mut self.selection {
+            if values.ln_mode != choices.ln_mode {
+                sel.refresh_bests();
+            }
             sel.dirty = true;
             // Source: SF-012
             sel.cues.add(audio::SystemKind::OptionChange, changed);
@@ -4450,6 +4486,12 @@ impl PlayerRig<'_> {
     /// [`AppRig::load_chart`]'s load, its waits' stops serving the
     /// decision screen when one is watched.
     fn load_watched(&mut self, loaded: &Loaded) -> Result<Loading, ChartLoadError> {
+        if self.loading_active() {
+            self.render.loading().report(
+                LoadInput::Score(ready_score(loaded, &loaded.attempt())),
+                None,
+            );
+        }
         // A cause another load left is not this load's.
         self.screen_load_failure = None;
         // The chart, speed and section are final: the presentation solves
@@ -5807,6 +5849,7 @@ pub(crate) mod tests {
     /// A library entry with `header` and BGA flag `bga`.
     fn entry(header: library::Header, bga: bool) -> library::ChartEntry {
         library::ChartEntry {
+            ln_mode: None,
             path: std::path::PathBuf::from("a.bms"),
             size: 0,
             mtime_ns: 0,
@@ -6467,6 +6510,106 @@ pub(crate) mod tests {
         );
     }
 
+    fn table_selection(dir: &std::path::Path, header: &str, levels: &[(&str, &str)]) -> Selection {
+        let mut sel = selection(dir);
+        let listed = sel
+            .shelf
+            .search(&library::Search {
+                text: "",
+                sort: library::Sort::Title,
+                by_folder: false,
+                limit: 10,
+            })
+            .unwrap();
+        let md5 = |title: &str| match listed
+            .iter()
+            .find(|e| e.header.title.as_deref() == Some(title))
+        {
+            Some(e) => e.md5.iter().map(|b| format!("{b:02x}")).collect(),
+            None => title.to_owned(),
+        };
+        let data = levels
+            .iter()
+            .map(|(level, chart)| format!(r#"{{"level": "{level}", "md5": "{}"}}"#, md5(chart)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let header = library::tables::Header::parse(header.as_bytes()).unwrap();
+        let table = header.with_data(format!("[{data}]").as_bytes()).unwrap();
+        sel.screen.set_tables(vec![table.table]);
+        assert!(keys(&mut sel, &[MenuKey::Escape]).is_none());
+        sel
+    }
+
+    fn table_rows(sel: &Selection) -> Vec<String> {
+        let before = sel.screen.cursor();
+        let after = sel.screen.selectable().saturating_sub(before + 1);
+        let view = sel.screen.view(before, after, false);
+        view.rows
+            .into_iter()
+            .map(|r| match r.kind {
+                skin_model::RowKind::Folder { charts } => format!("{} {charts}", r.title),
+                _ => r.title,
+            })
+            .collect()
+    }
+
+    fn assert_not_entered(sel: &mut Selection) {
+        let rows = table_rows(sel);
+        let cursor = sel.screen.cursor();
+        let place = sel.screen.view(0, 0, false).place;
+        took(sel);
+        assert!(keys(sel, &[MenuKey::Enter]).is_none());
+        assert_eq!(table_rows(sel), rows);
+        assert_eq!(sel.screen.cursor(), cursor);
+        assert_eq!(sel.screen.view(0, 0, false).place, place);
+        assert_eq!(
+            sel.screen.page("").lines[2].text,
+            crate::ui_text::Label::EmptyPlace.text(),
+            "the notice"
+        );
+        assert_eq!(took(sel), [0; 6], "no f-open");
+    }
+
+    #[test]
+    fn a_table_level_listing_no_chart_is_not_entered() {
+        let dir = tempfile::tempdir().unwrap();
+        let unknown = "ab".repeat(16);
+        let mut sel = table_selection(
+            dir.path(),
+            r#"{"name": "T", "symbol": "*", "level_order": ["1", "?"]}"#,
+            &[("1", "A"), ("?", &unknown)],
+        );
+        assert!(keys(&mut sel, &[MenuKey::Down, MenuKey::Enter]).is_none());
+        assert!(keys(&mut sel, &[MenuKey::Down]).is_none());
+        assert_eq!(table_rows(&sel), ["*1 1", "*? 0"]);
+        assert_eq!(sel.screen.cursor(), 1);
+        assert_not_entered(&mut sel);
+    }
+
+    #[test]
+    fn a_table_with_no_level_is_not_entered() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sel = table_selection(dir.path(), r#"{"name": "E", "symbol": "*"}"#, &[]);
+        assert!(keys(&mut sel, &[MenuKey::Down]).is_none());
+        assert_eq!(table_rows(&sel), ["", "E 0", "A", "B", "C"]);
+        assert_not_entered(&mut sel);
+    }
+
+    #[test]
+    fn a_table_level_with_charts_is_entered_with_f_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sel = table_selection(dir.path(), r#"{"name": "T", "symbol": "*"}"#, &[("1", "A")]);
+        assert!(keys(&mut sel, &[MenuKey::Down, MenuKey::Enter]).is_none());
+        took(&mut sel);
+        assert!(keys(&mut sel, &[MenuKey::Enter]).is_none());
+        assert_eq!(table_rows(&sel), ["A"]);
+        assert_eq!(
+            sel.screen.view(0, 0, false).place,
+            skin_model::SelectionPlace::Folder(vec!["T".to_owned(), "*1".to_owned()])
+        );
+        assert_eq!(took(&mut sel), [0, 1, 0, 0, 0, 0], "f-open");
+    }
+
     /// The controller's events act as the keys they stand for: Down twice
     /// and Confirm choose C.
     #[test]
@@ -6732,17 +6875,32 @@ pub(crate) mod tests {
         assert!(!sel.screen.searching());
         assert_eq!(sel.preset_steps.len(), 1, "F12 stepped the preset");
         sel.preset_steps.clear();
-        // Panel 2 (SELECT) has no controls: every key, the scratch and
-        // Down and Up edit nothing, and nothing moves the list.
+        // Panel 2 (SELECT): only the scratch, Down and Up edit, and
+        // nothing moves the list.
         look(&mut sel, &mut set, 0x12, 0);
         look(&mut sel, &mut set, 0x11, 1);
         assert_eq!(sel.feed.panel(), Some(1));
-        keys(&mut sel, &[MenuKey::Down, MenuKey::Up]);
+        keys(
+            &mut sel,
+            &[
+                MenuKey::Down,
+                MenuKey::Up,
+                MenuKey::Digit(game::ReplaySlot::ALL[2]),
+            ],
+        );
         for control in 1..=9 {
             send(Some(1), control);
         }
         assert_eq!(sel.drain(&mut pad), None);
-        assert_eq!(sel.panel_edits, []);
+        assert_eq!(
+            std::mem::take(&mut sel.panel_edits),
+            [
+                E::LnMode(Next),
+                E::LnMode(Prev),
+                E::LnMode(Next),
+                E::LnMode(Prev),
+            ]
+        );
         assert_eq!(cursor(&sel), before, "nothing moved the list");
         // Panel 3 (both): Down and Up step the cover's amount; the order
         // key still steps the order, and back.
@@ -7298,7 +7456,7 @@ pub(crate) mod tests {
                 "{:?}",
                 page(rig)
             );
-            // Panel 2 (SELECT alone): no key or step edits or sounds.
+            // Panel 2 (SELECT alone): only the scratch's steps edit or sound.
             panel_key(&mut set, 0x12, 0);
             assert!(look(rig, &[]).is_none());
             assert_eq!(rig.selection.as_ref().unwrap().feed.panel(), Some(1));
@@ -7308,16 +7466,30 @@ pub(crate) mod tests {
                 send(Some(1), control);
             }
             let sel = rig.selection.as_mut().unwrap();
-            for k in [MenuKey::Down, MenuKey::Up] {
-                sel.menu.push(MenuInput::Key(k));
-            }
             assert!(sel.drain(&mut rig.result_input.pad).is_none());
             assert_eq!(sel.panel_edits, []);
             rig.edit_panels();
             assert_eq!(took(rig.selection.as_mut().unwrap()), [0; 6]);
-            assert_eq!(rig.files.play_options(), options);
             assert_eq!(rig.files.choices(), choices);
-            assert_eq!(page(rig), ["オプションパネル 2 (SELECT)"]);
+            let sel = rig.selection.as_mut().unwrap();
+            for k in [MenuKey::Down, MenuKey::Down, MenuKey::Up] {
+                sel.menu.push(MenuInput::Key(k));
+            }
+            assert!(sel.drain(&mut rig.result_input.pad).is_none());
+            rig.edit_panels();
+            assert_eq!(took(rig.selection.as_mut().unwrap()), [0, 0, 0, 0, 0, 3]);
+            assert_eq!(rig.files.play_options(), options);
+            assert_eq!(
+                rig.files.choices(),
+                crate::tuning::PanelChoices {
+                    ln_mode: game::LnModeSetting::Cn,
+                    ..choices
+                }
+            );
+            assert_eq!(
+                page(rig),
+                ["オプションパネル 2 (SELECT)", "  皿↓/皿↑  ln_mode: cn"]
+            );
             // Closed: nothing chose; not written until the next write.
             panel_key(&mut set, 0x12, 0);
             panel_key(&mut set, 0x11, 0);
@@ -7327,6 +7499,7 @@ pub(crate) mod tests {
             rig.panel_settings(&mut next);
             assert_eq!(next.target, game::ScoreTarget::Next);
             assert_eq!(next.lane_option, game::LaneOptionSetting::SRandom);
+            assert_eq!(next.ln_mode, game::LnModeSetting::Cn);
             // The next chart's parts arrange its attempts by it.
             assert_eq!(game::Parts::unsaved(&next).transform.id().id, "s-random");
             assert_eq!(next.on_failure, game::FailureAction::PlayToEnd);
@@ -7338,6 +7511,7 @@ pub(crate) mod tests {
             let written: game::PlayerSettings = game::load_settings(&path).unwrap();
             assert_eq!(written.target, game::ScoreTarget::Next);
             assert_eq!(written.lane_option, game::LaneOptionSetting::SRandom);
+            assert_eq!(written.ln_mode, game::LnModeSetting::Cn);
             assert_eq!(written.on_failure, game::FailureAction::PlayToEnd);
             assert_eq!(written.bga.mode, game::BgaMode::Autoplay);
             assert_eq!(written.hispeed.mode, game::SpeedMode::Classic);
@@ -9182,6 +9356,19 @@ pub(crate) mod tests {
         assert_eq!(sel.screen.listed(), 1);
     }
 
+    #[test]
+    fn the_ln_mode_key_steps_the_mode_as_panel_two_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sel = selection(dir.path());
+        sel.menu
+            .push(MenuInput::Key(MenuKey::Digit(game::ReplaySlot::ALL[2])));
+        assert!(sel.drain(&mut Pad::default()).is_none());
+        assert_eq!(
+            sel.panel_edits,
+            [game::PanelEdit::LnMode(game::PanelStep::Next)]
+        );
+    }
+
     /// A play counted while the chart played shows on the select screen
     /// once selection is entered again, which searches the list and reads
     /// the bests of the chosen preset anew.
@@ -9206,7 +9393,7 @@ pub(crate) mod tests {
         let c = library::Contribution {
             key: library::Key {
                 preset_sha256: replay::preset_hash(&preset),
-                ln_mode: library::LN_MODE,
+                ln_mode: bms_model::LnMode::Ln,
                 chart_sha256: chart,
             },
             id: library::PlayId {
@@ -9397,7 +9584,7 @@ pub(crate) mod tests {
         library::Contribution {
             key: library::Key {
                 preset_sha256: replay::preset_hash(preset),
-                ln_mode: library::LN_MODE,
+                ln_mode: bms_model::LnMode::Ln,
                 chart_sha256: chart,
             },
             id: library::PlayId {
@@ -9455,7 +9642,7 @@ pub(crate) mod tests {
             let c = library::Contribution {
                 key: library::Key {
                     preset_sha256: replay::preset_hash(&preset),
-                    ln_mode: library::LN_MODE,
+                    ln_mode: bms_model::LnMode::Ln,
                     chart_sha256: [n; 32],
                 },
                 id: library::PlayId {
@@ -10960,7 +11147,7 @@ pub(crate) mod tests {
         assert_eq!(cursor(&sel), (all_row(2), 0));
     }
 
-    fn slot_record(chart: [u8; 32]) -> replay::PlayRecord {
+    pub(crate) fn slot_record(chart: [u8; 32]) -> replay::PlayRecord {
         let preset = rules::tapestry();
         let profile = game::DeviceSettings::default().profile(&[input::DeviceKind::Keyboard], &[]);
         let mut chart_record = replay::ChartRecord::default();
@@ -10971,6 +11158,7 @@ pub(crate) mod tests {
             version: 1,
         };
         replay::PlayRecord {
+            ln_mode: bms_model::LnMode::Ln,
             start_tuning: Some(replay::StartTuning::default()),
             versions: replay::Versions {
                 evaluator: rules::Implementation::STANDARD_VERSION,
@@ -11545,20 +11733,23 @@ pub(crate) mod tests {
             .unwrap()
             .remove(0);
         sel.screen.set_bests_preset(Some(preset));
-        sel.screen.set_bests(std::collections::HashMap::from([(
-            c.sha256,
-            library::Score {
-                plays: 3,
-                clears: 0,
-                best: Some(library::Best {
-                    ex: 3,
-                    bp: 1,
-                    cleared: vec![1],
-                    combo_lamp: eval::ComboLamp::None,
-                    ..Default::default()
-                }),
-            },
-        )]));
+        sel.screen.set_bests(
+            bms_model::LnMode::Ln,
+            std::collections::HashMap::from([(
+                c.sha256,
+                library::Score {
+                    plays: 3,
+                    clears: 0,
+                    best: Some(library::Best {
+                        ex: 3,
+                        bp: 1,
+                        cleared: vec![1],
+                        combo_lamp: eval::ComboLamp::None,
+                        ..Default::default()
+                    }),
+                },
+            )]),
+        );
         keys(&mut sel, &[MenuKey::Down, MenuKey::Down]);
         let bpm =
             |n: u128| bms_model::Tempo::from_units(n * bms_model::Tempo::UNITS_PER_BPM).unwrap();

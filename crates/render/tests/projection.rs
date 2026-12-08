@@ -625,6 +625,7 @@ fn one_renderer_resized_minimized_and_restored() {
         time: TimeUs(1_790 * MS),
         origin: Some(TimeUs(1_789 * MS)),
         kind: JudgeEventKind::Judged {
+            end: false,
             lane: lane(7),
             note: 0,
             judgment: Judgment::Perfect,

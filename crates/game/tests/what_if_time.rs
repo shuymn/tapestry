@@ -38,12 +38,20 @@ fn what_if_on_a_chart_near_the_object_limit() {
     let dev = device(&[0]);
     let source = &dev.sources[0];
     let events = input::autoplay(&chart, source).unwrap();
-    let finalized =
-        eval::Evaluator::new(&chart, &played, &dev, &eval::InputStart::default(), None, 0)
-            .unwrap()
-            .final_deadline();
+    let finalized = eval::Evaluator::new(
+        &chart,
+        &played,
+        bms_model::LnMode::Ln,
+        &dev,
+        &eval::InputStart::default(),
+        None,
+        0,
+    )
+    .unwrap()
+    .final_deadline();
     let inputs = events.len();
     let record = PlayRecord {
+        ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {
             evaluator: Implementation::STANDARD_VERSION,

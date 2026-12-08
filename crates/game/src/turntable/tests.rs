@@ -180,20 +180,14 @@ fn a_frame_expires_the_analog_press_then_takes_negative_first() {
 
 #[test]
 fn scratch_notes_mark_charge_ends_by_the_charts_mode() {
-    let mut chart = ChartBuilder::new(120_000)
+    let chart = ChartBuilder::new(120_000)
         .tap(Lane::SCRATCH, TimeUs(1_000 * MS))
         .long(Lane::SCRATCH, TimeUs(2_000 * MS), TimeUs(3_000 * MS))
         .mine(Lane::SCRATCH, TimeUs(3_500 * MS), 10)
         .tap(Lane::new(1).unwrap(), TimeUs(1_500 * MS))
         .build()
         .unwrap();
-    for (mode, charge) in [
-        (None, false),
-        (Some(LnMode::Ln), false),
-        (Some(LnMode::Cn), true),
-        (Some(LnMode::Hcn), true),
-    ] {
-        chart.meta.ln_mode = mode;
+    for (mode, charge) in [(LnMode::Ln, false), (LnMode::Cn, true), (LnMode::Hcn, true)] {
         let end = TimeUs(3_000 * MS);
         assert_eq!(
             super::scratch_notes(&chart, mode),
@@ -562,7 +556,7 @@ fn a_tap_turns_as_long_as_autoplay_holds_it() {
         }
     }
     assert_eq!(held.len(), 2);
-    let notes = super::scratch_notes(&chart, None);
+    let notes = super::scratch_notes(&chart, LnMode::Ln);
     let mut st = super::AutoplayScratch::NEW;
     let mut turned = Vec::new();
     let mut from = None;

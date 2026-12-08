@@ -5409,6 +5409,8 @@ fn switch_reducing_the_pool(a: &Arc<render::SkinBundle>, b: &Arc<render::SkinBun
     rig.link.record_heavy(256);
     render::probe::count_gpu_waits(Some(false));
     let from = paths.0.lock().unwrap().len();
+    rig.gate.hold();
+    let taken = rig.link.messages_taken();
     show(
         &rig.link,
         lifetime,
@@ -5416,23 +5418,37 @@ fn switch_reducing_the_pool(a: &Arc<render::SkinBundle>, b: &Arc<render::SkinBun
         &payload(2, Some(b), 2_000, &[]),
         &Overlay::default(),
     );
-    // The retired pool stands: no creation, the first view drawn.
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(
-        rig.link.result_status().shown,
-        Some((1, true)),
-        "the switch committed while the retired pool stood"
-    );
-    assert!(
-        rig.link
-            .heavy_record()
-            .iter()
-            .all(|r| r.kind != HeavyKind::ResultCreation),
-        "the switch's creation taken with the retired pool standing: {:?}",
-        rig.link.heavy_record()
-    );
-    let waiting = paths.0.lock().unwrap().len();
-    assert!(waiting > from + 3, "frames stopped while the switch waited");
+    let end = Instant::now() + Duration::from_secs(20);
+    while rig.link.messages_taken() == taken {
+        assert!(Instant::now() < end, "the switch never taken");
+        rig.gate.step();
+    }
+    // The retired pool stands: no creation, the first view drawn on each
+    // frame.
+    for i in 1..=4 {
+        let before = paths.0.lock().unwrap().len();
+        rig.gate.step();
+        let seen = paths.0.lock().unwrap().clone();
+        assert!(
+            seen.len() > before && seen[before..].iter().all(|p| *p == Some(ResultPath::Skin)),
+            "frame {i} after the switch was taken not the shown view's: {:?}",
+            &seen[before..]
+        );
+        assert_eq!(
+            rig.link.result_status().shown,
+            Some((1, true)),
+            "the switch committed while the retired pool stood"
+        );
+        assert!(
+            rig.link
+                .heavy_record()
+                .iter()
+                .all(|r| r.kind != HeavyKind::ResultCreation),
+            "the switch's creation taken with the retired pool standing: {:?}",
+            rig.link.heavy_record()
+        );
+    }
+    rig.gate.release();
     // A boundary destroys it, then the creation follows.
     rig.link.hold_destruction(false);
     assert!(

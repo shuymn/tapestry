@@ -188,7 +188,7 @@ pub use place::{
     RegionPlacement, TURNTABLE_UNITS_PER_DEGREE,
 };
 pub use play::loading::{
-    Loading, LoadingField, LoadingFrame, LoadingGauge, LoadingReadouts, LoadingTimer,
+    Loading, LoadingField, LoadingFrame, LoadingGauge, LoadingReadouts, LoadingScore, LoadingTimer,
     loading_field, loading_rate, loading_timer,
 };
 pub use play::playhead::ExactPlayhead;

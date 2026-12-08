@@ -88,10 +88,19 @@ fn older_preset_files_are_refused() {
         "poor_after_late_bad",
     );
     refused(&text.replacen("behind_us = 150000\n", "", 1), "behind_us");
-    // An LN break table where the LN-end edges are: a file of the earlier
-    // LN rule.
-    let ln_end = "[tables.keys.ln_end]\nperfect_early_us = 100000\ngreat_early_us = 150000\ngood_early_us = 200000\n";
+    let ln_end = "[tables.keys.ln_end.perfect]\nearly_us = 100000\nlate_us = 100000\n\n\
+                  [tables.keys.ln_end.great]\nearly_us = 150000\nlate_us = 150000\n\n\
+                  [tables.keys.ln_end.good]\nearly_us = 200000\nlate_us = 200000\n\n\
+                  [tables.keys.ln_end.bad]\nearly_us = 250000\nlate_us = 250000\n";
     assert!(text.contains(ln_end), "{text}");
+    refused(
+        &text.replacen(
+            ln_end,
+            "[tables.keys.ln_end]\nperfect_early_us = 100000\ngreat_early_us = 150000\ngood_early_us = 200000\n",
+            1,
+        ),
+        "perfect",
+    );
     refused(
         &text.replacen(
             ln_end,
@@ -106,36 +115,40 @@ fn older_preset_files_are_refused() {
 fn ln_end_edges_and_the_implementation_version_read_back_and_validate() {
     let text = preset_to_toml(&rules::tapestry());
     // The GOOD LN-end edge widened to 250 ms, by hand in µs.
+    let good = "[tables.keys.ln_end.good]\nearly_us = 200000";
     let p = load_preset_toml(
         "mine",
-        &text.replacen("good_early_us = 200000", "good_early_us = 250000", 1),
+        &text.replacen(good, "[tables.keys.ln_end.good]\nearly_us = 250000", 1),
     )
     .unwrap();
-    assert_eq!(p.tables.keys.ln_end.good.0, 250_000);
+    assert_eq!(p.tables.keys.ln_end.good.early.0, 250_000);
     // Narrower than the PERFECT window's early edge (20 ms): invalid.
     assert_eq!(
         load_preset_toml(
             "mine",
-            &text.replacen("perfect_early_us = 100000", "perfect_early_us = 19999", 1)
+            &text.replacen(
+                "[tables.keys.ln_end.perfect]\nearly_us = 100000",
+                "[tables.keys.ln_end.perfect]\nearly_us = 19999",
+                1
+            )
         ),
         Err(PresetError::Invalid(RuleError::LnEndNarrowerThanNote {
             class: rules::LaneClass::Keys,
             judgment: rules::Judgment::Perfect
         }))
     );
-    // The standard evaluator's version 3, without the FAST and SLOW
-    // counts, is refused.
-    let v3 = text.replacen(
+    // The standard evaluator's version 4 is refused.
+    let v4 = text.replacen(
+        "[implementation]\nkind = \"standard\"\nversion = 5",
         "[implementation]\nkind = \"standard\"\nversion = 4",
-        "[implementation]\nkind = \"standard\"\nversion = 3",
         1,
     );
-    assert_ne!(v3, text, "the edit did not apply");
+    assert_ne!(v4, text, "the edit did not apply");
     assert_eq!(
-        load_preset_toml("mine", &v3),
+        load_preset_toml("mine", &v4),
         Err(PresetError::Invalid(RuleError::UnsupportedImplementation {
             name: "standard",
-            version: 3
+            version: 4
         }))
     );
 }

@@ -105,7 +105,7 @@ fn frozen_input() -> EvalInput {
 /// each event's presses before it in its µs, so a change of results changes
 /// the digest and a presentation value does not.
 fn results(evaluation: &Evaluation) -> String {
-    let full = format!("{evaluation:?}");
+    let full = format!("{evaluation:?}").replace(", end: false", "");
     let mut printed = String::with_capacity(full.len());
     let mut rest = full.as_str();
     while let Some(i) = rest.find(", presses: ") {

@@ -106,6 +106,7 @@ fn write_log(path: &Path, events: &[PhysicalInputEvent], sources: usize) {
         axis_out_of_range: 0,
     };
     let rec = PlayRecord {
+        ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {
             evaluator: 1,
@@ -552,7 +553,7 @@ fn exit_scenario_plays_select_result_retry_repeatedly() {
     );
     let (library, _) = library::Library::open(&fx.data().join("library.db")).unwrap();
     let scores = library
-        .bests(&decoded[0].preset.sha256, library::LN_MODE)
+        .bests(&decoded[0].preset.sha256, bms_model::LnMode::Ln)
         .unwrap();
     assert_eq!(scores.len(), 1, "{scores:?}");
     let score = scores.values().next().unwrap();

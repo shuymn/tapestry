@@ -344,9 +344,10 @@ fn t8_ln_end_edges_scale_with_the_rank() {
     ] {
         w.early = TimeUs(us);
     }
-    tiny.tables.keys.ln_end.perfect = TimeUs(1);
-    tiny.tables.keys.ln_end.great = TimeUs(2);
-    tiny.tables.keys.ln_end.good = TimeUs(3);
+    tiny.tables.keys.ln_end.perfect = Window::symmetric(1);
+    tiny.tables.keys.ln_end.great = Window::symmetric(2);
+    tiny.tables.keys.ln_end.good = Window::symmetric(3);
+    tiny.tables.keys.ln_end.bad = Window::symmetric(4);
     assert_eq!(tiny.validate(), Ok(()));
     let r2 = common::rank(2);
     assert_eq!(ranked(&tiny, r2, s, 1), Perfect);
@@ -429,7 +430,16 @@ fn l1_4_a_held_head_scores_nothing_until_its_judgment() {
         .unwrap();
     let preset = mid_gauges();
     let dev = device(&[0]);
-    let mut ev = Evaluator::new(&chart, &preset, &dev, &InputStart::default(), None, 8).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &preset,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        8,
+    )
+    .unwrap();
     let start_tally = *ev.tally();
     let start_gauges = ev.gauges().to_vec();
     // A GREAT head, released 100 ms before the end (PERFECT): GREAT.
@@ -476,6 +486,7 @@ fn l1_4_a_play_aborted_while_held_matches_live() {
     let inputs = [press(T, 0, 1), release(T + 700 * MS, 0, 1)];
     for (abort, judgments) in [(T + 500 * MS - 1, 0), (T + 500 * MS, 1)] {
         let input = EvalInput {
+            ln_mode: bms_model::LnMode::Ln,
             events: inputs.to_vec(),
             device: dev.clone(),
             start: InputStart::default(),
@@ -483,8 +494,16 @@ fn l1_4_a_play_aborted_while_held_matches_live() {
             section: None,
         };
         let batch = evaluate(&chart, &input, &preset).unwrap();
-        let mut ev =
-            Evaluator::new(&chart, &preset, &dev, &InputStart::default(), None, 8).unwrap();
+        let mut ev = Evaluator::new(
+            &chart,
+            &preset,
+            bms_model::LnMode::Ln,
+            &dev,
+            &InputStart::default(),
+            None,
+            8,
+        )
+        .unwrap();
         for e in inputs {
             ev.push_input(e).unwrap();
         }
@@ -509,7 +528,16 @@ fn l2_1_note_times_beyond_2_pow_32_are_refused() {
     let preset = rules::tapestry();
     let dev = device(&[0]);
     let new = |chart: &Chart| {
-        Evaluator::new(chart, &preset, &dev, &InputStart::default(), None, 0).map(|_| ())
+        Evaluator::new(
+            chart,
+            &preset,
+            bms_model::LnMode::Ln,
+            &dev,
+            &InputStart::default(),
+            None,
+            0,
+        )
+        .map(|_| ())
     };
     // A long note from 0 to the cap is accepted; one ending at i64::MAX,
     // or a tap 1 µs past the cap, is refused.
@@ -556,13 +584,24 @@ fn l1_2_scaled_edges_beyond_2_pow_32_refuse_the_rank() {
     let mut chart = ln(10 * MS);
     chart.meta.judgment_headers = vec![common::defexrank_decimal(200_000)];
     let new = |preset: &RulePreset| {
-        Evaluator::new(&chart, preset, &dev, &InputStart::default(), None, 0).map(|_| ())
+        Evaluator::new(
+            &chart,
+            preset,
+            bms_model::LnMode::Ln,
+            &dev,
+            &InputStart::default(),
+            None,
+            0,
+        )
+        .map(|_| ())
     };
     for edge in [half, half + 1] {
         let mut wide_bad = rules::tapestry();
         wide_bad.tables.keys.windows.bad = Window::symmetric(edge);
+        wide_bad.tables.keys.ln_end.bad = Window::symmetric(edge);
         let mut wide_end = rules::tapestry();
-        wide_end.tables.keys.ln_end.good = TimeUs(edge);
+        wide_end.tables.keys.ln_end.good = Window::symmetric(edge);
+        wide_end.tables.keys.ln_end.bad = Window::symmetric(edge);
         for preset in [&wide_bad, &wide_end] {
             assert_eq!(preset.validate(), Ok(()));
             let expected = if edge == half {

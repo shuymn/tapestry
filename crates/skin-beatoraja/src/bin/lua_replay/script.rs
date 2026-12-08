@@ -370,8 +370,16 @@ impl Round {
         let inputs = self.inputs();
         let (end, fade, ending_cut) = self.last_time(last, ending);
         let new_ev = || {
-            Evaluator::new(chart, preset, &device, &start, section, inputs.len() + 1)
-                .map_err(|e| format!("evaluator: {e:?}"))
+            Evaluator::new(
+                chart,
+                preset,
+                bms_model::LnMode::Ln,
+                &device,
+                &start,
+                section,
+                inputs.len() + 1,
+            )
+            .map_err(|e| format!("evaluator: {e:?}"))
         };
         let mut out = Vec::new();
         let mut ev = new_ev()?;

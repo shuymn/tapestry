@@ -13,9 +13,7 @@ use bms_parser::{LoadOptions, load_bms};
 use eval::{
     Binding, ControlId, InputKind, InputStart, PhysicalInputEvent, SourceId, SourceProfile,
 };
-use library::{
-    Contribution, Ingested, LN_MODE, Library, PlayId, ScanOptions, ScanReport, Score, Verified,
-};
+use library::{Contribution, Ingested, Library, PlayId, ScanOptions, ScanReport, Score, Verified};
 use replay::{
     BuildProvenance, ChartRecord, DeviceKind, DeviceRecord, EndStatus, Incomplete, PlayRecord,
     PlayType, PresetRecord, ReceiveMethod, SourceRecord, Status, TransformRecord, Versions,
@@ -212,9 +210,11 @@ pub fn record_of(text: &str, seed: u64, events: Vec<PhysicalInputEvent>) -> Play
         ..LoadOptions::default()
     };
     let chart = load_bms(text.as_bytes(), dir.path(), &opts).unwrap().chart;
+    let ln_mode = chart.ln_mode_in_effect(bms_model::LnMode::Ln);
     let finalized = eval::Evaluator::new(
         &chart,
         &rules::tapestry(),
+        ln_mode,
         &profile(),
         &InputStart::default(),
         None,
@@ -223,6 +223,7 @@ pub fn record_of(text: &str, seed: u64, events: Vec<PhysicalInputEvent>) -> Play
     .unwrap()
     .final_deadline();
     PlayRecord {
+        ln_mode,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {
             evaluator: rules::Implementation::STANDARD_VERSION,
@@ -305,7 +306,7 @@ pub fn played(late_ms: i64) -> PlayRecord {
 
 /// The score of `record`'s key.
 pub fn score_of(lib: &Library, record: &PlayRecord) -> Option<Score> {
-    lib.bests(&record.preset.sha256, LN_MODE)
+    lib.bests(&record.preset.sha256, bms_model::LnMode::Ln)
         .unwrap()
         .remove(&record.chart.identity.sha256)
 }

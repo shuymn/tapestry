@@ -591,6 +591,7 @@ struct Headless {
     /// Each chart read for a decided play ([`AppRig::chart_read`]): the
     /// chart and how many [`Seen`] entries came before it.
     chart_reads: Vec<(usize, usize)>,
+    scores_at_load: Vec<game::ScoreBasis>,
     /// The early preparation is refused this many ms after the chart's
     /// read ([`AppRig::early_refusal`]); none: never.
     early_refusal_ms: Option<i64>,
@@ -880,6 +881,7 @@ impl Headless {
             close_in_entry: false,
             deadline_steps: Vec::new(),
             chart_reads: Vec::new(),
+            scores_at_load: Vec::new(),
             early_refusal_ms: None,
             early_refused_from: None,
             refuse_at_step: false,
@@ -1504,6 +1506,7 @@ impl AppRig for Headless {
         loaded: &Loaded,
         decision: &mut Decision,
     ) -> Result<Loading, BankLost> {
+        self.scores_at_load.push(loaded.attempt().score);
         if std::mem::take(&mut self.screen_lost_in_load) {
             self.screen_load_failure = Some(SurfaceLost);
             return Err(BankLost);
@@ -2039,6 +2042,17 @@ fn app_reading(
     events: &Events,
     ingest: impl Fn() -> Box<dyn ChartIngest> + 'static,
 ) -> App {
+    app_recording(dir, refusal, preset, events, ingest, None)
+}
+
+fn app_recording(
+    dir: &Path,
+    refusal: Refusal,
+    preset: &str,
+    events: &Events,
+    ingest: impl Fn() -> Box<dyn ChartIngest> + 'static,
+    records: Option<Box<dyn Fn() -> Box<dyn game::RecordSink>>>,
+) -> App {
     let root = DataRoot::new(dir.to_owned());
     let mut settings = Settings::load(&root).unwrap();
     settings.player.preset = preset.to_owned();
@@ -2069,9 +2083,15 @@ fn app_reading(
         root,
         settings,
         config,
-        Box::new(move |s: &Settings| Parts {
-            ingest: ingest(),
-            ..Parts::standard(&parts_root, &s.player)
+        Box::new(move |s: &Settings| {
+            let mut parts = Parts {
+                ingest: ingest(),
+                ..Parts::standard(&parts_root, &s.player)
+            };
+            if let Some(records) = &records {
+                parts.records = Some(records());
+            }
+            parts
         }),
         Box::new(events.clone()),
     )
@@ -2123,6 +2143,7 @@ fn slot_record(root: &DataRoot, path: &Path, opened_at: TimeUs) -> replay::PlayR
     chart.transform = chart_transform::LaneOption::Off.transform_id().into();
     let profile = DeviceSettings::default().profile(&[DeviceKind::Keyboard], &[]);
     replay::PlayRecord {
+        ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: replay::Versions {
             evaluator: rules::Implementation::STANDARD_VERSION,
@@ -4471,6 +4492,8 @@ fn widened(mut preset: rules::RulePreset) -> rules::RulePreset {
     let bad = rules::Window::symmetric(3_000_000_000);
     preset.tables.keys.windows.bad = bad;
     preset.tables.scratch.windows.bad = bad;
+    preset.tables.keys.ln_end.bad = bad;
+    preset.tables.scratch.ln_end.bad = bad;
     preset
 }
 
@@ -7007,6 +7030,53 @@ fn no_chart_read_with_the_decision_off() {
     ran.unwrap();
     assert!(rig.seen.contains(&Seen::Load(0)), "{:?}", rig.seen);
     assert!(rig.chart_reads.is_empty(), "{:?}", rig.chart_reads);
+}
+
+struct CountedBest(Arc<AtomicUsize>);
+
+impl game::RecordSink for CountedBest {
+    fn save(&mut self, _: &replay::PlayRecord) -> Result<game::RecordRef, game::SaveError> {
+        Err(std::io::Error::other("not saved").into())
+    }
+
+    fn best_before(&mut self, _: &game::BestKey, _: &rules::RulePreset) -> game::BestLookup {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        game::BestLookup::Known(game::BestScore {
+            ex: Some(7),
+            ..game::BestScore::default()
+        })
+    }
+}
+
+#[test]
+fn a_chosen_plays_best_is_read_once_before_its_load() {
+    let setups: [fn(&mut Headless); 2] = [|_| {}, decided_read_in_time];
+    for (i, setup) in setups.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = Events::default();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reads);
+        let mut app = app_recording(
+            dir.path(),
+            Refusal::Missing,
+            "tapestry",
+            &events,
+            || Box::new(Charts),
+            Some(Box::new(move || {
+                Box::new(CountedBest(Arc::clone(&counted)))
+            })),
+        );
+        let acts = vec![(0, Act::Choose(0)), (6_000, Act::Close)];
+        let mut rig = Headless::new(dir.path(), Refusal::Missing, acts);
+        setup(&mut rig);
+        app.run(&mut rig).unwrap();
+        let [score] = rig.scores_at_load[..] else {
+            panic!("{i}: {:?}", rig.scores_at_load);
+        };
+        assert!(score.best_known && score.best == 7, "{i}: {score:?}");
+        assert_eq!(rig.opened_at.len(), 1, "{i}: {:?}", rig.opened_at);
+        assert_eq!(reads.load(Ordering::Relaxed), 1, "{i}");
+    }
 }
 
 /// B9a: an early refusal published before the deadline, whether the load

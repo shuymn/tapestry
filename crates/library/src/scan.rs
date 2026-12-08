@@ -517,6 +517,7 @@ fn read_chart(root: i64, path: String, limits: &Limits, options: &ScanOptions) -
         header,
         mode,
         random,
+        ln_mode: scanned.ln_mode,
         bga,
         rank: scanned.summary.is_ok().then(|| {
             rules::HeaderPolicy::DefExRankFirst

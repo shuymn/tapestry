@@ -268,6 +268,7 @@ pub const fn key_panel_control(key: MenuKey) -> Option<game::PanelControl> {
 pub const fn acts_under_panel(key: MenuKey, panel: Option<usize>) -> bool {
     match (panel, key) {
         (None, _) => true,
+        (Some(_), MenuKey::Digit(slot)) if slot.number() == 3 => false,
         (
             Some(_),
             MenuKey::Up
@@ -713,6 +714,7 @@ pub enum Acted {
     /// The play preset is to step: the game thread's flow, which holds
     /// the presets, takes it.
     Preset(game::PresetStep),
+    LnMode,
 }
 
 /// The cue sounds selection's own sounds play, in the order a look starts
@@ -1039,11 +1041,20 @@ pub struct SelectScreen {
     roots: Vec<PathBuf>,
     /// The chosen preset, whose bests the list shows.
     bests_preset: Option<RulePreset>,
-    /// Its scores, by chart SHA-256.
-    bests: HashMap<[u8; 32], Score>,
+    /// Its scores, by LN mode and chart SHA-256.
+    bests: HashMap<bms_model::LnMode, HashMap<[u8; 32], Score>>,
+    ln_mode: bms_model::LnMode,
     /// The player's totals over every counted play, every preset's.
     totals: skin_model::PlayerTotals,
     tables: Tables,
+    entering: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Arrived {
+    Listed,
+    Climbed,
+    Unentered { path: Vec<String> },
 }
 
 impl SelectScreen {
@@ -1159,24 +1170,51 @@ impl SelectScreen {
         self.arrive(Some(charts), folders, level.charts, level.more, false);
     }
 
-    pub fn set_table(&mut self) {
+    pub fn set_table(&mut self) -> Arrived {
         let folders = match self.place {
             Place::Table(at) => self.tables.levels(at),
             _ => Vec::new(),
         };
+        if folders.is_empty()
+            && let Some(path) = self.stay_out()
+        {
+            return Arrived::Unentered { path };
+        }
         self.arrive(None, folders, Vec::new(), false, false);
+        Arrived::Listed
     }
 
-    pub fn set_table_level(&mut self, level: Level) {
+    pub fn set_table_level(&mut self, level: Level) -> Arrived {
+        if level.charts.is_empty()
+            && !level.more
+            && let Some(path) = self.stay_out()
+        {
+            return Arrived::Unentered { path };
+        }
         self.arrive(None, Vec::new(), level.charts, level.more, false);
+        Arrived::Listed
     }
 
-    /// A folder's level, read for [`ListQuery::Level`]: `true` when it is
-    /// listed. `false` when that folder is no longer a level: nothing listed
-    /// remains under it, or it has become a song folder, its own charts and
-    /// nothing listed below them. Selection is then one place up, restored by
-    /// that place's saved list, and the list is to be read again.
-    pub fn set_level(&mut self, level: Level) -> bool {
+    fn stay_out(&mut self) -> Option<Vec<String>> {
+        if !self.entering {
+            return None;
+        }
+        let path = self.breadcrumb();
+        self.go_back_a_place();
+        Some(path)
+    }
+
+    pub fn take_entered(&mut self) -> bool {
+        std::mem::take(&mut self.entering)
+    }
+
+    /// A folder's level, read for [`ListQuery::Level`]. [`Arrived::Climbed`]
+    /// when that folder is no longer a level: nothing listed remains under
+    /// it, or it has become a song folder, its own charts and nothing listed
+    /// below them. Selection is then one place up, restored by that place's
+    /// saved list, and the list is to be read again; [`Arrived::Unentered`]
+    /// when the folder was just entered and lists nothing.
+    pub fn set_level(&mut self, level: Level) -> Arrived {
         let navigable = match &self.place {
             Place::Folder { key, .. } => {
                 let folder = key.path();
@@ -1193,12 +1231,18 @@ impl SelectScreen {
             _ => true,
         };
         if !navigable {
+            if level.folders.is_empty()
+                && level.charts.is_empty()
+                && let Some(path) = self.stay_out()
+            {
+                return Arrived::Unentered { path };
+            }
             self.go_back_a_place();
-            return false;
+            return Arrived::Climbed;
         }
         let folders = level.folders.into_iter().map(Folder::from).collect();
         self.arrive(None, folders, level.charts, level.more, false);
-        true
+        Arrived::Listed
     }
 
     /// Puts a new list in place. The cursor goes where [`Arrival`] says, by
@@ -1281,6 +1325,7 @@ impl SelectScreen {
         };
         self.place = place;
         self.arrival = Arrival::Restore(saved);
+        self.entering = false;
         true
     }
 
@@ -1289,6 +1334,7 @@ impl SelectScreen {
         let left = std::mem::replace(&mut self.place, place);
         self.stack.push((left, self.saved()));
         self.arrival = Arrival::First;
+        self.entering = true;
         Acted::Search
     }
 
@@ -1573,8 +1619,12 @@ impl SelectScreen {
     }
 
     /// The scores of [`bests_preset`](Self::bests_preset), by chart.
-    pub fn set_bests(&mut self, bests: HashMap<[u8; 32], Score>) {
-        self.bests = bests;
+    pub fn set_bests(&mut self, ln_mode: bms_model::LnMode, bests: HashMap<[u8; 32], Score>) {
+        self.bests.insert(ln_mode, bests);
+    }
+
+    pub const fn set_ln_mode(&mut self, ln_mode: bms_model::LnMode) {
+        self.ln_mode = ln_mode;
     }
 
     /// The player's totals the view shows on every row.
@@ -1591,9 +1641,9 @@ impl SelectScreen {
     /// Acts on one input, adding the cue sounds it asks for to `cues`: one
     /// `scratch` for a key that moves the cursor (a one-row step moves one
     /// row, and a jump, which the source has no key for, sounds once
-    /// however far it goes), `f-open` for a place entered, `f-close` for a
-    /// place left for its parent (none when Back clears a query, which
-    /// leaves no place, or finds Top), and `o-change` for an order step.
+    /// however far it goes), `f-close` for a place left for its parent
+    /// (none when Back clears a query, which leaves no place, or finds
+    /// Top), and `o-change` for an order step.
     pub fn input_cued(&mut self, input: MenuInput, cues: &mut SelectCues) -> Acted {
         if let MenuInput::Pad { event, .. } = input {
             return self.input_cued(MenuInput::Key(event_key(event)), cues);
@@ -1615,6 +1665,7 @@ impl SelectScreen {
             k => k,
         };
         let to = match key {
+            MenuKey::Digit(slot) if slot.number() == 3 => return Acted::LnMode,
             MenuKey::Digit(_) => return Acted::Nothing,
             MenuKey::Replay(slot) => return self.replay_on_row(slot),
             MenuKey::Up => step(false, 1),
@@ -1639,12 +1690,7 @@ impl SelectScreen {
                 return Acted::Focus(true);
             }
             MenuKey::Enter | MenuKey::Right | MenuKey::Practice | MenuKey::PracticeOrEnter => {
-                let acted = self.act_on_row(key);
-                if acted == Acted::Search {
-                    // Source: SF-012
-                    cues.add(SystemKind::FolderOpen, 1);
-                }
-                return acted;
+                return self.act_on_row(key);
             }
             MenuKey::PrevPreset => return Acted::Preset(game::PresetStep::Prev),
             MenuKey::NextPreset => return Acted::Preset(game::PresetStep::Next),
@@ -2158,7 +2204,7 @@ impl SelectScreen {
     /// The chart's score under the chosen preset; unplayed without one.
     fn score_of(&self, e: &ChartEntry) -> RowScore {
         self.bests_preset.as_ref().map_or(RowScore::Unplayed, |p| {
-            crate::bests::row_score(self.bests.get(&e.sha256), p)
+            crate::bests::row_score(self.mode_best(e), p)
         })
     }
 
@@ -2180,7 +2226,7 @@ impl SelectScreen {
             },
             summary: e.summary,
             random: e.random,
-            max_ex: max_ex(e, self.bests_preset.as_ref()),
+            max_ex: max_ex(e, self.bests_preset.as_ref(), self.ln_mode),
             score: self.score_of(e),
             bga: e.bga,
             text: e.facts.is_some_and(|f| f.text),
@@ -2205,7 +2251,13 @@ impl SelectScreen {
     /// The chart's stored score under the chosen preset; none without one.
     fn stored(&self, e: &ChartEntry) -> Option<&Score> {
         self.bests_preset.as_ref()?;
-        self.bests.get(&e.sha256)
+        self.mode_best(e)
+    }
+
+    fn mode_best(&self, e: &ChartEntry) -> Option<&Score> {
+        self.bests
+            .get(&e.ln_mode_in_effect(self.ln_mode))?
+            .get(&e.sha256)
     }
 
     /// A heading's text: its folder under its root.
@@ -2327,7 +2379,7 @@ pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
                 Label::Target(v.values.target).text().to_owned(),
             ),
         ],
-        1 => Vec::new(),
+        1 => vec![(&[Down, Up], "ln_mode", v.values.ln_mode.name().to_owned())],
         _ => vec![
             (
                 &[Key(1), Key(2)],
@@ -2463,12 +2515,13 @@ fn difficulty(e: &ChartEntry) -> Option<u8> {
     Some(e.difficulty).filter(|d| (1..=5).contains(d))
 }
 
-/// The largest EX score a chart's summary allows under `preset`: its judged
-/// notes (taps and long notes) at the preset's largest EX weight, at most
+/// The largest EX score a chart's summary allows under `preset`: its
+/// judgments (taps and long notes, twice under CN and HCN) at the preset's
+/// largest EX weight, at most
 /// `u32::MAX` as the evaluator's EX score. `None` for a
 /// chart that draws, since its best may come from a draw with another note
 /// count, and without a summary or a preset.
-fn max_ex(e: &ChartEntry, preset: Option<&RulePreset>) -> Option<u64> {
+fn max_ex(e: &ChartEntry, preset: Option<&RulePreset>, ln_mode: bms_model::LnMode) -> Option<u64> {
     if e.random {
         return None;
     }
@@ -2478,7 +2531,8 @@ fn max_ex(e: &ChartEntry, preset: Option<&RulePreset>) -> Option<u64> {
         .into_iter()
         .max()
         .unwrap_or(0);
-    let notes = u64::from(summary.taps) + u64::from(summary.longs);
+    let long = e.ln_mode_in_effect(ln_mode).long_judgments();
+    let notes = u64::from(summary.taps) + u64::from(summary.longs) * u64::from(long);
     // The evaluator's EX score saturates at `u32::MAX`.
     Some((notes * u64::from(weight)).min(u64::from(u32::MAX)))
 }
@@ -2497,6 +2551,7 @@ mod tests {
 
     fn entry(path: &str, title: &str) -> ChartEntry {
         ChartEntry {
+            ln_mode: None,
             path: PathBuf::from(path),
             size: 0,
             mtime_ns: 0,
@@ -2643,7 +2698,7 @@ mod tests {
         let mut s = SelectScreen::new(Vec::new());
         s.set_tables(vec![imported.table]);
         s.place = super::Place::Table(0);
-        s.set_table();
+        assert_eq!(s.set_table(), super::Arrived::Listed);
         assert_eq!(s.selectable(), super::LIMIT);
         assert!(!s.more);
     }
@@ -3120,6 +3175,7 @@ mod tests {
             values: game::PanelValues {
                 options: game::PlayOptions::default(),
                 lane_option: game::LaneOptionSetting::RRandom,
+                ln_mode: game::LnModeSetting::Cn,
                 gauge: 0,
                 gauges: 2,
                 target: game::ScoreTarget::Max,
@@ -3144,7 +3200,7 @@ mod tests {
         );
         assert_eq!(
             super::panel_lines(1, &view),
-            ["オプションパネル 2 (SELECT)"]
+            ["オプションパネル 2 (SELECT)", "  皿↓/皿↑  ln_mode: cn"]
         );
         assert_eq!(
             super::panel_lines(2, &view),
@@ -3174,7 +3230,7 @@ mod tests {
         s.input(key(MenuKey::Down));
         let sha256 = s.selected().unwrap().sha256;
         s.set_notice(Some("refused".to_owned()));
-        let [one, two, _, four] = game::ReplaySlot::ALL;
+        let [one, two, three, four] = game::ReplaySlot::ALL;
         assert_eq!(
             s.input(key(MenuKey::Replay(four))),
             Acted::Replay {
@@ -3197,6 +3253,12 @@ mod tests {
         assert_eq!(s.input(key(MenuKey::Digit(one))), Acted::Nothing);
         assert_eq!(s.input(key(MenuKey::Digit(two))), Acted::Search);
         assert_eq!(s.search().sort, Sort::Artist);
+        assert_eq!(s.input(key(MenuKey::Digit(three))), Acted::LnMode);
+        assert!(super::acts_under_panel(MenuKey::Digit(three), None));
+        for panel in 0..game::PANELS {
+            assert!(!super::acts_under_panel(MenuKey::Digit(three), Some(panel)));
+            assert!(super::acts_under_panel(MenuKey::Digit(two), Some(panel)));
+        }
         assert_eq!(s.input(key(MenuKey::Tab)), Acted::Focus(true));
         assert_eq!(s.input(key(MenuKey::Replay(one))), Acted::Nothing);
         let mut empty = SelectScreen::new(Vec::new());
@@ -3699,30 +3761,33 @@ mod tests {
             .iter()
             .position(|g| g.id == "survival")
             .unwrap();
-        s.set_bests(std::collections::HashMap::from([
-            (
-                [1; 32],
-                library::Score {
-                    plays: 3,
-                    clears: 0,
-                    best: Some(library::Best {
-                        ex: 1234,
-                        bp: 5,
-                        cleared: vec![1 << hard],
-                        combo_lamp: eval::ComboLamp::None,
-                        ..Default::default()
-                    }),
-                },
-            ),
-            (
-                [2; 32],
-                library::Score {
-                    plays: 2,
-                    clears: 0,
-                    best: None,
-                },
-            ),
-        ]));
+        s.set_bests(
+            bms_model::LnMode::Ln,
+            std::collections::HashMap::from([
+                (
+                    [1; 32],
+                    library::Score {
+                        plays: 3,
+                        clears: 0,
+                        best: Some(library::Best {
+                            ex: 1234,
+                            bp: 5,
+                            cleared: vec![1 << hard],
+                            combo_lamp: eval::ComboLamp::None,
+                            ..Default::default()
+                        }),
+                    },
+                ),
+                (
+                    [2; 32],
+                    library::Score {
+                        plays: 2,
+                        clears: 0,
+                        best: None,
+                    },
+                ),
+            ]),
+        );
         let page = s.page("");
         let lines: Vec<&str> = page.lines[4..7].iter().map(|l| l.text.as_str()).collect();
         assert_eq!(
@@ -4127,12 +4192,15 @@ mod tests {
             }),
         };
         s.set_bests_preset(Some(preset));
-        s.set_bests(std::collections::HashMap::from([
-            ([1; 32], best(1234, 5, vec![1 << easy], ComboLamp::None)),
-            ([2; 32], best(99, 0, Vec::new(), ComboLamp::FullCombo)),
-            ([3; 32], best(8, 0, Vec::new(), ComboLamp::Max)),
-            ([4; 32], best(7, 0, Vec::new(), ComboLamp::Perfect)),
-        ]));
+        s.set_bests(
+            bms_model::LnMode::Ln,
+            std::collections::HashMap::from([
+                ([1; 32], best(1234, 5, vec![1 << easy], ComboLamp::None)),
+                ([2; 32], best(99, 0, Vec::new(), ComboLamp::FullCombo)),
+                ([3; 32], best(8, 0, Vec::new(), ComboLamp::Max)),
+                ([4; 32], best(7, 0, Vec::new(), ComboLamp::Perfect)),
+            ]),
+        );
         s.input(key(MenuKey::Down));
         let page = s.page("");
         let lines: Vec<(&str, LineStyle)> = page.lines[3..9]
@@ -4163,20 +4231,78 @@ mod tests {
         e.sha256 = [1; 32];
         s.set_entries(vec![e]);
         s.set_bests_preset(Some(rules::tapestry()));
-        s.set_bests(std::collections::HashMap::from([(
-            [1; 32],
-            library::Score {
-                plays: 2,
-                clears: 0,
-                best: None,
-            },
-        )]));
+        s.set_bests(
+            bms_model::LnMode::Ln,
+            std::collections::HashMap::from([(
+                [1; 32],
+                library::Score {
+                    plays: 2,
+                    clears: 0,
+                    best: None,
+                },
+            )]),
+        );
         assert_eq!(
             s.view(1, 1, true).rows[1].score,
             RowScore::NoBest { plays: 2 }
         );
         s.set_bests_preset(Some(rules::lr2_style()));
         assert_eq!(s.view(1, 1, true).rows[1].score, RowScore::Unplayed);
+    }
+
+    #[test]
+    fn each_chart_shows_the_bests_of_its_mode_in_effect() {
+        use bms_model::{ChartSummary, LnMode, Tempo, TimeUs};
+        use skin_model::RowScore;
+        let tempo = Tempo::from_units(120 * Tempo::UNITS_PER_BPM).unwrap();
+        let mut chosen = entry(r"C:\charts\x\1.bms", "a");
+        chosen.sha256 = [1; 32];
+        let mut declared = entry(r"C:\charts\x\2.bms", "b");
+        declared.sha256 = [2; 32];
+        declared.ln_mode = Some(LnMode::Hcn);
+        let mut taps = entry(r"C:\charts\x\3.bms", "c");
+        taps.sha256 = [3; 32];
+        taps.summary = Some(ChartSummary {
+            taps: 4,
+            longs: 0,
+            mines: 0,
+            length: TimeUs(1),
+            last_note_end: TimeUs(1),
+            tempo_start: tempo,
+            tempo_min: tempo,
+            tempo_max: tempo,
+        });
+        let mut s = SelectScreen::new(Vec::new());
+        s.set_entries(vec![chosen, declared, taps]);
+        s.set_bests_preset(Some(rules::tapestry()));
+        let score = |plays| library::Score {
+            plays,
+            clears: 0,
+            best: None,
+        };
+        for (mode, plays) in [(LnMode::Ln, 1), (LnMode::Cn, 2), (LnMode::Hcn, 3)] {
+            s.set_bests(
+                mode,
+                std::collections::HashMap::from([
+                    ([1; 32], score(plays)),
+                    ([2; 32], score(10 + plays)),
+                    ([3; 32], score(20 + plays)),
+                ]),
+            );
+        }
+        let scores = |s: &mut SelectScreen| {
+            let mut shown = Vec::new();
+            for _ in 0..3 {
+                shown.push(s.view(0, 0, false).rows[0].score);
+                s.input(key(MenuKey::Down));
+            }
+            shown
+        };
+        let no_best = |plays| RowScore::NoBest { plays };
+        assert_eq!(scores(&mut s), [no_best(1), no_best(13), no_best(21)]);
+        s.set_ln_mode(LnMode::Cn);
+        assert_eq!(scores(&mut s), [no_best(2), no_best(13), no_best(21)]);
+        assert_eq!(s.view(0, 0, true).selected.unwrap().clears, 0);
     }
 
     /// A row's difficulty is the one the library stores when it is 1 to
@@ -4255,7 +4381,10 @@ mod tests {
             let mut s = SelectScreen::new(Vec::new());
             s.set_entries(vec![e.clone()]);
             s.set_bests_preset(preset);
-            s.set_bests(std::collections::HashMap::from([([1; 32], score.clone())]));
+            s.set_bests(
+                bms_model::LnMode::Ln,
+                std::collections::HashMap::from([([1; 32], score.clone())]),
+            );
             s.view(0, 0, true).selected.unwrap()
         };
         let c = selected(Some(rules::tapestry()));
@@ -4308,23 +4437,35 @@ mod tests {
             let mut s = SelectScreen::new(Vec::new());
             s.set_entries(vec![e.clone()]);
             s.set_bests_preset(preset);
-            s.set_bests(std::collections::HashMap::from([(
-                [1; 32],
-                library::Score {
-                    plays: 1,
-                    clears: 0,
-                    best: Some(library::Best {
-                        ex: 40,
-                        bp: 0,
-                        cleared: Vec::new(),
-                        combo_lamp: eval::ComboLamp::None,
-                        ..Default::default()
-                    }),
-                },
-            )]));
+            s.set_bests(
+                bms_model::LnMode::Ln,
+                std::collections::HashMap::from([(
+                    [1; 32],
+                    library::Score {
+                        plays: 1,
+                        clears: 0,
+                        best: Some(library::Best {
+                            ex: 40,
+                            bp: 0,
+                            cleared: Vec::new(),
+                            combo_lamp: eval::ComboLamp::None,
+                            ..Default::default()
+                        }),
+                    },
+                )]),
+            );
             s.view(0, 0, true).selected.unwrap().max_ex
         };
         assert_eq!(max(&e, Some(rules::tapestry())), Some(30));
+        let mut charge = SelectScreen::new(Vec::new());
+        charge.set_entries(vec![e.clone()]);
+        charge.set_bests_preset(Some(rules::tapestry()));
+        charge.set_ln_mode(bms_model::LnMode::Cn);
+        assert_eq!(charge.view(0, 0, true).selected.unwrap().max_ex, Some(40));
+        let mut declared = e.clone();
+        declared.ln_mode = Some(bms_model::LnMode::Ln);
+        charge.set_entries(vec![declared]);
+        assert_eq!(charge.view(0, 0, true).selected.unwrap().max_ex, Some(30));
         // The native selection data keeps an unplayed chart's largest EX
         // score, which tapestry's own screens show.
         let mut unplayed = SelectScreen::new(Vec::new());

@@ -5,7 +5,7 @@
 //! Each is made when a view is summarized, from its evaluation, in
 //! integers, and is a fixed size whatever the play.
 
-use bms_model::{Chart, NoteKind, TimeUs};
+use bms_model::{Chart, LnMode, NoteKind, TimeUs};
 use eval::{ComboLamp, Evaluation, JudgeEvent, JudgeEventKind, side_deviation};
 use replay::verify::Coverage;
 use rules::{GaugeValue, Judgment, RulePreset};
@@ -35,13 +35,13 @@ const RANK_LOW: [u128; 8] = [0, 6, 9, 12, 15, 18, 21, 24];
 /// rate over the best can be known, and whether the attempt was a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResultBasis {
-    /// The judged notes of the attempt: taps and long notes, within a
-    /// practice round's section.
+    /// The judgments the attempt's notes give in its LN mode: a tap and an
+    /// LN once, a CN or HCN twice, within a practice round's section.
     pub notes: u32,
     /// The timelines' bins.
     pub timeline: TimelineAxis,
-    /// The judged notes of the attempt in each timeline bin, by their
-    /// time; bins past `timeline.count` stay 0.
+    /// The judgments of the attempt's notes in each timeline bin, by the
+    /// notes' time; bins past `timeline.count` stay 0.
     pub notes_per_bin: [u32; MAX_TIMELINE_BINS],
     /// Whether a `#RANDOM` drew from the attempt's seed: its best may come
     /// from a draw with another note count, so no best rate is known.
@@ -59,7 +59,12 @@ impl ResultBasis {
     /// fixes the bins' width, is known only once every lane is read, so
     /// the notes are binned in a second pass.
     #[must_use]
-    pub fn of(chart: &Chart, section: Option<(TimeUs, TimeUs)>, seeded: bool) -> Self {
+    pub fn of(
+        chart: &Chart,
+        ln_mode: LnMode,
+        section: Option<(TimeUs, TimeUs)>,
+        seeded: bool,
+    ) -> Self {
         let judged = |note: &&bms_model::Note| {
             !matches!(note.kind, NoteKind::Mine { .. })
                 && section.is_none_or(|(start, end)| {
@@ -69,7 +74,7 @@ impl ResultBasis {
         let mut notes = 0_u32;
         let mut last = None;
         for note in chart.lanes.iter().flatten().filter(judged) {
-            notes = notes.saturating_add(1);
+            notes = notes.saturating_add(ln_mode.judgments(&note.kind));
             last = last.max(Some(note.time));
         }
         let origin = section.map_or(TimeUs(0), |(start, _)| start);
@@ -80,7 +85,7 @@ impl ResultBasis {
                 .bin(note.time)
                 .and_then(|b| notes_per_bin.get_mut(usize::from(b)))
             {
-                *n = n.saturating_add(1);
+                *n = n.saturating_add(ln_mode.judgments(&note.kind));
             }
         }
         Self {

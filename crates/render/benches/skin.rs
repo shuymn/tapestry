@@ -31,7 +31,7 @@ fn bench_build(c: &mut Criterion) {
     let mut skin = SimpleSkin::new();
     // The attempt prepared, its exact playhead included, outside the timed
     // loop, as a play prepares it before READY.
-    skin.prepare_attempt(&chart, None)
+    skin.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
         .expect("the attempt prepares");
     let mut batch = SpriteBatch::with_capacity(MAX_SPRITES);
     let v = view(42, 1_234);

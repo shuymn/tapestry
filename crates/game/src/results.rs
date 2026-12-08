@@ -153,6 +153,7 @@ pub fn press_deviations(events: &[JudgeEvent]) -> impl Iterator<Item = (Judgment
         JudgeEventKind::Judged {
             judgment,
             deviation: Some(d),
+            end: false,
             ..
         } => Some((judgment, d)),
         _ => None,
@@ -190,6 +191,7 @@ mod tests {
             time: TimeUs(0),
             origin: None,
             kind: JudgeEventKind::Judged {
+                end: false,
                 lane: Lane::SCRATCH,
                 note: 0,
                 judgment: Judgment::Great,

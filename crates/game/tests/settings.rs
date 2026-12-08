@@ -10,9 +10,9 @@ use game::{
     Adjust, BgaExpand, BgaMode, BgaSession, BgaSettings, Chain, Channel, ControlSettings,
     ControllerDevice, CoverSettings, DataRoot, DeviceSettings, FailureAction, HiSpeedReference,
     HiSpeedSettings, KeyConfig, KeyError, LaneKey, LaneOptionSetting, Language, LibrarySettings,
-    LocalRecords, PlayerSettings, PlayerSettingsError, RecordSink, Role, ScoreTarget,
-    ScratchConfig, Settings, SettingsError, SkinChoice, SkinChoices, SoundSettings, SpeedMode,
-    Tuning, Volume, load_settings, save_settings, write_atomic,
+    LnModeSetting, LocalRecords, PlayerSettings, PlayerSettingsError, RecordSink, Role,
+    ScoreTarget, ScratchConfig, Settings, SettingsError, SkinChoice, SkinChoices, SoundSettings,
+    SpeedMode, Tuning, Volume, load_settings, save_settings, write_atomic,
 };
 use input::DeviceKind;
 use input::hid::AxisCap;
@@ -102,6 +102,7 @@ fn changed() -> Settings {
             speculation: Some(false),
         },
         player: PlayerSettings {
+            ln_mode: game::LnModeSetting::Ln,
             version: game::PLAYER_SETTINGS_VERSION,
             preset: "wide".to_owned(),
             displayed_gauge: 1,
@@ -930,6 +931,7 @@ fn records_are_numbered_per_chart() {
 
 fn sample() -> replay::PlayRecord {
     replay::PlayRecord {
+        ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: replay::Versions {
             evaluator: 1,
@@ -1999,6 +2001,44 @@ fn lane_option_reads_off_by_default_and_round_trips() {
     s.save(&root).unwrap();
     let text = fs::read_to_string(root.player_settings()).unwrap();
     let line = text.lines().position(|l| l == "lane_option = \"r-random\"");
+    let table = text.lines().position(|l| l.starts_with('['));
+    assert!(line.is_some() && line < table, "{text}");
+    assert_eq!(Settings::load(&root).unwrap().player, s.player);
+}
+
+#[test]
+fn ln_mode_reads_ln_by_default_and_round_trips() {
+    let (_dir, root) = temp_root();
+    fs::create_dir_all(root.path()).unwrap();
+    for (text, read) in [
+        ("ln_mode = \"ln\"\n", LnModeSetting::Ln),
+        ("ln_mode = \"cn\"\n", LnModeSetting::Cn),
+        ("ln_mode = \"hcn\"\n", LnModeSetting::Hcn),
+        ("preset = \"wide\"\n", LnModeSetting::Ln),
+    ] {
+        write_player(&root, text).unwrap();
+        let player = Settings::load(&root).unwrap().player;
+        assert_eq!(player.ln_mode, read, "{text}");
+    }
+    for bad in ["CN", "lnmode", "", "1"] {
+        write_player(&root, format!("preset = \"wide\"\nln_mode = \"{bad}\"\n")).unwrap();
+        let e = Settings::load(&root).unwrap_err();
+        let SettingsError::Parse(parse) = &e else {
+            panic!("{e:?}");
+        };
+        let message = parse.to_string();
+        assert!(
+            message.contains("line 3") && message.contains("ln_mode"),
+            "{message}"
+        );
+        assert!(message.contains("hcn"), "{message}");
+    }
+    fs::remove_file(root.player_settings()).unwrap();
+    let mut s = Settings::load(&root).unwrap();
+    s.player.ln_mode = LnModeSetting::Hcn;
+    s.save(&root).unwrap();
+    let text = fs::read_to_string(root.player_settings()).unwrap();
+    let line = text.lines().position(|l| l == "ln_mode = \"hcn\"");
     let table = text.lines().position(|l| l.starts_with('['));
     assert!(line.is_some() && line < table, "{text}");
     assert_eq!(Settings::load(&root).unwrap().player, s.player);

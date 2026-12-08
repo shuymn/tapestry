@@ -41,6 +41,7 @@ pub enum Label {
     SearchResults,
     /// The empty list with no query: where the library's roots are set.
     NoCharts,
+    EmptyPlace,
     /// The empty list of a query.
     NotFound,
     /// The select screen's keys.
@@ -286,6 +287,7 @@ mod ja {
             Label::AllCharts => "全譜面",
             Label::SearchResults => "検索結果",
             Label::NoCharts => "譜面がありません (device.toml の [library] roots)",
+            Label::EmptyPlace => "譜面がありません",
             Label::NotFound => "見つかりません",
             Label::SelectHelp => {
                 "↑↓ 選択  Enter/→ 決定  Esc/← 戻る  P 練習  Tab 検索  2 並び順  F11/F12 プリセット  F1-F8 設定  ウィンドウを閉じて終了"

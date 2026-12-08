@@ -208,6 +208,7 @@ impl Feed<'_> {
                 time: t,
                 origin: Some(t),
                 kind: JudgeEventKind::Judged {
+                    end: false,
                     lane: lane(l),
                     note,
                     judgment: Judgment::ALL[self.next % 5],
@@ -247,6 +248,7 @@ impl Feed<'_> {
                         note: index,
                     },
                     JudgeEventKind::Judged {
+                        end: false,
                         lane: lane(l),
                         note: index,
                         judgment: Judgment::Great,
@@ -312,7 +314,8 @@ fn frames_do_not_allocate_from_the_first() {
     let (chart, taps) = chart();
     // The attempt prepared, its playhead included, before counting.
     let mut skin = SimpleSkin::new();
-    skin.prepare_attempt(&chart, None).unwrap();
+    skin.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
+        .unwrap();
     let capacity = u32::try_from(MAX_SPRITES).unwrap();
     let mut staging = Staging::new(capacity, &skin.canvas([1920, 1080]));
     // A clip over the lanes' rows: its scissor is projected with the
@@ -413,7 +416,8 @@ fn frames_do_not_allocate_from_the_first() {
     // A batch and staging too small for a frame of the chart prepared
     // again, its notes not yet judged: the batch counts what it refuses,
     // the overlay follows whole from its reserve, and nothing allocates.
-    skin.prepare_attempt(&chart, None).unwrap();
+    skin.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
+        .unwrap();
     let mut small = Staging::new(32, &skin.canvas([1920, 1080]));
     let f = FrameInput {
         overlay: &overlay,
@@ -1153,7 +1157,8 @@ fn snapshot(covers: game::Covers, h: u64) -> PresentationSnapshot {
 fn simple_presented_frames(chart: &Chart, overlay: &[&str]) {
     let snapshots = snapshots();
     let mut skin = SimpleSkin::new();
-    skin.prepare_attempt(chart, None).unwrap();
+    skin.prepare_attempt(chart, None, bms_model::LnMode::Ln)
+        .unwrap();
     let mut staging = Staging::new(
         u32::try_from(MAX_SPRITES).unwrap(),
         &skin.canvas([1920, 1080]),

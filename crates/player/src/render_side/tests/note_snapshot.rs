@@ -90,8 +90,12 @@ fn model_parts(batch: &QuadBatch, n: u8, h: f32) -> usize {
 
 impl Screen for Skins {
     fn load(&mut self, chart: &Chart, section: Option<&eval::Section>) -> Result<(), RenderError> {
-        self.simple.prepare_attempt(chart, section).unwrap();
-        self.plain.prepare_attempt(chart, section).unwrap();
+        self.simple
+            .prepare_attempt(chart, section, bms_model::LnMode::Ln)
+            .unwrap();
+        self.plain
+            .prepare_attempt(chart, section, bms_model::LnMode::Ln)
+            .unwrap();
         let ctx = crate::render_common::context(&crate::render_common::GAUGES, false);
         self.play = Some(self.model.prepare(chart, &ctx).unwrap());
         Ok(())
@@ -230,6 +234,7 @@ fn both_skins_show_the_snapshot_when_effects_are_dropped() {
         &InputStart::default(),
         vec![reader],
         LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
             inputs: 64,
             effects: 1,
         },

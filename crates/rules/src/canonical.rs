@@ -18,23 +18,24 @@ use bms_model::TimeUs;
 
 use crate::{
     Assignment, CanonicalError, DefaultTotal, Denominator, EmptyPoorRange, EmptyPoorRule,
-    GaugeDelta, GaugeKind, GaugeRule, GaugeValue, HeaderPolicy, Implementation, JudgeWindows,
-    LaneTable, LateHeadRule, LnEndWindows, LnMode, LnModeRule, LowDamage, MineRule, MissRule,
+    GaugeDelta, GaugeKind, GaugeRule, GaugeValue, HcnTicks, HeaderPolicy, Implementation,
+    JudgeWindows, LaneTable, LateHeadRule, LnEndWindows, LnModeRule, LowDamage, MineRule, MissRule,
     PerJudgment, PerLaneClass, RankScale, RulePreset, SameTimeOrder, ScaledRank, ScoreWeights,
     TotalCorrection, TotalMode, Window, WindowPolicy,
 };
 
-/// The encoding layout, which every encoding starts with. Version 12 has a
-/// table per lane class (keys, then scratch: windows, LN-end edges, empty
-/// POOR range), the window policy after the header policy (thousandths 0;
-/// scaled 1 and interpolated 2, each with five rank percentages, the absent
-/// and the `#DEFEXRANK` percentage), two assignment variants (nearest first
-/// 0, combo priority 1), the LN mode's default and late head rule with no
-/// head eligibility, the default `#TOTAL` as a policy, and per gauge its
-/// lamp rank after its id, a survival gauge's failure threshold, its
-/// `#TOTAL` correction and a list of low-damage bands. Another version is
-/// refused, never converted.
-pub const CANONICAL_VERSION: u64 = 12;
+/// The encoding layout, which every encoding starts with. Version 13 has a
+/// table per lane class (keys, then scratch: windows, LN-end windows
+/// PERFECT to BAD with both sides each, empty POOR range), the window
+/// policy after the header policy (thousandths 0; scaled 1 and interpolated
+/// 2, each with five rank percentages, the absent and the `#DEFEXRANK`
+/// percentage), two assignment variants (nearest first 0, combo priority
+/// 1), the late head rule alone for the long notes, then the HCN ticks
+/// (interval, rate numerator and denominator), the default `#TOTAL` as a
+/// policy, and per gauge its lamp rank after its id, a survival gauge's
+/// failure threshold, its `#TOTAL` correction and a list of low-damage
+/// bands. Another version is refused, never converted.
+pub const CANONICAL_VERSION: u64 = 13;
 
 /// The fewest bytes a gauge takes: an empty id's length, a one-byte lamp
 /// rank, the survival tag and a one-byte threshold, three one-byte values,
@@ -80,6 +81,7 @@ impl RulePreset {
             same_time_order,
             assignment,
             ln_mode,
+            hcn,
             total_mode,
             mine,
         } = self;
@@ -98,7 +100,7 @@ impl RulePreset {
         w.window_policy(window_policy);
         w.default_total(*default_total);
         w.uint(match denominator {
-            Denominator::TapsAndLnHeads => 0,
+            Denominator::Judgments => 0,
         });
         w.len(gauges.len());
         for gauge in gauges {
@@ -113,6 +115,7 @@ impl RulePreset {
             Assignment::ComboPriority => 1,
         });
         w.ln_mode(ln_mode);
+        w.hcn(*hcn);
         w.uint(match total_mode {
             TotalMode::ScalesIncrease => 0,
         });
@@ -156,7 +159,7 @@ impl RulePreset {
         let window_policy = r.window_policy()?;
         let default_total = r.default_total()?;
         let denominator = r.tag("denominator", |t| {
-            (t == 0).then_some(Denominator::TapsAndLnHeads)
+            (t == 0).then_some(Denominator::Judgments)
         })?;
         let count = r.count("gauges", MIN_GAUGE_BYTES)?;
         // Grown as gauges are read, never reserved from the count.
@@ -174,6 +177,7 @@ impl RulePreset {
             _ => None,
         })?;
         let ln_mode = r.ln_mode()?;
+        let hcn = r.hcn()?;
         let total_mode = r.tag("total_mode", |t| {
             (t == 0).then_some(TotalMode::ScalesIncrease)
         })?;
@@ -197,6 +201,7 @@ impl RulePreset {
             same_time_order,
             assignment,
             ln_mode,
+            hcn,
             total_mode,
             mine,
         };
@@ -354,9 +359,11 @@ impl<S: Sink> Writer<S> {
             perfect,
             great,
             good,
-        } = *ln_end;
-        for edge in [perfect, great, good] {
-            self.time(edge);
+            bad,
+        } = ln_end;
+        for &Window { early, late } in [perfect, great, good, bad] {
+            self.time(early);
+            self.time(late);
         }
     }
 
@@ -469,13 +476,17 @@ impl<S: Sink> Writer<S> {
     }
 
     fn ln_mode(&mut self, rule: &LnModeRule) {
-        let LnModeRule { default, late_head } = *rule;
-        self.uint(match default {
-            LnMode::Ln => 0,
-        });
+        let LnModeRule { late_head } = *rule;
         self.uint(match late_head {
             LateHeadRule::CompletesAtPress => 0,
         });
+    }
+
+    fn hcn(&mut self, hcn: HcnTicks) {
+        let HcnTicks { interval, num, den } = hcn;
+        self.time(interval);
+        self.uint(u64::from(num));
+        self.uint(u64::from(den));
     }
 
     fn mine(&mut self, rule: &MineRule) {
@@ -646,9 +657,10 @@ impl Reader<'_> {
 
     fn ln_end(&mut self) -> Result<LnEndWindows, CanonicalError> {
         Ok(LnEndWindows {
-            perfect: self.time()?,
-            great: self.time()?,
-            good: self.time()?,
+            perfect: self.window()?,
+            great: self.window()?,
+            good: self.window()?,
+            bad: self.window()?,
         })
     }
 
@@ -769,10 +781,17 @@ impl Reader<'_> {
 
     fn ln_mode(&mut self) -> Result<LnModeRule, CanonicalError> {
         Ok(LnModeRule {
-            default: self.tag("ln_mode.default", |t| (t == 0).then_some(LnMode::Ln))?,
             late_head: self.tag("ln_mode.late_head", |t| {
                 (t == 0).then_some(LateHeadRule::CompletesAtPress)
             })?,
+        })
+    }
+
+    fn hcn(&mut self) -> Result<HcnTicks, CanonicalError> {
+        Ok(HcnTicks {
+            interval: self.time()?,
+            num: self.u32("hcn.num")?,
+            den: self.u32("hcn.den")?,
         })
     }
 
@@ -839,14 +858,19 @@ mod tests {
     }
 
     #[test]
-    fn canonical_bytes_start_with_format_12_and_change_with_any_table_edge() {
+    fn canonical_bytes_start_with_format_13_and_change_with_any_table_edge() {
         let base = tapestry();
         let base_bytes = base.canonical_bytes();
-        assert_eq!(base_bytes.first(), Some(&12));
-        let edges: [fn(&mut crate::LaneTable) -> &mut TimeUs; 5] = [
-            |t| &mut t.ln_end.perfect,
-            |t| &mut t.ln_end.great,
-            |t| &mut t.ln_end.good,
+        assert_eq!(base_bytes.first(), Some(&13));
+        let edges: [fn(&mut crate::LaneTable) -> &mut TimeUs; 10] = [
+            |t| &mut t.ln_end.perfect.early,
+            |t| &mut t.ln_end.perfect.late,
+            |t| &mut t.ln_end.great.early,
+            |t| &mut t.ln_end.great.late,
+            |t| &mut t.ln_end.good.early,
+            |t| &mut t.ln_end.good.late,
+            |t| &mut t.ln_end.bad.early,
+            |t| &mut t.ln_end.bad.late,
             |t| &mut t.empty_poor.ahead,
             |t| &mut t.empty_poor.behind,
         ];
@@ -863,7 +887,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 1 + 2 * 5 * 2);
+        assert_eq!(seen.len(), 1 + 2 * 10 * 2);
     }
 
     #[test]
@@ -899,9 +923,18 @@ mod tests {
         assert_ne!(changed(|p| p.id.push('x')), base);
         assert_ne!(changed(|p| p.version += 1), base);
         assert_ne!(
-            changed(|p| p.implementation = crate::Implementation::Standard { version: 5 }),
+            changed(|p| p.implementation = crate::Implementation::Standard { version: 6 }),
             base
         );
+        let mut hcn = HashSet::from([base.clone()]);
+        let hcn_edits: [fn(&mut RulePreset); 3] = [
+            |p| p.hcn.interval.0 += 1,
+            |p| p.hcn.num += 1,
+            |p| p.hcn.den += 1,
+        ];
+        for edit in hcn_edits {
+            assert!(hcn.insert(changed(edit)));
+        }
         assert_ne!(changed(|p| p.gauges[1].low_damage.clear()), base);
         // Each gauge policy, and the default #TOTAL: a 1-unit threshold
         // fails a gauge exactly where 0 does, yet differs.
@@ -936,7 +969,7 @@ mod tests {
         let mut p = tapestry();
         p.id = "rep".to_owned();
         p.version = 7;
-        p.implementation = crate::Implementation::Standard { version: 5 };
+        p.implementation = crate::Implementation::Standard { version: 6 };
         let w = |early, late| crate::Window {
             early: TimeUs(early),
             late: TimeUs(late),
@@ -949,9 +982,10 @@ mod tests {
                 bad: w(170_000, 200_000),
             },
             ln_end: crate::LnEndWindows {
-                perfect: TimeUs(90_000),
-                great: TimeUs(140_000),
-                good: TimeUs(210_000),
+                perfect: w(90_000, 95_000),
+                great: w(140_000, 145_000),
+                good: w(210_000, 215_000),
+                bad: w(230_000, 300_000),
             },
             empty_poor: crate::EmptyPoorRange {
                 ahead: TimeUs(250_000),
@@ -982,47 +1016,60 @@ mod tests {
             den: 5,
         });
         p.assignment = crate::Assignment::ComboPriority;
+        p.hcn = crate::HcnTicks {
+            interval: TimeUs(150_000),
+            num: 2,
+            den: 3,
+        };
         p
     }
 
     /// The bytes of [`representative`], written by hand from the module docs
-    /// field by field: the format version 12, then `rep`, version 7, the
-    /// implementation; the keys' table: the windows, the LN-end edges (90 ms
-    /// is zigzag 180000 = `a0 fe 0a`, 140 ms is `c0 8b 11`, 210 ms is `a0 d1
-    /// 19`) and the empty POOR range (`ahead` 250 ms is zigzag 500000 = `a0
-    /// c2 1e`, `behind` 120 ms is zigzag 240000 = `80 d3 0e`); the scratch's
-    /// table, tapestry's but 160 ms behind (`80 c4 13`); the miss rule (0),
-    /// the empty POOR's three flags, the header policy (`DefExRankFirst`, 1),
-    /// the window policy (`Interpolated`, 2: five percentages `19 32 4b 64 7d`, 80
-    /// `50`, 70 `46`), the default `#TOTAL` (`Fixed`, 0: 123.456 is zigzag
-    /// 246912 = `80 89 0f`), and the rest in declaration order, the
-    /// assignment `ComboPriority` (1) among them. Each gauge's lamp rank follows its id (normal 7,
-    /// survival 300 = `ac 02`), and each gauge ends with its correction's tag and its
+    /// field by field: the format version 13, then `rep`, version 7, the
+    /// implementation (standard 6, which this build does not run); the
+    /// keys' table: the windows, the LN-end windows, each early then late
+    /// (90 and 95 ms are zigzag 180000 = `a0 fe 0a` and 190000 = `b0 cc 0b`,
+    /// 140 and 145 ms `c0 8b 11` and `d0 d9 11`, 210 and 215 ms `a0 d1 19`
+    /// and `b0 9f 1a`, BAD 230 and 300 ms `e0 89 1c` and `c0 cf 24`) and the
+    /// empty POOR range (`ahead` 250 ms is zigzag 500000 = `a0 c2 1e`,
+    /// `behind` 120 ms is zigzag 240000 = `80 d3 0e`); the scratch's table,
+    /// tapestry's but 160 ms behind (`80 c4 13`); the miss rule (0), the
+    /// empty POOR's three flags, the header policy (`DefExRankFirst`, 1), the
+    /// window policy (`Interpolated`, 2: five percentages `19 32 4b 64 7d`,
+    /// 80 `50`, 70 `46`), the default `#TOTAL` (`Fixed`, 0: 123.456 is
+    /// zigzag 246912 = `80 89 0f`), and the rest in declaration order, the
+    /// assignment `ComboPriority` (1) among them, then the late head rule
+    /// (0) and the HCN ticks (150 ms is zigzag 300000 = `e0 a7 12`, then 2
+    /// and 3). Each gauge's lamp rank follows its id (normal 7, survival 300
+    /// = `ac 02`), and each gauge ends with its correction's tag and its
     /// bands: normal's `00 00`; survival, after its kind (1) and 2 %
     /// threshold (`80 b5 18`), ends with `ScaleDamage` (2), two bands, 30 %
     /// (`80 9b ee 02`) × 1/2 and 50 % (`80 ad e2 04`) × 4/5.
-    const PINNED: [u8; 245] = [
-        0x0c, 0x03, 0x72, 0x65, 0x70, 0x07, 0x08, 0x73, 0x74, 0x61, 0x6e, 0x64, //
-        0x61, 0x72, 0x64, 0x05, 0xa0, 0x99, 0x02, 0xe0, 0xd7, 0x02, 0x80, 0xf1, //
+    const PINNED: [u8; 279] = [
+        0x0d, 0x03, 0x72, 0x65, 0x70, 0x07, 0x08, 0x73, 0x74, 0x61, 0x6e, 0x64, //
+        0x61, 0x72, 0x64, 0x06, 0xa0, 0x99, 0x02, 0xe0, 0xd7, 0x02, 0x80, 0xf1, //
         0x04, 0xa0, 0x8d, 0x06, 0xa0, 0xfe, 0x0a, 0xe0, 0xb6, 0x0d, 0xa0, 0xe0, //
-        0x14, 0x80, 0xb5, 0x18, 0xa0, 0xfe, 0x0a, 0xc0, 0x8b, 0x11, 0xa0, 0xd1, //
-        0x19, 0xa0, 0xc2, 0x1e, 0x80, 0xd3, 0x0e, 0xc0, 0xb8, 0x02, 0xc0, 0xb8, //
-        0x02, 0x90, 0xbf, 0x05, 0x90, 0xbf, 0x05, 0xc0, 0x9a, 0x0c, 0xc0, 0x9a, //
-        0x0c, 0xc0, 0xfc, 0x15, 0xc0, 0xfc, 0x15, 0xc0, 0x9a, 0x0c, 0xe0, 0xa7, //
-        0x12, 0x80, 0xb5, 0x18, 0xc0, 0x84, 0x3d, 0x80, 0xc4, 0x13, 0x00, 0x00, //
-        0x00, 0x01, 0x01, 0x02, 0x05, 0x19, 0x32, 0x4b, 0x64, 0x7d, 0x50, 0x46, //
-        0x00, 0x80, 0x89, 0x0f, 0x00, 0x02, 0x06, 0x6e, 0x6f, 0x72, 0x6d, 0x61, //
-        0x6c, 0x07, 0x00, 0x80, 0xc8, 0xd0, 0x07, 0x80, 0x92, 0xf4, 0x01, 0x80, //
-        0xb5, 0x18, 0x80, 0xda, 0xc4, 0x09, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, //
-        0x01, 0x01, 0x02, 0x00, 0xff, 0xb4, 0x18, 0x00, 0xff, 0x9e, 0x49, 0x00, //
-        0xbf, 0xcf, 0x24, 0x00, 0x00, 0x08, 0x73, 0x75, 0x72, 0x76, 0x69, 0x76, //
-        0x61, 0x6c, 0xac, 0x02, 0x01, 0x80, 0xb5, 0x18, 0x80, 0xda, 0xc4, 0x09, //
-        0x00, 0x80, 0xda, 0xc4, 0x09, 0x00, 0x80, 0xfa, 0x01, 0x00, 0x80, 0xfa, //
-        0x01, 0x00, 0x00, 0x00, 0xbf, 0x84, 0x3d, 0x00, 0xbf, 0xee, 0x6d, 0x00, //
-        0x9f, 0xf7, 0x36, 0x02, 0x02, 0x80, 0x9b, 0xee, 0x02, 0x01, 0x02, 0x80, //
-        0xad, 0xe2, 0x04, 0x04, 0x05, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, //
-        0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, //
-        0x00, 0x00, 0xa0, 0x8d, 0x06,
+        0x14, 0x80, 0xb5, 0x18, 0xa0, 0xfe, 0x0a, 0xb0, 0xcc, 0x0b, 0xc0, 0x8b, //
+        0x11, 0xd0, 0xd9, 0x11, 0xa0, 0xd1, 0x19, 0xb0, 0x9f, 0x1a, 0xe0, 0x89, //
+        0x1c, 0xc0, 0xcf, 0x24, 0xa0, 0xc2, 0x1e, 0x80, 0xd3, 0x0e, 0xc0, 0xb8, //
+        0x02, 0xc0, 0xb8, 0x02, 0x90, 0xbf, 0x05, 0x90, 0xbf, 0x05, 0xc0, 0x9a, //
+        0x0c, 0xc0, 0x9a, 0x0c, 0xc0, 0xfc, 0x15, 0xc0, 0xfc, 0x15, 0xc0, 0x9a, //
+        0x0c, 0xc0, 0x9a, 0x0c, 0xe0, 0xa7, 0x12, 0xe0, 0xa7, 0x12, 0x80, 0xb5, //
+        0x18, 0x80, 0xb5, 0x18, 0xa0, 0xc2, 0x1e, 0xa0, 0xc2, 0x1e, 0xc0, 0x84, //
+        0x3d, 0x80, 0xc4, 0x13, 0x00, 0x00, 0x00, 0x01, 0x01, 0x02, 0x05, 0x19, //
+        0x32, 0x4b, 0x64, 0x7d, 0x50, 0x46, 0x00, 0x80, 0x89, 0x0f, 0x00, 0x02, //
+        0x06, 0x6e, 0x6f, 0x72, 0x6d, 0x61, 0x6c, 0x07, 0x00, 0x80, 0xc8, 0xd0, //
+        0x07, 0x80, 0x92, 0xf4, 0x01, 0x80, 0xb5, 0x18, 0x80, 0xda, 0xc4, 0x09, //
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x00, 0xff, 0xb4, //
+        0x18, 0x00, 0xff, 0x9e, 0x49, 0x00, 0xbf, 0xcf, 0x24, 0x00, 0x00, 0x08, //
+        0x73, 0x75, 0x72, 0x76, 0x69, 0x76, 0x61, 0x6c, 0xac, 0x02, 0x01, 0x80, //
+        0xb5, 0x18, 0x80, 0xda, 0xc4, 0x09, 0x00, 0x80, 0xda, 0xc4, 0x09, 0x00, //
+        0x80, 0xfa, 0x01, 0x00, 0x80, 0xfa, 0x01, 0x00, 0x00, 0x00, 0xbf, 0x84, //
+        0x3d, 0x00, 0xbf, 0xee, 0x6d, 0x00, 0x9f, 0xf7, 0x36, 0x02, 0x02, 0x80, //
+        0x9b, 0xee, 0x02, 0x01, 0x02, 0x80, 0xad, 0xe2, 0x04, 0x04, 0x05, 0x02, //
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, //
+        0x01, 0x01, 0x00, 0x01, 0x00, 0xe0, 0xa7, 0x12, 0x02, 0x03, 0x00, 0x00, //
+        0xa0, 0x8d, 0x06,
     ];
 
     /// The layout, pinned, so a reordered or dropped field fails here; an
@@ -1149,9 +1196,10 @@ mod tests {
 
     #[test]
     fn other_canonical_version_is_refused() {
-        // Version 11, the layout with an LN head eligibility, among them.
-        assert_eq!(CANONICAL_VERSION, 12);
-        for v in [0, 11, CANONICAL_VERSION + 1, u64::MAX] {
+        // Version 12, the layout with the LN mode's default and one-sided LN-end
+        // edges, and 11, with an LN head eligibility, among them.
+        assert_eq!(CANONICAL_VERSION, 13);
+        for v in [0, 11, 12, CANONICAL_VERSION + 1, u64::MAX] {
             assert_eq!(
                 decode(&with_uint_at(0, v)),
                 Err(CanonicalError::UnsupportedVersion(v))
@@ -1165,19 +1213,19 @@ mod tests {
         // The id's length: one more than the bytes left is refused; exactly
         // the bytes left is read, and the next field finds nothing.
         assert_eq!(
-            decode(&[12, 4, b'a', b'b', b'c']),
+            decode(&[13, 4, b'a', b'b', b'c']),
             Err(CanonicalError::CountBeyondData {
                 field: "id",
                 count: 4
             })
         );
         assert_eq!(
-            decode(&[12, 3, b'a', b'b', b'c']),
+            decode(&[13, 3, b'a', b'b', b'c']),
             Err(CanonicalError::Truncated)
         );
         assert_eq!(
             decode(&[
-                12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01
+                13, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01
             ]),
             Err(CanonicalError::CountBeyondData {
                 field: "id",
@@ -1411,24 +1459,31 @@ mod tests {
         mine.mine(&tapestry().mine);
         let mine = bytes.len() - mine.0.len();
         assert_eq!(decode(&with_uint_at(mine, 1)), unknown("mine", 1));
-        // The assignment precedes the LN mode's two tags and the `#TOTAL`
-        // mode's; the late head rule is the LN mode's last.
-        let assignment = mine - 4;
-        assert_eq!(&bytes[assignment..mine], [0, 0, 0, 0]);
+        // The assignment precedes the late head rule, the HCN ticks (200 ms
+        // is zigzag 400000 = `80 b5 18`, then 1 and 2) and the `#TOTAL`
+        // mode's tag.
+        let assignment = mine - 8;
+        assert_eq!(&bytes[assignment..mine], [0, 0, 0x80, 0xb5, 0x18, 1, 2, 0]);
         assert_eq!(
             decode(&with_uint_at(assignment, 2)),
             unknown("assignment", 2)
         );
         assert_eq!(
-            decode(&with_uint_at(mine - 2, 1)),
+            decode(&with_uint_at(assignment + 1, 1)),
             unknown("ln_mode.late_head", 1)
+        );
+        assert_eq!(
+            decode(&with_uint_at(assignment + 6, 0)),
+            Err(CanonicalError::Invalid(RuleError::OutOfRange {
+                field: "hcn"
+            }))
         );
 
         // The implementation's tag is its name.
         let mut p = tapestry();
         p.id = "x".to_owned();
         let mut bytes = p.canonical_bytes();
-        // The version, the id `x` and the preset version 3, then the name.
+        // The version, the id `x` and the preset version 4, then the name.
         assert_eq!(&bytes[4..13], b"\x08standard");
         bytes[5] = b'S';
         assert_eq!(
@@ -1467,7 +1522,7 @@ mod tests {
             Err(CanonicalError::Invalid(
                 RuleError::UnsupportedImplementation {
                     name: "standard",
-                    version: 5
+                    version: 6
                 }
             ))
         );

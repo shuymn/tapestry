@@ -12,8 +12,8 @@ use game::{
     PlayerTotals, ProgressLookup, ProgressQuery, RecordRef, RecordSink, SaveError, SavedPlay,
 };
 use library::{
-    Best, BestWriter, Contribution, Ineligible, Ingested, Key, LN_MODE, PlayId, Progress, Score,
-    Totals, Verified,
+    Best, BestWriter, Contribution, Ineligible, Ingested, Key, PlayId, Progress, Score, Totals,
+    Verified,
 };
 use replay::PlayRecord;
 use rules::RulePreset;
@@ -73,7 +73,7 @@ impl RecordSink for BestsRecords {
             .unwrap_or_else(PoisonError::into_inner)
             .score(&Key {
                 preset_sha256: key.preset_sha256,
-                ln_mode: LN_MODE,
+                ln_mode: key.ln_mode,
                 chart_sha256: key.chart_sha256,
             });
         match read {
@@ -104,7 +104,7 @@ impl RecordSink for BestsRecords {
             .play_best(
                 &Key {
                     preset_sha256: key.preset_sha256,
-                    ln_mode: LN_MODE,
+                    ln_mode: key.ln_mode,
                     chart_sha256: key.chart_sha256,
                 },
                 progress.map(|q| library::ProgressQuery {
@@ -834,6 +834,7 @@ mod tests {
         let key = BestKey {
             chart_sha256: record.chart.identity.sha256,
             preset_sha256: record.preset.sha256,
+            ln_mode: bms_model::LnMode::Ln,
         };
         assert_eq!(sink.best_before(&key, &preset), BestLookup::KnownEmpty);
         finish(&mut sink, &record);
@@ -891,6 +892,7 @@ mod tests {
         let key = BestKey {
             chart_sha256: a.chart.identity.sha256,
             preset_sha256: a.preset.sha256,
+            ln_mode: bms_model::LnMode::Ln,
         };
         let query = Some(ProgressQuery {
             targets: 3,

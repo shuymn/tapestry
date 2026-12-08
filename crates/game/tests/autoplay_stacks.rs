@@ -27,6 +27,7 @@ fn autoplayed(chart: &Chart) -> Vec<JudgeEvent> {
     let mut ev = Evaluator::new(
         chart,
         &preset,
+        bms_model::LnMode::Ln,
         &device,
         &InputStart::default(),
         None,

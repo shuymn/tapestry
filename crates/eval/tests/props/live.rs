@@ -418,6 +418,7 @@ pub fn live(
     let ev = Evaluator::new(
         chart,
         rule,
+        bms_model::LnMode::Ln,
         device,
         &input.start,
         input.section.as_ref(),

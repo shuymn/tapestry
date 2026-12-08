@@ -16,7 +16,7 @@
 //! | Value | Source |
 //! | --- | --- |
 //! | Note windows at 100 %: PERFECT ±21, GREAT ±60, GOOD ±120, BAD ±200 ms, keys and scratch alike | `play/JudgeProperty.java:54-55` |
-//! | LN-end edges at 100 %: PERFECT, GREAT and GOOD all 120 ms before the end, keys and scratch alike: a release within 120 ms before the end keeps the head's judgment, an earlier one is BAD | `play/JudgeProperty.java:56`, `:58`; the release, `play/JudgeManager.java:580-594` (the worse of head and release, `:582`; past the GOOD row it is BAD, `:586-590`) |
+//! | LN-end windows at 100 %: PERFECT, GREAT and GOOD all ±120 ms around the end, BAD ±200 ms (the note BAD edge the GOOD edge is clamped to), keys and scratch alike, the late side as the early one: under LN a release within 120 ms before the end keeps the head's judgment, an earlier one is BAD | `play/JudgeProperty.java:56`, `:58`; the release, `play/JudgeManager.java:580-594` (the worse of head and release, `:582`; past the GOOD row it is BAD, `:586-590`) |
 //! | `#RANK` 0-4: 25, 50, 75, 100, 75 %; no rank or an unknown `#RANK`: 75 % | `play/JudgeProperty.java:169`, `play/BMSPlayerRule.java:62`; jbms-parser's default rank 2 (beatoraja-style) |
 //! | `#DEFEXRANK n`: `n × 75 / 100` %, applied as it is (see the known differences) | `play/BMSPlayerRule.java:65` (75 is `#RANK 2`'s rate) |
 //! | Windows ([`WindowPolicy::Interpolated`]): PERFECT, GREAT and GOOD, note and LN-end, interpolated on the LR2 table below 100 % and scaled linearly from 100 %, then each clamped on each side to the next wider; BAD not scaled | `play/JudgeProperty.java:185-190` (the table), `:192-222` (the interpolation), `:233-239` (PERFECT, GREAT and GOOD only), `:241-249` (the clamp); the four tables all go through it, `:116-156` |
@@ -174,10 +174,10 @@ use bms_model::TimeUs;
 use crate::gauge_rules::{end_gauge, pct, survival_gauge};
 
 use crate::{
-    Assignment, DefaultTotal, Denominator, EmptyPoorRange, EmptyPoorRule, HeaderPolicy,
-    Implementation, JudgeWindows, LaneTable, LateHeadRule, LnEndWindows, LnMode, LnModeRule,
-    LowDamage, MineRule, MissRule, PerJudgment, PerLaneClass, RulePreset, SameTimeOrder,
-    ScaledRank, ScoreWeights, TotalCorrection, TotalMode, Window, WindowPolicy,
+    Assignment, DefaultTotal, Denominator, EmptyPoorRange, EmptyPoorRule, HcnTicks, HeaderPolicy,
+    Implementation, JudgeWindows, LaneTable, LateHeadRule, LnEndWindows, LnModeRule, LowDamage,
+    MineRule, MissRule, PerJudgment, PerLaneClass, RulePreset, SameTimeOrder, ScaledRank,
+    ScoreWeights, TotalCorrection, TotalMode, Window, WindowPolicy,
 };
 
 const MS: i64 = 1_000;
@@ -192,9 +192,10 @@ const fn table() -> LaneTable {
             bad: Window::symmetric(200 * MS),
         },
         ln_end: LnEndWindows {
-            perfect: TimeUs(120 * MS),
-            great: TimeUs(120 * MS),
-            good: TimeUs(120 * MS),
+            perfect: Window::symmetric(120 * MS),
+            great: Window::symmetric(120 * MS),
+            good: Window::symmetric(120 * MS),
+            bad: Window::symmetric(200 * MS),
         },
         empty_poor: EmptyPoorRange {
             ahead: TimeUs(1_000 * MS),
@@ -244,8 +245,8 @@ pub fn lr2_style() -> RulePreset {
     ];
     RulePreset {
         id: "lr2-style".to_owned(),
-        version: 3,
-        implementation: Implementation::Standard { version: 4 },
+        version: 4,
+        implementation: Implementation::Standard { version: 5 },
         tables: PerLaneClass::both(table()),
         miss: MissRule::PoorAfterLateBadOrOvertaken,
         empty_poor: EmptyPoorRule {
@@ -260,7 +261,7 @@ pub fn lr2_style() -> RulePreset {
             defexrank_percent: 75,
         }),
         default_total: DefaultTotal::NotesLinear,
-        denominator: Denominator::TapsAndLnHeads,
+        denominator: Denominator::Judgments,
         gauges,
         score: ScoreWeights {
             ex: PerJudgment {
@@ -288,8 +289,12 @@ pub fn lr2_style() -> RulePreset {
         same_time_order: SameTimeOrder::InputsFirst,
         assignment: Assignment::ComboPriority,
         ln_mode: LnModeRule {
-            default: LnMode::Ln,
             late_head: LateHeadRule::CompletesAtPress,
+        },
+        hcn: HcnTicks {
+            interval: TimeUs(200 * MS),
+            num: 1,
+            den: 2,
         },
         total_mode: TotalMode::ScalesIncrease,
         mine: MineRule::WhileHeld { per_unit: pct(1) },

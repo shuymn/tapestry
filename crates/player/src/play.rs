@@ -990,6 +990,11 @@ impl PlayerRig<'_> {
         self.cutoff_asked = false;
         self.preps += 1;
         let attempt = loaded.attempt();
+        if self.loading_active() {
+            self.render
+                .loading()
+                .report(LoadInput::Score(ready_score(loaded, &attempt)), None);
+        }
         let labels = crate::result_present::labels_of(&attempt.labels, attempt.score.setting);
         let images = (
             crate::chart_images::folder(loaded.path()),
@@ -1011,7 +1016,7 @@ impl PlayerRig<'_> {
             images,
             // Autoplay's turntable presses its scratch notes.
             scratch_notes: if self.autoplay {
-                game::scratch_notes(loaded.chart(), loaded.chart().meta.ln_mode)
+                game::scratch_notes(loaded.chart(), loaded.ln_mode())
             } else {
                 Vec::new()
             },
@@ -2680,6 +2685,33 @@ pub(crate) fn commit_ready(
     }
     *declared = render.commit_attempt()?;
     Ok(())
+}
+
+pub(crate) fn ready_score(
+    loaded: &Loaded,
+    attempt: &game::Attempt,
+) -> Option<skin_model::LoadingScore> {
+    if !(matches!(attempt.kind, game::AttemptKind::Full { .. })
+        && !attempt.score.seeded
+        && attempt.score.best_known
+        && !attempt.replay)
+    {
+        return None;
+    }
+    let ln_mode = loaded.ln_mode();
+    let targets = loaded
+        .chart()
+        .lanes
+        .iter()
+        .flatten()
+        .fold(0_u32, |n, note| {
+            n.saturating_add(ln_mode.judgments(&note.kind))
+        });
+    Some(skin_model::LoadingScore {
+        best: attempt.score.best,
+        target: attempt.score.target,
+        targets,
+    })
 }
 
 /// While a loading lifetime runs (`loading`), replaces its gauge

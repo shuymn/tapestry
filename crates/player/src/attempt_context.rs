@@ -39,7 +39,7 @@ pub struct AttemptContext {
     empty_poor_breaks_combo: bool,
     empty_poor_counted: bool,
     scratch: Side,
-    ln_default: rules::LnMode,
+    ln_mode: bms_model::LnMode,
     last_note_end: TimeUs,
     /// A full play's finish point ([`game::Attempt::finish`]), where the
     /// skin's readouts end.
@@ -94,7 +94,7 @@ impl AttemptContext {
             empty_poor_breaks_combo: attempt.empty_poor_breaks_combo,
             empty_poor_counted: attempt.empty_poor_counted,
             scratch,
-            ln_default: attempt.ln_default,
+            ln_mode: attempt.ln_mode,
             last_note_end: attempt.last_note_end,
             finish: attempt.finish,
             play_level: level_of(&attempt.labels.playlevel),
@@ -228,7 +228,7 @@ impl AttemptContext {
             empty_poor_breaks_combo: self.empty_poor_breaks_combo,
             empty_poor_counted: self.empty_poor_counted,
             scratch: self.scratch,
-            ln_default: self.ln_default,
+            ln_mode: self.ln_mode,
             last_note_end: self.last_note_end,
             bpm_range: bpm_range(self.tempo.meta()),
             bpm_whole_change: Some(bpm_whole_change(self.tempo.meta())),
@@ -324,6 +324,7 @@ mod tests {
                 backbmp: "b.bmp".to_owned(),
             },
             &chart,
+            bms_model::LnMode::Ln,
         );
         let tempo = attempt.tempo.clone();
         let owned = AttemptContext::new(attempt, Side::Right, 7, true);
@@ -343,7 +344,7 @@ mod tests {
         assert!(matches!(ctx.attempt, skin_model::Attempt::Section(s) if *s == section));
         assert_eq!(ctx.empty_poor_counted, preset.empty_poor.counted);
         assert_eq!(ctx.empty_poor_breaks_combo, preset.empty_poor.breaks_combo);
-        assert_eq!(ctx.ln_default, preset.ln_mode.default);
+        assert_eq!(ctx.ln_mode, bms_model::LnMode::Ln);
         assert_eq!(ctx.scratch, Side::Right);
         assert_eq!(ctx.last_note_end, TimeUs(1_000_000));
         assert_eq!(ctx.bpm_whole_change, Some(false));
@@ -399,6 +400,7 @@ mod tests {
                 TimeUs(7_000_000),
                 &ChartLabels::default(),
                 &chart,
+                bms_model::LnMode::Ln,
             );
             let owned = AttemptContext::new(attempt, Side::Left, 0, false);
             let ctx = owned.context();
@@ -438,6 +440,7 @@ mod tests {
             TimeUs(6_000_000),
             &ChartLabels::default(),
             &chart,
+            bms_model::LnMode::Ln,
         );
         let none = AttemptContext::new(bare.clone(), Side::Left, 0, false);
         let ctx = none.context();

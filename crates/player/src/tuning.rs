@@ -779,6 +779,7 @@ pub struct SettingsFiles {
 pub struct PanelChoices {
     /// `lane_option`.
     pub lane_option: game::LaneOptionSetting,
+    pub ln_mode: game::LnModeSetting,
     /// `displayed_gauge`.
     pub gauge: usize,
     /// `on_failure`.
@@ -795,6 +796,7 @@ impl PanelChoices {
     pub const fn of(player: &game::PlayerSettings) -> Self {
         Self {
             lane_option: player.lane_option,
+            ln_mode: player.ln_mode,
             gauge: player.displayed_gauge,
             on_failure: player.on_failure,
             target: player.target,
@@ -805,6 +807,7 @@ impl PanelChoices {
     /// Stores them into `player`.
     pub const fn apply_to(self, player: &mut game::PlayerSettings) {
         player.lane_option = self.lane_option;
+        player.ln_mode = self.ln_mode;
         player.displayed_gauge = self.gauge;
         player.on_failure = self.on_failure;
         player.target = self.target;
@@ -1418,6 +1421,7 @@ mod tests {
         options.set_covers(c).unwrap();
         let choices = super::PanelChoices {
             lane_option: game::LaneOptionSetting::SRandom,
+            ln_mode: game::LnModeSetting::Hcn,
             gauge: 2,
             on_failure: game::FailureAction::PlayToEnd,
             target: game::ScoreTarget::AaPlus,

@@ -210,6 +210,7 @@ fn evaluated(chart: &Chart, press: i64, release: i64, to: i64) -> Vec<JudgeEvent
     let mut ev = eval::Evaluator::new(
         chart,
         &preset,
+        bms_model::LnMode::Ln,
         &device,
         &eval::InputStart::default(),
         None,

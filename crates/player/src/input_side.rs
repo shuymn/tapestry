@@ -4326,6 +4326,7 @@ mod replay_tests {
             })
             .to_vec();
         replay::PlayRecord {
+            ln_mode: bms_model::LnMode::Ln,
             start_tuning: None,
             versions: replay::Versions {
                 evaluator: rules::Implementation::STANDARD_VERSION,

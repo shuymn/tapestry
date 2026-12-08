@@ -132,6 +132,7 @@ fn frames(
         None,
         vec![reader],
         LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
             inputs: 16,
             effects: 16,
         },

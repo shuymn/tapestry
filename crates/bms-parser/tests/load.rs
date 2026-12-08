@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bms_model::{
-    BEAT, HeaderValue, JudgmentHeader, JudgmentHeaderName, Note, NoteAnchors, NoteKind, Position,
-    SoundId, TimeUs, TimelineId,
+    BEAT, HeaderValue, JudgmentHeader, JudgmentHeaderName, LnMode, Note, NoteAnchors, NoteKind,
+    Position, SoundId, TimeUs, TimelineId,
 };
 use bms_parser::{LOADER_VERSION, Limits, LoadError, LoadOptions, Loaded, WarningKind, load_bms};
 use tempfile::TempDir;
@@ -337,10 +337,30 @@ fn time_past_the_duration_cap_by_less_than_a_microsecond_is_refused() {
 }
 
 #[test]
+fn lnmode_declares_ln_cn_and_hcn() {
+    let mode = |header: &str| {
+        load_text(&format!("#BPM 120\n{header}#00111:01\n")).map(|l| l.chart.meta.ln_mode)
+    };
+    assert_eq!(mode(""), Ok(None));
+    assert_eq!(mode("#LNMODE 1\n"), Ok(Some(LnMode::Ln)));
+    assert_eq!(mode("#LNMODE 2\n"), Ok(Some(LnMode::Cn)));
+    assert_eq!(mode("#LNMODE 3\n"), Ok(Some(LnMode::Hcn)));
+    for value in ["0", "4"] {
+        assert_eq!(
+            mode(&format!("#LNMODE {value}\n")),
+            Err(LoadError::Unsupported {
+                line: 2,
+                what: format!("#LNMODE {value}"),
+            })
+        );
+    }
+}
+
+#[test]
 fn unsupported_lnmode_and_switch_are_errors() {
     let dir = folder(&["click.wav"]);
     for (name, line, what) in [
-        ("unsupported_lnmode.bms", 3, "#LNMODE 2"),
+        ("unsupported_lnmode.bms", 3, "#LNMODE 4"),
         ("unsupported_switch.bms", 4, "#SWITCH"),
         ("unsupported_lntype2.bms", 3, "#LNTYPE 2"),
     ] {
@@ -637,7 +657,7 @@ fn long_note_edge_cases() {
 #[test]
 fn resolved_hash_matches_golden() {
     // Computed at authoring time by an independent script encoding the
-    // documented fields of this chart: version 10, the 120 BPM rate
+    // documented fields of this chart: version 11, the 120 BPM rate
     // (floor(2^80 / 500_000) units per µs) before time 0 and as the one
     // segment from 0, one tap at 2 s and 4 beats on key 1 with sound 0 on
     // row 1, bar lines at 0 and 4 beats on rows 0 and 1, the rows (0 µs at
@@ -645,7 +665,7 @@ fn resolved_hash_matches_golden() {
     // initial, slowest and fastest; k 20), the sound name `a.wav`, an
     // empty title and no other values (no judgment-header declarations, no
     // LN mode).
-    const GOLDEN: &str = "26b7ca2a88cfc787127dfc5cc994f98b039e716c1cc83a9c7c2c1b4cc61cf618";
+    const GOLDEN: &str = "ca323d6bcfa5bbd50c83057985781ff8ceb3cb4c760a042ac67cc05ebdff1850";
     let loaded = load_text("#BPM 120\n#WAV01 a.wav\n#00111:01\n").unwrap();
     let hex: String = loaded
         .chart

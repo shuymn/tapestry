@@ -32,6 +32,7 @@ use Side::{Early, Late};
 
 fn whole(chart: &Chart, preset: &RulePreset, events: Vec<PhysicalInputEvent>) -> Evaluation {
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events,
         device: device(&[0]),
         start: InputStart::default(),
@@ -207,7 +208,16 @@ fn an_aborted_hold_counts_nothing() {
         .unwrap();
     let inputs = vec![press(T + 30 * MS, 0, 1)];
     let dev = device(&[0]);
-    let mut ev = Evaluator::new(&chart, &preset, &dev, &InputStart::default(), None, 8).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &preset,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        8,
+    )
+    .unwrap();
     for &i in &inputs {
         ev.push_input(i).unwrap();
     }
@@ -223,6 +233,7 @@ fn an_aborted_hold_counts_nothing() {
     ));
     assert_eq!(*ev.tally(), Tally::default());
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events: inputs,
         device: dev.clone(),
         start: InputStart::default(),
@@ -357,6 +368,7 @@ fn a_section_counts_its_own_targets() {
         initial_gauges: preset.gauges.iter().map(|g| g.start).collect(),
     };
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events: vec![
             // Before the lead-in, 60 ms late on the note at 5 s.
             press(5 * s + 60 * MS, 0, 1),

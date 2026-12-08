@@ -192,12 +192,18 @@ impl Options {
     pub fn import_facts(&self) -> ImportFacts {
         let chart = self.script.chart();
         ImportFacts {
-            total: self
-                .total
-                .unwrap_or_else(|| Fact::Known(game::song_total(&chart))),
-            chart_notes: self
-                .notes
-                .unwrap_or_else(|| Fact::Known(skin_model::chart_notes(&chart))),
+            total: self.total.unwrap_or_else(|| {
+                Fact::Known(game::song_total(
+                    &chart,
+                    chart.ln_mode_in_effect(bms_model::LnMode::Ln),
+                ))
+            }),
+            chart_notes: self.notes.unwrap_or_else(|| {
+                Fact::Known(skin_model::chart_notes(
+                    &chart,
+                    chart.ln_mode_in_effect(bms_model::LnMode::Ln),
+                ))
+            }),
             ..self.facts
         }
     }

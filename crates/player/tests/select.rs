@@ -2386,20 +2386,21 @@ fn write_list_skin(dir: &Path) {
     .unwrap();
 }
 
-/// A chart chosen before any selection frame, its result shown by autoplay
-/// and back at once (no dwell on the result), with a selection skin and a
-/// result skin installed (issue #760): Startup prepared selection's first
-/// entry, which draws it as prepared (issue #776), then the result's show
-/// prepares the selection's next entry, and the entry draws it as prepared, whichever
-/// of its updates the render thread takes first. With a play skin whose
-/// play ends in a fade-out, the result shows while the fade still draws
-/// (ResultPreparing's fade phase): the preparation begins once the fade
-/// has ended, never on a play frame, and the entry still draws it. The
-/// library is the same throughout: no scan pass runs after the first (a
-/// pass reads the list again under a new revision, a new generation the
-/// entry builds for, which the selection tests check), so the entry's
-/// generation moves only by its updates' revisions, however loaded the
-/// machine.
+/// A chart chosen once selection's first frame is drawn, its result shown
+/// by autoplay and back at once (no dwell on the result), with a selection
+/// skin and a result skin installed (issue #760): Startup prepared
+/// selection's first entry, which draws it as prepared (issue #776) unless
+/// the first pass ended before the entry's first take, then the result's
+/// show prepares the selection's next entry, and the entry draws it as
+/// prepared, whichever of its updates the render thread takes first. With
+/// a play skin whose play ends in a fade-out, the result shows while the
+/// fade still draws (ResultPreparing's fade phase): the preparation begins
+/// once the fade has ended, never on a play frame, and the entry still
+/// draws it. The library is the same after the choice: no scan pass runs
+/// after the first (a pass reads the list again under a new revision, a
+/// new generation the entry builds for, which the selection tests check),
+/// so the result's entry's generation moves only by its updates'
+/// revisions, however loaded the machine.
 #[test]
 fn a_return_from_an_autoplay_result_draws_the_prepared_entry() {
     for fade in [false, true] {
@@ -2454,7 +2455,7 @@ fn a_return_from_an_autoplay_result_draws_the_prepared_entry() {
         // preparation reads is the one the entry reads.
         let scanned = fx.appdata.join("scanned");
         let steps = format!(
-            "file={},pick=a.bms,enter,drawn,back,sleep=3000,close",
+            "file={},drawn,pick=a.bms,enter,drawn,back,drawn,close",
             scanned.display()
         );
         let stdout = run_signalled(
@@ -2475,12 +2476,36 @@ fn a_return_from_an_autoplay_result_draws_the_prepared_entry() {
             let installed = format!("skin: {kind}: installed");
             assert!(skins.contains(&installed.as_str()), "{fade}: {stdout}");
         }
-        // Startup's entry, then the result's.
-        assert_eq!(
-            lines(&stdout, "dev: selection: entry 1 drawn as prepared (1)").len(),
-            1,
-            "{fade}: {stdout}"
-        );
+        // Startup's entry, then the result's. The first pass may end
+        // between Startup's preparation and the render thread's first take
+        // of the entry, a new generation that lets the preparation go.
+        let taken: Vec<_> = stdout
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| {
+                l.starts_with("dev: selection: entry 1 drawn as")
+                    || l.starts_with("dev: selection: entry 1 built")
+            })
+            .collect();
+        let [(at, first)] = taken[..] else {
+            panic!("{fade}: entry 1 taken {} times: {stdout}", taken.len());
+        };
+        if first != "dev: selection: entry 1 drawn as prepared (1)" {
+            assert_eq!(
+                first, "dev: selection: entry 1 built, its preparation 1 not used: not named",
+                "{fade}: {stdout}"
+            );
+            let ended = find_from(&stdout, 0, "dev: scan: pass 1 ended").expect(&stdout);
+            assert!(
+                stdout
+                    .lines()
+                    .take(at)
+                    .skip(ended)
+                    .any(|l| l.starts_with("dev: selection: entry 1 revision ")
+                        && l.ends_with(" names no prepared entry (1's rows differ)")),
+                "{fade}: the preparation let go with no new generation after the pass: {stdout}"
+            );
+        }
         assert_eq!(
             lines(&stdout, "dev: selection: entry 2 prepared for lifetime 2").len(),
             1,

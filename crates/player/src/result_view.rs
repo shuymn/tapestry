@@ -452,12 +452,13 @@ mod tests {
             .build()
             .unwrap();
         let p = seven_gauges();
-        let b = ResultBasis::of(&chart, None, false);
+        let b = ResultBasis::of(&chart, bms_model::LnMode::Ln, None, false);
         let event = JudgeEvent {
             seq: 0,
             time: TimeUs(998_000),
             origin: None,
             kind: JudgeEventKind::Judged {
+                end: false,
                 lane: lane(1),
                 note: 0,
                 judgment: Judgment::Perfect,

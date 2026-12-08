@@ -1484,7 +1484,7 @@ fn the_other_kinds_entry_points_draw_nothing() {
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(0),
         bpm_range: None,
         bpm_whole_change: None,
@@ -1511,6 +1511,7 @@ fn the_other_kinds_entry_points_draw_nothing() {
         bga: None,
         length: None,
         remaining: None,
+        score: None,
         now: TimeUs(0),
         load: LoadState {
             since: TimeUs(0),

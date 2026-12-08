@@ -3831,6 +3831,11 @@ pub struct RenderLink {
 }
 
 impl RenderLink {
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub(crate) fn loading_score(&self) -> Option<Option<skin_model::LoadingScore>> {
+        self.shared.producer().as_ref().map(LifetimeState::score)
+    }
+
     /// The screens' runtimes' cell.
     pub(crate) fn scripts(&self) -> &Scripts {
         &self.scripts
@@ -7532,6 +7537,7 @@ pub(crate) fn loading_frame_of(
         bga,
         length,
         remaining,
+        score: update.and_then(|u| u.score),
         lifetime,
         now,
         load: skin_model::LoadState { since, percent },
@@ -19523,6 +19529,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
             },
@@ -19623,6 +19630,7 @@ pub(crate) mod tests {
                 &InputStart::default(),
                 Vec::new(),
                 LogicConfig {
+                    ln_mode: bms_model::LnMode::Ln,
                     inputs: 0,
                     effects: 16,
                 },
@@ -22338,6 +22346,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
             },
@@ -22497,6 +22506,7 @@ pub(crate) mod tests {
                 &InputStart::default(),
                 Vec::new(),
                 LogicConfig {
+                    ln_mode: bms_model::LnMode::Ln,
                     inputs: 0,
                     effects: 16,
                 },
@@ -22614,6 +22624,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
             },
@@ -22748,6 +22759,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
             },
@@ -22848,6 +22860,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 16,
                 effects: 16,
             },
@@ -23119,6 +23132,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 32,
                 effects: 64,
             },
@@ -23260,6 +23274,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
             },
@@ -23354,6 +23369,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
             },
@@ -23973,6 +23989,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
             },
@@ -28565,6 +28582,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 32,
                 effects: 64,
             },
@@ -28678,6 +28696,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                ln_mode: bms_model::LnMode::Ln,
                 inputs: 8,
                 effects: 8,
             },
@@ -28795,6 +28814,7 @@ pub(crate) mod tests {
                 time: TimeUs(0),
                 origin: Some(TimeUs(0)),
                 kind: eval::JudgeEventKind::Judged {
+                    end: false,
                     lane: Lane::new(1).unwrap(),
                     note: 0,
                     judgment: rules::Judgment::Great,
@@ -30622,6 +30642,7 @@ pub(crate) mod tests {
             game::finish_point(game::finish_anchor(chart, false)),
             &labels,
             chart,
+            bms_model::LnMode::Ln,
         );
         AttemptContext::new(attempt, crate::attempt_context::SIMPLE_SCRATCH, 1, false)
     }

@@ -22,6 +22,7 @@ const PERIOD_US: i64 = 10 * MS;
 
 fn config() -> LogicConfig {
     LogicConfig {
+        ln_mode: bms_model::LnMode::Ln,
         inputs: 512,
         effects: 512,
     }
@@ -278,6 +279,7 @@ fn a_healthy_backlog_of_sounds_completes() {
     };
     let audio = audio_on(&chart, common::bank(&chart), out);
     let config = LogicConfig {
+        ln_mode: bms_model::LnMode::Ln,
         inputs: 16_384,
         effects: 16_384,
     };
@@ -312,6 +314,7 @@ fn a_stalled_output_ends_the_handoff_instead_of_waiting_forever() {
     let sources = SourceSet::new(common::sources()).unwrap();
     let audio = audio_on(&chart, common::bank(&chart), Flaky::new(START, u32::MAX));
     let config = LogicConfig {
+        ln_mode: bms_model::LnMode::Ln,
         inputs: 4_096,
         effects: 4_096,
     };

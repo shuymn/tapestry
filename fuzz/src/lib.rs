@@ -785,7 +785,7 @@ fn draw_skin(imported: &Imported, seed: &[u8]) -> Vec<usize> {
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(0),
         bpm_range: None,
         bpm_whole_change: None,
@@ -846,6 +846,7 @@ fn draw_skin(imported: &Imported, seed: &[u8]) -> Vec<usize> {
             time: TimeUs(ms * 1_000),
             origin: None,
             kind: JudgeEventKind::Judged {
+                end: false,
                 lane,
                 note: 0,
                 judgment: Judgment::Perfect,
@@ -1099,7 +1100,7 @@ fn gauge_probes(
             empty_poor_breaks_combo: false,
             empty_poor_counted: false,
             scratch: Side::Left,
-            ln_default: rules::LnMode::Ln,
+            ln_mode: bms_model::LnMode::Ln,
             last_note_end: TimeUs(0),
             bpm_range: None,
             bpm_whole_change: None,
@@ -1190,7 +1191,7 @@ pub fn judged_rects(imported: &Imported, full: bool) -> Vec<[f32; 4]> {
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(0),
         bpm_range: None,
         bpm_whole_change: None,
@@ -1240,6 +1241,7 @@ pub fn judged_rects(imported: &Imported, full: bool) -> Vec<[f32; 4]> {
     let judged = event(
         1_000,
         JudgeEventKind::Judged {
+            end: false,
             lane: Lane::new(1).expect("lane 1"),
             note: 0,
             judgment: Judgment::Perfect,
@@ -1349,6 +1351,7 @@ fn grade_anchor_probes(
             time: TimeUs(now),
             origin: None,
             kind: JudgeEventKind::Judged {
+                end: false,
                 lane,
                 note: 0,
                 judgment,
@@ -1477,6 +1480,11 @@ fn loading_probes(
             bga: None,
             length: None,
             remaining: None,
+            score: gauge.map(|_| skin_model::LoadingScore {
+                best: 11,
+                target: 13,
+                targets: 7,
+            }),
         };
         skin.build_loading(&mut loading, &frame, uvs, batch)
             .expect("the loading frame builds");
@@ -1506,6 +1514,7 @@ fn loading_probes(
         bga: None,
         length: None,
         remaining: None,
+        score: None,
     };
     frame.covers.cover = 500;
     assert_eq!(
@@ -1568,6 +1577,7 @@ fn digit_probes(
             time: now,
             origin: None,
             kind: JudgeEventKind::Judged {
+                end: false,
                 lane,
                 note: 0,
                 judgment: Judgment::Perfect,
@@ -1829,7 +1839,7 @@ fn choice_probes(
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(0),
         bpm_range: None,
         bpm_whole_change: None,
@@ -1954,7 +1964,7 @@ fn rate_and_kind_probes(
             empty_poor_breaks_combo: counted,
             empty_poor_counted: counted,
             scratch: Side::Left,
-            ln_default: rules::LnMode::Ln,
+            ln_mode: bms_model::LnMode::Ln,
             last_note_end: TimeUs(0),
             bpm_range: None,
             bpm_whole_change: None,
@@ -2260,7 +2270,7 @@ fn readout_probes(
             empty_poor_breaks_combo: false,
             empty_poor_counted: false,
             scratch: Side::Left,
-            ln_default: rules::LnMode::Ln,
+            ln_mode: bms_model::LnMode::Ln,
             last_note_end: TimeUs(0),
             bpm_range: range,
             bpm_whole_change: None,
@@ -4249,7 +4259,7 @@ pub fn present(data: &[u8]) -> Option<usize> {
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(0),
         bpm_range: None,
         bpm_whole_change: None,
