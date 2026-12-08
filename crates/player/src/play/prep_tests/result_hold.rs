@@ -2122,7 +2122,9 @@ fn a_failed_font_read_keeps_the_bitmap_line() {
         let reads = |i: usize| FONT_READS[i].load(Ordering::SeqCst);
         let (mut report, screen) = result_of(dir.path());
         // A line of the strip, which no frame may draw with no font.
-        report.best = Some(game::BestView::NotCounted("a test's reason".to_owned()));
+        report.best = Some(game::BestView::NotCounted(game::BestMiss::unexpected(
+            "a test's reason",
+        )));
         let _skin = pending_skin(rig, &a);
         let _play = playing(rig);
         frames.arm();
@@ -2270,7 +2272,9 @@ fn a_view_staged_while_the_font_is_read_commits_without_it() {
         let reads = |i: usize| FONT_READS[i].load(Ordering::SeqCst);
         let (mut report, screen) = result_of(dir.path());
         // A line of the strip: drawn once the font is read.
-        report.best = Some(game::BestView::NotCounted("a test's reason".to_owned()));
+        report.best = Some(game::BestView::NotCounted(game::BestMiss::unexpected(
+            "a test's reason",
+        )));
         let _skin = pending_skin(rig, &a);
         frames.arm();
         let _go = FontGo;
@@ -2321,7 +2325,9 @@ fn a_font_read_ending_across_a_resize_places_the_strip_for_the_new_size() {
         rig.render.follow(&extent);
         let (mut report, screen) = result_of(dir.path());
         // A line of the strip: drawn once the font is read.
-        report.best = Some(game::BestView::NotCounted("a test's reason".to_owned()));
+        report.best = Some(game::BestView::NotCounted(game::BestMiss::unexpected(
+            "a test's reason",
+        )));
         let _skin = pending_skin(rig, &a);
         frames.arm();
         let _go = FontGo;
@@ -2578,7 +2584,9 @@ fn a_size_notice_after_the_preparation_applies_next_turn() {
         extent.publish(1_920, 1_080);
         rig.render.follow(&extent);
         let (mut report, screen) = result_of(dir.path());
-        report.best = Some(game::BestView::NotCounted("a test's reason".to_owned()));
+        report.best = Some(game::BestView::NotCounted(game::BestMiss::unexpected(
+            "a test's reason",
+        )));
         let _skin = pending_skin(rig, &a);
         frames.arm();
         rig.begin_result(&report, &screen);

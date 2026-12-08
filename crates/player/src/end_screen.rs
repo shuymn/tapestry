@@ -1022,7 +1022,9 @@ pub(crate) mod tests {
     fn the_best_line_names_the_played_preset_under_any_view() {
         let dir = tempfile::tempdir().unwrap();
         let mut played = report(rules::tapestry());
-        played.best = Some(game::BestView::NotCounted("ended midway".to_owned()));
+        played.best = Some(game::BestView::NotCounted(crate::bests::miss(
+            library::Ineligible::EndedMidway,
+        )));
         let mut s = screen(dir.path(), &played);
         let line = |s: &ResultScreen| lines_of(&played, s, false)[12].clone();
         assert_eq!(line(&s), "TAPESTRY BEST NOT UPDATED: ENDED MIDWAY");
@@ -1031,6 +1033,29 @@ pub(crate) mod tests {
         assert_ne!(viewed, "tapestry");
         assert!(lines_of(&played, &s, false)[2].contains(&viewed.to_uppercase()));
         assert_eq!(line(&s), "TAPESTRY BEST NOT UPDATED: ENDED MIDWAY");
+    }
+
+    /// The built-in result keeps every reason a best was not updated,
+    /// those a skin's strip leaves out included (#886).
+    #[test]
+    fn the_built_in_result_shows_every_best_not_updated() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut played = report(rules::tapestry());
+        let s = screen(dir.path(), &played);
+        for (view, _) in crate::result_present::tests::strip_best_cases() {
+            let (game::BestView::Counted {
+                ineligible: Some(miss),
+                ..
+            }
+            | game::BestView::NotCounted(miss)) = &view
+            else {
+                panic!("{view:?}");
+            };
+            let want = format!("TAPESTRY BEST NOT UPDATED: {}", miss.why.to_uppercase());
+            played.best = Some(view.clone());
+            let line = lines_of(&played, &s, false)[12].clone();
+            assert!(line.starts_with(&want), "{line:?}, {want:?}");
+        }
     }
 
     /// The gauges are named by the preset viewed: as played, the preset the

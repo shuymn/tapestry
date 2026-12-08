@@ -270,10 +270,44 @@ pub enum BestView {
         /// The best after it.
         current: BestScore,
         /// Why the play could not set a best, if it could not.
-        ineligible: Option<String>,
+        ineligible: Option<BestMiss>,
     },
     /// The play was not counted, and why.
-    NotCounted(String),
+    NotCounted(BestMiss),
+}
+
+/// Why a play set no best: its text, and how a result skin's native strip
+/// treats it (design.md "Play Lifecycle", a result skin).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BestMiss {
+    pub why: String,
+    pub kind: MissKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissKind {
+    /// A condition the player chose and the skin shows: the strip leaves
+    /// it out.
+    Expected,
+    /// A fact the strip shows on a line of its own: left out here.
+    OwnLine,
+    /// The strip warns of it.
+    Unexpected,
+}
+
+impl BestMiss {
+    #[must_use]
+    pub fn new(why: impl Into<String>, kind: MissKind) -> Self {
+        Self {
+            why: why.into(),
+            kind,
+        }
+    }
+
+    #[must_use]
+    pub fn unexpected(why: impl Into<String>) -> Self {
+        Self::new(why, MissKind::Unexpected)
+    }
 }
 
 /// The target score a play is paced against (`target` in `player.toml`,

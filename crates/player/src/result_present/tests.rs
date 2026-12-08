@@ -380,12 +380,52 @@ fn the_overlay_lines_keep_their_order() {
     assert_eq!(long.lines(None, None)[0].chars().count(), 76);
 }
 
-/// A play whose best cannot be set shows why on the strip, whether it was
-/// counted without setting one or not counted at all; an eligible play
-/// shows no such line (C12's projection of each best fact, through the
-/// real report and result screen).
+pub(crate) fn counted(miss: game::BestMiss) -> game::BestView {
+    game::BestView::Counted {
+        play: (11, 24),
+        previous: None,
+        current: game::BestScore::default(),
+        ineligible: Some(miss),
+    }
+}
+
+pub(crate) fn strip_best_cases() -> Vec<(game::BestView, Option<&'static str>)> {
+    use crate::bests::miss;
+    use library::Ineligible;
+    vec![
+        (counted(miss(Ineligible::EndedMidway)), None),
+        (counted(miss(Ineligible::NotFullPlay)), None),
+        (counted(miss(Ineligible::NotNormalSpeed)), None),
+        (
+            game::BestView::NotCounted(miss(Ineligible::NoPlayedAttempt)),
+            None,
+        ),
+        (game::BestView::NotCounted(miss(Ineligible::NotSaved)), None),
+        (
+            counted(miss(Ineligible::Incomplete)),
+            Some("BEST NOT UPDATED: record incomplete"),
+        ),
+        (
+            counted(miss(Ineligible::EndMismatch)),
+            Some("BEST NOT UPDATED: the end does not match the evaluation"),
+        ),
+        (
+            game::BestView::NotCounted(miss(Ineligible::Unverified)),
+            Some("BEST NOT UPDATED: not verified"),
+        ),
+        (
+            game::BestView::NotCounted(game::BestMiss::unexpected("failed: disk full")),
+            Some("BEST NOT UPDATED: failed: disk full"),
+        ),
+    ]
+}
+
+/// The strip warns of a best not updated only for a reason the player does
+/// not expect, whether the play was counted or not; an expected condition,
+/// a reason with a strip line of its own and an eligible play show none
+/// (#886, through the real report and result screen).
 #[test]
-fn either_ineligible_best_has_its_strip_line() {
+fn only_an_unexpected_ineligible_best_has_its_strip_line() {
     use crate::end_screen::tests::{report, screen};
     let dir = tempfile::tempdir().unwrap();
     let mut played = report(rules::tapestry());
@@ -398,21 +438,14 @@ fn either_ineligible_best_has_its_strip_line() {
     };
     let shown = screen(dir.path(), &played);
     assert!(best(&super::view_lines(&played, &shown)).is_empty());
-    played.best = Some(game::BestView::NotCounted("failed: disk full".to_owned()));
-    assert_eq!(
-        best(&super::view_lines(&played, &shown)),
-        ["BEST NOT UPDATED: failed: disk full"]
-    );
-    played.best = Some(game::BestView::Counted {
-        play: (11, 24),
-        previous: None,
-        current: game::BestScore::default(),
-        ineligible: Some("autoplay".to_owned()),
-    });
-    assert_eq!(
-        best(&super::view_lines(&played, &shown)),
-        ["BEST NOT UPDATED: autoplay"]
-    );
+    for (view, line) in strip_best_cases() {
+        played.best = Some(view.clone());
+        assert_eq!(
+            best(&super::view_lines(&played, &shown)),
+            line.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+            "{view:?}"
+        );
+    }
 }
 
 /// The timing is the publisher's, the render thread's presented view's,

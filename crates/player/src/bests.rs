@@ -8,8 +8,9 @@ use std::time::Instant;
 
 use eval::ComboLamp;
 use game::{
-    BestKey, BestLamp, BestLookup, BestScore, BestView, Chain, LocalRecords, PlayBest,
-    PlayerTotals, ProgressLookup, ProgressQuery, RecordRef, RecordSink, SaveError, SavedPlay,
+    BestKey, BestLamp, BestLookup, BestMiss, BestScore, BestView, Chain, LocalRecords, MissKind,
+    PlayBest, PlayerTotals, ProgressLookup, ProgressQuery, RecordRef, RecordSink, SaveError,
+    SavedPlay,
 };
 use library::{
     Best, BestWriter, Contribution, Ineligible, Ingested, Key, PlayId, Progress, Score, Totals,
@@ -51,7 +52,7 @@ impl RecordSink for BestsRecords {
 
     fn after_result(&mut self, play: &SavedPlay<'_>) -> Option<BestView> {
         let Ok(saved) = play.saved else {
-            return Some(BestView::NotCounted(Ineligible::NotSaved.to_string()));
+            return Some(BestView::NotCounted(miss(Ineligible::NotSaved)));
         };
         let began = Instant::now();
         let view = self.count(saved, play);
@@ -196,14 +197,14 @@ impl BestsRecords {
         let record = play.record;
         // No played attempt: no row, as the rebuild leaves none.
         if !record.played() {
-            return BestView::NotCounted(Ineligible::NoPlayedAttempt.to_string());
+            return BestView::NotCounted(miss(Ineligible::NoPlayedAttempt));
         }
         // Refused by verification: no row, as the rebuild leaves none.
         let (Ok(preset), Ok(evaluation)) = (
             replay::verify::check_record(record),
             play.summary.evaluation.as_ref(),
         ) else {
-            return BestView::NotCounted(Ineligible::Unverified.to_string());
+            return BestView::NotCounted(miss(Ineligible::Unverified));
         };
         let writer = || self.bests.lock().unwrap_or_else(PoisonError::into_inner);
         let failed = |cause: String| {
@@ -215,7 +216,7 @@ impl BestsRecords {
                 eprintln!("{line}");
                 log::warn!("{line}");
             }
-            BestView::NotCounted(format!("failed: {cause}"))
+            BestView::NotCounted(BestMiss::unexpected(format!("failed: {cause}")))
         };
         let Some(rel) = relative(&self.dir, &saved.path) else {
             return failed(format!("{} is not under the records", saved.path.display()));
@@ -242,12 +243,27 @@ impl BestsRecords {
                 play: (evaluation.tally.ex_score, evaluation.tally.bp),
                 previous: previous.map(|s| shown(&s, &preset)),
                 current: shown(&current, &preset),
-                ineligible: c.ineligible.map(|r| r.to_string()),
+                ineligible: c.ineligible.map(miss),
             },
-            Ok(Ingested::AlreadyCounted) => BestView::NotCounted("counted before".to_owned()),
+            Ok(Ingested::AlreadyCounted) => {
+                BestView::NotCounted(BestMiss::unexpected("counted before"))
+            }
             Err(e) => failed(Chain(&e).to_string()),
         }
     }
+}
+
+pub fn miss(reason: Ineligible) -> BestMiss {
+    let kind = match reason {
+        Ineligible::EndedMidway | Ineligible::NotFullPlay | Ineligible::NotNormalSpeed => {
+            MissKind::Expected
+        }
+        Ineligible::NoPlayedAttempt | Ineligible::NotSaved => MissKind::OwnLine,
+        Ineligible::Incomplete | Ineligible::EndMismatch | Ineligible::Unverified => {
+            MissKind::Unexpected
+        }
+    };
+    BestMiss::new(reason.to_string(), kind)
 }
 
 /// `path` relative to `dir`, `/` separated; `None` when it is not under it
@@ -402,7 +418,7 @@ pub fn best_line(view: &BestView, preset: &RulePreset) -> String {
             current,
             ineligible: Some(why),
             ..
-        } => format!("BEST NOT UPDATED: {why}  PLAYS {}", current.plays),
+        } => format!("BEST NOT UPDATED: {}  PLAYS {}", why.why, current.plays),
         BestView::Counted {
             play,
             previous,
@@ -431,7 +447,7 @@ pub fn best_line(view: &BestView, preset: &RulePreset) -> String {
                 if new { "  NEW BEST" } else { "" }
             )
         }
-        BestView::NotCounted(why) => format!("BEST NOT UPDATED: {why}"),
+        BestView::NotCounted(why) => format!("BEST NOT UPDATED: {}", why.why),
     }
 }
 
@@ -465,12 +481,12 @@ mod tests {
     use super::common;
 
     use eval::ComboLamp;
-    use game::{BestLamp, BestScore, BestView, RecordSink as _};
-    use library::{Best, Score};
+    use game::{BestLamp, BestScore, BestView, MissKind, RecordSink as _};
+    use library::{Best, Ineligible, Score};
 
     use skin_model::{GaugeLook, OwnLamp};
 
-    use super::{best_line, chart_cell, lamp_text, relative};
+    use super::{best_line, chart_cell, lamp_text, miss, relative};
 
     /// A preset of four gauges listed out of rank order.
     fn ranked() -> rules::RulePreset {
@@ -644,13 +660,13 @@ mod tests {
                 plays: 1,
                 ..BestScore::default()
             },
-            ineligible: Some(library::Ineligible::EndedMidway.to_string()),
+            ineligible: Some(miss(Ineligible::EndedMidway)),
         };
         assert_eq!(
             crate::end_screen::fit(&best_line(&midway, &p), 76),
             "BEST NOT UPDATED: ENDED MIDWAY  PLAYS 1"
         );
-        let unsaved = BestView::NotCounted(library::Ineligible::NotSaved.to_string());
+        let unsaved = BestView::NotCounted(miss(Ineligible::NotSaved));
         assert_eq!(
             crate::end_screen::fit(&best_line(&unsaved, &p), 76),
             "BEST NOT UPDATED: NOT SAVED"
@@ -720,7 +736,7 @@ mod tests {
         let lib = fx.open();
         let mut sink = sink(&fx, &lib);
         let view = finish(&mut sink, &common::played(0));
-        assert_eq!(view, BestView::NotCounted("not saved".to_owned()));
+        assert_eq!(view, BestView::NotCounted(miss(Ineligible::NotSaved)));
         drop((sink, lib));
         let _lib = fx.open();
         assert_eq!(common::tables(&fx.db()), (Vec::new(), Vec::new()));
@@ -758,7 +774,8 @@ mod tests {
         let BestView::NotCounted(why) = finish(&mut sink, &common::played(0)) else {
             panic!("counted");
         };
-        assert!(why.starts_with("failed: "), "{why}");
+        assert!(why.why.starts_with("failed: "), "{why:?}");
+        assert_eq!(why.kind, MissKind::Unexpected);
         assert!(lib.bests_pending().unwrap());
     }
 
