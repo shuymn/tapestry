@@ -534,21 +534,22 @@ fn a_long_note_label_follows_the_mode_in_effect() {
             mines: false,
             ln_mode,
         });
+        r.random = true;
         r
     };
     fx.view(&view(
         vec![
+            row(true, bms_model::LnMode::Hcn),
             row(true, bms_model::LnMode::Ln),
             row(true, bms_model::LnMode::Cn),
-            row(true, bms_model::LnMode::Hcn),
             row(false, bms_model::LnMode::Hcn),
         ],
         Some(0),
     ));
     fx.frame(0);
     let labels: Vec<u32> = fx.images().into_iter().filter(|&i| i >= 10).collect();
-    let [long, cn, hcn, _, _] = RowLabel::ALL.map(|l| 10 + u32::try_from(l as usize).unwrap());
-    assert_eq!(labels, [long, cn, hcn]);
+    let [long, cn, hcn, _, random] = RowLabel::ALL.map(|l| 10 + u32::try_from(l as usize).unwrap());
+    assert_eq!(labels, [hcn, random, long, random, cn, random, random]);
 }
 
 fn bar_skin(bars: Vec<RatioBarDef>) -> Fx {
