@@ -1,9 +1,3 @@
-//! The coordinator's permits, scopes, jobs and commit (C1-C3), one test per
-//! reachable cell of the job lifecycle table (the PR's "Job lifecycle").
-//! Threads meet at channels. The only clock is a watchdog: a wait that
-//! never ends panics after it, so a broken guard fails instead of hanging
-//! or passing as a cancel.
-
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -16,10 +10,7 @@ use super::{
     Outcome, Scope, Subscriber, Taken, catch,
 };
 
-/// How long a wait lasts before it gives up: a safety net, not a timing
-/// bound.
 static WATCHDOG: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
-    // `TAPESTRY_TEST_WATCHDOG` (seconds) shortens it for mutation runs.
     let secs = std::env::var("TAPESTRY_TEST_WATCHDOG").ok();
     Duration::from_secs(secs.and_then(|s| s.parse().ok()).unwrap_or(600))
 });
@@ -29,7 +20,6 @@ const CAPS: Caps = Caps {
     speculative: 1,
 };
 
-/// Caps with one permit of each bounded class.
 const ONE_EACH: Caps = Caps {
     foreground: 1,
     speculative: 1,
@@ -45,10 +35,6 @@ fn key(name: &str) -> JobKey {
     }
 }
 
-/// A stop that never says stop, and panics once the watchdog has run out
-/// since it was made (each run makes its own): the coordinator catches
-/// that as the job's panic, so a wait that should have ended fails the
-/// test instead of passing as a cancel.
 fn watchdog() -> impl Fn() -> bool + Sync {
     let begun = Instant::now();
     move || {
@@ -57,7 +43,6 @@ fn watchdog() -> impl Fn() -> bool + Sync {
     }
 }
 
-/// A one-shot event between threads.
 struct Event(Mutex<Receiver<()>>, Sender<()>);
 
 impl Event {
@@ -76,7 +61,6 @@ impl Event {
     }
 }
 
-/// The classes a run's hook was called with, in order.
 #[derive(Default)]
 struct Hook(Mutex<Vec<Class>>);
 
@@ -97,15 +81,12 @@ fn held(coord: &Coordinator) -> (usize, usize) {
     )
 }
 
-/// Runs the checkpoint until it says stop, yielding between.
 fn until_cancelled(ctx: &Ctx<'_>) {
     while !ctx.checkpoint() {
         thread::yield_now();
     }
 }
 
-/// The speculative cap is `min(setting, 2, cores − 2)`: none on two cores
-/// or fewer, none with the setting 0; the foreground keeps 4.
 #[test]
 fn the_caps_follow_the_machine() {
     let speculative = |setting, cores| Caps::for_machine(setting, cores).speculative;
@@ -121,9 +102,6 @@ fn the_caps_follow_the_machine() {
     assert_eq!(Caps::for_machine(1, 0).foreground, FOREGROUND_PERMITS);
 }
 
-/// `device.toml`'s `speculation`: off gives none; on gives one on more
-/// than two cores whatever the memory, known or not; unset gives one only
-/// with at least four cores and 8 GiB, none when the memory is unknown.
 #[test]
 fn caps_follow_the_setting() {
     const GIB: u64 = 1 << 30;
@@ -149,8 +127,6 @@ fn caps_follow_the_setting() {
     );
 }
 
-/// Each bounded class stops at its cap and frees a permit when a lease is
-/// dropped; maintenance is never refused, even with no other permit.
 #[test]
 fn permits_stop_at_their_cap_and_maintenance_is_never_refused() {
     let coord = Coordinator::new(Caps {
@@ -189,8 +165,6 @@ fn permits_stop_at_their_cap_and_maintenance_is_never_refused() {
     assert_eq!(none.held(Class::Maintenance), 0);
 }
 
-/// A wait for a permit gives up when asked, and gets one once another is
-/// dropped.
 #[test]
 fn a_wait_for_a_permit_gives_up_or_gets_the_next_free_one() {
     let coord = Coordinator::new(CAPS);
@@ -214,8 +188,6 @@ fn a_wait_for_a_permit_gives_up_or_gets_the_next_free_one() {
     assert_eq!(coord.held(Class::Speculative), 0);
 }
 
-/// Idle: a job gives its permit back across a wait and takes it again
-/// after; maintenance too.
 #[test]
 fn a_job_holds_no_permit_while_it_waits() {
     let coord = Coordinator::new(CAPS);
@@ -240,8 +212,6 @@ fn a_job_holds_no_permit_while_it_waits() {
     assert_eq!(outcome, Outcome::Done(Some(0)));
 }
 
-/// Begin, current subscriber, no job of the key: a job begins and its
-/// result is taken.
 #[test]
 fn a_current_subscriber_begins_a_job_and_takes_its_result() {
     let coord = Coordinator::new(CAPS);
@@ -256,8 +226,6 @@ fn a_current_subscriber_begins_a_job_and_takes_its_result() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Begin with a stale subscriber: the job is asked to cancel at once and
-/// ends cancelled without computing; the take is stale.
 #[test]
 fn a_stale_subscriber_begins_a_job_already_cancelled() {
     let coord = Coordinator::new(CAPS);
@@ -275,10 +243,6 @@ fn a_stale_subscriber_begins_a_job_already_cancelled() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Scope advance: a running job left with no current subscriber sees its
-/// cancel at the next checkpoint and ends cancelled though its work
-/// returns a value, its permit given back; another scope's advance leaves
-/// it alone.
 #[test]
 fn an_advanced_scope_cancels_its_running_job() {
     let coord = Coordinator::new(CAPS);
@@ -316,8 +280,6 @@ fn an_advanced_scope_cancels_its_running_job() {
     assert_eq!(coord.take(&handle), Taken::Stale);
 }
 
-/// Handle drop: the last current handle's drop cancels a job still waiting
-/// for its permit, which then never computes.
 #[test]
 fn dropping_the_last_handle_cancels_a_waiting_job() {
     let coord = Coordinator::new(CAPS);
@@ -351,8 +313,6 @@ fn dropping_the_last_handle_cancels_a_waiting_job() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Scope advance while the job waits for admission: it is cancelled
-/// there and never computes.
 #[test]
 fn an_advanced_scope_cancels_a_waiting_job() {
     let coord = Coordinator::new(CAPS);
@@ -387,9 +347,6 @@ fn an_advanced_scope_cancels_a_waiting_job() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Handle drop with an old snapshot: a stale handle dropped after a
-/// current subscriber joined does not cancel the job; the decision is
-/// made on the live generations.
 #[test]
 fn a_stale_handles_drop_leaves_a_job_with_a_current_subscriber() {
     let coord = Coordinator::new(CAPS);
@@ -405,7 +362,6 @@ fn a_stale_handles_drop_leaves_a_job_with_a_current_subscriber() {
         coord.subscriber(Scope::Cursor),
     );
     assert!(joined.is_none());
-    // A stale join beside the current subscriber changes nothing either.
     let (late, joined) = coord.begin::<u32>(key("a"), Class::Speculative, old.subscriber());
     assert!(joined.is_none());
     drop(old);
@@ -419,8 +375,6 @@ fn a_stale_handles_drop_leaves_a_job_with_a_current_subscriber() {
     assert_eq!(coord.take(&new), Taken::Ready(Outcome::Done(3)));
 }
 
-/// Join with a stale subscriber: a job asked to cancel stays asked; it is
-/// not kept alive by a subscriber that is not current.
 #[test]
 fn a_stale_join_does_not_withdraw_a_cancel() {
     let coord = Coordinator::new(CAPS);
@@ -439,9 +393,6 @@ fn a_stale_join_does_not_withdraw_a_cancel() {
     assert_eq!(coord.take(&late), Taken::Stale);
 }
 
-/// A→B→A before the job saw its cancel: back at A, the subscription joins
-/// the running job and withdraws the cancel; one computation serves the
-/// new subscriber, and the superseded one's take is stale.
 #[test]
 fn returning_before_the_cancel_is_seen_joins_the_running_job() {
     let coord = Coordinator::new(CAPS);
@@ -462,14 +413,12 @@ fn returning_before_the_cancel_is_seen_joins_the_running_job() {
             })
         });
         started.wait("the job's start");
-        // B.
         coord.advance(Scope::Cursor);
         drop(coord.begin::<u32>(
             key("b"),
             Class::Speculative,
             coord.subscriber(Scope::Cursor),
         ));
-        // Back to A.
         let back = Subscriber {
             scope: Scope::Cursor,
             generation: coord.advance(Scope::Cursor),
@@ -492,9 +441,6 @@ fn returning_before_the_cancel_is_seen_joins_the_running_job() {
     assert!(again.is_some());
 }
 
-/// A→B→A after the job saw its cancel: the cancel is terminal. The return
-/// to A begins a fresh job; the old one ends cancelled although its
-/// cleanup returns a value, and only the fresh one's result reaches A.
 #[test]
 fn a_seen_cancel_is_terminal_and_a_return_begins_afresh() {
     let coord = Coordinator::new(CAPS);
@@ -512,7 +458,6 @@ fn a_seen_cancel_is_terminal_and_a_return_begins_afresh() {
                 until_cancelled(ctx);
                 seen.fire();
                 go.wait("the return to A");
-                // A partial value from its cleanup.
                 99
             })
         });
@@ -532,10 +477,6 @@ fn a_seen_cancel_is_terminal_and_a_return_begins_afresh() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Running × owner stop: once the job's owner says stop at a checkpoint,
-/// the stop is terminal. A return to the key begins a fresh job, and the
-/// old one ends cancelled although its cleanup returns a value, which no
-/// subscriber ever sees.
 #[test]
 fn an_owner_stop_seen_is_terminal_and_a_return_begins_afresh() {
     let coord = Coordinator::new(CAPS);
@@ -575,9 +516,6 @@ fn an_owner_stop_seen_is_terminal_and_a_return_begins_afresh() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Idle continuation × owner stop or cancel: a re-admission refused after
-/// a wait is terminal. The idle gives nothing, the key begins afresh, and
-/// the job ends cancelled whatever its work returns.
 #[test]
 fn a_refused_continuation_is_terminal() {
     for by_owner in [true, false] {
@@ -619,10 +557,6 @@ fn a_refused_continuation_is_terminal() {
     }
 }
 
-/// Idle continuation × a class with no permit: a speculative job admitted
-/// on a foreground permit while promoted, demoted during an idle wait,
-/// cannot be admitted again with no speculative permit: terminal. The idle
-/// gives nothing, the key begins afresh, and the job ends cancelled.
 #[test]
 fn a_continuation_in_a_class_with_no_permit_is_terminal() {
     let coord = Coordinator::new(Caps {
@@ -653,9 +587,6 @@ fn a_continuation_in_a_class_with_no_permit_is_terminal() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Running × a cancel requested and never checked: the work returns a
-/// value without a checkpoint after the request, and the job still ends
-/// cancelled.
 #[test]
 fn a_job_returning_with_an_unseen_cancel_ends_cancelled() {
     let coord = Coordinator::new(CAPS);
@@ -673,9 +604,6 @@ fn a_job_returning_with_an_unseen_cancel_ends_cancelled() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Queued × a cancel between the admission's look at its owner and its
-/// taking a free permit: the cancel is read under the lock that takes the
-/// permit, so the job never computes.
 #[test]
 fn a_cancel_just_before_the_permit_is_taken_runs_nothing() {
     let coord = Coordinator::new(CAPS);
@@ -692,7 +620,6 @@ fn a_cancel_just_before_the_permit_is_taken_runs_nothing() {
         let running = s.spawn(|| {
             let stop = || {
                 if first.swap(false, Ordering::SeqCst) {
-                    // The owner's look, the permit free: held here.
                     looking.fire();
                     go.wait("the cancel");
                 }
@@ -713,8 +640,6 @@ fn a_cancel_just_before_the_permit_is_taken_runs_nothing() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Idle on another thread × a cancel: nothing runs and the permit is not
-/// touched; the job ends cancelled.
 #[test]
 fn idle_on_another_thread_after_a_cancel_runs_nothing() {
     let coord = Coordinator::new(CAPS);
@@ -740,8 +665,6 @@ fn idle_on_another_thread_after_a_cancel_runs_nothing() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Take: a result is given only while its subscriber's generation is
-/// current.
 #[test]
 fn a_stale_take_gets_nothing() {
     let coord = Coordinator::new(CAPS);
@@ -756,8 +679,6 @@ fn a_stale_take_gets_nothing() {
     assert_eq!(coord.take(&handle), Taken::Stale);
 }
 
-/// Panic in the work: caught at the job's boundary and returned as it is,
-/// to the runner and every subscriber, with the permit given back.
 #[test]
 fn a_panic_is_returned_without_policy() {
     let coord = Coordinator::new(CAPS);
@@ -785,8 +706,6 @@ fn a_panic_is_returned_without_policy() {
     );
 }
 
-/// Panic in the admission or a hook: the owner's stop or the class hook
-/// panicking is caught as the work's panic is, with no permit left held.
 #[test]
 fn a_panic_in_the_admission_or_a_hook_is_caught() {
     let coord = Coordinator::new(CAPS);
@@ -811,7 +730,6 @@ fn a_panic_in_the_admission_or_a_hook_is_caught() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// A runner dropped unrun ends its job cancelled for its subscribers.
 #[test]
 fn a_runner_dropped_unrun_ends_its_job_cancelled() {
     let coord = Coordinator::new(CAPS);
@@ -824,9 +742,6 @@ fn a_runner_dropped_unrun_ends_its_job_cancelled() {
     assert_eq!(coord.take(&handle), Taken::Ready(Outcome::Cancelled));
 }
 
-/// Promote while running speculative: the permit moves to the foreground
-/// at the next checkpoint and the hook is called once with it; promoting
-/// again changes nothing; idle takes a foreground permit again.
 #[test]
 fn promotion_moves_the_permit() {
     let coord = Coordinator::new(CAPS);
@@ -861,9 +776,6 @@ fn promotion_moves_the_permit() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Promote while running, every foreground permit taken: the job gives its
-/// speculative permit back and waits at its checkpoint for a foreground
-/// one, holding none; the hook is called only once it has it.
 #[test]
 fn promotion_waits_for_a_foreground_permit_holding_none() {
     let coord = Coordinator::new(ONE_EACH);
@@ -878,13 +790,11 @@ fn promotion_waits_for_a_foreground_permit_holding_none() {
             task.run(&stop, &|c| hook.call(c), |ctx| {
                 promoter.promote();
                 waiting.fire();
-                // Waits here for the foreground permit.
                 let _ = ctx.checkpoint();
                 ctx.class()
             })
         });
         waiting.wait("the promotion asked");
-        // Free only once the job gave it back to wait.
         let spec = coord.lease(Class::Speculative, &give_up);
         let spec_free = spec.is_some();
         let calls_before = hook.calls();
@@ -899,9 +809,6 @@ fn promotion_waits_for_a_foreground_permit_holding_none() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Promote while queued for admission (its class full, the foreground
-/// free): the admission takes a foreground permit, with the speculative
-/// blocker still held and no speculative permit taken.
 #[test]
 fn promotion_while_queued_admits_in_the_foreground() {
     let coord = Coordinator::new(CAPS);
@@ -930,8 +837,6 @@ fn promotion_while_queued_admits_in_the_foreground() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Demote while running promoted: the permit moves back to the job's own
-/// class at the next checkpoint, the hook called with it.
 #[test]
 fn demotion_moves_the_permit_back() {
     let coord = Coordinator::new(CAPS);
@@ -951,9 +856,6 @@ fn demotion_moves_the_permit_back() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Demote while running promoted with the job's own class full: it gives
-/// its foreground permit back and waits for one of its class, holding
-/// none.
 #[test]
 fn demotion_waits_for_its_own_class_holding_none() {
     let coord = Coordinator::new(ONE_EACH);
@@ -970,7 +872,6 @@ fn demotion_waits_for_its_own_class_holding_none() {
                 promoted.fire();
                 taken.wait("the speculative permit taken");
                 promoter.demote();
-                // Waits here for a speculative permit.
                 let _ = ctx.checkpoint();
                 ctx.class()
             })
@@ -978,7 +879,6 @@ fn demotion_waits_for_its_own_class_holding_none() {
         promoted.wait("the promotion");
         let blocker = coord.try_lease(Class::Speculative);
         taken.fire();
-        // Free only once the job gave it back to wait.
         let fg = coord.lease(Class::Foreground, &give_up);
         let fg_free = fg.is_some();
         drop(fg);
@@ -991,8 +891,6 @@ fn demotion_waits_for_its_own_class_holding_none() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Demote while queued after a promotion: the admission is back at the
-/// job's own class, and the hook is never called.
 #[test]
 fn demotion_while_queued_admits_in_its_own_class() {
     let coord = Coordinator::new(ONE_EACH);
@@ -1024,11 +922,6 @@ fn demotion_while_queued_admits_in_its_own_class() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// A revoked promotion: the foreground permit the task's thread holds goes
-/// back to the pool at once, before its next checkpoint, so every
-/// foreground permit is free to others; the checkpoint then gives nothing
-/// back twice and waits for a permit of its own class, the hook called
-/// with it. A task holding a permit of its own class gives nothing back.
 #[test]
 fn a_revoked_promotion_frees_the_foreground_permit_at_once() {
     let coord = Coordinator::new(CAPS);
@@ -1041,7 +934,6 @@ fn a_revoked_promotion_frees_the_foreground_permit_at_once() {
         let promoted = held(&coord);
         promoter.revoke();
         let revoked = held(&coord);
-        // Every foreground permit is the next work's, the task's included.
         let taken: Vec<_> = (0..FOREGROUND_PERMITS)
             .filter_map(|_| coord.try_lease(Class::Foreground))
             .collect();
@@ -1049,7 +941,6 @@ fn a_revoked_promotion_frees_the_foreground_permit_at_once() {
         drop(taken);
         let _ = ctx.checkpoint();
         let moved = held(&coord);
-        // Revoked again in its own class: nothing goes back.
         promoter.revoke();
         let kept = held(&coord);
         vec![promoted, revoked, (0, full), moved, kept]
@@ -1068,9 +959,6 @@ fn a_revoked_promotion_frees_the_foreground_permit_at_once() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// A revoked promotion promoted again before the task's next checkpoint:
-/// the checkpoint does not compute on the revoked permit, it takes a
-/// foreground permit afresh.
 #[test]
 fn a_revoked_promotion_promoted_again_takes_a_new_permit() {
     let coord = Coordinator::new(CAPS);
@@ -1089,11 +977,6 @@ fn a_revoked_promotion_promoted_again_takes_a_new_permit() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// A promotion revoked after the task's checkpoint read the class it
-/// should run in and before it moves its permit there: the move reads the
-/// class again under its own lock, so the task stays out of the foreground
-/// and every foreground permit is left to the work that comes next; the
-/// run's hook is never called (its thread never leaves its own class).
 #[test]
 fn a_promotion_revoked_before_the_move_takes_no_foreground_permit() {
     let coord = Coordinator::new(CAPS);
@@ -1125,11 +1008,6 @@ fn a_promotion_revoked_before_the_move_takes_no_foreground_permit() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// A task run on a new thread, its thread in the normal mode: the hook is
-/// called at its first admission in its speculative class, also after a
-/// promotion withdrawn before it; one admitted in the foreground calls
-/// none. A task whose caller set its thread up calls none at its own
-/// class.
 #[test]
 fn a_task_on_a_new_thread_sets_its_mode_at_its_first_permit() {
     let coord = Coordinator::new(CAPS);
@@ -1157,9 +1035,6 @@ fn a_task_on_a_new_thread_sets_its_mode_at_its_first_permit() {
     assert_eq!(held(&coord), (0, 0));
 }
 
-/// Another thread (a decode pool's) changes no permit: its checkpoint
-/// applies no promotion and its idle keeps the permit; the job's own
-/// thread applies the promotion.
 #[test]
 fn only_the_jobs_thread_changes_its_permit() {
     let coord = Coordinator::new(CAPS);
@@ -1197,8 +1072,6 @@ fn only_the_jobs_thread_changes_its_permit() {
     assert_eq!(hook.calls(), vec![Class::Foreground]);
 }
 
-/// A task's owner stops it through `stop`: while it waits for a permit,
-/// or at a checkpoint; with no speculative permit at all, it never runs.
 #[test]
 fn a_task_stops_when_its_owner_says_so() {
     let coord = Coordinator::new(CAPS);
