@@ -1,10 +1,3 @@
-//! The selection's chart-image pool on WARP (design.md "Rendering and
-//! Skins", chart images): a write into a slot's cells at every level with
-//! its uvs, a refused write clearing the slot, a stale one not written, the
-//! pool reduced to its firm layer and to none, and a new generation at each
-//! array made, none after removal (AC-S13). A selection atlas that keeps a
-//! chart layer has no pool.
-
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -27,8 +20,6 @@ use super::{
 };
 use crate::{ClipTable, SkinBundle};
 
-/// One layer of the pool of [`pool_bundle`]'s skin at 1 920×1 080: its
-/// page side raised to 2 048.
 pub(crate) const LAYER: u64 = 2_048 * 2_048;
 
 fn element(source: Source, [x, y, w, h]: [i32; 4]) -> ElementDef {
@@ -53,8 +44,6 @@ fn element(source: Source, [x, y, w, h]: [i32; 4]) -> ElementDef {
     }
 }
 
-/// A selection skin over `dir` drawing the stage file at (0, 0) 400×600
-/// and the banner at (800, 0) 400×200, both filling their destinations.
 fn chart_skin(dir: &Path) -> Skin {
     let mut b = skin_model::SheetBuilder::new(&Root::new(dir).unwrap());
     b.add_solid_image(SolidImageDef {
@@ -103,10 +92,6 @@ fn bundle_of(skin: Skin, atlas: skin_model::Atlas) -> Arc<SkinBundle> {
     )
 }
 
-/// A selection bundle over `dir` drawing the stage file and the banner,
-/// its atlas keeping no chart layer: its images live in the pool. At
-/// 1 920×1 080 its cells are 448×640 and 448×256, eight slots to a layer
-/// of 2 048, four layers (32 slots) within the pool's texels.
 pub(crate) fn pool_bundle(r: &Renderer, dir: &Path) -> Arc<SkinBundle> {
     let skin = chart_skin(dir);
     let atlas = skin
@@ -124,7 +109,6 @@ fn commit(r: &mut Renderer, kind: ScreenKind, b: &Arc<SkinBundle>, request: u64)
     r.commit(token).unwrap();
 }
 
-/// A `w`×`h` picture of `rgb`, read and fitted into `cell`.
 fn picture(cell: Slot, [w, h]: [u32; 2], [r, g, b]: [u8; 3]) -> Fitted {
     let d = tempfile::tempdir().unwrap();
     let file = File::create(d.path().join("p.png")).unwrap();
@@ -139,8 +123,6 @@ fn picture(cell: Slot, [w, h]: [u32; 2], [r, g, b]: [u8; 3]) -> Fitted {
         .unwrap()
 }
 
-/// The `[w, h]` texels at `[x, y]` of level `k` of pool layer `z`, read
-/// back: RGBA8 rows tightly packed.
 fn read_pool(r: &Renderer, z: u32, k: u32, [x, y]: [u32; 2], [w, h]: [u32; 2]) -> Vec<u8> {
     let device = r.gpu.device();
     let row = w * 4;
@@ -188,9 +170,6 @@ fn read_pool(r: &Renderer, z: u32, k: u32, [x, y]: [u32; 2], [w, h]: [u32; 2]) -
     out
 }
 
-/// A selection whose atlas keeps a chart layer, which no selection skin's
-/// does (its images live in the pool), has no pool and is charged its
-/// atlas alone.
 #[test]
 fn a_selection_keeping_a_chart_layer_has_no_pool() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
@@ -214,10 +193,6 @@ fn a_selection_keeping_a_chart_layer_has_no_pool() {
     assert_eq!(a.charge(ScreenKind::Selection), b.atlas_texels());
 }
 
-/// A write puts each image's levels at its cell's origin `>> k` in the
-/// slot's layer, and the slot's table gives their uvs, the layer marked
-/// as the pool's, keyed to the pool; other slots and other generations
-/// give no table.
 #[test]
 fn a_pool_write_lands_in_its_cells_at_every_level() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
@@ -238,7 +213,6 @@ fn a_pool_write_lands_in_its_cells_at_every_level() {
 
     let stage = picture(stage_cell, [300, 500], [200, 10, 10]);
     let banner = picture(banner_cell, [400, 100], [10, 200, 10]);
-    // Slot 9: the second layer's second slot.
     r.write_pool(l.generation, 9, Some(&stage), Some(&banner))
         .unwrap();
     let t = r.pool_table(l.generation, 9).unwrap();
@@ -265,9 +239,6 @@ fn a_pool_write_lands_in_its_cells_at_every_level() {
     assert_eq!(r.pool_table(l.generation + 1, 9), None);
 }
 
-/// A fit that does not lie in its cell, or a write the device refuses, is
-/// refused and leaves the slot without a table; a generation that is not
-/// live, or a slot it does not have, is stale and writes nothing.
 #[test]
 fn a_refused_pool_write_clears_its_slot() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
@@ -282,7 +253,6 @@ fn a_refused_pool_write_clears_its_slot() {
         .unwrap();
     assert!(r.pool_table(l.generation, 0).is_some());
 
-    // A stage file's fit, taller than the banner's cell, as the banner.
     assert_eq!(
         r.write_pool(l.generation, 0, Some(&stage), Some(&stage)),
         Err(PoolWriteError::Refused)
@@ -310,11 +280,6 @@ fn a_refused_pool_write_clears_its_slot() {
     assert_eq!(r.pool_table(l.generation, 1), None);
 }
 
-/// The pool given up to another kind's candidate is retired at once, its
-/// smaller array owed; made once the retired one is destroyed, it keeps
-/// its firm layer when the device refuses the smaller array, and none
-/// when it refuses that too: its charges go with it, and the candidate is
-/// admitted. The next regrowth makes it again.
 #[test]
 fn a_reduced_pool_keeps_its_firm_layer_or_none() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
@@ -329,8 +294,6 @@ fn a_reduced_pool_keeps_its_firm_layer_or_none() {
     commit(&mut r, ScreenKind::Selection, &b, 2);
     let tiny = p.atlas_texels();
     let sel = r.admission().charge(ScreenKind::Selection);
-    // A decision candidate as large as play's skin fits with one optional
-    // layer.
     r.state_charge(&p, SHARED_TEXELS - sel - tiny - LAYER);
     let d = crate::test_decl::solid_bundle(
         &r,
@@ -341,7 +304,6 @@ fn a_reduced_pool_keeps_its_firm_layer_or_none() {
     assert_eq!(r.pool(), None);
     assert!(r.pool_owed());
     crate::test_common::settle(&mut r);
-    // The two-layer array is refused, then the firm layer alone: no pool.
     r.pool_faults.set(2);
     assert!(r.make_owed_pool());
     assert_eq!(r.pool(), None);
@@ -349,14 +311,11 @@ fn a_reduced_pool_keeps_its_firm_layer_or_none() {
     let a = r.admission();
     assert_eq!((a.firm, a.pool), (0, 0));
     assert_eq!(a.charge(ScreenKind::Selection), sel - LAYER);
-    // Regrown with what the kinds leave: the firm layer and one more.
     let l = r.regrow_pool().unwrap();
     assert_eq!(l.layers, 2);
     assert_eq!(r.pool(), Some(l));
     assert_eq!(r.admission().total(), SHARED_TEXELS);
 
-    // Regrown whole, then a result candidate leaving one optional layer:
-    // the two-layer array refused, the pool keeps its firm layer.
     r.state_charge(&p, tiny);
     let whole = r.regrow_pool().unwrap();
     assert_eq!(whole.layers, 4);
@@ -366,8 +325,6 @@ fn a_reduced_pool_keeps_its_firm_layer_or_none() {
         &crate::test_decl::Look::left([0, 255, 0, 255]),
         [16, 16],
     );
-    // The regrowth's retired array, still undestroyed, is destroyed in the
-    // staging's call before the whole one is retired.
     assert_eq!(r.admission().retired_pool, 2 * LAYER);
     commit(&mut r, ScreenKind::Result, &result, 4);
     assert_eq!(r.admission().retired_pool, 4 * LAYER);
@@ -383,11 +340,6 @@ fn a_reduced_pool_keeps_its_firm_layer_or_none() {
     assert!(r.installed(ScreenKind::Result).is_some());
 }
 
-/// Every pool array takes a new generation, from a counter of the
-/// process: the install, the owed array after a reduction for another
-/// kind's candidate, a regrowth, a restore and a renderer built again;
-/// removing the selection ends it, and a write of an ended generation is
-/// stale.
 #[test]
 fn each_pool_array_takes_a_new_generation_and_removal_ends_it() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
@@ -417,7 +369,6 @@ fn each_pool_array_takes_a_new_generation_and_removal_ends_it() {
     let g2 = r.pool().unwrap();
     assert_eq!(g2.layers, 2);
     assert!(g2.generation > g1);
-    // Play's skin charged less: the pool regrows.
     r.state_charge(&p, tiny);
     let g3 = r.regrow_pool().unwrap();
     assert_eq!(g3.layers, 4);
@@ -454,8 +405,6 @@ fn each_pool_array_takes_a_new_generation_and_removal_ends_it() {
     assert!(again.pool().unwrap().generation > g4.generation);
 }
 
-/// The "chart pool" textures the device's allocator holds now, by their
-/// label (the placeholder's is another).
 fn pool_allocations(r: &Renderer) -> usize {
     let report = r
         .gpu
@@ -469,9 +418,6 @@ fn pool_allocations(r: &Renderer) -> usize {
         .count()
 }
 
-/// Play's tiny skin and the pool's selection committed, play's charged so
-/// that a tiny decision candidate fits with one optional layer: (play's
-/// bundle, the selection's, a tiny candidate's charge).
 fn pooled(r: &mut Renderer, dir: &Path) -> (Arc<SkinBundle>, Arc<SkinBundle>, u64) {
     let p = solid(r, [255, 0, 0, 255]);
     commit(r, ScreenKind::Play, &p, 1);
@@ -483,20 +429,16 @@ fn pooled(r: &mut Renderer, dir: &Path) -> (Arc<SkinBundle>, Arc<SkinBundle>, u6
     (p, b, tiny)
 }
 
-/// A tiny solid bundle of `rgba` over the left half.
 fn solid(r: &Renderer, rgba: [u8; 4]) -> Arc<SkinBundle> {
     crate::test_decl::solid_bundle(r, &crate::test_decl::Look::left(rgba), [16, 16])
 }
 
-/// The destructions recorded since `from` of them were.
 fn recorded_since(r: &Renderer, from: usize) -> Vec<DestroyRecord> {
     let all: Vec<_> = r.destructions().copied().collect();
     let n = r.destructions_recorded() - from;
     all[all.len() - n..].to_vec()
 }
 
-/// Polls the completion and destroys what is due, one heavy part a round,
-/// until the list holds nothing: the destructions recorded meanwhile.
 fn poll_until_destroyed(r: &mut Renderer) -> Vec<DestroyRecord> {
     let from = r.destructions_recorded();
     let began = Instant::now();
@@ -512,8 +454,6 @@ fn poll_until_destroyed(r: &mut Renderer) -> Vec<DestroyRecord> {
     recorded_since(r, from)
 }
 
-/// Every destruction in `records` came once a completion covering its
-/// last use was seen, on this thread.
 #[track_caller]
 fn each_after_its_completion(records: &[DestroyRecord]) {
     assert!(!records.is_empty(), "nothing destroyed");
@@ -523,8 +463,6 @@ fn each_after_its_completion(records: &[DestroyRecord]) {
     }
 }
 
-/// A selection frame of `b` built at 1 920×1 080 and submitted: presented
-/// unless the target is minimized.
 fn selection_frame(r: &mut Renderer, b: &SkinBundle) -> bool {
     let mut sel = b.skin().prepare_selection();
     let layout = Layout::AUTHOR;
@@ -540,12 +478,6 @@ fn selection_frame(r: &mut Renderer, b: &SkinBundle) -> bool {
     r.submit_selection(&[]).unwrap().presented()
 }
 
-/// V8a with a queued last use `S + 1` while the newest seen covers `S`:
-/// the pool's live array, retired by a reduction, is not destroyed at a
-/// boundary before a completion covering its last use is seen; the
-/// rolling watch submits the queued write, sees it, and the array is
-/// destroyed then. The device's allocator lists the retired array until
-/// its destruction and not after.
 fn the_retired_pool_waits(r: &mut Renderer, tiny: u64, s: u64) {
     assert_eq!((r.gpu.seen(), r.gpu.latest()), (s, s));
     assert!(r.gpu.write_queued());
@@ -574,42 +506,31 @@ fn the_retired_pool_waits(r: &mut Renderer, tiny: u64, s: u64) {
     assert_eq!(pool_allocations(r), 0, "the retired pool kept");
 }
 
-// Revert: `Filled::due` true whatever the last use -> `destroy_due`
-// before any poll destroys the pool, its write still queued.
 #[test]
 fn a_retired_pool_waits_for_its_queued_write() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
     let dir = tempfile::tempdir().unwrap();
     let (_, b, tiny) = pooled(&mut r, dir.path());
     let l = r.pool().unwrap();
-    // The newest seen covers S, the pool's creation included.
     let (s, _) = r.gpu.submit([]);
     super::wait_for_gpu(&r.gpu).unwrap();
     assert!(!r.gpu.write_queued());
-    // A write queued, which S + 1 will carry.
     let stage = picture(l.cells.stage.unwrap(), [30, 50], [200, 10, 10]);
     r.write_pool(l.generation, 0, Some(&stage), None).unwrap();
-    // Minimized: the selection frame returns before its submission.
     r.resize(0, 0);
     assert!(!selection_frame(&mut r, &b));
     the_retired_pool_waits(&mut r, tiny, s);
 }
 
-// Revert: `ChartPool::create` recording the latest submission as its last
-// use, not the next -> the pool is destroyed at the first boundary, its
-// creation's writes still queued.
 #[test]
 fn a_retired_pool_waits_for_its_creation() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
     let dir = tempfile::tempdir().unwrap();
     let (_, _, tiny) = pooled(&mut r, dir.path());
-    // No frame since: the creation's writes are still queued.
     let s = r.gpu.latest();
     the_retired_pool_waits(&mut r, tiny, s);
 }
 
-// Revert: `reduce_pool` making the smaller array at once -> `pool()` is a
-// two-layer array after the reduction and a pool creation is counted.
 #[test]
 fn a_reduction_retires_the_pool_once_and_owes_the_smaller_array() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
@@ -621,14 +542,12 @@ fn a_reduction_retires_the_pool_once_and_owes_the_smaller_array() {
     assert_eq!(r.pool_creations.get(), creations, "a pool array made");
     let a = r.admission();
     assert_eq!((a.firm, a.pool, a.retired_pool), (LAYER, LAYER, 4 * LAYER));
-    // A second reduction while the array is owed lowers its layers only.
     r.admit_reclaiming(ScreenKind::Decision, tiny + LAYER)
         .unwrap();
     assert_eq!(r.filled(), 1, "retired again");
     let a = r.admission();
     assert_eq!((a.firm, a.pool), (LAYER, 0));
     assert_eq!(r.pool_creations.get(), creations);
-    // Owed until the retired one is destroyed.
     assert!(!r.make_owed_pool());
     assert_eq!(pool_allocations(&r), 1);
     crate::test_common::settle(&mut r);
@@ -639,16 +558,11 @@ fn a_reduction_retires_the_pool_once_and_owes_the_smaller_array() {
     assert!(!r.pool_owed());
 }
 
-// Revert: `reduce_pool` retiring the live array beside an undestroyed
-// retired one -> no refusal where destruction is not allowed, and three
-// pool arrays allocated at once.
 #[test]
 fn at_most_one_pool_array_waits_beside_the_live_one() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
     let dir = tempfile::tempdir().unwrap();
     let (p, _, tiny) = pooled(&mut r, dir.path());
-    // Reduced to two layers, then regrown whole: the two-layer array
-    // retired beside the live one.
     r.admit_reclaiming(ScreenKind::Decision, tiny).unwrap();
     crate::test_common::settle(&mut r);
     assert!(r.make_owed_pool());
@@ -658,7 +572,6 @@ fn at_most_one_pool_array_waits_beside_the_live_one() {
     assert_eq!(r.admission().retired_pool, 2 * LAYER);
     let sel = r.admission().charge(ScreenKind::Selection);
     r.state_charge(&p, SHARED_TEXELS - sel - tiny - LAYER);
-    // Nothing destroyed where destruction is not allowed: refused.
     r.set_destroy_allowed(false);
     let e = r.admit_reclaiming(ScreenKind::Decision, tiny).unwrap_err();
     assert!(
@@ -672,7 +585,6 @@ fn at_most_one_pool_array_waits_beside_the_live_one() {
     );
     assert!(e.is_refusal());
     assert_eq!(r.pool().unwrap().layers, 4, "the live pool kept");
-    // Allowed: the retired one destroyed in the call first.
     r.set_destroy_allowed(true);
     let from = r.destructions_recorded();
     r.admit_reclaiming(ScreenKind::Decision, tiny).unwrap();
@@ -688,29 +600,20 @@ fn at_most_one_pool_array_waits_beside_the_live_one() {
     assert_eq!(r.admission().retired_pool, 4 * LAYER);
 }
 
-// Revert: `pool_held` counting only a pool a reduction or a regrowth
-// retired -> the new selection stages its own pool beside the removed
-// one's, two pool arrays allocated with the removed one still filled.
 #[test]
 fn no_pool_array_is_made_while_an_entry_holds_one() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
     let dir = tempfile::tempdir().unwrap();
-    // Room for every array: no admission destroys an entry in its call.
     let p = solid(&r, [255, 0, 0, 255]);
     commit(&mut r, ScreenKind::Play, &p, 1);
     let b = pool_bundle(&r, dir.path());
     commit(&mut r, ScreenKind::Selection, &b, 2);
-    // The first commit's built-in resources destroyed: the list empty.
     crate::test_common::settle(&mut r);
     assert_eq!(r.filled(), 0);
     assert_eq!(pool_allocations(&r), 1);
-    // Removed: its pool waits in the standing entry beside its atlas.
     r.remove(ScreenKind::Selection);
     assert_eq!(r.filled(), 1);
     assert_eq!(pool_allocations(&r), 1);
-    // A new selection meanwhile stages with the placeholder and owes its
-    // pool; neither the owed array nor a regrowth is made while the
-    // removed one's pool is undestroyed.
     let again = pool_bundle(&r, dir.path());
     assert!(!Arc::ptr_eq(&again, &b));
     commit(&mut r, ScreenKind::Selection, &again, 3);
@@ -720,7 +623,6 @@ fn no_pool_array_is_made_while_an_entry_holds_one() {
     assert!(!r.make_owed_pool());
     assert_eq!(r.regrow_pool(), None);
     assert_eq!(pool_allocations(&r), 1, "only the removed one's");
-    // Destroyed, the owed array follows.
     crate::test_common::settle(&mut r);
     assert_eq!(pool_allocations(&r), 0);
     assert!(r.make_owed_pool());
@@ -728,9 +630,6 @@ fn no_pool_array_is_made_while_an_entry_holds_one() {
     assert_eq!(pool_allocations(&r), 1);
 }
 
-// Revert: `regrow_pool` leaving the filled entries out of its sum -> the
-// pool regrows to four layers beside a removed result's entry, past the
-// limit.
 #[test]
 fn the_regrowth_counts_the_filled_entries() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
@@ -741,17 +640,13 @@ fn the_regrowth_counts_the_filled_entries() {
     commit(&mut r, ScreenKind::Selection, &b, 2);
     let result = solid(&r, [0, 255, 0, 255]);
     commit(&mut r, ScreenKind::Result, &result, 3);
-    // The result charged two layers, play what leaves the pool its firm
-    // layer and one more beside them.
     r.state_charge(&result, 2 * LAYER);
     let sel = r.admission().charge(ScreenKind::Selection);
     r.state_charge(&p, SHARED_TEXELS - sel - 3 * LAYER);
-    // A candidate as large as a layer: the pool down to its firm layer.
     r.admit_reclaiming(ScreenKind::Decision, LAYER).unwrap();
     crate::test_common::settle(&mut r);
     assert!(r.make_owed_pool());
     assert_eq!(r.pool().unwrap().layers, 1);
-    // Removed, the result's entry still charges its two layers.
     r.remove(ScreenKind::Result);
     assert_eq!(r.admission().filled, 2 * LAYER);
     assert_eq!(r.regrow_pool().unwrap().layers, 2, "grown past the entry");
@@ -759,14 +654,10 @@ fn the_regrowth_counts_the_filled_entries() {
     assert_eq!(r.regrow_pool().unwrap().layers, 4);
 }
 
-// Revert: `destroy_due` without its `due` filter -> a record whose last
-// use is past the completion seen at its destruction, at the first site
-// whose array a frame drew.
 #[test]
 fn every_retirement_site_destroys_only_after_its_last_use() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
     let dir = tempfile::tempdir().unwrap();
-    // Play's first commit: the built-in resources it replaced.
     let p = solid(&r, [255, 0, 0, 255]);
     commit(&mut r, ScreenKind::Play, &p, 1);
     let records = poll_until_destroyed(&mut r);
@@ -775,7 +666,6 @@ fn every_retirement_site_destroys_only_after_its_last_use() {
         (records[0].kind, records[0].class, records[0].id),
         (ScreenKind::Play, Class::Replaced, None)
     );
-    // A staging's replaced candidate.
     let d1 = solid(&r, [0, 255, 0, 255]);
     let _ = r.install(ScreenKind::Decision, &d1, 2).unwrap();
     let d2 = solid(&r, [0, 255, 255, 255]);
@@ -788,8 +678,6 @@ fn every_retirement_site_destroys_only_after_its_last_use() {
     );
     r.discard();
     poll_until_destroyed(&mut r);
-    // A selection with its pool, drawn by a frame, replaced by another:
-    // its pool destroyed before its atlas.
     let b = pool_bundle(&r, dir.path());
     commit(&mut r, ScreenKind::Selection, &b, 4);
     assert!(selection_frame(&mut r, &b));
@@ -805,7 +693,6 @@ fn every_retirement_site_destroys_only_after_its_last_use() {
             (Class::Replaced, Part::Array)
         ]
     );
-    // A reduction after a frame drew the pool: not due before the poll.
     assert!(selection_frame(&mut r, &b2));
     let tiny = p.atlas_texels();
     let sel = r.admission().charge(ScreenKind::Selection);
@@ -815,7 +702,6 @@ fn every_retirement_site_destroys_only_after_its_last_use() {
     let records = poll_until_destroyed(&mut r);
     each_after_its_completion(&records);
     assert_eq!(records[0].class, Class::RetiredPool);
-    // A regrowth after a frame drew the owed array.
     assert!(r.make_owed_pool());
     r.state_charge(&p, tiny);
     assert!(selection_frame(&mut r, &b2));
@@ -824,7 +710,6 @@ fn every_retirement_site_destroys_only_after_its_last_use() {
     let records = poll_until_destroyed(&mut r);
     each_after_its_completion(&records);
     assert_eq!(records[0].class, Class::RetiredPool);
-    // A removal after a frame: the pool, then the atlas.
     assert!(selection_frame(&mut r, &b2));
     r.remove(ScreenKind::Selection);
     assert_eq!(r.destroy_due(true).heavy, None, "drawn and not yet seen");
@@ -838,8 +723,6 @@ fn every_retirement_site_destroys_only_after_its_last_use() {
             (ScreenKind::Selection, Part::Array)
         ]
     );
-    // Play's replaced installation; an error return, an upload the device
-    // refused.
     let q = solid(&r, [0, 0, 255, 255]);
     commit(&mut r, ScreenKind::Play, &q, 6);
     r.fail_staged_buffers(true);
@@ -862,9 +745,6 @@ fn every_retirement_site_destroys_only_after_its_last_use() {
     );
 }
 
-// Revert: R5's release left standing in the result's entry (not destroyed
-// in the call) -> the in-call records hold the decision candidate alone,
-// and three entries stay filled.
 #[test]
 fn one_staging_retires_four_arrays() {
     let mut r = crate::test_common::offscreen(1_920, 1_080);
@@ -877,14 +757,10 @@ fn one_staging_retires_four_arrays() {
     commit(&mut r, ScreenKind::Result, &result, 3);
     crate::test_common::settle(&mut r);
     let tiny = p.atlas_texels();
-    // A decision candidate staged; the selection charged so that a tiny
-    // play candidate fits only with the pool at its firm layer and the
-    // result released.
     let d = solid(&r, [0, 0, 255, 255]);
     let _ = r.install(ScreenKind::Decision, &d, 4).unwrap();
     r.state_charge(&s, SHARED_TEXELS - LAYER - tiny);
     let from = r.destructions_recorded();
-    // The play candidate's own upload refused by the device.
     r.fail_staged_buffers(true);
     let b = solid(&r, [255, 255, 0, 255]);
     let e = r.install(ScreenKind::Play, &b, 5).unwrap_err();
@@ -893,8 +769,6 @@ fn one_staging_retires_four_arrays() {
         matches!(e, RenderError::Atlas(crate::UploadError::Device(_))),
         "{e:?}"
     );
-    // The candidate and the released result destroyed in the call; the
-    // pool and the refused array retired.
     let in_call = recorded_since(&r, from);
     each_after_its_completion(&in_call);
     let got: Vec<_> = in_call.iter().map(|x| (x.kind, x.id, x.in_call)).collect();

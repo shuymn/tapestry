@@ -1,12 +1,3 @@
-//! A skin array's creation off the frame on WARP (design.md "Screen
-//! Transitions and Loading", the frame-budgeted uploads; "Memory Budget",
-//! the `Residing` kind): with the fake residency, a play staging's and a
-//! result pages upload's array is created not resident and its residency
-//! asked for, nothing of it used until its fence completes; the ticket is
-//! answered once past its deadline, and an array whose residency is in
-//! flight stays charged until its fence completes, also across a healthy
-//! rebuild.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,10 +20,8 @@ const H: u32 = 1_080;
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
-/// Past a ticket's deadline.
 const PAST: TimeUs = TimeUs(CREATE_BOUND.0 + 1);
 
-/// A renderer on the fake's path, its deadlines read on a virtual clock.
 fn fixture() -> (Renderer, Fake, Arc<VirtualClock>) {
     let mut r = offscreen(W, H);
     let f = Fake::default();
@@ -46,7 +35,6 @@ fn tiny(r: &Renderer, rgba: [u8; 4]) -> Arc<SkinBundle> {
     solid_bundle(r, &Look::left(rgba), [16, 16])
 }
 
-/// Asks the stepped staging of `b` with an attempt for `request`.
 fn stage(
     r: &mut Renderer,
     b: &Arc<SkinBundle>,
@@ -57,7 +45,6 @@ fn stage(
     r.stage_stepped(b, &attempt(r, &chart, &ctx), request)
 }
 
-/// One boundary with time for a step, its completion waited for.
 fn boundary(r: &mut Renderer) -> crate::Uploaded {
     let up = r.upload_boundary_within(Duration::from_secs(10), &mut || false, None);
     if r.upload_state() == crate::UploadState::InFlight {
@@ -66,7 +53,6 @@ fn boundary(r: &mut Renderer) -> crate::Uploaded {
     up
 }
 
-/// Asks again and steps until the staging of `request` answers.
 fn finish(r: &mut Renderer, b: &Arc<SkinBundle>, request: u64) -> PreparedToken {
     for _ in 0..10_000 {
         if let Some(t) = stage(r, b, request).unwrap() {
@@ -77,7 +63,6 @@ fn finish(r: &mut Renderer, b: &Arc<SkinBundle>, request: u64) -> PreparedToken 
     panic!("the staging never answered");
 }
 
-/// Boundaries until the pages upload in hand ends.
 fn pages_end(r: &mut Renderer) -> PagesStep {
     for _ in 0..10_000 {
         if let Some(end) = boundary(r).pages {
@@ -87,7 +72,6 @@ fn pages_end(r: &mut Renderer) -> PagesStep {
     panic!("the pages upload never ended");
 }
 
-/// The left half's colour at its top after a play frame.
 fn colour(r: &mut Renderer) -> [u8; 3] {
     let v = view(0, 0);
     let timing = r.frame(&input(&v, TimeUs(0), TimeUs(0), &[])).unwrap();
@@ -103,10 +87,6 @@ fn is_timeout(e: &RenderError, phase: TimeoutPhase) -> bool {
     ) && e.to_string() == timeout(phase).to_string()
 }
 
-/// S-R1: a stepped play staging creates its array on the seam: one native
-/// creation of the checked shape, its residency asked with no flag, the
-/// boundary's heavy operation, and no `wgpu` creation; the staging then
-/// goes on, on the imported array.
 #[test]
 fn a_staging_requests_with_the_seam() {
     let (mut r, f, _clock) = fixture();
@@ -139,8 +119,6 @@ fn a_staging_requests_with_the_seam() {
     r.commit(token).unwrap();
 }
 
-/// S-R1: the result pages upload creates its array on the seam, charged
-/// from its begin.
 #[test]
 fn a_pages_upload_requests_with_the_seam() {
     let (mut r, f, _clock) = fixture();
@@ -159,9 +137,6 @@ fn a_pages_upload_requests_with_the_seam() {
     assert_eq!(r.publish_pages(), Some(1));
 }
 
-/// S-R1, WARP: on the device's own path, the request returns before its
-/// residency completes and the staging answers once it did; where the
-/// device lacks the path, the `Sync` path creates the array.
 #[test]
 fn a_real_request_returns_before_residency() {
     let mut r = offscreen(W, H);
@@ -187,10 +162,6 @@ fn a_real_request_returns_before_residency() {
     assert_eq!(colour(&mut r), [255, 0, 0]);
 }
 
-/// The device's own fence: a value signalled ends the final owner's wait
-/// met, and a reading of the removal value on a device that is not removed
-/// ends it unmet, as the fake's does: only the explicit removal check lets
-/// a resource go without its fence.
 #[test]
 fn a_native_wait_takes_no_removal_reading_as_done() {
     let r = offscreen(W, H);
@@ -207,12 +178,8 @@ fn a_native_wait_takes_no_removal_reading_as_done() {
     );
 }
 
-/// On the device's path, a request in flight when its renderer is dropped
-/// is handed to the holder, and the holder released after the renderer and
-/// its `wgpu` instance releases the array, the fence and the device with no
-/// call into an unloaded library. Only a release build shows the fault: a
-/// debug build's `wgpu` instance turns on the D3D12 debug layer, which keeps
-/// the libraries loaded.
+/// A debug build's `wgpu` instance turns on the D3D12 debug layer, which
+/// keeps the libraries loaded: only a release build calls into unloaded code.
 #[test]
 fn the_device_path_outlives_its_renderer() {
     let holder = ResidencyHolder::default();
@@ -227,7 +194,6 @@ fn the_device_path_outlives_its_renderer() {
     if asynchronous {
         assert_eq!(first, None);
         assert_eq!(holder.pending(), 1, "the request handed to the holder");
-        // Released after the renderer, once its fence completes.
         let asked = Instant::now();
         while holder.pending() > 0 {
             assert!(asked.elapsed() < Duration::from_secs(10), "never resident");
@@ -238,9 +204,6 @@ fn the_device_path_outlives_its_renderer() {
     drop(holder);
 }
 
-/// A renderer dropped with no render loop is its holder's final owner: an
-/// array whose residency is in flight is kept unreleased, never released
-/// before its fence completes.
 #[test]
 fn a_renderer_with_no_loop_keeps_a_pending_array() {
     let (mut r, f, _clock) = fixture();
@@ -257,8 +220,6 @@ fn a_renderer_with_no_loop_keeps_a_pending_array() {
     assert_eq!(f.released(), vec![1], "released once its fence completed");
 }
 
-/// S-R2: while a creation's fence is held, frames are presented and each
-/// boundary polls without waiting.
 #[test]
 fn frames_go_on_while_a_creation_is_pending() {
     let (mut r, _f, _clock) = fixture();
@@ -279,8 +240,6 @@ fn frames_go_on_while_a_creation_is_pending() {
     }
 }
 
-/// S-R3: once its fence completes, the imported array takes its pages
-/// and draws as the `Sync` path's does; the pages upload's is written.
 #[test]
 fn an_imported_array_takes_its_pages_and_draws() {
     let mut sync = offscreen(W, H);
@@ -310,7 +269,6 @@ fn an_imported_array_takes_its_pages_and_draws() {
     assert_eq!(f.imports(), 2);
 }
 
-/// S-R4: until the import, no step writes either array.
 #[test]
 fn no_use_before_residency() {
     let (mut r, _f, _clock) = fixture();
@@ -336,9 +294,6 @@ fn no_use_before_residency() {
     assert!(r.staged().is_none(), "nothing staged on the array");
 }
 
-/// S-R5: a fence never signalled times the staging out once, from its
-/// ticket: reported at the boundary, answered once when asked again; its
-/// array kept charged as a `Residing` entry, other charges unchanged.
 #[test]
 fn a_never_signalled_fence_times_out() {
     let (mut r, f, clock) = fixture();
@@ -369,9 +324,6 @@ fn a_never_signalled_fence_times_out() {
     );
 }
 
-/// S-R5: the deadline runs from the ticket's request, as its owner set
-/// it, not from the creation: a ticket that waited for its boundary has
-/// that much less left.
 #[test]
 fn the_deadline_runs_from_the_ticket() {
     let (mut r, _f, clock) = fixture();
@@ -384,9 +336,6 @@ fn the_deadline_runs_from_the_ticket() {
     assert!(is_timeout(&e, TimeoutPhase::Residency), "{e:?}");
 }
 
-/// S-R5: a pages ticket timed out is answered once; its fence completing
-/// later answers nothing more, and its entry is then destroyed at a
-/// boundary.
 #[test]
 fn a_late_completion_gives_no_second_answer() {
     let (mut r, f, clock) = fixture();
@@ -412,10 +361,6 @@ fn a_late_completion_gives_no_second_answer() {
     assert_eq!(r.filled(), 0, "destroyed once its fence completed");
 }
 
-/// S-R5a: with every entry a `Residing` one whose fence never completes,
-/// each new ticket is answered once, and nothing is destroyed before its
-/// fence completes; completed late, each entry goes at its own boundary
-/// and its charge with it.
 #[test]
 fn saturation_answers_each_ticket_once_and_destroys_nothing_unfenced() {
     let (mut r, f, clock) = fixture();
@@ -471,10 +416,6 @@ fn saturation_answers_each_ticket_once_and_destroys_nothing_unfenced() {
     );
 }
 
-/// S-R5b: a renderer dropped on a healthy device leaves its pending
-/// resource with the holder, charged; the next renderer counts it,
-/// releases nothing before its fence completes, then releases it at a
-/// boundary with its charge.
 #[test]
 fn a_healthy_rebuild_keeps_pending_native_work() {
     let holder = ResidencyHolder::default();
@@ -513,8 +454,6 @@ fn a_healthy_rebuild_keeps_pending_native_work() {
     );
 }
 
-/// S-R6: with no fence value left, the request takes the `Sync` path
-/// before any native call.
 #[test]
 fn an_exhausted_fence_counter_takes_sync() {
     let (mut r, f, _clock) = fixture();
@@ -526,8 +465,6 @@ fn an_exhausted_fence_counter_takes_sync() {
     r.commit(token).unwrap();
 }
 
-/// S-R6: a fence reading `UINT64_MAX` on a device reporting its removal
-/// answers the loss, latches it and never imports.
 #[test]
 fn a_removed_fence_is_answered_lost_and_never_imported() {
     let (mut r, f, _clock) = fixture();
@@ -544,8 +481,6 @@ fn a_removed_fence_is_answered_lost_and_never_imported() {
     assert!(r.device_lost());
 }
 
-/// S-R7: the request's and the residency's lines carry DXGI's budget and
-/// usage; over the budget the residency still completes and is imported.
 #[test]
 fn budget_and_usage_are_logged_at_request_and_ready() {
     let (mut r, f, _clock) = fixture();
@@ -572,9 +507,6 @@ fn budget_and_usage_are_logged_at_request_and_ready() {
     assert!(r.take_residency_line().is_none());
 }
 
-/// S-R9: a staging withdrawn before its import keeps its array charged
-/// as a `Residing` entry, which no boundary destroys before its fence
-/// completes.
 #[test]
 fn cancel_before_completion_keeps_it_charged() {
     let (mut r, f, _clock) = fixture();
@@ -593,8 +525,6 @@ fn cancel_before_completion_keeps_it_charged() {
     assert_eq!(f.imports(), 0);
 }
 
-/// S-R9: once its fence completes, the withdrawn array is destroyed at a
-/// boundary, never imported.
 #[test]
 fn completion_after_cancel_destroys_it_at_a_boundary() {
     let (mut r, f, _clock) = fixture();
@@ -609,8 +539,6 @@ fn completion_after_cancel_destroys_it_at_a_boundary() {
     assert_eq!(f.imports(), 0);
 }
 
-/// S-R9: a newer staging that fits only once the withdrawn array is gone
-/// waits for it, and fits once its fence completed and it was destroyed.
 #[test]
 fn admission_waits_while_a_cancelled_owner_remains() {
     let (mut r, f, _clock) = fixture();
@@ -632,8 +560,6 @@ fn admission_waits_while_a_cancelled_owner_remains() {
     assert_eq!(r.early_room(&next), EarlyRoom::Fits);
 }
 
-/// S-R9: a newer request withdraws the older creation, which is kept as
-/// a `Residing` entry and answers superseded.
 #[test]
 fn supersession_withdraws_the_older_creation() {
     let (mut r, f, _clock) = fixture();
@@ -651,8 +577,6 @@ fn supersession_withdraws_the_older_creation() {
     assert_eq!(f.imports(), 1, "only the newer one imported");
 }
 
-/// S-R9: READY's cutoff waits for a `Residing` entry until its ticket's
-/// deadline, then proceeds with it kept, charged.
 #[test]
 fn a_cutoff_with_a_residing_entry_waits_then_proceeds() {
     let (mut r, _f, clock) = fixture();
@@ -666,9 +590,6 @@ fn a_cutoff_with_a_residing_entry_waits_then_proceeds() {
     assert_eq!(r.admission().filled, charge, "kept charged");
 }
 
-/// S-R9: an entry READY's cutoff left out stays out through the play: its
-/// fence completing changes no count, and no count or frame reads its
-/// fence; after the play a boundary destroys it.
 #[test]
 fn a_deferred_entry_stays_out_through_the_play() {
     let (mut r, f, clock) = fixture();
@@ -688,8 +609,6 @@ fn a_deferred_entry_stays_out_through_the_play() {
     assert_eq!(r.admission().filled, 0, "destroyed after the play");
 }
 
-/// S-R10: a request the runtime refuses as unsupported takes the `Sync`
-/// path.
 #[test]
 fn an_unsupported_request_falls_back_to_sync() {
     let (mut r, f, _clock) = fixture();
@@ -708,8 +627,6 @@ fn an_unsupported_request_falls_back_to_sync() {
     r.commit(token).unwrap();
 }
 
-/// The bytes of `texture`'s `layer` at `level`, `side` texels square,
-/// read back.
 fn layer_bytes(
     r: &Renderer,
     texture: &wgpu::Texture,
@@ -766,10 +683,6 @@ fn layer_bytes(
     bytes
 }
 
-/// S-R11, WARP: an array created on the device's path after a texture of
-/// its size was filled with a pattern and released reads zero in every
-/// texel of every layer and level no step wrote (evidence: the platform
-/// may zero anyway).
 #[test]
 fn unwritten_texels_read_zero_after_dirty_memory() {
     let mut r = offscreen(W, H);
@@ -850,10 +763,6 @@ fn unwritten_texels_read_zero_after_dirty_memory() {
     }
 }
 
-/// A stepped staging whose admission fits only once a withdrawn array
-/// whose residency is in flight is gone waits for its room: its creation
-/// call makes nothing and takes no request, the shared limit holds, and it
-/// is staged once the fence completed and the entry was destroyed.
 #[test]
 fn a_creation_call_waits_for_room_a_residency_holds() {
     let (mut r, f, _clock) = fixture();
@@ -875,8 +784,6 @@ fn a_creation_call_waits_for_room_a_residency_holds() {
     assert_eq!(f.creates().len(), 2);
 }
 
-/// A pages begin that fits only once a withdrawn array whose residency is
-/// in flight is gone waits for its room, making nothing.
 #[test]
 fn a_pages_begin_waits_for_room_a_residency_holds() {
     let (mut r, f, _clock) = fixture();
@@ -898,9 +805,6 @@ fn a_pages_begin_waits_for_room_a_residency_holds() {
     );
 }
 
-/// A renderer built again counts the holder's arrays in every admission:
-/// a staging that fits only once the earlier renderer's pending array is
-/// released waits for its room rather than passing the limit.
 #[test]
 fn an_admission_across_a_rebuild_counts_the_holder() {
     let holder = ResidencyHolder::default();
@@ -924,9 +828,6 @@ fn an_admission_across_a_rebuild_counts_the_holder() {
     assert!(!next.room_waits(ScreenKind::Play, &n));
 }
 
-/// A native call that fails on a device whose removal is confirmed is the
-/// device's loss, latched: at the creation and at the residency request,
-/// for a staging and for a pages begin.
 #[test]
 fn a_native_failure_on_a_removed_device_is_the_loss() {
     for enqueue in [false, true] {
@@ -962,11 +863,6 @@ fn a_native_failure_on_a_removed_device_is_the_loss() {
     }
 }
 
-/// The memory witness counts an array through its creation, its
-/// retirement and its handover to the holder, once each: the staging's
-/// while its residency is in flight and once imported, the pages
-/// upload's from its begin, a withdrawn one in `retired`, a dropped
-/// renderer's in `held`.
 #[test]
 fn the_witness_counts_an_array_in_creation_once() {
     let holder = ResidencyHolder::default();
