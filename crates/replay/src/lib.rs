@@ -1,79 +1,3 @@
-//! Input log format.
-//!
-//! A [`PlayRecord`] holds what re-evaluating a play needs: versions, chart
-//! identity, the preset, the devices and offsets, the held-input snapshot,
-//! the physical input events, devices that arrived during play, and how the
-//! play ended. [`encode`] writes it as a file and [`decode`] reads it back
-//! under [`DecodeLimits`].
-//!
-//! # File layout
-//!
-//! The magic `TPRL`, a little-endian `u16` format version, a `u8` body
-//! encoding (1 = zstd), a little-endian `u32` uncompressed body length, then
-//! the compressed body. The body is the sections of [`Section`] in order,
-//! each a little-endian `u32` length then its payload. Integers in payloads
-//! are LEB128 varints, zigzag for signed values; strings and byte strings are
-//! a length then the bytes; hashes are raw. An event's time is the delta
-//! from the previous event of the same source, and a source's first event
-//! counts from `InputStart::opened_at`. Deltas are taken and accumulated
-//! modulo 2^64 as two's complement `i64`, so every pair of times encodes
-//! exactly (a delta from `i64::MAX` to `i64::MIN` is `1`).
-//!
-//! The layout is written field by field, not derived from struct layout.
-//! Every record struct is destructured in full when encoded, so a new field
-//! fails to compile until it is written; a layout change bumps
-//! [`FORMAT_VERSION`]. Before the first release the format may change, and
-//! the decoder refuses every version but [`FORMAT_VERSION`]: older records
-//! are refused, not converted.
-//!
-//! The session section is the session policy's id, the play type (0 the
-//! whole chart, 1 a mid-chart start, 2 a round of section repeat), for a
-//! practice round its conditions, the speed as k of `k/20` (10 to 30;
-//! anything else is refused), and the LN mode in effect (0 LN, 1 CN, 2 HCN;
-//! anything else is refused). A practice round's conditions are the
-//! section's start and end and its lead-in (signed, in the record's time),
-//! the attempt number, and the initial gauges (a count, then each gauge's
-//! ID and value); a repeated gauge ID is refused.
-//!
-//! Each source of the devices section is its kind, receive method, input
-//! offset, its bindings (a count, then each control and lane), and its
-//! axis bindings (a count, then each axis's control, lane, mode (0
-//! absolute, followed by its wrap; 1 relative), press threshold, hold
-//! threshold and release time in µs, all unsigned), and the number of
-//! axis values it reported outside the range their conversion uses. The
-//! audio and display offsets follow the sources, then the input thread's
-//! wake policy: 0 woken by input, followed by its heartbeat bound, input
-//! gap and drain cut; 1 timer only, followed by its period.
-//!
-//! Bindings and axes are bounded per source and in all by the evaluator's
-//! limits ([`eval::MAX_BINDINGS_PER_SOURCE`], [`eval::MAX_AXES_PER_SOURCE`],
-//! [`eval::MAX_BINDINGS`], [`eval::MAX_AXES`]), checked as each count is
-//! read, before anything is allocated for it.
-//!
-//! The tuning section, after the start section, is the starting tuning
-//! ([`StartTuning`]): the speed mode (0 Classic, 1 Floating), the
-//! reference (0 start, 1 maximum, 2 main, 3 minimum), the Classic
-//! multiplier and step, the Floating step and the target green number, the
-//! SUDDEN+, LIFT and HIDDEN+ covers (each its amount in ‰ and its switch, 0
-//! or 1), the cover target (0 none, 1 SUDDEN+, 2 LIFT, 3 HIDDEN+), and the
-//! multiplier `H` (0 none; 1 followed by its numerator and denominator).
-//! Every value is checked against its range ([`StartTuning::invalid`]):
-//! steps on their grid, `H` in lowest terms within 0.01 to 20, when it is
-//! read; the encoder writes the tuning it is given, checking only that a
-//! played record has one, so a record the game writes decodes because its
-//! tuning comes from validated play options. A capture cancelled before
-//! playback writes none (the section is empty), and a played record always
-//! has one.
-//!
-//! The status section is the end status (0 played to the end, 1 ended
-//! midway, 2 cancelled before playback), then for a played attempt the
-//! finalized watermark and for a capture cancelled before playback its
-//! cancel reason (0 quit, 1 retry, 2 close, 3 focus lost, 4 failed, 5
-//! exhausted), then the incomplete reasons as bits. An attempt opens one
-//! READY, so a record holds one opening: a capture cancelled before
-//! playback writes its start, events and arrivals as a played record does,
-//! and its tuning section is empty (no bytes at all).
-
 #![forbid(unsafe_code)]
 
 mod error;
@@ -103,40 +27,25 @@ pub use record::{
 
 use wire::{Reader, Writer};
 
-/// The format version this crate writes, and the only one it reads.
 pub const FORMAT_VERSION: u16 = 11;
 
-/// The first bytes of every input log.
 pub const MAGIC: [u8; 4] = *b"TPRL";
 
-/// Body encoding: zstd.
 const ENCODING_ZSTD: u8 = 1;
 
-/// Length of the header before the compressed body.
 const HEADER_LEN: usize = 4 + 2 + 1 + 4;
 
-/// zstd compression level of [`encode`].
 const ZSTD_LEVEL: i32 = 19;
 
-/// Limits checked before the work they bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecodeLimits {
-    /// The largest file accepted, header included.
     pub max_compressed: usize,
-    /// The largest declared uncompressed body; checked before decompressing,
-    /// and decompression stops at the declared length.
     pub max_uncompressed: u32,
-    /// The most sources a record may have.
     pub max_sources: u16,
-    /// The most input events a record may have.
     pub max_events: u64,
 }
 
 impl DecodeLimits {
-    /// The limits for records the app saves: 64 MiB either side of compression,
-    /// 64 sources, and 4 Mi events. The game caps a play's recording so that
-    /// its record always fits (`game`'s recording policy, design.md "Recording
-    /// Capacity").
     pub const STANDARD: Self = Self {
         max_compressed: 64 << 20,
         max_uncompressed: 64 << 20,
@@ -145,25 +54,12 @@ impl DecodeLimits {
     };
 }
 
-/// The most bytes one input event takes in the body: its source (1 byte
-/// below 128 sources, and [`DecodeLimits::STANDARD`] allows 64), its time
-/// delta (10), its kind tag (1), its control (5) and its value (5). A
-/// disconnect takes 12.
 pub const MAX_EVENT_BYTES: usize = 22;
 
-/// Body bytes kept for everything but the events in
-/// [`max_record_events`]: versions, chart, preset, devices (at most 64
-/// sources, each within the evaluator's binding limits, about 120 KiB),
-/// the snapshot (bounded by the bindings), arrivals and status.
 pub const RECORD_OVERHEAD_BYTES: usize = 1 << 20;
 
-/// The most controls one start snapshot names: what a profile may bind.
 pub const MAX_HELD: usize = eval::MAX_BINDINGS + eval::MAX_AXES;
 
-/// The most input events a record may hold and still decode under
-/// `limits`: within its event count, and with every event at
-/// [`MAX_EVENT_BYTES`], within its uncompressed body after
-/// [`RECORD_OVERHEAD_BYTES`].
 #[must_use]
 pub fn max_record_events(limits: &DecodeLimits) -> usize {
     let bytes = (limits.max_uncompressed as usize).saturating_sub(RECORD_OVERHEAD_BYTES);
@@ -178,9 +74,6 @@ impl Default for DecodeLimits {
     }
 }
 
-/// SHA-256 of the preset's canonical bytes, which identifies it in records,
-/// hashed as they are written: it allocates nothing, so evaluating a record
-/// under a preset of long names needs no buffer for them.
 #[must_use]
 pub fn preset_hash(p: &RulePreset) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -188,12 +81,6 @@ pub fn preset_hash(p: &RulePreset) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// Encodes `rec` as a file.
-///
-/// # Panics
-///
-/// If the body or one of its sections exceeds `u32::MAX` bytes, which the
-/// recording capacities rule out, or as [`body_bytes`].
 #[must_use]
 pub fn encode(rec: &PlayRecord) -> Vec<u8> {
     let body = body_bytes(rec);
@@ -208,15 +95,6 @@ pub fn encode(rec: &PlayRecord) -> Vec<u8> {
     out
 }
 
-/// The canonical uncompressed body of `rec`. A capture cancelled before
-/// playback writes no `start_tuning` and no finalized watermark. The
-/// starting tuning is written as given, unchecked: decoding refuses one
-/// outside its ranges ([`StartTuning::invalid`]).
-///
-/// # Panics
-///
-/// If a section exceeds `u32::MAX` bytes, or a played record has no
-/// starting tuning.
 #[must_use]
 pub fn body_bytes(rec: &PlayRecord) -> Vec<u8> {
     let PlayRecord {
@@ -461,11 +339,7 @@ fn write_start(w: &mut Writer, s: &InputStart) {
     }
 }
 
-/// `events` without their count, each source's first counting from
-/// `opened_at`.
 fn write_events(w: &mut Writer, opened_at: TimeUs, events: &[PhysicalInputEvent]) {
-    // The previous time per source; a source's first event counts from
-    // `opened_at`. Wrapping arithmetic keeps every `i64` pair exact.
     let mut prev: Vec<i64> = Vec::new();
     for &PhysicalInputEvent {
         received,
@@ -547,14 +421,6 @@ fn write_status(w: &mut Writer, s: &Status) {
     );
 }
 
-/// Decodes a file written by [`encode`] in [`FORMAT_VERSION`]; every other
-/// version is refused, older ones included.
-///
-/// # Errors
-///
-/// Any [`DecodeError`]: a limit of `limits` exceeded, an unknown version or
-/// encoding, or malformed data. Each limit is checked before the work it
-/// bounds; malformed data is an error, never a panic.
 pub fn decode(bytes: &[u8], limits: &DecodeLimits) -> Result<PlayRecord, DecodeError> {
     if bytes.len() > limits.max_compressed {
         return Err(DecodeError::FileTooLarge {
@@ -582,8 +448,6 @@ pub fn decode(bytes: &[u8], limits: &DecodeLimits) -> Result<PlayRecord, DecodeE
         });
     }
     let compressed = r.raw(r.remaining())?;
-    // The output buffer holds exactly `declared` bytes; a body that would
-    // decompress to more fails instead of growing it.
     let body = zstd::bulk::decompress(compressed, declared as usize)
         .map_err(|_| DecodeError::Decompress)?;
     if body.len() != declared as usize {
@@ -595,7 +459,6 @@ pub fn decode(bytes: &[u8], limits: &DecodeLimits) -> Result<PlayRecord, DecodeE
     decode_body(&body, limits)
 }
 
-/// Splits off the next section, checking its length against the bytes left.
 fn section<'a>(r: &mut Reader<'a>, section: Section) -> Result<Reader<'a>, DecodeError> {
     let len = r.u32_le()?;
     let remaining = r.remaining();
@@ -609,7 +472,6 @@ fn section<'a>(r: &mut Reader<'a>, section: Section) -> Result<Reader<'a>, Decod
     Ok(Reader::new(r.raw(len as usize)?))
 }
 
-/// Reads one section with `read`, which must consume all of it.
 fn read_section<'a, T>(
     r: &mut Reader<'a>,
     s: Section,
@@ -650,8 +512,6 @@ fn decode_body(body: &[u8], limits: &DecodeLimits) -> Result<PlayRecord, DecodeE
     let devices = read_section(&mut r, Section::Devices, |r| read_devices(r, limits))?;
     let n_sources = devices.sources.len();
     let start = read_section(&mut r, Section::Start, |r| read_start(r, n_sources))?;
-    // The tuning is read once the status says there is a played attempt; a
-    // capture cancelled before playback leaves it empty.
     let mut tuning_r = section(&mut r, Section::Tuning)?;
     let events = read_section(&mut r, Section::Events, |r| {
         read_events(r, n_sources, start.opened_at, limits.max_events)
@@ -845,8 +705,6 @@ fn read_chart(r: &mut Reader<'_>, loader_version: u32) -> Result<ChartRecord, De
     })
 }
 
-/// The fewest bytes an initial gauge takes: an empty ID's length and a
-/// one-byte value.
 const MIN_INITIAL_GAUGE_BYTES: usize = 2;
 
 fn read_practice(r: &mut Reader<'_>) -> Result<Practice, DecodeError> {
@@ -861,7 +719,6 @@ fn read_practice(r: &mut Reader<'_>) -> Result<Practice, DecodeError> {
         let value = GaugeValue(r.int()?);
         initial_gauges.push(InitialGauge { id, value });
     }
-    // Gauges are taken by ID, so an ID names one value.
     let mut ids: Vec<&str> = initial_gauges.iter().map(|g| g.id.as_str()).collect();
     ids.sort_unstable();
     if ids.windows(2).any(|w| w[0] == w[1]) {
@@ -913,7 +770,6 @@ fn read_devices(r: &mut Reader<'_>, limits: &DecodeLimits) -> Result<DeviceRecor
     if n > u64::from(limits.max_sources) {
         return Err(DecodeError::TooManySources(n));
     }
-    // Kind, receive method, offset and binding count.
     let mut sources = Vec::with_capacity(r.check_count(n, 4)?);
     let (mut all_bindings, mut all_axes) = (0, 0);
     for _ in 0..n {
@@ -969,9 +825,7 @@ fn read_devices(r: &mut Reader<'_>, limits: &DecodeLimits) -> Result<DeviceRecor
     })
 }
 
-/// One source's axes; `all` counts the axes of every source so far.
 fn read_axes(r: &mut Reader<'_>, all: &mut usize) -> Result<Vec<AxisBinding>, DecodeError> {
-    // Control, lane, mode, two thresholds and the release time.
     let n = r.count(6)?;
     *all += n;
     if n > eval::MAX_AXES_PER_SOURCE || *all > eval::MAX_AXES {
@@ -1010,9 +864,6 @@ fn read_source(r: &mut Reader<'_>, n_sources: usize) -> Result<SourceId, DecodeE
     }
 }
 
-/// The held-input snapshot: at most as many controls per source, and in
-/// all, as the evaluator lets a profile bind (buttons and axes), each named
-/// once; the count is checked before anything is allocated for it.
 fn read_start(r: &mut Reader<'_>, n_sources: usize) -> Result<InputStart, DecodeError> {
     let opened_at = TimeUs(r.int()?);
     let n = r.count(3)?;
@@ -1040,9 +891,6 @@ fn read_start(r: &mut Reader<'_>, n_sources: usize) -> Result<InputStart, Decode
     Ok(InputStart { opened_at, held })
 }
 
-/// The winning opening's events, each source's first counting from
-/// `opened_at`: their count is checked against `max_events` and the bytes
-/// left before room is reserved for them.
 fn read_events(
     r: &mut Reader<'_>,
     n_sources: usize,
@@ -1053,7 +901,6 @@ fn read_events(
     if n > max_events {
         return Err(DecodeError::TooManyEvents(n));
     }
-    // Source, delta and kind.
     let n = r.check_count(n, 3)?;
     let mut events = Vec::with_capacity(n);
     let mut prev = vec![opened_at.0; n_sources];
@@ -1063,8 +910,6 @@ fn read_events(
     Ok(events)
 }
 
-/// Reads one event, its time counted from its source's previous time in
-/// `prev`, which it replaces; returns that previous time with the event.
 fn read_event(
     r: &mut Reader<'_>,
     n_sources: usize,

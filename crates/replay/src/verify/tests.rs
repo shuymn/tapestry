@@ -18,12 +18,10 @@ use crate::{
     TransformRecord, Versions, decode, encode,
 };
 
-/// Taps on key 1 at 2 s and 4 s (120 BPM, a measure is 2 s).
 const CHART: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00211:01\n";
 
 const MS: i64 = 1_000;
 
-/// Key `n` (bound to lane `n`) set to `value`, received at `at`.
 fn key(n: u32, at: i64, value: i32) -> PhysicalInputEvent {
     PhysicalInputEvent {
         received: TimeUs(at),
@@ -39,16 +37,10 @@ fn press(at: i64, value: i32) -> PhysicalInputEvent {
     key(1, at, value)
 }
 
-/// A completed play of `CHART` under the tapestry preset, both notes hit on
-/// time, with the folder its chart loads from.
 fn played() -> (TempDir, PlayRecord) {
     played_from(CHART, 0, 0)
 }
 
-/// A play of `text` loaded with `seed`, from one keyboard whose keys 1-7
-/// are bound to lanes 1-7 with input offset `offset`. Its input hits
-/// `CHART`'s notes on time (received `offset` later), and it completed at
-/// 4.180 s.
 fn played_from(text: &str, seed: u64, offset: i64) -> (TempDir, PlayRecord) {
     let dir = tempfile::tempdir().unwrap();
     let opts = LoadOptions {
@@ -115,15 +107,12 @@ fn played_from(text: &str, seed: u64, offset: i64) -> (TempDir, PlayRecord) {
     (dir, record)
 }
 
-/// `record` with its preset copy replaced by `bytes`, hashed so that it
-/// decodes.
 fn with_preset_bytes(mut record: PlayRecord, bytes: Vec<u8>) -> PlayRecord {
     record.preset.sha256 = Sha256::digest(&bytes).into();
     record.preset.canonical_bytes = bytes;
     record
 }
 
-/// Bytes the loader refuses.
 const UNLOADABLE: &[u8] = b"#LNTYPE 2\n#00111:01\n";
 
 fn long_note(header: &str) -> String {
@@ -192,14 +181,11 @@ fn decode_checks_precede_verify_checks() {
     let (_dir, record) = played();
     let mut other = record.clone();
     other.versions.evaluator = 6;
-    // With only the evaluator version wrong, the record decodes and
-    // verification refuses it.
     let decoded = decode(&encode(&other), &DecodeLimits::STANDARD).unwrap();
     assert_eq!(
         load_recorded_chart(&decoded, UNLOADABLE, std::path::Path::new("missing")),
         Err(VerifyError::UnsupportedEvaluator(6))
     );
-    // With the preset hash wrong too, decoding refuses it first.
     other.preset.sha256[0] ^= 1;
     assert_eq!(
         decode(&encode(&other), &DecodeLimits::STANDARD),
@@ -214,8 +200,6 @@ fn refuses_another_evaluator_before_loading() {
     for version in [4, 6] {
         let mut other = record.clone();
         other.versions.evaluator = version;
-        // Every later check would fail too: the preset copy, the loader
-        // version and the load.
         other.preset.canonical_bytes.clear();
         other.chart.identity.loader_version = LOADER_VERSION + 1;
         let refused = VerifyError::UnsupportedEvaluator(version);
@@ -234,8 +218,6 @@ fn refuses_another_evaluator_before_loading() {
 fn old_preset_copy_is_refused_even_with_an_override() {
     let (dir, record) = played();
     let chart = load_recorded_chart(&record, CHART.as_bytes(), dir.path()).unwrap();
-    // The copy in an older canonical encoding: its version is the first
-    // byte, a varint below 128.
     let mut bytes = record.preset.canonical_bytes.clone();
     bytes[0] -= 1;
     let old = u64::from(bytes[0]);
@@ -248,7 +230,6 @@ fn old_preset_copy_is_refused_even_with_an_override() {
             Err(refused.clone())
         );
     }
-    // Before the loader version and the load.
     let mut other = other;
     other.chart.identity.loader_version = LOADER_VERSION + 1;
     assert_eq!(
@@ -257,9 +238,6 @@ fn old_preset_copy_is_refused_even_with_an_override() {
     );
 }
 
-/// `bytes` (a current preset copy) labeled canonical encoding 4, the layout
-/// before the judgment-header model, and without the header policy's tag.
-/// The decoder refuses it at the version byte, before any other field.
 fn encoding_4(bytes: &[u8]) -> Vec<u8> {
     let mut other = rules::tapestry();
     other.headers = rules::HeaderPolicy::DefExRankFirst;
@@ -279,8 +257,6 @@ fn encoding_4(bytes: &[u8]) -> Vec<u8> {
     old
 }
 
-/// Verifies as `eval-cli` does: loads the chart, then evaluates the record
-/// under `preset_override` or its own preset.
 fn verify(
     record: &PlayRecord,
     dir: &std::path::Path,
@@ -294,16 +270,11 @@ fn verify(
 fn record_before_the_header_model_is_refused_at_its_first_failing_check() {
     let (dir, record) = played();
     let chart = load_recorded_chart(&record, CHART.as_bytes(), dir.path()).unwrap();
-    // As made before the judgment-header model: the preset copy in encoding
-    // 4, loader version 6 and that loader's resolved-chart hash.
     let bytes = encoding_4(&record.preset.canonical_bytes);
     let mut old = with_preset_bytes(record, bytes);
     old.chart.identity.loader_version = 6;
     old.chart.identity.resolved_hash[0] ^= 1;
-    // It decodes: the preset hash matches its bytes.
     let old = decode(&encode(&old), &DecodeLimits::STANDARD).unwrap();
-    // The copy fails to decode before the loader version is compared, on
-    // every path and under any override.
     let refused = VerifyError::PresetCopy(CanonicalError::UnsupportedVersion(4));
     let style = rules::beatoraja_style();
     for preset_override in [None, Some(&rules::tapestry()), Some(&style)] {
@@ -325,7 +296,6 @@ fn record_before_the_header_model_is_refused_at_its_first_failing_check() {
 #[test]
 fn refuses_loader_version_6_with_current_fields() {
     let (dir, record) = played();
-    // The evaluator version and the preset copy are current.
     let mut old = record;
     old.chart.identity.loader_version = 6;
     let refused = VerifyError::UnsupportedLoader(6);
@@ -336,7 +306,6 @@ fn refuses_loader_version_6_with_current_fields() {
             Err(refused.clone())
         );
     }
-    // Before the load and the resolved-chart hash.
     assert_eq!(
         load_recorded_chart(&old, UNLOADABLE, dir.path()),
         Err(refused)
@@ -353,7 +322,6 @@ fn refuses_another_loader_version() {
             load_recorded_chart(&other, CHART.as_bytes(), dir.path()),
             Err(VerifyError::UnsupportedLoader(version))
         );
-        // Before the load.
         assert_eq!(
             load_recorded_chart(&other, UNLOADABLE, dir.path()),
             Err(VerifyError::UnsupportedLoader(version))
@@ -364,7 +332,6 @@ fn refuses_another_loader_version() {
 #[test]
 fn refuses_a_chart_that_does_not_load() {
     let (dir, mut record) = played();
-    // Before the resolved-chart hash and the transform.
     record.chart.identity.resolved_hash[0] ^= 1;
     record.chart.transform.id = "flip".to_owned();
     let refused = load_recorded_chart(&record, UNLOADABLE, dir.path());
@@ -380,13 +347,11 @@ fn refuses_a_chart_that_does_not_load() {
 #[test]
 fn refuses_another_resolved_chart() {
     let (dir, record) = played();
-    // The second note a measure later.
     let moved = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00311:01\n";
     assert_eq!(
         load_recorded_chart(&record, moved.as_bytes(), dir.path()),
         Err(VerifyError::ResolvedChartMismatch)
     );
-    // Before the transform.
     let mut other = record;
     other.chart.transform.id = "flip".to_owned();
     assert_eq!(
@@ -449,12 +414,8 @@ fn refuses_a_transformed_chart_that_breaks_an_invariant() {
     ));
 }
 
-/// Taps on key 1 at 2 s, key 2 at 4 s, and keys 1 and 3 at 6 s.
 const KEYS_CHART: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00311:01\n#00313:01\n";
 
-/// A play of `KEYS_CHART` under `option` with `seed`, hitting every note
-/// of the transformed chart on time with the key of its lane: what a
-/// session records, its chart transformed with the attempt's seed.
 fn played_under(option: LaneOption, seed: u64) -> (TempDir, PlayRecord, bms_model::Chart) {
     let (dir, mut record) = played_from(KEYS_CHART, seed, 0);
     let loaded = load_bms(
@@ -498,8 +459,6 @@ fn a_lane_option_s_record_verifies_on_its_transformed_chart() {
             );
         }
     }
-    // MIRROR moves key 1's notes to key 7: the untransformed chart would
-    // miss every press.
     let (_, _, mirrored) = played_under(LaneOption::Mirror, 0);
     assert_eq!(mirrored.lanes[7].len(), 2);
     assert!(mirrored.lanes[1].is_empty());
@@ -510,7 +469,6 @@ fn edited_file_resolving_the_same_chart_verifies() {
     let (dir, record) = played();
     let edited = format!("; edited\r\n{CHART}\n\n");
     let chart = load_recorded_chart(&record, edited.as_bytes(), dir.path()).unwrap();
-    // Another file, the same resolved chart.
     assert_ne!(chart.identity.sha256, record.chart.identity.sha256);
     assert_eq!(
         chart.identity.resolved_hash,
@@ -572,16 +530,12 @@ fn verify_errors_say_what_was_refused() {
 fn what_if_ignores_input_recorded_after_the_watermark() {
     let (dir, mut record) = played();
     let chart = load_recorded_chart(&record, CHART.as_bytes(), dir.path()).unwrap();
-    // The 4 s note is missed at 4.180 s, where the play completes; a press
-    // 200 ms late was recorded after it and never evaluated.
     record.events.truncate(2);
     record
         .events
         .extend([press(4_200 * MS, 1), press(4_250 * MS, 0)]);
     let as_played = evaluate_record(&record, &chart, None).unwrap();
     assert_eq!(as_played.evaluation.tally.counts.poor, 1);
-    // Under a 220 ms BAD edge the press would be a BAD: it is not input of
-    // the play, so the note is still missed.
     let mut wide = rules::tapestry();
     wide.tables.keys.windows.bad = Window::symmetric(220 * MS);
     let r = evaluate_record(&record, &chart, Some(&wide)).unwrap();
@@ -590,7 +544,6 @@ fn what_if_ignores_input_recorded_after_the_watermark() {
     assert_eq!((counts.perfect, counts.bad, counts.poor), (1, 0, 1));
 }
 
-/// The tapestry preset with the BAD window `ms` each side.
 fn bad_edge(ms: i64) -> RulePreset {
     let mut p = rules::tapestry();
     p.tables.keys.windows.bad = Window::symmetric(ms * MS);
@@ -601,15 +554,11 @@ fn bad_edge(ms: i64) -> RulePreset {
 fn what_if_stops_at_its_own_final_deadline() {
     let (dir, mut record) = played();
     let chart = load_recorded_chart(&record, CHART.as_bytes(), dir.path()).unwrap();
-    // A second press on key 1 at 4.120 s, before the recorded watermark
-    // (4.180 s): 120 ms after the last note, an empty POOR in the play.
     record
         .events
         .extend([press(4_120 * MS, 1), press(4_140 * MS, 0)]);
     let as_played = evaluate_record(&record, &chart, None).unwrap();
     assert_eq!(as_played.evaluation.tally.empty_poor, 1);
-    // A 110 ms edge ends the what-if at 4.110 s, before that press: it is
-    // input of the play, but past the what-if's end, so it is not judged.
     let r = evaluate_record(&record, &chart, Some(&bad_edge(110))).unwrap();
     assert!(r.evaluation.completed);
     assert_eq!(r.coverage, Coverage::Recorded);
@@ -628,25 +577,14 @@ fn what_if_stops_at_its_own_final_deadline() {
 
 #[test]
 fn what_if_keeps_input_up_to_the_watermark_in_evaluation_time() {
-    // Notes on keys 2-4 at 4 s besides `CHART`'s; the source's input offset
-    // is 5 ms, so each input is received 5 ms after its evaluation time.
     let text = format!("{CHART}#00212:01\n#00213:01\n#00214:01\n");
     let offset = 5 * MS;
     let (dir, mut record) = played_from(&text, 0, offset);
     let chart = load_recorded_chart(&record, text.as_bytes(), dir.path()).unwrap();
     let w = record.status.finalized.0;
-    // Presses at evaluation times W - 1, W and W + 1 µs on keys 2, 3, 4.
-    // The input thread publishes `fresh - 1 µs`: every event received at
-    // or before it is already queued, and the watermark is that
-    // publication less the offset. The live merge moves each input whose
-    // evaluation time is at or before the watermark, and the evaluator
-    // processes them, so the inputs at W - 1 and at W were judged in the
-    // play and the one at W + 1 was not.
     for (n, t) in [(2, w - 1), (3, w), (4, w + 1)] {
         record.events.push(key(n, t + offset, 1));
     }
-    // Under a 220 ms edge the first two are BADs (about 180 ms late); the
-    // press on key 4 is not input of the play, so its note is missed.
     let r = evaluate_record(&record, &chart, Some(&bad_edge(220))).unwrap();
     let judged: Vec<_> = r
         .evaluation
@@ -671,7 +609,6 @@ fn what_if_keeps_input_up_to_the_watermark_in_evaluation_time() {
 
 #[test]
 fn the_load_uses_the_recorded_seed() {
-    // `CHART` plus a 2 s note on key 2 or key 3, by the `#RANDOM` draw.
     let text = format!("{CHART}#RANDOM 2\n#IF 1\n#00112:01\n#ENDIF\n#IF 2\n#00113:01\n#ENDIF\n");
     let dir = tempfile::tempdir().unwrap();
     let resolved = |seed| {
@@ -685,8 +622,6 @@ fn the_load_uses_the_recorded_seed() {
             .identity
             .resolved_hash
     };
-    // A nonzero seed resolving otherwise than seed 0, and one resolving
-    // otherwise than it.
     let seed = (1..64).find(|&s| resolved(s) != resolved(0)).unwrap();
     let other = (0..64).find(|&s| resolved(s) != resolved(seed)).unwrap();
     let (dir, record) = played_from(&text, seed, 0);
@@ -700,12 +635,8 @@ fn the_load_uses_the_recorded_seed() {
     );
 }
 
-/// Source: beatoraja's scratch BAD late edge is 290 ms
-/// (`play/JudgeProperty.java:24`), 217.5 ms at beatoraja-style's absent
-/// rank (75 %), past the keys' 210 ms.
 #[test]
 fn final_deadline_has_one_source() {
-    // `CHART` plus a scratch tap at 4 s, beside the key 1 tap there.
     let text = format!("{CHART}#00216:01\n");
     let (dir, record) = played_from(&text, 0, 0);
     let chart = load_recorded_chart(&record, text.as_bytes(), dir.path()).unwrap();
@@ -719,7 +650,6 @@ fn final_deadline_has_one_source() {
             .map(|ev| ev.time)
             .collect::<Vec<_>>()
     };
-    // Completion: a play with no input ends at the scratch's miss.
     let input = eval::EvalInput {
         ln_mode: bms_model::LnMode::Ln,
         events: Vec::new(),
@@ -731,12 +661,10 @@ fn final_deadline_has_one_source() {
     let done = eval::evaluate(&chart, &input, &style).unwrap();
     assert!(done.completed);
     assert_eq!(song_end(&done), [scratch_miss]);
-    // The what-if of the play, recorded to 4.180 s, runs to it.
     let r = evaluate_record(&record, &chart, Some(&style)).unwrap();
     assert!(r.evaluation.completed);
     assert_eq!(song_end(&r.evaluation), [scratch_miss]);
     assert_eq!(r.coverage, Coverage::NoInputAfter(TimeUs(4_180 * MS)));
-    // The section probe sizing a recording window.
     let section = eval::Section {
         start: TimeUs(0),
         end: TimeUs(5_000 * MS),
@@ -757,10 +685,6 @@ fn final_deadline_has_one_source() {
     assert_eq!(probe.final_deadline(), scratch_miss);
 }
 
-/// A beatoraja-style record of `CHART` (no rank: 75 %, the keys' late BAD
-/// edge 210 ms) re-evaluated under LR2-style, whose BAD edge is 200 ms at
-/// every rank, runs to LR2-style's own final deadline, 4.200 s, past the
-/// recording's 4.180 s and short of beatoraja-style's 4.210 s.
 #[test]
 fn what_if_under_lr2_style_completes() {
     let (dir, mut record) = played();
@@ -784,16 +708,12 @@ fn what_if_under_lr2_style_completes() {
 
 #[test]
 fn the_load_uses_the_recorded_speed() {
-    // `CHART` played at 50 %: its notes at 2 s and 4 s are at 4 s and 8 s
-    // in real time, where the input hits them.
     let (dir, mut record) = played();
     let opts = LoadOptions {
         speed: Speed::SLOWEST,
         ..LoadOptions::default()
     };
     let half = load_bms(CHART.as_bytes(), dir.path(), &opts).unwrap().chart;
-    // The resolved hash is the 1× chart's; the played hash is the 50 %
-    // chart's.
     assert_eq!(
         half.identity.resolved_hash,
         record.chart.identity.resolved_hash
@@ -810,7 +730,6 @@ fn the_load_uses_the_recorded_speed() {
     assert_eq!(times, [4_000 * MS, 8_000 * MS]);
     let r = evaluate_record(&record, &chart, None).unwrap();
     assert_eq!(r.evaluation.tally.counts.perfect, 2);
-    // At another speed the chart plays otherwise than it was judged.
     record.speed = Speed::NORMAL;
     assert_eq!(
         load_recorded_chart(&record, CHART.as_bytes(), dir.path()),
@@ -820,13 +739,6 @@ fn the_load_uses_the_recorded_speed() {
 
 #[test]
 fn refuses_a_chart_that_resolves_alike_but_plays_otherwise_at_the_speed() {
-    // Measure 1 is 10^-18 measure long and starts just before
-    // 1,000,005.5 µs. The played file's note sits at 751/1500 of it, at
-    // exactly 1,000,005.5 µs; the edited file's at 1878/3751, a beat count
-    // below 2^-80 beat less and a few 10^-14 µs earlier. At 1× both floor
-    // to one µs and one display position on the same rows, so the resolved
-    // hash is one; at 50 % the note floors to 2,000,011 µs and to
-    // 2,000,010 µs.
     let text = |slots: usize, index: usize| {
         let line: String = (0..slots)
             .map(|i| if i == index { "01" } else { "00" })
@@ -860,8 +772,6 @@ fn refuses_a_chart_that_resolves_alike_but_plays_otherwise_at_the_speed() {
     );
     assert_eq!(half.lanes[1][0].time, TimeUs(2_000_011));
     assert_eq!(edited_half.lanes[1][0].time, TimeUs(2_000_010));
-    // A play at 50 % pressing 20.000 ms after its note: PERFECT under
-    // tapestry, and GREAT 20.001 ms after the edited file's.
     let (_, mut record) = played();
     record.speed = Speed::SLOWEST;
     record.chart.identity = half.identity.clone();
@@ -884,8 +794,6 @@ fn refuses_a_chart_that_resolves_alike_but_plays_otherwise_at_the_speed() {
     );
 }
 
-/// `record` as a round of section repeat of `[start, end)` with a 1 s
-/// lead-in, holding `gauges` by ID.
 fn as_round(
     mut record: PlayRecord,
     start: i64,
@@ -914,8 +822,6 @@ fn pct(n: i64) -> rules::GaugeValue {
 
 #[test]
 fn what_if_transfers_initial_gauges_by_id() {
-    // A practice record made under the tapestry preset with `normal` at
-    // 50 % and `survival` at 70 %.
     let (dir, record) = played();
     let held = [("normal", pct(50)), ("survival", pct(70))];
     let chart = load_recorded_chart(&record, CHART.as_bytes(), dir.path()).unwrap();
@@ -924,7 +830,6 @@ fn what_if_transfers_initial_gauges_by_id() {
     let normal = 2;
     assert_eq!(ids[normal], "normal");
     assert!(!ids.contains(&"survival"));
-    // A section with no note: every gauge stays where it started.
     let empty = as_round(record.clone(), 500 * MS, 1_500 * MS, &held);
     let r = evaluate_record(&empty, &chart, Some(&style)).unwrap();
     assert!(!r.as_played);
@@ -932,19 +837,14 @@ fn what_if_transfers_initial_gauges_by_id() {
     let mut expected: Vec<_> = style.gauges.iter().map(|g| g.start).collect();
     expected[normal] = pct(50);
     assert_eq!(started, expected);
-    // `normal` came from the record; every other gauge is marked as started
-    // at beatoraja-style's start value.
     let mut defaulted = vec![true; style.gauges.len()];
     defaulted[normal] = false;
     assert_eq!(r.started_at_default, defaulted);
-    // As played, both recorded values apply and none is marked.
     let own = evaluate_record(&empty, &chart, None).unwrap();
     assert!(own.as_played);
     assert_eq!(own.started_at_default, [false, false]);
     let started: Vec<_> = own.evaluation.gauges.iter().map(|g| g.value).collect();
     assert_eq!(started, [pct(50), pct(70)]);
-    // Over the section [1 s, 5 s), the what-if is the section evaluated
-    // from those starts.
     let round = as_round(record, 1_000 * MS, 5_000 * MS, &held);
     let r = evaluate_record(&round, &chart, Some(&style)).unwrap();
     let section = eval::Section {
@@ -966,7 +866,6 @@ fn what_if_transfers_initial_gauges_by_id() {
         eval::evaluate(&chart, &input, &style).unwrap()
     );
     assert_eq!(r.evaluation.tally.counts.perfect, 2);
-    // A full play marks nothing.
     let (_, full) = played();
     assert!(
         evaluate_record(&full, &chart, Some(&style))
@@ -978,7 +877,6 @@ fn what_if_transfers_initial_gauges_by_id() {
 
 #[test]
 fn out_of_bounds_initial_gauge_uses_the_default() {
-    // A test preset whose `normal` starts at 20 % with bounds 10-100 %.
     let mut bounded = rules::tapestry();
     bounded.id = "bounded".to_owned();
     bounded.gauges[0].min = pct(10);
@@ -992,20 +890,15 @@ fn out_of_bounds_initial_gauge_uses_the_default() {
         let values: Vec<_> = r.evaluation.gauges.iter().map(|g| g.value).collect();
         (values, r.started_at_default)
     };
-    // `normal` at 5 % is below its bounds, and `survival` at 0 would fail
-    // at once: each starts at its start value, marked like a missing one.
     assert_eq!(
         starts(&[("normal", pct(5)), ("survival", pct(0))]),
         (vec![pct(20), pct(100)], vec![true, true])
     );
     assert_eq!(starts(&[]), (vec![pct(20), pct(100)], vec![true, true]));
-    // Within the bounds, the recorded values apply.
     assert_eq!(
         starts(&[("normal", pct(10)), ("survival", rules::GaugeValue(1))]),
         (vec![pct(10), rules::GaugeValue(1)], vec![false, false])
     );
-    // A survival gauge that fails below 2 % does not start at 1 %, which it
-    // would fail at once, and starts at 2 %.
     bounded.gauges[1].kind = rules::GaugeKind::Survival {
         fails_below: pct(2),
     };
@@ -1026,9 +919,6 @@ fn out_of_bounds_initial_gauge_uses_the_default() {
     );
 }
 
-/// The checks made before the chart is read run in their order: the
-/// evaluator, the preset copy, then the loader; a record passing them
-/// returns its preset copy.
 #[test]
 fn check_record_runs_the_checks_before_the_chart() {
     let (_dir, record) = played();
@@ -1051,8 +941,6 @@ fn check_record_runs_the_checks_before_the_chart() {
     );
 }
 
-/// Admission compares the evaluation's peak estimate with the budget,
-/// including it, and refuses one byte less without evaluating.
 #[test]
 fn admission_compares_the_estimate_with_the_budget() {
     let (dir, record) = played();
@@ -1068,14 +956,11 @@ fn admission_compares_the_estimate_with_the_budget() {
             budget: needed - 1
         })
     );
-    // Each further input costs more.
     let mut more = record.clone();
     more.events.push(press(5_000 * MS, 1));
     assert!(batch_bytes(&more, &chart, &preset).unwrap() > needed);
 }
 
-/// [`played`] as a capture cancelled before playback: its one opening, quit
-/// before its transport committed, holds the input.
 fn cancelled() -> (TempDir, PlayRecord) {
     let (dir, mut record) = played();
     record.status.end = EndStatus::CancelledBeforePlayback(crate::CancelReason::Quit);
@@ -1091,7 +976,6 @@ fn a_capture_cancelled_before_playback_has_no_played_attempt() {
         decode(&encode(&record), &DecodeLimits::STANDARD),
         Ok(record.clone())
     );
-    // Refused first, before the evaluator version, and with no chart read.
     let mut other = record.clone();
     other.versions.evaluator += 1;
     for r in [&record, &other] {

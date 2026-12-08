@@ -1,9 +1,5 @@
-//! Primitive values of the body: LEB128 varints, zigzag for signed values,
-//! fixed-width little-endian section lengths, and length-prefixed strings.
-
 use crate::DecodeError;
 
-/// Appends values to a buffer.
 #[derive(Default)]
 pub struct Writer(pub Vec<u8>);
 
@@ -50,7 +46,6 @@ pub const fn unzigzag(u: u64) -> i64 {
     ((u >> 1) as i64) ^ -((u & 1) as i64)
 }
 
-/// Reads values from a slice; every read checks the bytes left.
 #[derive(Clone)]
 pub struct Reader<'a> {
     buf: &'a [u8],
@@ -65,7 +60,6 @@ impl<'a> Reader<'a> {
         self.buf.len()
     }
 
-    /// Fails unless every byte was read.
     pub const fn finish(&self) -> Result<(), DecodeError> {
         if self.buf.is_empty() {
             Ok(())
@@ -90,7 +84,6 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes(self.array()?))
     }
 
-    /// A minimal LEB128 varint of at most 64 bits.
     pub fn uint(&mut self) -> Result<u64, DecodeError> {
         let mut v = 0u64;
         for i in 0..10 {
@@ -126,15 +119,11 @@ impl<'a> Reader<'a> {
         i32::try_from(self.int()?).map_err(|_| DecodeError::BadVarint)
     }
 
-    /// A list length whose elements take at least `min_size` bytes each,
-    /// checked against the bytes left so nothing is allocated beyond the
-    /// data.
     pub fn count(&mut self, min_size: usize) -> Result<usize, DecodeError> {
         let n = self.uint()?;
         self.check_count(n, min_size)
     }
 
-    /// Checks a list length read by the caller as in [`Self::count`].
     pub fn check_count(&self, n: u64, min_size: usize) -> Result<usize, DecodeError> {
         match usize::try_from(n) {
             Ok(len) if len <= self.remaining() / min_size => Ok(len),
@@ -164,7 +153,6 @@ mod tests {
         for v in [0, -1, 1, i64::MIN, i64::MAX] {
             w.int(v);
         }
-        // Zigzag maps 0, -1, 1, MIN, MAX to 0, 1, 2, u64::MAX, u64::MAX - 1.
         assert_eq!(
             w.0,
             [
@@ -183,19 +171,14 @@ mod tests {
 
     #[test]
     fn overlong_and_oversized_varints_are_refused() {
-        // 0 written in two bytes.
         assert_eq!(
             Reader::new(&[0x80, 0x00]).uint(),
             Err(DecodeError::BadVarint)
         );
-        // 2^64: the tenth byte carries more than one bit.
         let too_big = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02];
         assert_eq!(Reader::new(&too_big).uint(), Err(DecodeError::BadVarint));
-        // Eleven bytes.
         let eleven = [0xff; 11];
         assert_eq!(Reader::new(&eleven).uint(), Err(DecodeError::BadVarint));
-        // Ten bytes whose payload fits but whose tenth byte continues: the
-        // length limit, not the end of the data, refuses it.
         assert_eq!(Reader::new(&[0x80; 10]).uint(), Err(DecodeError::BadVarint));
         assert_eq!(Reader::new(&[0x80]).uint(), Err(DecodeError::Truncated));
     }
