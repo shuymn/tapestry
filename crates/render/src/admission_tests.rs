@@ -1,22 +1,3 @@
-//! The shared limit on WARP through the renderer's own admission
-//! (design.md "Memory Budget"), with committed installations charged as
-//! [`Renderer::state_charge`] states them, so a committed skin at an
-//! atlas's cap is charged without its array being uploaded: two skins at
-//! the cap fit together, a candidate replaces its kind's charge, a kept VM
-//! and a candidate's text layer are charged, a refusal comes before
-//! anything is staged, and a removed installation gives its charge back.
-//! `tests/admission.rs` checks that a commit's own charge, unstated, is
-//! its array's texels.
-//!
-//! "Big" is two generated cells, no file read, whose atlas array is
-//! exactly an atlas's cap, built once for the whole binary and never
-//! uploaded. "Tiny" is a 16×16 cell on one 256-texel page. The shared
-//! limit is more than two caps, so a committed installation is stated
-//! the charge that puts a sum at the boundary a test names, derived from
-//! [`SHARED_TEXELS`] and [`CAP`]. A sum past the limit is shown past it by
-//! the smallest atlas, tiny's, or by a kept VM: charges are whole layers,
-//! so no candidate is one texel past.
-
 use std::sync::{Arc, OnceLock};
 
 use bms_model::ChartBuilder;
@@ -27,17 +8,12 @@ use crate::renderer::pool_tests::{LAYER, pool_bundle};
 use crate::test_common::{GAUGES, attempt, context, offscreen, settle};
 use crate::test_decl::{Look, atlas_cap_bundle, solid_bundle};
 
-/// An atlas's cap: at most half the shared limit.
 const CAP: u64 = MAX_ATLAS_TEXELS;
-/// Tiny's atlas array: one 256-texel page beside the reserved layer.
 const TINY: u64 = 256 * 256 * 2;
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
-/// Big: its atlas array is exactly [`CAP`]. Built once for every test of
-/// this binary, on the first test's device (every test runs on WARP,
-/// whose atlas limits are the same); no test commits it.
 fn big(r: &Renderer) -> Arc<SkinBundle> {
     static BIG_BUNDLE: OnceLock<(AtlasLimits, Arc<SkinBundle>)> = OnceLock::new();
     let (limits, b) = BIG_BUNDLE.get_or_init(|| (r.atlas_limits(), atlas_cap_bundle(r, BLUE)));
@@ -50,20 +26,17 @@ fn big(r: &Renderer) -> Arc<SkinBundle> {
     Arc::clone(b)
 }
 
-/// Tiny of `rgba`, over the left half.
 fn tiny(r: &Renderer, rgba: [u8; 4]) -> Arc<SkinBundle> {
     let b = solid_bundle(r, &Look::left(rgba), [16, 16]);
     assert_eq!(b.atlas_texels(), TINY);
     b
 }
 
-/// Installs `b` as `kind`'s for `request` and commits it.
 fn commit(r: &mut Renderer, kind: ScreenKind, b: &Arc<SkinBundle>, request: u64) {
     let token = r.install(kind, b, request).unwrap();
     r.commit(token).unwrap();
 }
 
-/// Stages `b` with an attempt as play's for `request` and commits it.
 fn play(r: &mut Renderer, b: &Arc<SkinBundle>, request: u64) {
     let chart = ChartBuilder::new(120_000).build().unwrap();
     let ctx = context(&GAUGES, false);
@@ -71,7 +44,6 @@ fn play(r: &mut Renderer, b: &Arc<SkinBundle>, request: u64) {
     r.commit(token).unwrap();
 }
 
-/// The refusal `admit` or a staging answers for `needed` texels of `kind`.
 #[track_caller]
 fn refused(e: &RenderError, kind: ScreenKind, needed: u64) {
     assert!(
@@ -85,12 +57,6 @@ fn refused(e: &RenderError, kind: ScreenKind, needed: u64) {
     assert!(e.is_refusal());
 }
 
-/// The shared limit is 896 Mi, at least two atlases at the cap: big as
-/// the selection screen's candidate fits beside play's skin charged the
-/// cap; charged what the limit leaves beside big, play's skin puts the sum
-/// exactly at the limit, and one texel more past it; once a tiny result
-/// skin is committed too, the sum is past the limit by tiny's atlas, and
-/// big is refused.
 #[test]
 fn two_skins_at_the_atlas_cap_fit_together() {
     assert_eq!(SHARED_TEXELS, 896 << 20);
@@ -103,7 +69,6 @@ fn two_skins_at_the_atlas_cap_fit_together() {
     r.state_charge(&p, CAP);
     assert_eq!(r.admission().charge(ScreenKind::Play), CAP);
     r.admit(ScreenKind::Selection, &big).unwrap();
-    // Exactly at the limit, then one texel more is past it.
     let rest = SHARED_TEXELS - CAP;
     r.state_charge(&p, rest);
     r.admit(ScreenKind::Selection, &big).unwrap();
@@ -121,15 +86,6 @@ fn two_skins_at_the_atlas_cap_fit_together() {
     assert!(r.staged().is_none());
 }
 
-/// The largest supported skin of each kind fits with the others: play,
-/// selection and decision committed at the largest surveyed charges, a
-/// decision skin of seven 4 224-texel image pages charged with its reserved
-/// layer and no text layer, play and selection keeping a VM, beside a
-/// result candidate at an atlas's cap keeping one too, which is more than
-/// the largest result skin surveyed. That set is past the former 576 Mi.
-/// A VM charge after S7-07 (4 Mi) is smaller than [`VM_TEXELS`], so the
-/// same set fits under it too. At a replacement's peak the admitted
-/// texels and the replaced atlas are within 1 152 Mi.
 #[test]
 fn the_largest_skin_of_each_kind_fits_together() {
     const M: u64 = 1_000_000;
@@ -159,23 +115,9 @@ fn the_largest_skin_of_each_kind_fits_together() {
     r.admit(ScreenKind::Result, &result).unwrap();
 }
 
-/// The largest selection skin's charge as measured (201 719 808 texels,
-/// 38 layers of 2 304 with its chart layer): its atlas without the chart
-/// layer and its chart-image pool's firm layer, one layer of the same side
-/// (design.md "Memory Budget"). Its optional layers are a reclaimable term
-/// outside the set.
 const SELECTION_ATLAS: u64 = 37 * 2_304 * 2_304;
 const SELECTION_FIRM: u64 = 2_304 * 2_304;
 
-/// The owner's largest set with a play skin's chart layer (S10-12), as
-/// measured over the imported skins at the device's limits: the play skin
-/// with its chart layer and its title card's fonts (178 421 760 texels), the
-/// largest selection skin (its atlas and its pool's firm layer, 201 719 808)
-/// and decision skin (142 737 408), each keeping a VM, and the largest
-/// result skin (234 881 024) keeping one: 808 091 648 texels, past the
-/// former 768 Mi and within the limit. Committed at those charges, a result
-/// candidate at an atlas's cap, more than the measured result skin, is
-/// admitted beside them.
 #[test]
 fn the_measured_set_with_a_chart_layer_fits() {
     const PLAY: u64 = 178_421_760;
@@ -206,16 +148,6 @@ fn the_measured_set_with_a_chart_layer_fits() {
     r.admit(ScreenKind::Result, &result).unwrap();
 }
 
-/// The measured set once the play skin's title card is charged beside its
-/// large closing sheet: the play skin with its chart layer, its title
-/// card's fonts and a 6400×7941 sheet chosen (249 790 464 texels), the
-/// largest selection (its atlas and its pool's firm layer, 201 719 808) and
-/// decision (142 737 408) skins, each keeping a VM, and the largest result
-/// skin (234 881 024) keeping one: 879 460 352 texels, past the former
-/// 832 Mi and within the limit. Committed at those charges, a result
-/// candidate at an atlas's cap, more than the measured result skin, is
-/// admitted beside them, as the result skin's installation is again after
-/// play's commit.
 #[test]
 fn the_measured_set_with_a_large_closing_sheet_fits() {
     const PLAY: u64 = 249_790_464;
@@ -248,10 +180,6 @@ fn the_measured_set_with_a_large_closing_sheet_fits() {
     }
 }
 
-/// A candidate replaces its kind's committed installation: its charge is
-/// left out, so big fits as the selection screen's beside a committed
-/// selection skin charged the whole limit, but not as the decision
-/// screen's.
 #[test]
 fn a_candidate_replaces_its_kinds_charge() {
     let mut r = offscreen(1_920, 1_080);
@@ -264,11 +192,6 @@ fn a_candidate_replaces_its_kinds_charge() {
     refused(&e, ScreenKind::Decision, SHARED_TEXELS + CAP);
 }
 
-/// A bundle keeping a VM is charged [`VM_TEXELS`] beside its atlas, a VM's
-/// memory cap at 4 bytes a texel: with a selection skin charged what the
-/// limit leaves beside big and tiny's atlas, big as play's would be
-/// exactly at the limit beside a tiny result skin, and the result skin's
-/// VM puts it past.
 #[test]
 fn a_kept_vm_is_charged() {
     assert_eq!(
@@ -288,8 +211,6 @@ fn a_kept_vm_is_charged() {
     refused(&e, ScreenKind::Play, SHARED_TEXELS + VM_TEXELS);
 }
 
-/// A staging refused for admission drops the staging before it, whose
-/// token no longer commits; every committed installation stays.
 #[test]
 fn a_refused_admission_drops_the_staging_before() {
     let mut r = offscreen(1_920, 1_080);
@@ -316,12 +237,6 @@ fn a_refused_admission_drops_the_staging_before() {
     assert!(r.installed(ScreenKind::Selection).is_none());
 }
 
-/// A removed installation gives its charge back once its retirement
-/// entry is destroyed: big, refused as play's beside a selection skin
-/// charged what the limit leaves beside big and tiny's atlas more, is
-/// still refused while the removed installation's entry stands (`admit`
-/// counts it as it stands), then fits.
-/// Play's installation is never removed this way.
 #[test]
 fn a_removed_installation_gives_its_charge_back() {
     let mut r = offscreen(1_920, 1_080);
@@ -333,7 +248,6 @@ fn a_removed_installation_gives_its_charge_back() {
     r.state_charge(&b, SHARED_TEXELS - CAP + TINY);
     r.remove(ScreenKind::Play);
     assert!(Arc::ptr_eq(r.installed(ScreenKind::Play).unwrap(), &red));
-    // Big as play's replaces red; the selection's skin is charged.
     let e = r.admit(ScreenKind::Play, &big).unwrap_err();
     refused(&e, ScreenKind::Play, SHARED_TEXELS + TINY);
 
@@ -349,14 +263,6 @@ fn a_removed_installation_gives_its_charge_back() {
     r.admit(ScreenKind::Play, &big).unwrap();
 }
 
-/// A candidate's text layer is charged with its pages: two 8 192-texel
-/// pages, the reserved layer and the text layer are an atlas's cap. With
-/// two other kinds each keeping a VM committed, and the candidate keeping
-/// one too, 48 Mi texels and two tiny atlases are charged beside it, and
-/// play's skin is charged what leaves the candidate exactly one layer
-/// short: with its text layer it passes the limit and is refused, before
-/// anything is staged; without the layer it would fit, exactly at the
-/// limit.
 #[test]
 fn a_candidate_s_text_layer_is_charged() {
     const PAGE: u64 = 8_192 * 8_192;
@@ -383,14 +289,6 @@ fn a_candidate_s_text_layer_is_charged() {
     assert_eq!(CAP, 4 * PAGE);
 }
 
-/// The chart-image pool's optional layers yield to later candidates in
-/// startup's order (play, selection, decision, result; AC-S9): with the
-/// selection installed and its pool whole, a decision candidate that fits
-/// only with the pool reduced is admitted, the live array retired at once
-/// and the layers left owed, made as a new generation once the retired
-/// one is destroyed, then a result candidate likewise, the pool down to
-/// its firm layer. No candidate is refused and no result released for the
-/// pool, and the shared total holds.
 #[test]
 fn the_pool_yields_to_later_candidates_in_startup_order() {
     let mut r = offscreen(1_920, 1_080);
@@ -405,8 +303,6 @@ fn the_pool_yields_to_later_candidates_in_startup_order() {
     assert_eq!((a.firm, a.pool), (LAYER, 3 * LAYER));
     let sel = a.charge(ScreenKind::Selection);
     assert_eq!(sel, s.atlas_texels() + LAYER);
-    // Play's skin charged what leaves one optional layer beside a tiny
-    // decision skin.
     r.state_charge(&p, SHARED_TEXELS - sel - TINY - LAYER);
 
     let b = tiny(&r, BLUE);
@@ -436,19 +332,11 @@ fn the_pool_yields_to_later_candidates_in_startup_order() {
     assert_eq!(a.total(), SHARED_TEXELS - LAYER + TINY);
     assert!(!r.take_result_release());
     assert!(r.installed(ScreenKind::Result).is_some());
-    // The firm layer is the selection's own: a candidate past what the
-    // optional layers gave is refused, counting it.
     let big = big(&r);
     let e = r.admit(ScreenKind::Decision, &big).unwrap_err();
     refused(&e, ScreenKind::Decision, a.committed_total() - TINY + CAP);
 }
 
-/// A larger play specialization staged in Preparing reduces the pool
-/// first, its smaller array owed and made as a new generation once the
-/// retired one is destroyed, and keeps the result installed (AC-S9); only
-/// one that does not fit with the pool at its firm layer releases the
-/// result, the pool reduced before. Each commit's replaced play skin is
-/// charged until its entry's destruction.
 #[test]
 fn a_larger_play_specialization_reduces_the_pool_before_the_result() {
     let mut r = offscreen(1_920, 1_080);
@@ -460,14 +348,11 @@ fn a_larger_play_specialization_reduces_the_pool_before_the_result() {
     let whole = r.pool().unwrap();
     let result = tiny(&r, GREEN);
     commit(&mut r, ScreenKind::Result, &result, 3);
-    // The selection charged what leaves one optional layer beside a tiny
-    // play candidate and the result.
     r.state_charge(&s, SHARED_TEXELS - LAYER - 2 * TINY - LAYER);
     let b = tiny(&r, BLUE);
     play(&mut r, &b, 4);
     assert_eq!(r.pool(), None);
     assert!(!r.make_owed_pool(), "the retired pool not destroyed yet");
-    // Red's replaced skin, charged until its entry is destroyed.
     assert_eq!(r.admission().total(), SHARED_TEXELS + TINY);
     settle(&mut r);
     assert!(r.make_owed_pool());
@@ -478,8 +363,6 @@ fn a_larger_play_specialization_reduces_the_pool_before_the_result() {
     assert!(r.installed(ScreenKind::Result).is_some());
     assert_eq!(r.admission().total(), SHARED_TEXELS);
 
-    // One past even the firm layer alone: the pool goes to its firm layer,
-    // then the result is released.
     r.state_charge(&s, SHARED_TEXELS - LAYER - TINY);
     let b = tiny(&r, RED);
     play(&mut r, &b, 5);
@@ -494,10 +377,6 @@ fn a_larger_play_specialization_reduces_the_pool_before_the_result() {
     assert_eq!(r.admission().total(), SHARED_TEXELS);
 }
 
-/// A renderer built again restores the kinds in their order and the pool
-/// last (AC-S9): the selection's restore makes the pool's firm layer, a
-/// new generation, the later kinds are restored beside it, and the
-/// regrowth after them sizes the pool to what they leave.
 #[test]
 fn a_recovery_restores_the_kinds_first_and_the_pool_last() {
     let mut r = offscreen(1_920, 1_080);
@@ -525,8 +404,6 @@ fn a_recovery_restores_the_kinds_first_and_the_pool_last() {
     for (kind, installation) in &installations {
         again.restore(*kind, installation).unwrap();
         if *kind == ScreenKind::Play {
-            // Play's skin charged what leaves one optional layer beside
-            // the other kinds.
             let others = s.atlas_texels() + LAYER + 2 * TINY;
             again.state_charge(installation.bundle(), SHARED_TEXELS - others - LAYER);
         }
@@ -544,14 +421,12 @@ fn a_recovery_restores_the_kinds_first_and_the_pool_last() {
     assert_eq!(again.admission().total(), SHARED_TEXELS);
 }
 
-/// The destructions recorded since `from` of them were.
 fn recorded_since(r: &Renderer, from: usize) -> Vec<render::DestroyRecord> {
     let all: Vec<_> = r.destructions().copied().collect();
     let n = r.destructions_recorded() - from;
     all[all.len() - n..].to_vec()
 }
 
-/// Stages `b` with an attempt as play's for `request`.
 fn stage_play(
     r: &mut Renderer,
     b: &Arc<SkinBundle>,
@@ -562,12 +437,6 @@ fn stage_play(
     r.stage(b, &attempt(r, &chart, &ctx), request)
 }
 
-/// V7 at the renderer: a staging superseded after its upload's submission
-/// stays charged in its retirement entry, beside the newer candidate,
-/// until the entry's destruction, its completion seen or not; a staging
-/// of the committed bundle has nothing of its own and is counted once.
-// Revert: `Retirements::charged` leaving out the filled entries -> the
-// superseded candidate's entry is not counted: "the superseded candidate".
 #[test]
 fn a_superseded_staging_stays_charged_until_its_destruction() {
     let mut r = offscreen(1_920, 1_080);
@@ -583,11 +452,8 @@ fn a_superseded_staging_stays_charged_until_its_destruction() {
     let a = r.admission();
     assert_eq!(a.candidate, Some((ScreenKind::Decision, TINY)));
     assert_eq!(a.filled, TINY, "the superseded candidate");
-    // The superseded candidate's entry and the staged decision, as its
-    // commit would leave it (H4), both counted.
     let e = r.admit(ScreenKind::Play, &big).unwrap_err();
     refused(&e, ScreenKind::Play, SHARED_TEXELS + 2 * TINY);
-    // Its completion seen: still charged until it is destroyed.
     let began = std::time::Instant::now();
     while r.pending_completion() {
         assert!(began.elapsed().as_secs() < 10, "no completion seen");
@@ -599,11 +465,8 @@ fn a_superseded_staging_stays_charged_until_its_destruction() {
     let d = r.destroy_due(true).heavy.unwrap();
     assert_eq!(d.id, Some(d1.atlas_id()));
     assert_eq!(r.admission().filled, 0);
-    // Destroyed: the staged decision alone is past the limit.
     let e = r.admit(ScreenKind::Play, &big).unwrap_err();
     refused(&e, ScreenKind::Play, SHARED_TEXELS + TINY);
-    // The committed bundle staged again: no entry of its own, nothing
-    // filled after its discard, its charge counted once.
     r.discard();
     settle(&mut r);
     commit(&mut r, ScreenKind::Decision, &d1, 4);
@@ -616,14 +479,6 @@ fn a_superseded_staging_stays_charged_until_its_destruction() {
     assert_eq!(r.filled(), 0);
 }
 
-/// V7 for play: a play staging that fits only once a filled entry is
-/// destroyed destroys it in its own call, where destruction is allowed,
-/// and keeps the result; where it is not, it is refused counting the
-/// entry, the result kept; one that does not fit even without the result
-/// is refused, the result kept.
-// Revert: `reclaim` without its `Destroy` step -> the play staging that
-// fits once the removed decision's entry is destroyed releases the result
-// instead.
 #[test]
 fn play_fits_once_a_filled_entry_is_destroyed_in_its_call() {
     let mut r = offscreen(1_920, 1_080);
@@ -634,8 +489,6 @@ fn play_fits_once_a_filled_entry_is_destroyed_in_its_call() {
     let d = tiny(&r, BLUE);
     commit(&mut r, ScreenKind::Decision, &d, 3);
     settle(&mut r);
-    // The decision removed, its entry charged what puts a tiny play
-    // candidate one atlas past the limit.
     r.state_charge(&d, SHARED_TEXELS - TINY);
     r.remove(ScreenKind::Decision);
     assert_eq!(r.admission().filled, SHARED_TEXELS - TINY);
@@ -658,8 +511,6 @@ fn play_fits_once_a_filled_entry_is_destroyed_in_its_call() {
     );
     assert!(!r.take_result_release());
     assert!(r.installed(ScreenKind::Result).is_some());
-    // One past the limit even without the result: refused, the result
-    // kept.
     settle(&mut r);
     let s = tiny(&r, GREEN);
     commit(&mut r, ScreenKind::Selection, &s, 6);
@@ -671,13 +522,6 @@ fn play_fits_once_a_filled_entry_is_destroyed_in_its_call() {
     assert!(r.installed(ScreenKind::Result).is_some());
 }
 
-/// V7b's order at the renderer: a candidate takes the filled entries'
-/// charges first, destroyed in its call, the pool kept whole; then the
-/// pool's optional layers, its array owed; and the result's release only
-/// for play, the pool down to its firm layer first.
-// Revert: `reclaim` reducing the pool before destroying filled entries
-// -> the decision candidate's call reduces the pool instead, and an
-// entry stays filled: "the entry destroyed".
 #[test]
 fn filled_entries_go_before_the_pool_and_the_pool_before_the_result() {
     let mut r = offscreen(1_920, 1_080);
@@ -690,9 +534,6 @@ fn filled_entries_go_before_the_pool_and_the_pool_before_the_result() {
     commit(&mut r, ScreenKind::Result, &res, 3);
     settle(&mut r);
     let sel = r.admission().charge(ScreenKind::Selection);
-    // The result removed, its entry charged two layers; play charged so
-    // that a tiny decision candidate fits with the whole pool beside it,
-    // but not beside the entry.
     r.state_charge(&res, 2 * LAYER);
     r.remove(ScreenKind::Result);
     r.state_charge(&p, SHARED_TEXELS - sel - TINY - 3 * LAYER);
@@ -701,15 +542,12 @@ fn filled_entries_go_before_the_pool_and_the_pool_before_the_result() {
     assert_eq!(r.filled(), 0, "the entry destroyed");
     assert_eq!(r.pool().unwrap().layers, 4, "the pool reduced");
     assert!(!r.pool_owed());
-    // A result candidate beside them: the pool's optional layers yield.
     let res2 = tiny(&r, GREEN);
     commit(&mut r, ScreenKind::Result, &res2, 5);
     assert_eq!(r.pool(), None);
     assert!(r.pool_owed());
     assert_eq!(r.admission().pool, 2 * LAYER, "three layers owed");
     assert!(!r.take_result_release());
-    // Play past even the firm layer alone: the pool to its firm layer,
-    // then the result released.
     r.state_charge(&s, SHARED_TEXELS - 2 * TINY - LAYER);
     let b = tiny(&r, BLUE);
     play(&mut r, &b, 6);
@@ -719,13 +557,6 @@ fn filled_entries_go_before_the_pool_and_the_pool_before_the_result() {
     assert!(r.installed(ScreenKind::Result).is_none());
 }
 
-/// A full list: twelve entries, play's standing one, ten candidates
-/// superseded and the newest staging's own. The next staging destroys the
-/// oldest filled entry in its own call where destruction is allowed, and
-/// is refused where it is not, its request still open and the newest
-/// staging kept.
-// Revert: `reserve_room` refusing whenever no entry is free -> the
-// twelfth staging is refused with destruction allowed.
 #[test]
 fn a_full_list_destroys_its_oldest_entry_in_the_staging_call() {
     let mut r = offscreen(1_920, 1_080);
@@ -762,12 +593,6 @@ fn a_full_list_destroys_its_oldest_entry_in_the_staging_call() {
     assert_eq!(r.staged(), Some(token));
 }
 
-/// V18: a removal always fills its installation's standing entry, with
-/// every other entry filled or reserved and no destruction allowed: the
-/// removed array is never dropped inline, and stays named and charged
-/// until a boundary destroys it.
-// Revert: `retire_standing` dropping inline (`retire_into(None, f)`) ->
-// "the removal dropped inline".
 #[test]
 fn a_removal_fills_its_standing_entry_with_the_list_full() {
     let mut r = offscreen(1_920, 1_080);
@@ -808,16 +633,6 @@ fn a_removal_fills_its_standing_entry_with_the_list_full() {
     );
 }
 
-/// A result view's staging in steps destroys nothing in its call: with a
-/// live pool beside the smaller one a regrowth retired, a result candidate
-/// that fits only once the live pool is reduced needs the retired one
-/// destroyed first, so it has no room, and taken anyway it is refused with
-/// nothing destroyed; once a boundary has destroyed the retired pool it has
-/// room, and its staging retires the live pool, destroying nothing in its
-/// call either.
-// Revert: `install_stepped` letting a result staging destroy in its call
-// -> the staging taken without room destroys the retired pool inline:
-// "taken without room".
 #[test]
 fn a_result_view_staging_destroys_nothing_in_its_call() {
     let mut r = offscreen(1_920, 1_080);
@@ -831,20 +646,15 @@ fn a_result_view_staging_destroys_nothing_in_its_call() {
     settle(&mut r);
     assert_eq!(r.pool().unwrap().layers, 4);
     let sel = r.admission().charge(ScreenKind::Selection);
-    // A decision candidate reduces the pool to two layers, made once the
-    // retired one is destroyed.
     r.state_charge(&p, SHARED_TEXELS - sel - 2 * TINY - LAYER);
     let d = tiny(&r, BLUE);
     commit(&mut r, ScreenKind::Decision, &d, 4);
     settle(&mut r);
     assert!(r.make_owed_pool());
     assert_eq!(r.pool().unwrap().layers, 2);
-    // Room for the whole pool again: the regrowth's live pool of four
-    // layers beside the two-layer one it retired, left standing.
     r.state_charge(&p, SHARED_TEXELS - sel - 2 * TINY - 3 * LAYER);
     assert_eq!(r.regrow_pool().unwrap().layers, 4);
     assert_eq!(r.admission().retired_pool, 2 * LAYER);
-    // A result candidate that fits once the live pool keeps three layers.
     let b = tiny(&r, GREEN);
     r.state_candidate_charge(&b, TINY + LAYER);
     assert!(
@@ -863,8 +673,6 @@ fn a_result_view_staging_destroys_nothing_in_its_call() {
     );
     assert_eq!(r.admission().retired_pool, 2 * LAYER);
     assert_eq!(r.pool().unwrap().layers, 4);
-    // A boundary destroys the retired pool: room, and the staging retires
-    // the live pool with nothing destroyed in its call.
     settle(&mut r);
     assert!(r.install_room(ScreenKind::Result, &b));
     let from = r.destructions_recorded();

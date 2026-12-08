@@ -1,10 +1,3 @@
-//! The app's share of a frame, everything before wgpu is called: the
-//! batch a frame fills, its staging into [`Instance`]s, and the play
-//! skin's projection with its clips' scissors, all sized before play so a
-//! frame allocates nothing (design.md "Scope of No Allocation"). A play
-//! frame's batch holds the skin's sprites, then the measurement overlay's
-//! from a reserve the skin cannot fill.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use skin_model::{BuildError, Canvas, ClipId};
@@ -13,40 +6,28 @@ use crate::overlay::{self, OVERLAY_RUNS, OVERLAY_SPRITES};
 use crate::projection::{ClipTable, Projection};
 use crate::{Blend, FrameInput, Instance, LoadingFrame, PlaySkin, Run, Sprite, SpriteBatch};
 
-/// A frame's batch and staging, sized for `capacity` sprites of the skin
-/// and the overlay's reserve after them, and the play skin's projection
-/// and clip scissors for the applied target.
 #[derive(Debug)]
 pub struct Staging {
     batch: SpriteBatch,
     instances: Vec<Instance>,
     projection: Projection,
     clips: ClipTable,
-    /// Each clip's scissor under `projection`; one entry per clip.
     scissors: Vec<Option<[u32; 4]>>,
 }
 
-/// Where a run draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scissor {
-    /// The whole target: an unclipped run.
     Full,
-    /// These target pixels, `[x, y, width, height]`.
     Rect([u32; 4]),
-    /// Nowhere: its clip keeps no pixel, or is not in the table.
     Empty,
 }
 
 impl Staging {
-    /// Room for `capacity` sprites of the skin in as many runs, and the
-    /// overlay's reserve, projected onto `canvas`'s target, with no clips
-    /// and the built-in atlas alone.
     #[must_use]
     pub fn new(capacity: u32, canvas: &Canvas) -> Self {
         Self::with_runs(capacity, capacity, canvas)
     }
 
-    /// As [`new`](Self::new), with room for `runs` runs.
     #[must_use]
     pub fn with_runs(capacity: u32, runs: u32, canvas: &Canvas) -> Self {
         let batch = Self::sized(capacity, runs);
@@ -59,35 +40,25 @@ impl Staging {
         }
     }
 
-    /// A batch of `sprites` sprites in `runs` runs and the overlay's
-    /// reserve.
     fn sized(sprites: u32, runs: u32) -> SpriteBatch {
         SpriteBatch::with_reserve(sprites, runs, OVERLAY_SPRITES, OVERLAY_RUNS)
     }
 
-    /// The most sprites a frame of the skin stages, the overlay's reserve
-    /// left out.
     #[must_use]
     pub fn capacity(&self) -> usize {
         self.batch.capacity()
     }
 
-    /// The most runs a frame of the skin takes, the overlay's left out.
     #[must_use]
     pub fn run_capacity(&self) -> usize {
         self.batch.run_capacity()
     }
 
-    /// The most instances a frame stages, the overlay's reserve included:
-    /// what the instance buffer holds.
     #[must_use]
     pub fn instance_capacity(&self) -> usize {
         self.batch.total_capacity()
     }
 
-    /// Makes room for `capacity` sprites of the skin in `runs` runs, and
-    /// the overlay's reserve, emptying the batch and the instances, whose
-    /// storage stays while their capacity does: allocates, so before play.
     pub fn set_capacity(&mut self, capacity: u32, runs: u32) {
         let batch = Self::sized(capacity, runs);
         if batch.total_capacity() == self.batch.total_capacity() {
@@ -98,16 +69,11 @@ impl Staging {
         self.batch = batch;
     }
 
-    /// The fixed clips taken.
     #[must_use]
     pub const fn clips(&self) -> &ClipTable {
         &self.clips
     }
 
-    /// The bytes it holds: the batch's sprites and runs at their whole
-    /// capacity, the reserve included, and the instances staged for it
-    /// twice, on the CPU and in the GPU's instance buffer of the same
-    /// size; the clips and their scissors.
     #[must_use]
     pub fn bytes(&self) -> u64 {
         let sprites = self.batch.total_capacity() * size_of::<crate::Sprite>();
@@ -117,28 +83,22 @@ impl Staging {
         u64::try_from(sprites + runs + instances + clips).unwrap_or(u64::MAX)
     }
 
-    /// Takes `clips` and projects them: allocates, so before play.
     pub fn set_clips(&mut self, clips: ClipTable) {
         self.scissors = vec![None; clips.len()];
         self.clips = clips;
         self.clips.project(&self.projection, &mut self.scissors);
     }
 
-    /// Projects the play skin's frames onto `canvas`'s target, and every
-    /// clip's scissor with them, once; allocates nothing, so a resize can
-    /// be applied between any two frames.
     pub fn project(&mut self, canvas: &Canvas) {
         self.projection = Projection::new(canvas);
         self.clips.project(&self.projection, &mut self.scissors);
     }
 
-    /// The play skin's projection.
     #[must_use]
     pub fn projection(&self) -> Projection {
         self.projection
     }
 
-    /// Where a run with `clip` draws.
     #[must_use]
     pub fn scissor(&self, clip: Option<ClipId>) -> Scissor {
         let Some(id) = clip else {
@@ -150,15 +110,6 @@ impl Staging {
         }
     }
 
-    /// Where `run` draws: under its fixed clip's scissor
-    /// ([`scissor`](Self::scissor)) and, when it carries an inline clip
-    /// rect, under that rect too, projected as a fixed clip is (each edge
-    /// placed as the viewport places it, rounded half up and clamped to
-    /// the target, D1) and intersected with it. Rounding each edge on its
-    /// own is monotonic, so intersecting the projected rectangles is the
-    /// projection of their canvas intersection. An empty intersection
-    /// draws nothing. Allocates nothing: the renderer resolves every run
-    /// this way as it draws.
     #[must_use]
     pub fn run_scissor(&self, run: &Run) -> Scissor {
         let fixed = self.scissor(run.key.clip);
@@ -175,16 +126,6 @@ impl Staging {
         }
     }
 
-    /// The skin builds `f` into the emptied batch, the overlay's lines
-    /// follow from the reserve, and the batch is staged in drawing order:
-    /// a play frame's app work, which calls nothing in wgpu and allocates
-    /// nothing.
-    ///
-    /// # Errors
-    ///
-    /// The skin's refusal of the frame: the batch and the staging are
-    /// left empty, so nothing of the frame, the sprites the skin pushed
-    /// before refusing included, can be drawn.
     pub fn build(&mut self, skin: &mut dyn PlaySkin, f: &FrameInput<'_>) -> Result<(), BuildError> {
         self.batch.clear();
         self.instances.clear();
@@ -197,14 +138,6 @@ impl Staging {
         Ok(())
     }
 
-    /// The skin builds the loading frame `f` into the emptied batch, which
-    /// is then staged: a loading frame's app work, which calls nothing in
-    /// wgpu and allocates nothing.
-    ///
-    /// # Errors
-    ///
-    /// The skin's refusal of the frame: the batch and the staging are
-    /// left empty, as for a play frame's ([`build`](Self::build)).
     pub fn build_loading(
         &mut self,
         skin: &mut dyn PlaySkin,
@@ -220,16 +153,6 @@ impl Staging {
         Ok(())
     }
 
-    /// `build` fills the emptied batch's quads (a screen skin's frame other
-    /// than play's), `reserve`'s sprites follow from the reserve the skin
-    /// cannot fill (the selection screen's strip), and the batch is staged:
-    /// a frame's app work, which calls nothing in wgpu and allocates
-    /// nothing.
-    ///
-    /// # Errors
-    ///
-    /// `build`'s refusal: the batch and the staging are left empty, as for
-    /// a play frame's ([`build`](Self::build)).
     pub fn build_with(
         &mut self,
         build: impl FnOnce(&mut skin_model::QuadBatch) -> Result<(), BuildError>,
@@ -249,29 +172,23 @@ impl Staging {
         Ok(())
     }
 
-    /// `push` fills the emptied batch, which is then staged: the built-in
-    /// screens' frames.
     pub fn fill(&mut self, push: impl FnOnce(&mut SpriteBatch)) {
         self.batch.clear();
         push(&mut self.batch);
         self.batch.stage(&mut self.instances);
     }
 
-    /// The staged instances, in drawing order.
     #[must_use]
     pub fn instances(&self) -> &[Instance] {
         &self.instances
     }
 
-    /// The batch last built or filled.
     #[must_use]
     pub fn batch(&self) -> &SpriteBatch {
         &self.batch
     }
 }
 
-/// The pixels both target rectangles `[x, y, width, height]` cover;
-/// `None` when they share none.
 fn intersect(a: [u32; 4], b: [u32; 4]) -> Option<[u32; 4]> {
     let [ax, ay, aw, ah] = a;
     let [bx, by, bw, bh] = b;
@@ -289,10 +206,6 @@ mod tests {
     use crate::projection::ClipTable;
     use crate::{Blend, Run, Sprite};
 
-    /// A clip's scissor follows the projection: the same canvas clip on
-    /// 1920×1080 and, letterboxed at half scale, on 960×540; an unclipped
-    /// run draws on the whole target, and a clip with no pixel left or
-    /// past the table nowhere.
     #[test]
     fn scissors_follow_the_projection() {
         let mut s = Staging::new(8, &Canvas::new([1920, 1080], Fit::Fixed));
@@ -314,12 +227,6 @@ mod tests {
         assert_eq!(s.projection().target(), [960, 540]);
     }
 
-    /// A run's inline clip rect is projected as a fixed clip is, rounded
-    /// half up edge by edge (D1) and clamped to the target, then
-    /// intersected with its fixed clip's scissor: alone it is its own
-    /// scissor; with a fixed clip only the overlap draws; an overlap of no
-    /// pixel, a rect rounding to none and a fixed clip of none draw
-    /// nothing; a run without either draws on the whole target.
     #[test]
     fn inline_clips_intersect_the_fixed_clip() {
         let run = |clip: Option<u16>, rect: Option<[f32; 4]>| Run {
@@ -344,8 +251,6 @@ mod tests {
             s.run_scissor(&run(Some(0), Some([250.0, 150.0, 1_000.0, 100.0]))),
             Scissor::Rect([250, 200, 150, 50])
         );
-        // Wholly right of the fixed clip, or touching its right edge: no
-        // pixel shared.
         assert_eq!(
             s.run_scissor(&run(Some(0), Some([1_000.0, 900.0, 10.0, 10.0]))),
             Scissor::Empty
@@ -358,14 +263,10 @@ mod tests {
             s.run_scissor(&run(Some(1), Some([0.0, 0.0, 1_920.0, 1_080.0]))),
             Scissor::Empty
         );
-        // Past the target: clamped to it.
         assert_eq!(
             s.run_scissor(&run(None, Some([-10.0, 1_000.0, 3_000.0, 500.0]))),
             Scissor::Rect([0, 1_000, 1_920, 80])
         );
-        // At half scale: x 101..501 is 50.5..250.5, rounded to 51..251, and
-        // y 201..402 to 101..201, then cut by clip 0's x 50..200 and
-        // y 100..300 to 51..200.
         s.project(&Canvas::new([960, 540], Fit::Fixed));
         assert_eq!(
             s.run_scissor(&run(Some(0), Some([101.0, 201.0, 400.0, 201.0]))),

@@ -1,20 +1,3 @@
-//! The sprite pipelines' atlas: one `Rgba8Unorm` texture array whose layers
-//! all share one side, a multiple of [`PAGE_SIDE_STEP`]. Layer 0 is
-//! reserved for the built-in atlas (the bitmap font and the solid block,
-//! [`crate::atlas`]) at its top left, which the shader reads by integer
-//! texel; a skin's pages follow it, each with its four supplied mip levels
-//! (docs/stage3.md R7), then the skin's text layer, if it has one, created
-//! zeroed and written by the text preparation, then its chart layer, if
-//! it has one, created zeroed and written by the chart images'
-//! publication (S10-12). Without a skin's pages the
-//! array is the built-in atlas alone, one 128-texel layer.
-//!
-//! Uploading is preparation work, never a frame's: the pages are checked
-//! against the device's limits and against themselves before anything is
-//! allocated on the GPU ([`check_pages`]), and the renderer builds the
-//! whole replacement inside error scopes ([`scoped`]), so what the device
-//! still refuses is a typed error and the atlas in use stays untouched.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use skin_model::{AtlasLimits, MAX_ATLAS_TEXELS, MIP_LEVELS, PAGE_SIDE_STEP};
@@ -22,81 +5,41 @@ use skin_model::{AtlasLimits, MAX_ATLAS_TEXELS, MIP_LEVELS, PAGE_SIDE_STEP};
 use crate::atlas::{ATLAS_SIZE, build_atlas};
 use crate::gpu::Gpu;
 
-/// The layers before a skin's pages: the built-in atlas's.
 pub const RESERVED_LAYERS: u32 = 1;
 
-/// A page's mip levels, level 0 first: level `k` is `side >> k` texels
-/// square, RGBA8, premultiplied, row by row (`skin_model::Page::level`).
 pub type PageLevels<'a> = [&'a [u8]; MIP_LEVELS];
 
-/// A skin's atlas pages to upload, every page `side` texels square: page
-/// `i` becomes layer `RESERVED_LAYERS + i`, as the skin's uv table has it.
 #[derive(Clone, Copy, Debug)]
 pub struct AtlasPages<'a> {
-    /// Every page's side at level 0.
     pub side: u32,
-    /// The pages, in layer order.
     pub pages: &'a [PageLevels<'a>],
-    /// Whether a zeroed text layer follows the pages.
     pub text_layer: bool,
-    /// Whether a zeroed chart layer follows them and the text layer.
     pub chart_layer: bool,
 }
 
-/// Why a skin's atlas was not uploaded. The atlas in use stays.
 #[derive(Debug, thiserror::Error)]
 pub enum UploadError {
-    /// The side is not a multiple of [`PAGE_SIDE_STEP`] at least the
-    /// built-in atlas's, or is past the device's largest texture.
     #[error(
         "the page side {side} is not a multiple of {PAGE_SIDE_STEP} from {ATLAS_SIZE} to the device's {max}"
     )]
-    Side {
-        /// The pages' side.
-        side: u32,
-        /// The device's largest texture side.
-        max: u32,
-    },
-    /// The pages, the reserved layer and the text layer are more layers than the device's
-    /// arrays hold, or than the 15 bits of a sprite's layer below its pool
-    /// bit name.
+    Side { side: u32, max: u32 },
     #[error("{layers} layers, past the device's {max}")]
-    Layers {
-        /// The layers needed, the reserved one included.
-        layers: u64,
-        /// The most the device and a sprite allow.
-        max: u32,
-    },
-    /// More level-0 texels than an atlas may hold (design.md "Memory
-    /// Budget").
+    Layers { layers: u64, max: u32 },
     #[error("{texels} texels, past {MAX_ATLAS_TEXELS}")]
-    Texels {
-        /// The level-0 texels of every layer, the reserved one included.
-        texels: u64,
-    },
-    /// A level whose bytes are not its square of RGBA8 texels.
+    Texels { texels: u64 },
     #[error("page {page}'s level {level} holds {len} bytes, not {expected}")]
     Level {
-        /// The page.
         page: usize,
-        /// The level.
         level: usize,
-        /// The bytes given.
         len: usize,
-        /// The bytes its side needs.
         expected: u64,
     },
-    /// The array's creation off the frame refused or timed out.
     #[error(transparent)]
     Residency(#[from] crate::residency::ResidencyError),
-    /// The device refused the atlas's texture, its upload or its binding
-    /// (out of memory, or a validation the checks above did not foresee).
     #[error("the device refused the atlas")]
     Device(#[source] wgpu::Error),
 }
 
-/// The limits a skin's atlas is built within on `device`: its largest
-/// texture side and array layers, and the reserved layer.
 #[must_use]
 pub fn atlas_limits(device: &wgpu::Device) -> AtlasLimits {
     let l = device.limits();
@@ -107,17 +50,11 @@ pub fn atlas_limits(device: &wgpu::Device) -> AtlasLimits {
     }
 }
 
-/// The most layers an atlas array has: a sprite names its layer in the 15
-/// bits below the pool bit ([`FLAG_POOL`](crate::sprite::FLAG_POOL)).
 const MAX_ATLAS_LAYERS: u32 = 1 << 15;
 
-// No atlas layer carries the pool bit.
 const _: () = assert!((MAX_ATLAS_LAYERS - 1) & crate::sprite::FLAG_POOL == 0);
 const _: () = assert!(MAX_ATLAS_LAYERS <= crate::sprite::FLAG_POOL);
 
-/// Runs `work` inside out-of-memory and validation error scopes on
-/// `device`, and returns its result with the first error the device
-/// reported meanwhile: validation first, then out of memory.
 pub(crate) fn scoped<T>(
     device: &wgpu::Device,
     work: impl FnOnce() -> T,
@@ -138,20 +75,12 @@ pub(crate) fn scoped<T>(
     (out, refused)
 }
 
-/// Checks `pages` against the device's `limits` and against themselves,
-/// in that order, before anything is allocated: the side, the layers,
-/// the texels, then each level's bytes. Returns the array's layers.
-///
-/// # Errors
-///
-/// The first check that fails.
 pub(crate) fn check_pages(
     pages: &AtlasPages<'_>,
     limits: &wgpu::Limits,
 ) -> Result<u32, UploadError> {
     let side = pages.side;
     let max = limits.max_texture_dimension_2d;
-    // A multiple of the step halves exactly at every mip level.
     if !side.is_multiple_of(PAGE_SIDE_STEP) || side < ATLAS_SIZE || side > max {
         return Err(UploadError::Side { side, max });
     }
@@ -188,7 +117,6 @@ pub(crate) fn check_pages(
     Ok(layer_count)
 }
 
-/// The atlas texture array on the GPU.
 #[derive(Debug)]
 pub(crate) struct AtlasTexture {
     texture: wgpu::Texture,
@@ -196,32 +124,15 @@ pub(crate) struct AtlasTexture {
     side: u32,
     layers: u32,
     levels: u32,
-    /// The text layer, after the pages, if the array has one.
     text_layer: Option<u32>,
-    /// The chart layer, after the pages and the text layer, if the array
-    /// has one.
     chart_layer: Option<u32>,
-    /// This array's number, unique in the process: a chart table keyed to
-    /// it describes no array made since, a restore's included.
     serial: u64,
-    /// The chart set whose images its chart layer holds, by the set's id:
-    /// set by a whole write, cleared before any write and by a failed one.
-    /// An id, never the set (it keeps no pixels alive).
     chart_set: Option<u64>,
-    /// The number of the last submission that uses the array, a draw's or
-    /// a write's ([`Gpu::submit`]): its retirement waits until a
-    /// completion covering it is seen.
     last_use: std::sync::atomic::AtomicU64,
 }
 
-/// The next [`AtlasTexture::serial`].
 static SERIALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// An array dropped before any frame sampled it, whatever drops it (its
-/// retirement entry's destruction, after a staging replaced or refused
-/// after its upload or a release retired it), ends its first use's wait
-/// (`fu:discarded`, dev-tools); one drawn or replaced by a newer upload is
-/// no longer awaited, and nothing is marked.
 #[cfg(feature = "dev-tools")]
 impl Drop for AtlasTexture {
     fn drop(&mut self) {
@@ -232,19 +143,12 @@ impl Drop for AtlasTexture {
 }
 
 impl AtlasTexture {
-    /// The built-in atlas alone: one 128-texel layer without mips.
     pub(crate) fn builtin(gpu: &Gpu) -> Self {
         let texture = create(gpu.device(), ATLAS_SIZE, 1, 1);
         crate::upload::write_unpaced(gpu, &square(&texture, 0, 0, ATLAS_SIZE, &build_atlas()));
         Self::of(&texture, ATLAS_SIZE, 1, 1, gpu.queued_use())
     }
 
-    /// The array of `pages`, of `layers` layers as [`check_pages`] gave
-    /// them, created with nothing written: its initialization (the
-    /// built-in atlas in layer 0 and a zero texel at each level of each
-    /// kept layer) and its pages are [`AtlasWrites`]' writes, made in
-    /// steps through the uploader. What the device refuses is reported to
-    /// its error scopes ([`scoped`]).
     pub(crate) fn create(
         gpu: &Gpu,
         pages: &AtlasPages<'_>,
@@ -254,16 +158,10 @@ impl AtlasTexture {
         Self::make(gpu, pages, layers, false, texture)
     }
 
-    /// [`create`](Self::create) with its initialization and every page
-    /// written too, whole, in writes queued at once, not yet submitted: an
-    /// upload not made in steps (a renderer built again restoring its
-    /// installations inline).
     pub(crate) fn upload(gpu: &Gpu, pages: &AtlasPages<'_>, layers: u32) -> Self {
         Self::make(gpu, pages, layers, true, None)
     }
 
-    /// With `texture`, the array its creation made off the frame and
-    /// imported (`crate::residency`); without, one created now.
     fn make(
         gpu: &Gpu,
         pages: &AtlasPages<'_>,
@@ -291,8 +189,6 @@ impl AtlasTexture {
             .chart_layer
             .then(|| after.saturating_add(u32::from(pages.text_layer)));
         if whole {
-            // The built-in atlas at the top left of layer 0's level 0; the
-            // shader samples nothing else of layer 0.
             crate::upload::write_unpaced(gpu, &square(&texture, 0, 0, ATLAS_SIZE, &build_atlas()));
             for (layer, page) in (RESERVED_LAYERS..).zip(pages.pages) {
                 for (level, bytes) in (0..).zip(page) {
@@ -311,10 +207,8 @@ impl AtlasTexture {
                     }
                 }
             }
-            // The kept layers, after the pages: one zero texel written to
-            // each level of each, so the device zeroes the rest of each
-            // level now, with the upload, and not at the first text or
-            // image written into it.
+            // The device zeroes a level at its first write: one zero texel per level
+            // makes that happen now, with the upload.
             for layer in text_layer.into_iter().chain(chart_layer) {
                 for level in 0..levels {
                     crate::upload::write_unpaced(gpu, &square(&texture, layer, level, 1, &ZERO));
@@ -352,71 +246,56 @@ impl AtlasTexture {
         }
     }
 
-    /// Records `number` as the array's last use, when later than the one
-    /// recorded.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub(crate) fn mark(&self, number: u64) {
         self.last_use
             .fetch_max(number, std::sync::atomic::Ordering::AcqRel);
     }
 
-    /// The number of the last submission that uses the array.
     pub(crate) fn last_use(&self) -> u64 {
         self.last_use.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// This array's number, unique in the process.
     pub(crate) const fn serial(&self) -> u64 {
         self.serial
     }
 
-    /// The chart set its chart layer holds, if a whole write left one.
     pub(crate) const fn chart_set(&self) -> Option<u64> {
         self.chart_set
     }
 
-    /// Records the chart set its chart layer holds (`None` before a write
-    /// and after a failed one).
     pub(crate) fn set_chart_set(&mut self, set: Option<u64>) {
         self.chart_set = set;
     }
 
-    /// The array, for the text layer's writes.
     pub(crate) const fn texture(&self) -> &wgpu::Texture {
         &self.texture
     }
 
-    /// The text layer, if the array has one.
     pub(crate) const fn text_layer(&self) -> Option<u32> {
         self.text_layer
     }
 
-    /// The chart layer, if the array has one.
     pub(crate) const fn chart_layer(&self) -> Option<u32> {
         self.chart_layer
     }
 
-    /// The mip levels of every layer.
     pub(crate) const fn levels(&self) -> u32 {
         self.levels
     }
 
-    /// The array's view, for the sprites' bind group.
     pub(crate) const fn view(&self) -> &wgpu::TextureView {
         &self.view
     }
 
-    /// The pages' side.
     pub(crate) const fn side(&self) -> u32 {
         self.side
     }
 
-    /// The layers, the reserved one included.
     pub(crate) const fn layers(&self) -> u32 {
         self.layers
     }
 
-    /// The array's bytes on the GPU: every layer at its levels, RGBA8.
     pub(crate) fn bytes(&self) -> u64 {
         u64::from(self.layers)
             * (0..self.levels)
@@ -424,9 +303,6 @@ impl AtlasTexture {
                 .sum::<u64>()
     }
 
-    /// The bytes its upload staged through the queue: each written level's
-    /// rows padded to `COPY_BYTES_PER_ROW_ALIGNMENT`, the built-in atlas in
-    /// layer 0 and every level of the skin's layers.
     pub(crate) fn upload_bytes(&self) -> u64 {
         let padded = |side: u32| {
             let row = u64::from(side) * 4;
@@ -445,20 +321,11 @@ impl AtlasTexture {
     }
 }
 
-/// An atlas array's writes still to make, in steps through the uploader
-/// (design.md "Memory Budget", the uploader): first its initialization,
-/// the built-in atlas in layer 0 and a zero texel at each level of each
-/// kept layer, then its pages a level's rows at a time. The array's layer
-/// of page `n` is `RESERVED_LAYERS + n`.
 pub(crate) struct AtlasWrites {
     pages: std::sync::Arc<skin_model::PackedPages>,
-    /// The built-in atlas's texels, until written.
     builtin: Vec<u8>,
-    /// The initialization's writes made, of `init_total`: the built-in
-    /// atlas, then each kept layer's levels in order.
     init: u32,
     init_total: u32,
-    /// The kept layers (text, then chart) and the levels of each.
     kept: [Option<u32>; 2],
     levels: u32,
     page: usize,
@@ -466,13 +333,9 @@ pub(crate) struct AtlasWrites {
     row: u32,
 }
 
-/// The texel a kept layer's level is initialized with.
 static ZERO: [u8; 4] = [0; 4];
 
 impl AtlasWrites {
-    /// Every write of `atlas`, made of `pages`, still to make: its
-    /// initialization and every page. Allocates the built-in atlas's
-    /// texels.
     pub(crate) fn new(
         pages: std::sync::Arc<skin_model::PackedPages>,
         atlas: &AtlasTexture,
@@ -493,14 +356,10 @@ impl AtlasWrites {
         }
     }
 
-    /// Whether every write is made: the initialization and every level of
-    /// every page.
     pub(crate) fn written(&self) -> bool {
         self.init >= self.init_total && self.page >= self.pages.pages().len()
     }
 
-    /// Moves past what has nothing to write: a level past the pages' mips,
-    /// a level written, a page written.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn settle(&mut self) {
         let side = self.pages.side();
@@ -518,8 +377,6 @@ impl AtlasWrites {
         }
     }
 
-    /// The bytes its next write stages, rows padded: 0 once every write is
-    /// made.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub(crate) fn next_staged(&mut self) -> u64 {
         if self.init < self.init_total {
@@ -541,17 +398,6 @@ impl AtlasWrites {
         padded * rows
     }
 
-    /// Makes its next write into `atlas` for `payload` through the
-    /// uploader's write function, `gate` read immediately before it: the
-    /// initialization's next, or the current level's next rows, at most
-    /// [`UPLOAD_WRITE`](crate::UPLOAD_WRITE) bytes as the queue stages
-    /// them (rows padded to `COPY_BYTES_PER_ROW_ALIGNMENT`), at least one
-    /// row. It moves on only once the write is made. The bytes staged, 0
-    /// once every write is made.
-    ///
-    /// # Errors
-    ///
-    /// The gate's refusal: nothing written, the band kept for a later step.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub(crate) fn write_one(
         &mut self,
@@ -627,19 +473,15 @@ impl AtlasWrites {
             }
         }
         self.row += rows;
-        // Moved on past a level, and a page, it finished, so `written`
-        // holds once the last row is queued.
         self.settle();
         Ok(padded * u64::from(rows))
     }
 }
 
-/// The bytes of one `side`-texel-square RGBA8 level.
 fn level_bytes(side: u32) -> u64 {
     u64::from(side) * u64::from(side) * 4
 }
 
-/// Unit tests read the text layer back.
 const READ_BACK: wgpu::TextureUsages = if cfg!(test) {
     wgpu::TextureUsages::COPY_SRC
 } else {
@@ -650,9 +492,6 @@ fn create(device: &wgpu::Device, side: u32, layers: u32, levels: u32) -> wgpu::T
     device.create_texture(&descriptor(side, layers, levels))
 }
 
-/// The descriptor of an atlas array of `side` texels, `layers` layers and
-/// `levels` levels, which the native creation matches
-/// (`crate::residency::NativeCreate`).
 pub(crate) fn descriptor(side: u32, layers: u32, levels: u32) -> wgpu::TextureDescriptor<'static> {
     wgpu::TextureDescriptor {
         label: Some("atlas"),
@@ -670,8 +509,6 @@ pub(crate) fn descriptor(side: u32, layers: u32, levels: u32) -> wgpu::TextureDe
     }
 }
 
-/// A write of `side`-texel-square `bytes` at the top left of `layer`'s
-/// `level`.
 fn square<'a>(
     texture: &'a wgpu::Texture,
     layer: u32,
@@ -699,7 +536,6 @@ mod tests {
         wgpu::Limits::default()
     }
 
-    /// The default limits: 8192-texel sides and 256 layers.
     #[test]
     fn checks_come_before_any_allocation() {
         let empty: PageLevels<'_> = [&[]; MIP_LEVELS];
@@ -710,8 +546,6 @@ mod tests {
             text_layer: false,
             chart_layer: false,
         };
-        // A side past a multiple of 128 is refused; 384 is not a power of
-        // two but passes the side check, failing next on its bytes.
         assert!(matches!(
             check_pages(&some(384, 1), &limits()),
             Err(UploadError::Level { expected, .. }) if expected == 384 * 384 * 4
@@ -732,9 +566,6 @@ mod tests {
                 max: 256
             })
         ));
-        // 8192² × 5 layers (four pages beside the reserved layer) are past
-        // the cap; 4 layers are the cap itself, so their bytes are checked
-        // next.
         let layer = 8_192 * 8_192;
         assert_eq!(4 * layer, super::MAX_ATLAS_TEXELS);
         assert!(matches!(
@@ -749,8 +580,6 @@ mod tests {
                 ..
             })
         ));
-        // Within the limits, the bytes are checked: level 0 of page 0 is
-        // 256 × 256 × 4.
         assert!(matches!(
             check_pages(&some(256, 1), &limits()),
             Err(UploadError::Level {
@@ -762,8 +591,6 @@ mod tests {
         ));
     }
 
-    /// However many layers a device's arrays hold, an atlas names at most
-    /// 2^15, below the pool bit of a sprite's layer.
     #[test]
     fn layers_stop_below_the_pool_bit() {
         let empty: PageLevels<'_> = [&[]; MIP_LEVELS];
@@ -785,8 +612,6 @@ mod tests {
                 max: 32_768
             })
         ));
-        // One layer fewer passes the layer check, failing next on the
-        // texels.
         assert!(matches!(
             check_pages(&pages((1 << 15) - 1), &limits),
             Err(UploadError::Texels { .. })
@@ -826,7 +651,6 @@ mod tests {
                 expected: 4_096
             })
         ));
-        // No pages: the reserved layer alone, at a skin's side.
         let none = AtlasPages {
             side: 512,
             pages: &[],

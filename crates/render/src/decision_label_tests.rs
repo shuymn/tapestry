@@ -1,10 +1,3 @@
-//! The decision label slots on a device (WARP): the region, the bounded
-//! writes and their scopes, the completion and its device and key checks,
-//! the bitmap-only path, a line taller than its row, a pinned slot's
-//! restore after a reset, and the worker's supersession and drop. The
-//! book's own transitions are tested without a device in
-//! `decision_labels`.
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -31,13 +24,9 @@ use crate::test_common::{offscreen, rgb_at};
 use crate::{SkinBundle, SkinError};
 
 const TARGET: [u32; 2] = [1_920, 1_080];
-/// The title's box, y down: 18 pixels tall, so its em is 18.
 const TITLE: [i32; 4] = [100, 100, 1_200, 18];
-/// The artist's box: 24 tall.
 const ARTIST: [i32; 4] = [100, 300, 1_200, 24];
 
-/// A decision skin with the title (ref 10) and the artist (ref 16) in a
-/// generated Latin face.
 fn truetype_skin() -> tempfile::TempDir {
     decision_folder(
         &[("ttf.ttf", font_support::build(&font_support::latin("Skin")))],
@@ -49,7 +38,6 @@ fn truetype_skin() -> tempfile::TempDir {
     )
 }
 
-/// The renderer with `dir`'s decision skin committed.
 fn installed(dir: &tempfile::TempDir) -> (Renderer, Arc<SkinBundle>) {
     installed_at(dir, TARGET)
 }
@@ -70,13 +58,10 @@ fn key(chart: &str) -> LabelKey {
     }
 }
 
-/// `chart`'s job at `generation`, showing `title` and the artist `AB`, at
-/// the renderer's rows.
 fn job(r: &Renderer, generation: u64, chart: &str, title: &str) -> LabelJob {
     job_of(r, generation, chart, strings(title, "AB"))
 }
 
-/// `chart`'s job at `generation`, showing `strings`.
 fn job_of(r: &Renderer, generation: u64, chart: &str, strings: DecisionStrings) -> LabelJob {
     LabelJob::new(
         generation,
@@ -87,7 +72,6 @@ fn job_of(r: &Renderer, generation: u64, chart: &str, strings: DecisionStrings) 
     )
 }
 
-/// `job` staged on this thread, as the worker stages it.
 fn stage(b: &SkinBundle, job: LabelJob) -> StagedLabels {
     let producer = b.text_producer().map(|p| &**p);
     stage_labels(
@@ -101,8 +85,6 @@ fn stage(b: &SkinBundle, job: LabelJob) -> StagedLabels {
     .unwrap()
 }
 
-/// Writes `store`'s fill boundary by boundary to its end: the bytes each
-/// boundary staged.
 fn fill(r: &mut Renderer, store: &mut LabelStore) -> Vec<u64> {
     let mut boundaries = Vec::new();
     loop {
@@ -116,13 +98,10 @@ fn fill(r: &mut Renderer, store: &mut LabelStore) -> Vec<u64> {
     }
 }
 
-/// Waits for the GPU outside the boundary's own poll, so the next
-/// settle's poll sees the completion.
 fn finish(r: &Renderer) {
     let _ = r.gpu.device().poll(wgpu::PollType::wait_indefinitely());
 }
 
-/// `job` staged, claimed, written and settled: published.
 fn publish(r: &mut Renderer, b: &SkinBundle, store: &mut LabelStore, job: LabelJob) -> usize {
     let generation = job.generation();
     store.offer(stage(b, job));
@@ -140,10 +119,6 @@ fn store_for() -> LabelStore {
     LabelStore::new(LabelBook::shared(TARGET))
 }
 
-/// Every decision line lies in the decision installation's text layer,
-/// inside its slot's band and its row; the decision slot keeps no text
-/// cache, play's cache is untouched, and the labels draw. The output came
-/// from the worker thread.
 #[test]
 fn decision_labels_live_in_the_decision_region() {
     let dir = truetype_skin();
@@ -209,7 +184,6 @@ fn decision_labels_live_in_the_decision_region() {
     }
     assert_eq!(r.text_cache.len(), 0, "play's cache took no line");
 
-    // The second slot's labels draw.
     let skin = Arc::clone(b.skin());
     let mut dec = skin.prepare_decision();
     let (slot, generation) = drawn[1];
@@ -235,8 +209,6 @@ fn decision_labels_live_in_the_decision_region() {
     assert!(lit > 50, "the title draws: {lit} lit pixels");
 }
 
-/// A long title at em 256 (a line about 2 032 × 170, over 1 MiB at
-/// level 0) takes more than one boundary, each within the budget.
 #[test]
 fn prep_writes_bounded_per_boundary() {
     let dir = decision_folder(
@@ -270,9 +242,6 @@ fn prep_writes_bounded_per_boundary() {
     );
 }
 
-/// The device lost after the submission and before the completion: the
-/// completion publishes nothing, the outcome is the device's (not a
-/// refusal), and the pinned slot keeps its state and content.
 #[test]
 fn completion_with_device_lost_publishes_nothing() {
     let dir = truetype_skin();
@@ -322,8 +291,6 @@ fn completion_with_device_lost_publishes_nothing() {
     assert!(store.content(pinned, 1).is_some());
 }
 
-/// The target changed between the submission and the completion: the
-/// completion publishes nothing and frees the slot.
 #[test]
 fn target_change_between_submit_and_completion_publishes_nothing() {
     let dir = truetype_skin();
@@ -347,9 +314,6 @@ fn target_change_between_submit_and_completion_publishes_nothing() {
     assert!(!store.steps.contains(&LabelStep::Published));
 }
 
-/// A decision skin whose labels are all in a bitmap font: no region, no
-/// write and no submission; its claimed slot publishes at the boundary
-/// only while the device is healthy, with its bitmap lines.
 #[test]
 fn bitmap_only_prep_publishes_at_next_boundary() {
     let dir = decision_folder(
@@ -365,7 +329,6 @@ fn bitmap_only_prep_publishes_at_next_boundary() {
     let plan = r.decision_rows().unwrap().unwrap();
     assert!(plan.rows().is_empty());
     let mut store = store_for();
-    // While the device is not healthy, nothing publishes.
     store.offer(stage(&b, job(&r, 1, "a", "AB")));
     let slot = store.claim().unwrap();
     lock(store.book()).set_unhealthy();
@@ -378,7 +341,6 @@ fn bitmap_only_prep_publishes_at_next_boundary() {
         lock(store.book()).state(slot),
         Some(LabelState::Filling { .. })
     ));
-    // Healthy again: published at its boundary, nothing written.
     lock(store.book()).reset();
     store.steps.clear();
     store.offer(stage(&b, job(&r, 2, "a", "AB")));
@@ -400,9 +362,6 @@ fn bitmap_only_prep_publishes_at_next_boundary() {
     assert!(labels.bitmap.heap_bytes() > 0);
 }
 
-/// A line taller than its row (a face 3.5 em tall in a 2 em row) is a
-/// note, its label not drawn; the preparation is not refused and the
-/// other line publishes.
 #[test]
 fn line_taller_than_its_row_is_a_note() {
     let mut tall = font_support::latin("Tall");
@@ -438,8 +397,6 @@ fn line_taller_than_its_row_is_a_note() {
     assert!(labels.text.get(1).is_some());
 }
 
-/// Rows past half the text layer (three labels at em 256 at side 2048:
-/// 3 × 528 rows of 1 024) refuse the kind.
 #[test]
 fn decision_rows_refuse_a_misfit() {
     let dir = decision_folder(
@@ -461,8 +418,6 @@ fn decision_rows_refuse_a_misfit() {
     assert!(e.is_refusal());
 }
 
-/// The longest a test waits for another thread before it fails:
-/// `TAPESTRY_TEST_WATCHDOG` seconds, 60 unless set.
 fn watchdog() -> Duration {
     let secs = std::env::var("TAPESTRY_TEST_WATCHDOG")
         .ok()
@@ -471,8 +426,6 @@ fn watchdog() -> Duration {
     Duration::from_secs(secs)
 }
 
-/// The decision frame at 0 of `labels` built and drawn on `r`: the lit
-/// pixels in the title's box.
 fn title_pixels(r: &mut Renderer, b: &SkinBundle, labels: skin_model::DecisionLabels<'_>) -> usize {
     let skin = Arc::clone(b.skin());
     let mut dec = skin.prepare_decision();
@@ -496,10 +449,6 @@ fn title_pixels(r: &mut Renderer, b: &SkinBundle, labels: skin_model::DecisionLa
         .count()
 }
 
-/// A pinned slot after a reset (the renderer built again, its decision
-/// installation restored on a new array): its content is not drawable,
-/// only its strings are kept, until it is restored on the new renderer
-/// under the same slot and generation; then it draws there.
 #[test]
 fn reset_pinned_slot_draws_only_after_its_restore() {
     let dir = truetype_skin();
@@ -512,7 +461,6 @@ fn reset_pinned_slot_draws_only_after_its_restore() {
         .unwrap();
     assert!(store.content(slot, 1).is_some());
     drop(r);
-    // Built again: a new device, the installation on a new array.
     let (mut r2, b2) = installed(&dir);
     store.reset();
     lock(store.book()).reset();
@@ -520,7 +468,6 @@ fn reset_pinned_slot_draws_only_after_its_restore() {
     assert!(store.content_of(slot, 1).is_none());
     assert!(lock(store.book()).awaits_restore(slot, 1));
     let strings = store.restore_strings(slot, 1).unwrap().clone();
-    // Not restoring at another generation: nothing written.
     let other = stage_bundle_labels(&b2, job_of(&r2, 2, "a", strings.clone()))
         .unwrap()
         .unwrap();
@@ -550,9 +497,6 @@ fn reset_pinned_slot_draws_only_after_its_restore() {
     assert!(lit > 50, "the restored title draws: {lit} lit pixels");
 }
 
-/// Every boundary of a fill opens exactly one pair of error scopes, the
-/// last one's submission inside it; one submission and one completion
-/// registered.
 #[test]
 fn one_scope_pair_per_boundary() {
     let dir = decision_folder(
@@ -582,14 +526,11 @@ fn one_scope_pair_per_boundary() {
     let count = |step| store.steps.iter().filter(|s| **s == step).count();
     assert_eq!(count(LabelStep::Submitted), 1);
     assert_eq!(count(LabelStep::Watched), 1);
-    // A complete fill opens no more.
     let before = r.decision_scope_pairs.get();
     assert_eq!(r.write_decision_labels(&mut store), FillStep::Complete);
     assert_eq!(r.decision_scope_pairs.get(), before);
 }
 
-/// Nothing is published before the completion was seen: a fill whose
-/// completion has not fired stays pending through polls, then publishes.
 #[test]
 fn nothing_published_before_its_completion() {
     let dir = truetype_skin();
@@ -599,7 +540,6 @@ fn nothing_published_before_its_completion() {
     let slot = store.claim().unwrap();
     fill(&mut r, &mut store);
     finish(&r);
-    // The completion held back: the test's own flag stands for it.
     let held = Arc::new(AtomicBool::new(false));
     store.progress_mut().unwrap().done = Some(Arc::clone(&held));
     for _ in 0..3 {
@@ -623,8 +563,6 @@ fn nothing_published_before_its_completion() {
     );
 }
 
-/// A scope that reported an error refuses the fill: nothing published,
-/// the slot freed, a refusal of the kind.
 #[test]
 fn scope_error_refuses_the_fill() {
     let dir = truetype_skin();
@@ -658,8 +596,6 @@ fn scope_error_refuses_the_fill() {
     assert!(store.content(slot, 1).is_none());
 }
 
-/// A bitmap-only decision skin: the installation committed with the
-/// title and the artist in a bitmap font.
 fn bitmap_installed() -> (tempfile::TempDir, Renderer, Arc<SkinBundle>) {
     let dir = decision_folder(
         &bitmap_files(),
@@ -673,8 +609,6 @@ fn bitmap_installed() -> (tempfile::TempDir, Renderer, Arc<SkinBundle>) {
     (dir, r, b)
 }
 
-/// The bitmap-only path with the device destroyed before its boundary:
-/// the device's failure, not a refusal, and nothing published.
 #[test]
 fn bitmap_only_prep_with_device_lost_publishes_nothing() {
     let (_dir, mut r, b) = bitmap_installed();
@@ -691,8 +625,6 @@ fn bitmap_only_prep_with_device_lost_publishes_nothing() {
     assert!(store.content(slot, 1).is_none());
 }
 
-/// The bitmap-only path with the target changed before its boundary:
-/// stale, the slot freed.
 #[test]
 fn bitmap_only_prep_on_a_changed_target_is_stale() {
     let (_dir, mut r, b) = bitmap_installed();
@@ -712,7 +644,6 @@ fn bitmap_only_prep_on_a_changed_target_is_stale() {
     assert!(store.content(slot, 1).is_none());
 }
 
-/// A wake that reports on a channel.
 fn waker() -> (Arc<dyn Fn() + Send + Sync>, mpsc::Receiver<()>) {
     let (tx, rx) = mpsc::channel();
     (
@@ -723,9 +654,6 @@ fn waker() -> (Arc<dyn Fn() + Send + Sync>, mpsc::Receiver<()>) {
     )
 }
 
-/// An output taken before a newer job was posted is never claimed, offered
-/// after the post or before it; the newer one is. A waiting output is
-/// dropped by the post itself, before any claim.
 #[test]
 fn output_taken_before_a_newer_post_never_publishes() {
     let dir = truetype_skin();
@@ -733,7 +661,6 @@ fn output_taken_before_a_newer_post_never_publishes() {
     let (wake, rx) = waker();
     let worker = LabelWorker::for_bundle(&b, Some(wake)).unwrap();
     let mut store = store_for();
-    // Taken, then B posted, then offered.
     store.post(&worker, job(&r, 1, "a", "AB"), &mut || r.watch_completion());
     rx.recv_timeout(watchdog()).unwrap();
     let a = worker.take().unwrap().unwrap();
@@ -743,7 +670,6 @@ fn output_taken_before_a_newer_post_never_publishes() {
     store.offer(a);
     assert_eq!(store.claim(), None);
     assert_eq!(store.waiting(), None);
-    // Taken and offered, then C posted: the post drops it.
     rx.recv_timeout(watchdog()).unwrap();
     let bo = worker.take().unwrap().unwrap();
     store.offer(bo);
@@ -765,9 +691,6 @@ fn output_taken_before_a_newer_post_never_publishes() {
     assert!(!lock(store.book()).holds(&key("b")));
 }
 
-/// A worker held between its staging and its last check while a newer
-/// job is posted: the superseded output is never stored, so none is alive
-/// while the newer job's staging is.
 #[test]
 fn superseded_output_never_overlaps_the_next_staging() {
     let dir = truetype_skin();
@@ -795,7 +718,6 @@ fn superseded_output_never_overlaps_the_next_staging() {
     assert_eq!(at_rx.recv_timeout(watchdog()).unwrap(), 1);
     store.post(&worker, job(&r, 2, "b", "BA"), &mut || r.watch_completion());
     go_tx.send(()).unwrap();
-    // The newer job staged and held: no older output beside it.
     assert_eq!(at_rx.recv_timeout(watchdog()).unwrap(), 2);
     assert_eq!(worker.output_generation(), None);
     go_tx.send(()).unwrap();
@@ -803,8 +725,6 @@ fn superseded_output_never_overlaps_the_next_staging() {
     assert_eq!(worker.take().unwrap().unwrap().generation(), 2);
 }
 
-/// A producer whose first layout reports that it started and waits until
-/// released: a worker held inside a line.
 #[derive(Debug)]
 struct Gated {
     inner: Arc<dyn AttemptText>,
@@ -842,8 +762,6 @@ impl AttemptText for Gated {
     }
 }
 
-/// Dropping a worker held inside a line returns without waiting for the
-/// line, and its thread is joined once the line ends.
 #[test]
 fn dropping_a_worker_inside_a_line_returns_at_once() {
     let dir = truetype_skin();
@@ -876,9 +794,6 @@ fn dropping_a_worker_inside_a_line_returns_at_once() {
     assert!(*joined.0, "the thread was joined");
 }
 
-/// A restage while the worker is inside a line stages only once that job
-/// ended (its quiesce): from then on the worker holds no staging, so a
-/// rebuild's inline restaging never stages beside it.
 #[test]
 fn restage_waits_for_the_job_in_progress() {
     let dir = truetype_skin();
@@ -915,10 +830,8 @@ fn restage_waits_for_the_job_in_progress() {
     assert_eq!(worker.output_generation(), None);
 }
 
-/// A title long enough at em 256 to take more than one boundary.
 const LONG: &str = "ABCDEFGHIJKLMNOPQRST";
 
-/// A decision skin whose title is in a Latin face at em 256.
 fn long_skin() -> tempfile::TempDir {
     decision_folder(
         &[("ttf.ttf", font_support::build(&font_support::latin("Skin")))],
@@ -927,8 +840,6 @@ fn long_skin() -> tempfile::TempDir {
     )
 }
 
-/// A producer that notes whether any slot of `book` was filling while it
-/// laid out a line.
 #[derive(Debug)]
 struct Observing {
     inner: Arc<dyn AttemptText>,
@@ -955,10 +866,6 @@ impl AttemptText for Observing {
     }
 }
 
-/// A claims a slot and writes part of its rows; B is posted. The post
-/// disposes of A before B's staging can exist: A's remaining levels are
-/// freed and its slot cancelled, and B's lines are laid out with no slot
-/// filling. A never publishes; B does, in the other slot.
 #[test]
 fn post_after_claim_disposes_the_older_fill() {
     let dir = long_skin();
@@ -1018,9 +925,6 @@ fn post_after_claim_disposes_the_older_fill() {
     assert!(!lock(store.book()).holds(&key("a")));
 }
 
-/// A fill whose writes completed, then a newer post that never reached
-/// the store: settling it publishes nothing, since publication is fenced
-/// by the newest post.
 #[test]
 fn older_post_never_publishes_its_fill() {
     let dir = truetype_skin();
@@ -1049,7 +953,6 @@ fn older_post_never_publishes_its_fill() {
     assert_eq!(store.filling(), None);
 }
 
-/// A producer that refuses every line it rasterizes.
 #[derive(Debug)]
 struct Refusing(Arc<dyn AttemptText>);
 
@@ -1069,9 +972,6 @@ impl AttemptText for Refusing {
     }
 }
 
-/// A refusal queued by the worker is never taken after a cancel or a
-/// newer post: the request that returned to a key already held, or moved
-/// on, never sees an older job's error.
 #[test]
 fn obsolete_refusal_never_taken_after_a_newer_post() {
     let dir = truetype_skin();
@@ -1104,14 +1004,10 @@ fn obsolete_refusal_never_taken_after_a_newer_post() {
     }
 }
 
-/// Generation zero cancelled, after its output was taken and while its
-/// job is in a line: the taken output is stale and never claimed, and
-/// the job's output is never stored. No generation aliases a cancel.
 #[test]
 fn generation_zero_cancel_supersedes() {
     let dir = truetype_skin();
     let (r, b) = installed(&dir);
-    // After the take.
     let (wake, rx) = waker();
     let worker = LabelWorker::for_bundle(&b, Some(wake)).unwrap();
     let mut store = store_for();
@@ -1123,7 +1019,6 @@ fn generation_zero_cancel_supersedes() {
     assert!(!a.is_current());
     store.offer(a);
     assert_eq!(store.claim(), None);
-    // During the work.
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let producer = Arc::new(Gated {
@@ -1157,7 +1052,6 @@ fn generation_zero_cancel_supersedes() {
     assert!(worker.take().is_none());
 }
 
-/// The renderer with `dir`'s decision skin committed, at `target`.
 fn installed_at(dir: &tempfile::TempDir, target: [u32; 2]) -> (Renderer, Arc<SkinBundle>) {
     let mut r = offscreen(target[0], target[1]);
     let b = decision_bundle_in(&r, dir.path(), &default_font());
@@ -1166,10 +1060,6 @@ fn installed_at(dir: &tempfile::TempDir, target: [u32; 2]) -> (Renderer, Arc<Ski
     (r, b)
 }
 
-/// Pinned at T, built again and restored at U, then back at T: the pin's
-/// key names U, the target its lines were rasterized at (slot, generation
-/// and lifetime kept), so nothing holds T's key and its retire never makes
-/// it ready for T.
 #[test]
 fn restore_at_another_target_keys_that_target() {
     const U: [u32; 2] = [1_280, 720];
@@ -1226,9 +1116,6 @@ fn restore_at_another_target_keys_that_target() {
     assert_eq!(book.pin(std::path::Path::new("a"), 1, 8), None);
 }
 
-/// Pins `chart` at generation 1 under lifetime 7, ends it and retires it
-/// with its last frame's completion already seen (the test's own flag,
-/// set).
 fn retire_seen(store: &LabelStore, chart: &str) {
     let mut book = lock(store.book());
     book.pin(std::path::Path::new(chart), 1, 7).unwrap();
@@ -1236,9 +1123,6 @@ fn retire_seen(store: &LabelStore, chart: &str) {
     book.retire_ended(&mut || Arc::new(AtomicBool::new(true)));
 }
 
-/// The device lost while a retired slot cools and nothing fills: the
-/// settle reports the loss, the book is unhealthy, and the slot is not
-/// made ready.
 #[test]
 fn device_lost_while_cooling_with_no_fill_promotes_nothing() {
     let dir = truetype_skin();
@@ -1261,9 +1145,6 @@ fn device_lost_while_cooling_with_no_fill_promotes_nothing() {
     );
 }
 
-/// The device lost while a retired slot cools and another fill has
-/// written only part of its rows: the loss is reported, the book is
-/// unhealthy, the retired slot is not made ready and the fill is dropped.
 #[test]
 fn device_lost_during_an_incomplete_fill_promotes_nothing() {
     let dir = long_skin();
@@ -1292,9 +1173,6 @@ fn device_lost_during_an_incomplete_fill_promotes_nothing() {
     assert_eq!(store.filling(), None);
 }
 
-/// A play skin's producer: a line starting with `T` to `W` is 2 032 × 1 000
-/// (half a 2 048 layer), anything else 100 × 50; every line full
-/// coverage.
 #[derive(Debug)]
 struct Halves;
 
@@ -1325,8 +1203,6 @@ impl AttemptText for Halves {
     }
 }
 
-/// The decision frame at 0 of `labels` drawn on `r`: the read-back's
-/// pixels in the title's box.
 fn title_box(r: &mut Renderer, b: &SkinBundle, labels: skin_model::DecisionLabels<'_>) -> Vec<u8> {
     let skin = Arc::clone(b.skin());
     let mut dec = skin.prepare_decision();
@@ -1350,12 +1226,6 @@ fn title_box(r: &mut Renderer, b: &SkinBundle, labels: skin_model::DecisionLabel
         .collect()
 }
 
-/// R6.1: a play attempt's text overflowing play's layer, prepared through
-/// the production path ([`Renderer::stage`], what the player's attempt
-/// preparation calls), evicts play's lines and reports `LayerFull`, and
-/// leaves the decision region alone: a pinned and a ready slot keep their
-/// state, generation and content, and the pinned one draws the same
-/// pixels.
 #[test]
 fn decision_region_survives_play_text_pressure() {
     let dir = truetype_skin();
@@ -1383,7 +1253,6 @@ fn decision_region_survives_play_text_pressure() {
     let drawn = title_box(&mut r, &b, store.content(pinned, 1).unwrap());
     assert!(drawn.iter().any(|&c| c > 128), "the title draws");
 
-    // Play's skin, its title and artist laid out by [`Halves`].
     let play_dir = crate::outline_support::folder(
         &[("ttf.ttf", font_support::build(&font_support::latin("Skin")))],
         &[ttf()],
@@ -1414,12 +1283,10 @@ fn decision_region_survives_play_text_pressure() {
         };
         r.stage(&play, &a, request).unwrap()
     };
-    // T, then U installed: play's layer holds both halves.
     for (request, title) in [(4, "T"), (5, "U")] {
         let token = attempt(&mut r, title, "", request);
         r.commit(token).unwrap();
     }
-    // V evicts T; W finds no room beside the installed U.
     let token = attempt(&mut r, "V", "W", 6);
     let report = r.text_report();
     assert!(report.counts.evictions >= 1, "{report:?}");
@@ -1437,14 +1304,6 @@ fn decision_region_survives_play_text_pressure() {
     );
 }
 
-/// V8a with a decision label row: a row queued with no submission, the
-/// newest seen covering every submission so far, then the decision
-/// removed: its array is not destroyed before a completion covering the
-/// row's submission is seen.
-// Revert: a decision label row's write left unmarked on its array, the
-// write still queued -> the removed decision's entry is due at once, and
-// `destroy_due` destroys it before any poll, its row still queued:
-// "destroyed before its row's completion was seen".
 #[test]
 fn a_removed_decision_waits_for_its_queued_label_row() {
     let dir = decision_folder(
@@ -1458,8 +1317,6 @@ fn a_removed_decision_waits_for_its_queued_label_row() {
     let mut store = store_for();
     store.offer(stage(&b, job(&r, 1, "a", "ABCDEFGHIJKLMNOPQRST")));
     let _slot = store.claim().unwrap();
-    // One boundary of a fill that takes more: its rows queued, none
-    // submitted.
     assert!(matches!(
         r.write_decision_labels(&mut store),
         FillStep::Wrote

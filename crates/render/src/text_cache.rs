@@ -1,40 +1,3 @@
-//! The text layer's cache (design.md "Rendering and Skins"): which lines
-//! are placed where in a skin's text layer, which preparations hold them,
-//! and the placement of one preparation's lines in rounds. One cache
-//! belongs to each set of resources (an atlas array with its text layer)
-//! and starts empty with it.
-//!
-//! **Entries.** A line is keyed by the text scope it was placed in (the
-//! producer's bundle's, so bundles sharing one array never take each
-//! other's lines), its font, its string and its em, the request's capped
-//! by the round ([`LineKey`]). Its rectangle is the one
-//! `etagere` returned, never the size asked for: it is at most the side
-//! wide and 1 096 tall, and every texel of it is written when the line is
-//! uploaded, so a reused rectangle shows nothing stale. An entry is
-//! unpublished from its allocation until its upload has finished on the
-//! GPU; only then does it draw.
-//!
-//! **Aliases.** A request (font, string, requested em) remembers the key
-//! it was last placed under, so a request refitted to a smaller em finds
-//! its line again: several aliases may name one entry, and an alias dies
-//! with its entry. At most [`MAX_ALIASES`]; past them the least recently
-//! used one that no holder and no current request uses is pruned.
-//!
-//! **Pins.** A [`Holder`] (the installed attempt, the attempt staged on
-//! the same resources, the installed loading lines, the staged loading
-//! text) holds, slot by slot, the entries its lines draw and the aliases
-//! its requests used. Nothing writes to or frees an entry a holder or the
-//! current round holds.
-//!
-//! **Rounds.** Each request takes a hit or a new entry; a failed
-//! allocation evicts unpinned published entries, least recently used
-//! first, and retries; a second failure releases the round's new entries,
-//! and the next round asks for every request at half the em cap. After
-//! [`MAX_ROUNDS`], requests that hit published entries keep them and the
-//! others get no line ([`TextNote::LayerFull`]).
-//!
-//! Preparation work: it allocates.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use etagere::{AllocId, AllocatorOptions, AtlasAllocator, size2};
@@ -44,20 +7,11 @@ use skin_model::{
 
 use crate::outline::{LineBounds, LineFit, LineLayout, TextNote};
 
-/// The most entries one cache holds.
 pub const MAX_TEXT_ENTRIES: usize = 320;
-/// The most aliases one cache holds.
 pub const MAX_ALIASES: usize = 320;
-/// The most rounds one preparation places its lines in.
 pub const MAX_ROUNDS: u32 = 8;
-/// Every rectangle's origin and size are multiples of this: the mips'
-/// alignment.
 const ALIGN: u32 = skin_model::ALIGN;
 
-/// A line's key: the text scope it was laid out in, its font, its string
-/// and the em it was laid out at, as `f32` bits. A font names a file of its
-/// own skin's sheet, so two bundles sharing one text layer share no line
-/// unless they share their scope ([`TextCache::place`]'s `scope`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LineKey {
     scope: u64,
@@ -77,14 +31,11 @@ impl LineKey {
     }
 }
 
-/// One line in the layer.
 #[derive(Debug)]
 struct Entry {
     key: LineKey,
     id: AllocId,
-    /// The returned rectangle: left, top, width, height.
     rect: [u32; 4],
-    /// The line's pixels, `GUTTER` texels inside the rectangle.
     size: [u32; 2],
     ink: [f32; 4],
     advance: f32,
@@ -92,7 +43,6 @@ struct Entry {
     used: u64,
 }
 
-/// A request's key and the line key it was placed under.
 #[derive(Debug)]
 struct Alias {
     key: LineKey,
@@ -100,8 +50,6 @@ struct Alias {
     used: u64,
 }
 
-/// One line a holder holds: the slot whose request it answers, the alias
-/// that request used and the entry it draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Held {
     slot: u16,
@@ -109,16 +57,12 @@ struct Held {
     line: LineKey,
 }
 
-/// What a preparation's lines hold in a cache, slot by slot: the entries
-/// its table draws and the aliases its requests used, at most one line
-/// per request.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Holder {
     lines: Vec<Held>,
 }
 
 impl Holder {
-    /// The bytes it holds on the heap: its list and its strings.
     pub(crate) fn bytes(&self) -> usize {
         let strings: usize = self
             .lines
@@ -136,54 +80,37 @@ impl Holder {
         self.lines.iter().any(|h| &h.alias == alias)
     }
 
-    /// Lets go of the lines of `skin`'s slots that `which` names: those
-    /// slots no longer draw them. Nothing is allocated.
     pub(crate) fn release_named(&mut self, skin: &Skin, which: TextSlots) {
         self.lines.retain(|h| !skin.names_text_slot(which, h.slot));
     }
 
-    /// Takes `other`'s lines beside its own, for slots it no longer holds.
     pub(crate) fn extend(&mut self, other: Self) {
         self.lines.extend(other.lines);
     }
 }
 
-/// A preparation's counts, for its report.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextCounts {
-    /// The rounds placement took.
     pub rounds: u32,
-    /// The published entries evicted to make room.
     pub evictions: u32,
-    /// The requests that found their line.
     pub hits: u32,
-    /// The new entries placed.
     pub placements: u32,
 }
 
-/// One request's outcome.
 #[derive(Debug)]
 enum Slot {
-    /// An entry, by key, and the alias the request used.
     Line { alias: LineKey, line: LineKey },
-    /// No line, with a note or none (nothing to draw).
     None(Option<TextNote>),
 }
 
-/// A preparation's placement: per request its outcome, the new entries to
-/// upload with their layouts, and the counts.
 #[derive(Debug)]
 pub(crate) struct Placement {
     slots: Vec<(u16, Slot)>,
-    /// The new entries' rectangles, the place of their line's pixels and
-    /// their layouts.
     pub(crate) new: Vec<NewLine>,
     pub(crate) counts: TextCounts,
 }
 
 impl Placement {
-    /// The bytes its slots hold, as the holder it publishes will: their
-    /// list's storage and their keys' strings.
     pub(crate) fn bytes(&self) -> u64 {
         let lists = self.slots.capacity() * size_of::<(u16, Slot)>();
         let strings: usize = self
@@ -198,16 +125,13 @@ impl Placement {
     }
 }
 
-/// A new entry to upload: its returned rectangle and its layout.
 #[derive(Debug)]
 pub(crate) struct NewLine {
     key: LineKey,
-    /// Left, top, width, height in texels.
     pub(crate) rect: [u32; 4],
     pub(crate) layout: LineLayout,
 }
 
-/// The text layer's cache.
 pub(crate) struct TextCache {
     alloc: Option<AtlasAllocator>,
     side: u32,
@@ -215,8 +139,6 @@ pub(crate) struct TextCache {
     entries: Vec<Entry>,
     aliases: Vec<Alias>,
     clock: u64,
-    /// The text scope the placement in progress keys its lines in
-    /// ([`place`](Self::place)'s `scope`).
     scope: u64,
 }
 
@@ -232,7 +154,6 @@ impl std::fmt::Debug for TextCache {
 }
 
 impl TextCache {
-    /// A cache with no layer: nothing places.
     pub(crate) fn none() -> Self {
         Self {
             alloc: None,
@@ -245,7 +166,6 @@ impl TextCache {
         }
     }
 
-    /// An empty cache of layer `layer`, `side` texels square.
     pub(crate) fn new(side: u32, layer: u16) -> Self {
         let s = i32::try_from(side).unwrap_or(0);
         let a = i32::try_from(ALIGN).unwrap_or(1);
@@ -265,45 +185,36 @@ impl TextCache {
         }
     }
 
-    /// Closes the cache after a device failure: nothing places, hits or
-    /// is published again, and the renderer is built again with a fresh
-    /// one.
     pub(crate) fn abandon(&mut self) {
         let side = self.side;
         *self = Self::none();
         self.side = side;
     }
 
-    /// Whether it places nothing: no layer, or abandoned.
     #[cfg(test)]
     pub(crate) fn closed(&self) -> bool {
         self.alloc.is_none()
     }
 
-    /// Its new entries, not yet published.
     #[cfg(test)]
     pub(crate) fn unpublished(&self) -> usize {
         self.entries.iter().filter(|e| !e.published).count()
     }
 
-    /// The layer's side; 0 without a layer.
     pub(crate) const fn side(&self) -> u32 {
         self.side
     }
 
-    /// The layer's free texels, by its allocator.
     #[cfg(test)]
     pub(crate) fn free(&self) -> i64 {
         self.alloc.as_ref().map_or(0, |a| i64::from(a.free_space()))
     }
 
-    /// Its entries.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Each entry's string, returned rectangle and line size.
     #[cfg(test)]
     pub(crate) fn rects(&self) -> Vec<(String, [u32; 4], [u32; 2])> {
         self.entries
@@ -312,14 +223,11 @@ impl TextCache {
             .collect()
     }
 
-    /// Its aliases.
     #[cfg(test)]
     pub(crate) fn aliases(&self) -> usize {
         self.aliases.len()
     }
 
-    /// The bytes it holds: its lists' retained capacities and their
-    /// strings.
     pub(crate) fn bytes(&self) -> u64 {
         let lists = self.entries.capacity() * size_of::<Entry>()
             + self.aliases.capacity() * size_of::<Alias>();
@@ -345,14 +253,6 @@ impl TextCache {
         self.entries.iter().find(|e| &e.key == key)
     }
 
-    /// Places `requests` (at most 64, in slot order) within `bounds`,
-    /// keyed in text scope `scope` (the producer's bundle's,
-    /// [`SkinBundle::text_scope`](crate::SkinBundle::text_scope): a line
-    /// another scope placed is never a hit),
-    /// laying out what it does not find with `layout`, never writing to
-    /// or freeing an entry a holder of `held` holds. The new entries are
-    /// allocated and unpublished: [`publish`](Self::publish) or
-    /// [`rollback`](Self::rollback) them after their upload.
     pub(crate) fn place(
         &mut self,
         requests: &[TextRequest],
@@ -388,7 +288,6 @@ impl TextCache {
                 return p;
             }
         }
-        // Every round failed: published hits stay, the rest get nothing.
         let mut slots = Vec::with_capacity(requests.len());
         for r in requests {
             let alias = LineKey::of(r, r.em_px, self.scope);
@@ -413,8 +312,6 @@ impl TextCache {
         }
     }
 
-    /// One round at em cap `cap`; `None`, with its new entries released,
-    /// when the layer has no room.
     #[expect(
         clippy::too_many_arguments,
         reason = "one round's inputs, private to `place`"
@@ -431,7 +328,6 @@ impl TextCache {
     ) -> Option<Placement> {
         let mut slots = Vec::with_capacity(requests.len());
         let mut new: Vec<NewLine> = Vec::new();
-        // This round's pins: its hits and its new entries.
         let mut pins: Vec<LineKey> = Vec::new();
         let hits_before = counts.hits;
         for r in requests {
@@ -465,8 +361,6 @@ impl TextCache {
                 }
             };
             let Some(rect) = self.allocate(&key, &line, held, &pins, counts) else {
-                // No room: release this round's new entries; the next
-                // round sets every request smaller.
                 for n in new.drain(..) {
                     self.release(&n.key);
                 }
@@ -487,7 +381,6 @@ impl TextCache {
                 layout: line,
             });
         }
-        // Count the placements of the round that succeeded only.
         counts.placements = u32::try_from(new.len()).unwrap_or(u32::MAX);
         Some(Placement {
             slots,
@@ -496,9 +389,6 @@ impl TextCache {
         })
     }
 
-    /// A rectangle for a line of `size`, its gutter included, as a new
-    /// unpublished entry; published entries nobody holds are evicted,
-    /// least recently used first, until it fits. `None` when it does not.
     fn allocate(
         &mut self,
         key: &LineKey,
@@ -539,7 +429,6 @@ impl TextCache {
                 });
                 return Some([x, y, rw, rh]);
             }
-            // Evict the least recently used published entry nobody holds.
             let victim = self
                 .entries
                 .iter()
@@ -555,7 +444,6 @@ impl TextCache {
         }
     }
 
-    /// Frees `key`'s entry and the aliases naming it.
     fn release(&mut self, key: &LineKey) {
         if let Some(i) = self.entries.iter().position(|e| &e.key == key) {
             let e = self.entries.swap_remove(i);
@@ -566,11 +454,6 @@ impl TextCache {
         self.aliases.retain(|a| &a.line != key);
     }
 
-    /// Settles `placement` after its upload finished on the GPU: its new
-    /// entries are published, its aliases recorded (the least recently
-    /// used unprotected ones pruned past [`MAX_ALIASES`]), and the table's
-    /// lines and the preparation's holder returned, with one note per
-    /// request without a line.
     pub(crate) fn publish(
         &mut self,
         placement: Placement,
@@ -639,17 +522,12 @@ impl TextCache {
         (lines, holder, notes)
     }
 
-    /// Releases `placement`'s new entries, unpublished: the preparation
-    /// failed after they were allocated, and the GPU has finished every
-    /// write to them.
     pub(crate) fn rollback(&mut self, placement: &Placement) {
         for n in &placement.new {
             self.release(&n.key);
         }
     }
 
-    /// The image of `e`: its line's pixels inside its rectangle on the
-    /// layer, with its metrics.
     fn image(&self, e: &Entry) -> Option<TextImage> {
         let side = self.side as f32;
         let [x, y, ..] = e.rect;
@@ -679,7 +557,6 @@ mod tests {
         }
     }
 
-    /// A line of `w` × `h` pixels.
     fn line(w: u32, h: u32, em: f32) -> LineFit {
         LineFit::Fits(LineLayout {
             font: FontRef::Default,
@@ -704,7 +581,6 @@ mod tests {
         TextCounts,
     );
 
-    /// Places and publishes `reqs` with `layout`.
     fn settle(
         c: &mut TextCache,
         reqs: &[TextRequest],
@@ -720,14 +596,10 @@ mod tests {
     #[test]
     fn own_pins_hold_within_a_round() {
         let mut c = TextCache::new(SIDE, 2);
-        // Two lines of half the layer each fill it: A first, so A is the
-        // least recently used; nobody holds either.
         let half = |_: &TextRequest, em: f32, _: LineBounds| line(2_032, 1_000, em);
         settle(&mut c, &[req(0, "A", 64.0)], &[], half);
         settle(&mut c, &[req(0, "C", 64.0)], &[], half);
         let a = c.entries.iter().find(|e| e.key.text == "A").unwrap().rect;
-        // A again, then B: A is this round's hit, so B evicts C, though A
-        // is older.
         let reqs = [req(0, "A", 64.0), req(1, "B", 64.0)];
         let (lines, _, notes, counts) = settle(&mut c, &reqs, &[], half);
         assert!(notes.is_empty(), "{notes:?}");
@@ -762,13 +634,10 @@ mod tests {
     #[test]
     fn exhaustion_with_pinned_space() {
         let mut c = TextCache::new(SIDE, 2);
-        // Four lines of 2032 × 496 (512 with the gutter) fill the layer.
         let full = |_: &TextRequest, em: f32, _: LineBounds| line(2_032, 496, em);
         let reqs: Vec<_> = (0..4).map(|i| req(i, &format!("{i}"), 64.0)).collect();
         let (_, held, notes, _) = settle(&mut c, &reqs, &[], full);
         assert!(notes.is_empty(), "{notes:?}");
-        // Held, they cannot be evicted: another line has no room in any
-        // round, and the held lines stay.
         let reqs = [req(0, "0", 64.0), req(1, "x", 64.0)];
         let (lines, _, notes, counts) = settle(&mut c, &reqs, &[&held], full);
         assert_eq!(counts.rounds, MAX_ROUNDS);
@@ -781,7 +650,6 @@ mod tests {
     #[test]
     fn alias_cap_and_protection() {
         let mut c = TextCache::new(SIDE, 2);
-        // Above an em of 128 a line takes half the layer.
         let big = |_: &TextRequest, em: f32, _: LineBounds| {
             if em > 128.0 {
                 line(2_032, 1_000, em)
@@ -791,17 +659,13 @@ mod tests {
         };
         let reqs = [req(0, "T", 200.0), req(1, "T", 220.0), req(2, "U", 230.0)];
         let p = c.place(&reqs, bounds(), &[], 0, big);
-        // Round 0 fills the layer with the two T lines and U has no room;
-        // round 1 sets all three at 128.
         assert_eq!(p.counts.rounds, 2);
         let (_, protected, _) = c.publish(p, 64, &[]);
         assert_eq!(c.len(), 2, "200 and 220 alias one entry");
         assert_eq!(c.aliases(), 3);
-        // Their aliases find it again in the first round.
         let p = c.place(&reqs[..2], bounds(), &[], 0, big);
         assert_eq!((p.counts.hits, p.new.len(), p.counts.rounds), (2, 0, 1));
         c.rollback(&p);
-        // 320 more aliases: the held ones survive, the oldest others go.
         let small = |_: &TextRequest, em: f32, _: LineBounds| line(8, 8, em);
         for i in 0..MAX_ALIASES {
             let r = req(0, &format!("h{}", i % 8), 10.0 + (i / 8) as f32);

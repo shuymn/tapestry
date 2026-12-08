@@ -1,15 +1,3 @@
-//! The result kind's installations on WARP (S10-09i i-2; design.md
-//! "Rendering and Skins" and "Memory Budget"): a layout staged on the
-//! pages installed keeps their array and installs its own layout, uv
-//! table, capacities and clips (C8), never drawing a frame of two layouts
-//! and drawing the newest staging's number, text and strip whole (C2's
-//! renderer half); its own text producer's lines, never another bundle's
-//! on the same pages; the pages-only installation; play admitted by
-//! releasing the result, reported (C9); the result disabled for the run
-//! at every entry, another kind's staging untouched; the witness, whole
-//! (C21), and shared pages counted once; and the result's lines staged and
-//! installed.
-
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -45,13 +33,8 @@ const G3: [u8; 3] = [0, 255, 0];
 const B3: [u8; 3] = [0, 0, 255];
 const WHITE: [u8; 3] = [255, 255, 255];
 const YELLOW: [u8; 3] = [255, 255, 0];
-/// Where the image bands are read back.
 const A_AT: (u32, u32) = (200, 540);
 
-/// What [`Renderer::retained_atlases`] reports for `kind`: the committed
-/// array's identity, the staging's, and the retirement entries' in the
-/// list's order, empty places left out (the pages upload in hand is none
-/// yet).
 fn kept(r: &Renderer, kind: ScreenKind) -> (Option<AtlasId>, Option<AtlasId>, Vec<AtlasId>) {
     let [committed, staged, upload, entries @ ..] = r.retained_atlases(kind);
     assert_eq!(upload, None, "no upload in hand");
@@ -59,25 +42,16 @@ fn kept(r: &Renderer, kind: ScreenKind) -> (Option<AtlasId>, Option<AtlasId>, Ve
 }
 const B_AT: (u32, u32) = (1_200, 540);
 
-/// What a test skin draws, on the screen timer.
 #[derive(Clone, Copy)]
 struct Draws {
-    /// Full-height bands 400 wide: (image, left edge).
     bands: &'static [(u32, i32)],
-    /// The sheet's two cells in the other order: green is image 0.
     swapped: bool,
-    /// The first band under clip 0.
     clipped: bool,
-    /// One-texel copies of image 0 past every read point, raising the
-    /// quad capacity.
     copies: usize,
-    /// A one-cell number of `ex_score` in blue at this left edge.
     number: Option<i32>,
-    /// A text element of the chart's title at this left edge.
     text: Option<i32>,
 }
 
-/// A square PNG of `side` texels of `rgba`.
 fn png(path: &Path, side: u32, rgba: [u8; 4]) {
     let w = BufWriter::new(File::create(path).unwrap());
     let mut e = png::Encoder::new(w, side, side);
@@ -87,7 +61,6 @@ fn png(path: &Path, side: u32, rgba: [u8; 4]) {
     e.write_header().unwrap().write_image_data(&data).unwrap();
 }
 
-/// An element of `source` over `rect` on the screen timer.
 fn element(source: Source, [x, y, w, h]: [i32; 4], clip: Option<ClipId>) -> ElementDef {
     let mut props = [None; 9];
     props[..4].copy_from_slice(&[Some(x), Some(y), Some(w), Some(h)]);
@@ -110,8 +83,6 @@ fn element(source: Source, [x, y, w, h]: [i32; 4], clip: Option<ClipId>) -> Elem
     }
 }
 
-/// A result skin over `dir`'s sheet: a red and a green cell (swapped when
-/// asked), then a ten-glyph blue digit strip, drawing `d`.
 fn skin(dir: &Path, d: Draws) -> Skin {
     png(&dir.join("digits.png"), 160, BLUE);
     let mut b = skin_model::SheetBuilder::new(&Root::new(dir).unwrap());
@@ -201,7 +172,6 @@ fn skin(dir: &Path, d: Draws) -> Skin {
     Skin::new_result(def, ResultDefs::default()).unwrap()
 }
 
-/// A text producer of its own ([`Text`]), counting its rasters.
 fn producer() -> Arc<Text> {
     Arc::new(Text {
         calls: AtomicU32::new(0),
@@ -211,7 +181,6 @@ fn producer() -> Arc<Text> {
     })
 }
 
-/// `s`'s bundle on `atlas` with `clips`, with `text` producing its lines.
 fn bundle(
     s: Skin,
     atlas: skin_model::Atlas,
@@ -234,8 +203,6 @@ fn bundle(
     })
 }
 
-/// A first skin drawing `a`, with its atlas, and the skins drawing each of
-/// `others` with their atlases rebound to its pages.
 type OnPages = (Skin, skin_model::Atlas, Vec<(Skin, skin_model::Atlas)>);
 
 fn on_pages(r: &Renderer, dir: &Path, a: Draws, others: &[Draws]) -> OnPages {
@@ -255,11 +222,6 @@ fn on_pages(r: &Renderer, dir: &Path, a: Draws, others: &[Draws]) -> OnPages {
     (first, atlas, rest)
 }
 
-/// A: red at x 0 (and green past the read points, so its pages hold both
-/// cells). B: on A's pages, its sheet's cells swapped so its uv table
-/// differs, image 0 (green) at x 1000 under a clip that keeps x 1000 to
-/// 1200, with more quads than [`MAX_SPRITES`]. C: red at x 0 on pages of
-/// its own.
 struct Bundles {
     a: Arc<SkinBundle>,
     b: Arc<SkinBundle>,
@@ -301,7 +263,6 @@ fn bundles(r: &Renderer) -> Bundles {
     out
 }
 
-/// A ready view of `ex` EX score.
 fn view(ex: u32) -> ResultView {
     let mut score = ResultScore {
         clear: LampKey::Normal,
@@ -322,7 +283,6 @@ fn view(ex: u32) -> ResultView {
     }
 }
 
-/// The chart's labels: titled "T".
 fn labels() -> ResultLabels {
     ResultLabels {
         title: "T".to_owned(),
@@ -330,7 +290,6 @@ fn labels() -> ResultLabels {
     }
 }
 
-/// `bundle`'s result state with the view of EX 7.
 fn state(bundle: &SkinBundle) -> ResultScreen {
     let mut res = bundle.skin().prepare_result();
     bundle
@@ -340,7 +299,6 @@ fn state(bundle: &SkinBundle) -> ResultScreen {
     res
 }
 
-/// The frame at time 0 with the screen timer on.
 fn at_zero(layout: &Layout) -> ResultFrame<'_> {
     ResultFrame {
         now: TimeUs(0),
@@ -355,7 +313,6 @@ fn at_zero(layout: &Layout) -> ResultFrame<'_> {
     }
 }
 
-/// Builds, submits and reads back a result frame of `res` with `strip`.
 fn pixels(r: &mut Renderer, res: &mut ResultScreen, strip: &[Sprite]) -> Vec<u8> {
     let layout = Layout::AUTHOR;
     r.build_result(res, &at_zero(&layout), strip).unwrap();
@@ -363,13 +320,11 @@ fn pixels(r: &mut Renderer, res: &mut ResultScreen, strip: &[Sprite]) -> Vec<u8>
     read_back(r)
 }
 
-/// The colours at A's and B's bands.
 fn frame(r: &mut Renderer, res: &mut ResultScreen) -> ([u8; 3], [u8; 3]) {
     let px = pixels(r, res, &[]);
     (rgb_at(&px, W, A_AT), rgb_at(&px, W, B_AT))
 }
 
-/// A yellow strip band at layout `x`, at the bottom.
 fn strip_at(x: f32) -> Sprite {
     Sprite {
         rect: [x, 1_000.0, 100.0, 42.0],
@@ -379,10 +334,6 @@ fn strip_at(x: f32) -> Sprite {
     }
 }
 
-/// C8, C2: B staged on A's pages uploads nothing and draws nothing until
-/// its commit, A drawing whole meanwhile; committed, B draws its own quads
-/// through its own uv table (its image 0 is green), under its own clip,
-/// with its own capacities, A's layout gone, on the same array.
 #[test]
 fn a_layout_on_the_pages_installed_draws_its_own_quads() {
     let mut r = offscreen(W, H);
@@ -394,7 +345,6 @@ fn a_layout_on_the_pages_installed_draws_its_own_quads() {
     assert_eq!(frame(&mut r, &mut a), (R3, BLACK));
     let token = r.install(ScreenKind::Result, &x.b, 2).unwrap();
     assert_eq!(r.atlas_uploads(), uploads, "B's staging uploaded an array");
-    // Staged, not presented: A's frames whole.
     assert_eq!(frame(&mut r, &mut a), (R3, BLACK));
     r.commit(token).unwrap();
     assert_eq!(r.atlas_uploads(), uploads);
@@ -404,20 +354,15 @@ fn a_layout_on_the_pages_installed_draws_its_own_quads() {
     assert_eq!(rgb_at(&px, W, A_AT), BLACK, "A's layout drawn");
     assert_eq!(rgb_at(&px, W, (1_100, 540)), G3, "B's uv table not used");
     assert_eq!(rgb_at(&px, W, (1_300, 540)), BLACK, "B's clip not applied");
-    // Its capacity past the floor: every copy staged.
     let layout = Layout::AUTHOR;
     r.build_result(&mut b, &at_zero(&layout), &[]).unwrap();
     let drawn = r.submit_result(&[]).unwrap();
     assert_eq!(drawn.sprites, 1 + MAX_SPRITES + 100);
     assert_eq!(drawn.dropped, 0);
-    // A's layout, retired, holds no pages of its own.
     assert_eq!(
         kept(&r, ScreenKind::Result),
         (Some(x.a.atlas_id()), None, vec![])
     );
-    // A bundle on other pages uploads its own array; committed, the one it
-    // replaces is kept in its retirement entry until its destruction, a
-    // later staging's included.
     let token = r.install(ScreenKind::Result, &x.c, 3).unwrap();
     assert_eq!(r.atlas_uploads(), uploads + 1);
     assert_eq!(
@@ -449,15 +394,10 @@ fn a_layout_on_the_pages_installed_draws_its_own_quads() {
     );
 }
 
-/// C2's renderer half: of several stagings on the same pages, only the
-/// newest commits; until then A's frames draw A's band, number, text and
-/// strip whole, none of B's; committed, B2's draw B2's whole and none of
-/// A's or B1's.
 #[test]
 fn the_newest_staging_draws_its_marks_whole() {
     let mut r = offscreen(W, H);
     let dir = tempfile::tempdir().unwrap();
-    // One red band (and green past every read point), a number and a text.
     let marks = |bands: &'static [(u32, i32)], at: i32| Draws {
         bands,
         number: Some(at),
@@ -488,7 +428,6 @@ fn the_newest_staging_draws_its_marks_whole() {
     let mut rb2 = state(&b2);
     r.prepare_result_text(&mut rb2).unwrap();
     assert!(r.commit(first).is_err(), "a superseded staging committed");
-    // A's marks whole: its band, number, text and strip; none of B's.
     let px = pixels(&mut r, &mut ra, &[strip_at(100.0)]);
     let at = |x: u32, y: u32| rgb_at(&px, W, (x, y));
     assert_eq!(at(200, 540), R3);
@@ -528,9 +467,6 @@ fn the_newest_staging_draws_its_marks_whole() {
     }
 }
 
-/// Two bundles on the same pages, each with its own text producer, whose
-/// skins name the same font: B's lines are laid out and rasterized by B's
-/// producer, never taken from A's in the shared text layer.
 #[test]
 fn bundles_on_one_array_keep_their_own_lines() {
     let mut r = offscreen(W, H);
@@ -560,7 +496,6 @@ fn bundles_on_one_array_keep_their_own_lines() {
     assert!(r.install_staged_result_text());
     let px = pixels(&mut r, &mut rb, &[]);
     assert_eq!(rgb_at(&px, W, (505, 705)), WHITE);
-    // The witness counts the shared text layer's cache with the result.
     let cache = r.result_text_cache_bytes();
     assert!(cache > 0);
     assert!(
@@ -569,10 +504,6 @@ fn bundles_on_one_array_keep_their_own_lines() {
     );
 }
 
-/// G1's timing (the S10-09i design's §8.1): one per upload, taken once,
-/// with the queue's report of the submitted work; none for pages already
-/// installed, and one again after the installation is removed (G1's cold
-/// precondition).
 #[test]
 fn an_upload_times_itself_once() {
     let mut r = offscreen(W, H);
@@ -588,18 +519,12 @@ fn an_upload_times_itself_once() {
     assert!(r.take_upload_timing().is_none(), "installed: no upload");
     r.commit(token).unwrap();
     r.remove(ScreenKind::Result);
-    // Its array kept in its entry; nothing committed or staged.
     assert_eq!(kept(&r, ScreenKind::Result), (None, None, vec![pages.id()]));
     let token = r.install_pages(ScreenKind::Result, pages, 3).unwrap();
     assert!(r.take_upload_timing().is_some(), "cold: uploaded again");
     r.commit(token).unwrap();
 }
 
-/// The pages-only installation: uploaded and charged with no layout
-/// drawing; a layout on it then uploads nothing; the same pages again
-/// upload nothing; other pages release the installation before they are
-/// uploaded. Only the result kind has one, and a request not newer than
-/// the renderer's is refused.
 #[test]
 fn the_pages_only_installation() {
     let mut r = offscreen(W, H);
@@ -629,12 +554,10 @@ fn the_pages_only_installation() {
     assert_eq!(r.atlas_uploads(), before + 1);
     assert!(r.installed_pages(ScreenKind::Result).is_none());
     assert_eq!(frame(&mut r, &mut a), (R3, BLACK));
-    // The same pages again: nothing uploaded, the layout kept.
     let token = r.install_pages(ScreenKind::Result, pages, 3).unwrap();
     r.commit(token).unwrap();
     assert_eq!(r.atlas_uploads(), before + 1);
     assert!(r.result_bundle().is_some());
-    // Other pages: the installation released before the upload.
     let token = r
         .install_pages(ScreenKind::Result, x.c.atlas_pages(), 4)
         .unwrap();
@@ -661,10 +584,6 @@ fn the_pages_only_installation() {
     }
 }
 
-/// C9: play's candidate that only the result's charge keeps out is
-/// admitted after the result is released, and the release is reported
-/// once, also when the staging then fails; one that the others keep out
-/// is refused with the result kept, and nothing is reported.
 #[test]
 fn play_releases_the_result_that_alone_refuses_it() {
     let mut r = offscreen(W, H);
@@ -676,7 +595,6 @@ fn play_releases_the_result_that_alone_refuses_it() {
     let token = r.install(ScreenKind::Result, &x.a, 1).unwrap();
     r.commit(token).unwrap();
     assert!(!r.take_result_release());
-    // The result's charge alone puts play one past the limit.
     r.state_charge(&x.a, SHARED_TEXELS - play_charge + 1);
     let token = r.stage(&play, &attempt(&r, &chart, &ctx), 2).unwrap();
     assert!(r.result_bundle().is_none(), "the result is released");
@@ -684,7 +602,6 @@ fn play_releases_the_result_that_alone_refuses_it() {
     assert!(r.take_result_release());
     assert!(!r.take_result_release(), "reported once");
     r.commit(token).unwrap();
-    // Released, then the staging fails after its admission: still reported.
     let token = r.install(ScreenKind::Result, &x.c, 3).unwrap();
     r.commit(token).unwrap();
     r.state_charge(&x.c, SHARED_TEXELS - play_charge + 1);
@@ -695,7 +612,6 @@ fn play_releases_the_result_that_alone_refuses_it() {
     assert!(e.is_refusal(), "{e:?}");
     assert!(r.result_bundle().is_none());
     assert!(r.take_result_release(), "a failed staging's release lost");
-    // Selection fills the limit: play is refused whatever the result.
     r.state_charge(&x.c, x.c.atlas_texels());
     let token = r.install(ScreenKind::Result, &x.c, 5).unwrap();
     r.commit(token).unwrap();
@@ -709,10 +625,6 @@ fn play_releases_the_result_that_alone_refuses_it() {
     assert!(!r.take_result_release());
 }
 
-/// The result disabled for the run: its installation and staging go, and
-/// every entry refuses it: a pages-only installation, a staging, a commit
-/// and a restore of either; a refused result commit leaves another kind's
-/// staging in place.
 #[test]
 fn a_disabled_result_is_refused_at_every_entry() {
     let mut r = offscreen(W, H);
@@ -725,7 +637,6 @@ fn a_disabled_result_is_refused_at_every_entry() {
     assert!(r.result_disabled());
     assert!(r.result_bundle().is_none());
     assert_eq!(r.admission().charge(ScreenKind::Result), 0);
-    // Another kind staged, then the disabled token: refused, the other kept.
     let sel = solid_bundle(&r, &Look::left(RED), [16, 16]);
     let other = r.install(ScreenKind::Selection, &sel, 3).unwrap();
     assert_eq!(r.commit(staged), Err(CommitError::ResultDisabled));
@@ -745,7 +656,6 @@ fn a_disabled_result_is_refused_at_every_entry() {
     assert!(r.installed_pages(ScreenKind::Result).is_none());
 }
 
-/// The bytes of `b`'s layout as the renderer sizes it for this target.
 fn layout_bytes(b: &SkinBundle) -> u64 {
     let skin = b.skin();
     let mut st = Staging::with_runs(
@@ -757,19 +667,10 @@ fn layout_bytes(b: &SkinBundle) -> u64 {
     st.bytes()
 }
 
-/// The loading presentation's bytes of a fresh installation of `b`.
 fn loading_bytes(b: &Arc<SkinBundle>) -> u64 {
     Installation::new(Arc::clone(b)).loading().bytes()
 }
 
-/// C21: the witness whole, every term, through a pages-only installation,
-/// a layout staged and committed on it, the identical bundle staged again,
-/// another layout on the same pages, and a bundle on other pages staged
-/// and committed: shared pages counted
-/// once wherever they are held, with `shared_bytes` keeping the array
-/// whatever holder comes first, each bundle's own bytes in one term, a
-/// committed layout counted, and what a commit replaced kept in its
-/// retirement entry, counted in `retired`, until its destruction.
 #[test]
 fn the_witness_counts_every_result_term_once() {
     let mut r = offscreen(W, H);
@@ -792,8 +693,6 @@ fn the_witness_counts_every_result_term_once() {
         ..base
     };
     assert_eq!(r.memory(), installed);
-    // B staged on the same pages: its layout and own bytes, nothing else;
-    // the array still counted by `shared_bytes`.
     let token = r.install(ScreenKind::Result, &x.b, 2).unwrap();
     assert_eq!(
         r.memory(),
@@ -817,13 +716,9 @@ fn the_witness_counts_every_result_term_once() {
         ..installed
     };
     assert_eq!(r.memory(), committed);
-    // The identical bundle staged: its own bytes and its presentation
-    // counted once, as the result's.
     let token = r.install(ScreenKind::Result, &x.b, 3).unwrap();
     assert_eq!(r.memory(), committed);
     r.commit(token).unwrap();
-    // A on the same pages replacing B: B's layout is kept until its
-    // entry's destruction, its installation gone.
     let token = r.install(ScreenKind::Result, &x.a, 4).unwrap();
     r.commit(token).unwrap();
     let committed = MemoryWitness {
@@ -839,9 +734,6 @@ fn the_witness_counts_every_result_term_once() {
             ..committed
         }
     );
-    // C on its own pages: its array and pages too, B's layout still kept;
-    // committed, A's whole installation is kept beside it, its loading
-    // presentation with the result's.
     let token = r.install(ScreenKind::Result, &x.c, 5).unwrap();
     let m = r.memory();
     let c_array = r.shared_bytes(x.c.atlas_id()) - x.c.shared_bytes();
@@ -882,7 +774,6 @@ fn the_witness_counts_every_result_term_once() {
     assert_eq!(m.result_loading, loading_bytes(&x.c));
 }
 
-/// A text producer holding the default font's bytes and nothing else.
 #[derive(Debug)]
 struct WithFont(Arc<Text>);
 
@@ -908,14 +799,6 @@ impl AttemptText for WithFont {
     }
 }
 
-/// S10-09i Q3's handshake on the renderer's side, through the retirement
-/// list: a commit on another array keeps the array it replaced in its
-/// entry, reported as retained, its default font still witnessed; its CPU
-/// part is handed on once its last use is seen, the entry keeping its
-/// identity, and the array is destroyed at a boundary, after which the
-/// renderer retains only what draws, so another atlas build can be
-/// considered. Each change moves the result's counter. A same-array
-/// replacement's layout is destroyed without the heavy operation.
 #[test]
 fn a_replaced_array_stays_in_its_entry_until_its_destruction() {
     let mut r = offscreen(W, H);
@@ -945,7 +828,6 @@ fn a_replaced_array_stays_in_its_entry_until_its_destruction() {
     let token = r.install(ScreenKind::Result, &fonted, 1).unwrap();
     r.commit(token).unwrap();
     assert_eq!(r.memory().default_font, 4_096);
-    // Replaced by a producer-free bundle on another array.
     let changes = r.result_changes();
     let token = r.install(ScreenKind::Result, &x.c, 2).unwrap();
     r.commit(token).unwrap();
@@ -956,7 +838,6 @@ fn a_replaced_array_stays_in_its_entry_until_its_destruction() {
         (Some(x.c.atlas_id()), None, vec![fonted.atlas_id()])
     );
     assert_eq!(r.memory().default_font, 4_096, "the retired font left out");
-    // Its CPU part handed on: the entry keeps its identity and its array.
     r.poll_completion().unwrap();
     let h = r.take_handoff().expect("a due CPU part");
     assert_eq!(r.result_changes(), changes + 2, "the handoff");
@@ -982,7 +863,6 @@ fn a_replaced_array_stays_in_its_entry_until_its_destruction() {
         "the handed pages counted twice"
     );
     drop(h);
-    // Destroyed at a boundary: the heavy part, the CPU part already gone.
     assert_eq!(r.destroy_due(false).heavy, None, "no heavy operation free");
     let d = r.destroy_due(true).heavy.expect("the array destroyed");
     assert_eq!(
@@ -1003,8 +883,6 @@ fn a_replaced_array_stays_in_its_entry_until_its_destruction() {
     );
     let m = r.memory();
     assert_eq!((m.retired, m.default_font), (0, 0));
-    // A layout replaced on the same array: a light entry, destroyed with
-    // no heavy operation.
     let token = r.install(ScreenKind::Result, &x.a, 3).unwrap();
     r.commit(token).unwrap();
     settle(&mut r);
@@ -1018,9 +896,6 @@ fn a_replaced_array_stays_in_its_entry_until_its_destruction() {
     assert_eq!(r.memory().retired, 0);
 }
 
-/// The result's lines are staged by their preparation and installed at the
-/// commit point only on the array they were placed in; a refused frame or
-/// text is refused once; the strip is bounded.
 #[test]
 fn staged_result_lines_install_on_their_array() {
     let mut r = offscreen(W, H);
@@ -1032,12 +907,10 @@ fn staged_result_lines_install_on_their_array() {
     r.prepare_result_text(&mut a).unwrap();
     assert!(r.install_staged_result_text());
     assert!(!r.install_staged_result_text(), "installed once");
-    // Staged for A's array, then C committed on its own array: dropped.
     r.prepare_result_text(&mut a).unwrap();
     let token = r.install(ScreenKind::Result, &x.c, 2).unwrap();
     r.commit(token).unwrap();
     assert!(!r.install_staged_result_text());
-    // A pages-only installation drops what is staged too.
     let mut c = state(&x.c);
     r.prepare_result_text(&mut c).unwrap();
     let token = r
@@ -1047,7 +920,6 @@ fn staged_result_lines_install_on_their_array() {
     assert!(!r.install_staged_result_text());
     let token = r.install(ScreenKind::Result, &x.c, 4).unwrap();
     r.commit(token).unwrap();
-    // A refused frame and a refused text, each once.
     r.refuse_next_result(true);
     assert!(r.prepare_result_text(&mut c).is_err());
     r.prepare_result_text(&mut c).unwrap();
@@ -1061,14 +933,9 @@ fn staged_result_lines_install_on_their_array() {
     let strip = [strip_at(0.0); RESULT_STRIP_SPRITES + 2];
     r.build_result(&mut c, &f, &strip).unwrap();
     let drawn = r.submit_result(&[]).unwrap().sprites;
-    // Its screen timer off, the skin draws nothing: the strip alone,
-    // bounded.
     assert_eq!(drawn, RESULT_STRIP_SPRITES, "the strip bounded");
 }
 
-/// A result skin over `dir` drawing the stage file (S10-12) over A's band
-/// (x 0, 400 wide), and a red cell at x `mark` 10 wide when `mark` is set,
-/// so two such skins share pages.
 fn chart_skin(dir: &Path, mark: Option<i32>) -> Skin {
     let mut b = skin_model::SheetBuilder::new(&Root::new(dir).unwrap());
     b.add_solid_image(SolidImageDef {
@@ -1109,8 +976,6 @@ fn chart_skin(dir: &Path, mark: Option<i32>) -> Skin {
     Skin::new_result(def, ResultDefs::default()).unwrap()
 }
 
-/// A `w`×`h` picture of `rgb` fitted for the stage slot of a chart layer
-/// of side `side`.
 fn stage_picture(
     side: u32,
     [w, h]: [u32; 2],
@@ -1131,15 +996,6 @@ fn stage_picture(
         .unwrap()
 }
 
-/// The result's chart images and the array's record: a view's images are
-/// written into the array its staging uses and keyed
-/// to its installation, so its first frame after the commit draws them; a
-/// layout staged on the installed array of the same set writes nothing
-/// again and draws them with its own installation's key; the record is the
-/// set's id, so a set whose every copy is gone is still skipped while a
-/// new set writes; a refused write clears the record and leaves the view
-/// to draw nothing; and a restore makes the tables of the old array
-/// undrawable until the images are written again into the new one.
 #[test]
 fn result_chart_images_are_written_into_the_staged_array() {
     use render::ResultChartTarget;
@@ -1163,7 +1019,6 @@ fn result_chart_images_are_written_into_the_staged_array() {
     const RED_PX: [u8; 3] = [200, 10, 10];
     const GREEN_PX: [u8; 3] = [10, 200, 10];
 
-    // A on its own array: written, keyed to its staging's installation.
     let token = r.install(ScreenKind::Result, &a, 1).unwrap();
     let t1 = r
         .write_result_chart(
@@ -1183,7 +1038,6 @@ fn result_chart_images_are_written_into_the_staged_array() {
     sa.set_chart_images(t1);
     assert_eq!(rgb_at(&pixels(&mut r, &mut sa, &[]), W, A_AT), RED_PX);
 
-    // B on A's pages, the same set: nothing written, its own key.
     let token = r.install(ScreenKind::Result, &b, 2).unwrap();
     let t2 = r
         .write_result_chart(
@@ -1199,11 +1053,9 @@ fn result_chart_images_are_written_into_the_staged_array() {
     let mut sb = state(&b);
     sb.set_chart_images(t2);
     assert_eq!(rgb_at(&pixels(&mut r, &mut sb, &[]), W, A_AT), RED_PX);
-    // A's table is of another installation: it draws nothing now.
     sb.set_chart_images(t1);
     assert_eq!(rgb_at(&pixels(&mut r, &mut sb, &[]), W, A_AT), BLACK);
 
-    // The record is an id: set 1 gone, still skipped; set 2 writes.
     drop(red);
     r.write_result_chart(ResultChartTarget::Committed, [None, None, None], 1)
         .unwrap();
@@ -1215,7 +1067,6 @@ fn result_chart_images_are_written_into_the_staged_array() {
     sb.set_chart_images(t3);
     assert_eq!(rgb_at(&pixels(&mut r, &mut sb, &[]), W, A_AT), GREEN_PX);
 
-    // A refused write: absent, the record cleared, so set 2 writes again.
     r.refuse_next_result_chart();
     let refused = r
         .write_result_chart(ResultChartTarget::Committed, [Some(&green), None, None], 4)
@@ -1226,7 +1077,6 @@ fn result_chart_images_are_written_into_the_staged_array() {
         .unwrap();
     assert_eq!(r.result_chart_writes(), 3, "the record was cleared");
 
-    // A restore: a new array, the old tables undrawable until written.
     let installation = r.installation(ScreenKind::Result).unwrap();
     let before = r.result_chart_key();
     r.restore(ScreenKind::Result, &installation).unwrap();
@@ -1240,15 +1090,6 @@ fn result_chart_images_are_written_into_the_staged_array() {
     assert_eq!(rgb_at(&pixels(&mut r, &mut sb, &[]), W, A_AT), GREEN_PX);
 }
 
-/// V18b, the renderer's places: every result atlas a render-side owner
-/// holds is named in `retained_atlases` until its last holder goes: a
-/// pages-only installation replaced by a view's union commit (its array in
-/// the standing entry), `disable_result` with a staging in hand (the
-/// installation and the staging each in an entry), and play's admission
-/// releasing the result (R5, the standing entry); each gone once
-/// destroyed.
-// Revert: a dropped staging's entry naming nothing (`bundle_id` read as
-// `None` in `retire_candidate`) -> "the staging's atlas not named".
 #[test]
 fn every_result_holder_is_named_until_its_destruction() {
     let mut r = offscreen(W, H);
@@ -1261,7 +1102,6 @@ fn every_result_holder_is_named_until_its_destruction() {
         kept(&r, ScreenKind::Result),
         (Some(x.a.atlas_id()), None, vec![])
     );
-    // A view's union on other pages replaces the pages-only installation.
     let token = r.install(ScreenKind::Result, &x.c, 2).unwrap();
     assert_eq!(
         kept(&r, ScreenKind::Result).1,
@@ -1278,7 +1118,6 @@ fn every_result_holder_is_named_until_its_destruction() {
         kept(&r, ScreenKind::Result),
         (Some(x.c.atlas_id()), None, vec![])
     );
-    // Disabled with a staging in hand: both in entries.
     let _staged = r.install(ScreenKind::Result, &x.a, 3).unwrap();
     r.disable_result();
     let (committed, staged, mut entries) = kept(&r, ScreenKind::Result);
@@ -1289,7 +1128,6 @@ fn every_result_holder_is_named_until_its_destruction() {
     assert_eq!(entries, want, "the staging's atlas not named");
     settle(&mut r);
     assert_eq!(kept(&r, ScreenKind::Result), (None, None, vec![]));
-    // R5: play's admission releases the result into its standing entry.
     let mut r = offscreen(W, H);
     let play = solid_bundle(&r, &Look::left(GREEN), [16, 16]);
     let token = r.install(ScreenKind::Result, &x.c, 1).unwrap();
@@ -1301,8 +1139,6 @@ fn every_result_holder_is_named_until_its_destruction() {
     let _token = r.stage(&play, &attempt(&r, &chart, &ctx), 2).unwrap();
     assert!(r.take_result_release());
     assert!(r.result_bundle().is_none(), "the result is released");
-    // Released into its entry, which the staging's admission destroyed in
-    // its call (2a): never dropped unrecorded.
     let n = r.destructions_recorded() - from;
     let all: Vec<_> = r.destructions().copied().collect();
     assert!(
