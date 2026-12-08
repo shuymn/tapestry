@@ -1,11 +1,3 @@
-//! Capped reads, image headers and decoding: a whole PNG through `png`, a
-//! whole JPEG or BMP through `image`, or an oversized PNG in bands of rows
-//! through `png`; a skin's `.cim` image has its own reader
-//! ([`super::cim`]).
-//!
-//! No decoder is handed a file: bytes are read here, with every read
-//! bounded, into an owned buffer the decoder then takes over.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::cell::Cell;
@@ -21,38 +13,20 @@ use image::{
 use super::cim::{CimError, CimFormat};
 use super::{HEADER_BYTES, MAX_IMAGE_TEXELS, MAX_SIDE, MAX_STREAMED_TEXELS, Unbanded};
 
-/// The most a decoder may allocate while reading a header (chunk buffers
-/// before the image data).
 const HEADER_ALLOC: u64 = 4 << 20;
-/// The widest native texel of an enabled format: 16-bit RGBA PNG.
 pub(crate) const NATIVE_TEXEL_BYTES: u64 = 8;
-/// Room above the native image for a decoder's own buffers, when no
-/// limit is given.
 const DECODE_MARGIN: u64 = 1 << 20;
-/// A read buffer grows by at most this much at a time.
 const READ_STEP: u64 = 1 << 20;
-/// The rows of one band of a file decoded in bands.
 pub(crate) const BAND_ROWS: u32 = 16;
-/// What `png` may allocate by its own count while it decodes a file in
-/// bands, or whole under a limit: the metadata it keeps and its output
-/// row.
 pub(crate) const PNG_WORK_BYTES: usize = 1 << 20;
 
-/// How a file is decoded, decided from its header at admission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// Whole, through `image`: at most [`MAX_IMAGE_TEXELS`], with a PNG's
-    /// header fields (none for a JPEG or BMP).
     Full(Option<PngHeader>),
-    /// In bands of [`BAND_ROWS`] rows: a non-interlaced, non-animated PNG
-    /// past [`MAX_IMAGE_TEXELS`], with the header fields admission read.
     Banded(PngHeader),
-    /// Whole, by the `.cim` reader ([`super::cim`]): at most
-    /// [`MAX_IMAGE_TEXELS`], with the pixel format admission read.
     Cim(CimFormat),
 }
 
-/// A PNG header's fields that decide how its rows decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PngHeader {
     pub color: png::ColorType,
@@ -60,34 +34,22 @@ pub(crate) struct PngHeader {
     pub interlaced: bool,
 }
 
-/// What a header says: the dimensions, and how the file decodes, or why
-/// a file past [`MAX_IMAGE_TEXELS`] cannot be decoded in bands.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Probe {
     pub dims: [u32; 2],
     pub mode: Result<Mode, Unbanded>,
 }
 
-/// Why a header or an image was not read.
 #[derive(Debug)]
 pub(crate) enum DecodeError {
-    /// The header was not within the first [`HEADER_BYTES`].
     HeaderTooLarge,
     Unsupported,
-    /// The dimensions differ from the ones expected.
     Changed,
-    /// The format or a header field other than the dimensions differs
-    /// from the ones admission read.
     HeaderChanged,
-    /// `png` met its own allocation limit ([`PNG_WORK_BYTES`]).
     DecoderLimit,
-    /// A buffer of the read or decode, or the decoder's own buffers by
-    /// their bound, was past the limit given, or a buffer was refused by
-    /// the allocator.
     Refused,
     Image(ImageError),
     Png(png::DecodingError),
-    /// A `.cim` file's stream or pixel format.
     Cim(CimError),
     Io(io::Error),
 }
@@ -110,7 +72,6 @@ impl From<png::DecodingError> for DecodeError {
     }
 }
 
-/// Why a decode that may be cancelled stopped.
 #[derive(Debug)]
 pub(crate) enum Halt {
     Cancelled,
@@ -123,49 +84,27 @@ impl From<DecodeError> for Halt {
     }
 }
 
-/// Where a long build asks whether it was cancelled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Site {
-    /// Each piece of a capped read.
     Read,
-    /// Each band of rows.
     Band,
-    /// Each read of the chunks after the image data.
     Trailing,
-    /// Each mip level of each page.
     Mip,
-    /// Before each page's allocation.
     Page,
-    /// After a chart image's decode ([`crate::chart_image`]).
     Decoded,
-    /// After a chart image's fit into its slot.
     Fitted,
-    /// An atlas plan's start, before its rectangles pass.
     PlanRects,
-    /// After the rectangles pass, before the cells' order is sorted.
     PlanSort,
-    /// After the sort, before the area and largest-side scans.
     PlanScan,
-    /// Before each candidate side's table setup.
     PlanSide,
-    /// After a side's table setup, before its first placement.
     PlanPlace,
-    /// Every [`PLAN_BATCH`](crate::atlas::pack::PLAN_BATCH) units inside
-    /// the rectangles pass.
     PlanRectWork,
-    /// Every [`PLAN_BATCH`](crate::atlas::pack::PLAN_BATCH) page tries
-    /// inside a side's placements.
     PlanPlaceWork,
-    /// After the side search, before the plan's texel check.
     PlanEnd,
-    /// Every [`PLAN_BATCH`](crate::atlas::pack::PLAN_BATCH) units inside
-    /// a sheet union ([`super::Sheet::union_checked`]): a cell inserted
-    /// or a file compared.
     UnionWork,
 }
 
 impl Site {
-    /// The site's code in the development marks ([`crate::dev::site`]).
     #[cfg(any(test, feature = "dev-tools"))]
     pub(crate) const fn code(self) -> u8 {
         match self {
@@ -191,13 +130,9 @@ impl Site {
 
 #[cfg(any(test, feature = "dev-tools"))]
 thread_local! {
-    /// The site this thread last asked at: a test's cancellation can
-    /// answer for one site only, and a development cancel names the
-    /// stretch it closes ([`crate::dev::last_site`]).
     pub(crate) static SITE: Cell<Option<Site>> = const { Cell::new(None) };
 }
 
-/// The build was cancelled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cancelled;
 
@@ -209,7 +144,6 @@ impl fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
-/// Asks `cancel` at `site`.
 pub(crate) fn checkpoint(cancel: &dyn Fn() -> bool, site: Site) -> Result<(), Cancelled> {
     #[cfg(any(test, feature = "dev-tools"))]
     SITE.with(|s| s.set(Some(site)));
@@ -218,7 +152,6 @@ pub(crate) fn checkpoint(cancel: &dyn Fn() -> bool, site: Site) -> Result<(), Ca
     if cancel() { Err(Cancelled) } else { Ok(()) }
 }
 
-/// Whether `e` carries a cancellation out of a reader.
 pub(crate) fn is_cancelled(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|inner| inner.is::<Cancelled>())
 }
@@ -227,8 +160,6 @@ fn to_usize(n: u64) -> io::Result<usize> {
     usize::try_from(n).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))
 }
 
-/// An I/O error of a read, [`DecodeError::Refused`] for a buffer the
-/// allocator refused.
 pub(crate) fn io_error(e: io::Error) -> DecodeError {
     if e.kind() == io::ErrorKind::OutOfMemory {
         DecodeError::Refused
@@ -242,10 +173,6 @@ fn reserve(buf: &mut Vec<u8>, n: u64) -> io::Result<()> {
         .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))
 }
 
-/// Reads at most `limit` bytes of `file` into a buffer reserved for
-/// `expect` bytes (capped at `limit`) and grown by at most [`READ_STEP`] at
-/// a time, asking `cancel` before each piece. Returns the bytes and whether
-/// the file holds more; a cancellation is an error [`is_cancelled`] sees.
 pub(crate) fn read_capped(
     file: &mut File,
     expect: u64,
@@ -282,7 +209,6 @@ pub(crate) fn read_capped(
     }
 }
 
-/// A reader over `bytes` with its format guessed from the content.
 fn reader<R: BufRead + Seek>(bytes: R) -> Result<ImageReader<R>, DecodeError> {
     let reader = ImageReader::new(bytes)
         .with_guessed_format()
@@ -293,19 +219,11 @@ fn reader<R: BufRead + Seek>(bytes: R) -> Result<ImageReader<R>, DecodeError> {
     Ok(reader)
 }
 
-/// Whether a file of `dims` passes [`MAX_IMAGE_TEXELS`] within the side
-/// and [`MAX_STREAMED_TEXELS`] caps: the files decoded in bands when they
-/// can be.
 fn oversized([w, h]: [u32; 2]) -> bool {
     let texels = u64::from(w) * u64::from(h);
     w <= MAX_SIDE && h <= MAX_SIDE && texels > MAX_IMAGE_TEXELS && texels <= MAX_STREAMED_TEXELS
 }
 
-/// The header of `file` (`len` bytes long, at most [`HEADER_BYTES`] of it
-/// read): its dimensions, and how it decodes. A file past
-/// [`MAX_IMAGE_TEXELS`] within the other caps is read again, when it is a
-/// PNG, by the banded decoder's own settings through the start of its
-/// image data, for the fields of its banded decoding or why it has none.
 pub(crate) fn header(file: &mut File, len: u64) -> Result<Probe, DecodeError> {
     let (bytes, more) = read_capped(file, len, HEADER_BYTES, &|| false).map_err(io_error)?;
     let mut reader = reader(Cursor::new(bytes.as_slice()))?;
@@ -334,11 +252,6 @@ pub(crate) fn header(file: &mut File, len: u64) -> Result<Probe, DecodeError> {
     Ok(Probe { dims, mode })
 }
 
-/// A `png` decoder over `r` as the banded path reads: its allocation
-/// limit set before the header is parsed, text and colour profiles
-/// skipped (their checksums still checked), every checksum verified and
-/// an ancillary chunk's failure refused, and each row expanded to 8 or 16
-/// bits a sample as `image` reads it.
 fn png_decoder<R: BufRead + Seek>(r: R) -> png::Decoder<R> {
     let mut options = png::DecodeOptions::default();
     options.set_ignore_checksums(false);
@@ -353,7 +266,6 @@ fn png_decoder<R: BufRead + Seek>(r: R) -> png::Decoder<R> {
     decoder
 }
 
-/// The dimensions and header fields in a PNG's `IHDR`.
 fn png_ihdr(bytes: &[u8]) -> Result<([u32; 2], PngHeader), DecodeError> {
     let mut decoder = png::Decoder::new_with_limits(
         Cursor::new(bytes),
@@ -371,15 +283,6 @@ fn png_ihdr(bytes: &[u8]) -> Result<([u32; 2], PngHeader), DecodeError> {
     Ok(([w, h], header))
 }
 
-/// Checks `bytes`, a file admitted for a whole decode with `dims` and
-/// `header`, before it is decoded: a PNG admitted must still be one with
-/// the same dimensions and header fields, and a JPEG or BMP must not
-/// have become a PNG.
-///
-/// # Errors
-///
-/// [`DecodeError::Changed`] for other dimensions,
-/// [`DecodeError::HeaderChanged`] for another format or header field.
 pub(crate) fn check_whole(
     bytes: &[u8],
     dims: [u32; 2],
@@ -405,7 +308,6 @@ pub(crate) fn check_whole(
     }
 }
 
-/// The banded mode of an oversized PNG's first bytes, or why it has none.
 fn png_mode(bytes: &[u8]) -> Result<Result<Mode, Unbanded>, DecodeError> {
     let mut decoder = png_decoder(Cursor::new(bytes));
     let info = decoder.read_header_info()?;
@@ -424,37 +326,10 @@ fn png_mode(bytes: &[u8]) -> Result<Result<Mode, Unbanded>, DecodeError> {
     Ok(Ok(Mode::Banded(header)))
 }
 
-/// Decodes `bytes`, which must hold an image of `dims`, into RGBA8 with
-/// straight alpha.
-///
-/// Memory, for `E` encoded bytes and `T` texels: while decoding, the
-/// encoded bytes, the decoder's own buffers ([`png_scratch`] and what `png`
-/// counts, [`jpeg_scratch`], [`bmp_scratch`]) and the native image (8T at
-/// most); then, while converting, the native image and its RGBA8 copy (12T
-/// at most, none when the native image is already RGBA8); [`peak`] is the
-/// larger. Here no limit holds that sum: with `T` at most
-/// [`MAX_IMAGE_TEXELS`](super::MAX_IMAGE_TEXELS) (12 Mi) the native image
-/// and its RGBA8 copy are at most 144 MiB, but a decoder's own buffers grow
-/// with `E` (a JPEG's envelope is 8E and more), so a caller that states a
-/// bound passes it to [`decode_alpha`] (a chart image's and a BGA
-/// picture's, [`DECODE_LIMIT`](crate::chart_image::DECODE_LIMIT)). The
-/// native image and the RGBA8 copy are allocated here, so a refusal is an
-/// error rather than an abort; a decoder's own buffers are only bounded,
-/// and abort as any out-of-memory does.
 pub(crate) fn decode(bytes: Vec<u8>, dims: [u32; 2]) -> Result<RgbaImage, DecodeError> {
     decode_alpha(bytes, dims, None).map(|(image, _)| image)
 }
 
-/// [`decode`], and whether the decoded picture has an alpha channel (its
-/// decoder's colour type: a PNG's alpha or transparency chunk, a BMP's
-/// alpha mask).
-///
-/// With `limit`, the decode holds at most `limit` bytes at once: its
-/// [`peak`], from the header and the file's length, is checked against it
-/// before the decoder is built, `png` counts its own buffers within
-/// [`PNG_WORK_BYTES`], and the native image and the RGBA8 copy are
-/// allocated fallibly. Past it, or a buffer refused by the allocator, the
-/// picture is [`DecodeError::Refused`].
 pub(crate) fn decode_alpha(
     bytes: Vec<u8>,
     dims: [u32; 2],
@@ -480,13 +355,6 @@ pub(crate) fn decode_alpha(
     Ok((rgba8(samples, layout, w, h)?, layout.alpha()))
 }
 
-/// The most the native image of a picture of `dims` in `format` (a PNG's
-/// `header`) can take, and the most its decode from a file of `len` bytes
-/// holds at once: while decoding, the file, the decoder's own buffers by
-/// their bound and the native image; while converting, the native image and
-/// its RGBA8 copy. The native image is taken at its largest for the format:
-/// 3 bytes a texel for a JPEG, 4 for a BMP, and for a PNG its colour type
-/// and depth expanded, with the alpha a transparency chunk may add.
 fn peak(
     format: Option<ImageFormat>,
     header: Option<PngHeader>,
@@ -496,14 +364,12 @@ fn peak(
     let [w, h] = dims;
     let texels = u64::from(w) * u64::from(h);
     let (texel, decoder) = match (format, header) {
-        // The file, kept by the decoder, and an `eXIf` chunk's copy of it.
         (Some(ImageFormat::Png), Some(header)) => (
             png_texel(header),
             png_scratch(header, w)
                 .saturating_add(u64::try_from(PNG_WORK_BYTES).unwrap_or(u64::MAX))
                 .saturating_add(len.saturating_mul(2)),
         ),
-        // The file's copies are the envelope's.
         (Some(ImageFormat::Jpeg), None) => (3, jpeg_scratch(len, dims)),
         (Some(ImageFormat::Bmp), None) => (4, bmp_scratch(w).saturating_add(len)),
         _ => return Err(DecodeError::Unsupported),
@@ -514,8 +380,6 @@ fn peak(
     Ok((native, decoding.max(converting)))
 }
 
-/// The bytes of a PNG texel of `header`'s colour type and depth as `png`
-/// expands it, with the alpha a transparency chunk may add.
 fn png_texel(header: PngHeader) -> u64 {
     let channels = match header.color {
         png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha => 2,
@@ -528,15 +392,6 @@ fn png_texel(header: PngHeader) -> u64 {
     }
 }
 
-/// The most `image`'s JPEG decoder allocates beside the native image for a
-/// file of `len` bytes and `w`×`h` texels, by an envelope that reads
-/// neither the file's sampling nor its scans: the copies of the input and
-/// of its metadata segments (8 `len` and 64 KiB), the coefficient planes a
-/// progressive or multi-scan file keeps (8 (w + 31)(h + 31)), and the rows
-/// and upsampling buffers of the widest sampling (3 410 (w + 31)).
-/// `zune-jpeg` takes no byte limit and allocates infallibly, so this is
-/// their only bound; its constants follow `zune-jpeg` 0.5.15 under `image`
-/// 0.25.10 (`the_decoder_bounds_follow_the_locked_versions`).
 fn jpeg_scratch(len: u64, [w, h]: [u32; 2]) -> u64 {
     let [w, h] = [u64::from(w) + 31, u64::from(h) + 31];
     len.saturating_mul(8)
@@ -545,20 +400,10 @@ fn jpeg_scratch(len: u64, [w, h]: [u32; 2]) -> u64 {
         .saturating_add(3_410 * w)
 }
 
-/// The most `image`'s BMP decoder allocates beside the native image for a
-/// picture `w` wide: its palette (768 bytes kept, 1 024 read) and one row
-/// of 8-bit palette indices (4 ⌈w / 4⌉), or at most 256 bytes of a run in
-/// a run-length file. It takes no byte limit (`image` 0.25.10).
 fn bmp_scratch(w: u32) -> u64 {
     1_792 + 4 * u64::from(w.div_ceil(4))
 }
 
-/// The most `png` 0.18 allocates outside its own count while it decodes a
-/// PNG `w` wide of `header`'s colour type and depth: the window of inflated
-/// rows, twice the most it grows to (max(4R, 128 KiB) + 2R + 40 KiB for a
-/// filtered row of R bytes), two rows of a stream cut short, a
-/// deinterlaced row (8w), and the inflater's tables (32 KiB). Its own
-/// count covers its chunk buffers and its output row.
 fn png_scratch(header: PngHeader, w: u32) -> u64 {
     let samples: u64 = match header.color {
         png::ColorType::Grayscale | png::ColorType::Indexed => 1,
@@ -572,12 +417,6 @@ fn png_scratch(header: PngHeader, w: u32) -> u64 {
     2 * window + 2 * row + 8 * u64::from(w) + (32 << 10)
 }
 
-/// A PNG decoded whole by `png` as `image` reads it, each row expanded to
-/// 8 or 16 bits a sample, its text chunks and colour profile skipped, its
-/// native image at most `most`. `png` counts its own buffers (its chunk
-/// buffers, an `eXIf` chunk's among them, and its output row) within
-/// [`PNG_WORK_BYTES`] when `limited`, past it [`DecodeError::Refused`];
-/// otherwise within the native image's largest and 1 MiB.
 fn png_whole(
     bytes: Vec<u8>,
     [w, h]: [u32; 2],
@@ -617,9 +456,6 @@ fn png_whole(
     Ok((buf, layout))
 }
 
-/// A JPEG or BMP decoded whole by `image`, its native image at most `most`,
-/// its decoder's limit `limit` (or the native image and 1 MiB), which
-/// these decoders apply to the dimensions alone.
 fn image_whole(
     bytes: Vec<u8>,
     [w, h]: [u32; 2],
@@ -645,8 +481,6 @@ fn image_whole(
     Ok((buf, layout))
 }
 
-/// `n` zero bytes, [`DecodeError::Refused`] when the allocator refuses
-/// them.
 pub(crate) fn zeroed(n: u64) -> Result<Vec<u8>, DecodeError> {
     let n = usize::try_from(n).map_err(|_| DecodeError::Refused)?;
     let mut v = Vec::new();
@@ -655,9 +489,6 @@ pub(crate) fn zeroed(n: u64) -> Result<Vec<u8>, DecodeError> {
     Ok(v)
 }
 
-/// How a decoded image's texels are laid out: grey, grey and alpha, RGB or
-/// RGBA (`channels`), of 8-bit samples or of 16-bit ones in the byte order
-/// `wide` reads.
 #[derive(Clone, Copy)]
 struct Layout {
     channels: usize,
@@ -665,8 +496,6 @@ struct Layout {
 }
 
 impl Layout {
-    /// The layout of `image`'s decoded `color` (16-bit samples in native
-    /// byte order).
     fn of_image(color: ColorType) -> Result<Self, DecodeError> {
         let ne: fn([u8; 2]) -> u16 = u16::from_ne_bytes;
         let (channels, wide) = match color {
@@ -683,7 +512,6 @@ impl Layout {
         Ok(Self { channels, wide })
     }
 
-    /// The layout of `png`'s expanded output (16-bit samples big-endian).
     fn of_png(color: png::ColorType, depth: png::BitDepth) -> Result<Self, DecodeError> {
         let be: fn([u8; 2]) -> u16 = u16::from_be_bytes;
         let wide = match depth {
@@ -702,20 +530,15 @@ impl Layout {
         Ok(Self { channels, wide })
     }
 
-    /// Whether the texels carry alpha.
     const fn alpha(self) -> bool {
         self.channels.is_multiple_of(2)
     }
 
-    /// The bytes of one texel.
     const fn bytes(self) -> usize {
         self.channels * if self.wide.is_some() { 2 } else { 1 }
     }
 }
 
-/// The native samples `buf` of a `w`×`h` image of `layout` in RGBA8:
-/// `buf` itself when it already is, else converted texel by texel
-/// ([`texel`]) into one allocation made here.
 fn rgba8(buf: Vec<u8>, layout: Layout, w: u32, h: u32) -> Result<RgbaImage, DecodeError> {
     let bad = || DecodeError::Unsupported;
     if layout.channels == 4 && layout.wide.is_none() {
@@ -737,10 +560,6 @@ fn rgba8(buf: Vec<u8>, layout: Layout, w: u32, h: u32) -> Result<RgbaImage, Deco
     RgbaImage::from_raw(w, h, out).ok_or_else(bad)
 }
 
-/// One texel `src` of `layout` in RGBA8, as `image` converts it: an 8-bit
-/// sample as it is, a 16-bit one `x` to the nearest of `x / 257`
-/// (`(x + 128) / 257`); grey goes to red, green and blue, and a missing
-/// alpha is opaque.
 fn texel(src: &[u8], layout: Layout) -> [u8; 4] {
     let mut s = [0_u8; 4];
     match layout.wide {
@@ -764,17 +583,11 @@ fn texel(src: &[u8], layout: Layout) -> [u8; 4] {
     }
 }
 
-/// Where the bands of a file decoded in bands go.
 pub(crate) trait Bands {
-    /// Whether anything draws rows `top..bottom`: a band nothing draws is
-    /// decoded but not converted.
     fn wants(&mut self, top: u32, bottom: u32) -> bool;
-    /// The band whose first row is `top`, in RGBA8 with straight alpha.
     fn put(&mut self, top: u32, band: &RgbaImage);
 }
 
-/// The encoded bytes as `png` reads them: once every row is read, each
-/// read asks `cancel` first, the rest of the image data included.
 struct Source<'a> {
     bytes: Cursor<Vec<u8>>,
     cancel: &'a dyn Fn() -> bool,
@@ -820,31 +633,11 @@ fn out_of_memory(e: std::collections::TryReserveError) -> Halt {
     )))
 }
 
-/// One band's native samples, as `png` expands them.
 enum Samples {
     Eight(Vec<u8>),
     Sixteen(Vec<u16>),
 }
 
-/// Decodes `bytes`, a PNG admitted for banded decoding with `dims` and
-/// `header`, row by row, handing each band of [`BAND_ROWS`] rows that
-/// `out` wants to it in RGBA8, converted as [`decode`] converts a whole
-/// image; then reads the chunks after the image data through `IEND`.
-/// `cancel` is asked before each band and each read after the rows.
-///
-/// Memory, for `E` encoded bytes and a width `W` of at most [`MAX_SIDE`]:
-/// the encoded bytes; `png`'s own buffers (its metadata and output row
-/// within [`PNG_WORK_BYTES`], the inflater's tables and a window of
-/// filtered rows); one expanded row (8W); and one band, native (8 × 16 W)
-/// beside its RGBA8 copy (4 × 16 W).
-///
-/// # Errors
-///
-/// [`DecodeError::Changed`] when the dimensions differ from `dims`, and
-/// [`DecodeError::HeaderChanged`] when the bytes are not a PNG, the
-/// colour type, bit depth or interlacing differ from `header`, or the
-/// file is now animated, all before any row is decoded; the decoder's
-/// errors after that.
 pub(crate) fn banded(
     bytes: Vec<u8>,
     dims: [u32; 2],
@@ -923,15 +716,11 @@ pub(crate) fn banded(
         }
         top = bottom;
     }
-    // Every row read: from here each read asks `cancel`, as the reader is
-    // exhausted (draining the rest of the image data chunks) and the
-    // chunks after them are read through `IEND`.
     trailing.set(true);
     reader.read_row(&mut row).map_err(png_halt)?;
     reader.finish().map_err(png_halt)
 }
 
-/// An empty band of `rows` rows of `line` bytes, in samples of `depth`.
 fn samples(depth: png::BitDepth, line: usize, rows: u32) -> Result<Samples, Halt> {
     let bytes = line.saturating_mul(usize::try_from(rows).unwrap_or(usize::MAX));
     Ok(if depth == png::BitDepth::Sixteen {
@@ -945,8 +734,6 @@ fn samples(depth: png::BitDepth, line: usize, rows: u32) -> Result<Samples, Halt
     })
 }
 
-/// A band of `w`×`rows` native samples of `color` in RGBA8, by `image`'s
-/// conversion, which gives what [`decode`]'s own gives.
 fn to_rgba8(band: Samples, color: png::ColorType, w: u32, rows: u32) -> Result<RgbaImage, Halt> {
     use png::ColorType as C;
     let bad = || Halt::Failed(DecodeError::Unsupported);
@@ -989,14 +776,12 @@ mod tests {
 
     use super::{DecodeError, decode_alpha};
 
-    /// `image` encoded as `format`.
     fn encoded(image: &DynamicImage, format: ImageFormat) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
         image.write_to(&mut out, format).unwrap();
         out.into_inner()
     }
 
-    /// A sample that differs across the picture, of 16 bits.
     fn wide(x: u32, y: u32, k: u32) -> u16 {
         u16::try_from((x * 1031 + y * 977 + k * 4099) % 65_536).unwrap()
     }
@@ -1005,9 +790,6 @@ mod tests {
         u8::try_from((x * 7 + y * 13 + k * 61) % 256).unwrap()
     }
 
-    /// The conversion done here, texel by texel into its own allocation,
-    /// gives `image`'s own result for every colour type an enabled format
-    /// decodes to, and for every 8-bit and 16-bit sample value.
     #[test]
     fn the_bounded_conversion_matches_image_s() {
         let [w, h] = [37, 41];
@@ -1040,7 +822,6 @@ mod tests {
         files.push(("rgb bmp".into(), encoded(&images[2], ImageFormat::Bmp)));
         files.push(("rgb jpeg".into(), encoded(&images[2], ImageFormat::Jpeg)));
         files.push(("luma jpeg".into(), encoded(&images[0], ImageFormat::Jpeg)));
-        // Every sample value: 8 bits in grey and alpha, 16 bits in grey.
         let every8 = DynamicImage::ImageLumaA8(ImageBuffer::from_fn(256, 1, |x, _| {
             let v = u8::try_from(x).unwrap();
             LumaA([v, u8::MAX - v])
@@ -1070,50 +851,25 @@ mod tests {
         }
     }
 
-    /// A picture's name, file and dimensions, and the edge of its decode
-    /// from the file's length.
     type Case<'a> = (&'a str, Vec<u8>, [u32; 2], &'a dyn Fn(u64) -> u64);
 
-    /// With a limit, a decode is refused before its decoder is built when
-    /// the most it holds at once passes the limit by one byte, and decoded
-    /// at it, whichever phase holds the most: while decoding, the file, the
-    /// decoder's own buffers by their bound (a JPEG's envelope, a BMP's
-    /// palette and row, a PNG's window of rows and its own count) and the
-    /// native image at its largest for the format; while converting, the
-    /// native image and its RGBA8 copy.
     #[test]
     fn a_limit_holds_each_phase_of_a_decode_at_its_edge() {
         let small = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(16, 2, Rgb([9, 8, 7])));
         let large = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(640, 480, Rgb([9, 8, 7])));
-        // Each edge worked out from the bounds' documented terms, not by
-        // calling them, so a term left out of a bound moves the bound and
-        // not the edge.
         let cases: [Case<'_>; 4] = [
-            // Decoding holds the most: the decoder's own buffers outweigh
-            // the picture. A JPEG's envelope: 8 times the file, 64 KiB,
-            // 8 (16 + 31)(2 + 31) and 3 410 (16 + 31); its native image
-            // 3 bytes a texel.
             (
                 "JPEG",
                 encoded(&small, ImageFormat::Jpeg),
                 [16, 2],
                 &|len| 8 * len + 65_536 + 8 * 47 * 33 + 3_410 * 47 + 16 * 2 * 3,
             ),
-            // A BMP's file, palette (1 792) and row of 4 ⌈16 / 4⌉; its
-            // native image at its largest, 4 bytes a texel.
             ("BMP", encoded(&small, ImageFormat::Bmp), [16, 2], &|len| {
                 len + 1_792 + 16 + 16 * 2 * 4
             }),
-            // A PNG's file twice, its window twice (a filtered row R of
-            // 1 + 16 × 3 = 49 bytes: max(4R + 64, 128 KiB) + 2R + 40 KiB =
-            // 172 130), two rows, a deinterlaced row (8 × 16) and the
-            // inflater's tables (32 KiB), `png`'s own 1 MiB, and its native
-            // image at its largest for RGB, 4 bytes a texel.
             ("PNG", encoded(&small, ImageFormat::Png), [16, 2], &|len| {
                 2 * len + 2 * 172_130 + 2 * 49 + 8 * 16 + 32_768 + 1_048_576 + 16 * 2 * 4
             }),
-            // Converting holds the most: the native image, at a BMP's
-            // largest, beside its RGBA8 copy.
             (
                 "large BMP",
                 encoded(&large, ImageFormat::Bmp),
@@ -1132,7 +888,6 @@ mod tests {
         }
     }
 
-    /// The PNG CRC of `bytes`.
     fn crc32(bytes: &[u8]) -> u32 {
         let mut c = !0_u32;
         for &b in bytes {
@@ -1148,10 +903,6 @@ mod tests {
         !c
     }
 
-    /// With a limit, `png` counts its own buffers within
-    /// [`PNG_WORK_BYTES`]: a PNG whose `eXIf` chunk is past it is refused,
-    /// though the most its decode holds is within the limit; without a
-    /// limit `png` counts the native image and 1 MiB, and it decodes.
     #[test]
     fn a_limit_holds_png_s_own_count() {
         let picture = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(640, 480, Rgb([9, 8, 7])));
@@ -1163,7 +914,6 @@ mod tests {
         body.extend_from_slice(&data);
         chunk.extend_from_slice(&body);
         chunk.extend_from_slice(&crc32(&body).to_be_bytes());
-        // After the signature (8 bytes) and `IHDR` (25).
         bytes.splice(33..33, chunk);
         assert!(matches!(
             decode_alpha(bytes.clone(), [640, 480], Some(161 << 20)),
@@ -1172,10 +922,6 @@ mod tests {
         assert!(decode_alpha(bytes, [640, 480], None).is_ok());
     }
 
-    /// The bounds of the decoders' own buffers ([`jpeg_scratch`],
-    /// [`bmp_scratch`], [`png_scratch`]) were read from these versions'
-    /// sources: a lock file that moves any of them fails here until they
-    /// are read again.
     #[test]
     fn the_decoder_bounds_follow_the_locked_versions() {
         let lock = include_str!("../../../../Cargo.lock").replace("\r\n", "\n");

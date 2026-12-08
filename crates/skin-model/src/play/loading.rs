@@ -1,9 +1,3 @@
-//! The loading runtime: the play screen's state from a chart's choice to
-//! its READY state, isolated from any attempt (stage3.md R3, "The loading
-//! runtime"). It holds its own fields, timer starts and readings and text
-//! lines, and no chart, notes, reducer or effects; a frame fills it from a
-//! [`LoadingFrame`] and draws it with a play's own evaluation and drawing.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 #![deny(clippy::float_arithmetic, clippy::float_cmp)]
 
@@ -30,42 +24,22 @@ use crate::widget::lanes::{LaneView, Side};
 use crate::widget::ratio_bar::ScoreRate;
 use crate::widget::text::TextTable;
 
-/// A field's class while the play screen loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadingField {
-    /// Read from the loading frame: `load.percent`, `autoplay`,
-    /// `lane_option`, the application's readouts (`app.*`, `clock.*`) and
-    /// the speed readouts (the tempo, the hi-speed, the duration and its
-    /// variants, [`LoadingReadouts`]), each of those with its validity.
     Live,
-    /// The frame's settings: its stored covers, display offset and
-    /// hi-speed fix.
     Setting,
-    /// Available while the frame gives a gauge descriptor: its start, its
-    /// look and whether it is given.
     Descriptor,
-    /// Available while the frame gives this datum of the chosen chart:
-    /// its play level, its difficulty, whether it has a BGA, its images,
-    /// its length, a full play's remaining time, or its best and target.
     Chosen,
-    /// Known before the play starts: it reads its READY value, which a
-    /// program may read: the counts, the score and its rates, the ranks
-    /// and `time.progress_ppm`.
     Before,
-    /// Not read: a program reading it is rejected for loading.
     Unavailable,
 }
 
-/// A built-in timer's class while the play screen loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadingTimer {
-    /// Started at the loading lifetime's origin: `loading` and `screen`.
     Live,
-    /// Known off: it reads as off, which a program may read.
     Off,
 }
 
-/// Every PLAY field's class while loading, in slot order (`field::*`).
 const FIELDS: [LoadingField; field::COUNT] = {
     use LoadingField::{Before, Chosen, Descriptor, Live, Setting, Unavailable};
     [
@@ -120,38 +94,30 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Before,      // count.late.poor
         Before,      // count.early.empty_poor
         Before,      // count.late.empty_poor
-        // The duration variants, 51 to 74: the frame's speed readouts,
-        // each with its validity (MAIN's unknown for a practice Start).
-        Live, // duration.current.covered.ms
-        Live, // duration.current.covered.green
-        Live, // duration.current.covered.valid
-        Live, // duration.current.uncovered.ms
-        Live, // duration.current.uncovered.green
-        Live, // duration.current.uncovered.valid
-        Live, // duration.main.covered.ms
-        Live, // duration.main.covered.green
-        Live, // duration.main.covered.valid
-        Live, // duration.main.uncovered.ms
-        Live, // duration.main.uncovered.green
-        Live, // duration.main.uncovered.valid
-        Live, // duration.min.covered.ms
-        Live, // duration.min.covered.green
-        Live, // duration.min.covered.valid
-        Live, // duration.min.uncovered.ms
-        Live, // duration.min.uncovered.green
-        Live, // duration.min.uncovered.valid
-        Live, // duration.max.covered.ms
-        Live, // duration.max.covered.green
-        Live, // duration.max.covered.valid
-        Live, // duration.max.uncovered.ms
-        Live, // duration.max.uncovered.green
-        Live, // duration.max.uncovered.valid
-        // The native block, 75 to 85: the native HUD's values come from
-        // the lanes' gain, which no loading frame carries (its lanes draw
-        // no notes). The whites take the effective lift with the
-        // configured covers; they are part of that HUD, not settings, so
-        // they are unavailable too, and a loading skin reads the stored
-        // covers through the `Setting` fields above instead.
+        Live,        // duration.current.covered.ms
+        Live,        // duration.current.covered.green
+        Live,        // duration.current.covered.valid
+        Live,        // duration.current.uncovered.ms
+        Live,        // duration.current.uncovered.green
+        Live,        // duration.current.uncovered.valid
+        Live,        // duration.main.covered.ms
+        Live,        // duration.main.covered.green
+        Live,        // duration.main.covered.valid
+        Live,        // duration.main.uncovered.ms
+        Live,        // duration.main.uncovered.green
+        Live,        // duration.main.uncovered.valid
+        Live,        // duration.min.covered.ms
+        Live,        // duration.min.covered.green
+        Live,        // duration.min.covered.valid
+        Live,        // duration.min.uncovered.ms
+        Live,        // duration.min.uncovered.green
+        Live,        // duration.min.uncovered.valid
+        Live,        // duration.max.covered.ms
+        Live,        // duration.max.covered.green
+        Live,        // duration.max.covered.valid
+        Live,        // duration.max.uncovered.ms
+        Live,        // duration.max.uncovered.green
+        Live,        // duration.max.uncovered.valid
         Unavailable, // native.hispeed.x100
         Unavailable, // native.hispeed.valid
         Unavailable, // native.duration.ms
@@ -163,20 +129,13 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Unavailable, // native.lift.white
         Unavailable, // native.hidden.white
         Unavailable, // native.floating
-        // The BPM-change fact, 86 and 87: a play context's, which no
-        // loading frame carries.
         Unavailable, // bpm.change
         Unavailable, // bpm.change_valid
-        // The play level, 88 and 89: the chosen chart's, from the frame.
-        Chosen, // chart.level
-        Chosen, // chart.level_valid
-        // Whether the attempt is autoplay: the frame's.
-        Live, // autoplay
-        // The recent timing, 91 and 92: the reducer's, which a loading
-        // state does not have.
+        Chosen,      // chart.level
+        Chosen,      // chart.level_valid
+        Live,        // autoplay
         Unavailable, // judge.recent_ms
         Unavailable, // judge.recent_imperfect
-        // The lanes' visual states, 93 to 100: the reducer's too.
         Unavailable, // judge.lane.0
         Unavailable, // judge.lane.1
         Unavailable, // judge.lane.2
@@ -185,12 +144,7 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Unavailable, // judge.lane.5
         Unavailable, // judge.lane.6
         Unavailable, // judge.lane.7
-        // The progress, 101: 0 until the play starts, as in READY.
-        Before, // time.progress_ppm
-        // The chart's metadata, 102 to 109: its difficulty and whether it
-        // has a BGA are the chosen chart's, from the frame; its total and
-        // its class come with the attempt, from the parsed chart, which a
-        // loading frame does not have.
+        Before,      // time.progress_ppm
         Chosen,      // chart.difficulty
         Chosen,      // chart.difficulty_valid
         Unavailable, // chart.total
@@ -200,73 +154,55 @@ const FIELDS: [LoadingField; field::COUNT] = {
         Unavailable, // chart.judge_class
         Unavailable, // chart.judge_class_valid
         Before,      // point
-        // The chart's images, 111 and 112: given once they are published.
-        Chosen, // chart.stagefile
-        Chosen, // chart.backbmp
-        Chosen, // best.ex
-        Chosen, // target.ex
-        // The paced differences: 0 until the first judgment, as in READY.
-        Before, // best.diff
-        Before, // target.diff
-        Chosen, // best.rate_bp
-        Chosen, // target.rate_bp
-        Chosen, // best.valid
-        Chosen, // best.rate_ppm
-        Chosen, // best.reached
-        Chosen, // target.reached
-        // The ranks, 123 to 138: false until the first judgment.
-        Before, // rank.current.0
-        Before, // rank.current.1
-        Before, // rank.current.2
-        Before, // rank.current.3
-        Before, // rank.current.4
-        Before, // rank.current.5
-        Before, // rank.current.6
-        Before, // rank.current.7
-        Before, // rank.whole.0
-        Before, // rank.whole.1
-        Before, // rank.whole.2
-        Before, // rank.whole.3
-        Before, // rank.whole.4
-        Before, // rank.whole.5
-        Before, // rank.whole.6
-        Before, // rank.whole.7
-        // The settings, 139 and 140: the frame's, from the presentation
-        // snapshot, as its covers.
-        Setting, // display_offset.ms
-        Setting, // settings.fix_hispeed
-        // The application's, 141 to 150: the frame's, whatever the state.
-        Live, // app.fps
-        Live, // clock.year
-        Live, // clock.month
-        Live, // clock.day
-        Live, // clock.hour
-        Live, // clock.minute
-        Live, // clock.second
-        Live, // app.uptime_h
-        Live, // app.uptime_m
-        Live, // app.uptime_s
-        // The whole chart's MAIN tempo, 151 and 152: no library main tempo
-        // yet, so only the loaded chart knows it.
+        Chosen,      // chart.stagefile
+        Chosen,      // chart.backbmp
+        Chosen,      // best.ex
+        Chosen,      // target.ex
+        Before,      // best.diff
+        Before,      // target.diff
+        Chosen,      // best.rate_bp
+        Chosen,      // target.rate_bp
+        Chosen,      // best.valid
+        Chosen,      // best.rate_ppm
+        Chosen,      // best.reached
+        Chosen,      // target.reached
+        Before,      // rank.current.0
+        Before,      // rank.current.1
+        Before,      // rank.current.2
+        Before,      // rank.current.3
+        Before,      // rank.current.4
+        Before,      // rank.current.5
+        Before,      // rank.current.6
+        Before,      // rank.current.7
+        Before,      // rank.whole.0
+        Before,      // rank.whole.1
+        Before,      // rank.whole.2
+        Before,      // rank.whole.3
+        Before,      // rank.whole.4
+        Before,      // rank.whole.5
+        Before,      // rank.whole.6
+        Before,      // rank.whole.7
+        Setting,     // display_offset.ms
+        Setting,     // settings.fix_hispeed
+        Live,        // app.fps
+        Live,        // clock.year
+        Live,        // clock.month
+        Live,        // clock.day
+        Live,        // clock.hour
+        Live,        // clock.minute
+        Live,        // clock.second
+        Live,        // app.uptime_h
+        Live,        // app.uptime_m
+        Live,        // app.uptime_s
         Unavailable, // chart.main_bpm
         Unavailable, // chart.main_bpm_valid
-        // The chart's 1× length, 153: the chosen chart's library length,
-        // from the frame.
-        Chosen, // chart.length_ms
-        // The whole chart's note count, 154: the parsed chart's, as
-        // `notes`.
+        Chosen,      // chart.length_ms
         Unavailable, // chart.notes
-        // The lane option, 155: the one the chart is loaded with, from the
-        // frame.
         Live,        // lane_option
         Unavailable, // replay
     ]
 };
 
-/// Score rate `rate`'s class while loading, as a ratio bar reads it: the
-/// best's and the target's own rates are [`LoadingField::Chosen`] as their
-/// fields are; the others are [`LoadingField::Before`] at 0, their READY
-/// value.
 #[must_use]
 pub const fn loading_rate(rate: ScoreRate) -> LoadingField {
     match rate {
@@ -277,16 +213,11 @@ pub const fn loading_rate(rate: ScoreRate) -> LoadingField {
     }
 }
 
-/// Field `slot`'s class while loading; `None` past the PLAY schema.
 #[must_use]
 pub fn loading_field(slot: u16) -> Option<LoadingField> {
     FIELDS.get(usize::from(slot)).copied()
 }
 
-/// The chosen chart's data a loading frame may give, as bits of
-/// [`Need::chosen`]: its play level, its difficulty, whether it has a BGA,
-/// its images, which the state gives once they are published, and its
-/// length, a full play's remaining time, and its best and target.
 const CHOSEN_LEVEL: u8 = 1;
 const CHOSEN_DIFFICULTY: u8 = 2;
 const CHOSEN_BGA: u8 = 4;
@@ -295,7 +226,6 @@ const CHOSEN_LENGTH: u8 = 16;
 const CHOSEN_REMAINING: u8 = 32;
 pub(crate) const CHOSEN_SCORE: u8 = 64;
 
-/// The chosen chart's datum [`LoadingField::Chosen`] field `slot` reads.
 const fn chosen_bit(slot: u16) -> u8 {
     match slot {
         field::CHART_LEVEL | field::CHART_LEVEL_VALID => CHOSEN_LEVEL,
@@ -315,9 +245,6 @@ const fn chosen_bit(slot: u16) -> u8 {
     }
 }
 
-/// Built-in timer `slot`'s class while loading: `loading` and `screen`
-/// run from the lifetime's origin, every other built-in is off; `None`
-/// past the built-in timers (a `when` timer is live).
 #[must_use]
 pub const fn loading_timer(slot: u16) -> Option<LoadingTimer> {
     match slot {
@@ -327,21 +254,14 @@ pub const fn loading_timer(slot: u16) -> Option<LoadingTimer> {
     }
 }
 
-/// What a program needs to be evaluated while loading, from its read set.
-/// It reads only live fields and settings when it needs nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Need {
-    /// It reads a descriptor field: evaluated while a descriptor is given.
     descriptor: bool,
-    /// The chosen chart's data it reads ([`CHOSEN_LEVEL`] and the others):
-    /// evaluated while the frame gives each.
     chosen: u8,
-    /// It reads an unavailable field: never evaluated while loading.
     never: bool,
 }
 
 impl Need {
-    /// What `p` needs; nothing for no program.
     pub(crate) fn of(p: Option<&Program>) -> Self {
         p.into_iter()
             .flat_map(Program::fields)
@@ -350,8 +270,6 @@ impl Need {
             })
     }
 
-    /// What reading a value of `class` needs, `chosen` the chosen chart's
-    /// datum a [`LoadingField::Chosen`] one reads; never met for no class.
     pub(crate) const fn of_class(class: Option<LoadingField>, chosen: u8) -> Self {
         let none = Self {
             descriptor: false,
@@ -372,7 +290,6 @@ impl Need {
         }
     }
 
-    /// What it and `other` need together.
     pub(crate) const fn and(self, other: Self) -> Self {
         Self {
             descriptor: self.descriptor || other.descriptor,
@@ -381,32 +298,21 @@ impl Need {
         }
     }
 
-    /// Whether it is met in a frame that gives a descriptor or not, and
-    /// the chosen chart's data `chosen` ([`LoadingFrame::chosen`]).
     pub(crate) const fn met(self, descriptor: bool, chosen: u8) -> bool {
         !self.never && (descriptor || !self.descriptor) && self.chosen & !chosen == 0
     }
 }
 
-/// The shown gauge as the loading state knows it, from the chosen play
-/// preset: its rule's start, never a value the evaluator gave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadingGauge {
-    /// Which of the preset's gauges it is: the selection's identity.
     pub index: usize,
-    /// The images a `gauge` widget draws it with, and `gauge.kind`.
     pub look: GaugeLook,
-    /// The value a whole-chart attempt starts it at, which `gauge` reads
-    /// and a `gauge` widget draws while loading.
     pub start: GaugeValue,
-    /// Its maximum, against which its segments are cut.
     pub max: GaugeValue,
-    /// Where its segments change from below the border to at or above it.
     pub border: GaugeValue,
 }
 
 impl LoadingGauge {
-    /// Gauge `index` of a preset, from its descriptor.
     #[must_use]
     pub const fn of(index: usize, desc: &GaugeDesc) -> Self {
         Self {
@@ -419,36 +325,16 @@ impl LoadingGauge {
     }
 }
 
-/// The speed readouts of a loading frame (design.md "Rendering and
-/// Skins", the loading frame's speed readouts): the chosen chart's tempo
-/// and the hi-speed and durations its attempt's preparation would give,
-/// as a play's [`FrameReadouts`](crate::FrameReadouts) and
-/// [`PlayContext::bpm_range`](crate::PlayContext::bpm_range) give them;
-/// `None` where unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadingReadouts {
-    /// The initial tempo at the practice speed, in floored hundredths of
-    /// a BPM, as
-    /// [`FrameReadouts::bpm_current_x100`](crate::FrameReadouts::bpm_current_x100)
-    /// gives it before chart time 0.
     pub bpm_current_x100: Option<u32>,
-    /// The chosen chart's original tempo range, as
-    /// [`PlayContext::bpm_range`](crate::PlayContext::bpm_range); one out
-    /// of order or past the maximum refuses the build.
     pub bpm_range: Option<BpmRange>,
-    /// The source hi-speed, as
-    /// [`FrameReadouts::hispeed_x100`](crate::FrameReadouts::hispeed_x100).
     pub hispeed_x100: Option<u32>,
-    /// The current duration, as
-    /// [`FrameReadouts::duration`](crate::FrameReadouts::duration).
     pub duration: Option<DurationRatio>,
-    /// The duration variants, as
-    /// [`FrameReadouts::duration_variants`](crate::FrameReadouts::duration_variants).
     pub duration_variants: [Option<DurationRatio>; 8],
 }
 
 impl LoadingReadouts {
-    /// Every speed readout unknown: a frame without settings or tempos.
     pub const UNAVAILABLE: Self = Self {
         bpm_current_x100: None,
         bpm_range: None,
@@ -486,69 +372,31 @@ impl LoadingScore {
     }
 }
 
-/// What one loading frame gives the skin.
 #[derive(Clone, Copy, Debug)]
 pub struct LoadingFrame<'a> {
-    /// The frame's time on the loading clock: timers age on it.
     pub now: TimeUs,
-    /// The load: its origin, from which `loading` and `screen` run, and
-    /// its progress in %, clamped to 0..=100.
     pub load: LoadState,
-    /// The render target's size in pixels.
     pub target: [u32; 2],
-    /// The player's layout.
     pub layout: &'a Layout,
-    /// The hi-speed and the effective covers the lanes and paint follow.
     pub lanes: LaneView,
-    /// The stored cover settings: each effective amount in `lanes` must be
-    /// its setting while that cover is on and 0 while it is off, else the
-    /// build is refused.
     pub covers: CoverSettings,
-    /// The display offset, as [`SkinFrame::display_offset`](crate::SkinFrame::display_offset).
     pub display_offset: TimeUs,
-    /// The speed policy's hi-speed fix, as
-    /// [`FrameReadouts::fix_hispeed`](crate::FrameReadouts::fix_hispeed):
-    /// above 4 the build is refused.
     pub fix_hispeed: u8,
-    /// The speed readouts: out of range, the build is refused.
     pub readouts: LoadingReadouts,
-    /// The shown gauge's descriptor; `None` leaves what depends on it
-    /// undrawn.
     pub gauge: Option<LoadingGauge>,
-    /// The chosen chart's play level, never a previous attempt's; `None`
-    /// leaves what depends on it undrawn.
     pub play_level: Option<i32>,
-    /// The chosen chart's difficulty, from 1 to 5 and 0 for any other or
-    /// none, as [`ChartMetadata::difficulty`]; `None` leaves what depends on
-    /// it undrawn.
     pub difficulty: Option<u8>,
-    /// Whether the chosen chart has a BGA, as [`ChartMetadata::bga`];
-    /// `None` leaves what depends on it undrawn.
     pub bga: Option<bool>,
-    /// The chosen chart's length at 1×, as its library entry summarizes
-    /// it (`chart.length_ms`); `None` leaves what depends on it undrawn.
     pub length: Option<TimeUs>,
-    /// A full play's length from chart time 0 to its finish point, as far
-    /// as the chosen chart's library entry gives it: the time READY holds
-    /// `time.remaining_s` at, which the frame gives rounded up to whole
-    /// seconds as a play's frame does (design.md "Rendering and Skins",
-    /// play readouts). `None` (a practice Start, a chart without a library
-    /// length) leaves what depends on it undrawn.
     pub remaining: Option<TimeUs>,
     pub score: Option<LoadingScore>,
-    /// Whether the attempt being loaded is autoplay.
     pub autoplay: bool,
-    /// The lane option the chart is loaded with, as
-    /// [`PlayContext::lane_option`](crate::PlayContext::lane_option).
     pub lane_option: u8,
-    /// The application's readouts, as [`SkinFrame::app`](crate::SkinFrame::app).
     pub app: AppReadouts,
-    /// The turntable's angle, as [`SkinFrame::turntable`](crate::SkinFrame::turntable).
     pub turntable: i32,
 }
 
 impl LoadingFrame<'_> {
-    /// The chosen chart's data this frame gives, as [`Need`] reads them.
     pub(crate) const fn chosen(&self) -> u8 {
         let [_, difficulty, _, _, _, bga, _, _] = chart_fields(self.meta());
         let level = if level_fields(self.play_level).1 != 0 {
@@ -580,8 +428,6 @@ impl LoadingFrame<'_> {
             }
     }
 
-    /// The chosen chart's metadata as the frame gives it: no total and no
-    /// class, which come with the attempt.
     const fn meta(&self) -> ChartMetadata {
         ChartMetadata {
             difficulty: self.difficulty,
@@ -591,40 +437,22 @@ impl LoadingFrame<'_> {
     }
 }
 
-/// The loading runtime's state as of its last build: every timer's start
-/// and reading, the fields, and the installed text lines.
-/// [`Skin::prepare_loading`](crate::Skin::prepare_loading) makes a fresh
-/// one.
 #[derive(Clone, Debug)]
 pub struct Loading {
-    /// The error of a refused build, which every later build returns.
     poisoned: Option<BuildError>,
-    /// Per timer slot (built-in, then `when`): its start, `None` while off.
     starts: Box<[Option<TimeUs>]>,
-    /// Per timer slot: elapsed ms, or [`TIMER_OFF`].
     ms: Box<[i32]>,
     fields: [i32; field::COUNT],
     ratios: [Option<Ratio>; 6],
     scratch: Side,
-    /// The installed rasterized lines, one per text slot.
     text: TextTable,
-    /// The installed bitmap lines, one per text slot.
     bitmap: Box<[Option<GlyphLine>]>,
-    /// The chart images published for this state's installation; `None`
-    /// while they are unavailable. Kept by [`reset`](Self::reset): they
-    /// belong to the installation, and the caller replaces them.
     chart: Option<ChartTable>,
-    /// The live key of the array its frames draw from, set by the frame's
-    /// renderer before each build.
     chart_live: Option<ChartKey>,
-    /// What each skin movie's destinations show, set by the frame's
-    /// renderer before each build.
     movies: crate::movie::MovieShows,
 }
 
 impl Loading {
-    /// A state with no timer and no text slot, which a selection skin
-    /// gives: every build of it is refused.
     pub(crate) fn inert(scratch: Side) -> Self {
         Self {
             poisoned: None,
@@ -641,8 +469,6 @@ impl Loading {
         }
     }
 
-    /// A fresh state with `whens` `when` timers and `text_slots` empty
-    /// text slots, its lanes laid out for `scratch`.
     pub(crate) fn new(whens: usize, text_slots: usize, scratch: Side) -> Self {
         let slots = usize::from(timer::BUILTIN).saturating_add(whens);
         Self {
@@ -660,48 +486,31 @@ impl Loading {
         }
     }
 
-    /// Sets the chart images its frames draw and whose fields they give:
-    /// `None` makes them unavailable (S10-12 design §5.3, the first step
-    /// of a publication), `Some` available, an absent entry drawing nothing
-    /// and reading false. Allocates nothing.
     pub fn set_chart_images(&mut self, table: Option<ChartTable>) {
         self.chart = table;
     }
 
-    /// The chart images set for it; `None` while unavailable.
     #[must_use]
     pub fn chart_images(&self) -> Option<&ChartTable> {
         self.chart.as_ref()
     }
 
-    /// Sets the live key of the array its next frames draw from: the
-    /// frame's renderer sets it before each build, from its own state.
-    /// Allocates nothing.
     pub fn set_chart_live(&mut self, live: Option<ChartKey>) {
         self.chart_live = live;
     }
 
-    /// Sets what each skin movie's destinations show in its next frames:
-    /// the frame's renderer sets it before each build, from the movies'
-    /// preparation. Allocates nothing.
     pub fn set_movies(&mut self, movies: crate::movie::MovieShows) {
         self.movies = movies;
     }
 
-    /// What each skin movie's destinations show.
     pub(crate) const fn movies(&self) -> &crate::movie::MovieShows {
         &self.movies
     }
 
-    /// The chart images its frames draw: the table set for it when it
-    /// describes the live array ([`ChartTable::drawable`]); `None`, which
-    /// is unavailable, otherwise.
     pub(crate) fn drawable_chart(&self) -> Option<&ChartTable> {
         self.chart.as_ref().filter(|t| t.drawable(self.chart_live))
     }
 
-    /// The chosen chart's data `frame` gives, and its images once they
-    /// are available ([`Need::met`]).
     pub(crate) fn chosen(&self, frame: &LoadingFrame<'_>) -> u8 {
         frame.chosen()
             | if self.drawable_chart().is_some() {
@@ -711,11 +520,6 @@ impl Loading {
             }
     }
 
-    /// Starts the state afresh in place, as
-    /// [`Skin::prepare_loading`](crate::Skin::prepare_loading) makes it:
-    /// no refusal, every timer off, every field 0 and every text slot
-    /// empty, its lanes still laid out for the same scratch side. Its
-    /// buffers are kept, so it allocates nothing.
     pub fn reset(&mut self) {
         self.poisoned = None;
         self.starts.iter_mut().for_each(|s| *s = None);
@@ -726,8 +530,6 @@ impl Loading {
         self.bitmap.iter_mut().for_each(|b| *b = None);
     }
 
-    /// The bytes this state holds, itself and every buffer it owns. For a
-    /// memory witness; it allocates nothing.
     #[must_use]
     pub fn resident_bytes(&self) -> u64 {
         let bytes = size_of::<Self>()
@@ -738,13 +540,11 @@ impl Loading {
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 
-    /// Timer `slot`'s start as of the last build, `None` while off.
     #[must_use]
     pub fn timer(&self, slot: u16) -> Option<TimeUs> {
         self.starts().at(usize::from(slot))
     }
 
-    /// The fields and timer readings as of the last build.
     #[must_use]
     pub fn state(&self) -> State<'_> {
         State {
@@ -753,7 +553,6 @@ impl Loading {
         }
     }
 
-    /// The error a build refused with, which every later build returns.
     #[must_use]
     pub fn refused(&self) -> Option<BuildError> {
         self.poisoned
@@ -791,16 +590,6 @@ impl Loading {
         &mut self.bitmap
     }
 
-    /// Fills this frame's fields and timers: the frame's progress,
-    /// settings, speed readouts and descriptor into the fields, `loading` and `screen` from
-    /// the origin with every other built-in off, then each `when` timer,
-    /// whose condition reads false while `whens_need` is not met.
-    ///
-    /// A refused state, or covers, a hi-speed fix, speed readouts or
-    /// application readouts [`Play::build`](crate::Skin::build) would
-    /// refuse, is refused before
-    /// anything changes, and the state is refused with that error from
-    /// then on.
     pub(crate) fn fill(
         &mut self,
         frame: &LoadingFrame<'_>,
@@ -827,7 +616,6 @@ impl Loading {
             return Err(BuildError::InvalidReadouts);
         };
         let gauge = frame.gauge;
-        // Unavailable fields are never read (`Need`); they hold 0.
         let mut fields = [0; field::COUNT];
         let mut set = |slot: u16, v: i32| {
             if let Some(f) = fields.get_mut(usize::from(slot)) {
@@ -931,8 +719,6 @@ mod tests {
     use super::{FIELDS, LoadingField, LoadingTimer, loading_field, loading_timer};
     use crate::play::schema::{PLAY, field, timer};
 
-    /// The table classes every field and timer of the schema, and the
-    /// classes are the ones stage3.md R3 lists.
     #[test]
     fn every_field_and_timer_has_a_loading_class() {
         assert_eq!(FIELDS.len(), PLAY.fields.len());
@@ -965,7 +751,6 @@ mod tests {
         for name in live {
             assert_eq!(class(name), Some(LoadingField::Live), "{name}");
         }
-        // The duration variants are the frame's speed readouts too.
         let variant = |f: &str| f.starts_with("duration.") && f.matches('.').count() == 3;
         let variants: Vec<&str> = PLAY
             .fields
@@ -1090,9 +875,6 @@ mod tests {
         assert_eq!(loading_timer(timer::BUILTIN), None);
     }
 
-    /// A ratio bar's score rate reads as its fields do while loading: the
-    /// best's and the target's own rates are the frame's, the others are
-    /// 0 until the first judgment.
     #[test]
     fn score_rates_have_their_fields_loading_classes() {
         use crate::widget::ratio_bar::ScoreRate;

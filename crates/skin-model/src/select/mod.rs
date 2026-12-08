@@ -1,11 +1,3 @@
-//! The selection screen's runtime: its fields, timers, text lines and
-//! rows as of the last view and the last build. The player fills it from
-//! each [`SelectionView`] ([`Skin::update_selection`](crate::Skin::update_selection))
-//! and builds a frame from it ([`Skin::build_selection`](crate::Skin::build_selection)).
-//!
-//! A view change allocates, bounded by the skin (its text slots, its row
-//! slots, at most [`MAX_TEXT_BYTES`] a string); a build allocates nothing.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 #![deny(clippy::float_arithmetic, clippy::float_cmp)]
 
@@ -34,49 +26,29 @@ use crate::widget::song_list::{LampKey, RowBind, RowStyle};
 use crate::widget::text::{ChartText, MAX_TEXT_BYTES, ScreenText, TargetNames, TextTable};
 use crate::{AppReadouts, BuildError, GaugeLook};
 
-/// The starts of the selection screen's built-in timers this frame, each
-/// `None` while it is off. The screen's lifetime and its UI events give
-/// them (S10-09e).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SelectionTimers {
-    /// The screen's entry.
     pub screen: Option<TimeUs>,
-    /// The cursor's latest move.
     pub change: Option<TimeUs>,
-    /// Each panel's opening while it is open.
     pub panels: [Option<TimeUs>; 3],
 }
 
-/// What one selection frame gives the skin.
 #[derive(Clone, Copy, Debug)]
 pub struct SelectionFrame<'a> {
-    /// The frame's time: timers age on it.
     pub now: TimeUs,
-    /// The render target's size in pixels.
     pub target: [u32; 2],
-    /// The player's layout.
     pub layout: &'a Layout,
     pub timers: SelectionTimers,
-    /// The application's readouts at the frame, sampled at the reading
-    /// `now` comes from (design.md "Rendering and Skins", play readouts):
-    /// numbers 20 to 29 read them. A value outside its field's range
-    /// refuses the frame.
     pub app: AppReadouts,
-    /// The pointer, in target pixels; `None` while there is none over the
-    /// window. A hover-gated element draws only while it is inside the
-    /// element's hover rect.
     pub pointer: Option<[f32; 2]>,
 }
 
-/// Why a selection call was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SelectionError {
-    /// The skin is not a selection skin, or the state is not its.
     #[error("the skin or the state is not a selection skin's")]
     Kind,
 }
 
-/// The strings a selection skin's text shows, as of the last view.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Strings {
     pub(crate) title: String,
@@ -84,11 +56,8 @@ pub(crate) struct Strings {
     pub(crate) artist: String,
     pub(crate) subartist: String,
     pub(crate) genre: String,
-    /// The search box's text.
     pub(crate) query: String,
-    /// The place's names, each followed by `" > "`.
     pub(crate) place: String,
-    /// The target names, as the labels give them.
     pub(crate) targets: TargetNames,
 }
 
@@ -103,7 +72,6 @@ impl Strings {
         }
     }
 
-    /// The screen's strings besides the chart's.
     pub(crate) fn screen(&self) -> ScreenText<'_> {
         ScreenText {
             query: &self.query,
@@ -114,7 +82,6 @@ impl Strings {
         }
     }
 
-    /// The target names' strings.
     fn target_strings(&self) -> impl Iterator<Item = &String> {
         std::iter::once(&self.targets.chosen)
             .chain(&self.targets.before)
@@ -122,80 +89,39 @@ impl Strings {
     }
 }
 
-/// The selection screen's state as of its last view and build.
-/// [`Skin::prepare_selection`](crate::Skin::prepare_selection) makes a
-/// fresh one; a state another skin made, or one a play skin made, draws
-/// nothing.
 #[derive(Clone, Debug)]
 pub struct Selection {
-    /// Whether a selection skin made it.
     pub(crate) live: bool,
-    /// What each skin movie's destinations show this frame.
     movies: crate::movie::MovieShows,
-    /// The identity of the skin that made it.
     pub(crate) skin: u64,
-    /// The schema's fields, then the callbacks' output slots.
     fields: Box<[i32]>,
-    /// Per timer slot (built-in, then `when`): its start, `None` while off.
     starts: Box<[Option<TimeUs>]>,
-    /// Per timer slot: elapsed ms, or [`TIMER_OFF`].
     ms: Box<[i32]>,
     pub(crate) strings: Strings,
     pub(crate) text: TextTable,
     pub(crate) bitmap: Box<[Option<GlyphLine>]>,
-    /// Per song list slot.
     pub(crate) rows: Box<[RowBind]>,
     pub(crate) row_strings: Box<[String]>,
     pub(crate) row_text: TextTable,
     pub(crate) row_bitmap: Box<[Option<GlyphLine>]>,
     pub(crate) position: Option<Ratio>,
     pub(crate) ex_rate: Option<Ratio>,
-    /// The best EX play's PERFECT to POOR over its own notes (graphs 140
-    /// to 144); `None` without one or with no notes.
     pub(crate) judge_rates: [Option<Ratio>; 5],
-    /// The best max combo over the chart's summary notes (graph 145), as
-    /// the source divides it by the chart's notes for every chart
-    /// (`FloatPropertyFactory.java:155-176`, `:308` at `0.8.9`); `None`
-    /// without a summary or with no notes.
     pub(crate) combo_rate: Option<Ratio>,
-    /// The system, key and background volumes, as of the last settings;
-    /// `None` before any.
     pub(crate) system_volume: Option<Ratio>,
     pub(crate) key_volume: Option<Ratio>,
     pub(crate) background_volume: Option<Ratio>,
-    /// Per pointer target in draw order (each changeable slider, action
-    /// element, search text and song list element): as the last build
-    /// drew it, `None` when it did not draw.
     pub(crate) targets: Box<[Cell<Option<Target>>]>,
-    /// Per song list element and slot: the slot's bar as the last build
-    /// drew it, `None` when it did not.
     pub(crate) row_hits: Box<[Cell<Option<RowHit>>]>,
-    /// Per search text: its input box as the last build sampled it,
-    /// `None` when that build did not.
     pub(crate) search: Box<[Cell<Option<SearchBounds>>]>,
-    /// The frame time [`Skin::prepare_selection_frame`](crate::Skin::prepare_selection_frame)
-    /// last prepared the timers for, which that frame's build takes
-    /// without refilling them.
     pub(crate) prepared: Option<TimeUs>,
-    /// The cursor's chart's images published for this state's
-    /// installation; `None` while they are not current.
     chart: Option<ChartTable>,
-    /// The live key of the array its frames draw from, set by the frame's
-    /// renderer before each build.
     chart_live: Option<ChartKey>,
-    /// The cursor's chart's preview graphs as of the last view, and each
-    /// BPM graph element's pixmap prepared from them (empty without
-    /// graphs, rows or a MAIN above 0). Prepared at the view, released at
-    /// the next view with other graphs or with the state, never in a build.
     graphs: Option<Arc<ChartGraphs>>,
     bpm: Box<[BpmRaster]>,
 }
 
 impl Selection {
-    /// A fresh state with `whens` `when` timers, `text_slots` text slots,
-    /// `rows` song list slots, and `targets` pointer targets, row hit cells
-    /// and `search` search texts' bounds; `live` when a selection skin
-    /// makes it.
     pub(crate) fn new(
         skin: u64,
         live: bool,
@@ -239,15 +165,10 @@ impl Selection {
         }
     }
 
-    /// A state with no timer, text, row or pointer slot, which a skin of
-    /// another kind gives: nothing accepts it.
-    /// Sets what each skin movie's destinations show from the next build
-    /// on.
     pub fn set_movies(&mut self, movies: crate::movie::MovieShows) {
         self.movies = movies;
     }
 
-    /// What each skin movie's destinations show.
     pub(crate) const fn movies(&self) -> &crate::movie::MovieShows {
         &self.movies
     }
@@ -259,7 +180,6 @@ impl Selection {
         s
     }
 
-    /// The fields and timer readings as of the last view and build.
     #[must_use]
     pub fn state(&self) -> State<'_> {
         State {
@@ -268,8 +188,6 @@ impl Selection {
         }
     }
 
-    /// The bytes this state holds, itself and every buffer it owns. For a
-    /// memory witness; it allocates nothing.
     #[must_use]
     pub fn resident_bytes(&self) -> u64 {
         let strings = [
@@ -307,18 +225,10 @@ impl Selection {
         Starts(&self.starts)
     }
 
-    /// The callbacks' output slots, after the schema's fields: what the
-    /// screen's runtime writes each frame before the build reads them
-    /// (docs/stage3.md S7-07).
     pub fn outputs_mut(&mut self) -> &mut [i32] {
         self.fields.get_mut(field::COUNT..).unwrap_or_default()
     }
 
-    /// The fields (the schema's, then the callbacks' output slots) to
-    /// write, and the timer readings of the frame last prepared: what a
-    /// runtime frame reads and writes between
-    /// [`Skin::prepare_selection_frame`](crate::Skin::prepare_selection_frame)
-    /// and the build (docs/stage3.md S7-07).
     pub fn runtime_parts(&mut self) -> (&mut [i32], &[i32]) {
         (&mut self.fields, &self.ms)
     }
@@ -327,10 +237,6 @@ impl Selection {
         self.ms.len()
     }
 
-    /// Takes `graphs` for its graph elements: when they are not the graphs
-    /// it holds (by identity), prepares each BPM graph element of `plan`
-    /// from them, releasing the old pixmaps. Called with the view, never in
-    /// a build: it allocates.
     pub(crate) fn take_graphs(
         &mut self,
         graphs: Option<&Arc<ChartGraphs>>,
@@ -354,7 +260,6 @@ impl Selection {
             .collect();
     }
 
-    /// The notes graph's bins, with no cursor; `None` without graphs.
     pub(crate) fn notes_graph(
         &self,
     ) -> Option<(
@@ -372,13 +277,10 @@ impl Selection {
         Some((&g.bins, cursors))
     }
 
-    /// BPM graph element `slot`'s prepared pixmap.
     pub(crate) fn bpm_raster(&self, slot: usize) -> Option<&BpmRaster> {
         self.bpm.get(slot)
     }
 
-    /// The address of BPM graph `slot`'s prepared runs, the allocation a
-    /// release witness watches; `None` without runs.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn bpm_runs_addr(&self, slot: usize) -> Option<usize> {
@@ -388,7 +290,6 @@ impl Selection {
             .map(|r| r.runs.as_ptr().addr())
     }
 
-    /// The bytes its graphs' pixmaps hold.
     fn graph_bytes(&self) -> usize {
         size_of_val(&*self.bpm)
             + self
@@ -398,35 +299,19 @@ impl Selection {
                 .sum::<usize>()
     }
 
-    /// Sets the cursor's chart's images its frames draw and its image
-    /// fields read ([`write_chart_fields`](Self::write_chart_fields)):
-    /// `None` while they are not current for the cursor, `Some` once
-    /// they are, an absent entry drawing nothing and reading false.
-    /// Allocates nothing.
     pub fn set_chart_images(&mut self, table: Option<ChartTable>) {
         self.chart = table;
     }
 
-    /// Sets the live key of the array its next frames draw from: the
-    /// frame's renderer sets it before each build, from its own state.
-    /// Allocates nothing.
     pub fn set_chart_live(&mut self, live: Option<ChartKey>) {
         self.chart_live = live;
     }
 
-    /// The chart images its frames draw: the table set for it when it
-    /// describes the live array ([`ChartTable::drawable`]); `None`, which
-    /// draws nothing, otherwise.
     #[must_use]
     pub fn drawable_chart(&self) -> Option<&ChartTable> {
         self.chart.as_ref().filter(|t| t.drawable(self.chart_live))
     }
 
-    /// Writes `selected.stagefile` and `selected.banner` from the table
-    /// set ([`set_chart_images`](Self::set_chart_images)): whether it
-    /// holds each image, both false while none is set. A view update
-    /// resets them, so the player writes them after it and before the
-    /// frame's callbacks. Allocates nothing.
     pub fn write_chart_fields(&mut self) {
         for (slot, which) in [
             (field::SELECTED_STAGEFILE, ChartImage::Stage),
@@ -439,15 +324,9 @@ impl Selection {
         }
     }
 
-    /// Fills the fields, strings, rows and ratios from `view`, the rows
-    /// placed around the cursor at `center`, each with its identity in the
-    /// view's list. Allocates only to grow a
-    /// string past its capacity, each string at most twice
-    /// [`MAX_TEXT_BYTES`].
     pub(crate) fn update(&mut self, view: &SelectionView, labels: &SelectionLabels, center: usize) {
         let cursor = view.cursor.and_then(|c| view.rows.get(c));
         let mut fields = fields(view, cursor);
-        // The settings' fields stay as the settings left them.
         let from = usize::from(field::SETTINGS);
         if let (Some(to), Some(kept)) =
             (fields.get_mut(from..), self.fields.get(from..field::COUNT))
@@ -479,7 +358,6 @@ impl Selection {
             .selected
             .as_ref()
             .and_then(|c| match (c.score, c.max_ex) {
-                // A largest of 0 makes no ratio.
                 (RowScore::Best { ex, .. }, Some(max)) => Ratio::new(u64::from(ex), max),
                 _ => None,
             });
@@ -499,8 +377,6 @@ impl Selection {
         });
     }
 
-    /// The text strings of the cursor's row and the place (docs/stage3.md
-    /// S10-09d, D8).
     fn strings_from(
         &mut self,
         view: &SelectionView,
@@ -542,8 +418,6 @@ impl Selection {
             _ => {}
         }
         push(&mut s.query, &view.query);
-        // On every row kind, as the setting is the screen's, not a row's;
-        // each name cut to `MAX_TARGET_NAME_CHARS`.
         let t = &mut s.targets;
         for (to, from) in std::iter::once((&mut t.chosen, &labels.targets.chosen))
             .chain(t.before.iter_mut().zip(&labels.targets.before))
@@ -571,8 +445,6 @@ impl Selection {
         }
     }
 
-    /// Fills the settings' fields and the three volumes' ratios from `s`,
-    /// leaving the view's as they are. Allocates nothing.
     pub(crate) fn settings(&mut self, s: &SelectionSettings) {
         let mut set = |slot: u16, v: i32| {
             if let Some(f) = self.fields.get_mut(usize::from(slot)) {
@@ -591,8 +463,6 @@ impl Selection {
             SpeedView::Classic => (0, 0, 0, 0),
             SpeedView::Floating { reference, green } => {
                 let g = i32::try_from(green).unwrap_or(VALUE_MAX).min(VALUE_MAX);
-                // ⌊5 · G / 3⌋ ms: the duration whose green number is G
-                // (`T = 5 · g / 3`).
                 let ms = value(u64::from(green) * 5 / 3);
                 let fix = match reference {
                     SpeedReference::Start => 1,
@@ -628,8 +498,6 @@ impl Selection {
         set(
             field::SETTINGS_JUDGE_ALGORITHM,
             match s.assignment {
-                // The source's `JudgeAlgorithm` order: Combo 0, Duration 1
-                // (`play/JudgeAlgorithm.java:42` at `0.8.9`).
                 Some(rules::Assignment::ComboPriority) => 0,
                 Some(rules::Assignment::NearestTiesEarlier) => 1,
                 None => -1,
@@ -654,14 +522,6 @@ impl Selection {
         self.background_volume = Some(s.background_volume.ratio);
     }
 
-    /// Fills this frame's application readouts from `app`, then its
-    /// timers: the built-in ones from `timers`, then each `when` timer over
-    /// the fields. Allocates nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::InvalidReadouts`] for a readout outside its field's
-    /// range: nothing is filled.
     pub(crate) fn fill(
         &mut self,
         now: TimeUs,
@@ -695,11 +555,6 @@ impl Selection {
     }
 }
 
-/// BPM graph element `def`'s pixmap of `cols` × `rows` texels from the
-/// selected chart's `graphs`: empty without its rows (left out past the
-/// profile's bounds), or without a MAIN above 0, as a chart whose notes
-/// weigh nothing has none to scale by (design.md "Rendering and Skins",
-/// selection graphs).
 fn bpm_raster(def: &BpmGraphDef, graphs: &ChartGraphs, cols: u32, rows: u32) -> BpmRaster {
     match (&graphs.rows, graphs.main) {
         (Some(data), Some(Some(main))) => def.prepare(
@@ -715,9 +570,6 @@ fn bpm_raster(def: &BpmGraphDef, graphs: &ChartGraphs, cols: u32, rows: u32) -> 
     }
 }
 
-/// `src` appended to `out` up to twice [`MAX_TEXT_BYTES`] in all, cut at a
-/// character boundary: the text requests cut every string to
-/// [`MAX_TEXT_BYTES`] anyway.
 pub(crate) fn push(out: &mut String, src: &str) {
     let room = (MAX_TEXT_BYTES * 2).saturating_sub(out.len());
     let mut end = src.len().min(room);
@@ -727,9 +579,6 @@ pub(crate) fn push(out: &mut String, src: &str) {
     out.push_str(src.get(..end).unwrap_or_default());
 }
 
-/// A row's text: a chart's full title, a folder's name, or the "all
-/// charts" label (docs/stage3.md S10-09d, D8; `select/bar/SongBar.java:61-63`,
-/// `song/SongData.java:312-316`).
 fn row_text(row: &RowView, labels: &SelectionLabels, out: &mut String) {
     match RowStyle::of(row.kind) {
         Some(RowStyle::Chart) => {
@@ -745,22 +594,16 @@ fn row_text(row: &RowView, labels: &SelectionLabels, out: &mut String) {
     }
 }
 
-/// `v` as a field value: at most [`VALUE_MAX`].
 pub(crate) fn value(v: u64) -> i32 {
     i32::try_from(v).map_or(VALUE_MAX, |v| v.min(VALUE_MAX))
 }
 
-/// A tempo in whole BPM, rounded down.
 fn bpm(t: Tempo) -> i32 {
     value(u64::try_from(t.units() / Tempo::UNITS_PER_BPM).unwrap_or(u64::MAX))
 }
 
-/// The rank thresholds, in 27ths of the largest EX score
-/// (`skin/property/BooleanPropertyFactory.java:280-288`).
 const RANK_LOW: [u128; 8] = [0, 6, 9, 12, 15, 18, 21, 24];
 
-/// The rank of `ex` over `max` (positive): the greatest `k` with
-/// `27 · ex ≥ RANK_LOW[k] · max`.
 pub(crate) fn rank(ex: u64, max: u64) -> i32 {
     let (ex, max) = (u128::from(ex), u128::from(max));
     let k = RANK_LOW
@@ -770,10 +613,6 @@ pub(crate) fn rank(ex: u64, max: u64) -> i32 {
     i32::try_from(k).unwrap_or(0)
 }
 
-/// The EX score from `ex` to the next rank over `max` (positive), the
-/// smallest gain that raises [`rank`]: `⌈low · max / 27⌉ − ex` for the
-/// first threshold `low` of `RANK_LOW` above F that `ex` does not meet, or
-/// `max − ex` at the top rank, 0 at or past `max`.
 pub(crate) fn next_rank(ex: u64, max: u64) -> u64 {
     let (e, m) = (u128::from(ex), u128::from(max));
     let next = RANK_LOW
@@ -786,12 +625,6 @@ pub(crate) fn next_rank(ex: u64, max: u64) -> u64 {
     u64::try_from(next).unwrap_or(u64::MAX)
 }
 
-/// The fields `player.time_h` to `player.notes` of `t`, in their slots'
-/// order: the play time's hours, minutes and seconds, each split from the
-/// full total in whole seconds; the plays, the clears and the plays less
-/// them; the PERFECT to POOR totals; and PERFECT to BAD. Each is computed
-/// in `u64`, saturating, before it saturates at [`VALUE_MAX`], so the time
-/// of `VALUE_MAX + 1` seconds reads 596 523 h 14 min 7 s.
 pub(crate) fn player_fields(t: &crate::PlayerTotals) -> [i32; 12] {
     let secs = t.play_us / 1_000_000;
     let [perfect, great, good, bad, poor] = t.counts;
@@ -816,13 +649,11 @@ pub(crate) fn player_fields(t: &crate::PlayerTotals) -> [i32; 12] {
     .map(value)
 }
 
-/// The judgments of `t`, PERFECT to POOR.
 const fn judgments(t: &eval::Tally) -> [u32; 5] {
     let c = &t.counts;
     [c.perfect, c.great, c.good, c.bad, c.poor]
 }
 
-/// The fields of `view`, its cursor's row `cursor`.
 fn fields(view: &SelectionView, cursor: Option<&RowView>) -> [i32; field::COUNT] {
     let mut f = [0; field::COUNT];
     let mut set = |slot: u16, v: i32| {
@@ -909,9 +740,6 @@ fn fields(view: &SelectionView, cursor: Option<&RowView>) -> [i32; field::COUNT]
         for (slot, v) in (field::SELECTED_COUNT_PERFECT..).zip(counts) {
             set(slot, value(v));
         }
-        // Each count's whole percent of the play's notes, as the source's
-        // `getJudgeCount(i) * 100 / getNotes()`
-        // (`skin/property/IntegerPropertyFactory.java:503-509` at `0.8.9`).
         let notes = u64::from(p.notes);
         if notes > 0 {
             set(field::SELECTED_PLAY_NOTES_VALID, 1);
@@ -1011,24 +839,18 @@ fn fields(view: &SelectionView, cursor: Option<&RowView>) -> [i32; field::COUNT]
 mod tests {
     use super::{next_rank, rank};
 
-    /// Every rank threshold, at it and one point below it.
     #[test]
     fn every_rank_threshold_is_exact() {
-        // 27 notes at 2 a note: a 27th is 2 points.
         for (k, low) in [6_u64, 9, 12, 15, 18, 21, 24].into_iter().enumerate() {
             let k = i32::try_from(k).unwrap() + 1;
             assert_eq!(rank(2 * low, 54), k, "at {low}/27");
             assert_eq!(rank(2 * low - 1, 54), k - 1, "below {low}/27");
         }
-        // Above the largest, as the source's rate is never clamped.
         assert_eq!(rank(81, 54), 7);
     }
 
-    /// Ranks are exact over 27ths: each threshold at, just below and just
-    /// above it.
     #[test]
     fn ranks_and_the_next_rank_are_exact() {
-        // 27 notes at 2 a note: the largest is 54, a 27th is 2.
         let max = 54;
         assert_eq!(rank(0, max), 0);
         assert_eq!(rank(11, max), 0);
@@ -1036,13 +858,9 @@ mod tests {
         assert_eq!(rank(47, max), 6);
         assert_eq!(rank(48, max), 7);
         assert_eq!(rank(54, max), 7);
-        // The next grade's threshold: 6/27 is 12, 9/27 18.
         assert_eq!(next_rank(11, max), 1);
         assert_eq!(next_rank(12, max), 6);
-        // Past 24/27, to the largest.
         assert_eq!(next_rank(49, max), 5);
-        // The rows `game`'s figures pin (`result_figures_tests.rs`): below
-        // 1/9 to 6/27, a threshold between two points rounded up.
         for (ex, max, next) in [
             (0, 54, 12),
             (5, 54, 7),
@@ -1062,8 +880,6 @@ mod tests {
         }
     }
 
-    /// Below the top rank the next rank is the smallest gain that raises
-    /// it; at the top rank the gain to the largest.
     #[test]
     fn the_next_rank_is_the_smallest_gain_that_raises_it() {
         for max in 1..=300 {
