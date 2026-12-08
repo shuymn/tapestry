@@ -1,7 +1,3 @@
-//! A loaded skin: its elements in draw order, its regions, its `when`
-//! timers, its images, its lanes and its text, and the per-frame build
-//! into a [`QuadBatch`].
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,105 +84,44 @@ use crate::widget::timing_vis::{
 };
 use crate::widget::{Brush, Frame, ImageRef, Starts, sample};
 
-/// The most elements one skin may hold.
 pub const MAX_ELEMENTS: usize = 16_384;
-/// The most `when` timers one skin may hold; with the built-in timers,
-/// every slot fits a `u16`.
 pub const MAX_WHEN_TIMERS: usize = 1_024;
-/// The most track keys across one skin's elements.
 pub const MAX_SKIN_KEYS: usize = 65_536;
-/// The largest magnitude of a key's x, y, w or h in a skin, and of the
-/// lanes' coordinates, in reference pixels. Placement sums and products
-/// of a few such values stay far inside `i64` and exact in `f64`.
 pub const MAX_COORD: i32 = 1 << 20;
-/// The most quads one frame's widgets other than the lanes may push,
-/// summed over their elements' worst cases.
 pub const MAX_WIDGET_QUADS: u32 = 32_768;
 
-/// What an element draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// The sheet's image at this index, at the frame its cycle shows.
     Image(u32),
-    /// The lanes widget, on the skin's [`LanesDef`]. Its track gives only
-    /// color and alpha.
     Lanes,
-    /// The number at this index of [`WidgetDefs::numbers`]. Its track
-    /// places cell 0 as an image's places its rect.
     Number(u32),
-    /// The gauge at this index of [`WidgetDefs::gauges`]. Its track places
-    /// the whole gauge as an image's places its rect.
     Gauge(u32),
-    /// The judge at this index of [`WidgetDefs::judges`]. Its track gives
-    /// only color and alpha; the parts place themselves.
     Judge(u32),
-    /// The text at this index of [`WidgetDefs::texts`]. Its track's rect
-    /// is the line's box, whose height is the em.
     Text(u32),
-    /// The image choice table at this index of
-    /// [`WidgetDefs::image_choices`]: the entry its selector picks, on the
-    /// entry's track or else the element's, at the frame the entry's own
-    /// cycle shows.
     ImageChoice(u32),
-    /// The cover paint at this index of [`WidgetDefs::cover_paints`]: its
-    /// image or its choice's entry, on its track (or the entry's), moved
-    /// by its motion, the covers it follows and its slider, and gated and
-    /// clipped by its trim line.
     CoverPaint(u32),
-    /// The selection skin's song list ([`SelectionDefs::song_list`]). Its
-    /// track gives only color and alpha; its placements place themselves.
     SongList,
-    /// The ratio bar at this index of [`SelectionDefs::ratio_bars`], or
-    /// of [`PlayDefs::ratio_bars`] in a play skin: its image cut to, or
-    /// moved by, its ratio from the element's rect.
     RatioBar(u32),
-    /// The judge graph at this index of [`ResultDefs::judge_graphs`]: the
-    /// view's timelines over the element's rect.
     JudgeGraph(u32),
-    /// The gauge graph at this index of [`ResultDefs::gauge_graphs`]: the
-    /// view's emphasized gauge over the element's rect.
     GaugeGraph(u32),
-    /// The timing distribution at this index of
-    /// [`ResultDefs::timing_graphs`]: the view's deviations over the
-    /// element's rect.
     TimingGraph(u32),
-    /// The BPM graph at this index of [`PlayDefs::bpm_graphs`]: the
-    /// chart's tempo rows over the element's rect, its pixmap sized by the
-    /// element's first key.
     BpmGraph(u32),
-    /// The timing visualizer at this index of
-    /// [`PlayDefs::timing_visualizers`].
     TimingVisualizer(u32),
-    /// The hit-error visualizer at this index of [`PlayDefs::hit_errors`].
     HitErrorVisualizer(u32),
-    /// The chart's own image `which` (S10-12): the stage file or back image
-    /// on play and result, the cursor's chart's stage file or banner on
-    /// selection. Its installed uv and native size ([`ChartTable`]), on the
-    /// element's track, met by `stretch` at placement and sampled with
-    /// `filter`. An absent image, and any while its table is unavailable,
-    /// draws nothing.
     ChartImage {
         which: ChartImage,
         filter: Filter,
         stretch: ChartStretch,
     },
-    /// The chart's BGA (S15), a play skin's only: the base and the layer
-    /// in effect at the frame's chart time, or the poor pictures in the
-    /// miss window, each at its installed cell
-    /// ([`BgaTable`](crate::bga::BgaTable)) met by `stretch` against its
-    /// drawn size; the black placeholder before chart time 0, for a
-    /// chart with no BGA and for a base with no picture.
-    Bga { stretch: BgaStretch },
-    /// The skin movie in this slot of the sheet's
-    /// ([`Sheet::movies`](crate::Sheet::movies)): its frame as the
-    /// frame's [`MovieShow`](crate::movie::MovieShow) gives it, met by
-    /// `stretch` against the movie's size as a BGA picture is, on the
-    /// play and selection screens.
-    Movie { slot: u8, stretch: BgaStretch },
+    Bga {
+        stretch: BgaStretch,
+    },
+    Movie {
+        slot: u8,
+        stretch: BgaStretch,
+    },
 }
 
-/// What only a result skin has: the widgets it draws and the timing it
-/// declares.
 #[derive(Clone, Debug, Default)]
 pub struct ResultDefs {
     pub judge_graphs: Vec<JudgeGraphDef>,
@@ -195,39 +130,26 @@ pub struct ResultDefs {
     pub timing_graphs: Vec<TimingGraphDef>,
 }
 
-/// What only a decision skin has: the timing it declares.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DecisionDefs {
     pub timing: crate::decision::DecisionTiming,
 }
 
-/// What a play skin declares for the end of a play (design.md "Play
-/// Lifecycle", Audio tail), in µs from its top-level `finishmargin` and
-/// `fadeout` in ms (`skin/json/JsonSkin.java:14, 21` at 0.8.9), each 0
-/// when not declared, over the whole range the source reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlayEnding {
-    /// The hold past the finish point before the fade-out, at least 0.
     pub finish_margin: TimeUs,
-    /// The fade-out's length, at least 0 as the importer reads it.
     pub fadeout: TimeUs,
 }
 
-/// The widgets only a play skin draws.
 #[derive(Clone, Debug, Default)]
 pub struct PlayDefs {
-    /// The ratio bars [`Source::RatioBar`] draws: each of a play's source
-    /// ([`RatioSource::play`]).
     pub ratio_bars: Vec<RatioBarDef>,
-    /// The notes graphs [`Source::JudgeGraph`] draws: each of
-    /// [`JudgeGraphKind::Notes`].
     pub judge_graphs: Vec<JudgeGraphDef>,
     pub bpm_graphs: Vec<BpmGraphDef>,
     pub timing_visualizers: Vec<TimingVisualizerDef>,
     pub hit_errors: Vec<HitErrorDef>,
 }
 
-/// Why a play graph or visualizer was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum VisualizerError {
     #[error("its image does not exist")]
@@ -244,24 +166,15 @@ pub enum VisualizerError {
     Alpha,
 }
 
-/// The widgets only a selection skin draws, and the pointer input its
-/// elements take.
 #[derive(Clone, Debug, Default)]
 pub struct SelectionDefs {
-    /// The song list [`Source::SongList`] draws.
     pub song_list: Option<SongListDef>,
     pub ratio_bars: Vec<RatioBarDef>,
-    /// The notes graphs [`Source::JudgeGraph`] draws, each of
-    /// [`JudgeGraphKind::Notes`], and the BPM graphs [`Source::BpmGraph`]
-    /// draws: the cursor's chart's.
     pub judge_graphs: Vec<JudgeGraphDef>,
     pub bpm_graphs: Vec<BpmGraphDef>,
-    /// Per element at most one entry: its action, hover rect or search
-    /// box.
     pub pointer: Vec<PointerDef>,
 }
 
-/// The widgets elements draw by index.
 #[derive(Clone, Debug, Default)]
 pub struct WidgetDefs {
     pub numbers: Vec<NumberDef>,
@@ -272,65 +185,39 @@ pub struct WidgetDefs {
     pub cover_paints: Vec<CoverPaintDef>,
 }
 
-/// The timer an element's track or an image's cycle runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimerRef {
-    /// A built-in timer's slot (`play::timer::*`, `lane_timer`).
     Builtin(u16),
-    /// The skin's `when` timer at this index.
     When(u16),
-    /// The play presentation program's timer callback at this index: an
-    /// element's timer only.
     Output(u16),
 }
 
-/// One element as a front end builds it. Every element names its timer;
-/// a front end gives an element without one `screen`.
 #[derive(Clone, Debug)]
 pub struct ElementDef {
     pub source: Source,
-    /// Corner-origin: a key's `(x, y)` is its rect's top-left corner.
     pub track: Track,
     pub timer: TimerRef,
-    /// Drawn only while this is true; compiled against the play schema.
     pub visible: Option<Program>,
     pub blend: Blend,
     pub clip: Option<ClipId>,
     pub place: Place,
 }
 
-/// Everything a skin is loaded from.
 #[derive(Clone, Debug)]
 pub struct SkinDef {
     pub fit: Fit,
-    /// Per region, by [`Region::index`].
     pub regions: [RegionDef; Region::COUNT],
     pub whens: Vec<Program>,
     pub sheet: Sheet,
-    /// The lanes, when an element draws [`Source::Lanes`].
     pub lanes: Option<LanesDef>,
-    /// In draw order.
     pub elements: Vec<ElementDef>,
-    /// The widgets [`Source::Number`], [`Source::Gauge`] and
-    /// [`Source::Judge`] index.
     pub widgets: WidgetDefs,
-    /// The last grade, in [`Grade::ALL`]'s order, whose press starts a
-    /// lane's `bomb` timer; `None` starts none.
     pub bomb_up_to: Option<Grade>,
-    /// How long the skin declares Closing (design.md "Play Lifecycle",
-    /// Closing), positive; `None` declares nothing, and the player's
-    /// floor applies either way.
     pub close: Option<TimeUs>,
-    /// How long the play skin declares its loading presentation lasts at
-    /// least (design.md "Play Lifecycle", the loading state), 0 or more;
-    /// `None` declares nothing.
     pub loadend: Option<TimeUs>,
-    /// The play presentation program, whose outputs the expressions read
-    /// as `lua.<k>` and `lua.<k>.ok`; `None` has none.
     pub present: Option<PresentDef>,
 }
 
-/// Why [`Skin::new`] refused a skin; `element` and `when` are indices.
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
     #[error("the skin has {n} elements, more than {MAX_ELEMENTS}")]
@@ -491,167 +378,101 @@ enum Kind {
     Number(usize),
     Gauge(usize),
     Judge(usize),
-    /// The text definition's index, and its layout.
     Text(usize, Text),
-    /// The image choice table's index.
     ImageChoice(usize),
-    /// The cover paint's index.
     CoverPaint(usize),
     SongList,
-    /// The ratio bar's index, and its hit slot when it is a changeable
-    /// slider.
     RatioBar(usize, Option<usize>),
-    /// The judge graph's index.
     JudgeGraph(usize),
-    /// The gauge graph's index.
     GaugeGraph(usize),
-    /// The timing distribution's index.
     TimingGraph(usize),
-    /// The BPM graph's index and the element's slot among the BPM graph
-    /// elements.
     BpmGraph(usize, usize),
-    /// The timing visualizer's index and the element's slot.
     TimingVisualizer(usize, usize),
-    /// The hit-error visualizer's index and the element's slot.
     HitError(usize, usize),
-    /// The chart's own image, its filter and stretch.
     ChartImage(ChartImage, Filter, ChartStretch),
-    /// The chart's BGA and its stretch.
     Bga(BgaStretch),
-    /// The skin movie's slot and its stretch.
     Movie(u8, BgaStretch),
 }
 
-/// What a press on an element other than a slider gives, recorded in its
-/// pointer target's slot when it draws.
 #[derive(Clone, Copy, Debug)]
 enum Press {
     Action(ActionDef),
-    /// Search text `index`'s input box (its order among the search texts).
-    Search {
-        index: u8,
-    },
-    /// A song list, its slots' row hits from `first`.
-    List {
-        first: u16,
-    },
+    Search { index: u8 },
+    List { first: u16 },
 }
 
 #[derive(Clone, Debug)]
 struct Element {
     kind: Kind,
     track: Track,
-    /// The timer's slot: built-in, or `BUILTIN` plus the `when` index.
     slot: usize,
     visible: Option<Program>,
     key: RunKey,
     region: Region,
-    /// The pivot's fractions of the rect.
     pivot: [f32; 2],
     bind: Bind,
     fill: Fill,
     native: Option<Native>,
     follow: Follow,
     angle: AngleFollow,
-    /// What its visibility and its number's value or image selector need
-    /// to be read while loading.
     loading: Need,
-    /// A selection skin's hover rect: it draws only while the pointer is
-    /// inside it.
     hover: Option<HoverRect>,
-    /// Its press and its pointer target's slot; a slider's slot is its
-    /// kind's.
     press: Option<(usize, Press)>,
-    /// Its pointer region ([`PointerDef::region`]), which its press and
-    /// hover rects are placed on: the pointer entry's region, else its own
-    /// track (never an image choice entry's); `None` without a pointer
-    /// entry, its sampled rect.
     pointer_region: Option<Track>,
 }
 
-/// The runtime state a frame draws from: a play's, or the loading
-/// runtime's.
 struct Runtime<'a> {
     starts: Starts<'a>,
     state: State<'a>,
     text: &'a TextTable,
     bitmap: &'a [Option<GlyphLine>],
-    /// The chart images the frame draws; `None` while unavailable (a
-    /// loading frame before they are published) and on screens that draw
-    /// none.
     chart: Option<&'a ChartTable>,
 }
 
-/// What a frame's drawing reads of its frame.
 struct Scene<'a> {
-    /// The frame's clock, which timers age on.
     now: TimeUs,
-    /// The display clock, which the notes and bar lines follow.
     display: TimeUs,
     lanes: LaneView,
-    /// Whether evaluation is complete.
     complete: bool,
-    /// Whether HIDDEN+ is on, which its paint shows only while.
     hidden_enabled: bool,
-    /// The turntable angle a turntable follower adds
-    /// ([`AngleFollow::Turntable`]).
     turntable: i32,
     phase: Phase<'a>,
 }
 
-/// A play's frame or a loading one.
 #[derive(Clone, Copy)]
 enum Phase<'a> {
-    /// A play: its notes, its latest judgment and the snapshot's shown
-    /// gauge.
     Play {
         play: &'a Play,
-        /// The frame's note facts, which the lanes draw each note's state
-        /// from.
         notes: &'a NoteFacts,
         gauges: &'a [GaugeState],
         shown: usize,
-        /// The view's judgment offsets, which the visualizers draw.
         offsets: crate::play::Offsets<'a>,
-        /// The view's judgments by bin, which the judgment graphs draw;
-        /// `None` while unavailable.
         judgments: Option<&'a [[u32; crate::result::view::TIMELINE_CHANNELS]]>,
     },
-    /// The loading runtime: no chart, the gauge from the frame's
-    /// descriptor, if any, and the chosen chart's data the frame gives
-    /// ([`LoadingFrame::chosen`](crate::play::loading::LoadingFrame)).
     Loading {
         loading: &'a Loading,
         gauge: Option<LoadingGauge>,
         chosen: u8,
-        /// What each skin movie's destinations show while loading.
         movies: &'a crate::movie::MovieShows,
     },
-    /// A selection frame: its rows, ratios and pointer targets, and the
-    /// pointer in target pixels.
     Selection {
         sel: &'a Selection,
         pointer: Option<[f32; 2]>,
     },
-    /// A result frame: the view's state.
-    Result { res: &'a ResultScreen },
-    /// A decision frame: its timers and text alone.
+    Result {
+        res: &'a ResultScreen,
+    },
     Decision,
 }
 
-/// A loaded skin.
 #[derive(Clone, Debug)]
 pub struct Skin {
     elements: Box<[Element]>,
     whens: Box<[Program]>,
-    /// What each `when` condition needs to be read while loading.
     whens_need: Box<[Need]>,
-    /// The verified presentation program, play only.
     present: Option<Present>,
     ops: SkinOps,
     sheet: Sheet,
-    /// The sheet's identity and frame count, kept so a build never reads
-    /// the sheet.
     sheet_id: u64,
     frame_count: usize,
     regions: Regions,
@@ -662,79 +483,49 @@ pub struct Skin {
     texts: Box<[TextDef]>,
     image_choices: Box<[ImageChoice]>,
     cover_paints: Box<[CoverPaint]>,
-    /// The text elements: the length of the table
-    /// [`attach_text`](Skin::attach_text) takes.
     text_slots: u16,
-    /// The quads one frame's widget elements can push, the lanes aside.
     widget_quads: u32,
     bomb_up_to: Option<Grade>,
     close: Option<TimeUs>,
     loadend: Option<TimeUs>,
-    /// The screen the skin is made for.
     kind: ScreenKind,
     song_list: Option<SongList>,
     ratio_bars: Box<[RatioBar]>,
     judge_graphs: Box<[JudgeGraph]>,
-    /// A result skin's declared timing; the default for another kind.
     result_timing: crate::result::ResultTiming,
-    /// A decision skin's declared timing; the default for another kind.
     decision_timing: crate::decision::DecisionTiming,
-    /// A play skin's declared ending; the default for another kind.
     play_ending: PlayEnding,
     gauge_graphs: Box<[GaugeGraph]>,
     timing_graphs: Box<[TimingGraph]>,
     bpm_graphs: Box<[BpmGraph]>,
     timing_visualizers: Box<[TimingVisualizer]>,
     hit_errors: Box<[HitError]>,
-    /// What a play prepares for its graph and visualizer elements, by
-    /// slot: whether a notes graph is drawn, each BPM graph element's
-    /// graph and pixmap size, each timing and hit-error visualizer
-    /// element's definition.
     plan: GraphPlan,
-    /// The pointer targets in draw order: the changeable sliders, the
-    /// action elements, the search texts and the song list elements.
     targets: usize,
-    /// The row hit cells: the song list's slots per song list element.
     row_hits: usize,
-    /// The search texts, each with its kept input box.
     search_boxes: usize,
-    /// The callbacks whose outputs a selection or result state carries
-    /// after its fields ([`crate::output`]): the screen's runtime writes
-    /// them (docs/stage3.md S7-07).
     outputs: usize,
-    /// This skin's identity, which a selection, result or decision state
-    /// it makes carries: a clone keeps it, another load takes the next.
     id: u64,
-    /// Its chart layer was given up because the atlas could not hold it
-    /// ([`without_chart_layer`](Skin::without_chart_layer)).
     chart_layer_dropped: bool,
     panels_drawn: [bool; 3],
 }
 
-/// `rect` (reference pixels) placed by `affine` and then on `canvas`'s
-/// target: left, top, width, height in target pixels, unrotated.
 fn on_target(canvas: &Canvas, affine: Affine, rect: [f32; 4]) -> [f32; 4] {
     let ([ox, oy], s) = (canvas.origin(), canvas.scale());
     let [x, y, w, h] = affine.rect(rect);
     [ox + x * s, oy + y * s, w * s, h * s]
 }
 
-/// The next skin's identity.
 static NEXT_SKIN: AtomicU64 = AtomicU64::new(0);
 
-/// A table index from a definition's `u32`, past every table when it
-/// does not fit.
 fn index(i: u32) -> usize {
     usize::try_from(i).unwrap_or(usize::MAX)
 }
 
-/// The slot `timer` reads with `whens` `when` timers: a built-in slot, or
-/// `BUILTIN` plus the `when` index.
 fn slot_of(timer: TimerRef, whens: usize) -> Option<usize> {
     screen_slot_of(timer, whens, usize::from(BUILTIN))
 }
 
-/// The built-in timers of a `kind` screen, before its `when` timers.
 const fn builtin_timers(kind: ScreenKind) -> usize {
     (match kind {
         ScreenKind::Selection => selection_timer::BUILTIN,
@@ -744,7 +535,6 @@ const fn builtin_timers(kind: ScreenKind) -> usize {
     }) as usize
 }
 
-/// [`slot_of`] over a screen's `builtin` built-in timers.
 fn screen_slot_of(timer: TimerRef, whens: usize, builtin: usize) -> Option<usize> {
     match timer {
         TimerRef::Builtin(s) if usize::from(s) < builtin => Some(usize::from(s)),
@@ -753,14 +543,6 @@ fn screen_slot_of(timer: TimerRef, whens: usize, builtin: usize) -> Option<usize
     }
 }
 
-/// The slot an element's `timer` reads with `whens` `when` timers after
-/// `builtin` built-in ones and the program `present`: [`screen_slot_of`],
-/// or, for [`TimerRef::Output`] (V8), the timer of a timer callback after
-/// every `when` timer. Every track sampled on a program timer, the
-/// element's, an image choice's entry's and a cover paint's gate, must not
-/// depend on how far past [`crate::MAX_ELAPSED_MS`] it is, since its
-/// elapsed time is capped there ([`End::settles_by_cap`];
-/// [`LoadError::ProgramTimerTrack`]).
 fn element_slot_of(
     (e, element): (&ElementDef, usize),
     def: &SkinDef,
@@ -801,15 +583,11 @@ fn element_slot_of(
     Ok(builtin + whens + rank)
 }
 
-/// `deg` degrees as radians in `[0, 2π)`, reduced first so large key
-/// values keep their precision.
 pub(crate) fn radians(deg: f32) -> f32 {
     let r = f32_of(f64::from(deg).rem_euclid(360.0).to_radians());
     if r < std::f32::consts::TAU { r } else { 0.0 }
 }
 
-/// The image choice table `source` selects from: an image choice's, or a
-/// choice-backed cover paint's.
 fn choice_of(def: &SkinDef, source: Source) -> Option<&ImageChoiceDef> {
     let table = match source {
         Source::ImageChoice(i) => i,
@@ -822,14 +600,11 @@ fn choice_of(def: &SkinDef, source: Source) -> Option<&ImageChoiceDef> {
     def.widgets.image_choices.get(index(table))
 }
 
-/// Whether a key of `t` leaves ±[`MAX_COORD`].
 fn track_outside(t: &Track) -> bool {
     t.rects()
         .any(|r| r.iter().any(|v| !(-MAX_COORD..=MAX_COORD).contains(v)))
 }
 
-/// Whether a key of `t` leaves ±[`MAX_COORD`] on y when moved `up` up or
-/// `down` down.
 fn track_moved_outside(t: &Track, up: i64, down: i64) -> bool {
     let max = i64::from(MAX_COORD);
     t.rects().any(|[_, y, ..]| {
@@ -838,8 +613,6 @@ fn track_moved_outside(t: &Track, up: i64, down: i64) -> bool {
     })
 }
 
-/// Whether a key of `t` leaves ±[`MAX_COORD`] on x when moved `left` left
-/// or `right` right.
 fn track_moved_outside_x(t: &Track, left: i64, right: i64) -> bool {
     let max = i64::from(MAX_COORD);
     t.rects().any(|[x, ..]| {
@@ -848,7 +621,6 @@ fn track_moved_outside_x(t: &Track, left: i64, right: i64) -> bool {
     })
 }
 
-/// The places checks of [`Skin::new`], in element order.
 fn check_places(def: &SkinDef) -> Result<(), LoadError> {
     let fixed = def.fit == Fit::Fixed;
     let (home, judge_home) = if fixed {
@@ -928,21 +700,10 @@ fn check_places(def: &SkinDef) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// The follow checks of [`Skin::new`], in element order, with `reach` the
-/// lanes' length rounded up (0 without lanes): only an image, a number, a
-/// gauge, a text or a cover paint follows the covers, a moving cover's
-/// paint never following the lift and HIDDEN+'s never HIDDEN+, and every key of a follower or a moving
-/// paint, its gate's among them, and of a followed grade of a judge an
-/// element draws, its attachment's among them, keeps its y within ±[`MAX_COORD`] when moved `reach`
-/// either way; a slider paint's keys keep it, their x or y, moved by its
-/// range toward its direction as well, and a linked trim line stays
-/// within it raised by `reach`.
 fn check_follows(def: &SkinDef, reach: i64) -> Result<(), LoadError> {
     let moved_out = |t: &Track| track_moved_outside(t, reach, reach);
     for (element, e) in def.elements.iter().enumerate() {
         let follow = e.place.follow;
-        // The turntable turns an image or a number; a text accepts it and
-        // stays unrotated.
         if e.place.angle != AngleFollow::None
             && !matches!(
                 e.source,
@@ -962,8 +723,6 @@ fn check_follows(def: &SkinDef, reach: i64) -> Result<(), LoadError> {
             _ => None,
         };
         let slider = paint.and_then(|p| p.slider);
-        // The slider's reach toward each side: up, down, left, right, its
-        // checked range rounded up.
         let [s_up, s_down, s_left, s_right] = slider.map_or([0; 4], |s| {
             let r = s.range.numerator.div_ceil(s.range.denominator.max(1));
             let r = i64::try_from(r).unwrap_or(i64::MAX);
@@ -975,8 +734,6 @@ fn check_follows(def: &SkinDef, reach: i64) -> Result<(), LoadError> {
             }
         });
         let motion = paint.map_or(CoverMotion::None, |p| p.motion);
-        // A moving paint already rises with the lift, and HIDDEN+'s with
-        // HIDDEN+ as well.
         if motion != CoverMotion::None
             && (follow.lift || (motion == CoverMotion::Hidden && follow.hidden))
         {
@@ -1031,11 +788,6 @@ fn check_follows(def: &SkinDef, reach: i64) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// The resource checks of [`Skin::new`] for one element's widget, whose
-/// index is valid: every image exists, glyph images hold whole sets, and
-/// a text's font exists. `frames` gives an image's frame count, `None`
-/// for a missing image; the sheet has `fonts` font files and `bitmaps`
-/// bitmap fonts.
 fn check_widget_images(
     element: usize,
     source: Source,
@@ -1111,8 +863,6 @@ fn check_widget_images(
     Ok(())
 }
 
-/// The widget parameter checks of [`Skin::new`] for one element's
-/// widget, whose index is valid.
 fn check_widget_params(element: usize, source: Source, w: &WidgetDefs) -> Result<(), LoadError> {
     match source {
         Source::Number(i) => {
@@ -1178,13 +928,6 @@ fn check_widget_params(element: usize, source: Source, w: &WidgetDefs) -> Result
     Ok(())
 }
 
-/// The widget quads one frame of `source`'s element can push at worst:
-/// 0 for an image, a cover paint or the lanes, which `quad_capacity`
-/// counts apart; for a
-/// text, 1, or with a bitmap font one per character: a literal's
-/// characters, or [`MAX_TEXT_BYTES`] for a field; for a judge graph, its
-/// background's and one per channel of every bin; for a gauge graph or a
-/// timing distribution, its pieces at worst.
 fn worst(
     e: &ElementDef,
     w: &WidgetDefs,
@@ -1211,9 +954,7 @@ fn worst(
         | Source::CoverPaint(_)
         | Source::RatioBar(_)
         | Source::ChartImage { .. } => 0,
-        // The base, or the placeholder, and the layer.
         Source::Bga { .. } => 2,
-        // Its frame, or the black.
         Source::Movie { .. } => 1,
         Source::SongList => sel.song_list.as_ref().map_or(0, SongListDef::quads),
         Source::Text(i) => w.texts.get(index(i)).map_or(0, TextDef::quads),
@@ -1223,7 +964,6 @@ fn worst(
             .map_or(0, |n| u32::from(n.digits.cells)),
         Source::Gauge(i) => w.gauges.get(index(i)).map_or(0, GaugeDef::quads),
         Source::Judge(i) => w.judges.get(index(i)).map_or(0, JudgeDef::quads),
-        // On play every judge graph draws the cursors.
         Source::JudgeGraph(i) => res
             .judge_graphs
             .get(index(i))
@@ -1239,9 +979,6 @@ fn worst(
     }
 }
 
-/// A BPM graph element's pixmap: its first key's width, at most
-/// [`MAX_BPM_COLUMNS`](crate::widget::bpm_graph::MAX_BPM_COLUMNS) columns,
-/// and its height, in reference pixels.
 fn bpm_size(e: &ElementDef) -> [u32; 2] {
     e.track
         .rects()
@@ -1249,24 +986,15 @@ fn bpm_size(e: &ElementDef) -> [u32; 2] {
         .map_or([0; 2], |[_, _, w, h]| [bpm_columns(w), h.unsigned_abs()])
 }
 
-/// What a play prepares for its graph and visualizer elements, by slot.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GraphPlan {
-    /// Whether an element draws a judge graph: the notes graph's bins and
-    /// cursors are prepared.
     pub(crate) notes: bool,
-    /// Whether an element draws a judgment or early/late graph: each
-    /// bin's judgeable notes are counted.
     pub(crate) judgments: bool,
-    /// Each BPM graph element's graph and pixmap size.
     pub(crate) bpm: Box<[(BpmGraphDef, [u32; 2])]>,
     pub(crate) timing: Box<[TimingVisualizerDef]>,
     pub(crate) hit: Box<[HitErrorDef]>,
 }
 
-/// The checks of a play skin's graphs and visualizers, every one whether
-/// an element draws it or not: each image exists ([`exists`]), and each
-/// parameter is within its range.
 fn check_play_widgets(play: &PlayDefs, exists: &impl Fn(u32) -> bool) -> Result<(), LoadError> {
     use VisualizerError as V;
     for (graph, g) in play.bpm_graphs.iter().enumerate() {
@@ -1322,7 +1050,6 @@ fn check_play_widgets(play: &PlayDefs, exists: &impl Fn(u32) -> bool) -> Result<
     Ok(())
 }
 
-/// The regions' boxes from the elements' keys and the lanes' rect.
 fn regions(def: &SkinDef, lanes: Option<&Lanes>, sel: &SelectionDefs) -> Regions {
     let mut out = Regions {
         fit: def.fit,
@@ -1376,17 +1103,12 @@ fn regions(def: &SkinDef, lanes: Option<&Lanes>, sel: &SelectionDefs) -> Regions
                         .get(index(i))
                         .and_then(|n| n.digits.bounds(&e.track)),
                     Source::Judge(i) => def.widgets.judges.get(index(i)).and_then(JudgeDef::bounds),
-                    // Every present entry's track, so a change of entry
-                    // moves no region; a paint's authored keys, neither
-                    // its following, motion, slider, gate and trim not
-                    // counted.
                     Source::ImageChoice(_) | Source::CoverPaint(_) => {
                         match choice_of(def, e.source) {
                             Some(c) => choice_bounds(c, &e.track),
                             None => e.track.bounds(),
                         }
                     }
-                    // A text's box only: spilled ink does not count.
                     Source::Image(_)
                     | Source::Gauge(_)
                     | Source::Text(_)
@@ -1422,8 +1144,6 @@ fn regions(def: &SkinDef, lanes: Option<&Lanes>, sel: &SelectionDefs) -> Regions
     out
 }
 
-/// The union of the bounds of every present entry's effective track:
-/// its own, or `track`, the element's.
 fn choice_bounds(c: &ImageChoiceDef, track: &Track) -> Option<Bounds> {
     let own = c.uses_element_track().then(|| track.bounds()).flatten();
     c.tracks()
@@ -1431,10 +1151,6 @@ fn choice_bounds(c: &ImageChoiceDef, track: &Track) -> Option<Bounds> {
         .fold(own, |acc, b| Some(union(acc, b)))
 }
 
-/// The table checks of [`Skin::new`], every table in order, referenced or
-/// not: each selector is an int, each table has an entry, and each present
-/// entry's span lies inside an existing image, its cycle's period and
-/// timer are valid and its track's keys lie within ±[`MAX_COORD`].
 fn check_image_choices(
     w: &WidgetDefs,
     frames: &impl Fn(u32) -> Option<u16>,
@@ -1476,14 +1192,6 @@ fn check_image_choices(
     Ok(())
 }
 
-/// The paint checks of [`Skin::new`], every definition in order,
-/// referenced or not: its image or choice table exists, its slider's range
-/// has a denominator from 1 to
-/// [`MAX_RANGE_DENOMINATOR`](crate::MAX_RANGE_DENOMINATOR), is at most
-/// [`MAX_COORD`] and comes without a motion, a trim or a gate track, a
-/// gate track comes with a trim, its keys lie within
-/// ±[`MAX_COORD`] with no negative width or height, and a trim base lies
-/// within ±[`MAX_COORD`].
 fn check_cover_paints(w: &WidgetDefs, images: usize) -> Result<(), LoadError> {
     let max = i64::from(MAX_COORD);
     for (paint, p) in w.cover_paints.iter().enumerate() {
@@ -1523,10 +1231,6 @@ fn check_cover_paints(w: &WidgetDefs, images: usize) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// The gate checks of [`Skin::new`], in element order: a trimmed paint
-/// without a gate track is gated by its effective paint tracks, the
-/// element's and its choice's entries', none of which has a key of
-/// negative width or height.
 fn check_cover_gates(def: &SkinDef) -> Result<(), LoadError> {
     let negative = |t: &Track| t.rects().any(|[.., w, h]| w < 0 || h < 0);
     for (element, e) in def.elements.iter().enumerate() {
@@ -1551,12 +1255,6 @@ fn check_cover_gates(def: &SkinDef) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// The bar group checks of [`Skin::new`], each over every group in order,
-/// with `whens` `when` timers, `region` the lanes element's and `reach`
-/// the lanes' length rounded up: every timer exists, every visibility is
-/// a bool, every key lies within ±[`MAX_COORD`], every group sits in
-/// `region` without a fill, and a follower's keys keep their y within it
-/// moved `reach` either way.
 fn check_bar_groups(
     l: &LanesDef,
     whens: usize,
@@ -1597,7 +1295,6 @@ fn check_bar_groups(
     Ok(())
 }
 
-/// The target name `source` shows, if it is a text showing one.
 fn target_text(def: &SkinDef, source: Source) -> Option<TargetName> {
     match source {
         Source::Text(i) => match def.widgets.texts.get(index(i)).map(|t| &t.value) {
@@ -1608,7 +1305,6 @@ fn target_text(def: &SkinDef, source: Source) -> Option<TargetName> {
     }
 }
 
-/// Whether `source` is a text showing a selection screen's string.
 fn selection_text(def: &SkinDef, source: Source) -> bool {
     match source {
         Source::Text(i) => def
@@ -1620,31 +1316,17 @@ fn selection_text(def: &SkinDef, source: Source) -> bool {
     }
 }
 
-/// The kind checks of [`Skin::new_play`], [`Skin::new_selection`],
-/// [`Skin::new_result`] and [`Skin::new_decision`], first: a play skin
-/// draws no song list, graph, selection text or ratio bar but one of a
-/// score rate; a selection skin no lanes, gauge, judge, cover paint,
-/// graph or ratio bar of a score rate; a result skin none of these but
-/// its graphs; a decision skin only images, image choices whose selector
-/// is a constant, and chart text. Chart images are the stage file and back
-/// image on play and result, the stage file and banner on selection, and
-/// none on decision. The ratio bars are `sel`'s.
 fn check_kind(
     def: &SkinDef,
     kind: ScreenKind,
     sel: &SelectionDefs,
     res: &ResultDefs,
 ) -> Result<(), LoadError> {
-    // Whether a judge graph element's graph is a notes graph, `None` for an
-    // unknown graph: a selection skin draws only notes graphs, a result
-    // skin none, a play skin any.
     let notes = |i: u32| {
         res.judge_graphs
             .get(index(i))
             .map(|g| g.kind == JudgeGraphKind::Notes)
     };
-    // Whether a ratio bar element's source is a play's, `None` for an
-    // unknown bar: a play skin refuses one here, a selection skin later.
     let score = |i: u32| sel.ratio_bars.get(index(i)).map(|b| b.source.play());
     for (element, e) in def.elements.iter().enumerate() {
         let ok = match kind {
@@ -1678,7 +1360,6 @@ fn check_kind(
             ScreenKind::Selection => match e.source {
                 Source::RatioBar(i) => score(i) != Some(true),
                 Source::ChartImage { which, .. } => which != ChartImage::Back,
-                // The cursor's chart's notes graph, never a result's.
                 Source::JudgeGraph(i) => notes(i) == Some(true),
                 _ => !matches!(
                     e.source,
@@ -1720,7 +1401,6 @@ fn check_kind(
             },
             ScreenKind::Play => match e.source {
                 Source::RatioBar(i) => score(i) == Some(true),
-                // Every kind: the notes graph and the judgment graphs.
                 Source::JudgeGraph(i) => notes(i).is_some(),
                 Source::ChartImage { which, .. } => which != ChartImage::Banner,
                 _ => {
@@ -1740,10 +1420,6 @@ fn check_kind(
     Ok(())
 }
 
-/// The selection widget checks of [`Skin::new_selection`]: the song list's
-/// placements, center, parts' timers, visibilities, keys, images, fonts and
-/// strips, and each ratio bar's image and range. `frames` gives an
-/// image's frame count; the timers are `builtin` built-ins and `whens`.
 fn check_selection_widgets(
     sel: &SelectionDefs,
     frames: &impl Fn(u32) -> Option<u16>,
@@ -1817,14 +1493,6 @@ fn check_selection_widgets(
     Ok(())
 }
 
-/// The pointer entries' checks of [`Skin::new_selection`]: each names an
-/// element of `def` that no other entry names, an action only on an image
-/// or an image choice, a search box only on text showing the query, and a
-/// hover rect and a region within the coordinate range, the region keyed
-/// as the element's track; an image choice's entries keyed as it is too,
-/// since its region is its own track whichever entry draws. Search texts
-/// are text elements, so at most
-/// [`MAX_SEARCH_BOXES`](crate::MAX_SEARCH_BOXES).
 fn check_pointer(def: &SkinDef, entries: &[PointerDef]) -> Result<(), LoadError> {
     let mut named = vec![false; def.elements.len()];
     for (entry, p) in entries.iter().enumerate() {
@@ -1850,8 +1518,6 @@ fn check_pointer(def: &SkinDef, entries: &[PointerDef]) -> Result<(), LoadError>
         if p.search && !query {
             return fail(PointerError::SearchSource);
         }
-        // An entry's own track places what it draws, never its pointer
-        // region: that is the element's track, sampled at the same times.
         if choice_of(def, e.source).is_some_and(|c| {
             c.choices
                 .iter()
@@ -1873,8 +1539,6 @@ fn check_pointer(def: &SkinDef, entries: &[PointerDef]) -> Result<(), LoadError>
     Ok(())
 }
 
-/// The song list `l` as a build draws it, its images from `image` and its
-/// timers' slots from `slot`.
 fn song_list_of(
     l: SongListDef,
     image: &impl Fn(u32) -> ImageRef,
@@ -1928,17 +1592,12 @@ fn song_list_of(
     }
 }
 
-/// The lines a selection skin rasterizes for a view: its text elements',
-/// by text slot, and its song list's rows', by row slot
-/// ([`Skin::selection_text_requests`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SelectionRequests {
     pub texts: Vec<TextRequest>,
     pub rows: Vec<TextRequest>,
 }
 
-/// Draws ratio bar `b` with `image` at `v` over `rect`: the frame the
-/// image's cycle shows, cut to or moved by `v`.
 fn draw_ratio(
     b: &RatioBarDef,
     image: ImageRef,
@@ -1970,7 +1629,6 @@ fn draw_ratio(
     }
 }
 
-/// A magnification as an exact fraction.
 #[derive(Clone, Copy)]
 struct Ratio(u128, u128);
 
@@ -1991,7 +1649,6 @@ impl Ratio {
         if o.gt(self) { self } else { o }
     }
 
-    /// `v` times it, rounded up; `u32::MAX` past it.
     fn ceil(self, v: u32) -> u32 {
         let n = u128::from(v).saturating_mul(self.0);
         match self.1 {
@@ -2001,72 +1658,13 @@ impl Ratio {
     }
 }
 
-/// The largest output scale a chart image's pool cell is sized for
-/// ([`Skin::chart_cells`]): past it, images draw upscaled.
 const MAX_CELL_SCALE: Ratio = Ratio(2, 1);
 
 impl Skin {
-    /// Loads a skin.
-    ///
-    /// Checks, in order: the counts (elements, `when` timers, each widget
-    /// table, text elements, keys across all tracks, judge parts' and
-    /// grades' attachment tracks included); every `when` condition and visibility is a bool, judge
-    /// parts' included, and every number's value an int; every timer
-    /// exists, judge parts' included; every element's widget, every
-    /// element's, widget's and lane part's image exists, glyph images hold
-    /// whole sets, every text's font file exists, every image choice
-    /// table and cover paint is sound, referenced or not, and every
-    /// image's cycle timer exists; the places (regions under a fixed canvas, fills
-    /// outside `screen`, key coordinates within ±[`MAX_COORD`], widget
-    /// tracks that move, judges in `judge` and unbound with each grade's
-    /// attachment timed as the grade, texts unbound,
-    /// without a fill and with every key's height positive and width not
-    /// negative, one lanes widget in its region, bindings beside it); the
-    /// widgets' parameters (a literal's length and characters); the
-    /// lanes' definition and geometry; the trimmed paints' gates (no
-    /// negative width or height); the followers (only an image, a number,
-    /// a gauge, a text or a cover paint, or a judge's grade, follows the
-    /// covers, a moving cover's paint SUDDEN+ alone, each key's y, a moving
-    /// paint's and its gate's among them, within ±[`MAX_COORD`] moved the
-    /// lanes' length either way, a slider paint's moved down by its range
-    /// as well, and a linked trim line raised by the lanes' length); the total
-    /// operations, each `when` charged once however many elements share
-    /// it, then each visibility in element order, then per element its
-    /// number's value, its image choice's selector or its judge parts'
-    /// visibilities; and the widgets'
-    /// quads within [`MAX_WIDGET_QUADS`]. So the per-frame cost is known
-    /// here. Then each region's box is computed from its elements' keys.
-    ///
-    /// The widget checks past the table counts and the key count cover the
-    /// definitions an element references; an unreferenced definition is
-    /// not checked and never drawn, its missing images and timers falling
-    /// back to nothing and off. Image choice tables are the exception:
-    /// every table is checked, referenced or not.
-    ///
-    /// These counts check what was built. A front end (an importer, the
-    /// authored format's loader) enforces the same element, widget, `when`
-    /// and key limits cumulatively while it builds the input, before it
-    /// compiles or allocates each item.
-    ///
-    /// # Errors
-    ///
-    /// The first check that fails.
     pub fn new(def: SkinDef) -> Result<Self, LoadError> {
         Self::new_play(def, PlayDefs::default())
     }
 
-    /// Loads a play skin with the widgets only a play skin draws in
-    /// `widgets`: the checks of [`new`](Self::new), and every ratio bar's
-    /// image exists, its source is a play's ([`RatioSource::play`]: an element
-    /// drawing one of another source is refused,
-    /// [`LoadError::SourceKind`]) and a slider's range is at most
-    /// [`MAX_COORD`] over a denominator from 1 to
-    /// [`MAX_RANGE_DENOMINATOR`](crate::MAX_RANGE_DENOMINATOR). A play
-    /// records no slider press.
-    ///
-    /// # Errors
-    ///
-    /// The first check that fails.
     pub fn new_play(def: SkinDef, widgets: PlayDefs) -> Result<Self, LoadError> {
         let PlayDefs {
             ratio_bars,
@@ -2094,23 +1692,6 @@ impl Skin {
         Self::load(def, ScreenKind::Play, sel, res, play)
     }
 
-    /// Loads a selection skin: the checks of [`new`](Self::new) over the
-    /// selection schema and its timers, and its widgets in `widgets`. An
-    /// element may draw an image, an image choice, a number, a text, the
-    /// song list or a ratio bar; the lanes, a gauge, a judge or a cover
-    /// paint is refused ([`LoadError::SourceKind`]). The song list has 1 to
-    /// [`MAX_PLACEMENTS`] placements and its center among them, every
-    /// part's image, timer, font and strip exists, each visibility is a
-    /// bool and each key lies within ±[`MAX_COORD`]; every ratio bar's
-    /// image exists and a slider's range is at most [`MAX_COORD`] over a
-    /// denominator from 1 to
-    /// [`MAX_RANGE_DENOMINATOR`](crate::MAX_RANGE_DENOMINATOR). Each song
-    /// list element is charged its parts' visibilities once per slot,
-    /// and its worst quads per slot.
-    ///
-    /// # Errors
-    ///
-    /// The first check that fails.
     pub fn new_selection(def: SkinDef, mut widgets: SelectionDefs) -> Result<Self, LoadError> {
         let res = ResultDefs {
             judge_graphs: std::mem::take(&mut widgets.judge_graphs),
@@ -2123,20 +1704,6 @@ impl Skin {
         Self::load(def, ScreenKind::Selection, widgets, res, play)
     }
 
-    /// Loads a result skin: the checks of [`new`](Self::new) over the
-    /// result schema and its timers, and its widgets in `widgets`. An
-    /// element may draw an image, an image choice, a number, a text of the
-    /// chart, a judge graph, a gauge graph or a timing distribution; the
-    /// lanes, a gauge, a judge, a cover paint, the song list, a ratio bar
-    /// or a selection text is refused ([`LoadError::SourceKind`]). Every
-    /// graph's images exist, no graph element names a native size (a judge
-    /// graph and a distribution fit by their [`GraphFit`], a gauge graph's
-    /// texture is its rect), and each graph element is charged its worst
-    /// quads.
-    ///
-    /// # Errors
-    ///
-    /// The first check that fails.
     pub fn new_result(def: SkinDef, widgets: ResultDefs) -> Result<Self, LoadError> {
         Self::load(
             def,
@@ -2147,18 +1714,6 @@ impl Skin {
         )
     }
 
-    /// Loads a decision skin: the checks of [`new`](Self::new) over the
-    /// decision schema ([`DECISION`](crate::DECISION), no field) and its
-    /// timers, with what only a decision skin has in `defs`. An element
-    /// may draw an image, an image choice whose selector is a constant,
-    /// or a text of the chart; the lanes, a number, a gauge, a judge, a
-    /// cover paint, the song list, a ratio bar, a graph, a selection text
-    /// or an image choice whose selector is not a constant is refused
-    /// ([`LoadError::SourceKind`]).
-    ///
-    /// # Errors
-    ///
-    /// The first check that fails.
     pub fn new_decision(def: SkinDef, defs: DecisionDefs) -> Result<Self, LoadError> {
         let mut skin = Self::load(
             def,
@@ -2171,8 +1726,6 @@ impl Skin {
         Ok(skin)
     }
 
-    /// The checks of [`new`](Self::new) for a skin of `kind`, with the
-    /// selection widgets `sel` and the result widgets `res`.
     #[expect(clippy::too_many_lines, reason = "one ordered list of checks")]
     fn load(
         mut def: SkinDef,
@@ -2470,8 +2023,6 @@ impl Skin {
         }
         check_follows(&def, lanes.map_or(0, LanesDef::reach))?;
         let mut ops = SkinOps::default();
-        // Each element evaluates its own number's value and its judge's
-        // part visibilities, so they are charged per referencing element.
         let per_element = elements.iter().flat_map(|e| {
             let value = match e.source {
                 Source::Number(i) => w.numbers.get(index(i)).map(|n| &n.value),
@@ -2485,7 +2036,6 @@ impl Skin {
                 .into_iter()
                 .chain(judge.into_iter().flat_map(|j| j.visibles().map(|(_, v)| v)))
         });
-        // The lanes element samples each bar group's visibility once.
         let groups = lanes
             .into_iter()
             .flat_map(|l| l.bar_groups.iter().filter_map(|g| g.visible.as_ref()));
@@ -2504,14 +2054,11 @@ impl Skin {
             .enumerate()
         {
             ops.charge(program).map_err(LoadError::Ops)?;
-            // A selection or result screen's outputs are its runtime's,
-            // which the importer counts after the build ([`Skin::with_outputs`]).
             if matches!(kind, ScreenKind::Play | ScreenKind::Decision) {
                 check_outputs(program, base, signature, i < whens.len())?;
             }
         }
         check_slider_outputs(&def.widgets.cover_paints, signature)?;
-        // V1 to V5, its per-frame cost charged with the expressions'.
         let present = present
             .map(|p| Present::verify(p, base, &mut ops))
             .transpose()
@@ -2560,7 +2107,6 @@ impl Skin {
             }
         };
         let n_whens = whens.len();
-        // A timer only an unreferenced judge names reads off.
         let slot = |t: TimerRef| screen_slot_of(t, n_whens, builtin).unwrap_or(usize::MAX);
         let checked = lanes.is_some();
         let lanes = def
@@ -2658,14 +2204,8 @@ impl Skin {
                 shift: j.shift,
             })
             .collect();
-        // Text slots in draw order; at most `MAX_TEXT_ELEMENTS`.
         let mut text_slots = 0_u16;
-        // Pointer targets in draw order, and the row hit cells: at most
-        // `MAX_WIDGET_QUADS` / 5 song list slots in all, since each slot's quads count
-        // against `MAX_WIDGET_QUADS`, so a list's first cell fits a `u16`.
         let (mut targets, mut row_hits) = (0_usize, 0_usize);
-        // Search texts in draw order: text elements, so at most
-        // `MAX_SEARCH_BOXES`.
         let mut search_boxes = 0_usize;
         let SelectionDefs {
             song_list,
@@ -2782,9 +2322,6 @@ impl Skin {
             .zip(slots)
             .zip(pointers)
             .map(|((e, slot), pointer)| Element {
-                // Before the track moves: an interactive element's region
-                // is its own, never the sampled rect of an image choice's
-                // entry, whichever entry draws.
                 pointer_region: pointer
                     .as_ref()
                     .map(|p| p.region.clone().unwrap_or_else(|| e.track.clone())),
@@ -2801,10 +2338,6 @@ impl Skin {
                         }
                         _ => None,
                     };
-                    // A progress slider reads `time.progress_ppm`, which
-                    // loading knows (0) and nothing else needs; a score
-                    // rate reads as its class, a progress bar as its
-                    // field's.
                     let rate = match e.source {
                         Source::RatioBar(i) => match ratio_bars.get(index(i)).map(|b| b.def.source)
                         {
@@ -2966,54 +2499,36 @@ impl Skin {
         })
     }
 
-    /// How long the skin declares Closing, if it declares a positive
-    /// duration ([`SkinDef::close`]).
     #[must_use]
     pub fn close(&self) -> Option<TimeUs> {
         self.close
     }
 
-    /// How long the skin declares its loading presentation lasts at least,
-    /// if it declares it ([`SkinDef::loadend`]).
     #[must_use]
     pub fn loadend(&self) -> Option<TimeUs> {
         self.loadend
     }
 
-    /// What a result skin declares for its screen's timing
-    /// ([`ResultDefs::timing`]); every part 0 or none for another kind.
     #[must_use]
     pub fn result_timing(&self) -> crate::result::ResultTiming {
         self.result_timing
     }
 
-    /// What a decision skin declares for its screen's timing
-    /// ([`DecisionDefs::timing`]); every part 0 for another kind.
     #[must_use]
     pub fn decision_timing(&self) -> crate::decision::DecisionTiming {
         self.decision_timing
     }
 
-    /// The frames of the sheet's images: the length of the uv table
-    /// [`build`](Self::build) takes.
     #[must_use]
     pub fn frame_count(&self) -> usize {
         self.frame_count
     }
 
-    /// The sheet the elements draw from.
     #[must_use]
     pub fn sheet(&self) -> &Sheet {
         &self.sheet
     }
 
-    /// Builds the sheet's atlas for `variant`, asking `cancel` as it goes,
-    /// keeping the layers the skin needs after its pages
-    /// ([`kept_layers`](Self::kept_layers), [`Sheet::atlas_keeping`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Sheet::atlas_keeping`].
     pub fn atlas(
         &self,
         variant: Variant,
@@ -3024,13 +2539,6 @@ impl Skin {
             .atlas_keeping(variant, limits, self.kept_layers(), cancel)
     }
 
-    /// The layers its atlas keeps after its pages: a text layer when it has
-    /// rasterized text ([`has_outline_text`](Self::has_outline_text)), and
-    /// a chart layer when a play or result skin draws a chart's own images
-    /// ([`has_chart_images`](Self::has_chart_images)). A selection skin's
-    /// images live in its chart-image pool, an array of its own (design.md
-    /// "Rendering and Skins", chart images), so its atlas keeps no chart
-    /// layer.
     #[must_use]
     pub fn kept_layers(&self) -> KeptLayers {
         KeptLayers {
@@ -3039,11 +2547,6 @@ impl Skin {
         }
     }
 
-    /// Whether some element draws one of the chart's own images
-    /// ([`Source::ChartImage`]) and its chart layer was not given up
-    /// ([`without_chart_layer`](Self::without_chart_layer)): a play or
-    /// result installation then keeps a chart layer, and a selection one
-    /// a chart-image pool.
     #[must_use]
     pub fn has_chart_images(&self) -> bool {
         !self.chart_layer_dropped
@@ -3053,24 +2556,6 @@ impl Skin {
                 .any(|e| matches!(e.kind, Kind::ChartImage(..)))
     }
 
-    /// The chart-image pool cells its elements need on a `target`-pixel
-    /// target whose selection atlas has pages of side `side` (design.md
-    /// "Rendering and Skins", chart images). Each image's cell is the
-    /// largest draw its elements can reach at the output scale (the
-    /// canvas scale, at most 2): for an element whose stretch stays
-    /// inside its destination ([`ChartStretch::bounded`]), in `screen`,
-    /// with no fill, binding or native size, its largest key rect, each
-    /// side scaled and rounded up; for any other, the image's slot, whose
-    /// reach depends on a native size unknown here. Each is made a cell
-    /// ([`Slot::cell`]) capped at the image's slot for a side of `side`
-    /// raised to [`MIN_TEXT_SIDE`] ([`ChartImage::slot`]), then the
-    /// widest per axis over the image's elements is kept. An image some
-    /// element draws with [`ChartStretch::Fill`] has its fit fill its cell
-    /// on each axis ([`ChartCells::of`]): that draw stretches it to its
-    /// destination whatever its aspect, which a fit keeping the aspect
-    /// would cover on one axis only. An image no element draws has no
-    /// cell, and the back image never has one. Load-stage work; allocates
-    /// nothing.
     #[must_use]
     pub fn chart_cells(&self, target: [u32; 2], side: u32) -> ChartCells {
         let scale = self.fit(target).0.min(MAX_CELL_SCALE);
@@ -3101,15 +2586,6 @@ impl Skin {
         })
     }
 
-    /// Keeps its chart layer only if its atlas of `variant` can hold it
-    /// within `limits`: when the plan with it is refused by the per-atlas
-    /// cap ([`AtlasError::AtlasTooLarge`]), the pages the device's layers
-    /// leave ([`AtlasError::TooManyPages`]) or the layers themselves
-    /// ([`AtlasError::Limits`]), and the plan without it is not, it gives
-    /// the layer up ([`without_chart_layer`](Self::without_chart_layer))
-    /// and returns that refusal (S10-12 design §4.3, finding 10). Any other
-    /// outcome keeps everything as it is, for the build to report. Reads
-    /// no file; load-stage work.
     pub fn fit_chart_layer(&mut self, variant: Variant, limits: AtlasLimits) -> Option<AtlasError> {
         let kept = self.kept_layers();
         if !kept.chart {
@@ -3132,24 +2608,16 @@ impl Skin {
         Some(refused)
     }
 
-    /// Gives up its chart layer, for an atlas that cannot hold one (S10-12
-    /// design §4.3, finding 10): it then keeps none
-    /// ([`kept_layers`](Self::kept_layers)), and its chart-image elements
-    /// stay but draw nothing, as with no table published, so their
-    /// fields read absent and a skin's "no image" presentation shows.
     pub fn without_chart_layer(&mut self) {
         self.chart_layer_dropped = true;
     }
 
-    /// Whether some text element or song list row style is rasterized: set
-    /// in the default font or a font file, not a bitmap font.
     #[must_use]
     pub fn has_outline_text(&self) -> bool {
         self.text_fonts()
             .any(|f| matches!(f, FontRef::Default | FontRef::File(_)))
     }
 
-    /// The font of every text element and every song list row style.
     fn text_fonts(&self) -> impl Iterator<Item = FontRef> + '_ {
         self.texts.iter().map(|t| t.font).chain(
             self.song_list
@@ -3158,10 +2626,6 @@ impl Skin {
         )
     }
 
-    /// The font files the rasterized text elements and song list row
-    /// styles are set in, each once,
-    /// in index order: the ones a [`FontReader`](crate::FontReader) reads
-    /// for installation.
     #[must_use]
     pub fn outline_fonts(&self) -> Vec<u32> {
         let mut fonts: Vec<u32> = self
@@ -3176,32 +2640,22 @@ impl Skin {
         fonts
     }
 
-    /// The operations every frame's expressions and presentation program
-    /// run (V5 charges the program's).
     #[must_use]
     pub fn ops(&self) -> SkinOps {
         self.ops
     }
 
-    /// The presentation program's callbacks; 0 without one.
     #[must_use]
     pub fn program_callbacks(&self) -> usize {
         self.present.as_ref().map_or(0, Present::len)
     }
 
-    /// The presentation program's structure, written out (dev-tools): its
-    /// instructions, constants, reads, gates, slots and signature, which
-    /// two imports' programs are equal exactly when.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn program_structure(&self) -> String {
         format!("{:?}", self.present)
     }
 
-    /// Each element's timer in draw order, by kind (dev-tools): a
-    /// built-in timer's slot, a `when` timer's index, or for a compiled
-    /// timer callback ([`TimerRef::Output`]) its rank among the program's
-    /// timer callbacks, which follow every `when` timer.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn element_timers(&self) -> Vec<TimerRef> {
@@ -3218,15 +2672,12 @@ impl Skin {
             .collect()
     }
 
-    /// Each gauge widget's segments and motion, in widget order
-    /// (dev-tools): what a report shows a gauge imported as.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn gauge_shapes(&self) -> Vec<(u16, crate::widget::gauge::Motion)> {
         self.gauges.iter().map(|g| (g.segments, g.motion)).collect()
     }
 
-    /// Per program callback, whether it loads or stores a slot (dev-tools).
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn program_slotted(&self) -> Vec<bool> {
@@ -3235,22 +2686,16 @@ impl Skin {
             .map_or_else(Vec::new, |p| p.slotted().to_vec())
     }
 
-    /// The lanes' bar groups: the groups a [`Play`] from
-    /// [`prepare`](Self::prepare) holds work for.
     #[must_use]
     pub fn bar_group_count(&self) -> usize {
         self.lanes.as_ref().map_or(0, |l| l.bar_groups.len())
     }
 
-    /// The bytes of one bar group's per-attempt work in a [`Play`]: its
-    /// frame record and heap slot.
     #[must_use]
     pub fn bar_group_scratch_bytes() -> usize {
         BarScratch::group_bytes()
     }
 
-    /// The digit offsets the loaded strips hold: every number's and every
-    /// judge combo's, a shared definition once and each stored copy apart.
     #[must_use]
     pub fn digit_offset_count(&self) -> usize {
         let numbers = self.numbers.iter().map(|n| n.digits.offsets.len());
@@ -3261,15 +2706,11 @@ impl Skin {
         numbers.chain(combos).sum()
     }
 
-    /// The entries of the image choice tables, holes and repeats included.
     #[must_use]
     pub fn choice_ref_count(&self) -> usize {
         self.image_choices.iter().map(|c| c.parts.len()).sum()
     }
 
-    /// The fixed clips its elements draw under: one past the highest
-    /// [`ClipId`] an element names, 0 when none does. A clip table of fewer
-    /// rectangles would leave some of them unclipped or undrawn.
     #[must_use]
     pub fn clip_count(&self) -> usize {
         self.elements
@@ -3280,14 +2721,6 @@ impl Skin {
             .unwrap_or(0)
     }
 
-    /// The quads a frame can push: one per image element (an image choice
-    /// element, a cover paint and a ratio bar included, however long its
-    /// table), each
-    /// widget
-    /// element's worst case (a number's cells, a gauge's segments and its
-    /// flicker's tip, a judge's largest slot with its combo's cells, a
-    /// text's one line or its bitmap glyphs), and the lanes' budget with
-    /// its reserved judgment line.
     #[must_use]
     pub fn quad_capacity(&self) -> u32 {
         let images = self
@@ -3315,47 +2748,27 @@ impl Skin {
             .saturating_add(lanes)
     }
 
-    /// The runs a frame can push: at worst, one per quad (a judge pushes
-    /// at most two runs, each of at least one quad).
     #[must_use]
     pub fn run_capacity(&self) -> u32 {
         self.quad_capacity()
     }
 
-    /// The canvas this skin draws on for a `target`-pixel target.
     #[must_use]
     pub fn canvas(&self, target: [u32; 2]) -> Canvas {
         Canvas::new(target, self.regions.fit)
     }
 
-    /// Where every region lands on `canvas` with `layout` and the lanes
-    /// laid out for `scratch`. [`build`](Self::build) uses the play's
-    /// scratch side; a preview or the adjust mode passes the selected one.
-    /// Allocates nothing.
     #[must_use]
     pub fn placement(&self, canvas: &Canvas, layout: &Layout, scratch: Side) -> Placement {
         self.regions
             .place(self.lanes.as_ref(), canvas, layout, scratch)
     }
 
-    /// The controls this skin offers for region `r`; none for a region
-    /// without elements, and none at all on a fixed canvas.
     #[must_use]
     pub fn controls(&self, r: Region) -> Controls {
         self.regions.controls(r)
     }
 
-    /// The asset variant for a `target`-pixel target with `layout`: `Hi`
-    /// when some image the skin can draw is magnified on its smaller axis,
-    /// counting the canvas scale, its region's scale, a cover or stretch
-    /// fill, and for lane-bound images and the lane parts a lane width
-    /// below 100 % (lane width alone never picks `Hi`). A bar group counts with
-    /// the lanes element, under its region and visibility, by its own
-    /// binding: an unbound group has no lane width. Hidden regions and
-    /// elements and groups whose visibility folds to false do not count;
-    /// a cover paint counts by its authored tracks, its gate, trim and
-    /// motion not counted.
-    /// Exact rationals, no float. For `prepare`, not in play.
     #[must_use]
     pub fn variant(&self, target: [u32; 2], layout: &Layout) -> Variant {
         let (fit, cw, ch) = self.fit(target);
@@ -3364,8 +2777,6 @@ impl Skin {
         let one = Ratio(1, 1);
         let hi = self.elements.iter().any(|e| {
             let adjust = self.regions.effective(e.region, layout);
-            // A hidden region, or a visibility folded to false, never draws;
-            // a text has its own pixel size.
             let never = e.visible.as_ref().and_then(Program::constant) == Some(0);
             if !adjust.visible || never || matches!(e.kind, Kind::Text(..)) {
                 return false;
@@ -3396,9 +2807,6 @@ impl Skin {
         if hi { Variant::Hi } else { Variant::Lo }
     }
 
-    /// For a `target`-pixel target: the canvas scale in target pixels per
-    /// reference pixel, and the canvas's width and height in reference
-    /// pixels, as exact fractions.
     fn fit(&self, target: [u32; 2]) -> (Ratio, Ratio, Ratio) {
         let [tw, th] = target.map(|v| u128::from(v.max(1)));
         let wide = tw * 9 >= th * 16;
@@ -3423,24 +2831,11 @@ impl Skin {
         }
     }
 
-    /// The text elements: the length of the table
-    /// [`attach_text`](Self::attach_text) takes.
     #[must_use]
     pub fn text_slots(&self) -> usize {
         usize::from(self.text_slots)
     }
 
-    /// The lines to rasterize for `chart` on a `target`-pixel target with
-    /// `layout`, in slot order. For `prepare`, not in play: it allocates.
-    ///
-    /// A text element whose visibility folds to false gives no request,
-    /// nor does one whose string is empty once control characters are
-    /// dropped (after the full fields are joined) and it is cut to
-    /// [`MAX_TEXT_BYTES`](crate::MAX_TEXT_BYTES) at a character boundary.
-    /// The em is the element's largest key height times the canvas scale
-    /// and its region's effective scale, at most [`MAX_TEXT_EM_PX`]. An
-    /// element in a hidden region still gets a request, since the adjust
-    /// mode can show it.
     #[must_use]
     pub fn text_requests(
         &self,
@@ -3451,7 +2846,6 @@ impl Skin {
         self.text_requests_with(chart, &ScreenText::default(), target, layout)
     }
 
-    /// [`text_requests`](Self::text_requests) with `screen`'s strings.
     fn text_requests_with(
         &self,
         chart: &ChartText<'_>,
@@ -3488,33 +2882,18 @@ impl Skin {
         out
     }
 
-    /// A line's em in pixels: `track`'s largest key height times the canvas
-    /// scale `fit` and `region`'s effective scale under `layout`, at most
-    /// [`MAX_TEXT_EM_PX`].
     fn em_px(&self, track: &Track, region: Region, fit: Ratio, layout: &Layout) -> f32 {
         let h = track.rects().map(|[.., h]| h).max().unwrap_or(0);
         let h = u128::try_from(h).unwrap_or(0);
         let scale = self.regions.effective(region, layout).scale;
         let em = Ratio(h, 1).mul(fit).mul(Ratio(u128::from(scale), 100));
-        // Both terms are below 2^60; rounding them to f64 is the intent.
         f32_of(em.0 as f64 / em.1 as f64).min(MAX_TEXT_EM_PX)
     }
 
-    /// Lays out `play`'s bitmap lines for `chart`, one per text slot in a
-    /// bitmap font ([`FontRef::Bitmap`]). For `prepare`, not in play: it
-    /// allocates. A fresh [`prepare`](Self::prepare) starts with none, so
-    /// no bitmap text draws until this is called.
-    ///
-    /// The string is chosen and cleaned as
-    /// [`text_requests`](Self::text_requests) does; an element whose
-    /// visibility folds to false, or whose line has a value beyond
-    /// ±[`MAX_TEXT_EM`](crate::MAX_TEXT_EM) em, gets no line.
     pub fn attach_bitmap_text(&self, play: &mut Play, chart: &ChartText<'_>) {
         play.set_bitmap(self.bitmap_lines(chart, &ScreenText::default()));
     }
 
-    /// The bitmap lines of `chart`, one per text slot, as
-    /// [`attach_bitmap_text`](Self::attach_bitmap_text) lays them out.
     fn bitmap_lines(
         &self,
         chart: &ChartText<'_>,
@@ -3539,14 +2918,6 @@ impl Skin {
         lines.into_boxed_slice()
     }
 
-    /// Attaches the rasterized lines of `play`'s attempt, one per text
-    /// slot; a slot in a bitmap font draws its bitmap line instead. A
-    /// fresh [`prepare`](Self::prepare) starts with none, so no text draws
-    /// until its table is attached.
-    ///
-    /// # Errors
-    ///
-    /// A table whose length is not [`text_slots`](Self::text_slots).
     pub fn attach_text(&self, play: &mut Play, table: TextTable) -> Result<(), TextTableError> {
         let expected = self.text_slots();
         if table.len() != expected {
@@ -3559,9 +2930,6 @@ impl Skin {
         Ok(())
     }
 
-    /// A fresh loading state ([`Loading`]) for the play screen before a
-    /// chart's READY state, its lanes laid out for `scratch`: no chart, every
-    /// timer off and every text slot empty until a build or an install.
     #[must_use]
     pub fn prepare_loading(&self, scratch: Side) -> Loading {
         if self.kind != ScreenKind::Play {
@@ -3570,16 +2938,11 @@ impl Skin {
         Loading::new(self.whens.len(), self.text_slots(), scratch)
     }
 
-    /// Whether text slot `slot` is one that `which` names (a composite
-    /// with its parts), as [`install_loading_text`](Self::install_loading_text)
-    /// and [`clear_loading_text`](Self::clear_loading_text) name them.
     #[must_use]
     pub fn names_text_slot(&self, which: TextSlots, slot: u16) -> bool {
         self.named_slots(which).any(|(s, ..)| s == slot)
     }
 
-    /// The text elements `which` names, as `(slot, its value, its
-    /// bitmap font)`.
     fn named_slots(
         &self,
         which: TextSlots,
@@ -3594,16 +2957,6 @@ impl Skin {
         })
     }
 
-    /// Installs `table`'s rasterized lines into `loading`'s slots that
-    /// `which` names (a composite with its parts), each from the table's
-    /// line for that slot, an empty one clearing it; other slots keep
-    /// theirs, and no timer changes. The lines show from the next
-    /// [`build_loading`](Self::build_loading).
-    ///
-    /// # Errors
-    ///
-    /// A table whose length is not [`text_slots`](Self::text_slots);
-    /// nothing changes.
     pub fn install_loading_text(
         &self,
         loading: &mut Loading,
@@ -3623,11 +2976,6 @@ impl Skin {
         Ok(())
     }
 
-    /// Lays out `chart`'s lines in bitmap fonts for the slots `which`
-    /// names, as [`attach_bitmap_text`](Self::attach_bitmap_text) does for
-    /// a play, to install later
-    /// ([`install_loading_bitmap_lines`](Self::install_loading_bitmap_lines));
-    /// every other slot has none. Preparation, not a build: it allocates.
     #[must_use]
     pub fn loading_bitmap_lines(&self, which: TextSlots, chart: &ChartText<'_>) -> BitmapLines {
         let mut lines = vec![None; self.text_slots()];
@@ -3642,15 +2990,6 @@ impl Skin {
         BitmapLines::new(lines.into_boxed_slice())
     }
 
-    /// Installs `lines` into `loading`'s bitmap-font slots that `which`
-    /// names, each taking its line or, with none, cleared; other slots
-    /// keep theirs, and no timer changes. The lines move in, so nothing is
-    /// laid out or allocated; the lines they replace are dropped.
-    ///
-    /// # Errors
-    ///
-    /// Lines whose length is not [`text_slots`](Self::text_slots);
-    /// nothing changes.
     pub fn install_loading_bitmap_lines(
         &self,
         loading: &mut Loading,
@@ -3675,11 +3014,6 @@ impl Skin {
         Ok(())
     }
 
-    /// Lays out `chart`'s lines in bitmap fonts for `loading`'s slots that
-    /// `which` names and installs them at once
-    /// ([`loading_bitmap_lines`](Self::loading_bitmap_lines), then
-    /// [`install_loading_bitmap_lines`](Self::install_loading_bitmap_lines)).
-    /// For between frames, not in a build: it allocates.
     pub fn install_loading_bitmap_text(
         &self,
         loading: &mut Loading,
@@ -3687,13 +3021,9 @@ impl Skin {
         chart: &ChartText<'_>,
     ) {
         let lines = self.loading_bitmap_lines(which, chart);
-        // Laid out by this skin: its length is the skin's slots.
         let _ = self.install_loading_bitmap_lines(loading, which, lines);
     }
 
-    /// Clears `loading`'s slots that `which` names, rasterized and bitmap
-    /// lines alike, so they draw nothing from the next
-    /// [`build_loading`](Self::build_loading); no timer changes.
     pub fn clear_loading_text(&self, loading: &mut Loading, which: TextSlots) {
         for (slot, ..) in self.named_slots(which) {
             loading.text_mut().set(slot, None);
@@ -3703,25 +3033,16 @@ impl Skin {
         }
     }
 
-    /// The timers the presentation program's timer callbacks give.
     fn program_timers(&self) -> usize {
         self.present.as_ref().map_or(0, Present::timers)
     }
 
-    /// The output slots the presentation program writes, two a callback.
     fn program_slots(&self) -> usize {
         self.present
             .as_ref()
             .map_or(0, |p| crate::output::slots(p.len()))
     }
 
-    /// A fresh [`Play`] for one attempt of `chart`: the first, a retry or a
-    /// practice round alike, each starting clean.
-    ///
-    /// # Errors
-    ///
-    /// A negative lead-in, a READY state start outside the time range, or
-    /// a section whose initial gauges do not match the context's gauges.
     pub fn prepare(&self, chart: &Chart, ctx: &PlayContext<'_>) -> Result<Play, PrepareError> {
         if self.kind != ScreenKind::Play {
             return Err(PrepareError::Kind);
@@ -3738,45 +3059,6 @@ impl Skin {
         )
     }
 
-    /// Builds one frame: applies the drained effects, reads the snapshot,
-    /// starts the timers, places the regions on the canvas of the frame's
-    /// target, then appends each drawn element's quads to `out` in draw
-    /// order (the caller clears `out`). Allocates nothing.
-    ///
-    /// `play` must come from this skin's [`prepare`](Self::prepare); one
-    /// with another number of timers or bar groups draws nothing. `uvs` must come from an
-    /// atlas of this skin's sheet; a table of another sheet, or of another
-    /// length, draws nothing. A text element draws its slot's line from
-    /// the table attached to `play` ([`attach_text`](Self::attach_text));
-    /// a slot without a line, or a table of another length, draws no
-    /// text.
-    ///
-    /// Each element shows its image's frame at the image's cycle timer:
-    /// frame 0 while that timer is off, without a cycle, or with one frame.
-    /// An image element's quad is its sampled rect moved by the covers it
-    /// follows ([`Follow`](crate::Follow)), then with its lane (when
-    /// bound), then by its fill or its region; its pivot is the
-    /// named point of the sampled rect moved alike, and its angle turns
-    /// the placed rect about it.
-    ///
-    /// Conditions sample once per frame, after the effects. The snapshot
-    /// can be newer than a drain the effect buffer split, so a frame may
-    /// show a newer combo beside an older judgment. `gauge_max` reads off
-    /// while the snapshot's gauge is below its maximum; if a below-maximum
-    /// effect is dropped and the gauge later refills, it keeps the earlier
-    /// start.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::InconsistentTally`] when the snapshot counts more
-    /// empty POORs as POORs than it has POORs, else
-    /// [`BuildError::InvalidReadouts`] when a readout is out of range or
-    /// a stored cover setting disagrees with the lanes; then the same
-    /// error on every build after that until a fresh
-    /// [`prepare`](Self::prepare): nothing is appended and `play` keeps
-    /// its state, its effects not applied. The caller stops the attempt
-    /// and prepares again, or ends the play with an error; it never builds
-    /// on that `play` again (stage3.md S10).
     pub fn build(
         &self,
         play: &mut Play,
@@ -3799,7 +3081,6 @@ impl Skin {
         let canvas = self.canvas(frame.target);
         let placement = self.placement(&canvas, frame.layout, play.scratch());
         play.fill(frame, &self.whens, self.present.as_ref())?;
-        // The bar groups' work, lent to the lanes for this frame.
         let mut bars = play.take_bars();
         let shown = &*play;
         let rt = Runtime {
@@ -3830,29 +3111,6 @@ impl Skin {
         Ok(())
     }
 
-    /// Builds one loading frame of `loading`, which must come from this
-    /// skin's [`prepare_loading`](Self::prepare_loading): fills its fields
-    /// and timers from `frame` ([`LoadingFrame`]), places the regions,
-    /// then appends each drawn element's quads to `out` in draw order
-    /// with a play's own drawing (the caller clears `out`). Allocates
-    /// nothing.
-    ///
-    /// `loading` and `screen` run from the frame's origin and every other
-    /// built-in timer is off. An element whose visibility, number value or
-    /// image selector reads a field unavailable while loading draws
-    /// nothing, nor one reading the gauge's kind while the frame gives no
-    /// descriptor; a `when` timer whose condition does is off. The lanes
-    /// draw their judgment line alone, the gauge its start from the
-    /// descriptor, and a judge nothing. A text slot draws the line
-    /// installed in it ([`install_loading_text`](Self::install_loading_text)).
-    /// A state with another number of timers, or a uv table of another
-    /// sheet or length, draws nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::InvalidReadouts`] when a stored cover setting is
-    /// above 1 000 or disagrees with the lanes; then the same error on
-    /// every later build of `loading`, which keeps its state.
     pub fn build_loading(
         &self,
         loading: &mut Loading,
@@ -3900,7 +3158,6 @@ impl Skin {
         Ok(())
     }
 
-    /// The screen this skin is made for.
     #[must_use]
     pub fn kind(&self) -> ScreenKind {
         self.kind
@@ -3911,31 +3168,22 @@ impl Skin {
         self.panels_drawn.get(panel).copied().unwrap_or(false)
     }
 
-    /// The song list's slots: the rows a selection view places around
-    /// its cursor. 0 without a song list.
     #[must_use]
     pub fn song_list_slots(&self) -> usize {
         self.song_list.as_ref().map_or(0, |l| l.placements.len())
     }
 
-    /// The song list's center slot, where the cursor's row shows.
     #[must_use]
     pub fn song_list_center(&self) -> usize {
         self.song_list.as_ref().map_or(0, |l| l.center)
     }
 
-    /// This skin with `n` callback outputs after a selection or result
-    /// state's fields ([`crate::output`]): the importer's count of the
-    /// callbacks the screen's runtime runs, whose `lua.<k>` names its
-    /// expressions read.
     #[must_use]
     pub fn with_outputs(mut self, n: usize) -> Self {
         self.outputs = n;
         self
     }
 
-    /// The skin with the ending a play skin declares; another kind keeps
-    /// the default, since only play has an ending.
     #[must_use]
     pub fn with_play_ending(mut self, ending: PlayEnding) -> Self {
         if self.kind == ScreenKind::Play {
@@ -3944,23 +3192,16 @@ impl Skin {
         self
     }
 
-    /// What a play skin declares for the end of a play
-    /// ([`with_play_ending`](Self::with_play_ending)); the default for
-    /// another kind.
     #[must_use]
     pub fn play_ending(&self) -> PlayEnding {
         self.play_ending
     }
 
-    /// The callback outputs a selection or result state carries.
     #[must_use]
     pub fn outputs(&self) -> usize {
         self.outputs
     }
 
-    /// A fresh selection state ([`Selection`]): every timer off, every
-    /// field 0, every row and text slot empty until a view and a text
-    /// table. One a play skin makes is inert: it draws nothing.
     #[must_use]
     pub fn prepare_selection(&self) -> Selection {
         if self.kind != ScreenKind::Selection {
@@ -3977,7 +3218,6 @@ impl Skin {
         )
     }
 
-    /// Whether `sel` is a state this selection skin made.
     fn owns(&self, sel: &Selection) -> bool {
         self.kind == ScreenKind::Selection
             && sel.live
@@ -3990,17 +3230,6 @@ impl Skin {
             && sel.text.len() == self.text_slots()
     }
 
-    /// Fills `sel` from `view` and the player's `labels`: the fields, the
-    /// strings its text shows, each song list slot's row (slot `i` shows
-    /// row `cursor + i − center` of the view, a slot past the view's rows
-    /// none) and the ratios. For a view change, not a frame: it may
-    /// allocate, at most the strings' growth. The texts stay as attached
-    /// until a new table is.
-    ///
-    /// # Errors
-    ///
-    /// [`SelectionError::Kind`] when this is not a selection skin or `sel`
-    /// is not its state; nothing changes.
     pub fn update_selection(
         &self,
         sel: &mut Selection,
@@ -4016,16 +3245,6 @@ impl Skin {
         Ok(())
     }
 
-    /// Fills `sel`'s settings' fields and the system volume's ratio from
-    /// `settings`, apart from the view, which a later
-    /// [`update_selection`](Self::update_selection) leaves as they are.
-    /// Writes fields only: no string, no allocation, so a frame may call
-    /// it.
-    ///
-    /// # Errors
-    ///
-    /// [`SelectionError::Kind`] when this is not a selection skin or `sel`
-    /// is not its state; nothing changes.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn update_selection_settings(
         &self,
@@ -4039,13 +3258,6 @@ impl Skin {
         Ok(())
     }
 
-    /// The lines to rasterize for `sel`'s strings on a `target`-pixel
-    /// target with `layout`: each text element's, as
-    /// [`text_requests`](Self::text_requests) makes them, with the
-    /// selection's strings; and each song list row's, in its row style's
-    /// font, its em from that style's keys under the song list's region.
-    /// A slot in a bitmap font gives none. For a view change, not a frame:
-    /// it allocates. A state this skin did not make gives none.
     #[must_use]
     pub fn selection_text_requests(
         &self,
@@ -4109,7 +3321,6 @@ impl Skin {
         out
     }
 
-    /// The region the first song list element draws in.
     fn song_list_region(&self) -> Option<Region> {
         self.elements
             .iter()
@@ -4117,13 +3328,6 @@ impl Skin {
             .map(|e| e.region)
     }
 
-    /// Attaches the rasterized lines for `sel`'s text elements and song
-    /// list rows; a slot in a bitmap font draws its bitmap line instead.
-    ///
-    /// # Errors
-    ///
-    /// A table whose length is not the text slots, or the song list's
-    /// slots; nothing changes.
     pub fn attach_selection_text(
         &self,
         sel: &mut Selection,
@@ -4146,10 +3350,6 @@ impl Skin {
         Ok(())
     }
 
-    /// Lays out `sel`'s lines in bitmap fonts: each text element's and
-    /// each song list row's in its style's font, chosen and cleaned as
-    /// [`selection_text_requests`](Self::selection_text_requests) does.
-    /// For a view change, not a frame: it allocates.
     pub fn attach_selection_bitmap_text(&self, sel: &mut Selection) {
         if !self.owns(sel) {
             return;
@@ -4194,19 +3394,6 @@ impl Skin {
         sel.row_bitmap = rows.into_boxed_slice();
     }
 
-    /// Prepares `sel`'s frame at `now`: the application's readouts from
-    /// `app`, then the timers from `timers`, the built-in timers starting
-    /// from the frame's starts and the `when` timers over the fields, as
-    /// the build would. The build of the same frame (the same `now`, with
-    /// the same `app`) then takes them as they are, so what runs between
-    /// the two (the screen's runtime, docs/stage3.md S7-07) reads the
-    /// state the build draws. Allocates nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::Kind`] for a skin that is not a selection skin;
-    /// [`BuildError::InvalidReadouts`] for a readout of `app` outside its
-    /// field's range, which leaves nothing prepared.
     pub fn prepare_selection_frame(
         &self,
         sel: &mut Selection,
@@ -4225,29 +3412,6 @@ impl Skin {
         Ok(())
     }
 
-    /// Builds one selection frame of `sel`, which must come from this
-    /// skin's [`prepare_selection`](Self::prepare_selection): starts the
-    /// built-in timers from the frame's starts and the `when` timers over
-    /// the fields, after the application's readouts, unless
-    /// [`prepare_selection_frame`](Self::prepare_selection_frame)
-    /// prepared them for this frame's time, places the regions, then appends each drawn element's
-    /// quads to `out` in draw order (the caller clears `out`): images,
-    /// image choices, numbers, text, the song list's slots and the ratio
-    /// bars, an element with a hover rect only while the frame's pointer is
-    /// inside it. Records each pointer target it draws for
-    /// [`hit_at`](Self::hit_at) and [`drag_at`](Self::drag_at): each
-    /// changeable slider's travel, each action element's rect, each search
-    /// text's box and each song list slot whose bar drew. Allocates
-    /// nothing.
-    ///
-    /// A state this skin did not make, or a uv table of another sheet or
-    /// length, draws nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::Kind`] for a skin that is not a selection skin;
-    /// [`BuildError::InvalidReadouts`] for a readout of the frame's `app`
-    /// outside its field's range. Nothing is appended.
     pub fn build_selection(
         &self,
         sel: &mut Selection,
@@ -4302,32 +3466,6 @@ impl Skin {
         Ok(())
     }
 
-    /// What a press of `button` at `point` (target pixels) on a
-    /// `target`-pixel target hits among the pointer targets the last
-    /// [`build_selection`](Self::build_selection) of `sel` drew, topmost
-    /// first (`skin/Skin.java:394-410`):
-    ///
-    /// - search text's input box, its region moved by its alignment, its
-    ///   edges included: [`PointerHit::Search`](crate::PointerHit::Search),
-    ///   with its order among the search texts;
-    /// - a changeable slider's travel: the ratio under the point, as
-    ///   [`drag_at`](Self::drag_at) reads it; off its travel the walk goes
-    ///   on;
-    /// - an action element's region, its destination before any stretch:
-    ///   its event, its argument by its [`ClickType`](crate::ClickType) and
-    ///   `button` (`skin/SkinObject.java:671-700`);
-    /// - a song list: the first of its clickable slots, in their order,
-    ///   whose bar drew over the point, with that row's identity
-    ///   (`select/BarRenderer.java:80-101`); none, and the walk goes on.
-    ///
-    /// The hit is `None` when nothing is hit. Apart from it, the answer
-    /// says which search texts' input boxes, as the last build sampled
-    /// them (a box it did not sample holds no point), hold the point
-    /// ([`SearchBoxes`](crate::SearchBoxes)), which decides the focused
-    /// box's blur whatever is hit (`skin/Skin.java:394-397`,
-    /// `skin/SkinTextInput.java:77-81`). [`PressHit::NONE`] for a state of
-    /// another skin; a box placed at another target size holds no point.
-    /// Changes nothing; allocates nothing.
     #[must_use]
     pub fn hit_at(
         &self,
@@ -4351,15 +3489,6 @@ impl Skin {
         )
     }
 
-    /// What dragging to `point` (target pixels) on a `target`-pixel target
-    /// asks of a changeable slider drawn by the last
-    /// [`build_selection`](Self::build_selection) of `sel`: the ratio under
-    /// it on the topmost such slider's travel, as the source reads it
-    /// (`skin/SkinSlider.java:124-178`, `skin/Skin.java:412-419`), the ends
-    /// snapped within one reference pixel. Every other target is passed
-    /// over. `None` off every travel, for a slider that did not draw in
-    /// that build, or when that build was at another target size. Changes
-    /// nothing; allocates nothing.
     #[must_use]
     pub fn drag_at(
         &self,
@@ -4373,10 +3502,6 @@ impl Skin {
         pointer::drag(&sel.targets, point, target)
     }
 
-    /// A fresh result state ([`ResultScreen`]): every timer off, every
-    /// field 0 and every validity false, every text slot empty until a
-    /// view and a text table. One a skin of another kind makes is inert: it
-    /// draws nothing.
     #[must_use]
     pub fn prepare_result(&self) -> ResultScreen {
         if self.kind != ScreenKind::Result {
@@ -4391,7 +3516,6 @@ impl Skin {
         )
     }
 
-    /// Whether `res` is a state this result skin made.
     fn owns_result(&self, res: &ResultScreen) -> bool {
         self.kind == ScreenKind::Result
             && res.live
@@ -4400,21 +3524,6 @@ impl Skin {
             && res.text.len() == self.text_slots()
     }
 
-    /// Fills `res` from `view` and the chart's `labels`: the fields, the
-    /// timing statistics, the timelines, the gauge history, the
-    /// deviations, the judge areas and the strings its text shows.
-    /// The chart's fields follow the view under every status; the result's,
-    /// the timing's and the best's are valid only while the view is ready,
-    /// and the best's only while it is known; a hidden best value reads
-    /// `i32::MIN`. For a view change, not a frame: it may allocate, at most
-    /// the strings' growth and the timelines' copy; the gauge history and
-    /// the deviations are copied into storage the state already holds. The texts stay as
-    /// attached until a new table is.
-    ///
-    /// # Errors
-    ///
-    /// [`ResultError::Kind`] when this is not a result skin or `res` is not
-    /// its state; nothing changes.
     pub fn update_result(
         &self,
         res: &mut ResultScreen,
@@ -4428,12 +3537,6 @@ impl Skin {
         Ok(())
     }
 
-    /// The lines to rasterize for `res`'s strings on a `target`-pixel
-    /// target with `layout`: each text element's, as
-    /// [`text_requests`](Self::text_requests) makes them, with the chart's
-    /// strings of the last view. A slot in a bitmap font gives none. For a
-    /// view change, not a frame: it allocates. A state this skin did not
-    /// make gives none.
     #[must_use]
     pub fn result_text_requests(
         &self,
@@ -4447,13 +3550,6 @@ impl Skin {
         self.text_requests_with(&res.strings.chart(), &res.strings.screen(), target, layout)
     }
 
-    /// Attaches the rasterized lines for `res`'s text elements; a slot in a
-    /// bitmap font draws its bitmap line instead.
-    ///
-    /// # Errors
-    ///
-    /// A state this skin did not make, or a table whose length is not the
-    /// text slots; nothing changes.
     pub fn attach_result_text(
         &self,
         res: &mut ResultScreen,
@@ -4462,9 +3558,6 @@ impl Skin {
         self.attach_table(self.owns_result(res), &mut res.text, table)
     }
 
-    /// Lays out `res`'s lines in bitmap fonts, chosen and cleaned as
-    /// [`result_text_requests`](Self::result_text_requests) does. For a
-    /// view change, not a frame: it allocates.
     pub fn attach_result_bitmap_text(&self, res: &mut ResultScreen) {
         if !self.owns_result(res) {
             return;
@@ -4472,19 +3565,6 @@ impl Skin {
         res.bitmap = self.bitmap_lines(&res.strings.chart(), &res.strings.screen());
     }
 
-    /// Prepares `res`'s frame at `now`: the application's readouts from
-    /// `app`, then the timers from `timers`, as
-    /// [`prepare_selection_frame`](Self::prepare_selection_frame) does a
-    /// selection's: the build of the same frame (the same `now`, with the
-    /// same `app`) then takes them as they are, so the screen's runtime
-    /// between the two reads the state the build draws (docs/stage3.md
-    /// S7-07). Allocates nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::Kind`] for a skin that is not a result skin;
-    /// [`BuildError::InvalidReadouts`] for a readout of `app` outside its
-    /// field's range, which leaves nothing prepared.
     pub fn prepare_result_frame(
         &self,
         res: &mut ResultScreen,
@@ -4504,25 +3584,6 @@ impl Skin {
         Ok(())
     }
 
-    /// Builds one result frame of `res`, which must come from this skin's
-    /// [`prepare_result`](Self::prepare_result): starts the built-in timers
-    /// from the frame's starts and the `when` timers over the fields,
-    /// unless [`prepare_result_frame`](Self::prepare_result_frame) prepared
-    /// them for this frame's time,
-    /// places the regions, then appends each drawn element's quads to `out`
-    /// in draw order (the caller clears `out`): images, image choices,
-    /// numbers, text, judge graphs, gauge graphs and timing
-    /// distributions. A number draws nothing for `i32::MIN` or
-    /// `i32::MAX`. Allocates nothing.
-    ///
-    /// A state this skin did not make, or a uv table of another sheet or
-    /// length, draws nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::Kind`] for a skin that is not a result skin;
-    /// [`BuildError::InvalidReadouts`] for a readout of the frame's `app`
-    /// outside its field's range. Nothing is appended.
     pub fn build_result(
         &self,
         res: &mut ResultScreen,
@@ -4554,9 +3615,6 @@ impl Skin {
         Ok(())
     }
 
-    /// A fresh decision state ([`DecisionScreen`]): every timer off, every
-    /// text slot empty until labels and a text table. One a skin of
-    /// another kind makes is inert: it draws nothing.
     #[must_use]
     pub fn prepare_decision(&self) -> DecisionScreen {
         if self.kind != ScreenKind::Decision {
@@ -4565,7 +3623,6 @@ impl Skin {
         DecisionScreen::new(self.id, self.whens.len(), self.text_slots())
     }
 
-    /// Whether `dec` is a state this decision skin made.
     fn owns_decision(&self, dec: &DecisionScreen) -> bool {
         self.kind == ScreenKind::Decision
             && dec.skin == self.id
@@ -4573,15 +3630,6 @@ impl Skin {
             && dec.text.len() == self.text_slots()
     }
 
-    /// Fills `dec`'s strings from the chosen chart's `labels`, as
-    /// [`update_result`](Self::update_result) fills a result's. It may
-    /// allocate, at most the strings' growth. The texts stay as attached
-    /// until a new table is.
-    ///
-    /// # Errors
-    ///
-    /// [`DecisionError::Kind`] when this is not a decision skin or `dec` is
-    /// not its state; nothing changes.
     pub fn update_decision(
         &self,
         dec: &mut DecisionScreen,
@@ -4594,11 +3642,6 @@ impl Skin {
         Ok(())
     }
 
-    /// The lines to rasterize for `dec`'s strings on a `target`-pixel
-    /// target with `layout`: each text element's, as
-    /// [`text_requests`](Self::text_requests) makes them, with the labels
-    /// last given. A slot in a bitmap font gives none. It allocates. A
-    /// state this skin did not make gives none.
     #[must_use]
     pub fn decision_text_requests(
         &self,
@@ -4612,10 +3655,6 @@ impl Skin {
         self.text_requests(&dec.strings.chart(), target, layout)
     }
 
-    /// The rows a decision preparation reserves for its rasterized lines
-    /// on a `target`-pixel target with `layout`: each text element
-    /// [`text_requests`](Self::text_requests) may ask a line for, as
-    /// `(slot, em)` in slot order, whatever its string. It allocates.
     #[must_use]
     pub fn outline_rows(&self, target: [u32; 2], layout: &Layout) -> Vec<(u16, f32)> {
         let (fit, ..) = self.fit(target);
@@ -4632,10 +3671,6 @@ impl Skin {
             .collect()
     }
 
-    /// The lines to rasterize for `strings` on a `target`-pixel target
-    /// with `layout`, as [`decision_text_requests`](Self::decision_text_requests)
-    /// makes them, without a decision state: for a worker. It allocates.
-    /// A skin that is not a decision skin gives none.
     #[must_use]
     pub fn decision_text_requests_for(
         &self,
@@ -4649,10 +3684,6 @@ impl Skin {
         self.text_requests(&strings.chart(), target, layout)
     }
 
-    /// The lines in bitmap fonts of `strings`, chosen and cleaned as
-    /// [`attach_decision_bitmap_text`](Self::attach_decision_bitmap_text)
-    /// lays them out, without a decision state: for a worker. It
-    /// allocates. A skin that is not a decision skin gives no slot.
     #[must_use]
     pub fn decision_bitmap_lines(&self, strings: &DecisionStrings) -> BitmapLines {
         if self.kind != ScreenKind::Decision {
@@ -4661,13 +3692,6 @@ impl Skin {
         BitmapLines::new(self.bitmap_lines(&strings.chart(), &ScreenText::default()))
     }
 
-    /// Attaches the rasterized lines for `dec`'s text elements; a slot in
-    /// a bitmap font draws its bitmap line instead.
-    ///
-    /// # Errors
-    ///
-    /// A state this skin did not make, or a table whose length is not the
-    /// text slots; nothing changes.
     pub fn attach_decision_text(
         &self,
         dec: &mut DecisionScreen,
@@ -4676,9 +3700,6 @@ impl Skin {
         self.attach_table(self.owns_decision(dec), &mut dec.text, table)
     }
 
-    /// Lays out `dec`'s lines in bitmap fonts, chosen and cleaned as
-    /// [`decision_text_requests`](Self::decision_text_requests) does. It
-    /// allocates.
     pub fn attach_decision_bitmap_text(&self, dec: &mut DecisionScreen) {
         if !self.owns_decision(dec) {
             return;
@@ -4686,20 +3707,6 @@ impl Skin {
         dec.bitmap = self.bitmap_lines(&dec.strings.chart(), &ScreenText::default());
     }
 
-    /// Builds one decision frame of `dec`, which must come from this
-    /// skin's [`prepare_decision`](Self::prepare_decision): starts the
-    /// built-in timers from the frame's starts and the `when` timers,
-    /// places the regions, then appends each drawn element's quads to
-    /// `out` in draw order (the caller clears `out`): images, image
-    /// choices and text. Allocates nothing.
-    ///
-    /// A state this skin did not make, or a uv table of another sheet or
-    /// length, draws nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::Kind`] for a skin that is not a decision skin;
-    /// nothing is appended.
     pub fn build_decision(
         &self,
         dec: &mut DecisionScreen,
@@ -4724,19 +3731,6 @@ impl Skin {
         Ok(())
     }
 
-    /// Builds one decision frame of `dec` as
-    /// [`build_decision`](Self::build_decision) does, its lines drawn from
-    /// `labels`, borrowed from their owner, in place of `dec`'s own:
-    /// nothing is moved or copied. Allocates nothing.
-    ///
-    /// A state this skin did not make, labels whose tables are not one
-    /// line per text slot, or a uv table of another sheet or length, draws
-    /// nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::Kind`] for a skin that is not a decision skin;
-    /// nothing is appended.
     pub fn build_decision_with(
         &self,
         dec: &mut DecisionScreen,
@@ -4764,14 +3758,6 @@ impl Skin {
         Ok(())
     }
 
-    /// Attaches `table` as a screen state's text, the state `owned` by
-    /// this skin.
-    ///
-    /// # Errors
-    ///
-    /// [`TextTableError::Foreign`] for a state this skin did not make,
-    /// then [`TextTableError::Len`] for a table whose length is not the
-    /// text slots; nothing changes.
     fn attach_table(
         &self,
         owned: bool,
@@ -4792,13 +3778,6 @@ impl Skin {
         Ok(())
     }
 
-    /// Whether a build of a `kind` screen's state draws: not for a state
-    /// this skin did not make (`owned`) or a uv table of another sheet or
-    /// length.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::Kind`] for a skin of another kind.
     fn screen_draws(
         &self,
         kind: ScreenKind,
@@ -4811,9 +3790,6 @@ impl Skin {
         Ok(owned && uvs.sheet_id() == self.sheet_id && uvs.frames().len() == self.frame_count)
     }
 
-    /// Draws a filled screen state's frame: `at` is the frame's time,
-    /// target size and layout; no lanes, the regions placed for the
-    /// left-hand scratch.
     fn draw_screen(
         &self,
         rt: &Runtime<'_>,
@@ -4837,8 +3813,6 @@ impl Skin {
         self.draw(rt, &scene, None, uvs, &canvas, &placement, out);
     }
 
-    /// The elements of a build once its state is filled, the lanes drawing
-    /// their bar groups with `bars`.
     #[expect(
         clippy::too_many_arguments,
         reason = "the build's own state, split once"
@@ -4855,11 +3829,8 @@ impl Skin {
     ) {
         let state = &rt.state;
         let now = scene.now;
-        // A table of another length draws no text.
         let texts = rt.text.len() == self.text_slots();
         let bitmaps = rt.bitmap.len() == self.text_slots();
-        // The lanes' geometry, once for every element, whether or not the
-        // lanes draw.
         let lanes = self
             .lanes
             .as_ref()
@@ -4877,26 +3848,17 @@ impl Skin {
                 (None, None)
             }
         };
-        // Records what pointer target `slot` drew this build.
         let record = |slot: usize, t: Target| {
             if let Some(cell) = sel.and_then(|s| s.targets.get(slot)) {
                 cell.set(Some(t));
             }
         };
-        // An element's pointer region at its local time `t`, its sampled
-        // rect `rect` there: its destination before any stretch or text
-        // alignment. The source computes `region` from the destination in
-        // `SkinObject.prepare` and tests the hover rect and a press against
-        // it (`skin/SkinObject.java:591-607, 671-700`); only `draw`
-        // stretches the rect it draws (`skin/SkinObject.java:623-643`).
         let region_at = |e: &Element, t: i64, rect: [f32; 4]| {
             e.pointer_region
                 .as_ref()
                 .and_then(|r| r.sample(t))
                 .map_or(rect, |r| r.rect)
         };
-        // Whether an element of hover rect `hover` and region `rect` under
-        // `affine` is hovered; one without a hover rect always is.
         let hovered = |hover: Option<HoverRect>, affine: Affine, rect: [f32; 4]| {
             hover.is_none_or(|h| {
                 let scale = affine.scale.map(|s| s * canvas.scale());
@@ -4911,9 +3873,6 @@ impl Skin {
                 out.observe(element);
                 element = element.saturating_add(1);
             }
-            // While loading, an element reading what loading lacks draws
-            // nothing: its condition is false, its value or selector
-            // unread.
             if let Phase::Loading { gauge, chosen, .. } = scene.phase
                 && !e.loading.met(gauge.is_some(), chosen)
             {
@@ -5015,9 +3974,6 @@ impl Skin {
                 Kind::CoverPaint(i) => self.cover_paints.get(i),
                 _ => None,
             };
-            // HIDDEN+'s paint, and what follows HIDDEN+, show only while
-            // HIDDEN+ is on, at any amount; a timing visualizer is skipped
-            // whole, its lines with its band.
             let hidden_off = e.follow.hides(lanes.as_ref());
             if (paint.is_some_and(|p| p.motion == CoverMotion::Hidden) && !scene.hidden_enabled)
                 || hidden_off
@@ -5026,7 +3982,6 @@ impl Skin {
                 out.observed(crate::observation::Outcome::HiddenOff);
                 continue;
             }
-            // An image choice's entry, before its track is sampled.
             let table = match (e.kind, paint.map(|p| p.image)) {
                 (Kind::ImageChoice(i), _) | (_, Some(PaintImage::Choice(i))) => Some(i),
                 _ => None,
@@ -5055,12 +4010,7 @@ impl Skin {
             };
             #[cfg(feature = "dev-tools")]
             out.observed_time(t);
-            // Its pointer region, before a chart image's stretch below, and
-            // moved with the covers as its rect is.
             let region = e.follow.translate(region_at(e, t, s.rect), lanes.as_ref());
-            // A chart image: its uv, and its stretch against its native
-            // size, applied to the sampled rect as an imported image's is
-            // baked into its keys; absent, or unavailable, it draws nothing.
             let (s, chart) = match e.kind {
                 Kind::ChartImage(which, _, stretch) => {
                     let Some(c) = rt.chart.and_then(|table| table.get(which)) else {
@@ -5074,12 +4024,6 @@ impl Skin {
                 _ => (s, None),
             };
             let affine = placement.affine(e.region, e.fill);
-            // A search text's input box, the region moved by the alignment
-            // (`skin/SkinText.java:162-169`), kept in the state as sampled
-            // here, before a hover rect hides it: the source prepares its
-            // `region` before its `mouseRect` test
-            // (`skin/SkinObject.java:591-607`). A build that does not
-            // sample it leaves none.
             let search_box = match (e.press, e.kind) {
                 (Some((slot, Press::Search { index })), Kind::Text(_, text)) => {
                     let rect = on_target(canvas, affine, pointer::input_box(text.align, region));
@@ -5094,11 +4038,6 @@ impl Skin {
                 _ => None,
             };
             let map = placement.bind(e.bind);
-            // The covers' motion, after the track and before the lane map
-            // and the region; lanes and judges never follow. A paint also
-            // moves with its cover and its slider, the sum kept in `f64`
-            // until it is drawn, and its gate, the track's rect or its own,
-            // moves alike for its trim.
             let (rect, trim) = match paint {
                 Some(p) => {
                     let [x, y, w, h] = s.rect;
@@ -5108,7 +4047,6 @@ impl Skin {
                         .get(usize::from(field::TIME_PROGRESS_PPM))
                         .copied()
                         .unwrap_or(0);
-                    // A value slider's output sits after the play fields.
                     let [dx, slide] =
                         match p.slider_offset(scene.lanes, progress, state.fields, field::COUNT) {
                             Ok(d) => d,
@@ -5158,8 +4096,6 @@ impl Skin {
                 out.observed(crate::observation::Outcome::PointerOutside);
                 continue;
             }
-            // A text keeps its own angle but never turns with the
-            // turntable, as the source draws text unrotated by it.
             let turn = match e.kind {
                 Kind::Text(..) => 0.0,
                 _ => e.angle.degrees(scene.turntable),
@@ -5194,9 +4130,6 @@ impl Skin {
                         && let Some(f) = image.frame(rt.starts, now, uvs)
                     {
                         brush.push_clipped(out, rect, f, image.filter, trim);
-                        // The source tests a press against the region, not
-                        // the stretched rect drawn
-                        // (`skin/SkinObject.java:671-700`).
                         if let Some((slot, Press::Action(def))) = e.press {
                             record(
                                 slot,
@@ -5263,8 +4196,6 @@ impl Skin {
                                 b.push_clipped(out, r, f, Filter::Movie { sampling }, trim);
                             });
                         }
-                        // Opaque black over the destination, whatever its
-                        // blend and colour.
                         Some(crate::movie::MovieShow::Lost) => {
                             let black = Brush {
                                 key: RunKey {
@@ -5284,10 +4215,6 @@ impl Skin {
                         let v = n.value.eval(state);
                         #[cfg(feature = "dev-tools")]
                         out.observed_value(i64::from(v));
-                        // A number draws nothing for the values a source
-                        // number reserves (`SkinNumber.java:135-147`): a
-                        // hidden value, a resolved value the source hides,
-                        // or a play skin's program value reads one.
                         let reserved = v == i32::MIN || v == i32::MAX;
                         if !reserved {
                             n.digits.draw(v, rect, &brush, &at, out);
@@ -5303,7 +4230,6 @@ impl Skin {
                                 shown,
                                 ..
                             } => Shown::of(gauges, play.gauge_desc(shown), shown),
-                            // The descriptor's start while loading.
                             Phase::Loading { gauge, .. } => gauge.map(|g| Shown {
                                 look: g.look,
                                 max: g.max,
@@ -5319,7 +4245,6 @@ impl Skin {
                     }
                 }
                 Kind::Judge(i) => {
-                    // Judgment feedback never draws while loading.
                     if let (Some(j), Some((play, _))) = (self.judges.get(i), play) {
                         let d = JudgeDraw {
                             at,
@@ -5336,7 +4261,6 @@ impl Skin {
                     }
                 }
                 Kind::Text(_, t) => {
-                    // The box takes a press whether or not its line drew.
                     if let Some((slot, index, rect)) = search_box {
                         record(
                             slot,
@@ -5384,13 +4308,9 @@ impl Skin {
                             (RatioSource::Score(r), Phase::Play { play, .. }) => {
                                 play.score_ratio(r)
                             }
-                            // Only a rate loading knows reaches here
-                            // (`loading_rate`): its READY value.
                             (RatioSource::Score(r), Phase::Loading { loading, .. }) => {
                                 loading.score_ratio(r)
                             }
-                            // A progress reads its field in the build's own
-                            // state, a play's or the loading runtime's.
                             (
                                 RatioSource::LoadProgress | RatioSource::SongProgress,
                                 Phase::Play { .. } | Phase::Loading { .. },
@@ -5447,7 +4367,6 @@ impl Skin {
                         Phase::Play { play, .. } if notes => play
                             .notes_graph(now)
                             .map(|(bins, cursors)| GraphData::Notes { bins, cursors }),
-                        // Nothing while the view's bins are unavailable.
                         Phase::Play {
                             play, judgments, ..
                         } => judgments.zip(play.judgment_graph(now)).map(
@@ -5537,7 +4456,6 @@ impl Skin {
         out.end_observations();
     }
 
-    /// The string text element `element` shows for `chart`, if it is one.
     #[cfg(feature = "dev-tools")]
     pub(crate) fn element_text(&self, element: u32, chart: &ChartText<'_>) -> Option<String> {
         let e = self.elements.get(usize::try_from(element).ok()?)?;
@@ -5548,7 +4466,6 @@ impl Skin {
         Some(text::clean(&def.value.resolve(chart)))
     }
 
-    /// The skin's number of elements.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub const fn element_count(&self) -> usize {
@@ -5556,24 +4473,18 @@ impl Skin {
     }
 }
 
-/// The result screen timer's elapsed µs at `now`, `None` while it is off.
 fn play_screen_elapsed(starts: Starts<'_>, now: TimeUs) -> Option<i64> {
     starts
         .at(usize::from(crate::play::schema::timer::SCREEN))
         .map(|at| elapsed_us(now, at))
 }
 
-/// The result screen timer's elapsed µs at `now`, `None` while it is off.
 fn screen_elapsed(starts: Starts<'_>, now: TimeUs) -> Option<i64> {
     starts
         .at(usize::from(result_timer::SCREEN))
         .map(|at| elapsed_us(now, at))
 }
 
-/// V9: each cover paint whose slider is [`SliderRate::Program`] names a
-/// float output of `signature`, and no float output is named by two
-/// sliders. A float output no slider names is accepted, as an unread
-/// number is.
 fn check_slider_outputs(paints: &[CoverPaintDef], signature: &[OutTy]) -> Result<(), LoadError> {
     let mut taken = vec![false; signature.len()];
     for (paint, p) in paints.iter().enumerate() {
@@ -5596,10 +4507,6 @@ fn check_slider_outputs(paints: &[CoverPaintDef], signature: &[OutTy]) -> Result
     Ok(())
 }
 
-/// V6 for `program`: each read past the schema's `base` fields is an output
-/// read, resolved by name, of the output of `signature` at that slot, at
-/// its type (`lua.<k>` the signature's, `lua.<k>.ok` a boolean); a field
-/// read there, or any output read in a `when` timer, is refused.
 fn check_outputs(
     program: &Program,
     base: usize,
@@ -5612,10 +4519,8 @@ fn check_outputs(
         };
         let want = signature.get(at / 2).ok_or(LoadError::OutputRead)?;
         let ok = at % 2 == 1;
-        // V8: a timer output is read only as an element's timer.
         let matches = match out {
             _ if *want == OutTy::Timer => false,
-            // A float output's value is read only by its slider (V9).
             _ if *want == OutTy::Float && !ok => false,
             Some((ty, o)) => o == ok && (ok || ty == *want),
             None => false,
@@ -5631,7 +4536,6 @@ fn check_outputs(
 mod tests {
     use super::radians;
 
-    /// Only a text whose visibility does not fold to false is laid out.
     #[test]
     fn hidden_bitmap_text_is_not_laid_out() {
         use crate::{
