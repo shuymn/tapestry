@@ -76,8 +76,7 @@ impl AssistOptions {
     #[must_use]
     pub fn applied(self, original: &Chart) -> bool {
         let notes = || original.lanes.iter().flatten();
-        let tempo = original.timeline.meta();
-        let scroll_changes = tempo.min < tempo.max || has_stop(original);
+        let scroll_changes = scroll_changes(original);
         self.expand_judge
             || (self.constant && scroll_changes)
             || (self.bpm_guide && scroll_changes)
@@ -102,7 +101,7 @@ impl AssistOptions {
                 lane.retain(|n| !matches!(n.kind, NoteKind::Mine { .. }));
             }
         }
-        if self.constant {
+        if self.constant && scroll_changes(&chart) {
             chart = constant(chart)?;
         }
         Ok(chart)
@@ -114,8 +113,9 @@ pub fn assist_applied(options: AssistOptions, original: &Chart) -> bool {
     options.applied(original)
 }
 
-fn has_stop(chart: &Chart) -> bool {
-    chart.scroll.segments().iter().any(|s| s.slope == 0)
+fn scroll_changes(chart: &Chart) -> bool {
+    let tempo = chart.timeline.meta();
+    tempo.min < tempo.max || chart.scroll.segments().iter().any(|s| s.slope == 0)
 }
 
 fn constant(mut chart: Chart) -> Result<Chart, ModelError> {
