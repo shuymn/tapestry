@@ -117,19 +117,22 @@ pub struct ChosenChart {
     /// Its last note's end at 1×, as its entry's summary records it
     /// ([`ChartSummary::last_note_end`](bms_model::ChartSummary::last_note_end)):
     /// a played attempt's finish anchor, known once the entry is and the
-    /// loader read its seed-0 branch.
+    /// loader read its seed-0 branch, unknown under `legacy_note` when it
+    /// has long notes, and the read chart's once a full play's is read.
     pub last_note_end: Option<bms_model::TimeUs>,
     /// Its original initial, lowest and highest tempo, as its entry's
     /// summary records them, with the speed the lifetime plays it at (a
     /// practice Start's, else 1×): known once the entry is and the loader
-    /// read its seed-0 branch. A loading frame's speed readouts project
+    /// read its seed-0 branch, each the initial under `constant`, and the
+    /// read chart's once it is read. A loading frame's speed readouts project
     /// from it (design.md "Rendering and Skins", the loading frame's speed
     /// readouts).
     pub tempo: Option<bms_model::TempoMeta>,
     /// Its exact MAIN tempo, the one a full play's preparation solves from,
     /// as its entry records it ([`library::ChartEntry::tempo_main`]): known
-    /// once the entry is and gives one; `None` for a practice Start, whose
-    /// section weighs MAIN.
+    /// once the entry is and gives one, the initial tempo under `constant`
+    /// and the read chart's once a full play's is read; `None` for a
+    /// practice Start, whose section weighs MAIN.
     pub main: Option<bms_model::Tempo>,
 }
 

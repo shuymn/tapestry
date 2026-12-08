@@ -2246,6 +2246,11 @@ impl RenderLink {
         self.shared.producer().as_ref().map(LifetimeState::score)
     }
 
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub(crate) fn loading_chart(&self) -> Option<crate::loading_text::ChosenChart> {
+        self.shared.producer().as_ref().map(|s| s.chart().clone())
+    }
+
     pub(crate) fn scripts(&self) -> &Scripts {
         &self.scripts
     }

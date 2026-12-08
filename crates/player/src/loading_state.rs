@@ -146,6 +146,11 @@ impl LifetimeState {
         self.score
     }
 
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub fn chart(&self) -> &ChosenChart {
+        &self.chart
+    }
+
     /// The lifetime it belongs to.
     pub const fn lifetime(&self) -> u64 {
         self.lifetime
