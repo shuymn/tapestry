@@ -34,6 +34,7 @@ fn practice_best_valid(text: &str) -> bool {
         None,
         vec![reader],
         LogicConfig {
+            judge: eval::JudgeAssist::Off,
             ln_mode: bms_model::LnMode::Ln,
             inputs: 16,
             effects: 16,

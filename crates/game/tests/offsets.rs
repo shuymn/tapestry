@@ -29,6 +29,7 @@ fn play<'a>(
         &InputStart::default(),
         vec![reader],
         LogicConfig {
+            judge: eval::JudgeAssist::Off,
             ln_mode: bms_model::LnMode::Ln,
             inputs: 1_024,
             effects,

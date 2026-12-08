@@ -99,6 +99,7 @@ fn logic_does_not_allocate_during_play() {
     events.sort_by_key(|e| e.received);
     let script = ScriptedInput::from_log(&InputStart::default(), &events, &[DeviceKind::Keyboard]);
     let config = LogicConfig {
+        judge: eval::JudgeAssist::Off,
         ln_mode: bms_model::LnMode::Ln,
         inputs: window_capacity(START, TimeUs(11_000 * MS), 8),
         effects: 4_096,
@@ -144,6 +145,7 @@ fn logic_does_not_allocate_during_play() {
         readers.push(r);
     }
     let budget = LogicConfig {
+        judge: eval::JudgeAssist::Off,
         ln_mode: bms_model::LnMode::Ln,
         inputs: 1,
         effects: 16,
@@ -264,6 +266,7 @@ fn logic_does_not_allocate_during_play() {
         &InputStart::default(),
         vec![reader],
         LogicConfig {
+            judge: eval::JudgeAssist::Off,
             ln_mode: bms_model::LnMode::Ln,
             inputs: 1_024,
             effects: 1,

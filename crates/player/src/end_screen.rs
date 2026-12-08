@@ -964,6 +964,7 @@ pub(crate) mod tests {
             })
             .collect();
         game::PlayReport {
+            assisted: false,
             attempt: 2,
             seeded: false,
             end: game::PlayEnd::Completed,
@@ -1630,6 +1631,7 @@ pub(crate) mod tests {
     /// A record of an aborted play with no input, incomplete for `reasons`.
     fn record(preset: &rules::RulePreset, reasons: replay::Incomplete) -> replay::PlayRecord {
         replay::PlayRecord {
+            assist: Default::default(),
             ln_mode: bms_model::LnMode::Ln,
             start_tuning: Some(replay::StartTuning::default()),
             versions: replay::Versions {

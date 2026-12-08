@@ -2,7 +2,7 @@ use bms_model::{Chart, LnMode, TimeUs};
 use rules::{GaugeKind, GaugeValue, RulePreset};
 
 use crate::EvalError;
-use crate::evaluator::{Evaluator, JudgeEvent, JudgeEventKind, Tally};
+use crate::evaluator::{Conditions, Evaluator, JudgeAssist, JudgeEvent, JudgeEventKind, Tally};
 use crate::input::{DeviceProfile, InputStart, PhysicalInputEvent, Section, evaluation_time};
 use crate::merge::{Staged, merge};
 
@@ -78,11 +78,23 @@ pub fn evaluate(
     input: &EvalInput,
     rule: &RulePreset,
 ) -> Result<Evaluation, EvalError> {
+    evaluate_with(chart, input, rule, JudgeAssist::Off)
+}
+
+pub fn evaluate_with(
+    chart: &Chart,
+    input: &EvalInput,
+    rule: &RulePreset,
+    judge: JudgeAssist,
+) -> Result<Evaluation, EvalError> {
     let merged = merge_log(&input.events, &input.device);
     let mut ev = Evaluator::new(
         chart,
         rule,
-        input.ln_mode,
+        Conditions {
+            ln_mode: input.ln_mode,
+            judge,
+        },
         &input.device,
         &input.start,
         input.section.as_ref(),

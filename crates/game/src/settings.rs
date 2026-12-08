@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ::audio::{AudioEngine, Channel};
-use bms_model::{Lane, LnMode, TimeUs};
+use bms_model::{AssistOptions, Lane, LnMode, TimeUs};
 use chart_transform::{LaneOption, TransformId};
 use eval::{
     AxisBinding, AxisMode, Binding, ControlId, DeviceProfile, ScratchSettings, SourceProfile,
@@ -727,6 +727,8 @@ pub struct PlayerSettings {
     pub target: ScoreTarget,
     pub lane_option: LaneOptionSetting,
     pub ln_mode: LnModeSetting,
+    #[serde(skip_serializing_if = "AssistSettings::is_default")]
+    pub assist: AssistSettings,
     pub hispeed: HiSpeedSettings,
     pub covers: CoverSettings,
     #[serde(skip_serializing_if = "SkinChoices::is_empty")]
@@ -750,12 +752,76 @@ impl Default for PlayerSettings {
             target: ScoreTarget::Max,
             lane_option: LaneOptionSetting::Off,
             ln_mode: LnModeSetting::Ln,
+            assist: AssistSettings::default(),
             hispeed: HiSpeedSettings::default(),
             covers: CoverSettings::default(),
             skins: SkinChoices::default(),
             sounds: SoundSettings::default(),
             bga: BgaSettings::default(),
             controls: ControlSettings::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AssistSettings {
+    pub expand_judge: bool,
+    pub constant: bool,
+    pub judge_area: bool,
+    pub legacy_note: bool,
+    pub mark_note: bool,
+    pub bpm_guide: bool,
+    pub no_mine: bool,
+}
+
+impl AssistSettings {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    #[must_use]
+    pub const fn options(self) -> AssistOptions {
+        let Self {
+            expand_judge,
+            constant,
+            judge_area,
+            legacy_note,
+            mark_note,
+            bpm_guide,
+            no_mine,
+        } = self;
+        AssistOptions {
+            expand_judge,
+            constant,
+            judge_area,
+            legacy_note,
+            mark_note,
+            bpm_guide,
+            no_mine,
+        }
+    }
+
+    #[must_use]
+    pub const fn of(options: AssistOptions) -> Self {
+        let AssistOptions {
+            expand_judge,
+            constant,
+            judge_area,
+            legacy_note,
+            mark_note,
+            bpm_guide,
+            no_mine,
+        } = options;
+        Self {
+            expand_judge,
+            constant,
+            judge_area,
+            legacy_note,
+            mark_note,
+            bpm_guide,
+            no_mine,
         }
     }
 }

@@ -51,6 +51,7 @@ fn what_if_on_a_chart_near_the_object_limit() {
     .final_deadline();
     let inputs = events.len();
     let record = PlayRecord {
+        assist: Default::default(),
         ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {

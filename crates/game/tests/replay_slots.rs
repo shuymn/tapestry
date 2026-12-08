@@ -33,6 +33,7 @@ fn record(chart: [u8; 32]) -> PlayRecord {
     chart_record.identity.loader_version = bms_parser::LOADER_VERSION;
     chart_record.transform = chart_transform::LaneOption::Random.transform_id().into();
     PlayRecord {
+        assist: Default::default(),
         ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {
@@ -504,6 +505,49 @@ fn a_playback_is_judged_in_its_records_ln_mode() {
             .iter()
             .any(|e| matches!(e.kind, eval::JudgeEventKind::HcnTick { .. }))
     );
+}
+
+#[test]
+fn an_assisted_play_records_its_options_and_play_mode_and_plays_back_as_verified() {
+    let assisted = |s: &mut game::Settings| {
+        s.player.ln_mode = game::LnModeSetting::Hcn;
+        s.player.assist.legacy_note = true;
+        s.player.assist.expand_judge = true;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = DataRoot::new(dir.path().to_owned());
+    let path = chart_file(&root, LONG);
+    let bytes = recorded_with(&root, &path, assisted, |_| true);
+    let record = replay::decode(&bytes, &replay::DecodeLimits::STANDARD).unwrap();
+    assert_eq!(
+        record.assist,
+        bms_model::AssistOptions {
+            legacy_note: true,
+            expand_judge: true,
+            ..bms_model::AssistOptions::NONE
+        }
+    );
+    assert_eq!(record.ln_mode, bms_model::LnMode::Hcn);
+
+    let verified = plays_as_verified(
+        LONG,
+        assisted,
+        |_| true,
+        |s| {
+            s.player.ln_mode = game::LnModeSetting::Ln;
+            s.player.assist = game::AssistSettings::default();
+        },
+    );
+    assert!(verified.events.iter().all(|e| matches!(
+        e.kind,
+        eval::JudgeEventKind::Judged { end: false, .. }
+    ) || !matches!(
+        e.kind,
+        eval::JudgeEventKind::Judged { .. }
+            | eval::JudgeEventKind::HcnTick { .. }
+            | eval::JudgeEventKind::LnHeld { .. }
+            | eval::JudgeEventKind::LnHoldEnded { .. }
+    )));
 }
 
 fn playback_load(

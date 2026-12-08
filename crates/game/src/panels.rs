@@ -5,6 +5,8 @@
 //! values. Every value is an integer or a choice, so the reducer is exact
 //! on every platform.
 
+use bms_model::AssistOptions;
+
 use crate::bests::ScoreTarget;
 use crate::hispeed::{CoverKind, HiSpeedReference, PlayOptions, SpeedMode};
 use crate::policy::FailureAction;
@@ -61,15 +63,49 @@ pub enum PanelEdit {
     /// `on_failure`: close ↔ play-to-end.
     OnFailure,
     LnMode(Step),
+    Assist(AssistItem),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssistItem {
+    ExpandJudge,
+    Constant,
+    JudgeArea,
+    LegacyNote,
+    MarkNote,
+    BpmGuide,
+    NoMine,
+}
+
+impl AssistItem {
+    pub const ALL: [Self; AssistOptions::COUNT] = [
+        Self::ExpandJudge,
+        Self::Constant,
+        Self::JudgeArea,
+        Self::LegacyNote,
+        Self::MarkNote,
+        Self::BpmGuide,
+        Self::NoMine,
+    ];
+
+    pub const fn flag(self, options: &mut AssistOptions) -> &mut bool {
+        match self {
+            Self::ExpandJudge => &mut options.expand_judge,
+            Self::Constant => &mut options.constant,
+            Self::JudgeArea => &mut options.judge_area,
+            Self::LegacyNote => &mut options.legacy_note,
+            Self::MarkNote => &mut options.mark_note,
+            Self::BpmGuide => &mut options.bpm_guide,
+            Self::NoMine => &mut options.no_mine,
+        }
+    }
 }
 
 /// The panels: 0 is START's, 1 SELECT's, 2 both held.
 pub const PANELS: usize = 3;
 
 /// What `control` does under `panel` (0 to 2), or `None` where the table
-/// leaves it empty (design.md "Input", Option panels). SELECT's panel has
-/// only its scratch: its keys are kept for the assist options, which
-/// tapestry does not have.
+/// leaves it empty (design.md "Input", Option panels).
 #[must_use]
 pub const fn edit(panel: usize, control: PanelControl) -> Option<PanelEdit> {
     use PanelControl::{Down, Key, Up};
@@ -85,6 +121,13 @@ pub const fn edit(panel: usize, control: PanelControl) -> Option<PanelEdit> {
         (0, Key(7)) => E::Order,
         (0, Down) => E::Target(Next),
         (0, Up) => E::Target(Prev),
+        (1, Key(1)) => E::Assist(AssistItem::ExpandJudge),
+        (1, Key(2)) => E::Assist(AssistItem::Constant),
+        (1, Key(3)) => E::Assist(AssistItem::JudgeArea),
+        (1, Key(4)) => E::Assist(AssistItem::LegacyNote),
+        (1, Key(5)) => E::Assist(AssistItem::MarkNote),
+        (1, Key(6)) => E::Assist(AssistItem::BpmGuide),
+        (1, Key(7)) => E::Assist(AssistItem::NoMine),
         (1, Down) => E::LnMode(Next),
         (1, Up) => E::LnMode(Prev),
         (2, Key(1)) => E::BgaMode(Next),
@@ -108,6 +151,7 @@ pub struct PanelValues {
     /// `lane_option`.
     pub lane_option: LaneOptionSetting,
     pub ln_mode: LnModeSetting,
+    pub assist: AssistOptions,
     /// The displayed gauge, by its index in a preset.
     pub gauge: usize,
     /// How many gauges the chosen preset has; none without one.
@@ -146,6 +190,10 @@ impl PanelValues {
             }
             PanelEdit::LnMode(step) => {
                 self.ln_mode = wrap(&LnModeSetting::ALL, self.ln_mode, step);
+            }
+            PanelEdit::Assist(item) => {
+                let flag = item.flag(&mut self.assist);
+                *flag = !*flag;
             }
             PanelEdit::Gauge(step) => {
                 if self.gauges > 0 {
@@ -257,7 +305,7 @@ impl PanelValues {
 
 #[cfg(test)]
 mod tests {
-    use super::{PanelControl, PanelEdit, PanelValues, Step, edit};
+    use super::{AssistItem, PanelControl, PanelEdit, PanelValues, Step, edit};
     use crate::bests::ScoreTarget;
     use crate::hispeed::{CoverKind, HiSpeedReference, PlayOptions, SpeedMode};
     use crate::policy::FailureAction;
@@ -268,6 +316,7 @@ mod tests {
             options: PlayOptions::default(),
             lane_option: LaneOptionSetting::Off,
             ln_mode: LnModeSetting::Ln,
+            assist: bms_model::AssistOptions::NONE,
             gauge: 0,
             gauges: 3,
             target: ScoreTarget::Max,
@@ -277,8 +326,6 @@ mod tests {
         }
     }
 
-    /// Every cell of the two tables, and the empty ones: SELECT's panel
-    /// has none.
     #[test]
     fn each_control_edits_its_tables_item() {
         use PanelControl::{Down, Key, Up};
@@ -297,13 +344,13 @@ mod tests {
                 Some(E::Target(Prev)),
             ],
             [
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                Some(E::Assist(AssistItem::ExpandJudge)),
+                Some(E::Assist(AssistItem::Constant)),
+                Some(E::Assist(AssistItem::JudgeArea)),
+                Some(E::Assist(AssistItem::LegacyNote)),
+                Some(E::Assist(AssistItem::MarkNote)),
+                Some(E::Assist(AssistItem::BpmGuide)),
+                Some(E::Assist(AssistItem::NoMine)),
                 Some(E::LnMode(Next)),
                 Some(E::LnMode(Prev)),
             ],
@@ -357,6 +404,29 @@ mod tests {
         );
         assert!(v.apply(PanelEdit::LnMode(Step::Prev)));
         assert_eq!(v.ln_mode, LnModeSetting::Hcn);
+    }
+
+    #[test]
+    fn each_assist_key_toggles_its_own_option_alone() {
+        for (i, item) in AssistItem::ALL.into_iter().enumerate() {
+            let key = u8::try_from(i + 1).unwrap();
+            assert_eq!(
+                edit(1, PanelControl::Key(key)),
+                Some(PanelEdit::Assist(item))
+            );
+            let mut v = values();
+            assert!(v.apply(PanelEdit::Assist(item)));
+            assert_eq!(v.assist.bits(), 1 << i, "{item:?}");
+            assert_eq!(
+                PanelValues {
+                    assist: values().assist,
+                    ..v
+                },
+                values()
+            );
+            assert!(v.apply(PanelEdit::Assist(item)));
+            assert_eq!(v, values());
+        }
     }
 
     /// The order changes no stored value.

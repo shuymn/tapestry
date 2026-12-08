@@ -56,6 +56,7 @@ impl<'a> Play<'a> {
             section,
             vec![reader],
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 4_096,
                 effects,
@@ -611,6 +612,7 @@ fn rebuilt_rows_leave_the_bins_unavailable() {
         &InputStart::default(),
         vec![source_queue(4).1],
         LogicConfig {
+            judge: eval::JudgeAssist::Off,
             ln_mode: bms_model::LnMode::Ln,
             inputs: 16,
             effects: 16,

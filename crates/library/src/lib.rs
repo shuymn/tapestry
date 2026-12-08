@@ -34,9 +34,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rusqlite::Connection;
 
 pub use bests::{
-    BESTS_VERSION, BREAKDOWN_BYTES, Best, Breakdown, Contribution, Ineligible, Ingested, Key,
-    MAX_PROGRESS, PlayBest, PlayId, PlayKind, Progress, ProgressQuery, Score, Sums, Totals,
-    TotalsByKind, Verified, counts_for_best, ineligible,
+    AssistLamp, BESTS_VERSION, BREAKDOWN_BYTES, Best, Breakdown, Contribution, Ineligible,
+    Ingested, Key, MAX_PROGRESS, PlayBest, PlayId, PlayKind, Progress, ProgressQuery, Score,
+    ShownLamp, Sums, Totals, TotalsByKind, Verified, counts_for_best, ineligible,
 };
 pub use bms_model::ChartSummary;
 pub use bms_parser::{ChartFacts, ChartMode, Header};

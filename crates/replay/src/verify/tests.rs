@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use super::{
-    Coverage, VerifyError, admit, batch_bytes, check_record, evaluate_record, load_recorded_chart,
-    transformed,
+    Coverage, VerifyError, admit, batch_bytes, check_record, evaluate_record, load_recorded,
+    load_recorded_chart, transformed,
 };
 use crate::{
     BuildProvenance, ChartRecord, DecodeError, DecodeLimits, DeviceKind, DeviceRecord, EndStatus,
@@ -50,6 +50,7 @@ fn played_from(text: &str, seed: u64, offset: i64) -> (TempDir, PlayRecord) {
     let chart = load_bms(text.as_bytes(), dir.path(), &opts).unwrap().chart;
     let record = PlayRecord {
         ln_mode: bms_model::LnMode::Ln,
+        assist: bms_model::AssistOptions::NONE,
         start_tuning: Some(crate::StartTuning::default()),
         versions: Versions {
             evaluator: rules::Implementation::STANDARD_VERSION,
@@ -462,6 +463,89 @@ fn a_lane_option_s_record_verifies_on_its_transformed_chart() {
     let (_, _, mirrored) = played_under(LaneOption::Mirror, 0);
     assert_eq!(mirrored.lanes[7].len(), 2);
     assert!(mirrored.lanes[1].is_empty());
+}
+
+const ASSIST_CHART: &str = "#BPM 120
+#LNTYPE 1
+#WAV01 a.wav
+#00151:0101
+#00203:F0
+#002D2:0001
+#00313:01
+";
+
+fn assisted_play(assist: bms_model::AssistOptions) -> (TempDir, PlayRecord) {
+    let (dir, mut record) = played_from(ASSIST_CHART, 0, 0);
+    record.ln_mode = LnMode::Cn;
+    record.assist = assist;
+    record.events = vec![
+        press(2_000 * MS, 1),
+        press(2_050 * MS, 0),
+        key(3, 5_000 * MS, 1),
+        key(3, 5_050 * MS, 0),
+    ];
+    record.status.finalized = TimeUs(5_400 * MS);
+    (dir, record)
+}
+
+#[test]
+fn an_assisted_record_verifies_on_its_assisted_chart() {
+    let assist = bms_model::AssistOptions {
+        legacy_note: true,
+        no_mine: true,
+        constant: true,
+        ..bms_model::AssistOptions::NONE
+    };
+    let (dir, record) = assisted_play(assist);
+    let loaded = load_bms(ASSIST_CHART.as_bytes(), dir.path(), &LoadOptions::default())
+        .unwrap()
+        .chart;
+    let recorded = load_recorded(&record, ASSIST_CHART.as_bytes(), dir.path()).unwrap();
+    assert!(recorded.assisted);
+    assert_eq!(recorded.chart, assist.apply(loaded).unwrap());
+    let chart = &recorded.chart;
+    assert!(
+        chart
+            .lanes
+            .iter()
+            .flatten()
+            .all(|n| n.kind == bms_model::NoteKind::Tap)
+    );
+    let meta = chart.timeline.meta();
+    assert_eq!(meta.min, meta.max);
+    let r = evaluate_record(&record, chart, None).unwrap();
+    assert!(r.as_played && r.evaluation.completed);
+    assert_eq!(r.evaluation.tally.counts.perfect, 2);
+    assert_eq!(r.evaluation.tally.counts.poor, 0);
+
+    let (dir, plain) = assisted_play(bms_model::AssistOptions::NONE);
+    let recorded = load_recorded(&plain, ASSIST_CHART.as_bytes(), dir.path()).unwrap();
+    assert!(!recorded.assisted);
+    let r = evaluate_record(&plain, &recorded.chart, None).unwrap();
+    assert_eq!(r.evaluation.tally.counts.perfect, 2);
+    assert_eq!(r.evaluation.tally.counts.poor, 1);
+}
+
+#[test]
+fn an_expand_judge_record_evaluates_with_the_widened_windows() {
+    let graded = |expand_judge| {
+        let (dir, mut record) = played();
+        record.assist.expand_judge = expand_judge;
+        for e in &mut record.events {
+            e.received.0 += 70 * MS;
+        }
+        let recorded = load_recorded(&record, CHART.as_bytes(), dir.path()).unwrap();
+        assert_eq!(recorded.assisted, expand_judge);
+        assert!(batch_bytes(&record, &recorded.chart, &rules::tapestry()).is_ok());
+        let counts = evaluate_record(&record, &recorded.chart, None)
+            .unwrap()
+            .evaluation
+            .tally
+            .counts;
+        (counts.perfect, counts.good)
+    };
+    assert_eq!(graded(false), (0, 2));
+    assert_eq!(graded(true), (2, 0));
 }
 
 #[test]

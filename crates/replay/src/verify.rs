@@ -3,7 +3,8 @@ use std::path::Path;
 use bms_model::{Chart, LnMode, ModelError, TimeUs};
 use bms_parser::{LOADER_VERSION, LoadError, LoadOptions};
 use eval::{
-    EvalError, EvalInput, Evaluation, Evaluator, Section, accepts_initial, evaluation_time,
+    Conditions, EvalError, EvalInput, Evaluation, Evaluator, JudgeAssist, Section, accepts_initial,
+    evaluation_time,
 };
 use rules::{CanonicalError, Implementation, RulePreset};
 
@@ -99,6 +100,14 @@ pub fn check_record(record: &PlayRecord) -> Result<RulePreset, VerifyError> {
     Ok(preset)
 }
 
+#[must_use]
+pub fn conditions(record: &PlayRecord, chart: &Chart) -> Conditions {
+    Conditions {
+        ln_mode: chart.ln_mode_in_effect(record.ln_mode),
+        judge: JudgeAssist::of(record.assist.expand_judge),
+    }
+}
+
 pub fn batch_bytes(
     record: &PlayRecord,
     chart: &Chart,
@@ -108,7 +117,7 @@ pub fn batch_bytes(
     let probe = Evaluator::new(
         chart,
         preset,
-        record.ln_mode,
+        conditions(record, chart),
         &device,
         &record.start,
         None,
@@ -130,11 +139,25 @@ pub fn admit(
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedChart {
+    pub chart: Chart,
+    pub assisted: bool,
+}
+
 pub fn load_recorded_chart(
     record: &PlayRecord,
     bytes: &[u8],
     dir: &Path,
 ) -> Result<Chart, VerifyError> {
+    load_recorded(record, bytes, dir).map(|r| r.chart)
+}
+
+pub fn load_recorded(
+    record: &PlayRecord,
+    bytes: &[u8],
+    dir: &Path,
+) -> Result<RecordedChart, VerifyError> {
     check_record(record)?;
     let recorded = &record.chart;
     let opts = LoadOptions {
@@ -163,7 +186,15 @@ pub fn load_recorded_chart(
             in_effect,
         });
     }
-    Ok(chart)
+    let assisted = record.assist.applied(&chart);
+    let chart = record
+        .assist
+        .apply(chart)
+        .map_err(VerifyError::InvalidTransformedChart)?;
+    chart
+        .validate()
+        .map_err(VerifyError::InvalidTransformedChart)?;
+    Ok(RecordedChart { chart, assisted })
 }
 
 fn transformed(
@@ -209,7 +240,7 @@ pub fn evaluate_under(
         let deadline = Evaluator::new(
             chart,
             preset,
-            record.ln_mode,
+            conditions(record, chart),
             &device,
             &record.start,
             section.as_ref(),
@@ -224,9 +255,10 @@ pub fn evaluate_under(
         start: record.start.clone(),
         finalized: Some(finalized),
         section,
-        ln_mode: record.ln_mode,
+        ln_mode: chart.ln_mode_in_effect(record.ln_mode),
     };
-    let mut evaluation = eval::evaluate(chart, &input, preset)?;
+    let judge = JudgeAssist::of(record.assist.expand_judge);
+    let mut evaluation = eval::evaluate_with(chart, &input, preset, judge)?;
     let coverage = if aborted {
         if !as_played {
             for g in &mut evaluation.gauges {

@@ -863,6 +863,10 @@ impl SettingsFiles {
         self.choices
     }
 
+    pub const fn assist(&self) -> bms_model::AssistOptions {
+        self.written.player.assist.options()
+    }
+
     /// The option panels' items beside the play options `player.toml` is
     /// to hold from now on, written at the next write (design.md
     /// "Settings Files").

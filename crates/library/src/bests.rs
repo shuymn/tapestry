@@ -9,13 +9,14 @@ use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use sha2::{Digest as _, Sha256};
 
-pub const BESTS_VERSION: i64 = 7;
+pub const BESTS_VERSION: i64 = 8;
 
 pub const MAX_PROGRESS: usize = 500_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verified {
     pub completed: bool,
+    pub assisted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +29,7 @@ pub enum Ineligible {
     EndMismatch,
     NotFullPlay,
     NotNormalSpeed,
+    Assisted,
 }
 
 impl fmt::Display for Ineligible {
@@ -41,6 +43,7 @@ impl fmt::Display for Ineligible {
             Self::EndMismatch => "the end does not match the evaluation",
             Self::NotFullPlay => "not a full play",
             Self::NotNormalSpeed => "not at 1x",
+            Self::Assisted => "an assist option applied",
         })
     }
 }
@@ -74,6 +77,9 @@ pub fn ineligible(
     }
     if record.speed != Speed::NORMAL {
         return Some(Ineligible::NotNormalSpeed);
+    }
+    if verified.assisted {
+        return Some(Ineligible::Assisted);
     }
     None
 }
@@ -229,11 +235,57 @@ impl Best {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AssistLamp {
+    Failed,
+    Cleared,
+}
+
+impl AssistLamp {
+    const fn byte(lamp: Option<Self>) -> u8 {
+        match lamp {
+            None => 0,
+            Some(Self::Failed) => 1,
+            Some(Self::Cleared) => 2,
+        }
+    }
+
+    const fn of(byte: u8) -> Option<Option<Self>> {
+        Some(match byte {
+            0 => None,
+            1 => Some(Self::Failed),
+            2 => Some(Self::Cleared),
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShownLamp<'a> {
+    Best(&'a Best),
+    Assist,
+    Failed,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Score {
     pub plays: u64,
     pub clears: u64,
     pub best: Option<Best>,
+    pub assist: Option<AssistLamp>,
+}
+
+impl Score {
+    #[must_use]
+    pub fn lamp(&self) -> Option<ShownLamp<'_>> {
+        match (&self.best, self.assist) {
+            (Some(b), _) if b.lamp_cleared() => Some(ShownLamp::Best(b)),
+            (_, Some(AssistLamp::Cleared)) => Some(ShownLamp::Assist),
+            (Some(b), _) => Some(ShownLamp::Best(b)),
+            (None, Some(AssistLamp::Failed)) => Some(ShownLamp::Failed),
+            (None, None) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -352,6 +404,7 @@ pub struct Contribution {
     pub progress: Option<Box<[Judgment]>>,
     pub clear: bool,
     pub ineligible: Option<Ineligible>,
+    pub assist: Option<AssistLamp>,
     pub sums: Sums,
     pub kind: PlayKind,
 }
@@ -367,6 +420,15 @@ impl Contribution {
         preset: &RulePreset,
     ) -> Self {
         let ineligible = ineligible(record, Some(verified), true);
+        let assist = (ineligible == Some(Ineligible::Assisted)).then(|| {
+            let cleared = evaluation.combo_lamp(preset) != ComboLamp::None
+                || evaluation.gauges.iter().any(|g| g.cleared);
+            if cleared {
+                AssistLamp::Cleared
+            } else {
+                AssistLamp::Failed
+            }
+        });
         let per = |p: &PerJudgment<u32>| [p.perfect, p.great, p.good, p.bad, p.poor];
         let sums = Sums {
             counts: per(&evaluation.tally.counts),
@@ -428,6 +490,7 @@ impl Contribution {
             progress,
             best,
             ineligible,
+            assist,
             sums,
             kind: PlayKind::of(record),
         }
@@ -500,6 +563,7 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
         plays: base.plays.saturating_add(1),
         clears: base.clears.saturating_add(u64::from(c.clear)),
         best,
+        assist: base.assist.max(c.assist),
     };
     let b = current.best.as_ref();
     let count = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
@@ -516,7 +580,8 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
         [PlayKind::Normal, PlayKind::Practice].map(|k| if k == c.kind { own } else { [0; 7] });
     let (cleared, play) = (b.map(|b| b.cleared.clone()), b.map(|b| b.play.to_bytes()));
     let ln_mode = crate::db::ln_mode_value(k.ln_mode);
-    let best: [&dyn rusqlite::ToSql; 11] = [
+    let assist_lamp = AssistLamp::byte(current.assist);
+    let best: [&dyn rusqlite::ToSql; 12] = [
         &k.preset_sha256,
         &ln_mode,
         &k.chart_sha256,
@@ -528,6 +593,7 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
         &b.map_or(0, |b| combo_lamp_byte(b.combo_lamp)),
         &b.map(|b| b.play.body_sha256),
         &play,
+        &assist_lamp,
     ];
     let params: Vec<&dyn rusqlite::ToSql> = best
         .into_iter()
@@ -545,13 +611,15 @@ pub(crate) fn ingest(conn: &Connection, c: &Contribution) -> rusqlite::Result<In
     conn.execute(
         &format!(
             "INSERT INTO scores (preset_sha256, ln_mode, chart_sha256, clears, best_ex,
-                 best_bp, best_combo, cleared, combo_lamp, play_sha256, play, {parts})
+                 best_bp, best_combo, cleared, combo_lamp, play_sha256, play, assist_lamp,
+                 {parts})
              VALUES ({placeholders})
              ON CONFLICT (preset_sha256, ln_mode, chart_sha256) DO UPDATE SET
                  clears = excluded.clears, best_ex = excluded.best_ex,
                  best_bp = excluded.best_bp, best_combo = excluded.best_combo,
                  cleared = excluded.cleared, combo_lamp = excluded.combo_lamp,
-                 play_sha256 = excluded.play_sha256, play = excluded.play, {added}",
+                 play_sha256 = excluded.play_sha256, play = excluded.play,
+                 assist_lamp = excluded.assist_lamp, {added}",
             parts = parts.join(", "),
             added = added.collect::<Vec<_>>().join(", "),
         ),
@@ -613,6 +681,11 @@ fn score_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Score> {
     };
     let plays = count(0, "a negative play count")?;
     let practice_plays = count(9, "a negative play count")?;
+    let assist = AssistLamp::of(r.get(at + 10)?)
+        .ok_or_else(|| inconsistent(10, "an unknown assist lamp"))?;
+    if assist.is_some() && plays == 0 {
+        return Err(inconsistent(10, "an assist lamp without a play"));
+    }
     let clears = count(1, "a negative clear count")?;
     if clears > plays {
         return Err(inconsistent(1, "more clears than plays"));
@@ -666,6 +739,7 @@ fn score_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Score> {
         plays: plays.saturating_add(practice_plays),
         clears,
         best,
+        assist,
     })
 }
 
@@ -681,7 +755,7 @@ impl fmt::Display for Inconsistent {
 impl std::error::Error for Inconsistent {}
 
 const SCORE_COLUMNS: &str = "plays, clears, best_ex, best_bp, best_combo, cleared, combo_lamp, \
-     play_sha256, play, practice_plays";
+     play_sha256, play, practice_plays, assist_lamp";
 
 pub(crate) fn score(conn: &Connection, key: &Key) -> rusqlite::Result<Option<Score>> {
     conn.query_row(
@@ -731,7 +805,7 @@ pub(crate) fn play_best(
     };
     conn.query_row(
         "SELECT s.plays, s.clears, s.best_ex, s.best_bp, s.best_combo, s.cleared,
-             s.combo_lamp, s.play_sha256, s.play, s.practice_plays, p.play_sha256,
+             s.combo_lamp, s.play_sha256, s.play, s.practice_plays, s.assist_lamp, p.play_sha256,
              length(p.judgments),
              CASE WHEN length(p.judgments) = ?4 THEN p.judgments END
          FROM scores s LEFT JOIN progress p USING (preset_sha256, ln_mode, chart_sha256)
@@ -746,7 +820,7 @@ pub(crate) fn play_best(
             let score = score_of(r, 0)?;
             let progress = match &score.best {
                 None => Progress::Missing,
-                Some(best) => progress_of(r, 10, &best.play, q)?,
+                Some(best) => progress_of(r, 11, &best.play, q)?,
             };
             Ok(PlayBest {
                 score: Some(score),
@@ -882,8 +956,8 @@ mod tests {
     use eval::ComboLamp;
 
     use super::{
-        BREAKDOWN_BYTES, Best, Breakdown, Contribution, Key, PlayId, PlayKind, Score, Sums, Totals,
-        TotalsByKind, Verified,
+        AssistLamp, BREAKDOWN_BYTES, Best, Breakdown, Contribution, Ineligible, Key, PlayId,
+        PlayKind, Score, ShownLamp, Sums, Totals, TotalsByKind, Verified,
     };
     use crate::test_common as common;
 
@@ -929,6 +1003,7 @@ mod tests {
 
     fn contribution(body: u8, best: Option<Best>) -> Contribution {
         Contribution {
+            assist: None,
             key: Key {
                 preset_sha256: [1; 32],
                 ln_mode: bms_model::LnMode::Ln,
@@ -1345,6 +1420,7 @@ mod tests {
             PlayId::of(String::new(), record, 0, 0),
             record,
             &Verified {
+                assisted: false,
                 completed: re.evaluation.completed,
             },
             &re.evaluation,
@@ -1511,13 +1587,133 @@ mod tests {
         assert_eq!((s.plays, s.clears), (4, 2));
     }
 
+    fn assisted(body: u8, lamp: AssistLamp) -> Contribution {
+        Contribution {
+            ineligible: Some(Ineligible::Assisted),
+            assist: Some(lamp),
+            ..contribution(body, None)
+        }
+    }
+
+    #[test]
+    fn an_assisted_clear_raises_no_lamp_or_failed_to_assist_and_never_lowers_a_clear() {
+        let failed = contribution(1, Some(best(play(1, 6, 2), 3, 0, ComboLamp::None)));
+        let cleared = contribution(2, Some(best(play(2, 8, 2), 3, 0b1, ComboLamp::None)));
+        let assist = assisted(3, AssistLamp::Cleared);
+        let lamp_failed = assisted(4, AssistLamp::Failed);
+
+        let only = fold(&[&assist]);
+        assert_eq!((only.plays, only.clears, &only.best), (1, 0, &None));
+        assert_eq!(only.lamp(), Some(ShownLamp::Assist));
+
+        for order in permutations(&[&failed, &assist, &lamp_failed]) {
+            let s = fold(&order);
+            assert_eq!(s.lamp(), Some(ShownLamp::Assist));
+            assert_eq!(
+                s.best, failed.best,
+                "the score columns are the eligible play's"
+            );
+            assert_eq!((s.plays, s.clears), (3, 0));
+        }
+        for order in permutations(&[&cleared, &assist]) {
+            let s = fold(&order);
+            let best = cleared.best.as_ref().unwrap();
+            assert_eq!(s.lamp(), Some(ShownLamp::Best(best)));
+            assert_eq!((s.plays, s.clears), (2, 1));
+        }
+    }
+
+    #[test]
+    fn an_assisted_failure_raises_only_no_lamp_to_failed() {
+        let lamp_failed = assisted(1, AssistLamp::Failed);
+        let s = fold(&[&lamp_failed]);
+        assert_eq!((s.plays, s.clears, &s.best), (1, 0, &None));
+        assert_eq!(s.lamp(), Some(ShownLamp::Failed));
+        assert_eq!(Score::default().lamp(), None);
+        let failed = contribution(2, Some(best(play(2, 6, 2), 3, 0, ComboLamp::None)));
+        let s = fold(&[&failed, &lamp_failed]);
+        assert_eq!(
+            s.lamp(),
+            Some(ShownLamp::Best(failed.best.as_ref().unwrap()))
+        );
+    }
+
+    #[test]
+    fn an_assisted_play_is_judged_ineligible_only_after_every_other_reason() {
+        use common::{MS, key, record_of};
+        let taps = "#BPM 120\n#00111:01010100\n";
+        let hits = vec![
+            key(1, 2_000 * MS, 1),
+            key(1, 2_050 * MS, 0),
+            key(1, 2_500 * MS, 1),
+            key(1, 2_550 * MS, 0),
+            key(1, 3_000 * MS, 1),
+            key(1, 3_050 * MS, 0),
+        ];
+        let contribution_of = |text: &str, record: &replay::PlayRecord| {
+            let dir = tempfile::tempdir().unwrap();
+            let chart =
+                replay::verify::load_recorded_chart(record, text.as_bytes(), dir.path()).unwrap();
+            let re = replay::verify::evaluate_record(record, &chart, None).unwrap();
+            let preset = replay::verify::check_record(record).unwrap();
+            Contribution::of(
+                PlayId::of(String::new(), record, 0, 0),
+                record,
+                &Verified {
+                    completed: re.evaluation.completed,
+                    assisted: true,
+                },
+                &re.evaluation,
+                &chart,
+                &preset,
+            )
+        };
+        let all = record_of(taps, 0, hits);
+        let c = contribution_of(taps, &all);
+        assert_eq!(c.ineligible, Some(Ineligible::Assisted));
+        assert_eq!(
+            (c.best, c.clear, c.assist),
+            (None, false, Some(AssistLamp::Cleared))
+        );
+        let many = "#BPM 120
+#00111:0101010101010101
+#00112:0101010101010101
+            #00113:0101010101010101
+";
+        let none = record_of(many, 0, Vec::new());
+        assert_eq!(
+            contribution_of(many, &none).assist,
+            Some(AssistLamp::Failed)
+        );
+        let mut overflowed = all;
+        overflowed.status.incomplete.overflow = true;
+        let c = contribution_of(taps, &overflowed);
+        assert_eq!(
+            (c.ineligible, c.assist),
+            (Some(Ineligible::Incomplete), None)
+        );
+    }
+
+    #[test]
+    fn a_stored_assist_lamp_without_a_play_is_refused() {
+        let conn = database();
+        let c = assisted(1, AssistLamp::Cleared);
+        super::ingest(&conn, &c).unwrap();
+        conn.execute("UPDATE scores SET plays = 0", []).unwrap();
+        let e = super::score(&conn, &c.key).unwrap_err();
+        assert!(
+            e.to_string().contains("an assist lamp without a play"),
+            "{e}"
+        );
+    }
+
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_bounded_sizes_are_measured() {
         use std::mem::size_of;
         assert_eq!(size_of::<Breakdown>(), 120);
         assert_eq!(size_of::<Best>(), 160);
-        assert_eq!(size_of::<Score>(), 176);
+        assert_eq!(size_of::<Score>(), 184);
         assert_eq!(size_of::<Contribution>(), 352);
     }
 }

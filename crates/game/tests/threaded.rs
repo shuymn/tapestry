@@ -52,6 +52,7 @@ fn threaded_logic_matches_threadless() {
     let rule = rules::tapestry();
     let dev = device(&[0]);
     let config = LogicConfig {
+        judge: eval::JudgeAssist::Off,
         ln_mode: bms_model::LnMode::Ln,
         inputs: window_capacity(START, TimeUs(4_000 * MS), 8),
         effects: 1 << 16,
@@ -148,6 +149,7 @@ fn publication_wakes_parked_logic() {
     let dev = device(&[0]);
     let (mut writer, reader) = input::source_queue(4);
     let config = LogicConfig {
+        judge: eval::JudgeAssist::Off,
         ln_mode: bms_model::LnMode::Ln,
         inputs: 4,
         effects: 64,

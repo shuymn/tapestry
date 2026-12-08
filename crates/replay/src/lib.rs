@@ -5,7 +5,7 @@ mod record;
 pub mod verify;
 mod wire;
 
-use bms_model::{ChartIdentity, Lane, LnMode, Speed, TimeUs};
+use bms_model::{AssistOptions, ChartIdentity, Lane, LnMode, Speed, TimeUs};
 use eval::{
     AxisBinding, AxisMode, Binding, ControlId, InputKind, InputStart, PhysicalInputEvent,
     ScratchSettings, SourceId, SourceProfile,
@@ -27,7 +27,7 @@ pub use record::{
 
 use wire::{Reader, Writer};
 
-pub const FORMAT_VERSION: u16 = 11;
+pub const FORMAT_VERSION: u16 = 12;
 
 pub const MAGIC: [u8; 4] = *b"TPRL";
 
@@ -106,6 +106,7 @@ pub fn body_bytes(rec: &PlayRecord) -> Vec<u8> {
         play_type,
         speed,
         ln_mode,
+        assist,
         start,
         start_tuning,
         events,
@@ -142,6 +143,7 @@ pub fn body_bytes(rec: &PlayRecord) -> Vec<u8> {
             LnMode::Cn => 1,
             LnMode::Hcn => 2,
         });
+        w.raw(&[assist.bits()]);
     });
     section(&|w| write_devices(w, devices));
     section(&|w| write_start(w, start));
@@ -488,7 +490,7 @@ fn decode_body(body: &[u8], limits: &DecodeLimits) -> Result<PlayRecord, DecodeE
     let (versions, loader) = read_section(&mut r, Section::Versions, read_versions)?;
     let chart = read_section(&mut r, Section::Chart, |r| read_chart(r, loader))?;
     let preset = read_section(&mut r, Section::Preset, read_preset)?;
-    let (session_policy, play_type, speed, ln_mode) =
+    let (session_policy, play_type, speed, ln_mode, assist) =
         read_section(&mut r, Section::Session, |r| {
             let policy = r.string()?;
             let play_type = match r.uint()? {
@@ -507,7 +509,10 @@ fn decode_body(body: &[u8], limits: &DecodeLimits) -> Result<PlayRecord, DecodeE
                 2 => LnMode::Hcn,
                 _ => return Err(DecodeError::InvalidValue("LN mode")),
             };
-            Ok((policy, play_type, speed, ln_mode))
+            let [bits] = r.array()?;
+            let assist = AssistOptions::from_bits(bits)
+                .ok_or(DecodeError::InvalidValue("assist options"))?;
+            Ok((policy, play_type, speed, ln_mode, assist))
         })?;
     let devices = read_section(&mut r, Section::Devices, |r| read_devices(r, limits))?;
     let n_sources = devices.sources.len();
@@ -536,6 +541,7 @@ fn decode_body(body: &[u8], limits: &DecodeLimits) -> Result<PlayRecord, DecodeE
         play_type,
         speed,
         ln_mode,
+        assist,
         start,
         start_tuning,
         events,

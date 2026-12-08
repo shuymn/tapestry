@@ -150,7 +150,7 @@ pub fn lamp_key(lamp: Option<BestLamp>, preset: &RulePreset) -> LampKey {
         Some(BestLamp::Max) => OwnLamp::Max,
         Some(BestLamp::Perfect) => OwnLamp::Perfect,
         Some(BestLamp::FullCombo) => OwnLamp::FullCombo,
-        Some(BestLamp::Failed) => OwnLamp::Failed,
+        Some(BestLamp::Failed | BestLamp::Assist) => OwnLamp::Failed,
         Some(BestLamp::Cleared { gauge }) => match preset.gauges.get(usize::from(gauge)) {
             Some(g) => OwnLamp::Cleared {
                 gauge,

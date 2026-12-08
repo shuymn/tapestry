@@ -2301,7 +2301,7 @@ pub(crate) fn loading_text(
     sel: &Selection,
     chart: &std::path::Path,
     autoplay: bool,
-    lane_option: game::LaneOptionSetting,
+    (lane_option, assist): (game::LaneOptionSetting, bms_model::AssistOptions),
     playback: Option<&game::Playback>,
 ) -> LoadingText {
     let entry = sel.screen.selected().filter(|e| e.path == chart);
@@ -2323,7 +2323,7 @@ pub(crate) fn loading_text(
             crate::attempt_context::lane_option_of(p.transform.transform_id())
         }),
         chart: entry.map_or_else(ChosenChart::default, |e| {
-            let chart = chosen_chart(e);
+            let chart = chosen_chart(e, playback.map_or(assist, |p| p.record.assist));
             if sel.practicing {
                 practice_start(chart, sel.practice_speed)
             } else {
@@ -2369,9 +2369,9 @@ fn decision_labels(h: &library::Header) -> skin_model::ChartLabels {
     }
 }
 
-fn chosen_chart(e: &library::ChartEntry) -> ChosenChart {
+fn chosen_chart(e: &library::ChartEntry, assist: bms_model::AssistOptions) -> ChosenChart {
     let h = &e.header;
-    ChosenChart {
+    let mut chart = ChosenChart {
         title: h.title.clone(),
         subtitle: h.subtitle.clone(),
         artist: h.artist.clone(),
@@ -2391,7 +2391,31 @@ fn chosen_chart(e: &library::ChartEntry) -> ChosenChart {
             max: s.tempo_max,
             speed: bms_model::Speed::NORMAL,
         }),
+    };
+    if assist.constant
+        && let Some(t) = chart.tempo.as_mut()
+    {
+        t.min = t.initial;
+        t.max = t.initial;
+        chart.main = Some(t.initial);
     }
+    if assist.legacy_note && e.summary.is_some_and(|s| s.longs > 0) {
+        chart.last_note_end = None;
+    }
+    chart
+}
+
+fn loaded_chart(mut chart: ChosenChart, attempt: &game::Attempt) -> ChosenChart {
+    let meta = *attempt.tempo.meta();
+    chart.tempo = Some(bms_model::TempoMeta {
+        speed: chart.tempo.map_or(meta.speed, |t| t.speed),
+        ..meta
+    });
+    if let game::AttemptKind::Full { .. } = attempt.kind {
+        chart.main = attempt.main;
+        chart.last_note_end = Some(attempt.last_note_end);
+    }
+    chart
 }
 
 fn practice_start(mut chart: ChosenChart, speed: bms_model::Speed) -> ChosenChart {
@@ -2602,6 +2626,7 @@ impl PlayerRig<'_> {
                 let preset = sel.screen.bests_preset();
                 crate::select::PanelView {
                     values: game::PanelValues {
+                        assist: bms_model::AssistOptions::NONE,
                         options,
                         lane_option: choices.lane_option,
                         ln_mode: choices.ln_mode,
@@ -2705,6 +2730,7 @@ impl PlayerRig<'_> {
         };
         let choices = self.files.choices();
         let mut values = game::PanelValues {
+            assist: bms_model::AssistOptions::NONE,
             options,
             lane_option: choices.lane_option,
             ln_mode: choices.ln_mode,
@@ -2718,7 +2744,7 @@ impl PlayerRig<'_> {
         let mut changed = 0;
         for edit in edits {
             let before = values;
-            if !values.apply(edit) {
+            if matches!(edit, game::PanelEdit::Assist(_)) || !values.apply(edit) {
                 continue;
             }
             if values.options != before.options
@@ -3394,7 +3420,7 @@ impl PlayerRig<'_> {
             sel,
             &chart,
             self.autoplay,
-            self.files.choices().lane_option,
+            (self.files.choices().lane_option, self.files.assist()),
             playback,
         );
         let gauge = loading_gauge(sel, self.gauge, playback);
@@ -3481,13 +3507,14 @@ impl PlayerRig<'_> {
             return refused(ChartLoadError::NoSelection);
         };
         let playback = loaded.playback().map(Arc::as_ref);
-        let page = loading_text(
+        let mut page = loading_text(
             sel,
             loaded.path(),
             self.autoplay,
-            self.files.choices().lane_option,
+            (self.files.choices().lane_option, self.files.assist()),
             playback,
         );
+        page.chart = loaded_chart(page.chart, &loaded.attempt());
         let gauge = loading_gauge(sel, self.gauge, playback);
         self.render
             .begin_loading(&page, gauge, loading_settings(self.adjust.as_ref()));
@@ -3638,13 +3665,19 @@ impl PlayerRig<'_> {
         (out, decision)
     }
 
+    pub(crate) fn report_loaded(&mut self, loaded: &Loaded, attempt: &game::Attempt) {
+        let Some(page) = self.selection.as_mut().and_then(|s| s.loading.as_mut()) else {
+            return;
+        };
+        page.chart = loaded_chart(std::mem::take(&mut page.chart), attempt);
+        let chart = page.chart.clone();
+        let loading = self.render.loading();
+        loading.report(LoadInput::Score(ready_score(loaded, attempt)), None);
+        loading.report(LoadInput::Chart(chart), None);
+    }
+
     fn load_watched(&mut self, loaded: &Loaded) -> Result<Loading, ChartLoadError> {
-        if self.loading_active() {
-            self.render.loading().report(
-                LoadInput::Score(ready_score(loaded, &loaded.attempt())),
-                None,
-            );
-        }
+        self.report_loaded(loaded, &loaded.attempt());
         self.screen_load_failure = None;
         if let Some((driver, mut pump)) = self.adjustments_watched()
             && let Ok(game::Served::Left(_)) = driver.attach_loaded_served(loaded, &mut pump)
@@ -3985,7 +4018,7 @@ impl AppRig for PlayerRig<'_> {
             sel,
             chart,
             self.autoplay,
-            self.files.choices().lane_option,
+            (self.files.choices().lane_option, self.files.assist()),
             None,
         );
         println!("load: the play screen loads {}", file_name(chart));
@@ -4106,7 +4139,7 @@ impl AppRig for PlayerRig<'_> {
             sel,
             chart,
             self.autoplay,
-            self.files.choices().lane_option,
+            (self.files.choices().lane_option, self.files.assist()),
             playback,
         );
         println!("decision: {} chosen", file_name(chart));
@@ -4842,7 +4875,7 @@ pub(crate) mod tests {
                 playlevel: text.map(str::to_owned),
                 ..library::Header::default()
             };
-            chosen_chart(&entry(header, false)).play_level
+            chosen_chart(&entry(header, false), bms_model::AssistOptions::NONE).play_level
         };
         assert_eq!(level(Some("12")), Some(12));
         assert_eq!(level(Some("１２")), Some(0));
@@ -4857,10 +4890,13 @@ pub(crate) mod tests {
                 difficulty: Some("2".to_owned()),
                 ..library::Header::default()
             };
-            let c = chosen_chart(&library::ChartEntry {
-                difficulty: stored,
-                ..entry(header, bga)
-            });
+            let c = chosen_chart(
+                &library::ChartEntry {
+                    difficulty: stored,
+                    ..entry(header, bga)
+                },
+                bms_model::AssistOptions::NONE,
+            );
             (c.difficulty, c.bga)
         };
         assert_eq!(chosen(4, true), (Some(4), Some(true)));
@@ -4871,10 +4907,16 @@ pub(crate) mod tests {
     #[test]
     fn the_chosen_charts_length_and_tempos_come_from_its_summary() {
         let mut e = entry(library::Header::default(), false);
-        assert_eq!(chosen_chart(&e).length_us, None);
-        assert_eq!(chosen_chart(&e).last_note_end, None);
-        assert_eq!(chosen_chart(&e).tempo, None);
-        assert_eq!(chosen_chart(&e).main, None);
+        assert_eq!(
+            chosen_chart(&e, bms_model::AssistOptions::NONE).length_us,
+            None
+        );
+        assert_eq!(
+            chosen_chart(&e, bms_model::AssistOptions::NONE).last_note_end,
+            None
+        );
+        assert_eq!(chosen_chart(&e, bms_model::AssistOptions::NONE).tempo, None);
+        assert_eq!(chosen_chart(&e, bms_model::AssistOptions::NONE).main, None);
         let bpm = |b: i64| bms_model::Tempo::from_milli(b * 1_000).unwrap();
         e.summary = Some(bms_model::ChartSummary {
             taps: 1,
@@ -4888,20 +4930,24 @@ pub(crate) mod tests {
         });
         e.tempo_main = Some(bpm(180));
         assert_eq!(
-            chosen_chart(&e).length_us,
+            chosen_chart(&e, bms_model::AssistOptions::NONE).length_us,
             Some(bms_model::TimeUs(125_400_000))
         );
         assert_eq!(
-            chosen_chart(&e).last_note_end,
+            chosen_chart(&e, bms_model::AssistOptions::NONE).last_note_end,
             Some(bms_model::TimeUs(120_000_000))
         );
-        assert_eq!(chosen_chart(&e).main, Some(bpm(180)));
+        assert_eq!(
+            chosen_chart(&e, bms_model::AssistOptions::NONE).main,
+            Some(bpm(180))
+        );
         let fast = bms_model::Speed::from_twentieths(30).unwrap();
-        let practice = super::practice_start(chosen_chart(&e), fast);
+        let practice =
+            super::practice_start(chosen_chart(&e, bms_model::AssistOptions::NONE), fast);
         assert_eq!(practice.tempo.map(|t| t.speed), Some(fast));
         assert_eq!(practice.main, None);
         assert_eq!(
-            chosen_chart(&e).tempo,
+            chosen_chart(&e, bms_model::AssistOptions::NONE).tempo,
             Some(bms_model::TempoMeta {
                 initial: bpm(120),
                 min: bpm(60),
@@ -4929,7 +4975,10 @@ pub(crate) mod tests {
         .unwrap()
         .finish()
         .unwrap();
-        let chosen = chosen_chart(&lib.charts().unwrap().remove(0));
+        let chosen = chosen_chart(
+            &lib.charts().unwrap().remove(0),
+            bms_model::AssistOptions::NONE,
+        );
         let hispeed = game::HiSpeedSettings {
             reference: game::HiSpeedReference::Main,
             ..game::HiSpeedSettings::default()
@@ -5661,6 +5710,13 @@ pub(crate) mod tests {
             [
                 E::LnMode(Next),
                 E::LnMode(Prev),
+                E::Assist(game::AssistItem::ExpandJudge),
+                E::Assist(game::AssistItem::Constant),
+                E::Assist(game::AssistItem::JudgeArea),
+                E::Assist(game::AssistItem::LegacyNote),
+                E::Assist(game::AssistItem::MarkNote),
+                E::Assist(game::AssistItem::BpmGuide),
+                E::Assist(game::AssistItem::NoMine),
                 E::LnMode(Next),
                 E::LnMode(Prev),
             ]
@@ -6160,7 +6216,10 @@ pub(crate) mod tests {
             }
             let sel = rig.selection.as_mut().unwrap();
             assert!(sel.drain(&mut rig.result_input.pad).is_none());
-            assert_eq!(sel.panel_edits, []);
+            assert_eq!(
+                sel.panel_edits,
+                game::AssistItem::ALL.map(game::PanelEdit::Assist)
+            );
             rig.edit_panels();
             assert_eq!(took(rig.selection.as_mut().unwrap()), [0; 6]);
             assert_eq!(rig.files.choices(), choices);
@@ -7850,6 +7909,7 @@ pub(crate) mod tests {
         sel.screen.set_bests_preset(Some(preset.clone()));
         let chart = sel.screen.selected().unwrap().sha256;
         let c = library::Contribution {
+            assist: None,
             key: library::Key {
                 preset_sha256: replay::preset_hash(&preset),
                 ln_mode: bms_model::LnMode::Ln,
@@ -7926,6 +7986,7 @@ pub(crate) mod tests {
         assert!(line(&sel).starts_with(&format!("{} ☆", " ".repeat(4 + 17))));
         let chart = sel.screen.selected().unwrap().sha256;
         let c = library::Contribution {
+            assist: None,
             key: library::Key {
                 preset_sha256: replay::preset_hash(&preset),
                 ln_mode: bms_model::LnMode::Ln,
@@ -8086,6 +8147,7 @@ pub(crate) mod tests {
 
     pub(crate) fn counted(preset: &rules::RulePreset, chart: [u8; 32]) -> library::Contribution {
         library::Contribution {
+            assist: None,
             key: library::Key {
                 preset_sha256: replay::preset_hash(preset),
                 ln_mode: bms_model::LnMode::Ln,
@@ -8135,6 +8197,7 @@ pub(crate) mod tests {
         let count = |sel: &Selection, n: u8| {
             let v = u32::from(n);
             let c = library::Contribution {
+                assist: None,
                 key: library::Key {
                     preset_sha256: replay::preset_hash(&preset),
                     ln_mode: bms_model::LnMode::Ln,
@@ -9459,6 +9522,7 @@ pub(crate) mod tests {
             version: 1,
         };
         replay::PlayRecord {
+            assist: Default::default(),
             ln_mode: bms_model::LnMode::Ln,
             start_tuning: Some(replay::StartTuning::default()),
             versions: replay::Versions {
@@ -9972,6 +10036,7 @@ pub(crate) mod tests {
             std::collections::HashMap::from([(
                 c.sha256,
                 library::Score {
+                    assist: None,
                     plays: 3,
                     clears: 0,
                     best: Some(library::Best {

@@ -2644,6 +2644,7 @@ mod tests {
     fn the_built_in_page_lists_the_open_panels_items() {
         let view = super::PanelView {
             values: game::PanelValues {
+                assist: bms_model::AssistOptions::NONE,
                 options: game::PlayOptions::default(),
                 lane_option: game::LaneOptionSetting::RRandom,
                 ln_mode: game::LnModeSetting::Cn,
@@ -3178,6 +3179,7 @@ mod tests {
                 (
                     [1; 32],
                     library::Score {
+                        assist: None,
                         plays: 3,
                         clears: 0,
                         best: Some(library::Best {
@@ -3192,6 +3194,7 @@ mod tests {
                 (
                     [2; 32],
                     library::Score {
+                        assist: None,
                         plays: 2,
                         clears: 0,
                         best: None,
@@ -3538,6 +3541,7 @@ mod tests {
         preset.gauges[0].id = "easy".to_owned();
         let easy = 0;
         let best = |ex, bp, cleared: Vec<u8>, combo_lamp| library::Score {
+            assist: None,
             plays: 4,
             clears: 0,
             best: Some(library::Best {
@@ -3590,6 +3594,7 @@ mod tests {
             std::collections::HashMap::from([(
                 [1; 32],
                 library::Score {
+                    assist: None,
                     plays: 2,
                     clears: 0,
                     best: None,
@@ -3630,6 +3635,7 @@ mod tests {
         s.set_entries(vec![chosen, declared, taps]);
         s.set_bests_preset(Some(rules::tapestry()));
         let score = |plays| library::Score {
+            assist: None,
             plays,
             clears: 0,
             best: None,
@@ -3695,6 +3701,7 @@ mod tests {
         let mut e = entry(r"C:\charts\x\1.bms", "a");
         e.sha256 = [1; 32];
         let score = library::Score {
+            assist: None,
             plays: 5,
             clears: 2,
             best: Some(library::Best {
@@ -3783,6 +3790,7 @@ mod tests {
                 std::collections::HashMap::from([(
                     [1; 32],
                     library::Score {
+                        assist: None,
                         plays: 1,
                         clears: 0,
                         best: Some(library::Best {

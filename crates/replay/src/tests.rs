@@ -99,6 +99,7 @@ fn sample(n_events: usize) -> PlayRecord {
     }
     PlayRecord {
         ln_mode: bms_model::LnMode::Ln,
+        assist: bms_model::AssistOptions::NONE,
         start_tuning: Some(crate::StartTuning::default()),
         versions: Versions {
             evaluator: 1,
@@ -389,8 +390,8 @@ fn practice_rounds_round_trip_and_a_repeated_gauge_id_is_refused() {
     let mut other = sections.clone();
     let session = &mut other[Section::Session as usize];
     let n = session.len();
-    assert_eq!(session[n - 3..], [0, 13, 2]);
-    session[n - 3] = 3;
+    assert_eq!(session[n - 4..], [0, 13, 2, GOLDEN_ASSIST]);
+    session[n - 4] = 3;
     assert_eq!(
         decode(&wrap(&join_sections(&other), 3), &limits()),
         Err(DecodeError::InvalidValue("play type"))
@@ -403,7 +404,7 @@ fn initial_gauges_beyond_the_data_are_refused_before_allocating() {
     let mut other = sections.clone();
     let session = &mut other[Section::Session as usize];
     let n = session.len();
-    session.truncate(n - 3);
+    session.truncate(n - 4);
     let mut w = Writer::default();
     w.uint(2);
     for v in [10_000_000, 20_000_000, 2_000_000] {
@@ -413,6 +414,7 @@ fn initial_gauges_beyond_the_data_are_refused_before_allocating() {
     w.uint(u64::MAX);
     w.uint(13);
     w.uint(2);
+    w.raw(&[GOLDEN_ASSIST]);
     session.extend_from_slice(&w.0);
     assert_eq!(
         decode(&wrap(&join_sections(&other), 3), &limits()),
@@ -430,13 +432,13 @@ fn every_speed_round_trips_and_one_off_the_ladder_is_refused() {
     let rec = golden();
     let sections = split_sections(&body_bytes(&rec));
     let session = &sections[Section::Session as usize];
-    assert_eq!(session[session.len() - 2..], [13, 2]);
+    assert_eq!(session[session.len() - 3..], [13, 2, GOLDEN_ASSIST]);
     for k in [&[9][..], &[31], &[0x80, 0x80, 0x80, 0x80, 0x10]] {
         let mut sections = sections.clone();
         let session = &mut sections[Section::Session as usize];
-        session.truncate(session.len() - 2);
+        session.truncate(session.len() - 3);
         session.extend_from_slice(k);
-        session.push(2);
+        session.extend_from_slice(&[2, GOLDEN_ASSIST]);
         assert_eq!(
             decode(&wrap(&join_sections(&sections), 3), &limits()),
             Err(DecodeError::InvalidValue("speed")),
@@ -454,12 +456,43 @@ fn every_ln_mode_round_trips_and_another_is_refused() {
     }
     let mut sections = split_sections(&body_bytes(&golden()));
     let session = &mut sections[Section::Session as usize];
-    assert_eq!(session.last(), Some(&2));
-    session.pop();
-    session.push(3);
+    let at = session.len() - 2;
+    assert_eq!(session[at], 2);
+    session[at] = 3;
     assert_eq!(
         decode(&wrap(&join_sections(&sections), 3), &limits()),
         Err(DecodeError::InvalidValue("LN mode"))
+    );
+}
+
+#[test]
+fn every_assist_option_set_round_trips_and_an_unknown_bit_is_refused() {
+    for bits in 0..0x80 {
+        let mut rec = sample(5);
+        rec.assist = bms_model::AssistOptions::from_bits(bits).unwrap();
+        assert_eq!(decode(&encode(&rec), &limits()), Ok(rec));
+    }
+    for bits in [0x80, 0xff] {
+        let mut sections = split_sections(&body_bytes(&golden()));
+        let session = &mut sections[Section::Session as usize];
+        assert_eq!(session.pop(), Some(GOLDEN_ASSIST));
+        session.push(bits);
+        assert_eq!(
+            decode(&wrap(&join_sections(&sections), 3), &limits()),
+            Err(DecodeError::InvalidValue("assist options"))
+        );
+    }
+}
+
+#[test]
+fn a_record_from_before_the_assist_options_is_refused() {
+    let mut sections = split_sections(&body_bytes(&golden()));
+    sections[Section::Session as usize].pop();
+    let mut old = wrap(&join_sections(&sections), 3);
+    old[4..6].copy_from_slice(&11_u16.to_le_bytes());
+    assert_eq!(
+        decode(&old, &limits()),
+        Err(DecodeError::UnsupportedVersion(11))
     );
 }
 
@@ -622,6 +655,7 @@ const GOLDEN_TUNING: [u8; 19] = [
 fn golden_base() -> PlayRecord {
     PlayRecord {
         ln_mode: bms_model::LnMode::Ln,
+        assist: bms_model::AssistOptions::NONE,
         start_tuning: Some(golden_tuning()),
         versions: Versions {
             evaluator: 3,
@@ -718,10 +752,13 @@ fn golden() -> PlayRecord {
     rec.events.insert(5, control(1, 1_250_000, 0x1_0035, -4));
     rec.devices.sources[1].axis_out_of_range = 4;
     rec.ln_mode = LnMode::Hcn;
+    rec.assist = bms_model::AssistOptions::from_bits(GOLDEN_ASSIST).unwrap();
     rec
 }
 
-const GOLDEN_BODY_SHA256: &str = "c11ce2de5f6a20a9b65af2c471087ca7d44edb356278f04b80bf9422ff1de2b9";
+const GOLDEN_ASSIST: u8 = 0b100_0010;
+
+const GOLDEN_BODY_SHA256: &str = "4c6d27905bcd48c262a7a9278f9c7c064c30e5670ea3a2359ae5d45ad53658fa";
 const GOLDEN_BODY_SHA256_8: &str =
     "084307354a6c395baa664d6b428549053c61d3cb81f1f040339dc4859465c7ef";
 
@@ -734,6 +771,10 @@ fn golden_body() {
     let mut sections = split_sections(&body);
     assert_eq!(sections[Section::Tuning as usize], GOLDEN_TUNING);
     sections.remove(Section::Tuning as usize);
+    assert_eq!(
+        sections[Section::Session as usize].pop(),
+        Some(GOLDEN_ASSIST)
+    );
     assert_eq!(sections[Section::Session as usize].pop(), Some(2));
     sections.push(vec![0, 0, 0]);
     assert_eq!(

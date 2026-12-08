@@ -32,6 +32,7 @@ fn play() -> (Chart, RulePreset, DeviceProfile) {
 fn config(chart: &Chart, effects: usize) -> LogicConfig {
     let last = chart.lanes.iter().flatten().map(|n| n.end()).max().unwrap();
     LogicConfig {
+        judge: eval::JudgeAssist::Off,
         ln_mode: bms_model::LnMode::Ln,
         inputs: window_capacity(START, TimeUs(last.0 + 1_000 * MS), 8),
         effects,
@@ -228,6 +229,7 @@ fn aborted_play_records_its_tail_unevaluated() {
         .with_recorded(DeviceId(1), bound);
     let sources = SourceSet::new(common::sources()).unwrap();
     let config = LogicConfig {
+        judge: eval::JudgeAssist::Off,
         ln_mode: bms_model::LnMode::Ln,
         inputs: 64,
         effects: 64,
@@ -333,6 +335,7 @@ fn removing_the_last_device_aborts_at_the_finalized_watermark() {
     .with_recorded(DeviceId(0), vec![control(lane(1)), control(lane(2))]);
     let sources = SourceSet::new(common::sources()).unwrap();
     let config = LogicConfig {
+        judge: eval::JudgeAssist::Off,
         ln_mode: bms_model::LnMode::Ln,
         inputs: 64,
         effects: 64,
@@ -412,6 +415,7 @@ fn event_at_the_opening_belongs_to_the_play() {
     let script = ScriptedInput::from_log(&start, &events, &[DeviceKind::Keyboard]);
     let sources = SourceSet::new(common::sources()).unwrap();
     let config = LogicConfig {
+        judge: eval::JudgeAssist::Off,
         ln_mode: bms_model::LnMode::Ln,
         inputs: 64,
         effects: 64,

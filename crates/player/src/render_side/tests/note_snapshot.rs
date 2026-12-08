@@ -234,6 +234,7 @@ fn both_skins_show_the_snapshot_when_effects_are_dropped() {
         &InputStart::default(),
         vec![reader],
         LogicConfig {
+            judge: eval::JudgeAssist::Off,
             ln_mode: bms_model::LnMode::Ln,
             inputs: 64,
             effects: 1,

@@ -29,6 +29,7 @@ const LIMITS: AtlasLimits = AtlasLimits {
 };
 
 const CONFIG: LogicConfig = LogicConfig {
+    judge: eval::JudgeAssist::Off,
     ln_mode: bms_model::LnMode::Ln,
     inputs: 256,
     effects: 256,

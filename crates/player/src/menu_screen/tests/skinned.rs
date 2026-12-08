@@ -142,6 +142,7 @@ fn the_strip_shows_the_search_and_its_composition_over_the_skin() {
 fn panel_view() -> crate::select::PanelView {
     crate::select::PanelView {
         values: game::PanelValues {
+            assist: bms_model::AssistOptions::NONE,
             ln_mode: game::LnModeSetting::Ln,
             options: game::PlayOptions::default(),
             lane_option: game::LaneOptionSetting::Off,

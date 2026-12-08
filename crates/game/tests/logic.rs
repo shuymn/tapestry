@@ -14,6 +14,7 @@ use input::{SourceReader, SourceWriter, source_queue};
 use rules::{Judgment, RulePreset};
 
 const CONFIG: LogicConfig = LogicConfig {
+    judge: eval::JudgeAssist::Off,
     ln_mode: bms_model::LnMode::Ln,
     inputs: 64,
     effects: 64,
@@ -22,6 +23,7 @@ const CONFIG: LogicConfig = LogicConfig {
 /// A budget of `inputs` control events, plus one disconnect per source.
 fn budget(inputs: usize) -> LogicConfig {
     LogicConfig {
+        judge: eval::JudgeAssist::Off,
         ln_mode: bms_model::LnMode::Ln,
         inputs,
         effects: 64,
@@ -528,6 +530,7 @@ fn readers_beyond_the_source_id_range_are_refused() {
     let rule = rules::tapestry();
     let dev = device(&[0]);
     let config = LogicConfig {
+        judge: eval::JudgeAssist::Off,
         ln_mode: bms_model::LnMode::Ln,
         inputs: 1,
         effects: 1,

@@ -70,6 +70,7 @@ fn time_steps(label: &str, text: &str, record: &PlayRecord) {
         id,
         &decoded,
         &Verified {
+            assisted: false,
             completed: re.evaluation.completed,
         },
         &re.evaluation,

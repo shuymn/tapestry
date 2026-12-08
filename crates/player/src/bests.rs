@@ -13,8 +13,8 @@ use game::{
     SavedPlay,
 };
 use library::{
-    Best, BestWriter, Contribution, Ineligible, Ingested, Key, PlayId, Progress, Score, Totals,
-    Verified,
+    Best, BestWriter, Contribution, Ineligible, Ingested, Key, PlayId, Progress, Score, ShownLamp,
+    Totals, Verified,
 };
 use replay::PlayRecord;
 use rules::RulePreset;
@@ -226,6 +226,7 @@ impl BestsRecords {
             Err(e) => return failed(e.to_string()),
         };
         let verified = Verified {
+            assisted: play.assisted,
             completed: evaluation.completed,
         };
         let c = Contribution::of(
@@ -255,9 +256,10 @@ impl BestsRecords {
 
 pub fn miss(reason: Ineligible) -> BestMiss {
     let kind = match reason {
-        Ineligible::EndedMidway | Ineligible::NotFullPlay | Ineligible::NotNormalSpeed => {
-            MissKind::Expected
-        }
+        Ineligible::EndedMidway
+        | Ineligible::NotFullPlay
+        | Ineligible::NotNormalSpeed
+        | Ineligible::Assisted => MissKind::Expected,
         Ineligible::NoPlayedAttempt | Ineligible::NotSaved => MissKind::OwnLine,
         Ineligible::Incomplete | Ineligible::EndMismatch | Ineligible::Unverified => {
             MissKind::Unexpected
@@ -289,7 +291,11 @@ pub fn shown(score: &Score, preset: &RulePreset) -> BestScore {
         ex: best.map(|b| b.ex),
         bp: best.map(|b| b.bp),
         max_combo: best.map(|b| b.max_combo),
-        clear: best.map(|b| best_lamp(own_lamp(b, preset))),
+        clear: score.lamp().map(|lamp| match lamp {
+            ShownLamp::Best(b) => best_lamp(own_lamp(b, preset)),
+            ShownLamp::Assist => BestLamp::Assist,
+            ShownLamp::Failed => BestLamp::Failed,
+        }),
     }
 }
 
@@ -310,6 +316,7 @@ pub fn clear_name(lamp: BestLamp, preset: &RulePreset) -> String {
         BestLamp::Max => "MAX".to_owned(),
         BestLamp::Perfect => "PERFECT".to_owned(),
         BestLamp::FullCombo => "FC".to_owned(),
+        BestLamp::Assist => "ASSIST".to_owned(),
         BestLamp::Failed => "FAILED".to_owned(),
         BestLamp::Cleared { gauge } => preset
             .gauges
@@ -677,6 +684,7 @@ mod tests {
     fn chart_cells_are_fixed_width() {
         let p = ranked();
         let scored = Score {
+            assist: None,
             plays: 2,
             clears: 0,
             best: Some(cleared(&[3], NONE)),
@@ -684,6 +692,7 @@ mod tests {
         let cell = |score: Option<&Score>, p| chart_cell(&super::row_score(score, p), Some(p));
         assert_eq!(cell(Some(&scored), &p), "HARD           10");
         let no_best = Score {
+            assist: None,
             plays: 2,
             clears: 0,
             best: None,
@@ -719,6 +728,7 @@ mod tests {
         };
         let saved = sink.save(record);
         sink.after_result(&game::SavedPlay {
+            assisted: false,
             record,
             saved: saved.as_ref(),
             summary: &summary,
@@ -983,12 +993,14 @@ mod tests {
         let p = ranked();
         assert_eq!(super::lookup(None, &p), BestLookup::KnownEmpty);
         let no_best = Score {
+            assist: None,
             plays: 3,
             clears: 0,
             best: None,
         };
         assert_eq!(super::lookup(Some(&no_best), &p), BestLookup::KnownEmpty);
         let scored = Score {
+            assist: None,
             plays: 3,
             clears: 0,
             best: Some(cleared(&[0, 3], NONE)),

@@ -16,6 +16,7 @@ pub struct SavedPlay<'a> {
     pub saved: Result<&'a RecordRef, &'a SaveError>,
     pub summary: &'a ResultSummary,
     pub chart: &'a Chart,
+    pub assisted: bool,
     pub preset: &'a RulePreset,
 }
 
@@ -25,6 +26,7 @@ pub enum BestLamp {
     Perfect,
     FullCombo,
     Cleared { gauge: u16 },
+    Assist,
     Failed,
 }
 

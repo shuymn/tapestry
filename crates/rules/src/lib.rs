@@ -32,4 +32,7 @@ pub use preset::{
     TotalCorrection, TotalMode, Window, scale_edge, scale_edge_by,
 };
 pub use tapestry::tapestry;
-pub use windows::{EmptyPoorRange, LaneClass, LaneTable, PerLaneClass, ScaledRank, WindowPolicy};
+pub use windows::{
+    EXPANDED_JUDGE_FACTOR, EmptyPoorRange, LaneClass, LaneTable, PerLaneClass, ScaledRank,
+    WindowPolicy,
+};

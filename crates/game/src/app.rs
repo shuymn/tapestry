@@ -522,12 +522,12 @@ impl App {
         };
         let mut why = None;
         let read = {
-            let (ingest, transform) = pending.reader();
+            let (ingest, arrangement) = pending.reader();
             let config = pending.config();
             let job = (JobKind::Ingest, chart.to_owned(), config.speed);
             std::thread::scope(|s| {
                 match self.coord.run_scoped(s, self.spawner, job, |_| {
-                    read_for_load(chart, config, ingest, transform)
+                    read_for_load(chart, config, ingest, arrangement)
                 }) {
                     Err(failure) => Joined::Failed(failure),
                     Ok(job) if d.on() => {

@@ -2246,6 +2246,11 @@ impl RenderLink {
         self.shared.producer().as_ref().map(LifetimeState::score)
     }
 
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub(crate) fn loading_chart(&self) -> Option<crate::loading_text::ChosenChart> {
+        self.shared.producer().as_ref().map(|s| s.chart().clone())
+    }
+
     pub(crate) fn scripts(&self) -> &Scripts {
         &self.scripts
     }
@@ -14701,6 +14706,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -14790,6 +14796,7 @@ pub(crate) mod tests {
                 &InputStart::default(),
                 Vec::new(),
                 LogicConfig {
+                    judge: eval::JudgeAssist::Off,
                     ln_mode: bms_model::LnMode::Ln,
                     inputs: 0,
                     effects: 16,
@@ -17213,6 +17220,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -17346,6 +17354,7 @@ pub(crate) mod tests {
                 &InputStart::default(),
                 Vec::new(),
                 LogicConfig {
+                    judge: eval::JudgeAssist::Off,
                     ln_mode: bms_model::LnMode::Ln,
                     inputs: 0,
                     effects: 16,
@@ -17461,6 +17470,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -17588,6 +17598,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -17681,6 +17692,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 16,
                 effects: 16,
@@ -17927,6 +17939,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 32,
                 effects: 64,
@@ -18054,6 +18067,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -18139,6 +18153,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -18679,6 +18694,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -22644,6 +22660,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 32,
                 effects: 64,
@@ -22751,6 +22768,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 8,
                 effects: 8,

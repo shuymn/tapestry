@@ -598,8 +598,11 @@ impl Scanner<'_> {
         #[cfg(not(test))]
         let _ = path;
         let dir = chart_file.parent().unwrap_or_else(|| Path::new("."));
-        let loaded = or_refuse!(guarded(|| {
-            verify::load_recorded_chart(record, bytes, dir).map_err(|e| Refusal::of(&e))
+        let verify::RecordedChart {
+            chart: loaded,
+            assisted,
+        } = or_refuse!(guarded(|| {
+            verify::load_recorded(record, bytes, dir).map_err(|e| Refusal::of(&e))
         }));
         step!();
         let budget = self.options.rebuild_memory.unwrap_or(REBUILD_MEMORY);
@@ -613,6 +616,7 @@ impl Scanner<'_> {
             let re = verify::evaluate_record(record, &loaded, None).map_err(|e| Refusal::of(&e))?;
             let verified = Verified {
                 completed: re.evaluation.completed,
+                assisted,
             };
             Ok(Contribution::of(
                 id,

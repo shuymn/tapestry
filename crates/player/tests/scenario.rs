@@ -106,6 +106,7 @@ fn write_log(path: &Path, events: &[PhysicalInputEvent], sources: usize) {
         axis_out_of_range: 0,
     };
     let rec = PlayRecord {
+        assist: Default::default(),
         ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {

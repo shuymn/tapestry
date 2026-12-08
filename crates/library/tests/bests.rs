@@ -12,7 +12,9 @@ use common::{
     record_of, refused, score_of, sql, tables, totals_hits,
 };
 use eval::ComboLamp;
-use library::{Best, BestsState, Ineligible, Ingested, PlayId, Score, Totals, Tuple};
+use library::{
+    AssistLamp, Best, BestsState, Ineligible, Ingested, PlayId, Score, ShownLamp, Totals, Tuple,
+};
 use replay::{EndStatus, InitialGauge, PlayRecord, PlayType, Practice};
 
 /// A database of the version before: deleted and rebuilt; its loudness goes,
@@ -88,6 +90,7 @@ fn completed_full_play_updates_the_best() {
     assert_eq!(late_play.counts, [0, 3, 0, 0, 0]);
     assert_eq!(late_play.late, [0, 3, 0, 0, 0]);
     let late = Score {
+        assist: None,
         plays: 1,
         clears: 1,
         best: Some(Best {
@@ -111,6 +114,7 @@ fn completed_full_play_updates_the_best() {
     let best_play = current.best.as_ref().unwrap().play;
     assert_eq!((best_play.ex, best_play.counts), (6, [3, 0, 0, 0, 0]));
     let best = Score {
+        assist: None,
         plays: 2,
         clears: 2,
         best: Some(Best {
@@ -151,11 +155,73 @@ fn played_to_end_with_overflow_sets_no_best() {
     assert_eq!(
         score_of(&lib, &record),
         Some(Score {
+            assist: None,
             plays: 1,
             clears: 0,
             best: None
         })
     );
+}
+
+#[test]
+fn an_assisted_play_sets_only_its_lamp_live_and_when_rebuilt() {
+    let assisted = || {
+        let mut record = played(0);
+        record.assist.expand_judge = true;
+        record
+    };
+    let only_lamp = Score {
+        plays: 1,
+        clears: 0,
+        best: None,
+        assist: Some(AssistLamp::Cleared),
+    };
+    let fx = Fixture::new();
+    fx.chart("a.bms", CHART);
+    let lib = fx.open();
+    fx.pass(&lib);
+    let record = assisted();
+    let (rel, _) = fx.save(&record, "1-1.tprl");
+    let c = contribution(&fx.records, &rel, CHART, &record);
+    assert_eq!(c.ineligible, Some(Ineligible::Assisted));
+    assert_eq!(
+        (&c.best, c.clear, c.assist),
+        (&None, false, Some(AssistLamp::Cleared))
+    );
+    fx.live(&lib, &rel, CHART, &record);
+    let live = score_of(&lib, &record).unwrap();
+    assert_eq!(live, only_lamp);
+    assert_eq!(live.lamp(), Some(ShownLamp::Assist));
+
+    let fx = Fixture::new();
+    fx.chart("a.bms", CHART);
+    let lib = fx.open();
+    fx.pass(&lib);
+    fx.save(&assisted(), "1-1.tprl");
+    lib.request_bests_pass().unwrap();
+    fx.pass(&lib);
+    assert_eq!(score_of(&lib, &record), Some(only_lamp));
+}
+
+#[test]
+fn options_that_do_not_apply_leave_an_ordinary_play() {
+    let fx = Fixture::new();
+    fx.chart("a.bms", CHART);
+    let lib = fx.open();
+    fx.pass(&lib);
+    let mut record = played(0);
+    record.assist = bms_model::AssistOptions {
+        judge_area: true,
+        mark_note: true,
+        no_mine: true,
+        constant: true,
+        bpm_guide: true,
+        ..bms_model::AssistOptions::NONE
+    };
+    let (rel, _) = fx.save(&record, "1-1.tprl");
+    let c = contribution(&fx.records, &rel, CHART, &record);
+    assert_eq!((c.ineligible, c.assist), (None, None));
+    assert!(c.best.is_some() && c.clear);
 }
 
 /// A round of section repeat of `record`'s chart from 1.5 s to 4.5 s.
@@ -264,6 +330,7 @@ fn played_to_end_claim_without_completion_sets_no_best() {
     assert_eq!(
         score_of(&lib, &record),
         Some(Score {
+            assist: None,
             plays: 1,
             clears: 0,
             best: None
@@ -345,6 +412,7 @@ fn random_chart_draws_share_the_file_best() {
     // Each value comes from the draw that holds it: EX from the longer one,
     // BP and FULL COMBO from the shorter one.
     let merged = Score {
+        assist: None,
         plays: 2,
         clears: 2,
         best: Some(Best {
@@ -1277,7 +1345,7 @@ fn a_bests_5_database_is_recreated_without_reading_it() {
         panic!("{:?}", lib.bests_state());
     };
     assert_eq!(old.bests, 5);
-    assert_eq!(library::BESTS_VERSION, 7);
+    assert_eq!(library::BESTS_VERSION, 8);
     // This version's layout, empty; the other bests tables cleared.
     sql(
         &fx.db(),

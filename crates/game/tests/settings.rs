@@ -7,12 +7,12 @@ use bms_model::{Lane, TimeUs};
 use eval::{AxisBinding, AxisMode, Binding, ControlId, ScratchSettings, SourceProfile};
 use game::sound_sets::SetRole;
 use game::{
-    Adjust, BgaExpand, BgaMode, BgaSession, BgaSettings, Chain, Channel, ControlSettings,
-    ControllerDevice, CoverSettings, DataRoot, DeviceSettings, FailureAction, HiSpeedReference,
-    HiSpeedSettings, KeyConfig, KeyError, LaneKey, LaneOptionSetting, Language, LibrarySettings,
-    LnModeSetting, LocalRecords, PlayerSettings, PlayerSettingsError, RecordSink, Role,
-    ScoreTarget, ScratchConfig, Settings, SettingsError, SkinChoice, SkinChoices, SoundSettings,
-    SpeedMode, Tuning, Volume, load_settings, save_settings, write_atomic,
+    Adjust, AssistSettings, BgaExpand, BgaMode, BgaSession, BgaSettings, Chain, Channel,
+    ControlSettings, ControllerDevice, CoverSettings, DataRoot, DeviceSettings, FailureAction,
+    HiSpeedReference, HiSpeedSettings, KeyConfig, KeyError, LaneKey, LaneOptionSetting, Language,
+    LibrarySettings, LnModeSetting, LocalRecords, PlayerSettings, PlayerSettingsError, RecordSink,
+    Role, ScoreTarget, ScratchConfig, Settings, SettingsError, SkinChoice, SkinChoices,
+    SoundSettings, SpeedMode, Tuning, Volume, load_settings, save_settings, write_atomic,
 };
 use input::DeviceKind;
 use input::hid::AxisCap;
@@ -102,6 +102,11 @@ fn changed() -> Settings {
             speculation: Some(false),
         },
         player: PlayerSettings {
+            assist: AssistSettings {
+                expand_judge: true,
+                no_mine: true,
+                ..AssistSettings::default()
+            },
             ln_mode: game::LnModeSetting::Ln,
             version: game::PLAYER_SETTINGS_VERSION,
             preset: "wide".to_owned(),
@@ -462,6 +467,7 @@ fn device_and_player_settings_round_trip() {
          options = { \"Lane cover\" = \"On\" }\nfiles = { \"Background\" = \"bg2.png\" }\n\
          [bga]\nmode = \"autoplay\"\nexpand = \"full\"\n\
          [controls]\nquit_hold_ms = 750\n\
+         [assist]\nexpand_judge = true\nno_mine = true\n\
          [sounds]\nbgm_root = ''\nloop_result = true\n"
             .to_owned()
             + &format!("sound_root = '{}'\n", absolute("sets/sound").display()),
@@ -931,6 +937,7 @@ fn records_are_numbered_per_chart() {
 
 fn sample() -> replay::PlayRecord {
     replay::PlayRecord {
+        assist: Default::default(),
         ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: replay::Versions {
@@ -2041,6 +2048,72 @@ fn ln_mode_reads_ln_by_default_and_round_trips() {
     let line = text.lines().position(|l| l == "ln_mode = \"hcn\"");
     let table = text.lines().position(|l| l.starts_with('['));
     assert!(line.is_some() && line < table, "{text}");
+    assert_eq!(Settings::load(&root).unwrap().player, s.player);
+}
+
+#[test]
+fn assist_options_read_off_by_default_round_trip_and_refuse_an_unknown_key() {
+    let (_dir, root) = temp_root();
+    fs::create_dir_all(root.path()).unwrap();
+    write_player(
+        &root,
+        "preset = \"wide\"
+",
+    )
+    .unwrap();
+    assert_eq!(
+        Settings::load(&root).unwrap().player.assist,
+        AssistSettings::default()
+    );
+    write_player(
+        &root,
+        "preset = \"wide\"
+[assist]
+constant = true
+legacy_note = true
+",
+    )
+    .unwrap();
+    let read = Settings::load(&root).unwrap().player.assist;
+    assert_eq!(
+        read,
+        AssistSettings {
+            constant: true,
+            legacy_note: true,
+            ..AssistSettings::default()
+        }
+    );
+    assert_eq!(AssistSettings::of(read.options()), read);
+    write_player(
+        &root,
+        "preset = \"wide\"
+[assist]
+hidden_lanes = true
+",
+    )
+    .unwrap();
+    let e = Settings::load(&root).unwrap_err();
+    let SettingsError::Parse(parse) = &e else {
+        panic!("{e:?}");
+    };
+    assert!(parse.to_string().contains("hidden_lanes"), "{parse}");
+
+    fs::remove_file(root.player_settings()).unwrap();
+    let mut s = Settings::load(&root).unwrap();
+    s.save(&root).unwrap();
+    let text = fs::read_to_string(root.player_settings()).unwrap();
+    assert!(!text.contains("[assist]"), "{text}");
+    s.player.assist.mark_note = true;
+    s.player.assist.bpm_guide = true;
+    s.save(&root).unwrap();
+    let text = fs::read_to_string(root.player_settings()).unwrap();
+    assert!(
+        text.contains(
+            "[assist]
+"
+        ),
+        "{text}"
+    );
     assert_eq!(Settings::load(&root).unwrap().player, s.player);
 }
 

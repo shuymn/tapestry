@@ -3550,6 +3550,7 @@ mod tests {
                     &eval::InputStart::default(),
                     vec![reader],
                     game::LogicConfig {
+                        judge: eval::JudgeAssist::Off,
                         ln_mode: bms_model::LnMode::Ln,
                         inputs: 8,
                         effects: 8,
@@ -3726,6 +3727,7 @@ mod tests {
                     &eval::InputStart::default(),
                     vec![reader],
                     game::LogicConfig {
+                        judge: eval::JudgeAssist::Off,
                         ln_mode: bms_model::LnMode::Ln,
                         inputs: 8,
                         effects: 8,

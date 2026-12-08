@@ -6,10 +6,13 @@ use std::sync::Arc;
 
 use ::audio::{AudioOutput, OutputError, ScheduledSound};
 use bms_model::{
-    Chart, ChartProfile, LnMode, ModelError, PresentationError, Speed, TimeSource, TimeUs,
-    VirtualClock,
+    AssistOptions, Chart, ChartProfile, LnMode, ModelError, NoteKind, PresentationError, Speed,
+    TimeSource, TimeUs, VirtualClock,
 };
-use eval::{ControlId, Evaluator, GaugeState, InputStart, JudgeEvent, Section, Tally};
+use eval::{
+    Conditions, ControlId, Evaluator, GaugeState, InputStart, JudgeAssist, JudgeEvent, Section,
+    Tally,
+};
 use input::hid::is_axis;
 use input::{Arrival as InputArrival, DeviceKind, InputAdapter, ScriptedInput, SourceSet};
 use replay::{
@@ -49,6 +52,7 @@ use rules_toml::PresetFileError;
 pub struct Parts {
     pub ingest: Box<dyn ChartIngest>,
     pub transform: Box<dyn ChartTransform>,
+    pub assist: AssistOptions,
     pub seeds: Box<dyn SeedSource>,
     pub policy: Box<dyn SessionPolicy>,
     pub events: Box<dyn SessionEventSink>,
@@ -60,6 +64,7 @@ impl fmt::Debug for Parts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Parts")
             .field("transform", &self.transform.id())
+            .field("assist", &self.assist)
             .field("policy", &self.policy.id())
             .finish_non_exhaustive()
     }
@@ -79,6 +84,7 @@ impl Parts {
         Self {
             ingest: Box::new(BmsIngest),
             transform: Box::new(player.lane_option.option()),
+            assist: player.assist.options(),
             seeds: Box::new(RunSeeds),
             policy: Box::new(DefaultPolicy {
                 displayed: player.displayed_gauge,
@@ -181,7 +187,7 @@ fn playback_admits(
     let probe = Evaluator::new(
         chart,
         &playback.preset,
-        playback.record.ln_mode,
+        replay::verify::conditions(&playback.record, chart),
         &device,
         &InputStart::default(),
         None,
@@ -272,6 +278,7 @@ pub struct ClosingReport {
 pub struct PlayReport {
     pub attempt: u32,
     pub seeded: bool,
+    pub assisted: bool,
     pub end: PlayEnd,
     pub tail_cut: Option<AbortCause>,
     pub tail_skipped: bool,
@@ -304,6 +311,7 @@ pub struct Loaded {
     parts: Parts,
     path: PathBuf,
     chart: Chart,
+    facts: ArrangedFacts,
     ingested: Option<Chart>,
     seeded: bool,
     bytes: Option<Arc<[u8]>>,
@@ -346,8 +354,15 @@ struct Coming {
 
 static GENERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ArrangedFacts {
+    assisted: bool,
+    long_notes: bool,
+}
+
 pub(crate) struct ReadChart {
     chart: Chart,
+    facts: ArrangedFacts,
     ingested: Option<Chart>,
     seeded: bool,
     bytes: Option<Arc<[u8]>>,
@@ -380,16 +395,16 @@ impl ChartSource {
     }
 
     fn read_with(&self, parts: &Parts, speed: Speed) -> Result<ReadChart, SessionError> {
-        self.read_by(&*parts.ingest, &*parts.transform, speed)
+        self.read_by(&*parts.ingest, (&*parts.transform, parts.assist), speed)
     }
 
     fn read_by(
         &self,
         ingest: &dyn ChartIngest,
-        transform: &dyn ChartTransform,
+        arrangement: (&dyn ChartTransform, AssistOptions),
         speed: Speed,
     ) -> Result<ReadChart, SessionError> {
-        let read = Loaded::read_chart(&self.path, self.seed, speed, ingest, transform)?;
+        let read = Loaded::read_chart(&self.path, self.seed, speed, ingest, arrangement)?;
         if read.record.identity.sha256 != self.sha256 {
             return Err(SessionError::ChartChanged(self.path.clone()));
         }
@@ -402,6 +417,7 @@ pub struct ChartReader<'a> {
     source: ChartSource,
     ingest: &'a dyn ChartIngest,
     transform: &'a dyn ChartTransform,
+    assist: AssistOptions,
 }
 
 impl fmt::Debug for ChartReader<'_> {
@@ -418,7 +434,8 @@ impl ChartReader<'_> {
     }
 
     pub(crate) fn read_with(&self, speed: Speed) -> Result<ReadChart, SessionError> {
-        self.source.read_by(self.ingest, self.transform, speed)
+        self.source
+            .read_by(self.ingest, (self.transform, self.assist), speed)
     }
 }
 
@@ -465,8 +482,11 @@ impl PendingLoad {
         &self.config
     }
 
-    pub(crate) fn reader(&self) -> (&dyn ChartIngest, &dyn ChartTransform) {
-        (&*self.parts.ingest, &*self.parts.transform)
+    pub(crate) fn reader(&self) -> (&dyn ChartIngest, (&dyn ChartTransform, AssistOptions)) {
+        (
+            &*self.parts.ingest,
+            (&*self.parts.transform, self.parts.assist),
+        )
     }
 
     pub(crate) fn into_shelf(self) -> Shelf {
@@ -499,6 +519,7 @@ impl PendingLoad {
         match read {
             Ok(ReadChart {
                 chart,
+                facts,
                 ingested,
                 seeded,
                 bytes,
@@ -524,6 +545,7 @@ impl PendingLoad {
                     finish,
                     seed: chart_record.random_seed,
                     chart,
+                    facts,
                     ingested,
                     seeded,
                     bytes,
@@ -562,29 +584,38 @@ impl PendingLoad {
 }
 
 fn arranged(
-    transform: &dyn ChartTransform,
+    (transform, assist): (&dyn ChartTransform, AssistOptions),
     ingested: Chart,
     seed: u64,
-) -> Result<(Chart, Option<Chart>), SessionError> {
+) -> Result<(Chart, Option<Chart>, ArrangedFacts), SessionError> {
+    let facts = ArrangedFacts {
+        assisted: assist.applied(&ingested),
+        long_notes: ingested
+            .lanes
+            .iter()
+            .flatten()
+            .any(|n| matches!(n.kind, NoteKind::Long { .. })),
+    };
     let (chart, kept) = if transform.id() == chart_transform::PASSTHROUGH {
         (ingested, None)
     } else {
         (transform.apply(ingested.clone(), seed), Some(ingested))
     };
+    let chart = assist.apply(chart).map_err(SessionError::Transform)?;
     chart.validate().map_err(SessionError::Transform)?;
     chart
         .validate_presentation_links()
         .map_err(|e| SessionError::TransformLinks(Box::new(e)))?;
-    Ok((chart, kept))
+    Ok((chart, kept, facts))
 }
 
 pub(crate) fn read_for_load(
     chart_path: &Path,
     config: &SessionConfig,
     ingest: &dyn ChartIngest,
-    transform: &dyn ChartTransform,
+    arrangement: (&dyn ChartTransform, AssistOptions),
 ) -> Result<ReadChart, SessionError> {
-    Loaded::read_chart(chart_path, config.seed, config.speed, ingest, transform)
+    Loaded::read_chart(chart_path, config.seed, config.speed, ingest, arrangement)
         .and_then(|read| admit(&read.chart, config.speed).map(|()| read))
 }
 
@@ -673,8 +704,8 @@ impl Loaded {
         let pending = PendingLoad::new(root, settings, config, parts, events, shelf)
             .map_err(|b| b.0)?
             .with_playback(playback);
-        let (ingest, transform) = pending.reader();
-        let read = read_for_load(chart_path, pending.config(), ingest, transform);
+        let (ingest, arrangement) = pending.reader();
+        let read = read_for_load(chart_path, pending.config(), ingest, arrangement);
         pending.finish(chart_path, read).map_err(|b| b.0)
     }
 
@@ -683,7 +714,7 @@ impl Loaded {
         seed: u64,
         speed: Speed,
         ingest: &dyn ChartIngest,
-        transform: &dyn ChartTransform,
+        arrangement: (&dyn ChartTransform, AssistOptions),
     ) -> Result<ReadChart, SessionError> {
         if !ingest.accepts(chart_path) {
             return Err(SessionError::UnsupportedChart(chart_path.to_owned()));
@@ -698,14 +729,15 @@ impl Loaded {
             .ingest(&bytes, dir, seed, speed)
             .map_err(SessionError::Ingest)?;
         let identity = ingested.chart.identity.clone();
-        let (chart, untransformed) = arranged(transform, ingested.chart, seed)?;
+        let (chart, untransformed, facts) = arranged(arrangement, ingested.chart, seed)?;
         let chart_record = ChartRecord {
             identity,
             random_seed: seed,
-            transform: TransformRecord::from(transform.id()),
+            transform: TransformRecord::from(arrangement.0.id()),
         };
         Ok(ReadChart {
             chart,
+            facts,
             ingested: untransformed,
             seeded: ingested.seeded,
             bytes: ingested.seeded.then(|| Arc::from(bytes)),
@@ -737,6 +769,7 @@ impl Loaded {
             source: self.source(),
             ingest: &*self.parts.ingest,
             transform: &*self.parts.transform,
+            assist: self.parts.assist,
         }
     }
 
@@ -753,6 +786,7 @@ impl Loaded {
         };
         (self.finish_anchor, self.finish) = finish_of(&read.chart, self.config.autoplay.is_some());
         self.chart = read.chart;
+        self.facts = read.facts;
         self.ingested = read.ingested;
         self.seeded = read.seeded;
         self.seed = read.record.random_seed;
@@ -1040,8 +1074,9 @@ impl Loaded {
             self.chart_record.random_seed = seed;
             return Ok(false);
         };
-        let drawn = arranged(&*self.parts.transform, ingested.clone(), seed)
-            .and_then(|(chart, _)| admit(&chart, self.config.speed).map(|()| chart));
+        let arrangement = (&*self.parts.transform, self.parts.assist);
+        let drawn = arranged(arrangement, ingested.clone(), seed)
+            .and_then(|(chart, _, _)| admit(&chart, self.config.speed).map(|()| chart));
         let chart = match drawn {
             Ok(chart) => chart,
             Err(e) => {
@@ -1072,11 +1107,13 @@ impl Loaded {
             .ingest(bytes, dir, seed, self.config.speed)
             .map_err(SessionError::Ingest)?;
         let identity = ingested.chart.identity.clone();
-        let (chart, untransformed) = arranged(&*self.parts.transform, ingested.chart, seed)?;
+        let arrangement = (&*self.parts.transform, self.parts.assist);
+        let (chart, untransformed, facts) = arranged(arrangement, ingested.chart, seed)?;
         admit(&chart, self.config.speed)?;
         self.main = crate::tempo::whole_main(&chart, crate::MAIN_HISTOGRAM_LIMIT).ok();
         (self.finish_anchor, self.finish) = finish_of(&chart, self.config.autoplay.is_some());
         self.chart = chart;
+        self.facts = facts;
         self.ingested = untransformed;
         self.seeded = ingested.seeded;
         self.seed = seed;
@@ -1282,9 +1319,24 @@ impl Loaded {
     pub fn ln_mode(&self) -> LnMode {
         match &self.playback {
             Some(p) => p.record.ln_mode,
-            None => self
-                .chart
-                .ln_mode_in_effect(self.settings.player.ln_mode.mode()),
+            None => LnMode::in_effect(
+                self.facts.long_notes,
+                self.chart.meta.ln_mode,
+                self.settings.player.ln_mode.mode(),
+            ),
+        }
+    }
+
+    #[must_use]
+    pub fn assisted(&self) -> bool {
+        self.facts.assisted
+    }
+
+    #[must_use]
+    pub fn conditions(&self) -> Conditions {
+        Conditions {
+            ln_mode: self.chart.ln_mode_in_effect(self.ln_mode()),
+            judge: JudgeAssist::of(self.parts.assist.expand_judge),
         }
     }
 
@@ -1352,11 +1404,11 @@ impl Loaded {
             })
             .collect();
         let section = self.section();
-        let ln_mode = self.ln_mode();
+        let conditions = self.conditions();
         let probe = Evaluator::new(
             &self.chart,
             &self.preset,
-            ln_mode,
+            conditions,
             &device,
             &InputStart::default(),
             section,
@@ -1383,7 +1435,8 @@ impl Loaded {
         let logic = LogicConfig {
             inputs,
             effects: self.config.effects,
-            ln_mode,
+            ln_mode: conditions.ln_mode,
+            judge: conditions.judge,
         };
         Ok(PlayPlan {
             device,
@@ -1414,10 +1467,14 @@ impl Loaded {
         let end = playback_admits(&self.chart, playback, self.config.effects)?.max(TimeUs(0));
         Ok(PlayPlan {
             device: playback.record.devices.profile(),
-            logic: LogicConfig {
-                inputs: playback.inputs(),
-                effects: self.config.effects,
-                ln_mode: playback.record.ln_mode,
+            logic: {
+                let conditions = replay::verify::conditions(&playback.record, &self.chart);
+                LogicConfig {
+                    inputs: playback.inputs(),
+                    effects: self.config.effects,
+                    ln_mode: conditions.ln_mode,
+                    judge: conditions.judge,
+                }
             },
             window: TimeUs(end.0.saturating_sub(self.opens_at().0).max(0)),
         })
@@ -1449,11 +1506,11 @@ impl Loaded {
             #[cfg(feature = "dev-tools")]
             Some(AutoKeySounds::Judged) => self.chart.bgm.len(),
         };
-        let ln_mode = self.ln_mode();
+        let conditions = self.conditions();
         let probe = Evaluator::new(
             &self.chart,
             &self.preset,
-            ln_mode,
+            conditions,
             &device,
             &InputStart::default(),
             None,
@@ -1472,7 +1529,8 @@ impl Loaded {
         let logic = LogicConfig {
             inputs,
             effects: self.config.effects,
-            ln_mode,
+            ln_mode: conditions.ln_mode,
+            judge: conditions.judge,
         };
         let end = probe.final_deadline().max(TimeUs(0));
         Ok(PlayPlan {
@@ -1575,9 +1633,10 @@ impl Loaded {
         } else {
             Some(TimeUs(0))
         };
-        let (start, events, ln_mode) = (record.start, record.events, record.ln_mode);
+        let (start, events, ln_mode) = (record.start, record.events, self.ln_mode());
         let play_record = finalized.map(|finalized| PlayRecord {
             ln_mode,
+            assist: self.parts.assist,
             versions: Versions {
                 evaluator: preset.implementation.version(),
                 app: config.app_version.clone(),
@@ -1649,6 +1708,7 @@ impl Loaded {
                     saved: saved.as_ref(),
                     summary,
                     chart: &self.chart,
+                    assisted: self.facts.assisted,
                     preset,
                 })
             }
@@ -1664,6 +1724,7 @@ impl Loaded {
         PlayReport {
             attempt,
             seeded: self.seeded,
+            assisted: self.facts.assisted,
             end,
             tail_cut,
             tail_skipped,
