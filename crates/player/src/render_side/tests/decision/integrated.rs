@@ -119,6 +119,9 @@ struct Seen {
     play_difficulties: Mutex<Vec<Option<u8>>>,
     /// Each result view's chart difficulty as its layout was prepared.
     result_difficulties: Mutex<Vec<Option<u8>>>,
+    /// Each loading frame's lane option and gauge as the skin was given
+    /// them.
+    loading_shown: Mutex<Vec<(u8, Option<skin_model::LoadingGauge>)>>,
 }
 
 impl Seen {
@@ -617,6 +620,11 @@ impl Screen for Noted {
         frame: &render::LoadingFrame<'_>,
     ) -> Result<Result<FrameTiming, BuildError>, RenderError> {
         let t = self.menu.loading(page, update, changed, frame)?;
+        self.seen
+            .loading_shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((frame.lane_option, frame.gauge));
         if let Ok(t) = &t {
             self.note(t.presented(), Frame::Loading);
         }
@@ -828,9 +836,18 @@ struct Side<'a> {
     /// The game thread's screen rebuilds and the end screen's shows after
     /// them.
     rebuilds: Arc<crate::play::RebuildProbe>,
+    /// The App's replay slots and the chart's SHA-256, when the run has
+    /// them.
+    slots: Option<(game::ReplaySlots, [u8; 32])>,
 }
 
 impl Side<'_> {
+    fn slot_held(&self, slot: game::ReplaySlot) -> bool {
+        self.slots
+            .as_ref()
+            .is_some_and(|(store, chart)| store.states(chart)[slot.index()].held())
+    }
+
     /// Waits until the chart's decision labels are ready in a slot.
     fn prepared(&self) {
         assert!(
@@ -1009,6 +1026,9 @@ struct Ran {
     /// The run's clock: its origin on the host counter and its time once
     /// the run had ended.
     clock: (i64, TimeUs),
+    /// Replay slot 1's bytes once the run had ended.
+    slot_one: Option<Vec<u8>>,
+    loading_shown: Vec<(u8, Option<skin_model::LoadingGauge>)>,
 }
 
 /// What a run starts with beyond its set: the decision faults the first
@@ -1040,6 +1060,10 @@ struct Opts {
     chart: Option<&'static str>,
     /// A 640x480 `a.png` beside the chart.
     picture: bool,
+    /// The replay slots under the App's data root, slot 1 holding these
+    /// bytes from the start when given.
+    replays: Option<Option<Vec<u8>>>,
+    lane_option: Option<game::LaneOptionSetting>,
 }
 
 /// The sound set a run's system sounds pick: `clear` (1.25 s) and `fail`
@@ -1172,6 +1196,18 @@ fn run_with(
         sel.script = Some(loaded(charts.path(), steps));
     }
     let saved = opts.saved;
+    let slots = opts.replays.map(|one| {
+        let store = game::ReplaySlots::new(
+            game::DataRoot::new(charts.path().join("app")).replays(),
+            crate::sound_sets_disk::link_count,
+        );
+        let sha = sel.screen.selected().unwrap().sha256;
+        if let Some(bytes) = one {
+            store.save(&sha, game::ReplaySlot::ALL[0], &bytes).unwrap();
+        }
+        sel.replays = crate::replay_cache::ReplayCache::new(store.clone());
+        (store, sha)
+    });
     let measured: crate::play::MeasuredPlays = Arc::default();
     sel.started(started.notice.into_iter().collect(), started.selection);
     let mut settings = game::Settings {
@@ -1196,6 +1232,9 @@ fn run_with(
         settings.player.sounds.loop_result = s.looped;
         fx
     });
+    if let Some(lane) = opts.lane_option {
+        settings.player.lane_option = lane;
+    }
     let mut app_settings = settings.clone();
     if let Some(p) = preset {
         p.clone_into(&mut app_settings.player.preset);
@@ -1243,6 +1282,11 @@ fn run_with(
             .with_scripts(rig.render.scripts().clone());
         rig.result_skin.set_wake(rig.controls.game_thread());
         rig.selection = Some(sel);
+        if let Some((store, _)) = &slots {
+            rig.replay_slots = store.clone();
+            rig.result_input = crate::result_input::ResultInput::new(Arc::clone(&menu), None)
+                .sharing(rig.controls.takeover_mark());
+        }
         rig.scenario = opts.captures.map(crate::selection::tests::capture_state);
         let probe = rig.audio.control.failure_probe();
         let result_gate = Arc::clone(&rig.result_gate);
@@ -1269,6 +1313,7 @@ fn run_with(
             probe: probe.clone(),
             result_gate,
             rebuilds,
+            slots: slots.clone(),
         };
         let root = game::DataRoot::new(charts.path().join("app"));
         let parts = root.clone();
@@ -1310,6 +1355,8 @@ fn run_with(
         (ran, ended, closings, failure, probe)
     });
     let (ran, ended, closings, failure, probe) = ran;
+    let slot_one = slots
+        .and_then(|(store, sha)| std::fs::read(store.path(&sha, game::ReplaySlot::ALL[0])).ok());
     // Read while the run's data folder stands.
     let measured = measured
         .lock()
@@ -1342,6 +1389,12 @@ fn run_with(
         failure,
         measured,
         clock: (clock.origin(), clock.now()),
+        slot_one,
+        loading_shown: seen
+            .loading_shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
     }
 }
 
@@ -3241,5 +3294,133 @@ fn ready_and_closing_sounds_through_a_run() {
             .collect::<Vec<_>>(),
         [Some(game::ClosingEnd::Retry), None],
         "the retry did not land in Closing"
+    );
+}
+
+#[track_caller]
+fn play_to_the_result(side: &Side<'_>, played: u64) {
+    assert!(
+        wait_until(|| side.seen.playing.load(Ordering::Acquire) > played),
+        "never played: last frames {:?}",
+        side.seen.frames().iter().rev().take(6).collect::<Vec<_>>()
+    );
+    let from = side.seen.frames().len();
+    let now = side.hold_clock();
+    side.clock.set(TimeUs(now.0 + 60_000 * MS));
+    side.clock.run();
+    assert!(
+        wait_until(|| first(&side.seen.frames(), from, |f| {
+            matches!(f, Frame::Result { .. } | Frame::End)
+        })
+        .is_some()),
+        "never reached the result"
+    );
+}
+
+#[track_caller]
+fn press_until(side: &Side<'_>, key: MenuKey, what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(120), "never {what}");
+        side.press(key);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[track_caller]
+fn play_back_slot_one(side: &Side<'_>) {
+    let sent = (side.decisions_sent)();
+    press_until(
+        side,
+        MenuKey::Replay(game::ReplaySlot::ALL[0]),
+        "chose the replay",
+        || (side.decisions_sent)() > sent,
+    );
+}
+
+#[track_caller]
+fn played_from_the_decision_skin(frames: &[Drawn], from: usize) {
+    let decision = first(frames, from, |f| matches!(f, Frame::Decision { .. }))
+        .expect("the decision skin drew");
+    let loading = first(frames, decision, |f| *f == Frame::Loading).expect("loading drew");
+    let play = first(frames, loading, |f| *f == Frame::Play).expect("the playback drew");
+    first(frames, play, |f| {
+        matches!(f, Frame::Result { .. } | Frame::End)
+    })
+    .expect("the playback's result drew");
+}
+
+#[test]
+fn a_replay_slot_plays_back_through_the_decision_skin() {
+    use game::{Command, ReplaySlot};
+    let [one, ..] = ReplaySlot::ALL;
+    let set = Set::new("s.json");
+    let opts = Opts {
+        saved: true,
+        replays: Some(None),
+        ..Opts::default()
+    };
+    let after = run_with(&set, None, opts, |side| {
+        side.controls.quit_leaves();
+        side.prepared();
+        side.press(MenuKey::Enter);
+        play_to_the_result(side, 0);
+        press_until(side, MenuKey::Digit(one), "saved slot 1", || {
+            side.slot_held(one)
+        });
+        let played = side.seen.playing.load(Ordering::Acquire);
+        side.controls.command(Command::Quit);
+        play_back_slot_one(side);
+        play_to_the_result(side, played);
+    });
+    assert!(after.ran.is_ok(), "{:?}", after.ran);
+    assert_eq!(
+        after.ended,
+        [game::PlayEnd::Completed, game::PlayEnd::Completed]
+    );
+    assert_eq!(after.measured.len(), 1, "the playback saved a record");
+    let first_result = first(&after.frames, 0, |f| {
+        matches!(f, Frame::Result { .. } | Frame::End)
+    })
+    .unwrap();
+    let back = first(&after.frames, first_result, |f| {
+        matches!(f, Frame::Selection { .. })
+    })
+    .expect("back on the select screen");
+    played_from_the_decision_skin(&after.frames, back);
+
+    let bytes = after.slot_one.expect("slot 1 saved");
+    let record = replay::decode(&bytes, &replay::DecodeLimits::STANDARD).unwrap();
+    let recorded = replay::verify::check_record(&record).unwrap();
+    let current = user_preset(true);
+    let displayed = game::PlayerSettings::default().displayed_gauge;
+    let expected = crate::play::loading_gauge(&recorded, displayed);
+    assert_ne!(
+        expected,
+        crate::play::loading_gauge(&current, displayed),
+        "the presets' gauges differ"
+    );
+    let opts = Opts {
+        replays: Some(Some(bytes)),
+        user_preset: Some(current),
+        lane_option: Some(game::LaneOptionSetting::Mirror),
+        ..Opts::default()
+    };
+    let at_start = run_with(&set, None, opts, |side| {
+        side.prepared();
+        play_back_slot_one(side);
+        play_to_the_result(side, 0);
+    });
+    assert!(at_start.ran.is_ok(), "{:?}", at_start.ran);
+    assert_eq!(at_start.ended, [game::PlayEnd::Completed]);
+    played_from_the_decision_skin(&at_start.frames, 0);
+    assert!(!at_start.loading_shown.is_empty());
+    assert!(
+        at_start
+            .loading_shown
+            .iter()
+            .all(|&shown| shown == (0, expected)),
+        "the loading state not the record's: {:?}",
+        at_start.loading_shown
     );
 }

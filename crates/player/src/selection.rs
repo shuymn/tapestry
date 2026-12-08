@@ -2822,12 +2822,14 @@ pub(crate) fn take_presses(
 
 /// The chart chosen, `chart`, as the loading state's and the decision
 /// screen's lines name it: from its library entry, the chosen preset and
-/// the session, with the lane option `lane_option` it is loaded with.
+/// the session, with the lane option `lane_option` it is loaded with; a
+/// playback's preset and lane option are its record's.
 pub(crate) fn loading_text(
     sel: &Selection,
     chart: &std::path::Path,
     autoplay: bool,
     lane_option: game::LaneOptionSetting,
+    playback: Option<&game::Playback>,
 ) -> LoadingText {
     let entry = sel.screen.selected().filter(|e| e.path == chart);
     let header = entry.map(|e| &e.header);
@@ -2841,10 +2843,12 @@ pub(crate) fn loading_text(
     LoadingText {
         title,
         artist: header.and_then(|h| h.artist.clone()).unwrap_or_default(),
-        preset: sel.screen.preset().to_owned(),
+        preset: playback.map_or_else(|| sel.screen.preset().to_owned(), |p| p.preset.id.clone()),
         practice: sel.practicing,
         autoplay,
-        lane_option: lane_option.index(),
+        lane_option: playback.map_or(lane_option.index(), |p| {
+            crate::attempt_context::lane_option_of(p.transform.transform_id())
+        }),
         chart: entry.map_or_else(ChosenChart::default, |e| {
             let chart = chosen_chart(e);
             if sel.practicing {
@@ -2854,6 +2858,17 @@ pub(crate) fn loading_text(
             }
         }),
     }
+}
+
+fn loading_gauge(
+    sel: &Selection,
+    gauge: usize,
+    playback: Option<&game::Playback>,
+) -> Option<skin_model::LoadingGauge> {
+    playback
+        .map(|p| &p.preset)
+        .or_else(|| sel.screen.bests_preset())
+        .and_then(|p| crate::play::loading_gauge(p, gauge))
 }
 
 /// The settings a loading lifetime's first update carries (design.md
@@ -4149,11 +4164,15 @@ impl PlayerRig<'_> {
         let Some(chart) = sel.screen.selected().map(|e| e.path.clone()) else {
             return;
         };
-        let page = loading_text(sel, &chart, self.autoplay, self.files.choices().lane_option);
-        let gauge = sel
-            .screen
-            .bests_preset()
-            .and_then(|p| crate::play::loading_gauge(p, self.gauge));
+        let playback = self.playback.as_deref();
+        let page = loading_text(
+            sel,
+            &chart,
+            self.autoplay,
+            self.files.choices().lane_option,
+            playback,
+        );
+        let gauge = loading_gauge(sel, self.gauge, playback);
         self.render
             .begin_loading_held(&page, gauge, loading_settings(self.adjust.as_ref()));
         self.controls
@@ -4236,16 +4255,15 @@ impl PlayerRig<'_> {
         let Some(sel) = &mut self.selection else {
             return refused(ChartLoadError::NoSelection);
         };
+        let playback = loaded.playback().map(Arc::as_ref);
         let page = loading_text(
             sel,
             loaded.path(),
             self.autoplay,
             self.files.choices().lane_option,
+            playback,
         );
-        let gauge = sel
-            .screen
-            .bests_preset()
-            .and_then(|p| crate::play::loading_gauge(p, self.gauge));
+        let gauge = loading_gauge(sel, self.gauge, playback);
         self.render
             .begin_loading(&page, gauge, loading_settings(self.adjust.as_ref()));
         println!("retry: the draw's sounds load");
@@ -4748,7 +4766,7 @@ impl PlayerRig<'_> {
             self.input.feed(input, capacity);
             self.recorded.keyboard = recorded;
         }
-        self.playing_back = loaded.playback().is_some();
+        self.playback = loaded.playback().cloned();
         self.input.replay(
             loaded
                 .playback()
@@ -4859,12 +4877,15 @@ impl AppRig for PlayerRig<'_> {
             return;
         };
         sel.chosen_difficulty = chosen_difficulty(sel, chart);
-        let page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
+        let page = loading_text(
+            sel,
+            chart,
+            self.autoplay,
+            self.files.choices().lane_option,
+            None,
+        );
         println!("load: the play screen loads {}", file_name(chart));
-        let gauge = sel
-            .screen
-            .bests_preset()
-            .and_then(|p| crate::play::loading_gauge(p, self.gauge));
+        let gauge = loading_gauge(sel, self.gauge, None);
         self.render
             .begin_loading(&page, gauge, loading_settings(self.adjust.as_ref()));
         show_stage(&self.render, Some(&page), Stage::Chart);
@@ -5001,7 +5022,17 @@ impl AppRig for PlayerRig<'_> {
             return d;
         };
         sel.chosen_difficulty = chosen_difficulty(sel, chart);
-        let page = loading_text(sel, chart, self.autoplay, self.files.choices().lane_option);
+        let playback = match pick {
+            Pick::Replay(_, playback) => Some(playback.as_ref()),
+            Pick::Play(_) | Pick::Practice(_) => None,
+        };
+        let page = loading_text(
+            sel,
+            chart,
+            self.autoplay,
+            self.files.choices().lane_option,
+            playback,
+        );
         println!("decision: {} chosen", file_name(chart));
         let shown = page.decision();
         // What the choice claimed for this lifetime, from its choice.
@@ -5038,11 +5069,8 @@ impl AppRig for PlayerRig<'_> {
                 crate::system_sounds::built_in(&self.audio.control, audio::SystemKind::Decide);
             }
         }
-        if matches!(pick, Pick::Play(_)) {
-            let gauge = sel
-                .screen
-                .bests_preset()
-                .and_then(|p| crate::play::loading_gauge(p, self.gauge));
+        if matches!(pick, Pick::Play(_) | Pick::Replay(..)) {
+            let gauge = loading_gauge(sel, self.gauge, playback);
             self.render
                 .begin_loading_held(&page, gauge, loading_settings(self.adjust.as_ref()));
             // A close withdraws an armed reveal whether or not this thread
@@ -5069,7 +5097,7 @@ impl AppRig for PlayerRig<'_> {
         // so a reveal before the chart's read commits on it with nothing
         // begun (design.md "Screen Transitions and Loading").
         self.end_early();
-        if matches!(pick, Pick::Play(_))
+        if matches!(pick, Pick::Play(_) | Pick::Replay(..))
             && self.pending.is_some()
             && let Some(lifetime) = d.lifetime()
         {
