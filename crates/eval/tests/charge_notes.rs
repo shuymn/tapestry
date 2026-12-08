@@ -353,6 +353,36 @@ fn each_head_ends_by_the_device_that_pressed_it() {
     );
 }
 
+#[test]
+fn another_devices_press_does_not_end_a_turntable_head() {
+    let mut events = vec![turn(0, 1, 0), turn(T, 1, 2)];
+    events.extend((1..=17).map(|k| turn(T + k * 50 * MS, 1, 2 + i32::try_from(k).unwrap())));
+    events.push(press(END - 100 * MS, 0, 0));
+    events.push(turn(END + 40 * MS, 1, 17));
+    assert_eq!(
+        scratch_cn(keyboard_and_turntable(), events),
+        [
+            (T, Perfect, Some(0), false),
+            (END + 40 * MS, Perfect, Some(40 * MS), true)
+        ]
+    );
+}
+
+#[test]
+fn a_buttons_head_ends_at_its_release_while_another_device_holds() {
+    let mut events = vec![turn(0, 1, 0), press(T, 0, 0)];
+    events.extend((1..=20).map(|k| turn(T + k * 50 * MS, 1, 1 + i32::try_from(k).unwrap())));
+    events.push(release(END - 120 * MS, 0, 0));
+    events.sort_by_key(|e| e.received);
+    assert_eq!(
+        scratch_cn(keyboard_and_turntable(), events),
+        [
+            (T, Perfect, Some(0), false),
+            (END - 120 * MS, Great, Some(-120 * MS), true)
+        ]
+    );
+}
+
 fn hcn(events: Vec<PhysicalInputEvent>, total_milli: Option<i64>) -> Evaluation {
     let mut chart = long_on(lane(1), None);
     if let Some(milli) = total_milli {

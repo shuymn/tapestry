@@ -354,6 +354,16 @@ struct Charge {
     pressed_by: Option<PressInput>,
 }
 
+impl Charge {
+    fn ended_by(self, input: PressInput) -> bool {
+        self.pressed_by.is_some_and(|by| {
+            by.directional
+                && input.source == by.source
+                && (input.control, input.direction) != (by.control, by.direction)
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Body {
     target: usize,
@@ -1139,6 +1149,7 @@ impl<'a> Evaluator<'a> {
                     self.input.release(lane, d.time);
                     self.release(lane.index(), d.time, None, out);
                 }
+                self.end_released_charge(d.time, None, out);
                 return;
             }
             DeadlineKind::HcnTick => {
@@ -1402,10 +1413,32 @@ impl<'a> Evaluator<'a> {
             .lanes
             .get(lane)
             .and_then(|s| s.charge)
-            .and_then(|c| c.pressed_by)
-            .is_some_and(|by| by != input);
+            .is_some_and(|c| c.ended_by(input));
         if ends {
             self.end_charge(lane, t, Some(origin), out);
+        }
+    }
+
+    fn end_released_charge(
+        &mut self,
+        t: TimeUs,
+        origin: Option<TimeUs>,
+        out: &mut Vec<JudgeEvent>,
+    ) {
+        let lane = Lane::SCRATCH.index();
+        let Some(charge) = self.lanes.get(lane).and_then(|s| s.charge) else {
+            return;
+        };
+        let Some(by) = charge.pressed_by else {
+            return;
+        };
+        if self.conversion.is_pressed(by) {
+            return;
+        }
+        let early = charge.end.0 - self.lane_table(lane).ln_end.bad.early.0;
+        // Source: SF-031
+        if !by.directional || t.0 < early {
+            self.end_charge(lane, t, origin, out);
         }
     }
 
@@ -1438,6 +1471,9 @@ impl<'a> Evaluator<'a> {
                     self.turn(lane.index(), t, ev.received, input, out);
                 }
             }
+        }
+        if acceptance != Acceptance::ConversionOnly {
+            self.end_released_charge(t, Some(ev.received), out);
         }
     }
 
@@ -1569,7 +1605,7 @@ impl<'a> Evaluator<'a> {
         out: &mut Vec<JudgeEvent>,
     ) {
         if let Some(charge) = self.lanes.get(lane).and_then(|s| s.charge) {
-            if charge.pressed_by.is_some_and(|by| by != input) {
+            if charge.ended_by(input) {
                 self.end_charge(lane, t, Some(origin), out);
             }
             return;
@@ -1766,12 +1802,13 @@ impl<'a> Evaluator<'a> {
             };
             self.emit(t, origin, kind, out);
         }
-        if let Some(charge) = self.lanes.get(lane).and_then(|s| s.charge) {
-            let early = charge.end.0 - self.lane_table(lane).ln_end.bad.early.0;
-            // Source: SF-031
-            if charge.pressed_by.is_none() || t.0 < early {
-                self.end_charge(lane, t, origin, out);
-            }
+        if self
+            .lanes
+            .get(lane)
+            .and_then(|s| s.charge)
+            .is_some_and(|c| c.pressed_by.is_none())
+        {
+            self.end_charge(lane, t, origin, out);
         }
         let Some(held) = held else {
             return;
@@ -1816,7 +1853,7 @@ impl<'a> Evaluator<'a> {
         input: PressInput,
         out: &mut Vec<JudgeEvent>,
     ) {
-        let directional = lane_of(lane) == Lane::SCRATCH && input.directional;
+        let scratch = lane_of(lane) == Lane::SCRATCH;
         let table = *self.lane_table(lane);
         let head_miss = t.0 - deviation.0 + table.windows.bad.late.0;
         let missed = TimeUs((end.0 + table.ln_end.bad.late.0).max(head_miss));
@@ -1825,7 +1862,7 @@ impl<'a> Evaluator<'a> {
                 target: k,
                 end,
                 missed,
-                pressed_by: directional.then_some(input),
+                pressed_by: scratch.then_some(input),
             });
             if t < end {
                 state.visual = Some(k);

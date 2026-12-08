@@ -361,6 +361,26 @@ impl ConversionState {
         self.held[lane.index()] > 0
     }
 
+    #[must_use]
+    pub fn is_pressed(&self, input: PressInput) -> bool {
+        if let Some(i) = self.axis_of(input.source, input.control) {
+            return self
+                .axes
+                .get(i)
+                .and_then(|a| a.turn.pressed())
+                .is_some_and(|(d, _)| Some(d) == input.direction);
+        }
+        let Some(state) = self.sources.get(input.source.index()) else {
+            return false;
+        };
+        state
+            .bindings
+            .binary_search_by_key(&input.control, |&(c, _)| c)
+            .ok()
+            .and_then(|i| state.pressed.get(i))
+            .is_some_and(|&p| p)
+    }
+
     /// The earliest pending scratch release: its deadline, its lane, and
     /// the axis to pass to [`release_due`](Self::release_due). Ties go to
     /// the lower lane, then to the axis bound first (by source, then in
