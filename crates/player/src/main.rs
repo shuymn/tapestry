@@ -1083,7 +1083,7 @@ fn rig<'a>(
         autoplay,
         replay_slots: game::ReplaySlots::new(root.replays(), sound_sets_disk::link_count),
         slots: crate::result_slots::ResultSlots::default(),
-        playing_back: false,
+        playback: None,
         bga_session: bga_session(settings, autoplay),
         play_states: game::PlayStates::default(),
         input_offset_us: device.input_offset_us,
