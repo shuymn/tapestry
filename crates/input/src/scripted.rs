@@ -1,5 +1,3 @@
-//! Fake input: a scenario or a recorded log fed by the clock.
-
 use bms_model::TimeUs;
 use eval::{
     AxisMode, ControlId, InputKind, InputStart, PhysicalInputEvent, SourceId, SourceProfile,
@@ -12,49 +10,30 @@ use crate::sources::{DeviceKind, SourceSet};
 
 pub const REPLAY_DEVICES: u64 = u64::MAX - 0x100;
 
-/// Something that happens to the input side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// A device is found.
     Connect(DeviceId, DeviceKind),
-    /// A device is removed.
     Disconnect(DeviceId),
-    /// A device reports a control change.
     Packet(Packet),
-    /// The window loses focus: the gate's latch is set. Items after it,
-    /// even at the same time, belong to a new batch.
     FocusLoss,
 }
 
-/// An action at a receive time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScriptItem {
-    /// When it is received.
     pub at: TimeUs,
-    /// What happens.
     pub action: Action,
 }
 
-/// Feeds a script to a [`SourceSet`] as the clock reaches each item. Items
-/// with the same time form one batch, and every poll ends with a
-/// publication, as the input thread's wake does. A device the script
-/// connects gets the recorded controls given by
-/// [`with_recorded`](Self::with_recorded), prepared for each connection
-/// beforehand and moved in when it happens, so polling allocates nothing.
 #[derive(Clone, Debug)]
 pub struct ScriptedInput {
     items: Vec<ScriptItem>,
     next: usize,
-    /// The recorded controls for each `Connect` item, by item index.
     connect_lists: Vec<Option<Vec<ControlId>>>,
-    /// The axes each `Connect` item declares, by item index.
     connect_axes: Vec<Vec<AxisCap>>,
     fed: bool,
 }
 
 impl ScriptedInput {
-    /// A script of `items`, ordered by time; items with equal times keep
-    /// their order.
     #[must_use]
     pub fn new(mut items: Vec<ScriptItem>) -> Self {
         items.sort_by_key(|i| i.at);
@@ -88,9 +67,6 @@ impl ScriptedInput {
             .saturating_add(sources.saturating_mul(crate::hid::MAX_AXES * size_of::<AxisCap>()))
     }
 
-    /// Declares `axes` for `device` each time the script connects it, as
-    /// the adapter declares a controller's axes
-    /// ([`SourceSet::add_axes`]): only declared axes are recorded.
     #[must_use]
     pub fn with_axes(mut self, device: DeviceId, axes: &[AxisCap]) -> Self {
         for (item, list) in self.items.iter().zip(&mut self.connect_axes) {
@@ -102,9 +78,6 @@ impl ScriptedInput {
         self
     }
 
-    /// The script with `extra` items fed among its own, each after the
-    /// script's items at the same time: for packets no source records,
-    /// which only the adjustment tap observes.
     #[must_use]
     pub fn with_packets(mut self, extra: impl IntoIterator<Item = ScriptItem>) -> Self {
         for item in extra {
@@ -116,7 +89,6 @@ impl ScriptedInput {
         self
     }
 
-    /// Records `controls` from `device` each time the script connects it.
     #[must_use]
     pub fn with_recorded(mut self, device: DeviceId, controls: Vec<ControlId>) -> Self {
         for (item, list) in self.items.iter().zip(&mut self.connect_lists) {
@@ -127,12 +99,6 @@ impl ScriptedInput {
         self
     }
 
-    /// A script that replays a recorded play. Source `i` becomes device
-    /// `DeviceId(i)` of kind `kinds[i]`; the devices connect and press the
-    /// held controls at the first poll, which must come before recording
-    /// opens at `start.opened_at`. Each device records the controls its
-    /// source has in the log. The events follow at their receive times, so
-    /// polls after the opening record them again.
     #[must_use]
     pub fn from_log(
         start: &InputStart,
@@ -181,7 +147,6 @@ impl ScriptedInput {
                 InputKind::Disconnected => Action::Disconnect(device(ev.source)),
             },
         }));
-        // The controls of each source in the log, in one pass.
         let mut buckets: Vec<Vec<ControlId>> = vec![Vec::new(); kinds.len()];
         let controls = start
             .held
@@ -205,7 +170,6 @@ impl ScriptedInput {
         script
     }
 
-    /// The time of the next item to feed, if any.
     #[must_use]
     pub fn next_at(&self) -> Option<TimeUs> {
         self.items.get(self.next).map(|i| i.at)
@@ -220,7 +184,6 @@ impl ScriptedInput {
             .find(|&at| at > now)
     }
 
-    /// Whether every item has been fed.
     #[must_use]
     pub fn is_done(&self) -> bool {
         self.next == self.items.len()
@@ -262,17 +225,11 @@ impl InputAdapter for ScriptedInput {
             }
         }
         sources.end_batch(now);
-        // The wake itself: the tap is due its ticks at the script's time
-        // now, whether or not an item was.
         let now = sources.presentation_time(now);
         sources.tick_presentation(now);
     }
 }
 
-/// The axes a recorded source with `profile` declared, as far as its
-/// evaluation reads them: each bound axis, relative or absolute with the
-/// revolution its scratch settings resolved to ([`ScriptedInput::with_axes`]
-/// for a replay).
 #[must_use]
 pub fn declared_axes(profile: &SourceProfile) -> Vec<AxisCap> {
     profile

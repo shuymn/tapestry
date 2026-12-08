@@ -1,10 +1,3 @@
-//! Windows: the QPC clock, Raw Input keyboards and HID game controllers,
-//! and the input thread.
-//!
-//! Decoding the packets is portable ([`crate::raw`]); this module only
-//! makes the OS calls that fill the buffers. The layout the decoder assumes
-//! is checked against the `windows` crate's definitions at compile time.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::ffi::c_void;
@@ -65,7 +58,6 @@ use crate::raw;
 use crate::sources::{DeviceKind, SourceSet};
 use crate::time::{QpcFrequency, qpc_to_us};
 
-// The layout `raw` decodes, checked against the OS definitions.
 const _: () = {
     assert!(size_of::<RAWINPUTHEADER>() == raw::HEADER_SIZE);
     assert!(offset_of!(RAWINPUTHEADER, dwType) == 0);
@@ -88,26 +80,18 @@ const _: () = {
     assert!(RI_KEY_E1 as u16 == raw::RI_KEY_E1);
 };
 
-/// Why the input thread could not start or stopped abnormally.
 #[derive(Debug, thiserror::Error)]
 pub enum InputError {
-    /// An OS call failed.
     #[error("{call} failed")]
     Os {
-        /// The call.
         call: &'static str,
-        /// Its error.
         #[source]
         error: windows::core::Error,
     },
-    /// The thread could not be spawned.
     #[error("spawning the input thread failed")]
     Spawn(#[source] std::io::Error),
-    /// The thread panicked.
     #[error("the input thread panicked")]
     Panicked,
-    /// [`InputThread::stop`] was called from the input thread itself; the
-    /// thread ends after its current wake without being joined.
     #[error("the input thread cannot join itself")]
     StopFromWorker,
 }
@@ -122,7 +106,6 @@ fn read_qpc() -> i64 {
     let mut ticks = 0;
     // SAFETY: writes one i64.
     let read = unsafe { QueryPerformanceCounter(&mut ticks) };
-    // It cannot fail on Windows XP and later.
     #[expect(
         clippy::expect_used,
         reason = "QueryPerformanceCounter cannot fail on Windows XP and later"
@@ -131,7 +114,6 @@ fn read_qpc() -> i64 {
     ticks
 }
 
-/// The QPC frequency, read once per process.
 #[expect(
     clippy::expect_used,
     reason = "QueryPerformanceFrequency cannot fail and gives a positive frequency on Windows XP and later"
@@ -147,19 +129,15 @@ fn qpc_frequency() -> QpcFrequency {
     })
 }
 
-/// The real clock: QPC in µs from the clock's origin, floored. Raw QPC
-/// values never leave it, because they reveal the time since boot.
 #[derive(Clone, Copy, Debug)]
 pub struct QpcClock {
     origin: i64,
     frequency: QpcFrequency,
-    /// A test's hold on every copy (dev-tools: [`QpcClock::holdable`]).
     #[cfg(feature = "dev-tools")]
     hold: Option<&'static ClockHold>,
 }
 
 impl QpcClock {
-    /// A clock that reads 0 now. Copies share the origin.
     #[must_use]
     pub fn start() -> Self {
         Self {
@@ -170,21 +148,16 @@ impl QpcClock {
         }
     }
 
-    /// The QPC frequency the clock converts with.
     #[must_use]
     pub const fn frequency(&self) -> QpcFrequency {
         self.frequency
     }
 
-    /// The raw QPC value the clock reads 0 at: with [`frequency`](Self::frequency),
-    /// what turns its times back into raw QPC (a system trace's clock).
     #[must_use]
     pub const fn origin(&self) -> i64 {
         self.origin
     }
 
-    /// A raw QPC value another API reported (DXGI frame statistics, a
-    /// display capture) as this clock's time.
     #[must_use]
     pub fn from_qpc(&self, ticks: i64) -> TimeUs {
         qpc_to_us(ticks, self.origin, self.frequency)
@@ -202,38 +175,24 @@ impl TimeSource for QpcClock {
     }
 }
 
-/// A test's hold on a [`QpcClock`] and all its copies (dev-tools): held,
-/// every copy reads the time the test set; let run, the clock runs on
-/// from there. No copy ever reads an earlier time than one read before.
-///
-/// Every read and every change is one step under one lock: a read either
-/// comes before a hold, which then reads no earlier, or after it, and
-/// reads the held time, whenever it sampled QPC.
 #[cfg(feature = "dev-tools")]
 #[derive(Debug)]
 pub struct ClockHold {
     state: std::sync::Mutex<HoldState>,
-    /// Where a test parks a read between its QPC sample and its step.
     #[cfg(test)]
     gate: ReadGate,
 }
 
-/// A [`ClockHold`]'s state, read and changed under its lock.
 #[cfg(feature = "dev-tools")]
 #[derive(Debug, Default)]
 struct HoldState {
-    /// The time held, or `None` while the clock runs.
     held: Option<i64>,
-    /// How far the clock runs behind QPC while it runs.
     behind: i64,
-    /// The latest time any copy read.
     last: i64,
 }
 
 #[cfg(feature = "dev-tools")]
 impl HoldState {
-    /// The time read now, QPC having read `real`: the held time, else
-    /// `real` less `behind`, never earlier than a time read before.
     fn at(&self, real: TimeUs) -> i64 {
         match self.held {
             Some(held) => held,
@@ -258,7 +217,6 @@ impl ClockHold {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The time a copy reads, QPC having read `real`.
     fn read(&self, real: TimeUs) -> TimeUs {
         #[cfg(test)]
         self.gate.pass();
@@ -268,8 +226,6 @@ impl ClockHold {
         TimeUs(t)
     }
 
-    /// Held from the time read now, QPC reading `real` (held, the time
-    /// held): that time.
     fn hold(&self, real: TimeUs) -> TimeUs {
         let mut s = self.lock();
         let t = s.at(real);
@@ -278,7 +234,6 @@ impl ClockHold {
         TimeUs(t)
     }
 
-    /// The held time moved on to `t`.
     fn set(&self, t: TimeUs) {
         let mut s = self.lock();
         assert!(s.held.is_some(), "the clock runs");
@@ -292,7 +247,6 @@ impl ClockHold {
         s.last = t.0;
     }
 
-    /// Let run on from the held time, QPC reading `real`.
     fn run(&self, real: TimeUs) {
         let mut s = self.lock();
         if let Some(held) = s.held.take() {
@@ -301,16 +255,11 @@ impl ClockHold {
     }
 }
 
-/// A test's park for one read of a [`ClockHold`], between its QPC sample
-/// and its step under the lock.
 #[cfg(all(feature = "dev-tools", test))]
 #[derive(Debug)]
 struct ReadGate {
-    /// The next read parks.
     armed: AtomicBool,
-    /// Passed once the read parked.
     parked: std::sync::Barrier,
-    /// Passed once the test lets it go.
     release: std::sync::Barrier,
 }
 
@@ -337,9 +286,6 @@ impl ReadGate {
 
 #[cfg(feature = "dev-tools")]
 impl QpcClock {
-    /// A clock that reads 0 now and that a test can hold, move on and let
-    /// run again; every copy shares the hold. Each call leaks one small
-    /// [`ClockHold`].
     #[must_use]
     pub fn holdable() -> Self {
         Self {
@@ -348,47 +294,26 @@ impl QpcClock {
         }
     }
 
-    /// QPC's time on this clock, held or not.
     fn real(&self) -> TimeUs {
         qpc_to_us(read_qpc(), self.origin, self.frequency)
     }
 
-    /// Holds the clock: every copy reads the time it reads now, which is
-    /// returned, until [`set`](Self::set) or [`run`](Self::run).
-    ///
-    /// # Panics
-    ///
-    /// If the clock is not [`holdable`](Self::holdable).
     #[expect(clippy::expect_used, reason = "a test's misuse")]
     pub fn hold(&self) -> TimeUs {
         self.hold.expect("a holdable clock").hold(self.real())
     }
 
-    /// Moves a held clock on to `t`: every copy reads `t` from now on.
-    ///
-    /// # Panics
-    ///
-    /// If the clock is not [`holdable`](Self::holdable) and held, or `t`
-    /// is earlier than a time a copy read.
     #[expect(clippy::expect_used, reason = "a test's misuse")]
     pub fn set(&self, t: TimeUs) {
         self.hold.expect("a holdable clock").set(t);
     }
 
-    /// Lets a held clock run on from the time it reads; a running one
-    /// runs on.
-    ///
-    /// # Panics
-    ///
-    /// If the clock is not [`holdable`](Self::holdable).
     #[expect(clippy::expect_used, reason = "a test's misuse")]
     pub fn run(&self) {
         self.hold.expect("a holdable clock").run(self.real());
     }
 }
 
-/// A high-resolution waitable timer; the system timer resolution is left
-/// alone (no `timeBeginPeriod`).
 struct Timer(HANDLE);
 
 impl Timer {
@@ -406,8 +331,7 @@ impl Timer {
         Ok(Self(handle))
     }
 
-    /// Sets the timer to fire once, `left_us` from now; setting it clears
-    /// a signal left from before.
+    // Setting the timer clears a signal left from before.
     fn set(&self, left_us: i64) -> windows::core::Result<()> {
         // Relative due time in 100 ns units.
         let due = -left_us.saturating_mul(10);
@@ -416,7 +340,6 @@ impl Timer {
     }
 }
 
-/// An auto-reset event, closed on drop.
 #[derive(Debug)]
 struct Event(HANDLE);
 
@@ -433,19 +356,10 @@ impl Drop for Event {
     }
 }
 
-/// The input thread's wake event (design.md "Input"): signaling it wakes
-/// the thread from any wait, so a request, a focus change or stop is seen
-/// without a timer. A signal before the wait is kept until it.
-/// Clones share the event.
 #[derive(Clone, Debug)]
 pub struct Waker(Arc<Event>);
 
 impl Waker {
-    /// A new event, not signaled.
-    ///
-    /// # Errors
-    ///
-    /// [`InputError::Os`] if the event cannot be created.
     pub fn new() -> Result<Self, InputError> {
         // SAFETY: an unnamed auto-reset event, owned by the value.
         let handle = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
@@ -453,7 +367,6 @@ impl Waker {
         Ok(Self(Arc::new(Event(handle))))
     }
 
-    /// Wakes the thread. It never blocks and allocates nothing.
     pub fn wake(&self) {
         // SAFETY: a valid event handle. It fails only for an invalid one.
         let _ = unsafe { SetEvent(self.0.0) };
@@ -464,10 +377,6 @@ impl Waker {
     }
 }
 
-/// The OS side of [`cadence::run`]: `MsgWaitForMultipleObjectsEx` on the
-/// wake event and the timer, for queued Raw Input with
-/// `QS_RAWINPUT | MWMO_INPUTAVAILABLE` (device changes come through the
-/// Raw Input queue too). The call that failed is kept for the error.
 struct OsWaiter<'a> {
     clock: QpcClock,
     timer: &'a Timer,
@@ -498,8 +407,8 @@ impl Waiter for OsWaiter<'_> {
                 MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS(0),
             )
         };
-        // No timeout: the event wakes every wait that has no deadline,
-        // and stop signals it after setting its flag.
+        // QS_RAWINPUT also covers WM_INPUT_DEVICE_CHANGE, and MWMO_INPUTAVAILABLE also wakes for
+        // input already seen but not yet read.
         // SAFETY: valid handles that outlive the call.
         let woke =
             unsafe { MsgWaitForMultipleObjectsEx(handles.get(..count), INFINITE, mask, flags) };
@@ -515,7 +424,6 @@ impl Waiter for OsWaiter<'_> {
                 Ok(Woken::Queue)
             }
             Ok(woken) => Ok(woken),
-            // WAIT_FAILED, or a result no wait above can give.
             Err(WaitFailed) => {
                 self.failed = Some((
                     "MsgWaitForMultipleObjectsEx",
@@ -534,7 +442,6 @@ impl Drop for Timer {
     }
 }
 
-/// The thread's MMCSS "Games" registration, reverted on drop.
 struct Mmcss(HANDLE);
 
 impl Mmcss {
@@ -564,19 +471,9 @@ fn device_id(handle: HANDLE) -> DeviceId {
     DeviceId(handle.0 as usize as u64)
 }
 
-/// Bytes the buffer for one packet read with `GetRawInputData` holds, in
-/// words: a header, `RAWHID`'s two fields and the longest report read
-/// ([`MAX_REPORT_BYTES`]), rounded up. A larger packet is lost input.
 const ONE_WORDS: usize = (raw::HEADER_SIZE + raw::HID_HEADER_SIZE + MAX_REPORT_BYTES).div_ceil(8);
-/// Bytes the buffer `GetRawInputBuffer` drains into holds, in words. A
-/// packet larger than what is left stays queued and is read on its own
-/// `WM_INPUT` with the buffer above.
 const MANY_WORDS: usize = 8192;
-/// `size_of::<RAWINPUTHEADER>()` as the calls take it.
 const HEADER_BYTES: u32 = raw::HEADER_SIZE as u32;
-/// The fewest bytes a packet takes in `GetRawInputBuffer`'s buffer: a
-/// header and a keyboard, or a header, `RAWHID`'s fields and one report
-/// byte, aligned to 8.
 const MIN_PACKET_BYTES: usize = {
     let hid = raw::HID_HEADER_SIZE + 1;
     let body = if raw::KEYBOARD_SIZE < hid {
@@ -592,58 +489,37 @@ fn as_bytes(words: &[u64]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 8) }
 }
 
-/// The Raw Input registrations: keyboards, joysticks and gamepads (usage
-/// page 1, usages 6, 4 and 5).
 const USAGES: [u16; 3] = [0x06, 0x04, 0x05];
 
-/// Whether a HID top-level collection is a game controller: a joystick or
-/// a gamepad.
 const fn is_controller(page: u16, usage: u16) -> bool {
     page == DESKTOP_PAGE && (usage == 0x04 || usage == 0x05)
 }
 
-/// Controller collections read at once; more are not read, and a
-/// recording opened while one is connected is marked as missing a device.
 const MAX_CONTROLLERS: usize = 8;
-/// Bytes of a collection's preparsed HID data kept, in words; a
-/// collection whose data is larger is not read.
 const PREPARSED_WORDS: usize = 4096;
-/// Value and button capabilities read per collection.
 const MAX_CAPS: usize = 64;
-/// Buttons read per report.
 const USAGE_LIST: usize = 256;
-/// Characters of a device interface path or instance id read.
 const PATH_CHARS: usize = 1024;
-/// The container of devices that belong to no physical device (devices
-/// the system enumerates itself): never a reason to group.
+// Windows gives this container to the devices it enumerates itself: it groups nothing.
 const NO_CONTAINER: u128 = 0x0000_0000_0000_0000_ffff_ffff_ffff_ffff;
 
-/// One axis as the HID parser reads it.
 #[derive(Clone, Copy, Debug, Default)]
 struct AxisRead {
     page: u16,
     usage: u16,
     bits: u16,
     signed: bool,
-    /// The declared logical range.
     min: i32,
     max: i32,
 }
 
-/// A connected controller collection: its handle, its source, its
-/// preparsed data and its last report.
 #[derive(Debug)]
 struct Controller {
     handle: Option<isize>,
-    /// The physical device's container and the function's interface,
-    /// when the collection is grouped by them.
     group: Option<Group>,
     collection: u8,
-    /// Its top-level collection's usage page and usage.
     usage: (u16, u16),
-    /// Whether its reports start with a report id.
     report_ids: bool,
-    /// 8-byte aligned preparsed data.
     preparsed: Box<[u64]>,
     reads: [AxisRead; MAX_AXES],
     state: HidDevice,
@@ -665,7 +541,6 @@ impl CollectionSlot for Controller {
     }
 }
 
-/// The layout of a free slot.
 const EMPTY_LAYOUT: HidLayout<'static> = HidLayout {
     collection: 0,
     axes: &[],
@@ -678,8 +553,6 @@ impl Controller {
     }
 }
 
-/// The controller collections, with every buffer allocated up front so a
-/// controller that arrives during play allocates nothing.
 #[derive(Debug)]
 struct Controllers {
     slots: Vec<Controller>,
@@ -716,18 +589,11 @@ impl Controllers {
         }
     }
 
-    /// Connects the controller collection `handle`, reading its layout
-    /// from its preparsed data, as part of its physical device's source.
-    /// Nothing happens for a collection connected already; one that does
-    /// not fit is connected as unread.
     fn connect(&mut self, handle: HANDLE, sources: &mut SourceSet) {
         let key = handle.0 as isize;
         if self.slots.iter().any(|s| s.handle == Some(key)) {
             return;
         }
-        // The collection number, the interface and the container all come
-        // from this read's path, never from what an earlier read left in
-        // the buffer.
         let len = read_path(handle, &mut self.path).map(<[u16]>::len);
         let container = len
             .and_then(|_| container_of(&self.path, &mut self.instance))
@@ -786,14 +652,11 @@ impl Controllers {
         let (n_axes, axis_ids) = read_axes(data, collection, &mut slot.reads, &mut caps);
         let (n_groups, button_ids) = read_buttons(data, &mut groups);
         let device = group.map_or(device_id(handle), group_device);
-        // A collection unread before is read now, under its source's id.
         sources.forget_unread(device_id(handle));
         sources.connect(device, DeviceKind::Controller);
         if let Some(product) = product {
             sources.set_product(device, product);
         }
-        // Only axes the source keeps are read: one beyond the device's
-        // table is never captured or recorded.
         #[expect(
             clippy::indexing_slicing,
             reason = "`read_axes` returns at most MAX_AXES, the table's length"
@@ -833,15 +696,10 @@ impl Controllers {
         }
     }
 
-    /// Forgets the collection `handle` and disconnects its source
-    /// ([`remove_collection`]): the controller's other collections, if
-    /// any, connect again and take part from the next play. Returns
-    /// `false` when the handle is not a collection read here.
     fn disconnect(&mut self, handle: HANDLE, sources: &mut SourceSet) -> bool {
         remove_collection(&mut self.slots, handle.0 as isize as u64, sources)
     }
 
-    /// Turns a HID block's reports into packets.
     fn deliver(&mut self, block: &raw::HidBlock<'_>, capture: &Capture, sources: &mut SourceSet) {
         let key = block.device.0 as isize;
         let Some(slot) = self.slots.iter_mut().find(|s| s.handle == Some(key)) else {
@@ -910,8 +768,6 @@ impl Controllers {
     }
 }
 
-/// Reads the interface path of `handle` into `buf`, nul-terminated, and
-/// returns it without the nul.
 fn read_path(handle: HANDLE, buf: &mut [u16]) -> Option<&[u16]> {
     let mut chars = buf.len() as u32;
     // SAFETY: `buf` holds `chars` characters.
@@ -929,8 +785,6 @@ fn read_path(handle: HANDLE, buf: &mut [u16]) -> Option<&[u16]> {
     until_nul(buf)
 }
 
-/// The container id of the physical device the interface `path`
-/// (nul-terminated) belongs to, through its device instance.
 fn container_of(path: &[u16], instance: &mut [u16]) -> Option<u128> {
     let mut kind = DEVPROPTYPE(0);
     let mut bytes = (instance.len() * 2) as u32;
@@ -976,11 +830,6 @@ fn container_of(path: &[u16], instance: &mut [u16]) -> Option<u128> {
     (read == CR_SUCCESS).then(|| guid.to_u128())
 }
 
-/// Reads the generic desktop axes ([`AXIS_USAGES`]) of a collection's
-/// input reports into `reads` and `caps`, with controls in `collection`,
-/// without duplicates and without axes whose range cannot be represented
-/// ([`axis_cap`]). Returns how many there are, and whether the value
-/// capabilities name report ids.
 fn read_axes(
     data: PHIDP_PREPARSED_DATA,
     collection: u8,
@@ -1050,9 +899,6 @@ fn read_axes(
     (n, ids)
 }
 
-/// Reads which buttons (page 9, up to [`crate::hid::MAX_BUTTON`]) each
-/// report id of a collection carries into `groups`. Returns how many
-/// groups there are, and whether the button capabilities name report ids.
 fn read_buttons(
     data: PHIDP_PREPARSED_DATA,
     groups: &mut [ButtonGroup; MAX_REPORT_IDS],
@@ -1114,37 +960,19 @@ fn read_buttons(
     (n, ids)
 }
 
-/// Keyboards and HID game controllers through Raw Input: a message-only
-/// window registered for keyboards, joysticks and gamepads with
-/// `RIDEV_INPUTSINK | RIDEV_DEVNOTIFY`, so background input arrives marked
-/// `RIM_INPUTSINK` (and is rejected by the focus gate) and device arrivals
-/// and removals arrive as messages. Each keyboard and each controller is a
-/// device of its own, by handle.
-///
-/// The window belongs to the thread that creates the receiver, which
-/// polls and destroys it, so the receiver is not `Send` and stays on the
-/// input thread; [`InputThread`] is the handle other threads hold.
+// Windows ties a window to the thread that creates it: only that thread polls and destroys it.
 #[derive(Debug)]
 struct RawInput {
-    /// The receiver window; `HWND` keeps the receiver on its thread.
     hwnd: HWND,
     clock: QpcClock,
     capture: Capture,
-    /// 8-byte aligned, as `GetRawInputBuffer` requires.
+    // `GetRawInputBuffer` requires an 8-byte aligned buffer.
     one: Box<[u64]>,
     many: Box<[u64]>,
     controllers: Controllers,
 }
 
 impl RawInput {
-    /// Creates the receiver window on this thread and registers keyboards
-    /// and game controllers.
-    /// Batches end with a publication from `clock`; presses go to
-    /// `capture` while it is armed and recording is closed.
-    ///
-    /// # Errors
-    ///
-    /// [`InputError::Os`] if the window or the registration fails.
     fn new(clock: QpcClock, capture: Capture) -> Result<Self, InputError> {
         let class = w!("tapestry-raw-input");
         let wc = WNDCLASSW {
@@ -1197,14 +1025,8 @@ impl RawInput {
         })
     }
 
-    /// Connects the keyboards and controllers present now, in the order the
-    /// OS lists them.
-    /// The registration also announces them as arrivals, which then change
-    /// nothing. Call it before recording opens: it allocates.
-    ///
-    /// # Errors
-    ///
-    /// [`InputError::Os`] if the device list cannot be read.
+    // The Raw Input registration also announces the devices present as arrivals, which then
+    // change nothing.
     fn connect_present(&mut self, sources: &mut SourceSet) -> Result<(), InputError> {
         for d in device_list()? {
             self.connect(d.hDevice, sources);
@@ -1212,8 +1034,6 @@ impl RawInput {
         Ok(())
     }
 
-    /// Connects a keyboard or a game controller; other devices are left
-    /// out.
     fn connect(&mut self, handle: HANDLE, sources: &mut SourceSet) {
         match device_kind(handle) {
             Some(DeviceKind::Keyboard) => sources.connect(device_id(handle), DeviceKind::Keyboard),
@@ -1222,7 +1042,6 @@ impl RawInput {
         }
     }
 
-    /// Reads the packet of one `WM_INPUT` taken off the queue.
     fn read_one(&mut self, handle: HRAWINPUT, sources: &mut SourceSet) {
         let mut size = (self.one.len() * 8) as u32;
         // SAFETY: `one` holds `size` bytes.
@@ -1236,7 +1055,6 @@ impl RawInput {
             )
         };
         if got == u32::MAX {
-            // Larger than the supported packet, or unreadable: lost.
             sources.input_lost();
             return;
         }
@@ -1248,9 +1066,6 @@ impl RawInput {
         }
     }
 
-    /// Reads the packets still queued, in blocks, at most `budget` of
-    /// them, and returns how many it read. Each read offers only as many
-    /// bytes as `budget` smallest packets take, so it cannot read more.
     fn drain(&mut self, sources: &mut SourceSet, budget: u32) -> u32 {
         let mut read = 0;
         while read < budget {
@@ -1267,9 +1082,8 @@ impl RawInput {
                     HEADER_BYTES,
                 )
             };
-            // On failure, such as a next packet larger than the room
-            // offered, the packets stay queued and arrive as their own
-            // `WM_INPUT` or at the next drain.
+            // On failure, such as a next packet larger than the room offered, the packets stay queued
+            // and arrive as their own `WM_INPUT` or at the next drain.
             if count == 0 || count == u32::MAX {
                 break;
             }
@@ -1292,12 +1106,10 @@ impl RawInput {
     }
 }
 
-/// The usage page and usage of a HID device's top-level collection.
 fn hid_usage(handle: HANDLE) -> Option<(u16, u16)> {
     hid_info(handle).map(|hid| (hid.usUsagePage, hid.usUsage))
 }
 
-/// What Raw Input says of a HID device; `None` for another device.
 fn hid_info(handle: HANDLE) -> Option<RID_DEVICE_INFO_HID> {
     let mut info = RID_DEVICE_INFO {
         cbSize: size_of::<RID_DEVICE_INFO>() as u32,
@@ -1320,8 +1132,6 @@ fn hid_info(handle: HANDLE) -> Option<RID_DEVICE_INFO_HID> {
     Some(unsafe { info.Anonymous.hid })
 }
 
-/// What a device is: a keyboard, a game controller (a HID joystick or
-/// gamepad), or neither.
 fn device_kind(handle: HANDLE) -> Option<DeviceKind> {
     let mut info = RID_DEVICE_INFO {
         cbSize: size_of::<RID_DEVICE_INFO>() as u32,
@@ -1349,7 +1159,6 @@ fn device_kind(handle: HANDLE) -> Option<DeviceKind> {
         .then_some(DeviceKind::Controller)
 }
 
-/// One decoded block to the capture slot and the sources.
 fn deliver(
     block: &[u8],
     capture: &Capture,
@@ -1364,35 +1173,16 @@ fn deliver(
     }
 }
 
-/// A controller collection as the input thread reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollectionInfo {
-    /// Whether it is grouped with its device's other collections by the
-    /// device's container; `false` when it is a source of its own.
     pub grouped: bool,
-    /// Its collection number in its controls.
     pub collection: u8,
-    /// Its top-level collection's usage page and usage.
     pub usage: (u16, u16),
-    /// Its axes: usages in its collection, whether relative, and the
-    /// values in a revolution of an absolute one.
     pub axes: Vec<AxisCap>,
-    /// Each axis's declared logical minimum and maximum and its field's
-    /// bits, as the descriptor states them.
     pub declared: Vec<(i32, i32, u16)>,
-    /// Its source's device: the collections of one physical controller
-    /// share it, and the input thread's [`SourceSet`] knows the source by
-    /// it.
     pub device: DeviceId,
 }
 
-/// Every game controller collection present, in the order the OS lists
-/// them, read and grouped as the input thread does. Nothing that names a
-/// device is returned. It allocates; call it outside play.
-///
-/// # Errors
-///
-/// [`InputError::Os`] if the device list cannot be read.
 pub fn controller_layouts() -> Result<Vec<CollectionInfo>, InputError> {
     let list = device_list()?;
     let mut controllers = Controllers::new();
@@ -1433,13 +1223,6 @@ pub fn controller_layouts() -> Result<Vec<CollectionInfo>, InputError> {
         .collect())
 }
 
-/// The usage page and usage of every HID device present that is not a
-/// keyboard or a mouse, and whether each is read as a game controller.
-/// Nothing that names a device is returned.
-///
-/// # Errors
-///
-/// [`InputError::Os`] if the device list cannot be read.
 pub fn hid_usages() -> Result<Vec<(u16, u16, bool)>, InputError> {
     Ok(device_list()?
         .iter()
@@ -1449,7 +1232,6 @@ pub fn hid_usages() -> Result<Vec<(u16, u16, bool)>, InputError> {
         .collect())
 }
 
-/// The devices present, in the order the OS lists them. It allocates.
 fn device_list() -> Result<Vec<RAWINPUTDEVICELIST>, InputError> {
     let entry = size_of::<RAWINPUTDEVICELIST>() as u32;
     let failed = || InputError::os("GetRawInputDeviceList", windows::core::Error::from_thread());
@@ -1471,12 +1253,6 @@ fn device_list() -> Result<Vec<RAWINPUTDEVICELIST>, InputError> {
 }
 
 impl RawInput {
-    /// One batch ([`cadence::batch`]): when `read`, what is queued now, up to
-    /// [`cadence::DRAIN_CUT`] messages, stamped `now`, then the
-    /// publication from a fresh clock read. Returns that read and how many
-    /// messages were read (`None` when not `read`). It plays the part of
-    /// [`InputAdapter::poll`](crate::InputAdapter::poll), which needs a
-    /// `Send` adapter.
     fn poll(&mut self, now: TimeUs, read: bool, sources: &mut SourceSet) -> (TimeUs, Option<u32>) {
         let clock = self.clock;
         cadence::batch(&clock, sources, now, read, |sources, budget| {
@@ -1484,9 +1260,6 @@ impl RawInput {
         })
     }
 
-    /// Takes one message off the queue and what it carries, at most
-    /// `budget` packets; returns how many messages and packets were read,
-    /// 0 when the queue is empty.
     fn next(&mut self, sources: &mut SourceSet, budget: u32) -> u32 {
         let mut msg = MSG::default();
         // No message filter, so WM_INPUT_DEVICE_CHANGE is never dropped.
@@ -1531,15 +1304,6 @@ impl Drop for RawInput {
     }
 }
 
-/// The loop both input threads run until `stop` is set: under MMCSS
-/// "Games", [`cadence::run`] on the wake event, the timer and, for
-/// [`Driven::Input`], the thread's Raw Input queue. `wake` is dropped when
-/// the loop ends, however it ends.
-///
-/// # Errors
-///
-/// [`InputError::Os`] when a wait or setting the timer failed: the thread
-/// ends, and its hook with it.
 fn wake_loop(
     clock: QpcClock,
     driven: Driven,
@@ -1570,26 +1334,17 @@ fn wake_loop(
     }
 }
 
-/// A running input thread: the signal that stops it, the event that wakes
-/// it and its handle. Dropping it stops and joins the thread.
 #[derive(Debug)]
 struct Worker {
     stop: Arc<AtomicBool>,
     waker: Waker,
-    /// `None` once joined.
     handle: Option<JoinHandle<Result<WakeReport, InputError>>>,
 }
 
 impl Worker {
-    /// Signals the thread to stop, wakes it, and joins it. From the thread
-    /// itself (its hook, or a destructor while it unwinds) joining would
-    /// never return, so the thread is detached and ends after its wake.
     fn shutdown(&mut self) -> Result<WakeReport, InputError> {
         self.stop.store(true, Ordering::Release);
-        // After the flag: a wait that has not begun yet returns at once
-        // on the kept signal, and one under way returns now.
         self.waker.wake();
-        // Only a second call finds the handle gone.
         let handle = self.handle.take().ok_or(InputError::Panicked)?;
         if handle.thread().id() == std::thread::current().id() {
             return Err(InputError::StopFromWorker);
@@ -1597,8 +1352,6 @@ impl Worker {
         handle.join().map_err(|_| InputError::Panicked)?
     }
 
-    /// Signals the thread to stop, wakes it, and lets it go without
-    /// joining: a wake that never returns cannot hold up the caller.
     fn detach(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.waker.wake();
@@ -1612,14 +1365,8 @@ impl Drop for Worker {
     }
 }
 
-/// What a worker's setup gives its loop: the timer, a value for the
-/// caller, and the wake.
 type Setup<W> = Result<(Timer, usize, W), InputError>;
 
-/// Spawns a thread named `name` that runs `setup`, reports its outcome,
-/// and on success runs [`wake_loop`] with the timer and the wake `setup`
-/// returned, woken through `waker`. Returns, with the value `setup` gave,
-/// once it has reported.
 fn spawn_worker<S, W>(
     name: &str,
     clock: QpcClock,
@@ -1665,36 +1412,13 @@ where
     }
 }
 
-/// The input thread: under MMCSS "Games" it wakes on Raw Input, on the
-/// wake event, and while Open or Tail on a high-resolution timer
-/// heartbeat ([`cadence`]); it reads QPC, receives what Raw Input queued
-/// as one batch stamped with that read, publishes, and calls the caller's
-/// hook at the boundary after the batch. This handle may move between
-/// threads; dropping it stops and joins the thread, as
-/// [`stop`](Self::stop) does.
 #[derive(Debug)]
 pub struct InputThread {
     worker: Worker,
-    /// The receiver window, as a raw value.
     receiver: usize,
 }
 
 impl InputThread {
-    /// Starts the thread with `sources`, connecting the keyboards and
-    /// controllers present; `waker` wakes it (requests, focus changes),
-    /// and stopping it signals `waker` too.
-    /// `on_wake` runs after each batch's publication with a clock read
-    /// taken after it, which is the QPC read of that boundary (the batch
-    /// itself keeps its wake time); it is the boundary where the caller
-    /// opens and closes recording, sets recorded controls and wakes the
-    /// logic thread, and it must not allocate during play. It returns the
-    /// thread's phase from then on; the thread starts in
-    /// [`Phase::Tail`].
-    ///
-    /// # Errors
-    ///
-    /// [`InputError`] if the thread, the receiver window, the registration
-    /// or the timer cannot be set up.
     pub fn spawn<F>(
         clock: QpcClock,
         mut sources: SourceSet,
@@ -1712,11 +1436,8 @@ impl InputThread {
             let receiver = raw.hwnd.0 as usize;
             Ok((timer, receiver, move |now, may_read| {
                 let (published, read) = raw.poll(now, may_read, &mut sources);
-                // Polling may take a while after a scheduling stall; the
-                // boundary is read after it.
                 let now = clock.now();
                 let phase = on_wake(&mut sources, now);
-                // Every wake is a tick of the adjustment tap's clock.
                 sources.tick_presentation(now);
                 Boundary {
                     published,
@@ -1729,56 +1450,26 @@ impl InputThread {
         Ok(Self { worker, receiver })
     }
 
-    /// The receiver window the keyboards are registered to, as a raw
-    /// `HWND` value, for comparing with [`keyboard_target`].
     #[must_use]
     pub const fn receiver(&self) -> usize {
         self.receiver
     }
 
-    /// Stops the thread after its current wake and returns what it
-    /// measured.
-    ///
-    /// # Errors
-    ///
-    /// [`InputError::Panicked`] if the thread panicked,
-    /// [`InputError::StopFromWorker`] if called from the input thread
-    /// itself, which then ends after its current wake, and
-    /// [`InputError::Os`] if a wait failed and ended the thread.
     pub fn stop(mut self) -> Result<WakeReport, InputError> {
         self.worker.shutdown()
     }
 
-    /// Signals the thread to stop after its current wake and returns at
-    /// once, without waiting for it or its report: for the process's exit,
-    /// which a stuck wake must not hold up.
     pub fn detach(mut self) {
         self.worker.detach();
     }
 }
 
-/// An input thread without Raw Input, for input that comes from no device
-/// (autoplay): under MMCSS "Games" as [`InputThread`], it wakes on the
-/// high-resolution timer heartbeat while Open or Tail and on the wake
-/// event only while Idle ([`Driven::Timer`]), calling the caller's hook
-/// with the clock read at each wake; the hook feeds the sources and
-/// publishes. Nothing is registered, so no device is received. Dropping
-/// the handle stops and joins the thread, as [`stop`](Self::stop) does.
 #[derive(Debug)]
 pub struct ClockedThread {
     worker: Worker,
 }
 
 impl ClockedThread {
-    /// Starts the thread with `sources`, woken through `waker` as
-    /// [`InputThread::spawn`]. `on_wake` runs at every wake with the clock
-    /// read there: it feeds the sources and ends with a publication, opens
-    /// and closes recording and wakes the logic thread, must not allocate
-    /// during play, and returns the thread's phase from then on.
-    ///
-    /// # Errors
-    ///
-    /// [`InputError`] if the thread or the timer cannot be set up.
     pub fn spawn<F>(
         clock: QpcClock,
         mut sources: SourceSet,
@@ -1803,27 +1494,17 @@ impl ClockedThread {
         Ok(Self { worker })
     }
 
-    /// Stops the thread after its current wake and returns what it
-    /// measured.
-    ///
-    /// # Errors
-    ///
-    /// As [`InputThread::stop`].
     pub fn stop(mut self) -> Result<WakeReport, InputError> {
         self.worker.shutdown()
     }
 
-    /// As [`InputThread::detach`].
     pub fn detach(mut self) {
         self.worker.detach();
     }
 }
 
-/// The window this process's keyboard Raw Input registration targets, as a
-/// raw `HWND` value; `None` when keyboards are not registered (or are
-/// registered without a target window). Registration is per process, so
-/// another registration of keyboards, such as a window library's, replaces
-/// the input thread's: compare with [`InputThread::receiver`].
+// Raw Input registration is per process: another keyboard registration, such as a window
+// library's, replaces the input thread's.
 #[must_use]
 pub fn keyboard_target() -> Option<usize> {
     let entry = size_of::<RAWINPUTDEVICE>() as u32;
@@ -1847,8 +1528,6 @@ mod qpc_tests {
 
     use super::{QpcClock, read_qpc};
 
-    /// A QPC value read between two clock reads converts to a time between
-    /// them; one second of ticks later is one second later.
     #[test]
     fn raw_qpc_converts_onto_the_clock() {
         let clock = QpcClock::start();
@@ -1862,7 +1541,6 @@ mod qpc_tests {
     }
 }
 
-/// The held clock's steps (dev-tools).
 #[cfg(all(test, feature = "dev-tools"))]
 mod hold_tests {
     use std::sync::Arc;
@@ -1872,10 +1550,6 @@ mod hold_tests {
 
     use super::ClockHold;
 
-    /// A read that sampled QPC later than a hold did, parked between its
-    /// sample and its step while the hold is taken, reads the held time,
-    /// and so does every read after it: no read moves the clock past a
-    /// held time.
     #[test]
     fn a_read_parked_across_a_hold_reads_the_held_time() {
         let hold = Arc::new(ClockHold::new());
@@ -1892,7 +1566,6 @@ mod hold_tests {
         assert_eq!(hold.read(TimeUs(2_000)), held, "a later read");
         hold.set(TimeUs(600));
         assert_eq!(hold.read(TimeUs(3_000)), TimeUs(600));
-        // Let run at QPC 3,000: the clock runs on from 600.
         hold.run(TimeUs(3_000));
         assert_eq!(hold.read(TimeUs(3_100)), TimeUs(700));
     }
@@ -1922,7 +1595,6 @@ mod clocked_tests {
         .unwrap()
     }
 
-    /// Sets its flag when dropped, which happens when the thread's hook is.
     struct DropFlag(Arc<AtomicBool>);
 
     impl Drop for DropFlag {
@@ -1931,17 +1603,12 @@ mod clocked_tests {
         }
     }
 
-    /// The clocked thread wakes with the clock's time and the source set it
-    /// was given while in its tail, at most once per heartbeat period of
-    /// that time, and stops when asked; every wake is a heartbeat.
     #[test]
     fn the_clocked_thread_wakes_with_the_clock_and_its_sources() {
-        /// Wakes to see before stopping.
         const WAKES: u64 = 50;
         let clock = QpcClock::start();
         let mut set = set();
         set.connect(AUTOPLAY_DEVICE, DeviceKind::Keyboard);
-        // The hook's wakes: how many, and the first and last clock reads.
         let calls = Arc::new(AtomicU64::new(0));
         let first = Arc::new(AtomicI64::new(i64::MIN));
         let last = Arc::new(AtomicI64::new(i64::MIN));
@@ -1964,17 +1631,12 @@ mod clocked_tests {
             Phase::Tail
         })
         .unwrap();
-        // However long the machine takes to give the thread its wakes:
-        // the bound only catches a thread that never wakes.
         enough.recv_timeout(Duration::from_secs(60)).unwrap();
         let report = thread.stop().unwrap();
         let wakes = calls.load(Ordering::Acquire);
         let (first, last) = (first.load(Ordering::Acquire), last.load(Ordering::Acquire));
         assert!(wakes >= WAKES);
         assert!(TimeUs(first) > start && TimeUs(last) <= clock.now());
-        // Each heartbeat wake comes at or after its deadline, and the next
-        // deadline is the first point of the heartbeat grid after it: two
-        // wakes never share a grid period, however late they come.
         let span = i64::try_from(wakes - 2).unwrap() * HEARTBEAT.0;
         assert!(last - first > span, "{wakes} wakes in {} µs", last - first);
         assert_eq!(report.causes.heartbeat, wakes);
@@ -1982,9 +1644,6 @@ mod clocked_tests {
         assert_eq!(report.lateness.count(), wakes);
     }
 
-    /// An idle worker waits on its wake event alone, with no timer. Stop
-    /// wakes it and joins it, and so does dropping its handle: each
-    /// returns within a bound, with the hook dropped.
     #[test]
     fn stop_and_drop_join_an_idle_worker() {
         for by_drop in [false, true] {
@@ -1998,7 +1657,6 @@ mod clocked_tests {
                 Phase::Idle
             })
             .unwrap();
-            // The first heartbeat reports Idle; no wake follows it.
             idle_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             std::thread::sleep(Duration::from_millis(50));
             assert!(idle_rx.try_recv().is_err(), "an idle worker woke");
@@ -2022,7 +1680,6 @@ mod clocked_tests {
                 begun.elapsed()
             );
             assert!(dropped.load(Ordering::Acquire));
-            // The heartbeat that went Idle and the stop's wake.
             if let Some(waits) = waits {
                 assert!(waits <= 3, "{waits}");
             }
@@ -2030,20 +1687,16 @@ mod clocked_tests {
         }
     }
 
-    /// Detaching returns while a wake is blocked, and the thread still
-    /// stops by itself once the wake returns.
     #[test]
     fn detach_returns_while_a_wake_is_blocked() {
         let clock = QpcClock::start();
         let (entered_tx, entered) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
-        // Disconnected once the thread has ended and dropped its wake.
         let (_ended_tx, ended) = mpsc::channel::<()>();
         let waker = Waker::new().unwrap();
         let thread = ClockedThread::spawn(clock, set(), &waker, move |_, _| {
             let _held = &_ended_tx;
             let _ = entered_tx.send(());
-            // Blocked until released, within a bound.
             let _ = released.recv_timeout(Duration::from_secs(10));
             Phase::Tail
         })
@@ -2072,8 +1725,6 @@ mod error_tests {
 
     use super::InputError;
 
-    /// The OS error and the spawn error are sources, and each wrapper's
-    /// text leaves them out.
     #[test]
     fn os_and_spawn_failures_are_sources_printed_once() {
         let error = windows::core::Error::from_hresult(E_FAIL);
@@ -2104,10 +1755,6 @@ mod error_tests {
     }
 }
 
-/// The input thread's own `deliver` on keyboard Raw Input blocks: a key
-/// from a device with a handle reaches the panels' level, a block with a
-/// null handle (input injected by software) reaches nothing (design.md
-/// "Input", Raw Input reception and Menu input).
 #[cfg(test)]
 mod deliver_tests {
     use bms_model::TimeUs;
@@ -2120,21 +1767,19 @@ mod deliver_tests {
         adjustment_queue, raw,
     };
 
-    /// START's and SELECT's default keyboard keys, E and W, by scan code.
     const E: u16 = 0x12;
     const W: u16 = 0x11;
     const HANDLE: u64 = 0xC0DE;
     const BREAK: u16 = 1;
 
-    /// A keyboard Raw Input block, as `GetRawInputBuffer` hands it.
     fn block(device: u64, make: u16, down: bool) -> Vec<u8> {
         let vkey: u16 = if make == E { 0x45 } else { 0x57 };
         let (flags, message): (u16, u32) = if down { (0, 0x100) } else { (BREAK, 0x101) };
         let mut b = Vec::with_capacity(40);
-        b.extend_from_slice(&1u32.to_le_bytes()); // RIM_TYPEKEYBOARD
+        b.extend_from_slice(&1u32.to_le_bytes());
         b.extend_from_slice(&40u32.to_le_bytes());
         b.extend_from_slice(&device.to_le_bytes());
-        b.extend_from_slice(&0u64.to_le_bytes()); // RIM_INPUT
+        b.extend_from_slice(&0u64.to_le_bytes());
         b.extend_from_slice(&make.to_le_bytes());
         b.extend_from_slice(&flags.to_le_bytes());
         b.extend_from_slice(&0u16.to_le_bytes());
@@ -2144,8 +1789,6 @@ mod deliver_tests {
         b
     }
 
-    /// The keyboard as a source, START on E and SELECT on W at the
-    /// adjustment tap, as the select screen sets them.
     fn rig() -> (SourceSet, PanelLevel) {
         let mut set = SourceSet::new(SourceConfig {
             max_devices: 2,
@@ -2173,8 +1816,6 @@ mod deliver_tests {
         (set, level)
     }
 
-    /// One batch of `blocks` through `deliver`, then the boundary's
-    /// publication.
     fn batch(set: &mut SourceSet, at: i64, blocks: &[Vec<u8>]) {
         let capture = Capture::new();
         let mut controllers = Controllers::new();
@@ -2191,9 +1832,6 @@ mod deliver_tests {
         (p.start, p.select, p.open())
     }
 
-    /// E and W from the keyboard's handle: between their makes and their
-    /// breaks the level reads START and SELECT held (panel 3), and neither
-    /// after the breaks.
     #[test]
     fn device_keys_open_panel_3_between_make_and_break() {
         let (mut set, level) = rig();
@@ -2211,8 +1849,6 @@ mod deliver_tests {
         assert_eq!(held(&level), (false, false, None));
     }
 
-    /// The same blocks with a null handle decode to nothing, so no source
-    /// holds a key and the level never changes.
     #[test]
     fn injected_keys_open_no_panel() {
         let (mut set, level) = rig();

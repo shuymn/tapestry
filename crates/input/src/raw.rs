@@ -1,12 +1,3 @@
-//! Raw Input packets as bytes: walking a buffer of `RAWINPUT` blocks and
-//! decoding a keyboard block into a [`Packet`]. Pure functions over bytes,
-//! so they are tested on every platform; only the OS calls that fill the
-//! buffers are Windows code.
-//!
-//! The layout is that of the build target: `RAWINPUTHEADER` is two `u32`
-//! fields (`dwType`, `dwSize`) followed by two pointer-sized fields
-//! (`hDevice`, `wParam`), and `RAWKEYBOARD` follows it.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use eval::ControlId;
@@ -15,32 +6,18 @@ use crate::gate::{DeviceId, Packet};
 
 const PTR: usize = size_of::<usize>();
 
-/// `size_of::<RAWINPUTHEADER>()` on the build target.
 pub const HEADER_SIZE: usize = 8 + 2 * PTR;
 
-/// `size_of::<RAWKEYBOARD>()`.
 pub const KEYBOARD_SIZE: usize = 16;
 
-/// `RIM_TYPEKEYBOARD`.
 pub const RIM_TYPEKEYBOARD: u32 = 1;
-/// `RIM_INPUTSINK`: the input arrived while the process was in the
-/// background.
 pub const RIM_INPUTSINK: usize = 1;
-/// `RI_KEY_BREAK`: the key was released.
 pub const RI_KEY_BREAK: u16 = 1;
-/// `RI_KEY_E0`: the scan code has the `E0` prefix.
 pub const RI_KEY_E0: u16 = 2;
-/// `RI_KEY_E1`: the scan code has the `E1` prefix.
 pub const RI_KEY_E1: u16 = 4;
-/// `KEYBOARD_OVERRUN_MAKE_CODE`: the keyboard reported too many keys.
 const OVERRUN_MAKE_CODE: u16 = 0xFF;
-/// The virtual key Raw Input gives a fake key of an escape sequence.
 const VK_FAKE: u16 = 0xFF;
 
-/// The control of a key: its set 1 make code, with `0xE000` added for an
-/// `E0` prefix and `0xE100` for an `E1` prefix (Pause is `0xE11D`). The
-/// value does not depend on the keyboard layout, so bindings by scan code
-/// are shared by every keyboard.
 #[must_use]
 pub const fn key_control(make_code: u8, flags: u16) -> ControlId {
     let prefix = if flags & RI_KEY_E1 != 0 {
@@ -53,15 +30,8 @@ pub const fn key_control(make_code: u8, flags: u16) -> ControlId {
     ControlId(prefix | make_code as u32)
 }
 
-/// The scan code a window's keyboard message carries for the key with
-/// Raw Input control `control` ([`key_control`]): the same, `E0` keys
-/// included, except for two. The window names Pause `0x45` (the make code
-/// that follows its `E1 1D`, where Raw Input gives `0xE11D`) and NumLock
-/// `0xE045` (Raw Input: `0x45`). A window turns this into its key (winit's
-/// `PhysicalKey::from_scancode`), so a key bound through Raw Input is the
-/// same key in the window.
-///
-/// Aliases go to one key first ([`key_identity`]).
+// A window message names Pause `0x45` and NumLock `0xE045`, where Raw Input gives `0xE11D`
+// and `0x45`.
 #[must_use]
 pub const fn window_scan_code(control: ControlId) -> u32 {
     match key_identity(control).0 {
@@ -71,11 +41,8 @@ pub const fn window_scan_code(control: ControlId) -> u32 {
     }
 }
 
-/// One identity for the controls that are one key in a window: Raw Input
-/// names a few keys two ways (Print Screen is `0x54` with Alt held and
-/// `0xE037` without; Pause is `0xE046` with Ctrl), and the window (winit)
-/// names each pair as one key. Key configs are checked on this identity,
-/// so two roles never share a key the window cannot tell apart.
+// Raw Input names Print Screen `0x54` with Alt held and `0xE037` without, and Pause `0xE046`
+// with Ctrl.
 #[must_use]
 pub const fn key_identity(control: ControlId) -> ControlId {
     ControlId(match control.0 {
@@ -105,16 +72,8 @@ fn usize_at(bytes: &[u8], at: usize) -> Option<usize> {
     Some(usize::from_ne_bytes(word))
 }
 
-/// Decodes one `RAWINPUT` block of a keyboard into a key packet.
-///
-/// Returns `None` for anything that is not one key of an attributable
-/// keyboard: a block that is not a keyboard's or is too short, a null
-/// device handle (input injected by software, which no device owns), an
-/// overrun or empty make code, and the fake keys of escape sequences. Those
-/// are the `E0 2A` and `E0 36` shifts Print Screen and the navigation keys
-/// wrap themselves in, and the `45` that follows Pause's `E1 1D` with no
-/// virtual key; NumLock, whose make code is also `45`, keeps its virtual
-/// key. The packet's `background` is the header's `RIM_INPUTSINK`.
+// Raw Input sends fake `E0 2A` and `E0 36` shifts around Print Screen and the navigation keys,
+// and a `45` with no virtual key after Pause's `E1 1D`; NumLock's `45` keeps its virtual key.
 #[must_use]
 pub fn decode_keyboard(block: &[u8]) -> Option<Packet> {
     if block.len() < HEADER_SIZE + KEYBOARD_SIZE || u32_at(block, 0)? != RIM_TYPEKEYBOARD {
@@ -134,7 +93,6 @@ pub fn decode_keyboard(block: &[u8]) -> Option<Packet> {
     if fake_shift || pause_tail {
         return None;
     }
-    // `make < 0xFF` was checked above.
     let make = u8::try_from(make).ok()?;
     Some(Packet {
         device: DeviceId(device as u64),
@@ -144,10 +102,7 @@ pub fn decode_keyboard(block: &[u8]) -> Option<Packet> {
     })
 }
 
-/// The `RAWINPUT` blocks `GetRawInputBuffer` wrote into `bytes`: `count`
-/// blocks, each `dwSize` long and starting at a pointer-size boundary
-/// (`NEXTRAWINPUTBLOCK`). The walk stops early at a block whose size does
-/// not fit in `bytes` or is shorter than a header.
+// `GetRawInputBuffer` starts each block at a pointer-size boundary (`NEXTRAWINPUTBLOCK`).
 #[must_use]
 pub const fn blocks(bytes: &[u8], count: usize) -> Blocks<'_> {
     Blocks {
@@ -157,7 +112,6 @@ pub const fn blocks(bytes: &[u8], count: usize) -> Blocks<'_> {
     }
 }
 
-/// The iterator of [`blocks`].
 #[derive(Clone, Debug)]
 pub struct Blocks<'a> {
     bytes: &'a [u8],
@@ -185,34 +139,24 @@ impl<'a> Iterator for Blocks<'a> {
     }
 }
 
-/// `RIM_TYPEHID`.
 pub const RIM_TYPEHID: u32 = 2;
 
-/// The `RAWHID` fields before the reports: `dwSizeHid` and `dwCount`.
 pub const HID_HEADER_SIZE: usize = 8;
 
-/// The input reports of one `RAWINPUT` block of a HID device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HidBlock<'a> {
-    /// The device.
     pub device: DeviceId,
-    /// The header's `RIM_INPUTSINK`: received in the background.
     pub background: bool,
     size: usize,
     data: &'a [u8],
 }
 
 impl<'a> HidBlock<'a> {
-    /// Each report, in the order received.
     pub fn reports(&self) -> impl Iterator<Item = &'a [u8]> + use<'a> {
         self.data.chunks_exact(self.size)
     }
 }
 
-/// Decodes one `RAWINPUT` block of a HID device: its `dwCount` reports of
-/// `dwSizeHid` bytes each. Returns `None` for a block that is not a HID
-/// device's, a null device handle, reports of size 0, or reports that do
-/// not fit in the block.
 #[must_use]
 pub fn decode_hid(block: &[u8]) -> Option<HidBlock<'_>> {
     if u32_at(block, 0)? != RIM_TYPEHID {
