@@ -157,6 +157,7 @@ impl Loader {
             bga: None,
             length: None,
             remaining: self.remaining,
+            score: None,
             autoplay: false,
             now: TimeUs(now_us),
             load: LoadState {
@@ -451,21 +452,21 @@ fn loading_animations_progress_and_whens_advance() {
     assert_eq!(l.reading(timer::BUILTIN), 200);
 }
 
-/// A program reading the tally, the score, the combo, the rates, the
-/// clocks or the native block, in either arm of a conditional, draws
-/// nothing while loading: its number, its condition (negated too), its
-/// selector and its `when`. A program on live fields alone draws.
+/// A program reading the note count, the elapsed time, the native block,
+/// or the best without a frame that gives it, in either arm of a
+/// conditional, draws nothing while loading: its number, its condition
+/// (negated too), its selector and its `when`. A program on live fields
+/// alone draws.
 #[test]
 fn programs_reading_unavailable_fields_draw_nothing() {
     let reads = [
-        "combo",
-        "ex_score",
-        "count.great",
-        "rate.current_bp",
+        "notes",
+        "chart.notes",
+        "best.ex",
         "time.elapsed_s",
         "native.hispeed.x100",
-        "if load.percent > 50 then 1 else combo",
-        "if load.percent > 50 then max_combo else 1",
+        "if load.percent > 50 then 1 else notes",
+        "if load.percent > 50 then judge.recent_ms else 1",
     ];
     for src in reads {
         let choice = ImageChoiceDef {

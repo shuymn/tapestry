@@ -148,6 +148,7 @@ impl Loader {
             bga: None,
             length: None,
             remaining: None,
+            score: None,
             autoplay: false,
             now: TimeUs(100_000),
             load: LoadState {

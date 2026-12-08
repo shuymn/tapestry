@@ -2215,5 +2215,6 @@ fn a_refused_load_ends_the_preload_claim() {
 }
 
 mod adjusted;
+mod loading_score;
 mod page;
 mod served;

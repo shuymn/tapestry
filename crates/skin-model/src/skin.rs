@@ -26,7 +26,7 @@ use crate::layout::{Controls, Layout, Region, RegionDef};
 use crate::place::{
     Affine, AngleFollow, Bind, Bounds, Fill, Follow, Native, Place, Placement, Regions, union,
 };
-use crate::play::loading::{Loading, LoadingFrame, LoadingGauge, Need, loading_rate};
+use crate::play::loading::{CHOSEN_SCORE, Loading, LoadingFrame, LoadingGauge, Need, loading_rate};
 use crate::play::schema::timer::BUILTIN;
 use crate::play::schema::{Grade, field};
 use crate::play::timers::elapsed_us;
@@ -621,6 +621,7 @@ enum Phase<'a> {
     /// descriptor, if any, and the chosen chart's data the frame gives
     /// ([`LoadingFrame::chosen`](crate::play::loading::LoadingFrame)).
     Loading {
+        loading: &'a Loading,
         gauge: Option<LoadingGauge>,
         chosen: u8,
         /// What each skin movie's destinations show while loading.
@@ -2807,7 +2808,9 @@ impl Skin {
                     let rate = match e.source {
                         Source::RatioBar(i) => match ratio_bars.get(index(i)).map(|b| b.def.source)
                         {
-                            Some(RatioSource::Score(r)) => Need::of_class(Some(loading_rate(r)), 0),
+                            Some(RatioSource::Score(r)) => {
+                                Need::of_class(Some(loading_rate(r)), CHOSEN_SCORE)
+                            }
                             Some(s) => s.field().map_or_else(Need::default, |(slot, _)| {
                                 Need::of_class(crate::loading_field(slot), 0)
                             }),
@@ -3887,6 +3890,7 @@ impl Skin {
             complete: false,
             hidden_enabled: frame.covers.hidden_enabled,
             phase: Phase::Loading {
+                loading,
                 gauge: frame.gauge,
                 chosen: loading.chosen(frame),
                 movies: loading.movies(),
@@ -5381,9 +5385,9 @@ impl Skin {
                                 play.score_ratio(r)
                             }
                             // Only a rate loading knows reaches here
-                            // (`loading_rate`): 0, its READY value.
-                            (RatioSource::Score(_), Phase::Loading { .. }) => {
-                                crate::selection::Ratio::new(0, 1)
+                            // (`loading_rate`): its READY value.
+                            (RatioSource::Score(r), Phase::Loading { loading, .. }) => {
+                                loading.score_ratio(r)
                             }
                             // A progress reads its field in the build's own
                             // state, a play's or the loading runtime's.

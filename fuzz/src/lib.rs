@@ -1480,6 +1480,11 @@ fn loading_probes(
             bga: None,
             length: None,
             remaining: None,
+            score: gauge.map(|_| skin_model::LoadingScore {
+                best: 11,
+                target: 13,
+                targets: 7,
+            }),
         };
         skin.build_loading(&mut loading, &frame, uvs, batch)
             .expect("the loading frame builds");
@@ -1509,6 +1514,7 @@ fn loading_probes(
         bga: None,
         length: None,
         remaining: None,
+        score: None,
     };
     frame.covers.cover = 500;
     assert_eq!(

@@ -182,6 +182,7 @@ fn chart_image_frames_do_not_allocate() {
             bga: None,
             length: None,
             remaining: None,
+            score: None,
             autoplay: false,
             now: TimeUs(now),
             load: LoadState {
