@@ -4,7 +4,6 @@ const START: &str = r#"{"t":"start","run":"0123456789abcdef0123456789abcdef","ro
 const SEAL: &str = r#"{"t":"seal","run":"0123456789abcdef0123456789abcdef","role":"run","path":"link.jsonl","sha256":"00"}"#;
 const END: &str = r#"{"t":"end","exit":0,"errors":[]}"#;
 
-/// The lines joined, each ending in a line feed.
 fn file(lines: &[&str]) -> Vec<u8> {
     lines
         .iter()
@@ -112,14 +111,11 @@ fn an_unterminated_last_line_fails_unless_its_writer_was_killed() {
         })
     );
     assert_eq!(s.finished(true), Ok(()));
-    // Even a whole record is dropped without its line feed, after an end
-    // as anywhere else.
     let mut ended = file(&[START, END]);
     ended.extend_from_slice(SEAL.as_bytes());
     let s = read_run(&ended).unwrap();
     assert!(s.ended && s.dropped.is_some());
     assert!(s.finished(false).is_err());
-    // Nothing follows an end, even from a writer cut short.
     assert_eq!(
         s.finished(true),
         Err(Error::Unfinished {
@@ -236,7 +232,6 @@ fn verdict_lines_read_strictly() {
     assert!(read::<Verdict>(&cut).unwrap().finished(false).is_err());
 }
 
-/// The runner's children: started, terminated, observed ended.
 #[test]
 fn the_runner_s_children_read() {
     let spawn = r#"{"t":"spawn","q":1,"name":"recorder","process":{"pid":8,"created":12}}"#;
@@ -250,12 +245,10 @@ fn the_runner_s_children_read() {
     };
     assert_eq!(start.cut, 0x4000_0007);
     assert_eq!(s.records[3].q(), Some(3));
-    // An exit says nothing of who ended it: its code does.
     let killed = exit.replace(r#""code":1073741831"#, r#""code":0,"killed":true"#);
     assert!(record_error(&file(&[START, &killed])).contains("unknown field"));
 }
 
-/// Every stream's first record names its run and its writer.
 #[test]
 fn a_stream_s_first_record_names_its_run_and_writer() {
     let ready = r#"{"t":"ready","q":1,"run":"0123456789abcdef0123456789abcdef","process":{"pid":8,"created":12},"window":5,"location":"L","keyboard":null,"pad":null}"#;
@@ -268,7 +261,6 @@ fn a_stream_s_first_record_names_its_run_and_writer() {
     ));
 }
 
-/// JSON whitespace may lead a record; anything else than an object may not.
 #[test]
 fn whitespace_may_lead_a_record() {
     let spaced = format!(" \t{END}");

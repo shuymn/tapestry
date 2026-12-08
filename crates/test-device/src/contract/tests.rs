@@ -1,7 +1,3 @@
-//! The checker against run folders written in a temporary folder: a
-//! matching single run, an outer run with its killed inner, and a set, each
-//! then broken in one way.
-
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -29,29 +25,22 @@ fn write(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
 }
 
-/// A runner's cut code: `0x40000000` plus bits of its run id.
 fn cut(run: &str) -> i32 {
     0x4000_0000 + i32::from_str_radix(&run[..6], 16).unwrap()
 }
 
-/// One run's folder: its children, its files (each sealed), its children's
-/// exits, and its end (none when it is killed).
 struct RunSpec {
     run: &'static str,
     row: &'static str,
     role: &'static str,
     process: (u32, u64),
-    /// Its children's `spawn` records: name and process.
     spawns: Vec<(&'static str, (u32, u64))>,
-    /// Its cut code.
     cut: i32,
     set: Option<&'static str>,
     inner: Option<Value>,
     files: Vec<(&'static str, Vec<u8>)>,
-    /// Files written without the runner's seal.
     unsealed: Vec<(&'static str, Vec<u8>)>,
     exits: Vec<Value>,
-    /// Records after the exits (a survivor's seals).
     after: Vec<Value>,
     end: Option<Value>,
 }
@@ -107,7 +96,6 @@ impl RunSpec {
     }
 }
 
-/// A link's `open`, naming its run and its writer.
 fn open(run: &str, (pid, created): (u32, u64)) -> Value {
     json!({"t": "open", "q": 1, "run": run, "process": {"pid": pid, "created": created}, "freq": 10_000_000, "location": "L", "com": "COM4", "path": "P"})
 }
@@ -124,7 +112,6 @@ fn link(run: &str, writer: (u32, u64)) -> Vec<u8> {
     .into_bytes()
 }
 
-/// A recorder's `ready`, naming its run and itself.
 fn ready(run: &str, pid: u32) -> Value {
     json!({"t": "ready", "q": 1, "run": run, "process": {"pid": pid, "created": u64::from(pid) * 10}, "window": 5, "location": "L", "keyboard": 1, "pad": 2})
 }
@@ -159,8 +146,6 @@ const fn spawned(role: &'static str, name: &'static str) -> Option<Spawned> {
     Some(Spawned { role, name })
 }
 
-/// A verdict line reading `inputs` (role, path, file) with the files'
-/// current digests.
 fn verdict(
     run: &str,
     row: &str,
@@ -198,7 +183,6 @@ fn rule(
     }
 }
 
-/// A single run of row `sink`: three checks by `judge`.
 struct Single {
     dir: tempfile::TempDir,
     spec: RunSpec,
@@ -277,8 +261,6 @@ impl Single {
         self.dir.path().join(rel)
     }
 
-    /// Writes the run and the verdicts, each `(check, outcome)`, reading
-    /// their declared files.
     fn write_with(&self, verdicts: &[(&str, &str)]) {
         self.spec.write(self.dir.path());
         let mut out = String::new();
@@ -313,7 +295,6 @@ impl Single {
     }
 }
 
-/// One mismatch containing `needle`, else a panic naming the report.
 #[track_caller]
 fn mismatch(report: &Report, needle: &str) {
     assert!(
@@ -418,7 +399,6 @@ fn a_check_reading_an_errored_stretch_is_incomplete() {
         &s.check(),
         "check `n1.neutral` is Pass, but its evidence is incomplete: role `run`'s recorder.jsonl has 1 recorder errors",
     );
-    // Its producer saying so does not pass the row's expectation either.
     s.write_with(&[
         ("provenance", "pass"),
         ("n1.neutral", "incomplete"),
@@ -526,16 +506,12 @@ fn an_unsealed_file_fails() {
     mismatch(&s.check(), "run/shot-a.png has no seal");
 }
 
-/// The inner runner's process.
 const INNER_PROCESS: (u32, u64) = (500, 5000);
 
-/// The inner's link, as its runner wrote it.
 fn inner_link() -> Vec<u8> {
     link(RUN_B, INNER_PROCESS)
 }
 
-/// An outer run of row `sink-kill` that spawned, then killed (its job
-/// terminated), its inner `sink`.
 struct Outer {
     dir: tempfile::TempDir,
     outer: RunSpec,
@@ -612,8 +588,6 @@ impl Outer {
         inner.process = INNER_PROCESS;
         inner.spawns = vec![("recorder", (600, 6000))];
         inner.set = Some(RUN_A);
-        // Killed, the inner seals nothing: the outer seals its link after
-        // it saw it end.
         inner.unsealed = vec![("link.jsonl", inner_link())];
         inner.files.clear();
         inner.exits.clear();
@@ -680,8 +654,6 @@ fn a_killed_exit_needs_its_observer() {
         &report,
         "role `inner`: run.jsonl: the stream has no end record, and its writer was not cut short",
     );
-    // An exit observed with another code than the observer's cut code is
-    // the process ending by itself, after the kill or not.
     o.outer.exits.push(kill("inner", INNER_PROCESS));
     o.outer.exits.push(exit("inner", INNER_PROCESS, 1));
     o.write();
@@ -689,8 +661,6 @@ fn a_killed_exit_needs_its_observer() {
         &check(&Outer::expectation(), o.dir.path(), COMMIT),
         "role `inner`'s runner must be killed",
     );
-    // Nor does an exit with the observer's cut code stand for a code the
-    // process ended with by itself.
     let o = Outer::new();
     let mut e = Outer::expectation();
     for r in &mut e.exits {
@@ -781,8 +751,6 @@ fn an_execution_error_never_matches_a_negative_row() {
     );
 }
 
-/// A set of row `p1-compare`: roles A1 (`p1`) and R1 (`p1-ref`), one
-/// check by `compare` reading both shots.
 struct SetDir {
     dir: tempfile::TempDir,
     set: &'static str,
@@ -929,7 +897,6 @@ fn a_png_replaced_by_one_of_another_set_fails() {
         s.dir.path().join("A1/shot-a.png"),
     )
     .unwrap();
-    // The producer read the replaced file as it is.
     s.write_verdict();
     let report = s.check();
     mismatch(&report, "A1/shot-a.png has sha256");
@@ -959,7 +926,6 @@ fn a_role_run_of_another_row_fails() {
         &s.check(),
         "role `A1`: A1/run.jsonl names row `p1-ref`, the reservation `p1`",
     );
-    // Nor can the reservation give a role another row.
     let text = fs::read_to_string(s.dir.path().join(RESERVATION)).unwrap();
     let swapped = text.replace(r#""role":"A1","row":"p1""#, r#""role":"A1","row":"p1-ref""#);
     assert_ne!(text, swapped);
@@ -971,8 +937,6 @@ fn a_role_run_of_another_row_fails() {
 fn a_consistent_capture_from_another_set_fails() {
     let s = SetDir::new("set-1", RUN_A, RUN_B);
     let other = SetDir::new("set-2", RUN_C, RUN_B);
-    // Another set's complete, self-consistent A1 folder in place of this
-    // set's, and the producer's verdict over it.
     fs::remove_dir_all(s.dir.path().join("A1")).unwrap();
     other.a1.write(&s.dir.path().join("A1"));
     s.write_verdict();
@@ -1034,15 +998,12 @@ fn an_unusable_expectation_is_named() {
 #[test]
 fn a_stream_cut_short_by_a_process_nobody_killed_fails() {
     let mut s = Single::new();
-    // The recorder exited by itself, observed, without its end.
     s.spec.files[1].1 = line(&ready(RUN_A, 200)).into_bytes();
     s.write();
     mismatch(
         &s.check(),
         "role `run`: recorder.jsonl: the stream has no end record, and its writer was not cut short",
     );
-    // Killed by its runner, it may stop short; the dropped line is noted.
-    // The runner seals it after it observed the end.
     let mut cut_short = line(&ready(RUN_A, 200));
     cut_short += r#"{"t":"end""#;
     let bytes = cut_short.into_bytes();
@@ -1109,7 +1070,6 @@ fn a_recorder_event_read_from_an_errored_stream_is_incomplete() {
     s.spec.files[1].1 = recorder(RUN_A, 200, &[(5, 7)]);
     s.write();
     let mut e = Single::expectation();
-    // `n1.shot` reads the recorder's `ready` without reading its file.
     e.checks[2].events = vec![Event {
         role: SINGLE,
         stream: RECORDER,
@@ -1121,9 +1081,6 @@ fn a_recorder_event_read_from_an_errored_stream_is_incomplete() {
     );
 }
 
-/// A stream counts for a record rule or an event only when sealed: a
-/// complete recorder stream left in the folder without its seal (another
-/// run's, or one the runner never finished) supplies no `ready`.
 #[test]
 fn a_stream_counts_only_when_sealed() {
     let s = Single::new();
@@ -1140,7 +1097,6 @@ fn a_stream_counts_only_when_sealed() {
         ("n1.neutral", "pass"),
         ("n1.shot", "pass"),
     ]);
-    // The verdict reads no file now; the event still reads the recorder.
     let verdicts = fs::read_to_string(s.path("verdicts-judge.jsonl")).unwrap();
     let rewritten: String = verdicts
         .lines()
@@ -1155,7 +1111,6 @@ fn a_stream_counts_only_when_sealed() {
         })
         .collect();
     write(&s.path("verdicts-judge.jsonl"), rewritten.as_bytes());
-    // The control: sealed, it counts.
     let report = check(&e, s.dir.path(), COMMIT);
     assert!(report.ok(), "{report:#?}");
     let text = fs::read_to_string(s.path(RUN)).unwrap();
@@ -1176,8 +1131,6 @@ fn a_stream_counts_only_when_sealed() {
     );
 }
 
-/// A verdict names the run or set it judges: one copied from another set
-/// whose files are byte-identical does not count.
 #[test]
 fn a_verdict_of_another_run_fails() {
     let s = SetDir::new("set-1", RUN_A, RUN_B);
@@ -1193,9 +1146,6 @@ fn a_verdict_of_another_run_fails() {
     );
 }
 
-/// The outer seals the killed inner's link only after it saw the inner
-/// end; every arrangement of the outer's kill record and its seal, with the
-/// seal's digest and role right or wrong, against an oracle.
 #[test]
 fn a_survivor_seals_only_what_it_saw_end() {
     for seal_after_kill in [true, false] {
@@ -1213,7 +1163,6 @@ fn a_survivor_seals_only_what_it_saw_end() {
                 if seal_after_kill {
                     o.outer.after.push(seal);
                 } else {
-                    // Before its observation of the inner's end.
                     o.outer.exits.insert(1, seal);
                 }
                 o.write();
@@ -1237,7 +1186,6 @@ fn a_survivor_seals_only_what_it_saw_end() {
             }
         }
     }
-    // Nor does a survivor seal the file of a run nobody killed.
     let mut o = Outer::new();
     o.outer.exits.retain(|x| x["name"] != "inner");
     o.outer.exits.push(exit("inner", INNER_PROCESS, 0));
@@ -1248,13 +1196,10 @@ fn a_survivor_seals_only_what_it_saw_end() {
     );
 }
 
-/// The inner's recorder writes `ready` as process 600 and no `end`.
 fn cut_recorder() -> Vec<u8> {
     line(&ready(RUN_B, 600)).into_bytes()
 }
 
-/// A recorder its own runner saw end by itself, without its `end`, is not
-/// excused by the runner's later kill, nor by the killer's observation.
 #[test]
 fn a_recorder_its_runner_saw_end_is_not_excused_by_a_later_kill() {
     let mut o = Outer::new();
@@ -1268,8 +1213,6 @@ fn a_recorder_its_runner_saw_end_is_not_excused_by_a_later_kill() {
     );
 }
 
-/// An exit rule's process is the writer its stream names: an exit of
-/// another process under the recorder's name does not stand for it.
 #[test]
 fn an_exit_of_another_process_does_not_match() {
     let mut s = Single::new();
@@ -1281,8 +1224,6 @@ fn an_exit_of_another_process_does_not_match() {
     );
 }
 
-/// A sealed link that recorded an error fails the run though the runner's
-/// `end` names none: each kind of error, and none as the control.
 #[test]
 fn a_link_error_fails_the_run() {
     let open = open(RUN_A, (100, 1000));
@@ -1325,10 +1266,6 @@ fn a_link_error_fails_the_run() {
     }
 }
 
-/// A stream counts only as its own run's: its first record names the run
-/// and the writer its runner set. A complete link of the same build left by
-/// another run, or written by another process, is not the inner's, though
-/// the outer seals it after the kill.
 #[test]
 fn a_stream_of_another_run_or_writer_is_not_evidence() {
     for (run, writer, want) in [
@@ -1347,18 +1284,13 @@ fn a_stream_of_another_run_or_writer_is_not_evidence() {
         );
         mismatch(&report, "inner/link.jsonl is not evidence");
     }
-    // The control: the inner's own link, sealed by the outer.
     let o = Outer::new();
     let report = check(&Outer::expectation(), o.dir.path(), COMMIT);
     assert!(report.ok(), "{report:#?}");
 }
 
-/// Only the runner that cut a writer short seals what that writer wrote,
-/// after it observed the end: not the killed run itself, nor another
-/// runner than the one that cut it.
 #[test]
 fn only_the_runner_that_cut_a_writer_seals_its_stream() {
-    // The inner sealed its own link, then the outer killed it.
     let mut o = Outer::new();
     o.inner.unsealed.clear();
     o.inner.files = vec![(LINK, inner_link())];
@@ -1367,8 +1299,6 @@ fn only_the_runner_that_cut_a_writer_seals_its_stream() {
     let report = check(&Outer::expectation(), o.dir.path(), COMMIT);
     mismatch(&report, "role `inner`: a seal not of this run's own files");
     mismatch(&report, "inner/link.jsonl is not evidence");
-    // The inner cut its recorder short; the outer seals the recorder's
-    // stream.
     let mut o = Outer::new();
     let bytes = cut_recorder();
     o.inner.unsealed.push((RECORDER, bytes.clone()));
@@ -1393,10 +1323,6 @@ fn only_the_runner_that_cut_a_writer_seals_its_stream() {
     );
 }
 
-/// An end observed before its writer's last record cannot be: the outer's
-/// exit of the inner at counter 0, before the inner's link opened at 1,
-/// leaves the inner's end ambiguous, so neither its kill nor its cut
-/// stream stands.
 #[test]
 fn an_end_observed_before_the_writer_s_last_record_does_not_stand() {
     let mut o = Outer::new();
@@ -1412,7 +1338,6 @@ fn an_end_observed_before_the_writer_s_last_record_does_not_stand() {
         &report,
         "role `inner`: run.jsonl: the stream stops short and its writer's end is ambiguous: process 500's end is observed at 0, before its last record at 3",
     );
-    // After the writer's last record, but before the kill it follows.
     let mut o = Outer::new();
     for x in &mut o.outer.exits {
         if x["t"] == "exit" && x["name"] == "inner" {
@@ -1426,9 +1351,6 @@ fn an_end_observed_before_the_writer_s_last_record_does_not_stand() {
     );
 }
 
-/// The roles' runs are bound to each other: the inner's runner is the
-/// process its outer spawned as `inner`, and a runner kills only a child it
-/// spawned, by the name it spawned it under.
 #[test]
 fn a_run_kills_and_hosts_only_its_own_children() {
     let mut o = Outer::new();
@@ -1447,8 +1369,6 @@ fn a_run_kills_and_hosts_only_its_own_children() {
     );
 }
 
-/// Each runner has a cut code of its own form, and no two runners share
-/// one, so a cut code names the runner that cut.
 #[test]
 fn runners_have_cut_codes_of_their_own() {
     let mut s = SetDir::new("set-1", RUN_A, RUN_B);
@@ -1466,8 +1386,6 @@ fn runners_have_cut_codes_of_their_own() {
     );
 }
 
-/// A stream whose first record names another run supplies nothing, its
-/// writer's exit included: the exit binds to the run's `spawn` record.
 #[test]
 fn a_stream_header_of_another_run_supplies_nothing() {
     let mut s = Single::new();
@@ -1478,7 +1396,6 @@ fn a_stream_header_of_another_run_supplies_nothing() {
         &report,
         "role `run`: recorder.jsonl is not this run's: its first record names run",
     );
-    // Its exit is still the spawned recorder's, and matches.
     assert!(
         !report
             .mismatches
@@ -1488,7 +1405,6 @@ fn a_stream_header_of_another_run_supplies_nothing() {
     );
 }
 
-/// A child that writes no stream (the player) binds by its `spawn` record.
 #[test]
 fn a_child_without_a_stream_binds_by_its_spawn() {
     let mut s = Single::new();
@@ -1513,10 +1429,6 @@ fn a_child_without_a_stream_binds_by_its_spawn() {
     );
 }
 
-/// Two runners observe one end: the inner terminated its recorder (its
-/// cut code), and the outer, after it killed the inner, saw the same code.
-/// They agree by the code, and the end is the inner's cut; a code that
-/// differs leaves the end ambiguous.
 #[test]
 fn observers_agree_by_the_exit_code() {
     for other in [false, true] {
@@ -1557,7 +1469,6 @@ fn observers_agree_by_the_exit_code() {
             mismatch(&report, "the exit codes recorded for process 600 disagree");
         } else {
             assert!(report.ok(), "{report:#?}");
-            // The outer did not cut it: its observation is not its kill.
             let last = e.exits.len() - 1;
             e.exits[last].exit = Exit::Killed;
             mismatch(
@@ -1568,21 +1479,6 @@ fn observers_agree_by_the_exit_code() {
     }
 }
 
-/// Every way the inner's recorder may truly have ended (its `end` written
-/// and exit 0, exit 3 without `end`, or still running when the outer
-/// terminated the inner's job), against every way that end may be
-/// recorded: the outer's observation before or after its kill, at a
-/// counter after or (impossibly) before the recorder's last record; the
-/// inner's own observation (none, the same code, another code); the seal
-/// (by the outer after its observation, by the outer before it, by the
-/// inner, none); and the stream's first record naming this run or another.
-/// The observations follow from the true end: a runner reads its own cut
-/// code only when its termination ended the process, and nobody sees a
-/// running process end before the termination. The oracle judges from the
-/// true end and order alone; the full contract (the recorder's exit
-/// declared as the truth makes it, and a rule reading the stream) matches
-/// exactly when the oracle accepts. Its positive controls: the recorder
-/// cut short by the job, and the recorder that ended by itself.
 #[test]
 fn a_stream_cut_short_is_excused_only_by_the_runner_that_ended_it() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1617,8 +1513,6 @@ fn a_stream_cut_short_is_excused_only_by_the_runner_that_ended_it() {
                 ] {
                     for inner_saw in [InnerSaw::Nothing, InnerSaw::Same, InnerSaw::Other] {
                         for own_run in [true, false] {
-                            // Nobody sees a running process end before the
-                            // termination that ends it.
                             if fate == Fate::Running && inner_saw != InnerSaw::Nothing {
                                 continue;
                             }
@@ -1638,8 +1532,6 @@ fn a_stream_cut_short_is_excused_only_by_the_runner_that_ended_it() {
                             let mut o = Outer::new();
                             let mut seen = exit("inner-recorder", REC, code);
                             seen["q"] = json!(if late { 100 } else { 4 });
-                            // The outer's exits: its recorder, its kill of
-                            // the inner, the inner's end.
                             let at = if before_kill { 1 } else { 3 };
                             o.outer.exits.insert(at, seen);
                             let seal = survivor_seal(RUN_B, INNER, RECORDER, &bytes);
@@ -1686,7 +1578,6 @@ fn a_stream_cut_short_is_excused_only_by_the_runner_that_ended_it() {
                             });
                             o.write();
                             let report = check(&e, o.dir.path(), COMMIT);
-                            // The oracle, from the true end and order.
                             let accepted = own_run
                                 && late
                                 && match fate {
@@ -1716,8 +1607,6 @@ fn a_stream_cut_short_is_excused_only_by_the_runner_that_ended_it() {
     assert_eq!(controls, (true, true), "a positive control never matched");
 }
 
-/// A run is judged against the expectation compiled into its runner: a
-/// checker of another commit names the difference.
 #[test]
 fn a_run_of_another_runner_commit_fails() {
     let s = Single::new();
@@ -1728,12 +1617,6 @@ fn a_run_of_another_runner_commit_fails() {
     );
 }
 
-/// A single run's expectation recast as a set's role: every rule names the
-/// role, each check id is the role's (`A1/n1.neutral`), and its own
-/// provenance is left out; a set composed of two roles and one provenance
-/// over both links has no problems, while keeping each role's provenance
-/// declares a check twice. An expectation with an inner run, or a set, is
-/// not a role.
 #[test]
 fn a_set_provenance_and_role_ids_pass_problems() {
     let single = Single::expectation();

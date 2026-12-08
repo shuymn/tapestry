@@ -1,19 +1,11 @@
-//! The report rate and reporting mode, which survive the reboot that
-//! applies them in a watchdog scratch register (docs/test-device.md
-//! "Report rate").
-
-/// The interrupt endpoints' polling interval.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Rate {
-    /// `bInterval` 1.
     #[default]
     Hz1000,
-    /// `bInterval` 8.
     Hz125,
 }
 
 impl Rate {
-    /// The endpoints' `bInterval`, in ms at full speed.
     #[must_use]
     pub const fn interval_ms(self) -> u8 {
         match self {
@@ -22,7 +14,6 @@ impl Rate {
         }
     }
 
-    /// The interval in µs.
     #[must_use]
     pub const fn interval_us(self) -> u32 {
         self.interval_ms() as u32 * 1000
@@ -46,14 +37,10 @@ impl Rate {
     }
 }
 
-/// When the device sends reports.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Reporting {
-    /// Only when a control changes.
     #[default]
     OnChange,
-    /// At every poll, but only inside a lease: outside one the device stays
-    /// silent, so it never wakes a player's input thread while idle.
     Continuous,
 }
 
@@ -76,21 +63,15 @@ impl Reporting {
     }
 }
 
-/// The mode the firmware runs in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mode {
     pub rate: Rate,
     pub reporting: Reporting,
 }
 
-/// The scratch word's tag: a word without it (power-on garbage, another
-/// firmware's value) means the default mode.
 const TAG: u32 = 0x4D4F_0000;
 
 impl Mode {
-    /// The mode byte in each pad report and in `hello`: the interval in ms
-    /// in the low nibble, bit 4 for continuous reporting. Bit 7 is the
-    /// report's [`crate::report::PREVIOUS_VALID`], never part of the mode.
     #[must_use]
     pub const fn byte(self) -> u8 {
         let continuous = match self.reporting {
@@ -100,7 +81,6 @@ impl Mode {
         self.rate.interval_ms() | continuous
     }
 
-    /// The mode a [`Self::byte`] names.
     #[must_use]
     pub const fn from_byte(b: u8) -> Option<Self> {
         let rate = match b & 0x0F {
@@ -116,21 +96,18 @@ impl Mode {
         Some(Self { rate, reporting })
     }
 
-    /// `bcdDevice`: revision information only. Windows keys interface
-    /// instances on VID, PID and MI, so a mode change makes no new device
-    /// instance.
+    // Windows keys interface instances on VID, PID and MI, so a changed
+    // `bcdDevice` makes no new device instance.
     #[must_use]
     pub const fn bcd_device(self) -> u16 {
         0x0100 | self.byte() as u16
     }
 
-    /// The scratch register's word.
     #[must_use]
     pub const fn scratch(self) -> u32 {
         TAG | self.byte() as u32
     }
 
-    /// The mode a scratch word holds; the default for any other word.
     #[must_use]
     pub const fn from_scratch(word: u32) -> Self {
         if word & 0xFFFF_FF00 != TAG {

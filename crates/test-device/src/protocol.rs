@@ -1,14 +1,3 @@
-//! The control link's protocol (docs/test-device.md "Commands"): one
-//! command per line from the host, one answer per line from the device,
-//! with trace records ([`crate::trace::Record`]) interleaved. Answers start
-//! with a lowercase word, trace records with an uppercase letter.
-//!
-//! A line ends at a line feed and nowhere else, and each side reads only
-//! the form its type writes: a line is a command, an answer or a record
-//! exactly when it parses and the value's `Display` writes the same bytes
-//! back (`parse_canonical`). The host writes commands only through
-//! [`encode`].
-
 use core::fmt;
 
 use crate::boot::Cause;
@@ -17,18 +6,12 @@ use crate::lease::{Reason, Refusal};
 use crate::mode::{Mode, Rate, Reporting};
 use crate::trace::Ep;
 
-/// The protocol's version, the first field of `hello`.
 pub const VERSION: u32 = 2;
-/// The most changes one pattern item makes in its report.
 pub const MAX_CHANGES: usize = 8;
-/// The longest command line, line feed excluded.
 pub const MAX_LINE: usize = 160;
-/// The longest answer or trace record line, line feed included.
 pub const MAX_ANSWER: usize = 255;
-/// The number of pad buttons.
 pub const BUTTONS: u8 = 16;
 
-/// A [`fmt::Write`] that only compares what is written with a line.
 struct Same<'a> {
     rest: &'a [u8],
 }
@@ -45,7 +28,6 @@ impl fmt::Write for Same<'_> {
     }
 }
 
-/// Whether `v`'s `Display` writes exactly `line`.
 pub(crate) fn writes_back(v: &impl fmt::Display, line: &str) -> bool {
     let mut same = Same {
         rest: line.as_bytes(),
@@ -53,9 +35,6 @@ pub(crate) fn writes_back(v: &impl fmt::Display, line: &str) -> bool {
     fmt::write(&mut same, format_args!("{v}")).is_ok() && same.rest.is_empty()
 }
 
-/// A connection's session token: 64 bits of the boot ROM's per-boot
-/// random number and the connection's count within that boot, written as 24
-/// lowercase hex digits (docs/test-device.md "Lease and Disarm").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Token {
     pub boot: u64,
@@ -69,7 +48,6 @@ impl fmt::Display for Token {
 }
 
 impl Token {
-    /// 24 lowercase hex digits.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         if s.len() != 24 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
@@ -82,8 +60,6 @@ impl Token {
     }
 }
 
-/// A lease's id: its connection's token and its number among that
-/// connection's grants, written `<token>:<n>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LeaseId {
     pub token: Token,
@@ -107,14 +83,10 @@ impl LeaseId {
     }
 }
 
-/// A control of either HID interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Control {
-    /// A keyboard usage: a modifier 0xE0-0xE7 or a usage below 128.
     Key(u8),
-    /// A pad button, 1 to [`BUTTONS`].
     Button(u8),
-    /// The pad's X axis (the turntable).
     Axis,
 }
 
@@ -136,7 +108,6 @@ impl Control {
     }
 }
 
-/// One change: a key or button down (1) or up (0), or the axis' value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Change {
     pub control: Control,
@@ -155,7 +126,6 @@ impl fmt::Display for Change {
 }
 
 impl Change {
-    /// `k<usage>+`, `k<usage>-`, `b<n>+`, `b<n>-` or `x<value>`.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         let (kind, rest) = s.split_at_checked(1)?;
@@ -183,8 +153,6 @@ impl Change {
     }
 }
 
-/// A pattern item: up to [`MAX_CHANGES`] changes on one endpoint, sent as
-/// one report `at` µs after the pattern's start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Item {
     pub at: u64,
@@ -193,7 +161,6 @@ pub struct Item {
 }
 
 impl Item {
-    /// An item of `changes`, all on one endpoint, none of them twice.
     #[must_use]
     pub fn new(at: u64, changes: &[Change]) -> Option<Self> {
         let first = changes.first()?;
@@ -227,57 +194,49 @@ impl Item {
     }
 }
 
-/// A command from the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// `hello`: the build, mode, lease state, last disarm reason, fault
-    /// capability, quiet and session.
     Hello,
-    /// `mode <1000|125> <change|continuous>`: store the mode and reboot.
     Mode(Mode),
-    /// `lease <token> <ms> <deadline µs>`: a lease of `ms` for the
-    /// connection named by `token`, its first deadline at `deadline` on the
-    /// device's clock.
     Lease {
         token: Token,
         ms: u32,
         deadline: u64,
     },
-    /// `renew <id> <deadline µs>`: the lease's new deadline on the device's
-    /// clock ([`crate::lease::Lease::renew`]).
-    Renew { id: LeaseId, deadline: u64 },
-    /// `key <id> <usage> <0|1>`, `button <id> <n> <0|1>`, `axis <id> <v>`:
-    /// one held change, under lease `id`.
-    Set { id: LeaseId, change: Change },
-    /// `load`: forget the loaded pattern and start a new one.
+    Renew {
+        id: LeaseId,
+        deadline: u64,
+    },
+    Set {
+        id: LeaseId,
+        change: Change,
+    },
     Load,
-    /// `item <µs> <change>...`: append an item to the loaded pattern.
     Item(Item),
-    /// `arm <id> <device µs>`: play the loaded pattern from that time.
-    Arm { id: LeaseId, at: u64 },
-    /// `ping <n>`.
+    Arm {
+        id: LeaseId,
+        at: u64,
+    },
     Ping(u32),
-    /// `trace on|off`.
     Trace(bool),
-    /// `flush`: wait for pending reports, then send the trace and `F`.
     Flush,
-    /// `release`: end the lease; release everything.
     Release,
-    /// `bootsel`: reboot into the boot ROM's drive.
     Bootsel,
-    /// `detach <ms>`: leave the bus for `ms`, then come back.
-    Detach { ms: u32 },
-    /// `fault <name> [arg]`: a debug fault (`debug-faults` builds only).
-    Fault { fault: Fault, arg: i64 },
-    /// `revoke-test <id> <k|p> <trial>`: one phase-controlled revocation
-    /// trial on the endpoint under lease `id`, numbered `trial` in its `V`
-    /// record ([`crate::revoke`]).
-    RevokeTest { id: LeaseId, ep: Ep, trial: u32 },
+    Detach {
+        ms: u32,
+    },
+    Fault {
+        fault: Fault,
+        arg: i64,
+    },
+    RevokeTest {
+        id: LeaseId,
+        ep: Ep,
+        trial: u32,
+    },
 }
 
 impl Command {
-    /// The command a line's words hold, whatever their spacing and number
-    /// form; the device and the host read [`Command::parse_canonical`].
     #[must_use]
     pub fn parse(line: &str) -> Option<Self> {
         let mut w = line.split_ascii_whitespace();
@@ -377,15 +336,11 @@ impl Command {
         w.next().is_none().then_some(cmd)
     }
 
-    /// The command a line holds in the one form the host writes: the line
-    /// parses and the command's `Display` writes it back byte for byte.
     #[must_use]
     pub fn parse_canonical(line: &str) -> Option<Self> {
         Self::parse(line).filter(|c| writes_back(c, line))
     }
 
-    /// Whether the command grants, extends or acts under a lease: the
-    /// commands a host stops sending once it stops holding input.
     #[must_use]
     pub const fn holds_input(&self) -> bool {
         matches!(
@@ -457,8 +412,6 @@ impl fmt::Display for Command {
     }
 }
 
-/// A command line as the host writes it: the command's `Display` and its
-/// line feed.
 #[derive(Clone, Copy)]
 pub struct Line {
     buf: [u8; MAX_LINE + 1],
@@ -466,13 +419,11 @@ pub struct Line {
 }
 
 impl Line {
-    /// The bytes to write, line feed included.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         self.buf.get(..self.len).unwrap_or(&[])
     }
 
-    /// The command's text, without the line feed.
     #[must_use]
     pub fn text(&self) -> &str {
         let text = self.buf.get(..self.len.saturating_sub(1)).unwrap_or(&[]);
@@ -486,7 +437,6 @@ impl fmt::Debug for Line {
     }
 }
 
-/// A command whose line would pass [`MAX_LINE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Overlong;
 
@@ -496,7 +446,6 @@ impl fmt::Display for Overlong {
     }
 }
 
-/// Fills a [`Line`] up to [`MAX_LINE`].
 struct Fill<'a> {
     line: &'a mut Line,
 }
@@ -518,11 +467,6 @@ impl fmt::Write for Fill<'_> {
     }
 }
 
-/// The line the host writes for `command`: its `Display` and a line feed.
-///
-/// # Errors
-///
-/// [`Overlong`] when the text passes [`MAX_LINE`].
 pub fn encode(command: &Command) -> Result<Line, Overlong> {
     let mut line = Line {
         buf: [0; MAX_LINE + 1],
@@ -535,32 +479,20 @@ pub fn encode(command: &Command) -> Result<Line, Overlong> {
     Ok(line)
 }
 
-/// The malformed lines the framing probe sends (docs/test-device.md
-/// "Commands"), each answered exactly once with [`Malformed::answer`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Malformed {
-    /// A tab between the words.
     Tab,
-    /// Two spaces between the words.
     TwoSpaces,
     LeadingSpace,
     TrailingSpace,
-    /// An integer with a leading zero.
     LeadingZero,
-    /// An integer with a `+` sign.
     PlusSign,
-    /// A no-break space (U+00A0) between the words.
     NonAsciiSpace,
-    /// A carriage return between the words.
     CrInside,
-    /// A carriage return before the line feed.
     CrBeforeLf,
     EmptyLine,
-    /// A NUL byte in the line.
     Nul,
-    /// Bytes that are not UTF-8.
     NotUtf8,
-    /// 161 bytes before the line feed.
     Overlong,
 }
 
@@ -587,7 +519,6 @@ impl Malformed {
         Self::Overlong,
     ];
 
-    /// The case's bytes, its line feed included.
     #[must_use]
     pub const fn bytes(self) -> &'static [u8] {
         match self {
@@ -607,7 +538,6 @@ impl Malformed {
         }
     }
 
-    /// The device's answer to the case.
     #[must_use]
     pub const fn answer(self) -> Error {
         match self {
@@ -636,26 +566,15 @@ impl Malformed {
     }
 }
 
-/// Why a command was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The line is not a command in its one form (or not UTF-8). Ends the
-    /// lease.
     Syntax,
-    /// The line is longer than [`MAX_LINE`]. Ends the lease.
     Overlong,
     Lease(Refusal),
-    /// The pattern is full, or an item is earlier than the one before it
-    /// on its endpoint.
     Pattern,
-    /// A pattern is armed: `load`, `item` and held changes wait for it.
     Playing,
-    /// Timing commands wait until the pad's endpoint is identified (its
-    /// buffer's LENGTH equals the pad report's).
     Unidentified,
-    /// This build has no debug faults.
     NoFaults,
-    /// The revocation trial needs 125 Hz reporting on change.
     Mode,
 }
 
@@ -703,49 +622,29 @@ impl Error {
     }
 }
 
-/// The device's state in `hello`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hello<'a> {
     pub version: u32,
-    /// The firmware's build id (`TEST_DEVICE_BUILD` at build time).
     pub build: &'a str,
     pub mode: Mode,
-    /// The held lease's number within the connection.
     pub lease: Option<u32>,
     pub armed: bool,
     pub reason: Reason,
     pub boot: Cause,
-    /// Consecutive watchdog boots.
     pub count: u8,
-    /// Whether the pad's endpoint is identified.
     pub identified: bool,
-    /// Whether the firmware was built with `debug-faults`.
     pub faults: bool,
-    /// Whether no lease is held, nothing plays, and on each endpoint
-    /// nothing is held, queued, pending or owed and the last report the
-    /// host took was neutral.
     pub quiet: bool,
-    /// The connection's token; `None` when the boot's random read failed.
     pub session: Option<Token>,
 }
 
-/// An answer from the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer<'a> {
     Ok,
     Err(Error),
     Hello(Hello<'a>),
-    /// `pong <n> <µs>`: the device's 64-bit µs, sampled after the ping was
-    /// read and before the pong was queued.
-    Pong {
-        n: u32,
-        at: u64,
-    },
-    /// `lease <id> <deadline µs>`: a grant's or renewal's answer.
-    Leased {
-        id: LeaseId,
-        deadline: u64,
-    },
+    Pong { n: u32, at: u64 },
+    Leased { id: LeaseId, deadline: u64 },
 }
 
 impl fmt::Display for Answer<'_> {
@@ -788,9 +687,6 @@ impl fmt::Display for Answer<'_> {
 }
 
 impl<'a> Answer<'a> {
-    /// The answer a line's words hold; `None` for a trace record or
-    /// anything else, and for a `hello` of a protocol version other than
-    /// [`VERSION`]: the host refuses a device it cannot read.
     fn parse(line: &'a str) -> Option<Self> {
         let flag = |s: &str| match s {
             "0" => Some(false),
@@ -855,8 +751,6 @@ impl<'a> Answer<'a> {
         v.next().is_none().then_some(a)
     }
 
-    /// The answer a line (without its line feed) holds in the one form the
-    /// device writes; any other line is malformed: `None`.
     #[must_use]
     pub fn parse_canonical(line: &'a str) -> Option<Self> {
         Self::parse(line).filter(|a| writes_back(a, line))
@@ -990,8 +884,6 @@ mod tests {
         assert!(Command::parse("item 5 b1+ b2+ b3+ b4+ b5+ b6+ b7+ b8+").is_some());
     }
 
-    /// A line is a command only in the form the host writes: each framing
-    /// probe case and every second form of a valid command is refused.
     #[test]
     fn only_the_canonical_form_parses() {
         for c in commands() {
@@ -1035,7 +927,6 @@ mod tests {
         ] {
             assert_eq!(Command::parse_canonical(&line), None, "{line:?}");
         }
-        // The canonical forms of the same commands parse.
         assert!(Command::parse_canonical(&format!("lease {token} 250 5000")).is_some());
         assert!(Command::parse_canonical(&format!("button {id} 1 1")).is_some());
         assert!(Command::parse_canonical("item 5 x3").is_some());
@@ -1174,8 +1065,6 @@ mod tests {
         assert_eq!(Answer::parse_canonical("ok then"), None);
     }
 
-    /// The device's lines are read in the one form it writes: a second
-    /// form of a valid answer is malformed.
     #[test]
     fn a_non_canonical_answer_is_malformed() {
         let hello = Answer::Hello(hello()).to_string();
@@ -1201,7 +1090,6 @@ mod tests {
         for line in &bad {
             assert_eq!(Answer::parse_canonical(line), None, "{line:?}");
         }
-        // Each stands for a valid answer read leniently.
         for line in &bad {
             assert!(Answer::parse(line).is_some(), "{line:?}");
         }
@@ -1209,14 +1097,9 @@ mod tests {
         assert_eq!(Answer::parse_canonical(&upper), None, "{upper}");
     }
 
-    /// Every answer and trace record at its largest fits [`MAX_ANSWER`]
-    /// with its line feed, counting the `hang` field `hello` gains in
-    /// protocol 3.
     #[test]
     fn every_answer_and_record_at_its_largest_fits_with_its_line_feed() {
         const HANG: &str = " hang 18446744073709551615 18446744073709551615";
-        // A dirty build of the debug faults: 12 hex digits, `-dirty`,
-        // `-faults`.
         let build = "0123456789ab-dirty-faults";
         assert_eq!(build.len(), 25);
         let hello = Answer::Hello(Hello {
@@ -1286,12 +1169,9 @@ mod tests {
         for line in lines {
             assert!(line.len() < MAX_ANSWER, "{} bytes: {line}", line.len());
         }
-        // The largest is longer than a command line.
         assert!(format!("{hello}{HANG}").len() >= MAX_LINE);
     }
 
-    /// A `hello` of another protocol version is refused, so the host never
-    /// reads a device whose lines mean something else.
     #[test]
     fn a_hello_of_another_version_is_refused() {
         let hello = Answer::Hello(Hello {

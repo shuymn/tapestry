@@ -1,31 +1,3 @@
-//! The verdict contract (docs/test-device.md "Verdicts"): a row's
-//! expectation, compiled into the repository, and the one checker that
-//! compares a run's kept files with it, so a run passes only on an exact
-//! match and every difference is named.
-//!
-//! The checker binds each role to its run only from the reservation the
-//! runner wrote (a set's `reservation.jsonl`, an outer run's `start`, or a
-//! single run's own `start`), reads every stream and verdict file with the
-//! strict reader ([`crate::evidence`]), and compares: the role's runs, the
-//! streams' completeness, each process's exit, the records, the runners'
-//! errors, and every check's producer, outcome and inputs, each input
-//! against its seal.
-//!
-//! Evidence counts only through one gate, [`Usable`]: a stream other than a
-//! role's `run.jsonl` is read once, and its records count (for a record
-//! rule, an event a check reads, a check's input) only when its first
-//! record names the role's run and the stream's writer, and the digest of
-//! the bytes that were parsed equals a seal bound to the role's run (its
-//! own runner's, or, for a writer cut short, the runner's that cut it,
-//! after it observed the end). A `run.jsonl` holds the seals, so its digest
-//! is that of the bytes it was parsed from, and its `start` binds it to the
-//! reservation.
-//!
-//! What ended a process is read from its exit code: a runner terminates
-//! with its own cut code, so an exit that reads its observer's cut code,
-//! after that observer's kill, is a cut, and any other is the process
-//! ending by itself ([`ending`]).
-
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -36,48 +8,28 @@ use sha2::{Digest, Sha256};
 
 use crate::evidence::{self, Kinds, Outcome, Process, Run, Start, Stream};
 
-/// The runner's stream in a run's folder.
 pub const RUN: &str = "run.jsonl";
-/// The link's stream.
 pub const LINK: &str = "link.jsonl";
-/// The recorder's stream.
 pub const RECORDER: &str = "recorder.jsonl";
-/// A set's reservation.
 pub const RESERVATION: &str = "reservation.jsonl";
-/// The role of a single run, bound by its own `start`.
 pub const SINGLE: &str = "run";
-/// The role of the inner run an outer run reserves in its `start`.
 pub const INNER: &str = "inner";
-/// The name of a role's runner in an [`ExitRule`].
 pub const RUNNER: &str = "runner";
 
-/// A row's expectation: everything a run of it must show, declared before
-/// it runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expectation {
     pub row: &'static str,
-    /// Where its roles' runs are reserved.
     pub binding: Binding,
-    /// Its roles and the row each runs: `run` (and `inner` for an outer
-    /// run) for [`Binding::Run`], the reserved roles for [`Binding::Set`].
     pub roles: Vec<Role>,
-    /// The exit of each process it starts, every role's runner included.
     pub exits: Vec<ExitRule>,
-    /// The records its streams must hold.
     pub records: Vec<RecordRule>,
-    /// Its checks, exactly.
     pub checks: Vec<CheckRule>,
-    /// What makes it a negative row.
     pub negative: Option<Negative>,
 }
 
-/// Where a row's roles are reserved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Binding {
-    /// A single run, bound by its own `start`, and the inner run that
-    /// `start` reserves, if the row has one.
     Run,
-    /// A set, bound by its `reservation.jsonl`.
     Set,
 }
 
@@ -87,22 +39,14 @@ pub struct Role {
     pub row: &'static str,
 }
 
-/// A process's exit: the role whose runner observes it, its name
-/// ([`RUNNER`] for the role's runner, else the name the observer's `exit`
-/// record gives), the child it must be, and how it ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitRule {
     pub role: &'static str,
     pub process: &'static str,
-    /// The child the process is, by the `spawn` record that started it.
-    /// Required for every process but a role's runner, whose process its
-    /// own `start` names.
     pub spawn: Option<Spawned>,
     pub exit: Exit,
 }
 
-/// A child by its `spawn` record: the role whose runner started it and the
-/// name that record gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spawned {
     pub role: &'static str,
@@ -111,15 +55,10 @@ pub struct Spawned {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
-    /// It ends by itself with this code (a runner: its `end` record's).
     Code(i32),
-    /// The observing role's runner ends it: the exit it observed carries
-    /// that runner's cut code, after its `kill` of the process or of the
-    /// child whose job holds it. For a role's runner: another runner's.
     Killed,
 }
 
-/// A record kind a role's stream holds `count` times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordRule {
     pub role: &'static str,
@@ -143,12 +82,8 @@ impl Count {
     }
 }
 
-/// One check: its id, the program that writes its verdict, the outcome it
-/// must have, the files it reads and the observed events it reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckRule {
-    /// Its id: a literal for a row's own checks, or, in a set's composed
-    /// expectation, the role's name and the role row's id (`A1/p1.volumes`).
     pub id: Cow<'static, str>,
     pub producer: &'static str,
     pub outcome: Outcome,
@@ -156,14 +91,12 @@ pub struct CheckRule {
     pub events: Vec<Event>,
 }
 
-/// A file of a role's run, by its path in the run's folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct File {
     pub role: &'static str,
     pub path: &'static str,
 }
 
-/// An observed event a check reads: a record kind in a role's stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
     pub role: &'static str,
@@ -171,8 +104,6 @@ pub struct Event {
     pub kind: &'static str,
 }
 
-/// A negative row's mutation, and its trigger: a check of its failing set
-/// whose failure shows the mutation took effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Negative {
     pub mutation: &'static str,
@@ -180,11 +111,6 @@ pub struct Negative {
 }
 
 impl Expectation {
-    /// What makes the expectation itself unusable: a repeated role or check,
-    /// a rule naming a role the row does not have, a role whose runner's
-    /// exit is not declared, a process other than a runner without the
-    /// stream it writes, a first check other than `provenance`, or a
-    /// negative row without a failing trigger.
     #[must_use]
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -255,10 +181,6 @@ impl Expectation {
     }
 }
 
-/// A single run's expectation recast as one role of a set: its exits,
-/// records and checks with its role renamed, each check's id prefixed with
-/// the role (`A1/p1.volumes`), and its own `provenance` left out, since the
-/// set states one provenance over every role's links.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AsRole {
     pub exits: Vec<ExitRule>,
@@ -267,8 +189,6 @@ pub struct AsRole {
 }
 
 impl Expectation {
-    /// This expectation as role `role` of a set, or `None` when it is not a
-    /// single run's (one role, [`SINGLE`], with no inner run).
     #[must_use]
     pub fn as_role(&self, role: &'static str) -> Option<AsRole> {
         if self.binding != Binding::Run || self.roles.iter().any(|r| r.name != SINGLE) {
@@ -329,8 +249,6 @@ impl Expectation {
     }
 }
 
-/// The checker's result: every difference from the expectation, named,
-/// and what it dropped from a killed writer's stream.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub mismatches: Vec<String>,
@@ -343,8 +261,6 @@ impl Report {
         self.mismatches.is_empty()
     }
 
-    /// `check`'s last line: `CONTRACT <row> ok` or `CONTRACT <row>
-    /// mismatch <n>`.
     #[must_use]
     pub fn last_line(&self, row: &str) -> String {
         if self.ok() {
@@ -359,30 +275,19 @@ impl Report {
     }
 }
 
-/// A role bound to its reserved run.
 struct Bound {
     name: &'static str,
-    /// The run's folder, relative to the folder `check` was given (empty:
-    /// that folder).
     dir: String,
-    /// What the reservation says the run's `start` must hold.
     run: String,
     row: &'static str,
     build: String,
     set: Option<String>,
 }
 
-/// A stream's standing as evidence: its records count only when
-/// [`Usable::Sealed`].
 #[derive(Debug)]
 enum Usable<R> {
-    /// Read once, its first record names the role's run and the stream's
-    /// writer, and the digest of the parsed bytes equals the seal bound to
-    /// the role's run.
     Sealed(Stream<R>),
-    /// Not there.
     Missing,
-    /// There, but not evidence: why.
     Not(String),
 }
 
@@ -403,28 +308,22 @@ impl<R> Usable<R> {
     }
 }
 
-/// A stream file as read once: its bytes' digest and its parse.
 struct Raw<R> {
     sha: String,
     parsed: Result<Stream<R>, evidence::Error>,
 }
 
-/// A bound role's run as its files show it.
 struct Seen {
-    /// The role's folder, relative to the folder `check` was given.
     dir: String,
     start: Start,
     run: Stream<Run>,
-    /// The digest of the bytes `run` was parsed from.
     run_sha: String,
     link: Option<Raw<evidence::Link>>,
     recorder: Option<Raw<evidence::Recorder>>,
-    /// The seals bound to this run, by path (see [`seals`]).
     seals: BTreeMap<String, String>,
 }
 
 impl Seen {
-    /// The process the run's one `spawn` record named `name` started.
     fn spawned(&self, name: &str) -> Result<Process, String> {
         let mut of = self.run.records.iter().filter_map(|r| match r {
             Run::Spawn(c) if c.name == name => Some(c.process),
@@ -437,8 +336,6 @@ impl Seen {
         }
     }
 
-    /// The process that writes `path`: the recorder the runner spawned
-    /// writes the recorder's stream, the runner everything else.
     fn writer(&self, path: &str) -> Result<Process, String> {
         if path == RECORDER {
             self.spawned("recorder")
@@ -447,8 +344,6 @@ impl Seen {
         }
     }
 
-    /// Why the stream at `path` is not this run's: its first record must
-    /// name the run and the stream's writer, as the runner set them.
     fn foreign(&self, path: &str) -> Option<String> {
         let (run, process) = match path {
             LINK => match self.link.as_ref()?.parsed.as_ref().ok()?.records.first()? {
@@ -484,8 +379,6 @@ impl Seen {
         }
     }
 
-    /// The host counter of the last record of the stream at `path`, when
-    /// it is read and this run's.
     fn last_q(&self, path: &str) -> Option<i64> {
         fn last<R: Kinds>(s: &Stream<R>) -> Option<i64> {
             s.records.iter().filter_map(Kinds::q).max()
@@ -502,8 +395,6 @@ impl Seen {
     }
 }
 
-/// An `exit` record: the role whose runner observed it, that runner's cut
-/// code, the record's place in that runner's stream, and the exit.
 struct Observed<'a> {
     role: &'a str,
     cut: i32,
@@ -511,7 +402,6 @@ struct Observed<'a> {
     exit: &'a evidence::Exit,
 }
 
-/// Every role's `exit` records.
 fn observed<'a>(seen: &'a BTreeMap<&str, Seen>) -> Vec<Observed<'a>> {
     seen.iter()
         .flat_map(|(role, s)| {
@@ -532,9 +422,6 @@ fn observed<'a>(seen: &'a BTreeMap<&str, Seen>) -> Vec<Observed<'a>> {
         .collect()
 }
 
-/// Whether process `w` was in the job of `child`, a process a runner
-/// started: it is `child`, or a process the run whose runner is `child`
-/// started (and so on down).
 fn holds(seen: &BTreeMap<&str, Seen>, child: Process, w: Process) -> bool {
     let mut open = vec![child];
     let mut done: Vec<Process> = Vec::new();
@@ -557,27 +444,13 @@ fn holds(seen: &BTreeMap<&str, Seen>, child: Process, w: Process) -> bool {
     false
 }
 
-/// How a writer ended, from the exits observed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ending {
-    /// Nothing cut it short: its stream must be whole.
     Whole,
-    /// Role `by`'s runner cut it short: its `exit` record at `at` in that
-    /// runner's stream observed it end with the runner's cut code.
     Cut { by: String, at: usize },
-    /// The records of its end disagree, or contradict its own records:
-    /// why.
     Ambiguous(String),
 }
 
-/// How process `w`, whose last record is at `last`, ended. Every exit
-/// observed of it must read the same code. An exit carrying its observing
-/// runner's cut code is that runner's cut, and counts only after that
-/// runner's `kill` of `w` or of the child whose job held it, at a counter
-/// not before that kill nor before `w`'s last record (the end is observed
-/// once `w` has ended, so after everything it wrote); otherwise the end is
-/// ambiguous. Any other exit is `w` ending by itself, and an exit an
-/// observer saw only once it had already happened is one.
 fn ending(
     seen: &BTreeMap<&str, Seen>,
     exits: &[Observed],
@@ -629,7 +502,6 @@ fn ending(
     }
 }
 
-/// Every writer's ending, by process.
 type Endings = Vec<(Process, Ending)>;
 
 fn ending_of(endings: &Endings, w: Process) -> Ending {
@@ -639,8 +511,6 @@ fn ending_of(endings: &Endings, w: Process) -> Ending {
         .map_or(Ending::Whole, |(_, e)| e.clone())
 }
 
-/// The ending of every process a run names: each role's runner and every
-/// child it spawned, against the last record of every stream it wrote.
 fn endings(seen: &BTreeMap<&str, Seen>, exits: &[Observed]) -> Endings {
     let mut processes: Vec<Process> = Vec::new();
     for s in seen.values() {
@@ -670,9 +540,6 @@ fn endings(seen: &BTreeMap<&str, Seen>, exits: &[Observed]) -> Endings {
     out
 }
 
-/// What `check` reads before any verdict: the binding's id, every bound
-/// role's run, every writer's ending, and the standing of each role's run
-/// stream (finished as its writer's ending allows) and its other streams.
 struct Evidence {
     id: String,
     seen: BTreeMap<&'static str, Seen>,
@@ -681,23 +548,13 @@ struct Evidence {
     usable: BTreeMap<&'static str, Streams>,
 }
 
-/// The standing of each bound role's streams as evidence, as `check`
-/// judges them before it reads any verdict: a producer judges only
-/// streams that stand, so it never judges a prefix the checker refuses.
 #[derive(Debug, Default)]
 pub struct Standing {
     streams: BTreeMap<(String, String), Result<(), String>>,
-    /// What kept the folder's runs from being read at all.
     problems: Vec<String>,
 }
 
 impl Standing {
-    /// Whether role `role`'s stream `stream` stands; why not.
-    ///
-    /// # Errors
-    ///
-    /// The stream is missing, unreadable, not the run's, unfinished for
-    /// its writer's ending, or unsealed; or the run was not read.
     pub fn of(&self, role: &str, stream: &str) -> Result<(), String> {
         match self.streams.get(&(role.to_owned(), stream.to_owned())) {
             Some(r) => r.clone(),
@@ -707,8 +564,6 @@ impl Standing {
     }
 }
 
-/// The standing of the streams of the run, set or outer run in `dir`
-/// against `e`, as [`check`] reads them.
 #[must_use]
 pub fn standing(e: &Expectation, dir: &Path, runner: &str) -> Standing {
     let mut report = Report::default();
@@ -745,9 +600,6 @@ pub fn standing(e: &Expectation, dir: &Path, runner: &str) -> Standing {
     }
 }
 
-/// Compares the run, set or outer run in `dir` with `e`, the expectation
-/// compiled into the runner of commit `runner`: every role's run must name
-/// that commit as its runner's.
 #[must_use]
 pub fn check(e: &Expectation, dir: &Path, runner: &str) -> Report {
     let mut report = Report::default();
@@ -771,7 +623,6 @@ pub fn check(e: &Expectation, dir: &Path, runner: &str) -> Report {
     report
 }
 
-/// Reads what `check` reads before any verdict, adding each mismatch.
 fn evidence(e: &Expectation, dir: &Path, runner: &str, report: &mut Report) -> Option<Evidence> {
     let (bound, id, mut root) = bind(e, dir, report)?;
     let mut seen: BTreeMap<&'static str, Seen> = BTreeMap::new();
@@ -834,18 +685,14 @@ fn evidence(e: &Expectation, dir: &Path, runner: &str, report: &mut Report) -> O
     })
 }
 
-/// The checker's view of the evidence.
 struct View<'a> {
     seen: &'a BTreeMap<&'a str, Seen>,
     usable: &'a BTreeMap<&'a str, Streams>,
 }
 
-/// A role's link and recorder streams as evidence.
 type Streams = (Usable<evidence::Link>, Usable<evidence::Recorder>);
 
 impl View<'_> {
-    /// How many records of `kind` a role's stream holds, or why it cannot
-    /// say: the stream is missing or not evidence.
     fn count(&self, role: &str, stream: &str, kind: &str) -> Result<usize, String> {
         let s = self.seen.get(role).ok_or("its run is not read")?;
         let (link, recorder) = self.usable.get(role).ok_or("its run is not read")?;
@@ -864,13 +711,8 @@ impl View<'_> {
     }
 }
 
-/// What [`bind`] found: the roles' runs, the id the verdicts must name,
-/// and the root `run.jsonl` as read for a single run's binding.
 type Binds = (Vec<Bound>, String, Option<Raw<Run>>);
 
-/// The roles' runs from the reservation and the id the verdicts must name
-/// (a single run's, or the set's), or `None` (with the mismatch) when it
-/// cannot be read or does not reserve the row's roles.
 fn bind(e: &Expectation, dir: &Path, report: &mut Report) -> Option<Binds> {
     let role_row = |name: &str| e.roles.iter().find(|r| r.name == name).map(|r| r.row);
     match e.binding {
@@ -984,9 +826,6 @@ fn bind(e: &Expectation, dir: &Path, report: &mut Report) -> Option<Binds> {
     }
 }
 
-/// A role's `run.jsonl`, read strictly once (`raw` when [`bind`] read it),
-/// its `start` against its reservation, and its other streams read once
-/// (not yet judged).
 fn read_role(
     b: &Bound,
     dir: &Path,
@@ -1071,9 +910,6 @@ fn read_role(
     })
 }
 
-/// What binds the roles' runs to each other: an inner run's runner is the
-/// process its outer spawned as `inner`, every kill names a child its run
-/// spawned under that name, and no two runners share a cut code.
 fn check_runs(seen: &BTreeMap<&str, Seen>, report: &mut Report) {
     if let (Some(outer), Some(inner)) = (seen.get(SINGLE), seen.get(INNER)) {
         match outer.spawned(INNER) {
@@ -1108,11 +944,6 @@ fn check_runs(seen: &BTreeMap<&str, Seen>, report: &mut Report) {
     }
 }
 
-/// Each role's seals. A seal names a role's run and a path in its folder;
-/// it is bound to that run when the stream's writer was cut short and the
-/// runner that cut it recorded the seal after its observation of the end,
-/// or when nothing cut the writer and the role's own runner recorded it.
-/// Any other seal is named.
 fn seals(seen: &mut BTreeMap<&str, Seen>, endings: &Endings, report: &mut Report) {
     let mut found: Vec<(&str, String, String)> = Vec::new();
     for (role, s) in seen.iter() {
@@ -1147,10 +978,6 @@ fn seals(seen: &mut BTreeMap<&str, Seen>, endings: &Endings, report: &mut Report
     }
 }
 
-/// Whether a role's stream other than `run.jsonl` is evidence: it parsed,
-/// its first record names the run and its writer, it ended or its writer
-/// was cut short, and the digest of the bytes it was parsed from equals its
-/// seal.
 fn usable_of<R: Kinds + Clone>(
     role: &str,
     name: &str,
@@ -1183,8 +1010,6 @@ fn usable_of<R: Kinds + Clone>(
     }
 }
 
-/// A sealed link that recorded an error (a lost link, a refusal, or
-/// problems at its end) fails the run whatever the runner's `end` says.
 fn link_errors(role: &str, link: &Stream<evidence::Link>, report: &mut Report) {
     for r in &link.records {
         let what = match r {
@@ -1216,8 +1041,6 @@ fn read_file<R: Kinds>(dir: &Path, name: &str, report: &mut Report) -> Option<St
         .ok()
 }
 
-/// Whether the stream is complete for its writer's [`Ending`]; a mismatch
-/// names why not.
 fn finished<R: Kinds>(
     role: &str,
     name: &str,
@@ -1259,8 +1082,6 @@ fn check_exits(
                 Run::End(end) => Some(end.exit),
                 _ => None,
             });
-            // A kill that came after the runner wrote its end is a kill
-            // all the same.
             match (rule.exit, end, ending_of(endings, s.start.process)) {
                 (Exit::Code(c), Some(got), Ending::Whole) if got == c => {}
                 (Exit::Killed, _, Ending::Cut { by, .. }) if by != rule.role => {}
@@ -1357,9 +1178,6 @@ fn check_records(e: &Expectation, view: &View, report: &mut Report) {
     }
 }
 
-/// Why a check is held incomplete whatever its producer says: a stream it
-/// reads has a recorder error, or an event it reads is missing or comes
-/// from a stream that is not evidence.
 fn held_incomplete(rule: &CheckRule, view: &View) -> Option<String> {
     let recorders = rule
         .inputs
@@ -1514,9 +1332,6 @@ fn check_one(
     }
 }
 
-/// The sha256 a check's input must have. A role's [`RUN`] stream holds the
-/// seals: its digest is that of the bytes it was parsed from. A record
-/// stream must be [`Usable::Sealed`]; any other file must match its seal.
 fn seal_of(f: &File, view: &View, dir: &Path, report: &mut Report) -> Option<String> {
     let s = view.seen.get(f.role)?;
     if f.path == RUN {
@@ -1536,8 +1351,6 @@ fn seal_of(f: &File, view: &View, dir: &Path, report: &mut Report) -> Option<Str
         report.add(format!("{}/{} has no seal", f.role, f.path));
         return None;
     };
-    // A stream's digest is that of the bytes it was parsed from, which its
-    // standing as evidence already holds to its seal.
     if matches!(f.path, LINK | RECORDER) {
         return Some(sealed.clone());
     }
@@ -1553,7 +1366,6 @@ fn seal_of(f: &File, view: &View, dir: &Path, report: &mut Report) -> Option<Str
     Some(sealed.clone())
 }
 
-/// Lowercase hex of `bytes`.
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
@@ -1566,13 +1378,11 @@ fn is_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// One folder name: no separator, not `.` or `..`.
 #[must_use]
 pub fn one_segment(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', ':'])
 }
 
-/// A relative path inside a run's folder: `/`-separated folder names.
 fn is_path(s: &str) -> bool {
     s.split('/').all(one_segment)
 }

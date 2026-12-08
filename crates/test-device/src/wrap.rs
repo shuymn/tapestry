@@ -1,14 +1,8 @@
-//! Unwrapping the pad report's 16-bit sequence number and 32-bit µs times
-//! (docs/test-device.md "Wraps").
-
-/// Unwraps a 16-bit sequence number into a monotonic count.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SeqUnwrap {
     last: Option<u64>,
 }
 
-/// A sequence number 32 768 or more ahead of the last one, or behind it: a
-/// failure, never a wrap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Jump {
     pub last: u64,
@@ -16,12 +10,6 @@ pub struct Jump {
 }
 
 impl SeqUnwrap {
-    /// The full sequence number of `raw`. A repeat of the last number gives
-    /// that number again.
-    ///
-    /// # Errors
-    ///
-    /// [`Jump`] when `raw` is 32 768 or more ahead of the last number.
     pub fn next(&mut self, raw: u16) -> Result<u64, Jump> {
         let full = match self.last {
             None => u64::from(raw),
@@ -39,8 +27,6 @@ impl SeqUnwrap {
     }
 }
 
-/// The 64-bit time whose low 32 bits are `raw`, in the 2³² µs window
-/// nearest `estimate` (the round-trip mapping's estimate of the time).
 #[must_use]
 pub fn unwrap_time(raw: u32, estimate: u64) -> u64 {
     const SPAN: i128 = 1 << 32;
@@ -87,9 +73,7 @@ mod tests {
     #[test]
     fn a_time_lands_in_the_window_nearest_its_estimate() {
         let wrap = 1_u64 << 32;
-        // Just after the wrap, estimated just before it.
         assert_eq!(unwrap_time(5, wrap - 10), wrap + 5);
-        // Just before the wrap, estimated just after it.
         assert_eq!(unwrap_time(0xFFFF_FFF0, wrap + 3), wrap - 16);
         assert_eq!(unwrap_time(1000, 900), 1000);
         assert_eq!(unwrap_time(0xFFFF_FFFF, 0), 0xFFFF_FFFF, "never below zero");

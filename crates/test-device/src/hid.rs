@@ -1,10 +1,3 @@
-//! A HID report descriptor parser, enough to check that a layout in
-//! [`crate::report`] puts each value where its own descriptor declares it
-//! (docs/test-device.md "Reports", F0). It reads short items without report
-//! ids, as the device's descriptors are written.
-
-/// A value the descriptor declares: its usage page and usage, and its bit
-/// offset and size in the report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Declared {
     pub page: u16,
@@ -13,20 +6,12 @@ pub struct Declared {
     pub size: u32,
 }
 
-/// Why a layout does not match its descriptor: the layout's field that
-/// differs (or "descriptor" or "report length"), what the layout says and
-/// what the descriptor declares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mismatch {
     pub field: &'static str,
     pub detail: String,
 }
 
-/// The input values of `descriptor`, in report order.
-///
-/// # Errors
-///
-/// A long item, a report id, a truncated item or a Pop without a Push.
 pub fn inputs(descriptor: &[u8]) -> Result<Vec<Declared>, String> {
     #[derive(Clone, Copy, Default)]
     struct Globals {
@@ -59,7 +44,6 @@ pub fn inputs(descriptor: &[u8]) -> Result<Vec<Declared>, String> {
         let low = u16::try_from(value & 0xFFFF).unwrap_or(0);
         let high = u16::try_from(value >> 16).unwrap_or(0);
         match (prefix >> 2) & 3 {
-            // Main.
             0 => {
                 if prefix >> 4 == 0x8 {
                     for i in 0..globals.count {
@@ -89,7 +73,6 @@ pub fn inputs(descriptor: &[u8]) -> Result<Vec<Declared>, String> {
                 usages.clear();
                 (min, max) = (None, None);
             }
-            // Global.
             1 => match prefix >> 4 {
                 0x0 => globals.page = low,
                 0x7 => globals.size = value,
@@ -103,7 +86,6 @@ pub fn inputs(descriptor: &[u8]) -> Result<Vec<Declared>, String> {
                 }
                 _ => {}
             },
-            // Local.
             2 => match prefix >> 4 {
                 0x0 if len == 4 => usages.push((high, low)),
                 0x0 => usages.push((globals.page, low)),
@@ -118,12 +100,6 @@ pub fn inputs(descriptor: &[u8]) -> Result<Vec<Declared>, String> {
     Ok(out)
 }
 
-/// Checks that each of `fields` lies where `descriptor` declares its usage,
-/// then that the descriptor's input bits fill `report_bytes` exactly.
-///
-/// # Errors
-///
-/// The first field whose place or size differs, or the report length.
 pub fn check_layout(
     descriptor: &[u8],
     fields: &[crate::report::Field],
@@ -147,7 +123,6 @@ pub fn check_layout(
             }
         }
     }
-    // The bits of the last input item, padding included.
     let bits = last_bit(descriptor);
     let want = u32::try_from(report_bytes * 8).unwrap_or(u32::MAX);
     if bits != want {
@@ -159,7 +134,6 @@ pub fn check_layout(
     Ok(())
 }
 
-/// Every input bit the descriptor declares, constant padding included.
 fn last_bit(descriptor: &[u8]) -> u32 {
     let (mut size, mut count, mut bits) = (0_u32, 0_u32, 0_u32);
     let mut at = 0;

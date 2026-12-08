@@ -1,37 +1,19 @@
-//! The UF2 writer for the RP2350's boot ROM drive (docs/test-device.md
-//! "Building"): 512-byte blocks of 256 payload bytes, family
-//! `rp2350-arm-s`, written only for an image whose image definition lies
-//! where the boot ROM looks for it; and the check ([`check`]) the host runs
-//! on a UF2 before it reboots the device to copy one.
-
-/// UF2's first and second magic words and its final magic word.
 const MAGIC: [u32; 3] = [0x0A32_4655, 0x9E5D_5157, 0x0AB1_6F30];
-/// The byte offsets of the three magic words in a block.
 #[cfg(feature = "std")]
 const MAGIC_AT: [usize; 3] = [0, 4, 508];
-/// Bytes per UF2 block.
 pub const BLOCK: usize = 512;
-/// The block carries a family id.
 const FLAG_FAMILY: u32 = 0x0000_2000;
-/// The block's content is not for the device (`UF2_FLAG_NOT_MAIN_FLASH`,
-/// the UF2 specification, github.com/microsoft/uf2, README "Flags").
 #[cfg(feature = "std")]
 const FLAG_NOT_MAIN_FLASH: u32 = 0x0000_0001;
-/// The `rp2350-arm-s` family id.
 pub const FAMILY_RP2350_ARM_S: u32 = 0xE48B_FF59;
-/// The flash's address.
 pub const FLASH_BASE: u32 = 0x1000_0000;
-/// The Pico 2's flash size.
 pub const FLASH_SIZE: u32 = 4 << 20;
-/// Payload bytes per block, and the alignment of a block's flash address:
-/// the only payload size the boot ROM takes (RP2350 datasheet, 5.5.2).
+// The boot ROM takes no other payload size (RP2350 datasheet, 5.5.2).
 pub const PAGE: usize = 256;
-/// The span the boot ROM searches for an image definition.
 pub const SEARCH: usize = 4096;
 
 const BLOCK_START: u32 = 0xFFFF_DED3;
 const BLOCK_END: u32 = 0xAB12_3579;
-/// The first item of an image definition: its image type.
 const ITEM_IMAGE_TYPE: u8 = 0x42;
 
 fn word(image: &[u8], at: usize) -> Option<u32> {
@@ -39,9 +21,6 @@ fn word(image: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-/// Where the image definition starts: a block start marker at a word
-/// boundary in the first [`SEARCH`] bytes, whose first item is an image
-/// type, with its end marker after it in that span.
 #[must_use]
 pub fn image_def_offset(image: &[u8]) -> Option<usize> {
     let head = image.get(..SEARCH.min(image.len()))?;
@@ -54,8 +33,6 @@ pub fn image_def_offset(image: &[u8]) -> Option<usize> {
     })
 }
 
-/// UF2 block `index` of `total`, carrying `payload` (at most [`PAGE`]
-/// bytes, zero-padded) for flash address `addr`.
 #[must_use]
 pub fn block(index: u32, total: u32, addr: u32, payload: &[u8]) -> [u8; BLOCK] {
     let mut out = [0_u8; BLOCK];
@@ -82,39 +59,55 @@ pub fn block(index: u32, total: u32, addr: u32, payload: &[u8]) -> [u8; BLOCK] {
     out
 }
 
-/// A UF2 rule a file breaks; `block` is the block's position in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Uf2Error {
-    /// The file has no bytes.
     Empty,
-    /// The file's length is not a whole number of blocks.
     Length(usize),
-    /// The magic word at byte `at` of the block (0, 4 or 508) is `found`.
-    Magic { block: usize, at: usize, found: u32 },
-    /// The block lacks the family-id flag.
-    NoFamily { block: usize },
-    /// The block names family `found`, not `rp2350-arm-s`.
-    Family { block: usize, found: u32 },
-    /// The block is marked not for the device (`UF2_FLAG_NOT_MAIN_FLASH`).
-    NotMainFlash { block: usize },
-    /// The block's payload is `size` bytes, not [`PAGE`].
-    PayloadSize { block: usize, size: u32 },
-    /// The block's flash address `addr` is not a multiple of [`PAGE`].
-    Unaligned { block: usize, addr: u32 },
-    /// The block writes `addr` onwards for `size` bytes, outside the flash.
-    Address { block: usize, addr: u32, size: u32 },
-    /// The block says the file has `says` blocks; it has `has`.
-    NumBlocks { block: usize, says: u32, has: usize },
-    /// The block repeats the block number of block `first`.
+    Magic {
+        block: usize,
+        at: usize,
+        found: u32,
+    },
+    NoFamily {
+        block: usize,
+    },
+    Family {
+        block: usize,
+        found: u32,
+    },
+    NotMainFlash {
+        block: usize,
+    },
+    PayloadSize {
+        block: usize,
+        size: u32,
+    },
+    Unaligned {
+        block: usize,
+        addr: u32,
+    },
+    Address {
+        block: usize,
+        addr: u32,
+        size: u32,
+    },
+    NumBlocks {
+        block: usize,
+        says: u32,
+        has: usize,
+    },
     Duplicate {
         block: usize,
         number: u32,
         first: usize,
     },
-    /// No block carries block number `number`.
-    Missing { number: u32 },
-    /// The block writes addresses block `other` writes as well.
-    Overlap { block: usize, other: usize },
+    Missing {
+        number: u32,
+    },
+    Overlap {
+        block: usize,
+        other: usize,
+    },
 }
 
 impl core::fmt::Display for Uf2Error {
@@ -184,36 +177,15 @@ mod host {
         MAGIC, MAGIC_AT, PAGE, Uf2Error, block, image_def_offset, word,
     };
 
-    /// What a UF2 that passes [`check`] writes.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Summary {
         pub blocks: usize,
-        /// The lowest address a block writes.
         pub start: u32,
-        /// The end of the highest block's payload.
         pub end: u32,
     }
 
-    /// Checks every block of a UF2 against the rules the crate's writer
-    /// follows and the boot ROM's drive needs: the three magic words, the
-    /// family-id flag with family `rp2350-arm-s`, no not-main-flash flag, a
-    /// payload of [`PAGE`] bytes at an address inside the flash and aligned
-    /// to [`PAGE`], a block count every block states and the file has,
-    /// block numbers 0..n each once, and no two blocks writing the same
-    /// address.
-    ///
-    /// The boot ROM's block rules are the RP2350 datasheet's, section 5.5.2
-    /// "UF2 format details": "All data destined for the device must be in
-    /// UF2 blocks with: [...] A payload_size of 256"; for a regular flash
-    /// image, "All blocks must be targeted at 256 byte alignments"; and "All
-    /// device destined data must be in blocks without the
-    /// UF2_FLAG_NOT_MAIN_FLASH marking". The drive takes a file whose
-    /// blocks break them, but the boot ROM does not write those blocks, so
-    /// the check refuses the file before any copy.
-    ///
-    /// # Errors
-    ///
-    /// The first rule broken, naming the block.
+    // The boot ROM's drive takes blocks that break RP2350 datasheet 5.5.2's
+    // rules but never writes them, so they are refused before any copy.
     pub fn check(image: &[u8]) -> Result<Summary, Uf2Error> {
         if image.is_empty() {
             return Err(Uf2Error::Empty);
@@ -271,7 +243,6 @@ mod host {
                 });
             }
             let number = w(20);
-            // A number outside 0..n leaves one inside it missing.
             if let Some(slot) = usize::try_from(number).ok().and_then(|n| seen.get_mut(n)) {
                 if let Some(first) = *slot {
                     return Err(Uf2Error::Duplicate {
@@ -304,8 +275,6 @@ mod host {
         })
     }
 
-    /// A flash image: 256-byte pages by address, only pages some loadable
-    /// segment touches, as the boot ROM's drive takes them.
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub struct Image {
         pages: BTreeMap<u32, [u8; PAGE]>,
@@ -327,13 +296,6 @@ mod host {
         usize::try_from(v).unwrap_or(usize::MAX)
     }
 
-    /// The flash image of a 32-bit little-endian ELF: the file bytes of
-    /// each loadable segment at its physical (load) address.
-    ///
-    /// # Errors
-    ///
-    /// Not such an ELF, or a loadable segment with file bytes outside the
-    /// flash.
     pub fn from_elf(elf: &[u8]) -> Result<Image, String> {
         if elf.get(..6) != Some(&[0x7F, b'E', b'L', b'F', 1, 1][..]) {
             return Err("not a 32-bit little-endian ELF".into());
@@ -379,7 +341,6 @@ mod host {
     }
 
     impl Image {
-        /// The image's bytes from its first page, gaps zero-filled.
         #[must_use]
         pub fn flat(&self) -> Vec<u8> {
             let Some((&first, _)) = self.pages.first_key_value() else {
@@ -393,12 +354,6 @@ mod host {
             out
         }
 
-        /// The UF2 file.
-        ///
-        /// # Errors
-        ///
-        /// No image definition in the first 4 KiB of the flash, or an image
-        /// that does not start at the flash's base.
         pub fn uf2(&self) -> Result<Vec<u8>, String> {
             if self.pages.first_key_value().map(|(&a, _)| a) != Some(FLASH_BASE) {
                 return Err(format!("the image does not start at {FLASH_BASE:#010x}"));
@@ -420,7 +375,6 @@ mod host {
 mod tests {
     use super::*;
 
-    /// An image definition as embassy-rp's default `secure_exe` writes it.
     const IMAGE_DEF: [u32; 5] = [BLOCK_START, 0x1021_0142, 0x0000_01FF, 0, BLOCK_END];
 
     fn image_with_def_at(at: usize, len: usize) -> Vec<u8> {
@@ -474,7 +428,6 @@ mod tests {
         assert_eq!(w(508), MAGIC[2]);
     }
 
-    /// A minimal ELF: one loadable segment of `bytes` at `paddr`.
     fn elf(paddr: u32, bytes: &[u8]) -> Vec<u8> {
         let mut e = vec![0_u8; 0x34 + 0x20];
         e[..6].copy_from_slice(&[0x7F, b'E', b'L', b'F', 1, 1]);
@@ -510,13 +463,11 @@ mod tests {
         assert_eq!(&uf2[512 + 12..512 + 16], &(FLASH_BASE + 256).to_le_bytes());
     }
 
-    /// A three-block UF2 from the crate's writer.
     fn written() -> Vec<u8> {
         let bytes = image_with_def_at(0x114, 700);
         from_elf(&elf(FLASH_BASE, &bytes)).unwrap().uf2().unwrap()
     }
 
-    /// `uf2` with the word at byte `at` of block `block` set to `v`.
     fn set(mut uf2: Vec<u8>, block: usize, at: usize, v: u32) -> Vec<u8> {
         let at = block * BLOCK + at;
         uf2[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -564,7 +515,6 @@ mod tests {
             check(&set(written(), 2, 8, 0)),
             Err(Uf2Error::NoFamily { block: 2 })
         );
-        // The rp2350-arm-ns family.
         assert_eq!(
             check(&set(written(), 2, 28, 0xE48B_FF5B)),
             Err(Uf2Error::Family {
@@ -574,7 +524,6 @@ mod tests {
         );
     }
 
-    /// The boot ROM writes only blocks of a 256-byte payload.
     #[test]
     fn a_payload_must_be_256_bytes() {
         for size in [0, 1, 255, 257, 476] {
@@ -586,7 +535,6 @@ mod tests {
         }
     }
 
-    /// The boot ROM writes a flash block only at a 256-byte boundary.
     #[test]
     fn a_block_must_target_a_256_byte_boundary() {
         for addr in [FLASH_BASE + 2 * 256 + 1, FLASH_BASE + 2 * 256 + 128] {
@@ -598,7 +546,6 @@ mod tests {
         }
     }
 
-    /// The boot ROM ignores a block marked not main flash.
     #[test]
     fn a_block_marked_not_main_flash_is_refused() {
         assert_eq!(
@@ -654,13 +601,10 @@ mod tests {
 
     #[test]
     fn no_two_blocks_write_the_same_address() {
-        // With 256-byte payloads at 256-byte boundaries, two blocks overlap
-        // only at the same address.
         assert_eq!(
             check(&set(written(), 2, 12, FLASH_BASE)),
             Err(Uf2Error::Overlap { block: 2, other: 0 })
         );
-        // Adjacent blocks touch without overlapping.
         assert!(check(&set(written(), 2, 12, FLASH_BASE + 0x1000)).is_ok());
     }
 

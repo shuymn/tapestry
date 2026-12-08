@@ -1,22 +1,13 @@
-//! The loaded pattern (docs/test-device.md "Patterns"): items queued per
-//! endpoint, each sent as its own report once due, so a change never
-//! overwrites one not yet sent.
-
 use crate::protocol::Item;
 use crate::trace::Ep;
 
-/// Why an item was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// The endpoint's queue is full.
     Full,
-    /// The item is earlier than the last one on its endpoint.
     Order,
-    /// The pattern is armed.
     Armed,
 }
 
-/// One endpoint's items in order, each with its index in the pattern.
 #[derive(Debug)]
 struct Queue<const N: usize> {
     items: [Option<(u32, Item)>; N],
@@ -78,7 +69,6 @@ impl<const N: usize> Queue<N> {
     }
 }
 
-/// The loaded pattern: up to `N` items per endpoint.
 #[derive(Debug)]
 pub struct Schedule<const N: usize> {
     keyboard: Queue<N>,
@@ -111,7 +101,6 @@ impl<const N: usize> Schedule<N> {
         }
     }
 
-    /// Forgets the pattern and its start: `load`, and every disarm.
     pub fn clear(&mut self) {
         self.keyboard.clear();
         self.pad.clear();
@@ -119,11 +108,6 @@ impl<const N: usize> Schedule<N> {
         self.start = None;
     }
 
-    /// Appends `item`.
-    ///
-    /// # Errors
-    ///
-    /// [`Refused`].
     pub fn push(&mut self, item: Item) -> Result<(), Refused> {
         if self.start.is_some() {
             return Err(Refused::Armed);
@@ -134,7 +118,6 @@ impl<const N: usize> Schedule<N> {
         Ok(())
     }
 
-    /// Plays the pattern from device time `start`.
     pub const fn arm(&mut self, start: u64) {
         self.start = Some(start);
     }
@@ -144,7 +127,6 @@ impl<const N: usize> Schedule<N> {
         self.start.is_some()
     }
 
-    /// When `ep`'s next item is due, while armed.
     #[must_use]
     pub fn next_due_at(&mut self, ep: Ep) -> Option<u64> {
         let start = self.start?;
@@ -153,7 +135,6 @@ impl<const N: usize> Schedule<N> {
             .map(|(_, item)| start.saturating_add(item.at))
     }
 
-    /// `ep`'s next item and its index in the pattern, once due at `now`.
     pub fn take_due(&mut self, ep: Ep, now: u64) -> Option<(u32, Item)> {
         let due = self.next_due_at(ep)?;
         if now < due {
@@ -165,7 +146,6 @@ impl<const N: usize> Schedule<N> {
         front
     }
 
-    /// Whether every armed item has been taken.
     #[must_use]
     pub const fn finished(&self) -> bool {
         self.keyboard.len == 0 && self.pad.len == 0
