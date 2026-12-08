@@ -9391,7 +9391,7 @@ pub(crate) mod tests {
 
     #[cfg(feature = "dev-tools")]
     #[test]
-    fn the_ln_mode_event_reads_the_bests_of_the_next_mode() {
+    fn the_ln_mode_event_reads_the_bests_again() {
         use game::AppRig as _;
         let dir = tempfile::tempdir().unwrap();
         let mut sel = selection(dir.path());
@@ -9401,7 +9401,7 @@ pub(crate) mod tests {
         let c = library::Contribution {
             key: library::Key {
                 preset_sha256: replay::preset_hash(&preset),
-                ln_mode: bms_model::LnMode::Cn,
+                ln_mode: bms_model::LnMode::Ln,
                 chart_sha256: chart,
             },
             id: library::PlayId {
@@ -9428,7 +9428,6 @@ pub(crate) mod tests {
             sums: library::Sums::default(),
             kind: library::PlayKind::Normal,
         };
-        sel.shelf.best_writer().unwrap().ingest(&c).unwrap();
         let line = |sel: &Selection| {
             sel.screen
                 .page("")
@@ -9444,6 +9443,7 @@ pub(crate) mod tests {
             rig.selection = Some(sel);
             rig.entered_selection();
             let sel = rig.selection.as_mut().unwrap();
+            sel.shelf.best_writer().unwrap().ingest(&c).unwrap();
             assert_ne!(line(sel), shown);
             let act = crate::pointer::PointerAct::LnMode;
             assert!(sel.pointer_act(act, None, TimeUs(0)).is_none());

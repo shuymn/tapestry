@@ -714,6 +714,7 @@ fn draw_selection(skin: &skin_model::Skin) -> Vec<usize> {
             selected,
             list_revision: 0,
             totals: Default::default(),
+            ln_mode: bms_model::LnMode::Hcn,
         };
         skin.update_selection(&mut sel, &view, &labels)
             .expect("an imported selection skin takes a view");
