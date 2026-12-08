@@ -1044,6 +1044,14 @@ pub struct SelectScreen {
     /// The player's totals over every counted play, every preset's.
     totals: skin_model::PlayerTotals,
     tables: Tables,
+    entering: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Arrived {
+    Listed,
+    Climbed,
+    Unentered { path: Vec<String> },
 }
 
 impl SelectScreen {
@@ -1159,24 +1167,51 @@ impl SelectScreen {
         self.arrive(Some(charts), folders, level.charts, level.more, false);
     }
 
-    pub fn set_table(&mut self) {
+    pub fn set_table(&mut self) -> Arrived {
         let folders = match self.place {
             Place::Table(at) => self.tables.levels(at),
             _ => Vec::new(),
         };
+        if folders.is_empty()
+            && let Some(path) = self.stay_out()
+        {
+            return Arrived::Unentered { path };
+        }
         self.arrive(None, folders, Vec::new(), false, false);
+        Arrived::Listed
     }
 
-    pub fn set_table_level(&mut self, level: Level) {
+    pub fn set_table_level(&mut self, level: Level) -> Arrived {
+        if level.charts.is_empty()
+            && !level.more
+            && let Some(path) = self.stay_out()
+        {
+            return Arrived::Unentered { path };
+        }
         self.arrive(None, Vec::new(), level.charts, level.more, false);
+        Arrived::Listed
     }
 
-    /// A folder's level, read for [`ListQuery::Level`]: `true` when it is
-    /// listed. `false` when that folder is no longer a level: nothing listed
-    /// remains under it, or it has become a song folder, its own charts and
-    /// nothing listed below them. Selection is then one place up, restored by
-    /// that place's saved list, and the list is to be read again.
-    pub fn set_level(&mut self, level: Level) -> bool {
+    fn stay_out(&mut self) -> Option<Vec<String>> {
+        if !self.entering {
+            return None;
+        }
+        let path = self.breadcrumb();
+        self.go_back_a_place();
+        Some(path)
+    }
+
+    pub fn take_entered(&mut self) -> bool {
+        std::mem::take(&mut self.entering)
+    }
+
+    /// A folder's level, read for [`ListQuery::Level`]. [`Arrived::Climbed`]
+    /// when that folder is no longer a level: nothing listed remains under
+    /// it, or it has become a song folder, its own charts and nothing listed
+    /// below them. Selection is then one place up, restored by that place's
+    /// saved list, and the list is to be read again; [`Arrived::Unentered`]
+    /// when the folder was just entered and lists nothing.
+    pub fn set_level(&mut self, level: Level) -> Arrived {
         let navigable = match &self.place {
             Place::Folder { key, .. } => {
                 let folder = key.path();
@@ -1193,12 +1228,18 @@ impl SelectScreen {
             _ => true,
         };
         if !navigable {
+            if level.folders.is_empty()
+                && level.charts.is_empty()
+                && let Some(path) = self.stay_out()
+            {
+                return Arrived::Unentered { path };
+            }
             self.go_back_a_place();
-            return false;
+            return Arrived::Climbed;
         }
         let folders = level.folders.into_iter().map(Folder::from).collect();
         self.arrive(None, folders, level.charts, level.more, false);
-        true
+        Arrived::Listed
     }
 
     /// Puts a new list in place. The cursor goes where [`Arrival`] says, by
@@ -1281,6 +1322,7 @@ impl SelectScreen {
         };
         self.place = place;
         self.arrival = Arrival::Restore(saved);
+        self.entering = false;
         true
     }
 
@@ -1289,6 +1331,7 @@ impl SelectScreen {
         let left = std::mem::replace(&mut self.place, place);
         self.stack.push((left, self.saved()));
         self.arrival = Arrival::First;
+        self.entering = true;
         Acted::Search
     }
 
@@ -1591,9 +1634,9 @@ impl SelectScreen {
     /// Acts on one input, adding the cue sounds it asks for to `cues`: one
     /// `scratch` for a key that moves the cursor (a one-row step moves one
     /// row, and a jump, which the source has no key for, sounds once
-    /// however far it goes), `f-open` for a place entered, `f-close` for a
-    /// place left for its parent (none when Back clears a query, which
-    /// leaves no place, or finds Top), and `o-change` for an order step.
+    /// however far it goes), `f-close` for a place left for its parent
+    /// (none when Back clears a query, which leaves no place, or finds
+    /// Top), and `o-change` for an order step.
     pub fn input_cued(&mut self, input: MenuInput, cues: &mut SelectCues) -> Acted {
         if let MenuInput::Pad { event, .. } = input {
             return self.input_cued(MenuInput::Key(event_key(event)), cues);
@@ -1639,12 +1682,7 @@ impl SelectScreen {
                 return Acted::Focus(true);
             }
             MenuKey::Enter | MenuKey::Right | MenuKey::Practice | MenuKey::PracticeOrEnter => {
-                let acted = self.act_on_row(key);
-                if acted == Acted::Search {
-                    // Source: SF-012
-                    cues.add(SystemKind::FolderOpen, 1);
-                }
-                return acted;
+                return self.act_on_row(key);
             }
             MenuKey::PrevPreset => return Acted::Preset(game::PresetStep::Prev),
             MenuKey::NextPreset => return Acted::Preset(game::PresetStep::Next),
@@ -2643,7 +2681,7 @@ mod tests {
         let mut s = SelectScreen::new(Vec::new());
         s.set_tables(vec![imported.table]);
         s.place = super::Place::Table(0);
-        s.set_table();
+        assert_eq!(s.set_table(), super::Arrived::Listed);
         assert_eq!(s.selectable(), super::LIMIT);
         assert!(!s.more);
     }

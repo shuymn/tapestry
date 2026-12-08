@@ -40,7 +40,7 @@ use crate::log_file;
 use crate::play::{PlayerRig, since};
 use crate::render_side::{LoadingSink, RenderLink, RenderMsg, ScreenError, SkinState};
 use crate::result_input::{Owner, Pad, ResultInput};
-use crate::select::{Acted, ListQuery, MenuInput, MenuKey, MenuQueue, SelectScreen};
+use crate::select::{Acted, Arrived, ListQuery, MenuInput, MenuKey, MenuQueue, SelectScreen};
 #[cfg(feature = "dev-tools")]
 use crate::{dev::SelectStep, dev::scenario::InputRef, input_side::Mode};
 
@@ -709,21 +709,38 @@ impl Selection {
                 }
                 ListQuery::Level { key, sort } => {
                     let level = self.shelf.level(&key, sort, limit)?;
-                    if self.screen.set_level(level) {
+                    let arrived = self.screen.set_level(level);
+                    if self.arrived(arrived) {
                         return Ok(());
                     }
                 }
                 ListQuery::Table => {
                     let counts = self.shelf.listed_md5s()?;
                     self.screen.set_counts(counts);
-                    self.screen.set_table();
-                    return Ok(());
+                    let arrived = self.screen.set_table();
+                    if self.arrived(arrived) {
+                        return Ok(());
+                    }
                 }
                 ListQuery::TableLevel { md5s, sort } => {
                     let level = self.shelf.charts_by_md5(md5s, sort, limit)?;
-                    self.screen.set_table_level(level);
-                    return Ok(());
+                    let arrived = self.screen.set_table_level(level);
+                    if self.arrived(arrived) {
+                        return Ok(());
+                    }
                 }
+            }
+        }
+    }
+
+    fn arrived(&mut self, arrived: Arrived) -> bool {
+        match arrived {
+            Arrived::Listed => true,
+            Arrived::Climbed => false,
+            Arrived::Unentered { path } => {
+                log::info!("select: {} lists no chart, not entered", path.join(" > "));
+                self.notice(Label::EmptyPlace.text().to_owned());
+                false
             }
         }
     }
@@ -740,6 +757,10 @@ impl Selection {
                 eprintln!("{line}");
                 log::warn!("{line}");
             }
+        }
+        if self.screen.take_entered() {
+            // Source: SF-012
+            self.cues.add(audio::SystemKind::FolderOpen, 1);
         }
         self.refresh_bests();
         self.dirty = true;
@@ -6465,6 +6486,106 @@ pub(crate) mod tests {
             super::chosen_difficulty(&sel, &chosen).map(|(path, _)| path),
             Some(chosen)
         );
+    }
+
+    fn table_selection(dir: &std::path::Path, header: &str, levels: &[(&str, &str)]) -> Selection {
+        let mut sel = selection(dir);
+        let listed = sel
+            .shelf
+            .search(&library::Search {
+                text: "",
+                sort: library::Sort::Title,
+                by_folder: false,
+                limit: 10,
+            })
+            .unwrap();
+        let md5 = |title: &str| match listed
+            .iter()
+            .find(|e| e.header.title.as_deref() == Some(title))
+        {
+            Some(e) => e.md5.iter().map(|b| format!("{b:02x}")).collect(),
+            None => title.to_owned(),
+        };
+        let data = levels
+            .iter()
+            .map(|(level, chart)| format!(r#"{{"level": "{level}", "md5": "{}"}}"#, md5(chart)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let header = library::tables::Header::parse(header.as_bytes()).unwrap();
+        let table = header.with_data(format!("[{data}]").as_bytes()).unwrap();
+        sel.screen.set_tables(vec![table.table]);
+        assert!(keys(&mut sel, &[MenuKey::Escape]).is_none());
+        sel
+    }
+
+    fn table_rows(sel: &Selection) -> Vec<String> {
+        let before = sel.screen.cursor();
+        let after = sel.screen.selectable().saturating_sub(before + 1);
+        let view = sel.screen.view(before, after, false);
+        view.rows
+            .into_iter()
+            .map(|r| match r.kind {
+                skin_model::RowKind::Folder { charts } => format!("{} {charts}", r.title),
+                _ => r.title,
+            })
+            .collect()
+    }
+
+    fn assert_not_entered(sel: &mut Selection) {
+        let rows = table_rows(sel);
+        let cursor = sel.screen.cursor();
+        let place = sel.screen.view(0, 0, false).place;
+        took(sel);
+        assert!(keys(sel, &[MenuKey::Enter]).is_none());
+        assert_eq!(table_rows(sel), rows);
+        assert_eq!(sel.screen.cursor(), cursor);
+        assert_eq!(sel.screen.view(0, 0, false).place, place);
+        assert_eq!(
+            sel.screen.page("").lines[2].text,
+            crate::ui_text::Label::EmptyPlace.text(),
+            "the notice"
+        );
+        assert_eq!(took(sel), [0; 6], "no f-open");
+    }
+
+    #[test]
+    fn a_table_level_listing_no_chart_is_not_entered() {
+        let dir = tempfile::tempdir().unwrap();
+        let unknown = "ab".repeat(16);
+        let mut sel = table_selection(
+            dir.path(),
+            r#"{"name": "T", "symbol": "*", "level_order": ["1", "?"]}"#,
+            &[("1", "A"), ("?", &unknown)],
+        );
+        assert!(keys(&mut sel, &[MenuKey::Down, MenuKey::Enter]).is_none());
+        assert!(keys(&mut sel, &[MenuKey::Down]).is_none());
+        assert_eq!(table_rows(&sel), ["*1 1", "*? 0"]);
+        assert_eq!(sel.screen.cursor(), 1);
+        assert_not_entered(&mut sel);
+    }
+
+    #[test]
+    fn a_table_with_no_level_is_not_entered() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sel = table_selection(dir.path(), r#"{"name": "E", "symbol": "*"}"#, &[]);
+        assert!(keys(&mut sel, &[MenuKey::Down]).is_none());
+        assert_eq!(table_rows(&sel), ["", "E 0", "A", "B", "C"]);
+        assert_not_entered(&mut sel);
+    }
+
+    #[test]
+    fn a_table_level_with_charts_is_entered_with_f_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sel = table_selection(dir.path(), r#"{"name": "T", "symbol": "*"}"#, &[("1", "A")]);
+        assert!(keys(&mut sel, &[MenuKey::Down, MenuKey::Enter]).is_none());
+        took(&mut sel);
+        assert!(keys(&mut sel, &[MenuKey::Enter]).is_none());
+        assert_eq!(table_rows(&sel), ["A"]);
+        assert_eq!(
+            sel.screen.view(0, 0, false).place,
+            skin_model::SelectionPlace::Folder(vec!["T".to_owned(), "*1".to_owned()])
+        );
+        assert_eq!(took(&mut sel), [0, 1, 0, 0, 0, 0], "f-open");
     }
 
     /// The controller's events act as the keys they stand for: Down twice
