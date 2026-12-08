@@ -1,22 +1,12 @@
-//! Building charts in code, for tests across the workspace.
-
 use crate::{
     BgmEvent, Chart, ChartIdentity, ChartMeta, ChartTimeline, LANE_COUNT, Lane, ModelError, Note,
     NoteAnchors, NoteKind, Position, ScrollChange, ScrollMap, SoundId, SoundRef, Speed, Tempo,
     TimeUs, TimelineId, TimelinePoint,
 };
 
-/// Builds a [`Chart`] from notes, sounds, bar lines and scroll changes given
-/// in any order. Notes and BGM are sorted by time, each note head, long-note
-/// end and bar line is placed where the scroll map puts its time, and the
-/// result is validated. Its timeline has one row per distinct time of the
-/// origin, a note endpoint, a bar line, a BPM change, a STOP's start or a
-/// STOP's end, each with the tempo in effect from it; every endpoint and bar
-/// line names the row of its time.
 #[derive(Clone, Debug)]
 pub struct ChartBuilder {
     bpm_milli: i64,
-    /// Scroll changes, with BPMs still in thousandths.
     scroll: Vec<ScrollChange>,
     lanes: [Vec<Note>; LANE_COUNT],
     bgm: Vec<BgmEvent>,
@@ -25,9 +15,6 @@ pub struct ChartBuilder {
 }
 
 impl ChartBuilder {
-    /// Starts a chart with an initial BPM in thousandths. The builder takes
-    /// BPMs in thousandths for convenience; [`ScrollMap::new`] takes
-    /// millionths.
     #[must_use]
     pub fn new(bpm_milli: i64) -> Self {
         Self {
@@ -51,20 +38,17 @@ impl ChartBuilder {
         self
     }
 
-    /// Adds a bar line at `at`.
     #[must_use]
     pub fn bar(mut self, at: TimeUs) -> Self {
         self.bars.push(at);
         self
     }
 
-    /// Adds a tap note.
     #[must_use]
     pub fn tap(self, lane: Lane, at: TimeUs) -> Self {
         self.note(lane, at, NoteKind::Tap)
     }
 
-    /// Adds a long note from `at` to `end`.
     #[must_use]
     pub fn long(self, lane: Lane, at: TimeUs, end: TimeUs) -> Self {
         self.note(
@@ -78,13 +62,11 @@ impl ChartBuilder {
         )
     }
 
-    /// Adds a mine.
     #[must_use]
     pub fn mine(self, lane: Lane, at: TimeUs, damage: i32) -> Self {
         self.note(lane, at, NoteKind::Mine { damage })
     }
 
-    /// Appends `name` to the sound table; the first sound is `SoundId(0)`.
     #[must_use]
     pub fn sound(mut self, name: &str) -> Self {
         self.sounds.push(SoundRef {
@@ -94,14 +76,12 @@ impl ChartBuilder {
         self
     }
 
-    /// Adds a BGM event.
     #[must_use]
     pub fn bgm(mut self, at: TimeUs, sound: SoundId) -> Self {
         self.bgm.push(BgmEvent { time: at, sound });
         self
     }
 
-    /// Changes the BPM, in thousandths, at `at`.
     #[must_use]
     pub fn bpm(mut self, at: TimeUs, bpm_milli: i64) -> Self {
         self.scroll.push(ScrollChange::Bpm {
@@ -111,20 +91,12 @@ impl ChartBuilder {
         self
     }
 
-    /// Adds a STOP.
     #[must_use]
     pub fn stop(mut self, at: TimeUs, len: TimeUs) -> Self {
         self.scroll.push(ScrollChange::Stop { at, len });
         self
     }
 
-    /// Builds and validates the chart.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of [`ScrollMap::new`], [`Chart::validate`] or the
-    /// timeline ([`ModelError::Timeline`], for a time before 0); a BPM
-    /// outside the tempo range is [`ModelError::InvalidBpm`].
     pub fn build(mut self) -> Result<Chart, ModelError> {
         for notes in &mut self.lanes {
             notes.sort_by_key(|n| n.time);
@@ -132,8 +104,6 @@ impl ChartBuilder {
         self.bgm.sort_by_key(|e| e.time);
         self.bars.sort_unstable();
         let to_micro = |milli: i64| milli.checked_mul(1_000).ok_or(ModelError::Overflow);
-        // Each BPM change's time and BPM in thousandths, in the order given;
-        // stable sorting keeps the later of two at one time last.
         let mut changes = Vec::new();
         for change in &mut self.scroll {
             if let ScrollChange::Bpm { at, bpm_micro } = change {
@@ -181,7 +151,6 @@ impl ChartBuilder {
                 tempo: changed.checked_sub(1).map_or(initial, |i| tempos[i].1),
             });
         }
-        // Every endpoint and bar line sits at its row's position.
         let pos = |id: TimelineId| points[id.index()].pos;
         for note in self.lanes.iter_mut().flatten() {
             let anchors = NoteAnchors {
@@ -213,14 +182,11 @@ impl ChartBuilder {
             identity: ChartIdentity::default(),
             bga: None,
         };
-        // The links hold whenever this passes: each endpoint names the row
-        // of its own time, and rows follow time.
         chart.validate()?;
         Ok(chart)
     }
 }
 
-/// The tempo of `milli` thousandths of a BPM, the change at `at`.
 fn tempo(at: TimeUs, milli: i64) -> Result<Tempo, ModelError> {
     Tempo::from_milli(milli).ok_or(ModelError::InvalidBpm {
         at,
@@ -262,7 +228,6 @@ mod tests {
                 end_sound: None
             }
         );
-        // Each note sits where the map puts its time.
         assert_eq!(lane1[0].pos, chart.scroll.position_at(TimeUs(500)));
         assert_eq!(lane1[1].pos, chart.scroll.position_at(TimeUs(2_000)));
         assert_eq!(lane1[1].kind, NoteKind::Tap);
@@ -274,7 +239,6 @@ mod tests {
             chart.scroll.position_at(TimeUs(1_000)),
             chart.scroll.position_at(TimeUs(1_250))
         );
-        // 1 ms at 150 BPM: 0.0025 beat.
         assert_eq!(
             chart.scroll.position_at(TimeUs(1_000)),
             Position(BEAT / 400)
@@ -296,8 +260,6 @@ mod tests {
             .build();
         assert_eq!(early, Err(ModelError::Overlap { lane, index: 1 }));
 
-        // A note may start at the µs the previous one ends, and several
-        // notes may share a µs.
         let touching = ChartBuilder::new(BPM_150)
             .long(lane, TimeUs(1_000), TimeUs(2_000))
             .tap(lane, TimeUs(2_000))
@@ -325,7 +287,6 @@ mod tests {
             chart,
             Err(ModelError::LongEndBeforeStart { lane, index: 0 })
         );
-        // A long note may start and end in one µs.
         let one_us = ChartBuilder::new(BPM_150)
             .long(lane, TimeUs(1_000), TimeUs(1_000))
             .build()
@@ -394,8 +355,6 @@ mod tests {
             .build()
             .unwrap();
         let end = chart.lanes[4][0].end_pos();
-        // Equal positions are kept (a STOP holds them); a head before the
-        // previous end, or an end before its head, is not.
         chart.lanes[4][1].pos = end;
         assert_eq!(chart.validate(), Ok(()));
         chart.lanes[4][1].pos = Position(end.0 - 1);
@@ -444,19 +403,15 @@ mod tests {
 
     #[test]
     fn builder_bpm_changes_take_thousandths() {
-        // 150 BPM: 2.5 millionths of a beat per microsecond; then 60.5 BPM.
         let chart = ChartBuilder::new(BPM_150)
             .bpm(TimeUs(1_000), 60_500)
             .build()
             .unwrap();
-        // floor(2^80 × 2.5e-6) units per µs.
         assert_eq!(chart.scroll.initial_rate(), BEAT / 400_000);
         assert_eq!(
             chart.scroll.position_at(TimeUs(1_000)),
             Position(BEAT / 400)
         );
-        // 120_000 µs at 60.5 BPM is 0.121 beat, 0.1235 beat in all; the
-        // map stays at or below it, within a unit per µs since the change.
         let exact = BEAT * 247 / 2_000;
         let d = exact - chart.scroll.position_at(TimeUs(121_000)).0;
         assert!((0..=120_000).contains(&d), "{d}");

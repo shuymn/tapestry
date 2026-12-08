@@ -1,10 +1,3 @@
-//! Chart model shared by the parser, the evaluator, and the player.
-//!
-//! Times are integer microseconds and display positions integer counts of
-//! 2^-80 beat; this crate does not use floating point.
-//! The float lints below are partial checks: they catch float arithmetic and
-//! comparisons, not every use of a float type.
-
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic, clippy::float_cmp)]
 
@@ -43,12 +36,10 @@ pub use timeline::{
     TimelineError, TimelineId, TimelinePoint,
 };
 
-/// A point in chart time, in integer microseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TimeUs(pub i64);
 
 impl TimeUs {
-    /// Adds `rhs`, returning `None` on overflow.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn checked_add(self, rhs: Self) -> Option<Self> {
@@ -58,7 +49,6 @@ impl TimeUs {
         }
     }
 
-    /// Subtracts `rhs`, returning `None` on overflow.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn checked_sub(self, rhs: Self) -> Option<Self> {

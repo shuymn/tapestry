@@ -1,25 +1,17 @@
-//! Swappable time source: the real clock in the player, a virtual clock in
-//! tests and headless runs.
-
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use crate::TimeUs;
 
-/// A source of the current time on the judgment timeline.
 pub trait TimeSource: Send + Sync {
-    /// Returns the current time.
     fn now(&self) -> TimeUs;
 }
 
-/// A clock that moves only when told to, through [`set`](Self::set) or
-/// [`advance`](Self::advance).
 #[derive(Debug, Default)]
 pub struct VirtualClock {
     now: AtomicI64,
 }
 
 impl VirtualClock {
-    /// Creates a clock reading `t`.
     #[must_use]
     pub const fn new(t: TimeUs) -> Self {
         Self {
@@ -27,17 +19,10 @@ impl VirtualClock {
         }
     }
 
-    /// Sets the clock to `t`, forwards or backwards.
     pub fn set(&self, t: TimeUs) {
         self.now.store(t.0, Ordering::Release);
     }
 
-    /// Moves the clock by `d`, which may be negative.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the new time overflows `i64`. A wrapped clock would jump
-    /// across the whole timeline, so overflow is treated as a caller bug.
     pub fn advance(&self, d: TimeUs) {
         let moved = self
             .now
@@ -52,23 +37,17 @@ impl TimeSource for VirtualClock {
     }
 }
 
-/// An instant on a [`TimeSource`]'s timeline by which something is due.
-/// The caller reads the time and passes it in, so a deadline never reads
-/// a clock itself and a test drives it with a [`VirtualClock`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Deadline {
     at: TimeUs,
 }
 
 impl Deadline {
-    /// The deadline at `at`.
     #[must_use]
     pub const fn at_time(at: TimeUs) -> Self {
         Self { at }
     }
 
-    /// The deadline `d` after `now`; the timeline's end when that
-    /// overflows.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn after(now: TimeUs, d: TimeUs) -> Self {
@@ -77,20 +56,17 @@ impl Deadline {
         }
     }
 
-    /// When it is due.
     #[must_use]
     pub const fn at(self) -> TimeUs {
         self.at
     }
 
-    /// Whether it has passed at `now`: from its own instant on.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn passed(self, now: TimeUs) -> bool {
         now.0 >= self.at.0
     }
 
-    /// The time left at `now`; none once it has passed.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn left(self, now: TimeUs) -> TimeUs {
@@ -107,7 +83,6 @@ mod tests {
     use super::{Deadline, TimeSource, VirtualClock};
     use crate::TimeUs;
 
-    /// A deadline passes at its own microsecond, not one before.
     #[test]
     fn a_deadline_passes_at_its_instant() {
         let clock = VirtualClock::new(TimeUs(0));
@@ -121,7 +96,6 @@ mod tests {
         assert!(d.passed(clock.now()));
     }
 
-    /// The time left counts down to the instant and stays none past it.
     #[test]
     fn left_saturates_past_the_deadline() {
         let d = Deadline::at_time(TimeUs(4_000));
