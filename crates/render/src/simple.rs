@@ -1,33 +1,3 @@
-//! The simple skin: a hard-coded 16:9 layout authored at 1920×1080 and scaled
-//! by the renderer (design.md "Rendering and Skins").
-//!
-//! Notes and bar lines sit at their stored display positions, and the
-//! attempt's [`ExactPlayhead`], prepared in `prepare`, gives the playhead at
-//! the expected display time, sampled once a frame, so every note reaches
-//! the judgment line at exactly its judgment µs (design.md "Rendering and
-//! Skins", exact playhead). The scale comes from the frame's exact
-//! original-lane gain `H`
-//! ([`LaneView::gain`](skin_model::LaneView::gain)): one measure of four
-//! beats takes `1 / H` of the original lane, from the lane top to the
-//! unlifted judgment line, through
-//! [`Gain::px_per_pos`](skin_model::Gain::px_per_pos) as the declarative
-//! skins' lanes take it. Notes move through scroll positions at that
-//! scale, so BPM changes speed them up or slow them down and STOPs freeze
-//! them, as the chart intends, and nothing jumps while `H` holds.
-//!
-//! The effective covers follow the lanes widget's geometry (design.md
-//! "Play Adjustments"): LIFT raises the judgment line by its share of the
-//! original lane; SUDDEN+ covers its share of what the lift leaves from
-//! the lane top down, and HIDDEN+ its share of it up from the raised line,
-//! each a solid rectangle over the notes. With no field left (LIFT or
-//! SUDDEN+ at 1 000 ‰) or no gain, only the judgment line is drawn: no
-//! note and no bar line. A line of text right of the lanes shows the native
-//! readouts ([`native_values`]).
-//!
-//! Only notes whose positions meet the visible range are visited, found per
-//! lane by binary search on positions. A note judged by an effect is hidden
-//! through a per-note bit set sized in `prepare`.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use bms_model::{Chart, LANE_COUNT, Lane, LnMode, Note, NoteKind, Position, TimeUs};
@@ -41,39 +11,23 @@ use crate::{
     AttemptInput, Blend, FrameInput, Gpu, LoadingFrame, PlaySkin, SkinError, Sprite, SpriteBatch,
 };
 
-/// The layout, in layout pixels of the 1920×1080 base resolution, and the
-/// placement of notes in it.
 pub mod layout {
     use bms_model::{Lane, Position};
     pub use skin_model::Scale;
     use skin_model::{Gain, LaneView};
 
-    /// Base width the layout is authored at.
     pub const WIDTH: f32 = 1920.0;
-    /// Base height the layout is authored at.
     pub const HEIGHT: f32 = 1080.0;
-    /// Left edge of the scratch lane.
     pub const LANE_LEFT: f32 = 160.0;
-    /// Width of the scratch lane.
     pub const SCRATCH_W: f32 = 96.0;
-    /// Width of each key lane.
     pub const KEY_W: f32 = 64.0;
-    /// Right edge of the last key lane.
     pub const LANES_RIGHT: f32 = LANE_LEFT + SCRATCH_W + 7.0 * KEY_W;
-    /// Top of the lanes, where the original lane starts.
     pub const LANE_TOP: f32 = 80.0;
-    /// The judgment line with no lift: the original lane's end.
     pub const JUDGE_Y: f32 = 880.0;
-    /// Bottom of the lanes: a late note keeps falling below the judgment
-    /// line until here, or until its miss is judged.
     pub const LANE_BOTTOM: f32 = 960.0;
-    /// Height of a note; a note's position is its vertical center.
     pub const NOTE_H: f32 = 16.0;
-    /// The original lane's length, which the gain scales: one measure at
-    /// `H` 1.
     pub const LANE_LEN: f32 = JUDGE_Y - LANE_TOP;
 
-    /// Left edge and width of `lane`.
     #[must_use]
     pub fn lane_x(lane: Lane) -> (f32, f32) {
         match lane.index() {
@@ -82,26 +36,15 @@ pub mod layout {
         }
     }
 
-    /// Where the covers put the lane for one frame, in layout pixels: the
-    /// lanes widget's geometry over the original lane [`LANE_LEN`], each
-    /// amount at most 1 000 ‰.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Field {
-        /// The judgment line, raised by the lift's share of the lane.
         pub line_y: f64,
-        /// SUDDEN+'s height from the lane top: its share of what the lift
-        /// leaves.
         pub cover_px: f64,
-        /// HIDDEN+'s height up from the raised line: its share of what the
-        /// lift leaves.
         pub hidden_px: f64,
-        /// The scroll's length, from the uncovered top to the line; exactly
-        /// 0 only when LIFT or SUDDEN+ is at 1 000 ‰.
         pub span: f64,
     }
 
     impl Field {
-        /// The field of the effective covers in `view`.
         #[must_use]
         pub fn of(view: &LaneView) -> Self {
             let (lift, cover, hidden) = (
@@ -121,18 +64,11 @@ pub mod layout {
         }
     }
 
-    /// The scale of a frame whose playhead stands at `at_line`, with the
-    /// gain `gain` over the original lane and the judgment line at
-    /// `line_y` ([`Field::line_y`]). For a fixed gain the pixels per
-    /// position never change, whatever the BPM at the playhead.
     #[must_use]
     pub fn scale(at_line: Position, gain: Gain, line_y: f64) -> Scale {
         Scale::from_gain(at_line, gain, f64::from(LANE_LEN), line_y)
     }
 
-    /// The vertical center of something at display position `pos` in a
-    /// frame whose playhead stands at `at_line`, with the gain `gain` and
-    /// no lift.
     #[must_use]
     pub fn note_y(pos: Position, at_line: Position, gain: Gain) -> f32 {
         scale(at_line, gain, f64::from(JUDGE_Y)).y(pos)
@@ -152,9 +88,6 @@ const NOTE_WHITE: Rgba = [0.95, 0.95, 0.95, 1.0];
 const NOTE_BLUE: Rgba = [0.35, 0.55, 1.0, 1.0];
 const NOTE_SCRATCH: Rgba = [1.0, 0.35, 0.35, 1.0];
 const MINE: Rgba = [0.6, 0.1, 0.1, 1.0];
-/// A long note's body has two looks: active while it is held (a BAD head
-/// included), inactive otherwise (before its head, after a miss or a
-/// release), drawn darker.
 const LN_BODY_ACTIVE: f32 = 0.6;
 const LN_BODY_INACTIVE: f32 = 0.3;
 const GAUGE_BG: Rgba = [0.12, 0.12, 0.12, 1.0];
@@ -163,46 +96,30 @@ pub(crate) const TEXT: Rgba = [0.9, 0.9, 0.9, 1.0];
 const READY_TEXT: Rgba = [1.0, 0.9, 0.4, 1.0];
 const BEAM: Rgba = [0.25, 0.3, 0.55, 0.8];
 const BOMB: Rgba = [1.0, 0.6, 0.15, 1.0];
-/// SUDDEN+ and HIDDEN+.
 const COVER: Rgba = [0.1, 0.1, 0.12, 1.0];
 
-/// Height of a mine.
 const MINE_H: f32 = 8.0;
-/// Height of the judgment line.
 const JUDGE_LINE_H: f32 = 6.0;
-/// Height of a bar line.
 const BAR_LINE_H: f32 = 2.0;
-/// How long a key beam fades after its lane's release.
 const BEAM_US: i64 = 100_000;
-/// How long a bomb fades after a hit.
 const BOMB_US: i64 = 200_000;
-/// Side of a bomb at its start.
 const BOMB_SIDE: f32 = 112.0;
-/// How long the judgment text stays.
 const JUDGMENT_US: i64 = 600_000;
-/// Center of the judgment text, and its scale in layout pixels per texel.
 const JUDGMENT_X: f32 = (LANE_LEFT + LANES_RIGHT) / 2.0;
 const JUDGMENT_Y: f32 = 560.0;
 const JUDGMENT_SCALE: f32 = 5.0;
-/// Top of the combo, below the judgment text.
 const COMBO_Y: f32 = 610.0;
-/// The gauge bar under the lanes.
 const GAUGE_Y: f32 = 1000.0;
 const GAUGE_H: f32 = 24.0;
-/// The score, right of the lanes.
 const SCORE_X: f32 = 760.0;
 const SCORE_Y: f32 = 120.0;
 const SCORE_SCALE: f32 = 4.0;
 const SMALL_SCALE: f32 = 3.0;
-/// The native readouts' line, right of the lanes under the gauge's
-/// percentage, clear of every lane column: glyphs 10×14.
 const HUD_X: f32 = LANES_RIGHT + 16.0;
 const HUD_Y: f32 = 1040.0;
 const HUD_SCALE: f32 = 2.0;
-/// The longest native line: every value at its widest is 95 bytes.
 const HUD_BYTES: usize = 128;
 
-/// One bit per note of a lane.
 #[derive(Clone, Debug, Default)]
 struct Bits(Vec<u64>);
 
@@ -211,7 +128,6 @@ impl Bits {
         Self(vec![0; n.div_ceil(64)])
     }
 
-    /// Sets bit `i`; an index past the lane is ignored.
     fn set(&mut self, i: usize) {
         if let Some(w) = self.0.get_mut(i / 64) {
             *w |= 1 << (i % 64);
@@ -223,29 +139,15 @@ impl Bits {
     }
 }
 
-/// The hard-coded play screen.
 #[derive(Debug)]
 pub struct SimpleSkin {
     lanes: [Vec<Note>; LANE_COUNT],
     bar_lines: Vec<Position>,
-    /// The prepared attempt's playhead; `None` with no attempt prepared
-    /// (none yet, a chart loaded since, or a refused preparation), which
-    /// draws no note and no bar line.
     playhead: Option<ExactPlayhead>,
-    /// Notes never drawn: with a practice round's section, every note
-    /// that is not one of its targets. The rest are drawn by the play
-    /// view's note facts ([`PlayView::notes`](game::PlayView::notes)): a
-    /// judged tap and a hit mine are gone, and a long note, never hidden,
-    /// is drawn until its end passes the judgment line, its body active
-    /// while its lane's visual hold is on it.
     masked: [Bits; LANE_COUNT],
-    /// A practice round's section, its span alone.
     section: Option<Section>,
-    /// The LN mode the chart is judged in, which the notes are drawn by.
     ln_mode: LnMode,
-    /// Latest hit per lane, for the bomb.
     hit: [Option<TimeUs>; LANE_COUNT],
-    /// Latest judgment shown, and when.
     judgment: Option<(Judgment, TimeUs)>,
 }
 
@@ -256,7 +158,6 @@ impl Default for SimpleSkin {
 }
 
 impl SimpleSkin {
-    /// A skin with no attempt prepared: it draws the empty lanes.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -271,20 +172,6 @@ impl SimpleSkin {
         }
     }
 
-    /// Prepares an attempt on `chart`: its playhead first
-    /// ([`ExactPlayhead::prepare`], over the practice round's `section` when
-    /// there is one), then the chart's notes and bar lines and a fresh play
-    /// state. With a section, every note that is not one of its targets is
-    /// masked, so only the targets are drawn (design.md "Mid-Chart Start
-    /// and Section Repeat"); the notes keep their indices, which effects
-    /// and the note facts name. The previous attempt goes first, so a refusal leaves
-    /// none and the skin draws the empty lanes until the next attempt. This
-    /// is all of `prepare`; the skin needs nothing from the GPU.
-    ///
-    /// # Errors
-    ///
-    /// The playhead's refusal: a chart whose presentation is invalid, or
-    /// a row past the playhead's domain.
     #[expect(
         clippy::indexing_slicing,
         reason = "preparation before play: `from_fn` passes lane indices below LANE_COUNT"
@@ -312,11 +199,6 @@ impl SimpleSkin {
         Ok(())
     }
 
-    /// The frame's scale: the playhead sampled once at the display time,
-    /// held at chart time 0 before it
-    /// ([`ExactPlayhead::lane_position`]), with the lanes' gain and the judgment line of `field`; `None` with
-    /// no attempt prepared, no gain or no field left, when no note and no
-    /// bar line is drawn.
     // Source: SF-029
     fn scale(&self, f: &FrameInput<'_>, field: &Field) -> Option<Scale> {
         let playhead = self.playhead.as_ref()?;
@@ -330,8 +212,6 @@ impl SimpleSkin {
         })
     }
 
-    /// Masks every note that is not one of the practice section's
-    /// targets, if there is a section.
     fn mask(&mut self) {
         let Some(section) = &self.section else {
             return;
@@ -366,10 +246,6 @@ impl SimpleSkin {
                     Some((_, NoteKind::Tap | NoteKind::Mine { .. })) | None => None,
                 };
                 self.judgment = Some((judgment, ev.time));
-                // A long note's completion, finished by a release or at its
-                // end after a head press before it: its press already gave
-                // the feedback, even when that press's `LnHeld` was
-                // dropped, so its judgment adds only its text.
                 let completion = !charge_end
                     && long.is_some_and(|(head, end)| {
                         release.is_some()
@@ -398,7 +274,6 @@ impl SimpleSkin {
         }
     }
 
-    /// A judgment's bomb on lane `l`, unless it is a POOR.
     #[expect(
         clippy::indexing_slicing,
         reason = "callers pass a `Lane::index`, below LANE_COUNT"
@@ -464,10 +339,6 @@ impl SimpleSkin {
         }
     }
 
-    /// Every lane's notes between `from` and `to`, each by the frame's
-    /// note `facts`; a visual hold reads off once its long note's end is
-    /// at or before `now`, even while the facts, which follow the
-    /// finalized watermark, still have it.
     fn notes(
         &self,
         out: &mut SpriteBatch,
@@ -486,8 +357,6 @@ impl SimpleSkin {
             let (x, w) = layout::lane_x(lane);
             let color = note_color(lane);
             let held = facts.hold(lane).filter(|h| h.end > now).map(|h| h.note);
-            // Positions never decrease along a lane (`Chart::validate`), so
-            // the notes meeting [from, to] are one run.
             let start = notes.partition_point(|n| n.end_pos() < from);
             for (i, note) in notes.iter().enumerate().skip(start) {
                 if note.pos > to {
@@ -507,9 +376,6 @@ impl SimpleSkin {
                     NoteKind::Tap => cap(out, x, w, head, NOTE_H, color),
                     NoteKind::Mine { .. } => cap(out, x, w, head, MINE_H, MINE),
                     NoteKind::Long { end_pos, .. } => {
-                        // Judged or not, a long note is drawn until its end
-                        // passes the judgment line, and once its head's time
-                        // has passed the head stays on the line.
                         if end_pos < scale.at_line {
                             continue;
                         }
@@ -530,17 +396,12 @@ impl SimpleSkin {
                     }
                 };
                 if !pushed {
-                    // Full: the rest of the frame is dropped, so the work
-                    // stays bounded by the batch.
                     return;
                 }
             }
         }
     }
 
-    /// Each lane's key beam from the view's `input`, whatever effects were
-    /// dropped: whole while the lane is held, notes or none, fading from
-    /// its release; and its bomb from the effects.
     fn effects(&self, out: &mut SpriteBatch, input: &InputFacts, at: TimeUs, line_y: f32) {
         for lane in Lane::all() {
             let (x, w) = layout::lane_x(lane);
@@ -572,16 +433,12 @@ impl SimpleSkin {
         }
     }
 
-    /// The judgment line centred on `line_y`.
     fn line(out: &mut SpriteBatch, line_y: f32) {
         let w = LANES_RIGHT - LANE_LEFT;
         let y = line_y - JUDGE_LINE_H / 2.0;
         rect(out, Blend::Alpha, LANE_LEFT, y, w, JUDGE_LINE_H, JUDGE_LINE);
     }
 
-    /// SUDDEN+ from the lane top down and HIDDEN+ up from the raised line,
-    /// each a solid rectangle across the lanes over the notes; with
-    /// HIDDEN+ the judgment line is drawn again over it.
     fn covers(out: &mut SpriteBatch, field: &Field) {
         let w = LANES_RIGHT - LANE_LEFT;
         if field.cover_px > 0.0 {
@@ -610,7 +467,6 @@ impl SimpleSkin {
         }
     }
 
-    /// The native readouts in one line right of the lanes ([`hud_line`]).
     fn native_hud(out: &mut SpriteBatch, v: &NativeValues, covers: &skin_model::CoverSettings) {
         let line = hud_line(v, covers);
         text(out, HUD_X, HUD_Y, HUD_SCALE, TEXT, line.bytes());
@@ -680,10 +536,6 @@ impl SimpleSkin {
 }
 
 impl PlaySkin for SimpleSkin {
-    /// The attempt's playhead, the chart's notes and bar lines, the
-    /// section's targets only, and fresh feedback: nothing of the preset
-    /// ([`prepare_attempt`](Self::prepare_attempt)). A refusal leaves no
-    /// attempt.
     fn prepare(&mut self, _gpu: &Gpu, a: &AttemptInput<'_>) -> Result<(), SkinError> {
         self.prepare_attempt(a.chart, a.section(), a.context.ln_mode)
             .map_err(|e| SkinError {
@@ -691,16 +543,11 @@ impl PlaySkin for SimpleSkin {
             })
     }
 
-    /// A chart's load prepares nothing: the previous attempt, its playhead
-    /// included, is dropped, and the next attempt's preparation makes its
-    /// own.
     fn load_chart(&mut self, _chart: &Chart, _section: Option<&Section>) -> Result<(), SkinError> {
         *self = Self::new();
         Ok(())
     }
 
-    /// The lanes, the judgment line where the frame's lift puts it, its
-    /// covers and the gauge's frame, whatever the frame: never refuses.
     fn build_loading(
         &mut self,
         f: &LoadingFrame<'_>,
@@ -715,8 +562,6 @@ impl PlaySkin for SimpleSkin {
         Ok(())
     }
 
-    /// Refuses only a frame whose readouts are malformed
-    /// ([`native_values`]), before pushing anything.
     fn build(&mut self, f: &FrameInput<'_>, out: &mut SpriteBatch) -> Result<(), BuildError> {
         let native = native_values(&f.lanes, &f.readouts)?;
         for ev in f.effects {
@@ -738,17 +583,12 @@ impl PlaySkin for SimpleSkin {
             self.notes(out, &scale, (from, to), &f.view.notes, f.now);
         }
         Self::covers(out, &field);
-        // Feedback ages on the frame's own clock: the display offset moves
-        // notes only.
         self.hud(f, out, f.now);
         Self::native_hud(out, &native, &f.readouts.covers);
         self.effects(out, &f.view.input, f.now, line_y);
         Ok(())
     }
 
-    /// Itself, the chart's notes and bar lines copied for the attempt, its
-    /// mask bits, by their allocations, and the playhead's
-    /// representatives; the playhead's timeline is the chart's.
     fn attempt_bytes(&self) -> u64 {
         let lanes: usize = self
             .lanes
@@ -769,21 +609,16 @@ impl PlaySkin for SimpleSkin {
     }
 }
 
-/// The share of an effect started at `t` still shown at `at`, from 1 down,
-/// or `None` once it has faded. An effect stamped after `at` shows whole.
 fn fade(at: TimeUs, t: TimeUs, len: i64) -> Option<f32> {
     let age = at.0.saturating_sub(t.0).max(0);
     (age < len).then(|| 1.0 - age as f32 / len as f32)
 }
 
-/// The part of `[y0, y1)` inside the lanes, if any.
 fn clip(y0: f32, y1: f32) -> Option<(f32, f32)> {
     let (y0, y1) = (y0.max(LANE_TOP), y1.min(LANE_BOTTOM));
     (y1 > y0).then_some((y0, y1))
 }
 
-/// Pushes a note-like cap of height `h` centered at `y`, clipped to the
-/// lanes. Returns `false` only when the batch is full.
 fn cap(out: &mut SpriteBatch, x: f32, w: f32, y: f32, h: f32, color: Rgba) -> bool {
     match clip(y - h / 2.0, y + h / 2.0) {
         Some((y0, y1)) => rect(out, Blend::Alpha, x, y0, w, y1 - y0, color),
@@ -791,7 +626,6 @@ fn cap(out: &mut SpriteBatch, x: f32, w: f32, y: f32, h: f32, color: Rgba) -> bo
     }
 }
 
-/// Pushes a solid rectangle; `false` when the batch is full.
 fn rect(out: &mut SpriteBatch, blend: Blend, x: f32, y: f32, w: f32, h: f32, c: Rgba) -> bool {
     out.push(
         blend,
@@ -831,16 +665,11 @@ pub(crate) fn text(out: &mut SpriteBatch, x: f32, y: f32, scale: f32, color: Rgb
     }
 }
 
-/// Left edge and top of a text screen's first line, in layout pixels.
 const SCREEN_LEFT: f32 = 80.0;
 const SCREEN_TOP: f32 = 80.0;
-/// Scale of a text screen's glyphs, and the distance between its lines.
 const SCREEN_SCALE: f32 = 4.0;
 const SCREEN_LINE: f32 = 40.0;
 
-/// A screen of text lines in the bitmap font, top left, one line every 40
-/// layout pixels (glyphs 20×28): the end screen. Characters the font does
-/// not have draw as spaces, and lines below the layout are left out.
 pub fn text_screen(lines: &[&str], out: &mut SpriteBatch) {
     for (i, line) in lines.iter().enumerate() {
         let y = SCREEN_TOP + i as f32 * SCREEN_LINE;
@@ -851,32 +680,20 @@ pub fn text_screen(lines: &[&str], out: &mut SpriteBatch) {
     }
 }
 
-/// Left edge and top of the result screen's first line, the scale of its
-/// glyphs and the distance between its lines: the measurement overlay's
-/// size, so 28 lines end above the graphs.
 const RESULT_SCALE: f32 = 3.0;
 const RESULT_LINE: f32 = 28.0;
 
-/// The result screen's row of the first gauge cell; each row holds two,
-/// the second [`RESULT_CELL_COLUMN`] columns in.
 pub const RESULT_GAUGE_ROW: usize = 13;
-/// The column of a gauge row's second cell.
 pub const RESULT_CELL_COLUMN: usize = 39;
 
-/// The graphs' band, in layout pixels.
 const BAND_TOP: f32 = 860.0;
 const BAND_BOTTOM: f32 = 1040.0;
 const BAND_H: f32 = BAND_BOTTOM - BAND_TOP;
-/// The gauge graph: 4 px a column from x = 80.
 const GRAPH_LEFT: f32 = 80.0;
 const GRAPH_COLUMN_W: f32 = 4.0;
-/// The deviation histogram: 8 px a bar from x = 1280, the count before
-/// the bins, the 64 bins, then the count after them.
 const HISTOGRAM_LEFT: f32 = 1280.0;
 const BAR_W: f32 = 8.0;
-/// The scale of the histogram's labels.
 const LABEL_SCALE: f32 = 2.0;
-/// The side of a gauge cell's colour square.
 const LEGEND_SIDE: f32 = 12.0;
 
 const BAND_BG: Rgba = [0.07, 0.07, 0.08, 1.0];
@@ -885,7 +702,6 @@ const FAILED: Rgba = [1.0, 0.25, 0.25, 1.0];
 const EARLY: Rgba = [0.35, 0.6, 1.0, 1.0];
 const LATE: Rgba = [1.0, 0.55, 0.25, 1.0];
 const CENTER: Rgba = [0.6, 0.6, 0.6, 1.0];
-/// A listed gauge's colour, by its slot.
 const TRACE: [Rgba; game::SHOWN_GAUGES] = [
     [0.3, 0.85, 0.35, 1.0],
     [1.0, 0.4, 0.4, 1.0],
@@ -894,10 +710,8 @@ const TRACE: [Rgba; game::SHOWN_GAUGES] = [
     [0.8, 0.45, 1.0, 1.0],
     [0.3, 0.9, 0.9, 1.0],
 ];
-/// How much of its colour a gauge that is not emphasized keeps.
 const DIM: f32 = 0.5;
 
-/// The colour of the gauge in `slot`, dimmed unless it is emphasized.
 fn trace_color(slot: usize, emphasized: bool) -> Rgba {
     let [r, g, b, a] = TRACE.get(slot).copied().unwrap_or(TEXT);
     if emphasized {
@@ -907,11 +721,6 @@ fn trace_color(slot: usize, emphasized: bool) -> Rgba {
     }
 }
 
-/// The result screen (design.md "Play Lifecycle"): its lines, glyphs
-/// 15×21 one every 28 layout pixels from the top left, stopping above the
-/// graphs; with `graphs`, a colour square left of each listed gauge's
-/// cell, the gauge graph bottom left and the deviation histogram bottom
-/// right ([`result_graphs`]).
 pub fn result_screen(
     lines: &[impl AsRef<str>],
     graphs: Option<&ResultGraphs>,
@@ -937,13 +746,6 @@ pub fn result_screen(
     }
 }
 
-/// The graphs under a result's text: a colour square left of each listed
-/// gauge's cell; the gauge graph, a column from each column's lowest to
-/// its highest value, the emphasized gauge last and wider with its clear
-/// or failure line, a tick where a survival gauge failed, a dim line where
-/// a what-if's input ends, and nothing from the column the evaluation did
-/// not reach; and the histogram of the press deviations, early bars and
-/// late bars either side of 0 ms. Allocates nothing.
 pub fn result_graphs(g: &ResultGraphs, out: &mut SpriteBatch) {
     let advance = (GLYPH_W + 1) as f32 * RESULT_SCALE;
     let graph_w = game::GRAPH_COLUMNS as f32 * GRAPH_COLUMN_W;
@@ -981,7 +783,6 @@ pub fn result_graphs(g: &ResultGraphs, out: &mut SpriteBatch) {
         let color = trace_color(slot, true);
         rect(out, Blend::Alpha, x, y, LEGEND_SIDE, LEGEND_SIDE, color);
     }
-    // The emphasized gauge last, over the others.
     let order = (0..game::SHOWN_GAUGES)
         .filter(|&s| Some(s) != emphasized)
         .chain(emphasized);
@@ -1031,10 +832,6 @@ pub fn result_graphs(g: &ResultGraphs, out: &mut SpriteBatch) {
     timing(&g.timing, out);
 }
 
-/// The histogram of `t`: the count before the bins, each bin, the count
-/// after them, as bars up to the largest count, and the 0 ms line with
-/// the labels −64, 0 and +64 under it. Without a press, only the line and
-/// the labels.
 fn timing(t: &game::Timing, out: &mut SpriteBatch) {
     let counts = || {
         std::iter::once(t.earlier)
@@ -1081,15 +878,12 @@ fn timing(t: &game::Timing, out: &mut SpriteBatch) {
     }
 }
 
-/// "READY" where the judgment shows, during the lead-in before chart time 0
-/// (design.md "Play Lifecycle").
 fn ready_text(out: &mut SpriteBatch) {
     let label = b"READY";
     let x = JUDGMENT_X - text_width(label.len(), JUDGMENT_SCALE) / 2.0;
     text(out, x, JUDGMENT_Y, JUDGMENT_SCALE, READY_TEXT, label);
 }
 
-/// A line of text in a fixed buffer; what passes its end is dropped.
 struct HudLine {
     buf: [u8; HUD_BYTES],
     len: usize,
@@ -1110,14 +904,12 @@ impl HudLine {
         self.push(decimal(n, &mut buf));
     }
 
-    /// `n` hundredths as `units.hh`.
     fn hundredths(&mut self, n: u32) {
         self.number(n / 100);
         let h = n % 100;
         self.push(&[b'.', b'0' + (h / 10) as u8, b'0' + (h % 10) as u8]);
     }
 
-    /// `v` while its cover is `on`, else `OFF`.
     fn cover(&mut self, name: &[u8], v: u16, on: bool) {
         self.push(b"  ");
         self.push(name);
@@ -1133,12 +925,6 @@ impl HudLine {
     }
 }
 
-/// The native HUD's line: `HI-SPEED 3.20 FLOATING  GREEN 300 (TARGET 300)
-/// SUDDEN+ 200  LIFT OFF  HIDDEN+ OFF` (two spaces between the groups).
-/// The hi-speed is the gain in hundredths, rounded, then the mode,
-/// FLOATING or CLASSIC; GREEN is the current green number, with the
-/// target in Floating; each cover shows its white number while on and
-/// OFF while off. An unavailable value shows `-`.
 fn hud_line(v: &NativeValues, covers: &skin_model::CoverSettings) -> HudLine {
     let mut line = HudLine {
         buf: [0; HUD_BYTES],
@@ -1170,7 +956,6 @@ fn hud_line(v: &NativeValues, covers: &skin_model::CoverSettings) -> HudLine {
     line
 }
 
-/// `n` in decimal, written at the end of `buf`.
 #[expect(
     clippy::indexing_slicing,
     reason = "`i` counts down from the buffer's length, and a u32 has at most 10 digits"
@@ -1187,8 +972,6 @@ fn decimal(mut n: u32, buf: &mut [u8; 10]) -> &[u8] {
     }
 }
 
-/// Whether a long note's body is drawn active under `mode`, given whether it
-/// is held: in every mode exactly while held.
 const fn body_active(mode: LnMode, held: bool) -> bool {
     match mode {
         LnMode::Ln | LnMode::Cn | LnMode::Hcn => held,
@@ -1229,15 +1012,11 @@ mod tests {
     use super::*;
 
     const MS: i64 = 1_000;
-    /// 150 BPM, in thousandths.
     const BPM: i64 = 150_000;
-    /// `H` 8/3: 600 ms of 150 BPM (1.5 beats) from the lane top to the
-    /// line, 533.33 px a beat.
     const LANES: LaneView = LaneView {
         gain: Gain::new(8, 3),
         ..LaneView::NONE
     };
-    /// `H` 12/5: 480 px a beat, 120 px a quarter beat.
     const FAST: LaneView = LaneView {
         gain: Gain::new(12, 5),
         ..LaneView::NONE
@@ -1254,11 +1033,6 @@ mod tests {
         }
     }
 
-    /// What the evaluator's note facts become after `ev`, for tests that
-    /// drive frames with effects: a judged tap or a hit mine is done, a long
-    /// note's head press before its end (held, or a BAD head) takes it and
-    /// starts the lane's hold, and its hold's end or its completion ends it. Drops are modelled
-    /// by changing the facts without effects.
     fn follow(notes: &mut NoteFacts, chart: &Chart, ev: &JudgeEvent) {
         let end_of = |lane: Lane, note: usize| match chart.lanes[lane.index()].get(note)?.kind {
             NoteKind::Long { end, .. } => Some(end),
@@ -1286,7 +1060,6 @@ mod tests {
                         }),
                     );
                 } else if notes.hold(lane).is_some_and(|h| h.note == note) {
-                    // Its completion ends its hold.
                     notes.set_hold(lane, None);
                 }
             }
@@ -1317,7 +1090,6 @@ mod tests {
         }
     }
 
-    /// A play view whose note facts follow `effects` on `chart`.
     fn view_of(chart: &Chart, effects: &[JudgeEvent]) -> PlayView {
         let mut notes = NoteFacts::new(chart);
         for ev in effects {
@@ -1344,8 +1116,6 @@ mod tests {
         }
     }
 
-    /// A declarative skin's frame ([`crate::skin_frame`]) carries the
-    /// play view's Closing and fade-out starts as they are.
     #[test]
     fn a_skin_frame_carries_the_views_closing_and_fade_out() {
         let v = PlayView {
@@ -1358,7 +1128,6 @@ mod tests {
         assert_eq!(f.fading, Some(TimeUs(8_000_000)));
     }
 
-    /// The alpha sprites drawn in `lane`'s column with `color`.
     fn in_lane(batch: &SpriteBatch, lane: Lane, color: Rgba) -> Vec<[f32; 4]> {
         let (x, _) = layout::lane_x(lane);
         batch
@@ -1383,9 +1152,6 @@ mod tests {
 
     #[test]
     fn note_on_the_line_and_at_the_top() {
-        // 150 BPM over 600 ms: 1.5 beats on 800 px. A note at the line is
-        // centered on y = 880; one exactly 600 ms ahead is centered on the
-        // lane top (80) and shows its lower half, 80..88.
         let chart = ChartBuilder::new(BPM)
             .tap(lane(3), TimeUs(1_000 * MS))
             .build()
@@ -1402,13 +1168,10 @@ mod tests {
             in_lane(&at_top, lane(3), NOTE_WHITE),
             [[384.0, 80.0, 64.0, 8.0]]
         );
-        // 6 ms earlier the note sits 8 px higher (800 px / 600 ms), wholly
-        // above the lane.
         let above = build(&mut s, &frame(&v, 394 * MS, &[]));
         assert_eq!(in_lane(&above, lane(3), NOTE_WHITE), Vec::<[f32; 4]>::new());
     }
 
-    /// A long note's sprites in `lane`: active body, inactive body, caps.
     fn long_parts(batch: &SpriteBatch, l: Lane) -> [Vec<[f32; 4]>; 3] {
         let color = note_color(l);
         [
@@ -1468,7 +1231,6 @@ mod tests {
         event(2, at, origin, kind)
     }
 
-    /// A long note on key 2 from 1 s to 1.3 s.
     fn long_note() -> Chart {
         ChartBuilder::new(BPM)
             .long(lane(2), TimeUs(1_000 * MS), TimeUs(1_300 * MS))
@@ -1478,10 +1240,6 @@ mod tests {
 
     #[test]
     fn a_long_note_stays_drawn_whatever_its_judgment_in_its_state() {
-        // Displayed at 1.15 s, 800 px per 600 ms: the head 150 ms past the
-        // line is pinned to it (y 880), the tail 150 ms ahead at y 680. The
-        // body from 680 to 880 is active only while its head was pressed
-        // and the lane stays held, whatever the judgment.
         let chart = long_note();
         let v = view();
         let caps = vec![[320.0, 672.0, 64.0, 16.0], [320.0, 872.0, 64.0, 16.0]];
@@ -1550,9 +1308,6 @@ mod tests {
             };
             assert_eq!(long_parts(&batch, lane(2)), expected, "{name}");
         }
-        // Before its head reaches the line, the head is drawn where it is:
-        // at 0.85 s the head is 150 ms ahead (y 680) and the tail 450 ms
-        // (y 280).
         let mut s = skin(&chart);
         let batch = build(&mut s, &frame(&v, 850 * MS, &[]));
         assert_eq!(
@@ -1563,7 +1318,6 @@ mod tests {
                 vec![[320.0, 272.0, 64.0, 16.0], [320.0, 672.0, 64.0, 16.0]]
             ]
         );
-        // A tap still disappears when judged.
         let tap = ChartBuilder::new(BPM)
             .tap(lane(3), TimeUs(1_000 * MS))
             .build()
@@ -1589,15 +1343,8 @@ mod tests {
         assert!(in_lane(&batch, lane(3), NOTE_WHITE).is_empty());
     }
 
-    /// Each note's state comes from the frame's note facts, never from its
-    /// effects (#83): with every effect dropped, a judged tap and a hit
-    /// mine are gone and a held long note's body is active; effects that
-    /// disagree with the facts, late or of another note, change nothing
-    /// drawn but their feedback.
     #[test]
     fn note_state_comes_from_the_facts_not_the_effects() {
-        // A tap on key 1 and a mine on key 3 at 1.1 s, key 2's long note
-        // from 1 s to 1.3 s; drawn at 1.05 s, all on screen.
         let chart = ChartBuilder::new(BPM)
             .tap(lane(1), TimeUs(1_100 * MS))
             .mine(lane(3), TimeUs(1_100 * MS), 10)
@@ -1611,7 +1358,6 @@ mod tests {
         let mut s = skin(&chart);
         let batch = build(&mut s, &frame(&fresh, 1_050 * MS, &[]));
         assert_eq!((tap(&batch), mine(&batch), active(&batch)), (1, 1, 0));
-        // Every effect dropped: the facts alone.
         let mut v = view_of(&chart, &[]);
         v.notes.set_done(lane(1), 0);
         v.notes.set_done(lane(3), 0);
@@ -1627,10 +1373,6 @@ mod tests {
         let mut s = skin(&chart);
         let batch = build(&mut s, &frame(&v, 1_050 * MS, &[]));
         assert_eq!((tap(&batch), mine(&batch), active(&batch)), (0, 0, 1));
-        // Effects the facts do not show yet, or no longer: a judged tap, a
-        // mine hit and a held head arriving before the facts that decide
-        // them leave the notes as the facts have them, and a late end of
-        // the hold leaves the body active; each starts only its feedback.
         let early = [
             ln_held(1_000 * MS, 0),
             event(
@@ -1665,8 +1407,6 @@ mod tests {
         let late = [ln_hold_ended(1_000 * MS, 0)];
         let batch = build(&mut s, &frame(&v, 1_060 * MS, &late));
         assert_eq!((tap(&batch), mine(&batch), active(&batch)), (0, 0, 1));
-        // A negative display offset moves the notes only: the hold still
-        // reads off at the long note's end on the frame's own clock.
         let f = |now: i64| FrameInput {
             display_offset: TimeUs(-100 * MS),
             ..frame(&v, now, &[])
@@ -1692,9 +1432,6 @@ mod tests {
             glyphs(&held, judgment_text(Judgment::Great).1),
             uvs(b"GREAT")
         );
-        // Judged by its release 250 ms later: the press's bomb (200 ms) has
-        // faded and no new one starts; the text shows the judgment, and the
-        // note is still drawn, inactive.
         let judged = ln_judged(
             1_250 * MS,
             0,
@@ -1715,9 +1452,6 @@ mod tests {
         assert!(active.is_empty());
         assert_eq!(inactive.len(), 1);
         assert_eq!(caps.len(), 2);
-        // Its `LnHeld` and `LnHoldEnded` dropped: the completion, known by
-        // its release, still starts no bomb, and the hold from the facts
-        // drew the body active until then.
         let mut s = skin(&chart);
         let held = view_of(&chart, &[ln_held(1_000 * MS, 0)]);
         let batch = build(&mut s, &frame(&held, 1_100 * MS, &[]));
@@ -1729,7 +1463,6 @@ mod tests {
             glyphs(&batch, judgment_text(Judgment::Good).1),
             uvs(b"GOOD")
         );
-        // Held through its end, judged there: no bomb either.
         let at_end = ln_judged(1_300 * MS, 0, Judgment::Great, Some(0), None, None);
         let batch = build(&mut s, &frame(&v, 1_300 * MS, &[at_end]));
         assert_eq!(bombs(&batch), 0);
@@ -1742,7 +1475,6 @@ mod tests {
         assert_eq!(bombs(&batch), 1);
     }
 
-    /// The long note's sprites drawn at `now` with `offset`, after `effects`.
     fn drawn(chart: &Chart, now: i64, offset: i64, effects: &[JudgeEvent]) -> usize {
         let v = view_of(chart, effects);
         let mut s = skin(chart);
@@ -1756,10 +1488,6 @@ mod tests {
             .sum()
     }
 
-    /// The events the evaluator emits up to logic time `to` for key 2
-    /// pressed at `press` and released at `release` (µs), with the tapestry
-    /// preset and one keyboard source, and the play view of its note facts
-    /// then.
     fn evaluated(chart: &Chart, press: i64, release: i64, to: i64) -> (Vec<JudgeEvent>, PlayView) {
         let device = eval::DeviceProfile {
             sources: vec![eval::SourceProfile {
@@ -1800,13 +1528,6 @@ mod tests {
 
     #[test]
     fn a_long_note_turns_inactive_at_its_logic_end_while_its_tail_still_shows() {
-        // The long note from 1 s to 1.3 s, drawn with a display offset of
-        // −100 ms, so its tail is still 100 ms ahead of the line when its
-        // logic end passes. A GOOD-or-better head (on time) and a BAD head
-        // (150 ms early), each released exactly at the end or held through
-        // it (released at 1.5 s, judged by the end deadline): the body is
-        // active at logic 1.29 s, and inactive from the logic end on, with
-        // the tail drawn (at 1.31 s, 90 ms ahead: y 760).
         let chart = long_note();
         let end = 1_300 * MS;
         let offset = -100 * MS;
@@ -1835,9 +1556,6 @@ mod tests {
         }
     }
 
-    /// The long notes' sprites in `l` drawn at `now`, after the events the
-    /// evaluator emits up to then for key 2 pressed at `press` and released
-    /// at `release`.
     fn played(chart: &Chart, l: u8, press: i64, release: i64, now: i64) -> [Vec<[f32; 4]>; 3] {
         let (effects, v) = evaluated(chart, press, release, now);
         let mut s = skin(chart);
@@ -1846,9 +1564,6 @@ mod tests {
 
     #[test]
     fn a_long_note_is_drawn_until_its_end_active_only_while_held() {
-        // Key 2's long note from 1 s to 2 s, and key 3's from 1.3 s to 2.3 s,
-        // never pressed. Played with real evaluator events, key 2's body is
-        // drawn at each check time, active or inactive, whatever its judgment.
         let chart = ChartBuilder::new(BPM)
             .long(lane(2), TimeUs(1_000 * MS), TimeUs(2_000 * MS))
             .long(lane(3), TimeUs(1_300 * MS), TimeUs(2_300 * MS))
@@ -1856,7 +1571,6 @@ mod tests {
             .unwrap();
         let v = view();
         let end = 2_000 * MS;
-        // (case, press, release, [(at, active)]), in ms.
         type Case = (&'static str, i64, i64, &'static [(i64, bool)]);
         let cases: [Case; 6] = [
             (
@@ -1913,7 +1627,6 @@ mod tests {
                     "{name} at {at}"
                 );
                 assert!(!caps.is_empty(), "{name} at {at}");
-                // Key 3's long note is drawn as without any effect.
                 let mut s = skin(&chart);
                 let plain = long_parts(&build(&mut s, &frame(&v, at, &[])), lane(3));
                 assert!(!plain[1].is_empty(), "{name} at {at}");
@@ -1923,8 +1636,6 @@ mod tests {
                     "{name} at {at}"
                 );
             }
-            // At its end the tail is on the line with both caps and no body;
-            // once the end passes the line nothing is drawn.
             let [on, off, caps] = played(&chart, 2, press, release, end);
             assert_eq!((on.len(), off.len(), caps.len()), (0, 0, 2), "{name}");
             let past = played(&chart, 2, press, release, end + 1);
@@ -1936,20 +1647,15 @@ mod tests {
     fn a_long_note_is_culled_once_its_tail_passes_below_the_line() {
         let chart = long_note();
         let end = 1_300 * MS;
-        // Before the crossing: body and caps; at it, the tail on the line
-        // and no body left: both caps; 1 µs after: nothing, judged or not.
         assert_eq!(drawn(&chart, end - 1, 0, &[]), 3);
         assert_eq!(drawn(&chart, end, 0, &[]), 2);
         assert_eq!(drawn(&chart, end + 1, 0, &[]), 0);
         let held = [ln_held(1_000 * MS, 0)];
         assert_eq!(drawn(&chart, end, 0, &held), 2);
         assert_eq!(drawn(&chart, end + 1, 0, &held), 0);
-        // The display offset moves the crossing: 150 ms later on screen,
-        // so 150 ms earlier on the frame's clock.
         let offset = 150 * MS;
         assert_eq!(drawn(&chart, end - offset, offset, &[]), 2);
         assert_eq!(drawn(&chart, end - offset + 1, offset, &[]), 0);
-        // A STOP of 200 ms at the end holds the tail on the line for it.
         let stopped = ChartBuilder::new(BPM)
             .long(lane(2), TimeUs(1_000 * MS), TimeUs(end))
             .stop(TimeUs(end), TimeUs(200 * MS))
@@ -1963,8 +1669,6 @@ mod tests {
 
     #[test]
     fn dense_notes_below_a_pixel_stay_bounded_by_the_batch() {
-        // 3 000 taps 100 µs apart in each of two lanes: at 800 px per
-        // 600 ms they are 0.1333 px apart, and 6 000 are visible.
         let mut b = ChartBuilder::new(BPM);
         for i in 0..3_000 {
             b = b.tap(lane(1), TimeUs(1_000 * MS + i * 100));
@@ -1988,8 +1692,6 @@ mod tests {
         assert_eq!(in_lane(&roomy, lane(7), NOTE_WHITE).len(), 3_000);
     }
 
-    /// Loads BMS `text` as a session does: the loader, then the transform
-    /// and the validation of its output.
     fn loaded(text: &str) -> Chart {
         use game::ChartTransform;
         let dir = tempfile::tempdir().unwrap();
@@ -2002,10 +1704,6 @@ mod tests {
         chart
     }
 
-    /// Quarter-beat measures at 9,990,400 BPM: measure k starts at beat
-    /// k/4, k × 1.5014416... µs, so its notes sound on floored µs (1, 3, 4,
-    /// 6, 7, 9, ..., 13). Taps on key 1 at measures 1-6, a long note on key
-    /// 2 from measure 2 to 5, a last tap on key 3 at measure 9.
     fn high_bpm() -> Chart {
         let mut text = String::from("#BPM 9990400\n#LNTYPE 1\n#WAV01 a.wav\n");
         for m in 0..=9 {
@@ -2023,17 +1721,11 @@ mod tests {
         let chart = high_bpm();
         let mut s = skin(&chart);
         let v = view();
-        // The playhead at 1 µs, `H` 12/5: 120 px a quarter beat.
         let f = FrameInput {
             lanes: FAST,
             ..frame(&v, 1, &[])
         };
         let batch = build(&mut s, &f);
-        // By hand: measure 1's tap is judged at its floored µs, 1, so the
-        // playhead there is measure 1's beat, 1/4, and the tap is centred
-        // on the line, y = 880 exactly (the sampled scroll map put it 40 px
-        // higher, a µs of scroll short of its beat). Beat k/4 is then
-        // k - 1 quarter beats ahead, 120 px each above the line.
         let y = |k: i32| 880.0 - 120.0 * f64::from(k - 1);
         assert_eq!(
             in_lane(&batch, lane(1), NOTE_WHITE).first(),
@@ -2052,7 +1744,6 @@ mod tests {
             centers(in_lane(&batch, lane(1), NOTE_WHITE)),
             (1..=6).map(y).collect(),
         );
-        // The long note's end cap (measure 5), then its head (measure 2).
         close(
             centers(in_lane(&batch, lane(2), NOTE_BLUE)),
             vec![y(5), y(2)],
@@ -2062,19 +1753,11 @@ mod tests {
             .filter(|s| s.color == BAR_LINE && s.rect[3] == BAR_LINE_H)
             .map(|s| s.rect)
             .collect();
-        // Bar lines 1-7 lie wholly inside the lanes (y from 80 to 960).
         close(centers(bars), (1..=7).map(y).collect());
     }
 
     #[test]
     fn each_fractional_endpoint_is_anchored_on_the_prepared_head() {
-        // At every endpoint's judgment µs, whatever the display offset, the
-        // frame's one sample of the playhead is the endpoint's stored
-        // position, so it is centred on the line before any pixel is
-        // rounded; in a practice round (from 4 µs to 12 µs: the taps at
-        // measures 3-6) every target's the same. The sampled scroll map
-        // missed each by about half a µs of scroll. A frame before chart
-        // time 0 is READY's, whose sample stays where play starts from.
         let chart = high_bpm();
         let v = view();
         let round = Section {
@@ -2121,7 +1804,6 @@ mod tests {
         }
     }
 
-    /// `slots` object pairs with `01` at `index`.
     fn one_of(slots: usize, index: usize) -> String {
         (0..slots)
             .map(|i| if i == index { "01" } else { "00" })
@@ -2130,11 +1812,6 @@ mod tests {
 
     #[test]
     fn notes_and_bar_lines_share_the_playheads_stop_plateau() {
-        // 150 BPM, a beat every 400 ms: a STOP of a beat at beat 3 with no
-        // note there, a tap on key 1 and a bar line at beat 4. Through the
-        // STOP, 1.2 s to 1.6 s, the playhead holds beat 3, so both hold a
-        // beat ahead, 800 px / 1.5 = 533.33 px above the line, and move on
-        // after it.
         let chart = loaded("#BPM 150\n#STOP01 48\n#WAV01 a.wav\n#00009:00000001\n#00111:01\n");
         let mut s = skin(&chart);
         let v = view();
@@ -2162,10 +1839,6 @@ mod tests {
         for now in [1_199_999, 1_600_001] {
             assert_ne!(at(now).0, held.0, "{now}");
         }
-        // A STOP sharing its µs with a tap at another position (2003rds
-        // and 2001sts of a measure both floor to 799 600 µs) follows the
-        // playhead's representative rule: the tap meets the line at its µs,
-        // and the curve rises through the STOP to the STOP's position.
         let alias = loaded(&format!(
             "#BPM 150\n#STOP01 48\n#WAV01 a.wav\n#00011:{}\n#00009:{}\n#00111:01\n",
             one_of(2001, 1000),
@@ -2199,10 +1872,6 @@ mod tests {
     // Source: SF-029
     #[test]
     fn the_lanes_stand_still_through_ready_where_play_starts() {
-        // 150 BPM: a tap 200 ms in, measure 0's bar line at 0 and measure
-        // 1's at 1.6 s, with a 15 ms display offset. Before chart time 0
-        // the notes and bar lines draw as at chart time 0, plus the
-        // offset, and move on from there.
         let chart = loaded(
             "#BPM 150
 #WAV01 a.wav
@@ -2237,8 +1906,6 @@ mod tests {
         for now in [-1_000 * MS, -500 * MS, -1] {
             assert_eq!(drawn(&mut s, now), start, "{now}");
         }
-        // 16 ms in, the tap has come 16 ms of 600 nearer the line on the
-        // 800 px lane: no jump at the start.
         let moved = drawn(&mut s, 16 * MS);
         let dy = moved.1[0][1] - start.1[0][1];
         assert!((dy - 16.0 * 800.0 / 600.0).abs() < 1e-3, "{dy}");
@@ -2246,11 +1913,6 @@ mod tests {
 
     #[test]
     fn a_refused_or_dropped_attempt_leaves_nothing_drawn() {
-        // A chart with a row past the playhead's domain, and one with two
-        // notes at one µs at two positions, are refused before anything of
-        // them is kept, and the previous attempt is gone too: the frame
-        // draws the lanes and the line, no note and no bar line. A chart's
-        // load drops a prepared attempt the same way.
         let chart = ChartBuilder::new(BPM)
             .tap(lane(1), TimeUs(1_000 * MS))
             .build()
@@ -2301,8 +1963,6 @@ mod tests {
 
     #[test]
     fn the_attempts_memory_counts_the_representatives() {
-        // Itself, the notes and bar lines copied, a mask bit per note and
-        // 4 bytes per stored µs of the timeline, which is the chart's.
         let chart = high_bpm();
         let mut s = SimpleSkin::new();
         s.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
@@ -2321,9 +1981,6 @@ mod tests {
 
     #[test]
     fn bar_lines_of_equal_measures_are_drawn_evenly() {
-        // Quarter-beat measures at 9,990,400 BPM last 1.5014... µs each, so
-        // their floored times step by 1 or 2 µs; their positions are
-        // exactly a quarter beat apart, 120 px at `H` 12/5.
         let mut text = String::from("#BPM 9990400\n#WAV01 a.wav\n");
         for m in 0..=64 {
             text.push_str(&format!("#{m:03}02:0.0625\n"));
@@ -2352,9 +2009,6 @@ mod tests {
 
     #[test]
     fn drawn_notes_are_those_whose_span_meets_the_visible_range() {
-        // 150 BPM: a beat is 400 ms, 1.5 beats over 800 px at 600 ms. Taps
-        // every sixteenth beat on key 1 for 8 measures; a long note on key
-        // 2 from measure 1 to measure 6; a tap on key 3 in measure 7.
         let mut text = String::from("#BPM 150\n#LNTYPE 1\n#WAV01 a.wav\n");
         let sixteenths = "01".repeat(64);
         for m in 0..8 {
@@ -2364,13 +2018,8 @@ mod tests {
         let chart = loaded(&text);
         let mut s = skin(&chart);
         let v = view();
-        // Display at 3.31 s, beat 8.275: the judgment line is past measure
-        // 2's start and the long note covers the lanes.
         let now = 3_310 * MS;
         let batch = build(&mut s, &frame(&v, now, &[]));
-        // Independently: tap k sits at k/16 beat; its center is drawn
-        // 800 px per 1.5 beats above the line for each beat ahead, and it
-        // shows while its center is within half a note of the lanes.
         let playhead = 8.275;
         let expected = (0..8 * 64)
             .filter(|&k| {
@@ -2381,8 +2030,6 @@ mod tests {
             .count();
         assert!(expected > 20);
         assert_eq!(in_lane(&batch, lane(1), NOTE_WHITE).len(), expected);
-        // The long note's head has passed the line, so it is pinned there:
-        // its body runs from the lane top to the line, under its head cap.
         let body = shade(NOTE_BLUE, LN_BODY_INACTIVE);
         assert_eq!(
             in_lane(&batch, lane(2), body),
@@ -2395,10 +2042,6 @@ mod tests {
         assert!(in_lane(&batch, lane(3), NOTE_WHITE).is_empty());
     }
 
-    /// Taps on key 1 at 1.0, 1.1, 1.2 and 1.3 s; a long note on key 2 from
-    /// 1.15 s to 1.3 s and one on key 3 from 1.15 s to 1.2 s; and the
-    /// section `[1.1 s, 1.25 s)`, whose targets are the taps at 1.1 and
-    /// 1.2 s and key 3's long note.
     fn sectioned() -> (Chart, Section) {
         let mut b = ChartBuilder::new(BPM)
             .long(lane(2), TimeUs(1_150 * MS), TimeUs(1_300 * MS))
@@ -2415,13 +2058,10 @@ mod tests {
         (b.build().unwrap(), section)
     }
 
-    /// The taps on key 1 and the long notes' sprites on keys 2 and 3 drawn
-    /// at 0.9 s, when every note is on screen.
     fn notes_drawn(s: &mut SimpleSkin) -> (usize, usize, usize) {
         notes_drawn_in(s, &view())
     }
 
-    /// [`notes_drawn`] with the note facts of `v`.
     fn notes_drawn_in(s: &mut SimpleSkin, v: &PlayView) -> (usize, usize, usize) {
         let batch = build(s, &frame(v, 900 * MS, &[]));
         let sprites = |l| long_parts(&batch, lane(l)).iter().map(Vec::len).sum();
@@ -2442,8 +2082,6 @@ mod tests {
         assert_eq!(taps, 2);
         assert_eq!(crossing, 0);
         assert!(inside > 0);
-        // The drawn taps are those at 1.1 and 1.2 s, which keep their
-        // indices: an effect on note 1 still finds it.
         assert!(!s.masked[1].get(1) && !s.masked[1].get(2));
         assert!(s.masked[1].get(0) && s.masked[1].get(3));
     }
@@ -2463,8 +2101,6 @@ mod tests {
 
     #[test]
     fn the_gain_sets_the_pixels_per_beat_over_the_original_lane() {
-        // `H` 1 puts a measure of four beats on the 800 px lane: 200 px a
-        // beat, whatever the lift.
         let beat = (1_u128 << 80) as f64;
         let one = Gain::new(1, 1).unwrap();
         for line in [880.0, 600.0] {
@@ -2494,7 +2130,6 @@ mod tests {
         };
         let batch = build(&mut s, &frame(&v, 700 * MS, &[stray]));
         assert_eq!(in_lane(&batch, lane(5), NOTE_WHITE).len(), 1);
-        // No gauge at index 0: only the bar's background.
         assert!(batch.blended(Blend::Alpha).all(|s| s.color != GAUGE_FILL));
         v.gauges.push(GaugeState {
             value: GaugeValue(GaugeValue::PERCENT * 40),
@@ -2507,16 +2142,11 @@ mod tests {
             .filter(|s| s.color == GAUGE_FILL && s.uv == solid_uv())
             .map(|s| s.rect)
             .collect();
-        // 40 % of the 544 px bar.
         assert_eq!(fill, [[160.0, 1000.0, 217.6, 24.0]]);
     }
 
     #[test]
     fn display_offset_moves_notes_but_not_feedback() {
-        // A press judged GREAT at 1 s and released there, drawn at 1 s
-        // with a 150 ms display offset: the 100 ms beam fading from the
-        // release and the 200 ms bomb are fresh, though the display time
-        // is past both lifetimes' halves.
         let chart = ChartBuilder::new(BPM)
             .tap(lane(3), TimeUs(1_200 * MS))
             .tap(lane(6), TimeUs(1_000 * MS))
@@ -2560,14 +2190,11 @@ mod tests {
             .map(|s| s.rect[2])
             .collect();
         assert_eq!(bombs, [BOMB_SIDE]);
-        // The lane 3 note is 200 ms ahead of 1 s but 50 ms ahead of the
-        // display time: 66.67 px above the line.
         let note = in_lane(&batch, lane(3), NOTE_WHITE);
         assert_eq!(note.len(), 1);
         assert!((note[0][1] + NOTE_H / 2.0 - (880.0 - 200.0 / 3.0)).abs() < 1e-3);
     }
 
-    /// The glyphs drawn in `color`, in drawing order.
     fn glyphs(batch: &SpriteBatch, color: Rgba) -> Vec<[f32; 4]> {
         batch
             .blended(Blend::Alpha)
@@ -2593,7 +2220,6 @@ mod tests {
         assert!(glyphs(&batch, READY_TEXT).is_empty());
     }
 
-    /// A frame of `chart` at `now` with the lanes `lanes`.
     fn with_lanes(s: &mut SimpleSkin, v: &PlayView, now: i64, lanes: LaneView) -> SpriteBatch {
         build(
             s,
@@ -2604,7 +2230,6 @@ mod tests {
         )
     }
 
-    /// The cover rects, top first.
     fn cover_rects(batch: &SpriteBatch) -> Vec<[f32; 4]> {
         batch
             .blended(Blend::Alpha)
@@ -2621,7 +2246,6 @@ mod tests {
             .collect()
     }
 
-    /// Every note, mine and bar line drawn.
     fn note_geometry(batch: &SpriteBatch) -> usize {
         batch
             .blended(Blend::Alpha)
@@ -2634,19 +2258,12 @@ mod tests {
             .count()
     }
 
-    /// 150 BPM: taps on key 1 at 0, 0.8 and 1.6 s, a long note on key 2
-    /// from 0.8 to 1.6 s and bar lines every 1.6 s: at 1.3 s the last
-    /// tap, the long note and a bar line are in the lane.
     fn field_chart() -> Chart {
         loaded(
             "#BPM 150\n#LNTYPE 1\n#WAV01 a.wav\n#00011:0101\n#00052:0001\n#00152:01\n#00111:01\n",
         )
     }
 
-    /// LIFT raises the judgment line by its share of the original lane and
-    /// the notes with it, at the same pixels per beat; SUDDEN+ covers its
-    /// share of what the lift leaves from the top, HIDDEN+ its share up
-    /// from the raised line, with the line drawn again over it.
     #[test]
     fn covers_follow_the_lanes_widgets_geometry() {
         let chart = ChartBuilder::new(BPM)
@@ -2662,8 +2279,6 @@ mod tests {
             ..LANES
         };
         let batch = with_lanes(&mut s, &v, 1_000 * MS, lanes);
-        // Lift 80 px: the line at 800; what is left is 720 px, SUDDEN+
-        // 180 of it from 80, HIDDEN+ 360 of it up from 800.
         assert_eq!(
             cover_rects(&batch),
             [[160.0, 80.0, 544.0, 180.0], [160.0, 440.0, 544.0, 360.0]]
@@ -2672,8 +2287,6 @@ mod tests {
             line_rects(&batch),
             [[160.0, 797.0, 544.0, 6.0], [160.0, 797.0, 544.0, 6.0]]
         );
-        // The note on the raised line; 0.3 s earlier, 0.75 beats at 533.33
-        // px a beat above it.
         assert_eq!(
             in_lane(&batch, lane(3), NOTE_WHITE),
             [[384.0, 792.0, 64.0, 16.0]]
@@ -2683,15 +2296,11 @@ mod tests {
             in_lane(&earlier, lane(3), NOTE_WHITE),
             [[384.0, 392.0, 64.0, 16.0]]
         );
-        // Off covers paint nothing.
         let open = with_lanes(&mut s, &v, 1_000 * MS, LANES);
         assert!(cover_rects(&open).is_empty());
         assert_eq!(line_rects(&open), [[160.0, 877.0, 544.0, 6.0]]);
     }
 
-    /// With no field left (LIFT or SUDDEN+ at 1 000 ‰) or no gain, only
-    /// the judgment line is drawn, no note and no bar line; a normal field
-    /// draws them.
     #[test]
     fn a_zero_field_or_no_gain_draws_no_note_geometry() {
         let chart = field_chart();
@@ -2715,16 +2324,12 @@ mod tests {
             assert_eq!(note_geometry(&batch), 0, "{lanes:?}");
             assert_eq!(line_rects(&batch).len(), 1, "{lanes:?}");
         }
-        // LIFT 1000 puts the line at the lane top; SUDDEN+ 1000 covers the
-        // whole lane above it.
         let lifted = with_lanes(&mut s, &v, at, cases[0]);
         assert_eq!(line_rects(&lifted), [[160.0, 77.0, 544.0, 6.0]]);
         let covered = with_lanes(&mut s, &v, at, cases[1]);
         assert_eq!(cover_rects(&covered), [[160.0, 80.0, 544.0, 800.0]]);
     }
 
-    /// The native line: each value, or OFF for a cover that is off and
-    /// `-` for what is unavailable; the target in Floating only.
     #[test]
     fn the_native_line_shows_every_value() {
         let covers = skin_model::CoverSettings {
@@ -2777,7 +2382,6 @@ mod tests {
                 .bytes()
                 .starts_with(b"HI-SPEED - CLASSIC")
         );
-        // The widest line fits.
         let widest = NativeValues {
             hispeed_x100: Some(2_000),
             duration: Some(skin_model::RoundedDuration {
@@ -2795,8 +2399,6 @@ mod tests {
         assert!(line.bytes().len() < HUD_BYTES);
     }
 
-    /// The frame draws the native line from its readouts, glyph by glyph,
-    /// and refuses malformed readouts before pushing anything.
     #[test]
     fn the_frame_draws_the_native_line_and_refuses_malformed_readouts() {
         let chart = ChartBuilder::new(BPM).build().unwrap();
@@ -2833,7 +2435,6 @@ mod tests {
         assert_eq!(out.len(), 0);
     }
 
-    /// The loading frame puts its line and covers where its lanes say.
     #[test]
     fn the_loading_frame_draws_its_covers() {
         let mut s = SimpleSkin::new();
@@ -2851,9 +2452,6 @@ mod tests {
         assert_eq!(line_rects(&batch), [[160.0, 797.0, 544.0, 6.0]]);
     }
 
-    /// The loading frame draws the lanes, the judgment line and the gauge's
-    /// frame, but no note of the prepared chart, no READY text and nothing
-    /// that allocates.
     #[test]
     fn the_loading_frame_draws_the_lanes_without_notes() {
         let chart = ChartBuilder::new(BPM)
@@ -2869,7 +2467,6 @@ mod tests {
         assert!(in_lane(&batch, lane(3), NOTE_WHITE).is_empty());
         assert!(in_lane(&batch, lane(3), NOTE_BLUE).is_empty());
         assert!(glyphs(&batch, READY_TEXT).is_empty());
-        // The same frame on a play's clock draws the note.
         let v = view();
         let played = build(&mut s, &frame(&v, 0, &[]));
         let notes = [NOTE_WHITE, NOTE_BLUE].map(|c| in_lane(&played, lane(3), c).len());
@@ -2884,7 +2481,6 @@ mod tests {
             .blended(Blend::Alpha)
             .map(|s| (s.rect, s.uv))
             .collect();
-        // 4 px per texel: glyphs 20 × 28, advancing 24.
         assert_eq!(
             rects,
             [
@@ -2893,7 +2489,6 @@ mod tests {
                 ([80.0, 120.0, 20.0, 28.0], glyph_uv(b'C')),
             ]
         );
-        // Line 25 would start at y = 1080: lines 0 to 24 fit.
         let lines = ["Z"; 30];
         let mut batch = SpriteBatch::with_capacity(256);
         text_screen(&lines, &mut batch);
@@ -2902,8 +2497,6 @@ mod tests {
         assert_eq!(ys[24], 1040.0);
     }
 
-    /// The overlay is the staging's, drawn after the skin's sprites: the
-    /// skin's own build leaves it out.
     #[test]
     fn overlay_lines_draw_right_of_the_lanes() {
         let chart = ChartBuilder::new(120_000).build().unwrap();
@@ -2923,7 +2516,6 @@ mod tests {
             .iter()
             .map(|s| (s.rect, s.uv))
             .collect();
-        // 3 px per texel: glyphs 15 × 21, advancing 18; lines 28 apart.
         assert_eq!(
             added,
             [
@@ -2934,8 +2526,6 @@ mod tests {
         );
     }
 
-    /// A skin that pushes `pushes` sprites of alternating blends, so each
-    /// takes a run of its own, then refuses the frame with `refuse`.
     struct Pushes {
         pushes: u16,
         refuse: Option<BuildError>,
@@ -2959,10 +2549,6 @@ mod tests {
         }
     }
 
-    /// A skin that fills both its sprites and its runs, the last one
-    /// additive, leaves the overlay whole: its glyphs follow from the
-    /// reserve, in a run of their own, and only the skin's own pushes past
-    /// its capacity are dropped.
     #[test]
     fn the_overlay_follows_a_skin_that_fills_its_sprites_and_runs() {
         let mut skin = Pushes {
@@ -2993,8 +2579,6 @@ mod tests {
         assert_eq!(staging.instances().len(), 6);
     }
 
-    /// A refused frame leaves nothing staged: neither the frame before it
-    /// nor the sprites it pushed before refusing, nor the overlay.
     #[test]
     fn a_refused_frame_leaves_nothing_staged() {
         let mut skin = Pushes {
@@ -3036,8 +2620,6 @@ mod tests {
         assert_eq!(fade(TimeUs(50), TimeUs(100), 1_000), Some(1.0));
     }
 
-    /// A graph of `listed` gauges, each column of slot `s` from `s` % to
-    /// `s + 10` %, the gauge in `emphasized` emphasized, up to `reached`.
     fn graphs(listed: usize, emphasized: Option<u8>, reached: u16) -> ResultGraphs {
         let mut g = ResultGraphs::EMPTY;
         for (s, slot) in g.traces.iter_mut().take(listed).enumerate() {
@@ -3060,8 +2642,6 @@ mod tests {
         g
     }
 
-    /// The trace sprites of `batch`: inside the graph's x range and its
-    /// band, narrower than a column or a column wide.
     fn trace_rects(batch: &SpriteBatch) -> Vec<Sprite> {
         batch
             .blended(Blend::Alpha)
@@ -3077,17 +2657,12 @@ mod tests {
             .collect()
     }
 
-    /// R1: one sprite per drawn column per listed gauge, from its highest
-    /// to its lowest value, none from the column the evaluation did not
-    /// reach, the emphasized gauge last and a column wide.
     #[test]
     fn result_graph_draws_a_rect_per_column_per_gauge() {
         let mut batch = SpriteBatch::with_capacity(8_192);
         result_graphs(&graphs(3, Some(1), 100), &mut batch);
         let traces = trace_rects(&batch);
         assert_eq!(traces.len(), 3 * 100);
-        // Slot 1, emphasized, last: its columns are 4 px wide, from 11 %
-        // down to 1 % of the 100 % scale.
         let last = &traces[200..];
         assert!(
             last.iter()
@@ -3098,23 +2673,17 @@ mod tests {
         assert_eq!(x, GRAPH_LEFT + 99.0 * GRAPH_COLUMN_W);
         assert!((y - (BAND_BOTTOM - 11.0 * per_pct)).abs() < 0.01, "{y}");
         assert!((h - 10.0 * per_pct).abs() < 0.01, "{h}");
-        // The others are thinner and dimmed, and none reaches column 100.
         assert!(traces[..200].iter().all(|s| s.rect[2] < GRAPH_COLUMN_W));
         assert!(
             traces
                 .iter()
                 .all(|s| s.rect[0] < GRAPH_LEFT + 100.0 * GRAPH_COLUMN_W)
         );
-        // Nothing reached: no trace at all.
         let mut batch = SpriteBatch::with_capacity(8_192);
         result_graphs(&graphs(3, Some(1), 0), &mut batch);
         assert!(trace_rects(&batch).is_empty());
     }
 
-    /// A failed survival gauge gets a tick in its column, a what-if's input
-    /// end a dim line; a histogram without presses draws only its 0 ms
-    /// line and labels; with presses, a bar per nonzero count, the largest
-    /// the band's height.
     #[test]
     fn result_graph_marks_failure_input_end_and_presses() {
         let mut g = graphs(2, Some(0), 288);
@@ -3161,9 +2730,6 @@ mod tests {
         assert_eq!(b[2][0], HISTOGRAM_LEFT + 65.0 * BAR_W + 1.0);
     }
 
-    /// The worst page: six gauges, each failed, an input end, every bin
-    /// pressed, and 28 lines of 76 glyphs, the text stopping above the
-    /// graphs; it fits the renderer's batch with room left.
     #[test]
     fn a_full_result_page_drops_no_sprite() {
         let mut g = graphs(6, Some(5), 288);

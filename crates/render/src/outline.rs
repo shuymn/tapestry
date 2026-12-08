@@ -1,38 +1,3 @@
-//! The play screen's rasterized text (design.md "Rendering and Skins"):
-//! [`OutlineText`], the producer of a skin's lines in its font files and
-//! in the default font, built at installation and asked at each attempt's
-//! preparation, before READY and outside every frame build.
-//!
-//! **Faces.** Only face 0 of a skin font is registered, after its
-//! collection header is checked (a `ttcf` declares at least one face and
-//! its offsets fit the data) and skrifa parses it; a face with a `VARC`
-//! table, no `glyf`, `CFF ` or `CFF2` outlines, or zero units per em is
-//! refused. Each face is registered with `fontdb::Database::push_face_info`
-//! under a synthetic family, never through a bulk loader, and its source
-//! is always `Source::Binary` over the immutable snapshot (`Arc`) read at
-//! installation, never a file or a shared mapping: fontdb's mapping of a
-//! file stays unreachable.
-//!
-//! **Font systems.** A skin font's system holds its face and the default
-//! face, with empty fallback lists, so a glyph the skin font lacks comes
-//! from the default font (D16), and one neither has is the skin face's
-//! `.notdef`. A further system holds the default face alone, for
-//! [`FontRef::Default`] (D13 included). Each face is materialised at
-//! installation (cosmic-text parses fonts lazily), and each system lays out
-//! and rasterizes one probe line there, so a line laid out later parses
-//! nothing.
-//!
-//! **Raster safety.** A glyph's outline is extracted with swash
-//! (`scale_outline_into`, unhinted), and every point is checked finite and
-//! inside the line's pixels plus [`RASTER_MARGIN`] before anything reaches
-//! the rasterizer; the translated points and the mask's size are checked
-//! again right before `zeno::Mask` renders them. zeno converts each point
-//! to fixed point unchecked, so nothing unchecked may reach it. One helper
-//! serves layout, the probes and rendering.
-//!
-//! What the font libraries allocate while they shape and expand outlines
-//! is not bounded here (design.md "Threat Model").
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::fmt;
@@ -54,43 +19,24 @@ use swash::zeno::{self, Point, Verb};
 
 use crate::text::{choose_font, fonts_dir};
 
-/// The widest line, before the atlas side caps it ([`LineBounds::for_side`]).
 pub const MAX_LINE_W: u32 = 4_096;
-/// The tallest line, before the atlas side caps it.
 pub const MAX_LINE_H: u32 = 1_024;
-/// The most glyphs a line may lay out for rendering: past it the line is
-/// refused ([`TextNote::TooComplex`]).
 pub const MAX_SHAPED_GLYPHS: usize = 1_024;
-/// How far a glyph's outline may reach past its line's pixels, in pixels.
 pub const RASTER_MARGIN: f32 = 64.0;
-/// The largest default font file read.
 pub const MAX_DEFAULT_FONT_BYTES: u64 = 32 << 20;
-/// How many times a line too wide for its bounds is laid out again at a
-/// smaller em.
 const MAX_REFITS: u32 = 2;
-/// The largest pen or outline coordinate layout accepts, in pixels, before
-/// a line is fitted to its bounds.
 const MAX_LAYOUT_COORD: f32 = 1_048_576.0;
-/// The em the probes are laid out at.
 const PROBE_EM: f32 = 64.0;
-/// The skin face's family in its system: synthetic, never a font's own.
 const SKIN_FAMILY: &str = "tapestry skin face";
-/// The default face's family.
 const DEFAULT_FAMILY: &str = "tapestry default face";
 
-/// The pixel box a line must fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LineBounds {
-    /// The widest line.
     pub w: u32,
-    /// The tallest line.
     pub h: u32,
 }
 
 impl LineBounds {
-    /// The bounds of a text layer `side` texels square: at most
-    /// [`MAX_LINE_W`] and [`MAX_LINE_H`], less the zero gutter on both
-    /// sides, so a line's rectangle never passes `min(4096, side)` wide.
     #[must_use]
     pub fn for_side(side: u32) -> Self {
         let gutter = 2 * skin_model::GUTTER;
@@ -101,84 +47,48 @@ impl LineBounds {
     }
 }
 
-/// Why a line has no image: one report line, nothing drawn for its slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextNote {
-    /// The text layer had no room for it after every round.
     LayerFull,
-    /// Its pixels do not fit its bounds, after the refits.
     TooLarge,
-    /// It lays out more than [`MAX_SHAPED_GLYPHS`] glyphs.
     TooComplex,
 }
 
-/// One glyph of a laid-out line: its face in the line's font system (0 the
-/// line's own, 1 the fallback), its glyph id, and its pen position in the
-/// line image's pixels, y down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedGlyph {
-    /// The face.
     pub face: u8,
-    /// The glyph.
     pub glyph: u16,
-    /// The pen's x.
     pub x: f32,
-    /// The baseline's y.
     pub y: f32,
 }
 
-/// A line laid out and fitted, with no pixels yet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineLayout {
-    /// The font it was laid out in.
     pub font: FontRef,
-    /// The image's pixels, width and height, both at least 1.
     pub size: [u32; 2],
-    /// The image's left, top, width and height in em, relative to the pen
-    /// origin on the box's top (the cap height).
     pub ink: [f32; 4],
-    /// The pen advance, in em.
     pub advance: f32,
-    /// The em in pixels the line is rasterized at.
     pub raster_em: f32,
-    /// What its producer renders.
     pub glyphs: Box<[PlacedGlyph]>,
 }
 
-/// What laying out a request gave.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LineFit {
-    /// A line to rasterize.
     Fits(LineLayout),
-    /// Nothing to draw: no ink.
     Empty,
-    /// No image, for this reason.
     Refused(TextNote),
 }
 
-/// The bytes a producer keeps resident: its skin fonts' snapshots, counted
-/// with its bundle, and the shared default font, counted once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextResidency {
-    /// The skin font files read at installation.
     pub skin_fonts: u64,
-    /// The default font file, shared by every producer.
     pub default_font: u64,
 }
 
-/// Why a producer was not made: its skin's installation is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OutlineError {
-    /// A font cannot be used: `font` is the sheet's font index, `None` the
-    /// default font.
     #[error("{}: {reason}", match font { Some(i) => format!("font {i}"), None => "the default font".to_owned() })]
-    Font {
-        /// The font.
-        font: Option<u32>,
-        /// Why.
-        reason: String,
-    },
-    /// None of the runtime fonts is installed.
+    Font { font: Option<u32>, reason: String },
     #[error("no default font: none of Yu Gothic UI, Meiryo and MS Gothic is installed")]
     NoDefaultFont,
 }
@@ -192,8 +102,6 @@ impl OutlineError {
     }
 }
 
-/// The default font: the runtime font file, read once per process, and
-/// the face whose family is the menus'.
 pub struct DefaultFont {
     data: Arc<Vec<u8>>,
     index: u32,
@@ -208,18 +116,9 @@ impl fmt::Debug for DefaultFont {
     }
 }
 
-/// The runtime default font, once read.
 static RUNTIME: OnceLock<Arc<DefaultFont>> = OnceLock::new();
 
 impl DefaultFont {
-    /// The runtime font (`render::text::FONT_ORDER`'s first present),
-    /// read once per process, at most [`MAX_DEFAULT_FONT_BYTES`]; a
-    /// failure is not kept, so a later call reads again.
-    ///
-    /// # Errors
-    ///
-    /// [`OutlineError::NoDefaultFont`] without a runtime font, and
-    /// [`OutlineError::Font`] when it cannot be read or used.
     pub fn runtime() -> Result<Arc<Self>, OutlineError> {
         if let Some(f) = RUNTIME.get() {
             return Ok(Arc::clone(f));
@@ -228,12 +127,6 @@ impl DefaultFont {
         Ok(Arc::clone(RUNTIME.get_or_init(|| f)))
     }
 
-    /// The first runtime font in `dir`, read now, at most
-    /// [`MAX_DEFAULT_FONT_BYTES`].
-    ///
-    /// # Errors
-    ///
-    /// As [`runtime`](Self::runtime).
     pub fn from_dir(dir: &Path) -> Result<Self, OutlineError> {
         let (font, path) = choose_font(dir).ok_or(OutlineError::NoDefaultFont)?;
         let fail = |e: std::io::Error| OutlineError::font(None, e.to_string());
@@ -252,12 +145,6 @@ impl DefaultFont {
         Self::from_data(data, font.family)
     }
 
-    /// The face of `family` in `data` (a font or a collection), checked as
-    /// a skin font's face is.
-    ///
-    /// # Errors
-    ///
-    /// [`OutlineError::Font`] when no face is of `family` or it is refused.
     pub fn from_data(data: Vec<u8>, family: &str) -> Result<Self, OutlineError> {
         let count = face_count(&data).map_err(|r| OutlineError::font(None, r))?;
         let index = (0..count)
@@ -281,15 +168,12 @@ impl DefaultFont {
         })
     }
 
-    /// Its file's bytes.
     #[must_use]
     pub fn bytes(&self) -> u64 {
         u64::try_from(self.data.capacity()).unwrap_or(u64::MAX)
     }
 }
 
-/// The faces a font file declares: 1, or a collection's count once its
-/// header is checked (at least one face, and its offsets inside the data).
 fn face_count(data: &[u8]) -> Result<u32, &'static str> {
     if data.get(..4) != Some(b"ttcf") {
         return Ok(1);
@@ -306,8 +190,6 @@ fn face_count(data: &[u8]) -> Result<u32, &'static str> {
     Ok(count)
 }
 
-/// Checks face `index` of `data`: skrifa parses it, it has `glyf`, `CFF `
-/// or `CFF2` outlines and no `VARC` table, and nonzero units per em.
 fn check_face(data: &[u8], index: u32) -> Result<(), String> {
     let font = skrifa::FontRef::from_index(data, index).map_err(|e| e.to_string())?;
     let has = |tag: &[u8; 4]| font.table_data(skrifa::Tag::new(tag)).is_some();
@@ -324,8 +206,6 @@ fn check_face(data: &[u8], index: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Font systems with no fallback lists: a glyph comes from the faces the
-/// system holds, in their order, and nothing else.
 struct NoFallback;
 
 impl Fallback for NoFallback {
@@ -342,9 +222,6 @@ impl Fallback for NoFallback {
     }
 }
 
-/// A face of a font system: its id, its data, where swash finds it, the
-/// variation coordinates it is shaped and drawn at, and its cap height in
-/// em there.
 struct Face {
     id: fontdb::ID,
     data: Arc<Vec<u8>>,
@@ -364,34 +241,26 @@ impl Face {
     }
 }
 
-/// One font system and its faces: the line's own first, the fallback
-/// second.
 struct System {
     fonts: FontSystem,
     family: &'static str,
     faces: Vec<Face>,
 }
 
-/// What a producer locks for each call.
 struct Inner {
-    /// The skin fonts' systems, by font index.
     skin: Vec<(u32, System)>,
-    /// The default font's.
     default: System,
     scale: ScaleContext,
     outline: Outline,
     points: Vec<Point>,
 }
 
-/// Materialises face `id` of `fonts`, as cosmic-text would on first use.
 pub(crate) type Materialise = fn(&mut FontSystem, fontdb::ID) -> bool;
 
 fn get_font(fonts: &mut FontSystem, id: fontdb::ID) -> bool {
     fonts.get_font(id, fontdb::Weight::NORMAL).is_some()
 }
 
-/// The rasterized-text producer of one skin: its fonts' systems and a
-/// scaler, behind a lock.
 pub struct OutlineText {
     inner: Mutex<Inner>,
     residency: TextResidency,
@@ -406,16 +275,6 @@ impl fmt::Debug for OutlineText {
 }
 
 impl OutlineText {
-    /// The producer of `skin`'s text, from the bytes of the font files its
-    /// texts are set in (`fonts`, by index: what a
-    /// `skin_model::FontReader` read for [`Skin::outline_fonts`]) and the
-    /// default font. Installation work: it parses, materialises and probes
-    /// every face.
-    ///
-    /// # Errors
-    ///
-    /// [`OutlineError::Font`] for a font missing from `fonts`, refused, or
-    /// failing its materialisation or probe.
     pub fn new(
         skin: &Skin,
         fonts: Vec<(u32, Vec<u8>)>,
@@ -424,7 +283,6 @@ impl OutlineText {
         Self::with_materialise(skin, fonts, default, get_font)
     }
 
-    /// [`new`](Self::new) with `materialise` loading each face.
     pub(crate) fn with_materialise(
         skin: &Skin,
         fonts: Vec<(u32, Vec<u8>)>,
@@ -481,8 +339,6 @@ impl OutlineText {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Lays out and rasterizes each system's probe line: `H`, a Latin
-    /// letter, and a CJK character when only the fallback has it.
     fn probe(&self) -> Result<(), OutlineError> {
         let fonts: Vec<FontRef> = {
             let inner = self.lock();
@@ -529,17 +385,11 @@ impl OutlineText {
         Ok(())
     }
 
-    /// The bytes it keeps resident.
     #[must_use]
     pub fn residency(&self) -> TextResidency {
         self.residency
     }
 
-    /// Lays out `req` at `em_px` within `bounds`: a line wider than them is
-    /// laid out again at the em that fits, at most twice; one taller, or
-    /// still wider, is [`TextNote::TooLarge`]. More than
-    /// [`MAX_SHAPED_GLYPHS`] glyphs is [`TextNote::TooComplex`]. A request
-    /// in a bitmap font, or one with no ink, is [`LineFit::Empty`].
     #[must_use]
     pub fn layout_line(&self, req: &TextRequest, em_px: f32, bounds: LineBounds) -> LineFit {
         if !(em_px.is_finite() && em_px > 0.0) {
@@ -595,7 +445,6 @@ impl OutlineText {
                 if refit == MAX_REFITS {
                     break;
                 }
-                // Both are below 2^21 pixels: exact enough in f32.
                 em *= bounds.w as f32 / w as f32;
                 continue;
             }
@@ -625,14 +474,6 @@ impl OutlineText {
         LineFit::Refused(TextNote::TooLarge)
     }
 
-    /// Rasterizes `line` into `out`: A8 coverage, `line.size` row by row,
-    /// zeroed by the caller.
-    ///
-    /// # Errors
-    ///
-    /// When `out` is not the line's size or a glyph's outline leaves the
-    /// line's pixels plus [`RASTER_MARGIN`]: nothing reached the
-    /// rasterizer for that glyph.
     pub fn raster_line(&self, line: &LineLayout, out: &mut [u8]) -> Result<(), RasterError> {
         let [w, h] = line.size;
         if u64::try_from(out.len()).ok() != Some(u64::from(w) * u64::from(h)) {
@@ -666,7 +507,6 @@ impl OutlineText {
             let Some(s) = scaler.as_mut() else {
                 continue;
             };
-            // A glyph with no outline (a space) draws nothing.
             if !s.scale_outline_into(swash::GlyphId::from(g.glyph), &mut inner.outline)
                 || inner.outline.points().is_empty()
             {
@@ -686,13 +526,10 @@ impl OutlineText {
     }
 }
 
-/// Why a line was not rasterized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RasterError {
-    /// The buffer or the line does not match its producer.
     #[error("the line's buffer is not its size")]
     Size,
-    /// An outline left its line's pixels or was not finite.
     #[error("a glyph's outline leaves its line")]
     Outline,
 }
@@ -719,16 +556,12 @@ fn system_mut<'a>(
     }
 }
 
-/// The ink and glyphs of laid-out lines at `em`.
 struct Measured {
-    /// Left, top, right, bottom in pixels from the pen origin, y down.
     ink: [i64; 4],
     advance: f32,
     glyphs: Vec<PlacedGlyph>,
 }
 
-/// Measures `lines` of `system` at `em`: each glyph's outline extracted and
-/// checked; `None` without ink.
 fn measure(
     system: &System,
     scale: &mut ScaleContext,
@@ -760,8 +593,6 @@ fn measure(
             let Some(face) = system.faces.iter().position(|f| f.id == g.font_id) else {
                 continue;
             };
-            // One scaler per run of glyphs of one face: building one
-            // parses the face.
             if scaler.as_ref().is_none_or(|(f, _)| *f != face) {
                 let Some(f) = system.faces.get(face) else {
                     continue;
@@ -772,7 +603,6 @@ fn measure(
             let Some((_, s)) = scaler.as_mut() else {
                 continue;
             };
-            // A glyph with no outline (a space) has no ink.
             if !s.scale_outline_into(swash::GlyphId::from(g.glyph_id), outline)
                 || outline.points().is_empty()
             {
@@ -800,7 +630,6 @@ fn measure(
     let Some([l, t, r, b]) = ink else {
         return Ok(None);
     };
-    // Inside ±2^20 pixels, so exact as integers.
     let ink = [
         l.floor() as i64,
         t.floor() as i64,
@@ -817,7 +646,6 @@ fn measure(
     }))
 }
 
-/// Where outline points may lie, in pixels, y down: inclusive bounds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Window {
     min: [f32; 2],
@@ -825,7 +653,6 @@ pub(crate) struct Window {
 }
 
 impl Window {
-    /// Layout's: any coordinate within ±[`MAX_LAYOUT_COORD`].
     fn layout() -> Self {
         Self {
             min: [-MAX_LAYOUT_COORD; 2],
@@ -833,7 +660,6 @@ impl Window {
         }
     }
 
-    /// An image of `size` pixels plus [`RASTER_MARGIN`] on every side.
     pub(crate) fn image([w, h]: [u32; 2]) -> Self {
         Self {
             min: [-RASTER_MARGIN; 2],
@@ -841,16 +667,11 @@ impl Window {
         }
     }
 
-    /// Whether `p` is finite and inside: NaN fails every comparison.
     fn holds(&self, x: f32, y: f32) -> bool {
         x >= self.min[0] && x <= self.max[0] && y >= self.min[1] && y <= self.max[1]
     }
 }
 
-/// `points`, a glyph's outline in font orientation (y up) with its pen at
-/// `pen` (y down), into `out` in pixels, y down, and their bounds (left,
-/// top, right, bottom); `None`, with `out` left partial, when the pen or a
-/// point is not finite or leaves `window`.
 pub(crate) fn place_points(
     points: &[Point],
     [px, py]: [f32; 2],
@@ -876,9 +697,6 @@ pub(crate) fn place_points(
     b[0].is_finite().then_some(b)
 }
 
-/// Renders the glyph whose checked points (in image pixels, bounds `b`)
-/// are `points` with `verbs` and adds its coverage into the A8 image `out`
-/// of `size`: only the part inside the image.
 fn composite(
     points: &[Point],
     verbs: &[Verb],
@@ -886,7 +704,6 @@ fn composite(
     [w, h]: [u32; 2],
     out: &mut [u8],
 ) -> Result<(), RasterError> {
-    // The bounds lie within the image plus the margin: small integers.
     let x0 = (b[0].floor().max(0.0)) as u32;
     let y0 = (b[1].floor().max(0.0)) as u32;
     let x1 = (b[2].ceil().min(w as f32)) as u32;
@@ -918,14 +735,10 @@ fn composite(
 
 #[cfg(test)]
 thread_local! {
-    /// The calls that reached the rasterizer on this thread.
     pub(crate) static RASTER_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// Renders `points` with `verbs` into the A8 `mask` of `size`, after
-/// checking, right before zeno, that the mask is that size and every
-/// point is finite and inside it plus [`RASTER_MARGIN`]: zeno converts each
-/// to fixed point unchecked.
+/// zeno converts each point to fixed point unchecked.
 pub(crate) fn rasterize_checked(
     points: &[Point],
     verbs: &[Verb],
@@ -950,10 +763,6 @@ pub(crate) fn rasterize_checked(
     Ok(())
 }
 
-/// Builds a font system holding `faces` (family, data, face index), in
-/// order: each registered under its synthetic family as
-/// `Source::Binary` over its snapshot, then materialised, then given its
-/// cap height.
 fn build_system(
     faces: &[(&'static str, Arc<Vec<u8>>, u32)],
     materialise: Materialise,
@@ -961,8 +770,7 @@ fn build_system(
     let mut db = fontdb::Database::new();
     let mut ids = Vec::with_capacity(faces.len());
     for (family, data, index) in faces {
-        // Only ever `Source::Binary` over the immutable snapshot: never a
-        // file or a shared mapping, so fontdb's unsafe mapping of a file
+        // Never a file or a shared mapping, so fontdb's unsafe mapping of a file
         // (`make_shared_face_data`) has nothing to map.
         let source: Arc<dyn AsRef<[u8]> + Sync + Send> = Arc::clone(data) as _;
         ids.push(db.push_face_info(fontdb::FaceInfo {
@@ -1006,11 +814,7 @@ fn build_system(
     })
 }
 
-/// The normalized variation coordinates face `index` of `data` is shaped
-/// at: cosmic-text shapes every face at a `wght` of 400
-/// (`fontdb::Weight::NORMAL`, the weight its faces are registered and
-/// asked for at), so its outlines, metrics and cap height are taken there
-/// too. Empty for a face without variations.
+/// cosmic-text shapes every face at a `wght` of 400 (`fontdb::Weight::NORMAL`).
 fn shaping_coords(data: &[u8], index: u32) -> Result<Vec<swash::NormalizedCoord>, String> {
     let font = skrifa::FontRef::from_index(data, index).map_err(|e| e.to_string())?;
     let weight = f32::from(fontdb::Weight::NORMAL.0);
@@ -1018,10 +822,6 @@ fn shaping_coords(data: &[u8], index: u32) -> Result<Vec<swash::NormalizedCoord>
     Ok(location.coords().iter().map(|c| c.to_bits()).collect())
 }
 
-/// Face `index` of `data`'s cap height in em at `coords`: a positive OS/2
-/// `sCapHeight` (none before version 2), else the top of its own `H` above
-/// the baseline, else a positive ascender.
-///
 /// The table metrics come from skrifa, its `MVAR` deltas applied at
 /// `coords`; swash 0.2.10 reads `MVAR`'s delta-set indices swapped.
 fn cap_height(
