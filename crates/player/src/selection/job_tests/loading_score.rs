@@ -11,7 +11,7 @@ use skin_model::LoadingScore;
 use super::{bench, on_rig, outcome, settings, song};
 use crate::render_side::tests::Installers;
 
-struct Answers(Vec<([u8; 32], u32)>);
+struct Answers(Vec<([u8; 32], Option<u32>)>);
 
 impl game::RecordSink for Answers {
     fn save(&mut self, _: &replay::PlayRecord) -> Result<game::RecordRef, game::SaveError> {
@@ -21,11 +21,12 @@ impl game::RecordSink for Answers {
     fn best_before(&mut self, key: &game::BestKey, _: &RulePreset) -> game::BestLookup {
         self.0.iter().find(|(h, _)| *h == key.preset_sha256).map_or(
             game::BestLookup::Unavailable,
-            |&(_, ex)| {
-                game::BestLookup::Known(game::BestScore {
+            |&(_, ex)| match ex {
+                Some(ex) => game::BestLookup::Known(game::BestScore {
                     ex: Some(ex),
                     ..game::BestScore::default()
-                })
+                }),
+                None => game::BestLookup::KnownEmpty,
             },
         )
     }
@@ -60,14 +61,19 @@ fn write_mine(dir: &Path, preset: &RulePreset, later: bool) {
     }
 }
 
-fn loaded_on_mine(dir: &Path, path: &Path, playback: Option<Arc<game::Playback>>) -> Loaded {
+fn loaded_on_mine(
+    dir: &Path,
+    path: &Path,
+    best: Option<u32>,
+    playback: Option<Arc<game::Playback>>,
+) -> Loaded {
     let mut settings = settings();
     settings.player.preset = "mine".to_owned();
     let config = crate::session_config(replay::ReceiveMethod::Scripted, None);
     let parts = game::Parts {
         records: Some(Box::new(Answers(vec![
-            (replay::preset_hash(&mine()), 5),
-            (replay::preset_hash(&reloaded()), 9),
+            (replay::preset_hash(&mine()), best),
+            (replay::preset_hash(&reloaded()), Some(9)),
         ]))),
         ..game::Parts::unsaved(&settings.player)
     };
@@ -100,6 +106,7 @@ enum Change {
     ChartReplaced,
     PresetOther,
     Reloaded,
+    NoBestRow,
 }
 
 struct Seen {
@@ -124,14 +131,15 @@ fn through_ready(change: &Change) -> Seen {
         std::fs::write(&path, format!("{text}#00112:0101\n#00213:01\n")).unwrap();
     }
     write_mine(dir.path(), &mine(), false);
-    let mut loaded = loaded_on_mine(dir.path(), &path, None);
+    let best = (!matches!(change, Change::NoBestRow)).then_some(5);
+    let mut loaded = loaded_on_mine(dir.path(), &path, best, None);
     let mut b = bench(dir.path(), super::Decodes::default(), Spawner::SYSTEM);
     let mut sel = b.sel.take().unwrap();
     sel.screen.set_entries(vec![listed.clone()]);
     assert!(sel.screen.select_path(&path));
     sel.screen.set_bests_preset(Some(match change {
         Change::PresetOther => rules::lr2_style(),
-        Change::None | Change::ChartReplaced | Change::Reloaded => mine(),
+        Change::None | Change::ChartReplaced | Change::Reloaded | Change::NoBestRow => mine(),
     }));
     sel.screen.set_bests(std::collections::HashMap::from([(
         listed.sha256,
@@ -209,11 +217,20 @@ fn a_preset_reloaded_while_loading_replaces_the_best_and_target() {
 }
 
 #[test]
+fn a_chart_with_no_best_row_shows_best_zero_and_readys_target() {
+    let seen = through_ready(&Change::NoBestRow);
+    assert_eq!(seen.ready.best, 0);
+    assert_eq!(seen.entered, Some(None));
+    assert_eq!(seen.read, Some(Some(seen.ready)));
+    assert_eq!(seen.prepared, Some(Some(seen.ready)));
+}
+
+#[test]
 fn a_replay_through_the_held_loading_shows_no_best_or_target() {
     let dir = tempfile::tempdir().unwrap();
     let path = song(dir.path(), "");
     write_mine(dir.path(), &mine(), false);
-    let identity = loaded_on_mine(dir.path(), &path, None)
+    let identity = loaded_on_mine(dir.path(), &path, Some(5), None)
         .chart()
         .identity
         .clone();
@@ -223,7 +240,7 @@ fn a_replay_through_the_held_loading_shows_no_best_or_target() {
     record.status.finalized = TimeUs(60_000_000);
     let playback =
         Arc::new(game::playback(game::ReplaySlot::ALL[0], record, &identity.sha256).unwrap());
-    let mut loaded = loaded_on_mine(dir.path(), &path, Some(Arc::clone(&playback)));
+    let mut loaded = loaded_on_mine(dir.path(), &path, Some(5), Some(Arc::clone(&playback)));
     let mut b = bench(dir.path(), super::Decodes::default(), Spawner::SYSTEM);
     let mut sel = b.sel.take().unwrap();
     sel.screen.set_bests_preset(Some(playback.preset.clone()));
