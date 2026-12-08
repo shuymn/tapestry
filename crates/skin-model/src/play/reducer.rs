@@ -141,11 +141,20 @@ pub(crate) struct Reducer {
     bomb_up_to: Option<Grade>,
 }
 
-/// Whether a long note's body is drawn active under `mode`, given whether
-/// it is held: in every mode exactly while held.
-pub(crate) const fn body_active(mode: LnMode, held: bool) -> bool {
-    match mode {
-        LnMode::Ln | LnMode::Cn | LnMode::Hcn => held,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BodyLook {
+    Held,
+    Inactive,
+    Reactive,
+    Damage,
+}
+
+pub(crate) const fn body_look(mode: LnMode, held: bool, passing: Option<bool>) -> BodyLook {
+    match (mode, held, passing) {
+        (_, true, _) => BodyLook::Held,
+        (LnMode::Hcn, false, Some(true)) => BodyLook::Reactive,
+        (LnMode::Hcn, false, Some(false)) => BodyLook::Damage,
+        (LnMode::Ln | LnMode::Cn | LnMode::Hcn, false, _) => BodyLook::Inactive,
     }
 }
 

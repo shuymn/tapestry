@@ -268,8 +268,8 @@ pub use widget::image_choice::{
 pub use widget::judge::{Attach, ComboPart, GradePart, JudgeDef, JudgeError, JudgePart, JudgeSlot};
 pub use widget::judge_graph::{CHIP_GRID_CELLS, GraphFit, JudgeGraphDef, JudgeGraphKind};
 pub use widget::lanes::{
-    LANE_QUADS, LANE_RESERVED, LANE_VISITS, LanePart, LaneParts, LaneStyle, LaneView, LanesDef,
-    LanesError, NoteOrder, Side, SourceLanes,
+    HcnParts, LANE_QUADS, LANE_RESERVED, LANE_VISITS, LanePart, LaneParts, LaneStyle, LaneView,
+    LanesDef, LanesError, NoteOrder, Side, SourceLanes,
 };
 pub use widget::ratio_bar::{
     RatioBarDef, RatioBarError, RatioForm, RatioSource, SLIDER_STEPS, ScoreRate, SliderCommand,

@@ -634,6 +634,7 @@ fn skin_of(sheet: Sheet, look: &Look) -> Skin {
                 body_off: [part(Part::Body); 8],
                 mine: [part(Part::Mine); 8],
                 line: Some(0),
+                hcn: None,
             },
             bar_groups: if look.full_lanes {
                 vec![BarGroupDef {

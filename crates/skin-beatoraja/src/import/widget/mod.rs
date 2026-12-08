@@ -17,6 +17,8 @@ pub(super) mod system;
 pub(super) mod text;
 pub(super) mod visualizer;
 
+pub(crate) const NOTE_PARTS: usize = note_parts::PARTS * note_parts::LANES;
+
 use skin_model::{
     ActionDef, ClickType, CycleDef, ImageDef, MAX_SKIN_FRAMES, Native, Source, Track,
 };

@@ -34,7 +34,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bms_model::{Chart, ChartBuilder, Lane, NoteKind, SoundId, TimeUs};
-use eval::{GaugeState, JudgeEvent, JudgeEventKind, NoteFacts, Section, Tally};
+use eval::{GaugeState, HcnBodyState, JudgeEvent, JudgeEventKind, NoteFacts, Section, Tally};
 use image_support::{dir, file, save, solid, whole};
 use play_support::{bool_program, readouts_for, state, tally};
 use rules::{GaugeValue, Judgment};
@@ -522,6 +522,7 @@ fn lanes() -> skin_model::LanesDef {
             body_off: [part(4); 8],
             mine: [part(5); 8],
             line: Some(part(7)),
+            hcn: None,
         },
         bar_groups: vec![skin_model::BarGroupDef {
             image: part(6),
@@ -1647,6 +1648,31 @@ impl Views {
     }
 }
 
+/// An HCN body for each lane's hold, gaining while held and losing from a
+/// release before its end until it.
+fn hcn_follows_the_holds(notes: &mut NoteFacts, now: i64) {
+    for lane in Lane::all() {
+        let cur = notes.hcn(lane);
+        let next = match (notes.hold(lane), cur) {
+            (Some(h), _) => Some(HcnBodyState {
+                note: h.note,
+                end: h.end,
+                gaining: true,
+                since: cur
+                    .filter(|c| c.note == h.note && c.gaining)
+                    .map_or(h.start, |c| c.since),
+            }),
+            (None, Some(c)) if c.end.0 > now => Some(HcnBodyState {
+                gaining: false,
+                since: if c.gaining { TimeUs(now) } else { c.since },
+                ..c
+            }),
+            _ => None,
+        };
+        notes.set_hcn(lane, next);
+    }
+}
+
 /// One attempt's frames, every 16 ms from `from` to `to`, each draining at
 /// most [`DRAIN`] effects; a 1 s stall halfway backs the queue up, fails
 /// gauge 1, shows it and changes the display offset. The target changes
@@ -1667,6 +1693,7 @@ fn stretch(
     from: i64,
     to: i64,
     counted: bool,
+    hcn: bool,
     w: &mut Witness,
 ) {
     let skin = &loaded.skin;
@@ -1734,6 +1761,9 @@ fn stretch(
                 }
                 _ => {}
             }
+        }
+        if hcn {
+            hcn_follows_the_holds(notes, now);
         }
         // After the stall the shown gauge is mostly gauge 1, every 4th
         // frame gauge 0.
@@ -2052,6 +2082,15 @@ fn build_does_not_allocate() {
             effects(&chart, None, true),
             -lead_in,
         ),
+        (
+            "hcn",
+            PlayContext {
+                ln_mode: bms_model::LnMode::Hcn,
+                ..full
+            },
+            effects(&chart, None, false),
+            -lead_in,
+        ),
     ];
     let mut seen = Witness::new();
     let mut beams = Vec::new();
@@ -2095,6 +2134,7 @@ fn build_does_not_allocate() {
             *from,
             to,
             counted,
+            ctx.ln_mode == bms_model::LnMode::Hcn,
             &mut w,
         );
         TRACK.with(|t| t.set(false));
@@ -2182,7 +2222,7 @@ fn build_does_not_allocate() {
     assert!(ws.text_squeezed, "the title never drew squeezed");
     // The beam follows the scratch: authored at 152 on the left, 600 with
     // the scratch on the right (tests/lanes.rs).
-    assert_eq!(beams, [152.0, 600.0, 152.0, 152.0]);
+    assert_eq!(beams, [152.0, 600.0, 152.0, 152.0, 152.0]);
     // Every built-in timer turned on, and an element on it was drawn, in
     // some attempt: the lanes' key-on and key-off from the fed input.
     // `loading` runs only in the loading runtime, which draws an element
@@ -2722,6 +2762,7 @@ fn fallback_lanes_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
             body_off: [long; 8],
             mine: [mine; 8],
             line: None,
+            hcn: None,
         },
         ..lanes_support::source()
     };

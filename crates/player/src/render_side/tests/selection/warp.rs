@@ -463,6 +463,7 @@ pub(super) fn listed(place: SelectionPlace, query: &str) -> SelectionView {
         selected: None,
         list_revision: 0,
         totals: Default::default(),
+        ln_mode: bms_model::LnMode::Ln,
     }
 }
 

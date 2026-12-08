@@ -8,7 +8,7 @@ mod common;
 
 use bms_model::{ChartBuilder, TimeUs};
 use common::{MS, device, lane, press, release};
-use eval::{Evaluator, InputStart, JudgeEvent, NoteHold, PhysicalInputEvent};
+use eval::{Evaluator, HcnBodyState, InputStart, JudgeEvent, NoteHold, PhysicalInputEvent};
 
 const BPM: i64 = 150_000;
 
@@ -131,4 +131,135 @@ fn facts_follow_the_judgments() {
     assert_eq!(got, want);
     // Each long note's head is taken.
     assert!(ev.notes().is_done(lane(2), 0) && ev.notes().is_done(lane(2), 1));
+}
+
+fn hcn_states(
+    chart: &bms_model::Chart,
+    lane_n: u8,
+    inputs: &[PhysicalInputEvent],
+    marks: &[i64],
+) -> Vec<Option<(usize, bool, i64)>> {
+    let rule = rules::tapestry();
+    let dev = device(&[0]);
+    let mut ev = Evaluator::new(
+        chart,
+        &rule,
+        bms_model::LnMode::Hcn,
+        &dev,
+        &InputStart::default(),
+        None,
+        64,
+    )
+    .unwrap();
+    let mut out: Vec<JudgeEvent> = Vec::new();
+    let mut rest = inputs;
+    marks
+        .iter()
+        .map(|&w| {
+            let w = w * MS;
+            while let Some((first, tail)) = rest.split_first()
+                && first.received.0 <= w
+            {
+                ev.push_input(*first).unwrap();
+                rest = tail;
+            }
+            ev.advance_to(TimeUs(w), &mut out).unwrap();
+            ev.notes()
+                .hcn(lane(lane_n))
+                .map(|s: HcnBodyState| (s.note, s.gaining, s.since.0 / MS))
+        })
+        .collect()
+}
+
+fn one_long() -> bms_model::Chart {
+    let mut chart = ChartBuilder::new(BPM)
+        .long(lane(1), TimeUs(1_000 * MS), TimeUs(2_000 * MS))
+        .build()
+        .unwrap();
+    chart.meta.ln_mode = None;
+    chart
+}
+
+#[test]
+fn an_hcn_body_is_set_while_it_passes_and_cleared_at_its_end() {
+    let inputs = [
+        press(1_000 * MS, 0, 1),
+        release(1_300 * MS, 0, 1),
+        press(1_500 * MS, 0, 1),
+        release(1_800 * MS, 0, 1),
+    ];
+    let got = hcn_states(
+        &one_long(),
+        1,
+        &inputs,
+        &[999, 1_000, 1_299, 1_300, 1_500, 1_800, 1_999, 2_000],
+    );
+    assert_eq!(
+        got,
+        [
+            None,
+            Some((0, true, 1_000)),
+            Some((0, true, 1_000)),
+            Some((0, false, 1_300)),
+            Some((0, true, 1_500)),
+            Some((0, false, 1_800)),
+            Some((0, false, 1_800)),
+            None,
+        ]
+    );
+    let kept = [press(1_000 * MS, 0, 1), release(1_900 * MS, 0, 1)];
+    let got = hcn_states(&one_long(), 1, &kept, &[1_900, 1_999, 2_000]);
+    assert_eq!(got, [Some((0, true, 1_000)), Some((0, true, 1_000)), None]);
+    let got = hcn_states(&one_long(), 1, &[], &[1_179, 1_180, 1_999, 2_000]);
+    assert_eq!(
+        got,
+        [None, Some((0, false, 1_180)), Some((0, false, 1_180)), None]
+    );
+}
+
+#[test]
+fn overlapping_hcn_bodies_report_the_one_that_started_first() {
+    let mut chart = ChartBuilder::new(BPM)
+        .long(lane(1), TimeUs(1_000 * MS), TimeUs(2_000 * MS))
+        .long(lane(1), TimeUs(2_010 * MS), TimeUs(3_000 * MS))
+        .build()
+        .unwrap();
+    chart.meta.ln_mode = None;
+    let inputs = [
+        press(1_000 * MS, 0, 1),
+        release(1_950 * MS, 0, 1),
+        press(1_990 * MS, 0, 1),
+        release(3_000 * MS, 0, 1),
+    ];
+    let got = hcn_states(&chart, 1, &inputs, &[1_989, 1_990, 1_999, 2_000, 3_000]);
+    assert_eq!(
+        got,
+        [
+            Some((0, true, 1_000)),
+            Some((0, true, 1_000)),
+            Some((0, true, 1_000)),
+            Some((1, true, 1_000)),
+            None,
+        ]
+    );
+}
+
+#[test]
+fn no_hcn_body_outside_hcn() {
+    let rule = rules::tapestry();
+    let dev = device(&[0]);
+    let chart = one_long();
+    let mut ev = Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Cn,
+        &dev,
+        &InputStart::default(),
+        None,
+        64,
+    )
+    .unwrap();
+    ev.push_input(press(1_000 * MS, 0, 1)).unwrap();
+    ev.advance_to(TimeUs(1_500 * MS), &mut Vec::new()).unwrap();
+    assert_eq!(ev.notes().hcn(lane(1)), None);
 }

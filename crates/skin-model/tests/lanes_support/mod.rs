@@ -172,6 +172,7 @@ pub fn simple() -> LanesDef {
             body_off: [BODY_OFF; 8],
             mine: [MINE; 8],
             line: Some(LINE),
+            hcn: None,
         },
         bar_groups: vec![bar_group(879, 2)],
     }

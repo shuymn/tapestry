@@ -751,6 +751,7 @@ fn rows_at(at: usize, n: usize) -> SelectionView {
         selected: None,
         list_revision: 0,
         totals: Default::default(),
+        ln_mode: bms_model::LnMode::Ln,
     }
 }
 

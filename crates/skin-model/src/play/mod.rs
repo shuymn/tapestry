@@ -16,7 +16,7 @@ use bms_model::{
     Chart, ChartProfile, LANE_COUNT, Lane, LnMode, NOTE_CATEGORIES, Note, Position,
     PresentationError, Speed, Tempo, TimeUs, TimelineId,
 };
-use eval::{GaugeState, InputFacts, JudgeEvent, NoteFacts, NoteHold, Section, Tally};
+use eval::{GaugeState, HcnBodyState, InputFacts, JudgeEvent, NoteFacts, NoteHold, Section, Tally};
 use rules::GaugeValue;
 
 use self::playhead::ExactPlayhead;
@@ -647,6 +647,7 @@ pub struct Play {
     /// Per lane, the note facts' visual hold as of the last build, off
     /// once its long note's end is at or before the frame's `now`.
     holds: [Option<NoteHold>; LANE_COUNT],
+    hcn: [Option<HcnBodyState>; LANE_COUNT],
     /// The context's [`PlayContext::empty_poor_counted`].
     empty_poor_counted: bool,
     /// The error of a refused build, which every later build returns.
@@ -1065,6 +1066,7 @@ impl Play {
         Ok(Self {
             reducer,
             holds: [None; LANE_COUNT],
+            hcn: [None; LANE_COUNT],
             movies: crate::movie::MovieShows::default(),
             empty_poor_counted: ctx.empty_poor_counted,
             poisoned: None,
@@ -1415,13 +1417,18 @@ impl Play {
         self.holds.get(lane.index()).copied().flatten()
     }
 
-    /// Takes each lane's visual hold from `notes`, off once its long
+    /// Takes each lane's visual hold and passing HCN body from `notes`, off once its long
     /// note's end is at or before `now`, even while the facts, which
     /// follow the finalized watermark, still hold it.
     pub(crate) fn take_holds(&mut self, notes: &NoteFacts, now: TimeUs) {
-        for (lane, slot) in Lane::all().zip(&mut self.holds) {
+        for ((lane, slot), hcn) in Lane::all().zip(&mut self.holds).zip(&mut self.hcn) {
             *slot = notes.hold(lane).filter(|h| h.end > now);
+            *hcn = notes.hcn(lane).filter(|h| h.end > now);
         }
+    }
+
+    pub(crate) fn hcn(&self, lane: Lane) -> Option<HcnBodyState> {
+        self.hcn.get(lane.index()).copied().flatten()
     }
 
     /// The long note whose visual hold `lane` shows, as of the last build.
@@ -1430,19 +1437,23 @@ impl Play {
         self.hold(lane).map(|h| h.note)
     }
 
-    /// Whether the lanes draw `note`'s body on `lane` active, as of the
-    /// last build: by the LN mode, from whether the lane's visual hold is
-    /// on it.
-    pub(crate) fn body_active(&self, lane: Lane, note: usize) -> bool {
+    pub(crate) fn body(&self, lane: Lane, note: usize) -> reducer::BodyLook {
         let held = self.hold(lane).is_some_and(|h| h.note == note);
-        reducer::body_active(self.reducer.ln_mode, held)
+        let passing = self.hcn(lane).filter(|h| h.note == note).map(|h| h.gaining);
+        reducer::body_look(self.reducer.ln_mode, held, passing)
+    }
+
+    pub(crate) const fn ln_mode(&self) -> LnMode {
+        self.reducer.ln_mode
     }
 }
 
 #[cfg(test)]
 mod tests {
     use bms_model::{ChartBuilder, Lane, TimeUs};
-    use eval::{GaugeState, JudgeEvent, JudgeEventKind, NoteFacts, NoteHold, Tally};
+    use eval::{GaugeState, HcnBodyState, JudgeEvent, JudgeEventKind, NoteFacts, NoteHold, Tally};
+
+    use super::reducer::BodyLook;
     use rules::{GaugeValue, PerJudgment};
 
     use super::{Attempt, FrameReadouts, GaugeDesc, PlayContext, SkinFrame};
@@ -1621,7 +1632,7 @@ mod tests {
         notes.set_hold(lane(2), Some(hold(0, 1_000, 1_300)));
         frame(&mut play, 1_000, &[], &notes);
         assert_eq!(play.hold_note(lane(2)), Some(0));
-        assert!(play.body_active(lane(2), 0));
+        assert_eq!(play.body(lane(2), 0), BodyLook::Held);
         assert_eq!(hold_timer(&play, 2), Some(TimeUs(1_000 * MS)));
         // A late `LnHoldEnded` of it changes nothing while the facts hold.
         frame(&mut play, 1_100, &[ev(1_050, ended(2, 0))], &notes);
@@ -1630,14 +1641,14 @@ mod tests {
         notes.set_hold(lane(2), None);
         frame(&mut play, 1_250, &[], &notes);
         assert_eq!(play.hold_note(lane(2)), None);
-        assert!(!play.body_active(lane(2), 0));
+        assert_eq!(play.body(lane(2), 0), BodyLook::Inactive);
         assert_eq!(hold_timer(&play, 2), None);
         // A BAD head's hold, its judgment lost.
         notes.set_done(lane(5), 0);
         notes.set_hold(lane(5), Some(hold(0, 1_400, 1_800)));
         frame(&mut play, 1_400, &[], &notes);
         assert_eq!(play.hold_note(lane(5)), Some(0));
-        assert!(play.body_active(lane(5), 0));
+        assert_eq!(play.body(lane(5), 0), BodyLook::Held);
         // A hold whose end passed reads off though the facts lag.
         notes.set_hold(lane(2), Some(hold(1, 2_000, 2_300)));
         frame(&mut play, 2_299, &[], &notes);
@@ -1645,6 +1656,47 @@ mod tests {
         frame(&mut play, 2_300, &[], &notes);
         assert_eq!(play.hold_note(lane(2)), None);
         assert_eq!(hold_timer(&play, 2), None);
+
+        let hcn_ctx = PlayContext {
+            ln_mode: bms_model::LnMode::Hcn,
+            ..ctx
+        };
+        let mut play = skin.prepare(&chart, &hcn_ctx).unwrap();
+        let mut notes = NoteFacts::new(&chart);
+        let lane_timer =
+            |play: &super::Play, kind| play.timer(super::schema::lane_timer(kind, lane(2)));
+        let timers = |play: &super::Play| {
+            use super::schema::LaneTimer::{HcnActive, HcnDamage, Hold};
+            [Hold, HcnActive, HcnDamage].map(|k| lane_timer(play, k).map(|t| t.0 / MS))
+        };
+        let body = |gaining, since: i64| {
+            Some(HcnBodyState {
+                note: 0,
+                end: TimeUs(1_300 * MS),
+                gaining,
+                since: TimeUs(since * MS),
+            })
+        };
+        frame(&mut play, 900, &[], &notes);
+        assert_eq!(play.body(lane(2), 0), BodyLook::Inactive);
+        assert_eq!(timers(&play), [None; 3]);
+        notes.set_hold(lane(2), Some(hold(0, 1_000, 1_300)));
+        notes.set_hcn(lane(2), body(true, 1_000));
+        frame(&mut play, 1_000, &[], &notes);
+        assert_eq!(play.body(lane(2), 0), BodyLook::Held);
+        assert_eq!(timers(&play), [Some(1_000), Some(1_000), None]);
+        notes.set_hold(lane(2), None);
+        notes.set_hcn(lane(2), body(false, 1_100));
+        frame(&mut play, 1_100, &[], &notes);
+        assert_eq!(play.body(lane(2), 0), BodyLook::Damage);
+        assert_eq!(timers(&play), [None, None, Some(1_100)]);
+        notes.set_hcn(lane(2), body(true, 1_200));
+        frame(&mut play, 1_200, &[], &notes);
+        assert_eq!(play.body(lane(2), 0), BodyLook::Reactive);
+        assert_eq!(timers(&play), [Some(1_200), Some(1_200), None]);
+        frame(&mut play, 1_300, &[], &notes);
+        assert_eq!(play.body(lane(2), 0), BodyLook::Inactive);
+        assert_eq!(timers(&play), [None; 3]);
 
         // A refused frame applies none of its effects: the hold its end
         // would close stays.

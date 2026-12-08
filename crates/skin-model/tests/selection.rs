@@ -149,7 +149,18 @@ fn parts_draw_pass_by_pass() {
         .collect();
     assert_eq!(
         order,
-        [1, 0, TEXT, TEXT, 2, 2, digits, digits, 12, 10],
+        [
+            1,
+            0,
+            TEXT,
+            TEXT,
+            2,
+            2,
+            digits,
+            digits,
+            10 + RowLabel::Random as u32,
+            10
+        ],
         "bars, texts, lamps, levels, then labels"
     );
 }
@@ -506,8 +517,39 @@ fn labels_follow_the_row_features() {
     ));
     fx.frame(0);
     let labels: Vec<u32> = fx.images().into_iter().filter(|&i| i >= 10).collect();
-    let [long, mines, random] = RowLabel::ALL.map(|l| 10 + u32::try_from(l as usize).unwrap());
+    let [long, _, _, mines, random] =
+        RowLabel::ALL.map(|l| 10 + u32::try_from(l as usize).unwrap());
     assert_eq!(labels, [random, mines, long, mines, random]);
+}
+
+#[test]
+fn a_long_note_label_follows_the_mode_in_effect() {
+    let mut def = list(4, 0);
+    def.label = labels([0, -10, 10, 10]);
+    let mut fx = list_skin(def);
+    let row = |long_notes, ln_mode| {
+        let mut r = chart("x");
+        r.features = Some(skin_model::RowFeatures {
+            long_notes,
+            mines: false,
+            ln_mode,
+        });
+        r.random = true;
+        r
+    };
+    fx.view(&view(
+        vec![
+            row(true, bms_model::LnMode::Hcn),
+            row(true, bms_model::LnMode::Ln),
+            row(true, bms_model::LnMode::Cn),
+            row(false, bms_model::LnMode::Hcn),
+        ],
+        Some(0),
+    ));
+    fx.frame(0);
+    let labels: Vec<u32> = fx.images().into_iter().filter(|&i| i >= 10).collect();
+    let [long, cn, hcn, _, random] = RowLabel::ALL.map(|l| 10 + u32::try_from(l as usize).unwrap());
+    assert_eq!(labels, [hcn, random, long, random, cn, random, random]);
 }
 
 fn bar_skin(bars: Vec<RatioBarDef>) -> Fx {

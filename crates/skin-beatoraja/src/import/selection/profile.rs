@@ -631,13 +631,14 @@ pub(crate) fn image_index(id: i32) -> Option<Class<&'static str>> {
         // the source reads only under an automatic shift tapestry has not
         // (`IntegerPropertyFactory.java:1112`; `PlayerConfig.java:175`).
         341 => Bridge("0"),
+        308 => Bridge("ln_mode"),
         // Truthful constants, at the source's value for what tapestry has
-        // or lacks: only 7-key charts are listed (`BEAT_7K`), no other lane
-        // option, display-timing auto adjustment or assist option exists,
-        // and long notes are LN. Index 72, the BGA setting, is the
-        // session's ([`crate::import::property::index_in`]).
+        // or lacks: only 7-key charts are listed (`BEAT_7K`), and no other
+        // lane option, display-timing auto adjustment or assist option
+        // exists. Index 72, the BGA setting, is the session's
+        // ([`crate::import::property::index_in`]).
         11 => Bridge("2"),
-        43 | 54 | 75 | 301..=308 => Bridge("0"),
+        43 | 54 | 75 | 301..=307 => Bridge("0"),
         // No image-index property on selection: the source's image draws
         // its entry 0.
         15 | 16 | 19 | 77 | 315..=318 => Bridge("0"),
@@ -689,10 +690,11 @@ pub(crate) fn graph(ty: i32) -> Option<Class<RatioSource>> {
 pub(crate) fn event(id: i32) -> Option<Class<()>> {
     use Class::{Bridge, Omit};
     Some(match id {
-        // Sort, play, practice, replay playback and the cover switches.
-        12 | 15 | 19 | 315..=318 | 330..=332 => Bridge(()),
+        // Sort, play, practice, replay playback, the LN mode and the cover
+        // switches.
+        12 | 15 | 19 | 308 | 315..=318 | 330..=332 => Bridge(()),
         // No native contract.
-        11 | 13 | 14 | 16 | 17 | 308 | 340..=342 => Omit,
+        11 | 13 | 14 | 16 | 17 | 340..=342 => Omit,
         _ => return None,
     })
 }
@@ -814,7 +816,8 @@ mod tests {
         (75, 75, C::K(0)),
         (77, 77, C::K(0)),
         (78, 78, C::N),
-        (301, 308, C::K(0)),
+        (301, 307, C::K(0)),
+        (308, 308, C::N),
         (315, 318, C::K(0)),
         (330, 332, C::N),
         (340, 340, C::N),
@@ -831,7 +834,7 @@ mod tests {
         (15, 15, C::N),
         (16, 17, C::D),
         (19, 19, C::N),
-        (308, 308, C::D),
+        (308, 308, C::N),
         (315, 318, C::N),
         (330, 332, C::N),
         (340, 342, C::D),

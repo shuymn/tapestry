@@ -436,11 +436,11 @@ fn the_lane_rects_are_checked() {
 fn bodies_follow_the_active_branch() {
     // With `lnbodyActive`, the body pair is (lnbodyActive, lnbody);
     // otherwise (lnbody, lnactive). The other three distinct images
-    // count either way.
+    // count either way, and `lnactive`'s through the HCN's `hcnactive`.
     let l = lanes("", &[]);
     assert_eq!(l.report().usage.images, 6);
     let l = lanes(&format!(r#""lnbodyActive": {}"#, eight("deco")), &[]);
-    assert_eq!(l.report().usage.images, 6);
+    assert_eq!(l.report().usage.images, 7);
     // A held long note draws the active body, an idle one the other.
     let chart = ChartBuilder::new(150_000)
         .long(
@@ -1216,7 +1216,165 @@ fn what_the_model_does_not_draw_is_noted() {
         );
         assert!(!has(l.report(), NoteKind::Ignored { field }), "{field}");
     }
-    for field in ["hidden", "processed", "hcn"] {
+    for field in ["hidden", "processed"] {
         assert!(has(l.report(), NoteKind::Ignored { field }), "{field}");
     }
+    assert!(!has(l.report(), NoteKind::Ignored { field: "hcn" }));
+}
+
+fn record(fields: &str) -> Loaded {
+    let images: Vec<String> = (1..=14)
+        .map(|h| format!(r#"{{"id": "h{h}", "src": "a", "x": 48, "y": 0, "w": 8, "h": {h}}}"#))
+        .collect();
+    let note = format!(
+        r#""note": {{"id": "notes", "note": {n}, "mine": {m}, "dst": [{dst}], {fields}}}"#,
+        n = eight("nt"),
+        m = eight("mi"),
+        dst = lane_rects(200, 600),
+    );
+    import_body(&body(&images.join(", "), &note, &[NOTES]))
+}
+
+fn fields(pairs: &[(&str, &str)]) -> String {
+    pairs
+        .iter()
+        .map(|(f, image)| format!(r#""{f}": {}"#, eight(image)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+const LN: [(&str, &str); 4] = [
+    ("lnstart", "h11"),
+    ("lnend", "h12"),
+    ("lnbody", "h13"),
+    ("lnactive", "h14"),
+];
+
+#[derive(Clone, Copy)]
+enum Body {
+    Idle,
+    Held,
+    Gaining,
+    Losing,
+}
+
+fn long_uvs(loaded: &Loaded, mode: LnMode, body: Body) -> Vec<[f32; 4]> {
+    let lane = Lane::new(1).unwrap();
+    let chart = ChartBuilder::new(150_000)
+        .long(lane, TimeUs(1_000 * MS), TimeUs(1_300 * MS))
+        .build()
+        .unwrap();
+    let ctx = skin_model::PlayContext {
+        ln_mode: mode,
+        ..common::play::context()
+    };
+    let mut d = Drawn::over_context(loaded.ok().skin.clone(), &chart, &ctx);
+    let hcn = |gaining| eval::HcnBodyState {
+        note: 0,
+        end: TimeUs(1_300 * MS),
+        gaining,
+        since: TimeUs(1_000 * MS),
+    };
+    d.notes.set_done(lane, 0);
+    match body {
+        Body::Idle => {}
+        Body::Held => {
+            d.notes.set_hold(
+                lane,
+                Some(eval::NoteHold {
+                    note: 0,
+                    start: TimeUs(1_000 * MS),
+                    end: TimeUs(1_300 * MS),
+                }),
+            );
+            d.notes.set_hcn(lane, Some(hcn(true)));
+        }
+        Body::Gaining => d.notes.set_hcn(lane, Some(hcn(true))),
+        Body::Losing => d.notes.set_hcn(lane, Some(hcn(false))),
+    }
+    d.frame(1_100, &[]).iter().map(|q| q.uv).collect()
+}
+
+/// The image heights a long note's quads draw, body first, each `hK`
+/// image `K` high: the LN held body (`lnbody`, 13 high) is the unit.
+fn heights(loaded: &Loaded, mode: LnMode, body: Body) -> Vec<String> {
+    let h = |uv: &[f32; 4]| uv[3] - uv[1];
+    let unit = h(&long_uvs(loaded, LnMode::Ln, Body::Held)[0]) / 13.0;
+    long_uvs(loaded, mode, body)
+        .iter()
+        .map(|uv| format!("h{}", (h(uv) / unit).round()))
+        .collect()
+}
+
+#[track_caller]
+fn hcn_draws(loaded: &Loaded, head: &str, tail: &str, bodies: [&str; 4]) {
+    let states = [Body::Held, Body::Idle, Body::Gaining, Body::Losing];
+    for (state, want) in states.into_iter().zip(bodies) {
+        assert_eq!(
+            heights(loaded, LnMode::Hcn, state),
+            [want, tail, head],
+            "{want}"
+        );
+    }
+}
+
+// Source: SF-032
+#[test]
+fn hcn_parts_follow_the_new_names_else_the_old_names() {
+    let new = [
+        ("hcnstart", "h1"),
+        ("hcnend", "h2"),
+        ("hcnbodyActive", "h3"),
+        ("hcnbody", "h4"),
+        ("hcnbodyReactive", "h5"),
+        ("hcnbodyMiss", "h6"),
+        ("hcnactive", "h7"),
+        ("hcndamage", "h8"),
+        ("hcnreactive", "h9"),
+    ];
+    let skin = record(&format!("{}, {}", fields(&LN), fields(&new)));
+    hcn_draws(&skin, "h1", "h2", ["h3", "h4", "h5", "h6"]);
+    let old = [
+        ("hcnstart", "h1"),
+        ("hcnend", "h2"),
+        ("hcnbody", "h3"),
+        ("hcnactive", "h4"),
+        ("hcndamage", "h5"),
+        ("hcnreactive", "h6"),
+    ];
+    let skin = record(&format!("{}, {}", fields(&LN), fields(&old)));
+    hcn_draws(&skin, "h1", "h2", ["h3", "h4", "h5", "h6"]);
+}
+
+#[test]
+fn hcn_parts_fall_back_to_the_ln_parts() {
+    let skin = record(&fields(&LN));
+    hcn_draws(&skin, "h11", "h12", ["h13", "h14", "h13", "h14"]);
+    let skin = record(&format!(
+        "{}, {}",
+        fields(&LN),
+        fields(&[("hcnstart", "h1")])
+    ));
+    hcn_draws(&skin, "h1", "h12", ["h13", "h14", "h13", "h14"]);
+}
+
+#[test]
+fn a_cn_draws_the_ln_parts_whatever_the_hcn_parts() {
+    let hcn = [
+        ("hcnstart", "h1"),
+        ("hcnend", "h2"),
+        ("hcnbody", "h3"),
+        ("hcnactive", "h4"),
+        ("hcndamage", "h5"),
+        ("hcnreactive", "h6"),
+    ];
+    let skin = record(&format!("{}, {}", fields(&LN), fields(&hcn)));
+    assert_eq!(
+        heights(&skin, LnMode::Cn, Body::Held),
+        ["h13", "h12", "h11"]
+    );
+    assert_eq!(
+        heights(&skin, LnMode::Cn, Body::Idle),
+        ["h14", "h12", "h11"]
+    );
 }

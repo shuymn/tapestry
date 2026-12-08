@@ -20,7 +20,7 @@
 
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
-use bms_model::{LANE_COUNT, Lane, Note, NoteKind, Position, TimeUs, TimelineId};
+use bms_model::{LANE_COUNT, Lane, LnMode, Note, NoteKind, Position, TimeUs, TimelineId};
 
 use super::bar::{BarGroup, BarGroupDef, BarScratch, Field, Template};
 use super::scroll::{Gain, Scale};
@@ -31,7 +31,7 @@ use crate::expr::State;
 use crate::place::{Affine, Placement};
 use eval::NoteFacts;
 
-use crate::play::reducer::is_target;
+use crate::play::reducer::{BodyLook, is_target};
 use crate::play::{Notes, Play};
 use crate::quad::{Filter, Quad, QuadBatch, RunKey};
 use crate::skin::{MAX_COORD, TimerRef, radians};
@@ -66,6 +66,32 @@ pub struct LaneParts {
     pub body_off: [u32; LANE_COUNT],
     pub mine: [u32; LANE_COUNT],
     pub line: Option<u32>,
+    /// `None` draws an HCN with the LN parts: held or reactive `body_on`,
+    /// inactive or damage `body_off`.
+    pub hcn: Option<HcnParts>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HcnParts {
+    pub head: [u32; LANE_COUNT],
+    pub tail: [u32; LANE_COUNT],
+    pub held: [u32; LANE_COUNT],
+    pub inactive: [u32; LANE_COUNT],
+    pub reactive: [u32; LANE_COUNT],
+    pub damage: [u32; LANE_COUNT],
+}
+
+impl HcnParts {
+    const fn of(p: &LaneParts) -> Self {
+        Self {
+            head: p.head,
+            tail: p.tail,
+            held: p.body_on,
+            inactive: p.body_off,
+            reactive: p.body_on,
+            damage: p.body_off,
+        }
+    }
 }
 
 /// How the lanes place and keep their notes.
@@ -189,6 +215,12 @@ pub enum LanePart {
     BodyOn,
     BodyOff,
     Mine,
+    HcnHead,
+    HcnTail,
+    HcnHeld,
+    HcnInactive,
+    HcnReactive,
+    HcnDamage,
     /// The bar group at this index of [`LanesDef::bar_groups`].
     BarGroup(usize),
     Line,
@@ -309,8 +341,19 @@ impl LanesDef {
             (LanePart::BodyOff, &p.body_off),
             (LanePart::Mine, &p.mine),
         ];
+        let hcn = p.hcn.as_ref().into_iter().flat_map(|h| {
+            [
+                (LanePart::HcnHead, &h.head),
+                (LanePart::HcnTail, &h.tail),
+                (LanePart::HcnHeld, &h.held),
+                (LanePart::HcnInactive, &h.inactive),
+                (LanePart::HcnReactive, &h.reactive),
+                (LanePart::HcnDamage, &h.damage),
+            ]
+        });
         lanes
             .into_iter()
+            .chain(hcn)
             .flat_map(|(part, images)| images.iter().map(move |&i| (part, i)))
             .chain(p.line.map(|i| (LanePart::Line, i)))
             .chain(
@@ -421,6 +464,12 @@ pub(crate) struct Parts {
     pub(crate) body_off: [ImageRef; LANE_COUNT],
     pub(crate) mine: [ImageRef; LANE_COUNT],
     pub(crate) line: Option<ImageRef>,
+    pub(crate) hcn_head: [ImageRef; LANE_COUNT],
+    pub(crate) hcn_tail: [ImageRef; LANE_COUNT],
+    pub(crate) hcn_held: [ImageRef; LANE_COUNT],
+    pub(crate) hcn_inactive: [ImageRef; LANE_COUNT],
+    pub(crate) hcn_reactive: [ImageRef; LANE_COUNT],
+    pub(crate) hcn_damage: [ImageRef; LANE_COUNT],
 }
 
 /// Loaded lanes.
@@ -463,6 +512,7 @@ impl Lanes {
         };
         let keys = lanes.get(1..).map_or([0, 0], edges);
         let p = &def.parts;
+        let h = p.hcn.unwrap_or_else(|| HcnParts::of(p));
         Self {
             lanes,
             span: edges(&lanes),
@@ -487,6 +537,12 @@ impl Lanes {
                 body_off: p.body_off.map(&image),
                 mine: p.mine.map(&image),
                 line: p.line.map(&image),
+                hcn_head: h.head.map(&image),
+                hcn_tail: h.tail.map(&image),
+                hcn_held: h.held.map(&image),
+                hcn_inactive: h.inactive.map(&image),
+                hcn_reactive: h.reactive.map(&image),
+                hcn_damage: h.damage.map(&image),
             },
             bar_groups: def
                 .bar_groups
@@ -1017,11 +1073,7 @@ impl Lanes {
                 }
                 let tail = scale.y(end_pos);
                 let head = head.min(line);
-                let body = if play.body_active(l.lane, i) {
-                    l.on
-                } else {
-                    l.off
-                };
+                let body = l.body(d, play, i);
                 pen.span(body, x, w, tail, head)
                     && pen.cap(l.tail, x, w, tail, self.note_h)
                     && pen.cap(l.head, x, w, head, self.note_h)
@@ -1104,11 +1156,7 @@ impl Lanes {
                     return true;
                 }
                 let (head, tail) = (scale.y(head_pos) - oy, scale.y(end_pos) - oy);
-                let body = if play.body_active(l.lane, i) {
-                    l.on
-                } else {
-                    l.off
-                };
+                let body = l.body(d, play, i);
                 pen.span(body, x, w, tail, head - nh)
                     && (!play.separate_end_judgment() || pen.span(l.tail, x, w, tail - nh, tail))
                     && pen.span(l.head, x, w, head - nh, head)
@@ -1128,7 +1176,7 @@ impl Lanes {
     /// lanes. At most eight cursors live on the stack; each choice scans
     /// them once.
     fn walk<'n>(
-        &self,
+        &'n self,
         pen: &mut Pen<'_, '_>,
         notes: &'n Notes,
         (from, to): (Position, Position),
@@ -1241,11 +1289,14 @@ struct LaneOf<'n> {
     on: Shown,
     off: Shown,
     mine: Shown,
+    reactive: &'n ImageRef,
+    damage: &'n ImageRef,
 }
 
 impl<'n> LaneOf<'n> {
-    /// `lane`'s, with each part's frame read once for the pass.
-    fn new(lanes: &Lanes, d: &Draw<'_>, notes: &'n Notes, lane: Lane) -> Option<Self> {
+    /// `lane`'s, with each part's frame read once for the pass, the caps
+    /// and bodies the HCN ones under HCN.
+    fn new(lanes: &'n Lanes, d: &Draw<'_>, notes: &'n Notes, lane: Lane) -> Option<Self> {
         let l = lane.index();
         let (Some(list), Some(&(lo, hi)), Some(&[x, w])) = (
             notes.lanes.get(l),
@@ -1255,15 +1306,13 @@ impl<'n> LaneOf<'n> {
             return None;
         };
         let p = &lanes.parts;
-        let (Some(note), Some(head), Some(tail), Some(on), Some(off), Some(mine)) = (
-            p.note.get(l),
-            p.head.get(l),
-            p.tail.get(l),
-            p.body_on.get(l),
-            p.body_off.get(l),
-            p.mine.get(l),
-        ) else {
-            return None;
+        let hcn = d
+            .play
+            .is_some_and(|(play, _)| play.ln_mode() == LnMode::Hcn);
+        let [head, tail, on, off] = if hcn {
+            [&p.hcn_head, &p.hcn_tail, &p.hcn_held, &p.hcn_inactive]
+        } else {
+            [&p.head, &p.tail, &p.body_on, &p.body_off]
         };
         Some(Self {
             lane,
@@ -1276,13 +1325,24 @@ impl<'n> LaneOf<'n> {
                 LaneStyle::Source(s) => s.note_h.get(l).copied().unwrap_or(0.0),
                 LaneStyle::Simple => lanes.note_h,
             },
-            note: d.shown(note),
-            head: d.shown(head),
-            tail: d.shown(tail),
-            on: d.shown(on),
-            off: d.shown(off),
-            mine: d.shown(mine),
+            note: d.shown(p.note.get(l)?),
+            head: d.shown(head.get(l)?),
+            tail: d.shown(tail.get(l)?),
+            on: d.shown(on.get(l)?),
+            off: d.shown(off.get(l)?),
+            mine: d.shown(p.mine.get(l)?),
+            reactive: p.hcn_reactive.get(l)?,
+            damage: p.hcn_damage.get(l)?,
         })
+    }
+
+    fn body(&self, d: &Draw<'_>, play: &Play, note: usize) -> Shown {
+        match play.body(self.lane, note) {
+            BodyLook::Held => self.on,
+            BodyLook::Inactive => self.off,
+            BodyLook::Reactive => d.shown(self.reactive),
+            BodyLook::Damage => d.shown(self.damage),
+        }
     }
 }
 

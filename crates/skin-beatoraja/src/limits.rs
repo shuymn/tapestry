@@ -59,3 +59,7 @@ impl Limits {
 
 /// The most report notes an import keeps; later ones are counted only.
 pub const MAX_NOTES: usize = 4_096;
+
+/// The most note parts drawn with generated paint: every part the eight
+/// lanes draw.
+pub const MAX_NOTE_FALLBACKS: usize = crate::import::NOTE_PARTS;

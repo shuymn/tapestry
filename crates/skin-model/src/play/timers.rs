@@ -1156,7 +1156,16 @@ impl Play {
         set(timer::LOADING, None);
         for lane in Lane::all() {
             let l = lane.index();
-            let hold = self.holds.get(l).copied().flatten().map(|h| h.start);
+            let hcn = self.hcn.get(l).copied().flatten();
+            let gaining = hcn.filter(|h| h.gaining).map(|h| h.since);
+            let damage = hcn.filter(|h| !h.gaining).map(|h| h.since);
+            let hold = self
+                .holds
+                .get(l)
+                .copied()
+                .flatten()
+                .map(|h| h.start)
+                .or(gaining);
             let bomb = self.reducer.bomb.get(l).copied().flatten();
             let mine = self.reducer.mine.get(l).copied().flatten();
             // Key-on and key-off exclude each other, from the view's input
@@ -1173,6 +1182,8 @@ impl Play {
             set(lane_timer(LaneTimer::Bomb, lane), bomb);
             set(lane_timer(LaneTimer::Hold, lane), hold);
             set(lane_timer(LaneTimer::Mine, lane), mine);
+            set(lane_timer(LaneTimer::HcnActive, lane), gaining);
+            set(lane_timer(LaneTimer::HcnDamage, lane), damage);
         }
     }
 

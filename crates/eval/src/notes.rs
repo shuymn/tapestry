@@ -20,6 +20,14 @@ pub struct NoteHold {
     pub end: TimeUs,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HcnBodyState {
+    pub note: usize,
+    pub end: TimeUs,
+    pub gaining: bool,
+    pub since: TimeUs,
+}
+
 /// Every note's state as the evaluator decided it so far, by the chart's
 /// own note identities: one bit per note of each lane of
 /// [`Chart::lanes`], set for a tap that is judged, a long note whose head
@@ -43,6 +51,7 @@ pub struct NoteFacts {
     /// The bits, lane after lane, each lane's in whole words.
     words: Vec<u64>,
     holds: [Option<NoteHold>; LANE_COUNT],
+    hcn: [Option<HcnBodyState>; LANE_COUNT],
     revision: u64,
 }
 
@@ -67,6 +76,7 @@ impl NoteFacts {
             lens,
             words: vec![0; at],
             holds: [None; LANE_COUNT],
+            hcn: [None; LANE_COUNT],
             revision: 0,
         }
     }
@@ -99,6 +109,11 @@ impl NoteFacts {
         self.holds.get(lane.index()).copied().flatten()
     }
 
+    #[must_use]
+    pub fn hcn(&self, lane: Lane) -> Option<HcnBodyState> {
+        self.hcn.get(lane.index()).copied().flatten()
+    }
+
     /// The revision of these facts: advanced by every change.
     #[must_use]
     pub const fn revision(&self) -> u64 {
@@ -113,6 +128,7 @@ impl NoteFacts {
         self.words.clear();
         self.words.extend_from_slice(&other.words);
         self.holds = other.holds;
+        self.hcn = other.hcn;
         self.revision = other.revision;
     }
 
@@ -135,6 +151,15 @@ impl NoteFacts {
             && *slot != hold
         {
             *slot = hold;
+            self.revision += 1;
+        }
+    }
+
+    pub fn set_hcn(&mut self, lane: Lane, state: Option<HcnBodyState>) {
+        if let Some(slot) = self.hcn.get_mut(lane.index())
+            && *slot != state
+        {
+            *slot = state;
             self.revision += 1;
         }
     }
@@ -271,7 +296,7 @@ impl InputFacts {
 mod tests {
     use bms_model::{ChartBuilder, Lane, TimeUs};
 
-    use super::{InputFacts, NoteFacts, NoteHold};
+    use super::{HcnBodyState, InputFacts, NoteFacts, NoteHold};
 
     fn lane(n: u8) -> Lane {
         Lane::new(n).unwrap()
@@ -308,6 +333,15 @@ mod tests {
         f.set_hold(lane(2), Some(hold));
         f.set_hold(lane(2), Some(hold));
         assert_eq!((f.hold(lane(2)), f.revision()), (Some(hold), 2));
+        let hcn = HcnBodyState {
+            note: 0,
+            end: TimeUs(9_000),
+            gaining: false,
+            since: TimeUs(5_100),
+        };
+        f.set_hcn(lane(2), Some(hcn));
+        f.set_hcn(lane(2), Some(hcn));
+        assert_eq!((f.hcn(lane(2)), f.revision()), (Some(hcn), 3));
         let mut copy = NoteFacts::new(&chart);
         let words = copy.words.as_ptr();
         copy.copy_from(&f);
