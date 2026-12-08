@@ -2698,13 +2698,15 @@ pub(crate) fn ready_score(
     {
         return None;
     }
+    let ln_mode = loaded.ln_mode();
     let targets = loaded
         .chart()
         .lanes
         .iter()
         .flatten()
-        .filter(|n| !matches!(n.kind, bms_model::NoteKind::Mine { .. }))
-        .fold(0_u32, |n, _| n.saturating_add(1));
+        .fold(0_u32, |n, note| {
+            n.saturating_add(ln_mode.judgments(&note.kind))
+        });
     Some(skin_model::LoadingScore {
         best: attempt.score.best,
         target: attempt.score.target,

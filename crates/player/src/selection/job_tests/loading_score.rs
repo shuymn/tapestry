@@ -107,6 +107,7 @@ enum Change {
     PresetOther,
     Reloaded,
     NoBestRow,
+    ChargeNote,
 }
 
 struct Seen {
@@ -119,7 +120,26 @@ struct Seen {
 
 fn through_ready(change: &Change) -> Seen {
     let dir = tempfile::tempdir().unwrap();
-    let path = song(dir.path(), "");
+    let path = if matches!(change, Change::ChargeNote) {
+        let path = song(
+            dir.path(),
+            "#LNTYPE 1
+#LNMODE 2
+",
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "{text}#00251:0101
+"
+            ),
+        )
+        .unwrap();
+        path
+    } else {
+        song(dir.path(), "")
+    };
     let (lib, _) = library::Library::open(&dir.path().join("library.db")).unwrap();
     lib.scan(&[dir.path().join("song")], library::ScanOptions::default())
         .unwrap()
@@ -139,19 +159,26 @@ fn through_ready(change: &Change) -> Seen {
     assert!(sel.screen.select_path(&path));
     sel.screen.set_bests_preset(Some(match change {
         Change::PresetOther => rules::lr2_style(),
-        Change::None | Change::ChartReplaced | Change::Reloaded | Change::NoBestRow => mine(),
+        Change::None
+        | Change::ChartReplaced
+        | Change::Reloaded
+        | Change::NoBestRow
+        | Change::ChargeNote => mine(),
     }));
-    sel.screen.set_bests(std::collections::HashMap::from([(
-        listed.sha256,
-        library::Score {
-            plays: 1,
-            clears: 0,
-            best: Some(library::Best {
-                ex: 2,
-                ..Default::default()
-            }),
-        },
-    )]));
+    sel.screen.set_bests(
+        bms_model::LnMode::Ln,
+        std::collections::HashMap::from([(
+            listed.sha256,
+            library::Score {
+                plays: 1,
+                clears: 0,
+                best: Some(library::Best {
+                    ex: 2,
+                    ..Default::default()
+                }),
+            },
+        )]),
+    );
     on_rig(sel, &Installers::default(), false, |rig| {
         rig.entered_loading(&path);
         let entered = rig.render.loading_score();
@@ -265,4 +292,14 @@ fn a_replay_through_the_held_loading_shows_no_best_or_target() {
         [entered, read, rig.render.loading_score()]
     });
     assert_eq!(seen, [Some(None); 3]);
+}
+
+#[test]
+fn a_charge_note_charts_loading_target_counts_each_long_note_twice() {
+    let seen = through_ready(&Change::ChargeNote);
+    let read = seen.read.flatten().unwrap();
+    assert_eq!(read.targets, 3);
+    assert_eq!(read.best, seen.ready.best);
+    assert_eq!(read.target, seen.ready.target);
+    assert_eq!(seen.prepared.flatten(), Some(read));
 }
