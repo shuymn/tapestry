@@ -1,19 +1,3 @@
-//! The canonical binary encoding of a preset, which identifies it in records.
-//!
-//! Fields are written in a fixed order. Unsigned integers, enum tags,
-//! lengths and booleans are LEB128 varints; signed integers are zigzag
-//! varints; strings are a length then UTF-8 bytes. Every struct is
-//! destructured in full, so adding a field fails to compile until it is
-//! encoded. The first byte is the format version. Before the first release
-//! a change of layout bumps it and only the current layout is written, so a
-//! record made under an older layout no longer matches any preset and is
-//! refused when re-evaluated.
-//!
-//! [`RulePreset::from_canonical_bytes`] is the exact inverse for the current
-//! version: it accepts only the bytes the encoder writes for a valid preset,
-//! so every accepted input re-encodes to itself. Every count is checked
-//! against the bytes left before anything is allocated for it.
-
 use bms_model::TimeUs;
 
 use crate::{
@@ -24,31 +8,13 @@ use crate::{
     TotalCorrection, TotalMode, Window, WindowPolicy,
 };
 
-/// The encoding layout, which every encoding starts with. Version 13 has a
-/// table per lane class (keys, then scratch: windows, LN-end windows
-/// PERFECT to BAD with both sides each, empty POOR range), the window
-/// policy after the header policy (thousandths 0; scaled 1 and interpolated
-/// 2, each with five rank percentages, the absent and the `#DEFEXRANK`
-/// percentage), two assignment variants (nearest first 0, combo priority
-/// 1), the late head rule alone for the long notes, then the HCN ticks
-/// (interval, rate numerator and denominator), the default `#TOTAL` as a
-/// policy, and per gauge its lamp rank after its id, a survival gauge's
-/// failure threshold, its `#TOTAL` correction and a list of low-damage
-/// bands. Another version is refused, never converted.
 pub const CANONICAL_VERSION: u64 = 13;
 
-/// The fewest bytes a gauge takes: an empty id's length, a one-byte lamp
-/// rank, the survival tag and a one-byte threshold, three one-byte values,
-/// six fixed deltas of a tag and a one-byte value, the correction's tag,
-/// and no low-damage band.
 const MIN_GAUGE_BYTES: usize = 1 + 1 + 2 + 3 + 6 * 2 + 1 + 1;
 
-/// The fewest bytes a low-damage band takes: three one-byte values.
 const MIN_BAND_BYTES: usize = 3;
 
 impl RulePreset {
-    /// The preset's canonical bytes: equal presets give equal bytes, and any
-    /// change of value gives different bytes.
     #[must_use]
     pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut w = Writer(Vec::new());
@@ -56,9 +22,6 @@ impl RulePreset {
         w.0
     }
 
-    /// Hands the [canonical bytes](Self::canonical_bytes) to `out` in
-    /// order, a few at a time, without holding them: a hash of them needs
-    /// no buffer as large as the preset's strings.
     pub fn write_canonical(&self, out: impl FnMut(&[u8])) {
         self.encode(&mut Writer(Stream(out)));
     }
@@ -122,18 +85,6 @@ impl RulePreset {
         w.mine(mine);
     }
 
-    /// Decodes [`canonical_bytes`](Self::canonical_bytes) of the current
-    /// version back into the preset.
-    ///
-    /// # Errors
-    ///
-    /// The first problem found in reading order: another version, bytes
-    /// that end inside a value, a varint that overflows or is not minimal, a
-    /// count beyond the bytes left, an unknown tag or implementation, a
-    /// value too large for its type, a string that is not UTF-8, a rank
-    /// scale without four entries or rank percentages without five; then
-    /// bytes after the preset; and last a preset that fails
-    /// [`validate`](Self::validate).
     pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self, CanonicalError> {
         let mut r = Reader(bytes);
         let format = r.uint()?;
@@ -162,7 +113,6 @@ impl RulePreset {
             (t == 0).then_some(Denominator::Judgments)
         })?;
         let count = r.count("gauges", MIN_GAUGE_BYTES)?;
-        // Grown as gauges are read, never reserved from the count.
         let mut gauges = Vec::new();
         for _ in 0..count {
             gauges.push(r.gauge()?);
@@ -210,7 +160,6 @@ impl RulePreset {
     }
 }
 
-/// Where a [`Writer`] puts the bytes.
 trait Sink {
     fn put(&mut self, bytes: &[u8]);
 }
@@ -221,7 +170,6 @@ impl Sink for Vec<u8> {
     }
 }
 
-/// Bytes handed on as they are written.
 struct Stream<F>(F);
 
 impl<F: FnMut(&[u8])> Sink for Stream<F> {
@@ -246,7 +194,6 @@ impl<S: Sink> Writer<S> {
     }
 
     fn int(&mut self, v: i64) {
-        // Zigzag: 0, -1, 1, -2, … map to 0, 1, 2, 3, …
         #[expect(
             clippy::cast_sign_loss,
             reason = "zigzag reinterprets the bits on purpose"
@@ -499,13 +446,9 @@ impl<S: Sink> Writer<S> {
     }
 }
 
-/// The bytes not read yet. Each method reads what the [`Writer`] method of
-/// the same name writes.
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
-    /// A LEB128 varint in its shortest form: no zero byte after the first,
-    /// and at most ten bytes, the tenth holding only bit 63.
     fn uint(&mut self) -> Result<u64, CanonicalError> {
         let mut v = 0_u64;
         for shift in (0..64).step_by(7) {
@@ -534,8 +477,6 @@ impl Reader<'_> {
         u32::try_from(self.uint()?).map_err(|_| CanonicalError::ValueTooLarge { field })
     }
 
-    /// A count of entries that each take at least `min_bytes`, refused when
-    /// that many cannot fit in the bytes left.
     fn count(&mut self, field: &'static str, min_bytes: usize) -> Result<usize, CanonicalError> {
         let count = self.uint()?;
         usize::try_from(count)
@@ -736,7 +677,6 @@ impl Reader<'_> {
             _ => None,
         })?;
         let count = self.count("low_damage", MIN_BAND_BYTES)?;
-        // Grown as bands are read, never reserved from the count.
         let mut low_damage = Vec::new();
         for _ in 0..count {
             low_damage.push(LowDamage {
@@ -936,8 +876,6 @@ mod tests {
             assert!(hcn.insert(changed(edit)));
         }
         assert_ne!(changed(|p| p.gauges[1].low_damage.clear()), base);
-        // Each gauge policy, and the default #TOTAL: a 1-unit threshold
-        // fails a gauge exactly where 0 does, yet differs.
         let mut seen = HashSet::from([base.clone()]);
         let edits: [fn(&mut RulePreset); 6] = [
             |p| {
@@ -964,7 +902,6 @@ mod tests {
         assert_ne!(changed(|p| p.empty_poor.counted = true), base);
     }
 
-    /// A preset with every field distinct from its neighbours.
     fn representative() -> crate::RulePreset {
         let mut p = tapestry();
         p.id = "rep".to_owned();
@@ -1002,7 +939,6 @@ mod tests {
             defexrank_percent: 70,
         });
         p.default_total = crate::DefaultTotal::Fixed { milli: 123_456 };
-        // Ranks unlike the kind tags beside them, one of two varint bytes.
         p.gauges[0].lamp = 7;
         p.gauges[1].lamp = 300;
         let survival = &mut p.gauges[1];
@@ -1024,27 +960,6 @@ mod tests {
         p
     }
 
-    /// The bytes of [`representative`], written by hand from the module docs
-    /// field by field: the format version 13, then `rep`, version 7, the
-    /// implementation (standard 6, which this build does not run); the
-    /// keys' table: the windows, the LN-end windows, each early then late
-    /// (90 and 95 ms are zigzag 180000 = `a0 fe 0a` and 190000 = `b0 cc 0b`,
-    /// 140 and 145 ms `c0 8b 11` and `d0 d9 11`, 210 and 215 ms `a0 d1 19`
-    /// and `b0 9f 1a`, BAD 230 and 300 ms `e0 89 1c` and `c0 cf 24`) and the
-    /// empty POOR range (`ahead` 250 ms is zigzag 500000 = `a0 c2 1e`,
-    /// `behind` 120 ms is zigzag 240000 = `80 d3 0e`); the scratch's table,
-    /// tapestry's but 160 ms behind (`80 c4 13`); the miss rule (0), the
-    /// empty POOR's three flags, the header policy (`DefExRankFirst`, 1), the
-    /// window policy (`Interpolated`, 2: five percentages `19 32 4b 64 7d`,
-    /// 80 `50`, 70 `46`), the default `#TOTAL` (`Fixed`, 0: 123.456 is
-    /// zigzag 246912 = `80 89 0f`), and the rest in declaration order, the
-    /// assignment `ComboPriority` (1) among them, then the late head rule
-    /// (0) and the HCN ticks (150 ms is zigzag 300000 = `e0 a7 12`, then 2
-    /// and 3). Each gauge's lamp rank follows its id (normal 7, survival 300
-    /// = `ac 02`), and each gauge ends with its correction's tag and its
-    /// bands: normal's `00 00`; survival, after its kind (1) and 2 %
-    /// threshold (`80 b5 18`), ends with `ScaleDamage` (2), two bands, 30 %
-    /// (`80 9b ee 02`) × 1/2 and 50 % (`80 ad e2 04`) × 4/5.
     const PINNED: [u8; 279] = [
         0x0d, 0x03, 0x72, 0x65, 0x70, 0x07, 0x08, 0x73, 0x74, 0x61, 0x6e, 0x64, //
         0x61, 0x72, 0x64, 0x06, 0xa0, 0x99, 0x02, 0xe0, 0xd7, 0x02, 0x80, 0xf1, //
@@ -1072,8 +987,6 @@ mod tests {
         0xa0, 0x8d, 0x06,
     ];
 
-    /// The layout, pinned, so a reordered or dropped field fails here; an
-    /// intended layout change bumps the format version and this fixture.
     #[test]
     fn canonical_bytes_match_pinned_layout() {
         assert_eq!(representative().canonical_bytes(), PINNED);
@@ -1103,8 +1016,6 @@ mod tests {
         RulePreset::from_canonical_bytes(bytes)
     }
 
-    /// Where a field of [`tapestry`]'s bytes starts: the length of the
-    /// version and the fields `before` writes.
     fn offset(before: impl FnOnce(&mut Writer, &RulePreset)) -> usize {
         let preset = tapestry();
         let mut w = Writer(Vec::new());
@@ -1113,7 +1024,6 @@ mod tests {
         w.0.len()
     }
 
-    /// Up to the miss rule's tag.
     fn through_tables(w: &mut Writer, p: &RulePreset) {
         w.str(&p.id);
         w.uint(u64::from(p.version));
@@ -1121,20 +1031,17 @@ mod tests {
         w.tables(&p.tables);
     }
 
-    /// Up to the header policy's tag.
     fn through_empty_poor(w: &mut Writer, p: &RulePreset) {
         through_tables(w, p);
         w.uint(0);
         w.empty_poor(&p.empty_poor);
     }
 
-    /// Up to the window policy's tag.
     fn through_headers(w: &mut Writer, p: &RulePreset) {
         through_empty_poor(w, p);
         w.uint(0);
     }
 
-    /// Up to the gauge count.
     fn through_denominator(w: &mut Writer, p: &RulePreset) {
         through_headers(w, p);
         w.window_policy(&p.window_policy);
@@ -1142,7 +1049,6 @@ mod tests {
         w.uint(0);
     }
 
-    /// [`tapestry`]'s bytes with the varint at `at` replaced by `v`.
     fn with_uint_at(at: usize, v: u64) -> Vec<u8> {
         let bytes = tapestry().canonical_bytes();
         let mut old = Reader(&bytes[at..]);
@@ -1169,8 +1075,6 @@ mod tests {
         assert_eq!(decode(&p.canonical_bytes()), Ok(p));
     }
 
-    /// The interpolated window policy is its own tag: the same percentages
-    /// scaled and interpolated are two presets.
     #[test]
     fn window_policies_decode_and_differ() {
         let lr2 = crate::lr2_style();
@@ -1196,8 +1100,6 @@ mod tests {
 
     #[test]
     fn other_canonical_version_is_refused() {
-        // Version 12, the layout with the LN mode's default and one-sided LN-end
-        // edges, and 11, with an LN head eligibility, among them.
         assert_eq!(CANONICAL_VERSION, 13);
         for v in [0, 11, 12, CANONICAL_VERSION + 1, u64::MAX] {
             assert_eq!(
@@ -1210,8 +1112,6 @@ mod tests {
 
     #[test]
     fn count_beyond_the_bytes_is_refused() {
-        // The id's length: one more than the bytes left is refused; exactly
-        // the bytes left is read, and the next field finds nothing.
         assert_eq!(
             decode(&[13, 4, b'a', b'b', b'c']),
             Err(CanonicalError::CountBeyondData {
@@ -1232,7 +1132,6 @@ mod tests {
                 count: 1 << 63
             })
         );
-        // The gauge count, checked before the gauges are allocated.
         let at = offset(through_denominator);
         let left = tapestry().canonical_bytes().len() - at - 1;
         for count in [u64::try_from(left).unwrap() + 1, u64::MAX] {
@@ -1244,7 +1143,6 @@ mod tests {
                 })
             );
         }
-        // The rank scale's length, after the window policy's tag.
         let at = offset(|w, p| {
             through_headers(w, p);
             w.uint(0);
@@ -1278,7 +1176,6 @@ mod tests {
         w.uint(0);
         w.empty_poor(&style.empty_poor);
         w.uint(1);
-        // The window policy's tag, then the count.
         assert_eq!(bytes[w.0.len()], 1);
         let at = w.0.len() + 1;
         assert_eq!(bytes[at], 5);
@@ -1311,9 +1208,6 @@ mod tests {
     fn gauge_count_is_bounded_by_the_smallest_gauge() {
         let at = offset(through_denominator);
         let prefix = &tapestry().canonical_bytes()[..at];
-        // An empty id, lamp rank 0, survival with a zero threshold, zero
-        // values, six `Fixed(0)` deltas, no correction and no low-damage
-        // band.
         let smallest = [
             0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ];
@@ -1326,8 +1220,6 @@ mod tests {
             }
             w.0
         };
-        // Three gauges in exactly their bytes are read; the score then finds
-        // nothing. A fourth cannot fit.
         assert_eq!(decode(&with(3, 3)), Err(CanonicalError::Truncated));
         assert_eq!(
             decode(&with(4, 3)),
@@ -1336,8 +1228,6 @@ mod tests {
                 count: 4
             })
         );
-        // 2^24 gauges with 16 MiB left: refused before any gauge is read or
-        // space for one is reserved.
         let mut large = with(1 << 24, 0);
         large.resize(large.len() + (16 << 20), 0);
         assert_eq!(
@@ -1353,7 +1243,6 @@ mod tests {
     fn band_count_is_bounded_by_the_smallest_band() {
         let at = offset(through_denominator);
         let prefix = &tapestry().canonical_bytes()[..at];
-        // One gauge, the smallest but for its band count.
         let gauge = |bands: u64, band_bytes: usize| {
             let mut w = Writer(prefix.to_vec());
             w.uint(1);
@@ -1362,8 +1251,6 @@ mod tests {
             w.0.resize(w.0.len() + band_bytes, 0);
             w.0
         };
-        // Two bands in exactly their bytes are read; the score then finds
-        // nothing. A third cannot fit.
         assert_eq!(MIN_BAND_BYTES, 3);
         assert_eq!(decode(&gauge(2, 6)), Err(CanonicalError::Truncated));
         let beyond = |count| {
@@ -1373,8 +1260,6 @@ mod tests {
             })
         };
         assert_eq!(decode(&gauge(3, 6)), beyond(3));
-        // A few bytes claiming the largest count, and 2^24 bands with
-        // 16 MiB left: refused before any band is read or reserved.
         assert_eq!(decode(&gauge(u64::MAX, 0)), beyond(u64::MAX));
         assert_eq!(decode(&gauge(1 << 24, 16 << 20)), beyond(1 << 24));
     }
@@ -1459,9 +1344,6 @@ mod tests {
         mine.mine(&tapestry().mine);
         let mine = bytes.len() - mine.0.len();
         assert_eq!(decode(&with_uint_at(mine, 1)), unknown("mine", 1));
-        // The assignment precedes the late head rule, the HCN ticks (200 ms
-        // is zigzag 400000 = `80 b5 18`, then 1 and 2) and the `#TOTAL`
-        // mode's tag.
         let assignment = mine - 8;
         assert_eq!(&bytes[assignment..mine], [0, 0, 0x80, 0xb5, 0x18, 1, 2, 0]);
         assert_eq!(
@@ -1479,11 +1361,9 @@ mod tests {
             }))
         );
 
-        // The implementation's tag is its name.
         let mut p = tapestry();
         p.id = "x".to_owned();
         let mut bytes = p.canonical_bytes();
-        // The version, the id `x` and the preset version 4, then the name.
         assert_eq!(&bytes[4..13], b"\x08standard");
         bytes[5] = b'S';
         assert_eq!(
@@ -1536,7 +1416,6 @@ mod tests {
 
     #[test]
     fn values_outside_their_type_are_refused() {
-        // `version` is a u32.
         let at = offset(|w, p| w.str(&p.id));
         assert_eq!(
             decode(&with_uint_at(at, u64::from(u32::MAX))).map(|p| p.version),
@@ -1546,7 +1425,6 @@ mod tests {
             decode(&with_uint_at(at, u64::from(u32::MAX) + 1)),
             Err(CanonicalError::ValueTooLarge { field: "version" })
         );
-        // A gauge's lamp rank is a u16.
         let at = offset(|w, p| {
             through_denominator(w, p);
             w.len(p.gauges.len());
@@ -1562,7 +1440,6 @@ mod tests {
                 field: "gauge lamp"
             })
         );
-        // The id is not UTF-8.
         let mut bytes = tapestry().canonical_bytes();
         bytes[2] = 0xff;
         assert_eq!(

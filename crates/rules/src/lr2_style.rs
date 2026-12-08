@@ -182,7 +182,6 @@ use crate::{
 
 const MS: i64 = 1_000;
 
-/// One lane class's table: the keys' and the scratch's are the same.
 const fn table() -> LaneTable {
     LaneTable {
         windows: JudgeWindows {
@@ -204,12 +203,8 @@ const fn table() -> LaneTable {
     }
 }
 
-/// The LR2-style preset.
 #[must_use]
 pub fn lr2_style() -> RulePreset {
-    // Easiest first, each at the index of its lamp rank: ASSIST EASY,
-    // EASY, NORMAL, HARD, EX HARD, HAZARD; the displayed gauge defaults to
-    // NORMAL, index 2 (design.md "Standard Presets").
     let gauges = vec![
         end_gauge("assist_easy", 0, 60, [(12, 10), (6, 10)], [320, 480, 160]),
         end_gauge("easy", 1, 80, [(12, 10), (6, 10)], [320, 480, 160]),

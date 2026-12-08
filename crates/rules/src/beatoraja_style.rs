@@ -164,12 +164,8 @@ use crate::{
 
 const MS: i64 = 1_000;
 
-/// The increases of the gauges decided at the end: PERFECT and GREAT
-/// `1.0 × TOTAL / notes`, GOOD `0.5 ×`.
 const BEST_GOOD: [(u32, u32); 2] = [(1, 1), (1, 2)];
 
-/// HARD's damage while low: × `tenths / 10` below `below` %, the first band
-/// that applies.
 fn hard_bands() -> Vec<LowDamage> {
     [(10, 4), (20, 5), (30, 6), (40, 7), (50, 8)]
         .into_iter()
@@ -181,12 +177,8 @@ fn hard_bands() -> Vec<LowDamage> {
         .collect()
 }
 
-/// The beatoraja-style preset, the default play preset.
 #[must_use]
 pub fn beatoraja_style() -> RulePreset {
-    // Easiest first, each at the index of its lamp rank: ASSIST EASY,
-    // EASY, NORMAL, HARD, EX HARD, HAZARD; the displayed gauge defaults to
-    // NORMAL, index 2 (design.md "Standard Presets").
     let gauges = vec![
         end_gauge("assist_easy", 0, 60, BEST_GOOD, [150, 300, 50]),
         end_gauge("easy", 1, 80, BEST_GOOD, [150, 450, 100]),

@@ -1,5 +1,3 @@
-//! Checks that a preset's values are usable.
-
 use std::collections::{HashMap, HashSet};
 
 use bms_model::TimeUs;
@@ -11,17 +9,6 @@ use crate::{
 };
 
 impl RulePreset {
-    /// Checks that this build runs the preset's implementation, each lane
-    /// class's own windows ascend and its LN-end edges do not fall, both
-    /// within [`MAX_WINDOW_EDGE`](crate::MAX_WINDOW_EDGE) at every fixed
-    /// scale of the window policy (`#RANK 0` to `#RANK 4` and no rank),
-    /// gauge names and lamp ranks are distinct, gauge values stay within
-    /// their bounds, and every factor and scale is usable. Only the preset's own windows must ascend: edges the scale
-    /// derives may tie.
-    ///
-    /// # Errors
-    ///
-    /// The first problem found.
     pub fn validate(&self) -> Result<(), RuleError> {
         if !self.implementation.is_supported() {
             return Err(RuleError::UnsupportedImplementation {
@@ -35,9 +22,6 @@ impl RulePreset {
         for class in LaneClass::ALL {
             check_table(class, self.tables.get(class))?;
         }
-        // Every fixed scale of the policy keeps every edge within the cap;
-        // derived edges may tie. A #DEFEXRANK is checked when a chart
-        // declares it.
         let field = match self.window_policy {
             WindowPolicy::Thousandths(_) => "rank_scale",
             WindowPolicy::Scaled(_) | WindowPolicy::Interpolated(_) => "rank_percent",
@@ -89,8 +73,6 @@ impl RulePreset {
     }
 }
 
-/// A lane class's own table: its windows and LN-end edges ascend and stay
-/// within the cap, and its empty POOR range is not negative.
 fn check_table(class: LaneClass, table: &LaneTable) -> Result<(), RuleError> {
     let field = |keys, scratch| match class {
         LaneClass::Keys => keys,
@@ -119,7 +101,6 @@ fn check_table(class: LaneClass, table: &LaneTable) -> Result<(), RuleError> {
     )
 }
 
-/// Each side's edges are not negative and strictly widen from PERFECT to BAD.
 fn check_windows(class: LaneClass, windows: &JudgeWindows) -> Result<(), RuleError> {
     for side in [Side::Early, Side::Late] {
         let mut previous = -1;
@@ -141,13 +122,6 @@ fn check_windows(class: LaneClass, windows: &JudgeWindows) -> Result<(), RuleErr
     Ok(())
 }
 
-/// The LN-end windows are not negative and, on each side, do not narrow
-/// from PERFECT to BAD (they may tie: edges all at one width keep the
-/// head's judgment inside it and make an earlier release BAD under LN), and
-/// the early PERFECT, GREAT and GOOD edges are each at least the note
-/// window's early edge of the same judgment: under LN a press held at least
-/// as long as its long note releases at `d = h + hold − length ≥ h` from
-/// its end, which then never grades below the head.
 fn check_ln_end(
     class: LaneClass,
     ln_end: &LnEndWindows,
@@ -201,12 +175,9 @@ fn check_gauge(gauge: &GaugeRule) -> Result<(), RuleError> {
         if gauge.min != GaugeValue::EMPTY {
             return Err(fail("min"));
         }
-        // Starting at 0 would start the gauge failed.
         if gauge.start == GaugeValue::EMPTY {
             return Err(fail("start"));
         }
-        // So would starting below the threshold; the threshold is not
-        // negative.
         if !(GaugeValue::EMPTY..=gauge.start).contains(&fails_below) {
             return Err(fail("fails_below"));
         }
@@ -230,8 +201,6 @@ fn check_gauge(gauge: &GaugeRule) -> Result<(), RuleError> {
             return Err(fail(field));
         }
     }
-    // Only fixed changes are corrected: no preset corrects a share of the
-    // per-note increment, so the combination is not specified.
     if gauge.correction != TotalCorrection::None
         && deltas
             .clone()
@@ -241,8 +210,6 @@ fn check_gauge(gauge: &GaugeRule) -> Result<(), RuleError> {
             id: gauge.id.clone(),
         });
     }
-    // Each band usable, within the bounds, and strictly above the one
-    // before it, so the first that applies is the narrowest.
     let mut previous = None;
     for low in &gauge.low_damage {
         if low.den == 0
@@ -287,7 +254,6 @@ mod tests {
         );
         assert_eq!(ranked([0, 5]), Ok(()));
         assert_eq!(ranked([5, 0]), Ok(()));
-        // A repeat further down the list names the gauge listed first.
         let mut preset = crate::beatoraja_style();
         let hard = preset.gauges.iter_mut().find(|g| g.id == "hard");
         hard.expect("beatoraja-style has a hard gauge").lamp = 2;
@@ -388,10 +354,6 @@ mod tests {
         }
     }
 
-    /// design.md "LN Judgment Modes": LN-end edges tied at one width keep
-    /// the head inside it and make an earlier release BAD (LR2-style's 120,
-    /// 120, 120 ms), so they may tie; a narrower edge after a wider one is
-    /// refused on either side, BAD included, as is a negative one.
     #[test]
     fn ln_end_edges_may_tie_but_not_fall() {
         let with = |p: i64, g: i64, d: i64| {
@@ -424,7 +386,6 @@ mod tests {
                 judgment,
             })
         };
-        // The note windows' early edges are 20, 45 and 100 ms.
         assert_eq!(with(100_000, 150_000, 200_000), Ok(()));
         assert_eq!(with(100_000, 150_000, 250_000), Ok(()));
         assert_eq!(with(100_000, 150_000, 250_001), falls(Judgment::Bad));
@@ -435,7 +396,6 @@ mod tests {
         assert_eq!(with(100_000, 99_999, 200_000), falls(Judgment::Great));
         assert_eq!(with(100_000, 150_000, 149_999), falls(Judgment::Good));
         assert_eq!(with(-1, 150_000, 200_000), falls(Judgment::Perfect));
-        // LR2-style's own edges tie, and validate.
         assert_eq!(crate::lr2_style().validate(), Ok(()));
     }
 
@@ -453,15 +413,12 @@ mod tests {
         };
         let narrower = |class, judgment| Err(RuleError::LnEndNarrowerThanNote { class, judgment });
         let keys = LaneClass::Keys;
-        // Note early edges: PERFECT 0, GREAT 45 ms, GOOD 100 ms. Equal is
-        // accepted, 1 µs narrower refused; the late edges do not matter.
         assert_eq!(with(0, 45_000, 100_000), Ok(()));
         assert_eq!(with(0, 44_999, 100_000), narrower(keys, Judgment::Great));
         assert_eq!(with(0, 45_000, 99_999), narrower(keys, Judgment::Good));
         let mut bad = preset.clone();
         bad.tables.keys.windows.bad.early = TimeUs(bad.tables.keys.ln_end.bad.early.0 + 1);
         assert_eq!(bad.validate(), narrower(keys, Judgment::Bad));
-        // Each class against its own windows.
         let mut wide = preset.clone();
         wide.tables.scratch.windows.perfect.early = TimeUs(30_000);
         wide.tables.scratch.ln_end.perfect.early = TimeUs(29_999);
@@ -476,8 +433,6 @@ mod tests {
     #[test]
     fn edges_are_capped_at_2_pow_32_before_and_after_the_rank_scale() {
         let cap: i64 = 1 << 32;
-        // The BAD late edge or the GOOD LN-end edge at `top`, with no rank
-        // widening it.
         let unscaled = || {
             let mut preset = tapestry();
             preset.window_policy = WindowPolicy::Thousandths(crate::RankScale {
@@ -510,9 +465,6 @@ mod tests {
                 field: "scratch.ln_end"
             })
         );
-        // #RANK 3 scales by 125 %: floor(3_435_973_837 × 1.25) =
-        // 4_294_967_296, the cap; floor(3_435_973_838 × 1.25) =
-        // 4_294_967_297, past it.
         let scaled = |edge: i64, ln_end: bool| {
             let mut preset = tapestry();
             if ln_end {
@@ -531,7 +483,6 @@ mod tests {
             assert_eq!(scaled(3_435_973_837, ln_end), Ok(()));
             assert_eq!(scaled(3_435_973_838, ln_end), rank);
         }
-        // beatoraja-style's #RANK 4 scales by 125 % too, in whole percent.
         let mut preset = crate::beatoraja_style();
         preset.tables.scratch.windows.bad.late = TimeUs(3_435_973_837);
         assert_eq!(preset.validate(), Ok(()));
@@ -658,7 +609,6 @@ mod tests {
                 p.gauges[1].kind = GaugeKind::Survival { fails_below: v };
             }
         };
-        // A threshold from 0 to the start; the start is 100 %.
         assert_eq!(out(&fails_below(GaugeValue::FULL)), Ok(()));
         assert_eq!(out(&fails_below(pct(2))), Ok(()));
         assert_eq!(
@@ -673,7 +623,6 @@ mod tests {
             }),
             survival("fails_below")
         );
-        // Bands strictly ascending, each usable.
         let band = |below, num, den| LowDamage {
             below: pct(below),
             num,
@@ -693,7 +642,6 @@ mod tests {
         ] {
             assert_eq!(out(&bands(b.clone())), survival("low_damage"), "{b:?}");
         }
-        // A correction on a gauge with a share of the increment.
         assert_eq!(
             out(&|p| p.gauges[1].correction = TotalCorrection::ScaleDamage),
             Ok(())
