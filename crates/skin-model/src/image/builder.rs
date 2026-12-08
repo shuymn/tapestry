@@ -1,12 +1,3 @@
-//! A sheet built one file, image and font at a time, for a front end that
-//! decides what to load while it reads the skin.
-//!
-//! [`SheetBuilder`] runs the checks of [`Sheet::new`] and
-//! [`Sheet::with_fonts`] per item, with the same primitives, and keeps
-//! every running total across calls: a failed admission leaves the totals
-//! as they were but counts as an attempt, so a front end cannot retry
-//! without bound.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
@@ -30,58 +21,37 @@ use crate::atlas::cell_fits_page;
 use crate::quad::Filter;
 use crate::widget::text::MAX_TEXT_ELEMENTS;
 
-/// The most bitmap fonts (a primary file and its fallbacks) one sheet
-/// may hold: one per text element at most.
 pub const MAX_BITMAP_FONTS: usize = MAX_TEXT_ELEMENTS;
-/// The most fallback files one bitmap font may name: the font slots
-/// beside its primary.
 pub const MAX_FALLBACKS: usize = MAX_FONTS - 1;
 
-/// Why [`SheetBuilder::admit_file`] refused a file.
 #[derive(Debug, thiserror::Error)]
 pub enum AdmitError {
-    /// An aggregate limit: the attempts, or a variant's running byte or
-    /// texel total. Admitting anything more cannot succeed.
     #[error(transparent)]
     Limit(ImageError),
-    /// This file alone: its name, path, metadata or header.
     #[error(transparent)]
     File(ImageError),
 }
 
-/// Why [`SheetBuilder::admit_font`] refused a font.
 #[derive(Debug, thiserror::Error)]
 pub enum FontAdmitError {
-    /// An aggregate limit: the font count or the running byte total.
     #[error(transparent)]
     Limit(FontError),
-    /// This font alone: its name, path, metadata or first bytes.
     #[error(transparent)]
     File(FontError),
 }
 
-/// A piece of work [`SheetBuilder::admit_fnt`] asks its front end to
-/// charge, immediately before doing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Charge {
-    /// One file opened: the `.fnt` file or a page.
     FileAttempt,
-    /// The `.fnt` file's bytes, before they are read.
     FontBytes(u64),
-    /// A page's encoded bytes, per variant, before its header is read.
     ImageBytes { lo: u64, hi: u64 },
-    /// A page's image.
     Image,
-    /// A page image's frames.
     Frames(u32),
 }
 
-/// The front end refused a [`Charge`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refused;
 
-/// An aggregate limit [`SheetBuilder::admit_fnt`] reached: admitting
-/// anything more of its kind cannot succeed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FntLimit {
     #[error("the front end refused {0:?}")]
@@ -106,16 +76,12 @@ pub enum FntLimit {
     Kernings,
 }
 
-/// Why one `.fnt` file was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum FntFileError {
-    /// The file's name, path, metadata or read.
     #[error(transparent)]
     Font(FontError),
-    /// Its text, or a glyph outside its page.
     #[error(transparent)]
     Fnt(FntError),
-    /// One of its pages.
     #[error("{error}")]
     Page {
         error: FntError,
@@ -125,8 +91,6 @@ pub enum FntFileError {
 }
 
 impl FntFileError {
-    /// What was wrong with the text or a page; `None` when the file
-    /// itself could not be found or read.
     #[must_use]
     pub fn fnt(&self) -> Option<FntError> {
         match self {
@@ -136,20 +100,16 @@ impl FntFileError {
     }
 }
 
-/// Why [`SheetBuilder::admit_fnt`] refused a `.fnt` file.
 #[derive(Debug, thiserror::Error)]
 pub enum FntAdmitError {
     #[error(transparent)]
     Limit(FntLimit),
     #[error(transparent)]
     File(FntFileError),
-    /// The admission was cancelled while it validated a page: neither the
-    /// file's failure nor a limit.
     #[error("the admission was cancelled")]
     Cancelled,
 }
 
-/// Why [`SheetBuilder::add_bitmap_font`] refused a bitmap font.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BitmapFontError {
     #[error("more than {MAX_BITMAP_FONTS} bitmap fonts")]
@@ -162,13 +122,9 @@ pub enum BitmapFontError {
 
 #[cfg(test)]
 thread_local! {
-    /// The `.fnt` files this thread has read: a witness that the slot,
-    /// attempt and metadata checks come first.
     pub(crate) static FNT_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// Page `page`'s failure, by whether the source player also fails to
-/// load it: a missing or unreadable image fails there too.
 fn page_error(page: usize, e: ImageError) -> FntAdmitError {
     let page = u8::try_from(page).unwrap_or(u8::MAX);
     let kind = match e {
@@ -186,7 +142,6 @@ fn page_error(page: usize, e: ImageError) -> FntAdmitError {
     })
 }
 
-/// Page `page`'s validation stopped: cancelled, or failed ([`page_error`]).
 fn page_stop(page: usize, s: Stop) -> FntAdmitError {
     match s {
         Stop::Cancelled => FntAdmitError::Cancelled,
@@ -194,7 +149,6 @@ fn page_stop(page: usize, s: Stop) -> FntAdmitError {
     }
 }
 
-/// The folder part of a skin-relative name, `""` for none.
 fn folder(name: &str) -> &str {
     name.rfind(['/', '\\'])
         .map_or("", |i| name.get(..i).unwrap_or(""))
@@ -205,10 +159,6 @@ fn charged(c: Charge) -> FntAdmitError {
 }
 
 #[cfg(any(test, feature = "dev-tools"))]
-/// The bytes one admission charged against a sheet's byte totals, by the
-/// name the file was asked for: an image's low and high variant, or a
-/// font's or a bitmap font page's bytes (`hi` a page's too, 0 for a
-/// font). Charges stay listed when the admission later fails.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ByteCharge {
     pub name: String,
@@ -216,7 +166,6 @@ pub struct ByteCharge {
     pub hi: u64,
 }
 
-/// A [`Sheet`] under construction against one skin folder.
 #[derive(Debug)]
 pub struct SheetBuilder {
     root: PathBuf,
@@ -231,9 +180,7 @@ pub struct SheetBuilder {
     frames: Vec<u32>,
     cell_ids: BTreeMap<Cell, u32>,
     fonts: Vec<String>,
-    /// The skin folder, which a movie's file is opened in.
     folder: Root,
-    /// The skin movies' files, by slot.
     movies: Vec<FileId>,
     font_bytes: Total,
     fnts: Vec<Fnt>,
@@ -245,7 +192,6 @@ pub struct SheetBuilder {
 }
 
 impl SheetBuilder {
-    /// An empty builder over the skin folder `root`.
     #[must_use]
     pub fn new(root: &Root) -> Self {
         Self {
@@ -276,21 +222,6 @@ impl SheetBuilder {
         }
     }
 
-    /// Admits a file and its optional @2x version, returning its index: the
-    /// number of files admitted before it.
-    ///
-    /// Counts one attempt first, at most [`MAX_FILES`] across the builder,
-    /// failed ones included. Then, as [`Sheet::new`] does for one file:
-    /// each version's name, path and metadata, and each variant's running
-    /// byte total, all before any header is read; then the headers, an @2x
-    /// version at exactly twice the size, and each variant's running texel
-    /// total. Nothing is kept unless every check passes.
-    ///
-    /// # Errors
-    ///
-    /// [`AdmitError::Limit`] for the attempts ([`ImageError::TooManyFiles`])
-    /// and the running totals; [`AdmitError::File`] for anything else.
-    /// The [`FileAt`](super::FileAt) in an error names the index the file would have had.
     pub fn admit_file(&mut self, def: FileDef) -> Result<u32, AdmitError> {
         self.attempts = self.attempts.saturating_add(1);
         if self.attempts > MAX_FILES {
@@ -333,15 +264,6 @@ impl SheetBuilder {
         Ok(index)
     }
 
-    /// Whether admitted file `file`'s 1x version decodes completely, as a
-    /// texture of it loads (the admission read only its header): read
-    /// and decoded, keeping no pixels, the verdict cached with the file
-    /// source's other contents ([`super::source::FileSource`]).
-    ///
-    /// # Errors
-    ///
-    /// Why it does not decode, its name or path refused, or an unknown
-    /// file; `None` when `cancel` stopped it.
     pub fn validate_file(
         &self,
         file: u32,
@@ -373,28 +295,12 @@ impl SheetBuilder {
             })
     }
 
-    /// An admitted file's 1x width and height.
     #[must_use]
     pub fn file_dims(&self, file: u32) -> Option<[u32; 2]> {
         let f = self.files.get(usize::try_from(file).ok()?)?;
         Some(f.lo.dims)
     }
 
-    /// Adds an image of an admitted file, returning its index. No file is
-    /// read.
-    ///
-    /// Checks, in order: at most [`MAX_IMAGES`] images; an admitted file;
-    /// the cycle's period; a grid of a column and a row with at most
-    /// [`MAX_IMAGE_FRAMES`](super::MAX_IMAGE_FRAMES) frames, and at most
-    /// [`MAX_SKIN_FRAMES`](super::MAX_SKIN_FRAMES) across the images; the
-    /// rectangle starting inside the file, which it may run past
-    /// ([`ImageDef::rect`]); non-empty frames. Nothing is kept unless
-    /// every check passes.
-    ///
-    /// # Errors
-    ///
-    /// The first check that fails; `image` in it is the index the image
-    /// would have had.
     pub fn add_image(&mut self, def: ImageDef) -> Result<u32, ImageError> {
         let image = self.images.len();
         let (rect, cell) = self.checked_cut(&def)?;
@@ -403,18 +309,10 @@ impl SheetBuilder {
         u32::try_from(image).map_err(|_| ImageError::TooManyImages { n: image + 1 })
     }
 
-    /// Makes every check of [`add_image`](Self::add_image) for `def` as
-    /// the next image, adding nothing, and returns the cell it would cut in
-    /// its file's 1x version.
-    ///
-    /// # Errors
-    ///
-    /// As [`add_image`](Self::add_image).
     pub fn check_image(&self, def: &ImageDef) -> Result<[u32; 2], ImageError> {
         self.checked_cut(def).map(|(_, cell)| cell)
     }
 
-    /// [`Self::check_image`]'s checks, and the rectangle and cell they cut.
     fn checked_cut(&self, def: &ImageDef) -> Result<([u32; 4], [u32; 2]), ImageError> {
         let image = self.images.len();
         if image >= MAX_IMAGES {
@@ -432,20 +330,6 @@ impl SheetBuilder {
         cut(image, def, file.lo.dims)
     }
 
-    /// Adds a generated image of one colour, returning its index. No file
-    /// is read, admitted or attempted.
-    ///
-    /// Checks, in order: at most [`MAX_IMAGES`] images; one more frame
-    /// within [`MAX_SKIN_FRAMES`](super::MAX_SKIN_FRAMES); a size with
-    /// texels, at most [`MAX_SIDE`] per side and [`MAX_IMAGE_TEXELS`] in
-    /// all; each variant's running texel total, which the image adds to
-    /// at the same size in both. Nothing is kept unless every check
-    /// passes.
-    ///
-    /// # Errors
-    ///
-    /// The first check that fails; `image` in it is the index the image
-    /// would have had.
     pub fn add_solid_image(&mut self, def: SolidImageDef) -> Result<u32, ImageError> {
         let image = self.images.len();
         let index = u32::try_from(image)
@@ -473,17 +357,6 @@ impl SheetBuilder {
         Ok(index)
     }
 
-    /// Admits a font file, returning its index.
-    ///
-    /// Checks, as [`Sheet::with_fonts`] does for one font: at most
-    /// [`MAX_FONTS`] fonts, `.fnt` files included; its name, path and metadata, and the running
-    /// byte total; then its first four bytes. Nothing is kept unless every
-    /// check passes.
-    ///
-    /// # Errors
-    ///
-    /// [`FontAdmitError::Limit`] for the count and the running total;
-    /// [`FontAdmitError::File`] for anything else.
     pub fn admit_font(&mut self, def: FontDef) -> Result<u16, FontAdmitError> {
         let index = self.fonts.len();
         if index + self.fnts.len() >= MAX_FONTS {
@@ -512,42 +385,6 @@ impl SheetBuilder {
             .map_err(|_| FontAdmitError::Limit(FontError::TooManyFonts { n: index + 1 }))
     }
 
-    /// Admits a bitmap font file `name` and its pages, returning its index
-    /// among the `.fnt` files. `charge` is called immediately before each
-    /// guarded piece of work; a refusal aborts with [`FntLimit::Charge`],
-    /// and what it charged before stays charged. `cancel` is asked while
-    /// the pages are validated: as each page's bytes are read, and for a
-    /// page decoded in bands, before each band and each read after its
-    /// rows.
-    ///
-    /// In order: a font slot (outline fonts and `.fnt` files at most
-    /// [`MAX_FONTS`]); a file attempt (shared with
-    /// [`admit_file`](Self::admit_file)); the name, path and metadata, a
-    /// regular file of at most [`MAX_FNT_BYTES`]; its length added to the
-    /// font bytes ([`MAX_TOTAL_FONT_BYTES`]), never refunded; the read, on
-    /// the checked handle; the parse ([`FntFile::parse`]) with at most
-    /// [`MAX_FONT_GLYPHS`] glyphs and [`MAX_FONT_KERNINGS`] pairs, and no
-    /// more than the sheet has left of [`MAX_SHEET_GLYPHS`] and
-    /// [`MAX_SHEET_KERNINGS`]. Then the pages, all or nothing: each page's
-    /// attempt, metadata, byte totals, image and frame; then each header
-    /// and the texel totals; then every glyph inside its page; then each
-    /// page decoded and dropped, one at a time, so a corrupt page fails
-    /// this font rather than the atlas: whole, or in bands of rows when it
-    /// was admitted to be ([`MAX_STREAMED_TEXELS`](super::MAX_STREAMED_TEXELS));
-    /// then every page small enough for an atlas page ([`cell_fits_page`]).
-    /// Each page becomes a whole-file image of one frame, filtered
-    /// linearly.
-    ///
-    /// On any failure the builder is as it was, but for the attempts and
-    /// the font bytes spent.
-    ///
-    /// # Errors
-    ///
-    /// [`FntAdmitError::Limit`] for a refused charge and every aggregate
-    /// limit, the sheet's glyph and kerning totals included (also when the
-    /// file's own cap is reached at the same glyph or pair);
-    /// [`FntAdmitError::File`] for this file alone;
-    /// [`FntAdmitError::Cancelled`] once `cancel` said so.
     pub fn admit_fnt(
         &mut self,
         name: &str,
@@ -615,7 +452,6 @@ impl SheetBuilder {
         })?;
         drop(bytes);
 
-        // The pages: attempts, metadata, bytes, images and frames first.
         let first = self.files.len();
         let (mut lo_bytes, mut hi_bytes) = (self.lo_bytes, self.hi_bytes);
         let mut paths = Vec::with_capacity(file.pages().len());
@@ -648,7 +484,6 @@ impl SheetBuilder {
             paths.push(resolved);
         }
 
-        // Headers and texels, then the glyphs inside their pages.
         let (mut lo_texels, mut hi_texels) = (self.lo_texels, self.hi_texels);
         let mut dims = Vec::with_capacity(paths.len());
         for (p, resolved) in paths.iter().enumerate() {
@@ -675,8 +510,6 @@ impl SheetBuilder {
             }
         }
 
-        // Every page decodes, one at a time, so a corrupt page fails this
-        // font here rather than the atlas later.
         for (p, (resolved, &header)) in paths.iter().zip(&dims).enumerate() {
             let at = FileAt {
                 file: first + p,
@@ -687,8 +520,6 @@ impl SheetBuilder {
                 .map_err(|e| page_stop(p, e))?;
         }
 
-        // A page is one cell of the atlas. A corrupt one above stays corrupt
-        // whatever its size: the source fails on it too.
         if let Some(p) = dims.iter().position(|&(d, _)| !cell_fits_page(d)) {
             return Err(file_err(FntError {
                 line: 0,
@@ -698,7 +529,6 @@ impl SheetBuilder {
             }));
         }
 
-        // Kept.
         let mut pages = Vec::with_capacity(dims.len());
         for (name, (d, mode)) in file.pages().iter().zip(dims) {
             let file_index =
@@ -738,7 +568,6 @@ impl SheetBuilder {
         Ok(index)
     }
 
-    /// One file attempt: charged, then counted against [`MAX_FILES`].
     fn attempt(
         &mut self,
         charge: &mut dyn FnMut(Charge) -> Result<(), Refused>,
@@ -751,13 +580,6 @@ impl SheetBuilder {
         Ok(())
     }
 
-    /// Adds a bitmap font: the admitted `.fnt` file `primary`, then the
-    /// `fallbacks` in order, returning its index. No file is read.
-    ///
-    /// # Errors
-    ///
-    /// More than [`MAX_BITMAP_FONTS`] fonts or [`MAX_FALLBACKS`]
-    /// fallbacks, or a file index not admitted.
     pub fn add_bitmap_font(
         &mut self,
         primary: u16,
@@ -782,30 +604,16 @@ impl SheetBuilder {
         Ok(index)
     }
 
-    /// The files admitted: image files and bitmap font pages.
     #[must_use]
     pub fn file_count(&self) -> usize {
         self.files.len()
     }
 
-    /// The glyphs and kerning pairs the admitted `.fnt` files keep.
     #[must_use]
     pub fn fnt_totals(&self) -> (usize, usize) {
         (self.glyphs, self.kernings)
     }
 
-    /// The slot of the skin movie in file `name`, opened inside the skin
-    /// folder ([`Root::open`]) before any slot is given: the slot of the
-    /// same file when the sheet has it under any name (its [`FileId`]),
-    /// else the next one.
-    ///
-    /// # Errors
-    ///
-    /// [`MovieRefusal::Missing`](crate::movie::MovieRefusal::Missing)
-    /// when the file cannot be opened there, and
-    /// [`MovieRefusal::OverCap`](crate::movie::MovieRefusal::OverCap)
-    /// past [`MAX_MOVIES`](crate::movie::MAX_MOVIES) files; neither takes
-    /// a slot.
     pub fn add_movie(&mut self, name: &str) -> Result<u8, crate::movie::MovieRefusal> {
         use crate::movie::MovieRefusal;
         let (_, id) = self.folder.open(name).map_err(MovieRefusal::Missing)?;
@@ -819,8 +627,6 @@ impl SheetBuilder {
         u8::try_from(self.movies.len() - 1).map_err(|_| MovieRefusal::OverCap)
     }
 
-    /// The sheet, with the cells renumbered in file and rectangle order as
-    /// [`Sheet::new`] does.
     #[must_use]
     pub fn finish(self) -> Sheet {
         let mut frames = self.frames;
@@ -843,7 +649,6 @@ impl SheetBuilder {
     }
 }
 
-/// An aggregate limit, or a failure of the file alone.
 fn classify(e: ImageError) -> AdmitError {
     match e {
         ImageError::TooManyFiles { .. }
@@ -864,7 +669,6 @@ mod tests {
     use super::*;
     use crate::quad::Filter;
 
-    /// An image definition and the refusal it must meet.
     type Case = (ImageDef, fn(&ImageError) -> bool);
 
     fn reads() -> u32 {
@@ -982,7 +786,6 @@ mod tests {
             b.admit_file(file("bad.png")),
             Err(AdmitError::File(ImageError::Unsupported { .. }))
         ));
-        // A malformed file's admission reads its header once.
         assert_eq!(reads(), before + 1);
         assert_eq!((b.lo_bytes.sum, b.lo_texels.sum), (lo, texels));
         assert_eq!(b.attempts, 2);
@@ -1023,8 +826,6 @@ mod tests {
         let len = u64::try_from(bytes.len()).unwrap();
         std::fs::write(dir.path().join("a.cim"), &bytes).unwrap();
         let mut b = builder(dir.path());
-        // One byte short of room in the variant's cumulative encoded bytes:
-        // refused before its header is read.
         b.lo_bytes.sum = b.lo_bytes.cap - len + 1;
         let before = reads();
         let e = b.admit_file(file("a.cim")).unwrap_err();
@@ -1033,7 +834,6 @@ mod tests {
             AdmitError::Limit(ImageError::TotalBytesTooLarge { .. })
         ));
         assert_eq!(reads(), before);
-        // With room, its file bytes are charged as any image file's.
         b.lo_bytes.sum = b.lo_bytes.cap - len;
         b.admit_file(file("a.cim")).unwrap();
         assert_eq!(b.lo_bytes.sum, b.lo_bytes.cap);
@@ -1093,8 +893,6 @@ mod tests {
         }
     }
 
-    /// What a generated image changes: images, frames, cells, texel
-    /// totals, files and attempts.
     fn solid_state(b: &SheetBuilder) -> (usize, usize, usize, u64, u64, usize, usize) {
         (
             b.images.len(),
@@ -1116,17 +914,14 @@ mod tests {
         assert_eq!(b.add_solid_image(solid([32, 8])).unwrap(), 0);
         assert_eq!(reads(), before);
         assert_eq!(solid_state(&b), (1, 1, 1, 256, 256, 0, 0));
-        // A file's image after it: indices in add order.
         b.admit_file(file("a.png")).unwrap();
         assert_eq!(b.add_image(image(0, [2, 1])).unwrap(), 1);
-        // The same colour and size: a new image, the same cell.
         assert_eq!(b.add_solid_image(solid([32, 8])).unwrap(), 2);
         assert_eq!(
             solid_state(&b),
             (3, 4, 3, 256 + 8 + 256, 256 + 8 + 256, 1, 1)
         );
         let sheet = b.finish();
-        // The file's cells first, then the generated one; frames follow.
         let sources: Vec<_> = sheet.cells().iter().map(|c| c.source).collect();
         let white = CellSource::Solid([255; 4], None);
         assert_eq!(sources, [CellSource::File(0), CellSource::File(0), white]);
@@ -1139,8 +934,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut b = builder(dir.path());
         let side = super::super::MAX_SIDE;
-        // Empty, too wide or tall, or 4097 × 3072, past the per-image
-        // texels by one column of rows.
         for size in [[0, 8], [8, 0], [side + 1, 1], [1, side + 1], [4_097, 3_072]] {
             let e = b.add_solid_image(solid(size)).unwrap_err();
             assert!(
@@ -1149,7 +942,6 @@ mod tests {
             );
             assert_eq!(solid_state(&b), (0, 0, 0, 0, 0, 0, 0), "{size:?}");
         }
-        // The per-image cap itself is accepted.
         assert_eq!(4_096 * 3_072, super::super::MAX_IMAGE_TEXELS);
         b.add_solid_image(solid([4_096, 3_072])).unwrap();
     }
@@ -1158,7 +950,6 @@ mod tests {
     fn generated_texels_meet_each_variants_total() {
         let dir = tempfile::tempdir().unwrap();
         let mut b = builder(dir.path());
-        // 27 images of 8 Mi texels fill 216 Mi exactly.
         for i in 0..27 {
             b.add_solid_image(solid([4_096, 2_048])).unwrap();
             assert_eq!(b.lo_texels.sum, (i + 1) * (8 << 20));
@@ -1170,7 +961,6 @@ mod tests {
             "{e:?}"
         );
         assert_eq!(solid_state(&b), full);
-        // Either variant's total refuses alone.
         let mut b = builder(dir.path());
         b.hi_texels.sum = b.hi_texels.cap;
         let e = b.add_solid_image(solid([1, 1])).unwrap_err();
@@ -1192,7 +982,6 @@ mod tests {
         let e = b.add_solid_image(solid([1, 1])).unwrap_err();
         assert!(matches!(e, ImageError::TooManyImages { .. }), "{e:?}");
         assert_eq!(solid_state(&b), full);
-        // A frame table at its cap refuses one more frame.
         png(dir.path(), "a.png", 32, 32);
         let mut b = builder(dir.path());
         b.admit_file(file("a.png")).unwrap();
@@ -1211,7 +1000,6 @@ mod tests {
         png(dir.path(), "a.png", 32, 32);
         let mut b = builder(dir.path());
         b.admit_file(file("a.png")).unwrap();
-        // 64 images of 1,024 frames reach the frame cap exactly.
         for _ in 0..MAX_SKIN_FRAMES / 1024 {
             b.add_image(image(0, [32, 32])).unwrap();
         }
@@ -1263,8 +1051,6 @@ mod tests {
         FNT_READS.with(std::cell::Cell::get)
     }
 
-    /// A `.fnt` file of `glyphs` 1×1 glyphs (from code 100) and `kernings`
-    /// pairs, on `pages` pages named `p0.png`, `p1.png`…
     fn fnt_text(glyphs: usize, kernings: usize, pages: usize) -> String {
         let mut s = format!(
             "info face=\"x\" size=8 padding=0,0,0,0\n\
@@ -1291,7 +1077,6 @@ mod tests {
         s
     }
 
-    /// `dir/name` holding `text`, with 4×4 pages `p0.png`… for its count.
     fn write_fnt(dir: &Path, name: &str, text: &str, pages: usize) {
         fs::write(dir.join(name), text).unwrap();
         for p in 0..pages {
@@ -1307,7 +1092,6 @@ mod tests {
         b.admit_fnt(name, &mut free, &|| false)
     }
 
-    /// What a failed admission must leave as it was.
     fn kept(b: &SheetBuilder) -> (usize, usize, usize, u64, u64, (usize, usize), usize) {
         (
             b.files.len(),
@@ -1355,7 +1139,6 @@ mod tests {
                 Charge::Frames(1),
             ]
         );
-        // Three glyphs, a synthesised space; two pairs.
         assert_eq!(b.fnt_totals(), (4, 2));
         assert_eq!((b.files.len(), b.images.len(), b.frames.len()), (2, 2, 2));
         assert_eq!(b.add_bitmap_font(0, &[0]).unwrap(), 0);
@@ -1404,7 +1187,6 @@ mod tests {
             )))
         ));
         assert_eq!(fnt_reads(), fnts);
-        // Page 1 is missing: no page header is read.
         let e = admit(&mut b, "two.fnt").unwrap_err();
         let FntAdmitError::File(e) = e else {
             panic!("{e:?}")
@@ -1442,7 +1224,6 @@ mod tests {
             assert_eq!(b.font_bytes.sum, font_bytes + len, "{name}");
             (attempts, font_bytes) = (b.attempts, b.font_bytes.sum);
         }
-        // The slot and the capacity are free for the next font.
         assert_eq!(admit(&mut b, "ok.fnt").unwrap(), 1);
         assert_eq!(b.fnt_totals(), (6, 2));
         assert_eq!(b.fnts.len() + b.fonts.len(), 2);
@@ -1498,7 +1279,6 @@ mod tests {
     #[test]
     fn font_bytes_are_never_refunded_and_page_bytes_are_image_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        // A 4 MiB file the parser refuses: each read is charged.
         let mut big = b"BMF".to_vec();
         big.resize(usize::try_from(MAX_FNT_BYTES).unwrap(), b'x');
         fs::write(dir.path().join("big.fnt"), &big).unwrap();
@@ -1515,7 +1295,6 @@ mod tests {
             Err(FntAdmitError::Limit(FntLimit::FontBytes))
         ));
         assert_eq!(fnt_reads(), reads);
-        // One byte over the file cap is refused before it is read.
         big.push(b'x');
         fs::write(dir.path().join("over.fnt"), &big).unwrap();
         let mut b = builder(dir.path());
@@ -1525,7 +1304,6 @@ mod tests {
         assert_eq!(e.fnt().unwrap().kind, FntErrorKind::TooLarge);
         assert_eq!(b.font_bytes.sum, 0);
 
-        // Pages of more than the font bytes in all count as images.
         let dir = tempfile::tempdir().unwrap();
         write_fnt(dir.path(), "a.fnt", &fnt_text(1, 0, 3), 3);
         for p in 0..3 {
@@ -1552,7 +1330,6 @@ mod tests {
         write_fnt(dir.path(), "over.fnt", &fnt_text(MAX_FONT_GLYPHS, 0, 1), 1);
         write_fnt(dir.path(), "one.fnt", &fnt_text(1, 0, 1), 1);
         let mut b = builder(dir.path());
-        // One file past its own cap: this file alone.
         let FntAdmitError::File(e) = admit(&mut b, "over.fnt").unwrap_err() else {
             panic!()
         };
@@ -1560,15 +1337,12 @@ mod tests {
         for _ in 0..3 {
             admit(&mut b, "full.fnt").unwrap();
         }
-        // The sheet has exactly a file's cap left: both are met at the
-        // same glyph, and the sheet's limit wins.
         assert!(matches!(
             admit(&mut b, "over.fnt"),
             Err(FntAdmitError::Limit(FntLimit::Glyphs))
         ));
         admit(&mut b, "full.fnt").unwrap();
         assert_eq!(b.fnt_totals().0, MAX_SHEET_GLYPHS);
-        // The fifth file meets the sheet's total at its first glyph.
         assert!(matches!(
             admit(&mut b, "one.fnt"),
             Err(FntAdmitError::Limit(FntLimit::Glyphs))
@@ -1655,8 +1429,6 @@ mod tests {
         admit(&mut b, "a.fnt").unwrap();
     }
 
-    /// A 1-bit grey PNG of `w`×`h`, all black, cut short in its image data
-    /// when `cut`.
     fn grey_png(dir: &Path, name: &str, [w, h]: [u32; 2], cut: bool) {
         let mut out = Vec::new();
         let mut enc = png::Encoder::new(&mut out, w, h);
@@ -1677,7 +1449,6 @@ mod tests {
     #[test]
     fn an_oversized_page_is_validated_in_bands() {
         use super::super::decode::{Mode, SITE, Site};
-        // 4 097 × 3 073 texels: past the full-decode cap.
         let dims = [4_097, 3_073];
         assert!(texels(dims) > MAX_IMAGE_TEXELS);
         let dir = tempfile::tempdir().unwrap();
@@ -1686,14 +1457,11 @@ mod tests {
         let mut b = builder(dir.path());
         admit(&mut b, "a.fnt").unwrap();
         assert!(matches!(b.files[0].lo.mode, Mode::Banded(_)));
-        // A cancel while its bands are decoded is the admission's, neither
-        // the file's failure nor a limit, and keeps nothing.
         let before = kept(&b);
         let cancel = || SITE.with(std::cell::Cell::get) == Some(Site::Band);
         let e = b.admit_fnt("a.fnt", &mut free, &cancel).unwrap_err();
         assert!(matches!(e, FntAdmitError::Cancelled), "{e:?}");
         assert_eq!(kept(&b), before);
-        // Cut short: the page is broken, as a whole page would be.
         grey_png(dir.path(), "p0.png", dims, true);
         let FntAdmitError::File(e) = admit(&mut b, "a.fnt").unwrap_err() else {
             panic!()
@@ -1715,7 +1483,6 @@ mod tests {
         admit(&mut b, "a.fnt").unwrap();
     }
 
-    /// A builder over `dir` reading through `cache`.
     fn cached(
         dir: &Path,
         cache: &std::sync::Arc<super::super::source::ResourceCache>,
@@ -1725,8 +1492,6 @@ mod tests {
         SheetBuilder::new(&root.with_source(src))
     }
 
-    /// D13: a page verdict served from a warm cache is still behind the
-    /// cancellation the disk read would ask, and served it reads nothing.
     #[test]
     fn a_cancel_reaches_a_page_the_cache_holds() {
         use super::super::source::ResourceCache;
@@ -1744,8 +1509,6 @@ mod tests {
         assert_eq!(b.source.counts().page_validations, 0, "served");
     }
 
-    /// D13's bound on names: a name past [`MAX_PATH_BYTES`] is refused by
-    /// its form and never kept, so the names a cache holds stay within it.
     #[test]
     fn an_over_long_name_is_not_kept() {
         use super::super::MAX_PATH_BYTES;
@@ -1757,7 +1520,6 @@ mod tests {
         assert!(b.admit_font(FontDef { path: long.clone() }).is_err());
         assert!(b.admit_fnt(&long, &mut free, &|| false).is_err());
         assert_eq!(cache.usage(), super::super::source::CacheUsage::default());
-        // A name within it is kept, its bytes counted.
         assert!(
             b.admit_font(FontDef {
                 path: "missing.ttf".into()

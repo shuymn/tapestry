@@ -1,82 +1,42 @@
-//! Bitmap fonts: the BMFont text format, parsed as the source player's
-//! libGDX 1.9.9 `BitmapFontData.load` reads it, under a strict grammar.
-//!
-//! Line 1 (`info`) gives the size and the padding; line 2 (`common`) the
-//! line height, base, page size and page count, by position; then one
-//! `page` line per page, the `char` lines, and an optional `kernings`
-//! block. Values are read by position, as the source's tokenizer reads
-//! them, and every key name read is checked. Anything the grammar does
-//! not accept refuses the whole file with an [`FntError`] naming its
-//! line. A glyph's offsets are kept raw (top-origin), as the file gives
-//! them.
-//!
-//! The file is bytes: the quoted `face` value on line 1 may hold any
-//! bytes (real fonts carry legacy-encoded names there) and is never
-//! interpreted; every other byte must be UTF-8.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::fmt;
 
 use super::MAX_PATH_BYTES;
 
-/// The largest `.fnt` file, in bytes.
 pub const MAX_FNT_BYTES: u64 = 4 << 20;
-/// The most pages one `.fnt` file may name.
 pub const MAX_FNT_PAGES: usize = 16;
-/// The most glyphs of one file: its `char` lines (the missing-glyph
-/// record included) and a synthesised space.
 pub const MAX_FONT_GLYPHS: usize = 16_384;
-/// The most kerning pairs one file keeps, repeated pairs included.
 pub const MAX_FONT_KERNINGS: usize = 16_384;
-/// The most glyphs across a sheet's `.fnt` files.
 pub const MAX_SHEET_GLYPHS: usize = 65_536;
-/// The most kerning pairs across a sheet's `.fnt` files.
 pub const MAX_SHEET_KERNINGS: usize = 65_536;
-/// The largest magnitude of a font value: a size, offset, advance,
-/// padding, base or glyph rectangle edge.
 pub const MAX_FNT_VALUE: i32 = 16_384;
 
-/// The highest code point.
 const MAX_CODE: i32 = 0x10_FFFF;
-/// The glyphs whose height is the cap height, in order
-/// (`BitmapFont$BitmapFontData` `capChars`, gdx 1.9.9 `load`:643-658):
-/// authors placed text against this decision, so imported text lands
-/// where its author put it.
 const CAP_CHARS: &[u8] = b"MNBDCEFKAGHIJLOPQRSTUVWXYZ";
-/// The glyphs whose raw y offset represents the font, in order
-/// (`SkinTextBitmap.java:869` at `0.8.9`), kept for the same reason as
-/// [`CAP_CHARS`].
 const ANCHORS: [u32; 13] = [
     'S' as u32, 'P' as u32, 'A' as u32, 'N' as u32, 'O' as u32, 'T' as u32, 'H' as u32, 'E' as u32,
     'R' as u32, '[' as u32, ']' as u32, 'M' as u32, '0' as u32,
 ];
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
-/// One glyph of a font, as its `char` line gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FntGlyph {
-    /// Its code point; 0 for the missing glyph.
     pub code: u32,
-    /// Its left, top, width and height in its page, in pixels.
     pub src: [u16; 4],
     pub xoff: i16,
-    /// The `yoffset` as written: the glyph's top below the line's top.
     pub raw_yoff: i16,
     pub adv: i16,
     pub page: u8,
 }
 
-/// A kerning pair: `amount` pixels between `first` and `second`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FntKerning {
     pub first: u32,
     pub second: u32,
-    /// −128 to 127; a file with any other amount is refused.
     pub amount: i8,
 }
 
-/// How many glyphs and kerning pairs a parse may keep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FntLimits {
     pub glyphs: usize,
@@ -84,81 +44,49 @@ pub struct FntLimits {
 }
 
 impl FntLimits {
-    /// One file's caps.
     pub const FILE: Self = Self {
         glyphs: MAX_FONT_GLYPHS,
         kernings: MAX_FONT_KERNINGS,
     };
 }
 
-/// Why a `.fnt` file was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("line {line}: {kind}")]
 pub struct FntError {
-    /// The 1-based line, 0 for the whole file.
     pub line: u32,
     pub kind: FntErrorKind,
 }
 
-/// What was wrong with a `.fnt` file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FntErrorKind {
-    /// Larger than [`MAX_FNT_BYTES`].
     TooLarge,
-    /// Bytes outside line 1's `face` value that are not UTF-8.
     Encoding,
-    /// A carriage return not ending its line.
     LoneCr,
-    /// Line 1 has no `padding=` of four integers: not a text font.
     Padding,
-    /// Line 1 does not start with `info `.
     Info,
-    /// Line 2 is missing, or its `lineHeight=` or `base=` does not parse.
     Common,
-    /// A key that is not the one expected at its position.
     Key(&'static str),
-    /// A value that does not parse or is out of range.
     Value(&'static str),
-    /// Line 1's `size` or line 2's `scaleW` or `scaleH` is missing.
     Metadata(&'static str),
-    /// `pages=` missing or outside 1 to [`MAX_FNT_PAGES`].
     Pages,
-    /// A page line is missing or names no file.
     PageLine,
-    /// A page's id is not its index.
     PageId,
-    /// A page name, or its path, longer than [`MAX_PATH_BYTES`].
     PageName,
-    /// A glyph id outside -1 to 0x10FFFF.
     Id,
-    /// A glyph id given twice (-1 and 0 are the same glyph).
     DuplicateId,
-    /// A glyph on a page the file does not have.
     GlyphPage,
-    /// A line the grammar does not allow where it is.
     Unexpected,
-    /// A declared `chars count` or `kernings count` not equal to the
-    /// lines read.
     Count(&'static str),
-    /// No glyph drawn with a size, the missing glyph aside.
     NoGlyphs,
-    /// More glyphs than the limit.
     TooManyGlyphs,
-    /// More kerning pairs than the limit.
     TooManyKernings,
-    /// A glyph's rectangle outside its page; `code` is its code point.
     GlyphOutside { code: u32 },
-    /// A page file that does not exist.
     PageMissing { page: u8 },
-    /// A page file that cannot be read as an image.
     PageBroken { page: u8 },
-    /// A page file refused by the image limits or formats.
     PageRefused { page: u8 },
 }
 
 impl FntErrorKind {
-    /// Whether the source player also fails to load such a file: it then
-    /// draws nothing, as a refused font does.
     #[must_use]
     pub fn upstream_fails(self) -> bool {
         matches!(
@@ -207,33 +135,26 @@ impl fmt::Display for FntErrorKind {
     }
 }
 
-/// An admitted `.fnt` file: its glyphs and, per page, the sheet image
-/// that shows the whole page and the page's size.
 #[derive(Clone, Debug)]
 pub(crate) struct Fnt {
     pub(crate) file: FntFile,
     pub(crate) pages: Box<[FntPage]>,
 }
 
-/// A page of an admitted `.fnt` file.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FntPage {
     pub(crate) image: u32,
     pub(crate) dims: [u16; 2],
 }
 
-/// A parsed `.fnt` file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FntFile {
     size: u16,
     ascent: i32,
     rep: i32,
-    /// Sorted by code, unique; the missing glyph aside.
     glyphs: Box<[FntGlyph]>,
     missing: Option<FntGlyph>,
-    /// Sorted by pair, unique.
     kernings: Box<[FntKerning]>,
-    /// The page names joined to the file's folder.
     pages: Box<[String]>,
 }
 
@@ -244,12 +165,10 @@ fn err(line: usize, kind: FntErrorKind) -> FntError {
     }
 }
 
-/// `v` if it is within `lo..=hi`.
 fn ranged(v: &str, lo: i32, hi: i32) -> Option<i32> {
     v.parse::<i32>().ok().filter(|v| (lo..=hi).contains(v))
 }
 
-/// The value of `key=value` when the token is that key.
 fn keyed<'a>(token: &'a str, key: &str) -> Option<&'a str> {
     token.strip_prefix(key)?.strip_prefix('=')
 }
@@ -262,7 +181,6 @@ fn unsigned16(v: i32) -> u16 {
     u16::try_from(v).unwrap_or(0)
 }
 
-/// Line 1 without its quoted `face` value, which may hold any bytes.
 fn without_face(line: &[u8]) -> Vec<u8> {
     let key = b" face=\"";
     let Some(start) = line
@@ -284,9 +202,6 @@ fn without_face(line: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The padding of line 1, as the source reads it: the text after
-/// `padding=` up to the next space, four integers separated by commas
-/// (gdx 1.9.9 `load`:492-498).
 fn padding(line: &str) -> Option<[i32; 4]> {
     let key = "padding=";
     let rest = line.get(line.find(key)? + key.len()..)?;
@@ -299,16 +214,11 @@ fn padding(line: &str) -> Option<[i32; 4]> {
     parts.next().is_none().then_some(out)
 }
 
-/// The values of a `char` line, by position.
 const CHAR_KEYS: [&str; 9] = [
     "id", "x", "y", "width", "height", "xoffset", "yoffset", "xadvance", "page",
 ];
-/// The values of a `kerning` line, by position.
 const KERNING_KEYS: [&str; 3] = ["first", "second", "amount"];
 
-/// The values of a `char` or `kerning` line split as the source's
-/// `StringTokenizer(" =")` splits it, the keys checked by position;
-/// further keys are ignored.
 fn positional<'a, const N: usize>(
     line: &'a str,
     no: usize,
@@ -329,15 +239,12 @@ fn positional<'a, const N: usize>(
     Ok(out)
 }
 
-/// The lines of a file: split at `\n`, one `\r` before it dropped.
 struct Lines<'a> {
     rest: Option<&'a [u8]>,
     no: usize,
 }
 
 impl<'a> Lines<'a> {
-    /// The next line and its number; `None` past the end, numbered as
-    /// the line after the last.
     fn line(&mut self) -> Result<(usize, Option<&'a [u8]>), FntError> {
         let Some(rest) = self.rest else {
             return Ok((self.no + 1, None));
@@ -348,7 +255,6 @@ impl<'a> Lines<'a> {
             None => (rest, None),
         };
         self.rest = next;
-        // Only a carriage return before a line feed ends a line.
         let line = match next {
             Some(_) => line.strip_suffix(b"\r").unwrap_or(line),
             None => line,
@@ -364,11 +270,9 @@ fn text(no: usize, line: &[u8]) -> Result<&str, FntError> {
     std::str::from_utf8(line).map_err(|_| err(no, FntErrorKind::Encoding))
 }
 
-/// What the `char` lines give, as they are read.
 struct Chars {
     glyphs: Vec<(FntGlyph, usize)>,
     missing: Option<FntGlyph>,
-    /// Records read, the missing glyph included.
     count: usize,
     first_visible: Option<i32>,
     anchors: [Option<i32>; 13],
@@ -415,8 +319,6 @@ impl Chars {
             adv: narrow16(adv),
             page,
         };
-        // The representative offset scans every char line
-        // (`SkinTextBitmap.java:847-877`).
         if h > 0 {
             self.first_visible.get_or_insert(yoff);
             if let Some(i) = ANCHORS.iter().position(|&a| a == glyph.code)
@@ -436,9 +338,7 @@ impl Chars {
         Ok(())
     }
 
-    /// The glyphs sorted by code; a repeated code refuses.
     fn sorted(&mut self) -> Result<(), FntError> {
-        // Line numbers are unique, so the order is total.
         self.glyphs.sort_unstable_by_key(|(g, no)| (g.code, *no));
         if let Some(pair) = self.glyphs.windows(2).find(|p| match p {
             [(a, _), (b, _)] => a.code == b.code,
@@ -460,17 +360,6 @@ impl Chars {
 }
 
 impl FntFile {
-    /// Parses a `.fnt` file whose page names are relative to the folder
-    /// `dir` (a skin-relative name, `""` for the skin folder).
-    ///
-    /// Refuses more than [`MAX_FNT_BYTES`] first; each glyph and kerning
-    /// pair is counted against `limits` before it is kept; a page name's
-    /// length, and its length joined to `dir`, are checked against
-    /// [`MAX_PATH_BYTES`] before it is copied.
-    ///
-    /// # Errors
-    ///
-    /// The first part of the file the grammar refuses.
     pub fn parse(bytes: &[u8], dir: &str, limits: FntLimits) -> Result<Self, FntError> {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FNT_BYTES {
             return Err(err(0, FntErrorKind::TooLarge));
@@ -481,8 +370,6 @@ impl FntFile {
             no: 0,
         };
 
-        // Line 1: the encoding outside `face`, the padding, then `info`,
-        // then the size. The copy without `face` ends with the block.
         let ([pad_top, pad_right, pad_bottom, pad_left], size) = {
             let (no, info) = lines.line()?;
             let info = without_face(info.unwrap_or_default());
@@ -503,7 +390,6 @@ impl FntFile {
             (pad, size)
         };
 
-        // Line 2, by position (gdx 1.9.9 `load`:503-517).
         let (no, common) = lines.line()?;
         let common = text(no, common.ok_or(err(no, FntErrorKind::Common))?)?;
         let f: Vec<&str> = common.splitn(7, ' ').collect();
@@ -531,7 +417,6 @@ impl FntFile {
             .and_then(|n| usize::try_from(n).ok())
             .ok_or(err(no, FntErrorKind::Pages))?;
 
-        // Page lines (gdx 1.9.9 `load`:525-546).
         let mut names = Vec::with_capacity(pages);
         for p in 0..pages {
             let (no, line) = lines.line()?;
@@ -539,7 +424,6 @@ impl FntFile {
             names.push(page_name(line, no, p, dir)?);
         }
 
-        // Char lines, then the kerning block (gdx 1.9.9 `load`:551-618).
         let mut chars = Chars {
             glyphs: Vec::new(),
             missing: None,
@@ -556,7 +440,6 @@ impl FntFile {
             if line.starts_with("char ") {
                 chars.push(no, line, pages, limits)?;
             } else if line.starts_with("chars ") {
-                // One declaration; a second is not allowed.
                 if declared_chars.is_some() {
                     return Err(err(no, FntErrorKind::Unexpected));
                 }
@@ -591,8 +474,6 @@ impl FntFile {
                     let amount = amount
                         .parse::<i8>()
                         .map_err(|_| err(no, FntErrorKind::Value("amount")))?;
-                    // Kept only after an existing glyph and before a code
-                    // point, as any glyph's id is.
                     let (Ok(first), Ok(second)) = (u32::try_from(first), u32::try_from(second))
                     else {
                         continue;
@@ -618,15 +499,11 @@ impl FntFile {
                 return Err(err(0, FntErrorKind::Count("kernings")));
             }
         }
-        // A repeated pair: the last one wins. The stable sort keeps file
-        // order within a pair, so `dedup` on the reversed list keeps the
-        // last of each.
         kernings.sort_by_key(|k| (k.first, k.second));
         kernings.reverse();
         kernings.dedup_by_key(|k| (k.first, k.second));
         kernings.reverse();
 
-        // The space (gdx 1.9.9 `load`:620-631).
         let space = u32::from(b' ');
         if chars.get(space).is_none() {
             let adv = chars
@@ -666,8 +543,6 @@ impl FntFile {
             g.src[2] = unsigned16(w);
             g.xoff = narrow16(-pad_left);
         }
-        // A font needs a glyph drawn with a size; the missing glyph is not
-        // one, and a space with a height is once it has a width.
         if !chars
             .glyphs
             .iter()
@@ -676,7 +551,6 @@ impl FntFile {
             return Err(err(0, FntErrorKind::NoGlyphs));
         }
 
-        // Cap height and ascent (gdx 1.9.9 `load`:643-660).
         let cap = CAP_CHARS.iter().find_map(|&c| chars.get(u32::from(c)));
         let cap_height = match cap {
             Some(g) => i32::from(g.src[3]),
@@ -705,50 +579,41 @@ impl FntFile {
         })
     }
 
-    /// The size the glyphs were drawn at: the font's em, in pixels.
     #[must_use]
     pub fn size(&self) -> u16 {
         self.size
     }
 
-    /// The base minus the cap height, in pixels.
     #[must_use]
     pub fn ascent(&self) -> i32 {
         self.ascent
     }
 
-    /// The representative raw y offset that aligns a fallback font's
-    /// glyphs to a primary's.
     #[must_use]
     pub fn rep(&self) -> i32 {
         self.rep
     }
 
-    /// The glyphs, sorted by code, the missing glyph aside.
     #[must_use]
     pub fn glyphs(&self) -> &[FntGlyph] {
         &self.glyphs
     }
 
-    /// The glyph drawn for a character the font lacks.
     #[must_use]
     pub fn missing(&self) -> Option<FntGlyph> {
         self.missing
     }
 
-    /// The kerning pairs, sorted, one per pair.
     #[must_use]
     pub fn kernings(&self) -> &[FntKerning] {
         &self.kernings
     }
 
-    /// The page files, joined to the file's folder.
     #[must_use]
     pub fn pages(&self) -> &[String] {
         &self.pages
     }
 
-    /// The glyph for code point `code`.
     #[must_use]
     pub fn glyph(&self, code: u32) -> Option<&FntGlyph> {
         self.glyphs
@@ -757,7 +622,6 @@ impl FntFile {
             .and_then(|i| self.glyphs.get(i))
     }
 
-    /// The kerning from `first` to `second`, 0 without a pair.
     #[must_use]
     pub fn kerning(&self, first: u32, second: u32) -> i8 {
         self.kernings
@@ -768,7 +632,6 @@ impl FntFile {
     }
 }
 
-/// The count of a `chars count=N` or `kernings count=N` line.
 fn count(line: &str, no: usize, head: &'static str) -> Result<usize, FntError> {
     let mut tokens = line.split(' ').filter(|t| !t.is_empty());
     let (Some(_), Some(v), None) = (tokens.next(), tokens.next(), tokens.next()) else {
@@ -780,10 +643,7 @@ fn count(line: &str, no: usize, head: &'static str) -> Result<usize, FntError> {
         .map_err(|_| err(no, FntErrorKind::Value(head)))
 }
 
-/// Page `p`'s file name from its line `page id=<p> file="<name>"`,
-/// joined to `dir` with `\` as `/`.
 fn page_name(line: &str, no: usize, p: usize, dir: &str) -> Result<String, FntError> {
-    // Without `file=` the source fails too (gdx 1.9.9 `load`:540).
     if !line.contains("file=") {
         return Err(err(no, FntErrorKind::PageLine));
     }
@@ -834,7 +694,6 @@ mod tests {
     const COMMON: &str = "common lineHeight=12 base=10 scaleW=64 scaleH=64 pages=1 packed=0";
     const PAGE: &str = "page id=0 file=\"p.png\"";
 
-    /// A `char` line.
     fn ch(id: i64, [w, h]: [i32; 2], [xoff, yoff, adv]: [i32; 3]) -> String {
         format!(
             "char id={id}   x=0 y=0 width={w} height={h} xoffset={xoff} yoffset={yoff} \
@@ -842,7 +701,6 @@ mod tests {
         )
     }
 
-    /// A one-page font of `chars`, then `tail`.
     fn font(chars: &[String], tail: &str) -> String {
         format!(
             "{INFO}\n{COMMON}\n{PAGE}\nchars count={}\n{}\n{tail}",
@@ -922,7 +780,6 @@ mod tests {
         }
         assert!(!FntErrorKind::Metadata("size").upstream_fails());
         assert!(FntErrorKind::Common.upstream_fails() && FntErrorKind::PageId.upstream_fails());
-        // A missing page line.
         let two = base.replacen("pages=1", "pages=2", 1);
         assert_eq!(kind(&two), FntErrorKind::PageLine);
     }
@@ -979,7 +836,6 @@ mod tests {
         let f = parse(&font(&[a(), b.clone()], tail)).unwrap();
         assert_eq!(f.kerning(65, 66), -128);
         assert_eq!(f.kerning(66, 65), 127);
-        // An amount past a byte refuses the file, a dropped pair's too.
         for (from, to) in [
             ("-128", "-129"),
             ("=127", "=128"),
@@ -989,10 +845,8 @@ mod tests {
             assert_eq!(kind(&over), FntErrorKind::Value("amount"), "{to}");
         }
         assert!(!FntErrorKind::Value("amount").upstream_fails());
-        // No glyph 67: its pair is not kept.
         assert_eq!(f.kerning(67, 65), 0);
         assert_eq!(f.kernings().len(), 2);
-        // The kerning block ends the file but for blank lines.
         let after = format!("{tail}{}", ch(67, [1, 1], [0, 0, 1]));
         assert_eq!(
             kind(&font(&[a(), b.clone()], &after)),
@@ -1018,7 +872,6 @@ mod tests {
         assert_eq!(f.kerning(0x1_F600, 0x1_F601), -3);
         assert_eq!(f.kerning(65, 0x1_F600), 2);
         assert_eq!(f.kerning(0x1_F600, 0x10_FFFF), 4);
-        // A second past the code points can follow no glyph: not kept.
         assert_eq!(f.kernings().len(), 3);
     }
 
@@ -1028,7 +881,6 @@ mod tests {
         let l = ch(108, [2, 9], [0, 0, 5]);
         let f = parse(&font(&[bang.clone(), l], "")).unwrap();
         assert_eq!(f.glyph(32).map(|g| g.adv), Some(5));
-        // Without `l`: the lowest code drawn with a size.
         let empty = ch(34, [0, 9], [0, 0, 3]);
         let f = parse(&font(&[ch(90, [2, 2], [0, 0, 7]), bang, empty], "")).unwrap();
         assert_eq!(f.glyph(32).map(|g| g.adv), Some(9));
@@ -1036,7 +888,6 @@ mod tests {
             kind(&font(&[ch(34, [0, 9], [0, 0, 3])], "")),
             FntErrorKind::NoGlyphs
         );
-        // A space of width 0 spans the padding and its advance.
         let padded = font(&[a()], "").replacen("padding=0,0,0,0", "padding=1,2,3,4", 1);
         let space = *parse(&padded).unwrap().glyph(32).unwrap();
         assert_eq!((space.src[2], space.xoff), (4 + 6 + 2, -4));
@@ -1044,13 +895,11 @@ mod tests {
 
     #[test]
     fn the_cap_height_sets_the_ascent() {
-        // `M` before `N`, less the vertical padding: base 10 − (9 − 3).
         let m = ch(77, [4, 9], [0, 0, 5]);
         let n = ch(78, [4, 7], [0, 0, 5]);
         let padded =
             |chars: &[String]| font(chars, "").replacen("padding=0,0,0,0", "padding=2,0,1,0", 1);
         assert_eq!(parse(&padded(&[n.clone(), m])).unwrap().ascent(), 4);
-        // No cap glyph: the tallest glyph drawn with a size, of any plane.
         let low = ch(97, [4, 5], [0, 0, 5]);
         let flat = ch(98, [0, 12], [0, 0, 5]);
         let wide = ch(0x1_0000, [4, 14], [0, 0, 5]);
@@ -1065,16 +914,13 @@ mod tests {
         let s = ch(83, [4, 9], [0, 7, 5]);
         let s0 = ch(83, [4, 0], [0, 8, 5]);
         let first = ch(97, [4, 9], [0, 2, 5]);
-        // `S` comes before `O` in the anchor order.
         assert_eq!(
             parse(&font(&[first.clone(), o.clone(), s], ""))
                 .unwrap()
                 .rep(),
             7
         );
-        // A glyph of height 0 is skipped.
         assert_eq!(parse(&font(&[first.clone(), o, s0], "")).unwrap().rep(), 3);
-        // No anchor: the first char line drawn with a height.
         let flat = ch(98, [4, 0], [0, 9, 5]);
         assert_eq!(parse(&font(&[flat, first], "")).unwrap().rep(), 2);
     }
@@ -1119,8 +965,6 @@ mod tests {
             }
             v
         };
-        // 16 383 lines and a synthesised space fill the cap; 16 384 lines
-        // without a space pass it.
         assert!(parse(&font(&glyphs(16_383, false), "")).is_ok());
         assert!(parse(&font(&glyphs(16_384, true), "")).is_ok());
         assert_eq!(
@@ -1142,7 +986,6 @@ mod tests {
             kind(&font(&[a()], &kernings(16_385))),
             FntErrorKind::TooManyKernings
         );
-        // A smaller limit is met at its count.
         let small = FntLimits {
             glyphs: 2,
             kernings: 1,
@@ -1185,19 +1028,16 @@ mod tests {
         let missing = ch(0, [3, 3], [0, 0, 4]);
         let x = ch(120, [0, 0], [0, 0, 4]);
         let l = ch(108, [3, 0], [0, 0, 4]);
-        // A glyph of any plane is one.
         let emoji = ch(0x1_F600, [5, 5], [0, 0, 7]);
         assert!(parse(&font(&[space.clone(), emoji], "")).is_ok());
         for chars in [
             [space.clone(), missing.clone()],
             [space.clone(), x],
-            // `l` gives the synthesised space its advance but is not drawn.
             [l, missing],
         ] {
             assert_eq!(kind(&font(&chars, "")), FntErrorKind::NoGlyphs);
         }
         assert!(FntErrorKind::NoGlyphs.upstream_fails());
-        // A space with a height is drawn with a size once it has a width.
         assert!(parse(&font(&[ch(32, [0, 3], [0, 0, 4])], "")).is_ok());
     }
 

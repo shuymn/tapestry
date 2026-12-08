@@ -1,104 +1,50 @@
-//! The media worker's control pipe (design.md "Threat Model" T02): the
-//! commands the game sends the worker and the worker's replies.
-//!
-//! A message travels as a frame: its length in two little-endian bytes,
-//! then that many bytes, at most [`MAX_FRAME`]: a tag byte and the
-//! message's fields, integers little-endian, a string as its length in two
-//! bytes and then its UTF-8 bytes. A command carries an id after its tag,
-//! which the game chooses, never 0, and each reply that answers a command
-//! echoes: the open's probe or refusal ([`Reply::Probed`],
-//! [`Reply::Refused`]) and its rejection ([`Reply::Rejected`]), the play's
-//! start, the seek's answer, the close's [`Reply::Closed`] and any
-//! command's rejection, so the game follows each player through the replies
-//! to its own commands. Every seek is answered ([`Reply::Sought`]), with its
-//! landing or with none, the run's end following an answer with none. A
-//! player's failure ([`Reply::Failed`]) and the end of its video answer no
-//! command. Decoding reads exactly one message's
-//! bytes and refuses anything else ([`Malformed`]): an unknown tag, a field
-//! cut short, bytes left over, a string that is not UTF-8 or is longer than
-//! [`MAX_TEXT`], a reason the protocol does not have. The game reads the
-//! worker's replies as it reads the frame ring: it trusts nothing in them,
-//! and a reply it cannot decode fails the worker's players.
-//!
-//! A handle travels as its value in the worker, into which the game
-//! duplicated it with exactly the access [`FILE_ACCESS`], [`SECTION_ACCESS`]
-//! or [`EVENT_ACCESS`] names. The worker takes a value only when it holds a
-//! handle of that kind with exactly that access that no other player
-//! holds, and closes a player's handles when the player closes.
-
-/// The protocol's version, the first field of [`Reply::Hello`]: the game
-/// refuses a worker that names another before it hands it anything.
 pub const PROTOCOL: u32 = 5;
 
-/// The most bytes a frame holds after its length.
 pub const MAX_FRAME: usize = 8_192;
 
-/// The most bytes of a string field.
 pub const MAX_TEXT: usize = 4_096;
 
-/// The access of the file handle an [`Command::Open`] names: reading the
-/// file's bytes (`FILE_READ_DATA`), and nothing else. The handle still
-/// names its file: Windows gives the path of the file a handle refers to,
-/// whatever the handle's access (`GetFinalPathNameByHandleW`), so the worker
-/// can learn where a video lies; its AppContainer keeps it from opening the
-/// user's files by that path.
+/// Windows gives a handle's path whatever its access (`GetFinalPathNameByHandleW`):
+/// the worker can learn where a video lies; its AppContainer keeps it from opening it.
 pub const FILE_ACCESS: u32 = 0x0001;
 
-/// The access of the section handle a [`Command::Play`] names: mapping the
-/// frame ring for reading and writing (`SECTION_MAP_READ` and
-/// `SECTION_MAP_WRITE`), and nothing else.
 pub const SECTION_ACCESS: u32 = 0x0006;
 
-/// The access of the event handle a [`Command::Play`] names: waiting on it
-/// (`SYNCHRONIZE`), and nothing else.
 pub const EVENT_ACCESS: u32 = 0x0010_0000;
 
-/// A command from the game.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Probe the file behind `file`, a read-only file handle, for `player`,
-    /// a number the game chooses and no open player has.
-    Open { player: u8, file: u64 },
-    /// Decode `player`'s probed file from its start into the frame ring in
-    /// `section`, as run 1, waiting on `event` while every slot holds a
-    /// frame; `looping`, from the start again at each end, in the same
-    /// run, the stamps rising on (it then never ends).
+    Open {
+        player: u8,
+        file: u64,
+    },
     Play {
         player: u8,
         section: u64,
         event: u64,
         looping: bool,
     },
-    /// Start run `run` of `player` at media time `at`, in µs, landing as
-    /// `to` says.
     Seek {
         player: u8,
         run: u64,
         at: i64,
         to: SeekTo,
     },
-    /// Stop `player` and close its handles.
-    Close { player: u8 },
-    /// End the worker.
+    Close {
+        player: u8,
+    },
     Quit,
-    /// Fire the fault the worker's development options name, armed until
-    /// now (dev-tools): a test sends it once its positive capture is in.
     #[cfg(feature = "dev-tools")]
     Fire,
 }
 
-/// Where a seek lands (design.md "Rendering and Skins", Video frames).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeekTo {
-    /// On the first frame at or after the seek's time: a restart's.
     From,
-    /// On the newest frame at or before the seek's time, the frame after it
-    /// kept and published next: a practice round's landing.
     Landing,
 }
 
 impl SeekTo {
-    /// Its byte in a seek.
     const fn byte(self) -> u8 {
         match self {
             Self::From => 0,
@@ -107,24 +53,15 @@ impl SeekTo {
     }
 }
 
-/// The id of a reply that answers no command of the game's (a player's
-/// close at the worker's own end).
 pub const NO_COMMAND: u32 = 0;
 
-/// A reply from the worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
-    /// The worker is ready: the version of the protocol it speaks
-    /// ([`PROTOCOL`]), its FFmpeg's version and configure line.
     Hello {
         protocol: u32,
         version: String,
         configuration: String,
     },
-    /// `player`'s file holds a video of a listed container and codec, of
-    /// `width` × `height` pixels, lasting `duration` µs (0 when unknown),
-    /// whose published frames are in `matrix` and `range`: the answer to
-    /// open `id`.
     Probed {
         id: u32,
         player: u8,
@@ -136,31 +73,21 @@ pub enum Reply {
         codec: String,
         container: String,
     },
-    /// `player`'s file is refused at its probe, the answer to open `id`,
-    /// and closed; `code` is FFmpeg's error, 0 when FFmpeg reported none.
-    /// The player holds nothing more and waits to be closed.
     Refused {
         id: u32,
         player: u8,
         why: Refusal,
         code: i32,
     },
-    /// Command `id` for `player` is not taken, its handles closed: an open
-    /// of a player that is open, past the players the worker holds, naming
-    /// a handle it does not take, or whose thread did not start (the player
-    /// is not opened); or a play, a seek or a close of a player that does
-    /// not take it. `code` is the system's error, 0 when there is none.
-    Rejected { id: u32, player: u8, code: i32 },
-    /// `player` decodes into its frame ring: the answer to play `id`.
-    Playing { id: u32, player: u8 },
-    /// The answer to seek `id`, which every seek gets: run `run` of
-    /// `player` starts at the frame stamped `landed`, found after
-    /// `attempts` seeks; or, `landed` being `None` (and `attempts` 0), no
-    /// frame lies at or after the seek's time, and [`Reply::Ended`] for the
-    /// run follows. `open_end`: the landing is the clip's last frame and its
-    /// length was found from nothing (no duration of its own, no average
-    /// rate, no frame before it within the seek's back-off), so its
-    /// duration proves no end of the clip.
+    Rejected {
+        id: u32,
+        player: u8,
+        code: i32,
+    },
+    Playing {
+        id: u32,
+        player: u8,
+    },
     Sought {
         id: u32,
         player: u8,
@@ -169,99 +96,74 @@ pub enum Reply {
         attempts: u8,
         open_end: bool,
     },
-    /// `player` published the last frame of run `run`.
-    Ended { player: u8, run: u64 },
-    /// `player` failed and decodes nothing more, its file and ring closed;
-    /// `code` is FFmpeg's or the system's error, 0 when there is none. It
-    /// waits to be closed.
-    Failed { player: u8, why: Failure, code: i32 },
-    /// `player` is closed, its handles with it: the answer to close `id`
-    /// ([`NO_COMMAND`] when the worker closes it at its own end).
-    Closed { id: u32, player: u8 },
-    /// A line of the worker's or FFmpeg's diagnostics.
-    Log { text: String },
-    /// The worker's control loop runs: sent at least every
-    /// [`BEAT_INTERVAL_MS`], whether or not it holds players.
+    Ended {
+        player: u8,
+        run: u64,
+    },
+    Failed {
+        player: u8,
+        why: Failure,
+        code: i32,
+    },
+    Closed {
+        id: u32,
+        player: u8,
+    },
+    Log {
+        text: String,
+    },
     Beat,
-    /// The fault [`Command::Fire`] armed takes effect now, at the worker's
-    /// performance counter `qpc`, read at the fault's own seam (dev-tools).
     #[cfg(feature = "dev-tools")]
-    Fired { qpc: i64 },
+    Fired {
+        qpc: i64,
+    },
 }
 
-/// The longest the worker's control loop goes without a [`Reply::Beat`].
 pub const BEAT_INTERVAL_MS: u64 = 500;
 
-/// The colour matrix of a player's published frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Matrix {
-    /// ITU-R BT.709.
     Bt709,
-    /// ITU-R BT.601 (also SMPTE 170M and BT.470BG).
     Bt601,
 }
 
-/// The range of a player's published frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Range {
-    /// Limited: luma 16-235, chroma 16-240.
     Limited,
-    /// Full: 0-255.
     Full,
 }
 
-/// Why a file is refused at its probe: an absent picture
-/// (design.md "Rendering and Skins").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Its bytes could not be read.
     Read,
-    /// No listed container holds it.
     Container,
-    /// It holds no video stream.
     NoVideo,
-    /// Its video's codec is not on the list.
     Codec,
-    /// Its frames are larger than the cap.
     Size,
-    /// Its decoder could not be opened.
     Decoder,
 }
 
-/// Why a player failed (design.md "Threat Model" T02).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// Its frame ring could not be mapped or is not a ring.
     Ring,
-    /// Its file could not be read.
     Read,
-    /// An allocation was refused.
     Memory,
-    /// Its decoder failed.
     Decode,
-    /// A seek found no frame.
     Seek,
 }
 
-/// A message that is not one the protocol has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Malformed {
-    /// A frame longer than [`MAX_FRAME`], or empty.
     #[error("a frame of {0} bytes")]
     Length(usize),
-    /// A tag no message has.
     #[error("an unknown tag {0}")]
     Tag(u8),
-    /// A field cut short.
     #[error("a message cut short")]
     Short,
-    /// Bytes after the last field.
     #[error("{0} bytes after the message")]
     Trailing(usize),
-    /// A string that is not UTF-8, or longer than [`MAX_TEXT`].
     #[error("a string field that is not text")]
     Text,
-    /// A reason the protocol does not have.
     #[error("an unknown reason {0}")]
     Reason(u8),
 }
@@ -273,7 +175,6 @@ const CLOSE: u8 = 4;
 const QUIT: u8 = 5;
 #[cfg(feature = "dev-tools")]
 const FIRE: u8 = 6;
-/// The last command's tag.
 #[cfg(feature = "dev-tools")]
 const LAST_COMMAND: u8 = FIRE;
 #[cfg(not(feature = "dev-tools"))]
@@ -293,11 +194,8 @@ const BEAT: u8 = 74;
 #[cfg(feature = "dev-tools")]
 const FIRED: u8 = 75;
 
-/// The matrices by their code on the wire, their index.
 const MATRICES: [Matrix; 2] = [Matrix::Bt709, Matrix::Bt601];
-/// The ranges by their code on the wire, their index.
 const RANGES: [Range; 2] = [Range::Limited, Range::Full];
-/// The refusals by their code on the wire, their index.
 const REFUSALS: [Refusal; 6] = [
     Refusal::Read,
     Refusal::Container,
@@ -306,7 +204,6 @@ const REFUSALS: [Refusal; 6] = [
     Refusal::Size,
     Refusal::Decoder,
 ];
-/// The failures by their code on the wire, their index.
 const FAILURES: [Failure; 5] = [
     Failure::Ring,
     Failure::Read,
@@ -315,7 +212,6 @@ const FAILURES: [Failure; 5] = [
     Failure::Seek,
 ];
 
-/// `v`'s code on the wire: its index in `all`.
 fn code<T: PartialEq>(all: &[T], v: &T) -> u8 {
     all.iter()
         .position(|a| a == v)
@@ -324,7 +220,6 @@ fn code<T: PartialEq>(all: &[T], v: &T) -> u8 {
 }
 
 impl Command {
-    /// The message's bytes as command `id`, without the frame's length.
     #[must_use]
     pub fn encode(&self, id: u32) -> Vec<u8> {
         let mut b = Bytes::default();
@@ -356,12 +251,6 @@ impl Command {
         b.0
     }
 
-    /// The command in `message`, a frame's bytes after its length, and its
-    /// id.
-    ///
-    /// # Errors
-    ///
-    /// When `message` is not exactly one command.
     pub fn decode(message: &[u8]) -> Result<(u32, Self), Malformed> {
         let mut r = Fields::new(message)?;
         let tag = r.u8()?;
@@ -402,9 +291,6 @@ impl Command {
 }
 
 impl Reply {
-    /// The message's bytes, without the frame's length, which fit a frame:
-    /// a string longer than [`MAX_TEXT`], or than the room the frame has
-    /// left for it, is cut at a character boundary.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut b = Bytes::default();
@@ -481,11 +367,6 @@ impl Reply {
         b.0
     }
 
-    /// The reply in `message`, a frame's bytes after its length.
-    ///
-    /// # Errors
-    ///
-    /// When `message` is not exactly one reply.
     pub fn decode(message: &[u8]) -> Result<Self, Malformed> {
         let mut r = Fields::new(message)?;
         let reply = match r.u8()? {
@@ -552,8 +433,6 @@ impl Reply {
     }
 }
 
-/// `message` framed: its length in two little-endian bytes, then its
-/// bytes. `None` when it is empty or longer than [`MAX_FRAME`].
 #[must_use]
 pub fn frame(message: &[u8]) -> Option<Vec<u8>> {
     if message.is_empty() || message.len() > MAX_FRAME {
@@ -566,11 +445,6 @@ pub fn frame(message: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The length a frame's first two bytes give.
-///
-/// # Errors
-///
-/// When it is 0 or more than [`MAX_FRAME`].
 pub fn frame_len(prefix: [u8; 2]) -> Result<usize, Malformed> {
     let len = usize::from(u16::from_le_bytes(prefix));
     if len == 0 || len > MAX_FRAME {
@@ -579,7 +453,6 @@ pub fn frame_len(prefix: [u8; 2]) -> Result<usize, Malformed> {
     Ok(len)
 }
 
-/// A message being written.
 #[derive(Default)]
 struct Bytes(Vec<u8>);
 
@@ -609,8 +482,6 @@ impl Bytes {
         self
     }
 
-    /// Writes a seek's landing: a flag byte, then the stamp when there is
-    /// one.
     fn landing(&mut self, v: Option<i64>) -> &mut Self {
         match v {
             Some(stamp) => self.u8(1).i64(stamp),
@@ -618,9 +489,6 @@ impl Bytes {
         }
     }
 
-    /// Writes `strings`, the message's last fields, each cut to fit the
-    /// frame: to at most [`MAX_TEXT`] bytes, and to the room the frame has
-    /// left after its own length and those of the strings after it.
     fn texts(&mut self, strings: &[&str]) -> &mut Self {
         for (i, s) in strings.iter().enumerate() {
             let lengths = 2 * (strings.len() - i);
@@ -630,7 +498,6 @@ impl Bytes {
         self
     }
 
-    /// Writes `s` cut at a character boundary to at most `max` bytes.
     fn text(&mut self, s: &str, max: usize) -> &mut Self {
         let mut end = s.len().min(max);
         while !s.is_char_boundary(end) {
@@ -644,7 +511,6 @@ impl Bytes {
     }
 }
 
-/// A message being read.
 struct Fields<'a>(&'a [u8]);
 
 impl<'a> Fields<'a> {
@@ -699,7 +565,6 @@ impl<'a> Fields<'a> {
         }
     }
 
-    /// A seek's landing, as [`Bytes::landing`] writes it.
     fn landing(&mut self) -> Result<Option<i64>, Malformed> {
         if self.flag()? {
             self.i64().map(Some)

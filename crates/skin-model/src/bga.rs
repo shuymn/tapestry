@@ -1,36 +1,3 @@
-//! A chart's BGA pictures (design.md "Rendering and Skins", BGA): each
-//! `#BMPxx` name resolved in the chart's folder by the source's format
-//! priority, its picture read under the chart images' caps, laid out on a
-//! 256×256 canvas when it is small, packed with its fellows into pages of
-//! an array of their own by a ladder of resolution steps that always ends
-//! within the budget, and the table a frame draws from.
-//!
-//! - **Resolution** ([`resolve`]): a name that exists with a picture or
-//!   video extension is searched for again with that format's extensions
-//!   in order, its own extension replaced; any other existing name is used
-//!   as written; a missing name is searched for with the video extensions,
-//!   then the picture ones. Every candidate passes the chart images' name
-//!   rules and containment (T08, [`chart_image`](crate::chart_image)) and
-//!   their file cap, a video's own ([`MAX_VIDEO_FILE_BYTES`]) in its place.
-//! - **Pictures** ([`probe`], [`read_cell`]: [`read_picture`] then
-//!   [`ReadPicture::cell`]): PNG, JPEG and BMP within the
-//!   chart images' caps; the decoded texels are premultiplied, a picture
-//!   whose longer side is at most [`CANVAS_SIDE`] is drawn at the top
-//!   centre of a canvas of that side, opaque black for a picture with no
-//!   alpha channel and transparent for one with it (a picture whose alpha
-//!   is 0 everywhere has none: it is drawn opaque), and the result is
-//!   downscaled by an area filter to its cell and given a
-//!   [`CELL_GUTTER`]-texel border repeating its edge. The buffers the read
-//!   and the cell make are allocated fallibly, and under a caller's limit
-//!   what each phase holds at once is checked against it before its first
-//!   buffer is made, so a refusal leaves the picture absent
-//!   ([`Absent::Refused`]); a decoder's own buffers are only bounded
-//!   (`image::decode`), and abort as any out-of-memory does.
-//! - **Packing** ([`pack`]): pages of [`PAGE_SIDE`], no mips; a set that
-//!   does not fit [`PAGE_BUDGET`] pages caps the longer side at each of
-//!   [`STEP_CAPS`] in turn, then fits every picture to [`GRID_SIDE`] in a
-//!   uniform grid, which always fits two pages.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::fs::File;
@@ -51,51 +18,27 @@ use crate::image::path::{self, PathError};
 use crate::image::{MAX_FILE_BYTES, MAX_IMAGE_TEXELS, MAX_PATH_BYTES, MAX_SIDE};
 use crate::place::Native;
 
-/// The largest file a name may resolve to by a video extension
-/// (provisional), in place of a picture's [`MAX_FILE_BYTES`]: the game
-/// reads none of a video, and the media worker reads it through its handle
-/// (design.md "Threat Model" T02). A video over it is absent
-/// ([`Unresolved::VideoTooLarge`]).
 pub const MAX_VIDEO_FILE_BYTES: u64 = 4 << 30;
 
-/// The side of the canvas a small picture is drawn on, and the longest
-/// side a picture drawn on it may have.
 pub const CANVAS_SIDE: u32 = 256;
-/// The side of a page of the BGA array.
 pub const PAGE_SIDE: u32 = 4_096;
-/// The texels around each cell repeating its edge, so a linear sample
-/// never reads a neighbour.
 pub const CELL_GUTTER: u32 = 1;
-/// The longest side a cell's content may have: a page less its gutters.
 pub const MAX_CELL_SIDE: u32 = PAGE_SIDE - 2 * CELL_GUTTER;
-/// The most pages one chart's pictures take.
 pub const PAGE_BUDGET: u32 = 6;
-/// The caps on a picture's longer side a set over budget steps through,
-/// each shrinking only the pictures above it.
 pub const STEP_CAPS: [u32; 4] = [2_048, 1_024, 512, 256];
-/// The side every picture is fitted to at the last step.
 pub const GRID_SIDE: u32 = 128;
-/// A grid cell's side at the last step, its gutters included.
 const GRID_CELL: u32 = GRID_SIDE + 2 * CELL_GUTTER;
-/// Grid cells to a page's row at the last step.
 const GRID_ROW: u32 = PAGE_SIDE / GRID_CELL;
-/// Grid cells to a page at the last step.
 const GRID_PAGE: u32 = GRID_ROW * GRID_ROW;
 
-/// The picture extensions in the source's priority order.
 pub const PICTURE_EXTENSIONS: [&str; 6] = ["jpg", "jpeg", "gif", "bmp", "png", "tga"];
-/// The video extensions in the source's priority order.
 pub const VIDEO_EXTENSIONS: [&str; 9] = [
     "mp4", "m4v", "wmv", "webm", "mpg", "mpeg", "m1v", "m2v", "avi",
 ];
 
-/// What a `#BMPxx` name led to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BgaBinding {
-    /// No readable file.
     Unresolved(Unresolved),
-    /// The regular file `path` in the folder, observed as `key`; `video`
-    /// when its extension is a video's.
     Resolved {
         path: PathBuf,
         key: FileKey,
@@ -104,8 +47,6 @@ pub enum BgaBinding {
 }
 
 impl BgaBinding {
-    /// Whether `other` observes the same thing: the same absence, or the
-    /// same file unchanged ([`FileKey::same_as`]).
     #[must_use]
     pub fn same_as(&self, other: &Self) -> bool {
         match (self, other) {
@@ -127,32 +68,24 @@ impl BgaBinding {
     }
 }
 
-/// The lowercase extension of `name`, if it has one.
 fn extension(name: &str) -> Option<String> {
     let (_, ext) = name.rsplit_once('.')?;
     Some(ext.to_ascii_lowercase())
 }
 
-/// `name` without its extension (all of it when it has none).
 fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
 
-/// Whether `name`'s extension is a video's.
 fn is_video(name: &str) -> bool {
     extension(name).is_some_and(|e| VIDEO_EXTENSIONS.contains(&e.as_str()))
 }
 
-/// Resolves the `#BMPxx` name `name` in `dir` by the source's format
-/// priority (see the module) and observes the file it leads to, reading
-/// nothing: a file of at most [`MAX_FILE_BYTES`], or
-/// [`MAX_VIDEO_FILE_BYTES`] when it is found by a video extension.
 #[must_use]
 pub fn resolve(dir: &ChartDir, name: &str, identity: Identity<'_>) -> BgaBinding {
     resolve_capped(dir, name, identity, MAX_VIDEO_FILE_BYTES)
 }
 
-/// [`resolve`] with `video_cap` as a video's file cap.
 fn resolve_capped(
     dir: &ChartDir,
     name: &str,
@@ -175,7 +108,6 @@ fn resolve_capped(
         PathError::TooLarge if video => Unresolved::VideoTooLarge,
         e => e.into(),
     };
-    // The first candidate that exists, or a refusal that ends the search.
     let first =
         |candidates: &mut dyn Iterator<Item = String>| -> Option<Result<PathBuf, Unresolved>> {
             for c in candidates {
@@ -200,7 +132,6 @@ fn resolve_capped(
                 first(&mut with(&PICTURE_EXTENSIONS, stem(&name))).or(Some(Ok(written)))
             }
             Some(_) => Some(Ok(written)),
-            // A name with no extension is never read as written.
             None => None,
         },
         Err(PathError::Missing) => None,
@@ -230,8 +161,6 @@ fn resolve_capped(
     }
 }
 
-/// The size a picture of `native` texels is drawn at and met by its
-/// stretch: the canvas for a small picture, else its own.
 #[must_use]
 pub fn drawn_size(native: [u32; 2]) -> [u32; 2] {
     if native[0].max(native[1]) <= CANVAS_SIDE {
@@ -241,26 +170,19 @@ pub fn drawn_size(native: [u32; 2]) -> [u32; 2] {
     }
 }
 
-/// The size a picture of `native` texels is kept at at full quality: its
-/// drawn size fitted within [`MAX_CELL_SIDE`].
 #[must_use]
 pub fn stored_size(native: [u32; 2]) -> [u32; 2] {
     fitted_size(drawn_size(native), [MAX_CELL_SIDE, MAX_CELL_SIDE])
 }
 
-/// A step of the packing ladder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Every picture at its stored size.
     Full,
-    /// The longer side capped at this many texels.
     Cap(u32),
-    /// Every picture fitted to [`GRID_SIDE`] in a uniform grid.
     Grid,
 }
 
 impl Step {
-    /// The content a picture stored at `stored` texels takes at this step.
     #[must_use]
     pub fn content(self, stored: [u32; 2]) -> [u32; 2] {
         match self {
@@ -271,8 +193,6 @@ impl Step {
     }
 }
 
-/// Where a picture's cell lies: its page, the origin of its allocation
-/// (its gutter included) and its content's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellPlace {
     pub page: u32,
@@ -281,13 +201,11 @@ pub struct CellPlace {
 }
 
 impl CellPlace {
-    /// Its allocation's size: its content and a gutter on every side.
     #[must_use]
     pub fn padded(&self) -> [u32; 2] {
         self.content.map(|c| c + 2 * CELL_GUTTER)
     }
 
-    /// Its content's uv on its page (never the gutter).
     #[must_use]
     pub fn uv(&self) -> FrameUv {
         let s = f64::from(PAGE_SIDE);
@@ -301,8 +219,6 @@ impl CellPlace {
     }
 }
 
-/// A set's packing: the step it ended at, its page count, and each
-/// picture's cell in the order given (`None` for an absent one).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packing {
     pub step: Step,
@@ -310,9 +226,6 @@ pub struct Packing {
     pub cells: Vec<Option<CellPlace>>,
 }
 
-/// Packs pictures stored at `stored` sizes (`None` for absent ones) into
-/// at most `budget` pages (at least 2 for the last step): the first step
-/// of the ladder (see the module) at which they fit.
 #[must_use]
 pub fn pack(stored: &[Option<[u32; 2]>], budget: u32) -> Packing {
     let present: Vec<(usize, [u32; 2])> = stored
@@ -382,7 +295,6 @@ pub fn pack(stored: &[Option<[u32; 2]>], budget: u32) -> Packing {
     }
 }
 
-/// Opens `canonical` and checks it is still the file observed as `key`.
 fn open_unchanged(
     canonical: &Path,
     key: &FileKey,
@@ -416,12 +328,6 @@ fn absent(stop: Stop) -> Absent {
     }
 }
 
-/// The size of the picture in the file at `canonical`, observed as `key`,
-/// from its header: within the side and texel caps, and decodable whole.
-///
-/// # Errors
-///
-/// Why the picture is absent.
 pub fn probe(canonical: &Path, key: &FileKey, identity: Identity<'_>) -> Result<[u32; 2], Absent> {
     let (mut file, len) = open_unchanged(canonical, key, identity)?;
     let probe = decode::header(&mut file, len).map_err(|e| absent(chart_image::absent_of(e)))?;
@@ -438,13 +344,9 @@ pub fn probe(canonical: &Path, key: &FileKey, identity: Identity<'_>) -> Result<
     Ok(probe.dims)
 }
 
-/// A cell's texels: premultiplied RGBA8 rows of `padded` texels, its
-/// content [`CELL_GUTTER`] texels in.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CellPixels {
-    /// The picture's size as decoded.
     pub native: [u32; 2],
-    /// The allocation's size, its gutter included.
     pub padded: [u32; 2],
     pub texels: Vec<u8>,
 }
@@ -458,8 +360,6 @@ impl std::fmt::Debug for CellPixels {
     }
 }
 
-/// An allocation of `bytes`, [`Absent::Refused`] when the allocator
-/// refuses it.
 fn alloc(bytes: u64) -> Result<Vec<u8>, Absent> {
     let n = usize::try_from(bytes).map_err(|_| Absent::Refused)?;
     let mut v = Vec::new();
@@ -468,13 +368,6 @@ fn alloc(bytes: u64) -> Result<Vec<u8>, Absent> {
     Ok(v)
 }
 
-/// Reads the picture in the file at `canonical`, observed as `key` with
-/// `native` texels ([`probe`]), into a cell whose content is `content`
-/// (see the module): [`read_picture`], then [`ReadPicture::cell`].
-///
-/// # Errors
-///
-/// Why the picture is absent.
 pub fn read_cell(
     canonical: &Path,
     key: &FileKey,
@@ -487,7 +380,6 @@ pub fn read_cell(
     read_picture(canonical, key, native, cancel, identity, limit)?.cell(content, cancel, limit)
 }
 
-/// A picture's file read whole, not yet decoded.
 pub struct ReadPicture {
     bytes: Vec<u8>,
     dims: [u32; 2],
@@ -503,15 +395,6 @@ impl std::fmt::Debug for ReadPicture {
     }
 }
 
-/// Reads the whole file at `canonical`, observed as `key` with `native`
-/// texels ([`probe`]), checking it is still that file. Its bytes are at
-/// most `limit` when one is given, checked before they are read: past it,
-/// or refused, the picture is [`Absent::Refused`]. `cancel` is asked
-/// before the read and before each piece of it.
-///
-/// # Errors
-///
-/// Why the picture is absent.
 pub fn read_picture(
     canonical: &Path,
     key: &FileKey,
@@ -542,20 +425,6 @@ pub fn read_picture(
 }
 
 impl ReadPicture {
-    /// Decodes the picture into a cell whose content is `content` (see the
-    /// module). With `limit`, what the decode and the cell each hold at
-    /// once is at most `limit` bytes, both checked before the decode
-    /// begins (`decode_alpha`'s peak, [`cell_peak`]); its own buffers are
-    /// allocated fallibly, and one past the limit or refused leaves the
-    /// picture [`Absent::Refused`]. `cancel` is asked after the decode.
-    ///
-    /// Memory: the decode's (the chart images' whole-decode bound), then
-    /// the premultiplied native texels (or the canvas) beside their
-    /// downscale, then the downscale beside the cell.
-    ///
-    /// # Errors
-    ///
-    /// Why the picture is absent.
     pub fn cell(
         self,
         content: [u32; 2],
@@ -583,11 +452,6 @@ impl ReadPicture {
     }
 }
 
-/// The cell of a decoded picture of `dims` texels (straight RGBA8 rows in
-/// `texels`, `alpha` when it had an alpha channel) at `content`:
-/// premultiplied, on the canvas when small, downscaled and given its
-/// gutter. An alpha 0 everywhere is no alpha channel: the picture is drawn
-/// opaque. Each allocation is fallible.
 fn cell_of(
     mut texels: Vec<u8>,
     dims: [u32; 2],
@@ -596,7 +460,6 @@ fn cell_of(
 ) -> Result<([u32; 2], Vec<u8>), Absent> {
     let drawn = drawn_size(dims);
     let padded = content.map(|c| c + 2 * CELL_GUTTER);
-    // One pass, ending at the first texel that is not fully transparent.
     let alpha = alpha && texels.as_chunks::<4>().0.iter().any(|t| t[3] != 0);
     for t in texels.as_chunks_mut::<4>().0 {
         let [r, g, b, a] = *t;
@@ -607,7 +470,6 @@ fn cell_of(
         texels
     } else {
         let mut canvas = alloc(u64::from(drawn[0]) * u64::from(drawn[1]) * 4)?;
-        // An opaque picture stays opaque, its margin included: black.
         // Source: SF-017
         if !alpha {
             for t in canvas.as_chunks_mut::<4>().0 {
@@ -630,11 +492,6 @@ fn cell_of(
     Ok((padded, cell))
 }
 
-/// The most the cell of a picture of `dims` texels, drawn at `drawn` and
-/// fitted to `content` with its gutter (`padded`), holds at once, in RGBA8:
-/// a small picture beside its canvas; the drawn picture beside its
-/// downscale and that one's row sums (8 bytes a channel of a drawn row);
-/// and the content beside the cell.
 fn cell_peak(dims: [u32; 2], drawn: [u32; 2], content: [u32; 2], padded: [u32; 2]) -> u64 {
     let bytes = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h) * 4;
     let canvas = if drawn == dims {
@@ -651,9 +508,6 @@ fn cell_peak(dims: [u32; 2], drawn: [u32; 2], content: [u32; 2], padded: [u32; 2
     canvas.max(downscale).max(cell)
 }
 
-/// Draws `src`, `dims` texels, at the top centre of `canvas`
-/// ([`CANVAS_SIDE`] square): its left edge at `⌊(256 − w) / 2⌋`, as the
-/// source draws it.
 fn place_on_canvas(src: &[u8], dims: [u32; 2], canvas: &mut [u8]) {
     let [w, h] = dims.map(|v| usize::try_from(v).unwrap_or(0));
     let side = usize::try_from(CANVAS_SIDE).unwrap_or(0);
@@ -667,37 +521,25 @@ fn place_on_canvas(src: &[u8], dims: [u32; 2], canvas: &mut [u8]) {
     }
 }
 
-/// A picture's cell in the BGA array, and the size its stretch meets
-/// ([`drawn_size`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BgaCell {
     pub uv: FrameUv,
     pub native: [u32; 2],
 }
 
-/// What a `#BMPxx` definition draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BgaEntry {
-    /// Nothing could be prepared: drawn as the source draws a missing
-    /// picture.
     Absent,
-    /// A picture in the array.
     Picture(BgaCell),
-    /// A video, whose frames come from the media provider.
     Video,
 }
 
-/// The BGA array a table describes: the renderer that wrote it and the
-/// array's own serial. A table draws only in a frame whose live key is
-/// equal ([`BgaTable::drawable`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BgaKey {
     pub renderer: u64,
     pub array: u64,
 }
 
-/// Each `#BMPxx` definition's entry, by [`BgaImageId`], and the array its
-/// cells describe.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BgaTable {
     entries: Vec<BgaEntry>,
@@ -706,16 +548,12 @@ pub struct BgaTable {
 }
 
 impl BgaTable {
-    /// Nothing published: no entry, of no array. A frame shows the
-    /// placeholder for it ([`published`](Self::published)).
     pub const ABSENT: Self = Self {
         entries: Vec::new(),
         key: None,
         published: false,
     };
 
-    /// `entries` by definition, published, of no array until
-    /// [`keyed`](Self::keyed): with none, every picture is absent.
     #[must_use]
     pub fn new(entries: Vec<BgaEntry>) -> Self {
         Self {
@@ -725,17 +563,11 @@ impl BgaTable {
         }
     }
 
-    /// Whether it is a published table ([`new`](Self::new)) rather than
-    /// [`ABSENT`](Self::ABSENT), which stands in until one is: a frame
-    /// draws a published table of no array as every picture absent,
-    /// channel by channel, and shows the placeholder for anything else it
-    /// cannot draw.
     #[must_use]
     pub const fn published(&self) -> bool {
         self.published
     }
 
-    /// The same table, describing the array `key` names.
     #[must_use]
     pub fn keyed(self, key: BgaKey) -> Self {
         Self {
@@ -744,27 +576,22 @@ impl BgaTable {
         }
     }
 
-    /// The array it describes, if any.
     #[must_use]
     pub const fn key(&self) -> Option<BgaKey> {
         self.key
     }
 
-    /// Its entries, by definition.
     #[must_use]
     pub fn entries(&self) -> &[BgaEntry] {
         &self.entries
     }
 
-    /// Whether a frame whose live key is `live` may draw it: both known
-    /// and equal.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn drawable(&self, live: Option<BgaKey>) -> bool {
         live.is_some() && self.key == live
     }
 
-    /// `id`'s entry: absent past the table.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn get(&self, id: BgaImageId) -> BgaEntry {
@@ -775,40 +602,25 @@ impl BgaTable {
     }
 }
 
-/// The table of no array, every definition absent, to borrow.
 pub static NO_TABLE: BgaTable = BgaTable::ABSENT;
 
-/// While set, each BGA element's draw allocates once (dev-tools: the
-/// positive control of the frame path's allocation count).
 #[cfg(feature = "dev-tools")]
 pub static ALLOCATE_IN_DRAW: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// A shared empty table, for a play before any is set.
 pub(crate) fn absent_table() -> Arc<BgaTable> {
     Arc::new(BgaTable::ABSENT)
 }
 
-/// An attempt's chart videos (design.md "Rendering and Skins", BGA): the
-/// chart movie slot ([`crate::movie::CHART_SLOTS`]) each `#BMPxx` id of a
-/// video plays in, by the id's index, and each slot's starts: the chart
-/// times of the base and layer events naming one of its ids, sorted, each
-/// once. An id with none, or a play with no chart videos set, draws as a
-/// picture that cannot be prepared. Made before the attempt's READY; a
-/// frame only reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChartVideos {
     slots: Box<[Option<u8>]>,
     starts: [Box<[TimeUs]>; 2],
 }
 
-/// The video files a play opens at most: one per chart movie slot.
 pub const MAX_CHART_FILES: usize = crate::movie::CHART_SLOTS.len();
 
 impl ChartVideos {
-    /// The videos whose ids, by index, play in `slots` (each one of
-    /// [`crate::movie::CHART_SLOTS`]; any other slot is none), with no
-    /// starts.
     #[must_use]
     pub fn new(slots: &[Option<u8>]) -> Self {
         let chart = |s: &u8| crate::movie::CHART_SLOTS.contains(&usize::from(*s));
@@ -819,8 +631,6 @@ impl ChartVideos {
         }
     }
 
-    /// The videos of `bga` whose ids, by index, play in `slots`, each
-    /// slot's starts taken from its base and layer events.
     #[must_use]
     pub fn of(bga: &ChartBga, slots: &[Option<u8>]) -> Self {
         let mut videos = Self::new(slots);
@@ -839,17 +649,6 @@ impl ChartVideos {
         videos
     }
 
-    /// The files an attempt opens (design.md "Rendering and Skins", BGA):
-    /// each id's file by its index (`file_of`, `None` for an id that is no
-    /// video), ranked by its first base or layer start after the attempt's
-    /// `boundary`, each channel's latest event at or before the boundary
-    /// counting as a start at it (a full play's boundary, `i64::MIN`, has
-    /// none, so it ranks by the first start), ties broken by channel (the
-    /// base first) and then by the lowest id; the first [`MAX_CHART_FILES`]
-    /// take the chart slots in that order, and a file with no such start
-    /// (only the poor sequences name it, or, in a round, only events the
-    /// round's start no longer shows) none. Returns each id's slot and each
-    /// slot's file.
     #[must_use]
     // Source: SF-026
     pub fn choose(
@@ -857,11 +656,8 @@ impl ChartVideos {
         file_of: &[Option<usize>],
         boundary: TimeUs,
     ) -> (Vec<Option<u8>>, [Option<usize>; MAX_CHART_FILES]) {
-        // Each file's first start: (time, channel, id).
         let mut first: Vec<(usize, (TimeUs, u8, u16))> = Vec::new();
         for (channel, events) in [(0_u8, bga.base()), (1, bga.layer())] {
-            // The channel's event in effect at the boundary, then the later
-            // ones (the events are in time order).
             let after = events.partition_point(|e| e.time <= boundary);
             let effect = after
                 .checked_sub(1)
@@ -899,8 +695,6 @@ impl ChartVideos {
         (slots, files)
     }
 
-    /// The starts of chart movie slot `slot`, sorted, each once; none for
-    /// a slot that is not a chart's.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn starts(&self, slot: usize) -> &[TimeUs] {
@@ -911,13 +705,11 @@ impl ChartVideos {
             .map_or(&[], |s| s)
     }
 
-    /// Whether any id plays in a chart slot.
     #[must_use]
     pub fn any(&self) -> bool {
         self.slots.iter().any(Option::is_some)
     }
 
-    /// The chart movie slot id `id`'s video plays in, if any.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn slot(&self, id: BgaImageId) -> Option<usize> {
@@ -929,37 +721,21 @@ impl ChartVideos {
     }
 }
 
-/// Which part of a cropping stretch's picture stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Crop {
-    /// 3: the picture's aspect, covering the destination, its overflow
-    /// cropped.
     Outer,
-    /// 5: the destination's width, the picture's aspect, its height
-    /// cropped to the destination.
     FitWidth,
-    /// 7: the destination's height, the picture's aspect, its width
-    /// cropped to the destination.
     FitHeight,
-    /// 10: the native size at the canvas's scale, cropped to the
-    /// destination.
     NoResize,
 }
 
-/// How a BGA picture meets its destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BgaStretch {
-    /// A stretch that keeps the whole picture.
     Whole(ChartStretch),
-    /// A stretch that crops it, at each frame.
     Crop(Crop),
 }
 
 impl BgaStretch {
-    /// The stretch of a destination's `stretch` mode
-    /// (`skin/StretchType.java` at `0.8.9`); `None` for a negative or
-    /// unknown mode, which sets none (`skin/SkinObject.java:318-326`), so
-    /// the importer settles it from the BGA setting's expansion.
     #[must_use]
     pub const fn of(mode: i32) -> Option<Self> {
         Some(match mode {
@@ -978,11 +754,6 @@ impl BgaStretch {
         })
     }
 
-    /// The destination `rect` (canvas pixels) of a picture of `native`
-    /// texels whose content is `uv`, at `scale` target pixels per canvas
-    /// pixel: the rect drawn, the uv sampled, and the native size the quad
-    /// keeps at placement. A cropping stretch keeps the part of the
-    /// picture's centre the rect shows, exactly.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn place(
@@ -1005,7 +776,6 @@ impl BgaStretch {
             return (rect, uv, None);
         }
         let (sx, sy) = (w / iw, h / ih);
-        // The scale each axis is drawn at, canvas pixels per texel.
         let (kx, ky) = match crop {
             Crop::Outer => (sx.max(sy), sx.max(sy)),
             Crop::FitWidth => (sx, sx),
@@ -1019,9 +789,6 @@ impl BgaStretch {
                 (k, k)
             }
         };
-        // Per axis: the picture at that scale centred on the rect, cropped
-        // to it when it is larger: (start, length, kept fraction's start,
-        // its end).
         let axis = |at: f64, len: f64, pixels: f64| {
             let drawn = pixels;
             if drawn > len {
@@ -1051,8 +818,6 @@ impl BgaStretch {
     }
 }
 
-/// The built-in atlas's solid white texel, which the black placeholder is
-/// drawn with: layer 0, the middle of its 8×8 block at the bottom right.
 pub const SOLID: FrameUv = FrameUv {
     uv: [124.0 / 128.0; 4],
     layer: 0,
@@ -1062,9 +827,6 @@ pub const SOLID: FrameUv = FrameUv {
 mod tests {
     use super::*;
 
-    /// A video over its cap (a cap of 16 bytes here, standing for
-    /// [`MAX_VIDEO_FILE_BYTES`]) is refused as a video too large, found as
-    /// written or by the video extensions' search; one at the cap resolves.
     #[test]
     fn a_video_over_its_cap_is_refused() {
         let d = tempfile::tempdir().unwrap();
@@ -1095,8 +857,6 @@ mod tests {
 
     #[test]
     fn stretch_3_crops_the_overflowing_axis_about_the_centre() {
-        // A 200×100 picture in a 100×100 rect: height fits, width crops
-        // to its middle half.
         let (r, f, n) =
             BgaStretch::Crop(Crop::Outer).place([10.0, 20.0, 100.0, 100.0], [200, 100], uv(), 1.0);
         assert_eq!(r, [10.0, 20.0, 100.0, 100.0]);
