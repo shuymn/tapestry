@@ -1,9 +1,3 @@
-//! The comparator (s7-06e-design.md §3.6-§3.7): every source invocation
-//! matched to an agreeing production invocation or attributed through
-//! production's record of that very consumer occurrence, every production
-//! invocation matched; agreement exact, the first difference of a pair
-//! its finding.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use skin_beatoraja::lua::replay::{LoweredRecord, Occurrence};
@@ -17,10 +11,6 @@ use crate::isolation::{Entry, same_file};
 use crate::observed::{Cause, Key, Observed, Outcome, Point, Raw, RefFrame, TimerOut, intern};
 use crate::report::{Finding, Report, Stopped};
 
-/// A number's value as tapestry converts it (design.md "beatoraja Lua
-/// Skins", Built): the number truncated toward zero and saturated to
-/// `i32` (NaN 0); nil and booleans 0. Restated here, not called, so the
-/// comparator checks production's conversion against the rule.
 pub(crate) fn toint(r: Raw) -> i32 {
     #[expect(
         clippy::cast_possible_truncation,
@@ -35,21 +25,12 @@ pub(crate) fn toint(r: Raw) -> i32 {
     }
 }
 
-/// What an intended difference from the source is counted under: a
-/// number's value whose LuaJ `toint()` differs from [`toint`].
 pub const TOINT_PAST_I32: &str = "toint past i32";
 
-/// Whether the source's `toint()` of the reference's outcome `o` for
-/// consumer `field` differs from tapestry's [`toint`]: an intended
-/// difference (design.md "Differences from the source", number values
-/// past `i32`), counted, never a finding.
 fn toint_differs(field: &str, o: Outcome) -> bool {
     matches!(o, Outcome::Value(r) if field == "value" && luaj_toint(r) != toint(r))
 }
 
-/// LuaJ's `toint()` of a value (`SkinLuaAccessor.java:640-651`): the
-/// double saturated to a `long` (NaN 0), then its low 32 bits; nil and
-/// booleans 0. Only counts intended differences ([`toint_differs`]).
 fn luaj_toint(r: Raw) -> i32 {
     #[expect(clippy::cast_possible_truncation, reason = "Java's d2l then l2i")]
     match r {
@@ -59,12 +40,10 @@ fn luaj_toint(r: Raw) -> i32 {
     }
 }
 
-/// LuaJ's `toboolean()`.
 fn luaj_bool(r: Raw) -> bool {
     !matches!(r, Raw::Nil | Raw::Bool(false))
 }
 
-/// LuaJ's `tolong()`.
 fn luaj_long(r: Raw) -> i64 {
     #[expect(clippy::cast_possible_truncation, reason = "Java's d2l")]
     match r {
@@ -74,18 +53,10 @@ fn luaj_long(r: Raw) -> i64 {
     }
 }
 
-/// A slider's value as `tofloat()` reads it (`SkinLuaAccessor.java:
-/// 665-677`; design.md "beatoraja Lua Skins", numbers and numeric
-/// strings): a number as the source's interpreter holds it, with no
-/// negative zero, a string as a plain numeral ([`numeral`], a −0 keeping
-/// its sign, none 0), nil, booleans and anything else 0; then narrowed to
-/// `float`. Restated here, not called, so the comparator checks
-/// production's conversion against the rule.
 fn luaj_float(r: Raw) -> f32 {
     #[expect(clippy::cast_precision_loss, reason = "LuaJ holds a double")]
     let d = match r {
         Raw::Int(n) => n as f64,
-        // Matches −0 too: the source holds an integer zero.
         Raw::Float(0.0) => 0.0,
         Raw::Float(f) => f,
         Raw::Text(s) => numeral(s).unwrap_or(0.0),
@@ -96,12 +67,6 @@ fn luaj_float(r: Raw) -> f32 {
     f
 }
 
-/// String `s` as a plain numeral (design.md "beatoraja Lua Skins",
-/// numeric strings): Lua's six ASCII whitespace characters ignored at
-/// both ends, an optional sign, then a decimal numeral (digits with an
-/// optional fraction, or a fraction alone, then an optional exponent) or
-/// `0x` and hexadecimal digits worth less than 2^64, rounded once; `None`
-/// for anything else.
 pub(crate) fn numeral(s: &str) -> Option<f64> {
     let t = s.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'));
     let (neg, t) = match t.strip_prefix('-') {
@@ -135,8 +100,6 @@ pub(crate) fn numeral(s: &str) -> Option<f64> {
     Some(if neg { -v } else { v })
 }
 
-/// Whether two numbers are the same real number (NaN with NaN; −0.0 and
-/// 0.0 are equal as IEEE compares them).
 fn same_number(a: Raw, b: Raw) -> bool {
     let exact = |i: i64, f: f64| {
         f.is_finite()
@@ -174,13 +137,11 @@ fn same_raw(a: Raw, b: Raw) -> bool {
     }
 }
 
-/// What the reference's outcome converts to for `field`'s consumer.
 fn converted(field: &str, o: Outcome) -> Option<Converted> {
     Some(match (field, o) {
         ("timer", Outcome::Value(r)) => Converted::Long(Some(luaj_long(r))),
         ("timer", Outcome::Error) => Converted::Long(Some(i64::MIN)),
         ("timer", Outcome::Unavailable) => Converted::Long(None),
-        // A slider's value: its `tofloat()`, a caught error `0f`.
         ("slider", Outcome::Value(r)) => Converted::Float(luaj_float(r).to_bits(), true),
         ("slider", Outcome::Error) => Converted::Float(0.0_f32.to_bits(), true),
         ("slider", Outcome::Unavailable) => Converted::Float(0, false),
@@ -196,19 +157,6 @@ fn converted(field: &str, o: Outcome) -> Option<Converted> {
     })
 }
 
-/// The first difference between production's invocation and the
-/// reference's, if any: the class, the raw value, then the converted
-/// output.
-///
-/// One raw difference is no finding by itself: the reference's `nil`
-/// against production's integer 0. The program gives 0 where a branch of
-/// the source returns nothing, and the source converts that `nil` to 0
-/// (`toint()`, `toboolean()`). The pair agrees only when the converted
-/// output is equal, so a `value` agrees (0 drawn on both sides) and a
-/// `draw` does not (`nil` false, 0 true); `nil` against any other integer
-/// stays a raw difference. A slider's string or boolean has no raw
-/// counterpart: the import reads a known one into the number the program
-/// returns, so only its converted float is compared.
 fn differ(field: &str, prod: (Result<Val, Fail>, Converted), refo: Outcome) -> Option<String> {
     let (result, conv) = prod;
     let class = match (result, refo) {
@@ -235,10 +183,6 @@ fn differ(field: &str, prod: (Result<Val, Fail>, Converted), refo: Outcome) -> O
     }
 }
 
-/// Whether two conversions agree: exactly, but a float's NaN agrees with
-/// any NaN, whatever its bits (the reference VM's native division may give
-/// another NaN than the program's canonical one); whether it gave a value
-/// is compared exactly.
 fn same_converted(a: Converted, b: Converted) -> bool {
     match (a, b) {
         (Converted::Float(x, xok), Converted::Float(y, yok)) => xok == yok && same_bits(x, y),
@@ -246,24 +190,14 @@ fn same_converted(a: Converted, b: Converted) -> bool {
     }
 }
 
-/// Whether two `float`s' bits are the same, any NaN with any NaN.
 fn same_bits(x: u32, y: u32) -> bool {
     x == y || (f32::from_bits(x).is_nan() && f32::from_bits(y).is_nan())
 }
 
-/// What an intended difference from the source is counted under: a
-/// text's string where the reference VM writes a whole float as `N.0`,
-/// which the source's VM writes `N` (design.md "beatoraja Lua Skins", the
-/// reference executor).
 pub const TEXT_SPELLED: &str = "text number spelled by the reference VM";
 
-/// The bucket of a text occurrence whose value the import did not fold
-/// to a literal: not compared.
 pub const NOT_FOLDED: &str = "text not folded to a literal";
 
-/// The widget's rule for a literal, restated so the comparator checks the
-/// text the player receives: control characters (C0, DEL, C1) dropped,
-/// cut at a character boundary to [`MAX_TEXT_BYTES`].
 pub(crate) fn clean(s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(MAX_TEXT_BYTES));
     for c in s.chars().filter(|c| !c.is_control()) {
@@ -275,9 +209,6 @@ pub(crate) fn clean(s: &str) -> String {
     out
 }
 
-/// `s` with each whole float the reference VM writes as `N.0` written
-/// `N`: a digit, `.0`, then no digit. It is textual, so a skin's own
-/// literal `N.0` loses its `.0` too.
 pub(crate) fn respell(s: &str) -> String {
     let b = s.as_bytes();
     let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
@@ -296,11 +227,6 @@ pub(crate) fn respell(s: &str) -> String {
     out
 }
 
-/// A text's folded literal `p` against the reference's outcome: both
-/// cleaned, the reference's string respelled before it is cleaned, so a
-/// cut falls where production's does. `Ok(true)` when they agree only
-/// through the respelling; `Err` with the finding and, for two strings,
-/// the strings (printed only under `--local`).
 fn text_differ(p: &str, refo: Outcome) -> Result<bool, (String, Option<String>)> {
     let p = clean(p);
     match refo {
@@ -332,8 +258,6 @@ fn text_differ(p: &str, refo: Outcome) -> Result<bool, (String, Option<String>)>
     }
 }
 
-/// A hint naming the operators of callable `c`'s source where Lua 5.4
-/// and LuaJ differ, from its tokens (strings and comments skipped).
 fn luaj_hint(obs: &Observed, c: u32) -> String {
     let Some((file, first)) = obs.sites.get(&c) else {
         return String::new();
@@ -354,9 +278,6 @@ fn luaj_hint(obs: &Observed, c: u32) -> String {
         format!(" [luaj-operator: {} at line {first}]", ops.join(" "))
     }
 }
-/// A lowered occurrence's expression compiled as the import compiled it
-/// (s7-06e-3-design.md §2): its guards and its source over the play
-/// schema, `Bool` for a `draw` or an `op`, `Int` for a `value`.
 struct LoweredExpr {
     guards: Vec<Program>,
     src: Program,
@@ -375,13 +296,6 @@ fn compile_lowered(field: &str, l: &LoweredRecord) -> Result<LoweredExpr, String
     Ok(LoweredExpr { guards, src })
 }
 
-/// The first difference between a lowered occurrence's expression on
-/// `fields` and `timers` and the reference's invocation: the class (a
-/// false guard is unavailable), then the converted value (`toboolean` for
-/// a `draw` or an `op`, [`toint`] for a `value`, by the reference
-/// occurrence's own consumer `field`, whatever the record says). An
-/// invocation that could not complete or raised has no expression
-/// counterpart.
 fn lowered_differ(
     field: &str,
     e: &LoweredExpr,
@@ -414,15 +328,12 @@ fn lowered_differ(
     }
 }
 
-/// An occurrence's identity as the comparator joins on it: destination,
-/// consumer, index, callable and object path (s7-06e-1-r1-tables.md, A4).
 type Join = (usize, &'static str, u32, u32, &'static str);
 
 fn join(k: &Key) -> Join {
     (k.dest, k.field, k.index, k.callable, k.path)
 }
 
-/// Production's records, by occurrence.
 struct Cx<'a> {
     by_key: BTreeMap<Join, &'a Occurrence>,
     run: &'a ProductionRun,
@@ -433,25 +344,16 @@ impl<'a> Cx<'a> {
         self.by_key.get(&join(k)).copied()
     }
 
-    /// What an observer occurrence folded to, when production recorded
-    /// one: a `timer` lowered to a constant (design.md "beatoraja Lua
-    /// Skins", observers).
     fn observer(&self, k: &Key) -> Option<bool> {
         observer_fold(self.rec(k)?)
     }
 
-    /// Its program callback, when it is compiled.
     fn compiled(&self, k: &Key) -> Option<u16> {
         self.rec(k)
             .filter(|o| o.disposition == "compiled")
             .and_then(|o| o.program)
     }
 
-    /// Why production did not run an occurrence the source ran: its own
-    /// record, or its destination's (dropped, folded, ignored); `None`
-    /// when it is compiled or nothing explains it. A callable's
-    /// classified-only reason explains no occurrence by itself
-    /// (s7-06e-design.md §3.7).
     fn attribute(&self, key: &Key) -> Option<String> {
         match self.rec(key) {
             Some(o) if o.disposition == "compiled" => None,
@@ -475,8 +377,6 @@ impl<'a> Cx<'a> {
     }
 }
 
-/// What observer record `o` folded to: a `timer` lowered to `true` or
-/// `false`, which only an observer's record is.
 fn observer_fold(o: &Occurrence) -> Option<bool> {
     if o.field != "timer" || o.disposition != "lowered" {
         return None;
@@ -488,13 +388,6 @@ fn observer_fold(o: &Occurrence) -> Option<bool> {
     }
 }
 
-/// Each frame's `screen` origin on the state clock as docs/stage3.md D3
-/// gives it, worked out from the frames themselves: a loading frame's is
-/// the first frame of its loading lifetime (its run of loading frames); a
-/// play frame's is the first loading frame before the first play frame,
-/// else the first play frame less the skin's loading minimum; a page has
-/// none (production builds nothing there). Two loading phases with no
-/// frame between would read as one lifetime; no script has them.
 fn screen_origins(run: &ProductionRun) -> Vec<Option<i64>> {
     let first_play = run
         .frames
@@ -529,29 +422,14 @@ fn screen_origins(run: &ProductionRun) -> Vec<Option<i64>> {
     out
 }
 
-/// An observer occurrence's comparison on one frame.
 enum ObsCheck {
     Agreed,
-    /// Its destination was left by the import before the fold (dropped
-    /// or ignored): attributed, not compared.
     Left,
     Found(String),
 }
 
-/// The bucket of an observer occurrence whose destination the import
-/// left.
 const LEFT: &str = "observer on a destination the import left";
 
-/// The first difference of an observer occurrence `occ` from production's
-/// fold `b` on a frame at `state_us`: `ages` its destination's own
-/// elements' sampled ages there, `origin` the frame's `screen` origin
-/// (`None` on a page, where production builds nothing and only the
-/// reference is checked), `first` the play state's first frame. The
-/// source's observer starts at the first frame its destination is
-/// prepared, which for a folded true one is the first; production draws
-/// it on `screen`, so each element's age must be the frame's time less
-/// the origin, `first − origin` more than the reference's age. `Ok` that
-/// difference when the ages were compared.
 fn observer_differs(
     b: bool,
     occ: &Occ,
@@ -615,50 +493,33 @@ fn observer_differs(
     }
 }
 
-/// A timer callback's trace: on, its start, its elapsed µs and the start
-/// installed.
 type TimerTrace = (bool, Option<i64>, Option<i64>, Option<bms_model::TimeUs>);
 
-/// One invocation's raw result and its conversion.
 type Invocation = (Result<Val, Fail>, Converted);
 
-/// A program callback's event: its invocation or its skip.
 #[derive(Clone, Copy)]
 enum First {
     Ran(Invocation),
     Skipped(Skip),
 }
 
-/// One frame's production events after [`production_shapes`]: one of
-/// each, every callback within the program.
 #[derive(Default)]
 struct Prod {
     first: BTreeMap<u16, First>,
     timer: BTreeMap<u16, TimerTrace>,
-    /// Every invocation, in order.
     order: Vec<u16>,
     sampled: BTreeMap<usize, Vec<i64>>,
 }
 
-/// A shape finding: production's callback or the source's occurrence it
-/// concerns, and what is wrong.
 type Misshapen = (Option<u16>, Option<Key>, String);
 
-/// The program callbacks' schema: how many there are and which are timers.
 struct Schema<'a> {
     callbacks: u16,
     is_timer: &'a dyn Fn(u16) -> bool,
     timer_slots: &'a BTreeMap<u16, usize>,
-    /// Per callback, whether it loads or stores a slot.
     slotted: &'a [bool],
 }
 
-/// Production's events of one frame, checked against the program's
-/// schema before anything is compared (s7-06e-1-r1-tables.md, A2): every
-/// callback within the program; one event (an invocation or a skip)
-/// each, a timer callback invoked once like any other; a timer event
-/// exactly when a timer callback ran; a program slot sampled only with an
-/// installed start.
 fn production_shapes(events: &[Event], s: &Schema<'_>) -> (Prod, Vec<Misshapen>) {
     let mut p = Prod::default();
     let mut bad: Vec<Misshapen> = Vec::new();
@@ -731,7 +592,6 @@ fn production_shapes(events: &[Event], s: &Schema<'_>) -> (Prod, Vec<Misshapen>)
             kbad(k, format!("timer {k}: sampled with no installed start"));
         }
     }
-    // The slots (s7-06e-2-design.md §6.2): a slotted callback is a timer.
     for k in 0..s.callbacks {
         let slotted = s.slotted.get(usize::from(k)).copied().unwrap_or(false);
         if slotted && !(s.is_timer)(k) {
@@ -741,8 +601,6 @@ fn production_shapes(events: &[Event], s: &Schema<'_>) -> (Prod, Vec<Misshapen>)
     (p, bad)
 }
 
-/// One expected occurrence of an installed object, as the source's frame
-/// gave it.
 #[derive(Clone, Copy)]
 struct Occ {
     key: Key,
@@ -750,12 +608,6 @@ struct Occ {
     summary: Option<TimerOut>,
 }
 
-/// The source's frame as one catalogue of the installed objects'
-/// expected occurrences (s7-06e-1-r1-tables.md, A2): the object ranges an
-/// ordered partition of the points, one range per installed object; in
-/// each, exactly its consumers in schedule order, each with one point, a
-/// timer's too; one summary per invoked timer and none elsewhere. An
-/// object whose points break this is reported and left out.
 fn catalogue(rf: &RefFrame, installed: &[Vec<Key>]) -> (Vec<Vec<Occ>>, Vec<Misshapen>) {
     let mut bad: Vec<Misshapen> = Vec::new();
     let mut out: Vec<Vec<Occ>> = Vec::new();
@@ -810,7 +662,6 @@ fn catalogue(rf: &RefFrame, installed: &[Vec<Key>]) -> (Vec<Vec<Occ>>, Vec<Missh
             out.push(occs);
         }
     }
-    // Summaries: one per invoked timer, none elsewhere.
     for t in &rf.timers {
         let slot = out.iter_mut().flatten().find(|o| {
             o.key == t.key && o.key.field == "timer" && matches!(o.first, Point::Ran { .. })
@@ -829,7 +680,6 @@ fn catalogue(rf: &RefFrame, installed: &[Vec<Key>]) -> (Vec<Vec<Occ>>, Vec<Missh
     (out, bad)
 }
 
-/// Where a frame stands, as a finding prints it.
 fn place(kind: FrameKind) -> String {
     match kind {
         FrameKind::Play { round, .. } => format!("round {} {}", round + 1, kind.label()),
@@ -837,7 +687,6 @@ fn place(kind: FrameKind) -> String {
     }
 }
 
-/// A key for findings no occurrence names.
 const UNKNOWN: Key = Key {
     dest: usize::MAX,
     field: "?",
@@ -846,8 +695,6 @@ const UNKNOWN: Key = Key {
     path: "",
 };
 
-/// What a consumer's output cells hold after the source's invocation:
-/// (value, given) as `Present::run` writes them.
 fn expected_out(field: &str, o: Outcome) -> (i32, i32) {
     match converted(field, o) {
         Some(Converted::Bool(b)) => (i32::from(b), i32::from(o != Outcome::Unavailable)),
@@ -857,9 +704,6 @@ fn expected_out(field: &str, o: Outcome) -> (i32, i32) {
     }
 }
 
-/// Whether a compiled consumer's outcome lets the one after it run
-/// (`Present::run`'s `after`): a value given and no sentinel, a draw or
-/// an `op` true.
 fn allows(field: &str, o: Outcome) -> bool {
     match converted(field, o) {
         Some(Converted::Int(_, ok) | Converted::Float(_, ok)) => ok,
@@ -868,12 +712,6 @@ fn allows(field: &str, o: Outcome) -> bool {
     }
 }
 
-/// The skips production may give for a source's `NotReached` of `why`
-/// whose object's last compiled consumer before it did not allow it
-/// (`blocked`): its `after` is checked before its gate, so `After`; else
-/// its gate. A negative selector has no production gate (§7.1): either is
-/// accepted, a production invocation there being the finding. `None` for
-/// a cause no skip may answer (s7-06e-1-r1-tables.md, A3).
 fn allowed(why: Cause, blocked: bool) -> Option<&'static [Skip]> {
     match (why, blocked) {
         (Cause::Inconclusive, _) => None,
@@ -883,7 +721,6 @@ fn allowed(why: Cause, blocked: bool) -> Option<&'static [Skip]> {
     }
 }
 
-/// Compares `run` with `obs` under the isolation entries `iso`.
 #[expect(clippy::too_many_lines, reason = "one pass over every frame")]
 pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
     let mut rep = Report {
@@ -933,7 +770,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
             detail: None,
         });
     };
-    // Text findings with their strings, added after the frames.
     let mut text_findings: Vec<(Key, usize, String, Option<String>)> = Vec::new();
     for (i, r) in run.rounds.iter().enumerate() {
         rep.rounds.push(format!(
@@ -957,9 +793,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
             ),
         );
     }
-    // A compiled callback on an object the reference does not run: one
-    // located finding for the run, its frames not reported again; a
-    // lowered one is counted until e-3.
     let mut listed_k: BTreeSet<u16> = BTreeSet::new();
     let mut listed_observers: BTreeSet<Join> = BTreeSet::new();
     for (label, list) in [
@@ -1001,19 +834,13 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
     let mut lowered: BTreeMap<Join, Result<LoweredExpr, String>> = BTreeMap::new();
     let origins = screen_origins(run);
     let first_us = run.frames.first().map_or(0, |f| f.state_us);
-    // Each observer occurrence's points, to find one never compared.
     let mut observer_points: BTreeMap<Join, usize> = BTreeMap::new();
     let mut observers_agreed: BTreeMap<(&'static str, bool), usize> = BTreeMap::new();
     let mut observer_offsets: BTreeMap<i64, usize> = BTreeMap::new();
-    // An observer occurrence on frame `i` of kind `label`: recognized on
-    // both sides, its destination what its fold makes it, then compared
-    // ([`observer_differs`]). `None` when it is no observer's.
     let mut observer = |key: Key, occ: &Occ, i: usize, label: &'static str| -> Option<ObsCheck> {
         let held = obs.observers.contains(&key.callable);
         let Some(b) = cx.observer(&key) else {
             return held.then(|| match cx.rec(&key) {
-                // No record: the bucket only for a destination the import
-                // left before the fold; any other is a record missing.
                 None => match run.recorded.destinations.get(key.dest).map(|e| e.became) {
                     Some(Became::Dropped | Became::Ignored) => ObsCheck::Left,
                     Some(became) => ObsCheck::Found(format!(
@@ -1094,13 +921,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
                         "frame kind: production outside, reference play".into(),
                     );
                 }
-                // Production builds no play frame here: no event is
-                // expected, and each source invocation is the `outside`
-                // bucket's; a stopped slotted root is a finding, any other
-                // stopped root needs a reviewed entry (O1).
-                // A loading frame builds the skin's loading state, so a
-                // sample of a timer outside the program's slots is its own
-                // (its built-in and `when` timers); a page builds nothing.
                 let program_slot = |slot: usize| run.timer_slots.values().any(|&s| s == slot);
                 let loading = matches!(pf.kind, FrameKind::Loading);
                 for e in &pf.events {
@@ -1117,7 +937,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
                 for occ in cat.iter().flatten() {
                     let key = occ.key;
                     rep.points += 1;
-                    // A text's string is compared on play frames only.
                     if obs.texts.contains(&key) {
                         if matches!(occ.first, Point::Ran { .. }) {
                             *rep.buckets.entry(bucket.clone()).or_default() += 1;
@@ -1189,11 +1008,7 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
         let mut seen: BTreeSet<u16> = BTreeSet::new();
         let mut order: Vec<u16> = Vec::new();
         let mut outs: BTreeMap<u16, (i32, i32)> = BTreeMap::new();
-        // The callbacks whose output cell holds a float's bits.
         let mut floats: BTreeSet<u16> = BTreeSet::new();
-        // Each installed object's occurrences, once, in schedule order;
-        // `blocked`: the last compiled consumer before did not allow what
-        // follows.
         for occs in &cat {
             let mut blocked = false;
             for occ in occs {
@@ -1203,7 +1018,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
                     Point::Ran { outcome, .. } => Some(outcome),
                     Point::NotReached { .. } => None,
                 };
-                // Points: the invocation, or the one not reached.
                 rep.points += 1;
                 match observer(key, occ, i, label) {
                     None => {}
@@ -1221,11 +1035,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
                         continue;
                     }
                 }
-                // A text's value: the literal the import folded against
-                // the closure's string. A recorded text not folded to a
-                // literal is counted, never compiled or compared; one with
-                // no record is explained by its destination's (dropped,
-                // folded, ignored) or is a finding.
                 if obs.texts.contains(&key) {
                     let Some(outcome) = call else {
                         continue;
@@ -1273,9 +1082,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
                         .or_insert((api, 0, key))
                         .1 += 1;
                 }
-                // A lowered occurrence: its expression on this frame's
-                // production state against the closure (s7-06e-3-design.md
-                // §2); a disagreement is a finding.
                 if let Some(o) = lowered_rec {
                     let expr = lowered.entry(join(&key)).or_insert_with(|| {
                         o.lowered
@@ -1316,7 +1122,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
                 };
                 seen.insert(k);
                 rep.matched += 1;
-                // A slider's value is converted as a float.
                 let field = if obs.sliders.contains(&key) {
                     "slider"
                 } else {
@@ -1393,8 +1198,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
                         }
                     }
                 }
-                // A timer's summary: start, elapsed, installed start,
-                // sampled age, and its outputs.
                 let Some(t) = occ.summary else {
                     continue;
                 };
@@ -1452,8 +1255,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
                 }
             }
         }
-        // Every compiled callback has a source occurrence this frame, or
-        // its object is listed (one finding above).
         for k in 0..callbacks {
             if !seen.contains(&k) && !listed_k.contains(&k) {
                 find(
@@ -1463,7 +1264,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
                 );
             }
         }
-        // The full order of invocations.
         let prod_order: Vec<u16> = p
             .order
             .iter()
@@ -1478,7 +1278,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
                 format!("order: production {prod_order:?}, source {order:?}"),
             );
         }
-        // Production invocations with no source occurrence.
         for &k in &p.order {
             if !used.contains(&k) && !listed_k.contains(&k) {
                 find(
@@ -1488,7 +1287,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
                 );
             }
         }
-        // The output cells expressions read.
         for (&k, &(v, ok)) in &outs {
             let at = usize::from(k) * 2;
             let got = (
@@ -1516,7 +1314,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
             rep.first_agreed.push(agreed);
         }
     }
-    // An observer production folded that no frame compared.
     for (j, o) in &cx.by_key {
         if observer_fold(o).is_some()
             && !listed_observers.contains(j)
@@ -1548,9 +1345,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
     }
     rep.observers = observers_agreed;
     rep.observer_offsets = observer_offsets;
-    // Stopped roots and their isolation entries, by the kind of frame
-    // they stopped on: an entry covering a root's outside stops leaves its
-    // play stops to e-1's rule.
     for ((kind, callable), (api, count, key)) in stopped {
         let s = obs.sites.get(&callable).cloned().unwrap_or_default();
         let disposition = cx.attribute(&key).unwrap_or_else(|| "compiled".into());
@@ -1568,10 +1362,6 @@ pub fn compare(run: &ProductionRun, obs: &Observed, iso: &[Entry]) -> Report {
     rep
 }
 
-/// Whether an isolation entry covers the root defined at `s`: it names
-/// the root; every cell it writes has a reader line or `none`; and each
-/// listed reader's occurrences carry its disposition and reason, none of
-/// them compiled or lowered (s7-06e-1-r1-tables.md, A).
 fn cover(s: &(String, u32), iso: &[Entry], obs: &Observed, cx: &Cx<'_>) -> Result<(), String> {
     let Some(e) = iso
         .iter()
@@ -1638,9 +1428,6 @@ mod tests {
     use crate::observed::Point;
     use crate::tests::{TAMPERED, pieces};
 
-    /// The reference's `nil` against production's integer 0 agrees only
-    /// when the converted output is equal; `nil` against another integer,
-    /// and any other raw mismatch, stays a raw finding.
     #[test]
     fn nil_against_zero_agrees_only_with_the_same_output() {
         use skin_model::present::Val;
@@ -1649,35 +1436,26 @@ mod tests {
         use crate::observed::{Outcome, Raw};
 
         let nil = Outcome::Value(Raw::Nil);
-        // A value: `nil` converts to 0, given, as production's 0 does.
         assert_eq!(
             differ("value", (Ok(Val::Int(0)), Converted::Int(0, true)), nil),
             None
         );
-        // A draw: `nil` is false where production's 0 is true.
         let d = differ("draw", (Ok(Val::Int(0)), Converted::Bool(true)), nil);
         assert!(
             d.as_deref().is_some_and(|d| d.starts_with("converted:")),
             "{d:?}"
         );
-        // A value whose 0 production does not give.
         let d = differ("value", (Ok(Val::Int(0)), Converted::Int(0, false)), nil);
         assert!(
             d.as_deref().is_some_and(|d| d.starts_with("converted:")),
             "{d:?}"
         );
-        // `nil` against another integer, and a non-nil mismatch.
         for (v, r) in [(Val::Int(7), Raw::Nil), (Val::Int(7), Raw::Int(9))] {
             let d = differ("value", (Ok(v), Converted::Int(7, true)), Outcome::Value(r));
             assert!(d.as_deref().is_some_and(|d| d.starts_with("raw:")), "{d:?}");
         }
     }
 
-    /// Where the source's `toint()` differs from the rule, counting that
-    /// difference lets no wrong production conversion pass: on the frames
-    /// whose value is past `i32`, a changed converted value, a changed
-    /// valid flag and a changed raw value (still past `i32`) are each
-    /// found.
     #[test]
     fn a_wrong_conversion_past_i32_is_found() {
         use skin_model::present::{Fail, Val};
@@ -1686,7 +1464,6 @@ mod tests {
         use crate::tests::PAST_I32;
 
         let (run, obs) = pieces(PAST_I32);
-        // Production hides 2e10 (the source's low 32 bits: −1 474 836 480).
         assert!(
             run.frames.iter().flat_map(|f| &f.events).any(|e| matches!(
                 e,
@@ -1727,9 +1504,6 @@ mod tests {
         });
     }
 
-    /// R13 in production's trace: the frame 1 µs after a latch set at a
-    /// state clock of …999 µs is sampled 1 µs old, where two truncating
-    /// divisions would say 1 000.
     #[test]
     fn a_sub_ms_start_is_sampled_at_1_us() {
         let (body, script) = crate::tests::sub_ms();
@@ -1747,8 +1521,6 @@ mod tests {
         assert_eq!(ages.get(1), Some(&1), "{ages:?}");
     }
 
-    /// The untouched run agrees; each alteration of production's side is
-    /// found.
     #[test]
     fn altered_traces_are_found() {
         let (run, obs) = pieces(TAMPERED);
@@ -1759,7 +1531,6 @@ mod tests {
             let r = compare(&run, &obs, &[]);
             assert!(!r.findings.is_empty(), "{}", r.text(0, true, true));
         };
-        // A changed conversion of an agreeing raw value.
         found(&|run| {
             for f in &mut run.frames {
                 for e in &mut f.events {
@@ -1769,7 +1540,6 @@ mod tests {
                 }
             }
         });
-        // A changed installed start.
         found(&|run| {
             for f in &mut run.frames {
                 for e in &mut f.events {
@@ -1782,7 +1552,6 @@ mod tests {
                 }
             }
         });
-        // A changed sampled age, and a missing one.
         found(&|run| {
             for f in &mut run.frames {
                 for e in &mut f.events {
@@ -1797,7 +1566,6 @@ mod tests {
                 f.events.retain(|e| !matches!(e, Event::Sampled { .. }));
             }
         });
-        // An extra invocation, and a missing one.
         found(&|run| {
             if let Some(f) = run.frames.first_mut()
                 && let Some(e) = f
@@ -1816,8 +1584,6 @@ mod tests {
         });
     }
 
-    /// R15: an occurrence with no production record is a finding; R17: a
-    /// compiled callable on an object the reference does not run is one.
     #[test]
     fn unrecorded_and_unmodelled_occurrences_are_found() {
         let (mut run, obs) = pieces(TAMPERED);
@@ -1847,9 +1613,6 @@ mod tests {
         );
     }
 
-    /// Completeness (s7-06e-1-r1-tables.md, A): a duplicated invocation,
-    /// a deleted or changed skip, reordered invocations, a changed output
-    /// cell, a missing frame and a missing source point are each found.
     #[test]
     fn incomplete_or_extra_events_are_found() {
         type Tamper = dyn Fn(&mut super::ProductionRun, &mut crate::observed::Observed);
@@ -1968,9 +1731,6 @@ mod tests {
         });
     }
 
-    /// A2: a sample of a program timer's slot whose callback was skipped
-    /// (no installed start) is an orphan; one with an installed start is
-    /// not.
     #[test]
     fn shapes_reject_an_orphan_sample() {
         use super::{Schema, production_shapes};
@@ -2013,8 +1773,6 @@ mod tests {
         assert!(bad.is_empty(), "{bad:?}");
     }
 
-    /// Inserts `pt` after the point at `at` in a source frame, its object
-    /// growing by one.
     fn insert_point(f: &mut crate::observed::RefFrame, at: usize, pt: Point) {
         f.points.insert(at + 1, pt);
         for r in &mut f.objects {
@@ -2031,9 +1789,6 @@ mod tests {
         matches!(p, Point::Ran { key, .. } if key.field == "timer")
     }
 
-    /// A2 (r3): each direction's catalogue is checked by itself. Every
-    /// mutation of the source's frame and every mutation of production's
-    /// events is found, a timer invoked twice on either side included.
     #[test]
     #[expect(clippy::too_many_lines, reason = "one case per mutation")]
     fn catalogue_mutations_are_found() {
@@ -2056,7 +1811,6 @@ mod tests {
             obs.frames.iter().any(|f| f.points.iter().any(is_timer)),
             "the fixture runs a timer"
         );
-        // Source: an installed writer omitted, its points and its range.
         found("omitted writer", "do not partition", &|_, obs| {
             for f in &mut obs.frames {
                 let r = f.objects.remove(0);
@@ -2068,7 +1822,6 @@ mod tests {
                 }
             }
         });
-        // Source: overlapping ranges.
         found("overlap", "do not partition", &|_, obs| {
             for f in &mut obs.frames {
                 if let [a, b, ..] = &mut f.objects[..] {
@@ -2076,7 +1829,6 @@ mod tests {
                 }
             }
         });
-        // Source and production: a timer invoked twice.
         found("source: a timer point twice", "do not expect", &|_, obs| {
             for f in &mut obs.frames {
                 if let Some(at) = f.points.iter().position(is_timer) {
@@ -2107,7 +1859,6 @@ mod tests {
                 }
             },
         );
-        // Source and production: a summary of a non-timer.
         found(
             "source non-timer summary",
             "a summary of no invoked timer",
@@ -2144,7 +1895,6 @@ mod tests {
                 }
             },
         );
-        // Production: a skip of a callback outside the program.
         found("out-of-range skip", "outside the program", &|run, _| {
             let k = u16::try_from(run.callbacks).unwrap_or(u16::MAX);
             if let Some(f) = run.frames.first_mut() {
@@ -2153,9 +1903,6 @@ mod tests {
         });
     }
 
-    /// A4 (r3): isolation evidence is checked per occurrence. A reader
-    /// drawn by two destinations is two occurrences; changing the record
-    /// of the first alone fails the entry.
     #[test]
     fn isolation_evidence_is_per_occurrence() {
         let body = "local n\n\
@@ -2188,7 +1935,6 @@ mod tests {
             "{draws:?} {}",
             ok.text(0, true, true)
         );
-        // The first destination's record changed alone.
         let mut changed = run;
         if let Some(first) = changed
             .recorded
@@ -2207,7 +1953,6 @@ mod tests {
         );
     }
 
-    /// R19: the reference import must equal production's.
     #[test]
     fn a_different_import_is_refused() {
         let (run, _) = pieces(TAMPERED);
@@ -2217,8 +1962,6 @@ mod tests {
             o.program = Some(99);
         }
         assert!(!run.same_import(&other, &run.structure));
-        // Programs differing in a constant, a read, a gate or a slot, with
-        // the same occurrence records, differ in structure.
         let base = |c: &str, read: &str, op: &str, init: &str| {
             format!(
                 "local latch = (function()\n\
@@ -2245,8 +1988,6 @@ mod tests {
         }
     }
 
-    /// s7-06e-2-design.md §6: the rounds' and outside frames' rules,
-    /// each broken on one side, are found by their own message.
     #[test]
     fn rounds_and_outside_mutations_are_found() {
         use crate::production::FrameKind;
@@ -2274,8 +2015,6 @@ mod tests {
                 r.text(0, true, true)
             );
         };
-        // A production event on an outside frame, and a sample on a page
-        // (a page builds nothing, so even a built-in timer's is one).
         found("production event on an outside frame", &|run, _| {
             run.frames[0].events.push(Event::Skipped {
                 k: 0,
@@ -2290,21 +2029,15 @@ mod tests {
                 .unwrap();
             f.events.push(Event::Sampled { slot: 0, age_us: 0 });
         });
-        // An outside frame's catalogue broken: a point omitted.
         found("partition", &|_, obs| {
             let f = obs.frames.iter_mut().find(|f| f.outside).unwrap();
             f.points.pop();
         });
-        // The frame kinds disagreeing.
         found("frame kind", &|_, obs| {
             obs.frames[0].outside = false;
         });
     }
 
-    /// The observer comparison's rules, each broken on one side, are found
-    /// by their own message (design.md "beatoraja Lua Skins", the
-    /// reference executor): over a practice session with a true observer
-    /// (destination 0), a false one (1) and an untimed image (2).
     #[test]
     #[expect(clippy::too_many_lines, reason = "one case per rule, each a few lines")]
     fn observer_mutations_are_found() {
@@ -2320,7 +2053,6 @@ mod tests {
         let (run, obs) = pieces_over(&body, Script::rounds());
         let r = compare(&run, &obs, &[]);
         assert!(r.passes(), "{}", r.text(0, true, true));
-        // The findings `f` gives whose text holds `what`.
         let found = |what: &str, f: &dyn Fn(&mut ProductionRun, &mut Observed)| -> Vec<Finding> {
             let (mut run, mut obs) = pieces_over(&body, Script::rounds());
             f(&mut run, &mut obs);
@@ -2334,7 +2066,6 @@ mod tests {
             assert!(!hits.is_empty(), "{what}: {}", r.text(0, true, true));
             hits
         };
-        // Destination `d`'s own elements.
         let elements = |run: &ProductionRun, d: usize| -> Vec<u32> {
             run.recorded.destinations[d]
                 .elements
@@ -2342,7 +2073,6 @@ mod tests {
                 .map(|e| u32::try_from(e).unwrap())
                 .collect()
         };
-        // Destination 0's timer ages shifted by STEP on the frames `on` picks.
         let shift = |run: &mut ProductionRun, on: &dyn Fn(usize, &ProductionRun) -> bool| {
             let els = elements(run, 0);
             let pick: Vec<bool> = (0..run.frames.len()).map(|i| on(i, run)).collect();
@@ -2356,8 +2086,6 @@ mod tests {
                 }
             }
         };
-        // `edit` on the observer timers of destination `d` from frame
-        // `from`, the first `n` of them.
         let timers = |obs: &mut Observed,
                       (d, from, n): (usize, usize, usize),
                       edit: &dyn Fn(&mut crate::observed::TimerOut)| {
@@ -2375,44 +2103,35 @@ mod tests {
                 .rposition(|f| matches!(f.kind, FrameKind::Play { round: r, .. } if r == round))
                 .unwrap()
         };
-        // (a) production's ages a frame later from round 1's READY: the
-        // first finding is there.
         let hits = found("observer age", &|run, _| {
             let from = ready_of(run, 0);
             shift(run, &|i, _| i >= from);
         });
         let (run0, _) = pieces_over(&body, Script::rounds());
         assert_eq!(hits.iter().map(|h| h.frame).min(), Some(ready_of(&run0, 0)));
-        // (b) on round 2 only.
         found("observer age", &|run, _| {
             let (from, to) = (ready_of(run, 1), round_end(run, 1));
             shift(run, &|i, _| (from..=to).contains(&i));
         });
-        // (c) on every frame: a uniform shift of one side.
         found("observer age", &|run, _| shift(run, &|_, _| true));
-        // (d) on loading frames only.
         found("observer age", &|run, _| {
             shift(run, &|i, run| {
                 matches!(run.frames[i].kind, FrameKind::Loading)
             });
         });
-        // (e) the reference's start later from round 2.
         found("observer start", &|run, obs| {
             timers(obs, (0, ready_of(run, 1), usize::MAX), &|t| {
                 t.start = t.start.map(|s| s + STEP);
             });
         });
-        // (f) the start restarted at round 2's first frame (no carry).
         found("observer start", &|run, obs| {
             let i = ready_of(run, 1);
             let s = run.frames[i].state_us;
             timers(obs, (0, i, usize::MAX), &|t| t.start = Some(s));
         });
-        // (g) the false observer on in the reference.
         found("observer: production false, reference true", &|_, obs| {
             timers(obs, (1, 0, usize::MAX), &|t| t.on = true);
         });
-        // (h) the start changed on one page frame.
         found("observer start", &|run, obs| {
             let i = run
                 .frames
@@ -2421,8 +2140,6 @@ mod tests {
                 .unwrap();
             timers(obs, (0, i, 1), &|t| t.start = t.start.map(|s| s + STEP));
         });
-        // (i) the reference unable to answer on a loading frame: a
-        // finding, not a stopped root.
         {
             let (run, mut obs) = pieces_over(&body, Script::rounds());
             let p = obs.frames[0]
@@ -2444,7 +2161,6 @@ mod tests {
             );
             assert!(r.stopped.is_empty(), "{:?}", r.stopped);
         }
-        // (i') the reference unable to decide whether the timer is read.
         found(
             "observer: reference could not decide (Inconclusive)",
             &|_, obs| {
@@ -2462,16 +2178,12 @@ mod tests {
                 };
             },
         );
-        // (j) the false observer's destination kept.
         found(
             "observer: a false fold whose destination became Retained",
             &|run, _| {
                 run.recorded.destinations[1].became = Became::Retained;
             },
         );
-        // (k) production's record of the false observer folded to true;
-        // alone, its folded destination is the finding; with the
-        // destination kept, the fold against the reference's off.
         found(
             "observer: a true fold whose destination became Folded",
             &|run, _| {
@@ -2494,20 +2206,15 @@ mod tests {
                 }
             }
         });
-        // (l) the reference holding no observer.
         found("the reference holds no observer", &|_, obs| {
             obs.observers.clear()
         });
-        // (m) element-tied: the observer's own element's timer age not
-        // recorded while the untimed image's stays.
         found("observer age", &|run, _| {
             let els = elements(run, 0);
             for f in &mut run.frames {
                 f.element_timer_ages.retain(|(e, _)| !els.contains(e));
             }
         });
-        // (n) an observer on an object the reference does not model: one
-        // located finding, not compared.
         found(
             "observer on a unmodelled object, not compared (x)",
             &|_, obs| {
@@ -2524,8 +2231,6 @@ mod tests {
                 });
             },
         );
-        // (o) a true observer on a destination the import dropped: the
-        // bucket, no finding.
         {
             let (mut run, obs) = pieces_over(&body, Script::rounds());
             run.recorded.destinations[0].became = Became::Dropped;
@@ -2541,9 +2246,6 @@ mod tests {
                 r.text(0, true, true)
             );
         }
-        // (p) the true observer's record missing while its destination is
-        // kept: a finding, not the bucket; (q) missing with its destination
-        // dropped: the bucket, no finding.
         let unrecorded = |run: &mut ProductionRun| {
             run.recorded
                 .occurrences
@@ -2573,15 +2275,10 @@ mod tests {
         }
     }
 
-    /// The probe of the score tests: Rm's `getDummyNumber` shape, the EX
-    /// score behind a guard on property 101, so it reads 0 before a round's
-    /// first judgment on both sides (the source's `MIN_VALUE` and the
-    /// play's own value for no judgment both fail the guard).
     const SCORE_PROBE: &str = "skin.value = { { id = \"s\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 2,\n\
            value = function() if ms.number(101) < 1 then return 0 else return ms.number(71) end end } }\n\
          table.insert(skin.destination, { id = \"s\", dst = { { x = 0, y = 0, w = 60, h = 6 } } })\n";
 
-    /// The first frame of round `round` (from 0) at READY.
     fn ready_of(run: &crate::production::ProductionRun, round: usize) -> usize {
         run.frames
             .iter()
@@ -2597,10 +2294,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A wrong lowered expression reading the score on a later round's
-    /// READY is a finding: the probe agrees on every play frame as it is,
-    /// and `max(ex_score, 1)` in its place gives 1 at round 2's READY
-    /// where both sides read 0.
     #[test]
     fn a_wrong_score_expression_stays_a_finding() {
         use crate::script::Script;
@@ -2639,9 +2332,6 @@ mod tests {
         );
     }
 
-    /// The previous round's score fields on a later round's READY (a stale
-    /// carry), injected after the record loop's self-check, are a lowered
-    /// finding there, never an attribution.
     #[test]
     fn stale_score_fields_on_a_later_round_are_found() {
         use crate::script::Script;

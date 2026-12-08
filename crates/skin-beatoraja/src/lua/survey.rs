@@ -1,13 +1,3 @@
-//! The developer's conversion report (docs/stage3.md §3, the conversion
-//! report): what a Lua skin's import met, as counts and outcomes under
-//! allowlisted labels, and for a JSON skin its outcome, notes and frames
-//! ([`survey_json`]). Nothing the skin wrote reaches it: no source,
-//! name, path, string, generated definition or Lua error, only the
-//! importer's own labels, the host API names of [`HOST_APIS`], numbers,
-//! and module indices in place of file names. The one exception is a
-//! survey asked for developer-local detail ([`Local`]), whose output
-//! stays on the developer's PC.
-
 use std::collections::BTreeMap;
 
 use std::path::Path;
@@ -28,139 +18,58 @@ pub use crate::import::ledger::{Became, DestinationEntry, DestinationNote};
 use crate::import::{Config, NoteKind};
 use crate::tree::{Arena, CallableKind};
 
-/// One import's outcome under allowlisted labels.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Survey {
-    /// `imported`, or the refusal's label.
     pub outcome: String,
-    /// The refusal's location: a module index (the order the passes
-    /// consulted the files, the entry 0), a line and a column. A converted
-    /// value has line 0 and its ordinal in the returned table as the
-    /// column.
     pub at: Option<(usize, u32, u32)>,
-    /// The files the passes consulted.
     pub modules: usize,
-    /// The functions the configured definition holds, by the field that
-    /// holds them and what they are.
     pub callables: BTreeMap<(&'static str, String), u32>,
-    /// What became of them: `lowered`, `replaced` with its reason,
-    /// `refused`, `classified only` (returned but never consumed),
-    /// `inert` (never read by the source), `captured` (no root, but reached
-    /// through one) and `never analysed` (the import stopped before them).
     pub outcomes: BTreeMap<String, u32>,
-    /// One record per consumer the import reached, in the order it
-    /// reached them, then one per callable classified but never
-    /// consumed, with why, or inert.
     pub consumers: Vec<Consumer>,
-    /// The configured pass's script roots: strings at property fields
-    /// that their field's name loader does not resolve.
     pub root_script: u32,
-    /// The configured pass's unread-entry roots: places where the source
-    /// lists every entry of a table whose entries the conversion left
-    /// unread hold a function, a string or a table.
     pub root_unread: u32,
-    /// Whether the configured definition's roots stay inside the modeled
-    /// subset once the effect walk ran: `closed`, or `open` with why;
-    /// empty when the import stopped before the walk.
     pub effects: String,
-    /// Where the analysis was opened, located as [`Self::at`].
     pub effects_at: Option<(usize, u32, u32)>,
-    /// The import's notes, by kind.
     pub notes: BTreeMap<String, u32>,
-    /// The configured pass's reads of `main_state.option`, `number` and
-    /// `text`, by what they met: `<api> <id> read`, `pending`,
-    /// `unavailable`, `constant` or `live state`, `option unknown` and
-    /// `<api> argument`.
     pub facts: BTreeMap<String, u32>,
-    /// The facts the configured pass recorded, in first-read order.
     pub reads: Vec<FactRead>,
     pub usage: LuaUsage,
-    /// The screen kind the header pass gave, when it gave a header.
     pub kind: Option<ScreenKind>,
-    /// The configuration as resolved, only when [`survey_with`] is asked
-    /// for developer-local detail.
     pub resolved: Option<Resolved>,
-    /// What the import made of each destination ([`ledger`]), only when
-    /// asked for developer-local detail.
     pub destinations: Vec<DestinationEntry>,
-    /// An imported skin's verified per-frame cost: the operations its
-    /// expressions and presentation program run, of
-    /// [`skin_model::MAX_SKIN_OPS`], and its program's callbacks.
     pub frame_ops: Option<(usize, usize)>,
-    /// An imported skin's atlas plan in each variant, with the layers it
-    /// keeps and with its chart layer given up, under [`DEVICE_LIMITS`]
-    /// (dev-tools measurement, S10-12 design §4.3).
     #[cfg(feature = "dev-tools")]
     pub atlas: Vec<String>,
-    /// An imported play skin's declared ending, as read.
     pub play_ending: Option<skin_model::PlayEnding>,
-    /// An imported play skin's elements, and how many run on each timer
-    /// by its play schema name, `when` for a `when` timer and `program`
-    /// for a compiled timer callback, the zero counts left out
-    /// (dev-tools).
     pub play_elements: Option<(usize, BTreeMap<String, usize>)>,
-    /// A result import drawn over [`Choice::result`], when one was given
-    /// and the import completed, or a decision import that completed,
-    /// drawn over its declared timing ([`decision_frames`]).
     pub frames: Option<Frames>,
-    /// The screen's runtime run for one frame over a state whose fields
-    /// are all 0, when the import routed a callback to it.
     pub runtime: Option<RuntimeFrame>,
-    /// An imported skin's gauge widgets: each one's segments and motion,
-    /// written out (dev-tools; empty without).
     pub gauges: Vec<(u16, String)>,
-    /// Whether the import was refused by a wall-clock limit (the Lua or
-    /// the analysis time limit), in the header pass or the configured
-    /// pass: an outcome the host's load can decide.
     pub timed_out: bool,
 }
 
-/// One runtime frame of a surveyed skin (docs/stage3.md S7-07): a first
-/// figure of its cost, not its budget.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeFrame {
-    /// The callbacks it runs.
     pub outputs: usize,
-    /// Their statuses that frame, by name.
     pub status: BTreeMap<String, u32>,
-    /// The notes its book kept, in the order they came.
     pub notes: Vec<RuntimeNoteRecord>,
-    /// The occurrences past the cap its book counted: the list is
-    /// incomplete when there are any.
     pub dropped: u64,
-    /// Why its book's runtimes stopped, by name.
     pub stops: Vec<&'static str>,
-    /// The frame's instruction steps and host calls.
     pub instructions: u64,
     pub host_calls: u64,
-    /// The frame's wall time.
     pub micros: u128,
-    /// Why it stopped, if it did.
     pub stopped: Option<String>,
 }
 
-/// A runtime note under allowlisted labels: what it is and where, its
-/// file a module index ([`Survey::modules`]) unless asked for
-/// developer-local detail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeNoteRecord {
-    /// `number`, `option` or `text` for an id the runtime does not
-    /// answer; `callback error`; `import-only call`.
     pub what: &'static str,
-    /// The id, for an unanswered one.
     pub id: Option<i32>,
-    /// What the skin read in its place, for an unanswered id: a number,
-    /// `false` or `""`.
     pub gave: Option<String>,
-    /// Its callback's module index (`None` when the survey does not list
-    /// the file), line and column; `None` without a callback.
     pub at: Option<(Option<usize>, u32, u32)>,
-    /// Its callback's file, relative to the skin folder, only under
-    /// developer-local detail.
     pub local: Option<String>,
 }
 
-/// `note` as the report lists it, its file located among `modules`.
 fn note_record(
     note: &super::runtime::RuntimeNote,
     modules: &[String],
@@ -190,33 +99,20 @@ fn note_record(
     }
 }
 
-/// A configuration by the names the skin gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resolved {
-    /// Each option's name and its selected item's name and number.
     pub options: Vec<(Option<String>, Option<String>, Option<i32>)>,
-    /// Each file choice of the header, its name and the candidate the
-    /// import takes, `None` for none.
     pub files: Vec<(Option<String>, Option<String>)>,
 }
 
-/// The options and file choices a survey names, by the skin's names; the
-/// rest take the header's defaults.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
     pub options: Vec<(String, String)>,
     pub files: Vec<(String, String)>,
-    /// The BGA setting the configuration carries.
     pub bga: crate::import::Bga,
-    /// A result view a result import is drawn over once imported
-    /// ([`Survey::frames`]).
     pub result: Option<skin_model::ResultView>,
 }
 
-/// A result or decision import drawn ([`frames`], [`decision_frames`]):
-/// its widget charge, its quad capacity, and over its frames the most
-/// quads one drew, the quads every one dropped, and the last one's chip
-/// quads (drawn on a chip grid).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Frames {
     pub widget_quads: u32,
@@ -226,18 +122,12 @@ pub struct Frames {
     pub chips: usize,
 }
 
-/// Generous atlas limits for drawing a surveyed skin.
 const SURVEY_LIMITS: skin_model::AtlasLimits = skin_model::AtlasLimits {
     max_side: 8_192,
     max_layers: 64,
     reserved_layers: 1,
 };
 
-/// Decision skin `skin` drawn ([`Frames`]) with placeholder labels in
-/// every field and its `.fnt` text laid out (an outline font's lines need
-/// the renderer and draw nothing here), at the choice, just before and at
-/// the fade-out's start, and just before the screen ends; `None` when its
-/// atlas cannot be built or a build is refused.
 fn decision_frames(skin: &skin_model::Skin, widget_quads: u32) -> Option<Frames> {
     use bms_model::TimeUs;
     use skin_model::{
@@ -286,9 +176,6 @@ fn decision_frames(skin: &skin_model::Skin, widget_quads: u32) -> Option<Frames>
     Some(f)
 }
 
-/// `skin` drawn over `view` ([`Frames`]) at 0, 0.25, 1 and 5 s of the
-/// screen timer; `None` when its atlas cannot be built or a build is
-/// refused.
 fn frames(
     skin: &skin_model::Skin,
     widget_quads: u32,
@@ -332,77 +219,44 @@ fn frames(
     Some(f)
 }
 
-/// A callback where the import consumed it, or a callable it classified
-/// and never consumed, under allowlisted labels.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Consumer {
-    /// Its definition: a module index, a line and a column.
     pub at: Option<(usize, u32, u32)>,
-    /// The field that holds it ([`super::convert::FIELDS`], or `other`).
     pub field: &'static str,
-    /// `decorative`, `critical <part>`, or `-` when never consumed.
     pub role: String,
-    /// What became of it, labelled as [`Survey::outcomes`].
     pub disposition: String,
-    /// Why it did not lower, or why it was never consumed: `element
-    /// dropped earlier`, `condition folded false`, `field not consumed`,
-    /// `import stopped earlier` when the import ended before reading it,
-    /// `never read by the source` when it is inert, or `reached through a
-    /// root` when a root captures it.
     pub reason: Option<String>,
-    /// What the skin wrote about it, only when [`survey`] is asked for
-    /// developer-local detail.
     pub local: Option<Local>,
 }
 
-/// A record's developer-local detail (docs/stage3.md §3, the conversion
-/// report): names and source the skin wrote, which never leave the
-/// developer's PC.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Local {
-    /// Its file, relative to the skin folder.
     pub file: String,
-    /// The destination it was consumed for: its index in the destination
-    /// list, its `id` and what that names; `None` when never consumed.
     pub element: Option<Element>,
-    /// What it lowered to, when it lowered.
     pub lowered: Option<Lowered>,
 }
 
-/// The destination a callback was consumed for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Element {
-    /// Its index in the destination list.
     pub index: usize,
-    /// Its `id`, when it has one.
     pub id: Option<String>,
-    /// The kind of object its `id` names, when it was looked up.
     pub kind: Option<String>,
 }
 
-/// A lowered callback's generated expression.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lowered {
     pub src: String,
-    /// The availability guards of its reads, in order.
     pub guards: Vec<&'static str>,
-    /// Whether it folded to a known value, which `src` writes.
     pub constant: bool,
-    /// A text value's folded string before the widget cleans it.
     pub literal: Option<String>,
 }
 
-/// What an import's analysis recorded for the report.
 #[derive(Debug, Default)]
 pub(crate) struct Records {
-    /// The callbacks ([`Consumer`]), each located by file name.
     pub(crate) consumers: Vec<(Loc, Consumer)>,
-    /// `closed`, or `open` with why and where, once the effect walk ran.
     pub(crate) effects: Option<(String, Option<Loc>)>,
 }
 
-/// The effects label of `an` once its walk ran: `closed`, or `open` with
-/// why, located at the open site.
 fn effects(arena: &Arena, an: &Analysis) -> Option<(String, Option<Loc>)> {
     an.admitted()?;
     Some(match an.open.get() {
@@ -421,10 +275,6 @@ fn effects(arena: &Arena, an: &Analysis) -> Option<(String, Option<Loc>)> {
     })
 }
 
-/// The records of `arena`'s callbacks after an import ([`Records`]);
-/// `completed` when the import finished, so that a callback it never read
-/// was in a field no consumer reads. The consumed records are taken out
-/// of `an`.
 pub(crate) fn records(arena: &Arena, an: &Analysis, completed: bool) -> Records {
     Records {
         consumers: consumers(arena, an, completed),
@@ -491,13 +341,11 @@ fn consumers(arena: &Arena, an: &Analysis, completed: bool) -> Vec<(Loc, Consume
     out
 }
 
-/// The name of `v`'s variant alone, without the values it holds.
 fn variant(v: &impl std::fmt::Debug) -> String {
     let s = format!("{v:?}");
     s.split(['(', ' ', '{']).next().unwrap_or("").to_owned()
 }
 
-/// The label of `e`: its kind and the importer's own constants.
 fn label(e: &ImportError) -> String {
     match e {
         ImportError::Read { source, .. } => format!("read {}", variant(source)),
@@ -539,14 +387,11 @@ fn label(e: &ImportError) -> String {
     }
 }
 
-/// The label of a host API.
 fn api(a: u16) -> String {
     let (m, n) = HOST_APIS.get(usize::from(a)).copied().unwrap_or(("?", "?"));
     format!("{m}.{n}")
 }
 
-/// The label of why a callback does not convert: the importer's own
-/// constructs, host API names and numbers.
 pub(crate) fn unsupported(why: &Unsupported) -> String {
     match why {
         Unsupported::Construct(c) => format!("Construct {c}"),
@@ -561,7 +406,6 @@ pub(crate) fn unsupported(why: &Unsupported) -> String {
     }
 }
 
-/// The label of what became of a callable.
 fn disposition(d: &Disposition) -> String {
     match d {
         Disposition::NeverAnalysed => "never analysed".into(),
@@ -576,7 +420,6 @@ fn disposition(d: &Disposition) -> String {
     }
 }
 
-/// The label of a note's kind.
 fn note(kind: &NoteKind) -> String {
     match kind {
         NoteKind::UnsupportedField { field } => format!("UnsupportedField {field}"),
@@ -587,7 +430,6 @@ fn note(kind: &NoteKind) -> String {
     }
 }
 
-/// Where `at` is: its file's index among `modules`.
 fn locate(at: Option<&Loc>, modules: &[String]) -> Option<(usize, u32, u32)> {
     let at = at?;
     let i = modules.iter().position(|m| *m == at.file)?;
@@ -618,7 +460,6 @@ fn at_of(e: &ImportError) -> Option<&Loc> {
     }
 }
 
-/// `config` by the names `header` gives it.
 fn resolved(header: &crate::Header, config: &Config) -> Resolved {
     let options = header
         .options
@@ -648,13 +489,6 @@ fn resolved(header: &crate::Header, config: &Config) -> Resolved {
     Resolved { options, files }
 }
 
-/// Runs the Lua skin `entry` of skin folder `root` with its default
-/// configuration against the import facts `facts` on the scene of the
-/// kind its header pass gives (`facts.scene` is not read), counts the
-/// functions its configured definition holds and imports it, keeping what
-/// the candidate used and consulted however far it got, and reports only
-/// allowlisted labels and numbers, unless `local` asks for each record's
-/// developer-local detail ([`Consumer::local`]).
 #[must_use]
 pub fn survey(
     root: &Path,
@@ -666,8 +500,6 @@ pub fn survey(
     survey_with(root, entry, facts, cancel, local, &Choice::default())
 }
 
-/// [`survey`] with the configuration `choice` names. Under `local`, also
-/// the configuration as resolved and the destination ledger.
 #[must_use]
 pub fn survey_with(
     root: &Path,
@@ -686,9 +518,6 @@ pub fn survey_with(
     )
 }
 
-/// One read of a skin's header ([`probe`]), kept so that a survey of it
-/// ([`survey_probe`]) resolves its configuration against this very
-/// header rather than reading it again.
 pub struct Probe {
     inner: ProbeInner,
 }
@@ -702,9 +531,6 @@ enum ProbeInner {
     Json(Result<(crate::Definition, crate::Header), ImportError>),
 }
 
-/// Reads the header of `entry` in skin folder `root`: a JSON skin's (an
-/// entry ending in `.json`) as the JSON import reads it, every other
-/// entry's by the Lua header pass.
 #[must_use]
 pub fn probe(root: &Path, entry: &str, cancel: &Cancel) -> Probe {
     if entry.ends_with(".json") {
@@ -728,7 +554,6 @@ fn lua_probe(root: &Path, entry: &str, cancel: &Cancel) -> Probe {
 }
 
 impl Probe {
-    /// The header read, `None` when it was refused.
     #[must_use]
     pub fn header(&self) -> Option<&crate::Header> {
         match &self.inner {
@@ -737,8 +562,6 @@ impl Probe {
         }
     }
 
-    /// The survey of a refused header: its label, and for a Lua skin its
-    /// location, modules and usage; `None` when the header was read.
     #[must_use]
     pub fn refused(&self) -> Option<Survey> {
         match &self.inner {
@@ -764,8 +587,6 @@ impl Probe {
     }
 }
 
-/// Whether `e` is a refusal by a wall-clock limit: the Lua time limit or
-/// the analysis time limit.
 fn timed_out(e: &ImportError) -> bool {
     matches!(
         e,
@@ -776,10 +597,6 @@ fn timed_out(e: &ImportError) -> bool {
     )
 }
 
-/// The survey of `probe`'s header with the configuration `choice` names:
-/// [`survey_with`] for a Lua skin, [`survey_json`] for a JSON skin (which
-/// reads neither `facts`, `cancel` nor `local`), each resolving against
-/// the header `probe` read.
 #[must_use]
 pub fn survey_probe(
     probe: &mut Probe,
@@ -816,7 +633,6 @@ fn survey_lua(
         },
         Err(e) => {
             return Survey {
-                // The names are those the command line gave.
                 outcome: if local {
                     format!("config: {e}")
                 } else {
@@ -836,10 +652,6 @@ fn survey_lua(
         kind: Some(kind),
         ..Survey::default()
     };
-    // One configured pass: its functions counted, then its definition
-    // imported.
-    // The VM kept, as a selection or result screen keeps it, so the
-    // dispositions are the runtime's.
     let (def, counts, store, reads) = h.configured_keeping(&config, facts, cancel, true);
     s.facts = LAST_FACTS.with(|f| f.take());
     if let Ok(def) = &def {
@@ -915,8 +727,6 @@ fn survey_lua(
     s
 }
 
-/// One frame of `rt` over a `kind` state whose fields are all 0, its notes
-/// located among `modules`, named under `local`.
 fn runtime_frame(
     rt: &mut super::runtime::ScreenRuntime,
     kind: ScreenKind,
@@ -957,11 +767,6 @@ fn runtime_frame(
     }
 }
 
-/// The limits the player's device gives an atlas: the renderer asks
-/// wgpu for its default limits (`render/src/gpu.rs:111`,
-/// `DeviceDescriptor::default()`), whose largest 2D texture side is 8 192
-/// and whose array layers are 256, and keeps one reserved layer
-/// (`render::RESERVED_LAYERS`).
 #[cfg(feature = "dev-tools")]
 pub const DEVICE_LIMITS: skin_model::AtlasLimits = skin_model::AtlasLimits {
     max_side: 8_192,
@@ -969,10 +774,6 @@ pub const DEVICE_LIMITS: skin_model::AtlasLimits = skin_model::AtlasLimits {
     reserved_layers: 1,
 };
 
-/// `skin`'s atlas plan in each variant under [`DEVICE_LIMITS`], one line
-/// per variant and kept layers: its side, pages, layers and level-0
-/// texels against [`skin_model::MAX_ATLAS_TEXELS`], or the refusal. A
-/// skin with a chart layer gets a second line without it.
 #[cfg(feature = "dev-tools")]
 fn atlas_plans(skin: &skin_model::Skin) -> Vec<String> {
     use skin_model::{KeptLayers, Variant};
@@ -1009,9 +810,6 @@ fn atlas_plans(skin: &skin_model::Skin) -> Vec<String> {
     lines
 }
 
-/// A play skin's element count and its elements per timer, by the play
-/// schema's timer name, `when` for a `when` timer and `program` for a
-/// compiled timer callback.
 #[cfg(feature = "dev-tools")]
 fn play_elements(skin: &skin_model::Skin) -> (usize, BTreeMap<String, usize>) {
     use skin_model::TimerRef;
@@ -1031,9 +829,6 @@ fn play_elements(skin: &skin_model::Skin) -> (usize, BTreeMap<String, usize>) {
     (timers.len(), by)
 }
 
-/// Records an import that completed: its outcome, its notes by kind, and
-/// its frames for a `kind` result skin with [`Choice::result`] or a
-/// decision skin.
 fn imported_into(s: &mut Survey, imported: &crate::Imported, kind: ScreenKind, choice: &Choice) {
     s.outcome = "imported".into();
     s.frame_ops = Some((
@@ -1068,10 +863,6 @@ fn imported_into(s: &mut Survey, imported: &crate::Imported, kind: ScreenKind, c
     }
 }
 
-/// A JSON skin's survey: `entry` in `root` read and imported for the kind
-/// its header names, with `choice`'s options and files, and drawn over
-/// [`Choice::result`] when it is a result skin that imports. Only the
-/// outcome, the kind, the notes by kind and the frames are filled.
 #[must_use]
 pub fn survey_json(root: &Path, entry: &str, choice: &Choice) -> Survey {
     let mut probe = Probe {
@@ -1326,16 +1117,11 @@ mod tests {
                 ),
             ]
         );
-        // Without the request, no record carries any of it.
         let s = run(false);
         assert_eq!(s.consumers.len(), 4);
         assert!(s.consumers.iter().all(|c| c.local.is_none()));
     }
 
-    /// design.md "Rendering and Skins": a play skin's `float_number(113)`
-    /// lowers only as an operand of `==` or `~=` against the literal 0;
-    /// each other use is refused as no expression's type, located at its
-    /// own draw, even where Lua would fold it to a constant.
     #[test]
     fn each_other_use_of_the_best_rate_is_refused_at_its_draw() {
         let entry = "local skin = { type = 0, name = \"t\", w = 1920, h = 1080 }
@@ -1387,8 +1173,6 @@ mod tests {
         );
     }
 
-    /// A skin whose destinations each become something else: `on` is its
-    /// option's other item.
     const LEDGER: &str = "local skin = { type = 0, name = \"t\", w = 1920, h = 1080,\n\
            property = { { name = \"fc\", item = { { name = \"off\", op = 905 }, { name = \"on\", op = 906 } } } } }\n\
          if not skin_config then return skin end\n\
@@ -1446,7 +1230,6 @@ mod tests {
                 (5, Some("i"), Some("Image"), Became::Retained, 1..2),
             ]
         );
-        // The property's own drop, and one through the policy's direct path.
         let note = |i: usize| {
             s.destinations[i]
                 .notes
@@ -1485,7 +1268,6 @@ mod tests {
         assert_eq!(s.outcome, "imported");
         assert!(s.destinations.is_empty());
         assert_eq!(s.resolved, None);
-        // A later survey of the thread, asked, is not given an old ledger.
         let again = ledger_survey(&d, true, &Choice::default());
         assert_eq!(again.destinations.len(), 6);
     }
@@ -1515,7 +1297,6 @@ mod tests {
         let s = ledger_survey(&d, true, &bad);
         assert_eq!(s.outcome, "config: option \"fc\" has no item \"never\"");
         assert!(s.destinations.is_empty());
-        // Without the request the outcome carries no name.
         assert_eq!(ledger_survey(&d, false, &bad).outcome, "config");
     }
 
@@ -1674,8 +1455,6 @@ mod tests {
 
     #[test]
     fn a_callback_an_import_never_reached_is_not_called_unconsumed() {
-        // The import refuses a mixed destination list after admission: it
-        // never reads the classified action.
         let d = folder(&[(
             "s.luaskin",
             "if not skin_config then return { type = 0 } end\n\
@@ -1697,7 +1476,6 @@ mod tests {
 
     #[test]
     fn a_failed_configured_pass_keeps_its_modules_and_counters() {
-        // The module only the configured pass loads fails at its line 2.
         let d = folder(&[
             (
                 "s.luaskin",
@@ -1778,8 +1556,6 @@ return { type = 0 }",
             .map(|((_, kind), n)| (kind.as_str(), *n))
             .collect();
         assert_eq!(kinds, [("library", 3), ("lua", 1)]);
-        // A library function has no tree: the first opens the analysis at
-        // its value; nothing consumes any of them.
         assert_eq!(s.outcome, "imported");
         assert_eq!(s.effects, "open Capture not a skin closure");
         assert_eq!(s.effects_at.map(|(m, line, _)| (m, line)), Some((0, 0)));
@@ -1821,7 +1597,6 @@ return { type = 0 }",
         };
         let settled = run(&entry(250));
         assert_eq!(settled.outcome, "imported");
-        // Each destination's D10 and its D3, under one label.
         assert_eq!(settled.notes.get("Deviation"), Some(&4));
         let looping = run(&entry(100));
         assert_eq!(looping.outcome, "critical Gauge: Timer");
@@ -1846,8 +1621,6 @@ return { type = 0 }",
         );
     }
 
-    /// A Lua decision skin's `main_state.timer(2)` lowers to the decision
-    /// schema's fade-out timer, by name in the generated expression.
     #[test]
     fn a_decision_timer_read_lowers_to_the_fade_out() {
         let entry = "local skin = { type = 6, name = \"t\", w = 1920, h = 1080 }\n\
@@ -1880,7 +1653,6 @@ return { type = 0 }",
     fn screen_kind_refusals_have_their_labels_and_locations() {
         let run = |entry: &str| {
             let d = folder(&[("s.luaskin", entry)]);
-            // The snapshot's scene is the header's kind, whatever is given.
             survey(
                 d.path(),
                 "s.luaskin",
@@ -1904,7 +1676,6 @@ return { type = 0 }",
                 (s.outcome.as_str(), s.at, s.kind),
                 (label, None, Some(kind))
             );
-            // A decision import is drawn over its declared timing.
             assert_eq!(s.frames.is_some(), kind == ScreenKind::Decision, "{ty}");
         }
         let s = run("if skin_config then return { type = 7 } end\nreturn { type = 0 }");
@@ -1914,9 +1685,6 @@ return { type = 0 }",
         assert_eq!((module, line), (0, 0));
     }
 
-    /// A play skin that loops before its header returns, so that the
-    /// header pass meets its time checks, with option `fc` whose item
-    /// `on` enables `op`.
     fn timed_header(op: i32) -> String {
         format!(
             "local skin = {{ type = 0, name = \"t\", w = 1920, h = 1080,\n\
@@ -1930,11 +1698,6 @@ return { type = 0 }",
         )
     }
 
-    /// `timed_out` is set when a wall-clock limit refused the import: the
-    /// Lua time limit in the header pass (the crate's test time limit at
-    /// zero), the analysis time limit in the configured pass (the test
-    /// clock advanced past it inside the effect walk); another refusal
-    /// leaves it unset, and so does an import.
     #[test]
     fn a_time_limit_refusal_sets_timed_out() {
         use crate::lua::clock::{Phase, fake};
@@ -1961,9 +1724,6 @@ return { type = 0 }",
         assert!(!s.timed_out, "{}", s.outcome);
     }
 
-    /// A survey of a probe resolves its configuration against the header
-    /// that probe read, even when the files change after it: item `on`
-    /// keeps the `op` the probe read, where a new probe reads the new one.
     #[test]
     fn the_survey_resolves_against_the_probed_header() {
         let d = crate::lua::callback_tests::folder(&timed_header(906));
