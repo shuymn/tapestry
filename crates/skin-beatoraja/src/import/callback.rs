@@ -1,90 +1,3 @@
-//! Lua callbacks where the import consumes them (design.md "beatoraja Lua
-//! Skins", per-frame closures; docs/stage3.md §3, per-frame functions):
-//! an element's `op` functions and `draw` after its role and its numeric
-//! ops are decided, and a number's `value` where a `value` field is
-//! or an image set's `value` where a `value` field is resolved, before
-//! `ref`. A function at a field whose consumer takes none (a `timer`)
-//! follows its element's role ([`Cx::unconsumed`]). A text's `value` folds
-//! into a prepared value ([`Cx::text_callback`]), or follows the element's
-//! role.
-//!
-//! A write-free root is partially evaluated into its residual
-//! ([`crate::lua::residual`], taking the analysis only through the
-//! [`crate::lua::callback::Admitted`] witness), converted as its consumer
-//! converts it, and emitted here as an expression's source, compiled
-//! through the importer's compile path and its budget like any condition
-//! or value. The conversion comes first, so a result of a kind its
-//! consumer does not take is refused as that (a `text(1)` number is a
-//! type the number does not take) before its reads are looked at; the
-//! reads the residual recorded are kept apart from the result, so a
-//! conversion or a fold never drops one. Every recorded read is then
-//! attached, before anything is emitted, whether or not the result still
-//! uses it: its JSON
-//! mapping, that mapping's availability guard (joined into the element's
-//! visibility, so a value that can be unknown draws nothing while it is;
-//! on selection a number's instead selects its value, the property's
-//! absent value while it is false
-//! ([`super::selection::profile::absent_number`], as the runtime reads it)),
-//! its D4 deviation and its critical part (`number(101)` the EX score, as
-//! 101 in JSON); one with no mapping refuses the callback:
-//!
-//! - `number(n)`: the value property `n` ([`property::int_by_id`]), its
-//!   range that of its fields;
-//! - `judge(n)`: the count of judge index `n` ([`property::judge_count`]),
-//!   0 for any other known integer, as the source's is;
-//! - `option(n)`: the built-in boolean property `n` ([`ops::numeric`] with
-//!   no option items, as the source's function reads only the factory),
-//!   one it does not know `false`, as the source's is;
-//! - `timer(n)` against the off value, `==` and `~=`: `!on(t)` and
-//!   `on(t)` of the JSON mapping's timer `t`, a timer never set off; any
-//!   other use of a timer is a type it does not take;
-//! - `gauge_type()` against a known `k`, `==` and `~=`: `gauge.kind`
-//!   against the look `k` selects (0 to 5, `assist_easy` to `hazard`; any
-//!   other `k` matches no look), under `gauge.valid`, as JSON's gauge
-//!   conditions; and an image set's whole value, by
-//!   [`property::IndexProp::GaugeKind`]'s selector.
-//!
-//! The rest maps as it reads: integers, booleans, `-`, `!`, `+ - *` and
-//! comparisons, every integer node bounded from the ranges of what it
-//! reads, one that could leave `i32` unsupported (within that range Lua's
-//! integers and the expressions' agree). A select becomes `(if C then A
-//! else B)` only when the result and every arm are one kind, integer or
-//! boolean, after conversion (otherwise [`Unsupported::Type`]); the
-//! residual's own refusals give totality, the closed candidate and its
-//! node kinds purity, and the ranges, the residual's height and a trial
-//! compile of the source within R4's limits ([`LIMITS`]) the rest. A
-//! boolean select with a constant arm, or an arm that is its condition,
-//! is `&&`, `||` or `!` of it. Each node is emitted once a lowering, a
-//! shared one read from the memo; every generated string has its length
-//! checked against [`MAX_SOURCE_BYTES`] (fatal past it) and charged
-//! before it is built. Each lowering is a phase of the analysis's time
-//! budget, located at its callable.
-//!
-//! On play a destination's `timer` is compiled into the program as a timer
-//! callback ([`Cx::timer_callback`]), gated as a draw callback is, a
-//! program draw among its conditions its `after`. A timer root that writes
-//! a captured cell keeps it in a slot (design.md "beatoraja Lua Skins",
-//! the program's state) when only that root's instance captures the cell,
-//! the cell's initial value is an integer or, by provenance, the off value,
-//! and the compiler proves its writes ([`compile::slots`]); such a root
-//! runs on every play frame only when each of its consumers is compiled
-//! with no conditions, and when, at the import's end, every destination
-//! whose `timer` it is was compiled so ([`Cx::close_slots`]); otherwise its
-//! consumers are made never to run, each following its element's role.
-//!
-//! A callback that does not lower is unsupported: a decorative one is
-//! replaced by its typed constant, `false` for a `draw` (the element is
-//! never drawn) and the omitted number for a `value`, reported with the
-//! reason; a critical one refuses the candidate at its definition, or,
-//! for [`Unsupported::Interference`] (a capture read while the candidate
-//! is open), at the open site. A root whose reach writes never lowers
-//! ([`Unsupported::Writes`]); only a timer root whose written cells are
-//! slots compiles (above). A `value`'s role is its reads' ([`Lower::scan`]
-//! over its whole tree and its helpers): one that reads the EX score or
-//! the max combo is critical, whether or not the rest lowers, and so is
-//! one with an id or callee the scan cannot resolve. A cap, cancellation
-//! or the time budget refuses the candidate whatever the role.
-
 use std::collections::{BTreeMap, HashMap};
 
 use skin_model::output::OutTy;
@@ -110,71 +23,45 @@ use crate::lua::syntax::{Ast, Bin, DeclKind, Expr, List, Stmt};
 use crate::lua::{HOST_APIS, LuaLimit, LuaWhy, Unsupported};
 use crate::tree::{CallableKind, Kind, LuaScalar, NONE};
 
-/// A slot root: the slots its cells are, in its upvalues' order, and the
-/// timer callbacks compiled for it, each with its element's role, its
-/// callable and its destination.
 #[derive(Debug, Default)]
 pub(super) struct SlotRoot {
     slots: Vec<u16>,
     pub(super) consumers: Vec<SlotConsumer>,
 }
 
-/// A timer callback compiled for a slot root.
 #[derive(Debug)]
 pub(super) struct SlotConsumer {
     k: u16,
     role: Role,
     at: (u32, u32),
     span: Span,
-    /// Whether its destination's element was retained: one that was not
-    /// may be an object the source removed ([`Cx::installed`]).
     pub(super) kept: bool,
 }
 
-/// The gauge looks `gauge_type()` selects, by index.
 const LOOKS: [&str; 6] = ["assist_easy", "easy", "normal", "hard", "ex_hard", "hazard"];
 
-/// A lowered callback.
 #[derive(Debug)]
 pub(crate) struct Lowered {
     pub(crate) src: String,
-    /// The availability guards of its reads, in order.
     pub(crate) guards: Vec<&'static str>,
-    /// The critical part a read shows.
     pub(crate) part: Option<CriticalPart>,
-    /// On a result skin, the essential part a read shows.
     pub(crate) essential: Option<EssentialPart>,
     pub(crate) deviates: bool,
-    /// Whether it reads a value the source sees as a sentinel before the
-    /// first judgment ([`property::Value::pre_judgment`]).
     pub(crate) sentinel: bool,
-    /// The value its expression folds to when it compiles to a constant,
-    /// its guards aside: a visibility known false folds as a JSON
-    /// condition does.
     pub(crate) known: Option<i32>,
-    /// Whether its residual folded to a known value, for the conversion
-    /// report.
     #[cfg(feature = "dev-tools")]
     pub(crate) constant: bool,
-    /// A text value's folded string before the widget cleans it, for the
-    /// replay's comparison.
     #[cfg(feature = "dev-tools")]
     pub(crate) literal: Option<String>,
 }
 
-/// A text's value as a callback folded it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum TextFold {
-    /// A string.
     Literal(String),
-    /// Chart field `id`, 10 to 16, or on a selection skin a screen's own
-    /// string (30, 1000).
     Field(i32),
-    /// Chart field `id`, or the string where it is empty.
     FieldOr(i32, String),
 }
 
-/// A number's resolved value: a property's or a callback's.
 pub(crate) struct NumberValue {
     pub(crate) expr: String,
     pub(crate) guard: Option<String>,
@@ -182,11 +69,8 @@ pub(crate) struct NumberValue {
     pub(crate) deviates: bool,
 }
 
-/// A play slider's compiled `value`, not yet kept in the program
-/// ([`Cx::slider_value`], [`Cx::keep_slider_value`]).
 pub(crate) struct SliderValue {
     prog: Compiled,
-    /// The element's role: its base, raised by a critical read.
     pub(crate) role: Role,
     pub(crate) deviates: bool,
     at: (u32, u32),
@@ -205,51 +89,35 @@ impl NumberValue {
 
 #[cfg(test)]
 thread_local! {
-    /// The callbacks this thread lowered, in order: a `draw`'s whole
-    /// condition (its guards joined first) or a `value`'s expression.
     pub(crate) static LOWERED: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// A lowered callback's guards, critical part and deviation.
 #[cfg(test)]
 pub(crate) type Meta = (Vec<&'static str>, Option<CriticalPart>, bool);
 
 #[cfg(test)]
 thread_local! {
-    /// Beside [`LOWERED`], each lowered callback's guards, critical part
-    /// and deviation.
     pub(crate) static LOWERED_META: std::cell::RefCell<Vec<Meta>> =
         const { std::cell::RefCell::new(Vec::new()) };
-    /// The last trial compile: its source, and its error's kind.
     pub(crate) static TRIED: std::cell::RefCell<Option<(String, Option<skin_model::ErrorKind>)>> =
         const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 thread_local! {
-    /// The instances this thread's role scans visited, each visit counted.
     pub(crate) static SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// A read as its mapping gives it, attached before anything is emitted.
 #[derive(Debug)]
 enum Mapped {
-    /// `number(n)`: its field's expression and range.
     Int { src: String, lo: i64, hi: i64 },
-    /// `option(n)`: its condition.
     Bool(String),
-    /// `gauge_type()`, read only against a look.
     Gauge,
-    /// `timer(n)`: its JSON mapping's timer name, or `None` for one never
-    /// set, read only against the off value.
     Timer(Option<&'static str>),
-    /// `float_number(n)`, a float no expression holds, read only against
-    /// 0: the field that is non-zero exactly when it is.
     Zero(&'static str),
 }
 
-/// An emitted subexpression.
 #[derive(Debug)]
 enum V {
     Int { src: String, lo: i64, hi: i64 },
@@ -264,7 +132,6 @@ impl V {
     }
 }
 
-/// The schema a `kind` screen's expressions read.
 pub(crate) fn schema(kind: ScreenKind) -> &'static skin_model::Schema {
     match kind {
         ScreenKind::Selection => &SELECTION,
@@ -274,12 +141,10 @@ pub(crate) fn schema(kind: ScreenKind) -> &'static skin_model::Schema {
     }
 }
 
-/// The JSON mapping's timer name of model slot `slot` on a `kind` screen.
 fn timer_name(kind: ScreenKind, slot: u16) -> Option<&'static str> {
     schema(kind).timers.get(usize::from(slot)).map(|t| t.name)
 }
 
-/// The R4 symbol of comparison or arithmetic operator `op`.
 fn symbol(op: Bin) -> &'static str {
     match op {
         Bin::Add => "+",
@@ -294,31 +159,19 @@ fn symbol(op: Bin) -> &'static str {
     }
 }
 
-/// The emitter of a callback's residual onto the expressions, and the
-/// role scan.
 struct Lower<'a> {
     an: &'a Analysis,
     custom: &'a Custom,
-    /// The screen whose profile maps every host read: a Lua read and a
-    /// JSON field of the same id go through the same function.
     kind: ScreenKind,
-    /// The BGA setting options 40 and 41 and selection's image index 72
-    /// read.
     bga: Bga,
     out: Lowered,
-    /// Each read's mapping, by its node.
     mapped: HashMap<u32, Mapped>,
-    /// Each node emitted, by its node: a shared node is emitted once.
     memo: HashMap<u32, V>,
-    /// The guards the read being mapped adds.
     cur: Vec<&'static str>,
-    /// Each read's own availability guards, by its node, for the program.
     read_guards: HashMap<u32, Vec<&'static str>>,
 }
 
 impl<'a> Lower<'a> {
-    /// A lowering of `an`'s callbacks with `custom`'s timers on a `kind`
-    /// screen, under the BGA setting `bga`.
     fn new(an: &'a Analysis, custom: &'a Custom, kind: ScreenKind, bga: Bga) -> Self {
         Self {
             an,
@@ -347,9 +200,6 @@ impl<'a> Lower<'a> {
 }
 
 impl Lower<'_> {
-    /// `parts` joined into one generated string: their length summed and
-    /// checked against [`MAX_SOURCE_BYTES`] (fatal past it), charged, then
-    /// allocated.
     fn text(an: &Analysis, parts: &[&str]) -> R<String> {
         let n = parts.iter().fold(0_usize, |n, p| n.saturating_add(p.len()));
         if n > MAX_SOURCE_BYTES {
@@ -364,8 +214,6 @@ impl Lower<'_> {
         Ok(s)
     }
 
-    /// Integer `n`'s literal, `(-m)` when negative: its digits counted,
-    /// then checked, charged and written as [`Self::text`] does.
     fn int_text(an: &Analysis, n: i64) -> R<String> {
         let mut m = n.unsigned_abs();
         let mut digits = 1_usize;
@@ -401,8 +249,6 @@ impl Lower<'_> {
         }
     }
 
-    /// Every read `res` recorded attached: its mapping, guards, deviation
-    /// and part, an unmapped one refused.
     fn attach(&mut self, res: &Residual) -> R<()> {
         for &r in &res.reads {
             charge(self.an, "attach", 1)?;
@@ -418,9 +264,6 @@ impl Lower<'_> {
         Ok(())
     }
 
-    /// Residual `res`, its reads attached ([`Self::attach`]), emitted as
-    /// the source of an expression of the consumer's type: the nodes the
-    /// root reaches, then a trial compile.
     fn emit_root(&mut self, res: &Residual, conv: Conv) -> R<String> {
         #[cfg(feature = "dev-tools")]
         {
@@ -463,9 +306,6 @@ impl Lower<'_> {
         Ok(src)
     }
 
-    /// Host read `api` of `arg` mapped: `number(n)` and `option(n)`
-    /// through the JSON mappings, `timer(n)` through the custom timers,
-    /// `gauge_type()` under `gauge.valid`; any other a refusal.
     fn map(&mut self, api: u16, arg: Option<i64>) -> R<Mapped> {
         let name = HOST_APIS.get(usize::from(api)).map_or("", |&(_, n)| n);
         let unmapped = || {
@@ -477,11 +317,7 @@ impl Lower<'_> {
         let id = arg.and_then(|a| i32::try_from(a).ok());
         let play = self.kind == ScreenKind::Play;
         match name {
-            // The gauge and the judgments are play's alone.
             "gauge_type" | "judge" if !play => Err(unmapped()),
-            // On play the speed policy's hi-speed fix (55), 0 to 4, read
-            // from the play's live presentation (D4); no other image index
-            // is bridged yet: named with its id.
             "event_index" if play => {
                 let id = id.ok_or_else(unmapped)?;
                 match property::index_in(self.kind, id) {
@@ -497,8 +333,6 @@ impl Lower<'_> {
                     _ => Err(unmapped()),
                 }
             }
-            // An image index the selection profile bridges, as an image's
-            // or an image set's `ref` reads it: -1 (nothing) to 10.
             "event_index" => {
                 let id = id.ok_or_else(unmapped)?;
                 match property::index_in(self.kind, id) {
@@ -534,12 +368,6 @@ impl Lower<'_> {
                 self.out.essential = self.out.essential.or(v.essential());
                 let (lo, hi) = v.range();
                 match v.availability() {
-                    // On selection a read while its bridge is unavailable
-                    // gives the property's absent value, the source's, as
-                    // the runtime's `main_state.number` gives it
-                    // ([`super::selection::profile::absent_number`]): the
-                    // guard selects the value, never the element's
-                    // visibility.
                     Some(g) if self.kind == ScreenKind::Selection && g != "true" => {
                         // Source: SF-020
                         let absent = i64::from(
@@ -565,12 +393,6 @@ impl Lower<'_> {
                     }
                 }
             }
-            // The best's rate over the attempt's targets
-            // (`FloatPropertyFactory.java:297-302` at `0.8.9`, `B / 2n` in
-            // `float`), 0 for an unknown best and for a `#RANDOM` chart: a
-            // `float` of a positive EX over at most 10^6 targets is never 0,
-            // and neither is `best.rate_ppm`, so their comparisons with 0
-            // agree. Any other read of it, or another id, is unmapped.
             "float_number" if play && id == Some(113) => Ok(Mapped::Zero("best.rate_ppm")),
             "float_number" => Err(unmapped()),
             "judge" => {
@@ -588,12 +410,9 @@ impl Lower<'_> {
             }
             "option" => {
                 let id = id.ok_or_else(unmapped)?;
-                // The mapping builds its condition: its bound charged first.
                 charge(self.an, "option", units(ops::MAX_COND_BYTES))?;
                 #[cfg(test)]
                 did("work:option");
-                // A result option's validity joins the element's guards,
-                // outside any negation the callback applies (D7).
                 if self.kind == ScreenKind::Result
                     && let Ok(abs) = i32::try_from(id.unsigned_abs())
                     && let g = super::result::profile::option_guard(abs)
@@ -620,8 +439,6 @@ impl Lower<'_> {
         }
     }
 
-    /// An option read's mapped condition `c`, built within the bound
-    /// already charged.
     fn option(&mut self, c: Cond, unmapped: impl FnOnce() -> Stop) -> R<Mapped> {
         match c {
             Cond::Expr {
@@ -640,8 +457,6 @@ impl Lower<'_> {
         }
     }
 
-    /// An integer subexpression, its range within `i32` (where Lua's
-    /// integers and the expressions' agree).
     fn int(src: String, lo: i64, hi: i64) -> R<V> {
         if lo < i64::from(i32::MIN) || hi > i64::from(i32::MAX) {
             return Err(Stop::Unsupported(Unsupported::Range));
@@ -649,7 +464,6 @@ impl Lower<'_> {
         Ok(V::Int { src, lo, hi })
     }
 
-    /// Node `r` emitted into the memo, once: each visit charged.
     fn emit(&mut self, res: &Residual, r: u32) -> R<()> {
         charge(self.an, "emit", 1)?;
         did("emit");
@@ -661,7 +475,6 @@ impl Lower<'_> {
         Ok(())
     }
 
-    /// The emitted operand `r`.
     fn get(&self, r: u32) -> R<&V> {
         self.memo
             .get(&r)
@@ -677,7 +490,6 @@ impl Lower<'_> {
                 an,
                 &[if b { "true" } else { "false" }],
             )?)),
-            // Floats, `/ // %` and `math` are the program's.
             Node::Known(_) | Node::Unreachable | Node::Math(..) | Node::StateUs | Node::Slot(_) => {
                 ty()
             }
@@ -697,8 +509,6 @@ impl Lower<'_> {
             Node::Neg(x) => {
                 self.emit(res, x)?;
                 match self.get(x)? {
-                    // Every operand is within `i32` ([`Self::int`]): its
-                    // negation, sums, differences and products fit `i64`.
                     V::Int { src, lo, hi } => {
                         Self::int(Self::text(an, &["(-", src, ")"])?, -*hi, -*lo)
                     }
@@ -744,8 +554,6 @@ impl Lower<'_> {
                 };
                 match (self.get(then)?, self.get(other)?) {
                     (V::Bool(t), V::Bool(o)) => {
-                        // An arm that is the condition itself is the
-                        // value the condition gives there.
                         let arm = |x: u32, b: bool| {
                             if x == cond {
                                 Some(Val::Bool(b))
@@ -792,8 +600,6 @@ impl Lower<'_> {
         }
     }
 
-    /// A comparison: `gauge_type()` against a known look, a timer against
-    /// the off value, `float_number(n)` against 0, or integers or booleans.
     fn compare(&mut self, res: &Residual, op: Bin, a: u32, b: u32) -> R<V> {
         let an = self.an;
         let eq = op == Bin::Eq;
@@ -813,8 +619,6 @@ impl Lower<'_> {
                         None => Self::text(an, &[if eq { "false" } else { "true" }])?,
                     }));
                 }
-                // The residual takes the read only as an operand of `==`
-                // or `~=` whose other operand is the literal 0.
                 (Some(Mapped::Zero(field)), Some(_)) => {
                     let field = *field;
                     return Ok(V::Bool(Self::text(
@@ -846,26 +650,12 @@ impl Lower<'_> {
             &["(", x.src(), " ", symbol(op), " ", y.src(), ")"],
         )?))
     }
-    /// The role scan of instance `i` (design.md "beatoraja Lua Skins",
-    /// roles): every expression of its whole tree and of the helpers it
-    /// calls, each id a `number` read takes resolved to the critical part
-    /// it shows. An id resolves from a numeral, a local of the same
-    /// function never assigned again and initialized by a numeral, a
-    /// captured integer, or a helper's parameter, the join of the ids its
-    /// call sites pass; a callee, to a host API, a helper or a library
-    /// function by its captured binding. While the candidate is open no
-    /// captured binding or value holds, so none resolves. A worklist: a
-    /// helper is scanned again only when a parameter's join grows, which
-    /// it does at most twice a parameter.
     fn scan(&self, i: u32) -> R<Scan> {
-        // Only play has critical parts: elsewhere every read is decorative,
-        // so nothing is scanned.
         if self.kind != ScreenKind::Play {
             return Ok(Scan::default());
         }
         let open = self.an.open.get().is_some();
         let mut out = Scan::default();
-        // Each scanned instance's parameters' joins: one hash a check.
         let mut params: HashMap<u32, Vec<Scan>> = HashMap::from([(i, Vec::new())]);
         let mut pending = vec![i];
         let mut blocks: Vec<List> = Vec::new();
@@ -881,13 +671,8 @@ impl Lower<'_> {
             };
             #[cfg(test)]
             SCANNED.with(|n| n.set(n.get() + 1));
-            // Its parameters' joins copied, one unit each.
             self.an.charge(u64::from(f.params.1)).map_err(stop)?;
             let own = params.get(&i).cloned().unwrap_or_default();
-            // The whole tree, function constructors' bodies included: the
-            // calls collected first, each statement and expression one
-            // unit. A local assigned again is the parser's
-            // ([`crate::lua::syntax::Decl::assigned`]).
             blocks.clear();
             stack.clear();
             calls.clear();
@@ -895,7 +680,6 @@ impl Lower<'_> {
             loop {
                 if let Some(l) = blocks.pop() {
                     for &s in ast.list(l) {
-                        // The statement and each item its lists hold.
                         self.an
                             .charge(stmt_width(ast, s).saturating_add(1))
                             .map_err(stop)?;
@@ -952,8 +736,6 @@ impl Lower<'_> {
                     continue;
                 };
                 let args = ast.list(args);
-                // The call resolved and each argument read as an id, one
-                // unit each.
                 self.an
                     .charge(
                         u64::try_from(args.len())
@@ -990,11 +772,9 @@ impl Lower<'_> {
                         let n = tree(self.an, j)
                             .and_then(|(t, g)| t.func(g))
                             .map_or(0, |g| g.params.1 as usize);
-                        // Each parameter's join, one unit.
                         self.charge_scan(n)?;
                         let mut joined = Vec::with_capacity(n);
                         for k in 0..n {
-                            // A missing argument is nil: no id.
                             joined.push(match args.get(k) {
                                 Some(&a) => ids.id(a)?,
                                 None => Scan::unresolved("id"),
@@ -1027,8 +807,6 @@ impl Lower<'_> {
         Ok(out)
     }
 
-    /// `n` units of work charged before they are done: a scan of `n`
-    /// locals (at most Lua's 200), or `n` parameters' joins.
     fn charge_scan(&self, n: usize) -> R<()> {
         self.an
             .charge(u64::try_from(n).unwrap_or(u64::MAX))
@@ -1036,9 +814,6 @@ impl Lower<'_> {
     }
 }
 
-/// What the role scan of a callback found: the critical part a read
-/// shows, and the first thing it could not resolve (an `id` or a
-/// `callee`), which makes the role unknown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Scan {
     pub(crate) part: Option<CriticalPart>,
@@ -1061,29 +836,22 @@ impl Scan {
     }
 }
 
-/// The id resolution of one scanned function.
 struct Ids<'a> {
     an: &'a Analysis,
     ast: &'a Ast,
     inst: u32,
     func: u32,
-    /// Its parameters' joins over its call sites.
     own: &'a [Scan],
     open: bool,
-    /// Its file: an id read from one of its binding cells written at frame
-    /// time resolves to the join of the cell's captured value and the
-    /// integer numerals written to it.
     file: u16,
 }
 
 impl Ids<'_> {
-    /// What expression `e`, read as a `number` id, shows.
     fn id(&self, e: u32) -> R<Scan> {
         if let Some(n) = numeral(self.ast, e) {
             return Ok(number_part(n));
         }
         let mut e = e;
-        // Parentheses, each one unit.
         while let Expr::Paren(x) = self.ast.expr(e) {
             self.an.charge(1).map_err(stop)?;
             e = x;
@@ -1093,11 +861,8 @@ impl Ids<'_> {
         };
         let decl = self.ast.decl(d).filter(|x| x.func == self.func);
         match decl {
-            // A parameter assigned again holds what the body assigns, not
-            // what its callers pass.
             Some(x) if x.kind == DeclKind::Param && !x.assigned => {
                 let params = self.ast.func(self.func).map_or((0, 0), |f| f.params);
-                // Its position, each parameter one unit.
                 self.an.charge(u64::from(params.1)).map_err(stop)?;
                 let k = self.ast.list(params).iter().position(|&p| p == d);
                 Ok(k.and_then(|k| self.own.get(k))
@@ -1109,8 +874,6 @@ impl Ids<'_> {
             }
             Some(_) => Ok(Scan::unresolved("id")),
             None if self.open => Ok(Scan::unresolved("id")),
-            // A cell frame time writes holds its captured value or one of
-            // the integer numerals written to it.
             None => self.an.with_written_ints(self.file, d, |ints| {
                 let Some(ints) = ints else {
                     return Ok(Scan::unresolved("id"));
@@ -1118,7 +881,6 @@ impl Ids<'_> {
                 self.an.charge(units(ints.len())).map_err(stop)?;
                 let captured = match self.an.captured_upvalue(self.inst, d) {
                     Some(Captured::Int(n)) => number_part(n),
-                    // A cell captured nil before its first write.
                     Some(Captured::Nil) if !ints.is_empty() => Scan::default(),
                     _ => Scan::unresolved("id"),
                 };
@@ -1128,9 +890,6 @@ impl Ids<'_> {
     }
 }
 
-/// Whether callee expression `e` of `file` is reached through a binding
-/// cell written at frame time: its base upvalue, or the `_ENV` cell a
-/// global is read through.
 fn written_path(an: &Analysis, ast: &Ast, file: u16, e: u32) -> bool {
     let mut e = e;
     loop {
@@ -1143,7 +902,6 @@ fn written_path(an: &Analysis, ast: &Ast, file: u16, e: u32) -> bool {
     }
 }
 
-/// The critical part `number(n)` shows.
 fn number_part(n: i64) -> Scan {
     let part = i32::try_from(n)
         .ok()
@@ -1157,8 +915,6 @@ fn number_part(n: i64) -> Scan {
     }
 }
 
-/// How many items statement `s`'s lists hold, an upper bound of what
-/// [`stmt_parts`] visits beside the statement.
 fn stmt_width(ast: &Ast, s: u32) -> u64 {
     let n = |l: List| u64::from(l.1);
     match ast.stmt(s) {
@@ -1169,8 +925,6 @@ fn stmt_width(ast: &Ast, s: u32) -> u64 {
     }
 }
 
-/// Statement `s`'s blocks and expressions; a local it assigns is no
-/// expression read.
 fn stmt_parts(ast: &Ast, s: u32, blocks: &mut Vec<List>, exprs: &mut Vec<u32>) {
     let mut expr = |e: u32| {
         if e != NONE {
@@ -1238,9 +992,6 @@ fn stmt_parts(ast: &Ast, s: u32, blocks: &mut Vec<List>, exprs: &mut Vec<u32>) {
     }
 }
 
-/// Whether `callee` in instance `inst`'s body is a library function by
-/// its captured binding: an upvalue, a global, or an entry of one along
-/// its static access path; a protected call is not one.
 fn lib_callee(an: &Analysis, ast: &Ast, inst: u32, callee: u32) -> Result<bool, Unsupported> {
     let c = match ast.expr(callee) {
         Expr::Index { obj, key } => match (an.binding(ast, inst, obj)?, ast.expr(key)) {
@@ -1251,7 +1002,6 @@ fn lib_callee(an: &Analysis, ast: &Ast, inst: u32, callee: u32) -> Result<bool, 
         },
         _ => an.binding(ast, inst, callee)?,
     };
-    // A protected call calls its target, which the scan does not follow.
     Ok(match c {
         Some(Captured::Lib(l)) => !matches!(
             crate::lua::LIBS.get(usize::from(l)).copied(),
@@ -1261,17 +1011,13 @@ fn lib_callee(an: &Analysis, ast: &Ast, inst: u32, callee: u32) -> Result<bool, 
     })
 }
 
-/// What lowering a callback gave.
 enum Lowering {
     Lowered(Lowered),
-    /// For the program: its reads' metadata, and the callback.
     Compiled(Lowered, Compiled),
     Unsupported(Unsupported, Scan),
 }
 
 impl Leaves for Lower<'_> {
-    /// A mapped integer or boolean read, or a gauge's or a timer's
-    /// comparison, which the mapping takes whole.
     fn leaf(&mut self, res: &Residual, r: u32) -> R<Option<Leaf>> {
         let own = |l: &Self, x: u32| l.read_guards.get(&x).cloned().unwrap_or_default();
         match res.node(r) {
@@ -1317,10 +1063,7 @@ impl Leaves for Lower<'_> {
     fn range(&self, r: u32) -> Option<(i64, i64)> {
         match self.mapped.get(&r) {
             Some(Mapped::Int { lo, hi, .. }) => Some((*lo, *hi)),
-            // The source's gauge type is a Java `int`.
             Some(Mapped::Gauge) => Some((i64::from(i32::MIN), i64::from(i32::MAX))),
-            // A timer's start or the off value: any `long`, of no known
-            // bound ([`compile::intervals`]).
             _ => None,
         }
     }
@@ -1339,8 +1082,6 @@ impl Leaves for Lower<'_> {
     }
 }
 
-/// The string `v` when it is one: valid UTF-8, its bytes charged; a string
-/// a play text's `..` built is read from `res`.
 fn known_string(an: &Analysis, res: &Residual, v: Val) -> R<Option<String>> {
     let Val::Str(s) = v else {
         return Ok(None);
@@ -1363,13 +1104,6 @@ fn known_string(an: &Analysis, res: &Residual, v: Val) -> R<Option<String>> {
     Ok(std::str::from_utf8(bytes).ok().map(str::to_owned))
 }
 
-/// What residual `res` folds to as a text's value (docs/stage3.md §3): a
-/// known string, a read of a chart field, or a select on that read against
-/// `""` with the read and a known string as its arms. Every read must be
-/// of a chart field, as a text has nowhere to put a guard; `None` otherwise.
-/// The root may also be a whole read of a screen's own string where the
-/// screen bridges it (on selection 30, the query, and 1000, the place; a
-/// target's name on selection and the result), as its JSON `ref` is.
 fn text_fold(an: &Analysis, res: &Residual, kind: ScreenKind) -> R<Option<TextFold>> {
     let field = |r: u32| match res.node(r) {
         Node::Read { api, arg: Some(n) } if residual::is_text(api) && (10..=16).contains(&n) => {
@@ -1423,7 +1157,6 @@ fn text_fold(an: &Analysis, res: &Residual, kind: ScreenKind) -> R<Option<TextFo
 }
 
 impl Cx<'_> {
-    /// Field `f` as a property, a callable kept as its node.
     pub(super) fn callback_prop(
         &mut self,
         field: Option<u32>,
@@ -1443,16 +1176,12 @@ impl Cx<'_> {
         self.prop(field, name)
     }
 
-    /// The callable at node `id`: its index and its instance. An
-    /// observer's predicate is no callback of its own: only
-    /// [`Self::observer_timer`] reads it, so its instance is `NONE` here.
     pub(super) fn callable_at(&self, id: u32) -> Option<(u32, u32)> {
         let (c, k) = self.callable_kind_at(id)?;
         let observer = matches!(k.kind, CallableKind::Observer { .. });
         Some((c, if observer { NONE } else { k.instance }))
     }
 
-    /// The callable at node `id`: its index and what it is.
     fn callable_kind_at(&self, id: u32) -> Option<(u32, crate::tree::Callable)> {
         let lua = self.def.arena.lua.as_deref()?;
         let n = self.def.arena.nodes.get(id as usize)?;
@@ -1462,8 +1191,6 @@ impl Cx<'_> {
         Some((c, *lua.callables.get(c as usize)?))
     }
 
-    /// Records the observer at node `id`, if it is one, as met at a play
-    /// destination's `timer` ([`Self::close_observers`]).
     pub(super) fn observer_met(&mut self, id: u32) {
         if let Some((_, k)) = self.callable_kind_at(id)
             && matches!(k.kind, CallableKind::Observer { .. })
@@ -1472,10 +1199,6 @@ impl Cx<'_> {
         }
     }
 
-    /// The observer at node `id`, read as a destination's `timer`, for an
-    /// element of `role`: `None` for no observer; what its predicate folds
-    /// to, and its callable, for one that folds; a refusal at its call for
-    /// any other (design.md "beatoraja Lua Skins", observers).
     pub(super) fn observer_timer(
         &mut self,
         role: Role,
@@ -1523,14 +1246,6 @@ impl Cx<'_> {
         }
     }
 
-    /// What observer predicate instance `inst`, at node `id`, folds to,
-    /// or why it does not: one whose reach writes never folds, checked
-    /// before it is evaluated; one evaluated to anything but a known
-    /// boolean is not constant. Its constant holds only as any lowering's
-    /// would: every read it reaches mapped and every operation checked,
-    /// discarded ones included, and no read with an availability guard,
-    /// which the constant cannot keep (design.md "beatoraja Lua Skins",
-    /// the expression acceptance proof).
     fn fold_observer(&self, id: u32, inst: u32) -> Result<Result<bool, Unsupported>, ImportError> {
         let def: &crate::resolve::Definition = self.def;
         let Some(an) = def.arena.lua.as_deref().and_then(|l| l.analysis.as_deref()) else {
@@ -1589,8 +1304,6 @@ impl Cx<'_> {
         })
     }
 
-    /// The refusal of observer callable `c` at node `id`, for an element of
-    /// `role`, for `why`: recorded, and located at the observer's call.
     pub(super) fn observer_refused(
         &self,
         role: Role,
@@ -1607,8 +1320,6 @@ impl Cx<'_> {
         }
     }
 
-    /// Where observer callable `c`, at node `id`, was called: its module and
-    /// line, or the node.
     fn observer_loc(&self, c: u32, id: u32) -> crate::error::Loc {
         let lua = self.def.arena.lua.as_deref();
         let at = lua.and_then(|l| {
@@ -1623,13 +1334,6 @@ impl Cx<'_> {
         at.unwrap_or_else(|| self.def.loc(id))
     }
 
-    /// Refuses the first observer the source reads anywhere but a play
-    /// destination's `timer`: at a property field of its own, as another
-    /// field's callback, or on another screen. Each use is its own node:
-    /// one observer held at a timer and elsewhere is refused for the
-    /// other use. The uses are the nodes where the source reads a callback
-    /// and those a consumer read as one, a field of a record an `if`/
-    /// `value` wrapper chose among them; one held anywhere else is inert.
     pub(super) fn close_observers(&mut self) -> Result<(), ImportError> {
         let Some(lua) = self.def.arena.lua.as_deref() else {
             return Ok(());
@@ -1651,9 +1355,6 @@ impl Cx<'_> {
         }
     }
 
-    /// Records what became of callable `c` at node `id`, consumed in
-    /// `field` with `role`: its disposition `d`, then, for the report, a
-    /// record with `why` it did not lower.
     fn outcome(
         &self,
         at: (u32, u32),
@@ -1664,7 +1365,6 @@ impl Cx<'_> {
         self.record(at, field, role, d, (None, None));
     }
 
-    /// [`Self::outcome`] of a callback compiled as program callback `k`.
     fn compiled(&self, at: (u32, u32), field: &'static str, role: Role, k: u16) {
         self.record(
             at,
@@ -1675,7 +1375,6 @@ impl Cx<'_> {
         );
     }
 
-    /// [`Self::outcome`] of callable `c` at node `id`, lowered to `l`.
     fn lowered_outcome(&self, at: (u32, u32), field: &'static str, role: Role, l: &Lowered) {
         self.record(
             at,
@@ -1686,8 +1385,6 @@ impl Cx<'_> {
         );
     }
 
-    /// [`Self::outcome`]'s work, with what the callback lowered to, if it
-    /// did, for the report.
     fn record(
         &self,
         (c, id): (u32, u32),
@@ -1703,9 +1400,6 @@ impl Cx<'_> {
         self.consumed(id, field, role, (d, why), (lowered, program));
     }
 
-    /// The report's record of the consumer at node `id` in `field`, for an
-    /// element of `role` (dev-tools): its disposition `d`, `why` it did not
-    /// lower, and what it lowered to.
     pub(super) fn consumed(
         &self,
         id: u32,
@@ -1728,9 +1422,6 @@ impl Cx<'_> {
                     disposition: d,
                     why,
                     element: self.element.clone(),
-                    // A value belongs to the definition (`def`), the other
-                    // consumers to the destination; a nested part has its
-                    // own path.
                     path: match (self.part_path.as_str(), field) {
                         ("", "value") => "def".to_owned(),
                         (p, _) => p.to_owned(),
@@ -1753,18 +1444,12 @@ impl Cx<'_> {
         let _ = (id, field, role, d, why, lowered, program);
     }
 
-    /// A program callback at node `id` in `field`, compiled for the play
-    /// destination being read ([`Self::installed`]).
     fn compiled_at(&mut self, id: u32, field: &'static str, k: u16) {
         if self.kind == ScreenKind::Play {
             self.install.compiled.push((id, field, k));
         }
     }
 
-    /// The record of callable `c` at node `id` in `field`, for an element
-    /// of `role` whose object the source removes at installation: not
-    /// compiled, recorded for this occurrence only (the callable's
-    /// outcome, shared with its other uses, is left alone).
     pub(super) fn removed_record(&self, (c, id): (u32, u32), field: &'static str, role: Role) {
         let why = Unsupported::Construct("an object the source removes at installation");
         self.consumed(
@@ -1782,9 +1467,6 @@ impl Cx<'_> {
         let _ = c;
     }
 
-    /// Records why the callback at node `id`, read, was not consumed:
-    /// its element dropped before it, or a condition before it folded
-    /// false. A consumed callback's record supersedes it.
     #[cfg(feature = "dev-tools")]
     pub(super) fn unused(&self, id: u32, why: crate::lua::callback::Unused) {
         if let (Some(an), Some((c, _))) = (self.analysis(), self.callable_at(id)) {
@@ -1792,7 +1474,6 @@ impl Cx<'_> {
         }
     }
 
-    /// The definition's callback analysis.
     fn analysis(&self) -> Option<&Analysis> {
         self.def
             .arena
@@ -1801,14 +1482,10 @@ impl Cx<'_> {
             .and_then(|l| l.analysis.as_deref())
     }
 
-    /// Lowers the callable at node `id`, converted by `conv`, a phase of
-    /// the analysis's time budget located at it.
     fn lower(&mut self, id: u32, conv: Conv) -> Result<Lowering, ImportError> {
         self.lower_phase(id, |cx| cx.lower_in(id, conv))
     }
 
-    /// `work` on the callable at node `id`, a phase of the analysis's time
-    /// budget located at it.
     fn lower_phase<T>(
         &mut self,
         id: u32,
@@ -1835,7 +1512,6 @@ impl Cx<'_> {
         left.map(|()| r)
     }
 
-    /// [`Self::lower`]'s work.
     fn lower_in(&mut self, id: u32, conv: Conv) -> Result<Lowering, ImportError> {
         let at = self.def.loc(id);
         let fatal = |why| ImportError::Lua {
@@ -1851,8 +1527,6 @@ impl Cx<'_> {
         let Some(an) = def.arena.lua.as_deref().and_then(|l| l.analysis.as_deref()) else {
             return Ok(untagged);
         };
-        // Every import runs after admission, which runs the effect walk:
-        // an analysis it did not admit lowers nothing.
         let Some(adm) = an.admitted() else {
             return Ok(Lowering::Unsupported(
                 Unsupported::Capture("an unadmitted callback"),
@@ -1870,8 +1544,6 @@ impl Cx<'_> {
                 _ => "callee",
             })),
         };
-        // A root whose reach writes never lowers, but a timer root whose
-        // written cells are its slots compiles into the program.
         let timer = conv == Conv::Timer;
         let mut cells: Vec<(u32, Slot)> = Vec::new();
         if an.writes(inst) {
@@ -1887,25 +1559,17 @@ impl Cx<'_> {
             }
         }
         let decls: Vec<(u32, u16)> = cells.iter().map(|&(d, s)| (d, s.slot)).collect();
-        // The expressions first; on play, a draw or a number's value they
-        // refuse goes to the program, whose refusal is then the reason; a
-        // timer goes to the program.
         let program = self.kind == ScreenKind::Play && matches!(conv, Conv::Truthy | Conv::Int);
-        // The interference this lowering meets, for its refusal's place.
         self.interference.set(None);
         let r = residual::evaluate(adm, inst, conv, &decls, &cancelled, &self.interference)
             .and_then(|res: Residual| {
                 l.attach(&res)?;
-                // Every reached operation is checked whichever backend takes
-                // the callback, discarded ones included.
                 compile::intervals(an, &l, &res)?;
                 if timer {
                     let mut slots: Vec<Slot> = cells.iter().map(|&(_, s)| s).collect();
                     compile::slots(an, &mut l, &res, &mut slots)?;
                     return compile::compile(an, &mut l, &res, conv, &slots).map(Err);
                 }
-                // A slider's value is a float, which no expression is: the
-                // program takes it (play only, [`Cx::value_slider`]).
                 if conv == Conv::Float {
                     return compile::compile(an, &mut l, &res, conv, &[]).map(Err);
                 }
@@ -1934,9 +1598,6 @@ impl Cx<'_> {
         }
     }
 
-    /// The refusal of critical callback `id` in `field`: located at its
-    /// definition, or, for [`Unsupported::Interference`], at the open
-    /// site that voids its proof.
     fn critical(&self, id: u32, field: &'static str, why: Unsupported) -> ImportError {
         let open = match why {
             Unsupported::Interference => self
@@ -1958,10 +1619,6 @@ impl Cx<'_> {
         }
     }
 
-    /// The callable at node `id`, read in `field` whose consumer takes
-    /// none ([`Unsupported::Consumer`] `consumer`), for an element of
-    /// `role`: a critical one refuses the candidate, a decorative one is
-    /// replaced, the note to drop its element with returned.
     pub(super) fn unconsumed(
         &self,
         role: Role,
@@ -1970,7 +1627,6 @@ impl Cx<'_> {
         consumer: &'static str,
     ) -> Result<NoteKind, ImportError> {
         let (c, inst) = self.callable_at(id).unwrap_or((NONE, NONE));
-        // A writer's reason is its write, whatever consumes it.
         let writes = inst != NONE && self.analysis().is_some_and(|an| an.writes(inst));
         let why = if writes {
             Unsupported::Writes
@@ -1980,9 +1636,6 @@ impl Cx<'_> {
         self.follows_role(role, (c, id), field, why)
     }
 
-    /// Callable `c` at node `id`, for `why` not consumed in `field`, for an
-    /// element of `role`: a critical one refuses the candidate, a decorative
-    /// one is replaced, the note to drop its element with returned.
     fn follows_role(
         &self,
         role: Role,
@@ -2003,17 +1656,12 @@ impl Cx<'_> {
         Ok(self.callback_note(field, why))
     }
 
-    /// A text's `value` callback at node `id`, for an element of `role`:
-    /// what it folded to, or the note to drop the element with. A result
-    /// with no shape a text takes is unconsumed; an evaluation that stopped
-    /// carries its own reason.
     pub(super) fn text_callback(
         &mut self,
         role: Role,
         id: u32,
     ) -> Result<Result<TextFold, NoteKind>, ImportError> {
         let c = self.callable_at(id).map_or(NONE, |(c, _)| c);
-        // Its reads decide its role before it folds.
         let role = self.callback_role(id, "value", role)?;
         match self.lower_phase(id, |cx| cx.fold_text(id))? {
             Ok(Some(fold)) => {
@@ -2049,8 +1697,6 @@ impl Cx<'_> {
         }
     }
 
-    /// What the callable at node `id` folds to as a text's value (`None`
-    /// for a result with no shape a text takes), or why evaluation stopped.
     fn fold_text(&self, id: u32) -> Result<Result<Option<TextFold>, Unsupported>, ImportError> {
         let def: &crate::resolve::Definition = self.def;
         let (Some((_, inst)), Some(an)) = (
@@ -2063,7 +1709,6 @@ impl Cx<'_> {
             return Ok(Err(Unsupported::Capture("an unadmitted callback")));
         };
         let an = adm.analysis();
-        // A root whose reach writes never lowers.
         if an.writes(inst) {
             return Ok(Err(Unsupported::Writes));
         }
@@ -2080,9 +1725,6 @@ impl Cx<'_> {
         }
     }
 
-    /// The role a role scan's critical `part` gives an element of `base`:
-    /// the scan reads play's ids, so on a result skin, which has no
-    /// play-critical part, it keeps `base`.
     fn scan_role(&self, part: Option<CriticalPart>, base: Role) -> Role {
         match part {
             Some(p) if self.kind != ScreenKind::Result => Role::Critical(p),
@@ -2090,11 +1732,6 @@ impl Cx<'_> {
         }
     }
 
-    /// The role of the callable at node `id`, read as an element's value
-    /// for an element of `role`: critical when the role scan finds a
-    /// critical part (a cap or cancellation fatal); a decorative one whose
-    /// scan resolves not every id or callee refuses the candidate
-    /// ([`Unsupported::Unresolved`]).
     pub(super) fn callback_role(
         &self,
         id: u32,
@@ -2112,7 +1749,6 @@ impl Cx<'_> {
             why,
         };
         let time = |w| fatal(sentinel(w).unwrap_or(LuaWhy::Limit(LuaLimit::AnalysisTime)));
-        // A phase of the analysis's time budget, located at the value.
         an.clock
             .enter(crate::lua::callback::Phase::Scan, Some(id))
             .map_err(time)?;
@@ -2135,10 +1771,6 @@ impl Cx<'_> {
         Ok(role)
     }
 
-    /// An element's `draw` callback, or one of its `op` items, at node
-    /// `id` in `field`, for an element of `role` at `at`: its condition
-    /// joined to `conds` (its guards first), or `Ok(false)` when it is
-    /// replaced by `false` and the element is dropped with the reason.
     pub(super) fn draw_callback(
         &mut self,
         role: Role,
@@ -2167,9 +1799,6 @@ impl Cx<'_> {
                 }
                 *deviates |= l.deviates;
                 self.read_sentinel(l.sentinel);
-                // Off play a visibility known to be false folds as a JSON
-                // condition of the same id does: never drawn, so an
-                // essential part is missing rather than kept invisible.
                 if self.kind != ScreenKind::Play && l.known == Some(0) {
                     self.ignored(at, NoteKind::Ignored { field: "op" });
                     return Ok(false);
@@ -2179,8 +1808,6 @@ impl Cx<'_> {
                 }
                 return Ok(true);
             }
-            // An object the source removes never calls it: compiled to
-            // nothing, it reads false.
             Ok(Lowering::Compiled(..)) if self.install.removed.is_some() => {
                 self.removed_record((c, id), field, role);
                 conds.push("false".to_owned());
@@ -2225,12 +1852,6 @@ impl Cx<'_> {
         Ok(false)
     }
 
-    /// Callable `c` at node `id` in `field`, for an element of `role`, run
-    /// by the screen's runtime: on a selection or result skin whose VM the
-    /// configured pass kept, a callback no expression represents goes to
-    /// the runtime (design.md "beatoraja Lua Skins", backends), gated by
-    /// the conditions `gate` before it, and its output is `lua.<k>`, `k`
-    /// returned; `None` elsewhere.
     fn runtime_site(
         &mut self,
         (c, id): (u32, u32),
@@ -2249,8 +1870,6 @@ impl Cx<'_> {
         if c == NONE || !kept || !matches!(self.kind, ScreenKind::Selection | ScreenKind::Result) {
             return Ok(None);
         }
-        // A draw runs only when its element's resolved value allows it
-        // ([`Self::gate_by_value`]), then its own conditions.
         let gate: Vec<&str> = match ty {
             OutTy::Bool => self.value_gate.as_deref(),
             OutTy::Int | OutTy::Timer | OutTy::Float => None,
@@ -2265,8 +1884,6 @@ impl Cx<'_> {
         };
         let k = self.outputs.len();
         self.outputs.push(ty);
-        // Its constructor in its file's tree: the same in every import of
-        // one skin, apart for two callbacks on one line.
         let instance = self
             .def
             .arena
@@ -2291,13 +1908,6 @@ impl Cx<'_> {
         Ok(Some(k))
     }
 
-    /// Gates the runtime draws of the element being imported by its value,
-    /// whatever backs it (an expression, a property, the runtime), as the
-    /// source checks the value before the draw conditions: a number's
-    /// draws run only when `src` is available (`guard`) and not a sentinel
-    /// (`SkinNumber.java:135-147`), an image set's only when its selector
-    /// is not negative (`SkinImage.java:127-132`). Only a selection or
-    /// result skin has a runtime.
     pub(super) fn gate_by_value(&mut self, src: &str, guard: Option<&str>, conv: Conv) {
         if !matches!(self.kind, ScreenKind::Selection | ScreenKind::Result) {
             return;
@@ -2312,18 +1922,10 @@ impl Cx<'_> {
         });
     }
 
-    /// Ends an element: its value gates no later draw.
     pub(super) fn end_value_gate(&mut self) {
         self.value_gate = None;
     }
 
-    /// A number's `value` callback at node `id`, for the number at `at`
-    /// in `base` unless what it reads has a part of its own: its value,
-    /// or `None` when it is replaced by the omitted number, reported; a
-    /// critical one refuses instead. One that does not lower and whose
-    /// role scan resolves not every id or callee is critical
-    /// ([`Unsupported::Unresolved`], unless the candidate is open or the
-    /// callback writes, which give their own reason).
     pub(super) fn value_callback(
         &mut self,
         at: Span,
@@ -2359,7 +1961,6 @@ impl Cx<'_> {
                     .map(Role::Critical)
                     .or(l.essential.map(Role::Essential))
                     .unwrap_or(base);
-                // An object the source removes never reads it: no value.
                 if self.install.removed.is_some() {
                     self.removed_record((c, id), "value", role);
                     return Ok(Some(NumberValue {
@@ -2369,8 +1970,6 @@ impl Cx<'_> {
                         deviates: l.deviates,
                     }));
                 }
-                // The source prunes the object by the chart facts before it
-                // reads its value.
                 let gate = self.install.gate.clone();
                 match self.program(prog, gate, None, at)? {
                     Ok(k) => {
@@ -2412,16 +2011,6 @@ impl Cx<'_> {
         Ok(None)
     }
 
-    /// A play slider's `value` callback at node `id`, for the slider at
-    /// `at` in `base`: compiled to a float for the program but not kept,
-    /// with the element's role, `base` raised to a critical part a read
-    /// shows (the whole element then follows the critical dependency
-    /// rules); or `None` once the slider is dropped with its note, a
-    /// critical one, or one whose role scan resolves not every id or
-    /// callee, refusing instead, as a number's value does
-    /// ([`Self::value_callback`]). The caller keeps it
-    /// ([`Self::keep_slider_value`]) only once the element is retained, so
-    /// a slider dropped for another field leaves no callback.
     pub(super) fn slider_value(
         &mut self,
         at: Span,
@@ -2439,7 +2028,6 @@ impl Cx<'_> {
                     at: (c, id),
                 }));
             }
-            // A float has no expression: `lower` never lowers one.
             Ok(Lowering::Lowered(l)) => (
                 Unsupported::Type,
                 Scan {
@@ -2463,17 +2051,12 @@ impl Cx<'_> {
         Ok(None)
     }
 
-    /// Slider value `v` kept in the program, for the retained slider at
-    /// `at`: its callback's index, or `None` once the slider is dropped
-    /// past the program's limits (refused when critical).
     pub(super) fn keep_slider_value(
         &mut self,
         v: SliderValue,
         (c, timer): (&Common, &Prop),
         at: Span,
     ) -> Result<Option<u16>, ImportError> {
-        // The source reads it only when the slider draws
-        // ([`Self::slider_gate`]).
         let gated = match self.slider_gate(c, timer) {
             Ok((gate, after)) => self.program(v.prog, gate, after, at)?,
             Err(why) => Err(why),
@@ -2491,10 +2074,6 @@ impl Cx<'_> {
         }
     }
 
-    /// A `value` callback (`c`, node `id`) that gives no value, for the
-    /// element at `at` in `role`: refused when the role is not decorative
-    /// or `unresolved` names what the role scan could not resolve,
-    /// otherwise dropped with its note.
     fn drop_value(
         &mut self,
         (c, id): (u32, u32),
@@ -2525,8 +2104,6 @@ impl Cx<'_> {
         self.drop_el(Role::Decorative, at, note)
     }
 
-    /// Draw callback `prog`, after the element's conditions `conds`:
-    /// its gating ([`Self::gating`]).
     fn draw_program(
         &mut self,
         prog: Compiled,
@@ -2540,20 +2117,12 @@ impl Cx<'_> {
         self.program(prog, gate, after, at)
     }
 
-    /// A program callback's gating after the element's conditions `conds`:
-    /// the conditions are its gate, a number's program value its `after`
-    /// (its `lua.<k>.ok`), and, for a timer, a program draw (its
-    /// `lua.<k>`) too; a second such output, or a program draw before a
-    /// draw, is refused, as the program has no such gating. An expression
-    /// value's sentinel joins the gate.
     pub(super) fn gating(
         &self,
         conds: &[String],
         timer: bool,
     ) -> Result<(Option<String>, Option<u16>), Unsupported> {
         use skin_model::present::Conv as P;
-        // What the source checks before the conditions: its installation
-        // and its kind's prepare ([`super::prepare`]).
         let before = self.prepare_gate()?;
         let mut gate = Vec::new();
         let mut after = None;
@@ -2582,9 +2151,6 @@ impl Cx<'_> {
                 }
             }
         }
-        // An expression value of `i32::MIN` or `i32::MAX` draws nothing
-        // and skips the draw conditions after it (`SkinNumber.java:135-146`
-        // at `0.8.9`); a program value does so through `after`.
         let sentinel = match &self.number_value {
             Some(e) if !e.starts_with("lua.") => Some(format!(
                 "(({e}) != (-2147483647 - 1)) && (({e}) != 2147483647)"
@@ -2599,8 +2165,6 @@ impl Cx<'_> {
         Ok(((!gate.is_empty()).then(|| gate.join(" && ")), after))
     }
 
-    /// Counts a play destination whose `timer` is a callable: every one a
-    /// slot root's must be compiled ([`Self::close_slots`]).
     pub(super) fn count_timer_site(&mut self, timer: &Prop) {
         if self.kind == ScreenKind::Play
             && let Prop::Callable(id) = *timer
@@ -2611,17 +2175,8 @@ impl Cx<'_> {
         }
     }
 
-    /// The slot cells of timer root `inst`, which writes: each captured
-    /// declaration written at frame time, with its slot, initial value and
-    /// that value's domain. An open candidate, a cell another instance
-    /// captures too, or an initial value neither an integer nor the off
-    /// value by provenance, refuses the root.
     fn slot_cells(&self, an: &Analysis, inst: u32) -> R<Vec<(u32, Slot)>> {
         use skin_model::present::{Domain, MAX_SLOTS, OFF, Val as P};
-        // The closedness witness: an open candidate may run code the
-        // analysis never saw (an unknown call, a captured metatable, a
-        // closure reached by a numeric key or published at run time), so
-        // the captors and references below may be incomplete.
         if an.open.get().is_some() {
             return Err(Stop::Unsupported(Unsupported::Construct(
                 "a slot in a candidate that is not closed",
@@ -2699,13 +2254,6 @@ impl Cx<'_> {
         Ok(out)
     }
 
-    /// A destination's `timer` callable at node `id`, for an element of
-    /// `role` whose track ends `end` with its last key at `last` ms, after
-    /// its conditions `conds`: compiled into the program as a timer
-    /// callback, its timer returned; or the note to drop the element with,
-    /// a critical one refusing the candidate. A program timer's elapsed
-    /// time is capped at 4 h, so a looping track, or a hidden end at or
-    /// past it, follows the role.
     pub(super) fn timer_callback(
         &mut self,
         role: Role,
@@ -2717,9 +2265,6 @@ impl Cx<'_> {
         let capped = end.settles_by_cap(last.saturating_mul(1000));
         let why = if capped {
             match self.lower(id, Conv::Timer) {
-                // An object the source removes never calls it: compiled to
-                // nothing, the element on the screen's timer, by which it
-                // is never drawn.
                 Ok(Lowering::Compiled(..)) if self.install.removed.is_some() => {
                     self.removed_record((c, id), "timer", role);
                     return Ok(Ok(self.screen()));
@@ -2729,7 +2274,6 @@ impl Cx<'_> {
                     let slots = !ids.is_empty();
                     match self.gating(conds, true) {
                         Err(why) => why,
-                        // A slot root runs on every play frame.
                         Ok((gate, after)) if slots && (gate.is_some() || after.is_some()) => {
                             Unsupported::Construct(
                                 "a slot writer the program does not run on every play frame",
@@ -2772,10 +2316,6 @@ impl Cx<'_> {
         self.follows_role(role, (c, id), "timer", why).map(Err)
     }
 
-    /// Every reference to closure instance `inst` the import can see: each
-    /// node of the converted definition holding it (a destination's or a
-    /// custom timer's `timer`, any other field), each other instance's
-    /// captured values and each captured table's copied entries.
     fn references(&self, inst: u32) -> usize {
         let Some(lua) = self.def.arena.lua.as_deref() else {
             return 0;
@@ -2810,12 +2350,6 @@ impl Cx<'_> {
         nodes + captured
     }
 
-    /// At the import's end: a slot root runs on every play frame the source
-    /// runs it only when every reference to it is a destination's `timer`
-    /// with a compiled consumer; otherwise (a destination dropped before its
-    /// timer, a custom timer, another field, another closure or a table
-    /// holding it) its consumers are made never to run (their gate false)
-    /// and follow their role, a critical one refusing the candidate.
     pub(super) fn close_slots(&mut self) -> Result<(), ImportError> {
         let mut never = std::collections::HashSet::new();
         let roots = std::mem::take(&mut self.slot_roots);
@@ -2862,11 +2396,6 @@ impl Cx<'_> {
         Ok(())
     }
 
-    /// Callback `prog` appended to the program with its `gate` source and
-    /// `after`: its reads and gate compiled, and its per-frame cost (V5's,
-    /// [`skin_model::present::callback_cost`]) charged before it is kept;
-    /// its index, or a refusal past the program's or an expression's
-    /// limits.
     fn program(
         &mut self,
         prog: Compiled,
@@ -2910,8 +2439,6 @@ impl Cx<'_> {
                 Some(reads.len() - 1)
             }
         };
-        // Charged as V5 counts it: the instructions, each read at every
-        // `Read` of it and each slot touched, and the gate.
         let cost = callback_cost(&prog.code, &reads, gate.and_then(|g| reads.get(g)));
         self.budget
             .callback_ops(cost)
@@ -2961,8 +2488,6 @@ impl Cx<'_> {
             after,
         });
         p.signature.push(OutTy::of(prog.conv));
-        // The root's slots: a new one appended, a known one's domain the
-        // join this consumer proved.
         for s in &prog.slots {
             let def = skin_model::present::SlotDef {
                 init: s.init,
@@ -2977,11 +2502,6 @@ impl Cx<'_> {
         Ok(Ok(k))
     }
 
-    /// The note of a decorative callback in `field` replaced for `why`.
-    /// Off play a number or option read the profile does not bridge is
-    /// noted as the JSON field of the same id is, by the profile's own
-    /// treatment (docs/stage3.md §3, Selection); any other read keeps its
-    /// callback's note.
     fn callback_note(&self, field: &'static str, why: Unsupported) -> NoteKind {
         if self.kind != ScreenKind::Play
             && let Unsupported::Unmapped { api, id } = why

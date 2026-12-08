@@ -1,15 +1,9 @@
-//! Effective number and text properties: what the source's
-//! property factories return for an id or a name, and which of those the
-//! model shows, on each kind of screen.
-
 use skin_model::{ScreenKind, SelectionText, TargetName};
 
 use super::result::{self, profile::ResValue};
 use super::selection::profile::{Class, SelText, SelValue};
 use super::selection::{self};
 
-/// The ids of `IntegerPropertyFactory.ValueType` with their names
-/// (`IntegerPropertyFactory.java:64-~490` at `0.8.9`), sorted by id.
 pub(crate) const VALUE_TYPES: &[(i32, &str)] = &[
     (10, "hispeed_lr2"),
     (12, "notesdisplaytiming"),
@@ -161,16 +155,9 @@ pub(crate) const VALUE_TYPES: &[(i32, &str)] = &[
     (1164, "chartlength_second"),
 ];
 
-/// The id ranges `ValueType.getProperty` builds
-/// (`IntegerPropertyFactory.java:496-532`): durations, best and rival
-/// counts and rates, judgment counts and their early/late splits.
 const VALUE_RANGES: &[(i32, i32)] = &[(80, 89), (110, 114), (280, 289), (410, 419), (1_312, 1_327)];
 
-/// The numbered patterns (`IntegerPropertyFactory.java:984-1000`): ids,
-/// and names as a prefix with a 1-based number.
 const VALUE_PATTERN_IDS: &[i32] = &[
-    // ranking ex score and index, 380-399; folder clear counts, 320-330
-    // (named below); the IR clear counts and rates.
     202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 222,
     223, 224, 225, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240,
 ];
@@ -203,8 +190,6 @@ const IR_CLEARS: [&str; 11] = [
     "max",
 ];
 
-/// The string property ids and names of `StringPropertyFactory.StringType`
-/// (`StringPropertyFactory.java:~176-~400`), sorted by id.
 pub(crate) const STRING_TYPES: &[(i32, &str)] = &[
     (1, "rival"),
     (2, "player"),
@@ -234,9 +219,6 @@ pub(crate) const STRING_TYPES: &[(i32, &str)] = &[
     (1031, "songhashsha256"),
 ];
 
-/// The numbered string patterns (`StringPropertyFactory.java:79-99`):
-/// first id, count, name prefix and suffix, and the first name number
-/// (the index mappers, `StringPropertyFactory.java:81, 87, 150-153`).
 const STRING_PATTERNS: &[(i32, i32, &str, &str, i32)] = &[
     (40, 10, "key", "", 1),
     (240, 44, "key", "", 11),
@@ -253,181 +235,64 @@ const STRING_PATTERNS: &[(i32, i32, &str, &str, i32)] = &[
     (1_080, 16, "practice_item_value", "", 1),
 ];
 
-/// What an integer property shows in the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Value {
     ExScore,
     MaxCombo,
-    /// The whole chart's note count (74, 106), in every attempt, a
-    /// practice round's too.
     ChartNotes,
-    /// The source's 7-key point (`point`, 100; `ScoreDataProperty.java:
-    /// 76-79`), over the attempt's targets: a section's during section
-    /// practice, as the source's practice counts only its section's notes
-    /// (`pattern/PracticeModifier.java:30-40`, `play/JudgeManager.java:135`).
     Point,
-    /// The gauge's whole percent.
     GaugePercent,
-    /// The gauge's tenths of a percent (D4 below 0.1 %).
     GaugeTenths,
-    /// A judgment count: `count.perfect`..`count.poor`, then
-    /// `count.empty_poor`.
     Count(u8),
-    /// The scored POORs, early and late: empty POORs never among them,
-    /// whatever the preset's `empty_poor.counted`, as the source keeps its
-    /// judge index 4 apart from 5 (`ScoreData.java:277-278`). `Count(4)`
-    /// includes them under such a preset.
     ScoredPoor,
-    /// `combobreak` (425, `IntegerPropertyFactory.java:461-462`): BAD and
-    /// the scored POORs.
     ComboBreak,
-    /// `bad_plus_poor_plus_miss` (427, `:465-467`): those and the empty
-    /// POORs.
     BadPoorMiss,
-    /// `totalearly` and `totallate` (423, 424): `count.fast` and
-    /// `count.slow`, the early and the late judgments GREAT to POOR and
-    /// empty POORs, as the source sums judges 1 to 5
-    /// (`IntegerPropertyFactory.java`, `totalearly`, `totallate`).
     Fast,
     Slow,
-    /// A judgment's early and late counts, `count.early.perfect`..
-    /// `count.early.poor`, then `count.early.empty_poor`, and the same
-    /// late: 410 to 419 in early and late pairs PERFECT to POOR, 421
-    /// (`early_miss`) and 422 (`late_miss`) for the empty POOR. Early is
-    /// pressed at or before the note, as the source's `note − press ≥ 0`;
-    /// a miss is late; a long note takes the side of whichever of its
-    /// head and its release lies farther from its time, the release on a
-    /// tie (`play/JudgeManager.java:511-520`, in `update`, which compares
-    /// the two distances; `updateMicro`, which counts).
     Early(u8),
     Late(u8),
-    /// The rate over the targets judged so far, whole percent and
-    /// hundredths (D4): the source's `getNowRate*`
-    /// (`IntegerPropertyFactory.java:176-180`).
     CurrentRatePercent,
     CurrentRateFraction,
-    /// The rate over the attempt's targets, whole percent and hundredths
-    /// (D4): the source's `getRate*`
-    /// (`IntegerPropertyFactory.java:187-188, 200-201, 690-699`).
     WholeRatePercent,
     WholeRateFraction,
-    /// The chart's highest and lowest BPM, whole (`maxbpm`, `minbpm`;
-    /// `IntegerPropertyFactory.java:161-166`), while the range is known.
     BpmMax,
     BpmMin,
-    /// The whole chart's MAIN tempo, whole (`mainbpm`, `:167-173`, the
-    /// song information's tempo with the most notes,
-    /// `song/SongInformation.java:199-204`), the same in a practice
-    /// section and at any speed, while it is known.
     BpmMain,
-    /// The tempo at the display head, whole (`nowbpm`, `:204`), while it
-    /// is known.
     BpmNow,
-    /// The load's progress in % (`loading_progress`, `:224-229`), from
-    /// tapestry's load, where the source averages its BGA's and audio's
-    /// loaders.
     LoadPercent,
-    /// The chart's 1× length's whole minutes and seconds within the
-    /// minute (`chartlength_minute`, `chartlength_second`, `:473-478`),
-    /// from its notes' ends and its background sounds.
     LengthMinutes,
     LengthSeconds,
-    /// The elapsed play time's minutes and seconds (`playtime_minute`,
-    /// `playtime_second`, `:205-206`).
     ElapsedMinutes,
     ElapsedSeconds,
-    /// The remaining time's minutes and seconds (`timeleft_minute`,
-    /// `timeleft_second`, `:207-222`), rounded up to the play's finish
-    /// point without the source's added second.
     RemainingMinutes,
     RemainingSeconds,
-    /// The configured lane cover, lift and hidden cover in ‰, whatever
-    /// their switches, and the configured lane cover over the whole lane
-    /// above the lift the lanes draw (`lanecover1`, `lift1`, `hidden1`,
-    /// `lanecover2`, `:68-89`).
     CoverPermille,
     LiftPermille,
     HiddenPermille,
     CoverAbsolutePermille,
-    /// The multiplicative hi-speed in hundredths, whole and its
-    /// hundredths (`hispeed_lr2`, `hispeed`, `hispeed_afterdot`,
-    /// `:586-602`), while the scroll policy has one.
     HispeedX100,
     HispeedWhole,
     HispeedFraction,
-    /// The travel duration in ms and its green number (`duration`,
-    /// `duration_green`, `:292-314`), while it is known.
     Duration,
     DurationGreen,
-    /// The chart's play level (`playlevel`, `:154`, `:580-584`), while it
-    /// is known.
     PlayLevel,
-    /// One of the eight duration variants' ms or green number, 1312 to
-    /// 1327 as `id − 1312` (`:532-556`): the tempo `n / 4` (current,
-    /// MAIN, minimum, maximum), with the configured lane cover or none
-    /// (`n / 2 % 2`), the green number for an odd `n`; each rounded half
-    /// up from the exact ratio (D4), while its variant is known.
     DurationVariant(u8),
-    /// `judge_duration1` (525, `:469`, `:909-916`): the latest judgment's
-    /// timing, note time minus press in ms (`play/JudgeManager.java:457`,
-    /// `:690`), as `judge.recent_ms` takes it, read whichever widget draws
-    /// judgments, where the source sets it only for a judge region its
-    /// judge widget makes (`play/JudgeManager.java:129-133`, `:678`).
     RecentTiming,
-    /// `chart_totalgauge` (368, `:389-394`): the song information's gauge
-    /// total, `(int) getTotal()`: the chart's `#TOTAL` read as the
-    /// reference decoder reads it, else the default its rule sets for an
-    /// absent one (`play/BMSPlayerRule.java:68-80`), whatever the play
-    /// preset, while the chart is known. The source has the song
-    /// information on a direct launch too (`PlayerResource.java:175`,
-    /// `song/SongData.java:130-139`, `:219`).
     SongTotal,
-    /// The play's best and target EX scores (`highscore`, 150, and
-    /// `target_score2` and `target_score`, 151 and 121;
-    /// `IntegerPropertyFactory.java:189, 195-196, 618-625` at `0.8.9`): B
-    /// and T, read once per play (docs/stage3.md S10-10).
     BestEx,
     TargetEx,
-    /// The current EX score's differences from the best and the target
-    /// paced to the judged targets (`diff_highscore`, 152, and
-    /// `diff_targetscore`, 153; `:197-198`, `:702-710`): the best paced by
-    /// its play's cumulative EX after each judged target, as the source
-    /// follows a stored best play's ghost, under the play preset's EX
-    /// weights where the source's are fixed, and linearly when the best
-    /// keeps no progress; drawn only while `best.valid` (not for a
-    /// `#RANDOM` chart, G15).
     BestDiff,
     TargetDiff,
-    /// The target's and the best's rates over the attempt's targets,
-    /// whole percent and hundredths (D4; `target_score_rate` 122 and its
-    /// `afterdot` 123, `:190-191`; `best_rate` 183 and its `afterdot` 184,
-    /// `:260-261`): the best's drawn only while `best.valid`.
     TargetRatePercent,
     TargetRateFraction,
     BestRatePercent,
     BestRateFraction,
-    /// `notesdisplaytiming` (12, `IntegerPropertyFactory.java:67`): the
-    /// display offset in ms, `display_offset.ms`, truncated toward zero as
-    /// the selection screen shows it, live after an offset key.
     DisplayOffset,
-    /// The application's readouts, 20 to 29 as `id − 20`
-    /// (`IntegerPropertyFactory.java:98-107`): the frames presented in the
-    /// last second (`current_fps`), the local year, month (1 to 12), day,
-    /// 24-hour hour, minute and second (`currenttime_*`, the source's
-    /// `Calendar` fields with its month made 1-based), and the uptime's
-    /// whole hours, minutes and seconds since launch (`boottime_*`,
-    /// `MainController.java:671-673`), read from `app.*` and `clock.*`.
     App(u8),
-    /// A selection number, over the selection schema
-    /// ([`super::selection::profile::number`]).
     Selection(SelValue),
-    /// A result number, over the result schema
-    /// ([`super::result::profile::number`]).
     Result(ResValue),
 }
 
-/// The field of [`Value::App`] and of the selection profile's
-/// application readouts `n`, `id − 20`; the last past them.
 pub(super) fn app_field(n: u8) -> &'static str {
     APP_FIELDS
         .get(usize::from(n))
@@ -435,7 +300,6 @@ pub(super) fn app_field(n: u8) -> &'static str {
         .unwrap_or("app.uptime_s")
 }
 
-/// The fields of [`Value::App`] by `id − 20`.
 const APP_FIELDS: [&str; 10] = [
     "app.fps",
     "clock.year",
@@ -449,14 +313,6 @@ const APP_FIELDS: [&str; 10] = [
     "app.uptime_s",
 ];
 
-/// The field of the player's totals number `id` on selection and the
-/// result (design.md "Personal Bests", skin projections), as the source
-/// reads its player data (`skin/property/IntegerPropertyFactory.java:94-120`
-/// at `0.8.9`): 17 to 19 the play time's hours, minutes and seconds
-/// (`:94-96`), 30 to 32 the plays, the clears and the plays less them
-/// (`:109-111`), 33 to 37 the PERFECT to POOR totals (`:112-116`, the
-/// fifth the POOR, not the empty POOR), and 333 PERFECT to BAD
-/// (`:117-120`); `None` for another id.
 pub(super) fn player_field(id: i32) -> Option<&'static str> {
     Some(match id {
         17 => "player.time_h",
@@ -475,7 +331,6 @@ pub(super) fn player_field(id: i32) -> Option<&'static str> {
     })
 }
 
-/// The fields of [`Value::DurationVariant`] by `id − 1312`.
 const DURATION_VARIANTS: [&str; 16] = [
     "duration.current.covered.ms",
     "duration.current.covered.green",
@@ -495,7 +350,6 @@ const DURATION_VARIANTS: [&str; 16] = [
     "duration.max.uncovered.green",
 ];
 
-/// The validity of [`Value::DurationVariant`] by `(id − 1312) / 2`.
 const DURATION_VARIANTS_VALID: [&str; 8] = [
     "duration.current.covered.valid",
     "duration.current.uncovered.valid",
@@ -508,7 +362,6 @@ const DURATION_VARIANTS_VALID: [&str; 8] = [
 ];
 
 impl Value {
-    /// The model expression.
     pub(crate) fn expr(self) -> &'static str {
         match self {
             Self::ExScore => "ex_score",
@@ -588,8 +441,6 @@ impl Value {
         }
     }
 
-    /// The condition the value is drawn under, when it can be unknown:
-    /// an unknown value draws nothing rather than a 0.
     pub(crate) fn availability(self) -> Option<&'static str> {
         match self {
             Self::BpmMax | Self::BpmMin => Some("bpm.range_valid"),
@@ -607,13 +458,6 @@ impl Value {
         }
     }
 
-    /// Whether the source reads it as `Integer.MIN_VALUE` before the
-    /// first judgment, where the play reads a value: the EX score and the
-    /// score rates, whose score data is null until a judgment
-    /// (`MainState.java:38`, `play/BMSPlayer.java:1038`;
-    /// `IntegerPropertyFactory.java:176-181`, `:606-616`, `:690-700` at
-    /// `0.8.9`). An object choosing or showing by it skips its conditions
-    /// and timer there; the program's gates cannot.
     pub(crate) fn pre_judgment(self) -> bool {
         matches!(
             self,
@@ -625,7 +469,6 @@ impl Value {
         )
     }
 
-    /// Whether the value differs from the source in an owner-decided way.
     pub(crate) fn deviates(self) -> bool {
         !matches!(
             self,
@@ -655,7 +498,6 @@ impl Value {
         )
     }
 
-    /// The essential part a result value shows (owner decision O4).
     pub(crate) fn essential(self) -> Option<super::policy::EssentialPart> {
         match self {
             Self::Result(v) => v.part,
@@ -663,8 +505,6 @@ impl Value {
         }
     }
 
-    /// The role of an element showing the value: its critical or
-    /// essential part's, else decorative.
     pub(crate) fn role(self) -> super::policy::Role {
         use super::policy::Role;
         self.part()
@@ -673,7 +513,6 @@ impl Value {
             .unwrap_or(Role::Decorative)
     }
 
-    /// The critical part a play-critical value shows (owner decision 5).
     pub(crate) fn part(self) -> Option<super::policy::CriticalPart> {
         match self {
             Self::ExScore => Some(super::policy::CriticalPart::ExScore),
@@ -682,8 +521,6 @@ impl Value {
         }
     }
 
-    /// The least and greatest value [`Self::expr`] gives: its field's
-    /// declared range, divided or reduced as the expression is.
     pub(crate) fn range(self) -> (i64, i64) {
         let sum = |terms: i64| (0, terms * i64::from(skin_model::MAX_COUNT));
         match self {
@@ -701,8 +538,6 @@ impl Value {
         };
         let (lo, hi) = match schema.field(name).map(|(_, f)| f.ty) {
             Some(skin_model::FieldTy::Int { lo, hi }) => (i64::from(lo), i64::from(hi)),
-            // Never met (a test reads every value); the widest range is
-            // the safe one.
             _ => (i64::from(i32::MIN), i64::from(i32::MAX)),
         };
         let by = |r: &str| {
@@ -710,8 +545,6 @@ impl Value {
                 .and_then(|k| k.parse::<i64>().ok())
                 .filter(|&k| k > 0)
         };
-        // The last operator bounds the value: `x / a % k` is within
-        // `0..k`, as `x % k` is, for a nonnegative `x`.
         let op = op.map(|r| r.rfind(['/', '%']).and_then(|i| r.get(i..)).unwrap_or(r));
         match op {
             Some(r) if r.starts_with('/') => by(r).map_or((lo, hi), |k| (lo / k, hi / k)),
@@ -721,23 +554,14 @@ impl Value {
     }
 }
 
-/// An integer property as the factory resolves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IntProp {
-    /// The factory returns null: nothing is drawn.
     Null,
-    /// A property the model shows.
     Shown(Value),
-    /// A property the model has no value for, by id when it has one.
     Unsupported(Option<i32>),
-    /// A selection property bridged only with the native settings (class
-    /// E of the selection profile): it draws nothing until then.
     Unavailable(i32),
 }
 
-/// A `value` field as the value-property factory resolves it on a `kind`
-/// screen (`JsonSkinSerializer.java:103-104`): an id or a name; a name
-/// the factory does not know is a script, which the model does not run.
 pub(crate) fn value_prop(kind: ScreenKind, value: &super::Prop) -> IntProp {
     match value {
         super::Prop::Id(n) => int_in(kind, *n),
@@ -749,9 +573,6 @@ pub(crate) fn value_prop(kind: ScreenKind, value: &super::Prop) -> IntProp {
     }
 }
 
-/// Integer property `name` on a `kind` screen as the factory resolves
-/// it, with its id when it has one; `None` for a name the factory does
-/// not know, which the source runs as a script (dev-tools).
 #[cfg(feature = "dev-tools")]
 pub(crate) fn int_named(kind: ScreenKind, name: &str) -> Option<(IntProp, Option<i32>)> {
     match name_id(name) {
@@ -760,7 +581,6 @@ pub(crate) fn int_named(kind: ScreenKind, name: &str) -> Option<(IntProp, Option
     }
 }
 
-/// The id of integer property `name`, when the factory names one.
 fn name_id(name: &str) -> Option<i32> {
     VALUE_TYPES
         .iter()
@@ -768,15 +588,10 @@ fn name_id(name: &str) -> Option<i32> {
         .map(|&(id, _)| id)
 }
 
-/// Integer property `id` on a `kind` screen: play's mapping, or the
-/// selection or result profile's ([`selection::profile::number`],
-/// [`super::result::profile::number`]), an id outside
-/// it as the factory knows it ([`int_by_id`]) but shown by nothing.
 pub(crate) fn int_in(kind: ScreenKind, id: i32) -> IntProp {
     let class = match kind {
         ScreenKind::Selection => selection::profile::number(id).map(|c| c.map(Value::Selection)),
         ScreenKind::Result => result::profile::number(id).map(|c| c.map(Value::Result)),
-        // The decision shows no number.
         ScreenKind::Decision => None,
         ScreenKind::Play => return int_by_id(id),
     };
@@ -791,7 +606,6 @@ pub(crate) fn int_in(kind: ScreenKind, id: i32) -> IntProp {
     }
 }
 
-/// The model value of known integer property `id`.
 fn shown(id: i32) -> Option<Value> {
     Some(match id {
         71 | 101 => Value::ExScore,
@@ -859,10 +673,6 @@ fn shown(id: i32) -> Option<Value> {
     })
 }
 
-/// What `main_state.judge(n)` reads (`MainStatePropertyLuaApiExporter.java:
-/// 87-93`): the count of judge index `n`, 0 PERFECT to 5 the empty POOR
-/// (`ScoreData.java:266`), `None` for any other index, which the source
-/// reads as 0 (`:279`).
 pub(crate) fn judge_count(n: i64) -> Option<Value> {
     Some(match n {
         0..=3 => Value::Count(u8::try_from(n).ok()?),
@@ -872,7 +682,6 @@ pub(crate) fn judge_count(n: i64) -> Option<Value> {
     })
 }
 
-/// `getIntegerProperty(int)` (`IntegerPropertyFactory.java:36-49`).
 pub(crate) fn int_by_id(id: i32) -> IntProp {
     let known = VALUE_TYPES.binary_search_by_key(&id, |&(i, _)| i).is_ok()
         || VALUE_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id))
@@ -885,8 +694,6 @@ pub(crate) fn int_by_id(id: i32) -> IntProp {
     shown(id).map_or(IntProp::Unsupported(Some(id)), IntProp::Shown)
 }
 
-/// Whether `name` is `prefix`, a number in `first..first + count`, and
-/// `suffix`.
 fn numbered(name: &str, prefix: &str, suffix: &str, first: i32, count: i32) -> Option<i32> {
     let n = name
         .strip_prefix(prefix)?
@@ -896,14 +703,8 @@ fn numbered(name: &str, prefix: &str, suffix: &str, first: i32, count: i32) -> O
     (first..first + count).contains(&n).then_some(n)
 }
 
-/// The pattern names' numbers 1 to 10, as `numberedNames` writes them
-/// (`IntegerPropertyFactory.java:1072-1078`).
 const RANKS: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
 
-/// `getIntegerProperty(String)` (`IntegerPropertyFactory.java:51-62`):
-/// `None` for a name the factory does not know, a script. Every pattern
-/// name is matched by equality, as the factory's are
-/// (`IntegerPropertyFactory.java:1029-1037`).
 pub(crate) fn int_by_name(name: &str) -> Option<IntProp> {
     if let Some(&(id, _)) = VALUE_TYPES.iter().find(|(_, n)| *n == name) {
         return Some(int_by_id(id));
@@ -924,56 +725,22 @@ pub(crate) fn int_by_name(name: &str) -> Option<IntProp> {
     pattern.then_some(IntProp::Unsupported(None))
 }
 
-/// An image-index property (`getImageIndexProperty(int)`,
-/// `IntegerPropertyFactory.java:920-961`), the namespace of an image
-/// group's `ref` and an image set's `ref`: apart from the value
-/// properties, where 40 resolves to nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IndexProp {
-    /// The factory returns null: the source selects entry 0
-    /// (`SkinImage.java:123-125`).
     Null,
-    /// `gaugetype_1p` (40, `IntegerPropertyFactory.java:1128-1135`): the
-    /// shown gauge's type, 0-5 in ordinary play, read from `gauge.kind`
-    /// while `gauge.valid`.
     GaugeKind,
-    /// `lanecover`, `lift`, `hidden` (330-332, `:1261-1295`): whether
-    /// each cover is switched on, read from the play's current switches.
-    /// The source reads the configuration's flags while its lanes draw
-    /// from a copy (`LaneRenderer.java:91`), so a switch toggled in play
-    /// (`ControlInputProcessor.java:162-166`) changes ours, not its.
     CoverEnabled,
     LiftEnabled,
     HiddenEnabled,
-    /// `option_1p` (42, `IntegerPropertyFactory.java:1136-1143`): the lane
-    /// option the attempt's chart was arranged by, read from `lane_option`
-    /// (0 OFF, 1 MIRROR, 2 RANDOM, 3 R-RANDOM, 4 S-RANDOM).
     RandomOption,
-    /// `hsfix` (55, `IntegerPropertyFactory.java:1161-1186`): the speed
-    /// policy's hi-speed fix, 0 Classic and Floating 1 to 4 by its
-    /// reference tempo (start, maximum, main, minimum), read from
-    /// `settings.fix_hispeed`, the play's live presentation, where the
-    /// source reads the stored play configuration (D4).
     FixHispeed,
-    /// `autoadjust` (75, `IntegerPropertyFactory.java:1110`): the
-    /// auto-adjust setting, 0 (off), as tapestry has none.
     AutoAdjust,
-    /// The 1P lanes' visual states (500-507, `:929-935`,
-    /// `play/JudgeManager.java:805-811`), by the source's skin offset: 0 the
-    /// scratch, 1-7 the keys, as [`bms_model::Lane::index`] numbers them
-    /// (`play/LaneProperty.java:50`). Read from `judge.lane.N`.
     LaneJudge(u8),
-    /// A selection image index's selector over the selection schema
-    /// ([`selection::profile::image_index`]).
     Selection(&'static str),
-    /// A selection setting or action button, bridged only with the native
-    /// settings: it draws nothing until then.
     Unavailable(i32),
-    /// A property the model has no value for.
     Unsupported(i32),
 }
 
-/// The fields of [`IndexProp::LaneJudge`], by lane.
 const LANE_JUDGES: [&str; 8] = [
     "judge.lane.0",
     "judge.lane.1",
@@ -986,9 +753,6 @@ const LANE_JUDGES: [&str; 8] = [
 ];
 
 impl IndexProp {
-    /// The integer selector in the model: `None` for an unsupported one.
-    /// The gauge's type compares `gauge.kind` with every variant, never
-    /// casting it, and hides while the gauge is invalid.
     pub(crate) fn selector(self) -> Option<&'static str> {
         Some(match self {
             Self::Null => "0",
@@ -1010,10 +774,6 @@ impl IndexProp {
         })
     }
 
-    /// Whether the selector differs from the source in an owner-decided
-    /// way (D4): the gauge's type projected onto the six looks, and the
-    /// switches and the hi-speed fix read from the play rather than the
-    /// configuration.
     pub(crate) fn deviates(self) -> bool {
         !matches!(
             self,
@@ -1028,12 +788,6 @@ impl IndexProp {
     }
 }
 
-/// Image-index property `id` on a `kind` screen: play's mapping, or the
-/// selection or result profile's ([`selection::profile::image_index`],
-/// [`super::result::profile::image_index`]), an id
-/// outside it unsupported where the factory knows it and selecting entry
-/// 0 where it does not. Selection's 72 is the BGA setting's index as the
-/// option panels leave it (`settings.bga`), read each frame.
 pub(crate) fn index_in(kind: ScreenKind, id: i32) -> IndexProp {
     if kind == ScreenKind::Selection && id == BGA_SETTING {
         return IndexProp::Selection("settings.bga");
@@ -1041,7 +795,6 @@ pub(crate) fn index_in(kind: ScreenKind, id: i32) -> IndexProp {
     let class = match kind {
         ScreenKind::Selection => selection::profile::image_index(id),
         ScreenKind::Result => result::profile::image_index(id),
-        // The decision selects by no image index.
         ScreenKind::Decision => None,
         ScreenKind::Play => return index_by_id(id),
     };
@@ -1056,15 +809,8 @@ pub(crate) fn index_in(kind: ScreenKind, id: i32) -> IndexProp {
     }
 }
 
-/// Image index 72, `bga` (`IntegerPropertyFactory.java:1113` at `0.8.9`):
-/// the BGA setting.
 const BGA_SETTING: i32 = 72;
 
-/// The image-index ids the factory knows besides the supported ones
-/// (`IntegerPropertyFactory.java:920-961, 1088-1383`): the `IndexType`
-/// entries, the ranking patterns 380-399, the skin-selection ids
-/// (`SkinPropertyMapper.java:101-104`) and the judge readings 508-519 and
-/// 1510-1699 (`SkinProperty.java:1054-1067`).
 const INDEX_KNOWN: &[(i32, i32)] = &[
     (10, 12),
     (43, 43),
@@ -1089,7 +835,6 @@ const INDEX_KNOWN: &[(i32, i32)] = &[
     (1_510, 1_699),
 ];
 
-/// The image-index property `id`.
 pub(crate) fn index_by_id(id: i32) -> IndexProp {
     match id {
         40 => IndexProp::GaugeKind,
@@ -1105,36 +850,20 @@ pub(crate) fn index_by_id(id: i32) -> IndexProp {
     }
 }
 
-/// A string property as the factory resolves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StrProp {
     Null,
-    /// A chart header field, by id 10–16.
     Field(i32),
-    /// A selection screen's own string.
     Screen(SelectionText),
-    /// A target's name (design.md "Personal Bests", Target): on selection
-    /// any, on the result the chosen one. Only [`str_in`] makes one, so
-    /// a screen that does not bridge it never sees it.
     Target(TargetName),
-    /// The empty string, as the scene always holds it: on play the table
-    /// level and name, `tablefull` (1003, `StringPropertyFactory.java:261`),
-    /// as there are no difficulty tables (stage3.md §1). Nothing draws.
     Empty,
     Unsupported(Option<i32>),
 }
 
-/// `tablefull`, the difficulty table's level and name.
 const TABLE_FULL: i32 = 1_003;
 
-/// `target`, the chosen target's name.
 const TARGET: i32 = 3;
 
-/// String property `id` on a `kind` screen: play's mapping, or the
-/// selection, decision or result profile's ([`selection::profile::text`],
-/// [`super::decision::profile::text`], [`super::result::profile::text`]),
-/// an id outside it
-/// as the factory knows it ([`str_by_id`]).
 pub(crate) fn str_in(kind: ScreenKind, id: i32) -> StrProp {
     if kind == ScreenKind::Play && id == TABLE_FULL {
         return StrProp::Empty;
@@ -1169,8 +898,6 @@ pub(crate) fn str_in(kind: ScreenKind, id: i32) -> StrProp {
     }
 }
 
-/// String property `name` on a `kind` screen ([`str_by_name`] through
-/// [`str_in`]).
 pub(crate) fn str_by_name_in(kind: ScreenKind, name: &str) -> Option<StrProp> {
     match STRING_TYPES.iter().find(|(_, n)| *n == name) {
         Some(&(id, _)) => Some(str_in(kind, id)),
@@ -1181,10 +908,6 @@ pub(crate) fn str_by_name_in(kind: ScreenKind, name: &str) -> Option<StrProp> {
     }
 }
 
-/// The id a neighbouring target's name reads by its name
-/// (`StringPropertyFactory.java:86-88`, `:143-150` at `0.8.9`):
-/// `targetnamep<v>`, `v` before the chosen one, is 210 − `v`, and
-/// `targetnamen<v>`, `v` after it, 209 + `v`, `v` from 1 to 10.
 // Source: SF-023
 fn target_name_id(name: &str) -> Option<i32> {
     if let Some(v) = numbered(name, "targetnamep", "", 1, 10) {
@@ -1194,7 +917,6 @@ fn target_name_id(name: &str) -> Option<i32> {
     }
 }
 
-/// `getStringProperty(int)`.
 pub(crate) fn str_by_id(id: i32) -> StrProp {
     if (10..=16).contains(&id) {
         return StrProp::Field(id);
@@ -1210,7 +932,6 @@ pub(crate) fn str_by_id(id: i32) -> StrProp {
     }
 }
 
-/// `getStringProperty(String)`: `None` for an unknown name, a script.
 pub(crate) fn str_by_name(name: &str) -> Option<StrProp> {
     if let Some(&(id, _)) = STRING_TYPES.iter().find(|(_, n)| *n == name) {
         return Some(str_by_id(id));
@@ -1244,8 +965,6 @@ mod tests {
         assert!(STRING_TYPES.contains(&(12, "fulltitle")));
     }
 
-    /// A play skin's numbers 74 and 106, by id and by name, read the
-    /// whole chart's note count, which keeps the source's rule.
     #[test]
     fn numbers_74_and_106_read_the_chart_note_count() {
         let scope = skin_model::Scope::new(&skin_model::PLAY);
@@ -1263,10 +982,6 @@ mod tests {
         assert!(skin_model::compile("chart.notes", &scope, skin_model::Ty::Int).is_ok());
     }
 
-    /// Numbers 20 to 29 read the application's readouts on play, on
-    /// selection and on result, by id and by name, each the field of the
-    /// same name and range in every schema, always available; 19 and 30
-    /// stay unsupported.
     #[test]
     fn application_readouts_resolve_on_play_selection_and_result() {
         let scope = skin_model::Scope::new(&skin_model::PLAY);
@@ -1330,7 +1045,6 @@ mod tests {
                 .is_ok()
             );
         }
-        // The player's totals: unsupported on play, bridged on selection.
         assert_eq!(int_by_id(19), IntProp::Unsupported(Some(19)));
         assert_eq!(int_by_id(30), IntProp::Unsupported(Some(30)));
         for (id, field) in [
@@ -1375,7 +1089,6 @@ mod tests {
             assert_eq!(int_by_name(name), Some(IntProp::Shown(value)), "{name}");
             assert!(value.deviates() && value.part().is_none());
         }
-        // The readouts, each guarded while it can be unknown.
         for (id, name, value, guard) in [
             (90, "maxbpm", Value::BpmMax, Some("bpm.range_valid")),
             (91, "minbpm", Value::BpmMin, Some("bpm.range_valid")),
@@ -1415,8 +1128,6 @@ mod tests {
                 assert!(skin_model::compile(g, &scope, skin_model::Ty::Bool).is_ok());
             }
         }
-        // The early and late counts and their totals, counted as the
-        // source counts them: no D4 note.
         let early_late = [
             (410, None, Value::Early(0), "count.early.perfect"),
             (411, None, Value::Late(0), "count.late.perfect"),
@@ -1454,7 +1165,6 @@ mod tests {
             assert!(!value.deviates() && value.part().is_none(), "{id}");
             assert!(skin_model::compile(expr, &scope, skin_model::Ty::Int).is_ok());
         }
-        // The recent timing, 1P only: the other players' stay unsupported.
         let recent = Value::RecentTiming;
         assert_eq!(int_by_id(525), IntProp::Shown(recent));
         assert_eq!(int_by_name("judge_duration1"), Some(IntProp::Shown(recent)));
@@ -1470,14 +1180,11 @@ mod tests {
         for id in [526, 527] {
             assert_eq!(int_by_id(id), IntProp::Unsupported(Some(id)), "{id}");
         }
-        // Neither is a value property; others keep needing their own data.
         assert_eq!(int_by_id(15), IntProp::Null);
         assert_eq!(int_by_id(131), IntProp::Null);
         for id in [372, 373] {
             assert_eq!(int_by_id(id), IntProp::Unsupported(Some(id)), "{id}");
         }
-        // The load's progress and the chart's 1× length, each from
-        // tapestry's own data (G8, G15: D4 notes), always known in a play.
         for (id, name, value, expr, range) in [
             (
                 165,
@@ -1509,8 +1216,6 @@ mod tests {
             let scope = skin_model::Scope::new(&skin_model::PLAY);
             assert!(skin_model::compile(expr, &scope, skin_model::Ty::Int).is_ok());
         }
-        // 1312 to 1327: each variant's ms and green, under its validity,
-        // by numeric id only.
         for (n, (t, k)) in ["current", "main", "min", "max"]
             .into_iter()
             .flat_map(|t| ["covered", "uncovered"].map(|k| (t, k)))
@@ -1534,7 +1239,6 @@ mod tests {
         assert_eq!(int_by_id(1_311), IntProp::Null);
         assert_eq!(int_by_id(1_328), IntProp::Null);
 
-        // The earlier values are never guarded.
         for v in [
             Value::ExScore,
             Value::ChartNotes,
@@ -1544,15 +1248,11 @@ mod tests {
             assert_eq!(v.availability(), None);
         }
         assert!(!Value::GaugePercent.deviates() && !Value::Count(5).deviates());
-        // 40 is no value property; as an image index it is the gauge type.
         assert_eq!(int_by_id(40), IntProp::Null);
         assert_eq!(int_by_name("gaugetype_1p"), None);
         assert_eq!(index_by_id(40), IndexProp::GaugeKind);
         assert_eq!(index_by_id(42), IndexProp::RandomOption);
         assert_eq!(index_by_id(43), IndexProp::Unsupported(43));
-        // The 1P lanes' visual states, 500 the scratch to 507 key 7, read
-        // from each lane's field and keeping the source; 508, 509 and the
-        // other players' stay unsupported, and none is a value property.
         let scope = skin_model::Scope::new(&skin_model::PLAY);
         for n in 0..8_u8 {
             let id = 500 + i32::from(n);
@@ -1577,7 +1277,6 @@ mod tests {
         );
         assert_eq!(int_by_name("nope"), None);
         assert_eq!(str_by_id(13), StrProp::Field(13));
-        // The table texts' whole: empty on play, the factory's elsewhere.
         assert_eq!(str_in(ScreenKind::Play, 1_003), StrProp::Empty);
         assert_eq!(
             str_by_name_in(ScreenKind::Play, "tablefull"),
@@ -1600,11 +1299,6 @@ mod tests {
         );
     }
 
-    /// S10-44: the target names bind on selection by id and by name, 200
-    /// the tenth before the chosen one to 209 the first, 210 the first
-    /// after it to 219 the tenth (`StringPropertyFactory.java:86-88` at
-    /// `0.8.9`); the result binds the chosen one alone; decision and play
-    /// bind none.
     // Source: SF-023
     #[test]
     fn target_names_bind_by_id_and_by_name() {
@@ -1652,9 +1346,6 @@ mod tests {
 
     #[test]
     fn names_resolve_exactly_as_the_source_s_factories_resolve_them() {
-        // The integer patterns' names by equality
-        // (`IntegerPropertyFactory.java:1029-1037`, `:1072-1078`): any
-        // other spelling of a rank is a script.
         for name in [
             "ranking_exscore1",
             "ranking_exscore10",
@@ -1680,17 +1371,12 @@ mod tests {
         ] {
             assert_eq!(int_by_name(name), None, "{name}");
         }
-        // The string patterns parse their number as `Integer.parseInt`
-        // does (`StringPropertyFactory.java:57-63`), apart from digits
-        // other than ASCII, which are left to scripts.
         assert_eq!(str_by_name("key+1"), Some(StrProp::Unsupported(None)));
         assert_eq!(str_by_name("key\u{ff11}"), None);
     }
 
     #[test]
     fn image_indices_resolve() {
-        // Each known range's ends are known, one past them null; 55 and
-        // 75 are bridged.
         let known = |id: i32| match id {
             55 => IndexProp::FixHispeed,
             75 => IndexProp::AutoAdjust,
@@ -1706,8 +1392,6 @@ mod tests {
             assert_eq!(index_by_id(id), IndexProp::Null, "{id}");
         }
         assert!(INDEX_KNOWN.windows(2).all(|w| w[0].1 < w[1].0));
-        // The whole of 450-466 is known (`IntegerPropertyFactory.java:1369`
-        // among them).
         for id in 450..=466 {
             assert_eq!(index_by_id(id), IndexProp::Unsupported(id), "{id}");
         }
@@ -1731,7 +1415,6 @@ mod tests {
         }
         assert_eq!(ops(IndexProp::Null), 1);
         assert!(!IndexProp::Null.deviates());
-        // 55 reads the fix itself; 75 is off, as the lane option is.
         assert_eq!(
             IndexProp::FixHispeed.selector(),
             Some("settings.fix_hispeed")
@@ -1758,12 +1441,8 @@ mod range_tests {
                     v.expr()
                 );
                 let (lo, hi) = v.range();
-                // The play level is signed, as an integer token is, the
-                // recent timing, as a note time minus a press is, and the
-                // point, whose wrapped terms reach all of `i32`.
                 let least = match v {
                     Value::PlayLevel | Value::RecentTiming => -i64::from(i32::MAX),
-                    // A difference from the best or the target is signed.
                     Value::BestDiff | Value::TargetDiff => -i64::from(skin_model::MAX_COUNT),
                     Value::DisplayOffset => -i64::from(i32::MAX - 1),
                     Value::Point => i64::from(i32::MIN),
