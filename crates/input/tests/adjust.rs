@@ -840,11 +840,7 @@ fn a_watching_controller_reaches_the_tap_and_records_nothing() {
     set.set_recorded(fed, vec![Q, W, LANE]);
     set.set_recorded(DeviceId(1), vec![Q, W, LANE]);
     set.set_recorded(DeviceId(2), vec![BUTTON_START, BUTTON_SELECT]);
-    for d in [DeviceId(1), DeviceId(2)] {
-        assert!(set.set_takes_part(d, false));
-        assert!(set.set_watches(d, true));
-    }
-    assert!(!set.set_watches(DeviceId(9), true));
+    set.set_watched(true);
     set.open_recording(TimeUs(5));
     let mut readers = set.take_readers();
     assert_eq!(
@@ -865,6 +861,13 @@ fn a_watching_controller_reaches_the_tap_and_records_nothing() {
         &[packet(2, BUTTON_START, 0), packet(2, BUTTON_SELECT, 0)],
     );
     batch(&mut set, 50, &[packet(fed.0, Q, 1), packet(fed.0, W, 1)]);
+    set.begin_batch(TimeUs(60));
+    set.connect(DeviceId(3), DeviceKind::Controller);
+    set.set_product(DeviceId(3), PRODUCT);
+    set.set_recorded(DeviceId(3), vec![BUTTON_START]);
+    set.packet(&packet(3, BUTTON_START, 1));
+    set.end_batch(TimeUs(61));
+    batch(&mut set, 70, &[packet(3, BUTTON_START, 0)]);
     let got: Vec<_> = std::iter::from_fn(|| readers[0].pop())
         .filter_map(|e| match e.kind {
             eval::InputKind::Control { control, value } => Some((e.received.0, control, value)),
@@ -883,16 +886,15 @@ fn a_watching_controller_reaches_the_tap_and_records_nothing() {
             (20, TapEvent::Press(SELECT)),
             (40, TapEvent::Release(START)),
             (40, TapEvent::Release(SELECT)),
+            (60, TapEvent::Press(START)),
+            (70, TapEvent::Release(START)),
         ]
     );
     set.close_recording();
-    assert!(set.set_watches(DeviceId(2), false));
-    batch(&mut set, 60, &[packet(2, BUTTON_START, 0)]);
-    batch(&mut set, 70, &[packet(2, BUTTON_START, 1)]);
-    assert!(
-        !drain(&mut rx)
-            .iter()
-            .any(|(_, e)| matches!(e, TapEvent::Press(_))),
-        "a controller neither taking part nor watching"
+    set.set_watched(false);
+    set.open_recording(TimeUs(80));
+    assert_eq!(
+        set.participants().map(|(d, _)| d).collect::<Vec<_>>(),
+        [DeviceId(2), DeviceId(3), DeviceId(1), fed]
     );
 }

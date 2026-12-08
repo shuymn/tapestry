@@ -771,7 +771,7 @@ pub struct Hook {
     /// Where the open play's time 0 lies on the clock.
     origin: Option<TimeUs>,
     /// The last recording's participants and their connections.
-    participants: Connections,
+    participants: Vec<(DeviceId, Option<u64>)>,
     /// The input thread's phase.
     phase: Phase,
     /// The ingress word the last boundary saw: a new generation masks the
@@ -799,10 +799,11 @@ pub struct Hook {
     #[cfg(feature = "dev-tools")]
     pad: Option<PadFeed>,
     replay: Option<(Box<ReplayFeed>, usize)>,
-    replaying: Option<(input::ScriptedInput, Connections)>,
+    replaying: Option<input::ScriptedInput>,
+    /// Whether the last play was a playback, whose tail follows every
+    /// device connected rather than its participants.
+    played_back: bool,
 }
-
-type Connections = Vec<(DeviceId, Option<u64>)>;
 
 /// A scenario's scripted controller as the input thread feeds it
 /// (dev-tools; design.md "Shortening Launch-Based Checks", controller
@@ -886,6 +887,7 @@ pub fn link(controls: Arc<Controls>, mode: Mode, waker: Waker) -> (Hook, InputLi
             pad: None,
             replay: None,
             replaying: None,
+            played_back: false,
         },
         InputLink {
             requests: req_tx,
@@ -923,7 +925,7 @@ impl Hook {
             }
             (Mode::Autoplay(_), None) => sources.end_batch(now),
             (Mode::Clock, Some(origin)) => {
-                if let Some((script, _)) = &mut self.replaying {
+                if let Some(script) = &mut self.replaying {
                     sources.set_publish_limit(
                         script
                             .next_after(now)
@@ -1276,10 +1278,13 @@ impl Hook {
         self.state
             .tripped
             .store(sources.gate().is_tripped(), Ordering::Release);
-        let connected = self
-            .participants
-            .iter()
-            .any(|&(d, c)| c.is_some() && sources.connection(d) == c);
+        let connected = if self.played_back {
+            sources.devices().next().is_some()
+        } else {
+            self.participants
+                .iter()
+                .any(|&(d, c)| c.is_some() && sources.connection(d) == c)
+        };
         self.state.connected.store(connected, Ordering::Release);
     }
 
@@ -1298,10 +1303,13 @@ impl Hook {
             Mode::Clock => {
                 if self.replay.is_some() {
                     self.play_back(sources, now, origin);
-                } else if !take_part(sources, recorded) {
-                    lines.push(
-                        "input: the controller set up in `tapestry keys` is not connected; this play uses the keyboard bindings only".to_owned()
-                    );
+                } else {
+                    self.end_playback(sources);
+                    if !take_part(sources, recorded) {
+                        lines.push(
+                            "input: the controller set up in `tapestry keys` is not connected; this play uses the keyboard bindings only".to_owned()
+                        );
+                    }
                 }
                 reset_gate(sources, &self.controls);
                 let start = match gate {
@@ -1447,6 +1455,7 @@ impl Hook {
             .participants()
             .map(|(d, _)| (d, sources.connection(d)))
             .collect();
+        self.played_back = false;
         let opening = Opening {
             origin,
             start,
@@ -1464,22 +1473,10 @@ impl Hook {
         let Some((feed, _)) = &self.replay else {
             return;
         };
-        let benched = match self.replaying.take() {
-            Some((_, benched)) => benched,
-            None => sources
-                .devices()
-                .map(|(d, _)| d)
-                .filter(|&d| sources.takes_part(d) == Some(true))
-                .map(|d| (d, sources.connection(d)))
-                .collect(),
-        };
         for i in 0..feed.kinds.len() {
             sources.disconnect(ReplayFeed::device(i));
         }
-        for &(d, _) in &benched {
-            sources.set_takes_part(d, false);
-            sources.set_watches(d, true);
-        }
+        sources.set_watched(true);
         let held_at = TimeUs(now.0.saturating_sub(1));
         let mut script = feed.script(held_at, origin);
         input::InputAdapter::poll(&mut script, held_at, sources);
@@ -1488,23 +1485,20 @@ impl Hook {
                 .next_at()
                 .map(|at| TimeUs(at.0.saturating_sub(origin.0))),
         );
-        self.replaying = Some((script, benched));
+        self.replaying = Some(script);
     }
 
     fn end_playback(&mut self, sources: &mut SourceSet) {
-        let Some((_, benched)) = self.replaying.take() else {
+        if self.replaying.take().is_none() {
             return;
-        };
+        }
         if let Some((feed, _)) = &self.replay {
             for i in 0..feed.kinds.len() {
                 sources.disconnect(ReplayFeed::device(i));
             }
         }
-        for &(d, _) in &benched {
-            sources.set_takes_part(d, true);
-            sources.set_watches(d, false);
-        }
-        self.participants = benched;
+        sources.set_watched(false);
+        self.played_back = true;
         sources.set_publish_limit(None);
     }
 
@@ -4517,6 +4511,7 @@ mod replay_tests {
     }
 
     const PAD: DeviceId = DeviceId(2);
+    const NEW_PAD: DeviceId = DeviceId(3);
     const PRODUCT: HidProduct = HidProduct {
         vendor_id: 0x1A2B,
         product_id: 0x3C4D,
@@ -4525,16 +4520,7 @@ mod replay_tests {
     const BUTTON_START: ControlId = ControlId(0x0009_0009);
     const BUTTON_SELECT: ControlId = ControlId(0x0009_000A);
 
-    fn watch_with_a_controller(
-        sources: &mut SourceSet,
-        controls: &Controls,
-        hook: &mut Hook,
-        link: &InputLink,
-    ) {
-        sources.begin_batch(TimeUs(MS));
-        sources.connect(PAD, DeviceKind::Controller);
-        sources.set_product(PAD, PRODUCT);
-        sources.end_batch(TimeUs(MS));
+    fn pad_tap(sources: &mut SourceSet, controls: &Controls, hook: &mut Hook, link: &InputLink) {
         controls.quit_leaves();
         controls.set_quit_hold(300 * MS);
         let pad = |control| TapControl::Controller {
@@ -4550,8 +4536,23 @@ mod replay_tests {
         tap.set_active(true);
         tap.set_panel_roles(0b01, 0b10);
         link.tap(tap);
-        hook.wake(sources, TimeUs(MS + 1));
+        hook.wake(sources, TimeUs(1));
         controls.enter_pad(PadMeaning::Play);
+    }
+
+    fn plug(hook: &mut Hook, sources: &mut SourceSet, device: DeviceId, at: i64) {
+        sources.begin_batch(TimeUs(at));
+        sources.connect(device, DeviceKind::Controller);
+        sources.set_product(device, PRODUCT);
+        sources.end_batch(TimeUs(at));
+        hook.wake(sources, TimeUs(at));
+    }
+
+    fn unplug(hook: &mut Hook, sources: &mut SourceSet, device: DeviceId, at: i64) {
+        sources.begin_batch(TimeUs(at));
+        sources.disconnect(device);
+        sources.end_batch(TimeUs(at));
+        hook.wake(sources, TimeUs(at));
     }
 
     fn batch(hook: &mut Hook, sources: &mut SourceSet, at: i64, packets: &[(DeviceId, ControlId)]) {
@@ -4568,13 +4569,19 @@ mod replay_tests {
         hook.wake(sources, TimeUs(at + 1));
     }
 
-    fn hold_to_quit(hook: &mut Hook, sources: &mut SourceSet, controls: &Controls, at: i64) {
-        batch(hook, sources, at, &[(PAD, BUTTON_START)]);
+    fn hold_to_quit(
+        hook: &mut Hook,
+        sources: &mut SourceSet,
+        controls: &Controls,
+        pad: DeviceId,
+        at: i64,
+    ) {
+        batch(hook, sources, at, &[(pad, BUTTON_START)]);
         batch(
             hook,
             sources,
             at + 10 * MS,
-            &[(PAD, BUTTON_SELECT), (KEYBOARD, Z)],
+            &[(pad, BUTTON_SELECT), (KEYBOARD, Z)],
         );
         hook.wake(sources, TimeUs(at + 10 * MS + 2));
         assert_eq!(controls.take(), None);
@@ -4589,35 +4596,115 @@ mod replay_tests {
         std::iter::from_fn(|| reader.pop()).collect()
     }
 
+    fn ask(
+        hook: &mut Hook,
+        link: &InputLink,
+        sources: &mut SourceSet,
+        at: i64,
+        (gate, focus): (Option<u32>, Option<u64>),
+    ) -> Reply {
+        link.requests
+            .send(Request::Open {
+                lead_in: LEAD_IN,
+                logic: std::thread::current(),
+                recorded: recorded(),
+                gate,
+                focus,
+            })
+            .unwrap();
+        hook.wake(sources, TimeUs(at));
+        link.replies.try_recv().unwrap()
+    }
+
+    fn close(hook: &mut Hook, link: &InputLink, sources: &mut SourceSet, at: i64) {
+        link.requests.send(Request::Close).unwrap();
+        hook.wake(sources, TimeUs(at));
+        assert!(matches!(link.replies.try_recv(), Ok(Reply::Closed(..))));
+    }
+
+    fn sources_of(sources: &SourceSet) -> Vec<DeviceId> {
+        sources.participants().map(|(d, _)| d).collect()
+    }
+
     #[test]
     fn the_watching_controller_quits_a_playback_and_feeds_nothing() {
         let (mut sources, controls, mut hook, link) = hooked();
-        watch_with_a_controller(&mut sources, &controls, &mut hook, &link);
+        pad_tap(&mut sources, &controls, &mut hook, &link);
+        plug(&mut hook, &mut sources, PAD, MS);
         let record = record();
         link.replay(Some(ReplayFeed::of(&record)));
         let t = 10_000 * MS;
         let origin = t + LEAD_IN.0;
         let mut opening = open(&mut hook, &link, &mut sources, t);
-        hold_to_quit(&mut hook, &mut sources, &controls, origin + 100 * MS);
+        hold_to_quit(&mut hook, &mut sources, &controls, PAD, origin + 100 * MS);
         hook.wake(&mut sources, TimeUs(origin + 2_000 * MS));
         assert_eq!(opening.start, record.start);
         assert_eq!(fed(&mut opening), record.events);
-        link.requests.send(Request::Close).unwrap();
-        hook.wake(&mut sources, TimeUs(origin + 3_000 * MS));
-        assert!(matches!(link.replies.try_recv(), Ok(Reply::Closed(..))));
+        close(&mut hook, &link, &mut sources, origin + 3_000 * MS);
         assert!(
             link.connected(),
             "the record's sources ending is no removal"
         );
-        sources.begin_batch(TimeUs(origin + 3_100 * MS));
-        sources.disconnect(PAD);
-        sources.end_batch(TimeUs(origin + 3_100 * MS));
-        hook.wake(&mut sources, TimeUs(origin + 3_100 * MS));
+        unplug(&mut hook, &mut sources, PAD, origin + 3_100 * MS);
         assert!(link.connected(), "the keyboard is still there");
-        sources.begin_batch(TimeUs(origin + 3_200 * MS));
-        sources.disconnect(KEYBOARD);
-        sources.end_batch(TimeUs(origin + 3_200 * MS));
-        hook.wake(&mut sources, TimeUs(origin + 3_200 * MS));
+        unplug(&mut hook, &mut sources, KEYBOARD, origin + 3_200 * MS);
         assert!(!link.connected(), "the player's last device was removed");
+    }
+
+    #[test]
+    fn a_device_first_connected_while_a_playback_is_deferred_only_watches() {
+        let (mut sources, controls, mut hook, link) = hooked();
+        pad_tap(&mut sources, &controls, &mut hook, &link);
+        let record = record();
+        link.replay(Some(ReplayFeed::of(&record)));
+        let t = 10_000 * MS;
+        let deferred = ask(&mut hook, &link, &mut sources, t, (Some(1), Some(99)));
+        assert!(matches!(deferred, Reply::Deferred));
+        plug(&mut hook, &mut sources, PAD, t + 10 * MS);
+        let reopen = t + 20 * MS;
+        let Reply::Opened(mut opening, _) =
+            ask(&mut hook, &link, &mut sources, reopen, (Some(2), None))
+        else {
+            panic!("the opening asked again did not open");
+        };
+        assert_eq!(sources_of(&sources), [REPLAYED]);
+        assert_eq!(opening.kinds, [DeviceKind::Keyboard]);
+        let origin = reopen + LEAD_IN.0;
+        hold_to_quit(&mut hook, &mut sources, &controls, PAD, origin + 100 * MS);
+        hook.wake(&mut sources, TimeUs(origin + 2_000 * MS));
+        assert_eq!(fed(&mut opening), record.events);
+    }
+
+    #[test]
+    fn a_device_plugged_in_during_a_playback_watches() {
+        let (mut sources, controls, mut hook, link) = hooked();
+        pad_tap(&mut sources, &controls, &mut hook, &link);
+        let record = record();
+        link.replay(Some(ReplayFeed::of(&record)));
+        let t = 10_000 * MS;
+        let origin = t + LEAD_IN.0;
+        let mut opening = open(&mut hook, &link, &mut sources, t);
+        plug(&mut hook, &mut sources, PAD, origin + 50 * MS);
+        hold_to_quit(&mut hook, &mut sources, &controls, PAD, origin + 100 * MS);
+        hook.wake(&mut sources, TimeUs(origin + 2_000 * MS));
+        assert_eq!(sources_of(&sources), [REPLAYED]);
+        assert_eq!(fed(&mut opening), record.events);
+    }
+
+    #[test]
+    fn a_playback_s_tail_follows_the_devices_connected_now() {
+        let (mut sources, _controls, mut hook, link) = hooked();
+        link.replay(Some(ReplayFeed::of(&record())));
+        let t = 10_000 * MS;
+        let origin = t + LEAD_IN.0;
+        let _opening = open(&mut hook, &link, &mut sources, t);
+        hook.wake(&mut sources, TimeUs(origin + 2_000 * MS));
+        close(&mut hook, &link, &mut sources, origin + 3_000 * MS);
+        assert!(link.connected());
+        plug(&mut hook, &mut sources, NEW_PAD, origin + 3_100 * MS);
+        unplug(&mut hook, &mut sources, KEYBOARD, origin + 3_200 * MS);
+        assert!(link.connected(), "a device plugged in since is connected");
+        unplug(&mut hook, &mut sources, NEW_PAD, origin + 3_300 * MS);
+        assert!(!link.connected(), "no device is connected");
     }
 }

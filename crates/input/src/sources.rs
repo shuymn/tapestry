@@ -85,9 +85,6 @@ struct Device {
     /// Whether it is a source of the next opening
     /// ([`SourceSet::set_takes_part`]).
     takes_part: bool,
-    /// Whether it reaches the adjustment tap while it takes no part
-    /// ([`SourceSet::set_watches`]).
-    watches: bool,
     /// Whether its input reaches the adjustment tap: a source of the open
     /// recording, else a device that would be one if recording opened now,
     /// or one that watches ([`SourceSet::set_adjustment`]).
@@ -217,6 +214,9 @@ pub struct SourceSet {
     /// A wake due besides the tap's ([`set_wake_at`](Self::set_wake_at)).
     wake_at: Option<TimeUs>,
     publish_limit: Option<TimeUs>,
+    /// Whether every device that is not fed watches
+    /// ([`set_watched`](Self::set_watched)).
+    watched: bool,
 }
 
 /// The mode `device.toml` sets for a controller model's bound axes.
@@ -263,6 +263,7 @@ impl SourceSet {
             presentation_offset: TimeUs(0),
             wake_at: None,
             publish_limit: None,
+            watched: false,
         })
     }
 
@@ -488,7 +489,7 @@ impl SourceSet {
     /// it opened now (those that take part,
     /// [`set_takes_part`](Self::set_takes_part), controllers first, up to
     /// `max_sources`), and the devices that watch
-    /// ([`set_watches`](Self::set_watches)). The controls they hold now are
+    /// ([`set_watched`](Self::set_watched)). The controls they hold now are
     /// counted as its holders.
     pub fn set_adjustment(&mut self, tap: AdjustmentTap) {
         self.adjust = Some(tap);
@@ -509,7 +510,7 @@ impl SourceSet {
         recount(
             self.adjust.as_mut(),
             &mut self.devices,
-            reach,
+            (reach, self.watched),
             owners_changed,
         );
         let at = self.presentation_time(self.batch_at);
@@ -721,7 +722,6 @@ impl SourceSet {
                 axis_ranges: Vec::new(),
                 product: None,
                 takes_part: true,
-                watches: false,
                 adjusts: false,
                 fed,
                 state_lost: false,
@@ -1002,20 +1002,15 @@ impl SourceSet {
         }
     }
 
-    /// Sets whether `device`, while it takes no part, still reaches the
-    /// adjustment tap: the player's own device watching a play that other
-    /// sources play. Nothing of it is recorded either way, and a fed
-    /// device never reaches the tap. A reconnected device does not watch.
-    /// Returns `false` for a device that is not connected.
-    pub fn set_watches(&mut self, device: DeviceId, watches: bool) -> bool {
-        match self.devices.iter_mut().find(|d| d.id == device) {
-            Some(d) => {
-                d.watches = watches;
-                self.recount_adjustment(false);
-                true
-            }
-            None => false,
-        }
+    /// Sets whether the plays from the next opening on are watched: the
+    /// fed devices play them, and every other device, whenever it
+    /// connects, takes no part but reaches the adjustment tap. Nothing of
+    /// a watching device is recorded, and a fed device never reaches the
+    /// tap. Each device's own [`set_takes_part`](Self::set_takes_part)
+    /// applies again once this is cleared.
+    pub fn set_watched(&mut self, watched: bool) {
+        self.watched = watched;
+        self.recount_adjustment(false);
     }
 
     /// A device was removed. A participating source records `Disconnected`
@@ -1144,11 +1139,13 @@ impl SourceSet {
         // Closed, the devices that would be sources are marked, as the
         // adjustment tap takes them (`recount`'s `Reach::Taking`).
         self.close_recording();
-        let taking = self.devices.iter().filter(|d| d.takes_part).count();
+        let watched = self.watched;
+        let sourced = |d: &Device| d.takes_part && !watching(d, watched);
+        let taking = self.devices.iter().filter(|d| sourced(d)).count();
         let n = self
             .devices
             .iter()
-            .filter(|d| d.adjusts && d.takes_part)
+            .filter(|d| d.adjusts && sourced(d))
             .count();
         let left_out = taking - n + self.untracked;
         let capacity = self.config.queue_capacity;
@@ -1157,7 +1154,7 @@ impl SourceSet {
         let mut readers = Vec::with_capacity(n);
         for kind in [DeviceKind::Controller, DeviceKind::Keyboard] {
             let devices = self.devices.iter_mut();
-            for device in devices.filter(|d| d.adjusts && d.takes_part && d.kind == kind) {
+            for device in devices.filter(|d| d.adjusts && sourced(d) && d.kind == kind) {
                 let i = participants.len();
                 #[expect(
                     clippy::expect_used,
@@ -1216,7 +1213,7 @@ impl SourceSet {
         recount(
             self.adjust.as_mut(),
             &mut self.devices,
-            Reach::Sources,
+            (Reach::Sources, self.watched),
             false,
         );
         &rec.start
@@ -1474,21 +1471,25 @@ enum Reach {
     Taking(usize),
 }
 
-/// Marks the `devices` that reach `tap` by `reach` and counts its holders
-/// again over them. A change in which devices reach it, or
+/// Whether `device` watches: the play is `watched` and it is not fed.
+const fn watching(device: &Device, watched: bool) -> bool {
+    watched && !device.fed
+}
+
+/// Marks the `devices` that reach `tap` by `reach`, and those that watch
+/// when the play is watched, and counts its holders again over them. A change in which devices reach it, or
 /// `owners_changed`, ends the tap's ownership: it sends a new baseline.
 fn recount(
     tap: Option<&mut AdjustmentTap>,
     devices: &mut [Device],
-    reach: Reach,
+    (reach, watched): (Reach, bool),
     owners_changed: bool,
 ) {
     let mut changed = owners_changed;
     let mut taken = 0;
     for kind in [DeviceKind::Controller, DeviceKind::Keyboard] {
         for d in devices.iter_mut().filter(|d| d.kind == kind) {
-            let watching = d.watches && !d.takes_part && !d.fed;
-            let adjusts = watching
+            let adjusts = watching(d, watched)
                 || match reach {
                     Reach::Sources => d.source.is_some(),
                     Reach::Taking(max) => {
