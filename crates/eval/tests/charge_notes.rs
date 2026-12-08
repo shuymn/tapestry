@@ -489,6 +489,55 @@ fn an_input_comes_before_a_tick_at_its_time() {
     assert_eq!(e.gauges[0].value, GaugeValue(10_000_000 - 100_000 * 4));
 }
 
+fn next_head_taken_at(taken: i64) -> Vec<(i64, &'static str)> {
+    let chart = ChartBuilder::new(BPM)
+        .long(lane(1), TimeUs(T), TimeUs(END))
+        .long(lane(1), TimeUs(END + 10 * MS), TimeUs(END + 1_000 * MS))
+        .tap(lane(2), TimeUs(END))
+        .build()
+        .unwrap();
+    let events = vec![
+        press(T, 0, 1),
+        release(END - 50 * MS, 0, 1),
+        press(taken, 0, 1),
+        press(END, 0, 2),
+        release(END + 1_000 * MS, 0, 1),
+    ];
+    let e = play(&chart, LnMode::Hcn, device(&[0]), events);
+    e.events
+        .iter()
+        .filter(|ev| (END - 10 * MS..=END).contains(&ev.time.0))
+        .filter_map(|ev| {
+            match ev.kind {
+                JudgeEventKind::Judged { lane: l, .. } if l == lane(2) => Some("tap"),
+                JudgeEventKind::HcnTick {
+                    note: 0,
+                    gain: true,
+                    ..
+                } => Some("first's tick"),
+                _ => None,
+            }
+            .map(|what| (ev.time.0, what))
+        })
+        .collect()
+}
+
+#[test]
+fn an_earlier_bodys_end_tick_follows_inputs_at_its_time() {
+    assert_eq!(
+        next_head_taken_at(END),
+        [(END, "tap"), (END, "first's tick")]
+    );
+}
+
+#[test]
+fn an_earlier_bodys_end_tick_outlives_the_next_head() {
+    assert_eq!(
+        next_head_taken_at(END - MS),
+        [(END, "tap"), (END, "first's tick")]
+    );
+}
+
 #[test]
 fn a_section_judges_its_charge_notes_twice() {
     let chart = long_on(lane(1), None);

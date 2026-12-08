@@ -400,7 +400,7 @@ struct LaneState {
     /// The long note held and not yet judged.
     holding: Option<Held>,
     charge: Option<Charge>,
-    body: Option<Body>,
+    bodies: Vec<Body>,
     /// The long note whose head press started or decided it before its
     /// end, while its lane stays held and its end has not passed: the
     /// visual hold, reported by [`JudgeEventKind::LnHoldEnded`] when a
@@ -445,7 +445,7 @@ impl LaneState {
                     self.judged[d.index]
                         && self.holding.map(|h| h.target) != Some(d.index)
                         && self.visual != Some(d.index)
-                        && self.body.map(|b| b.target) != Some(d.index)
+                        && !self.bodies.iter().any(|b| b.target == d.index)
                 }
                 DeadlineKind::Mine
                 | DeadlineKind::ScratchRelease
@@ -661,6 +661,15 @@ impl<'a> Evaluator<'a> {
                     .map(|(i, _)| i),
             );
             state.judged = vec![false; state.targets.len()];
+            if ln_mode == LnMode::Hcn {
+                let longs = state
+                    .targets
+                    .iter()
+                    .filter_map(|&i| notes.get(i))
+                    .filter(|n| matches!(n.kind, NoteKind::Long { .. }))
+                    .count();
+                state.bodies = Vec::with_capacity(longs);
+            }
             let table = tables.of_lane(lane_of(lane));
             let mut deadlines = Vec::with_capacity(notes.len() * 2);
             for (target, &i) in state.targets.iter().enumerate() {
@@ -1098,25 +1107,24 @@ impl<'a> Evaluator<'a> {
                 };
                 offer(d, lane);
             }
-            let Some(body) = state.body else {
-                continue;
-            };
-            let gaining = body.kept || self.conversion.is_held(lane_of(lane));
-            let left = if body.acc >= interval || body.acc <= -interval {
-                0
-            } else if gaining {
-                interval - body.acc
-            } else {
-                interval + body.acc
-            };
-            let time = TimeUs(body.since.0.saturating_add(left));
-            if time <= body.end {
-                let d = Deadline {
-                    time,
-                    kind: DeadlineKind::HcnTick,
-                    index: lane,
+            let held = self.conversion.is_held(lane_of(lane));
+            for body in &state.bodies {
+                let left = if body.acc >= interval || body.acc <= -interval {
+                    0
+                } else if body.kept || held {
+                    interval - body.acc
+                } else {
+                    interval + body.acc
                 };
-                offer(d, lane);
+                let time = TimeUs(body.since.0.saturating_add(left));
+                if time <= body.end {
+                    let d = Deadline {
+                        time,
+                        kind: DeadlineKind::HcnTick,
+                        index: lane,
+                    };
+                    offer(d, lane);
+                }
             }
         }
         if let Some((time, lane, axis)) = self.conversion.next_release() {
@@ -1181,10 +1189,7 @@ impl<'a> Evaluator<'a> {
         match d.kind {
             DeadlineKind::Miss => self.miss(lane, d.index, d.time, None, out),
             DeadlineKind::LnEnd => {
-                if state.body.is_some_and(|b| b.target == d.index) {
-                    self.settle(lane, d.time, out);
-                    self.lanes[lane].body = None;
-                }
+                self.settle(lane, d.time, out);
                 let state = &mut self.lanes[lane];
                 // An unjudged head still waits for its press or its miss. A
                 // taken one is still held here, since a release would have
@@ -1251,56 +1256,58 @@ impl<'a> Evaluator<'a> {
 
     fn accrue(&mut self, lane: usize, t: TimeUs) {
         let held = self.conversion.is_held(lane_of(lane));
-        let Some(body) = self.lanes.get_mut(lane).and_then(|s| s.body.as_mut()) else {
+        let Some(state) = self.lanes.get_mut(lane) else {
             return;
         };
-        let t = t.min(body.end);
-        if t <= body.since {
-            return;
+        for body in &mut state.bodies {
+            let t = t.min(body.end);
+            if t <= body.since {
+                continue;
+            }
+            let dt = t.0 - body.since.0;
+            body.acc = if held || body.kept {
+                body.acc.saturating_add(dt)
+            } else {
+                body.acc.saturating_sub(dt)
+            };
+            body.since = t;
         }
-        let dt = t.0 - body.since.0;
-        body.acc = if held || body.kept {
-            body.acc.saturating_add(dt)
-        } else {
-            body.acc.saturating_sub(dt)
-        };
-        body.since = t;
     }
 
     fn settle(&mut self, lane: usize, t: TimeUs, out: &mut Vec<JudgeEvent>) {
         self.accrue(lane, t);
         let interval = self.rule.hcn.interval.0;
-        let Some(state) = self.lanes.get_mut(lane) else {
-            return;
-        };
-        let Some(mut body) = state.body else {
-            return;
-        };
-        let t = body.since;
-        let gain = match body.acc {
-            a if a >= interval => Some(true),
-            a if a <= -interval => Some(false),
-            _ => None,
-        };
-        if gain.is_some() {
+        loop {
+            let Some(state) = self.lanes.get_mut(lane) else {
+                return;
+            };
+            let Some(body) = state
+                .bodies
+                .iter_mut()
+                .find(|b| b.acc >= interval || b.acc <= -interval)
+            else {
+                break;
+            };
+            let gain = body.acc > 0;
             body.acc = 0;
-        }
-        state.body = Some(body);
-        let note = state.targets.get(body.target).copied().unwrap_or(0);
-        if let Some(gain) = gain {
+            let (at, target) = (body.since, body.target);
+            let note = state.targets.get(target).copied().unwrap_or(0);
             let kind = JudgeEventKind::HcnTick {
                 lane: lane_of(lane),
                 note,
                 gain,
             };
-            self.emit(t, None, kind, out);
+            self.emit(at, None, kind, out);
             let hcn = self.rule.hcn;
             let cause = Cause::HcnTick {
                 gain,
                 num: hcn.num,
                 den: hcn.den,
             };
-            self.change_gauges(cause, t, None, out);
+            self.change_gauges(cause, at, None, out);
+        }
+        if let Some(state) = self.lanes.get_mut(lane) {
+            state.bodies.retain(|b| b.end > t);
         }
     }
 
@@ -1316,7 +1323,7 @@ impl<'a> Evaluator<'a> {
         // Source: SF-030
         if let Some(end) = self.charge_end(lane, k) {
             self.score(lane, k, Judgment::Poor, None, None, true, t, origin, out);
-            self.start_body(lane, k, end, t, out);
+            self.start_body(lane, k, end, t);
         }
     }
 
@@ -1332,20 +1339,12 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn start_body(
-        &mut self,
-        lane: usize,
-        k: usize,
-        end: TimeUs,
-        t: TimeUs,
-        out: &mut Vec<JudgeEvent>,
-    ) {
+    fn start_body(&mut self, lane: usize, k: usize, end: TimeUs, t: TimeUs) {
         if self.ln_mode != LnMode::Hcn || t >= end {
             return;
         }
-        self.settle(lane, t, out);
         if let Some(state) = self.lanes.get_mut(lane) {
-            state.body = Some(Body {
+            state.bodies.push(Body {
                 target: k,
                 end,
                 acc: 0,
@@ -1391,9 +1390,11 @@ impl<'a> Evaluator<'a> {
         };
         let d = TimeUs(t.0 - charge.end.0);
         let judgment = self.lane_table(lane).ln_end.judgment_of(d);
-        if let Some(body) = self.lanes.get_mut(lane).and_then(|s| s.body.as_mut())
-            && body.target == charge.target
-            && judgment <= Judgment::Good
+        if judgment <= Judgment::Good
+            && let Some(body) = self
+                .lanes
+                .get_mut(lane)
+                .and_then(|s| s.bodies.iter_mut().find(|b| b.target == charge.target))
         {
             body.kept = true;
         }
@@ -1885,7 +1886,7 @@ impl<'a> Evaluator<'a> {
             }
         }
         self.judge(lane, k, judgment, Some(deviation), t, Some(origin), out);
-        self.start_body(lane, k, end, t, out);
+        self.start_body(lane, k, end, t);
     }
 
     /// Takes and scores a target whose judgment is decided now: a tap, a
