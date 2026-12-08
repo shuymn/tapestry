@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic, clippy::float_cmp)]
 
+mod assist;
 mod bga;
 mod builder;
 mod chart;
@@ -14,6 +15,7 @@ mod scroll;
 mod speed;
 mod timeline;
 
+pub use assist::{AssistOptions, assist_applied};
 pub use bga::{BgaError, BgaEvent, BgaImage, BgaImageId, BgaPart, ChartBga, PoorSequence};
 pub use builder::ChartBuilder;
 pub use chart::{

@@ -80,6 +80,46 @@ pub struct LaneTable {
     pub empty_poor: EmptyPoorRange,
 }
 
+pub const EXPANDED_JUDGE_FACTOR: i64 = 4;
+
+impl LaneTable {
+    #[must_use]
+    pub fn expanded(self) -> Self {
+        let w = self.windows;
+        let side = |pick: fn(&Window) -> TimeUs| -> [TimeUs; 3] {
+            let bad = pick(&w.bad);
+            let widen =
+                |edge: TimeUs| TimeUs(edge.0.saturating_mul(EXPANDED_JUDGE_FACTOR).min(bad.0));
+            let perfect = widen(pick(&w.perfect));
+            let great = widen(pick(&w.great)).max(perfect);
+            let good = pick(&w.good).max(great);
+            [perfect, great, good]
+        };
+        let [perfect, great, good] = side(|w| w.early);
+        let [perfect_late, great_late, good_late] = side(|w| w.late);
+        let window = |early, late| Window { early, late };
+        Self {
+            windows: JudgeWindows {
+                perfect: window(perfect, perfect_late),
+                great: window(great, great_late),
+                good: window(good, good_late),
+                bad: w.bad,
+            },
+            ..self
+        }
+    }
+}
+
+impl PerLaneClass<LaneTable> {
+    #[must_use]
+    pub fn expanded(self) -> Self {
+        Self {
+            keys: self.keys.expanded(),
+            scratch: self.scratch.expanded(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScaledRank {
     pub rank_percent: [u32; 5],
@@ -358,6 +398,60 @@ mod tests {
             [(63_000, 63_000), (180_000, 150_000), (200_000, 150_000)]
         );
         assert_eq!(t.bad.late, TimeUs(150 * MS));
+    }
+
+    #[test]
+    fn expanding_widens_perfect_and_great_fourfold_within_bad_and_keeps_the_rest() {
+        let preset = beatoraja_style();
+        let t = preset.window_policy.prepare(&preset.tables, None).unwrap();
+        let e = t.expanded();
+        for (before, after) in [(t.keys, e.keys), (t.scratch, e.scratch)] {
+            let (b, a) = (before.windows, after.windows);
+            assert_eq!(a.perfect.early, TimeUs(4 * b.perfect.early.0));
+            assert_eq!(a.perfect.late, TimeUs(4 * b.perfect.late.0));
+            assert_eq!(
+                a.great.early,
+                TimeUs((4 * b.great.early.0).min(b.bad.early.0))
+            );
+            assert_eq!(a.good.early, b.good.early.max(a.great.early));
+            assert_eq!(a.bad, b.bad);
+            assert_eq!(after.ln_end, before.ln_end);
+            assert_eq!(after.empty_poor, before.empty_poor);
+        }
+        let k = e.keys.windows;
+        assert_eq!(
+            [k.perfect, k.great, k.good, k.bad].map(|w| (w.early.0 / MS, w.late.0 / MS)),
+            [(60, 60), (165, 180), (165, 180), (165, 210)]
+        );
+    }
+
+    #[test]
+    fn expanded_windows_stay_ordered_and_within_bad_on_each_side() {
+        let side = |edge: i64| Window {
+            early: TimeUs(edge),
+            late: TimeUs(edge * 2 + 1),
+        };
+        for pg in [0, 1, 30, 50, 100] {
+            for gr in [pg, pg + 1, pg + 60] {
+                for gd in [gr, gr + 1, gr + 90] {
+                    for bd in [gd, gd + 1, gd + 50, gd + 400] {
+                        let mut table = beatoraja_style().tables.keys;
+                        table.windows.perfect = side(pg);
+                        table.windows.great = side(gr);
+                        table.windows.good = side(gd);
+                        table.windows.bad = side(bd);
+                        let w = table.expanded().windows;
+                        for pick in [|w: &Window| w.early, |w: &Window| w.late] {
+                            let [p, g, d, b] =
+                                [w.perfect, w.great, w.good, w.bad].map(|w| pick(&w));
+                            assert!(p <= g && g <= d && d <= b, "{pg} {gr} {gd} {bd}: {w:?}");
+                            assert_eq!(b, pick(&table.windows.bad));
+                            assert!(d >= pick(&table.windows.good));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

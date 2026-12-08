@@ -347,16 +347,50 @@ pub enum AdvanceError {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum JudgeAssist {
+    #[default]
+    Off,
+    Expanded,
+}
+
+impl JudgeAssist {
+    #[must_use]
+    pub const fn of(expand_judge: bool) -> Self {
+        if expand_judge {
+            Self::Expanded
+        } else {
+            Self::Off
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Conditions {
+    pub ln_mode: LnMode,
+    pub judge: JudgeAssist,
+}
+
+impl From<LnMode> for Conditions {
+    fn from(ln_mode: LnMode) -> Self {
+        Self {
+            ln_mode,
+            judge: JudgeAssist::Off,
+        }
+    }
+}
+
 impl<'a> Evaluator<'a> {
     pub fn new(
         chart: &'a Chart,
         rule: &'a RulePreset,
-        ln_mode: LnMode,
+        conditions: impl Into<Conditions>,
         device: &'a DeviceProfile,
         start: &InputStart,
         section: Option<&Section>,
         input_capacity: usize,
     ) -> Result<Self, EvalError> {
+        let Conditions { ln_mode, judge } = conditions.into();
         rule.validate().map_err(EvalError::InvalidPreset)?;
         let bounds = match section {
             None => None,
@@ -384,6 +418,10 @@ impl<'a> Evaluator<'a> {
             .window_policy
             .prepare(&rule.tables, headers.rank)
             .ok_or(EvalError::InvalidRank)?;
+        let tables = match judge {
+            JudgeAssist::Off => tables,
+            JudgeAssist::Expanded => tables.expanded(),
+        };
         let in_domain = |t: TimeUs| (-DOMAIN..=DOMAIN).contains(&t.0);
         if chart
             .lanes

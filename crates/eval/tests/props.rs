@@ -543,6 +543,23 @@ proptest! {
             prop_assert!(b <= a, "lane {} worsened from {:?} to {:?}", ln, a, b);
         }
     }
+
+    #[test]
+    fn expanding_the_judge_never_worsens_a_judgment(raw in raw_widening()) {
+        let w = build_widening(&raw);
+        let run = |judge| {
+            eval::evaluate_with(&w.chart, &w.input, &w.narrow, judge)
+                .map_err(|e| TestCaseError::fail(format!("{e:?}")))
+        };
+        let (off, on) = (run(eval::JudgeAssist::Off)?, run(eval::JudgeAssist::Expanded)?);
+        prop_assert!(off.completed && on.completed);
+        let (jo, je) = (judgments(&off), judgments(&on));
+        prop_assert_eq!(jo.len(), je.len());
+        for ((lo, a), (le, b)) in jo.iter().zip(&je) {
+            prop_assert_eq!(lo, le);
+            prop_assert!(b <= a, "lane {} worsened from {:?} to {:?}", lo, a, b);
+        }
+    }
 }
 
 /// Each judged note's lane and judgment, sorted by lane (one note per

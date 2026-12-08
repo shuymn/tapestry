@@ -24,15 +24,17 @@ mod notes;
 #[path = "../lint-fixtures/crate/mod.rs"]
 mod lint_fixtures;
 
-pub use batch::{ComboLamp, EvalInput, Evaluation, GaugePoint, GaugeResult, evaluate};
+pub use batch::{
+    ComboLamp, EvalInput, Evaluation, GaugePoint, GaugeResult, evaluate, evaluate_with,
+};
 pub use convert::{
     AxisDirection, AxisTurn, ConversionState, Edges, LaneEdge, PressInput, TurnStep,
 };
 pub use error::EvalError;
 pub use evaluator::{
-    AdvanceError, BATCH_SMALL_BYTES, EVENT_BYTES, Evaluator, GAUGE_BYTES, HELD_BYTES, INPUT_BYTES,
-    JudgeEvent, JudgeEventKind, PushError, RING_SLOT_BYTES, TABLE_BYTES_PER_OBJECT, Tally,
-    side_deviation,
+    AdvanceError, BATCH_SMALL_BYTES, Conditions, EVENT_BYTES, Evaluator, GAUGE_BYTES, HELD_BYTES,
+    INPUT_BYTES, JudgeAssist, JudgeEvent, JudgeEventKind, PushError, RING_SLOT_BYTES,
+    TABLE_BYTES_PER_OBJECT, Tally, side_deviation,
 };
 pub use gauge::{GaugeState, accepts_initial};
 pub use input::{
