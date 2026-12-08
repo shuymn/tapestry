@@ -1,8 +1,3 @@
-//! The renderer: one instanced sprite pipeline per blend over the atlas
-//! texture array, drawing a skin's batch, run by run in its order and
-//! under each run's scissor, projected from the skin's canvas into a swap
-//! chain or an offscreen target.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::sync::Arc;
@@ -44,8 +39,6 @@ use crate::{
     SkinError, Sprite, SpriteBatch,
 };
 
-// The retirement list, a child module so that it holds this module's
-// resources as they are.
 #[path = "retire.rs"]
 mod retire;
 
@@ -54,32 +47,18 @@ pub use retire::{Class, CpuParts, Destroyed, Destruction, Handoff, HeavyOps, Par
 #[cfg(any(test, feature = "dev-tools"))]
 pub use retire::{DestroyRecord, RECORD_LEN};
 
-/// The entries of the retirement list (design.md "Memory Budget"), made
-/// with the renderer and never grown.
 pub const RETIREMENT_ENTRIES: usize = ENTRIES;
 
-/// The places of [`Renderer::retained_atlases`]: the committed array, the
-/// staging's, the pages upload in hand, and each retirement entry.
 pub const RETAINED_ATLASES: usize = 3 + ENTRIES;
 
-/// The most sprites the selection screen's strip draws over its skin (a
-/// band under its search line, one under its notice, one under its
-/// list-cut line, one under an option panel's lines, and the
-/// composition's underline), from the reserve the skin cannot fill
-/// ([`Renderer::build_selection`]).
 pub const STRIP_SPRITES: usize = 5;
 
 const _: () = assert!(STRIP_SPRITES <= OVERLAY_SPRITES as usize);
 
-/// The most sprites the result screen's strip draws over its skin, one
-/// band per fact that applies, from the same reserve
-/// ([`Renderer::build_result`]).
 pub const RESULT_STRIP_SPRITES: usize = 13;
 
 const _: () = assert!(RESULT_STRIP_SPRITES <= OVERLAY_SPRITES as usize);
 
-/// `rect` in layout pixels (1920×1080, fitted to the whole `target` as
-/// the menus' text is) in the canvas pixels of `skin`'s projection.
 fn layout_to_canvas([x, y, w, h]: [f32; 4], skin: &Projection, target: [u32; 2]) -> [f32; 4] {
     let [fx, fy, fw, _] = Projection::fixed(target).viewport();
     let fs = fw / 1_920.0;
@@ -94,8 +73,6 @@ fn layout_to_canvas([x, y, w, h]: [f32; 4], skin: &Projection, target: [u32; 2])
     ]
 }
 
-/// The first `N` of `strip`, in layout pixels, placed on the canvas of
-/// `projection` for `target`, and how many there are. Allocates nothing.
 fn placed_strip<const N: usize>(
     strip: &[Sprite],
     projection: &Projection,
@@ -113,35 +90,16 @@ fn placed_strip<const N: usize>(
     (placed, n)
 }
 
-/// The next [`Renderer`]'s id.
 static RENDERERS: AtomicU64 = AtomicU64::new(0);
 
-/// Sprites one frame of the built-in screens can draw, across both
-/// blends: the least the renderer's batch holds ([`PlaySkin::capacity`]).
 pub const MAX_SPRITES: usize = 8_192;
 
-/// The level-0 texels every screen kind's committed installation shares
-/// with a candidate ([`Renderer::admit`]): 896 Mi, sized so that the
-/// largest skins of each kind fit together with their VM charges, a play
-/// skin's chart layer included, and at least twice one atlas array's cap
-/// ([`skin_model::MAX_ATLAS_TEXELS`]), so any skin that fits alone is
-/// admitted on its own and two at that cap fit together. A provisional
-/// limit, raised when a real case hits it.
 pub const SHARED_TEXELS: u64 = 896 << 20;
 
-// Two kinds' installations at the per-atlas cap must fit in the shared
-// budget at once: a candidate at the cap beside another kind committed at
-// it. (A replacement leaves its own kind's charge out, so this is not
-// about the replaced installation.)
 const _: () = assert!(SHARED_TEXELS >= 2 * skin_model::MAX_ATLAS_TEXELS);
 
-/// What an installation keeping a Lua VM is charged beside its atlas, in
-/// level-0 texels: a VM's memory cap (64 MiB) at the 4 bytes of an RGBA8
-/// texel. A fixed charge, not a measurement.
 pub const VM_TEXELS: u64 = 16 << 20;
 
-/// The screen kinds in their order: the order of
-/// [`Admission::committed`] and of a recovery's restores.
 const KINDS: [ScreenKind; 4] = [
     ScreenKind::Play,
     ScreenKind::Selection,
@@ -149,15 +107,11 @@ const KINDS: [ScreenKind; 4] = [
     ScreenKind::Result,
 ];
 
-/// What `bundle` is charged against [`SHARED_TEXELS`] while committed:
-/// its atlas array's level-0 texels, and [`VM_TEXELS`] when it keeps a
-/// VM.
 fn charge_of(bundle: &SkinBundle) -> u64 {
     let vm = if bundle.keeps_vm() { VM_TEXELS } else { 0 };
     bundle.atlas_texels().saturating_add(vm)
 }
 
-// The sprite shader reads the built-in atlas at its side, 128.
 const _: () = assert!(crate::atlas::ATLAS_SIZE == 128);
 
 const SPRITE_WGSL: &str = r"
@@ -355,33 +309,18 @@ fn fs_multiply(v: VOut) -> @location(0) vec4f {
 }
 ";
 
-/// Where frames go.
 pub enum Target {
-    /// A window's swap chain: FIFO, one frame of latency, the waitable object
-    /// left to [`Renderer::wait_for_frame`] (design.md "Display Latency and
-    /// Stutter"). The window is borderless fullscreen; making it so is the
-    /// window owner's job.
     Window {
-        /// The window to draw into.
         window: wgpu::SurfaceTarget<'static>,
-        /// Its client size in pixels.
         width: u32,
-        /// Its client size in pixels.
         height: u32,
     },
-    /// A texture of this size, read back with [`Renderer::read_back`].
     Offscreen {
-        /// Width in pixels.
         width: u32,
-        /// Height in pixels.
         height: u32,
     },
 }
 
-/// What a loading text table is checked against as it installs
-/// ([`Renderer::install_loading_text`]): the installation it was prepared
-/// for, by its loading presentation, and the renderer and resources (the
-/// atlas) its lines were laid out on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadingTextKey {
     installation: u64,
@@ -389,30 +328,18 @@ pub struct LoadingTextKey {
     resources: u64,
 }
 
-/// The chosen chart's loading text for one loading lifetime and text
-/// revision on the installation its key names, in the uploader's hand
-/// (design.md "Memory Budget", the uploader): its rasterized lines placed
-/// and written in steps, installed into the installation's presentation
-/// at the boundary that sees its last step complete
-/// ([`Renderer::prepare_loading_text_on`]).
 struct LoadingUpload {
     on: LoadingOn,
     key: LoadingTextKey,
     lifetime: u64,
     revision: u64,
     which: TextSlots,
-    /// The producer's lines in steps; `None` clears the rasterized slots.
     upload: Option<text_upload::TextUpload>,
-    /// Its requests and slots while its placement is owed: the staging's
-    /// attempt text holds its cache, unpublished.
     owed: Option<(Vec<skin_model::TextRequest>, usize)>,
-    /// The bitmap-font slots' lines, laid out by the skin.
     bitmap: BitmapLines,
 }
 
 impl LoadingUpload {
-    /// The bytes it holds: itself, its placement's lists, and its bitmap
-    /// lines with their glyphs.
     fn bytes(&self) -> u64 {
         let placed = self
             .upload
@@ -423,7 +350,6 @@ impl LoadingUpload {
             .saturating_add(placed)
     }
 
-    /// Whether nothing is left to write.
     fn written(&self) -> bool {
         self.owed.is_none()
             && self
@@ -433,9 +359,6 @@ impl LoadingUpload {
     }
 }
 
-/// How the loading text in the uploader's hand ended at a boundary
-/// ([`Uploaded::text`](crate::Uploaded::text)): the lifetime and revision
-/// it was prepared for, and whether it was installed.
 #[derive(Debug)]
 pub struct TextDone {
     pub lifetime: u64,
@@ -443,222 +366,100 @@ pub struct TextDone {
     pub result: Result<(), TextFault>,
 }
 
-/// Why the loading text in hand was not installed.
 #[derive(Debug)]
 pub enum TextFault {
-    /// Its preparation failed: the producer refused a line or the device
-    /// a step ([`RenderError::is_refusal`]), or the device was lost.
     Prepare(RenderError),
-    /// Its installation refused it ([`LoadingTextError::Table`]), or it no
-    /// longer belongs to the installation, lifetime or revision there.
     Install(LoadingTextError),
 }
 
-/// Why loading text was not installed: nothing changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LoadingTextError {
-    /// It was prepared for another installation, or the installation's
-    /// renderer or resources were replaced since.
     #[error("the loading text belongs to another installation or its replaced resources")]
     Stale,
-    /// It was prepared for another loading lifetime than the one the
-    /// presentation is in.
     #[error("the loading text belongs to another loading lifetime")]
     Lifetime,
-    /// A newer revision of the chosen chart's text is installed.
     #[error("the loading text's revision {revision} is older than the installed {installed}")]
-    Older {
-        /// The revision installed.
-        installed: u64,
-        /// The revision refused.
-        revision: u64,
-    },
-    /// The table does not fit the skin's text slots.
+    Older { installed: u64, revision: u64 },
     #[error(transparent)]
     Table(#[from] TextTableError),
 }
 
-/// Why the renderer could not start or load a chart.
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
-    /// No adapter matched the choice.
     #[error("adapter")]
     Adapter(#[source] wgpu::RequestAdapterError),
-    /// The WARP adapter was chosen, and none of the adapters is one.
     #[error("adapter: no WARP adapter among {names:?}")]
-    NoSoftwareAdapter {
-        /// The adapters found.
-        names: Vec<String>,
-    },
-    /// A hardware adapter was asked for, and the one given renders on the
-    /// CPU (dev-tools: a scenario's admission).
+    NoSoftwareAdapter { names: Vec<String> },
     #[cfg(feature = "dev-tools")]
     #[error("adapter: hardware was asked for, and the adapter is a CPU adapter: {name}")]
-    CpuAdapter {
-        /// The adapter given.
-        name: String,
-    },
-    /// The adapter refused the device.
+    CpuAdapter { name: String },
     #[error("device")]
     Device(#[source] wgpu::RequestDeviceError),
-    /// The device failed waiting for its uploads.
     #[error("device")]
     Poll(#[source] wgpu::PollError),
-    /// The window's surface could not be created.
     #[error("surface")]
     Surface(#[source] wgpu::CreateSurfaceError),
-    /// The adapter cannot configure the window's surface.
     #[error("surface: unsupported by the adapter")]
     SurfaceUnsupported,
-    /// The skin cannot draw the chart.
     #[error("skin")]
     Skin(#[source] SkinError),
-    /// The skin refused a frame ([`Renderer::frame`] only; the player
-    /// builds with [`Renderer::build`], whose refusal is typed): the
-    /// attempt is over, and the renderer stays usable.
     #[error("skin build")]
     Build(#[source] BuildError),
-    /// A skin's atlas was not uploaded; the atlas in use stays.
     #[error("atlas")]
     Atlas(#[source] UploadError),
-    /// The device was lost or destroyed while chart images were written:
-    /// they stay unavailable, and the screen's recovery follows.
     #[error("device lost")]
     DeviceLost,
-    /// No committed play installation keeps a chart layer: no chart image
-    /// was published.
     #[error("chart images: no play installation keeps a chart layer")]
     NoChartLayer,
-    /// A chart image does not fit its slot of the chart layer, or lacks a
-    /// mip level: the images are absent for the installation.
     #[error("chart images: the {which:?} image does not fit its slot")]
     ChartImage {
-        /// The image.
         which: skin_model::chart_image::ChartImage,
     },
-    /// The play installation, its pages or the device changed while the
-    /// chart images were written: they stay unavailable.
     #[error("chart images: the installation changed during the write")]
     ChartChanged,
-    /// A loading frame asked of a play staging the renderer no longer
-    /// holds, or one that is not play's own or the installed bundle's: it
-    /// draws nothing.
     #[error("loading: the staging asked for is not staged")]
     NotStaged,
-    /// A skin's sprites do not fit the device's largest buffer; the skin
-    /// in use stays.
     #[error("capacity: {sprites} sprites, past the device's {max} bytes")]
-    Capacity {
-        /// The sprites the skin asked room for.
-        sprites: u32,
-        /// The device's largest buffer, in bytes.
-        max: u64,
-    },
-    /// The window's surface was lost or failed validation; the renderer
-    /// must be built again.
+    Capacity { sprites: u32, max: u64 },
     #[error("surface lost")]
     SurfaceLost,
-    /// The window has no client area (minimized) as its renderer is made:
-    /// nothing was made, and a build made once it has one may pass.
     #[error("surface: the window has no client area")]
     NoArea,
-    /// The window's surface refused its configuration (design.md "Showing
-    /// the window"): DXGI would not make or resize the swap chain, or the
-    /// configuration is one the surface cannot take. The renderer must be
-    /// built again; `retryable` when one built again may pass.
     #[error("surface: configure refused")]
     SurfaceConfigure {
-        /// Whether a surface and device made again may take it
-        /// ([`crate::configure`]'s classification).
         retryable: bool,
-        /// wgpu's refusal.
         #[source]
         source: wgpu::Error,
     },
-    /// The device was lost before or during a configure of the window's
-    /// surface, which is left unconfigured; a renderer built again on a new
-    /// device may pass. A variant of its own, with nothing to format until
-    /// it is reported, so a frame's reconfigure returns it with nothing
-    /// allocated.
     #[error("surface: configure refused: the device was lost")]
     ConfigureDeviceLost,
-    /// A menu's text could not be drawn as prepared.
     #[error("text")]
     Text(#[source] glyphon::RenderError),
-    /// A menu's text was made for another renderer, whose device it uses.
     #[error("text: made for another renderer")]
     OtherRenderersText,
-    /// A menu's text could not be prepared ([`crate::text::MenuText::prepare`]).
     #[error(transparent)]
     TextPrepare(#[from] crate::text::TextError),
-    /// An installation was asked for a request older than one already
-    /// staged or committed: the newer stays, and the older is dropped.
     #[error("the installation of request {request} is superseded by request {newer}")]
-    Superseded {
-        /// The request refused.
-        request: u64,
-        /// The newer request staged or committed.
-        newer: u64,
-    },
-    /// A skin of `kind` with every other kind's committed skin would
-    /// pass the texels the screens share ([`Renderer::admit`]): nothing
-    /// was allocated, and every installation in use stays.
+    Superseded { request: u64, newer: u64 },
     #[error("the {kind} skin needs {needed} texels with the other screens' skins, past {limit}")]
     Admission {
-        /// The kind the skin was asked for.
         kind: ScreenKind,
-        /// The other kinds' committed charges and the skin's.
         needed: u64,
-        /// [`SHARED_TEXELS`].
         limit: u64,
     },
-    /// The result kind is disabled for the run
-    /// ([`Renderer::disable_result`]): nothing of it is installed, staged,
-    /// committed or restored.
     #[error("the result skin is disabled for this run")]
     ResultDisabled,
-    /// The decision installation's label rows at the target pass half its
-    /// text layer: its labels cannot be prepared, and the kind is refused.
     #[error("the decision labels need {needed} rows of a {band}-row band")]
-    LabelRegion {
-        /// The rows' heights together.
-        needed: u64,
-        /// Half the text layer's side.
-        band: u32,
-    },
-    /// A pages-only installation asked for a kind other than the result's,
-    /// the only kind that has one ([`Renderer::install_pages`]).
+    LabelRegion { needed: u64, band: u32 },
     #[error("the {kind} screen has no pages-only installation")]
-    PagesKind {
-        /// The kind asked for.
-        kind: ScreenKind,
-    },
-    /// A staging found no free retirement entry to reserve, for its own
-    /// array or for the pool its admission would reduce, or its admission
-    /// would reduce the pool while a retired pool is undestroyed (one at a
-    /// time), and destruction is not allowed now
-    /// ([`Renderer::set_destroy_allowed`]): nothing of it was made, and a
-    /// request refused for its own entry was not taken, so the same
-    /// request may be asked again.
+    PagesKind { kind: ScreenKind },
     #[error("the {kind} staging found no free retirement entry")]
-    ListFull {
-        /// The kind asked for.
-        kind: ScreenKind,
-    },
-    /// A staging or a pages begin would fit only once arrays whose
-    /// residency is in flight are released, which no boundary may do
-    /// before their fences complete ([`Renderer::room_waits`]): nothing of
-    /// it was made and its request was not taken. Its owner waits for the
-    /// room before asking (design.md "Memory Budget").
+    ListFull { kind: ScreenKind },
     #[error("the {kind} staging waits for room an array's residency in flight holds")]
-    RoomPending {
-        /// The kind asked for.
-        kind: ScreenKind,
-    },
+    RoomPending { kind: ScreenKind },
 }
 
 impl RenderError {
-    /// The configure refusal `source`, classified.
     #[must_use]
     pub fn surface_configure(source: wgpu::Error) -> Self {
         Self::SurfaceConfigure {
@@ -667,9 +468,6 @@ impl RenderError {
         }
     }
 
-    /// Whether this is a refusal of the window's surface a renderer built
-    /// again may pass: a retryable configure refusal, a device lost at the
-    /// configure, or no client area.
     #[must_use]
     pub const fn is_retryable_configure(&self) -> bool {
         matches!(
@@ -682,14 +480,6 @@ impl RenderError {
         )
     }
 
-    /// Whether this is a refusal of what was asked while the device stays
-    /// healthy (design.md "Play Lifecycle", preparing each attempt): the
-    /// skin cannot draw the attempt, its atlas is past the checks or was
-    /// refused by the device for memory or validation, its sprites do
-    /// not fit a buffer, or it is past the texels the screens share. The
-    /// renderer is unchanged and goes on drawing; an attempt is refused,
-    /// not the screen. Anything else, the device or the surface failing,
-    /// drops the screen.
     #[must_use]
     pub const fn is_refusal(&self) -> bool {
         match self {
@@ -714,66 +504,36 @@ impl RenderError {
     }
 }
 
-/// Which play installation a loading frame draws
-/// ([`Renderer::loading_frame_on`]) and its loading text is prepared for:
-/// the one installed, or the staging `token` names, before its commit
-/// (design.md "beatoraja Lua Skins", the pending presentation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadingOn {
-    /// The installed play skin.
     Installed,
-    /// The staged play installation `token` names.
     Staged(PreparedToken),
 }
 
-/// Development builds: whether a frame drawn `on` is the selection screen's,
-/// the only frames a present tap may copy ([`crate::PresentTap::wanted`]):
-/// its committed slot, `slot` saying the slot is there (a missing slot
-/// draws play's resources).
 #[cfg(feature = "dev-tools")]
 fn selection_frame(on: Draw, slot: bool) -> bool {
     matches!(on, Draw::Slot(i) if slot && Renderer::screen(ScreenKind::Selection) == Some(i))
 }
 
-/// Which resources a frame is drawn from ([`Renderer::draw_on`]).
 #[derive(Clone, Copy, Debug)]
 enum Draw {
-    /// Play's installed resources.
     Play,
-    /// Another kind's committed slot.
     Slot(usize),
-    /// The play staging's own resources.
     Pending,
 }
 
-/// Where chart images are published ([`Renderer::publish_chart_images`]):
-/// the committed play installation's array, or a staged one's own array,
-/// named by its token (S10-12 design §5.3, a pending play skin's
-/// specialization). The selection's images go into its chart-image pool
-/// ([`Renderer::write_pool`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChartTarget {
-    /// The committed play installation.
     Committed,
-    /// The staged play installation `token` names, with its own array.
     Staged(PreparedToken),
 }
 
-/// The attempt's chart-image publication in hand
-/// ([`Renderer::begin_chart_upload`]): its target and the key of the
-/// array taken, the images' places, and the next band to write, an
-/// image's level's next rows. The images themselves stay with the caller,
-/// which passes them to each boundary.
 #[derive(Debug)]
 pub struct ChartUpload {
     target: ChartTarget,
-    /// A result view's publication instead ([`Renderer::begin_result_chart`]):
-    /// its array's target and the set it writes; `target` is unused then.
     result: Option<(ResultChartTarget, u64)>,
     key: skin_model::chart_image::ChartKey,
-    /// The chart layer in the array.
     at: u32,
-    /// The array's side.
     side: u32,
     uvs: [Option<skin_model::chart_image::ChartUv>; 3],
     image: usize,
@@ -782,20 +542,16 @@ pub struct ChartUpload {
 }
 
 impl ChartUpload {
-    /// The target it was taken for.
     #[must_use]
     pub const fn target(&self) -> ChartTarget {
         self.target
     }
 
-    /// Whether every band is written.
     #[must_use]
     pub const fn written(&self) -> bool {
         self.image >= 3
     }
 
-    /// Moves to the next band to write: past an absent image, a level
-    /// written and an image written.
     fn settle(&mut self, images: [Option<&skin_model::chart_image::Fitted>; 3]) {
         use skin_model::chart_image::ChartImage;
         while self.image < 3 {
@@ -819,15 +575,6 @@ impl ChartUpload {
         }
     }
 
-    /// Writes the next band into `texture` through the uploader's write
-    /// function, `gate` read immediately before it: the current level's
-    /// next rows, at most [`UPLOAD_WRITE`](crate::UPLOAD_WRITE) bytes as
-    /// the queue stages them, at least one row; it moves on only once the
-    /// band is written.
-    ///
-    /// # Errors
-    ///
-    /// The gate's refusal: nothing written, the band kept.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     fn write(
         &mut self,
@@ -860,7 +607,6 @@ impl ChartUpload {
         let k = u32::try_from(self.level).unwrap_or(0);
         let [x, y] = origin.map(|o| o >> k);
         let mut staged = 0;
-        // A result view's images are its staging's payload.
         let payload = if self.result.is_some() {
             crate::Payload::Staging
         } else {
@@ -887,51 +633,26 @@ impl ChartUpload {
     }
 }
 
-/// How a result view's chart images were taken
-/// ([`Renderer::begin_result_chart`]).
 #[derive(Debug)]
 pub enum ResultChartBegin {
-    /// The array holds them already: their table.
     Done(skin_model::chart_image::ChartTable),
-    /// In hand, to write in the boundaries' steps.
     Begun(ChartUpload),
 }
 
-/// Where a result view's chart images are written
-/// ([`Renderer::write_result_chart`]): the array the result staging named
-/// by its token draws from (its own, or the result kind's installed array
-/// it shares), or the result kind's committed array (a view presented
-/// again on a screen built again).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultChartTarget {
-    /// The result staging `token` names.
     Staged(PreparedToken),
-    /// The result kind's committed installation.
     Committed,
 }
 
-/// What a chart publication's failure left
-/// ([`RenderError::chart_outcome`]), which the player's wait before an
-/// attempt's commit reads (S10-12 design §5.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChartOutcome {
-    /// An all-absent table was published: the images are absent for the
-    /// target, their fields read false, and the presentation without them
-    /// shows. Terminal.
     Absent,
-    /// Nothing was published: the images stay unavailable until a
-    /// publication succeeds (a device lost, a failing wait, a target
-    /// changed). Not terminal.
     Unavailable,
-    /// The target keeps no chart layer, or is not there: nothing changed.
     NoTarget,
 }
 
 impl RenderError {
-    /// What a [`Renderer::publish_chart_images`] failure left, by its
-    /// variant rather than [`is_refusal`](Self::is_refusal): a slot misfit
-    /// and every refused write published an all-absent table, whatever
-    /// the device's error; any other failure published nothing.
     #[must_use]
     pub const fn chart_outcome(&self) -> ChartOutcome {
         match self {
@@ -942,105 +663,57 @@ impl RenderError {
     }
 }
 
-/// An installation staged by [`Renderer::stage`] or
-/// [`Renderer::install`] and not yet committed: the request it answers,
-/// the renderer, so its device, it was staged on, and the screen kind it
-/// installs for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreparedToken {
-    /// The preparation request it answers.
     pub request: u64,
-    /// [`Renderer::device_generation`] of the renderer that staged it.
     pub device: u64,
-    /// The screen kind it installs for.
     pub kind: ScreenKind,
 }
 
-/// Why [`Renderer::commit`] installed nothing. The installation in use
-/// stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CommitError {
-    /// Nothing is staged: it was discarded, superseded, or never staged.
     #[error("no installation is staged")]
     NothingStaged,
-    /// The staged installation answers another request.
     #[error("the staged installation answers request {staged}, not {asked}")]
-    Request {
-        /// The request staged.
-        staged: u64,
-        /// The request committed.
-        asked: u64,
-    },
-    /// The staged installation is for another screen kind.
+    Request { staged: u64, asked: u64 },
     #[error("the staged installation is for the {staged} screen, not the {asked} screen")]
     Kind {
-        /// The kind staged.
         staged: ScreenKind,
-        /// The kind committed.
         asked: ScreenKind,
     },
-    /// The token was staged on another renderer, whose device this one
-    /// replaced.
     #[error("the installation was staged on another device")]
     Device,
-    /// The token's request is not newer than the one committed last.
     #[error("request {asked} is not newer than request {committed}, committed")]
-    Superseded {
-        /// The request committed last.
-        committed: u64,
-        /// The request committed.
-        asked: u64,
-    },
-    /// The token installs the result kind, disabled for the run
-    /// ([`Renderer::disable_result`]).
+    Superseded { committed: u64, asked: u64 },
     #[error("the result skin is disabled for this run")]
     ResultDisabled,
 }
 
-/// Chart images published into a play installation's chart layer, and
-/// the array they describe: its installation's atlas and the renderer's
-/// resource generation when they were written (S10-12 design §5.3).
 #[derive(Clone, Copy, Debug)]
 struct PublishedChart {
     key: skin_model::chart_image::ChartKey,
     table: skin_model::chart_image::ChartTable,
 }
 
-/// The GPU and CPU resources a declarative skin's installation replaces
-/// together: its atlas array and bind group, and the staging and instance
-/// buffer sized for its capacities, with its clips.
 struct Resources {
-    /// Its number, given at its making and kept when it is installed: the
-    /// loading text's and the chart images' keys name it, so what was
-    /// prepared on a staging's resources stays valid when its commit
-    /// installs them ([`Renderer::replace_resources`]).
     id: u64,
     atlas: AtlasTexture,
     atlas_bind: wgpu::BindGroup,
     staging: Staging,
     instances: wgpu::Buffer,
-    /// The text layer's cache: empty with the atlas; none for the
-    /// decision installation, whose layer is its label region.
     text_cache: TextCache,
-    /// The decision installation's label region over its text layer.
     labels: Option<LabelRegion>,
 }
 
-/// The result kind's pages-only installation ([`Renderer::install_pages`]):
-/// its prepared atlas uploaded, with no layout drawing it yet; a layout
-/// staged on the same pages takes its array.
 struct PagesRes {
     pages: Arc<PackedPages>,
     atlas: AtlasTexture,
     atlas_bind: wgpu::BindGroup,
-    /// The text layer's cache: empty with the atlas.
     text_cache: TextCache,
 }
 
 #[cfg(feature = "dev-tools")]
 impl Renderer {
-    /// The array a frame drawn `on` samples, as [`draw_on`](Self::draw_on)
-    /// picks its resources.
     fn drawn_atlas(&self, on: Draw) -> &AtlasTexture {
         match on {
             Draw::Play => &self.atlas,
@@ -1059,16 +732,6 @@ impl Renderer {
         }
     }
 
-    /// After a frame's submit (the probe on): the first draw of the array
-    /// uploaded last, in a frame that encoded a sprite draw sampling it
-    /// (`fu:*`: its submit; the frame's CPU time as [`FrameTiming::cpu`]
-    /// counts it, without the image's acquisition or admission; and the
-    /// report of its GPU completion, wall time from `submitted`, the
-    /// submit's return, to when wgpu reports the work done, which is at the
-    /// device's next submit or poll, so the figure includes the wait for
-    /// that call (the probe takes no poll to hurry it); or `fu:in_play` in
-    /// play, where no completion callback is armed), then the submit and
-    /// memory of the frames marked after a drop or a first use (`pd:*`).
     fn probe_after_submit(
         &self,
         first: Option<(u64, u8)>,
@@ -1086,8 +749,6 @@ impl Renderer {
             if crate::probe::in_play() {
                 mark("fu:in_play", 1);
             } else {
-                // Wall time: the GPU works on this frame from the submit,
-                // so the probe's readings since are not left out of it.
                 crate::probe::own(|| {
                     self.gpu.queue().on_submitted_work_done(move || {
                         mark("fu:gpu_done_us", us(submitted.elapsed()));
@@ -1102,202 +763,96 @@ impl Renderer {
     }
 }
 
-/// What a staging holds besides its skin.
 enum PendingRes {
-    /// Nothing of its own: it is its kind's committed bundle, whose
-    /// resources it keeps.
     Installed,
-    /// A fresh layout on its kind's committed atlas array, whose pages it
-    /// shares: its staging and instance buffer, with nothing uploaded, and
-    /// for the selection the array's bind group with the staged pool, made
-    /// now so that the commit allocates nothing.
     Layout {
         staging: Box<Staging>,
         instances: wgpu::Buffer,
         bind: Option<wgpu::BindGroup>,
     },
-    /// Its own atlas array and layout.
     Own(Box<Resources>),
-    /// A pages-only installation's atlas array; `None` when its pages are
-    /// the ones installed.
     Pages(Option<Box<PagesRes>>),
 }
 
-/// A screen kind's committed installation other than play's: its
-/// installation and its own resources; the selection screen's frames
-/// draw its ([`Renderer::build_selection`]).
 struct Slot {
     installation: Installation,
     resources: Resources,
-    /// The lines the screen's text tables draw, in its resources' cache.
     text: Holder,
 }
 
-/// An installation staged and not yet committed, of the kind its token
-/// names: the fresh skin with its prepared attempt, or none for a
-/// chart-independent installation ([`Renderer::install`]; a kind other
-/// than play's is never prepared, its skin only carrying its
-/// installation), sharing the installation's loading presentation, and
-/// its own resources, or `None` when it reuses its kind's committed
-/// bundle's.
 struct Pending {
     token: PreparedToken,
-    /// Its skin; `None` for a pages-only installation.
     skin: Option<DeclSkin>,
-    /// A pages-only installation's pages.
     pages: Option<Arc<PackedPages>>,
     res: PendingRes,
-    /// The lines its attempt's table draws, in its resources' cache or the
-    /// installed one.
     text: Holder,
-    /// The lines its loading presentation's text slots draw while it is
-    /// drawn staged, in its own resources' cache: the commit moves them
-    /// into the installed loading lines with that cache. Empty for a
-    /// staging on the installed resources, whose loading lines are the
-    /// installed ones.
     loading: Holder,
-    /// The chart images published into its own array
-    /// ([`ChartTarget::Staged`]), keyed at publication with its own key
-    /// ([`Renderer::staged_chart_key`]), which its commit keeps: its
-    /// loading frames draw them before the commit and the installed ones
-    /// after it, and a discard drops them with it.
     chart: Option<skin_model::chart_image::ChartTable>,
-    /// A selection staging's chart-image pool, which its commit installs;
-    /// `None` for one that keeps the committed pool (the same bundle) and
-    /// for another kind.
     pool: Option<StagedPool>,
-    /// The retirement entry it reserved for its own array, which its
-    /// commit makes its installation's standing entry; `None` for one
-    /// with nothing of its own (the committed bundle, or the pages
-    /// installed).
     entry: Option<usize>,
-    /// Its own array's pages still to write, or its last step's
-    /// completion not seen yet (design.md "Memory Budget", the uploader):
-    /// it answers ready, draws and commits only once this is `None`.
     writes: Option<skin_atlas::AtlasWrites>,
-    /// Its attempt's text still to place, write or publish, after its
-    /// pages: it answers ready only once this is `None` too.
     text_up: Option<StagingText>,
 }
 
 impl Pending {
-    /// Whether it still steps: pages to write or text to publish.
     const fn stepping(&self) -> bool {
         self.writes.is_some() || self.text_up.is_some()
     }
 }
 
-/// A stepped staging's attempt text (design.md "Memory Budget", the
-/// uploader): its requests, placed in its cache only once no loading text
-/// is in hand there, then written by the uploader's steps.
 struct StagingText {
     requests: Vec<skin_model::TextRequest>,
     slots: usize,
-    /// Placed and stepping; `None` before its placement.
     upload: Option<text_upload::TextUpload>,
 }
 
-/// A result view's text in the uploader's hand (design.md "Memory Budget",
-/// the uploader): its requests, placed in the cache of the array the view
-/// draws from once its first step comes, written by the boundaries' steps
-/// and settled at its last step's completion, its answer kept until its
-/// owner asks ([`Renderer::result_text_answer`]).
 struct ResultTextUp {
-    /// The bundle whose skin attaches its table; `None` with no result
-    /// layout, which answers at once with nothing attached.
     bundle: Option<Arc<SkinBundle>>,
-    /// The staging whose own array it goes into; `None` for the result
-    /// kind's installed (or pages-only) array.
     own: Option<PreparedToken>,
     requests: Vec<skin_model::TextRequest>,
     slots: usize,
-    /// Placed and stepping; `None` before its first step.
     upload: Option<text_upload::TextUpload>,
-    /// Its end: its table and its lines' holder (`None` with nothing to
-    /// attach), or why it failed.
     done: Option<Result<Option<(TextTable, Holder)>, RenderError>>,
 }
 
-/// How a result view's text step went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResultTextStep {
-    /// A step was written and is in flight.
     Stepped,
-    /// Nothing written this time, and it goes on.
     Again,
-    /// It ended: its answer waits for its owner.
     Ended,
-    /// The gate refused its band: the boundary begins nothing more.
     Deferred,
 }
 
-/// How a stepped staging's text step went.
 enum StagingTextStep {
-    /// A step was written and is in flight.
     Stepped,
-    /// Its text was published and attached: the staging is ready.
     Finished,
-    /// It failed: the staging is retired and its refusal answered.
     Failed,
-    /// It waits for the loading text in hand on its cache.
     Waiting,
-    /// The gate refused its band: the boundary begins nothing more.
     Deferred,
 }
 
-/// The select screen's text for its next entry in the uploader's hand
-/// (design.md "Load Pipeline", Selection's own frame): the selection
-/// installation's text elements' requests, then its rows', placed in that
-/// installation's cache at their first steps and written by the
-/// boundaries' steps, the rows' placement holding the elements' lines;
-/// its answer kept until the entry adopts it
-/// ([`Renderer::adopt_selection_text`]) or it is cancelled.
 struct SelectionTextUp {
-    /// The installation's bundle the requests are of.
     bundle: Arc<SkinBundle>,
-    /// The target they were laid out for.
     target: [u32; 2],
     texts: Vec<skin_model::TextRequest>,
     rows: Vec<skin_model::TextRequest>,
-    /// The text elements' table and lines once published, while the rows
-    /// step.
     texts_done: Option<(TextTable, Holder)>,
-    /// Placed and stepping; `None` before each part's first step.
     upload: Option<text_upload::TextUpload>,
-    /// Its end: the elements' and the rows' tables and their lines, or
-    /// why it failed.
     done: Option<Result<(TextTable, TextTable, Holder), RenderError>>,
 }
 
-/// What one band of the chart-image publication came to
-/// ([`Renderer::write_chart_band`]).
 enum ChartBand {
-    /// A band was written and is in flight.
     Stepped,
-    /// The gate refused it: kept for a later step.
     Deferred,
-    /// The publication ended: the device refused the band (the
-    /// all-absent table published), or it is no longer current.
     Ended(Result<skin_model::chart_image::ChartTable, RenderError>),
 }
 
-/// What one atlas step came to ([`Renderer::write_staging_step`],
-/// [`Renderer::write_pages_step`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AtlasStep {
-    /// Its writes were submitted and are in flight.
     Stepped,
-    /// Nothing written: the gate refused its first write, or nothing was
-    /// left.
     Nothing,
 }
 
-/// An atlas step's writes from `writes` into `atlas` for `payload`, each
-/// through the uploader's write function with `gate` read immediately
-/// before it (design.md "Memory Budget", the uploader): the first, then
-/// each later one while the slice has time left (`spent` answers false)
-/// and the step's bytes with it stay within [`UPLOAD_STEP`](crate::UPLOAD_STEP).
-/// The writes made and the bytes they staged, rows padded.
 fn atlas_writes(
     gpu: &Gpu,
     atlas: &AtlasTexture,
@@ -1326,11 +881,6 @@ fn atlas_writes(
     (n, staged)
 }
 
-/// The chart-image pool a selection staging installs: its grid (`None`
-/// for a skin that draws no chart image, or whose atlas keeps a chart
-/// layer) and its array (`None` when the device refused even the firm
-/// layer, or when a retired pool was still undestroyed, the array then
-/// owed: `decided` layers made after the commit).
 struct StagedPool {
     grid: Option<Grid>,
     pool: Option<ChartPool>,
@@ -1338,77 +888,36 @@ struct StagedPool {
     decided: u32,
 }
 
-/// What admitting a candidate takes once the filled retirement entries
-/// its phase lets it destroy are gone and the pool's optional layers
-/// yield ([`Renderer::reclaim`]), computed before anything changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reclaim {
-    /// It fits as things are.
     Fits,
-    /// It fits once filled entries are destroyed, oldest first.
     Destroy,
-    /// It fits once every filled entry it may destroy is, and the pool
-    /// keeps this many layers.
     Reduce(u32),
-    /// Play's: it fits once every filled entry it may destroy is, the
-    /// pool keeps its firm layer alone and the result's installation is
-    /// released and destroyed.
     ReleaseResult,
-    /// It does not fit: the level-0 texels it needs with the pool at its
-    /// firm layer.
     Refused(u64),
-    /// It does not fit now, and would once the arrays whose residency is
-    /// in flight (in a `Residing` entry or the holder) are released, each
-    /// once its fence completes: no boundary may destroy them before, so
-    /// the request waits for its room.
     Wait,
 }
 
-/// What an early staging needs before it is taken
-/// ([`Renderer::early_room`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EarlyRoom {
-    /// It fits: taken now, as one heavy operation.
     Fits,
-    /// The boundaries destroy what it needs first: asked again later.
     Wait,
-    /// The result's installation is released first
-    /// ([`Renderer::release_result_deferred`]).
     Release,
-    /// It does not fit even so: refused as play's admission refuses it.
     Refused,
 }
 
-/// The level-0 texels charged against [`SHARED_TEXELS`] now
-/// ([`Renderer::admission`]): what [`Renderer::admit`] sums.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Admission {
-    /// Each kind's committed installation, in [`ScreenKind`] order (play,
-    /// selection, decision, result); 0 for none, and for play's built-in
-    /// skin. The selection's includes its chart-image pool's firm layer.
     pub committed: [u64; 4],
-    /// The staged installation's kind and charge, if any.
     pub candidate: Option<(ScreenKind, u64)>,
-    /// The chart-image pool's firm layer, inside the selection's
-    /// committed charge.
     pub firm: u64,
-    /// The chart-image pool's optional layers: a reclaimable term, which
-    /// yields before any candidate is refused or the result released.
-    /// While a reduction's smaller array is owed, the layers it decided.
     pub pool: u64,
-    /// The filled retirement entries' charges, each until its array is
-    /// destroyed, a retired pool's left out.
     pub filled: u64,
-    /// The pools a reduction or a regrowth retired, undestroyed: reported
-    /// apart, outside the sum.
     pub retired_pool: u64,
-    /// What the render loop's holder keeps from an earlier renderer, each
-    /// array until its fence completes.
     pub held: u64,
 }
 
 impl Admission {
-    /// `kind`'s committed charge.
     #[must_use]
     pub const fn charge(&self, kind: ScreenKind) -> u64 {
         let [play, selection, decision, result] = self.committed;
@@ -1420,7 +929,6 @@ impl Admission {
         }
     }
 
-    /// Every kind's committed charge together.
     #[must_use]
     pub const fn committed_total(&self) -> u64 {
         let [play, selection, decision, result] = self.committed;
@@ -1429,9 +937,6 @@ impl Admission {
             .saturating_add(result)
     }
 
-    /// Everything charged now: every kind's committed charge, the pool's
-    /// optional layers, the filled retirement entries and what the holder
-    /// keeps; a retired pool is not.
     #[must_use]
     pub const fn total(&self) -> u64 {
         self.committed_total()
@@ -1441,134 +946,45 @@ impl Admission {
     }
 }
 
-/// What a renderer holds in memory for its play skin, the result's
-/// installation and the one staged installation of any kind, in bytes, as
-/// a witness of the peak a skin's replacement reaches (design.md "Memory
-/// Budget"): the installed resources and the staged ones live together
-/// until the commit, and what is retired until its destruction.
-/// Pages shared by several holders are counted once ([`shared_cpu`]), and
-/// each bundle's own bytes in one term. The selection and decision
-/// screens' committed installations are reported only through
-/// [`Renderer::admission`], but for the selection screen's lines and the
-/// selection skin's state, which change with each update it draws.
-///
-/// [`shared_cpu`]: Self::shared_cpu
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoryWitness {
-    /// The installed bundle's CPU description, kept for recovery.
     pub committed_cpu: u64,
-    /// The staged bundle's CPU description, when it is another.
     pub staged_cpu: u64,
-    /// The installed atlas array: every layer's levels.
     pub atlas: u64,
-    /// The staged atlas array, when it is a new one.
     pub staged_atlas: u64,
-    /// The bytes the queue's staging belt took for the staged atlas's
-    /// upload: each row padded to 256 bytes.
     pub upload: u64,
-    /// The installed batch's sprites and runs, its staged instances and
-    /// its instance buffer.
     pub batch: u64,
-    /// The same for the staged resources, or a layout staged on the
-    /// array installed.
     pub staged_batch: u64,
-    /// The installed skin's prepared attempt: its state and every buffer
-    /// it holds ([`PlaySkin::attempt_bytes`]).
     pub attempt: u64,
-    /// The staged attempt's, beside it until the commit, even when the
-    /// staging reuses the installed resources.
     pub staged_attempt: u64,
-    /// The installed installation's loading presentation: its state and
-    /// its text. The render thread's copy kept for recovery is this very
-    /// state, shared, so it is counted here once.
     pub loading: u64,
-    /// The staged installation's, when it is another installation's.
     pub staged_loading: u64,
-    /// The chosen chart's loading text in the uploader's hand
-    /// ([`Renderer::prepare_loading_text`]), with its bitmap lines.
     pub staged_text: u64,
-    /// The default font, shared by every text producer: counted once, in
-    /// no bundle.
     pub default_font: u64,
-    /// The text preparation's line and rectangle buffers.
     pub text_scratch: u64,
-    /// The producer's glyph mask, live beside them while a line is
-    /// rasterized: its bound, a line's pixels ([`MAX_TEXT_MASK_BYTES`]),
-    /// once a preparation has rasterized.
-    ///
-    /// [`MAX_TEXT_MASK_BYTES`]: crate::MAX_TEXT_MASK_BYTES
     pub text_mask: u64,
-    /// The bytes the queue staged for the last text preparation's writes.
     pub text_upload: u64,
-    /// The installed text layer's cache: its entries, aliases and the
-    /// holders of the installed attempt and the installed loading lines.
     pub text_cache: u64,
-    /// The staged resources' text cache, when they are new, and the staged
-    /// attempt's holder.
     pub staged_text_cache: u64,
-    /// The committed selection installation's lines held in its text
-    /// layer's cache: the holder of the lines its frames draw.
     pub selection_text: u64,
-    /// The selection skin's state the render thread keeps for the screen's
-    /// lifetime, apart from the renderer ([`Renderer::memory_with`]).
     pub selection_state: u64,
-    /// The pages on the CPU, shared by every bundle on them: counted once
-    /// for each atlas identity ([`AtlasId`]) play's installation, the
-    /// staging, the result's installation, a retirement entry still
-    /// holding them or a handoff place holds
-    /// ([`SkinBundle::shared_bytes`], [`Renderer::memory_with`]).
     pub shared_cpu: u64,
-    /// The result's committed bundle's own CPU description, counted here
-    /// alone when it is also staged.
     pub result_cpu: u64,
-    /// The result's committed layout: its batch, staged instances and
-    /// instance buffer, and its clips.
     pub result_batch: u64,
-    /// The result's committed atlas array, a layout's or a pages-only
-    /// installation's: every layer's levels.
     pub result_atlas: u64,
-    /// The result's text layer's cache, a layout's or a pages-only
-    /// installation's, with the lines its frames draw and the ones
-    /// prepared to replace them.
     pub result_text: u64,
-    /// The result pages upload in hand ([`Renderer::begin_pages`]): its
-    /// array, the bytes the queue stages for its step in flight (its
-    /// outstanding submission, until that step's completion is seen), and
-    /// its text layer's cache; its pages are in `shared_cpu`.
     pub pages_upload: u64,
-    /// The loading presentations of the result's committed installation
-    /// and of the result's retirement entries still holding theirs, each
-    /// distinct presentation once; a staging sharing one of them adds
-    /// nothing to `staged_loading`.
     pub result_loading: u64,
-    /// The filled retirement entries, each until its destruction, a
-    /// retired pool's apart: a layout's staging and instance buffer, or a
-    /// whole array with its layout, text cache and pool, and the CPU part
-    /// it still holds (lines, prepared attempt, own description, another
-    /// kind's presentation; its pages are in `shared_cpu`).
     pub retired: u64,
-    /// The pools a reduction or a regrowth retired, until their
-    /// destruction: every layer at its levels.
     pub retired_pool: u64,
-    /// The decision label slots' contents: their strings, tables and
-    /// bitmap lines ([`with_decision`](Self::with_decision)).
     pub decision_labels: u64,
-    /// The decision labels' levels staged and not yet written: the
-    /// worker's, the waiting output's and the filling slot's remainder.
     pub decision_staged: u64,
-    /// The arrays an earlier renderer left with the render loop's holder,
-    /// their residency in flight, until each is released.
     pub held: u64,
-    /// The decision worker's A8 buffer and its producer's glyph mask
-    /// bound, apart from the renderer's own ([`text_mask`](Self::text_mask)).
     pub decision_text_mask: u64,
-    /// The bytes the queue staged for the decision labels' last boundary
-    /// of writes, until the fill ends.
     pub decision_upload: u64,
 }
 
 impl MemoryWitness {
-    /// Everything counted.
     #[must_use]
     pub const fn total(&self) -> u64 {
         self.committed_cpu
@@ -1607,8 +1023,6 @@ impl MemoryWitness {
             .saturating_add(self.held)
     }
 
-    /// The witness with the decision labels' bytes, which their owner
-    /// keeps apart from the renderer ([`LabelStore::memory`]).
     #[must_use]
     pub const fn with_decision(self, d: DecisionMemory) -> Self {
         Self {
@@ -1623,109 +1037,62 @@ impl MemoryWitness {
 
 #[cfg(feature = "dev-tools")]
 thread_local! {
-    /// When this thread's last selection or result build began: the start
-    /// its frame's `cpu` counts from (dev-tools).
     static BUILD_START: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
-/// When this thread's last [`Renderer::build_selection`] or
-/// [`Renderer::build_result`] began, taken (dev-tools: the order of a
-/// frame's spans).
 #[cfg(feature = "dev-tools")]
 pub fn take_build_start() -> Option<Instant> {
     BUILD_START.with(std::cell::Cell::take)
 }
 
-/// What one frame cost and drew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameTiming {
-    /// CPU time of update, build and submit, waits excluded: acquiring the swap
-    /// chain image and presenting are not counted (design.md "Latency
-    /// Figures").
     pub cpu: Duration,
-    /// Sprites drawn.
     pub sprites: usize,
-    /// Pushes the full batch refused: an overflow indicator, a lower bound
-    /// on what the frame left out (see [`SpriteBatch::dropped`]).
     pub dropped: u32,
-    /// What became of the frame: whether it reached the target, and if not,
-    /// why ([`presented`](Self::presented) is whether it did).
     pub outcome: FrameOutcome,
-    /// The swap chain's present count of this frame, read right after its
-    /// present; `None` offscreen, for a frame not presented, or when the call
-    /// failed. It pairs the frame with its frame statistics (design.md "Latency
-    /// Figures").
     pub present_count: Option<u32>,
-    /// Which movie slots the frame's batch held a frame's sprite of
-    /// ([`SpriteBatch::movies`]): with [`presented`](Self::presented),
-    /// whether the frame drew each movie (design.md "Skin movies").
     pub movies: [bool; skin_model::movie::SLOTS],
 }
 
 impl FrameTiming {
-    /// Whether the frame reached the target ([`FrameOutcome::Shown`]).
     #[must_use]
     pub const fn presented(&self) -> bool {
         matches!(self.outcome, FrameOutcome::Shown)
     }
 
-    /// Whether the frame reached the target and the swap chain counted
-    /// its present (DXGI's present count, read after it, past 0):
-    /// `Queue::present` itself reports nothing, so a window's first frame
-    /// is taken as presented only on this (design.md "Showing the
-    /// window"). Never for an offscreen frame, which has no count.
+    /// `Queue::present` reports nothing: DXGI's present count, read after it,
+    /// is what says a window's frame was presented.
     #[must_use]
     pub fn confirmed(&self) -> bool {
         self.presented() && self.present_count.is_some_and(|n| n > 0)
     }
 }
 
-/// What became of a frame (design.md "State Model", system sounds,
-/// Result: a result frame counts once it is shown or deliberately not).
-/// A frame that fails returns an error instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameOutcome {
-    /// Submitted and handed to the present (a window's), or submitted
-    /// (offscreen).
     Shown,
-    /// Built and deliberately not shown: the window is minimized or
-    /// occluded.
     Invisible,
-    /// Not shown, to be tried again by a later frame: the swap chain image
-    /// timed out or was outdated, or the offscreen pacer skipped it.
     Retry,
-    /// No frame was built since the last submit, or its screen's slot is
-    /// missing: nothing was acquired or submitted.
     NotBuilt,
 }
 
 impl FrameOutcome {
-    /// Whether the frame was shown or deliberately not shown: what a
-    /// result's first picture is acknowledged at.
     #[must_use]
     pub const fn counts(self) -> bool {
         matches!(self, Self::Shown | Self::Invisible)
     }
 }
 
-/// What a window's frame does with its swap chain acquisition.
 enum Acquisition {
-    /// An image to draw into.
     Image(wgpu::SurfaceTexture),
-    /// No image: the frame ends with `outcome`, the surface configured
-    /// again first when `reconfigure`.
     Skip {
         outcome: FrameOutcome,
         reconfigure: bool,
     },
-    /// The surface is lost; the device is rebuilt.
     Lost,
 }
 
-/// Classifies a swap chain acquisition: a timed-out image leaves the frame
-/// to be tried again, an occluded window's frame is deliberately not shown,
-/// and an outdated swap chain is configured again and the frame tried
-/// again (design.md "State Model", system sounds, Result).
 fn acquisition(current: wgpu::CurrentSurfaceTexture) -> Acquisition {
     match current {
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
@@ -1749,9 +1116,6 @@ fn acquisition(current: wgpu::CurrentSurfaceTexture) -> Acquisition {
     }
 }
 
-/// The outcome of an offscreen frame the pacer skips, `wait` being the
-/// bounded wait for the frame before it: to be tried again by a later
-/// frame. `None` when the pacer admits the frame.
 fn offscreen_skip<I>(pacer: &mut Pacer<I>, wait: impl FnOnce(&I) -> bool) -> Option<FrameOutcome> {
     (!pacer.admit(wait)).then_some(FrameOutcome::Retry)
 }
@@ -1759,24 +1123,14 @@ fn offscreen_skip<I>(pacer: &mut Pacer<I>, wait: impl FnOnce(&I) -> bool) -> Opt
 struct Window {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    /// The swap chain's frame latency waitable object, as a raw value so
-    /// the renderer stays `Send`.
+    /// A raw handle value, so the renderer stays `Send`.
     waitable: Option<usize>,
-    /// The swap chain itself, for its present count and frame statistics.
     chain: Option<IDXGISwapChain3>,
-    /// Development builds: whether the surface's images can be copied from,
-    /// for a present tap ([`Renderer::set_present_tap`]).
     #[cfg(feature = "dev-tools")]
     copy_src: bool,
 }
 
 impl Window {
-    /// Configures the surface ([`crate::configure::configure`]), then
-    /// takes the new swap chain's waitable object and the chain itself.
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::SurfaceConfigure`]: the surface refused it.
     fn configure(&mut self, gpu: &crate::Gpu) -> Result<(), RenderError> {
         crate::configure::configure(&self.surface, gpu, &self.config)?;
         // SAFETY: the handle is only read here; it belongs to the swap chain
@@ -1792,7 +1146,6 @@ impl Window {
     }
 }
 
-/// Where the renderer draws.
 enum Output {
     Window(Window),
     Offscreen {
@@ -1801,32 +1154,18 @@ enum Output {
     },
 }
 
-/// The sprite pipelines' bindings that outlive an atlas: the layout, the
-/// samplers and the projection's uniform.
 struct Bindings {
     layout: wgpu::BindGroupLayout,
-    /// Bilinear between mip levels, for a skin's ordinary images.
     smooth: wgpu::Sampler,
-    /// The nearest texel of the nearest level, for pixel art and, at level
-    /// 0, the built-in atlas.
     nearest: wgpu::Sampler,
-    /// The second group's layout: the BGA array.
     bga: wgpu::BindGroupLayout,
-    /// The third group's layout: the movies' planes, by slot.
     video: wgpu::BindGroupLayout,
-    /// Half the canvas's size ([`Projection::half`]), padded to 16 bytes.
     projection: wgpu::Buffer,
-    /// The half last written to [`projection`](Self::projection), `None`
-    /// until the first write: a frame writes it only when it changes.
     uploaded: Option<[f32; 2]>,
-    /// A 1×1 array of one zeroed layer, bound as the chart-image pool of
-    /// every bind group without one.
     placeholder: wgpu::TextureView,
 }
 
 impl Bindings {
-    /// The bind group of `atlas` and `pool`, the chart-image pool's view
-    /// (the selection's), or the placeholder without one.
     fn bind(
         &self,
         device: &wgpu::Device,
@@ -1862,24 +1201,14 @@ impl Bindings {
     }
 }
 
-/// The play screen renderer.
 pub struct Renderer {
-    /// Unique among the renderers of the process, for the menu text tied to
-    /// this one's device.
     id: u64,
     gpu: Gpu,
-    /// The adapter choice it was built with (dev-tools: a scenario's
-    /// adapter line).
     #[cfg(feature = "dev-tools")]
     choice: AdapterChoice,
     output: Output,
-    /// The target's size as last applied, never zero.
     size: (u32, u32),
-    /// The window is minimized (the last size applied was zero): nothing
-    /// is configured or presented until a nonzero size comes.
     minimized: bool,
-    /// A configuration the surface refused at a resize, returned by the
-    /// next frame ([`Renderer::resize`]).
     surface_refused: Option<RenderError>,
     format: wgpu::TextureFormat,
     alpha: wgpu::RenderPipeline,
@@ -1888,383 +1217,165 @@ pub struct Renderer {
     bindings: Bindings,
     atlas: AtlasTexture,
     atlas_bind: wgpu::BindGroup,
-    /// The BGA array in use, or its stand-in.
     bga: crate::bga::BgaArray,
-    /// The last BGA array's serial.
     bga_serial: u64,
-    /// The BGA table last published, keyed to the array its cells were
-    /// written into ([`publish_bga`](Self::publish_bga)).
     bga_table: Arc<skin_model::bga::BgaTable>,
-    /// The batch of BGA cells in hand, written at frame boundaries
-    /// ([`bga_boundary`](Self::bga_boundary)).
     bga_upload: Option<crate::bga::BgaUpload>,
-    /// A staging whose step the device refused, by its request, with the
-    /// refusal: answered when that request is asked again.
     stage_failed: Option<(u64, RenderError)>,
-    /// The uploader's step in flight, until a boundary saw its completion:
-    /// no step of any payload is written while it is unseen (one step's
-    /// staging in flight, design.md "Memory Budget", the uploader).
     pub(crate) step: Option<crate::upload::InFlight>,
-    /// Development builds: each step's completion held unseen until this
-    /// long after its submission ([`delay_steps`](Self::delay_steps)).
     #[cfg(feature = "dev-tools")]
     step_delay: Option<Duration>,
-    /// Development builds: the tap that copies window frames as they are
-    /// presented ([`set_present_tap`](Self::set_present_tap)).
     #[cfg(feature = "dev-tools")]
     present_tap: Option<Arc<dyn crate::present_tap::PresentTap>>,
-    /// The clock the uploader's time slice is read on at each frame
-    /// boundary (design.md "Memory Budget", the uploader): the render
-    /// thread's clock its owner gives ([`set_slice_clock`](Self::set_slice_clock)),
-    /// or, for a renderer given none, a monotonic clock of its own.
     slice_clock: Arc<dyn TimeSource>,
-    /// Development builds: a test's clock read in its place
-    /// ([`override_slice_clock`](Self::override_slice_clock)).
     #[cfg(feature = "dev-tools")]
     slice_override: Option<Arc<dyn TimeSource>>,
-    /// Development builds: the chart-image bands written
-    /// ([`chart_bands`](Self::chart_bands)).
     #[cfg(feature = "dev-tools")]
     chart_bands: u64,
-    /// Development builds: each loading lifetime's text count, and the
-    /// last preparation's key, target, lifetime and revision
-    /// ([`text_count`](Self::text_count)).
     #[cfg(feature = "dev-tools")]
     text_counts: Vec<(u64, crate::TextCount)>,
     #[cfg(feature = "dev-tools")]
     text_last: Option<(LoadingTextKey, [u32; 2], u64, u64)>,
-    /// The movies' planes and upload buffers, by slot.
     video: crate::video::Video,
-    /// What the play skin's movie destinations show in loading frames
-    /// ([`set_loading_movies`](Self::set_loading_movies)).
     loading_movies: skin_model::movie::MovieShows,
     instances: wgpu::Buffer,
-    /// The batch, its staging copied into `instances` each frame, and the
-    /// play skin's projection and clip scissors.
     staging: Staging,
-    /// The text layer's cache of the atlas in use.
     text_cache: TextCache,
-    /// The lines the installed attempt's table draws.
     installed_text: Holder,
-    /// The lines the installed presentation's loading text slots draw,
-    /// slot by slot.
     installed_loading: Holder,
-    /// The text preparation's buffers.
     text_scratch: TextScratch,
-    /// What the last text preparation did.
     text_report: TextReport,
     skin: Box<dyn PlaySkin>,
-    /// The declarative installation in use, its bundle with its loading
-    /// presentation; `None` for the simple skin or one set with
-    /// [`set_skin`](Self::set_skin).
     installed: Option<Installation>,
-    /// The selection, decision and result screens' committed
-    /// installations, each with its own atlas array, so changing screens
-    /// never swaps an atlas ([`screen`](Self::screen) gives a kind's).
     screens: [Option<Slot>; 3],
-    /// The request committed last ([`commit`](Self::commit)): no staging
-    /// or commit of a request up to it is taken.
     committed: u64,
-    /// The newest request a staging was asked for, kept through its
-    /// discard or refusal, and so never below `committed`: no staging of
-    /// a request up to it is taken.
     requested: u64,
-    /// The number of the atlas and staging in use, a new one each time they
-    /// are replaced ([`Resources::id`]): a test of whether an installation
-    /// reused them.
     resources: u64,
-    /// The last number given to resources made.
     resource_ids: u64,
-    /// The installation staged and not yet committed.
     pending: Option<Pending>,
-    /// The result kind's pages-only installation, in place of its slot.
     result_pages: Option<PagesRes>,
-    /// The timer the passes between frames wait on beside the swap
-    /// chain's grant, made at the first such wait.
     pace_timer: Option<PaceTimer>,
-    /// What is retired, each until its destruction, and the entries held
-    /// for what will retire (design.md "Memory Budget").
     retire: Retirements,
-    /// The entry the staging in progress reserved for its own array,
-    /// until it returns.
     staging_entry: Option<usize>,
-    /// The last submission watched for its completion, until a poll sees
-    /// it ([`poll_completion`](Self::poll_completion)).
     watch: Option<(u64, wgpu::SubmissionIndex)>,
-    /// Whether a staging may destroy filled entries in its own call
-    /// ([`set_destroy_allowed`](Self::set_destroy_allowed)).
     destroy_allowed: bool,
-    /// The heavy device operations run so far ([`heavy_ops`](Self::heavy_ops)).
     heavy: std::cell::Cell<HeavyOps>,
-    /// The committed selection installation's chart-image pool grid, its
-    /// cells fixed at the installation; `None` without one, or for a skin
-    /// that draws no chart image or whose atlas keeps a chart layer.
     pool_grid: Option<Grid>,
-    /// The committed selection installation's chart-image pool, bound
-    /// beside its atlas; `None` without a grid, when the device refused
-    /// even its firm layer, or while its array is owed.
     pool: Option<ChartPool>,
-    /// The pool's array is owed: a reduction retired the live one, or a
-    /// selection staged while a retired pool was undestroyed, and the
-    /// array of [`decided`](Self::decided) layers is made later
-    /// ([`make_owed_pool`](Self::make_owed_pool)).
     owed: bool,
-    /// The layers charged while the array is owed.
     decided: u32,
-    /// Unit tests: pool arrays made.
     #[cfg(test)]
     pool_creations: std::cell::Cell<u32>,
-    /// Tests and development builds: pool arrays the device refuses
-    /// next, one each.
     #[cfg(any(test, feature = "dev-tools"))]
     pool_faults: std::cell::Cell<u32>,
-    /// Run by the next pool write inside its error scopes: a unit test
-    /// makes the device refuse something there.
     #[cfg(test)]
     pool_write_fault: Option<fn(&Gpu)>,
-    /// Play's admission released the result's installation
-    /// ([`take_result_release`](Self::take_result_release)).
     result_released: bool,
-    /// At the last release for play: play's need with the pool at its
-    /// firm layer and the result's charge counted, the result's charge,
-    /// and the limit.
     release_figures: [u64; 3],
-    /// The result kind is disabled for the run ([`disable_result`](Self::disable_result)).
     result_disabled: bool,
-    /// The result's lines prepared and not yet drawn, with the pages
-    /// whose text layer holds them
-    /// ([`prepare_result_text`](Self::prepare_result_text)).
     staged_result_text: Option<(AtlasId, Holder)>,
-    /// A result view's text in the uploader's hand
-    /// ([`begin_result_text`](Self::begin_result_text)).
     result_text_up: Option<ResultTextUp>,
-    /// The select screen's text for its next entry in the uploader's
-    /// hand ([`begin_selection_text`](Self::begin_selection_text)).
     selection_text_up: Option<SelectionTextUp>,
-    /// Tests and development builds: atlas arrays uploaded so far.
     #[cfg(any(test, feature = "dev-tools"))]
     atlas_uploads: u64,
-    /// Tests and development builds: the result chart writes that wrote
-    /// pixels, a skipped one not counted, and a refusal asked of the next.
     #[cfg(any(test, feature = "dev-tools"))]
     result_chart_writes: u64,
     #[cfg(any(test, feature = "dev-tools"))]
     result_chart_refuse: bool,
-    /// Tests and development builds: the last atlas array upload's timing
-    /// (the S10-09i design's §8.1 G1), until
-    /// [`take_upload_timing`](Self::take_upload_timing) takes it.
     #[cfg(any(test, feature = "dev-tools"))]
     upload_timing: Option<UploadTiming>,
-    /// When the built frame's work began, until [`submit`](Self::submit)
-    /// takes it.
     started: Option<Instant>,
-    /// The skin's refusal of a frame of this attempt: no frame of it is
-    /// built again, and nothing submitted, until the next
-    /// [`load`](Self::load) prepares a fresh one.
     refused: Option<BuildError>,
-    /// The skin's refusal of a loading frame, with its loading lifetime:
-    /// no loading frame of that lifetime is built again on this skin.
     loading_refused: Option<(u64, BuildError)>,
-    /// The chosen chart's loading text prepared and not yet installed:
-    /// at most one ([`prepare_loading_text`](Self::prepare_loading_text)).
     loading_upload: Option<LoadingUpload>,
-    /// How the loading text in hand ended outside a boundary, on the
-    /// renderer's own account (finished before an attempt's text on its
-    /// resources, dropped with a staging): the next boundary answers it.
     loading_report: Option<crate::TextDone>,
-    /// The result pages upload in hand, beside the staging and never
-    /// dropped with it.
     pages_upload: Option<pages_upload::PagesUpload>,
-    /// How the result pages upload ended on the renderer's own account
-    /// since the last boundary (a refused step, or a withdrawal).
     pages_report: Option<PagesStep>,
-    /// How skin arrays are created: off the frame, or synchronously
-    /// (`crate::residency`).
     creation_path: crate::residency::Path,
-    /// The values the residency fence is signalled with.
     fence_values: crate::residency::FenceValues,
-    /// The play staging's array whose residency is in flight.
     staging_creation: Option<creation::StagingCreation>,
-    /// The result pages upload's array whose residency is in flight.
     pages_creation: Option<creation::PagesCreation>,
-    /// The array imported for the next upload, its creation's.
     import_texture: Option<(crate::residency::NativeCreate, wgpu::Texture)>,
-    /// The deadline its owner gave the next ticket, from the ticket's
-    /// own request.
     ticket_deadline: Option<Deadline>,
-    /// What a renderer before this one left in flight on a healthy
-    /// rebuild, and what this one leaves (`crate::ResidencyHolder`).
     holder: crate::residency::ResidencyHolder,
-    /// The residency lines for the render report, newest last.
     residency_lines: [Option<crate::residency::ResidencyLine>; 4],
-    /// Unit tests: arrays the `Sync` path created.
     #[cfg(test)]
     sync_creations: u32,
-    /// The clock ticket deadlines are read on, their owner's
-    /// ([`set_deadline_clock`](Self::set_deadline_clock)); the slice clock
-    /// without one.
     creation_clock: Option<Arc<dyn TimeSource>>,
-    /// An offscreen target's frame left pending on the GPU: at most one,
-    /// as a swap chain's frame latency bounds a window's.
     pacer: Pacer<wgpu::SubmissionIndex>,
-    /// The last window frame's present on the host counter and its swap
-    /// chain; `None` before one, and after an offscreen frame (dev-tools,
-    /// [`present_stamps`](Self::present_stamps)).
     #[cfg(feature = "dev-tools")]
     present_stamps: Option<crate::PresentStamps>,
-    /// How long an offscreen frame waits for the frame before it, `None`
-    /// without a bound, in place of [`OFFSCREEN_FRAME_WAIT`] (dev-tools,
-    /// [`set_offscreen_frame_wait`](Self::set_offscreen_frame_wait)).
     #[cfg(feature = "dev-tools")]
     offscreen_wait: Option<Duration>,
-    /// What each frame is cleared to: opaque black. A unit test clears to
-    /// transparent black to read the blends' alpha channel.
     clear: wgpu::Color,
-    /// Run by the next [`install_atlas`](Self::install_atlas) on its
-    /// candidate, inside its error scopes, after the texture and its bind
-    /// group exist: a unit test makes the device refuse something there.
     #[cfg(test)]
     atlas_fault: Option<fn(&Gpu)>,
-    /// Run by the next [`publish_chart_images`](Self::publish_chart_images)
-    /// inside its error scopes, after its writes are queued: a unit test
-    /// makes the device refuse something there.
     #[cfg(test)]
     chart_fault: Option<fn(&Gpu)>,
-    /// The installation's chart images as the last publication's writes
-    /// were queued: a unit test checks they were unavailable then.
     #[cfg(test)]
     chart_during_write: Option<Option<skin_model::chart_image::ChartTable>>,
-    /// The image each of the last publication's submissions wrote, with
-    /// the waits finished before it was queued: a unit test checks there
-    /// is one image per submission, each waited for before the next.
     #[cfg(test)]
     chart_submissions: Vec<(skin_model::chart_image::ChartImage, usize)>,
-    /// The waits the last publication finished.
     #[cfg(test)]
     chart_waits: usize,
-    /// Returned by the next chart publication's wait in place of the
-    /// device's answer: a unit test makes a wait fail.
     #[cfg(test)]
     chart_wait_fault: Option<fn() -> RenderError>,
-    /// The chart images last published into the play installation's
-    /// chart layer, with the array they were written into
-    /// ([`Renderer::publish_chart_images`]).
     chart: Option<PublishedChart>,
-    /// A staging's instance buffer is made invalid (both map modes, which
-    /// every device's validation refuses), as a device refusing its
-    /// allocation would: a unit test.
     #[cfg(test)]
     buffer_fault: bool,
-    /// A unit test's hooks into the text upload.
     #[cfg(test)]
     pub(crate) text_hooks: text_upload::Hooks,
-    /// Development builds: the next text preparation's wait for the GPU
-    /// fails ([`fail_next_text_wait`](Self::fail_next_text_wait)).
     #[cfg(feature = "dev-tools")]
     text_wait_fault: bool,
-    /// Development builds: the next atlas step of a staging or a result
-    /// pages upload is refused by the device ([`Renderer::refuse_next_step`]).
     #[cfg(feature = "dev-tools")]
     step_refusal: bool,
-    /// Development builds: the lines the last selection text preparation
-    /// asked for.
     #[cfg(feature = "dev-tools")]
     selection_requests: Vec<String>,
-    /// Development builds: the lines it rasterized.
     #[cfg(feature = "dev-tools")]
     selection_rasterized: usize,
-    /// Development builds: the select screen's next entries whose text
-    /// the uploader's steps published
-    /// ([`begin_selection_text`](Self::begin_selection_text)).
     #[cfg(feature = "dev-tools")]
     selection_prefetched: u64,
-    /// Development builds: the selection states whose lines in bitmap
-    /// fonts were laid out, at a preparation or ahead of an entry.
     #[cfg(feature = "dev-tools")]
     selection_bitmap_layouts: u64,
-    /// Development builds: the next selection frame, or text preparation,
-    /// is refused as a skin refuses one.
     #[cfg(feature = "dev-tools")]
     selection_faults: (bool, bool),
-    /// Tests and development builds: the next result frame, or text
-    /// preparation, is refused as a skin refuses one.
     #[cfg(any(test, feature = "dev-tools"))]
     result_faults: (bool, bool),
-    /// Tests and development builds: the next decision frame is refused
-    /// as a skin refuses one.
     #[cfg(any(test, feature = "dev-tools"))]
     decision_fault: bool,
-    /// Development builds: the next decision build allocates inside the
-    /// skin's build, then refuses if `Some(true)` (a development fault).
     #[cfg(feature = "dev-tools")]
     decision_alloc: Option<bool>,
-    /// Tests and development builds: the next settling of the decision
-    /// labels fails as a poll fails.
     #[cfg(any(test, feature = "dev-tools"))]
     decision_settle_fault: bool,
-    /// Run by a decision label fill after its submission and the scopes'
-    /// pop, before its completion is registered: a unit test makes the
-    /// device fail there.
     #[cfg(test)]
     pub(crate) decision_after_submit: Option<fn(&Gpu)>,
-    /// Run by a decision label fill inside a boundary's scopes, after its
-    /// writes: a unit test makes a scope report an error.
     #[cfg(test)]
     pub(crate) decision_in_scope: Option<fn(&Gpu)>,
-    /// Unit tests: the pairs of error scopes the decision label fills
-    /// opened.
     #[cfg(test)]
     pub(crate) decision_scope_pairs: std::cell::Cell<usize>,
-    /// Unit tests: the submissions of BGA steps made at frame boundaries.
     #[cfg(test)]
     pub(crate) step_submits: std::cell::Cell<usize>,
-    /// Unit tests: the writes of the staging's atlas steps, each step's
-    /// count in order.
     #[cfg(test)]
     pub(crate) step_writes: std::cell::RefCell<Vec<u64>>,
-    /// Development builds: the writes of the staging's first atlas steps,
-    /// each step's count in order, and how many steps were written.
     #[cfg(feature = "dev-tools")]
     step_log: ([u64; STEP_LOG], usize),
-    /// Unit tests: a BGA step in flight taken as complete (`Some(true)`)
-    /// or not yet (`Some(false)`, its completion withheld) instead of
-    /// read from its flag.
     #[cfg(test)]
     pub(crate) step_seen: std::cell::Cell<Option<bool>>,
-    /// Unit tests: the time each step takes on the boundary's clock:
-    /// while set, the slice is read on [`step_clock`](Self::step_clock),
-    /// advanced by it after each step, instead of the slice clock.
     #[cfg(test)]
     pub(crate) step_cost: std::cell::Cell<Option<Duration>>,
-    /// Unit tests: the virtual clock [`step_cost`](Self::step_cost)
-    /// advances.
     #[cfg(test)]
     pub(crate) step_clock: Arc<bms_model::VirtualClock>,
-    /// Unit tests: run inside a BGA step's scopes before its writes, and
-    /// just before its submission, to make the device refuse there (or
-    /// the step take time).
     #[cfg(test)]
     pub(crate) step_write_fault: Option<fn(&Gpu)>,
     #[cfg(test)]
     pub(crate) step_submit_fault: Option<fn(&Gpu)>,
-    /// Tests and development builds: the charges stated for bundles
-    /// ([`state_charge`](Self::state_charge)).
     #[cfg(any(test, feature = "dev-tools"))]
     stated: Vec<(Arc<SkinBundle>, u64)>,
-    /// Tests and development builds: the candidate charges stated for
-    /// bundles ([`state_candidate_charge`](Self::state_candidate_charge)).
     #[cfg(any(test, feature = "dev-tools"))]
     stated_candidates: Vec<(Arc<SkinBundle>, u64)>,
 }
 
 impl Renderer {
-    /// Sets up the adapter, device, target, pipelines and atlas, with the
-    /// simple skin and no chart.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when no adapter matches `adapter`, the device is
-    /// refused, or the window's surface cannot be used.
     pub fn new(target: Target, adapter: AdapterChoice) -> Result<Self, RenderError> {
         #[cfg(feature = "dev-tools")]
         let choice = adapter;
@@ -2284,7 +1395,6 @@ impl Renderer {
         };
         let adapter = gpu::adapter(&instance, adapter, surface.as_ref())?;
         let gpu = gpu::device(&adapter)?;
-        // Unit tests choose their path (the fake, or the device's).
         #[cfg(not(test))]
         let creation_path = {
             // SAFETY: the adapter outlives this call; the raw adapter is
@@ -2332,14 +1442,10 @@ impl Renderer {
         let bga = crate::bga::BgaArray::stand_in(&gpu, &bindings.bga);
         let video = crate::video::Video::new(&gpu, &bindings.video);
         let skin: Box<dyn PlaySkin> = Box::new(SimpleSkin::new());
-        // The simple skin's runs are as many as its sprites, the staging's
-        // default.
         let (capacity, _) = sizes(skin.as_ref());
         let staging = Staging::new(capacity, &skin.canvas([size.0, size.1]));
         let instances = instance_buffer(device, staging.instance_capacity());
         finish_uploads(&gpu)?;
-        // Play's standing entry from the start: the first commit's
-        // replaced built-in resources retire into it.
         let mut retire = Retirements::new();
         let _ = retire.reserve(Hold::Standing(ScreenKind::Play));
         #[cfg(feature = "dev-tools")]
@@ -2519,41 +1625,25 @@ impl Renderer {
         })
     }
 
-    /// Identifies this renderer and its device among the process's
-    /// renderers.
     pub(crate) const fn id(&self) -> u64 {
         self.id
     }
 
-    /// The target's size in pixels, as last applied.
     #[must_use]
     pub const fn size(&self) -> (u32, u32) {
         self.size
     }
 
-    /// The target's size in pixels as last applied, never zero: what a
-    /// frame is projected onto ([`FrameInput::target`]).
     #[must_use]
     pub const fn target(&self) -> [u32; 2] {
         [self.size.0, self.size.1]
     }
 
-    /// Whether the window is minimized: the last size applied was zero,
-    /// and frames are neither drawn nor presented until another is.
     #[must_use]
     pub const fn is_minimized(&self) -> bool {
         self.minimized
     }
 
-    /// Applies the target's new physical size, between frames: a window's
-    /// swap chain is configured again (its waitable object and swap chain
-    /// taken again with it), an offscreen texture made again, and the play
-    /// skin's canvas and clips projected again; the skin's play state is
-    /// kept. A zero side minimizes: nothing is configured, and frames are
-    /// skipped, unpresented, until a nonzero size is applied. A side past
-    /// the device's largest texture is clamped to it. A configuration the
-    /// surface refuses keeps the old size, and the next frame returns the
-    /// refusal, so the screen is built again as after a lost surface.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             self.minimized = true;
@@ -2589,9 +1679,6 @@ impl Renderer {
             let canvas = slot.installation.bundle().skin().canvas(target);
             slot.resources.staging.project(&canvas);
         }
-        // A play staging on its own resources, which its loading frames
-        // draw before its commit; one on the installed resources shares
-        // the staging projected above.
         if let Some(Pending {
             token,
             skin: Some(skin),
@@ -2604,14 +1691,11 @@ impl Renderer {
         }
     }
 
-    /// Projects the play skin's canvas and clips onto the current target.
     fn project(&mut self) {
         let canvas = self.skin.canvas(self.target());
         self.staging.project(&canvas);
     }
 
-    /// Where `kind`'s slot is in [`screens`](Self::screens); `None` for
-    /// play, whose installation is the renderer's own fields.
     const fn screen(kind: ScreenKind) -> Option<usize> {
         match kind {
             ScreenKind::Play => None,
@@ -2621,7 +1705,6 @@ impl Renderer {
         }
     }
 
-    /// `kind`'s committed installation, if any.
     fn committed_installation(&self, kind: ScreenKind) -> Option<&Installation> {
         match Self::screen(kind) {
             None => self.installed.as_ref(),
@@ -2633,17 +1716,6 @@ impl Renderer {
         }
     }
 
-    /// Replaces the play skin, sizing the batch, the staging and the
-    /// instance buffer for its [`capacity`](PlaySkin::capacity) and
-    /// [`run_capacity`](PlaySkin::run_capacity) (each at least
-    /// [`MAX_SPRITES`]) with the measurement overlay's reserve after them,
-    /// and projecting its canvas. Before play: it allocates. The skin is
-    /// prepared with [`load`](Self::load).
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::Capacity`] when its sprites and the overlay's do not
-    /// fit the device's largest buffer; the skin in use stays.
     pub fn set_skin(&mut self, skin: Box<dyn PlaySkin>) -> Result<(), RenderError> {
         let (capacity, runs) = sizes(skin.as_ref());
         let held = (usize::try_from(capacity).ok(), usize::try_from(runs).ok());
@@ -2681,30 +1753,11 @@ impl Renderer {
         Ok(())
     }
 
-    /// The limits a skin's atlas is built within on this device
-    /// (`skin_model::Sheet::atlas`), the built-in atlas's reserved layer
-    /// included.
     #[must_use]
     pub fn atlas_limits(&self) -> AtlasLimits {
         skin_atlas::atlas_limits(self.gpu.device())
     }
 
-    /// Uploads a skin's atlas `pages` with the built-in atlas in layer 0,
-    /// and takes `clips`, the fixed clips its runs name, projected onto the
-    /// current target; both replace the ones in use together, once the
-    /// upload has finished. Before play: it allocates and waits for the
-    /// GPU.
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::Atlas`] when the pages are refused, by the checks or
-    /// by the device, and [`RenderError::Poll`] when the device fails
-    /// waiting for the upload; the atlas and clips in use stay, and frames
-    /// go on drawing with them.
-    ///
-    /// The transition probe (dev-tools) marks no upload or first use of
-    /// this array: only this crate's tests install an atlas so; the
-    /// player's skins are uploaded by their staging.
     pub fn install_atlas(
         &mut self,
         pages: &AtlasPages<'_>,
@@ -2715,10 +1768,6 @@ impl Renderer {
         let device = self.gpu.device();
         let layers =
             skin_atlas::check_pages(pages, &device.limits()).map_err(RenderError::Atlas)?;
-        // The whole candidate inside the error scopes: the texture, its
-        // view and writes, its bind group, and the one submission of the
-        // uploads; the wait after them submits nothing. Nothing in use
-        // changes until all of it was accepted.
         let ((atlas, bind), refused) = skin_atlas::scoped(device, || {
             let atlas = AtlasTexture::upload(&self.gpu, pages, layers);
             let bind = self.bindings.bind(device, &atlas, None);
@@ -2741,41 +1790,26 @@ impl Renderer {
         Ok(())
     }
 
-    /// The atlas array in use: its page side and its layers, the reserved
-    /// one included.
     #[must_use]
     pub const fn atlas_size(&self) -> (u32, u32) {
         (self.atlas.side(), self.atlas.layers())
     }
 
-    /// The target's pixel format.
     pub(crate) const fn format(&self) -> wgpu::TextureFormat {
         self.format
     }
 
-    /// The device, queue and adapter in use.
     #[must_use]
     pub const fn gpu(&self) -> &Gpu {
         &self.gpu
     }
 
-    /// The adapter choice it was built with; [`Self::gpu`] says which
-    /// adapter that gave.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub const fn choice(&self) -> AdapterChoice {
         self.choice
     }
 
-    /// A chart was chosen: the play skin takes what it needs of `chart`
-    /// alone ([`PlaySkin::load_chart`]), with a practice's `section`, and
-    /// nothing that depends on the play preset; a declarative skin drops
-    /// its previous attempt. Frames are built again after a refused one
-    /// ([`build`](Self::build)): the attempt refused is gone.
-    ///
-    /// # Errors
-    ///
-    /// Returns the skin's error when it cannot draw `chart`.
     pub fn load(&mut self, chart: &Chart, section: Option<&Section>) -> Result<(), RenderError> {
         self.skin
             .load_chart(chart, section)
@@ -2785,14 +1819,6 @@ impl Renderer {
         finish_uploads(&self.gpu)
     }
 
-    /// Prepares the play skin in use for the attempt `a`, in place, before
-    /// its READY state: the simple skin's way, whose preparation replaces no
-    /// resource. Its frames are built again after a refused one. The
-    /// target in `a` is replaced by [`target`](Self::target).
-    ///
-    /// # Errors
-    ///
-    /// The skin's refusal of the attempt ([`RenderError::Skin`]).
     pub fn prepare_attempt(&mut self, a: &AttemptInput<'_>) -> Result<(), RenderError> {
         let a = AttemptInput {
             target: self.target(),
@@ -2807,57 +1833,41 @@ impl Renderer {
         finish_uploads(&self.gpu)
     }
 
-    /// Identifies this renderer's device among the process's renderers: a
-    /// renderer built again after a failure has another.
     #[must_use]
     pub const fn device_generation(&self) -> u64 {
         self.id
     }
 
-    /// The declarative bundle committed for `kind`, if any.
     #[must_use]
     pub fn installed(&self, kind: ScreenKind) -> Option<&Arc<SkinBundle>> {
         self.committed_installation(kind).map(Installation::bundle)
     }
 
-    /// `kind`'s committed declarative installation, its bundle with its
-    /// loading presentation, shared: what the render thread keeps to
-    /// restore on a renderer built again ([`restore`](Self::restore)).
     #[must_use]
     pub fn installation(&self, kind: ScreenKind) -> Option<Installation> {
         self.committed_installation(kind).cloned()
     }
 
-    /// How many times the atlas and the staging were replaced.
     #[must_use]
     pub const fn resource_generation(&self) -> u64 {
         self.resources
     }
 
-    /// The sprites and runs a frame of the play skin holds, the
-    /// overlay's reserve left out.
     #[must_use]
     pub fn capacity(&self) -> (usize, usize) {
         (self.staging.capacity(), self.staging.run_capacity())
     }
 
-    /// The play skin's fixed clips in use.
     #[must_use]
     pub const fn clips(&self) -> &ClipTable {
         self.staging.clips()
     }
 
-    /// The installation staged and not yet committed, if any, ready or
-    /// still stepping.
     #[must_use]
     pub fn staged(&self) -> Option<PreparedToken> {
         self.pending.as_ref().map(|p| p.token)
     }
 
-    /// The play installation staged and not yet committed whose pages are
-    /// written, if any: its loading presentation may draw while its
-    /// attempt's text still steps (an early staging an attempt adopted,
-    /// design.md "Screen Transitions and Loading").
     #[must_use]
     pub fn staged_drawable(&self) -> Option<PreparedToken> {
         self.pending
@@ -2866,8 +1876,6 @@ impl Renderer {
             .map(|p| p.token)
     }
 
-    /// The installation staged and not yet committed whose every step
-    /// completed, if any: the one its loading frames may draw.
     #[must_use]
     pub fn staged_ready(&self) -> Option<PreparedToken> {
         self.pending
@@ -2876,23 +1884,6 @@ impl Renderer {
             .map(|p| p.token)
     }
 
-    /// Stages the installation of `bundle` with a fresh attempt `a` for
-    /// `request`, before READY, leaving what is installed drawing
-    /// until [`commit`](Self::commit): a previous staging is discarded;
-    /// unless `bundle` is the one installed, its atlas is uploaded with the
-    /// built-in atlas in layer 0, and a staging and an instance buffer are
-    /// sized for its capacities, with its clips projected; then the fresh
-    /// skin is prepared for the attempt, its prepared text attached. Every
-    /// upload is finished before the token is returned. Allocates and
-    /// waits for the GPU. The target in `a` is replaced by
-    /// [`target`](Self::target).
-    ///
-    /// # Errors
-    ///
-    /// Whatever refused the staging, which is then discarded: the
-    /// installation in use is untouched and goes on drawing.
-    /// [`RenderError::is_refusal`] tells a refusal on a healthy device
-    /// from a failure of the device.
     pub fn stage(
         &mut self,
         bundle: &Arc<SkinBundle>,
@@ -2903,17 +1894,6 @@ impl Renderer {
         self.finish_staging(staged, request)
     }
 
-    /// [`stage`](Self::stage) in steps (design.md "Memory Budget", the
-    /// uploader): the first call takes `request` and makes the staging,
-    /// its array created and nothing of its pages written; the uploader's
-    /// boundaries write them ([`upload_boundary`](Self::upload_boundary)).
-    /// `None` until its last step's completion is seen, and asked again
-    /// with the same request it answers that staging, taking no request:
-    /// the token once ready, the refusal of a step once refused.
-    ///
-    /// # Errors
-    ///
-    /// As [`stage`](Self::stage).
     pub fn stage_stepped(
         &mut self,
         bundle: &Arc<SkinBundle>,
@@ -2923,18 +1903,6 @@ impl Renderer {
         self.stage_with(ScreenKind::Play, bundle, Some(a), request, true)
     }
 
-    /// Stages `bundle`'s chart-independent installation of `kind` for
-    /// `request`: as [`stage`](Self::stage), the atlas with the built-in
-    /// layer, the clips, the staging, the instance buffer and the loading
-    /// presentation, with no attempt and no `Play`. Play's frames draw
-    /// nothing of a play until an attempt is staged and committed; its
-    /// loading frames draw its presentation. Another kind's installation
-    /// takes its own slot at its commit and is not drawn yet. Staging
-    /// `kind`'s committed bundle keeps its resources and its presentation.
-    ///
-    /// # Errors
-    ///
-    /// As [`stage`](Self::stage).
     pub fn install(
         &mut self,
         kind: ScreenKind,
@@ -2945,23 +1913,6 @@ impl Renderer {
         self.finish_staging(staged, request)
     }
 
-    /// [`install`](Self::install) in steps (design.md "Memory Budget", the
-    /// uploader), as [`stage_stepped`](Self::stage_stepped) stages an
-    /// attempt: `None` until its last step's completion is seen; asked
-    /// again with the same request it answers that staging.
-    ///
-    /// # Errors
-    ///
-    /// A result view's staging destroys nothing in its call, whatever the
-    /// phase allows: its owner takes it once [`install_room`](Self::install_room)
-    /// answers that it needs no destruction, each destruction it waited for
-    /// made at a boundary (design.md "Memory Budget"); taken without that
-    /// room, it is refused as admission refuses it with destruction not
-    /// allowed.
-    ///
-    /// # Errors
-    ///
-    /// As [`install`](Self::install).
     pub fn install_stepped(
         &mut self,
         kind: ScreenKind,
@@ -2977,9 +1928,6 @@ impl Renderer {
         staged
     }
 
-    /// Whether staging `bundle` as `kind`'s would create an array of its
-    /// own (one heavy operation, design.md "Load Pipeline"): neither the
-    /// committed bundle nor a layout on the committed pages. Reads only.
     #[must_use]
     pub fn install_creates(&self, kind: ScreenKind, bundle: &Arc<SkinBundle>) -> bool {
         !self
@@ -2988,12 +1936,6 @@ impl Renderer {
             && self.committed_atlas(kind) != Some(bundle.atlas_id())
     }
 
-    /// Whether staging `bundle` as `kind`'s waits for room that arrays
-    /// whose residency is in flight hold (design.md "Memory Budget"): its
-    /// admission, or its own retirement entry, would come only once their
-    /// fences complete, so its owner keeps the request waiting for its
-    /// room, under its ticket's deadline, rather than asking (which
-    /// answers [`RenderError::RoomPending`]). Reads only.
     #[must_use]
     pub fn room_waits(&self, kind: ScreenKind, bundle: &Arc<SkinBundle>) -> bool {
         if self
@@ -3006,8 +1948,6 @@ impl Renderer {
         self.waits_for_residency(kind, self.candidate_charge(kind, bundle), own)
     }
 
-    /// [`room_waits`](Self::room_waits) for a result pages begin of
-    /// `pages` ([`begin_pages`](Self::begin_pages)). Reads only.
     #[must_use]
     pub fn pages_room_waits(&self, pages: &Arc<PackedPages>) -> bool {
         if self.result_disabled || self.committed_atlas(ScreenKind::Result) == Some(pages.id()) {
@@ -3016,8 +1956,6 @@ impl Renderer {
         self.waits_for_residency(ScreenKind::Result, pages_texels(pages), true)
     }
 
-    /// Whether `charge` as `kind`'s, with a retirement entry of its own
-    /// when `entry`, fits only once residencies in flight complete.
     fn waits_for_residency(&self, kind: ScreenKind, charge: u64, entry: bool) -> bool {
         let no_entry = entry
             && self.retire.free() == 0
@@ -3029,17 +1967,6 @@ impl Renderer {
             )
     }
 
-    /// Whether staging `bundle` as `kind`'s now needs no destruction in its
-    /// call: its admission with no filled entry destroyed (the pool's
-    /// optional layers yielding, and a reduction's retired pool needing
-    /// none destroyed first), and its own entry and a reduction's entry
-    /// free to reserve. A staging that would need one waits until the
-    /// boundaries' retirement path has destroyed what it needs, each
-    /// destruction at its own boundary once its last use completes, never
-    /// waiting for the GPU in its call (design.md "Memory Budget", "Load
-    /// Pipeline"). Where destruction is not allowed, or nothing a boundary
-    /// destroys would make room, the staging's own refusal answers (true).
-    /// Reads only.
     #[must_use]
     pub fn install_room(&self, kind: ScreenKind, bundle: &Arc<SkinBundle>) -> bool {
         if !self.destroy_allowed
@@ -3055,8 +1982,6 @@ impl Renderer {
             Reclaim::Wait => return false,
             _ => {}
         }
-        // Its own entry, and a reduction's when the live pool has more
-        // layers than it keeps.
         let entries = match self.reclaim(kind, charge, false) {
             Reclaim::Fits => 1,
             Reclaim::Reduce(layers) if self.pool.as_ref().is_some_and(|p| p.layers() > layers) => {
@@ -3070,25 +1995,10 @@ impl Renderer {
                 return false;
             }
         };
-        // An array whose residency is in flight frees its entry once its
-        // fence completes: waited for, as a filled entry is.
         self.retire.free() >= entries
             || (self.retire.oldest(false).is_none() && !self.retire.residing_pending())
     }
 
-    /// Stages `bundle`'s play installation for the early request
-    /// `request` (design.md "Screen Transitions and Loading", the pending
-    /// play skin's preparation): its atlas pages and its loading
-    /// presentation, no attempt and nothing of a play, in steps as
-    /// [`install_stepped`](Self::install_stepped) stages a kind. It
-    /// destroys nothing in its call, whatever the phase allows: its owner
-    /// takes it once [`early_room`](Self::early_room) answers
-    /// [`EarlyRoom::Fits`]. It never commits: an attempt adopts it
-    /// ([`adopt_staging`](Self::adopt_staging)).
-    ///
-    /// # Errors
-    ///
-    /// As [`install`](Self::install).
     pub fn stage_early(
         &mut self,
         bundle: &Arc<SkinBundle>,
@@ -3100,15 +2010,6 @@ impl Renderer {
         staged
     }
 
-    /// What the early staging of `bundle` needs before it is taken, in the
-    /// reclaim order with no destruction in any call (design.md "Screen
-    /// Transitions and Loading", admission): it fits, its entry (and a
-    /// pool reduction's) free; it waits while the boundaries destroy what
-    /// it needs (filled entries, a retired pool, entries to reserve); the
-    /// result's installation is to be released first
-    /// ([`release_result_deferred`](Self::release_result_deferred)); or it
-    /// is refused as play's admission would refuse it. Reads only;
-    /// allocates nothing.
     #[must_use]
     pub fn early_room(&self, bundle: &Arc<SkinBundle>) -> EarlyRoom {
         if self
@@ -3140,9 +2041,6 @@ impl Renderer {
         }
         match self.reclaim(ScreenKind::Play, charge, true) {
             Reclaim::Refused(_) => EarlyRoom::Refused,
-            // Filled entries are destroyed at the boundaries first; the
-            // release comes once none is charged, and once the pool's
-            // reduction to its firm layer has its entries free.
             Reclaim::ReleaseResult if self.retire.charged() == 0 => {
                 let reduces = self.pool.as_ref().is_some_and(|p| p.layers() > 1);
                 if reduces && (self.retire.retired_pool_entry().is_some() || self.retire.free() < 2)
@@ -3156,10 +2054,6 @@ impl Renderer {
         }
     }
 
-    /// Whether play's admission of `bundle` would release the result's
-    /// installation now (design.md "Screen Transitions and Loading", a
-    /// result arm: a retry staged during its result's outro keeps the
-    /// result until the reveal). Reads only; allocates nothing.
     #[must_use]
     pub fn play_releases_result(&self, bundle: &Arc<SkinBundle>) -> bool {
         if self
@@ -3175,17 +2069,6 @@ impl Renderer {
         )
     }
 
-    /// The result's installation released for the early staging of
-    /// `bundle` (design.md "Screen Transitions and Loading", admission):
-    /// the selection's pool reduced to its firm layer and the result's
-    /// arrays retired into their standing entries, with no destruction in
-    /// the call; the boundaries destroy them. Reported as play's
-    /// admission's release ([`take_result_release`](Self::take_result_release)).
-    ///
-    /// # Errors
-    ///
-    /// The pool's reduction's: its entry not free while destruction is
-    /// not allowed here.
     pub fn release_result_deferred(&mut self, bundle: &SkinBundle) -> Result<(), RenderError> {
         let allowed = std::mem::replace(&mut self.destroy_allowed, false);
         let reduced = self.reduce_pool(1, ScreenKind::Play);
@@ -3202,19 +2085,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// The early staging of `early` adopted as the attempt `a`'s staging
-    /// for `request` (design.md "Screen Transitions and Loading",
-    /// adoption): re-keyed in place, its pages' writes and its place in
-    /// the uploader kept, with the attempt's state added as a staging of
-    /// an installed bundle adds it (the skin prepared for the attempt, its
-    /// text placed by the uploader's steps after its pages). `Ok(false)`,
-    /// nothing changed, when the staging held is not that early staging
-    /// (another request or kind, one with an attempt, or a failed step) or
-    /// `request` is not newer than every request taken.
-    ///
-    /// # Errors
-    ///
-    /// The attempt's preparation's refusal: the staging is then retired.
     pub fn adopt_staging(
         &mut self,
         early: u64,
@@ -3251,8 +2121,6 @@ impl Renderer {
                 p.text_up = text_up;
                 let before = p.token;
                 p.token.request = request;
-                // Its loading text in hand goes on for the staging's new
-                // name: the same installation and resources.
                 if let Some(up) = &mut self.loading_upload
                     && up.on == LoadingOn::Staged(before)
                 {
@@ -3269,10 +2137,6 @@ impl Renderer {
         }
     }
 
-    /// Writes the staging of `request` to its end, waiting for each step,
-    /// for a caller that answers at once ([`stage`](Self::stage),
-    /// [`install`](Self::install)): only the staging's steps, never
-    /// another payload's.
     fn finish_staging(
         &mut self,
         mut staged: Option<PreparedToken>,
@@ -3290,28 +2154,6 @@ impl Renderer {
         }
     }
 
-    /// Whether `bundle` as `kind`'s installation fits the texels the
-    /// screens share: every other kind's committed charge, the filled
-    /// retirement entries' as they stand and `bundle`'s ([`Admission`]),
-    /// at most [`SHARED_TEXELS`], once the selection's chart-image pool
-    /// has given up as many optional layers as that takes (design.md
-    /// "Memory Budget"). The candidate replaces its kind's charge, so the
-    /// state after its commit is what is admitted; a selection candidate
-    /// is charged its pool's firm layer too, and replaces the pool.
-    /// `kind`'s committed bundle itself allocates nothing again and is
-    /// admitted as it is. Allocates nothing.
-    ///
-    /// A read-only budget query: `Ok` means the hypothetical replacement
-    /// fits the charges held now. It reserves nothing, destroys no filled
-    /// entry, changes no staging or pool, validates no device resource,
-    /// and does not promise that a later installation succeeds; every
-    /// staging checks admission itself, and may destroy filled entries
-    /// to fit ([`set_destroy_allowed`](Self::set_destroy_allowed)).
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::Admission`] with the sum, the pool at its firm layer,
-    /// past the limit.
     pub fn admit(&self, kind: ScreenKind, bundle: &SkinBundle) -> Result<(), RenderError> {
         if self
             .committed_installation(kind)
@@ -3331,20 +2173,6 @@ impl Renderer {
         }
     }
 
-    /// What admitting `charge` as `kind`'s takes, read only and before
-    /// anything is created (design.md "Memory Budget"), in its order: it
-    /// fits beside every other kind's committed charge, the filled
-    /// retirement entries and the pool's optional layers; or it fits once
-    /// filled entries are destroyed (only when `destroy`, the phase
-    /// allowing it); or once, besides, the pool keeps the most optional
-    /// layers that leave it room, down to none; or, for play and only when
-    /// `destroy`, once the pool keeps its firm layer alone and the result's
-    /// installation is released and destroyed; or it is refused. A
-    /// selection candidate replaces the pool, so its optional layers go
-    /// with the kind. A retired pool is outside the sum. The holder's
-    /// arrays and the entries whose residency is in flight stay in every
-    /// sum, since no boundary may release them before their fences
-    /// complete; where only they stand in the way, it waits for them.
     fn reclaim(&self, kind: ScreenKind, charge: u64, destroy: bool) -> Reclaim {
         let entries = self.retire.charged();
         let held = self.held_charge();
@@ -3368,9 +2196,6 @@ impl Renderer {
         }
     }
 
-    /// [`reclaim`](Self::reclaim)'s order on the sums it reads: `all`, with
-    /// every filled entry, and `least`, with only what no destruction
-    /// frees.
     fn reclaim_from(&self, kind: ScreenKind, all: u64, least: u64, destroy: bool) -> Reclaim {
         let (layer, optional) = if kind == ScreenKind::Selection {
             (0, 0)
@@ -3400,20 +2225,12 @@ impl Renderer {
         Reclaim::Refused(least)
     }
 
-    /// The level-0 texels `charge` as `kind`'s needs beside every other
-    /// kind's committed charge and the filled retirement entries as they
-    /// stand, with what the holder keeps from an earlier renderer, the
-    /// pool's optional layers left out.
     fn needed(&self, kind: ScreenKind, charge: u64) -> u64 {
         self.committed_needed(kind, charge)
             .saturating_add(self.retire.charged())
             .saturating_add(self.held_charge())
     }
 
-    /// [`needed`](Self::needed) without the filled entries. Another
-    /// kind's staging is charged as its commit would leave it: the larger
-    /// of that kind's committed charge and the staging's, so an array
-    /// staged and not yet committed is never left out of the sum.
     fn committed_needed(&self, kind: ScreenKind, charge: u64) -> u64 {
         let staged = self.pending_charge().filter(|&(k, _)| k != kind);
         KINDS
@@ -3425,8 +2242,6 @@ impl Renderer {
             })
     }
 
-    /// The staging's kind and the charge it is admitted at, if any: a
-    /// staging whose array is being created is charged from its ticket.
     fn pending_charge(&self) -> Option<(ScreenKind, u64)> {
         let Some(p) = &self.pending else {
             return self.creation_charge();
@@ -3439,8 +2254,6 @@ impl Renderer {
         Some((p.token.kind, charge))
     }
 
-    /// Whether `charge` as `kind`'s fits now, filled entries and the
-    /// pool's optional layers as they stand.
     fn fits_now(&self, kind: ScreenKind, charge: u64) -> bool {
         let optional = if kind == ScreenKind::Selection {
             0
@@ -3450,15 +2263,6 @@ impl Renderer {
         self.needed(kind, charge).saturating_add(optional) <= SHARED_TEXELS
     }
 
-    /// Admits `charge` as `kind`'s ([`reclaim`](Self::reclaim)), applying
-    /// what that takes, in its order: filled entries destroyed in this
-    /// call, oldest first, each once its last use completes (where
-    /// destruction is allowed); the pool's live array retired into the
-    /// pool's operation entry and the selection bound to the placeholder,
-    /// the smaller array owed; then, for play, the result's installation
-    /// released into its standing entry and destroyed here too (no result
-    /// is drawn from Preparing until the result, and its owner installs it
-    /// again after play's commit, if it is admitted then).
     fn admit_reclaiming(&mut self, kind: ScreenKind, charge: u64) -> Result<(), RenderError> {
         #[cfg(feature = "dev-tools")]
         if kind == ScreenKind::Play {
@@ -3476,8 +2280,6 @@ impl Renderer {
                     };
                     self.destroy_now(i)?;
                 }
-                // Nothing is admitted past the limit: an entry no boundary
-                // may destroy yet makes it wait.
                 if self.fits_now(kind, charge) {
                     Ok(())
                 } else if self.retire.residing_pending() || self.held_charge() > 0 {
@@ -3504,17 +2306,12 @@ impl Renderer {
                     SHARED_TEXELS,
                 ];
                 self.remove(ScreenKind::Result);
-                // The release only retires the result's arrays (`rel:*`);
-                // their destruction is marked where the retirement list
-                // runs it (`dr:*`).
                 #[cfg(feature = "dev-tools")]
                 {
                     crate::probe::mark("adm:result_released", 1);
                     crate::probe::arm_post(8);
                 }
                 self.result_released = true;
-                // Released into its standing entry, and destroyed now: its
-                // charge stands until it is.
                 self.destroy_charged()
             }
             Reclaim::Refused(needed) => Err(RenderError::Admission {
@@ -3525,8 +2322,6 @@ impl Renderer {
         }
     }
 
-    /// Destroys every filled entry admission charges, in this call, oldest
-    /// first, where destruction is allowed.
     fn destroy_charged(&mut self) -> Result<(), RenderError> {
         if !self.destroy_allowed {
             return Ok(());
@@ -3537,10 +2332,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// Destroys filled entry `i` whole, in this call: when its last use is
-    /// not yet seen complete, a write still queued is submitted and the
-    /// queue waited for first. Each texture's destruction is a heavy
-    /// operation.
     fn destroy_now(&mut self, i: usize) -> Result<(), RenderError> {
         if let Some(last) = self.retire.last_use(i)
             && last > self.gpu.seen()
@@ -3562,14 +2353,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// Reserves an entry for `hold`, for a staging of `kind`: when none is
-    /// free, destroys the oldest filled entry in this call where
-    /// destruction is allowed.
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::ListFull`] where it is not; the device's failure of
-    /// a wait.
     fn reserve_room(&mut self, hold: Hold, kind: ScreenKind) -> Result<usize, RenderError> {
         loop {
             if let Some(i) = self.retire.reserve(hold) {
@@ -3577,8 +2360,6 @@ impl Renderer {
             }
             match self.retire.oldest(false) {
                 Some(i) if self.destroy_allowed => self.destroy_now(i)?,
-                // Only entries whose residency is in flight hold the list:
-                // one frees once its fence completes.
                 None if self.retire.residing_pending() => {
                     return Err(RenderError::RoomPending { kind });
                 }
@@ -3587,8 +2368,6 @@ impl Renderer {
         }
     }
 
-    /// Admits `bundle` as `kind`'s staging ([`admit_reclaiming`](Self::admit_reclaiming));
-    /// `kind`'s committed bundle is admitted as it is.
     fn admit_bundle(
         &mut self,
         kind: ScreenKind,
@@ -3603,8 +2382,6 @@ impl Renderer {
         self.admit_reclaiming(kind, self.candidate_charge(kind, bundle))
     }
 
-    /// What `bundle` is charged as `kind`'s candidate: its own charge, and
-    /// for the selection its pool's firm layer at the current target.
     fn candidate_charge(&self, kind: ScreenKind, bundle: &SkinBundle) -> u64 {
         #[cfg(any(test, feature = "dev-tools"))]
         if let Some((_, texels)) = self
@@ -3622,8 +2399,6 @@ impl Renderer {
         charge_of(bundle).saturating_add(firm)
     }
 
-    /// The layers the committed selection's pool is charged: its array's,
-    /// or the decided ones while its array is owed.
     fn pool_layers(&self) -> u32 {
         match &self.pool {
             Some(p) => p.layers(),
@@ -3632,12 +2407,10 @@ impl Renderer {
         }
     }
 
-    /// One layer of the committed selection's pool grid: 0 without one.
     fn pool_layer(&self) -> u64 {
         self.pool_grid.as_ref().map_or(0, Grid::layer_texels)
     }
 
-    /// The pool's firm layer, charged with the selection installation.
     fn pool_firm(&self) -> u64 {
         if self.pool_layers() > 0 {
             self.pool_layer()
@@ -3646,15 +2419,11 @@ impl Renderer {
         }
     }
 
-    /// The pool's optional layers, a reclaimable term.
     fn pool_optional(&self) -> u64 {
         self.pool_layer()
             .saturating_mul(u64::from(self.pool_layers().saturating_sub(1)))
     }
 
-    /// `kind`'s committed charge: its installation's, the selection's with
-    /// its pool's firm layer, or the result's pages-only installation's
-    /// array.
     fn charge(&self, kind: ScreenKind) -> u64 {
         match self.committed_installation(kind) {
             Some(i) if kind == ScreenKind::Selection => self
@@ -3670,8 +2439,6 @@ impl Renderer {
         }
     }
 
-    /// The result pages upload in hand's charge, from its begin, its
-    /// array's creation included.
     fn pages_charge(&self) -> u64 {
         self.pages_upload
             .as_ref()
@@ -3679,9 +2446,6 @@ impl Renderer {
             .saturating_add(self.pages_creation_charge())
     }
 
-    /// The pages `kind`'s committed atlas array holds, if any: its
-    /// installation's, or the result's pages-only installation's. Play's
-    /// array is never shared with another staging.
     fn committed_atlas(&self, kind: ScreenKind) -> Option<AtlasId> {
         let i = Self::screen(kind)?;
         match self.screens.get(i).and_then(Option::as_ref) {
@@ -3691,8 +2455,6 @@ impl Renderer {
         }
     }
 
-    /// What a committed `bundle` is charged: its own charge, or in tests
-    /// and development builds the one stated for it.
     fn committed_charge(&self, bundle: &Arc<SkinBundle>) -> u64 {
         #[cfg(any(test, feature = "dev-tools"))]
         if let Some((_, texels)) = self.stated.iter().find(|(b, _)| Arc::ptr_eq(b, bundle)) {
@@ -3701,22 +2463,12 @@ impl Renderer {
         charge_of(bundle)
     }
 
-    /// Tests and development builds: charges `bundle` `texels` whenever it
-    /// is a kind's committed installation, in place of its own charge (the
-    /// selection's pool's firm layer is still charged beside it), so the
-    /// shared limit is tested through [`admit`](Self::admit) without
-    /// committing arrays that large. A candidate is charged its own; an
-    /// installation retired is charged what it was at its retirement.
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn state_charge(&mut self, bundle: &Arc<SkinBundle>, texels: u64) {
         self.stated.retain(|(b, _)| !Arc::ptr_eq(b, bundle));
         self.stated.push((Arc::clone(bundle), texels));
     }
 
-    /// Tests and development builds: charges `bundle` `texels` as a
-    /// candidate (its staging's admission and the staging's charge in
-    /// another kind's), in place of its own charge, so a staging that
-    /// large is tested without uploading it.
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn state_candidate_charge(&mut self, bundle: &Arc<SkinBundle>, texels: u64) {
         self.stated_candidates
@@ -3724,21 +2476,11 @@ impl Renderer {
         self.stated_candidates.push((Arc::clone(bundle), texels));
     }
 
-    /// Tests and development builds: the next `n` chart-image pool arrays
-    /// are refused as the device refuses one, so a selection can be
-    /// committed with no pool, its firm layer included.
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn refuse_next_pools(&self, n: u32) {
         self.pool_faults.set(n);
     }
 
-    /// The selection's and decision's committed charges, the selection's
-    /// with its chart-image pool's firm layer whether the pool has it now
-    /// or not (refused, or not yet made again): a selection entry's
-    /// regrowth ([`regrow_pool`](Self::regrow_pool)) or a recovery's
-    /// [`restore`](Self::restore) makes that layer again without a
-    /// staging, so this bounds those kinds' charges until an installation
-    /// changes.
     #[must_use]
     pub fn menu_charges(&self) -> u64 {
         let firm = self.pool_grid.map_or(0, |g| g.layer_texels());
@@ -3750,10 +2492,6 @@ impl Renderer {
         selection.saturating_add(self.charge(ScreenKind::Decision))
     }
 
-    /// The charges [`admit`](Self::admit) sums now: the staged
-    /// installation's, the chart-image pool's firm and optional layers (the
-    /// decided ones while its array is owed), the filled retirement
-    /// entries', and apart the retired pools'.
     #[must_use]
     pub fn admission(&self) -> Admission {
         Admission {
@@ -3767,11 +2505,6 @@ impl Renderer {
         }
     }
 
-    /// The chart-image pool grid of `bundle` as the selection's at the
-    /// current target: its cells ([`skin_model::Skin::chart_cells`]) in
-    /// layers of its page side raised to [`skin_model::MIN_TEXT_SIDE`].
-    /// `None` for a skin that draws no chart image, or whose atlas keeps a
-    /// chart layer for them.
     fn pool_grid_for(&self, bundle: &SkinBundle) -> Option<Grid> {
         if bundle.chart_layer().is_some() || !bundle.skin().has_chart_images() {
             return None;
@@ -3781,8 +2514,6 @@ impl Renderer {
         Grid::of(cells, side, &self.gpu.device().limits())
     }
 
-    /// The most layers of `grid` that fit beside `used` level-0 texels,
-    /// the firm layer counted in `used`: at least the firm layer.
     fn fitting_layers(grid: &Grid, used: u64) -> u32 {
         let room = SHARED_TEXELS.saturating_sub(used) / grid.layer_texels().max(1);
         u32::try_from(room)
@@ -3791,12 +2522,6 @@ impl Renderer {
             .min(grid.max_layers())
     }
 
-    /// A pool of `layers` layers of `grid` (or of its firm layer alone when
-    /// the device refuses that) with `atlas`'s bind group binding it, made
-    /// inside error scopes; `None` when the device refuses even the firm
-    /// layer. Queued, not submitted; waits for no GPU work. Each try is a
-    /// heavy operation; a refused try is dropped here, as the device
-    /// refused it, its only use its own queued writes.
     fn make_pool(
         &self,
         grid: Grid,
@@ -3827,40 +2552,21 @@ impl Renderer {
         })
     }
 
-    /// The committed selection installation's slot.
     fn selection_slot(&self) -> Option<&Slot> {
         let i = Self::screen(ScreenKind::Selection)?;
         self.screens.get(i)?.as_ref()
     }
 
-    /// The committed selection installation's slot, to change.
     fn selection_slot_mut(&mut self) -> Option<&mut Slot> {
         let i = Self::screen(ScreenKind::Selection)?;
         self.screens.get_mut(i)?.as_mut()
     }
 
-    /// Rebinds the committed selection's atlas with `bind`, the bind group
-    /// it replaces returned.
     fn rebind_selection(&mut self, bind: wgpu::BindGroup) -> Option<wgpu::BindGroup> {
         let slot = self.selection_slot_mut()?;
         Some(std::mem::replace(&mut slot.resources.atlas_bind, bind))
     }
 
-    /// Reduces the committed selection's pool to `layers` layers, for a
-    /// staging of `kind` (design.md "Memory Budget"): the live array, when
-    /// it has more, is retired at once into the pool's operation entry with
-    /// the bind group that bound it, the selection bound to the placeholder,
-    /// and an array of `layers` owed, made later
-    /// ([`make_owed_pool`](Self::make_owed_pool)); a pool whose array is
-    /// already owed only lowers its layers. One retired pool at a time: one
-    /// still undestroyed is destroyed first, where destruction is allowed.
-    /// Nothing is created.
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::ListFull`] when the retired pool, or the lack of a
-    /// free entry, would need a destruction where none is allowed: nothing
-    /// changes.
     fn reduce_pool(&mut self, layers: u32, kind: ScreenKind) -> Result<(), RenderError> {
         match &self.pool {
             Some(p) if p.layers() > layers => {}
@@ -3904,18 +2610,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// Regrows the committed selection's chart-image pool to the most
-    /// layers that fit beside every committed charge, the staged
-    /// candidate's and the filled retirement entries' (design.md "Memory
-    /// Budget"), as a new generation, when that is more than it has, or
-    /// makes its owed array: the larger array is made first, then the one
-    /// it replaces is retired into the pool's operation entry with the bind
-    /// group that bound it. A refusal by the device keeps the pool it has.
-    /// Nothing grows while a filled entry holds a pool array. The owner calls
-    /// it at the boundary of the pass that takes each selection entry, and
-    /// after a renderer built again has restored every kind, so the pool
-    /// is made last, sized to what the kinds leave. Not a frame's work: it
-    /// allocates. Returns the live pool.
     pub fn regrow_pool(&mut self) -> Option<PoolLayout> {
         if self.gpu.lost() {
             return None;
@@ -3952,9 +2646,6 @@ impl Renderer {
         if live > 0 && layers <= live {
             return self.pool();
         }
-        // The pool it has stays until the larger one is made, its entry
-        // reserved first; the firm layer alone is taken only when there is
-        // no array.
         let entry = if live > 0 {
             match self.retire.reserve(Hold::PoolOp) {
                 Some(i) => Some(i),
@@ -3972,7 +2663,6 @@ impl Renderer {
                 self.retire.release(i);
             }
             if live == 0 {
-                // Owed and refused even its firm layer: none.
                 self.owed = false;
                 self.decided = 0;
             }
@@ -3996,8 +2686,6 @@ impl Renderer {
                 self.retire_into(Some(entry), f);
             }
             (old, entry) => {
-                // No array before: the bind group replaced bound the
-                // placeholder.
                 drop(old);
                 if let Some(i) = entry {
                     self.retire.release(i);
@@ -4007,13 +2695,6 @@ impl Renderer {
         self.pool()
     }
 
-    /// Makes the committed selection's owed pool array, of the layers its
-    /// reduction decided (or its firm layer alone when the device refuses
-    /// that, none when it refuses even that), as a new generation: a heavy
-    /// operation, for a boundary outside play and outside the result
-    /// before its first picture. Only once no filled entry holds a pool array
-    /// (design.md "Memory Budget", one retired pool at a time). Returns
-    /// whether it ran.
     pub fn make_owed_pool(&mut self) -> bool {
         if !self.owed || self.pool.is_some() || self.gpu.lost() || self.retire.pool_held() {
             return false;
@@ -4030,22 +2711,17 @@ impl Renderer {
         self.owed = false;
         self.decided = 0;
         if let Some((pool, bind)) = made {
-            // The bind group replaced bound the placeholder.
             let _ = self.rebind_selection(bind);
             self.pool = Some(pool);
         }
         true
     }
 
-    /// Whether the committed selection's pool array is owed
-    /// ([`make_owed_pool`](Self::make_owed_pool)).
     #[must_use]
     pub const fn pool_owed(&self) -> bool {
         self.owed
     }
 
-    /// The live chart-image pool's layout: `None` without a pool, or once
-    /// the device is lost.
     #[must_use]
     pub fn pool(&self) -> Option<PoolLayout> {
         if self.gpu.lost() {
@@ -4054,10 +2730,6 @@ impl Renderer {
         self.pool.as_ref().map(ChartPool::layout)
     }
 
-    /// The live key of the chart-image pool: this renderer, the selection
-    /// installation (its presentation's number), its atlas and the pool's
-    /// generation; `None` without a pool or once the device is lost.
-    /// Allocates nothing.
     #[must_use]
     pub fn pool_chart_key(&self) -> Option<skin_model::chart_image::ChartKey> {
         let pool = self.pool.as_ref()?;
@@ -4071,11 +2743,6 @@ impl Renderer {
         })
     }
 
-    /// The table of slot `slot` of pool generation `generation`, keyed to
-    /// the pool ([`pool_chart_key`](Self::pool_chart_key)): its stage
-    /// file and banner, when `generation` is live and the slot's write was
-    /// applied; `None` otherwise, which a frame draws as pending. A
-    /// frame's work: allocates nothing.
     #[must_use]
     pub fn pool_table(
         &self,
@@ -4089,22 +2756,6 @@ impl Renderer {
         pool.table(slot, self.pool_chart_key()?)
     }
 
-    /// Writes `stage` and `banner` (each fitted into its pool cell, `None`
-    /// for one absent) into slot `slot` of pool generation `generation`,
-    /// between frames: every level at its cell's origin `>> k` inside
-    /// error scopes, queued and not submitted, waiting for no GPU work, so
-    /// the next frame's submission flushes it after every frame already
-    /// submitted. The slot's record is cleared first and set by a whole
-    /// write. The caller writes only a slot no frame it may still draw
-    /// shows.
-    ///
-    /// # Errors
-    ///
-    /// [`PoolWriteError::DeviceLost`] once the device is lost;
-    /// [`PoolWriteError::Stale`] for a generation that is not live or a
-    /// slot it does not have; [`PoolWriteError::Refused`] for a fit that
-    /// does not lie in its cell or a write the device refused, the slot's
-    /// record cleared.
     pub fn write_pool(
         &mut self,
         generation: u64,
@@ -4127,16 +2778,6 @@ impl Renderer {
         pool.write(&self.gpu, slot, stage, banner, fault)
     }
 
-    /// [`stage`](Self::stage) with attempt `a`, or
-    /// [`install`](Self::install) without one. A request not newer than
-    /// every one asked for or committed (staged, discarded or refused
-    /// included) is refused, the staging kept; any other refusal drops
-    /// the staging. A staging with an array of its own reserves its
-    /// retirement entry before it takes the request, so a full list
-    /// refuses it with the request still open. Admission
-    /// ([`admit`](Self::admit)) is checked before anything is allocated.
-    /// `kind`'s committed bundle keeps its loading presentation; another
-    /// gets a fresh one.
     fn stage_with(
         &mut self,
         kind: ScreenKind,
@@ -4145,8 +2786,6 @@ impl Renderer {
         request: u64,
         stepped: bool,
     ) -> Result<Option<PreparedToken>, RenderError> {
-        // Each call takes the deadline its owner set, whether it starts a
-        // ticket or not.
         let deadline = self.ticket_deadline.take();
         if kind == ScreenKind::Result && self.result_disabled {
             return Err(RenderError::ResultDisabled);
@@ -4154,8 +2793,6 @@ impl Renderer {
         if kind == ScreenKind::Result {
             self.end_pages_upload();
         }
-        // Asked again while its array's residency is in flight: staged on
-        // the array once its fence completes.
         if self
             .staging_creation
             .as_ref()
@@ -4163,7 +2800,6 @@ impl Renderer {
         {
             return self.resume_staging(kind, bundle, a, request, stepped);
         }
-        // Asked again: the staging in progress answers, taking no request.
         if self
             .stage_failed
             .as_ref()
@@ -4175,21 +2811,14 @@ impl Renderer {
         {
             return self.staging_answer(request);
         }
-        // Its room held by arrays whose residency is in flight: nothing
-        // made and its request not taken, its owner waiting for the room.
         if self.room_waits(kind, bundle) {
             return Err(RenderError::RoomPending { kind });
         }
-        // The committed bundle keeps its resources: nothing of its own,
-        // and no entry.
         let own = !self
             .committed_installation(kind)
             .is_some_and(|i| Arc::ptr_eq(i.bundle(), bundle));
         let entry = self.begin_staging(request, kind, own)?;
         self.stage_failed = None;
-        // Play's own array, in steps: created off the frame first, the
-        // boundary's heavy operation, and staged once its residency
-        // completes.
         if own
             && stepped
             && kind == ScreenKind::Play
@@ -4212,8 +2841,6 @@ impl Renderer {
         self.staging_entry = entry;
         let staged = self.stage_on(kind, bundle, a, request, entry, stepped);
         self.staging_entry = None;
-        // Withdrawn before it made anything: its entry frees, and one its
-        // array filled stays.
         if staged.is_err()
             && let Some(i) = entry
         {
@@ -4223,9 +2850,6 @@ impl Renderer {
         self.staging_answer(request)
     }
 
-    /// Admits `bundle` as `kind`'s, charged from now, and starts its
-    /// array's creation off the frame for `request`: whether it started
-    /// (false: the `Sync` path stages it in this call).
     fn start_staging_creation(
         &mut self,
         kind: ScreenKind,
@@ -4256,10 +2880,6 @@ impl Renderer {
         }
     }
 
-    /// The staging of `request`, asked again while its array's creation is
-    /// in flight: `None` while its residency is; staged on the imported
-    /// array once it completed; its timeout or the device's removal,
-    /// answered once.
     fn resume_staging(
         &mut self,
         kind: ScreenKind,
@@ -4284,8 +2904,6 @@ impl Renderer {
                 let Some(c) = self.staging_creation.take() else {
                     return Ok(None);
                 };
-                // Another bundle asked under the same request: its array
-                // is not this one's.
                 if !Arc::ptr_eq(&c.bundle, bundle) {
                     let entry = c.entry;
                     self.retire_ticket(c.t, entry, c.kind);
@@ -4299,7 +2917,6 @@ impl Renderer {
                 self.staging_entry = entry;
                 let staged = self.stage_on(kind, bundle, a, request, entry, stepped);
                 self.staging_entry = None;
-                // Imported and not taken by a staging that failed first.
                 self.import_texture = None;
                 if staged.is_err()
                     && let Some(i) = entry
@@ -4312,14 +2929,6 @@ impl Renderer {
         }
     }
 
-    /// The staging of `request` as it stands: its token once its last
-    /// step's completion was seen, `None` while it steps, or the refusal
-    /// of one of its steps, answered once.
-    ///
-    /// # Errors
-    ///
-    /// The refusal of its step; [`RenderError::Superseded`] when it is
-    /// neither staged nor refused (discarded or replaced since).
     fn staging_answer(&mut self, request: u64) -> Result<Option<PreparedToken>, RenderError> {
         if self
             .stage_failed
@@ -4338,9 +2947,6 @@ impl Renderer {
         }
     }
 
-    /// [`stage_with`](Self::stage_with) once its request is taken, with
-    /// `entry` reserved for its own array: an error return after its
-    /// array was made fills that entry.
     fn stage_on(
         &mut self,
         kind: ScreenKind,
@@ -4350,8 +2956,6 @@ impl Renderer {
         entry: Option<usize>,
         stepped: bool,
     ) -> Result<PreparedToken, RenderError> {
-        // An attempt's staging that fails, at any step, leaves no earlier
-        // preparation's text report.
         if a.is_some() {
             self.text_report = TextReport::default();
         }
@@ -4364,8 +2968,6 @@ impl Renderer {
             .cloned();
         let (installation, mut res) = match installed {
             Some(i) => (i, PendingRes::Installed),
-            // Another bundle on the pages installed: a fresh layout on
-            // their array, nothing uploaded.
             None if self.committed_atlas(kind) == Some(bundle.atlas_id()) => {
                 let (staging, instances) = self.layout_for(bundle, !stepped)?;
                 (
@@ -4382,8 +2984,6 @@ impl Renderer {
                 PendingRes::Own(Box::new(self.resources_for(kind, bundle, stepped)?)),
             ),
         };
-        // Its own array's initialization and pages, written by the
-        // uploader's steps.
         let writes = match &res {
             PendingRes::Own(r) if stepped => Some(skin_atlas::AtlasWrites::new(
                 Arc::clone(bundle.atlas_pages()),
@@ -4418,8 +3018,6 @@ impl Renderer {
             Some(a) => match self.prepare_staged(&mut skin, &mut res, bundle, a, stepped) {
                 Ok(text) => text,
                 Err(e) => {
-                    // Its array, its pool and what it prepared fill its
-                    // own entry.
                     self.retire_candidate(Pending {
                         token,
                         skin: Some(skin),
@@ -4456,9 +3054,6 @@ impl Renderer {
         Ok(token)
     }
 
-    /// Prepares `skin` for attempt `a` on the staging's resources `res`
-    /// (its own, or the installed ones) and attaches its rasterized text:
-    /// the lines' holder.
     fn prepare_staged(
         &mut self,
         skin: &mut DeclSkin,
@@ -4480,7 +3075,6 @@ impl Renderer {
             use crate::probe::{cmark, us};
             cmark!("st", "skin_prepare_us", us(p_prep.elapsed()));
         }
-        // Marked once the text is attached, or at once with none to prepare.
         #[cfg(feature = "dev-tools")]
         let p_text = {
             let p = crate::probe::Span::start();
@@ -4494,8 +3088,6 @@ impl Renderer {
             p_text();
             return Ok((Holder::default(), None));
         };
-        // Stepped: placed, written and attached by the uploader's steps
-        // (design.md "Memory Budget", the uploader), never here.
         if stepped {
             #[cfg(feature = "dev-tools")]
             p_text();
@@ -4510,10 +3102,6 @@ impl Renderer {
                 }),
             ));
         }
-        // The staging's own resources, or the installed ones, whose
-        // installed attempt's lines stay, with the installed loading lines.
-        // The loading text in hand there is finished first: its lines are
-        // unwritten until it completes, and this placement would find them.
         if !matches!(res, PendingRes::Own(_)) {
             self.finish_loading_now();
         }
@@ -4552,17 +3140,6 @@ impl Renderer {
         Ok((holder, None))
     }
 
-    /// The chart-image pool a selection staging of `bundle` on `res` (its
-    /// own array or a layout on the committed one) installs: its grid at
-    /// the current target, and an array of as many layers as fit beside
-    /// every other kind's committed charge, the filled retirement entries
-    /// and the staging's own, down to its firm layer, or none when the
-    /// device refuses even that (design.md "Rendering and Skins", chart
-    /// images). While a retired pool is undestroyed no array is made: the
-    /// staging is bound to the placeholder, and those layers are owed from
-    /// its commit (design.md "Memory Budget", one retired pool at a time).
-    /// The array's bind group, with the pool or the placeholder, is made
-    /// into `res` now, so the commit allocates nothing.
     fn stage_pool(&self, bundle: &SkinBundle, res: &mut PendingRes) -> StagedPool {
         let grid = self.pool_grid_for(bundle);
         let none = |grid| StagedPool {
@@ -4571,8 +3148,6 @@ impl Renderer {
             owed: false,
             decided: 0,
         };
-        // Own resources are bound to the placeholder already, and so is a
-        // committed array without a pool.
         if grid.is_none() && (matches!(res, PendingRes::Own(_)) || self.pool.is_none()) {
             return none(grid);
         }
@@ -4613,21 +3188,11 @@ impl Renderer {
         }
     }
 
-    /// What the last preparation of rasterized text did, an attempt's
-    /// ([`stage`](Self::stage)) or the loading text's
-    /// ([`prepare_loading_text`](Self::prepare_loading_text)): its notes,
-    /// counts, upload bytes and submission.
     #[must_use]
     pub const fn text_report(&self) -> &TextReport {
         &self.text_report
     }
 
-    /// The resources of `bundle`: a staging sized for its capacities with
-    /// its clips, then, inside one transaction of error scopes, its atlas
-    /// uploaded with its bind group and an instance buffer for the staging,
-    /// all finished on the GPU. A device refusing any of them (memory,
-    /// validation) is answered as a refusal, never an uncaptured error.
-    /// The decision kind's text layer is its label region, with no cache.
     fn resources_for(
         &mut self,
         kind: ScreenKind,
@@ -4664,12 +3229,6 @@ impl Renderer {
         })
     }
 
-    /// The one upload transaction of an atlas array: `pages` checked, then,
-    /// inside one set of error scopes, the array uploaded with the built-in
-    /// layer, its bind group and, with `instances`, a staging's instance
-    /// buffer of that many sprites, all submitted once and finished on the
-    /// GPU; and the empty cache of its text layer. A device refusing any of
-    /// them (memory, validation) is answered as a refusal.
     fn upload_array(
         &mut self,
         pages: &PackedPages,
@@ -4710,8 +3269,6 @@ impl Renderer {
         };
         let layers =
             skin_atlas::check_pages(&upload, &device.limits()).map_err(RenderError::Atlas)?;
-        // The array its creation made off the frame, of this shape; none: one
-        // created here.
         let imported = self
             .import_texture
             .take()
@@ -4771,12 +3328,7 @@ impl Renderer {
         });
         #[cfg(feature = "dev-tools")]
         let p_scoped = p_scope0.elapsed();
-        // The upload's figures, marked once it is waited for, so no probe
-        // work overlaps the GPU's copy that the wait and the total time; or
-        // at once when it is refused, where no wait is added, so a refused
-        // upload's queued writes can still be in flight (dev-tools). A
-        // first use's completion report armed earlier can run inside this
-        // upload's submit; its mark is the probe's own work, left out here.
+        // wgpu can run an earlier completion callback inside this upload's submit.
         #[cfg(feature = "dev-tools")]
         let p_summary = |refused: bool| {
             if !crate::probe::on() {
@@ -4817,29 +3369,20 @@ impl Renderer {
             cmark!("up", "scoped_total_us", us(p_scoped));
             cmark!("up", "refused", i64::from(refused));
         };
-        // An imported array's creation was its request's heavy operation;
-        // its import and binding are not one.
         if !was_imported {
             self.note_heavy();
         }
         if let Some(e) = refused {
             #[cfg(feature = "dev-tools")]
             p_summary(true);
-            // Made and its writes submitted: retired, never dropped
-            // before they complete.
             self.retire_refused(pages, atlas, atlas_bind, buffer);
             return Err(RenderError::Atlas(UploadError::Device(e)));
         }
-        // In steps, its pages are written by the uploader, which never
-        // waits for the GPU; its creation's writes complete with them. Its
-        // wait is recorded as none, untimed (dev-tools).
         #[cfg(feature = "dev-tools")]
         let mut p_wait = std::time::Duration::ZERO;
         let p_waited = if stepped {
             Ok(())
         } else {
-            // The wait's start and end, so a reading can place the
-            // summary after it.
             #[cfg(feature = "dev-tools")]
             crate::probe::cmark!("up", "wait_begin", 0);
             #[cfg(feature = "dev-tools")]
@@ -4862,15 +3405,12 @@ impl Renderer {
             crate::probe::mem(self.gpu.device(), "up:mem:l", "up:mem:n", "up:mem:r");
         }
         p_waited?;
-        // Its first use awaited once it is uploaded (a refused upload's
-        // array is never drawn).
         #[cfg(feature = "dev-tools")]
         if crate::probe::on() {
             crate::probe::await_first_use(crate::probe::array_key(atlas.texture()));
         }
         #[cfg(any(test, feature = "dev-tools"))]
         {
-            // With the probe's own work left out (dev-tools).
             #[cfg(feature = "dev-tools")]
             let written = p_began.until(p_submitted);
             #[cfg(not(feature = "dev-tools"))]
@@ -4886,10 +3426,6 @@ impl Renderer {
         Ok((atlas, atlas_bind, buffer, text_cache))
     }
 
-    /// Retires an array of `pages` whose upload the device refused after
-    /// its texture was made and its writes submitted: into the entry the
-    /// staging in progress reserved, or, with none (a renderer built
-    /// again restoring), dropped here once its writes complete.
     fn retire_refused(
         &mut self,
         pages: &PackedPages,
@@ -4919,12 +3455,6 @@ impl Renderer {
         self.retire_into(at, f);
     }
 
-    /// A staging sized for `bundle`'s capacities, with its clips, projected
-    /// on the current target.
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::Capacity`] when its sprites do not fit a buffer.
     fn staging_for(&self, bundle: &Arc<SkinBundle>) -> Result<Staging, RenderError> {
         let skin = bundle.skin();
         let (capacity, runs) = (
@@ -4945,12 +3475,6 @@ impl Renderer {
         Ok(staging)
     }
 
-    /// A fresh layout for `bundle` on its kind's committed atlas array:
-    /// its staging and an instance buffer, inside error scopes, with no
-    /// texture uploaded; waited for on the GPU when `wait` (a staging
-    /// answered at once). A staging in steps waits for nothing: the buffer
-    /// carries no GPU work before its commit, and the scopes report its
-    /// creation's refusal.
     fn layout_for(
         &self,
         bundle: &Arc<SkinBundle>,
@@ -4972,8 +3496,6 @@ impl Renderer {
         Ok((staging, buffer))
     }
 
-    /// `pages` uploaded as an atlas array with the built-in layer and its
-    /// bind group, inside error scopes, finished on the GPU.
     fn pages_for(&mut self, pages: &Arc<PackedPages>) -> Result<PagesRes, RenderError> {
         let (atlas, atlas_bind, _, text_cache) = self.upload_array(pages, None, false)?;
         Ok(PagesRes {
@@ -4984,20 +3506,12 @@ impl Renderer {
         })
     }
 
-    /// Takes `request` for a staging of `kind`: refused unless newer than
-    /// every request asked for or committed; then, for a staging that will
-    /// hold an array of its own (`own`), reserves its retirement entry
-    /// before the request is taken, so a full list refuses it with the
-    /// request still open; then the earlier staging fills the entry it
-    /// reserved. Returns the entry reserved.
     fn begin_staging(
         &mut self,
         request: u64,
         kind: ScreenKind,
         own: bool,
     ) -> Result<Option<usize>, RenderError> {
-        // Never below `committed`: a commit takes only a staging's
-        // request, and every staging was asked for first.
         let newer = self.requested;
         if request <= newer {
             return Err(RenderError::Superseded { request, newer });
@@ -5012,22 +3526,6 @@ impl Renderer {
         Ok(entry)
     }
 
-    /// Stages the result kind's pages-only installation of `pages` for
-    /// `request`: its prepared atlas, uploaded before any layout of it is
-    /// staged ([`stage`](Self::stage)'s rules for requests). When `pages`
-    /// are the ones installed nothing is uploaded and no entry reserved;
-    /// otherwise the kind's earlier installation is released first into
-    /// its standing entry, since nothing of it is drawn meanwhile, then the
-    /// pages are admitted (that entry charged until its destruction) and
-    /// uploaded. The commit makes them the kind's installation, drawing
-    /// nothing until a layout on them is committed. Allocates and waits for
-    /// the GPU.
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::PagesKind`] for a kind other than the result's,
-    /// [`RenderError::ResultDisabled`] while it is disabled, and what
-    /// refuses a staging; the staging is then discarded.
     pub fn install_pages(
         &mut self,
         kind: ScreenKind,
@@ -5056,7 +3554,6 @@ impl Renderer {
         staged
     }
 
-    /// [`install_pages`](Self::install_pages) once its request is taken.
     fn install_pages_on(
         &mut self,
         kind: ScreenKind,
@@ -5093,11 +3590,6 @@ impl Renderer {
         Ok(token)
     }
 
-    /// Releases `kind`'s committed installation, the result's pages-only one
-    /// and its staged lines included, and the selection's chart-image pool,
-    /// whose generation ends, into the kind's standing entry (the pool
-    /// beside its atlas), leaving a staging in place: nothing is dropped
-    /// here.
     fn release(&mut self, kind: ScreenKind) {
         #[cfg(feature = "dev-tools")]
         let p_some = crate::probe::on()
@@ -5161,8 +3653,6 @@ impl Renderer {
         if let Some(p) = pages {
             self.retire_standing(kind, Self::pages_retired(kind, p, Class::Other));
         }
-        // Each handle's take and retirement: the slot's with its pool
-        // beside it, the pool's alone when no slot holds it.
         #[cfg(feature = "dev-tools")]
         if p_some {
             use crate::probe::{mark, us};
@@ -5187,9 +3677,6 @@ impl Renderer {
         }
     }
 
-    /// `s`, `kind`'s installation, retired: its resources as the array,
-    /// `pool` beside them, its installation and lines as its CPU part,
-    /// charged what it was committed at with the pool's every layer.
     fn slot_retired(
         &self,
         kind: ScreenKind,
@@ -5217,8 +3704,6 @@ impl Renderer {
         }
     }
 
-    /// A pages-only installation retired: its array, its pages as its CPU
-    /// part.
     fn pages_retired(kind: ScreenKind, p: PagesRes, class: Class) -> Filled {
         Filled {
             id: Some(p.pages.id()),
@@ -5240,7 +3725,6 @@ impl Renderer {
         }
     }
 
-    /// A selection's pool alone retired (no slot beside it).
     fn pool_retired(pool: PoolPart, class: Class) -> Filled {
         Filled {
             charge: pool.pool.texels(),
@@ -5250,9 +3734,6 @@ impl Renderer {
         }
     }
 
-    /// Fills `kind`'s standing entry with `f`, or, should the kind have
-    /// none (an installation restored where no entry was free), a free
-    /// one: a removal, release or replacement never waits.
     fn retire_standing(&mut self, kind: ScreenKind, f: Filled) {
         let at = self
             .retire
@@ -5261,9 +3742,6 @@ impl Renderer {
         self.retire_into(at, f);
     }
 
-    /// Fills reserved entry `at` with `f`. Without one, which no path that
-    /// reserves first reaches, `f` is dropped here once its last use
-    /// completes, a heavy operation.
     fn retire_into(&mut self, at: Option<usize>, f: Filled) {
         let f = match at {
             Some(i) => match self.retire.fill(i, f) {
@@ -5284,10 +3762,6 @@ impl Renderer {
         drop(f);
     }
 
-    /// A staging dropped: its own array, its pool and its CPU side fill
-    /// the entry it reserved; one with nothing of its own (the committed
-    /// bundle, the pages installed) holds no device resource and is
-    /// dropped here.
     fn retire_candidate(&mut self, p: Pending) {
         let Pending {
             skin,
@@ -5325,8 +3799,6 @@ impl Renderer {
                 let last_use = r.atlas.last_use();
                 (Array::Own(r), bundle_id, bundle_charge, last_use, pages)
             }
-            // A layout's buffers, made and waited for, are not drawn
-            // before its commit: its pool's use is the last.
             PendingRes::Layout {
                 staging,
                 instances,
@@ -5380,7 +3852,6 @@ impl Renderer {
         self.retire_into(entry, f);
     }
 
-    /// A staging's instance buffer of `instances` sprites.
     fn staged_buffer(&self, instances: usize) -> wgpu::Buffer {
         #[cfg(test)]
         if self.buffer_fault {
@@ -5394,24 +3865,6 @@ impl Renderer {
         instance_buffer(self.gpu.device(), instances)
     }
 
-    /// Installs the staging of `token` whole, between frames. Play's: its
-    /// skin with its prepared attempt, and its atlas, bind group, clips,
-    /// staging and instance buffer together when it has its own; the ones
-    /// they replace, with the installation and skin they served, fill
-    /// play's standing entry, and frames are built again after a refused
-    /// one. Another kind's: its installation and resources become that
-    /// kind's slot, nothing of play's changing; what it replaces (an
-    /// installation with its pool, a layout's staging and instance buffer,
-    /// a pages-only array) fills the kind's standing entry; a staging of
-    /// the kind's committed bundle keeps the slot. The staging's own entry
-    /// becomes its installation's standing entry. Nothing is dropped and
-    /// nothing allocated.
-    ///
-    /// # Errors
-    ///
-    /// [`CommitError`] when `token` is not the staging's, by its renderer,
-    /// its request or its kind: nothing changes, and the staging stays
-    /// staged.
     pub fn commit(&mut self, token: PreparedToken) -> Result<(), CommitError> {
         if token.device != self.id {
             return Err(CommitError::Device);
@@ -5458,9 +3911,6 @@ impl Renderer {
                 let old = match pending.res {
                     PendingRes::Own(r) => {
                         let old = self.replace_resources(*r);
-                        // The staged presentation's loading lines, in the
-                        // cache that moved with its resources: its key
-                        // unchanged, nothing is prepared again.
                         self.installed_loading = pending.loading;
                         Some(old)
                     }
@@ -5470,8 +3920,6 @@ impl Renderer {
                 let replaced = pending.skin.map(|skin| self.activate_decl_skin(skin));
                 match old {
                     Some(old) => {
-                        // Play's replaced array, with the installation and
-                        // skin it served, fills play's standing entry.
                         let (installation, skin) =
                             replaced.map_or((None, None), |(i, s)| (i, Some(s)));
                         let id = installation.as_ref().map(|i| i.bundle().atlas_id());
@@ -5492,15 +3940,8 @@ impl Renderer {
                         self.retire_standing(kind, f);
                         self.stand(entry, kind);
                     }
-                    // The same resources: nothing of the device's replaced.
                     None => self.release_entry(entry),
                 }
-                // Images published into the staged array, keyed for it at
-                // publication: after the activation the live key names the
-                // incoming installation, its atlas and the resources' number
-                // the commit kept, the same key, so the attempt takes them
-                // from its commit on with nothing written again
-                // (S10-12 design P12).
                 if let Some(table) = staged_chart
                     && let Some(key) = self.chart_key()
                 {
@@ -5514,8 +3955,6 @@ impl Renderer {
             Some(i) => {
                 let installation = pending.skin.as_ref().map(DeclSkin::installation);
                 let result = kind == ScreenKind::Result;
-                // A selection staging's own pool replaces the committed
-                // one, which retires with what the commit replaced.
                 let mut old_pool = None;
                 if let Some(staged) = pending.pool {
                     old_pool = self.pool.take().map(|p| PoolPart {
@@ -5536,9 +3975,6 @@ impl Renderer {
                 match (pending.res, installation) {
                     (PendingRes::Own(resources), Some(installation)) => {
                         let mut resources = *resources;
-                        // Projected afresh, as play's commit projects its
-                        // own: the target may have been resized since the
-                        // staging.
                         let canvas = installation.bundle().skin().canvas(target);
                         resources.staging.project(&canvas);
                         if let Some(slot) = self.screens.get_mut(i) {
@@ -5576,18 +4012,12 @@ impl Renderer {
                         },
                         Some(installation),
                     ) => {
-                        // The installed array, with the lines it holds
-                        // until the new layout's own are installed, bound
-                        // with the staged pool when the staging made one.
                         let held = match (old, pages) {
                             (Some(s), _) => {
                                 let (atlas_bind, replaced) = match bind {
                                     Some(b) => (b, Some(s.resources.atlas_bind)),
                                     None => (s.resources.atlas_bind, None),
                                 };
-                                // The layout's staging and instance buffer
-                                // fill the standing entry, the replaced pool
-                                // with the bind group that bound it.
                                 let atlas_use = s.resources.atlas.last_use();
                                 let (pool, bind) = match old_pool {
                                     Some(p) => (
@@ -5625,8 +4055,6 @@ impl Renderer {
                                 ))
                             }
                             (None, Some(p)) => {
-                                // The pages-only array moves into the
-                                // slot, its standing entry the slot's.
                                 self.release_entry(entry);
                                 Some((p.atlas, p.atlas_bind, p.text_cache, None, Holder::default()))
                             }
@@ -5643,7 +4071,6 @@ impl Renderer {
                             *slot = Some(Slot {
                                 installation,
                                 resources: Resources {
-                                    // Another kind's: no key names it.
                                     id: 0,
                                     atlas,
                                     atlas_bind,
@@ -5657,14 +4084,11 @@ impl Renderer {
                         }
                     }
                     (PendingRes::Pages(Some(p)), _) => {
-                        // `install_pages` released any installation first.
                         self.staged_result_text = None;
                         self.result_pages = Some(*p);
                         self.stand(entry, kind);
                     }
                     (_, _) => {
-                        // Its own installation stays: the same bundle, or
-                        // the same pages.
                         if let Some(slot) = self.screens.get_mut(i) {
                             *slot = old;
                         }
@@ -5679,26 +4103,18 @@ impl Renderer {
         Ok(())
     }
 
-    /// Makes `entry`, a staging's own, `kind`'s standing entry.
     fn stand(&mut self, entry: Option<usize>, kind: ScreenKind) {
         if let Some(i) = entry {
             self.retire.rehold(i, Hold::Standing(kind));
         }
     }
 
-    /// Frees `entry`, a staging's own that nothing filled.
     fn release_entry(&mut self, entry: Option<usize>) {
         if let Some(i) = entry {
             self.retire.release(i);
         }
     }
 
-    /// Puts `skin` in use, its installation the one installed, and builds
-    /// frames afresh: no refusal kept, no frame started, the projection
-    /// made again for its canvas. A loading refusal stays only with the
-    /// installation's own presentation, so the same installation keeps it
-    /// for its lifetime and another starts afresh. Returns the
-    /// installation and the skin it replaced.
     fn activate_decl_skin(&mut self, skin: DeclSkin) -> (Option<Installation>, Box<dyn PlaySkin>) {
         let installed = self.installed.replace(skin.installation());
         let replaced = std::mem::replace(&mut self.skin, Box::new(skin));
@@ -5707,18 +4123,10 @@ impl Renderer {
         self.loading_refused = None;
         self.started = None;
         self.project();
-        // The chart images valid for the array now in use, or none.
         self.sync_chart();
         (installed, replaced)
     }
 
-    /// Replaces the atlas, its bind group, the staging and the instance
-    /// buffer with `r`, together, taking its number, and returns the ones
-    /// replaced. The installed loading lines' holder goes with the cache it
-    /// held lines in: a commit moves the staging's own in after
-    /// ([`commit`](Self::commit)); otherwise the new key makes the
-    /// presentation's loading text stale, and the player clears it before
-    /// the next loading frame is built.
     fn replace_resources(&mut self, r: Resources) -> Resources {
         let old = Resources {
             id: self.resources,
@@ -5735,55 +4143,27 @@ impl Renderer {
         old
     }
 
-    /// The step every replacement of the play array passes: any frame
-    /// built against the old one is cancelled, so no staged quad, a chart
-    /// image's included, is submitted against an array it was not built
-    /// for (S10-12 design §5.3).
     const fn cancel_built(&mut self) {
         self.started = None;
     }
 
-    /// Drops the staging, if any, into the entry it reserved, and the
-    /// loading text staged on its own resources, whose lines go with their
-    /// cache: text staged for the installation in use stays.
     fn drop_pending(&mut self) {
         if let Some(p) = self.pending.take() {
             self.retire_candidate(p);
         }
-        // A staging whose array is still being created: kept charged until
-        // its fence completes.
         self.withdraw_staging_creation();
         self.drop_loading_upload(true);
     }
 
-    /// A number for resources made now, never given before.
     const fn next_resources_id(&mut self) -> u64 {
         self.resource_ids += 1;
         self.resource_ids
     }
 
-    /// Drops the staged installation, if any: its resources fill the entry
-    /// it reserved, destroyed once their last use completes, and the
-    /// installation in use stays.
     pub fn discard(&mut self) {
         self.drop_pending();
     }
 
-    /// Installs `installation` as `kind`'s with no attempt prepared, at
-    /// once: a renderer built again after a device failure restores each
-    /// kind's committed installation from memory this way, its loading
-    /// presentation the very state, `when` starts included, and play's
-    /// next attempt is prepared afresh through [`stage`](Self::stage),
-    /// which reuses its resources. A staging is dropped. Admission is
-    /// checked as for a staging: kinds restored one at a time, in
-    /// [`Admission::committed`]'s order, are each a subset of a set
-    /// admitted together. The rebuild's work, inline: what a restore
-    /// replaces on a live renderer is dropped here, and the kind's
-    /// standing entry is reserved.
-    ///
-    /// # Errors
-    ///
-    /// As [`stage`](Self::stage); every installation in use stays.
     pub fn restore(
         &mut self,
         kind: ScreenKind,
@@ -5795,9 +4175,6 @@ impl Renderer {
         }
         self.admit_bundle(kind, installation.bundle())?;
         let mut r = self.resources_for(kind, installation.bundle(), false)?;
-        // The selection's pool is made again with its firm layer alone, a
-        // new generation; it regrows once every kind is restored
-        // ([`regrow_pool`](Self::regrow_pool)).
         let pool = (kind == ScreenKind::Selection).then(|| {
             let grid = self.pool_grid_for(installation.bundle());
             let made = grid.and_then(|g| self.make_pool(g, 1, &r.atlas));
@@ -5833,20 +4210,12 @@ impl Renderer {
         Ok(())
     }
 
-    /// Reserves `kind`'s standing entry for its installation restored,
-    /// unless it holds one.
     fn reserve_standing(&mut self, kind: ScreenKind) {
         if self.retire.reserved(Hold::Standing(kind)).is_none() {
             let _ = self.retire.reserve(Hold::Standing(kind));
         }
     }
 
-    /// Removes `kind`'s committed installation, and a staging of `kind`:
-    /// its screen draws its built-in presentation. The installation fills
-    /// the kind's standing entry, charged until its destruction, and the
-    /// staging the entry it reserved: nothing waits, nothing is dropped
-    /// here. Play's installation is never removed this way: for play it
-    /// does nothing.
     pub fn remove(&mut self, kind: ScreenKind) {
         if Self::screen(kind).is_none() {
             return;
@@ -5860,14 +4229,6 @@ impl Renderer {
         }
     }
 
-    /// Restores the result kind's pages-only installation of `pages` at
-    /// once, as [`restore`](Self::restore) restores an installation: a
-    /// renderer built again restores the result's prepared atlas this way.
-    ///
-    /// # Errors
-    ///
-    /// As [`install_pages`](Self::install_pages); every installation in
-    /// use stays.
     pub fn restore_pages(
         &mut self,
         kind: ScreenKind,
@@ -5888,61 +4249,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// Publishes the chart's own images into the committed play
-    /// installation's chart layer (S10-12 design §5.3), outside every
-    /// frame's build: `images` holds the fitted stage file and back image,
-    /// `None` for one that is absent.
-    ///
-    /// **The rule.** A published table describes the texels of one GPU
-    /// array: it is valid only for the installation, its atlas and the
-    /// resource generation it was written into, on a device not lost
-    /// since ([`PublishedChart`]). The renderer keeps it, and copies it
-    /// only into what draws from that array: the installation's loading
-    /// presentation and the committed attempt, each time the play
-    /// installation is activated ([`sync_chart`](Self::sync_chart)). So a
-    /// staged attempt committed on the same array takes the current one,
-    /// and an array made again (a restore, new resources, another
-    /// renderer) leaves the images unavailable until they are published
-    /// into it.
-    ///
-    /// 1. **Invalidate**: before the first byte, the installation's images
-    ///    become unavailable (its loading frames draw neither them nor what
-    ///    their fields condition) and the committed attempt's absent.
-    /// 2. **Write** one image at a time: its levels into its slot inside
-    ///    error scopes, level `k` at the slot's origin `>> k`, submit, and
-    ///    wait for the GPU before the next image is queued, so the queue
-    ///    stages one image's levels at most (design note §4.4).
-    /// 3. **Re-check** that the device was not lost, and that the
-    ///    installation, its atlas and the resource generation are the ones
-    ///    the write began on.
-    /// 4. **Publish** the table.
-    ///
-    /// The images never change during an attempt: the caller publishes
-    /// only before one opens.
-    ///
-    /// `target` names the array: the committed installation's, or a staged
-    /// installation's own ([`ChartTarget::Staged`]), whose table is held
-    /// with the staging under the staging's own key and drawn by its
-    /// loading presentation from then on; its commit keeps the key.
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::chart_outcome`] tells what each left.
-    ///
-    /// - [`RenderError::NoChartLayer`] with no committed play installation
-    ///   keeping a chart layer, or a staging without its own array keeping
-    ///   one: nothing changes. [`RenderError::ChartChanged`] for a token
-    ///   that is not the staging's.
-    /// - [`RenderError::ChartImage`] for an image that does not fit its
-    ///   slot, and [`RenderError::Atlas`] for a write the device refused
-    ///   (after its submitted work is waited for): both refusals
-    ///   ([`RenderError::is_refusal`]), after which the images are absent
-    ///   for the installation, its fields reading false (S10-12 design
-    ///   D-chart-5); nothing stale draws.
-    /// - [`RenderError::DeviceLost`] for a device lost or destroyed during
-    ///   the publication, a failing wait's error, or
-    ///   [`RenderError::ChartChanged`]: the images stay unavailable, as the
-    ///   first step left them.
     pub fn publish_chart_images(
         &mut self,
         target: ChartTarget,
@@ -5962,8 +4268,6 @@ impl Renderer {
         }
     }
 
-    /// [`publish_chart_images`](Self::publish_chart_images) into the
-    /// committed installation.
     fn publish_committed_chart(
         &mut self,
         images: [Option<&skin_model::chart_image::Fitted>; 3],
@@ -5986,7 +4290,6 @@ impl Renderer {
             key,
             table: ChartTable::ABSENT.keyed(key),
         };
-        // 1. Unavailable from the first byte.
         self.chart = None;
         self.sync_chart();
         #[cfg(test)]
@@ -6001,7 +4304,6 @@ impl Renderer {
             let Some(f) = image else {
                 continue;
             };
-            // Every level the array has, no more and no fewer.
             let uv = ChartUv::of(f, which, side, layer)
                 .filter(|_| u32::try_from(f.levels().len()).ok() == Some(self.atlas.levels()));
             let Some(uv) = uv else {
@@ -6013,7 +4315,6 @@ impl Renderer {
                 *slot = Some(uv);
             }
         }
-        // 2. One image at a time, each waited for before the next.
         for (which, image) in ChartImage::ALL.into_iter().zip(images) {
             let (Some(f), Some((origin, _))) = (image, which.slot(side)) else {
                 continue;
@@ -6048,7 +4349,6 @@ impl Renderer {
                 let (n, _) = self.gpu.submit([]);
                 self.atlas.mark(n);
             });
-            // Submitted work is waited for, a refused write's included.
             #[cfg(feature = "dev-tools")]
             let p_v = crate::probe::Span::start();
             let waited = self.wait_chart();
@@ -6068,30 +4368,22 @@ impl Renderer {
                 return Err(RenderError::Atlas(UploadError::Device(e)));
             }
         }
-        // 3. Still the installation, its atlas and the array written into,
-        // on a device not lost.
         let same = self.installed.as_ref().is_some_and(|i| {
             Arc::ptr_eq(i.bundle(), &bundle) && i.loading().same(installed.loading())
         }) && self.chart_key() == Some(key);
         if !same {
             return Err(RenderError::ChartChanged);
         }
-        // 4. Published.
         let [stage, back, banner] = uvs;
         let table = ChartTable::new(stage, back, banner).keyed(key);
         self.chart = Some(PublishedChart { table, ..began });
         self.sync_chart();
-        // A loss after the re-check discards the publication: it is the
-        // device's failure, never a success.
         if self.valid_chart() != Some(table) {
             return Err(RenderError::DeviceLost);
         }
         Ok(table)
     }
 
-    /// [`publish_chart_images`](Self::publish_chart_images) into the array
-    /// of `pending`, the staging taken out for the write, which `token`
-    /// must name: the same steps, its table held with it, of no array.
     fn publish_staged_chart(
         &mut self,
         pending: &mut Pending,
@@ -6106,8 +4398,6 @@ impl Renderer {
             return Err(RenderError::NoChartLayer);
         };
         let bundle = Arc::clone(skin.installation().bundle());
-        // Keyed now, with the staging's own key: its loading frames draw
-        // them before the commit, which keeps the key.
         let staged_key = skin_model::chart_image::ChartKey {
             renderer: self.id,
             installation: skin.installation().loading().id(),
@@ -6123,7 +4413,6 @@ impl Renderer {
         if self.gpu.lost() {
             return Err(RenderError::DeviceLost);
         }
-        // 1. Unavailable from the first byte.
         pending.chart = None;
         let side = res.atlas.side();
         let mut uvs = [None; 3];
@@ -6141,8 +4430,6 @@ impl Renderer {
                 *slot = Some(uv);
             }
         }
-        // 2. One image at a time into the staging's own array, each waited
-        // for before the next.
         for (which, image) in ChartImage::ALL.into_iter().zip(images) {
             let (Some(f), Some((origin, _))) = (image, which.slot(side)) else {
                 continue;
@@ -6191,32 +4478,12 @@ impl Renderer {
                 return Err(RenderError::Atlas(UploadError::Device(e)));
             }
         }
-        // 3. The staging is the one written into: it was held out for the
-        // write. 4. Held with it under its own key, which its commit keeps,
-        // and drawn by its loading presentation meanwhile.
         let [stage, back, banner] = uvs;
         let table = ChartTable::new(stage, back, banner).keyed(staged_key);
         pending.chart = Some(table);
         Ok(table)
     }
 
-    /// Takes the attempt's chart-image publication of `images` into
-    /// `target` in hand as an uploader payload (design.md "Rendering and
-    /// Skins", chart images; "Memory Budget", the uploader): the target is
-    /// unavailable from now on and every image's place in its chart layer
-    /// is checked; nothing is written. The boundaries write it one band
-    /// of at most [`UPLOAD_WRITE`](crate::UPLOAD_WRITE) bytes a step,
-    /// checking before each band and at its completion that the device is
-    /// not lost and the target is still the array taken
-    /// ([`upload_boundary_within`](Self::upload_boundary_within)).
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::NoChartLayer`] for a target with no chart layer,
-    /// [`RenderError::ChartChanged`] for a token that is not the staging's
-    /// and [`RenderError::DeviceLost`], nothing changed; and
-    /// [`RenderError::ChartImage`] for an image that does not fit its
-    /// slot, the target's all-absent table published.
     pub fn begin_chart_upload(
         &mut self,
         target: ChartTarget,
@@ -6263,14 +4530,12 @@ impl Renderer {
         let Some(key) = key else {
             return Err(RenderError::DeviceLost);
         };
-        // 1. Unavailable from the take.
         self.set_chart_table(target, key, None);
         let mut uvs = [None; 3];
         for (which, image) in ChartImage::ALL.into_iter().zip(images) {
             let Some(f) = image else {
                 continue;
             };
-            // Every level the array has, no more and no fewer.
             let uv = ChartUv::of(f, which, side, layer)
                 .filter(|_| u32::try_from(f.levels().len()).ok() == Some(levels));
             let Some(uv) = uv else {
@@ -6296,9 +4561,6 @@ impl Renderer {
         Ok(up)
     }
 
-    /// Publishes `table` as `target`'s chart table, `key` the array's: the
-    /// committed installation's, drawn while its key is live, or the
-    /// staging's own; `None` makes the target's images unavailable.
     fn set_chart_table(
         &mut self,
         target: ChartTarget,
@@ -6319,8 +4581,6 @@ impl Renderer {
         }
     }
 
-    /// Whether `up`'s target is still the array it was taken for, on a
-    /// device not lost.
     fn chart_current(&self, up: &ChartUpload) -> bool {
         if let Some((target, _)) = up.result {
             return self.result_chart_live(target) == Some(up.key);
@@ -6332,8 +4592,6 @@ impl Renderer {
         live == Some(up.key)
     }
 
-    /// Why `up`'s target failed its check: the device lost, or the array
-    /// replaced.
     fn chart_stale(&self) -> RenderError {
         if self.gpu.lost() {
             RenderError::DeviceLost
@@ -6342,12 +4600,6 @@ impl Renderer {
         }
     }
 
-    /// One band of `up`'s images, its target checked by the caller: the
-    /// next rows of the current image's current level, at most
-    /// [`UPLOAD_WRITE`](crate::UPLOAD_WRITE) bytes as the queue stages
-    /// them, written and submitted inside one pair of error scopes, its
-    /// completion registered. `Some` ends the payload: the device refused
-    /// the band (the target's all-absent table published).
     fn write_chart_band(
         &mut self,
         up: &mut ChartUpload,
@@ -6414,7 +4666,6 @@ impl Renderer {
         #[cfg(feature = "dev-tools")]
         {
             self.chart_bands += 1;
-            // A result view's band, as its staging's (`ci:result:*`).
             if up.result.is_some() && crate::probe::on() {
                 let caller = crate::probe::set_caller(crate::probe::RESULT);
                 crate::probe::cmark!("ci", "image", i64::try_from(image).unwrap_or(-1));
@@ -6428,7 +4679,6 @@ impl Renderer {
         }
         if let Some(e) = refused {
             match up.result {
-                // The array's images are unknown: written again whole.
                 Some((target, _)) => {
                     if let Some(a) = self.result_chart_array_mut(target) {
                         a.set_chart_set(None);
@@ -6443,8 +4693,6 @@ impl Renderer {
         ChartBand::Stepped
     }
 
-    /// `up`'s table, published into its target once its last band's
-    /// completion was seen, its target checked by the caller.
     fn finish_chart(
         &mut self,
         up: &ChartUpload,
@@ -6452,8 +4700,6 @@ impl Renderer {
         use skin_model::chart_image::ChartTable;
         let [stage, back, banner] = up.uvs;
         let table = ChartTable::new(stage, back, banner).keyed(up.key);
-        // A result view's table is its caller's: the array records the set
-        // it now holds.
         if let Some((target, set)) = up.result {
             if let Some(a) = self.result_chart_array_mut(target) {
                 a.set_chart_set(Some(set));
@@ -6461,26 +4707,12 @@ impl Renderer {
             return Ok(table);
         }
         self.set_chart_table(up.target, up.key, Some(table));
-        // A loss after the check discards the publication: it is the
-        // device's failure, never a success.
         if up.target == ChartTarget::Committed && self.valid_chart() != Some(table) {
             return Err(RenderError::DeviceLost);
         }
         Ok(table)
     }
 
-    /// Publishes an all-absent table into `target` with no write: the
-    /// images are absent there, their fields false, and the presentation
-    /// without them shows (S10-12 design §5.3, a terminal absence: a
-    /// refused or failed read, or a target with no chart layer, which it
-    /// needs none for).
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::NoChartLayer`] with no committed play installation,
-    /// [`RenderError::DeviceLost`] once the device is lost, and
-    /// [`RenderError::ChartChanged`] for a token that is not the
-    /// staging's: nothing changes.
     pub fn publish_chart_absent(
         &mut self,
         target: ChartTarget,
@@ -6500,9 +4732,6 @@ impl Renderer {
                 Ok(table)
             }
             ChartTarget::Staged(token) => match self.pending.as_mut() {
-                // A lost device's staging never commits a drawable table:
-                // the absence is not published, as the committed target's
-                // is not.
                 Some(p) if p.token == token && self.gpu.lost() => Err(RenderError::DeviceLost),
                 Some(p) if p.token == token => {
                     p.chart = Some(ChartTable::ABSENT);
@@ -6514,11 +4743,6 @@ impl Renderer {
         }
     }
 
-    /// Copies a play staging's own chart table, keyed with its own key
-    /// ([`staged_chart_key`](Self::staged_chart_key)), into its loading
-    /// presentation, none without one: what its frames draw before its
-    /// commit, absent images included. Nothing for a staging on the
-    /// installed resources, whose presentation is the installed one.
     fn sync_staged_chart(&mut self) {
         let Some(p) = self.pending.as_ref() else {
             return;
@@ -6533,27 +4757,6 @@ impl Renderer {
         }
     }
 
-    /// Writes chart set `set`'s `images` (each fitted for the target's
-    /// chart slot) into the result array `target` names, and returns the
-    /// table of where they lie, keyed to that array: this renderer, the
-    /// installation drawing it (a staging's is the one its commit
-    /// installs, so the table stays valid through the commit), its atlas
-    /// and the array's own number, which a restore renews. The write is
-    /// skipped when the array's chart layer already holds `set` (a layout
-    /// staged on the installed array, of the same attempt's images).
-    ///
-    /// # Errors
-    ///
-    /// - [`RenderError::NoChartLayer`]: the target keeps no chart layer, or
-    ///   there is none (nothing changes).
-    /// - [`RenderError::ChartChanged`]: the token is not the result
-    ///   staging's.
-    /// - [`RenderError::ChartImage`] (a misfit or a level mismatch) and
-    ///   [`RenderError::Atlas`] (a write refused): refusals, after which
-    ///   the array's record is cleared and the view draws the images
-    ///   absent.
-    /// - [`RenderError::DeviceLost`] and a failing wait's error: the
-    ///   device's failure.
     pub fn write_result_chart(
         &mut self,
         target: ResultChartTarget,
@@ -6569,8 +4772,6 @@ impl Renderer {
         out
     }
 
-    /// [`write_result_chart`](Self::write_result_chart) with the staging
-    /// held out as `pending`.
     fn write_result_chart_in(
         &mut self,
         pending: Option<&mut Pending>,
@@ -6601,7 +4802,6 @@ impl Renderer {
                 };
                 let atlas = match &mut p.res {
                     PendingRes::Own(r) => &mut r.atlas,
-                    // The installed array, which its commit keeps.
                     PendingRes::Installed | PendingRes::Layout { .. } => {
                         match (slot, self.result_pages.as_mut()) {
                             (Some(s), _) => &mut s.resources.atlas,
@@ -6632,18 +4832,6 @@ impl Renderer {
         Ok(table)
     }
 
-    /// A result view's chart images, set `set`, taken in hand as an
-    /// uploader payload into the array `target` names (design.md "Memory
-    /// Budget", the uploader), as [`begin_chart_upload`](Self::begin_chart_upload)
-    /// takes the attempt's: every image's place checked, nothing written;
-    /// the boundaries write it one band a step and its table is answered
-    /// at the last band's completion. Images the array already holds (its
-    /// set `set`) answer their table at once.
-    ///
-    /// # Errors
-    ///
-    /// As [`write_result_chart`](Self::write_result_chart), before any
-    /// write.
     pub fn begin_result_chart(
         &mut self,
         target: ResultChartTarget,
@@ -6719,9 +4907,6 @@ impl Renderer {
         Ok(ResultChartBegin::Begun(up))
     }
 
-    /// The installation and the array a result view's chart images go
-    /// into: the staging's own, or the result kind's installed array it
-    /// shares (or the pages-only one), or the committed installation's.
     fn result_chart_array(
         &self,
         target: ResultChartTarget,
@@ -6760,8 +4945,6 @@ impl Renderer {
         }
     }
 
-    /// [`result_chart_array`](Self::result_chart_array)'s array, to change
-    /// its record of the set it holds.
     fn result_chart_array_mut(&mut self, target: ResultChartTarget) -> Option<&mut AtlasTexture> {
         let i = Self::screen(ScreenKind::Result)?;
         let slot = self.screens.get_mut(i).and_then(Option::as_mut);
@@ -6781,8 +4964,6 @@ impl Renderer {
         }
     }
 
-    /// The live key of a result view's array `target` names, as
-    /// [`begin_result_chart`](Self::begin_result_chart) keys it.
     fn result_chart_live(
         &self,
         target: ResultChartTarget,
@@ -6796,7 +4977,6 @@ impl Renderer {
         })
     }
 
-    /// The seams of a chart write: `refuse`, and the test fault, taken.
     fn chart_seams(&mut self, refuse: bool) -> ChartSeams {
         #[cfg(not(any(test, feature = "dev-tools")))]
         let _ = refuse;
@@ -6808,8 +4988,6 @@ impl Renderer {
         }
     }
 
-    /// The live key of `kind`'s committed array; `None` without one or
-    /// once the device is lost.
     fn slot_chart_key(&self, kind: ScreenKind) -> Option<skin_model::chart_image::ChartKey> {
         let i = Self::screen(kind)?;
         let s = self.screens.get(i)?.as_ref()?;
@@ -6821,35 +4999,22 @@ impl Renderer {
         })
     }
 
-    /// The live key of the result kind's committed array, as
-    /// [`write_result_chart`](Self::write_result_chart) keys its tables;
-    /// `None` without one or once the device is lost. Result frames draw a
-    /// table only while it equals this.
     #[must_use]
     pub fn result_chart_key(&self) -> Option<skin_model::chart_image::ChartKey> {
         self.slot_chart_key(ScreenKind::Result)
     }
 
-    /// Tests and development builds: the result chart writes that wrote
-    /// pixels.
     #[cfg(any(test, feature = "dev-tools"))]
     #[must_use]
     pub const fn result_chart_writes(&self) -> u64 {
         self.result_chart_writes
     }
 
-    /// Tests and development builds: the next result chart write that
-    /// would write pixels is refused as a misfit.
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn refuse_next_result_chart(&mut self) {
         self.result_chart_refuse = true;
     }
 
-    /// Makes the chart images unavailable, the committed installation's and
-    /// a staging's: a new chart was chosen, and nothing of the last one may
-    /// draw for it (S10-12 design §5.3; the source disposes the last
-    /// chart's images before it reads the next's). Its loading presentation
-    /// then has none, and the committed attempt reads them absent.
     pub fn invalidate_chart_images(&mut self) {
         self.chart = None;
         if let Some(p) = self.pending.as_mut() {
@@ -6859,7 +5024,6 @@ impl Renderer {
         self.sync_chart();
     }
 
-    /// Waits for the GPU between a chart publication's images.
     fn wait_chart(&mut self) -> Result<(), RenderError> {
         #[cfg(test)]
         {
@@ -6871,21 +5035,11 @@ impl Renderer {
         wait_for_gpu(&self.gpu)
     }
 
-    /// The chart images valid for the play installation in use: the
-    /// published table, if it was written into the array in use (its
-    /// installation's atlas, this resource generation) on a device not
-    /// lost since.
     fn valid_chart(&self) -> Option<skin_model::chart_image::ChartTable> {
         let p = self.chart?;
         (self.chart_key() == Some(p.key)).then_some(p.table)
     }
 
-    /// The live key of the play installation's chart layer: this renderer,
-    /// the installation (its presentation's number), its atlas and the
-    /// resource generation; `None` without an installation or once the
-    /// device is lost. Frames are built against it
-    /// ([`PlaySkin::set_chart_live`]), so a chart table drawn from any
-    /// copy describes this very array.
     #[must_use]
     pub fn chart_key(&self) -> Option<skin_model::chart_image::ChartKey> {
         let installed = self.installed.as_ref()?;
@@ -6897,9 +5051,6 @@ impl Renderer {
         })
     }
 
-    /// The live key of the BGA array: this renderer and the array's
-    /// serial; `None` with no array or once the device is lost. Frames are
-    /// built against it ([`PlaySkin::set_bga_live`]).
     #[must_use]
     pub fn bga_key(&self) -> Option<skin_model::bga::BgaKey> {
         if self.gpu.lost() {
@@ -6908,40 +5059,17 @@ impl Renderer {
         self.bga.key(self.id)
     }
 
-    /// Begins a BGA array of `pages` pages (design.md "Rendering and
-    /// Skins", BGA): the array in use and the table published are dropped
-    /// first, so no frame draws a picture of either from now on. Returns
-    /// the new array's key, which its writes and publication name.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::BgaFault::Pages`] for a page count out of range or past the
-    /// device's limits, [`crate::BgaFault::Refused`] when the device
-    /// refuses the array: no array is left, and the pictures are absent.
     pub fn begin_bga(&mut self, pages: u32) -> Result<skin_model::bga::BgaKey, crate::BgaFault> {
         self.drop_bga();
         self.bga_serial += 1;
         let array =
             crate::bga::BgaArray::new(&self.gpu, &self.bindings.bga, pages, self.bga_serial)?;
-        // The array's creation: a heavy operation.
         self.note_heavy();
         let key = array.key(self.id).ok_or(crate::BgaFault::Stale)?;
         self.bga = array;
         Ok(key)
     }
 
-    /// Takes a batch of cells in hand for the array `key` names, each its
-    /// `texels` (premultiplied RGBA8 rows of its padded size) at its
-    /// place, written at the frame boundaries that follow
-    /// ([`bga_boundary`](Self::bga_boundary)); a batch still in hand is
-    /// dropped first, though a step of it in flight still holds the next
-    /// back until its completion is seen. Nothing is written here.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::BgaFault::Stale`] when `key` is not the array in use (or the
-    /// device is lost), [`crate::BgaFault::Cell`] for a cell off its page:
-    /// nothing is taken.
     pub fn stage_bga_cells(
         &mut self,
         key: skin_model::bga::BgaKey,
@@ -6955,44 +5083,18 @@ impl Renderer {
         Ok(())
     }
 
-    /// One frame boundary's steps of the uploader, outside every frame,
-    /// within [`UPLOAD_TIME_SLICE`](crate::UPLOAD_TIME_SLICE) and with no
-    /// hold's bound ([`upload_boundary_within`](Self::upload_boundary_within)).
     pub fn upload_boundary(&mut self) -> crate::Uploaded {
         self.upload_boundary_within(crate::UPLOAD_TIME_SLICE, &mut || false, None)
     }
 
-    /// One frame boundary's steps of the uploader, answering the BGA
-    /// batch's ([`upload_boundary`](Self::upload_boundary)).
     pub fn bga_boundary(&mut self) -> crate::BgaStep {
         self.upload_boundary().bga
     }
 
-    /// One frame boundary's steps of the uploader within `slice`,
-    /// answering the BGA batch's.
     pub fn bga_boundary_within(&mut self, slice: Duration) -> crate::BgaStep {
         self.upload_boundary_within(slice, &mut || false, None).bga
     }
 
-    /// One frame boundary's steps of the uploader (design.md "Memory
-    /// Budget", the uploader), outside every frame, never waiting for the
-    /// GPU. Each round drops a payload whose array is no longer the one in
-    /// use, polls without blocking, then reads the device's loss. While
-    /// the step in flight's completion is unseen nothing is written; once
-    /// it is seen, a payload every step of which is written is done, and
-    /// otherwise the first payload in the order with a step to write takes
-    /// its next step: the boundary's first always, a later one only while
-    /// the boundary's steps so far took less than `slice`, and none once
-    /// `past` answers that the pass's hold's bound has passed (read before
-    /// each write, the first included). A step's writes and its submission
-    /// share one pair of error scopes, then a flag-only completion is
-    /// registered for that submission, with no other, and the next round.
-    /// So one step is in flight at a time, and a GPU that completes a step
-    /// at once takes several in a boundary. A BGA batch ends at once,
-    /// dropped, when its array is no longer the one in use or the device
-    /// is lost ([`crate::BgaFault::Stale`]), or when the device refused a
-    /// step or the poll failed ([`crate::BgaFault::Refused`]); a step it
-    /// submitted stays in flight.
     pub fn upload_boundary_within(
         &mut self,
         slice: Duration,
@@ -7002,16 +5104,10 @@ impl Renderer {
         self.upload_steps(slice, past, chart, false)
     }
 
-    /// The staging's steps alone, within [`UPLOAD_TIME_SLICE`]
-    /// (crate::UPLOAD_TIME_SLICE): a caller that answers at once drives
-    /// them, leaving every other payload to the boundaries.
     fn step_staging(&mut self) {
         let _ = self.upload_steps(crate::UPLOAD_TIME_SLICE, &mut || false, None, true);
     }
 
-    /// The uploader's steps of one boundary (see
-    /// [`upload_boundary_within`](Self::upload_boundary_within)); with
-    /// `staging_only`, the staging's payload alone.
     fn upload_steps(
         &mut self,
         slice: Duration,
@@ -7026,11 +5122,8 @@ impl Renderer {
             chart: None,
             pages: None,
         };
-        // The loading text that ended on the renderer's own account since
-        // the last boundary.
         if !staging_only {
             out.text = self.loading_report.take();
-            // The creations in flight, each fence read once.
             if self.poll_creations(&mut out) {
                 self.finish_pages_creation();
             }
@@ -7047,12 +5140,9 @@ impl Renderer {
                 self.bga_upload = None;
                 out.bga = crate::BgaStep::Done(Err(crate::BgaFault::Stale));
             }
-            // The loading text's installation checked before each step and
-            // at its completion.
             if let Some(done) = self.stale_loading_text() {
                 out.text = Some(done);
             }
-            // And its revision against its owner's newest (M2's currency).
             if let Some((lifetime, revision)) = self.loading_text_in_hand()
                 && !past.current(crate::Payload::LoadingText { lifetime, revision })
             {
@@ -7063,8 +5153,6 @@ impl Renderer {
                     result: Err(crate::TextFault::Install(LoadingTextError::Stale)),
                 });
             }
-            // The chart publication's device, target and its owner's
-            // currency checked before each band and before its publication.
             if let Some((up, _)) = &chart
                 && (self.gpu.lost()
                     || !self.chart_current(up)
@@ -7089,12 +5177,9 @@ impl Renderer {
                 break;
             }
             if self.gpu.lost() {
-                // A staging still stepping ends with the device: its one
-                // end, its request answered the loss once asked again.
                 if let Some(request) = self.end_staging_on_loss() {
                     out.staged = Some(crate::StagingEnd::Refused(request));
                 }
-                // The next round ends the payloads the loss made stale.
                 if self.bga_upload.is_some() || chart.is_some() {
                     continue;
                 }
@@ -7104,8 +5189,6 @@ impl Renderer {
                 break;
             }
             self.step = None;
-            // The staging's last page step completed: it answers ready,
-            // or once its text is published.
             if let Some(p) = self.pending.as_mut()
                 && p.writes
                     .as_ref()
@@ -7117,7 +5200,6 @@ impl Renderer {
                 }
                 continue;
             }
-            // The result pages' last step completed: reported written.
             if !staging_only && let Some(ticket) = self.pages_completed() {
                 out.pages = Some(crate::PagesStep::Written(ticket));
                 continue;
@@ -7132,7 +5214,6 @@ impl Renderer {
                 if self.pending.as_ref().is_some_and(|p| p.writes.is_some()) {
                     let request = self.pending.as_ref().map(|p| p.token.request);
                     let step = self.write_staging_step(budget, past);
-                    // A refused step retired the staging: its one end.
                     if self.pending.is_none()
                         && let Some(r) = request
                     {
@@ -7162,15 +5243,12 @@ impl Renderer {
                         continue;
                     }
                     StagingTextStep::Deferred => break,
-                    // The loading text in hand on its cache steps first.
                     StagingTextStep::Waiting => {}
                 }
             }
             if staging_only {
                 break;
             }
-            // The loading text, before the chart images; one owed while
-            // the staging's text holds its cache waits.
             if self.loading_upload.is_some() && !self.loading_text_owed() {
                 if self
                     .loading_upload
@@ -7197,7 +5275,6 @@ impl Renderer {
                         .as_ref()
                         .is_some_and(LoadingUpload::written)
                 {
-                    // Nothing it can write here: it ends as stale.
                     let at = self.loading_text_in_hand();
                     self.cancel_loading_text();
                     out.text = at.map(|(lifetime, revision)| crate::TextDone {
@@ -7210,7 +5287,6 @@ impl Renderer {
                 steps = self.step_done(steps);
                 continue;
             }
-            // The attempt's chart images, before the BGA batch.
             if let Some((up, images)) = chart.as_mut() {
                 if up.written() {
                     out.chart = Some(if past.current(crate::Payload::Chart) {
@@ -7238,7 +5314,6 @@ impl Renderer {
                 steps = self.step_done(steps);
                 continue;
             }
-            // A result view's text, after the chart images.
             if self.result_text_steps() {
                 let written = self
                     .result_text_up
@@ -7278,12 +5353,10 @@ impl Renderer {
                 break;
             }
             let Some(up) = self.bga_upload.as_mut() else {
-                // The result pages, after the BGA batch.
                 if self.write_pages_step(budget, past) == AtlasStep::Stepped {
                     steps = self.step_done(steps);
                     continue;
                 }
-                // The select screen's next entry's text, last of all.
                 if !staging_only && !self.pages_steps() && self.selection_text_steps() {
                     match self.selection_text_step(past) {
                         ResultTextStep::Stepped => {
@@ -7312,8 +5385,6 @@ impl Renderer {
                 if staged == 0 {
                     return (None, 0, gated);
                 }
-                // The step's submission, in the same scopes as its writes:
-                // what the device refuses there is this step's refusal.
                 #[cfg(test)]
                 {
                     if let Some(f) = submit_fault {
@@ -7330,8 +5401,6 @@ impl Renderer {
             let Some(index) = index else {
                 break;
             };
-            // In flight until a later round sees it, whatever becomes of
-            // the payload: the next step waits for it.
             self.step = Some(crate::upload::InFlight::register(
                 &self.gpu,
                 index,
@@ -7354,9 +5423,6 @@ impl Renderer {
         out
     }
 
-    /// Whether a payload READY waits for is in hand (design.md "Memory
-    /// Budget", the uploader's passes between frames): the staging's pages,
-    /// a BGA batch or the result pages; never the loading text alone.
     #[must_use]
     pub fn waited_upload(&self) -> bool {
         self.staging_steps()
@@ -7366,7 +5432,6 @@ impl Renderer {
             || self.result_text_steps()
     }
 
-    /// Whether a payload is in hand: the staging's pages, or a BGA batch.
     fn uploading(&self) -> bool {
         self.staging_steps()
             || self.loading_upload.is_some()
@@ -7377,22 +5442,10 @@ impl Renderer {
             || self.selection_text_steps()
     }
 
-    /// Whether the staging has pages to write or its last step's
-    /// completion to see.
     fn staging_steps(&self) -> bool {
         self.pending.as_ref().is_some_and(Pending::stepping)
     }
 
-    /// One step of the staging's array (design.md "Memory Budget", the
-    /// uploader): its initialization, then its pages, in writes of at most
-    /// [`UPLOAD_WRITE`](crate::UPLOAD_WRITE) under one submission, inside
-    /// one pair of error scopes, each through the uploader's write
-    /// function with `past` read immediately before it; a write after the
-    /// step's first only while the boundary's slice has time left and the
-    /// step's bytes with it stay within [`UPLOAD_STEP`](crate::UPLOAD_STEP);
-    /// then a flag-only completion registered for its submission. A
-    /// refusal retires the staging, its array filling the entry it
-    /// reserved, and is answered when its request is asked again.
     fn write_staging_step(
         &mut self,
         budget: Deadline,
@@ -7442,7 +5495,6 @@ impl Renderer {
             {
                 wrote = n;
             }
-            // The step's submission, in the same scopes as its writes.
             #[cfg(test)]
             {
                 counts.borrow_mut().push(n);
@@ -7456,7 +5508,6 @@ impl Renderer {
         let Some(((number, index), staged)) = submitted else {
             return AtlasStep::Nothing;
         };
-        // Its last use, for its retirement.
         atlas.mark(number);
         #[cfg(feature = "dev-tools")]
         {
@@ -7481,9 +5532,6 @@ impl Renderer {
         AtlasStep::Stepped
     }
 
-    /// A staging still stepping, ended as the device failed: retired, its
-    /// request answering [`RenderError::DeviceLost`] once asked again. Its
-    /// request, if one ended.
     fn end_staging_on_loss(&mut self) -> Option<u64> {
         if !self.staging_steps() {
             return None;
@@ -7495,15 +5543,11 @@ impl Renderer {
         Some(request)
     }
 
-    /// Whether the uploader's step is in flight, its completion unseen.
     #[must_use]
     pub fn step_in_flight(&self) -> bool {
         self.step.is_some() && !self.step_completed()
     }
 
-    /// What the uploader can do now (design.md "Memory Budget", the
-    /// uploader): nothing in hand, a boundary able to act at once, or a
-    /// step in flight whose completion is unseen. Reads no device.
     #[must_use]
     pub fn upload_state(&self) -> crate::UploadState {
         if !self.uploading() {
@@ -7515,13 +5559,6 @@ impl Renderer {
         }
     }
 
-    /// Waits for the step in flight's completion, at most `timeout`
-    /// (wgpu's bounded wait), never longer. Whether it was seen; `true`
-    /// with none in flight.
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::Poll`] when the device fails its poll.
     pub fn wait_step(&mut self, timeout: Duration) -> Result<bool, RenderError> {
         #[cfg(test)]
         if let Some(seen) = self.step_seen.get() {
@@ -7539,33 +5576,20 @@ impl Renderer {
         .map_err(RenderError::Poll)
     }
 
-    /// Development builds: every step's completion held unseen until
-    /// `delay` after its submission (`None`: as the device answers), so a
-    /// test sees steps in flight across passes.
     #[cfg(feature = "dev-tools")]
     pub const fn delay_steps(&mut self, delay: Option<Duration>) {
         self.step_delay = delay;
     }
 
-    /// Reads the uploader's time slice on `clock`, the clock of the thread
-    /// that owns the renderer (the render thread's), in place of the
-    /// renderer's own monotonic clock.
     pub fn set_slice_clock(&mut self, clock: Arc<dyn TimeSource>) {
         self.slice_clock = clock;
     }
 
-    /// Development builds: the uploader's time slice read on `clock`
-    /// (`None`: the slice clock again), so a test decides where the slice
-    /// closes a boundary's steps, and a step's writes, whatever the
-    /// machine's load: a clock that does not move never spends the slice.
     #[cfg(feature = "dev-tools")]
     pub fn override_slice_clock(&mut self, clock: Option<Arc<dyn TimeSource>>) {
         self.slice_override = clock;
     }
 
-    /// Development builds: the writes of the staging's first
-    /// [`STEP_LOG`] atlas steps, each step's count in order, and how many
-    /// steps this renderer wrote, so a test sees where a step closed.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn step_log(&self) -> (&[u64], usize) {
@@ -7573,17 +5597,12 @@ impl Renderer {
         (log.get(..(*logged).min(STEP_LOG)).unwrap_or(&[]), *logged)
     }
 
-    /// Development builds: the chart-image bands this renderer wrote
-    /// ([`begin_chart_upload`](Self::begin_chart_upload)), so a test sees
-    /// a publication's first band.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub const fn chart_bands(&self) -> u64 {
         self.chart_bands
     }
 
-    /// The clock the boundary's slice is read on: the slice clock, or a
-    /// unit test's per-step clock.
     pub(crate) fn slice_source(&self) -> Arc<dyn TimeSource> {
         #[cfg(test)]
         if self.step_cost.get().is_some() {
@@ -7596,8 +5615,6 @@ impl Renderer {
         Arc::clone(&self.slice_clock)
     }
 
-    /// One more step of the boundary taken (`steps` before it); a unit
-    /// test's per-step clock moves by its cost.
     fn step_done(&self, steps: u32) -> u32 {
         #[cfg(test)]
         if let Some(each) = self.step_cost.get() {
@@ -7606,8 +5623,6 @@ impl Renderer {
         steps.saturating_add(1)
     }
 
-    /// Whether the step in flight's completion was seen (or none is in
-    /// flight).
     fn step_completed(&self) -> bool {
         #[cfg(test)]
         if let Some(seen) = self.step_seen.get() {
@@ -7621,13 +5636,10 @@ impl Renderer {
         })
     }
 
-    /// Drops the batch of BGA cells in hand, if any, unwritten rows and
-    /// all: its generation is over.
     pub fn cancel_bga_upload(&mut self) {
         self.bga_upload = None;
     }
 
-    /// The bytes of the BGA cells in hand, not yet written.
     #[must_use]
     pub fn bga_upload_bytes(&self) -> u64 {
         self.bga_upload
@@ -7635,17 +5647,10 @@ impl Renderer {
             .map_or(0, crate::bga::BgaUpload::bytes)
     }
 
-    /// What the play skin's movie destinations show in the next builds
-    /// ([`PlaySkin::set_movies`]); a selection skin's are set on its
-    /// [`Selection`](skin_model::Selection).
     pub fn set_play_movies(&mut self, movies: skin_model::movie::MovieShows) {
         self.skin.set_movies(movies);
     }
 
-    /// The movie slots the prepared attempt's chart videos play in
-    /// ([`skin_model::Play::set_chart_videos`]), in the play skin in use and
-    /// in a staged one, from the next frame on. Set once the attempt is
-    /// prepared or staged and before its READY, never during it.
     pub fn set_chart_videos(&mut self, videos: skin_model::bga::ChartVideos) {
         if let Some(Pending {
             skin: Some(skin), ..
@@ -7656,31 +5661,18 @@ impl Renderer {
         self.skin.set_chart_videos(videos);
     }
 
-    /// What the play skin's movie destinations show in the loading frames
-    /// that follow, whichever installation draws them (the skin in use or
-    /// the one staged): the movies' preparation sets it at each of its
-    /// polls.
     pub fn set_loading_movies(&mut self, movies: skin_model::movie::MovieShows) {
         self.loading_movies = movies;
     }
 
-    /// Replaces movie slot `slot`'s planes and upload buffer with ones of
-    /// a movie of `width` × `height`: its admission, never a frame's
-    /// upload. The other slot keeps its planes, frame and queued copy.
     pub fn video_reserve(&mut self, slot: u32, width: u32, height: u32) {
         self.video.reserve(&self.gpu, slot, width, height);
     }
 
-    /// Releases movie slot `slot`'s planes and upload buffer: its movie
-    /// was lost or refused. The other slot keeps its own.
     pub fn video_release(&mut self, slot: u32) {
         self.video.release(&self.gpu, slot);
     }
 
-    /// The screen whose movies these were is left: every slot's planes
-    /// and upload buffer are released, and neither the loading frames nor
-    /// the play skin's builds show any movie until the next screen's
-    /// movies set them.
     pub fn retire_movies(&mut self) {
         for slot in 0..crate::video::MAX_MOVIES {
             self.video.release(&self.gpu, slot);
@@ -7690,30 +5682,18 @@ impl Renderer {
             .set_movies(skin_model::movie::MovieShows::default());
     }
 
-    /// What the play skin's movie destinations show in the loading frames
-    /// that follow ([`set_loading_movies`](Self::set_loading_movies)).
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub const fn loading_movies(&self) -> skin_model::movie::MovieShows {
         self.loading_movies
     }
 
-    /// The GPU bytes the movie slots hold (their planes' texels, their
-    /// upload buffers), the stand-in left out.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn video_bytes(&self) -> (u64, u64) {
         self.video.bytes()
     }
 
-    /// The movie hook's upload: `fill` writes a frame of `width` ×
-    /// `height` into movie slot `slot`'s mapped upload buffer through the
-    /// sink it is given (a byte offset and the bytes), each plane's rows
-    /// at the pitch it is given (luma, chroma), and says whether the frame
-    /// is whole; the next frame drawn then copies it into the slot's
-    /// planes before its pass. `false` when the frame is not the size the
-    /// slot was reserved for, the buffer cannot be mapped or `fill` says
-    /// no; the planes then keep the frame they hold.
     pub fn video_write_with(
         &mut self,
         slot: u32,
@@ -7724,15 +5704,6 @@ impl Renderer {
         self.video.write_with(&self.gpu, slot, width, height, fill)
     }
 
-    /// Publishes `entries` as the BGA table of the array `key` names
-    /// (`None`: no array, every picture absent), which the play skin in
-    /// use, a staged one and every attempt prepared later draw from the
-    /// next frame on.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::BgaFault::Stale`] when `key` is not the array in use: the
-    /// table is not published.
     pub fn publish_bga(
         &mut self,
         key: Option<skin_model::bga::BgaKey>,
@@ -7751,9 +5722,6 @@ impl Renderer {
         Ok(Arc::clone(&self.bga_table))
     }
 
-    /// The table published for the array `key` names, if it is still the
-    /// array in use with that table: what a later attempt of the same
-    /// pictures reuses without writing anything.
     #[must_use]
     pub fn published_bga(
         &self,
@@ -7763,11 +5731,8 @@ impl Renderer {
             .then(|| Arc::clone(&self.bga_table))
     }
 
-    /// Drops the BGA array and its table: the stand-in is bound again.
     pub fn drop_bga(&mut self) {
         self.set_bga_table(Arc::new(skin_model::bga::BgaTable::ABSENT));
-        // An array in use is destroyed here, a heavy operation; the
-        // stand-in's is not one.
         let real = self.bga.key(self.id).is_some();
         self.bga = crate::bga::BgaArray::stand_in(&self.gpu, &self.bindings.bga);
         if real {
@@ -7775,7 +5740,6 @@ impl Renderer {
         }
     }
 
-    /// The BGA array's bytes on the GPU (0 for the stand-in).
     #[must_use]
     pub fn bga_bytes(&self) -> u64 {
         self.bga.key(self.id).map_or(0, |_| self.bga.bytes())
@@ -7792,9 +5756,6 @@ impl Renderer {
         }
     }
 
-    /// Copies the valid chart images ([`valid_chart`](Self::valid_chart))
-    /// into the play installation's loading presentation, `None` without
-    /// them, and into the committed attempt, absent without them.
     fn sync_chart(&mut self) {
         let valid = self.valid_chart();
         if valid.is_none() {
@@ -7807,8 +5768,6 @@ impl Renderer {
             .set_chart_images(valid.unwrap_or(skin_model::chart_image::ChartTable::ABSENT));
     }
 
-    /// The result kind's pages-only installation's pages, if it has one:
-    /// what the render thread keeps to restore on a renderer built again.
     #[must_use]
     pub fn installed_pages(&self, kind: ScreenKind) -> Option<&Arc<PackedPages>> {
         (kind == ScreenKind::Result)
@@ -7817,33 +5776,12 @@ impl Renderer {
             .map(|p| &p.pages)
     }
 
-    /// Disables the result kind for the rest of this renderer's life
-    /// (design.md "Rendering and Skins", a screen skin refused on a healthy
-    /// device): its installation, pages-only installation, staged lines
-    /// and staging are dropped, and from now on its pages-only
-    /// installations, stagings, commits and restores are refused
-    /// ([`RenderError::ResultDisabled`], [`CommitError::ResultDisabled`]).
-    /// Its owner keeps the run's register and disables a renderer built
-    /// again before restoring anything.
     pub fn disable_result(&mut self) {
         self.cancel_result_text();
         self.result_disabled = true;
         self.remove(ScreenKind::Result);
     }
 
-    /// Looks, without blocking, whether the completion watched is seen,
-    /// and keeps one watch in flight (design.md "Memory Budget",
-    /// completion seen without a wait): once the one watched is seen, or
-    /// with none, a write still queued with no submission is submitted
-    /// first, then the last submission is watched when no completion seen
-    /// covers it yet. The owner calls it once a pass, outside READY's
-    /// cutoff; nothing is registered with the device, and nothing
-    /// allocates on the renderer's side.
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::Poll`] when the device fails the poll: the screen is
-    /// dropped, as after any device failure.
     pub fn poll_completion(&mut self) -> Result<(), RenderError> {
         if let Some((number, index)) = self.watch.clone() {
             match self.gpu.poll_watch(number, &index) {
@@ -7860,93 +5798,53 @@ impl Renderer {
         Ok(())
     }
 
-    /// Whether a staging may destroy filled retirement entries in its own
-    /// call, waiting for their completion when it is not yet seen, to
-    /// reserve its entry or to fit its admission: the owner sets it each
-    /// pass, false under READY's cutoff, in play and in the result before
-    /// its first picture, where such a staging is refused instead
-    /// ([`RenderError::ListFull`], [`RenderError::Admission`]). True from
-    /// the renderer's making.
     pub const fn set_destroy_allowed(&mut self, allowed: bool) {
         self.destroy_allowed = allowed;
     }
 
-    /// How many retirement entries are filled, retired pools included:
-    /// what READY waits to see at zero.
     #[must_use]
     pub fn filled(&self) -> u32 {
         self.retire.filled_for_cutoff(self.creation_now())
     }
 
-    /// At a boundary where destruction is allowed: destroys every filled
-    /// entry whose last use a completion seen covers and that holds only a
-    /// layout's buffers, and with `heavy` (the boundary's heavy operation
-    /// free) at most one heavy part, by priority: a commit's replaced
-    /// installation first, a replaced selection's pool before its atlas,
-    /// then the others first in, first out, retired pools among them. A CPU
-    /// part still in an entry whose array goes is dropped with it, here.
-    /// Returns what it did; a heavy part destroyed is counted in
-    /// [`heavy_ops`](Self::heavy_ops).
     pub fn destroy_due(&mut self, heavy: bool) -> Destroyed {
         let (out, ran) = self.retire.destroy_due(self.gpu.seen(), heavy);
         if ran {
             self.note_heavy();
         } else if heavy {
-            // What an earlier renderer left in flight, once its fence
-            // completed.
             self.release_held();
         }
         out
     }
 
-    /// Whether a filled entry with a heavy part to destroy is due now, or
-    /// a resource the holder keeps may be released.
     #[must_use]
     pub fn due_heavy(&self) -> bool {
         self.retire.due_heavy(self.gpu.seen()) || self.holder.releasable()
     }
 
-    /// Whether a filled entry waits for a completion not yet seen.
     #[must_use]
     pub fn pending_completion(&self) -> bool {
         self.retire.pending_completion(self.gpu.seen())
     }
 
-    /// Takes the CPU part of the oldest filled entry whose last use a
-    /// completion seen covers and that still holds one, to hand to the
-    /// worker: the entry keeps its array, charge and identity until its
-    /// destruction.
     pub fn take_handoff(&mut self) -> Option<Handoff> {
         self.retire.take_handoff(self.gpu.seen())
     }
 
-    /// Puts `cpu`, which the worker could not take, back into `entry`, the
-    /// handoff's: dropped with its array there. Returns whether it went
-    /// back; `false` when the entry no longer waits for it, `cpu` dropped
-    /// here.
     pub fn return_handoff(&mut self, entry: usize, cpu: CpuParts) -> bool {
         self.retire.return_handoff(entry, cpu).is_ok()
     }
 
-    /// A counter bumped at every fill, destruction and handoff of an entry
-    /// retired from the result kind: the result's atlas report changes
-    /// only when it moves.
     #[must_use]
     pub const fn result_changes(&self) -> u64 {
         self.retire.result_changes()
     }
 
-    /// The heavy device operations the renderer ran (design.md "Load
-    /// Pipeline", one heavy operation a frame interval): a skin or pages
-    /// array's creation, a pool array's creation, a BGA array's begin or
-    /// drop, and every texture's destruction, in a staging's call or at a
-    /// boundary.
     #[must_use]
     pub fn heavy_ops(&self) -> HeavyOps {
         self.heavy.get()
     }
 
-    /// One more heavy operation, ended now.
     fn note_heavy(&self) {
         let h = self.heavy.get();
         self.heavy.set(HeavyOps {
@@ -7955,52 +5853,31 @@ impl Renderer {
         });
     }
 
-    /// Tests and development builds: the last [`RECORD_LEN`] destructions,
-    /// oldest first.
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn destructions(&self) -> impl Iterator<Item = &DestroyRecord> {
         self.retire.record()
     }
 
-    /// Tests and development builds: how many destructions were recorded
-    /// since the renderer was made.
     #[cfg(any(test, feature = "dev-tools"))]
     #[must_use]
     pub const fn destructions_recorded(&self) -> usize {
         self.retire.recorded()
     }
 
-    /// At the last release for play (design.md "Memory Budget", R5):
-    /// play's need with the pool at its firm layer and the result's charge
-    /// counted, the result's charge, and the limit.
     #[must_use]
     pub const fn release_figures(&self) -> [u64; 3] {
         self.release_figures
     }
 
-    /// Whether play's admission released the result's installation since
-    /// the last call, which clears it: a staging of play that only the
-    /// result's charge kept out releases it before anything else of the
-    /// staging is done, so the release stands whether the staging then
-    /// succeeds or not. The owner reconciles what it keeps to restore
-    /// before its next frame or recovery.
     pub fn take_result_release(&mut self) -> bool {
         std::mem::take(&mut self.result_released)
     }
 
-    /// Whether the result kind is disabled ([`disable_result`](Self::disable_result)).
     #[must_use]
     pub const fn result_disabled(&self) -> bool {
         self.result_disabled
     }
 
-    /// The atlas identities the renderer holds for `kind`, in this order:
-    /// its committed array's (an installation's, or the result's
-    /// pages-only one's), the staging's if it has its own array or is a
-    /// pages-only one, the pages upload in hand (none yet), and each filled
-    /// retirement entry retired from `kind` holding an array of pages, in
-    /// the list's order, until its array is destroyed, whether or not its
-    /// CPU part was handed on. Allocates nothing.
     #[must_use]
     pub fn retained_atlases(&self, kind: ScreenKind) -> [Option<AtlasId>; RETAINED_ATLASES] {
         let staged = self
@@ -8025,19 +5902,12 @@ impl Renderer {
         out
     }
 
-    /// Development builds: for each retirement entry by its index (as
-    /// [`retained_atlases`](Self::retained_atlases) places them after its
-    /// first three), whether it is filled and still holds its pages, not
-    /// yet handed to the worker.
     #[cfg(any(test, feature = "dev-tools"))]
     #[must_use]
     pub fn entries_holding_pages(&self) -> [bool; RETIREMENT_ENTRIES] {
         self.retire.holding_cpu()
     }
 
-    /// The bytes `id`'s pages keep resident wherever the renderer holds
-    /// them, counted once: their CPU pages ([`pages_bytes`]) and their
-    /// atlas array on the GPU; 0 when it holds none.
     #[must_use]
     pub fn shared_bytes(&self, id: AtlasId) -> u64 {
         let mut cpu = None;
@@ -8053,12 +5923,6 @@ impl Renderer {
         cpu.map_or(0, |c| c.saturating_add(gpu))
     }
 
-    /// Every holder of pages the witness counts, in its order: play's
-    /// installation, the staging, the result's installation, the result's
-    /// pages-only installation, then each filled retirement entry, each
-    /// with its pages' identity, their CPU bytes (0 for an entry whose CPU
-    /// part was handed on) and their array's bytes on the GPU (0 when the
-    /// array is another holder's).
     fn shared_holders(&self) -> [Option<(AtlasId, u64, u64)>; HOLDERS] {
         let result = Self::screen(ScreenKind::Result)
             .and_then(|i| self.screens.get(i))
@@ -8106,35 +5970,21 @@ impl Renderer {
         out
     }
 
-    /// The bytes held for the play skin now, the staged installation's
-    /// included ([`MemoryWitness`]). The staged bundle's CPU description
-    /// is counted unless it is play's installed bundle, and its loading
-    /// presentation unless it is play's installed presentation: another
-    /// kind's staging of play's bundle shares its pages but has its own
-    /// presentation.
     #[must_use]
     pub fn memory(&self) -> MemoryWitness {
         self.memory_with(None, &[])
     }
 
-    /// [`memory`](Self::memory) with `selection`, the selection skin's
-    /// state its owner keeps beside the renderer (the render thread, for
-    /// the screen's lifetime), counted, and `handed`, the pages of the CPU
-    /// parts handed to the worker and not yet dropped, each as its
-    /// identity and its bytes: counted once for each identity no holder of
-    /// the renderer's counts already.
     #[must_use]
     pub fn memory_with(
         &self,
         selection: Option<&Selection>,
         handed: &[(AtlasId, u64)],
     ) -> MemoryWitness {
-        /// An entry's loading presentation, while its CPU part holds one.
         fn entry_loading(f: &Filled) -> Option<&crate::decl::LoadingPresentation> {
             f.cpu.as_ref().and_then(CpuParts::loading)
         }
         let bytes = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
-        // A text layer's cache with the lines its holders keep.
         let cache = |c: &TextCache, held: &[&Holder]| {
             held.iter()
                 .fold(c.bytes(), |sum, h| sum.saturating_add(bytes(h.bytes())))
@@ -8151,8 +6001,6 @@ impl Renderer {
         let installed = self.installed.as_ref();
         let pending = self.pending.as_ref();
         let staged = pending.and_then(|p| p.skin.as_ref().map(DeclSkin::installation));
-        // The staging's own resources, by what it holds: (its array, its
-        // upload, its layout, its text cache).
         let (staged_atlas, upload, staged_batch, staged_cache) =
             pending.map_or((0, 0, 0, 0), |p| match &p.res {
                 PendingRes::Own(r) => (
@@ -8170,15 +6018,11 @@ impl Renderer {
                 PendingRes::Layout { staging, .. } => (0, 0, staging.bytes(), 0),
                 PendingRes::Installed | PendingRes::Pages(None) => (0, 0, 0, 0),
             });
-        // A play staging's array in creation, its residency in flight, is
-        // the staging's: imported, it is the one `pending` holds.
         let staged_atlas = staged_atlas.saturating_add(
             self.staging_creation
                 .as_ref()
                 .map_or(0, |c| c.t.key.bytes()),
         );
-        // Each committed bundle's own bytes are counted with it: the staged
-        // one's only when it is none of them.
         let committed = [installed, result_installation];
         let staged_cpu = staged.as_ref().filter(|s| {
             !committed
@@ -8186,8 +6030,6 @@ impl Renderer {
                 .flatten()
                 .any(|i| Arc::ptr_eq(i.bundle(), s.bundle()))
         });
-        // Each distinct loading presentation once: play's, the result's,
-        // an entry's, then the staging's.
         let staged_loading = staged.as_ref().filter(|s| {
             let held = [installed, result_installation]
                 .into_iter()
@@ -8198,8 +6040,6 @@ impl Renderer {
                     .filter_map(entry_loading)
                     .any(|l| l.same(s.loading()))
         });
-        // The result's committed presentation, then each result entry's
-        // distinct one; another kind's entry counts its own in `retired`.
         let mut result_loading = result_installation.map_or(0, |i| i.loading().bytes());
         for (k, f) in entries().enumerate() {
             let Some(l) = entry_loading(f).filter(|_| f.kind == ScreenKind::Result) else {
@@ -8214,9 +6054,6 @@ impl Renderer {
                 result_loading = result_loading.saturating_add(l.bytes());
             }
         }
-        // The pages each distinct identity keeps, once; an array on the
-        // GPU is counted with its holder's resources. A holder whose CPU
-        // part was handed on counts none: the handoff place counts them.
         let mut seen: [Option<AtlasId>; HOLDERS] = [None; HOLDERS];
         let mut marked = 0;
         let mut shared_cpu = 0u64;
@@ -8236,8 +6073,6 @@ impl Renderer {
                 shared_cpu = shared_cpu.saturating_add(cpu);
             }
         }
-        // The default font, shared by every producer, once: any bundle
-        // still held, an entry's included, keeps it.
         let held_bundles = [
             installed.map(Installation::bundle),
             staged.as_ref().map(Installation::bundle),
@@ -8312,8 +6147,6 @@ impl Renderer {
                 .pages_upload
                 .as_ref()
                 .map_or(0, |u| {
-                    // The queue's staging: its step in flight, while its
-                    // completion is unseen.
                     let staged = self
                         .step
                         .as_ref()
@@ -8324,11 +6157,9 @@ impl Renderer {
                         .saturating_add(staged)
                         .saturating_add(u.res.text_cache.bytes())
                 })
-                // Its array in creation, before the upload holds it.
                 .saturating_add(self.pages_creation.as_ref().map_or(0, |c| c.t.key.bytes())),
             retired,
             retired_pool,
-            // Kept apart from the renderer: `with_decision` adds them.
             decision_labels: 0,
             decision_staged: 0,
             decision_text_mask: 0,
@@ -8337,9 +6168,6 @@ impl Renderer {
         }
     }
 
-    /// The swap chain's grant, looked at without waiting (design.md
-    /// "Memory Budget", the uploader's admission gate): `None` for an
-    /// offscreen target or a swap chain without the waitable object.
     #[must_use]
     pub fn grant_probe(&self) -> Option<GrantProbe> {
         match &self.output {
@@ -8348,10 +6176,6 @@ impl Renderer {
         }
     }
 
-    /// Waits up to `timeout_ms` for the swap chain to take another frame
-    /// (its frame latency waitable object). Returns `true` when a frame may
-    /// start: at once for an offscreen target or a swap chain without the
-    /// object.
     #[must_use]
     pub fn wait_for_frame(&self, timeout_ms: u32) -> bool {
         let waitable = match &self.output {
@@ -8368,14 +6192,8 @@ impl Renderer {
         }
     }
 
-    /// Waits for the swap chain to take another frame or for `pace` to
-    /// pass, whichever comes first (design.md "Memory Budget", the
-    /// uploader's passes between frames): the frame latency waitable object
-    /// and a high-resolution waitable timer together, the input thread's
-    /// technique, since a plain wait's timeout runs in the system timer's
-    /// ticks. [`GrantWait::NoWaitable`] at once for an offscreen target or
-    /// a swap chain without the object. Allocates nothing once its timer
-    /// is made.
+    /// A plain wait's timeout runs in the system timer's ticks, so a
+    /// high-resolution waitable timer is waited on beside the grant.
     pub fn wait_grant_or_pace(&mut self, pace: Duration) -> GrantWait {
         let Some(h) = (match &self.output {
             Output::Window(w) => w.waitable,
@@ -8410,27 +6228,14 @@ impl Renderer {
         }
     }
 
-    /// Makes an offscreen frame wait up to `wait` for the frame before it
-    /// on the GPU, in place of [`OFFSCREEN_FRAME_WAIT`], before it is
-    /// skipped; `None` waits until that frame is done, so no frame is
-    /// skipped (dev-tools). A test that counts the frames that reached the
-    /// target, on a software adapter a loaded machine slows, waits without
-    /// a bound: whether a frame is skipped is then never the clock's.
     #[cfg(feature = "dev-tools")]
     pub fn set_offscreen_frame_wait(&mut self, wait: Option<Duration>) {
         self.offscreen_wait = wait;
     }
 
-    /// The debug clear colour (dev-tools): opaque magenta, its channels
-    /// 0 or 255 so the target's encoding keeps them exact. No real
-    /// skin's captured frames hold it, so a pixel read back where
-    /// nothing was drawn shows it (design.md "Shortening Launch-Based
-    /// Checks", Transition captures).
     #[cfg(feature = "dev-tools")]
     pub const DEBUG_CLEAR: [u8; 3] = [255, 0, 255];
 
-    /// [`DEBUG_CLEAR`](Self::DEBUG_CLEAR) as the frame's pass clears to
-    /// it.
     #[cfg(feature = "dev-tools")]
     const DEBUG_CLEAR_COLOR: wgpu::Color = wgpu::Color {
         r: 1.0,
@@ -8439,55 +6244,27 @@ impl Renderer {
         a: 1.0,
     };
 
-    /// Clears each frame to [`DEBUG_CLEAR`](Self::DEBUG_CLEAR) in place
-    /// of opaque black (dev-tools), so a pixel no draw covers is told
-    /// from a dark one a skin drew.
     #[cfg(feature = "dev-tools")]
     pub fn set_debug_clear(&mut self) {
         self.clear = Self::DEBUG_CLEAR_COLOR;
     }
 
-    /// Whether frames clear to [`DEBUG_CLEAR`](Self::DEBUG_CLEAR)
-    /// (dev-tools: a capture's provenance).
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn debug_cleared(&self) -> bool {
         self.clear == Self::DEBUG_CLEAR_COLOR
     }
 
-    /// Whether [`wait_for_frame`](Self::wait_for_frame) waits on a swap
-    /// chain's frame latency waitable object.
     #[must_use]
     pub fn has_frame_waitable(&self) -> bool {
         matches!(&self.output, Output::Window(w) if w.waitable.is_some())
     }
 
-    /// Builds, submits and presents one frame: [`build`](Self::build), then
-    /// [`submit`](Self::submit).
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::Build`] when the skin refuses the frame, which is
-    /// then not submitted; otherwise as [`submit`](Self::submit).
     pub fn frame(&mut self, f: &FrameInput<'_>) -> Result<FrameTiming, RenderError> {
         self.build(f).map_err(RenderError::Build)?;
         self.submit()
     }
 
-    /// The app's share of a frame ([`Staging::build`]): the skin builds
-    /// `f`, the overlay follows, and the batch is staged, with no call into
-    /// wgpu. The frame's CPU time starts here; [`submit`](Self::submit)
-    /// follows. The skin sees [`target`](Self::target) as `f.target`, the
-    /// size the frame is projected onto, whatever the caller put there.
-    ///
-    /// # Errors
-    ///
-    /// The skin's refusal of this frame, or of an earlier frame since the
-    /// last [`load`](Self::load): the skin is not called again for that
-    /// attempt, nothing is staged, and the next [`submit`](Self::submit)
-    /// submits nothing. The atlas, the clips and the device stay as they
-    /// are, for the next attempt's [`load`](Self::load). Nothing allocates,
-    /// the error included.
     pub fn build(&mut self, f: &FrameInput<'_>) -> Result<(), BuildError> {
         self.started = None;
         if let Some(e) = self.refused {
@@ -8509,29 +6286,11 @@ impl Renderer {
         Ok(())
     }
 
-    /// Whether the skin refused a frame of the attempt prepared last: no
-    /// frame of it is built or submitted until the next
-    /// [`load`](Self::load).
     #[must_use]
     pub const fn refused(&self) -> Option<BuildError> {
         self.refused
     }
 
-    /// Submits and presents the frame [`build`](Self::build) staged, once.
-    /// Without a frame built since the last submit, a refused one
-    /// included, nothing is acquired or submitted, and the frame is not
-    /// presented ([`FrameOutcome::NotBuilt`], no sprite drawn).
-    ///
-    /// A frame whose swap chain image times out is skipped
-    /// ([`FrameOutcome::Retry`]), and one whose window is occluded or
-    /// minimized is not shown ([`FrameOutcome::Invisible`]); an outdated
-    /// swap chain is configured again and the frame skipped
-    /// ([`FrameOutcome::Retry`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RenderError::SurfaceLost`] when the surface is lost or
-    /// fails validation: the renderer must be built again.
     pub fn submit(&mut self) -> Result<FrameTiming, RenderError> {
         let Some(start) = self.started.take() else {
             return Ok(FrameTiming {
@@ -8547,26 +6306,12 @@ impl Renderer {
         self.draw(start, None, projection)
     }
 
-    /// Draws a screen of text lines in the bitmap font instead of the skin
-    /// (the end screen; see [`text_screen`]), as [`frame`](Self::frame)
-    /// draws.
-    ///
-    /// # Errors
-    ///
-    /// As [`frame`](Self::frame).
     pub fn text_frame(&mut self, lines: &[&str]) -> Result<FrameTiming, RenderError> {
         let start = Instant::now();
         self.staging.fill(|b| text_screen(lines, b));
         self.draw(start, None, Projection::fixed(self.target()))
     }
 
-    /// Draws the result screen: `lines` in the bitmap font and, with
-    /// `graphs`, the gauge graph and the deviation histogram under them
-    /// ([`result_screen`]), as [`frame`](Self::frame) draws.
-    ///
-    /// # Errors
-    ///
-    /// As [`frame`](Self::frame).
     pub fn result_frame(
         &mut self,
         lines: &[String],
@@ -8577,33 +6322,11 @@ impl Renderer {
         self.draw(start, None, Projection::fixed(self.target()))
     }
 
-    /// Whether a loading frame drawn `on` has the load's lines over it
-    /// (design.md "Rendering and Skins", loading state): only the simple
-    /// skin's, the installed play skin with no declarative installation. A
-    /// declarative skin's frames, staged or installed, show the load
-    /// through the skin's own loading texts, numbers and `load.percent`,
-    /// with no engine text over them.
     #[must_use]
     pub const fn loading_lines(&self, on: LoadingOn) -> bool {
         matches!(on, LoadingOn::Installed) && self.installed.is_none()
     }
 
-    /// Draws the play screen while a chart loads before READY, as
-    /// [`frame`](Self::frame) draws: the skin's loading frame `f`
-    /// ([`enter_loading`](Self::enter_loading), then
-    /// [`build_loading`](Self::build_loading)), then, over the simple
-    /// skin's frame only ([`loading_lines`](Self::loading_lines)), the
-    /// text last prepared on `text`, the load's lines, in a pass of its
-    /// own; a declarative skin's frame draws no text pass, whatever `text`
-    /// is. Before recording opens only: no play frame draws text this way.
-    ///
-    /// # Errors
-    ///
-    /// The outer error as [`menu_frame`](Self::menu_frame): the device or
-    /// the surface failed, or `text` is another renderer's. The inner one
-    /// is the skin's refusal of the loading frame: nothing of it, its
-    /// lines included, is drawn or submitted, the renderer stays usable,
-    /// and no loading frame of that lifetime is built again.
     pub fn loading_frame(
         &mut self,
         f: &LoadingFrame<'_>,
@@ -8622,17 +6345,6 @@ impl Renderer {
         self.draw(start, text, projection).map(Ok)
     }
 
-    /// [`loading_frame`](Self::loading_frame) of the installation `on`
-    /// names: for a staging, its skin's loading frame built into its own
-    /// staging (or the installed one, for the installed bundle restaged)
-    /// against its chart images' key, and drawn from its resources, before
-    /// its commit, with no text pass. Allocates nothing.
-    ///
-    /// # Errors
-    ///
-    /// As [`loading_frame`](Self::loading_frame), and
-    /// [`RenderError::NotStaged`] for a token the renderer does not hold
-    /// staged for play, its own resources or the installed ones.
     pub fn loading_frame_on(
         &mut self,
         on: LoadingOn,
@@ -8656,19 +6368,6 @@ impl Renderer {
         self.draw_on(start, &[], projection, draw).map(Ok)
     }
 
-    /// The app's share of a loading frame of the installation `on` names
-    /// ([`build_loading`](Self::build_loading)): for a staging, its skin
-    /// enters the frame's lifetime and builds `f` into its own staging (or
-    /// the installed one, for the installed bundle restaged) against its
-    /// chart images' key, with no call into wgpu; nothing allocates, the
-    /// refusal included.
-    ///
-    /// # Errors
-    ///
-    /// The outer error is [`RenderError::NotStaged`] for a token the
-    /// renderer does not hold staged for play, its own resources or the
-    /// installed ones. The inner one is the skin's refusal of this frame,
-    /// or of an earlier one of its lifetime: the staging is left empty.
     pub fn build_loading_on(
         &mut self,
         on: LoadingOn,
@@ -8716,8 +6415,6 @@ impl Renderer {
         Ok(Ok(()))
     }
 
-    /// Whether `token` names a play staging on its own resources, which its
-    /// loading frames and text use before its commit.
     fn staged_own(&self, token: PreparedToken) -> bool {
         self.pending.as_ref().is_some_and(|p| {
             p.token == token
@@ -8727,10 +6424,6 @@ impl Renderer {
         })
     }
 
-    /// The key a staged frame's chart images are built against: the
-    /// staging's installation, its atlas and its own resources' number, or
-    /// for the installed bundle restaged the installed key; `None` for
-    /// another token or once the device is lost.
     fn staged_chart_key(&self, token: PreparedToken) -> Option<skin_model::chart_image::ChartKey> {
         let p = self.pending.as_ref().filter(|p| p.token == token)?;
         let skin = p.skin.as_ref()?;
@@ -8746,9 +6439,6 @@ impl Renderer {
         }
     }
 
-    /// [`enter_loading`](Self::enter_loading) for the installation `on`
-    /// names: a staging's skin enters the lifetime its frames draw, the
-    /// installed one is left as it is.
     pub fn enter_loading_on(&mut self, on: LoadingOn, lifetime: u64) {
         let LoadingOn::Staged(token) = on else {
             self.enter_loading(lifetime);
@@ -8768,10 +6458,6 @@ impl Renderer {
         }
     }
 
-    /// Loading lifetime `lifetime` draws next, between frames: a skin's
-    /// loading state of another lifetime starts afresh
-    /// ([`PlaySkin::enter_loading`]), in place, and a refusal of
-    /// another lifetime is forgotten.
     pub fn enter_loading(&mut self, lifetime: u64) {
         if self.loading_refused.is_some_and(|(l, _)| l != lifetime) {
             self.loading_refused = None;
@@ -8779,18 +6465,7 @@ impl Renderer {
         self.skin.enter_loading(lifetime);
     }
 
-    /// The app's share of a loading frame: the skin builds `f`
-    /// ([`Staging::build_loading`]) at the applied target, with no call
-    /// into wgpu; nothing allocates, the refusal included.
-    ///
-    /// # Errors
-    ///
-    /// The skin's refusal of this frame, or of an earlier one of its
-    /// lifetime: the staging is left empty and the skin is not called
-    /// again for that lifetime.
     pub fn build_loading(&mut self, f: &LoadingFrame<'_>) -> Result<(), BuildError> {
-        // Whatever is staged now, a play frame built before it is not
-        // submitted.
         self.started = None;
         if let Some(e) = self.loading_refused(f.lifetime) {
             self.staging.fill(|_| {});
@@ -8810,11 +6485,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// [`loading_text_key`](Self::loading_text_key) of the installation
-    /// `on` names: a staging on its own resources has its own key (its
-    /// installation, the device, its resources' number), which its commit
-    /// keeps; the installed bundle restaged has the installed key; another
-    /// token none.
     #[must_use]
     pub fn loading_text_key_on(&self, on: LoadingOn) -> Option<LoadingTextKey> {
         let LoadingOn::Staged(token) = on else {
@@ -8833,8 +6503,6 @@ impl Renderer {
         }
     }
 
-    /// What loading text laid out for the installation in use now is
-    /// checked against; `None` without a declarative installation.
     #[must_use]
     pub fn loading_text_key(&self) -> Option<LoadingTextKey> {
         let installed = self.installed.as_ref()?;
@@ -8845,17 +6513,6 @@ impl Renderer {
         })
     }
 
-    /// Installs `table`'s lines into the installed presentation's slots
-    /// `which` names, from its next loading frame on, if `key` is still
-    /// the installation's ([`loading_text_key`](Self::loading_text_key)):
-    /// text prepared for another installation, or on resources since
-    /// replaced, never draws.
-    ///
-    /// # Errors
-    ///
-    /// [`LoadingTextError::Stale`] for another key, and
-    /// [`LoadingTextError::Table`] for a table that does not fit the
-    /// skin's slots: nothing changes.
     pub fn install_loading_text(
         &mut self,
         key: LoadingTextKey,
@@ -8871,16 +6528,11 @@ impl Renderer {
         installed
             .loading()
             .install_text(installed.bundle(), which, table)?;
-        // Those slots no longer draw the text layer's lines.
         self.installed_loading
             .release_named(installed.bundle().skin(), which);
         Ok(())
     }
 
-    /// Takes the chosen chart's text `chart` of `revision` for loading
-    /// lifetime `lifetime`, the slots `which` names, on the installed play
-    /// skin into the uploader's hand
-    /// ([`prepare_loading_text_on`](Self::prepare_loading_text_on)).
     pub fn prepare_loading_text(
         &mut self,
         lifetime: u64,
@@ -8891,23 +6543,6 @@ impl Renderer {
         self.prepare_loading_text_on(LoadingOn::Installed, lifetime, revision, which, chart);
     }
 
-    /// Takes the chosen chart's text `chart` of `revision` for loading
-    /// lifetime `lifetime`, the slots `which` names, on the installation
-    /// `on` names into the uploader's hand (design.md "Rendering and
-    /// Skins"; "Memory Budget", the uploader), replacing one in hand, whose
-    /// lines are released. The rasterized slots' lines are placed in that
-    /// installation's text layer through its bundle's producer, as an
-    /// attempt's are ([`stage`](Self::stage)), never writing to or freeing
-    /// a line the installed attempt, the attempt staged on those resources
-    /// or the installed loading lines hold; they are written in steps at
-    /// the boundaries ([`upload_boundary_within`](Self::upload_boundary_within)),
-    /// and the boundary that sees its last step complete installs the text
-    /// into the installation's presentation and answers how it ended
-    /// ([`crate::Uploaded::text`]). The bitmap-font lines are laid out by
-    /// the installation's skin. Nothing is taken without a declarative
-    /// installation; without a producer the text clears the rasterized
-    /// slots. Preparation work, outside a frame's build: it allocates and
-    /// writes nothing.
     pub fn prepare_loading_text_on(
         &mut self,
         on: LoadingOn,
@@ -8939,12 +6574,9 @@ impl Renderer {
         let mut owed = None;
         let upload = match bundle.text_producer() {
             Some(_) => {
-                // A failure leaves no earlier preparation's report.
                 self.text_report = TextReport::default();
                 let mut requests = skin.text_requests(chart, target, &Layout::AUTHOR);
                 requests.retain(|r| skin.names_text_slot(which, r.slot));
-                // The staging's attempt text holds that cache, unpublished:
-                // the placement is owed until it settles.
                 if self.staging_text_on(own) {
                     owed = Some((requests, skin.text_slots()));
                     None
@@ -8970,9 +6602,6 @@ impl Renderer {
         });
     }
 
-    /// Places the loading text's `requests` in the cache `own` names (the
-    /// staging's own resources', or the installed ones'), nothing written,
-    /// never touching a line its holders keep.
     fn place_loading_text(
         &mut self,
         own: bool,
@@ -9002,7 +6631,6 @@ impl Renderer {
                 slots,
             ));
         }
-        // The attempt staged on these resources keeps its lines.
         let pending = self
             .pending
             .as_ref()
@@ -9025,18 +6653,11 @@ impl Renderer {
         ))
     }
 
-    /// Drops the loading text in the uploader's hand, if any, its new
-    /// lines released: it is no longer the one asked.
     pub fn cancel_loading_text(&mut self) {
         self.drop_loading_upload(false);
         self.loading_report = None;
     }
 
-    /// Writes the loading text in hand to its end and installs it, waiting
-    /// for the GPU, before another preparation places in its cache (an
-    /// attempt's text staged on the installed resources), so it keeps the
-    /// precedence it was asked with; the next boundary answers how it
-    /// ended.
     fn finish_loading_now(&mut self) {
         let installed = self.loading_text_key();
         if self
@@ -9074,8 +6695,6 @@ impl Renderer {
         }
     }
 
-    /// Whether the staging's text is placed in the cache `own` names (its
-    /// own resources', or the installed ones'), not yet published.
     fn staging_text_on(&self, own: bool) -> bool {
         self.pending.as_ref().is_some_and(|p| {
             p.text_up.as_ref().is_some_and(|t| t.upload.is_some())
@@ -9083,8 +6702,6 @@ impl Renderer {
         })
     }
 
-    /// Whether the loading text in hand is placed in the cache `own` names,
-    /// not yet published.
     fn loading_text_on(&self, own: bool) -> bool {
         let installed = self.loading_text_key();
         self.loading_upload.as_ref().is_some_and(|t| {
@@ -9092,8 +6709,6 @@ impl Renderer {
         })
     }
 
-    /// Whether the loading text in hand is owed its placement and the
-    /// staging's text still holds its cache.
     fn loading_text_owed(&self) -> bool {
         let installed = self.loading_text_key();
         self.loading_upload
@@ -9101,9 +6716,6 @@ impl Renderer {
             .is_some_and(|t| t.owed.is_some() && self.staging_text_on(Some(t.key) != installed))
     }
 
-    /// One step of the stepped staging's attempt text: placed once no
-    /// loading text is in hand on its cache, then written; published and
-    /// attached once its last step's completion is seen.
     fn staging_text_step(&mut self, gate: &mut dyn crate::UploadGate) -> StagingTextStep {
         let own = self
             .pending
@@ -9133,7 +6745,6 @@ impl Renderer {
         let Some(st) = p.text_up.as_mut() else {
             return StagingTextStep::Waiting;
         };
-        // Its cache, its array and the holders whose lines must stay.
         let (atlas, cache, held) = match &mut p.res {
             PendingRes::Own(r) => (&r.atlas, &mut r.text_cache, vec![&p.loading]),
             _ => (
@@ -9185,8 +6796,6 @@ impl Renderer {
                 return StagingTextStep::Waiting;
             }
         }
-        // Written, its last step's completion seen (the boundary's round):
-        // published and attached.
         let Some(up) = st.upload.take() else {
             return StagingTextStep::Waiting;
         };
@@ -9215,8 +6824,6 @@ impl Renderer {
         }
     }
 
-    /// The loading lifetime and revision of the text in the uploader's
-    /// hand, if any.
     #[must_use]
     pub fn loading_text_in_hand(&self) -> Option<(u64, u64)> {
         self.loading_upload
@@ -9224,10 +6831,6 @@ impl Renderer {
             .map(|t| (t.lifetime, t.revision))
     }
 
-    /// Drops the loading text in hand, its new lines released in their
-    /// cache: with `own_only`, only one not on the installed resources
-    /// (a staging's own, whose cache goes with the staging). A step of it
-    /// still in flight writes them before any later write reuses them.
     fn drop_loading_upload(&mut self, own_only: bool) {
         let Some(t) = self.loading_upload.take() else {
             return;
@@ -9259,9 +6862,6 @@ impl Renderer {
         }
     }
 
-    /// Whether the loading text in hand is no longer its installation's
-    /// (another installation, replaced resources or a lost device): it is
-    /// dropped, and how it ended.
     fn stale_loading_text(&mut self) -> Option<crate::TextDone> {
         let t = self.loading_upload.as_ref()?;
         let lost = self.gpu.lost();
@@ -9281,18 +6881,10 @@ impl Renderer {
         })
     }
 
-    /// One step of the loading text in hand: its next band written and
-    /// submitted, `gate` read immediately before the write, the step's
-    /// completion registered. Whether it wrote one.
-    ///
-    /// # Errors
-    ///
-    /// The gate's refusal: nothing written, the band kept.
     fn write_text_step(
         &mut self,
         gate: &mut dyn crate::UploadGate,
     ) -> Result<bool, crate::Refused> {
-        // Its owed placement, the staging's text settled.
         if let Some(t) = self.loading_upload.as_ref()
             && t.owed.is_some()
         {
@@ -9366,11 +6958,6 @@ impl Renderer {
         Ok(true)
     }
 
-    /// The loading text in hand, its last step's completion seen: its
-    /// lines published in their cache and the text installed into its
-    /// installation's presentation, or why not. Its currency is read from
-    /// `gate` immediately before: one superseded is dropped, never
-    /// installed.
     fn finish_loading_text(&mut self, gate: &mut dyn crate::UploadGate) -> Option<crate::TextDone> {
         if let Some((lifetime, revision)) = self.loading_text_in_hand()
             && !gate.current(crate::Payload::LoadingText { lifetime, revision })
@@ -9392,9 +6979,6 @@ impl Renderer {
             })
         };
         let installed = self.loading_text_key() == Some(t.key);
-        // Development builds: its completion fails as a failing device's
-        // would, the cache it wrote closed until the renderer is built
-        // again ([`fail_next_text_wait`](Self::fail_next_text_wait)).
         #[cfg(feature = "dev-tools")]
         if t.upload
             .as_ref()
@@ -9486,11 +7070,6 @@ impl Renderer {
         done(installed.map_err(crate::TextFault::Install))
     }
 
-    /// Installs `table`'s lines and `bitmap` into the presentation of the
-    /// installation `on` names, its slots `which` names, for `lifetime`
-    /// and `revision`, if `key` is still that installation's: its slots
-    /// draw them from its next loading frame on, the lines `holder` holds
-    /// in place of the ones they drew.
     fn install_loading_text_on(
         &mut self,
         on: LoadingOn,
@@ -9538,15 +7117,12 @@ impl Renderer {
             table,
             bitmap,
         )?;
-        // Its slots draw its lines now, and no longer the ones before.
         self.installed_loading
             .release_named(installed.bundle().skin(), which);
         self.installed_loading.extend(holder);
         Ok(())
     }
 
-    /// Development builds: what loading lifetime `lifetime`'s text did on
-    /// this renderer ([`TextCount`](crate::TextCount)).
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn text_count(&self, lifetime: u64) -> crate::TextCount {
@@ -9556,7 +7132,6 @@ impl Renderer {
             .map_or_else(crate::TextCount::default, |(_, c)| *c)
     }
 
-    /// Development builds: counts into lifetime `lifetime`'s entry.
     #[cfg(feature = "dev-tools")]
     fn count_text(&mut self, lifetime: u64, f: impl FnOnce(&mut crate::TextCount)) {
         let i = match self.text_counts.iter().position(|(l, _)| *l == lifetime) {
@@ -9572,9 +7147,6 @@ impl Renderer {
         }
     }
 
-    /// Development builds: counts a preparation by its cause against the
-    /// last one: the lifetime's first, another key, another target, or
-    /// another revision.
     #[cfg(feature = "dev-tools")]
     fn count_preparation(
         &mut self,
@@ -9593,7 +7165,6 @@ impl Renderer {
         });
     }
 
-    /// Development builds: the last frame's list, if its skin keeps one.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn display_list(&self) -> Option<skin_model::DisplayList> {
@@ -9601,42 +7172,25 @@ impl Renderer {
             .display_list(self.staging.batch().quads(), self.staging.clips())
     }
 
-    /// Development builds: the next preparation of rasterized text that
-    /// uploads fails waiting for the GPU, or the loading text in hand that
-    /// wrote a step fails at its completion, as a failing device does
-    /// ([`RenderError::Poll`], not a refusal), its cache closed until the
-    /// renderer is built again.
     #[cfg(feature = "dev-tools")]
     pub fn fail_next_text_wait(&mut self) {
         self.text_wait_fault = true;
     }
 
-    /// Development builds: the next atlas step of a staging or a result
-    /// pages upload is refused by the device inside its scopes, as a
-    /// validation error there would be.
     #[cfg(feature = "dev-tools")]
     pub fn refuse_next_step(&mut self) {
         self.step_refusal = true;
     }
 
-    /// The writes queued on this renderer's device so far, every one
-    /// through the uploader's write function (design.md "Memory Budget",
-    /// the uploader).
     #[must_use]
     pub fn queue_writes(&self) -> u64 {
         self.gpu.writes()
     }
 
-    /// Clears the installed presentation's slots `which` names, so they
-    /// draw nothing from its next loading frame until text is installed
-    /// for them again, and lets go of their lines in the text layer; no
-    /// timer changes. Nothing without a declarative installation.
     pub fn clear_loading_text(&mut self, which: TextSlots) {
         self.clear_loading_text_on(LoadingOn::Installed, which);
     }
 
-    /// [`clear_loading_text`](Self::clear_loading_text) of the installation
-    /// `on` names.
     pub fn clear_loading_text_on(&mut self, on: LoadingOn, which: TextSlots) {
         if let LoadingOn::Staged(token) = on
             && self.staged_own(token)
@@ -9662,7 +7216,6 @@ impl Renderer {
         }
     }
 
-    /// The loading refusal kept for lifetime `lifetime`, if any.
     #[must_use]
     pub fn loading_refused(&self, lifetime: u64) -> Option<BuildError> {
         self.loading_refused
@@ -9670,17 +7223,6 @@ impl Renderer {
             .map(|(_, e)| e)
     }
 
-    /// Draws a menu screen, as [`frame`](Self::frame) draws: the sprites
-    /// `sprites` pushes, then in a pass of its own the text last prepared
-    /// on `text` (design.md "Rendering and Skins"). Menus only; play
-    /// frames never draw text this way.
-    ///
-    /// # Errors
-    ///
-    /// As [`frame`](Self::frame); [`RenderError::OtherRenderersText`],
-    /// drawing nothing, when `text` was made for another renderer (one this
-    /// replaced: the screen makes and prepares its text again); and
-    /// [`RenderError::Text`] when glyphon cannot draw it as prepared.
     pub fn menu_frame(
         &mut self,
         sprites: impl FnOnce(&mut SpriteBatch),
@@ -9693,23 +7235,12 @@ impl Renderer {
         self.submit_menu(start, text)
     }
 
-    /// The app's share of a menu frame: the sprites `sprites` pushes,
-    /// staged with no call into wgpu, allocating nothing of its own.
-    /// Returns when the frame's work began, for
-    /// [`submit_menu`](Self::submit_menu).
     pub fn build_menu(&mut self, sprites: impl FnOnce(&mut SpriteBatch)) -> Instant {
         let start = Instant::now();
         self.staging.fill(sprites);
         start
     }
 
-    /// Submits and presents the menu frame
-    /// [`build_menu`](Self::build_menu) staged at `start`, with `text`
-    /// over it.
-    ///
-    /// # Errors
-    ///
-    /// As [`menu_frame`](Self::menu_frame).
     pub fn submit_menu(
         &mut self,
         start: Instant,
@@ -9721,34 +7252,13 @@ impl Renderer {
         self.draw(start, Some(text), Projection::fixed(self.target()))
     }
 
-    /// The selection screen's committed bundle, if any: what its frames
-    /// draw ([`build_selection`](Self::build_selection)).
     #[must_use]
     pub fn selection_bundle(&self) -> Option<&Arc<SkinBundle>> {
         self.committed_installation(ScreenKind::Selection)
             .map(Installation::bundle)
     }
 
-    /// Prepares `sel`'s lines, as its last view and labels left them
-    /// ([`Skin::update_selection`](skin_model::Skin::update_selection)),
-    /// in the selection installation's text layer, and attaches them with
-    /// its bitmap-font lines. Lines already in the layer cost no raster;
-    /// the lines the selection drew before are let go once the new ones
-    /// are placed, never before, so a refusal leaves them drawing. On a
-    /// view change outside a frame's build: it allocates and waits for
-    /// the GPU. Nothing without a selection installation.
-    ///
-    /// # Errors
-    ///
-    /// As [`prepare_loading_text`](Self::prepare_loading_text): a refusal
-    /// of a line or a write, or of the tables
-    /// ([`RenderError::Skin`]), both refusals
-    /// ([`RenderError::is_refusal`]), or the device failing while it is
-    /// waited for.
     pub fn prepare_selection_text(&mut self, sel: &mut Selection) -> Result<(), RenderError> {
-        // No other preparation places in the cache while a next entry's
-        // lines are unpublished there: they would be found as hits,
-        // unwritten.
         self.cancel_selection_text();
         let target = self.target();
         #[cfg(feature = "dev-tools")]
@@ -9847,17 +7357,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// [`prepare_selection_text`](Self::prepare_selection_text) ahead of
-    /// the select screen's next entry, in the uploader's steps (design.md
-    /// "Load Pipeline", Selection's own frame): `sel`'s lines in bitmap
-    /// fonts are laid out on it now, and its requests, as its last view and
-    /// labels left them, are taken in hand for the selection installation,
-    /// `bundle`; the boundaries place and write them a band a step, waiting
-    /// for no GPU work, and
-    /// [`adopt_selection_text`](Self::adopt_selection_text) attaches them
-    /// at the entry. A text in hand before is cancelled. Returns whether
-    /// it was taken: not when `bundle` is not the selection installation.
-    /// Allocates.
     pub fn begin_selection_text(&mut self, sel: &mut Selection, bundle: &Arc<SkinBundle>) -> bool {
         self.cancel_selection_text();
         let installed = self
@@ -9898,8 +7397,6 @@ impl Renderer {
         true
     }
 
-    /// Whether the select screen's next entry's text in hand has ended,
-    /// published.
     #[must_use]
     pub fn selection_text_ready(&self) -> bool {
         self.selection_text_up
@@ -9907,9 +7404,6 @@ impl Renderer {
             .is_some_and(|u| matches!(u.done, Some(Ok(_))))
     }
 
-    /// Whether the select screen's next entry's text will not be
-    /// published: none in hand, or it ended unpublished (its installation
-    /// replaced, the target changed, an upload failed).
     #[must_use]
     pub fn selection_text_lost(&self) -> bool {
         self.selection_text_up
@@ -9917,14 +7411,6 @@ impl Renderer {
             .is_none_or(|u| matches!(u.done, Some(Err(_))))
     }
 
-    /// The select screen's next entry's text taken by
-    /// [`begin_selection_text`](Self::begin_selection_text), once it ended
-    /// published, attached to `sel` in place of the lines the selection
-    /// drew, which are let go: `sel` must be the state it was taken from,
-    /// whose lines in bitmap fonts were laid out then. Returns whether it was attached: not while
-    /// it steps or after it failed, nor once the selection installation or
-    /// the target is another than it was taken for, and it is dropped
-    /// then.
     pub fn adopt_selection_text(&mut self, sel: &mut Selection) -> bool {
         let target = self.target();
         let ready = self.selection_text_up.as_ref().is_some_and(|u| {
@@ -9950,7 +7436,6 @@ impl Renderer {
         else {
             return false;
         };
-        // What this selection's text asks for, none of it rasterized now.
         #[cfg(feature = "dev-tools")]
         {
             self.selection_requests = asked
@@ -9973,10 +7458,6 @@ impl Renderer {
         true
     }
 
-    /// Drops the select screen's next entry's text in hand: lines still
-    /// unpublished are released in the selection installation's cache
-    /// when that installation is still the one they were placed for;
-    /// published ones are let go.
     pub fn cancel_selection_text(&mut self) {
         let Some(up) = self.selection_text_up.take() else {
             return;
@@ -9992,18 +7473,12 @@ impl Renderer {
         }
     }
 
-    /// Whether the select screen's next entry's text is in hand and not
-    /// ended.
     fn selection_text_steps(&self) -> bool {
         self.selection_text_up
             .as_ref()
             .is_some_and(|u| u.done.is_none())
     }
 
-    /// One step of the select screen's next entry's text in hand, its last
-    /// step's completion seen by the caller: each part placed at its first
-    /// step (the elements', then the rows', which hold the elements'
-    /// lines), then written a band at a time, then published.
     fn selection_text_step(&mut self, gate: &mut dyn crate::UploadGate) -> ResultTextStep {
         let target = self.target();
         let Some(up) = self.selection_text_up.as_mut().filter(|u| u.done.is_none()) else {
@@ -10014,8 +7489,6 @@ impl Renderer {
             .and_then(|i| self.screens.get_mut(i))
             .and_then(Option::as_mut)
             .filter(|s| Arc::ptr_eq(s.installation.bundle(), &bundle));
-        // Its installation replaced, or the target changed: it ends as
-        // changed, its lines released where they were placed.
         let (
             Some(producer),
             Some(Slot {
@@ -10085,7 +7558,6 @@ impl Renderer {
                 Err(_) => ResultTextStep::Deferred,
             };
         }
-        // Written, its last step's completion seen: this part published.
         let Some(u) = up.upload.take() else {
             return ResultTextStep::Ended;
         };
@@ -10115,17 +7587,6 @@ impl Renderer {
         }
     }
 
-    /// The app's share of a selection frame: the selection installation's
-    /// skin builds `f` of `sel` into its slot's staging, and `strip`, in
-    /// layout pixels (1920×1080 over the whole target), follows from the
-    /// reserve the skin cannot fill, with no call into wgpu. Nothing
-    /// allocates, the refusal included. At most [`STRIP_SPRITES`] of the
-    /// strip are drawn.
-    ///
-    /// # Errors
-    ///
-    /// The skin's refusal of the frame, or [`BuildError::Kind`] without a
-    /// selection installation: nothing of it is staged.
     pub fn build_selection(
         &mut self,
         sel: &mut Selection,
@@ -10141,9 +7602,6 @@ impl Renderer {
         if std::mem::take(&mut self.selection_faults.0) {
             return Err(BuildError::Kind);
         }
-        // The chart-image pool this frame draws from: a table keyed to
-        // another (an earlier generation, renderer or installation) draws
-        // nothing.
         sel.set_chart_live(self.pool_chart_key());
         let Some(Some(slot)) =
             Self::screen(ScreenKind::Selection).and_then(|i| self.screens.get_mut(i))
@@ -10164,22 +7622,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// Submits and presents the selection frame
-    /// [`build_selection`](Self::build_selection) staged, then each of
-    /// `texts` in a pass of its own over it (the strip's lines). Without a
-    /// frame built since, nothing is acquired or submitted, as
-    /// [`submit`](Self::submit).
-    ///
-    /// # Errors
-    ///
-    /// As [`menu_frame`](Self::menu_frame).
     pub fn submit_selection(&mut self, texts: &[&MenuText]) -> Result<FrameTiming, RenderError> {
         self.submit_screen(ScreenKind::Selection, texts)
     }
 
-    /// Submits and presents the frame of `kind`'s slot staged last, then
-    /// each of `texts` in a pass of its own over it. Without a frame built
-    /// since, or without the slot, nothing is acquired or submitted.
     fn submit_screen(
         &mut self,
         kind: ScreenKind,
@@ -10212,9 +7658,6 @@ impl Renderer {
         )
     }
 
-    /// Development builds: the next selection frame is refused
-    /// ([`build_selection`](Self::build_selection)) as a skin refuses one,
-    /// or with `text` the next selection text preparation.
     #[cfg(feature = "dev-tools")]
     pub fn refuse_next_selection(&mut self, text: bool) {
         if text {
@@ -10224,9 +7667,6 @@ impl Renderer {
         }
     }
 
-    /// Development builds: the selection frame last built, its quads in
-    /// drawing order, the strip's included; `None` without a selection
-    /// installation.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn selection_quads(&self) -> Option<Vec<skin_model::Quad>> {
@@ -10235,9 +7675,6 @@ impl Renderer {
         Some(slot.resources.staging.batch().quads().quads().to_vec())
     }
 
-    /// Development builds: what the selection frame last built observed
-    /// of the skin's elements, in drawing order; `None` without a
-    /// selection installation.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn selection_observations(&self) -> Option<Vec<skin_model::ElementObservation>> {
@@ -10253,57 +7690,30 @@ impl Renderer {
         )
     }
 
-    /// Development builds: the lines the last
-    /// [`prepare_selection_text`](Self::prepare_selection_text) asked
-    /// for, the text elements' then the rows', and how many it
-    /// rasterized.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn selection_requests(&self) -> (&[String], usize) {
         (&self.selection_requests, self.selection_rasterized)
     }
 
-    /// Development builds: how many of the select screen's next entries'
-    /// text the uploader's steps published
-    /// ([`begin_selection_text`](Self::begin_selection_text)).
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub const fn selection_prefetched(&self) -> u64 {
         self.selection_prefetched
     }
 
-    /// Development builds: how many selection states had their lines in
-    /// bitmap fonts laid out, by
-    /// [`prepare_selection_text`](Self::prepare_selection_text) or ahead of
-    /// an entry by [`begin_selection_text`](Self::begin_selection_text).
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub const fn selection_bitmap_layouts(&self) -> u64 {
         self.selection_bitmap_layouts
     }
 
-    /// The result screen's committed bundle, if any: what its frames draw
-    /// ([`build_result`](Self::build_result)).
     #[must_use]
     pub fn result_bundle(&self) -> Option<&Arc<SkinBundle>> {
         self.committed_installation(ScreenKind::Result)
             .map(Installation::bundle)
     }
 
-    /// Prepares `res`'s lines, as its last view and labels left them
-    /// ([`Skin::update_result`](skin_model::Skin::update_result)), for the
-    /// result bundle staged, or else the committed one, in the text layer
-    /// of the array it draws from, and attaches them with its bitmap-font
-    /// lines to `res`. The lines are staged, not drawn: the frames go on
-    /// drawing the lines installed, held meanwhile, until
-    /// [`install_staged_result_text`](Self::install_staged_result_text)
-    /// installs these. Lines already in the layer cost no raster. For a
-    /// presentation's preparation outside a frame's build: it allocates
-    /// and waits for the GPU. Nothing without a result layout.
-    ///
-    /// # Errors
-    ///
-    /// As [`prepare_selection_text`](Self::prepare_selection_text).
     pub fn prepare_result_text(&mut self, res: &mut ResultScreen) -> Result<(), RenderError> {
         #[cfg(any(test, feature = "dev-tools"))]
         if std::mem::take(&mut self.result_faults.1) {
@@ -10328,9 +7738,6 @@ impl Renderer {
         else {
             return Ok(());
         };
-        // Where the lines go: the staging's own array, else the installed
-        // one, which a layout staged on the same pages draws from too, else
-        // the pages-only one.
         let (atlas, cache, held) = match (
             pending.map(|p| &mut p.res),
             slot,
@@ -10388,18 +7795,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// [`prepare_result_text`](Self::prepare_result_text) in the uploader's
-    /// steps (design.md "Memory Budget", the uploader): `res`'s requests,
-    /// as its last view and labels left them, are taken in hand for the
-    /// array the result bundle staged (or else the committed one) draws
-    /// from; the boundaries place and write them a band a step, waiting
-    /// for no GPU work, and [`result_text_answer`](Self::result_text_answer)
-    /// attaches them once their last step's completion was seen. A text in
-    /// hand before is cancelled. Allocates.
-    ///
-    /// # Errors
-    ///
-    /// A refusal injected by a test; nothing is taken then.
     pub fn begin_result_text(&mut self, res: &ResultScreen) -> Result<(), RenderError> {
         #[cfg(any(test, feature = "dev-tools"))]
         if std::mem::take(&mut self.result_faults.1) {
@@ -10423,7 +7818,6 @@ impl Renderer {
             .and_then(|i| self.screens.get(i))
             .and_then(Option::as_ref);
         let bundle = staged.or_else(|| slot.map(|s| Arc::clone(s.installation.bundle())));
-        // Where the lines go, as for a whole preparation: none, nothing.
         let placed = own.is_some() || slot.is_some() || self.result_pages.is_some();
         let mut up = ResultTextUp {
             bundle: bundle.filter(|_| placed),
@@ -10453,14 +7847,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// The result view's text taken by [`begin_result_text`](Self::begin_result_text),
-    /// once it ended: attached to `res` with its bitmap-font lines and
-    /// staged, as [`prepare_result_text`](Self::prepare_result_text) stages
-    /// them. `None` while it steps, or with none in hand.
-    ///
-    /// # Errors
-    ///
-    /// As [`prepare_result_text`](Self::prepare_result_text).
     pub fn result_text_answer(
         &mut self,
         res: &mut ResultScreen,
@@ -10484,9 +7870,6 @@ impl Renderer {
         Some(Ok(()))
     }
 
-    /// Drops the result view's text in hand, unpublished: its new lines
-    /// are released in the cache they were placed in, if it is still
-    /// there.
     pub fn cancel_result_text(&mut self) {
         let Some(up) = self.result_text_up.take() else {
             return;
@@ -10518,16 +7901,12 @@ impl Renderer {
         }
     }
 
-    /// Whether a result view's text is in hand and not ended.
     fn result_text_steps(&self) -> bool {
         self.result_text_up
             .as_ref()
             .is_some_and(|u| u.done.is_none())
     }
 
-    /// One step of the result view's text in hand, its last step's
-    /// completion seen by the caller: placed at its first, then a band at
-    /// a time, then settled once written.
     fn result_text_step(&mut self, gate: &mut dyn crate::UploadGate) -> ResultTextStep {
         let Some(up) = self.result_text_up.as_mut().filter(|u| u.done.is_none()) else {
             return ResultTextStep::Ended;
@@ -10540,8 +7919,6 @@ impl Renderer {
             up.done = Some(Ok(None));
             return ResultTextStep::Ended;
         };
-        // Its array and cache, and the lines that must stay: gone (its
-        // staging or the installation replaced), it ends as changed.
         let slot = Self::screen(ScreenKind::Result)
             .and_then(|i| self.screens.get_mut(i))
             .and_then(Option::as_mut);
@@ -10612,7 +7989,6 @@ impl Renderer {
                 Err(_) => ResultTextStep::Deferred,
             };
         }
-        // Written, its last step's completion seen: settled.
         let Some(u) = up.upload.take() else {
             return ResultTextStep::Ended;
         };
@@ -10626,12 +8002,6 @@ impl Renderer {
         ResultTextStep::Ended
     }
 
-    /// Installs the result's lines [`prepare_result_text`]
-    /// (Self::prepare_result_text) staged, in place of the ones its frames
-    /// draw, which are let go: the commit point of a presentation, between
-    /// frames. Returns whether they were installed: not when none are
-    /// staged, nor when the array they were placed in is no longer the
-    /// result's (they are dropped). Allocates nothing.
     pub fn install_staged_result_text(&mut self) -> bool {
         let Some((id, holder)) = self.staged_result_text.take() else {
             return false;
@@ -10648,17 +8018,6 @@ impl Renderer {
         }
     }
 
-    /// The app's share of a result frame: the result installation's skin
-    /// builds `f` of `res` into its slot's staging, and `strip`, in layout
-    /// pixels (1920×1080 over the whole target), follows from the reserve
-    /// the skin cannot fill, with no call into wgpu. Nothing allocates,
-    /// the refusal included. At most [`RESULT_STRIP_SPRITES`] of the strip
-    /// are drawn.
-    ///
-    /// # Errors
-    ///
-    /// The skin's refusal of the frame, or [`BuildError::Kind`] without a
-    /// result layout: nothing of it is staged.
     pub fn build_result(
         &mut self,
         res: &mut ResultScreen,
@@ -10688,8 +8047,6 @@ impl Renderer {
         let bundle = slot.installation.bundle();
         let uvs = bundle.uvs();
         let skin = bundle.skin();
-        // The array this frame draws from: a table keyed to another draws
-        // nothing.
         res.set_chart_live(
             (!self.gpu.lost()).then(|| skin_model::chart_image::ChartKey {
                 renderer: self.id,
@@ -10706,22 +8063,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// Submits and presents the result frame
-    /// [`build_result`](Self::build_result) staged, then each of `texts`
-    /// in a pass of its own over it (the strip's lines). Without a frame
-    /// built since, nothing is acquired or submitted, as
-    /// [`submit`](Self::submit).
-    ///
-    /// # Errors
-    ///
-    /// As [`menu_frame`](Self::menu_frame).
     pub fn submit_result(&mut self, texts: &[&MenuText]) -> Result<FrameTiming, RenderError> {
         self.submit_screen(ScreenKind::Result, texts)
     }
 
-    /// Tests and development builds: the next result frame is refused
-    /// ([`build_result`](Self::build_result)) as a skin refuses one, or
-    /// with `text` the next result text preparation.
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn refuse_next_result(&mut self, text: bool) {
         if text {
@@ -10731,21 +8076,12 @@ impl Renderer {
         }
     }
 
-    /// The committed decision installation's bundle, if any.
     #[must_use]
     pub fn decision_bundle(&self) -> Option<&Arc<SkinBundle>> {
         self.committed_installation(ScreenKind::Decision)
             .map(Installation::bundle)
     }
 
-    /// The committed decision installation's label rows at the current
-    /// target ([`RowPlan`]); `None` without a decision installation. An
-    /// installation without rasterized text has none.
-    ///
-    /// # Errors
-    ///
-    /// [`RenderError::LabelRegion`]: the rows do not fit half its text
-    /// layer, a refusal of the kind.
     pub fn decision_rows(&self) -> Option<Result<RowPlan, RenderError>> {
         let slot = self.decision_slot()?;
         let skin = slot.installation.bundle().skin();
@@ -10757,14 +8093,12 @@ impl Renderer {
         Some(RowPlan::new(&rows, side, skin.text_slots(), self.target()))
     }
 
-    /// The decision slot, if committed.
     fn decision_slot(&self) -> Option<&Slot> {
         Self::screen(ScreenKind::Decision)
             .and_then(|i| self.screens.get(i))
             .and_then(Option::as_ref)
     }
 
-    /// Where `store`'s fill writes: the decision slot's array and region.
     fn label_target(&self) -> Option<LabelTarget<'_>> {
         let slot = self.decision_slot()?;
         Some(LabelTarget {
@@ -10780,11 +8114,6 @@ impl Renderer {
         })
     }
 
-    /// One frame boundary's writes of `store`'s filling slot into the
-    /// decision installation's label region: at most
-    /// [`DECISION_TEXT_WRITE_BUDGET`](crate::DECISION_TEXT_WRITE_BUDGET)
-    /// bytes, each line's levels dropped once written; after the last,
-    /// one submission and one completion watched. Outside every frame.
     pub fn write_decision_labels(&mut self, store: &mut LabelStore) -> FillStep {
         match self.label_target() {
             Some(t) => decision_labels::write_rows(&t, store),
@@ -10792,16 +8121,6 @@ impl Renderer {
         }
     }
 
-    /// Settles `store` at a frame boundary: polls without blocking,
-    /// settles the cooling slots, and publishes the filling slot once its
-    /// writes completed, the device healthy, its key current and every
-    /// write's scope empty. Outside every frame.
-    ///
-    /// # Errors
-    ///
-    /// A poll's failure ([`RenderError::Poll`]) or the device lost
-    /// ([`RenderError::DeviceLost`]), not refusals; a refused write
-    /// ([`RenderError::Atlas`]), a refusal of the kind.
     pub fn settle_decision_labels(
         &mut self,
         store: &mut LabelStore,
@@ -10816,21 +8135,6 @@ impl Renderer {
         }
     }
 
-    /// Restores pinned slot `slot`'s content in `store` from `staged` (its
-    /// generation's strings, [`LabelStore::restore_strings`], staged
-    /// again at the current target, [`LabelWorker::restage`](crate::LabelWorker::restage))
-    /// on this renderer, built again: every row written at once and waited
-    /// for, installed under the same generation and drawable again; the
-    /// slot stays pinned. Until then, after the store's and the book's
-    /// resets, the slot's content is not drawable. `Ok(false)`, nothing
-    /// written, when the slot is not restoring at `staged`'s generation.
-    ///
-    /// # Errors
-    ///
-    /// Without a decision installation, [`RenderError::LabelRegion`] with
-    /// no band (a refusal); otherwise as
-    /// [`settle_decision_labels`](Self::settle_decision_labels): the
-    /// device's failure, or a refusal of the kind.
     pub fn restore_decision_labels(
         &mut self,
         store: &mut LabelStore,
@@ -10843,38 +8147,21 @@ impl Renderer {
         }
     }
 
-    /// Whether the device was lost: read after the poll that saw a label
-    /// preparation's completion.
     #[must_use]
     pub fn device_lost(&self) -> bool {
         self.gpu.lost()
     }
 
-    /// Tests and development builds: the next settling of the decision
-    /// labels fails as a poll fails, the device's failure (not a refusal).
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn fail_next_decision_settle(&mut self) {
         self.decision_settle_fault = true;
     }
 
-    /// Submits what is queued and registers one flag-only completion for
-    /// the work submitted so far, its flag returned: a label slot's watch
-    /// ([`LabelBook::retire`](crate::LabelBook::retire),
-    /// [`LabelStore::cancel`]).
     #[must_use]
     pub fn watch_completion(&self) -> Arc<std::sync::atomic::AtomicBool> {
         decision_labels::watch(&self.gpu)
     }
 
-    /// The app's share of a decision frame: the decision installation's
-    /// skin builds `f` of `dec` into its slot's staging, its lines drawn
-    /// from `labels`, borrowed from their slot, with no call into wgpu.
-    /// Nothing allocates, the refusal included.
-    ///
-    /// # Errors
-    ///
-    /// The skin's refusal of the frame, or [`BuildError::Kind`] without a
-    /// decision installation: nothing of it is staged.
     pub fn build_decision(
         &mut self,
         dec: &mut DecisionScreen,
@@ -10901,8 +8188,6 @@ impl Renderer {
         let alloc = self.decision_alloc.take();
         slot.resources.staging.build_with(
             |quads| {
-                // A development fault: an allocation inside the skin's
-                // build, then a refusal when asked.
                 #[cfg(feature = "dev-tools")]
                 if let Some(refuse) = alloc {
                     drop(std::hint::black_box(Box::new(0_u8)));
@@ -10918,35 +8203,20 @@ impl Renderer {
         Ok(())
     }
 
-    /// Submits and presents the decision frame
-    /// [`build_decision`](Self::build_decision) staged, then each of
-    /// `texts` in a pass of its own over it. Without a frame built since,
-    /// nothing is acquired or submitted, as [`submit`](Self::submit).
-    ///
-    /// # Errors
-    ///
-    /// As [`menu_frame`](Self::menu_frame).
     pub fn submit_decision(&mut self, texts: &[&MenuText]) -> Result<FrameTiming, RenderError> {
         self.submit_screen(ScreenKind::Decision, texts)
     }
 
-    /// Tests and development builds: the next decision frame is refused
-    /// ([`build_decision`](Self::build_decision)) as a skin refuses one.
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn refuse_next_decision(&mut self) {
         self.decision_fault = true;
     }
 
-    /// Development builds: the next decision build allocates inside the
-    /// skin's build ([`build_decision`](Self::build_decision)), then
-    /// refuses as a skin refuses one when `refuse`.
     #[cfg(feature = "dev-tools")]
     pub fn allocate_in_next_decision(&mut self, refuse: bool) {
         self.decision_alloc = Some(refuse);
     }
 
-    /// Development builds: the result frame last built, the skin's quads
-    /// in drawing order; `None` without a result layout.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn result_quads(&self) -> Option<Vec<skin_model::Quad>> {
@@ -10955,7 +8225,6 @@ impl Renderer {
         Some(slot.resources.staging.batch().quads().quads().to_vec())
     }
 
-    /// Tests: the bytes of the result's committed text layer's cache.
     #[cfg(test)]
     pub(crate) fn result_text_cache_bytes(&self) -> u64 {
         Self::screen(ScreenKind::Result)
@@ -10964,32 +8233,22 @@ impl Renderer {
             .map_or(0, |s| s.resources.text_cache.bytes())
     }
 
-    /// Tests: makes every staging's instance buffer invalid, as a device
-    /// refusing its allocation would, while `on`.
     #[cfg(test)]
     pub(crate) fn fail_staged_buffers(&mut self, on: bool) {
         self.buffer_fault = on;
     }
 
-    /// Tests and development builds: how many atlas arrays were uploaded,
-    /// a skin's or a pages-only installation's.
     #[cfg(any(test, feature = "dev-tools"))]
     #[must_use]
     pub const fn atlas_uploads(&self) -> u64 {
         self.atlas_uploads
     }
 
-    /// Tests and development builds: the timing of the atlas array upload
-    /// since the last call, if one ran.
     #[cfg(any(test, feature = "dev-tools"))]
     pub const fn take_upload_timing(&mut self) -> Option<UploadTiming> {
         self.upload_timing.take()
     }
 
-    /// Submits and presents the staged batch through `projection`, each
-    /// run under its scissor, then `text` in its own pass when there is
-    /// one; `start` is when the frame's work began. While the window is
-    /// minimized nothing is acquired, drawn or presented.
     fn draw(
         &mut self,
         start: Instant,
@@ -10999,9 +8258,6 @@ impl Renderer {
         self.draw_on(start, text.as_slice(), projection, Draw::Play)
     }
 
-    /// [`draw`](Self::draw) of the staging, instances and atlas of
-    /// `screen`'s slot (play's own with `None`), with each of `texts` in
-    /// a pass of its own after the sprites.
     fn draw_on(
         &mut self,
         start: Instant,
@@ -11009,11 +8265,7 @@ impl Renderer {
         projection: Projection,
         on: Draw,
     ) -> Result<FrameTiming, RenderError> {
-        // Whatever is drawn now, a play frame built before it is not
-        // submitted again.
         self.started = None;
-        // The probe's own time so far: the frame's work from here on is
-        // measured without it.
         #[cfg(feature = "dev-tools")]
         let p_own = crate::probe::own_time();
         let play = (&self.staging, &self.instances, &self.atlas_bind);
@@ -11035,8 +8287,6 @@ impl Renderer {
                 _ => play,
             },
         };
-        // Whether this frame, if submitted, is the first use of the array
-        // it samples: its key and the caller it was uploaded for.
         #[cfg(feature = "dev-tools")]
         let p_first = crate::probe::on()
             .then(|| {
@@ -11044,7 +8294,6 @@ impl Renderer {
                 crate::probe::first_use(key).map(|caller| (key, caller))
             })
             .flatten();
-        // Whether a sprite draw, which samples the array, is encoded.
         #[cfg(feature = "dev-tools")]
         let mut p_drew = false;
         let sprites = staging.instances().len();
@@ -11099,10 +8348,6 @@ impl Renderer {
                 Acquisition::Lost => return Err(RenderError::SurfaceLost),
             },
             Output::Offscreen { view, .. } => {
-                // Nothing paces offscreen frames: the frame before must be
-                // done on the GPU first. One not done within the wait stays
-                // pending, and this frame is skipped, not presented, as a
-                // window's frame is when its swap chain image times out.
                 let device = self.gpu.device();
                 #[cfg(feature = "dev-tools")]
                 let wait = self.offscreen_wait;
@@ -11155,8 +8400,6 @@ impl Renderer {
             }
         };
         let acquired = acquire.elapsed();
-        // The probe's marks inside the acquire are not its wait; the
-        // frame's CPU time leaves them out with the rest of its work.
         #[cfg(feature = "dev-tools")]
         let acquired = acquired.saturating_sub(p_acquire.own_since());
         #[cfg(feature = "dev-tools")]
@@ -11174,8 +8417,6 @@ impl Renderer {
             0,
             bytemuck::cast_slice(staging.instances()),
         );
-        // Only when it changes: on the first frame, a resize, or between
-        // the menus' fixed canvas and the play skin's.
         let half = projection.half();
         if self.bindings.uploaded != Some(half) {
             let [hx, hy] = half;
@@ -11193,8 +8434,6 @@ impl Renderer {
             .gpu
             .device()
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        // The movie frames this frame took, into their planes before the
-        // pass samples them.
         self.video.record(&mut encoder);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -11218,12 +8457,6 @@ impl Renderer {
             pass.set_bind_group(1, &self.bga.bind, &[]);
             pass.set_bind_group(crate::video::GROUP, &self.video.bind, &[]);
             pass.set_vertex_buffer(0, instances.slice(..));
-            // The runs in the batch's order, so each sprite is drawn over
-            // every sprite pushed before it, whatever their blends. Each run
-            // sets its scissor, its fixed clip's intersected with its inline
-            // clip rect's, when it differs from the one set: an unclipped
-            // run sets the whole target back, and a run whose clips keep no
-            // pixel is not drawn.
             let mut scissor = full;
             for run in staging.batch().runs() {
                 let end = run.end.min(staged);
@@ -11271,11 +8504,6 @@ impl Renderer {
             });
             text.render(&mut pass).map_err(RenderError::Text)?;
         }
-        // A frame the present tap wants: its swap chain image copied after
-        // every pass drew into it, in its own command buffer, before its
-        // present. Only a selection frame is copied (the copy allocates);
-        // the tap is told every frame's kind, so it refuses a request that
-        // another frame meets.
         #[cfg(feature = "dev-tools")]
         let selection = selection_frame(
             on,
@@ -11306,14 +8534,9 @@ impl Renderer {
         let p_submit = p_s.elapsed();
         self.stamp_drawn(on, number);
         let cpu = start.elapsed() - acquired;
-        // The probe's own work in the frame is not its CPU time.
         #[cfg(feature = "dev-tools")]
         let cpu = cpu.saturating_sub(crate::probe::own_time().saturating_sub(p_own));
-        // After the frame's time is taken: the probe's readings (the
-        // allocator's report and the completion callback allocate inside
-        // wgpu) are not counted in it. A frame that encoded no sprite draw
-        // (no run, or every run clipped away) leaves the array's first use
-        // awaited.
+        // The probe's readings allocate inside wgpu: taken after the frame's time.
         #[cfg(feature = "dev-tools")]
         if let Some(submitted) = p_submitted {
             self.probe_after_submit(p_first.filter(|_| p_drew), p_submit, cpu, submitted);
@@ -11321,9 +8544,6 @@ impl Renderer {
         let mut out = timing(cpu, FrameOutcome::Shown);
         match frame {
             Some(t) => {
-                // A tapped frame's present is read on the chain it goes to,
-                // before and after: a count that does not advance is a
-                // present that did not happen.
                 #[cfg(feature = "dev-tools")]
                 let before = tapped.as_ref().and_then(|(_, chain, _)| {
                     // SAFETY: a plain query of the live swap chain.
@@ -11360,9 +8580,6 @@ impl Renderer {
                 }
             }
             None => {
-                // Offscreen: this frame is the one left pending, so a later
-                // wait for the GPU (a chart's preparation, a read back)
-                // waits for about one frame, as behind a swap chain.
                 self.pacer.submitted(submitted);
                 #[cfg(feature = "dev-tools")]
                 {
@@ -11373,10 +8590,6 @@ impl Renderer {
         Ok(out)
     }
 
-    /// Records the frame's submission `number` as the last use of the
-    /// array it bound: play's, the slot's (a selection's live pool with
-    /// its atlas) or the play staging's own. A frame that returned before
-    /// its submission records nothing.
     fn stamp_drawn(&self, on: Draw, number: u64) {
         match on {
             Draw::Play => self.atlas.mark(number),
@@ -11401,16 +8614,6 @@ impl Renderer {
         }
     }
 
-    /// Development builds: copies window frames for `tap` as they are
-    /// presented, from now on ([`crate::present_tap`]): the surface is
-    /// configured again so its images can be copied from.
-    ///
-    /// # Errors
-    ///
-    /// [`TapError::Unsupported`]: an offscreen target, or a surface whose
-    /// images cannot be copied; the renderer is unchanged.
-    /// [`TapError::Configure`]: the surface refused the configuration; the
-    /// renderer's swap chain is not usable, and it must be built again.
     #[cfg(feature = "dev-tools")]
     pub fn set_present_tap(
         &mut self,
@@ -11433,9 +8636,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// Development builds: the last window frame's present on the host
-    /// counter, read right before and after its present call, and its swap
-    /// chain's address; `None` before one and after an offscreen frame.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub const fn present_stamps(&self) -> Option<crate::PresentStamps> {
@@ -11449,8 +8649,6 @@ impl Renderer {
         }
     }
 
-    /// How the swap chain presents, from its configuration; `None`
-    /// offscreen.
     #[must_use]
     pub fn presentation(&self) -> Option<Presentation> {
         let Output::Window(w) = &self.output else {
@@ -11476,10 +8674,6 @@ impl Renderer {
         })
     }
 
-    /// The swap chain's latest DXGI frame statistics (design.md "Latency
-    /// Figures", "Mapping the Three Clocks"), raw: `None` offscreen or when the
-    /// call fails. Pair them with frames through [`FrameTiming::present_count`]
-    /// and filter them with [`StatsFilter`](crate::measure::StatsFilter).
     #[must_use]
     pub fn frame_statistics(&self) -> Option<FrameStatistics> {
         let chain = self.chain()?;
@@ -11494,9 +8688,6 @@ impl Renderer {
         })
     }
 
-    /// The offscreen target's pixels, RGBA8, row by row from the top, after
-    /// every submitted frame finished. A window target has none and gives
-    /// an empty vector.
     #[must_use]
     #[expect(
         clippy::expect_used,
@@ -11548,32 +8739,21 @@ impl Renderer {
     }
 }
 
-/// The holders of shared pages [`Renderer::memory_with`] counts once per
-/// identity: play's installation, the staging, the result's slot, its
-/// pages-only installation, the pages upload in hand and each entry.
 const HOLDERS: usize = 5 + ENTRIES;
 
-/// Development builds: the staging steps whose writes
-/// [`Renderer::step_log`] keeps.
 #[cfg(feature = "dev-tools")]
 const STEP_LOG: usize = 8;
 
-/// The swap chain's grant, looked at without waiting
-/// ([`Renderer::grant_probe`]). A grant it finds is taken: its caller
-/// keeps it for the frame. Valid while its renderer's swap chain is
-/// (only reconfigured through `&mut Renderer`).
+/// Valid while its renderer's swap chain is (only reconfigured through
+/// `&mut Renderer`).
 #[derive(Clone, Copy, Debug)]
 pub enum GrantProbe {
-    /// The frame latency waitable object's handle.
     Waitable(usize),
-    /// Tests and development builds: a flag standing for the grant, taken
-    /// when found.
     #[cfg(any(test, feature = "dev-tools"))]
     Flag(&'static std::sync::atomic::AtomicBool),
 }
 
 impl GrantProbe {
-    /// Whether the swap chain grants a frame now; a grant found is taken.
     #[must_use]
     pub fn ready(&self) -> bool {
         match *self {
@@ -11587,25 +8767,17 @@ impl GrantProbe {
     }
 }
 
-/// How [`Renderer::wait_grant_or_pace`] ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrantWait {
-    /// The swap chain takes another frame.
     Granted,
-    /// The pace passed first.
     Paced,
-    /// No frame latency waitable object to wait on.
     NoWaitable,
 }
 
-/// The milliseconds a wait for `pace` is bounded by, rounded up: a guard
-/// behind the high-resolution timer.
 fn pace_bound(pace: Duration) -> u32 {
     u32::try_from(pace.as_millis().saturating_add(1)).unwrap_or(u32::MAX)
 }
 
-/// A high-resolution waitable timer, closed on drop; the system timer
-/// resolution is left alone.
 struct PaceTimer(HANDLE);
 
 impl PaceTimer {
@@ -11625,7 +8797,6 @@ impl PaceTimer {
         .map(Self)
     }
 
-    /// Fires once, `us` from now; setting it clears an earlier signal.
     fn set(&self, us: i64) -> windows::core::Result<()> {
         let due = -us.saturating_mul(10);
         // SAFETY: a valid timer handle and no completion routine.
@@ -11646,35 +8817,21 @@ impl Drop for PaceTimer {
     }
 }
 
-/// Tests and development builds: one atlas array upload's timing (the
-/// S10-09i design's §8.1 G1).
 #[cfg(any(test, feature = "dev-tools"))]
 #[derive(Clone, Copy, Debug)]
 pub struct UploadTiming {
-    /// From the upload's start to its submission: the texel writes.
     pub written: Duration,
-    /// From the submission to the queue's report that the submitted work
-    /// is done (`on_submitted_work_done`); `None` if the wait returned
-    /// without the report.
     pub done: Option<Duration>,
 }
 
-/// The longest an offscreen frame waits for the previous frame's GPU work;
-/// past it the frame is skipped, and the next frame waits again, so the
-/// render thread still takes its messages behind a slow GPU.
 const OFFSCREEN_FRAME_WAIT: Duration = Duration::from_millis(100);
 
-/// Submits every upload queued on `gpu` and waits until the GPU has done them,
-/// so none is left for the first frame of play (design.md "Display Latency and
-/// Stutter").
 fn finish_uploads(gpu: &Gpu) -> Result<(), RenderError> {
     gpu.submit([]);
     wait_for_gpu(gpu)
 }
 
-/// Tests and development builds: what a refused pool array runs inside its
-/// error scopes, a buffer whose usage mixes both map modes, which every
-/// device's validation refuses.
+/// A buffer whose usage mixes both map modes, which every device's validation refuses.
 #[cfg(any(test, feature = "dev-tools"))]
 fn pool_fault(gpu: &Gpu) {
     let _ = gpu.device().create_buffer(&wgpu::BufferDescriptor {
@@ -11685,9 +8842,6 @@ fn pool_fault(gpu: &Gpu) {
     });
 }
 
-/// Test and development seams of [`write_chart_set`]: a refusal of the
-/// write as a misfit, and a fault run inside the write's error scope.
-/// Neither exists in a production build.
 #[derive(Clone, Copy)]
 struct ChartSeams {
     #[cfg(any(test, feature = "dev-tools"))]
@@ -11696,18 +8850,6 @@ struct ChartSeams {
     fault: Option<fn(&Gpu)>,
 }
 
-/// Writes `images` (each fitted for its chart slot) into `atlas`'s chart
-/// layer for `installation`, and returns the table of where they lie,
-/// keyed to that array, with whether pixels were written. A `set` the
-/// array's record already holds skips the write; otherwise the record is
-/// cleared first and set to `set` by a whole write.
-///
-/// # Errors
-///
-/// [`RenderError::NoChartLayer`] when the installation or array keeps no
-/// chart layer (nothing changes); [`RenderError::ChartImage`] and
-/// [`RenderError::Atlas`] for refusals (the record cleared); the device's
-/// failures.
 fn write_chart_set(
     gpu: &Gpu,
     renderer: u64,
@@ -11814,8 +8956,6 @@ fn write_chart_set(
     Ok((table, true))
 }
 
-/// Waits until the GPU has done every submission, submitting nothing, and
-/// records them all as seen complete.
 pub(crate) fn wait_for_gpu(gpu: &Gpu) -> Result<(), RenderError> {
     let made = gpu.latest();
     #[cfg(feature = "dev-tools")]
@@ -11830,10 +8970,6 @@ pub(crate) fn wait_for_gpu(gpu: &Gpu) -> Result<(), RenderError> {
     waited
 }
 
-/// The viewport `[x, y, width, height]` that fits the 1920×1080 layout
-/// into a `width` × `height` target at the largest scale, centered, with
-/// black bars on the other axis: the fixed canvas's
-/// ([`Projection::fixed`]).
 #[must_use]
 pub fn letterbox(width: u32, height: u32) -> [f32; 4] {
     let (w, h) = (width as f32, height as f32);
@@ -11842,7 +8978,6 @@ pub fn letterbox(width: u32, height: u32) -> [f32; 4] {
     [(w - vw) / 2.0, (h - vh) / 2.0, vw, vh]
 }
 
-/// An offscreen target of `size` and its view.
 fn offscreen(
     device: &wgpu::Device,
     size: (u32, u32),
@@ -11862,22 +8997,17 @@ fn offscreen(
     (texture, view)
 }
 
-/// The sprites and runs the batch holds for `skin`, the overlay's reserve
-/// left out: the skin's own, and never fewer than the built-in screens'
-/// [`MAX_SPRITES`], which share the batch.
 fn sizes(skin: &dyn PlaySkin) -> (u32, u32) {
     let least = MAX_SPRITES as u32;
     (skin.capacity().max(least), skin.run_capacity().max(least))
 }
 
-/// The bytes of `instances` instances.
 fn instance_bytes(instances: usize) -> u64 {
     u64::try_from(instances)
         .unwrap_or(u64::MAX)
         .saturating_mul(size_of::<Instance>() as u64)
 }
 
-/// The instance buffer of `instances` sprites.
 fn instance_buffer(device: &wgpu::Device, instances: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("sprites"),
@@ -11895,12 +9025,6 @@ const fn extent(width: u32, height: u32) -> wgpu::Extent3d {
     }
 }
 
-/// The alpha, additive and multiply sprite pipelines and their bindings.
-/// All take premultiplied colour (design.md "Rendering and Skins"): alpha
-/// blending is RGB source 1, destination 1 − source alpha; additive is RGB
-/// source 1, destination 1; in both the alpha channel composites over.
-/// Multiply's fragment unpremultiplies its colour, and blending is RGB
-/// source 0, destination source colour, the alpha channel kept.
 fn pipelines(
     gpu: &Gpu,
     format: wgpu::TextureFormat,
@@ -11918,7 +9042,6 @@ fn pipelines(
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
         ..wgpu::SamplerDescriptor::default()
     });
-    // Nearest within and between levels: the default.
     let nearest = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("nearest"),
         ..wgpu::SamplerDescriptor::default()
@@ -11934,8 +9057,7 @@ fn pipelines(
         entries: &atlas_entries(),
     });
     let bga = crate::bga::layout(device);
-    // The pool binding of every bind group without a pool: one zeroed
-    // texel, written so that it is not cleared at its first draw.
+    // Written, so that wgpu does not clear it at its first draw.
     let placeholder = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("no chart pool"),
         size: extent(1, 1),
@@ -11982,8 +9104,6 @@ fn pipelines(
     (alpha, additive, multiply, bindings)
 }
 
-/// The atlas group's layout entries: the atlas array, the smooth and
-/// nearest samplers, the projection and the chart-image pool.
 fn atlas_entries() -> [wgpu::BindGroupLayoutEntry; 5] {
     let sampler = |binding| wgpu::BindGroupLayoutEntry {
         binding,
@@ -12027,9 +9147,6 @@ fn atlas_entries() -> [wgpu::BindGroupLayoutEntry; 5] {
     ]
 }
 
-/// The sprite pipelines' bind group layouts' entries, by group: the
-/// atlas's, the BGA array's and the movies' planes (tests count their
-/// sampled textures against the device's limit).
 #[cfg(test)]
 pub(crate) fn sprite_layout_entries() -> [Vec<wgpu::BindGroupLayoutEntry>; 3] {
     [
@@ -12039,9 +9156,6 @@ pub(crate) fn sprite_layout_entries() -> [Vec<wgpu::BindGroupLayoutEntry>; 3] {
     ]
 }
 
-/// The alpha, additive and multiply pipelines of the sprite shader
-/// `module` over bind group `layout`, the BGA array's `bga` and the
-/// movies' `video` ([`pipelines`]).
 fn sprite_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -12060,8 +9174,6 @@ fn sprite_pipelines(
         immediate_size: 0,
     });
     let pipeline = |blend, fragment| {
-        // `Instance`: rect, uv and color, pivot and angle together, then
-        // the flags.
         let attrs = wgpu::vertex_attr_array![
             0 => Float32x4,
             1 => Float32x4,
@@ -12102,7 +9214,6 @@ fn sprite_pipelines(
             cache: None,
         })
     };
-    // Both components over (source 1, destination 1 − source alpha).
     let alpha = pipeline(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, "fs");
     // Colour source 1, destination 1; the alpha channel still over, not
     // `ADDITIVE`'s 1, 1.
@@ -12113,8 +9224,6 @@ fn sprite_pipelines(
         },
         "fs",
     );
-    // Colour source 0, destination the source's straight colour
-    // (`skin/Skin.java:663` at `0.8.9`); the destination's alpha kept.
     let multiply = pipeline(
         wgpu::BlendState {
             color: wgpu::BlendComponent {
@@ -12133,7 +9242,6 @@ fn sprite_pipelines(
     (alpha, additive, multiply)
 }
 
-/// The projection's uniform: half the canvas's size, padded to 16 bytes.
 const PROJECTION_BYTES: u64 = 16;
 
 #[cfg(test)]
@@ -12185,10 +9293,6 @@ mod tests {
         Renderer, Target, acquisition, letterbox, offscreen_skip,
     };
 
-    /// A present tap may copy only the selection screen's frames: its own
-    /// slot while the slot is there, never play's, a pending play
-    /// staging's, another screen's slot, or a selection slot that is gone
-    /// (whose frame draws play's resources).
     #[cfg(feature = "dev-tools")]
     #[test]
     fn only_a_selection_frame_is_a_tap_s() {
@@ -12205,8 +9309,6 @@ mod tests {
     use crate::text::MenuText;
     use crate::{AdapterChoice, Blend, SkinError, Sprite, UploadError, solid_uv};
 
-    /// Checks that `e` names only its step, and that its source is the
-    /// wrapped `T`, where the chain ends.
     #[track_caller]
     fn the_cause<'e, T: Error + 'static>(e: &'e RenderError, step: &str) -> &'e T {
         assert_eq!(e.to_string(), step);
@@ -12218,9 +9320,6 @@ mod tests {
             .expect("the source keeps its type")
     }
 
-    /// A timed-out swap chain image and an outdated swap chain (configured
-    /// again) leave the frame to be tried again, an occluded window's frame
-    /// is deliberately not shown, and a lost or invalid surface is lost.
     #[test]
     fn an_acquisition_without_an_image_classifies_its_frame() {
         let skip = |current| match acquisition(current) {
@@ -12253,8 +9352,6 @@ mod tests {
         }
     }
 
-    /// An offscreen frame the pacer skips, the frame before it not done
-    /// within the wait, is tried again; one it admits goes on.
     #[test]
     fn an_offscreen_frame_skipped_is_tried_again() {
         let mut pacer = Pacer::default();
@@ -12276,9 +9373,6 @@ mod tests {
         );
     }
 
-    /// Each wrapped failure is the source, printed once in the chain. The
-    /// device and surface errors are built from their wgpu-core forms,
-    /// which the DX12 backend compiles in.
     #[test]
     fn wrapped_failures_are_the_source() {
         let adapter = RenderError::Adapter(wgpu::RequestAdapterError::EnvNotSet);
@@ -12347,21 +9441,10 @@ mod tests {
     fn letterbox_fits_the_layout_centered() {
         assert_eq!(letterbox(1920, 1080), [0.0, 0.0, 1920.0, 1080.0]);
         assert_eq!(letterbox(960, 540), [0.0, 0.0, 960.0, 540.0]);
-        // 5:4: scaled to the width (2/3), bars above and below.
         assert_eq!(letterbox(1280, 1024), [0.0, 152.0, 1280.0, 720.0]);
-        // 21:9: scaled to the height, bars left and right.
         assert_eq!(letterbox(2560, 1080), [320.0, 0.0, 1920.0, 1080.0]);
     }
 
-    /// Both blends composite the alpha channel over: source 1, destination
-    /// 1 − source alpha. On a transparent target, white at alpha 0.5 is
-    /// drawn, then white at alpha 0.25 over it, blended alpha on the left
-    /// and additive on the right: 0.25 + 0.5 × 0.75 = 0.625, 159.4 (or
-    /// 160.0 when the 0.5 below was stored as 128), so 159 within 2 on
-    /// both sides. An additive alpha channel of 1, 1 (`ADDITIVE`'s) would
-    /// give 0.75, 191, on the right; one blended like the colour of
-    /// straight alpha (source alpha, 1 − source alpha) would give 0.25 for
-    /// the first sprite and 0.0625 + 0.1875 = 0.25, 64, on the left.
     #[test]
     fn both_blends_composite_alpha_over() {
         let mut r = Renderer::new(
@@ -12372,8 +9455,6 @@ mod tests {
             AdapterChoice::Warp,
         )
         .expect("WARP renderer");
-        // It says what it was built with (dev-tools), and WARP renders on
-        // the CPU.
         #[cfg(feature = "dev-tools")]
         assert_eq!(r.choice(), AdapterChoice::Warp);
         assert_eq!(r.gpu().adapter().device_type, wgpu::DeviceType::Cpu);
@@ -12397,18 +9478,11 @@ mod tests {
             .unwrap();
         assert!(timing.presented());
         let pixels = r.read_back();
-        // Layout (100, 200) and (300, 200): target pixels (50, 100) and
-        // (150, 100) at half scale.
         let alpha = |x: usize| pixels[(100 * 960 + x) * 4 + 3];
         assert!(alpha(50).abs_diff(159) <= 2, "alpha blend: {}", alpha(50));
         assert!(alpha(150).abs_diff(159) <= 2, "additive: {}", alpha(150));
     }
 
-    /// The debug clear (design.md "Shortening Launch-Based Checks",
-    /// Transition captures): where nothing is drawn the frame reads back
-    /// magenta, and an opaque black sprite keeps its own black, so a
-    /// dark pixel a draw covers is told from the cleared canvas.
-    // Revert: the switch ignored -> the cleared pixel reads back black.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn the_debug_clear_shows_where_nothing_was_drawn() {
@@ -12442,28 +9516,10 @@ mod tests {
             let i = (y * 960 + x) * 4;
             [pixels[i], pixels[i + 1], pixels[i + 2]]
         };
-        // Layout (100, 200), target (50, 100) at half scale: drawn.
         assert_eq!(rgb(50, 100), [0, 0, 0], "the drawn black");
         assert_eq!(rgb(600, 400), Renderer::DEBUG_CLEAR, "the cleared canvas");
     }
 
-    /// Multiply takes the destination's RGB times the sprite's straight
-    /// colour and keeps the destination's alpha (`skin/Skin.java:663` at
-    /// `0.8.9`; O1 A, Q2). On a transparent target an alpha sprite lays
-    /// RGB 0.8, 0.6, 0.4 at alpha 0.5 (stored 102, 77, 51 at 128) under
-    /// four multiply sprites, at layout x 100, 300, 500 and 700 (target
-    /// x 50, 150, 250 and 350 at half scale):
-    /// - grey 0.5 at alpha 1 halves the RGB: 51, 38, 26;
-    /// - grey 0.5 at alpha 0.25 halves it too, the tint unpremultiplied
-    ///   (an eighth without it);
-    /// - an uploaded texel of straight grey 0.5 at alpha 128 (stored 64 at
-    ///   128) halves it: unpremultiplied by the product's alpha, not the
-    ///   tint's alone (a quarter);
-    /// - a transparent texel of the built-in atlas gives 0.
-    ///
-    /// The alpha stays 128 under all four: not 255 as over, nor scaled
-    /// as `GL_SRC_COLOR` scales it. Colour factors 1, 0 would give the
-    /// grey.
     #[test]
     fn multiply_takes_the_straight_colour_and_keeps_the_alpha() {
         let mut r = Renderer::new(
@@ -12493,7 +9549,6 @@ mod tests {
             color,
             ..Sprite::default()
         };
-        // Texel (4, 4) of layer 0: inside the space's empty cell.
         let empty = 4.5 / 128.0;
         let text = MenuText::new(&r);
         let timing = r
@@ -12541,10 +9596,6 @@ mod tests {
         near(at(350), [0, 0, 0, 128], "transparent texel");
     }
 
-    /// A staging whose instance buffer the device refuses, past its atlas's
-    /// upload, is a refusal on a healthy device, typed, never an uncaptured
-    /// error that would panic: nothing is staged, and the installation in
-    /// use draws the next frame, red on the left half.
     #[test]
     fn a_refused_instance_buffer_keeps_the_installation() {
         use crate::test_common::{GAUGES, attempt, context, input, offscreen, view};
@@ -12582,10 +9633,6 @@ mod tests {
         assert_eq!((at(480), at(1_440)), ([255, 0], [0, 0]));
     }
 
-    /// Another kind's staging is projected at its commit onto the target as
-    /// it is then: staged at 1 920×1 080 and committed after a resize to
-    /// 960×540, its slot's viewport and clip scissor are the new size's,
-    /// and a later resize projects the slot again.
     #[test]
     fn a_slot_is_projected_at_its_commit() {
         use crate::Scissor;
@@ -12615,14 +9662,6 @@ mod tests {
         assert_eq!(slot(&r).1, Scissor::Rect([0, 0, 960, 1_080]));
     }
 
-    /// A refusal after the texture exists, injected between the candidate's
-    /// bind group and the upload's submission (a buffer whose usage mixes
-    /// both map modes, which every device's validation refuses), is the
-    /// typed `Atlas(Device)` error, not an uncaptured one that would panic,
-    /// and the built-in atlas stays: 128 texels, one layer, so the solid
-    /// block still draws white at layout (100, 100), target pixel (50, 50).
-    /// The same pages without the fault are then installed: 256 texels,
-    /// two layers.
     #[test]
     fn a_refusal_after_the_texture_keeps_the_atlas() {
         let mut r = Renderer::new(
@@ -12685,13 +9724,6 @@ mod tests {
         assert_eq!(r.atlas_size(), (256, 2));
     }
 
-    /// The built-in atlas is read texel for texel on an array whose side,
-    /// 384, is not a power of two: drawn whole at 1:1 at the top left, at
-    /// 2:1 beside it, and at 1:2, where every pixel's centre falls on a
-    /// texel edge (pixel `i` reads texel `2i + 1`), every target pixel is
-    /// the built-in texel under it
-    /// (white glyph texels opaque, the rest transparent over the black
-    /// clear), as on the built-in atlas alone.
     #[test]
     fn the_built_in_atlas_reads_exactly_on_a_side_between_powers_of_two() {
         let mut r = Renderer::new(
@@ -12765,10 +9797,6 @@ mod tests {
         assert_eq!(r.atlas_size(), (384, 2));
         check(&draw(&mut r));
     }
-    /// A producer laying a string out by its first letter: `T`, `U` and
-    /// `V` as 2032 × 1000 lines (half the 2048 layer each), anything else
-    /// 100 × 50; every line full coverage. It fails its rasterization
-    /// number `fail_at` (from 1), counting from its creation.
     #[derive(Debug)]
     struct Sized {
         rasters: std::sync::atomic::AtomicU32,
@@ -12814,8 +9842,6 @@ mod tests {
         }
     }
 
-    /// An imported skin of `n` texts showing the title, the artist, the
-    /// genre and literals, with the [`Sized`] producer.
     fn sized_bundle(
         r: &Renderer,
         n: usize,
@@ -12891,14 +9917,10 @@ mod tests {
         });
     }
 
-    /// Level `k` of the atlas's text layer, read back: RGBA8, `side >> k`
-    /// texels square.
     fn read_text_layer(r: &Renderer, k: u32) -> Vec<u8> {
         read_layer(r, r.atlas.text_layer().unwrap(), k)
     }
 
-    /// A `w`×`h` picture of `rgb`, read and fitted into `which`'s slot of
-    /// a chart layer of side `side`.
     pub(super) fn chart_picture(
         which: skin_model::chart_image::ChartImage,
         side: u32,
@@ -12919,8 +9941,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A renderer with a committed play installation keeping a chart
-    /// layer, and the folder its image lives in.
     pub(super) fn chart_renderer() -> (Renderer, tempfile::TempDir, u32) {
         let dir = tempfile::tempdir().unwrap();
         let mut r = crate::test_common::offscreen(1_920, 1_080);
@@ -12934,10 +9954,6 @@ mod tests {
         (r, dir, side)
     }
 
-    /// Each level `k` of a chart image is written at its slot's origin
-    /// `>> k`, its whole allocation and nothing past it: the stage file's
-    /// at the top left, the back image's at the top right. While the
-    /// writes were queued, the installation's images were unavailable.
     #[test]
     fn chart_images_are_written_at_their_slots_at_every_level() {
         use skin_model::chart_image::{ChartImage, ChartTable};
@@ -12948,8 +9964,6 @@ mod tests {
         let table = r
             .publish_chart_images(ChartTarget::Committed, [Some(&stage), Some(&back), None])
             .unwrap();
-        // One image per submission, each waited for before the next is
-        // queued: its waits before it, then its own.
         assert_eq!(
             r.chart_submissions,
             [(ChartImage::Stage, 0), (ChartImage::Back, 1)]
@@ -12985,8 +9999,6 @@ mod tests {
             );
             assert_eq!(at(s / 2 - 1, 0), [0; 4], "level {k}");
         }
-        // A publication over published images: unavailable from its first
-        // byte, never the old table over the texels being replaced.
         r.publish_chart_images(ChartTarget::Committed, [None, Some(&back), None])
             .unwrap();
         assert_eq!(
@@ -12996,9 +10008,6 @@ mod tests {
         );
     }
 
-    /// A write the device refuses, or a picture fitted for another slot,
-    /// leaves the images absent for the installation: a refusal, and
-    /// nothing stale drawn.
     #[test]
     fn a_refused_chart_publication_leaves_the_images_absent() {
         use skin_model::chart_image::{ChartImage, ChartTable};
@@ -13039,9 +10048,6 @@ mod tests {
         assert_eq!(presented, Some(absent));
     }
 
-    /// A device destroyed while the writes are queued: the wait may still
-    /// return, but the publication fails as the device's and the images
-    /// stay unavailable, never published over texels that were dropped.
     #[test]
     fn a_device_lost_during_a_chart_publication_publishes_nothing() {
         use skin_model::chart_image::ChartImage;
@@ -13059,10 +10065,6 @@ mod tests {
         assert_eq!(r.valid_chart(), None);
     }
 
-    /// What each failure left, by its variant: a slot misfit and every
-    /// refused write (whatever the device's error) an absent table; a lost
-    /// device, a failing wait and a changed target nothing; no layer no
-    /// target. A failing wait leaves the images unavailable.
     #[test]
     fn each_chart_failure_tells_what_it_left() {
         use skin_model::chart_image::ChartImage;
@@ -13108,9 +10110,6 @@ mod tests {
         assert_eq!(r.valid_chart(), None);
     }
 
-    /// An absence published into a staging once its device is known lost
-    /// is refused as the device's, as the committed target's is, never a
-    /// success its commit could not keep.
     #[test]
     fn a_staged_absence_on_a_lost_device_is_refused() {
         let (mut r, _dir, _side) = chart_renderer();
@@ -13134,10 +10133,6 @@ mod tests {
         assert_eq!(r.pending.as_ref().map(|p| p.chart), Some(None));
     }
 
-    /// A loss after a publication: every copy of the table stays where it
-    /// is, but no frame draws it, since frames are built against the live
-    /// key, which a lost device has none of; a publication then fails as
-    /// the device's.
     #[test]
     fn a_loss_after_publication_leaves_no_drawable_copy() {
         use skin_model::chart_image::ChartImage;
@@ -13161,9 +10156,6 @@ mod tests {
         assert!(matches!(e, RenderError::DeviceLost), "{e:?}");
     }
 
-    /// The play pages uploaded again through `install_atlas` after a
-    /// publication: a new array, zeroed, so the published table no longer
-    /// draws, though its copies stay, until it is published again.
     #[test]
     fn an_atlas_upload_after_publication_leaves_no_drawable_copy() {
         use skin_model::chart_image::ChartImage;
@@ -13189,10 +10181,6 @@ mod tests {
         assert!(again.drawable(r.chart_key()));
     }
 
-    /// A play frame built against the published images, then the play
-    /// pages uploaded again (a new, zeroed chart layer), then submitted:
-    /// the built frame was cancelled with the old array, so nothing it
-    /// staged is drawn against the new one.
     #[test]
     fn a_frame_built_before_an_atlas_upload_is_never_submitted() {
         use crate::test_common::{GAUGES, attempt, context, input, view};
@@ -13219,13 +10207,10 @@ mod tests {
         r.install_atlas(&pages, bundle.clips().clone()).unwrap();
         let timing = r.submit().unwrap();
         assert_eq!(timing.sprites, 0, "the frame built at the old generation");
-        // A frame built now is submitted, against the new array.
         r.build(&f).unwrap();
         assert!(r.submit().unwrap().sprites > 0);
     }
 
-    /// Level `k` of atlas layer `z`, read back: RGBA8, `side >> k` texels
-    /// square.
     fn read_layer(r: &Renderer, z: u32, k: u32) -> Vec<u8> {
         let device = r.gpu.device();
         let side = r.atlas.side() >> k;
@@ -13270,14 +10255,9 @@ mod tests {
         out
     }
 
-    /// What [`observe`] saw at each step: the step, the cache's
-    /// unpublished entries and free texels, and whether the GPU had
-    /// reported the upload's submission done.
     static SEEN: std::sync::Mutex<Vec<(super::text_upload::Step, usize, i64, bool)>> =
         std::sync::Mutex::new(Vec::new());
-    /// Set by the queue's own callback once the submitted work is done: it
-    /// runs only while the device is polled, so only the production wait
-    /// can have run it by the wait's return.
+    /// Set by the queue's callback, which runs only while the device is polled.
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     fn observe(gpu: &crate::Gpu, cache: &super::TextCache, step: super::text_upload::Step) {
@@ -13295,14 +10275,6 @@ mod tests {
         ));
     }
 
-    /// The upload's boundaries in order: every write, then the one
-    /// submission inside the scopes, the wait's return, the publication,
-    /// and only then `stage`'s return. Until the wait has returned, the
-    /// new line is allocated and unpublished; at its return the queue has
-    /// reported the submitted work done (its callback, run only by the
-    /// production wait's poll), and only then is the line published, or,
-    /// after a fault inside the scopes, released, the layer's free area as
-    /// before. The line is a tall one, so its upload is not done at once.
     #[test]
     fn upload_ordered_before_return() {
         use super::text_upload::Step::{
@@ -13378,10 +10350,6 @@ mod tests {
         assert_eq!(at(rect[0], rect[1]), [0; 4], "the gutter");
     }
 
-    /// The device failing while the upload is waited for, unlike a
-    /// validation refusal inside the scopes: not a refusal (the renderer
-    /// is built again), the new line neither published nor released, as
-    /// its writes may still be pending, and the cache places nothing more.
     #[test]
     fn a_device_failure_mid_upload_closes_the_cache() {
         let mut r = crate::test_common::offscreen(1_920, 1_080);
@@ -13398,18 +10366,12 @@ mod tests {
         );
         assert!(r.text_cache.closed());
         assert!(r.staged().is_none());
-        // The next staging places no line: every request is refused.
         let token = stage_labels(&mut r, &b, &labels("s", "", ""), 3).unwrap();
         assert_eq!(r.text_report().counts.placements, 0);
         assert_eq!(r.text_report().notes, [(0, crate::TextNote::LayerFull)]);
         r.commit(token).unwrap();
     }
 
-    /// Failures in the middle of an upload, with no frame drawn between
-    /// them: the producer's at its third line, then the device's after two
-    /// writes. Each time the GPU is waited for before the new lines are
-    /// released, and the layer's free area comes back to what it was; a
-    /// final staging places every line.
     #[test]
     fn repeated_mid_raster_failures() {
         use super::text_upload::Step::{RolledBack, WaitReturned};
@@ -13417,7 +10379,6 @@ mod tests {
         let mut r = crate::test_common::offscreen(1_920, 1_080);
         let (_dir, b, p) = sized_bundle(&r, 5);
         crate::test_common::install(&mut r, &b, 1);
-        // An earlier attempt placed: its report is replaced by a failure.
         let token = stage_labels(&mut r, &b, &labels("p", "q", "r"), 2).unwrap();
         r.commit(token).unwrap();
         assert!(r.text_report().upload_bytes > 0);
@@ -13460,12 +10421,8 @@ mod tests {
         assert!(r.text_report().notes.is_empty());
     }
 
-    /// A full-width tall line comes back on a shelf rounded up, and a
-    /// freed tall rectangle taken by a small line shows nothing of the
-    /// tall one at any level: the whole returned rectangle is written.
     #[test]
     fn shelf_rounding_and_reuse() {
-        // 4096 × 1040 asked for on a 4096 layer: 1088 tall.
         let mut c = crate::text_cache::TextCache::new(4_096, 2);
         let tall = |req: &skin_model::TextRequest, em: f32, _: crate::LineBounds| {
             crate::LineFit::Fits(crate::LineLayout {
@@ -13501,8 +10458,6 @@ mod tests {
         }
         let rects = r.text_cache.rects();
         let t = rects.iter().find(|(s, ..)| s == "T").unwrap().1;
-        // A small line, with U installed: T is evicted, and its space is
-        // reused.
         let token = stage_labels(&mut r, &b, &labels("s", "", ""), 4).unwrap();
         assert!(r.text_report().counts.evictions >= 1);
         r.commit(token).unwrap();
@@ -13523,8 +10478,6 @@ mod tests {
         for k in 0..4_u32 {
             let level = read_text_layer(&r, k);
             let at = |x: u32, y: u32| level[(((y >> k) * (side >> k) + (x >> k)) * 4) as usize];
-            // The rectangle's last texel, past the small line: zero, where
-            // the tall line was white.
             assert_eq!(at(s[0] + s[2] - 1, s[1] + s[3] - 1), 0, "level {k}");
             assert_eq!(at(s[0], s[1]), 0, "level {k}");
             if k == 0 {
@@ -13534,9 +10487,6 @@ mod tests {
         }
     }
 
-    /// A staging refused before its text is prepared, by the device
-    /// refusing its new atlas or by the shared admission, leaves no
-    /// earlier preparation's report.
     #[test]
     fn an_early_refusal_clears_the_text_report() {
         let mut r = crate::test_common::offscreen(1_920, 1_080);
@@ -13556,10 +10506,6 @@ mod tests {
         assert_eq!(r.text_report().counts, crate::TextCounts::default());
         assert_eq!(r.memory().text_upload, 0);
 
-        // A refusal by the shared admission, the first step that can
-        // refuse: a selection skin committed, charged what the shared limit
-        // leaves beside an atlas's cap and a tiny one's more, and a play
-        // candidate whose atlas is the cap.
         let token = stage_labels(&mut r, &a, &labels("t", "", ""), 3).unwrap();
         r.commit(token).unwrap();
         assert!(r.text_report().upload_bytes > 0);
