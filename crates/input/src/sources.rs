@@ -85,9 +85,12 @@ struct Device {
     /// Whether it is a source of the next opening
     /// ([`SourceSet::set_takes_part`]).
     takes_part: bool,
+    /// Whether it reaches the adjustment tap while it takes no part
+    /// ([`SourceSet::set_watches`]).
+    watches: bool,
     /// Whether its input reaches the adjustment tap: a source of the open
-    /// recording, else a device that would be one if recording opened now
-    /// ([`SourceSet::set_adjustment`]).
+    /// recording, else a device that would be one if recording opened now,
+    /// or one that watches ([`SourceSet::set_adjustment`]).
     adjusts: bool,
     fed: bool,
     /// A held control did not fit, so `held` may miss one. Kept until the
@@ -484,8 +487,9 @@ impl SourceSet {
     /// the open recording, else the devices that would be its sources if
     /// it opened now (those that take part,
     /// [`set_takes_part`](Self::set_takes_part), controllers first, up to
-    /// `max_sources`). The controls they hold now are counted as its
-    /// holders.
+    /// `max_sources`), and the devices that watch
+    /// ([`set_watches`](Self::set_watches)). The controls they hold now are
+    /// counted as its holders.
     pub fn set_adjustment(&mut self, tap: AdjustmentTap) {
         self.adjust = Some(tap);
         self.recount_adjustment(false);
@@ -717,6 +721,7 @@ impl SourceSet {
                 axis_ranges: Vec::new(),
                 product: None,
                 takes_part: true,
+                watches: false,
                 adjusts: false,
                 fed,
                 state_lost: false,
@@ -997,6 +1002,22 @@ impl SourceSet {
         }
     }
 
+    /// Sets whether `device`, while it takes no part, still reaches the
+    /// adjustment tap: the player's own device watching a play that other
+    /// sources play. Nothing of it is recorded either way, and a fed
+    /// device never reaches the tap. A reconnected device does not watch.
+    /// Returns `false` for a device that is not connected.
+    pub fn set_watches(&mut self, device: DeviceId, watches: bool) -> bool {
+        match self.devices.iter_mut().find(|d| d.id == device) {
+            Some(d) => {
+                d.watches = watches;
+                self.recount_adjustment(false);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A device was removed. A participating source records `Disconnected`
     /// at the batch time, publishes that time as its final watermark, and
     /// closes; once the gate has tripped, nothing is recorded or published.
@@ -1124,7 +1145,11 @@ impl SourceSet {
         // adjustment tap takes them (`recount`'s `Reach::Taking`).
         self.close_recording();
         let taking = self.devices.iter().filter(|d| d.takes_part).count();
-        let n = self.devices.iter().filter(|d| d.adjusts).count();
+        let n = self
+            .devices
+            .iter()
+            .filter(|d| d.adjusts && d.takes_part)
+            .count();
         let left_out = taking - n + self.untracked;
         let capacity = self.config.queue_capacity;
         let mut overflowed = false;
@@ -1132,7 +1157,7 @@ impl SourceSet {
         let mut readers = Vec::with_capacity(n);
         for kind in [DeviceKind::Controller, DeviceKind::Keyboard] {
             let devices = self.devices.iter_mut();
-            for device in devices.filter(|d| d.adjusts && d.kind == kind) {
+            for device in devices.filter(|d| d.adjusts && d.takes_part && d.kind == kind) {
                 let i = participants.len();
                 #[expect(
                     clippy::expect_used,
@@ -1445,7 +1470,7 @@ enum Reach {
     /// that take part, controllers first so keyboards' many handles never
     /// push a controller out at the limit, each kind in the order found,
     /// up to this many. [`SourceSet::open_attempt`] makes the marked ones
-    /// its sources.
+    /// that take part its sources.
     Taking(usize),
 }
 
@@ -1462,14 +1487,16 @@ fn recount(
     let mut taken = 0;
     for kind in [DeviceKind::Controller, DeviceKind::Keyboard] {
         for d in devices.iter_mut().filter(|d| d.kind == kind) {
-            let adjusts = match reach {
-                Reach::Sources => d.source.is_some(),
-                Reach::Taking(max) => {
-                    let within = d.takes_part && taken < max;
-                    taken += usize::from(d.takes_part);
-                    within
-                }
-            };
+            let watching = d.watches && !d.takes_part && !d.fed;
+            let adjusts = watching
+                || match reach {
+                    Reach::Sources => d.source.is_some(),
+                    Reach::Taking(max) => {
+                        let within = d.takes_part && taken < max;
+                        taken += usize::from(d.takes_part);
+                        within
+                    }
+                };
             changed |= adjusts != d.adjusts;
             d.adjusts = adjusts;
         }

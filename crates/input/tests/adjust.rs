@@ -797,3 +797,102 @@ fn bindings_beyond_the_limits_are_refused() {
     assert_eq!(refused(many), Some(TapError::TooMany(129)));
     assert_eq!(refused(vec![(key(1), 0), (key(2), 0)]), None);
 }
+
+const BUTTON_START: ControlId = ControlId(0x0009_0009);
+const BUTTON_SELECT: ControlId = ControlId(0x0009_000A);
+const LANE: ControlId = ControlId(0x2c);
+
+#[test]
+fn a_watching_controller_reaches_the_tap_and_records_nothing() {
+    let fed = DeviceId(input::REPLAY_DEVICES);
+    let mut set = SourceSet::new(SourceConfig {
+        max_devices: 4,
+        max_sources: 4,
+        max_held: 8,
+        queue_capacity: 64,
+        max_arrivals: 2,
+    })
+    .unwrap();
+    set.reserve_fed(1);
+    set.begin_batch(TimeUs(0));
+    set.connect(DeviceId(1), DeviceKind::Keyboard);
+    set.connect(DeviceId(2), DeviceKind::Controller);
+    set.set_product(DeviceId(2), PRODUCT);
+    set.connect_fed(fed, DeviceKind::Keyboard);
+    set.end_batch(TimeUs(1));
+    let pad = |control| TapControl::Controller {
+        product: PRODUCT,
+        control,
+    };
+    let (mut tap, mut rx) = adjustment_queue(AdjustmentBindings {
+        controls: vec![
+            (TapControl::Key(Q), START),
+            (TapControl::Key(W), SELECT),
+            (pad(BUTTON_START), START),
+            (pad(BUTTON_SELECT), SELECT),
+        ],
+        latched: (1 << START) | (1 << SELECT),
+        ..AdjustmentBindings::default()
+    })
+    .unwrap();
+    tap.set_active(true);
+    set.set_adjustment(tap);
+    set.set_recorded(fed, vec![Q, W, LANE]);
+    set.set_recorded(DeviceId(1), vec![Q, W, LANE]);
+    set.set_recorded(DeviceId(2), vec![BUTTON_START, BUTTON_SELECT]);
+    for d in [DeviceId(1), DeviceId(2)] {
+        assert!(set.set_takes_part(d, false));
+        assert!(set.set_watches(d, true));
+    }
+    assert!(!set.set_watches(DeviceId(9), true));
+    set.open_recording(TimeUs(5));
+    let mut readers = set.take_readers();
+    assert_eq!(
+        set.participants().map(|(d, _)| d).collect::<Vec<_>>(),
+        [fed]
+    );
+    assert!(!set.source_limited());
+    batch(&mut set, 10, &[packet(2, BUTTON_START, 1)]);
+    batch(
+        &mut set,
+        20,
+        &[packet(2, BUTTON_SELECT, 1), packet(1, LANE, 1)],
+    );
+    batch(&mut set, 30, &[packet(fed.0, LANE, 1)]);
+    batch(
+        &mut set,
+        40,
+        &[packet(2, BUTTON_START, 0), packet(2, BUTTON_SELECT, 0)],
+    );
+    batch(&mut set, 50, &[packet(fed.0, Q, 1), packet(fed.0, W, 1)]);
+    let got: Vec<_> = std::iter::from_fn(|| readers[0].pop())
+        .filter_map(|e| match e.kind {
+            eval::InputKind::Control { control, value } => Some((e.received.0, control, value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(got, [(30, LANE, 1), (50, Q, 1), (50, W, 1)]);
+    let tapped: Vec<_> = drain(&mut rx)
+        .into_iter()
+        .filter(|(_, e)| matches!(e, TapEvent::Press(_) | TapEvent::Release(_)))
+        .collect();
+    assert_eq!(
+        tapped,
+        [
+            (10, TapEvent::Press(START)),
+            (20, TapEvent::Press(SELECT)),
+            (40, TapEvent::Release(START)),
+            (40, TapEvent::Release(SELECT)),
+        ]
+    );
+    set.close_recording();
+    assert!(set.set_watches(DeviceId(2), false));
+    batch(&mut set, 60, &[packet(2, BUTTON_START, 0)]);
+    batch(&mut set, 70, &[packet(2, BUTTON_START, 1)]);
+    assert!(
+        !drain(&mut rx)
+            .iter()
+            .any(|(_, e)| matches!(e, TapEvent::Press(_))),
+        "a controller neither taking part nor watching"
+    );
+}
