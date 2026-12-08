@@ -1,35 +1,3 @@
-//! A chart's own images: the stage file, back image and banner a chart's
-//! header names (system images 100, 101 and 102 of beatoraja skins), read
-//! from the chart's folder and fitted into a slot of an atlas layer
-//! (docs/stage3.md S10-12), or, on selection, into a cell of the
-//! chart-image pool ([`ChartCells`], [`POOL_LAYER`]; docs/stage3.md
-//! S10-35). S15 reads BGA images through the same path, with its own
-//! extension fallbacks and slots.
-//!
-//! - **Confinement** (design.md "Threat Model", T08: a chart's files are
-//!   restricted to its folder). A name is checked for length before it is
-//!   copied, then by the skin names' rules ([`crate::image::path`]):
-//!   relative, no drive or stream colon, no `..`, at most
-//!   [`MAX_PATH_BYTES`]. Its canonical path must lie inside the canonical
-//!   chart folder, and it must be a regular file of at most
-//!   [`MAX_FILE_BYTES`], checked before it is opened and again on the
-//!   handle. Any refusal makes the image absent; it never fails the chart.
-//! - **Caps**: the skin images' header, side and per-file byte caps, and a
-//!   whole decode of at most [`MAX_IMAGE_TEXELS`]. A larger image is absent
-//!   (no banded path: a slot needs a downscale while streaming). PNG, JPEG
-//!   and BMP only.
-//! - **Freshness** (design.md "Load Pipeline"): a read returns the
-//!   observation whose bytes it decoded ([`Read::binding`]), checked on the
-//!   handle before and after reading; a difference starts again from
-//!   resolution once. Two observations match ([`Binding::same_as`]) only
-//!   when both file identities are available and equal.
-//! - **Pixels** (design.md "Rendering and Skins", Scaling quality): the
-//!   decoded texels are premultiplied before any filtering, downscaled by
-//!   an area filter when they do not fit the slot, placed [`GUTTER`]
-//!   texels into an allocation aligned to [`ALIGN`] whose other texels
-//!   repeat the nearest content texel, and given the atlas's box-filtered
-//!   mip levels ([`downsample_rgba`]).
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::fs::{File, Metadata};
@@ -47,49 +15,33 @@ use crate::image::path::{self, PathError};
 use crate::image::{MAX_FILE_BYTES, MAX_IMAGE_TEXELS, MAX_PATH_BYTES, MAX_SIDE};
 use crate::place::Native;
 
-/// A chart's folder, canonical: every name is resolved inside it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChartDir {
     dir: PathBuf,
 }
 
 impl ChartDir {
-    /// The canonical form of `dir`.
-    ///
-    /// # Errors
-    ///
-    /// The folder cannot be made canonical (it does not exist, or cannot
-    /// be read).
     pub fn new(dir: &Path) -> io::Result<Self> {
         Ok(Self {
             dir: dir.canonicalize()?,
         })
     }
 
-    /// The canonical folder.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.dir
     }
 }
 
-/// A file's identity on its volume (the NTFS file id, or a device and
-/// inode), as the caller's platform gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FileIdentity(pub u128);
 
-/// How a caller gives an open file's identity; `None` when the platform
-/// cannot.
 pub type Identity<'a> = &'a dyn Fn(&File) -> Option<FileIdentity>;
 
-/// What a file looked like when it was observed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileKey {
-    /// Its length in bytes.
     pub len: u64,
-    /// Its modification time, when the platform gives one.
     pub modified: Option<SystemTime>,
-    /// Its identity, when the caller could give one.
     pub identity: Option<FileIdentity>,
 }
 
@@ -102,9 +54,6 @@ impl FileKey {
         }
     }
 
-    /// Whether `other` is a verified observation of the same unchanged
-    /// file: equal length and modification time, and both identities
-    /// available and equal.
     #[must_use]
     pub fn same_as(&self, other: &Self) -> bool {
         self.len == other.len
@@ -114,7 +63,6 @@ impl FileKey {
     }
 }
 
-/// Why a name did not lead to a file that may be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Unresolved {
     #[error("the name is longer than {MAX_PATH_BYTES} bytes")]
@@ -148,15 +96,13 @@ impl From<PathError> for Unresolved {
     }
 }
 
-/// One observation of what a header's name leads to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Binding {
-    /// The header is absent or empty: nothing was read.
     NoHeader,
-    /// The name leads to no readable file. `name` is the name as kept, or
-    /// empty for an overlong one, which is never copied.
-    Unresolved { name: String, why: Unresolved },
-    /// The name leads to the regular file `path` inside the folder.
+    Unresolved {
+        name: String,
+        why: Unresolved,
+    },
     Resolved {
         name: String,
         path: PathBuf,
@@ -165,9 +111,6 @@ pub enum Binding {
 }
 
 impl Binding {
-    /// Whether `other` observes the same thing, so what was read for one
-    /// may be reused for the other: the same absence, or the same file
-    /// unchanged ([`FileKey::same_as`]).
     #[must_use]
     pub fn same_as(&self, other: &Self) -> bool {
         match (self, other) {
@@ -192,16 +135,12 @@ impl Binding {
     }
 }
 
-/// Which cap an image exceeds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cap {
-    /// A side past [`MAX_SIDE`].
     Side,
-    /// More than [`MAX_IMAGE_TEXELS`] texels.
     Texels,
 }
 
-/// Why an image is absent: the source draws nothing for each.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Absent {
     #[error("no header names an image")]
@@ -218,30 +157,18 @@ pub enum Absent {
     Changed,
     #[error("the read was cancelled")]
     Cancelled,
-    /// Its memory was refused: a reservation for its reader, or one of
-    /// the reader's own allocations (the file's bytes, the decoded image
-    /// and its RGBA8 copy, a BGA picture's canvas, downscale or cell).
     #[error("the image's memory was refused")]
     Refused,
-    /// The worker reading it panicked or could not start (the player's):
-    /// the images it had not finished are absent, and the run goes on.
     #[error("the image's worker failed")]
     Failed,
 }
 
-/// A slot of an atlas layer, or a cell of the chart-image pool
-/// ([`Slot::cell`]), an image is fitted into, its gutters included: each
-/// side a multiple of [`ALIGN`], at least `2 × GUTTER + ALIGN` and at most
-/// [`MAX_PAGE_SIDE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slot {
     size: [u32; 2],
 }
 
 impl Slot {
-    /// The slot of `size` texels, gutters included; `None` when a side is
-    /// not a multiple of [`ALIGN`], below `2 × GUTTER + ALIGN`, or past
-    /// [`MAX_PAGE_SIDE`].
     #[must_use]
     pub fn new(size: [u32; 2]) -> Option<Self> {
         size.iter()
@@ -249,25 +176,16 @@ impl Slot {
             .then_some(Self { size })
     }
 
-    /// Its size, gutters included.
     #[must_use]
     pub fn size(self) -> [u32; 2] {
         self.size
     }
 
-    /// The largest content it holds: its size less a gutter on each side.
     #[must_use]
     pub fn max_content(self) -> [u32; 2] {
         self.size.map(|s| s - 2 * GUTTER)
     }
 
-    /// The pool cell of a draw reaching `reach` texels, capped at `cap`
-    /// (design.md "Rendering and Skins", chart images): on each axis the
-    /// reach padded as a fit is ([`ALIGN`], then a [`GUTTER`] each side),
-    /// aligned up to [`CELL_ALIGN`] so every mip level's origin in a pool
-    /// layer is whole, and at most `cap`'s side, which may be a multiple
-    /// of [`ALIGN`] only. A reach of 0 still gets a [`CELL_ALIGN`] cell.
-    /// A content of `reach` fits it unless `cap` cuts it.
     #[must_use]
     pub fn cell(reach: [u32; 2], cap: Self) -> Self {
         let side = |r: u32, c: u32| {
@@ -278,14 +196,9 @@ impl Slot {
         };
         let [rw, rh] = reach;
         let [cw, ch] = cap.size;
-        // Each side is `cap`'s (valid) or a multiple of 64 below it, so
-        // valid too; the fallback is never taken.
         Self::new([side(rw, cw), side(rh, ch)]).unwrap_or(cap)
     }
 
-    /// Whether `fitted`'s allocation, padding and gutters included, fits
-    /// it: what [`ChartUv::at`] places, and what a read kept for another
-    /// slot must pass to be reused for this one.
     #[must_use]
     pub fn holds(self, fitted: &Fitted) -> bool {
         let [pw, ph] = fitted.padded;
@@ -293,9 +206,6 @@ impl Slot {
         pw <= sw && ph <= sh
     }
 
-    /// Whether `fitted` is what [`derive`] gives for this slot from the
-    /// same source: it holds it, and its content is the one this slot's
-    /// fit has. Two slots for which a fit passes share it.
     #[must_use]
     pub fn derives_as(self, fitted: &Fitted) -> bool {
         self.holds(fitted)
@@ -304,36 +214,19 @@ impl Slot {
     }
 }
 
-/// What a pool cell's sides are aligned up to ([`Slot::cell`]): with
-/// [`MIP_LEVELS`] levels, a cell's origin stays whole at every level.
 pub const CELL_ALIGN: u32 = 64;
 
-/// The bit a pool [`ChartUv`]'s layer carries, OR'd onto its layer in the
-/// pool's array: the renderer samples the selection's chart-image pool,
-/// not the atlas, for a quad whose layer has it. No atlas layer reaches
-/// it.
 pub const POOL_LAYER: u16 = 1 << 15;
 
-/// The pool cells a selection skin's chart images need
-/// ([`Skin::chart_cells`](crate::Skin::chart_cells)): one for the stage
-/// file and one for the banner, each `None` when no element draws that
-/// image, and whether some element stretches each to its destination
-/// ([`ChartStretch::Fill`]), whose fit then fills its cell on each axis
-/// ([`derive_filling`]). A pool slot is the stage cell above the banner
-/// cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChartCells {
     pub stage: Option<Slot>,
     pub banner: Option<Slot>,
-    /// Whether some element draws the stage file with
-    /// [`ChartStretch::Fill`].
     pub stage_fills: bool,
-    /// Whether some element draws the banner with [`ChartStretch::Fill`].
     pub banner_fills: bool,
 }
 
 impl ChartCells {
-    /// No cell: a skin that draws no chart image.
     pub const NONE: Self = Self {
         stage: None,
         banner: None,
@@ -341,9 +234,6 @@ impl ChartCells {
         banner_fills: false,
     };
 
-    /// `which`'s cell, and whether its fit fills it on each axis
-    /// ([`derive_filling`]); `None` for an image with no cell, the back
-    /// image included.
     #[must_use]
     pub fn of(self, which: ChartImage) -> Option<(Slot, bool)> {
         match which {
@@ -353,14 +243,11 @@ impl ChartCells {
         }
     }
 
-    /// These cells, `which`'s grown on each axis to hold `cell` too, and
-    /// filled when `fills` is; the back image has none.
     pub(crate) fn holding(self, which: ChartImage, cell: Slot, fills: bool) -> Self {
         let grown = |kept: Option<Slot>| {
             Some(kept.map_or(cell, |k| {
                 let [kw, kh] = k.size;
                 let [cw, ch] = cell.size;
-                // Each side is one of two valid sides, so valid.
                 Slot::new([kw.max(cw), kh.max(ch)]).unwrap_or(cell)
             }))
         };
@@ -380,7 +267,6 @@ impl ChartCells {
     }
 }
 
-/// An image fitted into a slot, premultiplied, with its mip levels.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Fitted {
     native: [u32; 2],
@@ -400,54 +286,38 @@ impl std::fmt::Debug for Fitted {
 }
 
 impl Fitted {
-    /// The image's own size, for stretch.
     #[must_use]
     pub fn native(&self) -> [u32; 2] {
         self.native
     }
 
-    /// The content's size: the native size, or the downscaled one. It sits
-    /// [`GUTTER`] texels into the allocation on each axis.
     #[must_use]
     pub fn content(&self) -> [u32; 2] {
         self.content
     }
 
-    /// The whole allocation, gutters included:
-    /// `align_up(content, ALIGN) + 2 × GUTTER` on each axis, at most the
-    /// slot. Level 0 is uploaded at the slot's origin.
     #[must_use]
     pub fn padded(&self) -> [u32; 2] {
         self.padded
     }
 
-    /// Level `k`'s size, `padded >> k`; `None` past the levels.
     #[must_use]
     pub fn level_size(&self, k: usize) -> Option<[u32; 2]> {
         (k < MIP_LEVELS).then(|| self.padded.map(|s| s >> k))
     }
 
-    /// The [`MIP_LEVELS`] levels, premultiplied RGBA8 rows tightly packed:
-    /// level `k` is [`level_size`](Self::level_size)`(k)`.
     #[must_use]
     pub fn levels(&self) -> &[Box<[u8]>] {
         &self.levels
     }
 }
 
-/// What a read observed and what it made of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Read {
-    /// The final verified observation: the one whose bytes `image` holds,
-    /// or whose failure it reports.
     pub binding: Binding,
     pub image: Result<Fitted, Absent>,
 }
 
-/// Resolves the name `label` (a chart header's value) in `dir`: the name
-/// as written, then with each of `fallbacks` as its extension; the first
-/// candidate that exists decides. Opens it to observe its identity, but
-/// reads nothing.
 #[must_use]
 pub fn resolve(dir: &ChartDir, label: &str, fallbacks: &[&str], identity: Identity<'_>) -> Binding {
     let name = label.trim();
@@ -487,8 +357,6 @@ pub fn resolve(dir: &ChartDir, label: &str, fallbacks: &[&str], identity: Identi
     unresolved(Unresolved::Missing)
 }
 
-/// Opens `canonical`, checked again as a regular file within the byte cap
-/// on the handle, and observes it.
 pub(crate) fn observe(
     canonical: &Path,
     identity: Identity<'_>,
@@ -496,8 +364,6 @@ pub(crate) fn observe(
     observe_within(canonical, identity, crate::image::MAX_FILE_BYTES)
 }
 
-/// [`observe`] within `cap` bytes in place of the images' cap (a chart
-/// video's own, [`crate::bga::MAX_VIDEO_FILE_BYTES`]).
 pub(crate) fn observe_within(
     canonical: &Path,
     identity: Identity<'_>,
@@ -509,10 +375,8 @@ pub(crate) fn observe_within(
     Ok((file, key))
 }
 
-/// Why one attempt at reading a resolved file stopped.
 pub(crate) enum Stop {
     Absent(Absent),
-    /// The file is not the one resolved: start again.
     Changed,
 }
 
@@ -522,21 +386,6 @@ impl From<Absent> for Stop {
     }
 }
 
-/// Reads the image `label` names in `dir` and fits it into `slot`.
-///
-/// Resolves as [`resolve`]; opens the file and checks its key on the
-/// handle; reads its header within the side and texel caps, then the
-/// whole file; checks the key again; decodes it; and fits it (see the
-/// module). A key that differs starts again from resolution once; a
-/// second difference is [`Absent::Changed`]. The returned binding is the
-/// last observation, the one the image was read from.
-///
-/// `cancel` is asked before the file is opened, before each piece of the
-/// read, after the decode, after the fit and before each mip level.
-///
-/// Memory: the skin images' whole-decode bound (at most 64 MiB encoded
-/// and 12 Mi texels, see [`decode`](crate::image::decode)), then the
-/// premultiplied native texels beside the fitted output and its levels.
 #[must_use]
 pub fn read(
     dir: &ChartDir,
@@ -549,29 +398,15 @@ pub fn read(
     read_levels(dir, label, fallbacks, slot, MIP_LEVELS, cancel, identity)
 }
 
-/// The side of the largest chart slot any installation can have: half of
-/// a page of [`MAX_PAGE_SIDE`].
 pub const SOURCE_SIDE: u32 = MAX_PAGE_SIDE / 2;
 
-/// One image's whole-decode bound (design.md "Memory Budget", 161 MiB):
-/// the allocation limit a chart image's decode is held to, and a BGA
-/// picture's read, decode and cell, what each holds at once checked
-/// before the decode begins. A decoder's own buffers count by their
-/// bound, as no limit given to `image` reaches every decoder.
 pub const DECODE_LIMIT: u64 = 161 << 20;
 
-/// The slot a source is fitted for ([`read_source`]): the largest chart
-/// slot any installation can have, [`SOURCE_SIDE`] square.
 #[must_use]
 pub fn source_slot() -> Option<Slot> {
     Slot::new([SOURCE_SIDE, SOURCE_SIDE])
 }
 
-/// Reads the image `label` names in `dir` once, as [`read`] does, into a
-/// **source**: fitted for [`source_slot`], level 0 only. Every slot's fit is
-/// then [`derive`]d from it, so a file is decoded once whatever slots its
-/// image is drawn in. `None` slot never occurs ([`SOURCE_SIDE`] is a
-/// valid side); it reads as [`Absent::Failed`].
 #[must_use]
 pub fn read_source(
     dir: &ChartDir,
@@ -589,17 +424,6 @@ pub fn read_source(
     read_levels(dir, label, fallbacks, slot, 1, cancel, identity)
 }
 
-/// The fit of `source` (a [`read_source`]'s image) for `slot`: its content
-/// `fitted_size(native, slot.max_content())`, as a read for `slot` would
-/// make it, never larger than the source's, since the source's slot is the
-/// largest: up to the native size, an area downscale below it, nothing
-/// upscaled. Then the gutters and every mip level, as [`read`] gives them.
-/// `cancel` is asked before the fit and before each mip level.
-///
-/// # Errors
-///
-/// [`Absent::Cancelled`] once `cancel` answers; [`Absent::Decode`] for a
-/// source with no level 0 or one that cannot be allocated.
 pub fn derive(source: &Fitted, slot: Slot, cancel: &dyn Fn() -> bool) -> Result<Fitted, Absent> {
     derive_to(
         source,
@@ -608,21 +432,6 @@ pub fn derive(source: &Fitted, slot: Slot, cancel: &dyn Fn() -> bool) -> Result<
     )
 }
 
-/// The fit of `source` (a [`read_source`]'s image) filling `slot`'s
-/// content on each axis, its aspect not kept: on each axis the slot's
-/// largest content, at most the source's, an area downscale. For a pool
-/// cell of an image some element stretches to its destination
-/// ([`ChartStretch::Fill`]; design.md "Rendering and Skins", chart
-/// images): that draw stretches the whole content to the destination
-/// whatever its aspect, so a fit keeping the aspect of a picture whose
-/// aspect differs from its cell's would keep less than the cell on one
-/// axis and draw upscaled there. The native size is kept for placement,
-/// as [`derive`] keeps it, so only the resolution kept differs. Errors and
-/// checkpoints as [`derive`]'s.
-///
-/// # Errors
-///
-/// As [`derive`].
 pub fn derive_filling(
     source: &Fitted,
     slot: Slot,
@@ -631,14 +440,11 @@ pub fn derive_filling(
     derive_to(source, slot.max_content(), cancel)
 }
 
-/// The fit of `source` whose content is `want` on each axis, at most the
-/// source's ([`derive`], [`derive_filling`]).
 fn derive_to(source: &Fitted, want: [u32; 2], cancel: &dyn Fn() -> bool) -> Result<Fitted, Absent> {
     checkpoint(cancel, Site::Fitted)?;
     let [cw, ch] = want;
     let [mw, mh] = source.content;
     let content = [cw.min(mw), ch.min(mh)];
-    // The source's content texels, [`GUTTER`] in on each axis.
     let [sw, sh] = source.content;
     let pw = to_usize(source.padded[0]);
     let level0 = source.levels.first().ok_or(Absent::Decode)?;
@@ -653,7 +459,6 @@ fn derive_to(source: &Fitted, want: [u32; 2], cancel: &dyn Fn() -> bool) -> Resu
     finish(source.native, content, texels, MIP_LEVELS, cancel)
 }
 
-/// [`read`] with `levels` mip levels (level 0 alone for a source).
 fn read_levels(
     dir: &ChartDir,
     label: &str,
@@ -719,7 +524,6 @@ pub(crate) fn absent_of(e: DecodeError) -> Stop {
     }
 }
 
-/// One attempt at reading the file resolved to `canonical` with `key`.
 fn read_resolved(
     canonical: &Path,
     key: &FileKey,
@@ -742,10 +546,6 @@ fn read_resolved(
         return Err(Stop::Changed);
     };
     unchanged(&file)?;
-    // Every outcome of the handle's bytes but a cancellation, a failure as
-    // much as a success, is verified against the key on the handle once
-    // the bytes are taken: a file changed meanwhile is not the one
-    // resolved, so its failure is not that observation's either.
     let snapshot = take(&mut file, len, cancel);
     if !matches!(snapshot, Err(Stop::Absent(Absent::Cancelled))) {
         unchanged(&file)?;
@@ -758,12 +558,8 @@ fn read_resolved(
     Ok(fit(image, slot, levels, cancel)?)
 }
 
-/// What a read decodes: the whole bytes, the dimensions and a PNG's
-/// header fields.
 pub(crate) type Snapshot = (Vec<u8>, [u32; 2], Option<decode::PngHeader>);
 
-/// The header within the side and texel caps, and the whole bytes, of the
-/// open `file` of `len` bytes.
 pub(crate) fn take(file: &mut File, len: u64, cancel: &dyn Fn() -> bool) -> Result<Snapshot, Stop> {
     let probe = decode::header(file, len).map_err(absent_of)?;
     let [w, h] = probe.dims;
@@ -789,8 +585,6 @@ pub(crate) fn take(file: &mut File, len: u64, cancel: &dyn Fn() -> bool) -> Resu
     Ok((bytes, probe.dims, header))
 }
 
-/// The largest size within `max` that keeps the aspect of `native`,
-/// rounded down, each side at least 1; `native` itself when it fits.
 pub(crate) fn fitted_size(native: [u32; 2], max: [u32; 2]) -> [u32; 2] {
     let [w, h] = native;
     let [mw, mh] = max;
@@ -818,8 +612,6 @@ fn to_usize(n: u32) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
-/// Fits the straight-alpha `image` into `slot` (see the module), with
-/// `levels` mip levels.
 fn fit(
     image: RgbaImage,
     slot: Slot,
@@ -838,9 +630,6 @@ fn fit(
     finish(native, content, texels, levels, cancel)
 }
 
-/// The fitted image of `texels` (premultiplied RGBA8 of `content`) of an
-/// image of `native` texels: placed [`GUTTER`] texels in, with `count` mip
-/// levels (at most [`MIP_LEVELS`]).
 fn finish(
     native: [u32; 2],
     content: [u32; 2],
@@ -869,10 +658,6 @@ fn finish(
     })
 }
 
-/// `texels` (premultiplied RGBA8 of `from`) at `to`: itself when `to` is
-/// `from`, else its area downscale, `texels` released before it returns,
-/// so a fit never holds both beside its padded output (the one step every
-/// fit and derivation downscales through).
 fn downscaled(texels: Vec<u8>, from: [u32; 2], to: [u32; 2]) -> Result<Vec<u8>, Absent> {
     if to == from {
         return Ok(texels);
@@ -882,16 +667,10 @@ fn downscaled(texels: Vec<u8>, from: [u32; 2], to: [u32; 2]) -> Result<Vec<u8>, 
     Ok(out)
 }
 
-/// `src`, premultiplied RGBA8 of `from` texels, resampled to `to` (each
-/// side at most `from`'s) by an area filter: each output texel is the
-/// mean of the source area it covers, weighted by the exact overlap, in
-/// integers, rounded to nearest.
 pub(crate) fn area(src: &[u8], from: [u32; 2], to: [u32; 2]) -> Result<Vec<u8>, Absent> {
     let [w, h] = from.map(u64::from);
     let [cw, ch] = to.map(u64::from);
     let mut out = zeroed(cw * ch * 4)?;
-    // One output row's column sums over the source rows it covers, per
-    // source column and channel.
     let row_bytes = to_usize(from[0]) * 4;
     let mut acc = Vec::new();
     acc.try_reserve_exact(row_bytes)
@@ -900,8 +679,6 @@ pub(crate) fn area(src: &[u8], from: [u32; 2], to: [u32; 2]) -> Result<Vec<u8>, 
     let total = w * h;
     for (oy, out_row) in (0..ch).zip(out.chunks_exact_mut(to_usize(to[0]) * 4)) {
         acc.iter_mut().for_each(|a| *a = 0);
-        // Output row `oy` covers source rows [oy·h, (oy+1)·h) in units of
-        // 1/ch of a row; source row `sy` covers [sy·ch, (sy+1)·ch).
         let (top, bottom) = (oy * h, (oy + 1) * h);
         for sy in top / ch..bottom.div_ceil(ch) {
             let wy = bottom.min((sy + 1) * ch) - top.max(sy * ch);
@@ -932,9 +709,6 @@ pub(crate) fn area(src: &[u8], from: [u32; 2], to: [u32; 2]) -> Result<Vec<u8>, 
     Ok(out)
 }
 
-/// The allocation of `padded` texels holding `content` texels of `src`
-/// `gutter` texels in, every other texel repeating the nearest content
-/// texel.
 pub(crate) fn extrude(
     src: &[u8],
     content: [u32; 2],
@@ -957,13 +731,8 @@ pub(crate) fn extrude(
     Ok(out)
 }
 
-/// The scale of [`exact`]'s fixed point: 2^24.
 const ONE: i128 = 1 << 24;
 
-/// `v` scaled by [`ONE`]: exact for every multiple of 2^-24 (every whole
-/// or keyed coordinate, and an interpolated one to within 2^-25 of a
-/// pixel); `None` for a value that is not finite or past 2^38 in
-/// magnitude, which no placement within MAX_COORD reaches.
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 fn exact(v: [f32; 4]) -> Option<[i128; 4]> {
     let mut out = [0_i128; 4];
@@ -982,7 +751,6 @@ fn exact(v: [f32; 4]) -> Option<[i128; 4]> {
     Some(out)
 }
 
-/// An integer placement coordinate, within MAX_COORD, as `f32`.
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 fn to_f32(v: i128) -> f32 {
     let clamped = v.clamp(i128::from(i32::MIN), i128::from(i32::MAX));
@@ -990,8 +758,6 @@ fn to_f32(v: i128) -> f32 {
     f32_of(f64::from(v))
 }
 
-/// Which of a chart's own images an element draws: the stage file
-/// (system image 100), the back image (101) or the banner (102).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChartImage {
     Stage,
@@ -1000,10 +766,8 @@ pub enum ChartImage {
 }
 
 impl ChartImage {
-    /// All three, in table order.
     pub const ALL: [Self; 3] = [Self::Stage, Self::Back, Self::Banner];
 
-    /// Its index in a [`ChartTable`].
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn index(self) -> usize {
@@ -1014,12 +778,6 @@ impl ChartImage {
         }
     }
 
-    /// Its slot in a chart layer of side `side`, gutters included, and
-    /// the slot's origin: the stage file at the top left and the back
-    /// image at the top right, each half the side square, and the banner
-    /// below the stage file, half the side wide and a quarter high
-    /// (S10-12 design §4.3). No two overlap. `None` for a side whose
-    /// slot is no [`Slot`].
     #[must_use]
     pub fn slot(self, side: u32) -> Option<([u32; 2], Slot)> {
         let half = side / 2;
@@ -1032,9 +790,6 @@ impl ChartImage {
     }
 }
 
-/// Where a published chart image lies in its installation's chart layer:
-/// its content's uv (never the padding or gutter), and its native size,
-/// which stretch reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChartUv {
     pub uv: FrameUv,
@@ -1042,21 +797,12 @@ pub struct ChartUv {
 }
 
 impl ChartUv {
-    /// The uv of `fitted` written in `which`'s slot of layer `layer`, a
-    /// chart layer of side `side`: [`at`](Self::at) the slot's origin.
-    /// `None` for a side with no such slot, or content that does not fit
-    /// it.
     #[must_use]
     pub fn of(fitted: &Fitted, which: ChartImage, side: u32, layer: u16) -> Option<Self> {
         let (origin, slot) = which.slot(side)?;
         Self::at(fitted, origin, slot, side, layer)
     }
 
-    /// The uv of `fitted` written in `cell` at `origin` of layer `layer`,
-    /// a layer of side `side` (a chart layer's slot, or a pool cell with
-    /// [`POOL_LAYER`] in `layer`): level 0 at the origin, its content
-    /// [`GUTTER`] texels in. `None` for a cell that does not lie inside
-    /// the layer, or content that does not fit it.
     #[must_use]
     pub fn at(
         fitted: &Fitted,
@@ -1088,10 +834,6 @@ impl ChartUv {
     }
 }
 
-/// The GPU array a chart table describes: the renderer that wrote it,
-/// the installation and atlas it was written for, and the renderer's
-/// resource generation then (S10-12 design §5.3). A table draws only in a
-/// frame whose live key is equal ([`ChartTable::drawable`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ChartKey {
     pub renderer: u64,
@@ -1100,9 +842,6 @@ pub struct ChartKey {
     pub generation: u64,
 }
 
-/// The chart images an installation draws, by [`ChartImage::index`]: an
-/// entry without a uv is absent, and draws nothing. Its key names the
-/// array its uvs describe; a table without one describes none.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChartTable {
     uvs: [Option<ChartUv>; 3],
@@ -1110,14 +849,11 @@ pub struct ChartTable {
 }
 
 impl ChartTable {
-    /// All absent, of no array.
     pub const ABSENT: Self = Self {
         uvs: [None, None, None],
         key: None,
     };
 
-    /// The stage file `stage`, the back image `back` and the banner
-    /// `banner`, of no array until [`keyed`](Self::keyed).
     #[must_use]
     pub const fn new(
         stage: Option<ChartUv>,
@@ -1130,7 +866,6 @@ impl ChartTable {
         }
     }
 
-    /// The same table, describing the array `key` names.
     #[must_use]
     pub const fn keyed(self, key: ChartKey) -> Self {
         Self {
@@ -1139,30 +874,23 @@ impl ChartTable {
         }
     }
 
-    /// The array it describes, if any.
     #[must_use]
     pub const fn key(&self) -> Option<ChartKey> {
         self.key
     }
 
-    /// Whether a frame whose live key is `live` may draw it: both keys
-    /// known and equal. The one guarantee that no copy draws texels of
-    /// another array, whatever the order of publications, restores, array
-    /// uploads and device loss: the frame's own renderer gives `live`.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn drawable(&self, live: Option<ChartKey>) -> bool {
         live.is_some() && self.key == live
     }
 
-    /// `which`'s uv, `None` when it is absent.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn get(&self, which: ChartImage) -> Option<ChartUv> {
         self.uvs.get(which.index()).copied().flatten()
     }
 
-    /// Whether `which` is present: drawable from this table.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn present(&self, which: ChartImage) -> bool {
@@ -1170,46 +898,23 @@ impl ChartTable {
     }
 }
 
-/// How a chart image meets its destination: the stretch a skin names
-/// (`skin/StretchType.java` at `0.8.9`), applied at placement against the
-/// image's native size, which no import can know. The importer's cropping
-/// stretches have no case here: it drops them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChartStretch {
-    /// The destination as given (0, and any other mode the importer keeps).
     Fill,
-    /// 1: the image's aspect, inside the destination, centred.
     Inner,
-    /// 2: the image's aspect, covering the destination, centred.
     Outer,
-    /// 4: the destination's width, the image's aspect.
     FitWidth,
-    /// 6: the destination's height, the image's aspect.
     FitHeight,
-    /// 8: the native size, shrunk to fit and never enlarged, at placement.
     NoExpanding,
-    /// 9: exactly the native size, at placement.
     NoResize,
 }
 
 impl ChartStretch {
-    /// Whether its draw stays inside the destination, whatever the
-    /// image's native size: [`Fill`](Self::Fill), [`Inner`](Self::Inner)
-    /// and [`NoExpanding`](Self::NoExpanding). The others can draw past
-    /// it, by how much depending on the native size.
     #[must_use]
     pub const fn bounded(self) -> bool {
         matches!(self, Self::Fill | Self::Inner | Self::NoExpanding)
     }
 
-    /// The destination `[x, y, w, h]` (author pixels) of an image of
-    /// `native` texels, and the native size the quad keeps at placement
-    /// for [`NoExpanding`](Self::NoExpanding) and
-    /// [`NoResize`](Self::NoResize), as an imported image's stretch is
-    /// baked (the importer's `track::stretch`, over exact rationals), its
-    /// edges then rounded half up as the importer rounds a baked key's (y
-    /// down, `Rect::model_from`). An image without area keeps the
-    /// destination.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn place(self, [x, y, w, h]: [f32; 4], native: [u32; 2]) -> ([f32; 4], Option<Native>) {
@@ -1217,18 +922,12 @@ impl ChartStretch {
         if iw == 0 || ih == 0 {
             return ([x, y, w, h], None);
         }
-        // Exact rationals over 2^24 ([`exact`]), so each half-up decision
-        // on whole or keyed coordinates is the importer's, never a float's.
         let Some([qx, qy, qw, qh]) = exact([x, y, w, h]) else {
             return ([x, y, w, h], None);
         };
         let (iw, ih) = (i128::from(iw), i128::from(ih));
-        // Edge `num / den` (over 2^24) rounded half up: ⌊num / den + 1/2⌋.
         let up = |num: i128, den: i128| (2 * num + den * ONE).div_euclid(2 * den * ONE);
-        // Integer edges left, top, right and bottom as a rect.
         let rect = |l: i128, t: i128, r: i128, b: i128| [l, t, r - l, b - t].map(to_f32);
-        // The image's height at the destination's width, centred:
-        // top = y + (h·iw − ih·w) / (2·iw), bottom = y + (h·iw + ih·w) / (2·iw).
         let fit_height = || {
             let den = 2 * iw;
             rect(
@@ -1238,7 +937,6 @@ impl ChartStretch {
                 up(den * qy + qh * iw + ih * qw, den),
             )
         };
-        // The image's width at the destination's height, centred.
         let fit_width = || {
             let den = 2 * ih;
             rect(
@@ -1248,7 +946,6 @@ impl ChartStretch {
                 up(qy + qh, 1),
             )
         };
-        // sx ≤ sy, as w / iw ≤ h / ih.
         let narrower = qw * ih <= qh * iw;
         let wider = qw * ih >= qh * iw;
         let rect = match self {
