@@ -1051,6 +1051,7 @@ impl Hook {
                     continue;
                 }
                 Request::Replay(feed) => {
+                    self.end_playback(sources);
                     if let Some((_, capacity)) = self.replay.take() {
                         sources.set_queue_capacity(capacity);
                     }
@@ -1316,9 +1317,15 @@ impl Hook {
                     None => sources.open_play(now, origin),
                     Some(generation) => {
                         if focus_moved(&self.controls, focus) {
+                            self.end_playback(sources);
                             return None;
                         }
-                        let start = candidate(sources.open_candidate(now, origin, generation))?;
+                        let Some(start) =
+                            candidate(sources.open_candidate(now, origin, generation))
+                        else {
+                            self.end_playback(sources);
+                            return None;
+                        };
                         published_opening(&self.controls, generation);
                         start
                     }
@@ -1488,9 +1495,9 @@ impl Hook {
         self.replaying = Some(script);
     }
 
-    fn end_playback(&mut self, sources: &mut SourceSet) {
+    fn end_playback(&mut self, sources: &mut SourceSet) -> bool {
         if self.replaying.take().is_none() {
-            return;
+            return false;
         }
         if let Some((feed, _)) = &self.replay {
             for i in 0..feed.kinds.len() {
@@ -1498,8 +1505,8 @@ impl Hook {
             }
         }
         sources.set_watched(false);
-        self.played_back = true;
         sources.set_publish_limit(None);
+        true
     }
 
     fn close(&mut self, sources: &mut SourceSet) -> (Closing, Vec<String>) {
@@ -1513,7 +1520,7 @@ impl Hook {
         let lines = out_of_range_warnings(sources);
         sources.close_recording();
         self.origin = None;
-        self.end_playback(sources);
+        self.played_back = self.end_playback(sources);
         // Between plays every batch is on the clock.
         sources.set_presentation_offset(TimeUs(0));
         self.script_origin = None;
@@ -4707,5 +4714,54 @@ mod replay_tests {
         assert!(link.connected(), "a device plugged in since is connected");
         unplug(&mut hook, &mut sources, NEW_PAD, origin + 3_300 * MS);
         assert!(!link.connected(), "no device is connected");
+    }
+
+    fn two_source_record() -> replay::PlayRecord {
+        let mut record = record();
+        let second = record.devices.sources[0].clone();
+        record.devices.sources.push(second);
+        record
+    }
+
+    fn defer_a_playback(hook: &mut Hook, link: &InputLink, sources: &mut SourceSet, at: i64) {
+        let deferred = ask(hook, link, sources, at, (Some(1), Some(99)));
+        assert!(matches!(deferred, Reply::Deferred));
+        assert_eq!(sources.takes_part(REPLAYED), None, "a fed device left");
+    }
+
+    #[test]
+    fn a_deferred_playback_left_for_a_normal_play_leaves_no_fed_source() {
+        let (mut sources, _controls, mut hook, link) = hooked();
+        link.replay(Some(ReplayFeed::of(&two_source_record())));
+        let t = 10_000 * MS;
+        defer_a_playback(&mut hook, &link, &mut sources, t);
+        link.replay(None);
+        let opening = open(&mut hook, &link, &mut sources, t + 100 * MS);
+        assert_eq!(sources_of(&sources), [KEYBOARD]);
+        assert_eq!(opening.readers.len(), 1);
+    }
+
+    #[test]
+    fn a_deferred_playback_left_for_a_smaller_one_leaves_no_old_fed_source() {
+        let (mut sources, _controls, mut hook, link) = hooked();
+        link.replay(Some(ReplayFeed::of(&two_source_record())));
+        let t = 10_000 * MS;
+        defer_a_playback(&mut hook, &link, &mut sources, t);
+        link.replay(Some(ReplayFeed::of(&record())));
+        let opening = open(&mut hook, &link, &mut sources, t + 100 * MS);
+        assert_eq!(sources_of(&sources), [REPLAYED]);
+        assert_eq!(opening.kinds, [DeviceKind::Keyboard]);
+    }
+
+    #[test]
+    fn a_new_replay_ends_the_playback_left_open() {
+        let (mut sources, _controls, mut hook, link) = hooked();
+        link.replay(Some(ReplayFeed::of(&record())));
+        let _opening = open(&mut hook, &link, &mut sources, 10_000 * MS);
+        assert_eq!(sources.takes_part(REPLAYED), Some(true));
+        link.replay(None);
+        hook.wake(&mut sources, TimeUs(10_100 * MS));
+        assert_eq!(sources.takes_part(REPLAYED), None);
+        assert_eq!(sources.takes_part(KEYBOARD), Some(true));
     }
 }
