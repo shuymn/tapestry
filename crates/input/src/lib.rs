@@ -1,39 +1,3 @@
-//! Input sources.
-//!
-//! One physical device is one source with its own queue, watermark and
-//! input offset. The input thread pushes a batch of events into each
-//! source's queue, then publishes `fresh − 1 µs` from a clock read taken
-//! after the push ([`SourceSet::end_batch`]); the logic thread reads the
-//! publication with `Acquire` before popping, so every event at or below it
-//! is already poppable. The participants are frozen when an attempt opens
-//! its one source table ([`SourceSet::open_attempt`]), and the controls
-//! held at the opening's boundary go into [`eval::InputStart`].
-//! The [`FocusGate`] keeps input received after focus loss out of the log.
-//! While recording is closed, the configured controller's bound controls
-//! can drive the menus instead ([`MenuTap`], [`SourceSet::set_menu`]),
-//! through a bounded queue; nothing of it is recorded. The play
-//! adjustments' controls go through their own bounded tap
-//! ([`AdjustmentTap`]), recording open or not, which also keeps the
-//! physical hold latch ([`HoldLatch`]) and writes the tuning controls'
-//! activity into the loading state's record ([`ActivityRecord`]).
-//!
-//! [`ScriptedInput`] feeds a scenario or a recorded log through the same
-//! path. [`autoplay`] makes the inputs that hit every note of a chart, and
-//! [`AutoplayInput`] feeds them on the input thread, submitting every due
-//! event before its source publishes past it (the queue is sized for the
-//! whole stream; an overflow marks the recording incomplete).
-//!
-//! On Windows, the input thread (`InputThread`) receives keyboards and
-//! HID game controllers through Raw Input and stamps each batch with the
-//! QPC read at its wake (`QpcClock`); when it wakes is [`cadence`]'s
-//! portable state machine. Decoding the Raw Input packets
-//! ([`raw`]), turning controller reports into packets ([`hid`]) and
-//! converting QPC ticks ([`qpc_to_us`]) are portable.
-//!
-//! After construction (and after [`SourceSet::open_attempt`]), pushing,
-//! publishing and tapping allocate nothing.
-
-// Only the Windows OS calls use `unsafe`, in the `win` module.
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 #![cfg_attr(windows, deny(unsafe_code))]
 
@@ -87,11 +51,6 @@ pub use win::{
     hid_usages, keyboard_target,
 };
 
-/// Something that delivers input to a [`SourceSet`], such as a script in
-/// tests. The Raw Input receiver polls the same way but is not `Send`: it
-/// stays on the input thread that owns its window.
 pub trait InputAdapter: Send {
-    /// Delivers everything received up to `now`, in batches, and ends with
-    /// a publication.
     fn poll(&mut self, now: TimeUs, sources: &mut SourceSet);
 }
