@@ -1,39 +1,3 @@
-//! Sound bank, mixer and audio clock (design.md "Audio", "Aligning Audio to
-//! the Judgment Timeline").
-//!
-//! - [`load_bank`] decodes the sounds a chart references into i16 at the
-//!   device rate, stores files with identical contents once, and refuses a
-//!   bank over the caps of [`BankLimits`] before decoding when the files
-//!   declare their length, and while decoding otherwise. [`load_bank_at`]
-//!   converts them for a practice [`Speed`] in a second [`Stage`], with each
-//!   stage's workspace bound charged before it is built. [`decode_one`]
-//!   decodes one file the same way under a [`PickBudget`] that the calls of
-//!   one pick of system sounds share.
-//! - [`Mixer`] sums preallocated voices in `f32`, steals the oldest voice
-//!   with a short fade when all are busy, scales each voice by its
-//!   channel's volume (key or background), applies the play's fixed gain (0.5, or the chart's normalization gain), and a static soft
-//!   clipper that keeps the sum within full scale without riding its gain
-//!   or adding latency.
-//! - [`MixClock`] maps output frames to the judgment timeline from the
-//!   buffer events, re-anchored on every period.
-//! - [`AudioEngine::step`] is one wake of the audio thread: it drains sound
-//!   commands, schedules BGM, and renders one block into an
-//!   [`AudioOutput`]. [`SimDevice`] and [`RecordingOutput`] stand in for the
-//!   device in tests and headless runs. [`SeekPlan`] works out, off the audio
-//!   thread, the sounds still playing partway into a schedule, and
-//!   [`AudioEngine::seek`] starts a play there.
-//! - [`SystemVoices`] plays the player's own sounds and the decision tone
-//!   after the chart's mix, from generations installed and returned through
-//!   preallocated rings, in the order their requests were numbered.
-//!
-//! [`run_audio`] is the audio thread loop: one step per buffer event until
-//! asked to stop. On Windows, `WasapiShared` is the device: WASAPI shared
-//! mode, event-driven, at the shortest engine period the endpoint offers.
-//!
-//! Output buffers are two interleaved `f32` channels (left, right). Nothing
-//! on the step path allocates once the engine is built.
-
-// Only the Windows OS calls use `unsafe`, in the `wasapi` module.
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 #![cfg_attr(windows, deny(unsafe_code))]
 
@@ -87,5 +51,4 @@ pub use wasapi::{
     WasapiShared, WasapiStats,
 };
 
-/// Channels of every output buffer (interleaved left, right).
 pub const CHANNELS: usize = 2;

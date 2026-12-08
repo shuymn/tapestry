@@ -1,25 +1,3 @@
-//! Windows: WASAPI shared-mode output (design.md "Audio", "Path from Press to
-//! Sound").
-//!
-//! The stream runs on the default render endpoint in the endpoint's mix
-//! format, event-driven. `IAudioClient3` initializes it at the shortest
-//! engine period; if the endpoint refuses that, a fresh `IAudioClient`
-//! initializes it at the default period, and the refusal is recorded in
-//! [`Grant::fallback`]. The output keeps two periods queued at first (fewer
-//! only if the buffer cannot hold them); between plays the queue can be
-//! deepened up to [`MAX_QUEUE_PERIODS`] that the buffer holds
-//! ([`AudioOutput::set_queue_periods`]). `IAudioClient3` chooses its own
-//! buffer, often just over two periods; when its shortest period is also
-//! the default one, nothing is gained from it, and `IAudioClient` is
-//! initialized at that period with a buffer of [`MAX_QUEUE_PERIODS`]
-//! instead ([`Grant::widened`]). The buffer's size adds no latency: only
-//! the queued frames do. The thread that opens it joins the MMCSS "Pro
-//! Audio" task.
-//!
-//! The mix clock is taken from the buffer events by the engine.
-//! `IAudioClock::GetPosition` is read at each wake only as a diagnostic
-//! ([`WasapiStats::position`]).
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::fmt;
@@ -48,41 +26,23 @@ use windows::core::{HRESULT, Interface, w};
 use crate::CHANNELS;
 use crate::output::{AudioOutput, MAX_QUEUE_PERIODS, OutputError, Wake};
 
-/// Periods kept queued on the device when it opens (design.md "Path from
-/// Press to Sound": with one, audio dropped out repeatedly).
 pub const QUEUE_PERIODS: u32 = 2;
 
-/// How long a wait for a buffer event may take before the output reports
-/// [`OutputError::Stalled`], ms: far beyond any shared-mode period.
 pub const EVENT_TIMEOUT_MS: u32 = 500;
 
-/// Why the output could not be opened or closed.
 #[derive(Debug, thiserror::Error)]
 pub enum WasapiError {
-    /// There is no default render endpoint.
     #[error("there is no default audio output device")]
     NoEndpoint,
-    /// The endpoint's mix format is not 32-bit float with at least two
-    /// channels.
     #[error(
         "the audio device's shared format is not supported \
          (tag {tag:#06x}, {bits} bits, {channels} channels; \
          32-bit float with at least 2 channels is required)"
     )]
-    UnsupportedFormat {
-        /// `wFormatTag`.
-        tag: u16,
-        /// `wBitsPerSample`.
-        bits: u16,
-        /// `nChannels`.
-        channels: u16,
-    },
-    /// An OS call failed.
+    UnsupportedFormat { tag: u16, bits: u16, channels: u16 },
     #[error("{call} failed")]
     Os {
-        /// The call.
         call: &'static str,
-        /// Its error.
         #[source]
         error: windows::core::Error,
     },
@@ -94,103 +54,61 @@ impl WasapiError {
     }
 }
 
-/// The shared-mode engine periods an endpoint offers, in frames
-/// (`IAudioClient3::GetSharedModeEnginePeriod`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EnginePeriods {
-    /// The default period.
     pub default: u32,
-    /// The step between allowed periods.
     pub fundamental: u32,
-    /// The shortest period.
     pub min: u32,
-    /// The longest period.
     pub max: u32,
 }
 
-/// Why `IAudioClient3` was not used: the call that refused and its code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fallback {
-    /// The refusing call.
     pub call: &'static str,
-    /// Its `HRESULT`.
     pub code: i32,
 }
 
-/// What the endpoint granted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grant {
-    /// Frames per second.
     pub rate: u32,
-    /// Channels of the endpoint's format; the output fills the first two.
     pub channels: u16,
-    /// The engine period, frames.
     pub period: u32,
-    /// The device buffer, frames.
     pub buffer: u32,
-    /// Periods kept queued when it opened.
     pub queue_periods: u32,
-    /// The most periods the queue can hold: what the buffer holds, at most
-    /// [`MAX_QUEUE_PERIODS`].
     pub max_queue_periods: u32,
-    /// The periods `IAudioClient3` offered, when it answered.
     pub engine_periods: Option<EnginePeriods>,
-    /// Why the default period was used instead of the shortest, if it was.
     pub fallback: Option<Fallback>,
-    /// Whether `IAudioClient3`'s buffer held fewer than
-    /// [`MAX_QUEUE_PERIODS`] at a shortest period equal to the default, so
-    /// `IAudioClient` was initialized at that period with a wider buffer.
     pub widened: bool,
-    /// Whether the opening thread joined MMCSS "Pro Audio".
     pub mmcss: bool,
 }
 
 impl Grant {
-    /// The engine period, µs (floor).
     #[must_use]
     pub fn period_us(&self) -> i64 {
         i64::from(self.period) * 1_000_000 / i64::from(self.rate.max(1))
     }
 }
 
-/// Counters of a running output.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WasapiStats {
-    /// Buffer events received.
     pub wakes: u64,
-    /// Frames released to the device.
     pub frames: u64,
-    /// The device position at the latest wake, frames
-    /// (`IAudioClock::GetPosition`). Diagnostic only: the mix clock does
-    /// not use it.
     pub position: Option<u64>,
-    /// Wakes whose position read failed.
     pub position_failures: u64,
-    /// Wakes whose padding was read more than half a period after the
-    /// event returned. Their observation stays valid (the time is read
-    /// after the padding) but is looser.
     pub slow_padding_reads: u64,
-    /// The latest timed wake.
     pub last: Option<WakeTrace>,
 }
 
-/// One timed wake, for diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WakeTrace {
-    /// When the wait for the buffer event returned.
     pub woke: TimeUs,
-    /// When the padding read returned: the wake's [`Wake::at`].
     pub read: TimeUs,
-    /// The padding read, frames.
     pub padding: u32,
 }
 
-/// Balances a successful `CoInitializeEx` on the thread that made it.
 struct Com;
 
 impl Com {
-    /// Joins the multithreaded apartment. A thread already in a
-    /// single-threaded apartment keeps it, and COM is usable there too.
     fn init() -> Result<Option<Self>, WasapiError> {
         // SAFETY: per-thread COM initialization, balanced by the drop.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -229,14 +147,10 @@ impl Drop for Mmcss {
     }
 }
 
-/// How a wait for a buffer event ended.
 #[derive(Debug)]
 enum Signal {
-    /// The event was signaled.
     Event,
-    /// The timeout passed first.
     Timeout,
-    /// The wait itself failed, with the thread's last error.
     Failed(windows::core::Error),
 }
 
@@ -270,7 +184,6 @@ impl Drop for Event {
     }
 }
 
-/// The endpoint's mix format, owned (allocated by `GetMixFormat`).
 struct MixFormat(*mut WAVEFORMATEX);
 
 impl Drop for MixFormat {
@@ -280,9 +193,6 @@ impl Drop for MixFormat {
     }
 }
 
-/// The rate and channels of a mix format, if the output can write it:
-/// 32-bit float, plain or extensible, with at least two channels.
-///
 /// # Safety
 ///
 /// `format` points to a readable `WAVEFORMATEX`, followed by the rest of a
@@ -314,43 +224,25 @@ unsafe fn check_format(format: *const WAVEFORMATEX) -> Result<(u32, u16), Wasapi
     Ok((f.nSamplesPerSec, channels))
 }
 
-/// Periods a buffer of `buffer` frames can keep queued, at least one and at
-/// most [`MAX_QUEUE_PERIODS`].
 fn buffer_periods(buffer: u32, period: u32) -> u32 {
     (buffer / period.max(1)).clamp(1, MAX_QUEUE_PERIODS)
 }
 
-/// Frames to write: whole periods up to `queue` frames queued.
 fn room(queue: u32, padding: u32, period: u32) -> u32 {
     let period = period.max(1);
     queue.saturating_sub(padding) / period * period
 }
 
-/// The opening decision once `IAudioClient3` initialized a stream at
-/// `period` frames with a `buffer`-frame buffer, having offered `offered`:
-/// `Some(period)` to reopen through `IAudioClient` at that same period with
-/// a wider buffer, `None` to keep the stream. It reopens when the buffer
-/// holds fewer than [`MAX_QUEUE_PERIODS`] periods and the shortest period
-/// is the default, so the shorter period `IAudioClient3` exists for is not
-/// there to lose.
 fn reopen_wider(offered: Option<EnginePeriods>, period: u32, buffer: u32) -> Option<u32> {
     offered
         .filter(|p| buffer_periods(buffer, period) < MAX_QUEUE_PERIODS && p.min >= p.default)
         .map(|_| period)
 }
 
-/// The buffer to ask `IAudioClient::Initialize` for, 100 ns units:
-/// [`MAX_QUEUE_PERIODS`] default periods and half of one more, so rounding
-/// to frames cannot leave it short.
 fn wide_buffer_hns(default_period_hns: i64) -> i64 {
     default_period_hns * i64::from(MAX_QUEUE_PERIODS) + default_period_hns / 2
 }
 
-/// A fresh client on `device`, initialized at the default period with a
-/// buffer of [`MAX_QUEUE_PERIODS`] periods, and that period in frames:
-/// `exact` when the caller knows it in frames, else the default period's
-/// duration rounded to the nearest frame.
-///
 /// # Safety
 ///
 /// `format` is the endpoint's mix format.
@@ -387,18 +279,11 @@ unsafe fn init_default(
     }
 }
 
-/// A duration in 100 ns units as frames at `rate`, rounded to the nearest
-/// frame: a period is reported in 100 ns units, which cut most periods
-/// short of a whole frame (448 frames at 44.1 kHz are 101 587 units, 447.998
-/// frames).
 fn hns_to_frames(hns: i64, rate: u32) -> u32 {
     let scaled = i128::from(hns.max(0)) * i128::from(rate);
     u32::try_from((scaled + 5_000_000) / 10_000_000).unwrap_or(u32::MAX)
 }
 
-/// Copies interleaved stereo `src` into `dst`, native-endian `f32` frames
-/// of `channels` channels: left and right into the first two, silence in
-/// the rest.
 fn spread(src: &[f32], dst: &mut [u8], channels: usize) {
     let sample = size_of::<f32>();
     for (frame, out) in src
@@ -414,14 +299,11 @@ fn spread(src: &[f32], dst: &mut [u8], channels: usize) {
     }
 }
 
-/// A device position in `hz` units per second as frames at `rate`
-/// (floor); `None` for a zero frequency or past `u64`.
 fn position_frames(position: u64, hz: u64, rate: u32) -> Option<u64> {
     let frames = u128::from(position) * u128::from(rate);
     u64::try_from(frames.checked_div(u128::from(hz))?).ok()
 }
 
-/// The output error for a failed call on a running stream.
 fn output_error(e: &windows::core::Error) -> OutputError {
     if e.code() == AUDCLNT_E_DEVICE_INVALIDATED {
         OutputError::DeviceLost
@@ -430,7 +312,6 @@ fn output_error(e: &windows::core::Error) -> OutputError {
     }
 }
 
-/// The open error for a failed default endpoint lookup.
 fn endpoint_error(e: windows::core::Error) -> WasapiError {
     if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) {
         WasapiError::NoEndpoint
@@ -439,8 +320,6 @@ fn endpoint_error(e: windows::core::Error) -> WasapiError {
     }
 }
 
-/// The client initialized at the shortest engine period, and that period.
-///
 /// # Safety
 ///
 /// `format` is the endpoint's mix format.
@@ -485,28 +364,17 @@ unsafe fn init_shortest(
     Ok((client, period))
 }
 
-/// The calls the output makes on its stream: the endpoint makes them with
-/// COM, and tests with a scripted device.
 trait Device {
-    /// Starts the stream.
     fn start(&mut self) -> windows::core::Result<()>;
-    /// Waits for the next buffer event.
     fn wait(&mut self, timeout_ms: u32) -> Signal;
-    /// Frames queued and not yet read by the engine.
     fn padding(&mut self) -> windows::core::Result<u32>;
-    /// Gets a buffer of `frames` frames, lets `f` fill its bytes, and
-    /// releases it. `f` is not called when getting the buffer fails.
     fn fill(&mut self, frames: u32, f: impl FnOnce(&mut [u8])) -> windows::core::Result<()>;
-    /// The device's playback position in frames, if it reports one.
     fn position(&mut self) -> Option<windows::core::Result<u64>>;
-    /// Stops the stream.
     fn stop(&mut self) -> windows::core::Result<()>;
 }
 
-/// The COM side of an initialized shared-mode stream.
 struct Endpoint {
     render: IAudioRenderClient,
-    /// The clock service and its frequency, for the diagnostic position.
     position: Option<(IAudioClock, u64)>,
     client: IAudioClient,
     event: Event,
@@ -557,34 +425,23 @@ impl Device for Endpoint {
     }
 }
 
-/// Where the stream is in its startup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    /// Nothing asked for yet: the next wait primes.
     Unprimed,
-    /// The priming wake was given: the stream starts at the next wait,
-    /// once the queue holds the prefill.
     Primed,
-    /// Started.
     Running,
 }
 
-/// The output's logic over a [`Device`]: startup order, the timing of
-/// each wake, the queue, and faults. Allocates only in [`Stream::new`].
 struct Stream<D, C> {
     dev: D,
     clock: C,
     rate: u32,
     period: u32,
-    /// Frames to keep queued: whole periods.
     queue: u32,
-    /// The most periods the queue may hold.
     max_queue_periods: u32,
     channels: usize,
     period_us: i64,
-    /// The engine's stereo block, spread into the device buffer.
     scratch: Vec<f32>,
-    /// Queued frames as of the latest wake, plus those written since.
     padding: u32,
     phase: Phase,
     fault: Option<OutputError>,
@@ -592,9 +449,6 @@ struct Stream<D, C> {
 }
 
 impl<D: Device, C: TimeSource> Stream<D, C> {
-    /// A stream of `(rate, period, channels)` keeping `queue_periods`
-    /// queued, which may later change up to `max_queue_periods`; its block
-    /// is sized for the most.
     fn new(
         dev: D,
         clock: C,
@@ -620,7 +474,6 @@ impl<D: Device, C: TimeSource> Stream<D, C> {
         }
     }
 
-    /// A wake the engine takes no timing from.
     fn priming(&self) -> Wake {
         Wake {
             queued_from: self.stats.frames.saturating_sub(u64::from(self.padding)),
@@ -637,7 +490,6 @@ impl<D: Device, C: TimeSource> Stream<D, C> {
 }
 
 impl<D: Device, C> Stream<D, C> {
-    /// Stops the stream if it was started.
     fn stop(&mut self) -> windows::core::Result<()> {
         if self.phase != Phase::Running {
             return Ok(());
@@ -656,12 +508,6 @@ impl<D: Device, C: TimeSource> AudioOutput for Stream<D, C> {
         self.period
     }
 
-    /// The first wake is a priming one, for the first write to fill the
-    /// queue; the next starts the stream, once the queue holds that fill,
-    /// and waits for its first buffer event. A timed wake's time is read
-    /// right after the padding, so the pass that reads its first queued
-    /// frame comes after it, within a period. A failed or timed-out wait or
-    /// a failed call makes the next write fail.
     fn wait(&mut self) -> Wake {
         if self.fault.is_some() {
             return self.priming();
@@ -750,12 +596,6 @@ impl<D: Device, C: TimeSource> AudioOutput for Stream<D, C> {
     }
 }
 
-/// The WASAPI shared-mode output on the default render endpoint.
-///
-/// It is used on the thread that opened it, which is the audio thread: the
-/// COM objects and the MMCSS registration belong to that thread, so the
-/// type is not `Send`. Wake times are read from `C`. Waiting and writing
-/// allocate nothing.
 pub struct WasapiShared<C> {
     // The stream first: fields drop in order, and COM must outlive it.
     stream: Stream<Endpoint, C>,
@@ -765,22 +605,10 @@ pub struct WasapiShared<C> {
 }
 
 impl<C: TimeSource> WasapiShared<C> {
-    /// Opens the default render endpoint in shared mode, at the shortest
-    /// engine period `IAudioClient3` offers, else at the default period.
-    /// The first [`AudioOutput::wait`] is a priming one; the stream starts
-    /// at the second, after the first write has filled the queue.
-    ///
-    /// # Errors
-    ///
-    /// [`WasapiError::NoEndpoint`] without a default endpoint,
-    /// [`WasapiError::UnsupportedFormat`] for a mix format other than
-    /// 32-bit float stereo or wider, and the failing call otherwise.
     pub fn open(clock: C) -> Result<Self, WasapiError> {
         Self::open_inner(clock, None)
     }
 
-    /// [`WasapiShared::open`], with `IAudioClient3` refused as `refuse`
-    /// says when it is set (to exercise the fallback).
     fn open_inner(clock: C, refuse: Option<Fallback>) -> Result<Self, WasapiError> {
         let com = Com::init()?;
         let mmcss = Mmcss::pro_audio();
@@ -809,7 +637,6 @@ impl<C: TimeSource> WasapiShared<C> {
                     let buffer = client.GetBufferSize().map_err(|e| os("GetBufferSize", e))?;
                     match reopen_wider(engine_periods, period, buffer) {
                         Some(exact) => {
-                            // Released before the wider stream opens.
                             drop(client);
                             let (client, period) =
                                 init_default(&device, format.0, rate, Some(exact))?;
@@ -875,23 +702,16 @@ impl<C: TimeSource> WasapiShared<C> {
         })
     }
 
-    /// What the endpoint granted.
     #[must_use]
     pub fn grant(&self) -> &Grant {
         &self.grant
     }
 
-    /// The counters so far.
     #[must_use]
     pub fn stats(&self) -> &WasapiStats {
         &self.stream.stats
     }
 
-    /// Stops the stream and releases the device.
-    ///
-    /// # Errors
-    ///
-    /// `IAudioClient::Stop`'s failure; the device is released anyway.
     pub fn close(mut self) -> Result<WasapiStats, WasapiError> {
         let stats = self.stream.stats;
         self.stream
@@ -956,7 +776,6 @@ mod tests {
 
     use super::*;
 
-    /// µs since the clock was made.
     struct Elapsed(Instant);
 
     impl TimeSource for Elapsed {
@@ -987,7 +806,6 @@ mod tests {
         f
     }
 
-    // The float and PCM subformat GUIDs, from ksmedia.h.
     const FLOAT: GUID = GUID::from_u128(0x0000_0003_0000_0010_8000_00aa_0038_9b71);
     const PCM: GUID = GUID::from_u128(0x0000_0001_0000_0010_8000_00aa_0038_9b71);
 
@@ -1018,13 +836,11 @@ mod tests {
 
     #[test]
     fn other_mix_formats_are_refused_with_what_they_are() {
-        // Integer PCM, plain and extensible.
         assert_eq!(check(&plain(1, 16, 2, 48_000)), Err((1, 16, 2)));
         assert_eq!(
             check_ext(&extensible(PCM, 32, 2, 48_000)),
             Err((0xFFFE, 32, 2))
         );
-        // Float, but 64-bit or mono.
         assert_eq!(check(&plain(3, 64, 2, 48_000)), Err((3, 64, 2)));
         assert_eq!(
             check_ext(&extensible(FLOAT, 32, 1, 48_000)),
@@ -1041,8 +857,6 @@ mod tests {
         assert_eq!(buffer_periods(100, 480), 1);
     }
 
-    /// `IAudioClient3` is given up only for a buffer short of three periods
-    /// at a shortest period that is the default one.
     #[test]
     fn a_short_buffer_is_widened_only_when_no_shorter_period_is_lost() {
         let fixed = EnginePeriods {
@@ -1052,12 +866,9 @@ mod tests {
             max: 441,
         };
         let shorter = EnginePeriods { min: 147, ..fixed };
-        // The development PC's interface: 970 frames hold two periods of
-        // 441, reopened at exactly 441.
         assert_eq!(reopen_wider(Some(fixed), 441, 970), Some(441));
         assert_eq!(reopen_wider(Some(fixed), 441, 1_323), None);
         assert_eq!(reopen_wider(Some(shorter), 147, 400), None);
-        // A fractional period is kept as `IAudioClient3` gave it.
         let fractional = EnginePeriods {
             default: 448,
             fundamental: 448,
@@ -1066,7 +877,6 @@ mod tests {
         };
         assert_eq!(reopen_wider(Some(fractional), 448, 970), Some(448));
         assert_eq!(reopen_wider(None, 441, 970), None);
-        // 10 ms: three periods and a half, 35 ms.
         assert_eq!(wide_buffer_hns(100_000), 350_000);
         assert!(hns_to_frames(wide_buffer_hns(100_000), 44_100) >= 3 * 441);
     }
@@ -1076,17 +886,12 @@ mod tests {
         assert_eq!(room(960, 0, 480), 960);
         assert_eq!(room(960, 480, 480), 480);
         assert_eq!(room(960, 481, 480), 0);
-        // A buffer fuller than the queue (a longer one) writes nothing.
         assert_eq!(room(960, 1_000, 480), 0);
-        // A zero period does not divide by zero.
         assert_eq!(room(960, 0, 0), 960);
     }
 
     #[test]
     fn durations_convert_to_the_nearest_frame() {
-        // By hand: 10 ms at 48 kHz is 480 frames, at 44.1 kHz 441;
-        // 10.1587 ms is 487.6 frames at 48 kHz and 447.998 at 44.1 kHz,
-        // which a floor would cut to 447.
         assert_eq!(hns_to_frames(100_000, 48_000), 480);
         assert_eq!(hns_to_frames(100_000, 44_100), 441);
         assert_eq!(hns_to_frames(101_587, 48_000), 488);
@@ -1096,7 +901,6 @@ mod tests {
 
     #[test]
     fn device_positions_convert_to_frames_or_none() {
-        // 1 s in 100 ns units at 48 kHz; a third of a second at 48 kHz.
         assert_eq!(
             position_frames(10_000_000, 10_000_000, 48_000),
             Some(48_000)
@@ -1132,7 +936,6 @@ mod tests {
             output_error(&fail),
             OutputError::Failed(0x8000_4005_u32 as i32)
         );
-        // HRESULT_FROM_WIN32(ERROR_NOT_FOUND), by hand: 0x8007_0490.
         let not_found = windows::core::Error::from_hresult(HRESULT(0x8007_0490_u32 as i32));
         assert!(matches!(endpoint_error(not_found), WasapiError::NoEndpoint));
         assert!(matches!(
@@ -1176,7 +979,6 @@ mod tests {
         .unwrap();
     }
 
-    /// Fills the queue, then takes `wakes` buffer events, writing silence.
     fn play_silence(out: &mut WasapiShared<Elapsed>, wakes: u32) {
         let queue = out.grant().queue_periods * out.grant().period;
         let first = out.wait();
@@ -1220,8 +1022,6 @@ mod tests {
     fn a_missing_buffer_event_fails_the_next_write_within_the_timeout() {
         let mut out = WasapiShared::open(Elapsed(Instant::now())).unwrap();
         play_silence(&mut out, 3);
-        // Wait on an event the device never signals; the device's own
-        // event stays open until the end.
         let _signaled = std::mem::replace(&mut out.stream.dev.event, Event::new().unwrap());
         let start = Instant::now();
         out.wait();
@@ -1231,7 +1031,6 @@ mod tests {
         let mut called = false;
         assert_eq!(out.write(|_| called = true), Err(OutputError::Stalled));
         assert!(!called);
-        // Later waits return at once.
         let start = Instant::now();
         out.wait();
         assert!(start.elapsed() < Duration::from_millis(u64::from(EVENT_TIMEOUT_MS)));
@@ -1246,7 +1045,6 @@ mod tests {
         Fill(u32),
     }
 
-    /// Reads the fake device's virtual time.
     struct FakeClock(Arc<AtomicI64>);
 
     impl TimeSource for FakeClock {
@@ -1255,11 +1053,6 @@ mod tests {
         }
     }
 
-    /// A shared-mode device on a virtual timeline (µs). Once started at
-    /// time `s`, pass `k` takes a period from the buffer at
-    /// `s + first_pass_us + k × period_us` and signals the event. A wait
-    /// returns at the event plus that wake's lateness. Every call is
-    /// logged.
     struct Fake {
         now: Arc<AtomicI64>,
         period: u64,
@@ -1270,16 +1063,11 @@ mod tests {
         passes: u64,
         released: u64,
         consumed: u64,
-        /// Passes that found less than a period.
         short_passes: u64,
         signaled: bool,
-        /// Each wake's lateness after its event, µs, by wake (0 past the end).
         late: Vec<i64>,
-        /// A wake whose padding read takes this long, µs.
         slow_read: Option<(u64, i64)>,
-        /// How long the first fill takes, µs.
         prefill_us: i64,
-        /// What every wait returns instead, if set.
         forced: Option<fn() -> Signal>,
         wakes: u64,
         calls: Vec<Call>,
@@ -1318,7 +1106,6 @@ mod tests {
             Some(self.started? + self.first_pass_us + k as i64 * self.period_us)
         }
 
-        /// Moves time to `t`, running the passes due by then.
         fn advance_to(&mut self, t: i64) {
             while let Some(at) = self.pass_at(self.passes)
                 && at <= t
@@ -1332,8 +1119,6 @@ mod tests {
             self.now.store(t, Ordering::Relaxed);
         }
 
-        /// The oracle: when the pass that reads `frame` runs (valid while
-        /// no pass came up short).
         fn read_at(&self, frame: u64) -> i64 {
             self.pass_at(frame / self.period).unwrap()
         }
@@ -1413,7 +1198,6 @@ mod tests {
         let w = s.wait();
         assert!(w.priming);
         assert!(s.dev.calls.is_empty());
-        // A wait before anything was written primes again, unstarted.
         assert!(s.wait().priming);
         assert!(s.dev.calls.is_empty());
         s.write(|b| b.fill(0.0)).unwrap();
@@ -1425,8 +1209,6 @@ mod tests {
         );
     }
 
-    /// A queue deepened between plays is filled at the next write, never past
-    /// what the buffer holds; a buffer of two periods keeps two.
     #[test]
     fn a_deeper_queue_is_filled_at_the_next_write_up_to_the_buffer() {
         let mut fake = Fake::new();
@@ -1439,13 +1221,10 @@ mod tests {
             s.wait();
             s.write(|b| b.fill(0.0)).unwrap();
         };
-        // Prime (960), then a timed wake after one pass (480 left: 480 more).
         step();
         step();
         assert_eq!(s.set_queue_periods(3), Some(3));
         assert_eq!(s.queue_periods(), Some(3));
-        // After the next pass 480 are left: 960 more fill three periods,
-        // then each pass is refilled by one.
         let mut step = || {
             s.wait();
             s.write(|b| b.fill(0.0)).unwrap();
@@ -1469,8 +1248,6 @@ mod tests {
             ]
         );
         assert_eq!(s.dev.short_passes, 0);
-        // Asked for more than the buffer holds, or for none, it keeps what
-        // fits.
         assert_eq!(s.set_queue_periods(5), Some(3));
         assert_eq!(s.set_queue_periods(0), Some(1));
         let mut two = stream(Fake::new());
@@ -1482,8 +1259,6 @@ mod tests {
     fn a_timed_wake_precedes_the_pass_reading_its_first_queued_frame_by_at_most_a_period() {
         let mut fake = Fake::new();
         fake.late = vec![0, 3_000, 700, 9_000, 50, 4_000, 0, 2_500, 9_900, 10];
-        // At wake 5 the padding read ends 4 + 7 ms after the event: the
-        // next pass runs in between.
         fake.slow_read = Some((5, 7_000));
         let mut s = stream(fake);
         assert!(s.wait().priming);
@@ -1508,7 +1283,6 @@ mod tests {
 
     #[test]
     fn a_delayed_prefill_does_not_shift_the_mix_clock() {
-        // The prefill takes 12 ms; the first pass runs 1 ms after Start.
         let mut fake = Fake::new();
         fake.prefill_us = 12_000;
         let mut s = stream(fake);
@@ -1524,7 +1298,6 @@ mod tests {
         assert_eq!(s.dev.started, Some(12_000));
         assert_eq!(s.dev.short_passes, 0);
         for frame in [0, 480 * 7, 480 * 29] {
-            // By hand: pass k runs at 12 000 + 1 000 + 10 000 k µs.
             let pass = 13_000 + (frame / 480) as i64 * 10_000;
             assert_eq!(s.dev.read_at(frame), pass);
             assert_eq!(e.clock().time_at(frame), Some(TimeUs(pass)), "{frame}");
@@ -1561,7 +1334,6 @@ mod tests {
 
     #[test]
     fn waiting_on_a_bad_handle_fails_with_the_thread_error() {
-        // By hand: HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE) is 0x8007_0006.
         match wait_handle(HANDLE::default(), 0) {
             Signal::Failed(e) => assert_eq!(e.code(), HRESULT(0x8007_0006_u32 as i32)),
             other => panic!("{other:?}"),
