@@ -26,7 +26,7 @@ use audio::SystemKind;
 use eval::ControlId;
 use input::hid::{HidProduct, is_axis};
 use input::{MenuAction, MenuBindings, MenuEvent};
-use library::tables::Table;
+use library::tables::{Table, TableError};
 use library::{ChartEntry, FolderKey, FolderRow, Level, Score, Search, Sort};
 use rules::RulePreset;
 use skin_model::{
@@ -41,7 +41,37 @@ use crate::ui_text::{Label, Message};
 pub const LIMIT: usize = 5_000;
 
 pub fn table_store(root: &game::DataRoot) -> library::tables::TableStore {
-    library::tables::TableStore::new(root.tables(), LIMIT)
+    library::tables::TableStore::new(root.tables(), LIMIT, open_tables_lock)
+}
+
+fn open_tables_lock(path: &Path) -> Result<std::fs::File, TableError> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    let io = |source| TableError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    if game::is_link(path, crate::sound_sets_disk::link_count).map_err(io)? {
+        return Err(TableError::Link(path.to_owned()));
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .map_err(io)?;
+    let info = crate::chart_images::file_information(&file)
+        .ok_or_else(|| io(std::io::Error::last_os_error()))?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 || info.nNumberOfLinks > 1 {
+        return Err(TableError::Link(path.to_owned()));
+    }
+    Ok(file)
 }
 /// The list's lines on a page: the rest are the title, the search box, the
 /// notice and the keys.
@@ -2496,6 +2526,100 @@ mod tests {
             info: None,
             difficulty: 0,
         }
+    }
+
+    struct TableImport {
+        dir: tempfile::TempDir,
+        header: PathBuf,
+        lock: PathBuf,
+    }
+
+    impl TableImport {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let header = dir.path().join("header.json");
+            std::fs::write(&header, r#"{"name": "T", "data_url": "data.json"}"#).unwrap();
+            std::fs::write(
+                dir.path().join("data.json"),
+                format!(r#"[{{"level": "1", "md5": "{}"}}]"#, "ab".repeat(16)),
+            )
+            .unwrap();
+            let root = game::DataRoot::new(dir.path().join("data"));
+            std::fs::create_dir_all(root.tables()).unwrap();
+            let lock = root.tables().join("tables.lock");
+            Self { dir, header, lock }
+        }
+
+        fn import(&self) -> Result<(), library::tables::TableError> {
+            let root = game::DataRoot::new(self.dir.path().join("data"));
+            super::table_store(&root)
+                .import(&self.header, None)
+                .map(drop)
+        }
+
+        fn stored(&self) -> usize {
+            let root = game::DataRoot::new(self.dir.path().join("data"));
+            super::table_store(&root).load().tables.len()
+        }
+
+        fn assert_refused(&self, target: &Path) {
+            let e = self.import().unwrap_err();
+            assert!(
+                matches!(&e, library::tables::TableError::Link(p) if *p == self.lock),
+                "{e}"
+            );
+            assert_eq!(std::fs::read_to_string(target).unwrap(), "kept");
+            assert_eq!(self.stored(), 0);
+        }
+    }
+
+    #[test]
+    fn an_import_keeps_an_existing_lock_files_bytes() {
+        let t = TableImport::new();
+        std::fs::write(&t.lock, "kept").unwrap();
+        t.import().unwrap();
+        assert_eq!(std::fs::read_to_string(&t.lock).unwrap(), "kept");
+        assert_eq!(t.stored(), 1);
+    }
+
+    #[test]
+    fn a_symbolic_link_at_the_tables_lock_is_refused_and_its_target_kept() {
+        let t = TableImport::new();
+        let target = t.dir.path().join("other.txt");
+        std::fs::write(&target, "kept").unwrap();
+        if !crate::log_file::tests::symlink(&target, &t.lock) {
+            return;
+        }
+        t.assert_refused(&target);
+    }
+
+    #[test]
+    fn a_junction_at_the_tables_lock_is_refused_and_its_folder_kept() {
+        let t = TableImport::new();
+        let target = t.dir.path().join("other");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("file.txt"), "kept").unwrap();
+        let status = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&t.lock)
+            .arg(&target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        t.assert_refused(&target.join("file.txt"));
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_hard_linked_tables_lock_is_refused_and_its_other_name_kept() {
+        let t = TableImport::new();
+        let target = t.dir.path().join("other.txt");
+        std::fs::write(&target, "kept").unwrap();
+        std::fs::hard_link(&target, &t.lock).unwrap();
+        t.assert_refused(&target);
     }
 
     /// The selected chart's judgment class from its library entry's rank,

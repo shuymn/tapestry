@@ -1780,7 +1780,7 @@ impl AppRig for Headless {
         }
         // The attempt's reset at the choice; the loading state shows at
         // the deadline.
-        if let Pick::Play(_) = pick {
+        if matches!(pick, Pick::Play(_) | Pick::Replay(..)) {
             let now = self.clock.now();
             if let Some(driver) = &mut self.adjust {
                 driver
