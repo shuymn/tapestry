@@ -57,11 +57,11 @@ impl Cx<'_> {
         Ok((groups, spans))
     }
 
-    /// The BPM or STOP guide groups of list `field`: one per bar line
-    /// group (`groups`) from the list's records naming an image, as the
-    /// source makes them, drawn as `line`. Those past
-    /// [`skin_model::MAX_BAR_GROUPS`]
-    /// are dropped.
+    /// The BPM or STOP guide groups of list `field`: one per authored bar
+    /// line group (`groups`) from the list's records naming an image, as
+    /// the source makes them, drawn as `line`. Those past
+    /// [`skin_model::MAX_BAR_GROUPS`] are dropped, and refuse when they are
+    /// failure presentation.
     pub(super) fn guide_groups(
         &mut self,
         field: Option<u32>,
@@ -74,6 +74,7 @@ impl Cx<'_> {
             .map(|l| l.iter().take(groups).copied().collect())
             .unwrap_or_default();
         let mut out = (Vec::new(), Vec::new());
+        let mut full = false;
         for rec in records {
             let [id] = self.def.fields(rec, ["id"]);
             let Some(id) = self.opt_string(id, "id")? else {
@@ -84,8 +85,14 @@ impl Cx<'_> {
             }
             if self.budget.bar_groups(1).is_err() {
                 let why = NoteKind::Track(TrackWhy::Limits);
-                self.note(Some(at), Severity::Dropped, why);
-                break;
+                if self.record_failure(rec)? {
+                    let at = self.arena_span(rec);
+                    self.drop_el(Role::Critical(CriticalPart::Failure), at, why)?;
+                } else if !full {
+                    self.note(Some(at), Severity::Dropped, why);
+                }
+                full = true;
+                continue;
             }
             if let Some((def, span)) = self.bar_group(rec)? {
                 out.0.push(BarGroupDef { line, ..def });

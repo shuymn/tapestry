@@ -570,6 +570,44 @@ fn guide_lists_refuse_failure_presentation_the_source_makes() {
 }
 
 #[test]
+fn guides_past_the_group_limit_refuse_failure_presentation() {
+    let key = r#"{"x": 0, "y": 0, "w": 8, "h": 2}"#;
+    let bar = format!(r#"{{"id": "bar", "dst": [{key}]}}"#);
+    let groups = vec![bar.as_str(); skin_model::MAX_BAR_GROUPS].join(", ");
+    let failing = format!(r#"{{"id": "bar", "timer": 3, "dst": [{key}]}}"#);
+    for field in ["bpm", "stop"] {
+        let extra = format!(r#""group": [{groups}], "{field}": [{bar}, {failing}]"#);
+        let r = run(&format!("{HEADER}, {}", body("", &note(&extra), &[NOTES])));
+        refused_as_failure(
+            r,
+            r#"{"id": "bar", "timer": 3"#,
+            NoteKind::Track(TrackWhy::Limits),
+        );
+    }
+}
+
+#[test]
+fn guides_follow_the_authored_groups_past_a_dropped_one() {
+    let key = r#"{"x": 0, "y": 0, "w": 8, "h": 2}"#;
+    let bar = format!(r#"{{"id": "bar", "dst": [{key}]}}"#);
+    let groups = format!(r#"{{"id": "nothing", "dst": [{key}]}}, {bar}"#);
+    let failing = format!(r#"{{"id": "bar", "timer": 3, "dst": [{key}]}}"#);
+    let guide = |field: &str, recs: &str| {
+        let extra = format!(r#""group": [{groups}], "{field}": [{recs}]"#);
+        run(&format!("{HEADER}, {}", body("", &note(&extra), &[NOTES])))
+    };
+    for field in ["bpm", "stop"] {
+        let l = guide(field, &format!("{bar}, {bar}")).loaded;
+        assert_eq!(l.ok().skin.bar_group_count(), 3, "{field}");
+    }
+    refused_as_failure(
+        guide("time", &format!("{bar}, {failing}")),
+        r#"{"id": "bar", "timer": 3"#,
+        NoteKind::UnsupportedField { field: "time" },
+    );
+}
+
+#[test]
 fn custom_timers_resolving_to_failed_are_failure_presentation() {
     let timers = r#""customTimers": [
         {"id": 10000, "timer": 3}, {"id": 10001, "timer": 10000},

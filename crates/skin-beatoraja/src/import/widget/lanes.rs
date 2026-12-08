@@ -539,7 +539,9 @@ impl Cx<'_> {
         };
 
         let (mut bar_groups, mut bar_spans) = self.bar_groups(group, at)?;
-        let groups = bar_groups.len();
+        let groups = group
+            .and_then(|f| self.tables.nested.get(&f))
+            .map_or(0, Vec::len);
         let [bpm, stop, time] = self.def.fields(rec, ["bpm", "stop", "time"]);
         for (f, line) in [(bpm, BarLine::Bpm), (stop, BarLine::Stop)] {
             let (g, s) = self.guide_groups(f, line, groups, at)?;
