@@ -32,6 +32,8 @@ pub(crate) mod timer;
 mod track;
 mod widget;
 
+pub(crate) use widget::NOTE_PARTS;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bms_model::TimeUs;

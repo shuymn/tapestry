@@ -129,7 +129,7 @@ fn every_unresolved_part_draws_shared_generated_paint() {
     assert_eq!((r.usage.images, r.usage.frames), (3, 3));
     assert_eq!((r.usage.file_attempts, r.usage.files), (0, 0));
     let f = fallbacks(&l);
-    assert_eq!(f.len(), 96);
+    assert_eq!(f.len(), skin_beatoraja::limits::MAX_NOTE_FALLBACKS);
     // Source lane 0 is model lane 1, source lane 7 the scratch, lane 0.
     assert_eq!(f[0], ("note", 1, NoteFallback::Tap));
     assert!(f.contains(&("note", 0, NoteFallback::Tap)));

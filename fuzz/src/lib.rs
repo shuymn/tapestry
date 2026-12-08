@@ -2907,10 +2907,13 @@ fn check_usage(i: &Imported) {
             assert_eq!(n.severity, Severity::Deviation, "a lane approximation");
         }
     }
-    // Fallback paint: at most the 48 mapped parts, each reported where it
-    // is named, on a model lane, sharing at most three generated images;
-    // only lanes draw it.
-    assert!(u.note_fallbacks <= 48, "more fallbacks than mapped parts");
+    // Fallback paint: at most every part the lanes draw, each reported
+    // where it is named, on a model lane, sharing at most three generated
+    // images; only lanes draw it.
+    assert!(
+        within(u.note_fallbacks, skin_beatoraja::limits::MAX_NOTE_FALLBACKS),
+        "more fallbacks than mapped parts"
+    );
     let mut paints = 0_u8;
     let mut entries = 0_u32;
     for n in &i.report.notes {
