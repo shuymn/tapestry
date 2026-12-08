@@ -212,6 +212,7 @@ fn the_image_fields_read_before_the_settings() {
         assignment: None,
         bga: Default::default(),
         lane_option: 0,
+        assist: bms_model::AssistOptions::NONE,
     };
     fx.view(&view(vec![chart("a")], Some(0)));
     fx.skin

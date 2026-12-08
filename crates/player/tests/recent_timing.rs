@@ -300,6 +300,7 @@ fn the_recent_timing_reaches_the_skin_through_logic_and_the_frame() {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
     };
     let mut r = Rig::new(&chart, &rule, &dev, &skin, &ctx);

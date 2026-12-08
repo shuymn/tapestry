@@ -780,6 +780,7 @@ pub struct PanelChoices {
     /// `lane_option`.
     pub lane_option: game::LaneOptionSetting,
     pub ln_mode: game::LnModeSetting,
+    pub assist: bms_model::AssistOptions,
     /// `displayed_gauge`.
     pub gauge: usize,
     /// `on_failure`.
@@ -797,6 +798,7 @@ impl PanelChoices {
         Self {
             lane_option: player.lane_option,
             ln_mode: player.ln_mode,
+            assist: player.assist.options(),
             gauge: player.displayed_gauge,
             on_failure: player.on_failure,
             target: player.target,
@@ -808,6 +810,7 @@ impl PanelChoices {
     pub const fn apply_to(self, player: &mut game::PlayerSettings) {
         player.lane_option = self.lane_option;
         player.ln_mode = self.ln_mode;
+        player.assist = game::AssistSettings::of(self.assist);
         player.displayed_gauge = self.gauge;
         player.on_failure = self.on_failure;
         player.target = self.target;
@@ -864,7 +867,7 @@ impl SettingsFiles {
     }
 
     pub const fn assist(&self) -> bms_model::AssistOptions {
-        self.written.player.assist.options()
+        self.choices.assist
     }
 
     /// The option panels' items beside the play options `player.toml` is
@@ -1426,6 +1429,7 @@ mod tests {
         let choices = super::PanelChoices {
             lane_option: game::LaneOptionSetting::SRandom,
             ln_mode: game::LnModeSetting::Hcn,
+            assist: bms_model::AssistOptions::from_bits(0b101_0011).unwrap(),
             gauge: 2,
             on_failure: game::FailureAction::PlayToEnd,
             target: game::ScoreTarget::AaPlus,
@@ -1437,6 +1441,7 @@ mod tests {
         files.set_options(options);
         files.set_choices(choices);
         assert_eq!(files.choices(), choices);
+        assert_eq!(files.assist(), choices.assist);
         assert_eq!(files.write(t, 2), ["player.toml"]);
         let read = game::Settings::load(&root).unwrap().player;
         assert_eq!(read.options().unwrap(), options);

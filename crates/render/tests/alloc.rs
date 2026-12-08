@@ -312,10 +312,20 @@ impl PlaySkin for Refusing {
 #[test]
 fn frames_do_not_allocate_from_the_first() {
     let (chart, taps) = chart();
-    // The attempt prepared, its playhead included, before counting.
+    // The attempt prepared, its playhead and every lane assist included,
+    // before counting.
     let mut skin = SimpleSkin::new();
     skin.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
         .unwrap();
+    let windows = game::attempt_windows(&chart, &rules::tapestry(), true).unwrap();
+    skin.assist(
+        &chart,
+        skin_model::LaneAssist {
+            judge_area: Some(skin_model::JudgeArea::of(&windows)),
+            mark_note: true,
+            bpm_guide: true,
+        },
+    );
     let capacity = u32::try_from(MAX_SPRITES).unwrap();
     let mut staging = Staging::new(capacity, &skin.canvas([1920, 1080]));
     // A clip over the lanes' rows: its scissor is projected with the

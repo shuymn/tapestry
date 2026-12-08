@@ -4627,6 +4627,7 @@ mod tests {
             score: crate::PlayScore::NONE,
             bga_shown: true,
             lane_option: 0,
+            lane_assist: crate::LaneAssist::OFF,
             replay: false,
         };
         let mut play = skin.prepare(&chart, &ctx).unwrap();

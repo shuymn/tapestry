@@ -534,34 +534,38 @@ fn guide_lists_refuse_failure_presentation_the_source_makes() {
         let extra = format!(r#""group": [{groups}], "{field}": [{rec}]"#);
         run(&format!("{HEADER}, {}", body("", &note(&extra), &[NOTES])))
     };
-    for field in ["bpm", "stop", "time"] {
-        let rec = format!(r#"{{"id": "bar", "timer": 3, "dst": [{key}]}}"#);
-        let r = guide(field, &bar, &rec);
-        let why = NoteKind::UnsupportedField {
-            field: match field {
-                "bpm" => "bpm",
-                "stop" => "stop",
-                _ => "time",
-            },
-        };
-        refused_as_failure(r, r#"{"id": "bar", "timer": 3"#, why);
-        // Without a bar line group the source makes none; folded off or
-        // naming no image it is not failure presentation: dropped as
-        // before.
-        for (groups, rec) in [
-            (String::new(), rec.clone()),
-            (
-                bar.clone(),
-                format!(r#"{{"id": "bar", "timer": 3, "op": [901], "dst": [{key}]}}"#),
-            ),
-            (
-                bar.clone(),
-                format!(r#"{{"id": "none", "timer": 3, "dst": [{key}]}}"#),
-            ),
-        ] {
-            let l = guide(field, &groups, &rec).loaded;
-            assert!(dropped(&l, why), "{field} {groups} {rec}");
-        }
+    let rec = format!(r#"{{"id": "bar", "timer": 3, "dst": [{key}]}}"#);
+    // The BPM and STOP guides are bar line groups: one that draws is
+    // kept, one that cannot refuses.
+    for field in ["bpm", "stop"] {
+        let l = guide(field, &bar, &rec).loaded;
+        assert_eq!(l.report().usage.bar_groups, 2, "{field}");
+        let stretched = group("bar", r#", "stretch": 3"#, key);
+        let marker = stretched.split(", \"dst\"").next().unwrap().to_owned();
+        let r = guide(field, &bar, &stretched);
+        refused_as_failure(r, &marker, NoteKind::Stretch(3));
+    }
+    let why = NoteKind::UnsupportedField { field: "time" };
+    refused_as_failure(
+        guide("time", &bar, &rec),
+        r#"{"id": "bar", "timer": 3"#,
+        why,
+    );
+    // Without a bar line group the source makes none; folded off or
+    // naming no image it is not failure presentation: dropped as before.
+    for (groups, rec) in [
+        (String::new(), rec.clone()),
+        (
+            bar.clone(),
+            format!(r#"{{"id": "bar", "timer": 3, "op": [901], "dst": [{key}]}}"#),
+        ),
+        (
+            bar.clone(),
+            format!(r#"{{"id": "none", "timer": 3, "dst": [{key}]}}"#),
+        ),
+    ] {
+        let l = guide("time", &groups, &rec).loaded;
+        assert!(dropped(&l, why), "{groups} {rec}");
     }
 }
 

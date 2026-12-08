@@ -16,7 +16,7 @@
 use skin_model::{BarGroupDef, Place};
 
 use super::super::policy::{CriticalPart, Role};
-use super::super::report::{LaneApprox, NoteKind, Span, TrackWhy};
+use super::super::report::{LaneApprox, NoteKind, Severity, Span, TrackWhy};
 use super::super::track::Stretch;
 use super::super::{Cx, Opts};
 use crate::error::ImportError;
@@ -55,6 +55,44 @@ impl Cx<'_> {
             spans.push(g.1);
         }
         Ok((groups, spans))
+    }
+
+    /// The BPM or STOP guide groups of list `field`: one per bar line
+    /// group (`groups`) from the list's records naming an image, as the
+    /// source makes them, drawn as `line`. Those past
+    /// [`skin_model::MAX_BAR_GROUPS`]
+    /// are dropped.
+    pub(super) fn guide_groups(
+        &mut self,
+        field: Option<u32>,
+        line: skin_model::BarLine,
+        groups: usize,
+        at: Span,
+    ) -> Result<Groups, ImportError> {
+        let records: Vec<u32> = field
+            .and_then(|f| self.tables.nested.get(&f))
+            .map(|l| l.iter().take(groups).copied().collect())
+            .unwrap_or_default();
+        let mut out = (Vec::new(), Vec::new());
+        for rec in records {
+            let [id] = self.def.fields(rec, ["id"]);
+            let Some(id) = self.opt_string(id, "id")? else {
+                continue;
+            };
+            if self.image_rec(&id)?.is_none() {
+                continue;
+            }
+            if self.budget.bar_groups(1).is_err() {
+                let why = NoteKind::Track(TrackWhy::Limits);
+                self.note(Some(at), Severity::Dropped, why);
+                break;
+            }
+            if let Some((def, span)) = self.bar_group(rec)? {
+                out.0.push(BarGroupDef { line, ..def });
+                out.1.push(span);
+            }
+        }
+        Ok(out)
     }
 
     /// Group record `rec`: `None` when it is dropped.
@@ -108,6 +146,7 @@ impl Cx<'_> {
             timer: c.timer,
             visible: c.visible,
             blend: c.blend,
+            line: skin_model::BarLine::Bar,
             place: Place {
                 pivot: c.pivot,
                 native,

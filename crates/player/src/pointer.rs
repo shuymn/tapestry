@@ -915,6 +915,7 @@ pub enum PointerAct {
     Cover(game::CoverKind),
     /// Steps the LN mode, as the top-row `3` (event 308).
     LnMode,
+    Assist(game::AssistItem),
     /// Sets this volume to this whole percent (sliders 17 to 19).
     Volume(game::Channel, u32),
 }
@@ -1039,6 +1040,10 @@ pub fn resolve(
             }
         }
         Some(PointerHit::Action { event: 308, .. }) => PointerAct::LnMode,
+        Some(PointerHit::Action {
+            event: event @ 301..=307,
+            ..
+        }) => game::AssistItem::of_event(event).map_or(PointerAct::Nothing, PointerAct::Assist),
         // Every other action takes the press and does nothing, but the
         // cover switches.
         Some(PointerHit::Action { event, .. }) => cover(event),
@@ -1623,6 +1628,20 @@ mod tests {
             resolve(l, on(action(330)), Some(built(8)), &facts(), kinds),
             NOTHING
         );
+    }
+
+    #[test]
+    fn the_assist_events_toggle_their_options_but_not_under_a_panel() {
+        let l = press(Button::Left);
+        for (event, item) in (301..=307).zip(game::AssistItem::ALL) {
+            let action = Some(PointerHit::Action { event, arg: 1 });
+            for cursor in [0, 1, 2] {
+                let f = Facts { cursor, ..facts() };
+                assert_eq!(act(l, action, &f), PointerAct::Assist(item), "{event}");
+                let panel = Facts { panel: true, ..f };
+                assert_eq!(act(l, action, &panel), PointerAct::Nothing, "{event}");
+            }
+        }
     }
 
     #[test]

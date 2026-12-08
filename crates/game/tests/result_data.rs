@@ -245,3 +245,48 @@ fn notes_count_in_their_final_bins() {
     assert_eq!(dense.notes, 65_536);
     assert_eq!(dense.notes_used(), &[65_536]);
 }
+
+#[test]
+fn an_assisted_plays_own_lamp_is_assist_on_a_clear_and_failed_otherwise() {
+    let chart = one_tap();
+    let preset = rules::tapestry();
+    let gauge = |cleared| eval::GaugeResult {
+        start: rules::GaugeValue(0),
+        value: rules::GaugeValue(0),
+        reference: rules::GaugeValue(0),
+        failed_at: None,
+        cleared,
+        history: Vec::new(),
+    };
+    for (cleared, want) in [
+        (true, game::BestLamp::Assist),
+        (false, game::BestLamp::Failed),
+    ] {
+        let mut e = evaluation(Vec::new());
+        e.completed = false;
+        e.gauges = preset.gauges.iter().map(|_| gauge(cleared)).collect();
+        let basis = ResultBasis {
+            assisted: true,
+            ..ResultBasis::of(&chart, bms_model::LnMode::Ln, None, false)
+        };
+        let axis = Axis {
+            origin: TimeUs(0),
+            end: e.final_deadline,
+        };
+        let s = ViewSummary::of(
+            &e,
+            &chart,
+            &preset,
+            basis,
+            axis,
+            Coverage::Recorded,
+            true,
+            &[],
+            None,
+        );
+        assert_eq!((s.figures.clear, s.figures.cleared), (want, cleared));
+        let plain = summary(&e, &chart, &preset).figures;
+        assert_eq!(plain.cleared, cleared);
+        assert_ne!(plain.clear, game::BestLamp::Assist);
+    }
+}

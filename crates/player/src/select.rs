@@ -1873,6 +1873,16 @@ pub struct PanelView {
     pub order: Label,
 }
 
+const ASSIST_KEYS: [&str; 7] = [
+    "[assist] expand_judge",
+    "[assist] constant",
+    "[assist] judge_area",
+    "[assist] legacy_note",
+    "[assist] mark_note",
+    "[assist] bpm_guide",
+    "[assist] no_mine",
+];
+
 #[must_use]
 pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
     use game::PanelControl::{Down, Key, Up};
@@ -1938,7 +1948,31 @@ pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
                 Label::Target(v.values.target).text().to_owned(),
             ),
         ],
-        1 => vec![(&[Down, Up], "ln_mode", v.values.ln_mode.name().to_owned())],
+        1 => {
+            const KEYS: [[game::PanelControl; 1]; 7] = [
+                [Key(1)],
+                [Key(2)],
+                [Key(3)],
+                [Key(4)],
+                [Key(5)],
+                [Key(6)],
+                [Key(7)],
+            ];
+            let mut rows: Vec<(&[game::PanelControl], &str, String)> = game::AssistItem::ALL
+                .iter()
+                .zip(&ASSIST_KEYS)
+                .zip(&KEYS)
+                .map(|((item, key), controls)| {
+                    (
+                        controls.as_slice(),
+                        *key,
+                        on(item.get(v.values.assist)).to_owned(),
+                    )
+                })
+                .collect();
+            rows.push((&[Down, Up], "ln_mode", v.values.ln_mode.name().to_owned()));
+            rows
+        }
         _ => vec![
             (
                 &[Key(1), Key(2)],
@@ -2644,7 +2678,7 @@ mod tests {
     fn the_built_in_page_lists_the_open_panels_items() {
         let view = super::PanelView {
             values: game::PanelValues {
-                assist: bms_model::AssistOptions::NONE,
+                assist: bms_model::AssistOptions::from_bits(0b010_0010).unwrap(),
                 options: game::PlayOptions::default(),
                 lane_option: game::LaneOptionSetting::RRandom,
                 ln_mode: game::LnModeSetting::Cn,
@@ -2672,7 +2706,17 @@ mod tests {
         );
         assert_eq!(
             super::panel_lines(1, &view),
-            ["オプションパネル 2 (SELECT)", "  皿↓/皿↑  ln_mode: cn"]
+            [
+                "オプションパネル 2 (SELECT)",
+                "  白1  [assist] expand_judge: off",
+                "  黒2  [assist] constant: on",
+                "  白3  [assist] judge_area: off",
+                "  黒4  [assist] legacy_note: off",
+                "  白5  [assist] mark_note: off",
+                "  黒6  [assist] bpm_guide: on",
+                "  白7  [assist] no_mine: off",
+                "  皿↓/皿↑  ln_mode: cn",
+            ]
         );
         assert_eq!(
             super::panel_lines(2, &view),
@@ -3603,7 +3647,10 @@ mod tests {
         );
         assert_eq!(
             s.view(1, 1, true).rows[1].score,
-            RowScore::NoBest { plays: 2 }
+            RowScore::NoBest {
+                plays: 2,
+                lamp: None
+            }
         );
         s.set_bests_preset(Some(rules::lr2_style()));
         assert_eq!(s.view(1, 1, true).rows[1].score, RowScore::Unplayed);
@@ -3658,7 +3705,7 @@ mod tests {
             }
             shown
         };
-        let no_best = |plays| RowScore::NoBest { plays };
+        let no_best = |plays| RowScore::NoBest { plays, lamp: None };
         assert_eq!(scores(&mut s), [no_best(1), no_best(13), no_best(21)]);
         s.set_ln_mode(LnMode::Cn);
         assert_eq!(scores(&mut s), [no_best(2), no_best(13), no_best(21)]);

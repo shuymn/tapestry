@@ -889,6 +889,10 @@ impl Selection {
                 self.step_ln_mode();
                 return None;
             }
+            crate::pointer::PointerAct::Assist(item) => {
+                self.panel_edits.push(game::PanelEdit::Assist(item));
+                return None;
+            }
             crate::pointer::PointerAct::Volume(channel, percent) => {
                 #[cfg(feature = "dev-tools")]
                 crate::dev::present_shot::volume_reached(channel, percent, self.act_origin);
@@ -2626,7 +2630,7 @@ impl PlayerRig<'_> {
                 let preset = sel.screen.bests_preset();
                 crate::select::PanelView {
                     values: game::PanelValues {
-                        assist: bms_model::AssistOptions::NONE,
+                        assist: choices.assist,
                         options,
                         lane_option: choices.lane_option,
                         ln_mode: choices.ln_mode,
@@ -2661,6 +2665,7 @@ impl PlayerRig<'_> {
             .map(|s| skin_model::SelectionSettings {
                 bga,
                 lane_option: choices.lane_option.index(),
+                assist: choices.assist,
                 ..s
             });
         }
@@ -2730,7 +2735,7 @@ impl PlayerRig<'_> {
         };
         let choices = self.files.choices();
         let mut values = game::PanelValues {
-            assist: bms_model::AssistOptions::NONE,
+            assist: choices.assist,
             options,
             lane_option: choices.lane_option,
             ln_mode: choices.ln_mode,
@@ -2744,7 +2749,7 @@ impl PlayerRig<'_> {
         let mut changed = 0;
         for edit in edits {
             let before = values;
-            if matches!(edit, game::PanelEdit::Assist(_)) || !values.apply(edit) {
+            if !values.apply(edit) {
                 continue;
             }
             if values.options != before.options
@@ -2763,6 +2768,7 @@ impl PlayerRig<'_> {
         self.files.set_choices(crate::tuning::PanelChoices {
             lane_option: values.lane_option,
             ln_mode: values.ln_mode,
+            assist: values.assist,
             gauge: values.gauge,
             on_failure: values.on_failure,
             target: values.target,
@@ -6221,8 +6227,16 @@ pub(crate) mod tests {
                 game::AssistItem::ALL.map(game::PanelEdit::Assist)
             );
             rig.edit_panels();
-            assert_eq!(took(rig.selection.as_mut().unwrap()), [0; 6]);
-            assert_eq!(rig.files.choices(), choices);
+            assert_eq!(took(rig.selection.as_mut().unwrap()), [0, 0, 0, 0, 0, 7]);
+            let all = bms_model::AssistOptions::from_bits(0x7f).unwrap();
+            assert_eq!(
+                rig.files.choices(),
+                crate::tuning::PanelChoices {
+                    assist: all,
+                    ..choices
+                }
+            );
+            assert_eq!(rig.files.assist(), all);
             let sel = rig.selection.as_mut().unwrap();
             for k in [MenuKey::Down, MenuKey::Down, MenuKey::Up] {
                 sel.menu.push(MenuInput::Key(k));
@@ -6235,12 +6249,23 @@ pub(crate) mod tests {
                 rig.files.choices(),
                 crate::tuning::PanelChoices {
                     ln_mode: game::LnModeSetting::Cn,
+                    assist: all,
                     ..choices
                 }
             );
             assert_eq!(
                 page(rig),
-                ["オプションパネル 2 (SELECT)", "  皿↓/皿↑  ln_mode: cn"]
+                [
+                    "オプションパネル 2 (SELECT)",
+                    "  白1  [assist] expand_judge: on",
+                    "  黒2  [assist] constant: on",
+                    "  白3  [assist] judge_area: on",
+                    "  黒4  [assist] legacy_note: on",
+                    "  白5  [assist] mark_note: on",
+                    "  黒6  [assist] bpm_guide: on",
+                    "  白7  [assist] no_mine: on",
+                    "  皿↓/皿↑  ln_mode: cn",
+                ]
             );
             panel_key(&mut set, 0x12, 0);
             panel_key(&mut set, 0x11, 0);
@@ -6251,6 +6276,7 @@ pub(crate) mod tests {
             assert_eq!(next.target, game::ScoreTarget::Next);
             assert_eq!(next.lane_option, game::LaneOptionSetting::SRandom);
             assert_eq!(next.ln_mode, game::LnModeSetting::Cn);
+            assert_eq!(next.assist.options(), all);
             assert_eq!(game::Parts::unsaved(&next).transform.id().id, "s-random");
             assert_eq!(next.on_failure, game::FailureAction::PlayToEnd);
             assert_eq!(next.bga.mode, game::BgaMode::Autoplay);
@@ -6262,6 +6288,7 @@ pub(crate) mod tests {
             assert_eq!(written.target, game::ScoreTarget::Next);
             assert_eq!(written.lane_option, game::LaneOptionSetting::SRandom);
             assert_eq!(written.ln_mode, game::LnModeSetting::Cn);
+            assert_eq!(written.assist.options(), all);
             assert_eq!(written.on_failure, game::FailureAction::PlayToEnd);
             assert_eq!(written.bga.mode, game::BgaMode::Autoplay);
             assert_eq!(written.hispeed.mode, game::SpeedMode::Classic);
@@ -7897,6 +7924,40 @@ pub(crate) mod tests {
             sel.panel_edits,
             [game::PanelEdit::LnMode(game::PanelStep::Next)]
         );
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn the_assist_events_toggle_and_save_their_options() {
+        use game::AppRig as _;
+        let dir = tempfile::tempdir().unwrap();
+        let sel = selection(dir.path());
+        crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
+            rig.selection = Some(sel);
+            rig.entered_selection();
+            for item in [game::AssistItem::Constant, game::AssistItem::NoMine] {
+                let act = crate::pointer::PointerAct::Assist(item);
+                let sel = rig.selection.as_mut().unwrap();
+                assert!(sel.pointer_act(act, None, TimeUs(0)).is_none());
+                assert_eq!(sel.panel_edits, [game::PanelEdit::Assist(item)]);
+                rig.edit_panels();
+                assert_eq!(took(rig.selection.as_mut().unwrap()), [0, 0, 0, 0, 0, 1]);
+            }
+            let want = bms_model::AssistOptions {
+                constant: true,
+                no_mine: true,
+                ..bms_model::AssistOptions::NONE
+            };
+            assert_eq!(rig.files.assist(), want);
+            rig.persist();
+            let path = rig.files.root().player_settings();
+            let written: game::PlayerSettings = game::load_settings(&path).unwrap();
+            assert_eq!(written.assist.options(), want);
+            assert_eq!(
+                crate::tuning::PanelChoices::of(&written),
+                rig.files.choices()
+            );
+        });
     }
 
     #[cfg(feature = "dev-tools")]

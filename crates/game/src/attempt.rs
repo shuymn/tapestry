@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use bms_model::{Chart, ChartProfile, JudgmentHeader, LnMode, Speed, Tempo, TimeUs};
+use bms_model::{AssistOptions, Chart, ChartProfile, JudgmentHeader, LnMode, Speed, Tempo, TimeUs};
 use chart_transform::TransformId;
 use eval::Section;
-use rules::{DefaultTotal, GaugeRule, HeaderPolicy, RulePreset};
+use rules::{DefaultTotal, GaugeRule, HeaderPolicy, LaneTable, PerLaneClass, RulePreset};
 
 use crate::bests::ScoreTarget;
 use crate::policy::GaugeIndex;
@@ -73,6 +73,8 @@ pub struct Attempt {
     pub speed: Speed,
     pub transform: TransformId,
     pub replay: bool,
+    pub assist: AssistOptions,
+    pub windows: Option<PerLaneClass<LaneTable>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,8 +149,25 @@ impl Attempt {
             speed: Speed::NORMAL,
             transform: chart_transform::PASSTHROUGH,
             replay: false,
+            assist: AssistOptions::NONE,
+            windows: windows(chart, preset, false),
         }
     }
+}
+
+#[must_use]
+pub fn windows(
+    chart: &Chart,
+    preset: &RulePreset,
+    expand_judge: bool,
+) -> Option<PerLaneClass<LaneTable>> {
+    let headers = preset.headers.read(&chart.meta.judgment_headers);
+    let tables = preset.window_policy.prepare(&preset.tables, headers.rank)?;
+    Some(if expand_judge {
+        tables.expanded()
+    } else {
+        tables
+    })
 }
 
 #[must_use]

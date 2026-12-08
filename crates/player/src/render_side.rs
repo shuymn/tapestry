@@ -21147,6 +21147,7 @@ pub(crate) mod tests {
             assignment: None,
             bga: Default::default(),
             lane_option: 0,
+            assist: bms_model::AssistOptions::NONE,
         };
         for (us, ms) in [
             (-15_600, -15),

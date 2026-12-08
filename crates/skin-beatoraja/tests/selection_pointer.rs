@@ -360,6 +360,7 @@ fn volume_slider_over_a_row(ty: i32, source: RatioSource) {
                 assignment: None,
                 bga: Default::default(),
                 lane_option: 0,
+                assist: bms_model::AssistOptions::NONE,
             },
         )
         .unwrap();

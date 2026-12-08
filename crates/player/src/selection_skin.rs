@@ -282,6 +282,7 @@ pub fn settings_of(
         assignment: preset.map(|p| p.assignment),
         bga: Default::default(),
         lane_option: 0,
+        assist: bms_model::AssistOptions::NONE,
     };
     Some(live_settings(&s, tuning))
 }

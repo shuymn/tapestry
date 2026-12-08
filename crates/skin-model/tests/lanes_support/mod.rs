@@ -136,6 +136,7 @@ pub fn bar_group(y: i32, h: i32) -> BarGroupDef {
         timer: TimerRef::Builtin(timer::READY),
         visible: None,
         blend: Blend::Alpha,
+        line: skin_model::BarLine::Bar,
         place: Place {
             region: Region::Playfield,
             bind: Bind::Lanes,
@@ -173,8 +174,57 @@ pub fn simple() -> LanesDef {
             mine: [MINE; 8],
             line: Some(LINE),
             hcn: None,
+            processed: [None; 8],
+            area: None,
         },
         bar_groups: vec![bar_group(879, 2)],
+    }
+}
+
+/// A judge area whose bands are, early and late, 20, 60, 150 and 220 ms,
+/// then 250 ms early and 120 ms late.
+pub const AREA: skin_model::JudgeArea = {
+    const fn band(early: i64, late: i64) -> [TimeUs; 2] {
+        [TimeUs(early * 1_000), TimeUs(late * 1_000)]
+    }
+    let bands = [
+        band(20, 20),
+        band(60, 60),
+        band(150, 150),
+        band(220, 220),
+        band(250, 120),
+    ];
+    skin_model::JudgeArea {
+        keys: bands,
+        scratch: bands,
+    }
+};
+
+/// Every lane assist on, with [`AREA`].
+pub const ASSISTED: skin_model::LaneAssist = skin_model::LaneAssist {
+    judge_area: Some(AREA),
+    mark_note: true,
+    bpm_guide: true,
+};
+
+/// `def` with the white texel as its judge area's image and a bar line,
+/// a BPM and a STOP guide group, each 2 tall centred on `y`.
+pub fn assisted(def: LanesDef, y: i32) -> LanesDef {
+    let group = |line| BarGroupDef {
+        line,
+        ..bar_group(y, 2)
+    };
+    LanesDef {
+        parts: LaneParts {
+            area: Some(WHITE),
+            ..def.parts
+        },
+        bar_groups: vec![
+            group(skin_model::BarLine::Bar),
+            group(skin_model::BarLine::Bpm),
+            group(skin_model::BarLine::Stop),
+        ],
+        ..def
     }
 }
 

@@ -1,8 +1,8 @@
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
-use bms_model::{LANE_COUNT, Lane, LnMode, Note, NoteKind, Position, TimeUs, TimelineId};
+use bms_model::{Chart, LANE_COUNT, Lane, LnMode, Note, NoteKind, Position, TimeUs, TimelineId};
 
-use super::bar::{BarGroup, BarGroupDef, BarScratch, Field, Template};
+use super::bar::{BarGroup, BarGroupDef, BarLine, BarScratch, Field, Template};
 use super::scroll::{Gain, Scale};
 use super::{Brush, ImageRef, Starts, sample, tint};
 use crate::atlas::uv::{FrameUv, UvTable};
@@ -20,6 +20,90 @@ pub const LANE_QUADS: u32 = 8_192;
 pub const LANE_VISITS: u32 = 2 * LANE_QUADS;
 pub const LANE_RESERVED: u32 = 1;
 
+pub const AREA_COLORS: [[f32; 4]; 5] = [
+    [0.0, 0.0, 1.0, 32.0 / 255.0],
+    [0.0, 1.0, 0.0, 32.0 / 255.0],
+    [1.0, 1.0, 0.0, 32.0 / 255.0],
+    [1.0, 128.0 / 255.0, 0.0, 32.0 / 255.0],
+    [1.0, 0.0, 0.0, 32.0 / 255.0],
+];
+
+pub const MARK_DIM: f32 = 0.4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JudgeArea {
+    pub keys: [[TimeUs; 2]; 5],
+    pub scratch: [[TimeUs; 2]; 5],
+}
+
+impl JudgeArea {
+    #[must_use]
+    pub fn of(tables: &rules::PerLaneClass<rules::LaneTable>) -> Self {
+        let class = |t: &rules::LaneTable| {
+            let w = &t.windows;
+            [
+                [w.perfect.early, w.perfect.late],
+                [w.great.early, w.great.late],
+                [w.good.early, w.good.late],
+                [w.bad.early, w.bad.late],
+                [t.empty_poor.ahead, t.empty_poor.behind],
+            ]
+        };
+        Self {
+            keys: class(&tables.keys),
+            scratch: class(&tables.scratch),
+        }
+    }
+
+    #[must_use]
+    pub fn of_lane(&self, lane: Lane) -> &[[TimeUs; 2]; 5] {
+        if lane == Lane::SCRATCH {
+            &self.scratch
+        } else {
+            &self.keys
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LaneAssist {
+    pub judge_area: Option<JudgeArea>,
+    pub mark_note: bool,
+    pub bpm_guide: bool,
+}
+
+impl LaneAssist {
+    pub const OFF: Self = Self {
+        judge_area: None,
+        mark_note: false,
+        bpm_guide: false,
+    };
+}
+
+/// The played chart's tempo changes (a row whose tempo differs from the
+/// row before it, the first from the initial tempo) and STOPs (a segment
+/// of the scroll that stands still), each list in chart order.
+#[must_use]
+pub fn guide_positions(chart: &Chart) -> (Vec<Position>, Vec<Position>) {
+    let mut tempo = chart.timeline.meta().initial;
+    let mut bpm = Vec::new();
+    for p in chart.timeline.points() {
+        if p.tempo != tempo {
+            tempo = p.tempo;
+            if bpm.last() != Some(&p.pos) {
+                bpm.push(p.pos);
+            }
+        }
+    }
+    let mut stops = Vec::new();
+    for s in chart.scroll.segments().iter().filter(|s| s.slope == 0) {
+        if stops.last() != Some(&s.anchor) {
+            stops.push(s.anchor);
+        }
+    }
+    (bpm, stops)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Left,
@@ -36,6 +120,8 @@ pub struct LaneParts {
     pub mine: [u32; LANE_COUNT],
     pub line: Option<u32>,
     pub hcn: Option<HcnParts>,
+    pub processed: [Option<u32>; LANE_COUNT],
+    pub area: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +226,8 @@ pub enum LanePart {
     HcnDamage,
     BarGroup(usize),
     Line,
+    Processed,
+    Area,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -236,6 +324,13 @@ impl LanesDef {
             .chain(hcn)
             .flat_map(|(part, images)| images.iter().map(move |&i| (part, i)))
             .chain(p.line.map(|i| (LanePart::Line, i)))
+            .chain(
+                p.processed
+                    .iter()
+                    .flatten()
+                    .map(|&i| (LanePart::Processed, i)),
+            )
+            .chain(p.area.map(|i| (LanePart::Area, i)))
             .chain(
                 self.bar_groups
                     .iter()
@@ -334,6 +429,8 @@ pub(crate) struct Parts {
     pub(crate) hcn_inactive: [ImageRef; LANE_COUNT],
     pub(crate) hcn_reactive: [ImageRef; LANE_COUNT],
     pub(crate) hcn_damage: [ImageRef; LANE_COUNT],
+    pub(crate) processed: [Option<ImageRef>; LANE_COUNT],
+    pub(crate) area: Option<ImageRef>,
 }
 
 #[derive(Clone, Debug)]
@@ -399,6 +496,8 @@ impl Lanes {
                 hcn_inactive: h.inactive.map(&image),
                 hcn_reactive: h.reactive.map(&image),
                 hcn_damage: h.damage.map(&image),
+                processed: p.processed.map(|i| i.map(&image)),
+                area: p.area.map(&image),
             },
             bar_groups: def
                 .bar_groups
@@ -413,6 +512,7 @@ impl Lanes {
                     bind: g.place.bind,
                     native: g.place.native,
                     follow: g.place.follow,
+                    line: g.line,
                 })
                 .collect(),
         }
@@ -570,8 +670,8 @@ impl<'a, 'b> Pen<'a, 'b> {
         true
     }
 
-    fn counted(&mut self, part: Shown, cut: &Cut) -> bool {
-        self.charged(|pen| pen.push(part, cut))
+    fn counted(&mut self, part: Shown, cut: &Cut, color: [f32; 4]) -> bool {
+        self.charged(|pen| pen.push(part, cut, color))
     }
 
     fn bar(&mut self, key: RunKey, quad: Quad) -> bool {
@@ -583,13 +683,24 @@ impl<'a, 'b> Pen<'a, 'b> {
     }
 
     fn span(&mut self, part: Shown, x: f32, w: f32, y0: f32, y1: f32) -> bool {
+        self.span_in(part, x, w, [y0, y1], self.d.color)
+    }
+
+    fn span_in(
+        &mut self,
+        part: Shown,
+        x: f32,
+        w: f32,
+        [y0, y1]: [f32; 2],
+        color: [f32; 4],
+    ) -> bool {
         match cut(x, w, y0, y1, self.top, self.bottom) {
-            Some(c) => self.counted(part, &c),
+            Some(c) => self.counted(part, &c, color),
             None => true,
         }
     }
 
-    fn push(&mut self, part: Shown, cut: &Cut) -> bool {
+    fn push(&mut self, part: Shown, cut: &Cut, color: [f32; 4]) -> bool {
         let d = self.d;
         let Some(f) = part.frame else {
             return true;
@@ -603,7 +714,7 @@ impl<'a, 'b> Pen<'a, 'b> {
             Quad {
                 rect,
                 uv,
-                color: d.color,
+                color,
                 pivot: [rect[0], rect[1]],
                 angle: 0.0,
                 layer: f.layer,
@@ -644,11 +755,45 @@ impl Lanes {
         let scale = Scale::from_gain(play.lane_position(), gain, g.len, g.line_y);
         let ringing_out = d.complete && notes.section.is_some();
         if let Some(scratch) = scratch {
-            self.bars(&mut pen, notes, &scale, scratch);
+            self.bars(
+                &mut pen,
+                notes,
+                &scale,
+                scratch,
+                play.lane_assist().bpm_guide,
+            );
         }
+        self.judge_area(&mut pen, play, &scale);
         match self.style {
             LaneStyle::Simple => self.simple(&mut pen, play, notes, facts, &scale, ringing_out),
-            LaneStyle::Source(s) => self.source(&mut pen, play, notes, &scale, s, ringing_out),
+            LaneStyle::Source(s) => {
+                self.source(&mut pen, (play, facts), notes, &scale, s, ringing_out);
+            }
+        }
+    }
+
+    fn judge_area(&self, pen: &mut Pen<'_, '_>, play: &Play, scale: &Scale) {
+        let d = pen.d;
+        let (Some(area), Some(image)) = (play.lane_assist().judge_area, self.parts.area.as_ref())
+        else {
+            return;
+        };
+        let part = d.shown(image);
+        let at = play.line_time();
+        let head = play.playhead();
+        for lane in Lane::all() {
+            let Some(&[x, w]) = d.geometry.lanes.get(lane.index()) else {
+                continue;
+            };
+            let bands = area.of_lane(lane).iter().zip(AREA_COLORS).rev();
+            for (&[early, late], color) in bands {
+                let ahead = scale.y(head.position_at(TimeUs(at.0.saturating_add(early.0))));
+                let behind = scale.y(head.position_at(TimeUs(at.0.saturating_sub(late.0))));
+                let span = [ahead.min(behind), ahead.max(behind)];
+                if !pen.span_in(part, f32_of(x), f32_of(w), span, tint(color, d.color)) {
+                    return;
+                }
+            }
         }
     }
 
@@ -663,20 +808,48 @@ impl Lanes {
                     from: None,
                     to: None,
                 },
+                d.color,
             );
         }
     }
 
-    fn bars(&self, pen: &mut Pen<'_, '_>, notes: &Notes, scale: &Scale, scratch: &mut BarScratch) {
+    fn bars(
+        &self,
+        pen: &mut Pen<'_, '_>,
+        notes: &Notes,
+        scale: &Scale,
+        scratch: &mut BarScratch,
+        guides: bool,
+    ) {
+        self.lines(pen, &notes.bars, BarLine::Bar, scale, scratch);
+        if guides {
+            self.lines(pen, &notes.bpm, BarLine::Bpm, scale, scratch);
+            self.lines(pen, &notes.stops, BarLine::Stop, scale, scratch);
+        }
+    }
+
+    fn lines(
+        &self,
+        pen: &mut Pen<'_, '_>,
+        at: &[Position],
+        line: BarLine,
+        scale: &Scale,
+        scratch: &mut BarScratch,
+    ) {
         let d = pen.d;
         let [b0, b1] = [d.frame.top, d.frame.bottom].map(|y| d.affine.point([0.0, f32_of(y)])[1]);
         let field = Field {
-            bars: &notes.bars,
+            bars: at,
             scale,
             band: [b0.min(b1), b0.max(b1)],
         };
         for (i, g) in self.bar_groups.iter().enumerate() {
-            scratch.set(i, self.template(d, g), &field);
+            let t = if g.line == line {
+                self.template(d, g)
+            } else {
+                None
+            };
+            scratch.set(i, t, &field);
         }
         scratch.walk(&field, |c| {
             if !pen.visit() {
@@ -811,11 +984,20 @@ impl Lanes {
         let Some(notes) = play.notes() else {
             return true;
         };
-        if !matches!(n.kind, NoteKind::Long { .. }) && facts.is_done(l.lane, i) {
-            return true;
-        }
         let (x, w, line) = (l.x, l.w, f32_of(scale.line_y));
         let head = scale.y(n.pos);
+        if !matches!(n.kind, NoteKind::Long { .. }) && facts.is_done(l.lane, i) {
+            let marked = n.kind == NoteKind::Tap
+                && n.time >= d.display
+                && play.lane_assist().mark_note
+                && is_target(notes.section, n.time, n.end());
+            if !marked {
+                return true;
+            }
+            let (part, color) = l.marked(d);
+            let h = self.note_h;
+            return pen.span_in(part, x, w, [head - h / 2.0, head + h / 2.0], color);
+        }
         match n.kind {
             NoteKind::Mine { .. } if n.time < d.display => true,
             NoteKind::Mine { .. } => pen.cap(l.mine, x, w, head, self.mine_h),
@@ -838,7 +1020,7 @@ impl Lanes {
     fn source(
         &self,
         pen: &mut Pen<'_, '_>,
-        play: &Play,
+        (play, facts): (&Play, &NoteFacts),
         notes: &Notes,
         scale: &Scale,
         s: SourceLanes,
@@ -854,7 +1036,7 @@ impl Lanes {
             return;
         }
         self.walk(pen, notes, window, |pen, l, i, n| {
-            self.source_note(pen, play, scale, s.offset_y, l, i, n)
+            self.source_note(pen, (play, facts), scale, s.offset_y, l, i, n)
         });
     }
 
@@ -866,7 +1048,7 @@ impl Lanes {
     fn source_note(
         &self,
         pen: &mut Pen<'_, '_>,
-        play: &Play,
+        (play, facts): (&Play, &NoteFacts),
         scale: &Scale,
         offset_y: f32,
         l: &LaneOf<'_>,
@@ -887,12 +1069,15 @@ impl Lanes {
                     return true;
                 }
                 let y = scale.y(n.pos);
-                let part = if n.kind == NoteKind::Tap {
-                    l.note
-                } else {
-                    l.mine
+                let marked = n.kind == NoteKind::Tap
+                    && play.lane_assist().mark_note
+                    && facts.is_done(l.lane, i);
+                let (part, color) = match n.kind {
+                    NoteKind::Tap if marked => l.marked(d),
+                    NoteKind::Tap => (l.note, d.color),
+                    _ => (l.mine, d.color),
                 };
-                pen.span(part, x, w, y - oy - nh, y - oy)
+                pen.span_in(part, x, w, [y - oy - nh, y - oy], color)
             }
             NoteKind::Long { end, end_pos, .. } => {
                 let head_pos = n.pos.max(scale.at_line);
@@ -1012,6 +1197,7 @@ struct LaneOf<'n> {
     on: Shown,
     off: Shown,
     mine: Shown,
+    processed: Option<&'n ImageRef>,
     reactive: &'n ImageRef,
     damage: &'n ImageRef,
 }
@@ -1052,9 +1238,20 @@ impl<'n> LaneOf<'n> {
             on: d.shown(on.get(l)?),
             off: d.shown(off.get(l)?),
             mine: d.shown(p.mine.get(l)?),
+            processed: p.processed.get(l)?.as_ref(),
             reactive: p.hcn_reactive.get(l)?,
             damage: p.hcn_damage.get(l)?,
         })
+    }
+
+    fn marked(&self, d: &Draw<'_>) -> (Shown, [f32; 4]) {
+        match self.processed {
+            Some(p) => (d.shown(p), d.color),
+            None => {
+                let [r, g, b, a] = d.color;
+                (self.note, [r * MARK_DIM, g * MARK_DIM, b * MARK_DIM, a])
+            }
+        }
     }
 
     fn body(&self, d: &Draw<'_>, play: &Play, note: usize) -> Shown {

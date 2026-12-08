@@ -406,6 +406,7 @@ fn plays_as_verified(
     .unwrap();
     assert_eq!(*loaded.chart(), verified_chart);
     assert!(loaded.attempt().replay);
+    assert_eq!(loaded.attempt().assist, original.assist);
     let audio = steady(&loaded);
     let mut session = loaded.start(audio, SourceSet::new(common::sources()).unwrap());
     let check = |report: &PlayReport| {

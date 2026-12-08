@@ -2110,6 +2110,7 @@ fn speed_settings(floating: bool) -> skin_model::SelectionSettings {
         assignment: None,
         bga: Default::default(),
         lane_option: 0,
+        assist: bms_model::AssistOptions::NONE,
     }
 }
 
@@ -2180,7 +2181,10 @@ fn record_states() -> Vec<(&'static str, skin_model::SelectionView, bool)> {
         ),
         (
             "played, no best",
-            chart_with(skin_model::RowScore::NoBest { plays: 3 }),
+            chart_with(skin_model::RowScore::NoBest {
+                plays: 3,
+                lamp: None,
+            }),
             false,
         ),
         ("a best of no plays", chart_with(best(0, 0, 0)), false),

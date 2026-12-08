@@ -374,6 +374,8 @@ pub(crate) fn option(id: i32) -> Option<Class<ResOption>> {
         352 => Expr("ex_score > target.ex"),
         353 => Expr("ex_score < target.ex"),
         354 => Expr("ex_score == target.ex"),
+        1100 => Expr("result.clear == 2"),
+        1101 => Expr("result.clear == 3"),
         2244 => Expr("count.bad > 0"),
         2245 => Expr("count.poor > 0"),
         // Offline: no IR.
@@ -465,7 +467,7 @@ pub(crate) fn read_number(value: &ResValue, fields: &ResultFields) -> Read {
 /// a number's does.
 pub(crate) fn option_guard(id: i32) -> &'static str {
     match id {
-        90 | 91 | 352..=354 | 2244 | 2245 => VALID,
+        90 | 91 | 352..=354 | 1100 | 1101 | 2244 | 2245 => VALID,
         300..=307 => "result.rate_valid",
         320..=327 | 335 => "best.rate_valid",
         330 | 332 => BEST,

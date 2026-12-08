@@ -693,6 +693,7 @@ impl Play {
         // Source: SF-029
         let display = frame.now.0.saturating_add(frame.display_offset.0);
         self.display = self.playhead.position_at(TimeUs(display));
+        self.line_time = TimeUs(frame.now.0.max(0).saturating_add(frame.display_offset.0));
         self.lanes = if frame.now.0 < 0 {
             self.playhead.lane_position(frame.now, frame.display_offset)
         } else {

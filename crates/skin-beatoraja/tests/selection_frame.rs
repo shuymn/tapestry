@@ -598,18 +598,30 @@ fn lamps_follow_the_typed_own_lamp() {
     );
     let d = folder(&with_list(&list, ""));
     let i = import_selection(d.path()).unwrap();
-    // Index 2 is never met: noted.
     let ignored = i
         .report
         .notes
         .iter()
         .filter(|n| n.kind == skin_beatoraja::NoteKind::Ignored { field: "lamp" })
         .count();
-    assert_eq!(ignored, 1);
+    assert_eq!(ignored, 0);
     let mut s = Sel::new(i.skin);
     for (score, index) in [
         (RowScore::Unplayed, 0),
-        (RowScore::NoBest { plays: 1 }, 0),
+        (
+            RowScore::NoBest {
+                plays: 1,
+                lamp: None,
+            },
+            0,
+        ),
+        (
+            RowScore::NoBest {
+                plays: 1,
+                lamp: Some(OwnLamp::Assist),
+            },
+            2,
+        ),
         (
             RowScore::Best {
                 plays: 1,
@@ -1070,6 +1082,7 @@ fn settings(
         assignment: None,
         bga: Default::default(),
         lane_option: 0,
+        assist: bms_model::AssistOptions::NONE,
     }
 }
 
@@ -1528,7 +1541,10 @@ fn best_view(with_best: bool) -> skin_model::SelectionView {
             lamp: OwnLamp::Failed,
         }
     } else {
-        RowScore::NoBest { plays: 5 }
+        RowScore::NoBest {
+            plays: 5,
+            lamp: None,
+        }
     };
     let mut v = view(vec![row], Some(0), None, None);
     let c = v.selected.as_mut().unwrap();

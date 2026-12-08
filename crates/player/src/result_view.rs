@@ -150,7 +150,8 @@ pub fn lamp_key(lamp: Option<BestLamp>, preset: &RulePreset) -> LampKey {
         Some(BestLamp::Max) => OwnLamp::Max,
         Some(BestLamp::Perfect) => OwnLamp::Perfect,
         Some(BestLamp::FullCombo) => OwnLamp::FullCombo,
-        Some(BestLamp::Failed | BestLamp::Assist) => OwnLamp::Failed,
+        Some(BestLamp::Failed) => OwnLamp::Failed,
+        Some(BestLamp::Assist) => OwnLamp::Assist,
         Some(BestLamp::Cleared { gauge }) => match preset.gauges.get(usize::from(gauge)) {
             Some(g) => OwnLamp::Cleared {
                 gauge,
@@ -198,6 +199,7 @@ mod tests {
             notes_per_bin,
             random: false,
             sectioned: false,
+            assisted: false,
         }
     }
 
@@ -246,6 +248,7 @@ mod tests {
         assert_eq!(lamp_key(Some(BestLamp::Perfect), &p), LampKey::Perfect);
         assert_eq!(lamp_key(Some(BestLamp::Max), &p), LampKey::Max);
         assert_eq!(lamp_key(Some(BestLamp::Failed), &p), LampKey::Failed);
+        assert_eq!(lamp_key(Some(BestLamp::Assist), &p), LampKey::Assist);
         let cleared = |gauge| lamp_key(Some(BestLamp::Cleared { gauge }), &p);
         assert_eq!(cleared(0), LampKey::Normal);
         assert_eq!(cleared(1), LampKey::Hard);
@@ -338,6 +341,34 @@ mod tests {
         assert_eq!(
             result_parts(&summary(None), &p, &basis()).best,
             BestView::Unavailable
+        );
+    }
+
+    #[test]
+    fn an_assisted_plays_own_lamp_is_assist_on_a_clear_and_failed_otherwise() {
+        let p = rules::tapestry();
+        let assisted = ResultBasis {
+            assisted: true,
+            ..basis()
+        };
+        let mut view = summary(None);
+        view.figures = view.figures.assisted(true);
+        let parts = result_parts(&view, &p, &assisted);
+        assert_eq!(parts.score.clear, LampKey::Assist);
+        assert_eq!(parts.score.clear.clear_type(), 2);
+        assert!(parts.score.cleared);
+        let mut failed = summary(None);
+        failed.figures.clear = BestLamp::Failed;
+        failed.figures.cleared = false;
+        failed.figures = failed.figures.assisted(true);
+        let parts = result_parts(&failed, &p, &assisted);
+        assert_eq!(parts.score.clear, LampKey::Failed);
+        assert!(!parts.score.cleared);
+        let mut plain = summary(None);
+        plain.figures = plain.figures.assisted(false);
+        assert_eq!(
+            result_parts(&plain, &p, &basis()).score.clear,
+            LampKey::Hard
         );
     }
 

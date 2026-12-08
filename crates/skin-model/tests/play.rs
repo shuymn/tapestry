@@ -56,6 +56,7 @@ fn in_section(s: &Section) -> PlayContext<'_> {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
     }
 }
@@ -661,6 +662,7 @@ fn targets_match_the_evaluators() {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
     };
     let section_ctx = PlayContext {

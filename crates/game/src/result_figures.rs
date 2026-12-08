@@ -23,6 +23,7 @@ pub struct ResultBasis {
     pub notes_per_bin: [u32; MAX_TIMELINE_BINS],
     pub random: bool,
     pub sectioned: bool,
+    pub assisted: bool,
 }
 
 impl ResultBasis {
@@ -62,6 +63,7 @@ impl ResultBasis {
             notes_per_bin,
             random: seeded,
             sectioned: section.is_some(),
+            assisted: false,
         }
     }
 
@@ -125,6 +127,18 @@ pub struct ResultFigures {
 }
 
 impl ResultFigures {
+    #[must_use]
+    pub const fn assisted(mut self, assisted: bool) -> Self {
+        if assisted {
+            self.clear = if self.cleared {
+                BestLamp::Assist
+            } else {
+                BestLamp::Failed
+            };
+        }
+        self
+    }
+
     #[must_use]
     pub fn of(
         e: &Evaluation,

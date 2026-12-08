@@ -40,6 +40,16 @@ pub const MAX_BAR_GROUPS: usize = MAX_ELEMENTS;
 // A group's index fits the heap's `u16`.
 const _: () = assert!(MAX_BAR_GROUPS <= 1 << 16);
 
+/// The lines a group draws at: the chart's bar lines, or, while the play's
+/// `bpm_guide` is on, its tempo changes or its STOPs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BarLine {
+    #[default]
+    Bar,
+    Bpm,
+    Stop,
+}
+
 /// One bar group as a skin authors it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BarGroupDef {
@@ -55,6 +65,7 @@ pub struct BarGroupDef {
     /// In the lanes element's region, without a fill; its pivot, binding,
     /// native size and following as an image element's.
     pub place: Place,
+    pub line: BarLine,
 }
 
 /// Why a bar group was refused.
@@ -86,6 +97,7 @@ pub(crate) struct BarGroup {
     pub(crate) bind: Bind,
     pub(crate) native: Option<Native>,
     pub(crate) follow: Follow,
+    pub(crate) line: BarLine,
 }
 
 /// One group as one frame draws it: its sampled quad at no travel.

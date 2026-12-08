@@ -8,7 +8,7 @@
 //! ([`super::bar`]). The covers' paint is apart ([`super::cover_paint`]).
 
 use skin_model::{
-    Filter, HcnParts, LaneParts, LaneStyle, LanesDef, NoteOrder, Side, Source, SourceLanes,
+    BarLine, Filter, HcnParts, LaneParts, LaneStyle, LanesDef, NoteOrder, Side, Source, SourceLanes,
 };
 
 use super::super::asset::{Axis, Crop, FALLBACK_SIZE};
@@ -359,6 +359,22 @@ impl Cx<'_> {
             }
         }
 
+        let mut processed = [None; LANES];
+        for (u, node) in plan.processed.iter().enumerate() {
+            let Some(name) = node.map(|n| self.def.string(n, "processed")).transpose()? else {
+                continue;
+            };
+            let Some(img) = name.map(|n| self.image_rec(&n)).transpose()?.flatten() else {
+                continue;
+            };
+            let s = self.src_image(img)?;
+            if let Some((image, _)) = self.add_src_image(&c, img, &s, s.div)?
+                && let Some(slot) = processed.get_mut(model(u))
+            {
+                *slot = Some(image);
+            }
+        }
+
         let mut heights = [Q::ZERO; LANES];
         for ((size, cell), h) in sizes.iter().zip(&cells).zip(&mut heights) {
             *h = match size {
@@ -456,6 +472,8 @@ impl Cx<'_> {
             mine: [0; LANES],
             line: None,
             hcn: None,
+            processed,
+            area: Some(self.graph_white(at)?),
         };
         let mut hcn = HcnParts {
             head: [0; LANES],
@@ -520,7 +538,14 @@ impl Cx<'_> {
             Side::Right
         };
 
-        let (bar_groups, bar_spans) = self.bar_groups(group, at)?;
+        let (mut bar_groups, mut bar_spans) = self.bar_groups(group, at)?;
+        let groups = bar_groups.len();
+        let [bpm, stop, time] = self.def.fields(rec, ["bpm", "stop", "time"]);
+        for (f, line) in [(bpm, BarLine::Bpm), (stop, BarLine::Stop)] {
+            let (g, s) = self.guide_groups(f, line, groups, at)?;
+            bar_groups.extend(g);
+            bar_spans.extend(s);
+        }
 
         // The element.
         let t = self.neutral_track(&c)?;
@@ -551,37 +576,30 @@ impl Cx<'_> {
         self.lanes = Some(state);
 
         // What the source draws that the model does not.
-        for (field, set) in [("hidden", plan.hidden), ("processed", plan.processed)] {
-            if set {
-                self.ignored(at, NoteKind::Ignored { field });
-            }
+        if plan.hidden {
+            self.ignored(at, NoteKind::Ignored { field: "hidden" });
         }
-        // The BPM, STOP and time guides, which the source draws only under
-        // player settings (`play/LaneRenderer.java:401-438`), are not drawn.
-        // The source makes one guide per bar line group from each list's
+        // The time guide, which the source draws only under a player
+        // setting (`play/LaneRenderer.java:401-438`), is not drawn. The
+        // source makes one guide per bar line group from the list's
         // records naming an image (`skin/json/JsonPlaySkinObjectLoader.java:
         // 115-170`): one of them that is failure presentation refuses.
-        let groups = group
+        let made: Vec<u32> = time
             .and_then(|f| self.tables.nested.get(&f))
-            .map_or(0, Vec::len);
-        let [bpm, stop, time] = self.def.fields(rec, ["bpm", "stop", "time"]);
-        for (field, f) in [("bpm", bpm), ("stop", stop), ("time", time)] {
-            let made: Vec<u32> = f
-                .and_then(|f| self.tables.nested.get(&f))
-                .map(|l| l.iter().take(groups).copied().collect())
-                .unwrap_or_default();
-            let why = NoteKind::UnsupportedField { field };
-            for g in made {
-                if self.guide_failure(g)? {
-                    let at = self.arena_span(g);
-                    self.drop_el(Role::Critical(CriticalPart::Failure), at, why)?;
-                }
+            .map(|l| l.iter().take(groups).copied().collect())
+            .unwrap_or_default();
+        let why = NoteKind::UnsupportedField { field: "time" };
+        for g in made {
+            if self.guide_failure(g)? {
+                let at = self.arena_span(g);
+                self.drop_el(Role::Critical(CriticalPart::Failure), at, why)?;
             }
-            if f.and_then(|f| self.tables.nested.get(&f))
-                .is_some_and(|l| !l.is_empty())
-            {
-                self.note(Some(at), Severity::Dropped, why);
-            }
+        }
+        if time
+            .and_then(|f| self.tables.nested.get(&f))
+            .is_some_and(|l| !l.is_empty())
+        {
+            self.note(Some(at), Severity::Dropped, why);
         }
         for a in [LaneApprox::TopCrop, LaneApprox::LnBody] {
             self.lane_approx(at, part, a)?;

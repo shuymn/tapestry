@@ -1256,16 +1256,16 @@ fn with_plain_images(plain: usize, src: &str) -> Loaded {
 fn a_cropped_cover_is_charged_before_its_file_is_read() {
     // At the image cap the cover maps; its file missing, it refuses on
     // the file.
-    let at_cap = with_plain_images(MAX_IMAGES - 7, "n");
+    let at_cap = with_plain_images(MAX_IMAGES - 8, "n");
     assert_eq!(at_cap.report().usage.images as usize, MAX_IMAGES);
     assert_eq!(rows_drawn(&at_cap, 4.0), 6.0);
     assert!(!matches!(
-        with_plain_images(MAX_IMAGES - 7, "m").result,
+        with_plain_images(MAX_IMAGES - 8, "m").result,
         Ok(_) | Err(ImportError::Limit { .. })
     ));
     // One image more refuses at the cover's charge, before its missing
     // file is read.
-    match with_plain_images(MAX_IMAGES - 6, "m").result {
+    match with_plain_images(MAX_IMAGES - 7, "m").result {
         Err(ImportError::Limit { limit, .. }) => assert_eq!(limit, ImportLimit::Images),
         other => panic!("{:?}", other.map(|i| i.report)),
     }

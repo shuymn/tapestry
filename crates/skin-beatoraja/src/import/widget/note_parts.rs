@@ -93,10 +93,10 @@ pub(super) struct NotePartsPlan {
     /// Whether the record gives each part: every LN part, and each HCN
     /// part whose array is non-empty.
     pub(super) given: [bool; PARTS],
-    /// `hidden` and `processed` are non-empty: the model does not draw
-    /// them.
+    /// `hidden` is non-empty: the model does not draw it.
     pub(super) hidden: bool,
-    pub(super) processed: bool,
+    /// Each lane's `processed` entry, where the array gives one.
+    pub(super) processed: [Option<u32>; LANES],
 }
 
 impl Cx<'_> {
@@ -254,7 +254,13 @@ impl Cx<'_> {
             fields: parts.map(field),
             given: parts.map(drawn),
             hidden: scan(HIDDEN).len > 0,
-            processed: scan(PROCESSED).len > 0,
+            processed: {
+                let p = scan(PROCESSED);
+                std::array::from_fn(|u| {
+                    let given = u32::try_from(u).is_ok_and(|u| u < p.len);
+                    p.first.get(u).copied().filter(|_| given)
+                })
+            },
         };
         for (u, lane) in plan.nodes.iter_mut().enumerate() {
             for (slot, &p) in lane.iter_mut().zip(&parts) {

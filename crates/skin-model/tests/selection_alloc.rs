@@ -375,6 +375,7 @@ fn settings(ms: i64) -> SelectionSettings {
             shown: k % 3 == 0,
         },
         lane_option: u8::try_from(k % 5).unwrap(),
+        assist: bms_model::AssistOptions::NONE,
     }
 }
 
@@ -431,7 +432,10 @@ fn a_selection_build_allocates_nothing() {
             r.random = i % 4 == 0;
             r.score = match i % 3 {
                 0 => RowScore::Unplayed,
-                1 => RowScore::NoBest { plays: 2 },
+                1 => RowScore::NoBest {
+                    plays: 2,
+                    lamp: None,
+                },
                 _ => RowScore::Best {
                     plays: 3,
                     ex: 100,

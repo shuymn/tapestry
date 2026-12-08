@@ -152,6 +152,7 @@ pub struct PlayContext<'a> {
     pub bga_shown: bool,
     pub lane_option: u8,
     pub replay: bool,
+    pub lane_assist: crate::LaneAssist,
     pub meta: ChartMetadata,
     pub score: PlayScore<'a>,
 }
@@ -367,6 +368,8 @@ pub struct Play {
     playhead: ExactPlayhead,
     display: Position,
     lanes: Position,
+    line_time: TimeUs,
+    lane_assist: crate::LaneAssist,
     beat: Option<(i128, i64)>,
     rhythm: Rhythm,
     ready_at: TimeUs,
@@ -547,6 +550,8 @@ impl Graphs {
 pub(crate) struct Notes {
     pub(crate) lanes: [Box<[Note]>; LANE_COUNT],
     pub(crate) bars: Box<[Position]>,
+    pub(crate) bpm: Box<[Position]>,
+    pub(crate) stops: Box<[Position]>,
     pub(crate) range: [(usize, usize); LANE_COUNT],
     pub(crate) section: Option<(TimeUs, TimeUs)>,
 }
@@ -556,7 +561,11 @@ impl Play {
     pub fn resident_bytes(&self) -> u64 {
         let notes = self.notes.as_deref().map_or(0, |n| {
             let lanes: usize = n.lanes.iter().map(|l| size_of_val(&**l)).sum();
-            size_of::<Notes>() + lanes + size_of_val(&*n.bars)
+            size_of::<Notes>()
+                + lanes
+                + size_of_val(&*n.bars)
+                + size_of_val(&*n.bpm)
+                + size_of_val(&*n.stops)
         });
         let bytes = size_of::<Self>()
             + self.reducer.heap_bytes()
@@ -655,9 +664,16 @@ impl Play {
                     ),
                 })
             });
+            let (bpm, stops) = if ctx.lane_assist.bpm_guide {
+                crate::guide_positions(chart)
+            } else {
+                (Vec::new(), Vec::new())
+            };
             Box::new(Notes {
                 lanes: chart.lanes.clone().map(Vec::into_boxed_slice),
                 bars: chart.bar_lines.clone().into_boxed_slice(),
+                bpm: bpm.into_boxed_slice(),
+                stops: stops.into_boxed_slice(),
                 range,
                 section: bounds,
             })
@@ -677,6 +693,8 @@ impl Play {
             playhead,
             display: Position(0),
             lanes: Position(0),
+            line_time: TimeUs(0),
+            lane_assist: ctx.lane_assist,
             beat: None,
             rhythm: Rhythm::new(chart.timeline.meta().speed.twentieths()),
             ready_at,
@@ -942,6 +960,15 @@ impl Play {
         self.lanes
     }
 
+    pub(crate) const fn line_time(&self) -> TimeUs {
+        self.line_time
+    }
+
+    #[must_use]
+    pub const fn lane_assist(&self) -> crate::LaneAssist {
+        self.lane_assist
+    }
+
     fn hold(&self, lane: Lane) -> Option<NoteHold> {
         self.holds.get(lane.index()).copied().flatten()
     }
@@ -1073,6 +1100,7 @@ mod tests {
             score: crate::PlayScore::NONE,
             bga_shown: true,
             lane_option: 0,
+            lane_assist: crate::LaneAssist::OFF,
             replay: false,
         };
         let mut play = skin.prepare(&chart, &ctx).unwrap();

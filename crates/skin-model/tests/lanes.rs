@@ -49,6 +49,77 @@ fn note_on_the_line_and_at_the_top() {
     assert_eq!(in_lane(&h, NOTE, lane(3)), Vec::<[f32; 4]>::new());
 }
 
+#[test]
+fn the_lane_assists_draw_bands_marks_and_guides_only_when_on() {
+    let chart = ChartBuilder::new(BPM)
+        .tap(lane(3), TimeUs(1_000 * MS))
+        .bpm(TimeUs(2_000 * MS), 300_000)
+        .stop(TimeUs(2_500 * MS), TimeUs(200 * MS))
+        .build()
+        .unwrap();
+    let on = PlayContext {
+        lane_assist: lanes_support::ASSISTED,
+        ..full(0)
+    };
+    let run = |ctx: &PlayContext<'_>| {
+        let mut h = Harness::new(
+            lanes_skin(lanes_support::assisted(simple(), 879)),
+            &chart,
+            ctx,
+        );
+        h.notes.set_done(lane(3), 0);
+        h
+    };
+    let (mut h, mut off) = (run(&on), run(&full(0)));
+    let bands = |h: &Harness| -> Vec<skin_model::Quad> {
+        quads_of(h, WHITE)
+            .into_iter()
+            .filter(|q| skin_model::AREA_COLORS.contains(&q.color))
+            .collect()
+    };
+    h.frame(500, &[]);
+    off.frame(500, &[]);
+    let drawn = bands(&h);
+    assert_eq!(drawn.len(), 40);
+    assert!(bands(&off).is_empty());
+    let lane3: Vec<_> = drawn.iter().filter(|q| q.rect[0] == 384.0).collect();
+    let colors: Vec<_> = lane3.iter().map(|q| q.color).collect();
+    let mut wide_first = skin_model::AREA_COLORS;
+    wide_first.reverse();
+    assert_eq!(colors, wide_first);
+    let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
+    let perfect = lane3[4].rect;
+    assert!(
+        near(perfect, [384.0, 880.0 - 80.0 / 3.0, 64.0, 160.0 / 3.0]),
+        "{perfect:?}"
+    );
+    let empty_poor = lane3[0].rect;
+    assert!(
+        near(
+            empty_poor,
+            [384.0, 880.0 - 1_000.0 / 3.0, 64.0, 80.0 + 1_000.0 / 3.0]
+        ),
+        "{empty_poor:?}"
+    );
+    // The judged tap stays drawn, dimmed, until its time.
+    h.frame(950, &[]);
+    off.frame(950, &[]);
+    let dim = skin_model::MARK_DIM;
+    let marked = quads_of(&h, NOTE);
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0].color, [dim, dim, dim, 1.0]);
+    assert!(quads_of(&off, NOTE).is_empty());
+    h.frame(1_001, &[]);
+    assert!(quads_of(&h, NOTE).is_empty());
+    // The BPM change's and the STOP's guides; the chart has no bar lines.
+    for at in [2_000, 2_600] {
+        h.frame(at, &[]);
+        off.frame(at, &[]);
+        assert!(rects(&h, BAR).contains(&[160.0, 879.0, 544.0, 2.0]), "{at}");
+        assert!(rects(&off, BAR).is_empty(), "{at}");
+    }
+}
+
 /// A long note's parts in `l`: active body, inactive body, tail and head.
 fn long_parts(h: &Harness, l: Lane) -> [Vec<[f32; 4]>; 3] {
     let mut caps = in_lane(h, TAIL, l);

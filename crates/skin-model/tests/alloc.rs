@@ -523,6 +523,8 @@ fn lanes() -> skin_model::LanesDef {
             mine: [part(5); 8],
             line: Some(part(7)),
             hcn: None,
+            processed: [None; 8],
+            area: None,
         },
         bar_groups: vec![skin_model::BarGroupDef {
             image: part(6),
@@ -2027,6 +2029,7 @@ fn build_does_not_allocate() {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
     };
     let round = Section {
@@ -2248,6 +2251,7 @@ fn build_does_not_allocate() {
     timeline_lanes_do_not_allocate(&full);
     fallback_lanes_do_not_allocate(&chart, &full);
     bar_groups_do_not_allocate(&full);
+    lane_assists_do_not_allocate(&full);
     cover_trims_do_not_allocate(&chart, &full);
     grade_attachments_do_not_allocate(&full);
     large_gauges_do_not_allocate(&full, &views, &descs);
@@ -2763,6 +2767,8 @@ fn fallback_lanes_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
             mine: [mine; 8],
             line: None,
             hcn: None,
+            processed: [None; 8],
+            area: None,
         },
         ..lanes_support::source()
     };
@@ -3598,6 +3604,101 @@ fn bar_groups_do_not_allocate(ctx: &PlayContext<'_>) {
     );
 }
 
+/// The lane assists build without allocating: the judge area's bands,
+/// judged taps marked with a processed image or dimmed, and the BPM and
+/// STOP guides, in both lane styles over tempo changes and STOPs.
+fn lane_assists_do_not_allocate(ctx: &PlayContext<'_>) {
+    let ctx = PlayContext {
+        lane_assist: lanes_support::ASSISTED,
+        ..*ctx
+    };
+    let mut builder = ChartBuilder::new(150_000);
+    for i in 0..40 {
+        builder = builder
+            .bpm(TimeUs(i * 250 * MS), 120_000 + i * 5_000)
+            .stop(TimeUs(i * 250 * MS + 100 * MS), TimeUs(50 * MS));
+    }
+    for i in 0..400_i64 {
+        let l = lane(i % 8);
+        builder = builder.tap(l, TimeUs(i * 25 * MS));
+    }
+    let chart = builder.build().unwrap();
+    let mut notes = NoteFacts::new(&chart);
+    for l in Lane::all() {
+        for k in (0..chart.lanes[l.index()].len()).step_by(2) {
+            notes.set_done(l, k);
+        }
+    }
+    let t = tally(0);
+    let gauges = [state(GaugeValue::FULL), state(GaugeValue::FULL)];
+    let layout = SkinLayout::AUTHOR;
+    let lanes = LaneView {
+        gain: Gain::new(8, 3),
+        cover: 0,
+        lift: 0,
+        hidden: 0,
+    };
+    let source = skin_model::LanesDef {
+        parts: skin_model::LaneParts {
+            processed: [Some(lanes_support::HEAD); 8],
+            ..lanes_support::source().parts
+        },
+        ..lanes_support::source()
+    };
+    let mut drawn = 0_usize;
+    for def in [
+        lanes_support::assisted(lanes_support::simple(), 879),
+        lanes_support::assisted(source, 869),
+    ] {
+        let skin = lanes_support::lanes_skin(def);
+        let uvs = play_support::uvs(&skin);
+        let mut play = skin.prepare(&chart, &ctx).unwrap();
+        let mut batch = QuadBatch::with_capacity(skin.quad_capacity(), skin.run_capacity());
+        TRACK.with(|t| t.set(true));
+        for now in (-500 * MS..10_500 * MS).step_by(16 * MS as usize) {
+            batch.clear();
+            let frame = SkinFrame {
+                judgments: None,
+                app: skin_model::AppReadouts::LAUNCH,
+                state_us: 0,
+                screen_us: 0,
+                now: TimeUs(now),
+                display_offset: TimeUs(0),
+                tally: &t,
+                gauges: &gauges,
+                gauge: 0,
+                effects: &[],
+                notes: &notes,
+                offsets: skin_model::Offsets::NONE,
+                input: &eval::InputFacts::NONE,
+                complete: false,
+                target: [1_920, 1_080],
+                layout: &layout,
+                turntable: 0,
+                lanes,
+                readouts: readouts_for(lanes),
+                playing: true,
+                closing: None,
+                fading: None,
+            };
+            skin.build(&mut play, &frame, &uvs, &mut batch)
+                .expect("the frame builds");
+            drawn += batch
+                .quads()
+                .iter()
+                .filter(|q| skin_model::AREA_COLORS.contains(&q.color))
+                .count();
+        }
+        TRACK.with(|t| t.set(false));
+    }
+    assert_eq!(
+        ALLOCS.swap(0, Ordering::Relaxed),
+        0,
+        "lane assists: allocations"
+    );
+    assert!(drawn > 0, "no judge area drawn");
+}
+
 /// The attached grades of [`grade_attachments_do_not_allocate`]: `A`
 /// (shifting) has no full-gauge grade, so PERFECT's attached grade stands
 /// in beside the full-gauge combo; `B` has no full-gauge combo, so its
@@ -4076,6 +4177,7 @@ fn readouts_do_not_allocate(loaded: &Loaded, descs: &[GaugeDesc]) {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
     };
     let round = PlayContext {
@@ -4251,6 +4353,7 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
     };
     let t = tally(0);
@@ -4386,6 +4489,7 @@ fn main_bpm_does_not_allocate(descs: &[GaugeDesc]) {
         bga_shown: true,
         lane_option: 0,
         replay: false,
+        lane_assist: skin_model::LaneAssist::OFF,
     };
     let full = ctx(Attempt::Full {
         lead_in: TimeUs(500 * MS),
@@ -4554,6 +4658,7 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
         },
         bga_shown: true,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
     };
     // The tap at 2 s plus 5 s.
