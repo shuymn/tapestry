@@ -1,42 +1,3 @@
-//! The sound bank: every sound a chart references, decoded before play into i16
-//! at the device rate (design.md "Audio").
-//!
-//! A pool of at most `min(available cores, BankLimits::max_decode_threads,
-//! files)` workers takes one distinct file at a time and finishes it before
-//! taking the next: read its bytes (at most [`BankLimits::max_file_bytes`]),
-//! hash them, and either drop them at once as a duplicate of contents
-//! already taken, or decode them and drop them. So at most one raw file per
-//! worker is held at any time. Worker 0 is the caller's own thread; a
-//! [`Width`] says, at each of its files, how many workers may run, and the
-//! others are started then ([`load_bank_width`]).
-//!
-//! A sound is checked against the caps before decoding, from the frame count
-//! its container declares, and while decoding, from a running count. While
-//! a sound decodes, the PCM it has allocated is charged to
-//! [`BankLimits::max_bank_bytes`] before each allocation: its source buffer
-//! (allocated exactly when the length is declared), both buffers while one
-//! grows, and the source and converted buffers together while converting.
-//! On success the charge becomes the stored sound's allocation; on failure
-//! or panic it, and the sound's declared share, are returned.
-//!
-//! A bank is loaded at a [`Speed`] (design.md "Practice Speed Changes"). Its
-//! rate stays the device rate: a sound is converted in up to two `rubato`
-//! `Fft` [`Stage`]s, source → device and then the speed stage at the reduced
-//! rates `k/g : 20/g`, so pitch follows speed. Before a stage is built, its
-//! input, its output and an upper bound for its workspace
-//! ([`Stage::workspace_bound`]) are charged to the bank cap, so a sound whose
-//! workspace does not fit is refused before the resampler allocates.
-//!
-//! The caps bound the raw file bytes in flight (workers × the file cap) and
-//! the decoded PCM (the bank cap). They do not bound the decoder's own
-//! workspace (for example the codebooks a Vorbis header sets up), which only
-//! the decoder could limit; design.md "Threat Model" records that gap.
-//!
-//! A sound over a cap refuses the whole bank. A file that cannot be decoded,
-//! declares a sample rate outside the range, or makes the decoder panic is
-//! left silent with a warning, like a sound file the chart names but the
-//! folder lacks.
-
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Cursor, ErrorKind, Read};
@@ -59,9 +20,7 @@ use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
-/// Lowest sample rate accepted, for sources and the device.
 pub const MIN_RATE: u32 = 8_000;
-/// Highest sample rate accepted, for sources and the device.
 pub const MAX_RATE: u32 = 384_000;
 
 fn gcd(mut a: u64, mut b: u64) -> u64 {
@@ -71,12 +30,8 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
     a
 }
 
-/// Frames `rubato`'s `Fft` is asked to take per call (`FixedSync::Input`).
 const CHUNK: usize = 1024;
 
-/// The crate versions [`Stage::workspace_bound`] is derived for. A change to
-/// any of them fails a test until the bound is derived again from the new
-/// sources.
 #[cfg(test)]
 const BOUND_DERIVED_FOR: [(&str, &str); 3] = [
     ("rubato", "5.0.1"),
@@ -84,26 +39,9 @@ const BOUND_DERIVED_FOR: [(&str, &str); 3] = [
     ("rustfft", "6.4.1"),
 ];
 
-/// Bytes per complex point of one real transform of length `2n`, bounding
-/// its plan, the scratch `rubato` keeps for it, and the planners' peak while
-/// planning. The worst plan is Bluestein's for a prime `n`: an inner
-/// transform of length `m ≤ 4n − 4` (a power of two or three quarters of
-/// one; rustfft `plan.rs` `design_prime`, `avx_planner.rs`
-/// `plan_bluesteins`), whose multiplier (`m`) and twiddles (`n`) stay, whose
-/// inner plan keeps at most `2m` twiddles, whose construction runs the inner
-/// transform with `m` of scratch (`bluesteins_algorithm.rs` `new`), and whose
-/// out-of-place scratch, kept by `rubato`, is `m` plus the inner scratch
-/// (`≤ m`); realfft adds `n/2` twiddles (`RealToComplexEven::new`). That is
-/// at most `6m + 1.5n ≤ 25.5n` complex values of 8 bytes; composite lengths
-/// split into smaller such plans plus at most `2n` twiddles. 26 × 8 bytes.
 const FFT_BYTES_PER_POINT: u64 = 208;
-/// Bytes per transform for what does not grow with its length: the plan
-/// nodes, butterflies and the planners' caches.
 const FFT_FIXED_BYTES: u64 = 64 * 1024;
 
-/// One `rubato` `Fft` conversion of interleaved i16 from one rate to
-/// another, with an upper bound for the workspace building and running it
-/// allocates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stage {
     from: u32,
@@ -113,8 +51,6 @@ pub struct Stage {
 }
 
 impl Stage {
-    /// A stage from rate `from` to rate `to` for `channels` channels (1 or
-    /// 2).
     #[must_use]
     pub fn new(from: u32, to: u32, channels: usize) -> Self {
         Self {
@@ -125,37 +61,21 @@ impl Stage {
         }
     }
 
-    /// The rates, input to output.
     #[must_use]
     pub fn rates(&self) -> (u32, u32) {
         (self.from, self.to)
     }
 
-    /// The channel count.
     #[must_use]
     pub fn channels(&self) -> usize {
         self.channels
     }
 
-    /// An upper bound, in bytes, for everything [`Self::convert`] allocates
-    /// besides its output: the resampler with its retained sample, spectrum,
-    /// overlap and per-channel scratch buffers, its FFT plans and FFT
-    /// scratch, its constructor's temporaries, and the chunk buffers that
-    /// feed it. It is computed from the rates and the channel count alone,
-    /// before anything is allocated.
     #[must_use]
     pub fn workspace_bound(&self) -> u64 {
         self.workspace
     }
 
-    /// Converts interleaved `samples` chunk by chunk into exactly
-    /// `out_frames` frames, with the resampler's delay removed and zeros
-    /// past the end of the input. Only one chunk of either side is held as
-    /// `f32` at a time. The caller charges [`Self::workspace_bound`] first.
-    ///
-    /// # Errors
-    ///
-    /// The resampler's construction or processing error.
     pub fn convert(&self, samples: &[i16], out_frames: u64) -> Result<Vec<i16>, String> {
         resample(
             samples,
@@ -168,9 +88,6 @@ impl Stage {
         .map(Option::unwrap_or_default)
     }
 
-    /// [`Self::convert`], asking `stopped` before the resampler is built
-    /// and before each chunk: `Ok(None)` once it says so, with nothing
-    /// converted kept.
     fn convert_until(
         &self,
         samples: &[i16],
@@ -188,53 +105,32 @@ impl Stage {
     }
 }
 
-/// [`Stage::workspace_bound`] for `rubato` 5.0.1's `Fft::<f32>::new(from, to,
-/// CHUNK, ch, FixedSync::Input)` (`synchro.rs`), counting every buffer as
-/// live at once. f32 is 4 bytes, a complex value 8, a `Vec` header 24.
+/// Mirrors the buffers `rubato`'s `Fft::new` and its realfft/rustfft plans allocate: derive it
+/// and the `FFT_*` constants again from their sources when `BOUND_DERIVED_FOR` changes.
 fn workspace_bound(from: u32, to: u32, ch: usize) -> u64 {
     const VEC: u64 = 24;
     let (from, to, ch) = (u64::from(from.max(1)), u64::from(to.max(1)), ch as u64);
     let chunk = CHUNK as u64;
-    // synchro.rs:222 and 300-321: 4 sub-chunks of 256 frames, rounded
-    // up to whole blocks of `from / g` input frames.
     let g = gcd(from, to);
     let blocks = (chunk / 4).div_ceil(from / g).max(1);
     let (n_in, n_out) = (blocks * from / g, blocks * to / g);
-    // synchro.rs:482-488: the most output one call can give.
     let out_max = chunk.div_ceil(n_in) * n_out;
-    // FftResampler::new, synchro.rs:97-140. make_sincs (sinc.rs:17-49):
-    // the values, the window (budgeted with an f64 copy) and the sincs;
-    // then filter_t (2n_in f32), filter_f and input_f (n_in + 1 complex),
-    // input_buf (2n_in f32), output_f (n_out + 1 complex), output_buf
-    // (2n_out f32).
     let sincs = 4 * n_in + (4 + 8) * n_in + 4 * n_in + 2 * VEC;
     let filter = 8 * n_in + 2 * 8 * (n_in + 1) + 8 * n_in;
     let output = 8 * (n_out + 1) + 8 * n_out;
-    // The forward plan of 2n_in and the inverse of 2n_out with their kept
-    // scratch (synchro.rs:119-124, realfft lib.rs:376-394 and 623-641).
     let ffts = (FFT_BYTES_PER_POINT * n_in + FFT_FIXED_BYTES)
         + (FFT_BYTES_PER_POINT * n_out + FFT_FIXED_BYTES);
-    // Fft::new_custom, synchro.rs:329-355: per channel the overlap (n_out),
-    // input scratch (CHUNK + n_in) and output scratch (out_max + n_out), and
-    // the channel mask.
     let per_channel = 4 * n_out + 4 * (chunk + n_in) + 4 * (out_max + n_out) + 3 * VEC + 1;
-    // `resample`'s chunk buffers: CHUNK input and out_max output frames.
     let chunks = 4 * ch * (chunk + out_max);
     sincs + filter + output + ffts + ch * per_channel + 3 * VEC + chunks
 }
 
-/// How a sound is converted: source → device when the rates differ, then
-/// the speed stage when the speed is not 1×.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Conversion {
-    /// Source rate → device rate.
     pub device: Option<Stage>,
-    /// The speed stage at [`Speed::ratio`].
     pub speed: Option<Stage>,
 }
 
-/// The stages for a sound at `src_rate` with `channels` channels, stored at
-/// device rate `rate` and `speed`. Nothing is allocated.
 #[must_use]
 pub fn plan_conversion(src_rate: u32, rate: u32, speed: Speed, channels: usize) -> Conversion {
     let (from, to) = speed.ratio();
@@ -244,25 +140,15 @@ pub fn plan_conversion(src_rate: u32, rate: u32, speed: Speed, channels: usize) 
     }
 }
 
-/// Caps on decoding (design.md "Audio"). They bound work on untrusted files and
-/// sit far beyond real charts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BankLimits {
-    /// Longest sound, in seconds of frames at the device rate.
     pub max_sound_seconds: u32,
-    /// Largest bank, in bytes of i16 PCM allocated, counting sounds still
-    /// being decoded at what they hold: the source buffer, plus the
-    /// converted buffer while converting.
     pub max_bank_bytes: u64,
-    /// Largest sound file, in bytes.
     pub max_file_bytes: u64,
-    /// Most decode threads; fewer when the machine has fewer cores.
     pub max_decode_threads: usize,
 }
 
 impl Default for BankLimits {
-    /// 10 minutes per sound, 512 MiB per bank, 128 MiB per file, 4 decode
-    /// threads.
     fn default() -> Self {
         Self {
             max_sound_seconds: 600,
@@ -273,20 +159,14 @@ impl Default for BankLimits {
     }
 }
 
-/// Which cap a sound exceeded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cap {
-    /// One sound's length ([`BankLimits::max_sound_seconds`]), in frames.
     SoundLength,
-    /// The whole bank's decoded size ([`BankLimits::max_bank_bytes`]), in
-    /// bytes.
     BankMemory,
-    /// One file's size ([`BankLimits::max_file_bytes`]), in bytes.
     FileSize,
 }
 
 impl Cap {
-    /// What the cap limits, with its unit, as a [`BankError`] names it.
     #[must_use]
     pub const fn what(self) -> &'static str {
         match self {
@@ -297,18 +177,13 @@ impl Cap {
     }
 }
 
-/// How the excess was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
-    /// Before decoding: from the frame counts the containers declare, or
-    /// from the file size while reading.
     Declared,
-    /// From the running count while decoding.
     WhileDecoding,
 }
 
 impl Found {
-    /// When the excess was found, as a [`BankError`] says it.
     #[must_use]
     pub const fn how(self) -> &'static str {
         match self {
@@ -318,17 +193,10 @@ impl Found {
     }
 }
 
-/// Why a bank was refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BankError {
-    /// The device rate is outside [`MIN_RATE`]..=[`MAX_RATE`].
     #[error("the device rate {rate} Hz is outside {MIN_RATE}-{MAX_RATE} Hz")]
-    RateOutOfRange {
-        /// The rate.
-        rate: u32,
-    },
-    /// A cap was exceeded at `sound`: `amount` (frames or bytes, by `cap`)
-    /// is over `limit`.
+    RateOutOfRange { rate: u32 },
     #[error(
         "sound {:02} exceeds the {} cap {}: {amount} > {limit}",
         .sound.0,
@@ -336,51 +204,29 @@ pub enum BankError {
         .found.how()
     )]
     OverCap {
-        /// The cap.
         cap: Cap,
-        /// How it was found.
         found: Found,
-        /// The sound whose length or size crossed the cap.
         sound: SoundId,
-        /// Frames of the sound, bytes of its file, or bytes of the bank
-        /// including it.
         amount: u64,
-        /// The cap in the same unit.
         limit: u64,
     },
-    /// The load was cancelled ([`load_bank_reporting`]'s `cancel`, or the
-    /// caller's own worker told to stop by its [`Width`]): no bank is made.
     #[error("the load was cancelled")]
     Cancelled,
 }
 
-/// A referenced sound left silent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BankWarning {
-    /// The file could not be read or decoded.
-    Undecodable {
-        /// The sound.
-        sound: SoundId,
-        /// What went wrong.
-        reason: String,
-    },
+    Undecodable { sound: SoundId, reason: String },
 }
 
-/// How a bank was loaded (indicators, not checked).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LoadStats {
-    /// The most decode workers that had taken a file at once, the caller's
-    /// own included: a worker counts from its first file until it ends.
     pub decode_threads: usize,
-    /// Distinct files read.
     pub files: usize,
-    /// Most raw file bytes held at once.
     pub peak_raw_bytes: u64,
-    /// Wall time of the load.
     pub elapsed: Duration,
 }
 
-/// One decoded sound: i16 at the device rate, mono or interleaved stereo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sound {
     stereo: bool,
@@ -388,7 +234,6 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// A mono sound.
     #[must_use]
     pub fn mono(samples: Vec<i16>) -> Self {
         Self {
@@ -397,8 +242,6 @@ impl Sound {
         }
     }
 
-    /// A stereo sound from interleaved left, right samples. A trailing odd
-    /// sample is not part of any frame.
     #[must_use]
     pub fn stereo(samples: Vec<i16>) -> Self {
         Self {
@@ -407,26 +250,22 @@ impl Sound {
         }
     }
 
-    /// Whether the sound has two channels.
     #[must_use]
     pub fn is_stereo(&self) -> bool {
         self.stereo
     }
 
-    /// The samples, interleaved when stereo.
     #[must_use]
     pub fn samples(&self) -> &[i16] {
         &self.samples
     }
 
-    /// Length in frames.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn frames(&self) -> u64 {
         (self.samples.len() / self.channels()) as u64
     }
 
-    /// Decoded size in bytes.
     #[must_use]
     pub fn bytes(&self) -> u64 {
         self.samples.len() as u64 * 2
@@ -453,7 +292,6 @@ impl Sound {
         true
     }
 
-    /// Frame `i` as left, right in `[-1, 1)`.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     #[expect(
         clippy::indexing_slicing,
@@ -550,12 +388,10 @@ impl Reuse {
     }
 }
 
-/// The decoded sounds of a chart, indexed by [`SoundId`].
 #[derive(Clone, Debug)]
 pub struct SoundBank {
     rate: u32,
     speed: Speed,
-    /// Per [`SoundId`], the index into `sounds`.
     slots: Vec<Option<u32>>,
     sounds: Vec<Arc<Sound>>,
     warnings: Vec<BankWarning>,
@@ -584,7 +420,6 @@ impl Default for SoundBank {
 }
 
 impl SoundBank {
-    /// A bank holding `sounds` at `rate`, sound `i` as `SoundId(i)`.
     #[must_use]
     pub fn from_sounds(rate: u32, sounds: Vec<Sound>) -> Self {
         Self {
@@ -625,58 +460,48 @@ impl SoundBank {
         }
     }
 
-    /// The device rate the sounds are stored at.
     #[must_use]
     pub fn rate(&self) -> u32 {
         self.rate
     }
 
-    /// The speed the sounds were converted for.
     #[must_use]
     pub fn speed(&self) -> Speed {
         self.speed
     }
 
-    /// The sound for `id`, if one was decoded.
     #[must_use]
     pub fn get(&self, id: SoundId) -> Option<&Sound> {
         self.stored(self.slot(id)?)
     }
 
-    /// The stored index for `id`; ids whose files have identical contents
-    /// share one.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn slot(&self, id: SoundId) -> Option<u32> {
         self.slots.get(usize::from(id.0)).copied().flatten()
     }
 
-    /// Stored sound `index`.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn stored(&self, index: u32) -> Option<&Sound> {
         self.sounds.get(index as usize).map(|s| &**s)
     }
 
-    /// Number of distinct sounds stored.
     #[must_use]
     pub fn stored_count(&self) -> usize {
         self.sounds.len()
     }
 
-    /// Decoded bytes held.
     #[must_use]
     pub fn bytes(&self) -> u64 {
         self.sounds.iter().map(|s| s.bytes()).sum()
     }
 
-    /// Referenced sounds left silent.
     #[must_use]
     pub fn warnings(&self) -> &[BankWarning] {
         &self.warnings
     }
 
-    /// How the bank was loaded.
     #[must_use]
     pub fn stats(&self) -> LoadStats {
         self.stats
@@ -705,25 +530,19 @@ pub enum FileRead {
     Unreadable,
 }
 
-/// Frames at `rate` for `frames` at `src_rate`, rounded up.
 fn device_frames(frames: u64, src_rate: u32, rate: u32) -> u64 {
     let n = u128::from(frames) * u128::from(rate);
     u64::try_from(n.div_ceil(u128::from(src_rate.max(1)))).unwrap_or(u64::MAX)
 }
 
-/// Bytes of `frames` i16 frames of `ch` channels.
 fn pcm_bytes(frames: u64, ch: u64) -> u64 {
     frames.saturating_mul(ch * 2)
 }
 
-/// Bytes `samples` has allocated.
 fn cap_bytes(samples: &Vec<i16>) -> u64 {
     samples.capacity() as u64 * 2
 }
 
-/// Makes room for `extra` more samples, charging what is allocated: during
-/// a reallocation the old and the new buffer both, then the new one. The
-/// charge is taken before allocating, so a refusal allocates nothing.
 fn grow(samples: &mut Vec<i16>, extra: u64, r: &mut Reservation<'_>) -> Result<(), u64> {
     let len = samples.len() as u64;
     let need = len + extra;
@@ -737,9 +556,6 @@ fn grow(samples: &mut Vec<i16>, extra: u64, r: &mut Reservation<'_>) -> Result<(
     r.resize(cap_bytes(samples))
 }
 
-/// A share of the bank budget held while a sound decodes. Dropping it (on
-/// failure, cancellation or unwinding) returns the share; [`Self::commit`]
-/// keeps it for a stored sound.
 struct Reservation<'a> {
     used: &'a AtomicU64,
     max: u64,
@@ -751,9 +567,6 @@ impl<'a> Reservation<'a> {
         Self { used, max, held: 0 }
     }
 
-    /// Changes the share to `bytes`; on growth, fails with the bank total
-    /// if it would pass the cap (the share is then already counted, and
-    /// returned on drop).
     fn resize(&mut self, bytes: u64) -> Result<(), u64> {
         if bytes <= self.held {
             self.used.fetch_sub(self.held - bytes, Ordering::Relaxed);
@@ -777,7 +590,6 @@ impl Drop for Reservation<'_> {
     }
 }
 
-/// Counts raw file bytes held, and the most held at once.
 struct RawBytes<'a> {
     live: &'a AtomicU64,
     n: u64,
@@ -788,7 +600,6 @@ impl<'a> RawBytes<'a> {
         Self { live, n: 0 }
     }
 
-    /// Counts `n` bytes held from now on, before they are allocated.
     fn set(&mut self, n: u64, peak: &AtomicU64) {
         let now = if n >= self.n {
             self.live.fetch_add(n - self.n, Ordering::Relaxed) + (n - self.n)
@@ -806,10 +617,6 @@ impl Drop for RawBytes<'_> {
     }
 }
 
-/// Reads `path` into memory, refusing it past `max` bytes (`Err(Ok(n))`,
-/// with the bytes read, one past the cap), and, when `regular_only`, when
-/// the opened handle is not a regular file.
-/// The buffer is counted in `raw` from before it is allocated.
 fn read_capped(
     path: &Path,
     (max, regular_only, stamper): (u64, bool, Stamper),
@@ -883,22 +690,13 @@ fn open(bytes: Vec<u8>, ext: Option<&str>) -> Result<Opened, String> {
     })
 }
 
-/// Why one file was not stored.
 enum Stop {
     Cap(BankError),
     Undecodable(String),
-    /// The file could not be opened or read.
     Io(ErrorKind, String),
-    /// Another file already exceeded a cap.
     Cancelled,
 }
 
-/// Where a decode asks whether it was cancelled: before each file, after
-/// its blocking read returns, before the probe, before the codec is built,
-/// before each packet, before the resampler is built and before each
-/// converted chunk; for a system sound also before each measured block,
-/// before each scaled chunk and once before it is stored. Each check comes
-/// before the work it names, so a cancel builds nothing past it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
     File,
@@ -918,10 +716,8 @@ impl From<String> for Stop {
     }
 }
 
-/// What one file came to.
 enum Outcome {
     Stored(Sound),
-    /// Same contents as the file at this path index.
     Duplicate(usize),
     Stopped(Stop),
 }
@@ -931,29 +727,20 @@ struct Shared<'a> {
     speed: Speed,
     limits: &'a BankLimits,
     max_frames: u64,
-    /// The decoded bytes allowed: the bank cap, or a pick's budget.
     max_bytes: u64,
-    /// Bytes stored or reserved against `max_bytes`.
     used: &'a AtomicU64,
-    /// Bytes the distinct files declare.
     declared: AtomicU64,
     raw_live: AtomicU64,
     raw_peak: AtomicU64,
-    /// Whether a file must be a regular file on its opened handle too.
     regular_only: bool,
     stop: AtomicBool,
-    /// Whether the load should stop, asked at each [`Phase`].
     cancel: &'a (dyn Fn() -> bool + Sync),
-    /// The load stopped because `cancel` said so.
     cancelled: AtomicBool,
-    /// Contents hash to the path index that decodes them.
     taken: &'a Mutex<HashMap<[u8; 32], usize>>,
     stamper: Stamper,
 }
 
 impl Shared<'_> {
-    /// Whether the workers stop: a cap was crossed, or the load was
-    /// cancelled, which then stops every worker.
     fn stopped(&self) -> bool {
         if self.stop.load(Ordering::Relaxed) {
             return true;
@@ -970,8 +757,6 @@ impl Shared<'_> {
         self.stop.store(true, Ordering::Relaxed);
     }
 
-    /// [`Self::stopped`], asked by the decode of `path` at `phase`; in test
-    /// builds the phase hook may cancel there first.
     fn asks(&self, path: &Path, phase: Phase) -> bool {
         #[cfg(test)]
         if inject::checkpoint(path, phase) {
@@ -990,8 +775,6 @@ struct Processed {
     outcome: Outcome,
 }
 
-/// Reads, hashes and decodes the file at path index `i`, holding its bytes
-/// only until it returns; with the hash of its bytes when they were read.
 fn process(i: usize, path: &Path, sound: SoundId, shared: &Shared<'_>) -> Processed {
     let stopped = |stop| Processed {
         hash: None,
@@ -1018,7 +801,6 @@ fn process(i: usize, path: &Path, sound: SoundId, shared: &Shared<'_>) -> Proces
     };
     #[cfg(test)]
     inject::built(inject::Built::Read);
-    // The read may have blocked for long: a cancel meanwhile ends here.
     if shared.asks(path, Phase::AfterRead) {
         return stopped(Stop::Cancelled);
     }
@@ -1073,7 +855,6 @@ fn decode(
         0 | 1 => 1,
         _ => 2,
     };
-    // The declared share is returned if this sound is not stored.
     let mut declared = Reservation::new(&shared.declared, max_bytes);
     if let Some(n) = opened.declared {
         let frames = device_frames(n, src_rate, shared.rate);
@@ -1119,7 +900,6 @@ fn decode(
     };
     let mut samples: Vec<i16> = Vec::new();
     if let Some(n) = opened.declared {
-        // A known length is allocated exactly, once.
         grow(&mut samples, n * ch, &mut reservation).map_err(over_bank)?;
     }
     let mut scratch: Vec<i16> = Vec::new();
@@ -1131,7 +911,6 @@ fn decode(
         let packet = match opened.format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,
-            // A file shorter than its header says ends where its data ends.
             Err(SymphoniaError::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
             Err(e) => return Err(e.to_string().into()),
         };
@@ -1165,9 +944,6 @@ fn decode(
     let out_frames = device_frames(src_frames, src_rate, shared.rate);
     let held = cap_bytes(&samples);
     let plan = plan_conversion(src_rate, shared.rate, shared.speed, ch as usize);
-    // Each stage holds its input and its output, and its workspace bound is
-    // charged before the resampler is built: a workspace that does not fit
-    // refuses the sound before it allocates.
     if let Some(stage) = plan.device {
         reservation
             .resize(held + pcm_bytes(out_frames, ch) + stage.workspace_bound())
@@ -1176,7 +952,6 @@ fn decode(
             .convert_until(&samples, out_frames, &|phase| shared.asks(path, phase))?
             .ok_or(Stop::Cancelled)?;
     } else if samples.capacity() > samples.len() {
-        // Shrinking copies into a buffer of the length beside the old one.
         reservation
             .resize(held + pcm_bytes(src_frames, ch))
             .map_err(over_bank)?;
@@ -1201,9 +976,6 @@ fn decode(
     })
 }
 
-/// [`Stage::convert`] from `src_rate` to `rate`, asking `stopped` before
-/// the resampler is built and before each chunk: `Ok(None)` once it says
-/// so.
 fn resample(
     samples: &[i16],
     ch: usize,
@@ -1236,7 +1008,6 @@ fn resample(
             return Ok(None);
         }
         let need = resampler.input_frames_next();
-        // Past the end of the sound, zeros flush the resampler.
         for (k, x) in input[..need * ch].iter_mut().enumerate() {
             *x = samples
                 .get(pos + k)
@@ -1263,33 +1034,14 @@ fn resample(
     Ok(Some(out))
 }
 
-/// How many workers a decode may run, decided as it goes (design.md "Load
-/// Pipeline": the decode pool draws its caller's permits). Worker 0 is the
-/// caller's own thread; the others are started at worker 0's file
-/// boundaries, each on its own `start`, and each ends with one `retire`.
 pub trait Width: Sync {
-    /// Asked by worker `worker` on its own thread before each of its files:
-    /// whether it goes on. Worker 0's call may wait. A `false` ends that
-    /// worker; worker 0's ends the load cancelled
-    /// ([`BankError::Cancelled`]), and the other workers stop at their next
-    /// packet.
     fn at_file(&self, worker: usize) -> bool;
 
-    /// Asked by worker 0 after an `at_file(0)` that went on and its own file
-    /// taken, before it starts worker `worker` (numbered from 1), while
-    /// fewer than `cap` workers run (the decode threads the limits, the
-    /// cores and the files allow) and files were left as it began starting
-    /// them: whether it may. A `true` may reserve what
-    /// that worker will hold, and is followed by exactly one
-    /// `retire(worker)`.
     fn start(&self, worker: usize, cap: usize) -> bool;
 
-    /// Worker `worker`, which `start` allowed, ended (unwinding included)
-    /// or its thread was refused: what it held goes back.
     fn retire(&self, worker: usize);
 }
 
-/// Every worker the pool's cap allows, from the first file.
 pub struct FullWidth;
 
 impl Width for FullWidth {
@@ -1304,15 +1056,11 @@ impl Width for FullWidth {
     fn retire(&self, _: usize) {}
 }
 
-/// An extra worker's end: no longer counted as decoding (once it took a
-/// file), retired, then no longer counted as running, on its return or its
-/// unwinding.
 struct Retire<'a> {
     width: &'a dyn Width,
     worker: usize,
     running: &'a AtomicUsize,
     decoding: &'a AtomicUsize,
-    /// It took a file.
     took: bool,
 }
 
@@ -1326,14 +1074,6 @@ impl Drop for Retire<'_> {
     }
 }
 
-/// Runs `f(0..jobs)` on at most `cap` workers as `width` allows, results in
-/// job order, with the most workers decoding at once: a worker counts from
-/// the first file it takes until it ends, so one that took none never
-/// counts. Worker 0 is the caller's own thread, so a
-/// decode on one worker keeps the caller's priority (the background
-/// loudness measurement's) and a job's checkpoint there moves its permit.
-/// `halt` is called once worker 0 stops; the results are then `None` when a
-/// job was left untaken.
 fn pool<T: Send>(
     cap: usize,
     jobs: usize,
@@ -1343,8 +1083,6 @@ fn pool<T: Send>(
 ) -> (Option<Vec<T>>, usize) {
     let cap = cap.max(1);
     let next = AtomicUsize::new(0);
-    // Workers running, and those that took a file; worker 0 in both, even
-    // with no file to take, so an empty bank reports one worker.
     let running = AtomicUsize::new(1);
     let decoding = AtomicUsize::new(1);
     let most = AtomicUsize::new(1);
@@ -1358,13 +1096,10 @@ fn pool<T: Send>(
                 halt();
                 break;
             }
-            // Its own file first, so the others never leave it none.
             let mine = next.fetch_add(1, Ordering::Relaxed);
             if mine >= jobs {
                 break;
             }
-            // Workers for the files left as it looks, each on its own
-            // start; one started meanwhile may take them all.
             if next.load(Ordering::Relaxed) < jobs {
                 let mut now = running.load(Ordering::SeqCst);
                 while now < cap {
@@ -1400,7 +1135,6 @@ fn pool<T: Send>(
                     };
                     #[cfg(test)]
                     let spawned = if inject::spawn_refused() {
-                        // The refused closure drops here, retiring it.
                         drop(worker);
                         Err(std::io::Error::other("refused (test)"))
                     } else {
@@ -1413,8 +1147,6 @@ fn pool<T: Send>(
                             extras.push(handle);
                             now += 1;
                         }
-                        // One worker fewer, until worker 0's next file; a
-                        // refused spawn drops its closure, which retires it.
                         Err(_) => break,
                     }
                 }
@@ -1434,7 +1166,6 @@ fn pool<T: Send>(
     (Some(done.into_iter().map(|(_, t)| t).collect()), most)
 }
 
-/// Every sound id the chart's notes and BGM reference, in id order.
 fn referenced(chart: &Chart) -> Vec<SoundId> {
     let mut used = vec![false; chart.sounds.len()];
     let mut mark = |id: Option<SoundId>| {
@@ -1457,32 +1188,10 @@ fn referenced(chart: &Chart) -> Vec<SoundId> {
         .collect()
 }
 
-/// Decodes every sound `chart` references into a bank at `rate`.
-///
-/// Sounds without a resolved path are absent from the bank. Files whose
-/// contents are identical are stored once.
-///
-/// # Errors
-///
-/// [`BankError::RateOutOfRange`] for a device rate outside
-/// [`MIN_RATE`]..=[`MAX_RATE`]; [`BankError::OverCap`] when a file, a sound
-/// or the whole bank exceeds `limits`, found from the file sizes and the
-/// declared frame counts before decoding, or from the running count while
-/// decoding.
 pub fn load_bank(chart: &Chart, rate: u32, limits: &BankLimits) -> Result<SoundBank, BankError> {
     load_bank_at(chart, rate, Speed::NORMAL, limits)
 }
 
-/// [`load_bank`] with every sound converted for `speed`: the bank stays at
-/// `rate`, and each sound of `n` device frames holds `floor(n × 20/k)`, so
-/// it plays slower and lower, or faster and higher. The sound length cap
-/// applies to the device frames at 1×; the bank cap to what is held,
-/// including each conversion stage's workspace bound.
-///
-/// # Errors
-///
-/// As [`load_bank`]; a stage whose input, output and workspace bound pass
-/// the bank cap refuses the bank before the stage is built.
 pub fn load_bank_at(
     chart: &Chart,
     rate: u32,
@@ -1492,17 +1201,6 @@ pub fn load_bank_at(
     load_bank_reporting(chart, rate, speed, limits, &|_, _| {}, &|| false)
 }
 
-/// [`load_bank_at`], calling `progress(done, files)` from the decode pool
-/// each time it is done with one of the bank's distinct files, whatever
-/// became of it: `done` counts from 1 to `files`, in the order the files
-/// finish, which is not the path order. The bank is the same as without
-/// it. `cancel` is asked from the pool before each file, each decoded
-/// packet and each converted chunk, and once more after the pool; once it
-/// says so, every worker stops there and no bank is made.
-///
-/// # Errors
-///
-/// As [`load_bank_at`]; [`BankError::Cancelled`] once `cancel` said so.
 pub fn load_bank_reporting(
     chart: &Chart,
     rate: u32,
@@ -1514,14 +1212,6 @@ pub fn load_bank_reporting(
     load_bank_width(chart, rate, speed, limits, progress, cancel, &FullWidth)
 }
 
-/// [`load_bank_reporting`] on as many workers as `width` allows as it goes,
-/// within the same cap: worker 0, the calling thread, asks it before each
-/// of its files and starts the others there.
-///
-/// # Errors
-///
-/// As [`load_bank_reporting`]; [`BankError::Cancelled`] also once `width`
-/// stopped worker 0.
 pub fn load_bank_width(
     chart: &Chart,
     rate: u32,
@@ -1549,7 +1239,6 @@ pub fn load_bank_reusing(
     }
     let started = Instant::now();
 
-    // Distinct paths, each with the sounds that use it, in id order.
     let mut paths: Vec<(&Path, Vec<SoundId>)> = Vec::new();
     let mut path_index: HashMap<&Path, usize> = HashMap::new();
     for id in referenced(chart) {
@@ -1609,7 +1298,6 @@ pub fn load_bank_reusing(
         stamper: reuse.stamper,
     };
     let finished = AtomicUsize::new(0);
-    // Worker 0 told to stop cancels the load: every worker stops.
     let halt = || {
         shared.cancelled.store(true, Ordering::Relaxed);
         shared.stop.store(true, Ordering::Relaxed);
@@ -1623,8 +1311,6 @@ pub fn load_bank_reusing(
         progress(finished.fetch_add(1, Ordering::Relaxed) + 1, todo.len());
         r
     });
-    // A cancelled load makes no bank, whatever it had decoded; asked once
-    // more here, so a cancel after the last file's checks is seen too.
     let results = match results {
         Some(results) if !shared.cancelled.load(Ordering::Relaxed) && !(shared.cancel)() => results,
         _ => return Err(BankError::Cancelled),
@@ -1633,14 +1319,12 @@ pub fn load_bank_reusing(
     for (j, r) in results.into_iter().enumerate() {
         read[todo[j]] = Some(r);
     }
-    // The first cap error in path order refuses the bank.
     for r in read.iter().flatten() {
         if let Outcome::Stopped(Stop::Cap(e)) = &r.outcome {
             return Err(e.clone());
         }
     }
 
-    // Store in path order; a duplicate follows the file that was decoded.
     let mut stored: Vec<Option<u32>> = vec![None; paths.len()];
     let mut dup_of: Vec<Option<usize>> = vec![None; paths.len()];
     let mut reasons: Vec<String> = vec![String::new(); paths.len()];
@@ -1726,11 +1410,6 @@ pub fn load_bank_reusing(
     })
 }
 
-/// The decoded bytes one pick of system sounds may hold, shared by every
-/// [`decode_one`] call of the pick: each charge is taken before its
-/// allocation, as the bank cap's are, and a charge past what remains
-/// refuses that file. It also remembers the contents it has taken, so
-/// identical bytes at different paths are decoded and charged once.
 #[derive(Debug)]
 pub struct PickBudget {
     limit: u64,
@@ -1740,7 +1419,6 @@ pub struct PickBudget {
 }
 
 impl PickBudget {
-    /// A budget of `limit` bytes, nothing charged.
     #[must_use]
     pub fn new(limit: u64) -> Self {
         Self {
@@ -1751,25 +1429,16 @@ impl PickBudget {
         }
     }
 
-    /// The bytes it allows.
     #[must_use]
     pub const fn limit(&self) -> u64 {
         self.limit
     }
 
-    /// The bytes charged so far.
     #[must_use]
     pub fn used(&self) -> u64 {
         self.used.load(Ordering::Relaxed)
     }
 
-    /// Charges `bytes` outside [`decode_one`], as a test's stand-in decoder
-    /// does (dev-tools).
-    ///
-    /// # Errors
-    ///
-    /// [`FileRefusal::OverCap`] with [`Cap::BankMemory`] when they do not
-    /// fit in what remains; nothing is charged then.
     #[cfg(feature = "dev-tools")]
     pub fn charge(&self, bytes: u64) -> Result<(), FileRefusal> {
         self.used
@@ -1781,55 +1450,24 @@ impl PickBudget {
     }
 }
 
-/// Why [`decode_one`] stored no sound.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FileRefusal {
-    /// The file is not a regular file, or could not be decoded.
     #[error("it cannot be decoded: {0}")]
     Undecodable(String),
-    /// The file, the sound or the pick's budget ([`Cap::BankMemory`]) is
-    /// over its cap.
     #[error("it exceeds the {} cap", .0.what())]
     OverCap(Cap),
-    /// The decode was cancelled.
     #[error("its decode was cancelled")]
     Cancelled,
-    /// The file could not be opened or read.
     #[error("it cannot be read: {0}")]
     Io(ErrorKind),
 }
 
-/// What [`decode_one`] made of a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decoded {
-    /// The sound, and the SHA-256 of the file's bytes.
-    Sound {
-        /// The sound.
-        sound: Sound,
-        /// The digest of its file's bytes.
-        digest: [u8; 32],
-    },
-    /// The file holds the same bytes as one this budget already took:
-    /// nothing was decoded or charged.
-    Same {
-        /// The digest of its file's bytes.
-        digest: [u8; 32],
-    },
+    Sound { sound: Sound, digest: [u8; 32] },
+    Same { digest: [u8; 32] },
 }
 
-/// Decodes the one file at `path` into a sound at `rate`, under the
-/// per-file caps of `limits` (its bank cap is not used) and the pick's
-/// `budget`, which it charges before each allocation, as a bank charges its
-/// cap. The file must be a regular file on its opened handle. `cancel` is
-/// asked before the file, after its read returns, before the probe, before
-/// the codec is built, before each packet, before the resampler is built,
-/// before each converted chunk, before each block of the loudness
-/// measurement, before each scaled chunk and once before the sound is
-/// stored, so a cancel builds nothing past the check it is seen at. A decoder panic is contained and refuses the file.
-///
-/// # Errors
-///
-/// [`FileRefusal`]: the file was not stored, and its charge was returned.
 pub fn decode_one(
     path: &Path,
     rate: u32,
@@ -1849,8 +1487,6 @@ pub fn decode_one(
         max_frames: u64::from(limits.max_sound_seconds) * u64::from(rate),
         max_bytes: budget.limit,
         used: &budget.used,
-        // What the pick holds already counts against what this file
-        // declares.
         declared: AtomicU64::new(budget.used()),
         raw_live: AtomicU64::new(0),
         raw_peak: AtomicU64::new(0),
@@ -1876,9 +1512,6 @@ pub fn decode_one(
             .fetch_sub(cap_bytes(&sound.samples), Ordering::Relaxed);
         outcome = Outcome::Stopped(Stop::Cancelled);
     }
-    // The budget remembers only contents it stored a sound for: a copy of a
-    // refused file's bytes is decoded and refused on its own, so it is
-    // named too.
     if let (Outcome::Stopped(_), Some(hash)) = (&outcome, digest) {
         let mut taken = budget.taken.lock().unwrap_or_else(|e| e.into_inner());
         if taken.get(&hash) == Some(&index) {
@@ -1901,9 +1534,6 @@ pub fn decode_one(
     }
 }
 
-/// A test-only hook that fails or panics the decode of a chosen file once
-/// it has decoded some frames, and that logs and answers each cancellation
-/// check by its phase.
 #[cfg(test)]
 mod inject {
     use std::cell::{Cell, RefCell};
@@ -1918,8 +1548,6 @@ mod inject {
         Panic,
     }
 
-    /// What a decode builds past a check: the file's bytes read whole,
-    /// then the probe, the codec and the resampler.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Built {
         Read,
@@ -1930,24 +1558,17 @@ mod inject {
 
     static FAULTS: Mutex<Vec<(PathBuf, Fault)>> = Mutex::new(Vec::new());
 
-    /// Per file, the phase whose `n`th question cancels.
     static ARMED: Mutex<Vec<(PathBuf, Phase, usize)>> = Mutex::new(Vec::new());
 
-    /// Per file, the phases asked, in order.
     static ASKED: Mutex<Vec<(PathBuf, Phase)>> = Mutex::new(Vec::new());
 
-    /// Per file, what was built.
     static BUILT: Mutex<Vec<(PathBuf, Built)>> = Mutex::new(Vec::new());
 
     thread_local! {
-        /// Worker spawns to refuse, asked on the pool's own thread (the
-        /// test's), so tests running beside it are untouched.
         static REFUSE_SPAWNS: Cell<usize> = const { Cell::new(0) };
-        /// The file this thread decodes.
         static CURRENT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     }
 
-    /// The file this thread decodes while it lives.
     pub struct Current;
 
     impl Current {
@@ -1963,14 +1584,10 @@ mod inject {
         }
     }
 
-    /// The decode of `path` is cancelled at the `n`th (from 1) question of
-    /// `phase`.
     pub fn arm_phase(path: &Path, phase: Phase, n: usize) {
         ARMED.lock().unwrap().push((path.to_owned(), phase, n));
     }
 
-    /// Logs the question, and answers whether the armed phase reached its
-    /// count.
     pub fn checkpoint(path: &Path, phase: Phase) -> bool {
         let mut asked = ASKED.lock().unwrap();
         asked.push((path.to_owned(), phase));
@@ -1985,7 +1602,6 @@ mod inject {
             .any(|(p, q, n)| p == path && *q == phase && seen >= *n)
     }
 
-    /// The phases asked for `path`, in order.
     pub fn asked(path: &Path) -> Vec<Phase> {
         ASKED
             .lock()
@@ -1996,7 +1612,6 @@ mod inject {
             .collect()
     }
 
-    /// Records that this thread's file builds `what`.
     pub fn built(what: Built) {
         CURRENT.with(|c| {
             if let Some(path) = c.borrow().as_ref() {
@@ -2005,7 +1620,6 @@ mod inject {
         });
     }
 
-    /// How many of `what` the decode of `path` built.
     pub fn builds(path: &Path, what: Built) -> usize {
         BUILT
             .lock()
@@ -2015,12 +1629,10 @@ mod inject {
             .count()
     }
 
-    /// The next `n` worker spawns of pools run on this thread are refused.
     pub fn refuse_spawns(n: usize) {
         REFUSE_SPAWNS.with(|r| r.set(n));
     }
 
-    /// Whether this spawn is refused; counts it.
     pub fn spawn_refused() -> bool {
         REFUSE_SPAWNS.with(|r| {
             let left = r.get();
@@ -2056,9 +1668,6 @@ mod tests {
     use super::inject::{self, Fault};
     use super::*;
 
-    /// The workspace bound is derived from these crates' sources; when the
-    /// lock file pins another version, the bound must be derived again and
-    /// `BOUND_DERIVED_FOR` updated with it.
     #[test]
     fn workspace_bound_matches_the_pinned_resampler() {
         let lock = std::fs::read_to_string(
@@ -2092,8 +1701,6 @@ mod tests {
         assert_eq!(device_frames(0, 22_050, 48_000), 0);
     }
 
-    /// A 16-bit mono WAV at 8 kHz that declares its length when `known`,
-    /// and otherwise carries the "length unknown" sizes of a stream.
     fn wav(samples: &[i16], known: bool) -> Vec<u8> {
         let data_len = (samples.len() * 2) as u32;
         let (riff_len, data_len) = if known {
@@ -2123,10 +1730,6 @@ mod tests {
         b
     }
 
-    /// A broken sound of 500 frames (1000 bytes) that fails or panics
-    /// after decoding them, then a healthy one of 1000 frames (2000 bytes),
-    /// against a 2000-byte bank: the broken one's charges, live and (for a
-    /// known length) declared, must be returned for the healthy one to fit.
     fn failure_then_healthy(fault: Fault, known: bool, name: &str) {
         let dir = unit_dir();
         let broken = dir.path().join(format!("{name}.wav"));
@@ -2166,8 +1769,6 @@ mod tests {
         failure_then_healthy(Fault::Panic, true, "panics-known");
     }
 
-    /// A fresh directory under the workspace's target directory, as for the
-    /// integration tests.
     fn unit_dir() -> tempfile::TempDir {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
         std::fs::create_dir_all(&root).unwrap();
@@ -2177,7 +1778,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A chart playing the one sound at `path`.
     fn chart_at(path: &Path) -> Chart {
         let mut chart = ChartBuilder::new(120_000)
             .sound("long.wav")
@@ -2188,19 +1788,13 @@ mod tests {
         chart
     }
 
-    /// How many times `phase` was asked in `log`.
     fn count(log: &[Phase], phase: Phase) -> usize {
         log.iter().filter(|&&q| q == phase).count()
     }
 
-    /// A cancel stops the decode at the next packet, mid-file, and makes no
-    /// bank: armed at the fourth packet's question, four packets were asked
-    /// and the decode stopped there. The same file decodes whole when
-    /// nothing is armed.
     #[test]
     fn a_cancel_stops_the_decode_at_the_next_packet() {
         let dir = unit_dir();
-        // 20 s at 8 kHz: many packets.
         let bytes = wav(&[100; 160_000], true);
         let path = dir.path().join("long.wav");
         let whole_path = dir.path().join("whole.wav");
@@ -2234,15 +1828,9 @@ mod tests {
         assert!(count(&inject::asked(&whole_path), Phase::Packet) > 4);
     }
 
-    /// A cancel during a long sound's conversion to the device rate stops
-    /// it at the next chunk and makes no bank: armed at the third chunk's
-    /// question, every packet was decoded, the resampler was asked for once
-    /// and three chunks were asked. The same file converts whole when
-    /// nothing is armed.
     #[test]
     fn a_cancel_stops_the_conversion_at_the_next_chunk() {
         let dir = unit_dir();
-        // 20 s at 8 kHz, converted to 48 kHz.
         let bytes = wav(&[100; 160_000], true);
         let path = dir.path().join("long.wav");
         let whole_path = dir.path().join("whole.wav");
@@ -2282,7 +1870,6 @@ mod tests {
         assert!(count(&all, Phase::Chunk) > 3);
     }
 
-    /// A 16-bit mono WAV at `rate` of `frames` frames of a ramp.
     fn wav_at(rate: u32, frames: usize) -> Vec<u8> {
         let mut b = wav(&ramp_samples(frames), true);
         b[24..28].copy_from_slice(&rate.to_le_bytes());
@@ -2294,7 +1881,6 @@ mod tests {
         (0..frames).map(|i| (i % 2_000) as i16 - 1_000).collect()
     }
 
-    /// Phases in order with each run of one phase folded into one entry.
     fn runs(log: &[Phase]) -> Vec<Phase> {
         let mut out: Vec<Phase> = Vec::new();
         for &q in log {
@@ -2305,13 +1891,6 @@ mod tests {
         out
     }
 
-    /// ST6b: a cancel seen at a check builds nothing past it. A 22 050 Hz
-    /// file decoded for 48 kHz, cancelled at the first question of each
-    /// phase in turn: after the read, the bytes read once and no probe (the
-    /// check follows the read); before the probe, no probe; before
-    /// the codec, the probe but no codec; before the resampler, every packet
-    /// decoded but no resampler; the armed phase is the last asked. Unarmed,
-    /// one of each is built and the phases come in their order.
     #[test]
     fn a_cancelled_decode_builds_nothing_past_its_check() {
         let dir = unit_dir();
@@ -2400,9 +1979,6 @@ mod tests {
         }
     }
 
-    /// Progress counts each distinct file once, a duplicate and one that
-    /// does not decode included, up to the file count, from the decode
-    /// pool; the bank is the one loaded without it.
     #[test]
     fn progress_counts_every_distinct_file_once() {
         let dir = unit_dir();
@@ -2448,8 +2024,6 @@ mod tests {
         assert_eq!(bank.warnings(), plain.warnings());
     }
 
-    /// `n` distinct sounds of 400 frames in a fresh directory, and a chart
-    /// playing each once.
     fn distinct(n: usize) -> (tempfile::TempDir, Chart) {
         let dir = unit_dir();
         let mut builder = ChartBuilder::new(120_000);
@@ -2467,31 +2041,20 @@ mod tests {
         (dir, chart)
     }
 
-    /// The pool's cap for `files` files at `threads` decode threads.
     fn cap(threads: usize, files: usize) -> usize {
         let cores = thread::available_parallelism().map_or(1, usize::from);
         threads.min(cores).min(files).max(1)
     }
 
-    /// What worker 0 does at one of its files (from 1).
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Zero {
         Stop,
-        /// Waits until every other worker retired, then stops.
         DrainThenStop,
-        /// Says so (`panicked`), then panics.
         Panic,
     }
 
-    /// How long a probe's wait may last before its test fails.
     const PROBE_WAIT: Duration = Duration::from_secs(60);
 
-    /// A width that lets `grant(n)` workers run at once from worker 0's
-    /// `n`th file (from 1), and worker `k ≥ 1` go on while `extra(probe,
-    /// k)`; worker 0 acts at its file `zero.0` as `zero.1` says. The workers
-    /// whose asks are listed in `meet` (worker, nth ask) each wait there
-    /// until all of them have arrived, so they run at once. Every call is
-    /// recorded with its thread.
     struct Probe {
         grant: fn(usize) -> usize,
         extra: fn(&Probe, usize) -> bool,
@@ -2500,8 +2063,6 @@ mod tests {
         files0: AtomicUsize,
         alive: AtomicUsize,
         panicked: AtomicBool,
-        /// Set by an extra about to wait for worker 0's panic; the panic
-        /// waits for it while an extra is alive.
         held: AtomicBool,
         asks: Mutex<HashMap<usize, usize>>,
         arrived: (Mutex<usize>, std::sync::Condvar),
@@ -2547,7 +2108,6 @@ mod tests {
             Self::sorted(&self.retired)
         }
 
-        /// Waits at a meeting point until every worker listed arrived.
         fn meet(&self, worker: usize) {
             let nth = {
                 let mut asks = self.asks.lock().unwrap();
@@ -2569,7 +2129,6 @@ mod tests {
             }
         }
 
-        /// Waits until `done`.
         fn wait(what: &str, done: impl Fn() -> bool) {
             let began = Instant::now();
             while !done() {
@@ -2650,9 +2209,6 @@ mod tests {
         )
     }
 
-    /// Z4: worker 0 asks before each of its files, and decodes one, on the
-    /// calling thread, alone or beside another worker (the two held at
-    /// their second ask until both are there).
     #[test]
     fn pool_runs_worker_zero_on_the_callers_thread() {
         let (_dir, chart) = distinct(3);
@@ -2681,8 +2237,6 @@ mod tests {
         }
     }
 
-    /// Z5: a width that allows a second worker from worker 0's second file
-    /// on starts it then, not before.
     #[test]
     fn a_width_widened_mid_decode_adds_a_worker() {
         let (_dir, chart) = distinct(6);
@@ -2691,8 +2245,6 @@ mod tests {
             return;
         }
         let mut width = Probe::new(|n| if n < 2 { 1 } else { 2 });
-        // Worker 0 after its second file and the new worker after its first
-        // meet: both decoded at once.
         width.meet = vec![(0, 3), (1, 2)];
         let bank = load_on(&chart, 2, &width).unwrap();
         assert_eq!(bank.sounds.len(), 6);
@@ -2704,12 +2256,6 @@ mod tests {
         assert_eq!(width.retired(), width.started());
     }
 
-    /// Z6: a width allowing more workers than the pool's cap gets the cap:
-    /// no start is asked past it. Worker 0 and the first other worker are
-    /// held after their first file, so any further worker would decode
-    /// beside them. Three files leave one after the meeting, so no worker
-    /// retires while a file is still unclaimed and none is started in its
-    /// place.
     #[test]
     fn workers_never_pass_the_pools_cap() {
         let (_dir, chart) = distinct(3);
@@ -2720,14 +2266,10 @@ mod tests {
         }
         let bank = load_on(&chart, 2, &width).unwrap();
         assert_eq!(bank.stats().decode_threads, cap);
-        // Only the first file's boundary starts a worker: later ones find the
-        // cap reached, then no file left.
         assert_eq!(width.started(), (1..cap).collect::<Vec<_>>());
         assert_eq!(width.retired(), width.started());
     }
 
-    /// Z7: an extra worker told to stop retires once, before any file; the
-    /// caller's worker decodes the whole bank.
     #[test]
     fn a_worker_told_to_stop_retires_and_the_rest_decode() {
         let (_dir, chart) = distinct(4);
@@ -2754,8 +2296,6 @@ mod tests {
         }
     }
 
-    /// Z8: worker 0 told to stop at its second file cancels the load: alone,
-    /// and when another worker has already decoded every other file.
     #[test]
     fn worker_zeros_stop_cancels_the_load() {
         let (_dir, chart) = distinct(4);
@@ -2774,8 +2314,6 @@ mod tests {
         assert_eq!(beside.started(), [1]);
     }
 
-    /// Z9: a worker whose thread is refused is retired at once, never asked
-    /// for a file; the load goes on.
     #[test]
     fn a_refused_worker_spawn_retires_its_share() {
         let (_dir, chart) = distinct(4);
@@ -2796,10 +2334,6 @@ mod tests {
         );
     }
 
-    /// Z10: the bank reports the most workers that decoded at once, not the
-    /// cap: one under a width of one; the cap when every worker is held
-    /// after its first file until all are there; one when the other worker
-    /// started finds no file left.
     #[test]
     fn decode_threads_counts_the_workers_that_ran() {
         let (_dir, chart) = distinct(3);
@@ -2814,7 +2348,6 @@ mod tests {
             return;
         }
         let (_dir, two) = distinct(2);
-        // The other worker asks only once worker 0 took both files.
         let mut late = Probe::new(|_| 2);
         late.extra = |p, _| {
             Probe::wait("worker 0's third ask", || {
@@ -2831,9 +2364,6 @@ mod tests {
         );
     }
 
-    /// Z27: a worker's panic, an extra's or worker 0's, unwinds the load,
-    /// and every worker started is retired exactly once; worker 0's panic
-    /// with another worker held at its next file until it happened.
     #[test]
     fn a_panicking_worker_retires_every_worker_once() {
         let (_dir, chart) = distinct(4);
@@ -2841,8 +2371,6 @@ mod tests {
         extra.extra = |_, _| panic!("an extra (test)");
         let mut zero = Probe::new(|_| 2);
         zero.zero = Some((2, Zero::Panic));
-        // The other worker, after its first file, waits for the panic, and
-        // the panic waits for it to hold: it is alive across it.
         zero.extra = |p, _| {
             if p.calls().iter().filter(|c| c.0 > 0).count() > 1 {
                 p.held.store(true, Ordering::SeqCst);

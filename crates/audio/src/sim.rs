@@ -1,59 +1,28 @@
-//! A simulated device for tests and headless runs (design.md "Mechanisms
-//! for Testing"): the engine passes of a shared-mode device on a virtual
-//! timeline, with clock drift, wake jitter, resume discontinuities and
-//! missed wakes, and the true time each written frame is played at.
-//!
-//! The device starts at [`SimConfig::start`] with a wake that asks for the
-//! queue to be filled. Engine pass `k` then takes one period from the
-//! buffer, `k + 1` device periods after the start (a device period is
-//! `period / rate` seconds on the device's own clock, which runs
-//! `drift_ppm` fast against the judgment timeline), and its buffer event
-//! wakes the engine up to `jitter_us` later. A pass that finds less than a
-//! period queued plays silence for the rest (an underrun), so later frames
-//! play later.
-
 use bms_model::TimeUs;
 
 use crate::CHANNELS;
 use crate::output::{AudioOutput, MAX_QUEUE_PERIODS, OutputError, Wake};
 
-/// From pass `at_pass` on, every pass comes `gap_us` later (a resume).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resume {
-    /// The first delayed pass.
     pub at_pass: u64,
-    /// The delay, µs.
     pub gap_us: i64,
 }
 
-/// The settings of a [`SimDevice`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SimConfig {
-    /// Frames per second (nominal).
     pub rate: u32,
-    /// Frames per engine pass.
     pub period: u32,
-    /// Periods the engine keeps queued, 1 to [`MAX_QUEUE_PERIODS`];
-    /// [`AudioOutput::set_queue_periods`] changes it.
     pub queue_periods: u32,
-    /// Time of the first wake.
     pub start: TimeUs,
-    /// The device clock's speed against the judgment timeline, ppm
-    /// (positive: fast).
     pub drift_ppm: i64,
-    /// Largest wake lateness, µs; each wake is late by a pseudo-random
-    /// amount in `0..=jitter_us`. Keep it below a period.
     pub jitter_us: i64,
-    /// Seed of the jitter.
     pub seed: u64,
-    /// Discontinuities, sorted by pass.
     pub resumes: Vec<Resume>,
-    /// Passes whose buffer event never wakes the engine, sorted.
     pub missed_wakes: Vec<u64>,
 }
 
 impl SimConfig {
-    /// A steady device: two queued periods, no drift, no jitter.
     #[must_use]
     pub fn steady(rate: u32, period: u32, start: TimeUs) -> Self {
         Self {
@@ -70,23 +39,16 @@ impl SimConfig {
     }
 }
 
-/// Underruns whose timing shift [`SimDevice::true_time`] remembers.
 pub const SHIFT_HISTORY: usize = 64;
 
-/// The simulated device. Waiting and writing allocate nothing.
-/// [`SimDevice::true_time`] is exact for frames written after the
-/// [`SHIFT_HISTORY`]th most recent underrun.
 #[derive(Clone, Debug)]
 pub struct SimDevice {
     cfg: SimConfig,
     started: bool,
-    /// Passes done.
     pass: u64,
     written: u64,
     consumed: u64,
-    /// Silent device frames played so far.
     silence: u64,
-    /// `(first app frame, silence before it)`, one per underrun.
     shifts: Vec<(u64, u64)>,
     buf: Vec<f32>,
     rng: u64,
@@ -95,13 +57,6 @@ pub struct SimDevice {
 }
 
 impl SimDevice {
-    /// A device with `cfg`.
-    ///
-    /// # Panics
-    ///
-    /// If `cfg` queues no frames (`queue_periods` or `period` is zero) or
-    /// more than [`MAX_QUEUE_PERIODS`], or its rate is zero: such a device
-    /// could never be written to.
     #[must_use]
     pub fn new(cfg: SimConfig) -> Self {
         assert!(
@@ -127,7 +82,6 @@ impl SimDevice {
     }
 
     fn draw_jitter(&mut self) -> i64 {
-        // SplitMix64.
         self.rng = self.rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.rng;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -137,13 +91,11 @@ impl SimDevice {
         (z % span) as i64
     }
 
-    /// The settings.
     #[must_use]
     pub fn config(&self) -> &SimConfig {
         &self.cfg
     }
 
-    /// Passes that found less than a period queued.
     #[must_use]
     pub fn underruns(&self) -> u64 {
         self.underruns
@@ -158,8 +110,6 @@ impl SimDevice {
             .sum()
     }
 
-    /// When device frame `n` is played: `n + period` device frames after the
-    /// start, plus the resume gaps before its pass.
     fn device_time(&self, n: u64) -> TimeUs {
         let c = &self.cfg;
         let num = i128::from(n + u64::from(c.period)) * 1_000_000_000_000;
@@ -168,8 +118,6 @@ impl SimDevice {
         TimeUs(c.start.0 + (num / den) as i64 + self.gap_before(pass))
     }
 
-    /// The true time written frame `frame` is played at, given the
-    /// underruns so far.
     #[must_use]
     pub fn true_time(&self, frame: u64) -> TimeUs {
         let silence = self
@@ -181,7 +129,6 @@ impl SimDevice {
         self.device_time(frame + silence)
     }
 
-    /// When the next wake happens.
     #[must_use]
     pub fn next_wake(&self) -> TimeUs {
         if !self.started {
@@ -224,7 +171,6 @@ impl AudioOutput for SimDevice {
                 self.underruns += 1;
                 self.silence += p - take;
                 if self.shifts.len() == SHIFT_HISTORY {
-                    // Forget the oldest; frames written before it are long played.
                     self.shifts.remove(0);
                 }
                 self.shifts.push((self.consumed + take, self.silence));

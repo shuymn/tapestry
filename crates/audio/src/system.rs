@@ -1,24 +1,3 @@
-//! The player's own sounds on the audio thread (design.md "Audio", system
-//! sounds): a pool of system voices, the generations they play from, and the
-//! decision tone.
-//!
-//! A generation ([`SystemGeneration`]) is one pick of the sets, decoded off
-//! the audio thread. The requesting thread numbers every start, stop and
-//! install from one sequence and hands them over through preallocated rings
-//! and words; [`SystemVoices::apply`] takes them at the start of each audio
-//! step from a [`SystemSnapshot`] of those rings and words, in sequence order
-//! up to the snapshot's cutoff, so a start never overtakes an install
-//! numbered below it. A replaced generation is retired while a voice still
-//! plays from it and goes back through the return ring once it is silent.
-//! A generation leaves its place only into a return slot reserved first: an
-//! install or a sweep that finds no room waits for a later step, so every
-//! generation stays owned. Nothing here allocates or frees after
-//! [`SystemVoices::new`].
-//!
-//! System voices and the tone are summed onto the chart's output at the
-//! system volume and the sum is clamped once ([`SystemVoices::mix_into`]);
-//! no chart operation touches them.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::sync::Arc;
@@ -29,44 +8,17 @@ use rtrb::{Consumer, Producer};
 use crate::CHANNELS;
 use crate::bank::Sound;
 
-/// The one-shot part of the system voices, shared by every kind without a
-/// voice of its own ([`RESERVED_KINDS`], [`SystemKind::restarts`]): a start
-/// that finds them all sounding is dropped and counted, and never ends or
-/// restarts a sounding voice, so a burst never cuts a sound already playing
-/// and what is heard does not depend on which voice started first.
-/// Provisional: 32 voices hold a one-shot started at every 50 ms key repeat
-/// for 1.6 s.
 pub const SYSTEM_VOICES: usize = 32;
-/// The kinds with one reserved voice each, apart from the one-shot part and
-/// taken by no other kind, so a burst of one-shots never refuses or cuts
-/// them: `select`, `clear` and `fail`, which may loop, and `decide`, which
-/// confirms the player's choice. Each is started at most once per visit of
-/// its state and stopped by the next entry to selection at the latest, so
-/// one voice is enough: a second start while it sounds is dropped and
-/// counted, never restarting it. A decision sound that falls back to the
-/// tone takes none.
 pub const RESERVED_KINDS: [SystemKind; 4] = [
     SystemKind::Select,
     SystemKind::Clear,
     SystemKind::Fail,
     SystemKind::Decide,
 ];
-/// The least time between two restarts of selection's scroll voice where
-/// they sound ([`SystemKind::restarts`]), in µs: a bound tuned by playing.
 pub const RESTART_FLOOR_US: u64 = 20_000;
-/// Entries of a producer's start ring. Provisional.
 pub const SYSTEM_STARTS: usize = 64;
-/// Entries of the install ring: one pick's install and the empty install of
-/// tone-only recovery.
 pub const SYSTEM_INSTALLS: usize = 2;
-/// Entries of the return ring: the retired generation and the current one
-/// at an empty install, plus the one an install held behind a taken
-/// retired slot adds. The requesting side hands over at most this many
-/// generations it has not taken back, and one more for the empty install:
-/// the current one never waits in the ring, so the ring always has room
-/// for the rest.
 pub const SYSTEM_RETURNS: usize = 3;
-/// The kinds a generation can hold.
 pub const SYSTEM_KINDS: usize = 13;
 pub const PREVIEW_FADE_US: u64 = 150_000;
 pub const PREVIEW_STARTS: usize = 4;
@@ -196,53 +148,33 @@ impl Duck {
     }
 }
 
-/// Whether a start numbered `seq` of `kind` falls below its kind's stop.
 fn stopped(stops: &[u64; SYSTEM_KINDS], kind: SystemKind, seq: u64) -> bool {
     stops.get(kind.index()).is_some_and(|&word| seq < word)
 }
 
-/// A sound tapestry builds in, played for a kind the installed pick has no
-/// sound for ([`SystemKind::built_in`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuiltIn {
-    /// The synthesized decision tone, outside every generation.
     Tone,
 }
 
-/// A kind of system sound: the source's sound files of selection, the
-/// decision, the ready and closing sounds, and the result's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SystemKind {
-    /// Selection's BGM (a loop).
     Select,
-    /// The decision sound; its built-in sound is the synthesized tone.
     Decide,
-    /// Selection's scroll.
     Scratch,
-    /// A folder opened.
     FolderOpen,
-    /// A folder closed.
     FolderClose,
-    /// The options opened.
     OptionOpen,
-    /// The options closed.
     OptionClose,
-    /// An option changed.
     OptionChange,
-    /// The play is ready.
     PlayReady,
-    /// The play stopped.
     PlayStop,
-    /// The result of a cleared play (a loop).
     Clear,
-    /// The result of a failed play (a loop).
     Fail,
-    /// The result closed.
     ResultClose,
 }
 
 impl SystemKind {
-    /// Every kind, in [`index`](Self::index) order.
     pub const ALL: [Self; SYSTEM_KINDS] = [
         Self::Select,
         Self::Decide,
@@ -259,16 +191,11 @@ impl SystemKind {
         Self::ResultClose,
     ];
 
-    /// Its place in [`ALL`](Self::ALL).
     #[must_use]
     pub const fn index(self) -> usize {
         self as usize
     }
 
-    /// The built-in sound it plays when the installed pick has no sound for
-    /// it, as a built-in skin stands in for a missing one: only the
-    /// decision sound has one so far, and every other kind is then silent.
-    /// A kind's built-in is added here.
     #[must_use]
     pub const fn built_in(self) -> Option<BuiltIn> {
         match self {
@@ -277,40 +204,29 @@ impl SystemKind {
         }
     }
 
-    /// Whether it has a reserved voice ([`RESERVED_KINDS`]).
     #[must_use]
     pub fn is_reserved(self) -> bool {
         self.reserved().is_some()
     }
 
-    /// Its reserved voice's place in [`RESERVED_KINDS`], if it has one.
     fn reserved(self) -> Option<usize> {
         RESERVED_KINDS.iter().position(|&k| k == self)
     }
 
-    /// Whether its starts restart one voice of its own instead of
-    /// overlapping: selection's scroll, so a fast scratch spin is heard as
-    /// one sound retriggered at a bounded rate, not as a pile of voices.
-    /// Its starts take the start ring's shared places, as a one-shot's do.
     #[must_use]
     pub const fn restarts(self) -> bool {
         matches!(self, Self::Scratch)
     }
 }
 
-/// A generation's id: drawn from the request sequence, so a later
-/// generation has a larger id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GenId(pub u64);
 
 #[cfg(debug_assertions)]
 thread_local! {
-    /// Whether this thread is inside a system step.
     static IN_STEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Marks this thread inside a system step while it lives (debug builds):
-/// a generation dropped meanwhile is freed on the audio thread.
 struct Stepping {
     #[cfg(debug_assertions)]
     was: bool,
@@ -332,25 +248,17 @@ impl Drop for Stepping {
     }
 }
 
-/// One pick of the sets: each distinct sound once, the kinds that play
-/// it, and the bytes it holds. The audio thread only reads it and moves
-/// it; it is built and dropped elsewhere, never in a step (debug builds
-/// assert it).
 #[derive(Debug)]
 pub struct SystemGeneration {
     id: GenId,
     rate: u32,
     sounds: Vec<Arc<Sound>>,
-    /// Per kind, its sound's index in `sounds`.
     kinds: [Option<u8>; SYSTEM_KINDS],
     bytes: u64,
-    /// The empty generation of tone-only recovery: its install stops
-    /// every set sound.
     empty: bool,
 }
 
 impl SystemGeneration {
-    /// A generation at `rate` with no sound yet ([`with`](Self::with)).
     #[must_use]
     pub fn new(id: GenId, rate: u32) -> Self {
         Self {
@@ -363,9 +271,6 @@ impl SystemGeneration {
         }
     }
 
-    /// The empty generation of tone-only recovery: no sound, and its
-    /// install is a stop of every kind at its number, so no set sound plays
-    /// after it and the decision sound is the tone.
     #[must_use]
     pub fn empty(id: GenId) -> Self {
         Self {
@@ -378,9 +283,6 @@ impl SystemGeneration {
         }
     }
 
-    /// `kind` plays `sound`, stored once however many kinds share it (the
-    /// same `Arc`) and counted once in [`bytes`](Self::bytes). The empty
-    /// generation takes none.
     #[must_use]
     pub fn with(mut self, kind: SystemKind, sound: Arc<Sound>) -> Self {
         if self.empty {
@@ -400,31 +302,26 @@ impl SystemGeneration {
         self
     }
 
-    /// Its id.
     #[must_use]
     pub const fn id(&self) -> GenId {
         self.id
     }
 
-    /// The rate its sounds were decoded at (0 for the empty generation).
     #[must_use]
     pub const fn rate(&self) -> u32 {
         self.rate
     }
 
-    /// The decoded bytes of its sounds, each counted once.
     #[must_use]
     pub const fn bytes(&self) -> u64 {
         self.bytes
     }
 
-    /// Whether it is the empty generation of tone-only recovery.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.empty
     }
 
-    /// The sound `kind` plays, if it has one.
     #[must_use]
     pub fn sound(&self, kind: SystemKind) -> Option<&Arc<Sound>> {
         self.sounds.get(usize::from(self.index(kind)?))
@@ -449,71 +346,43 @@ impl Drop for SystemGeneration {
     }
 }
 
-/// A start request: `kind` from the generation current at its number, or,
-/// bound to generation `generation` (a loop), only from that one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SystemStart {
-    /// The kind.
     pub kind: SystemKind,
-    /// Whether it loops until stopped.
     pub looped: bool,
-    /// The generation it is bound to: it plays when that one is current,
-    /// waits for it while it is later, and is discarded once it is earlier.
     pub generation: Option<GenId>,
-    /// Its number in the request sequence.
     pub seq: u64,
 }
 
-/// An install request: `generation` becomes current at number `seq`.
 #[derive(Debug)]
 pub struct SystemInstall {
-    /// The generation.
     pub generation: SystemGeneration,
-    /// Its number in the request sequence.
     pub seq: u64,
 }
 
-/// What one step takes ([`SystemVoices::apply`]), read before either ring:
-/// the requests numbered up to `cutoff` are all in their rings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SystemSnapshot {
-    /// The decision tone was asked for.
     pub tone: bool,
-    /// The highest number the requesting thread has published.
     pub cutoff: u64,
-    /// Starts readable in the start ring.
     pub starts: usize,
-    /// Installs readable in the install ring.
     pub installs: usize,
-    /// Per kind ([`SystemKind::index`]), its stop: every voice of the kind
-    /// started below it ends, and a start below it is discarded.
     pub stops: [u64; SYSTEM_KINDS],
 }
 
-/// What one [`SystemVoices::apply`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ApplyReport {
-    /// The last generation it installed.
     pub installed: Option<GenId>,
-    /// Starts it took from the ring.
     pub taken: u32,
-    /// Whether its merge ended at an install that found the retired slot
-    /// taken, or no room in the return ring for what it sends back: that
-    /// install and every request above it stay queued.
     pub blocked: bool,
-    /// Whether it started the tone.
     pub tone: bool,
 }
 
-/// A system voice: one sound of a generation, from its first frame.
 #[derive(Clone, Copy, Debug)]
 struct Voice {
     active: bool,
     kind: SystemKind,
     generation: GenId,
-    /// The sound's index in its generation.
     sound: u8,
-    /// The next frame.
     pos: u64,
     looped: bool,
     seq: u64,
@@ -531,21 +400,11 @@ impl Voice {
     };
 }
 
-/// The voice of the kind whose starts restart it ([`SystemKind::restarts`]):
-/// a start restarts it from its first frame, cutting the sound before at
-/// that frame, once at least the floor's frames have passed since the last
-/// restart; an earlier start waits, and starts meanwhile join it, until
-/// the first frame the floor allows. It cuts no other voice.
 #[derive(Clone, Copy, Debug)]
 struct Restarting {
     voice: Voice,
-    /// The least output frames between two restarts: [`RESTART_FLOOR_US`]
-    /// at the output's rate, rounded up.
     floor: u64,
-    /// Output frames from the last restart to the next block's first
-    /// frame, saturating; at least the floor before the first.
     since: u64,
-    /// The restart waiting for the floor: the latest start that joined it.
     waiting: Option<Voice>,
 }
 
@@ -559,8 +418,6 @@ impl Restarting {
         }
     }
 
-    /// A start, resolved to `v`: it sounds from the next block's first
-    /// frame when the floor allows, and otherwise waits.
     const fn start(&mut self, v: Voice) {
         if self.since >= self.floor {
             self.voice = v;
@@ -571,15 +428,12 @@ impl Restarting {
         }
     }
 
-    /// The frame of a block of `frames` where the waiting restart sounds.
     fn due(&self, frames: usize) -> Option<usize> {
         self.waiting?;
         let at = usize::try_from(self.floor.saturating_sub(self.since)).ok()?;
         (at < frames).then_some(at)
     }
 
-    /// Adds the voice to `block`, restarting it at the frame the floor
-    /// allows when a restart waits, and counts the block's frames.
     fn mix(
         &mut self,
         generations: [Option<&SystemGeneration>; 2],
@@ -604,9 +458,6 @@ impl Restarting {
     }
 }
 
-/// Adds `v`, when it sounds, to `block` at `volume`, from the one of
-/// `generations` it plays from; a voice whose sound is gone, or that ends,
-/// falls silent.
 fn mix_voice(
     v: &mut Voice,
     generations: [Option<&SystemGeneration>; 2],
@@ -655,24 +506,15 @@ fn mix_voice_at(
     }
 }
 
-/// The decision tone's partials: frequency in Hz and weight.
 const TONE_PARTIALS: [(f32, f32); 2] = [(880.0, 0.6), (1_320.0, 0.4)];
-/// The decision tone's length, its attack and its level before the system
-/// volume.
 const TONE_SECONDS: f32 = 0.6;
 const TONE_ATTACK_SECONDS: f32 = 0.005;
 const TONE_LEVEL: f32 = 0.25;
 
-/// The decision tone (design.md "Play Lifecycle", the decision screen's
-/// sound): a short chime synthesized in `f32`, outside every bank and
-/// generation, one instance; a new start cuts the sounding one, and no set
-/// stop, install or chart operation touches it. It allocates nothing.
 #[derive(Debug)]
 struct Tone {
     rate: f32,
-    /// Its length in frames.
     length: u32,
-    /// The next frame of the sounding tone; `None` when silent.
     at: Option<u32>,
 }
 
@@ -692,7 +534,6 @@ impl Tone {
         }
     }
 
-    /// Starts it from its beginning, sounding or not.
     const fn start(&mut self) {
         self.at = Some(0);
     }
@@ -701,7 +542,6 @@ impl Tone {
         self.at.is_some()
     }
 
-    /// Its sample at frame `at`.
     #[expect(
         clippy::cast_precision_loss,
         reason = "a frame under a second of samples is exact in an f32"
@@ -718,7 +558,6 @@ impl Tone {
         sum * envelope * TONE_LEVEL
     }
 
-    /// Its next sample at `volume`, or `None` once it has ended.
     fn next(&mut self, volume: f32) -> Option<f32> {
         let at = self.at?;
         if at >= self.length {
@@ -730,43 +569,25 @@ impl Tone {
     }
 }
 
-/// The system voices, the generations they play from and the decision
-/// tone, owned by the audio thread. Built with the engine; nothing after
-/// [`new`](Self::new) allocates or frees.
 #[derive(Debug)]
 pub struct SystemVoices {
-    /// The one-shot part.
     voices: [Voice; SYSTEM_VOICES],
-    /// One voice per reserved kind, in [`RESERVED_KINDS`] order.
     reserved: [Voice; RESERVED_KINDS.len()],
-    /// The voice selection's scroll restarts.
     restarting: Restarting,
     current: Option<SystemGeneration>,
-    /// The replaced generation a voice still plays from.
     retired: Option<SystemGeneration>,
-    /// A loop waiting for its later generation.
     pending: Option<SystemStart>,
     tone: Tone,
     preview: Preview,
     previews_played: u64,
-    /// A tone request taken in a step whose merge ended at a blocked
-    /// install: it starts once a later step's merge reaches its cutoff.
     tone_held: bool,
-    /// The output failed: no voice sounds again.
     failed: bool,
-    /// Starts refused: a full one-shot part or a sounding reserved voice,
-    /// or after the failure.
     refused: u64,
-    /// Steps whose merge ended at an install the taken retired slot or a
-    /// full return ring held.
     install_waits: u64,
-    /// Tones started so far (dev-tools).
     #[cfg(feature = "dev-tools")]
     tones_started: u64,
 }
 
-/// What an install sends back: the old current unless it retires, and, at
-/// an empty install, the retired one too.
 #[derive(Clone, Copy, Debug)]
 struct SendsBack {
     current: bool,
@@ -774,14 +595,12 @@ struct SendsBack {
 }
 
 impl SendsBack {
-    /// The return slots it takes.
     fn slots(self) -> usize {
         usize::from(self.current) + usize::from(self.retired)
     }
 }
 
 impl SystemVoices {
-    /// Silent voices for an output at `rate`, no generation installed.
     #[must_use]
     pub fn new(rate: u32) -> Self {
         Self {
@@ -803,26 +622,21 @@ impl SystemVoices {
         }
     }
 
-    /// Voices sounding, the reserved ones and the restarted one included.
     #[must_use]
     pub fn sounding(&self) -> usize {
         self.every().filter(|v| v.active).count()
     }
 
-    /// Reserved voices sounding.
     #[must_use]
     pub fn reserved_sounding(&self) -> usize {
         self.reserved.iter().filter(|v| v.active).count()
     }
 
-    /// Whether a restart of selection's scroll voice waits for the floor.
     #[must_use]
     pub const fn restart_waiting(&self) -> bool {
         self.restarting.waiting.is_some()
     }
 
-    /// Every voice: the one-shot part, the reserved ones, then the
-    /// restarted one.
     fn every(&self) -> impl Iterator<Item = &Voice> {
         self.voices
             .iter()
@@ -837,67 +651,53 @@ impl SystemVoices {
             .chain(std::iter::once(&mut self.restarting.voice))
     }
 
-    /// The current generation's id.
     #[must_use]
     pub fn current(&self) -> Option<GenId> {
         self.current.as_ref().map(SystemGeneration::id)
     }
 
-    /// The sound the current generation plays for `kind`, if it has one
-    /// (dev-tools).
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn current_sound(&self, kind: SystemKind) -> Option<&Arc<Sound>> {
         self.current.as_ref()?.sound(kind)
     }
 
-    /// The retired generation's id.
     #[must_use]
     pub fn retired(&self) -> Option<GenId> {
         self.retired.as_ref().map(SystemGeneration::id)
     }
 
-    /// The loop waiting for its generation.
     #[must_use]
     pub const fn pending(&self) -> Option<SystemStart> {
         self.pending
     }
 
-    /// Whether the decision tone sounds.
     #[must_use]
     pub const fn tone_sounding(&self) -> bool {
         self.tone.sounding()
     }
 
-    /// Whether a tone request waits behind a blocked install.
     #[must_use]
     pub const fn tone_held(&self) -> bool {
         self.tone_held
     }
 
-    /// Starts refused so far: a full one-shot part, a sounding reserved
-    /// voice, or any after the output failed.
     #[must_use]
     pub const fn refused(&self) -> u64 {
         self.refused
     }
 
-    /// Steps so far whose merge ended at an install the taken retired slot
-    /// or a full return ring held.
     #[must_use]
     pub const fn install_waits(&self) -> u64 {
         self.install_waits
     }
 
-    /// Starts the decision tone from its beginning at the next block, as a
-    /// taken tone request does; nothing after the output failed.
     pub const fn start_tone(&mut self) {
         if !self.failed {
             self.sound_tone();
         }
     }
 
-    /// Starts the tone from its beginning, counted (dev-tools).
     const fn sound_tone(&mut self) {
         self.tone.start();
         #[cfg(feature = "dev-tools")]
@@ -906,16 +706,12 @@ impl SystemVoices {
         }
     }
 
-    /// Tones started so far, by any of the three ways (dev-tools).
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub const fn tones_started(&self) -> u64 {
         self.tones_started
     }
 
-    /// The sounding voice reserved for `kind`: its generation and whether
-    /// it loops (dev-tools). `None` when `kind` has no reserved voice or it
-    /// is silent.
     #[cfg(feature = "dev-tools")]
     #[must_use]
     pub fn reserved_voice(&self, kind: SystemKind) -> Option<(GenId, bool)> {
@@ -925,17 +721,6 @@ impl SystemVoices {
             .map(|v| (v.generation, v.looped))
     }
 
-    /// One step's requests (the control step): every empty install the
-    /// merge will take raises every kind's stop to its number; the stops
-    /// end the voices and the waiting loop below them, in every
-    /// generation; then the starts and installs numbered up to the cutoff
-    /// apply in number order, each start against the generation current
-    /// at its place, until an install that finds the retired slot taken,
-    /// or too few free slots in `returns` for what it sends back, which
-    /// stays queued with everything above it. A tone request starts the
-    /// tone after the step's installs, or waits, held, behind a blocked
-    /// install. A replaced generation retires while a voice plays from it
-    /// and otherwise goes to `returns` at once.
     pub fn apply(
         &mut self,
         snap: &SystemSnapshot,
@@ -979,11 +764,6 @@ impl SystemVoices {
         report
     }
 
-    /// The installs up to `cutoff`, in order, without taking them: each
-    /// empty one raises every kind's stop to its number. Returns the
-    /// number of the first that will find the retired slot taken, where
-    /// the merge ends: one while a generation is retired, or a second
-    /// pick's install after one that may retire the current.
     fn scan_installs(
         &self,
         cutoff: u64,
@@ -1013,12 +793,9 @@ impl SystemVoices {
             }
             current = true;
         }
-        // Dropped uncommitted: every install stays in the ring.
         None
     }
 
-    /// Ends every voice, and discards the waiting loop and the waiting
-    /// restart, started below its kind's stop.
     fn stop_below(&mut self, stops: &[u64; SYSTEM_KINDS]) {
         for v in self.every_mut().filter(|v| v.active) {
             if stopped(stops, v.kind, v.seq) {
@@ -1034,8 +811,6 @@ impl SystemVoices {
         }
     }
 
-    /// The starts and installs up to the cutoff, merged by number; `true`
-    /// when it ended at a blocked install.
     #[expect(
         clippy::too_many_arguments,
         reason = "the snapshot, its raised stops and the three rings are one step's inputs"
@@ -1085,13 +860,11 @@ impl SystemVoices {
                     report.installed = Some(install.generation.id());
                     self.install(install.generation, back, room);
                 }
-                // Nothing left up to the cutoff.
                 _ => return false,
             }
         }
     }
 
-    /// One start, against the generation current at its place.
     fn resolve(&mut self, s: SystemStart, stops: &[u64; SYSTEM_KINDS]) {
         if self.failed {
             self.refused += 1;
@@ -1105,18 +878,10 @@ impl SystemVoices {
             None => self.play(s),
             Some(g) if Some(g) == current => self.play(s),
             Some(g) if current.is_none_or(|c| g > c) => self.pending = Some(s),
-            // Bound to an earlier generation: discarded.
             Some(_) => {}
         }
     }
 
-    /// Starts `s` from the current generation, in its kind's reserved voice
-    /// or one of the one-shot part's, dropped and counted when that voice
-    /// sounds or the part is full; a kind whose starts restart its voice
-    /// ([`SystemKind::restarts`]) restarts it, or waits for the floor, and
-    /// is never dropped. When the generation has no sound for the kind, its
-    /// built-in sound plays ([`SystemKind::built_in`]: the tone, which
-    /// takes no voice), and a kind with none is silent.
     fn play(&mut self, s: SystemStart) {
         let found = self
             .current
@@ -1153,16 +918,11 @@ impl SystemVoices {
         *v = started;
     }
 
-    /// Whether a voice, or the waiting restart, plays from generation `id`.
     fn has_voice(&self, id: GenId) -> bool {
         self.every().any(|v| v.active && v.generation == id)
             || self.restarting.waiting.is_some_and(|w| w.generation == id)
     }
 
-    /// What an install, empty or not, would send back now: the empty
-    /// generation sends the old current and the retired one; otherwise the
-    /// old current retires while a voice plays from it and the slot is
-    /// free.
     fn sends_back(&self, empty: bool) -> SendsBack {
         let current = self
             .current
@@ -1174,9 +934,6 @@ impl SystemVoices {
         }
     }
 
-    /// `generation` becomes current, and what `back` names goes into
-    /// `room`, reserved for it. A loop waiting for `generation` starts; one
-    /// for an earlier generation is discarded.
     fn install(
         &mut self,
         generation: SystemGeneration,
@@ -1185,7 +942,6 @@ impl SystemVoices {
     ) {
         let id = generation.id();
         if generation.is_empty() {
-            // Its stop ended every set voice already; none plays on.
             for v in self.every_mut() {
                 v.active = false;
             }
@@ -1263,10 +1019,6 @@ impl SystemVoices {
         self.preview.sound.as_ref()
     }
 
-    /// Sends a retired generation that no voice plays from any more back
-    /// through `returns`: after the mix, and at each control step after
-    /// the output failed. With no free slot it stays retired until a later
-    /// sweep finds one.
     pub fn sweep(&mut self, returns: &mut Producer<SystemGeneration>) {
         let _stepping = Stepping::enter();
         if let Some(id) = self.retired()
@@ -1277,10 +1029,6 @@ impl SystemVoices {
         }
     }
 
-    /// The output failed: every voice and the tone end, and the waiting
-    /// loop is discarded (counted); from now on every start and tone
-    /// request is discarded and counted, while stops, installs and the
-    /// sweep still apply.
     pub fn fail(&mut self) {
         for v in self.every_mut() {
             v.active = false;
@@ -1295,10 +1043,6 @@ impl SystemVoices {
         self.failed = true;
     }
 
-    /// Adds the voices and the tone at `volume` to the interleaved block
-    /// `buf` (the chart's output) and clamps the sum once, to full scale;
-    /// leaves `buf` untouched when nothing sounds. A restart waiting for
-    /// the floor sounds at the block's frame the floor allows.
     pub fn mix_into(&mut self, buf: &mut [f32], volume: f32) {
         let _stepping = Stepping::enter();
         let (block, _) = buf.as_chunks_mut::<CHANNELS>();
@@ -1319,7 +1063,6 @@ impl SystemVoices {
         } = self;
         let generations = [current.as_ref(), retired.as_ref()];
         if !sounds {
-            // Counts the block's frames.
             restarting.mix(generations, block, volume);
             return;
         }
