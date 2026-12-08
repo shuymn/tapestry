@@ -6335,7 +6335,11 @@ fn an_uncounted_play_reads_its_own_best_and_a_random_chart_has_no_best_rate() {
     use game::{BestCompare, BestLookup, BestView};
     let tapestry = replay::preset_hash(&rules::tapestry());
     let items = || vec![key(9_303_000, Z, 1), key(9_353_000, Z, 0)];
-    let not_counted = || Some(BestView::NotCounted("not saved".to_owned()));
+    let not_counted = || {
+        Some(BestView::NotCounted(game::BestMiss::unexpected(
+            "not saved",
+        )))
+    };
     // Unavailable: nothing answers for the key.
     let dir = tempfile::tempdir().unwrap();
     let (mut loaded, asked) = loaded_with_bests(

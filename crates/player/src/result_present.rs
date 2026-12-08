@@ -325,9 +325,9 @@ fn cut(text: &str) -> String {
 }
 
 /// The strip's lines that depend on the view of `screen` (D5, in its
-/// table's order): the coverage, the best's eligibility, the view's
-/// unavailability, the viewed preset when it is not the play's own, and
-/// the viewed file's error. Each only while it applies.
+/// table's order): the coverage, a best not updated for an unexpected
+/// reason, the view's unavailability, the viewed preset when it is not the
+/// play's own, and the viewed file's error. Each only while it applies.
 pub fn view_lines(report: &PlayReport, screen: &ResultScreen) -> Vec<String> {
     let status = screen.status();
     let viewed = screen.viewed();
@@ -337,17 +337,16 @@ pub fn view_lines(report: &PlayReport, screen: &ResultScreen) -> Vec<String> {
     if !coverage.is_empty() {
         lines.push(coverage);
     }
-    // Ineligible either way: counted without setting a best, or not
-    // counted at all.
     if let Some(
         game::BestView::Counted {
-            ineligible: Some(why),
+            ineligible: Some(miss),
             ..
         }
-        | game::BestView::NotCounted(why),
+        | game::BestView::NotCounted(miss),
     ) = &report.best
+        && miss.kind == game::MissKind::Unexpected
     {
-        lines.push(format!("BEST NOT UPDATED: {why}"));
+        lines.push(format!("BEST NOT UPDATED: {}", miss.why));
     }
     if !matches!(status, ViewStatus::Ready(_)) {
         lines.push(end_screen::view_label(status, name));
@@ -829,4 +828,4 @@ impl Presenter {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

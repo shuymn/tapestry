@@ -1295,7 +1295,10 @@ fn the_outro_draws_no_strip() {
         1,
         Some(&skin),
         1_111,
-        &["BEST NOT UPDATED: ended midway", "NO INPUT AFTER 1.000 S"],
+        &[
+            "BEST NOT UPDATED: record incomplete",
+            "NO INPUT AFTER 1.000 S",
+        ],
     );
     show(&rig.link, lifetime, 1, &a, &Overlay::default());
     assert!(rig.until(|d| skin_frame(d).is_some_and(|(_, n)| n == 2)));
@@ -1318,6 +1321,43 @@ fn the_outro_draws_no_strip() {
         assert_eq!(n, 0, "the outro draws no strip");
         assert!(!q.iter().any(|q| q.layer == 0), "nor its bands");
         assert_eq!(skin_quads(q), skin_quads(&before), "the same view");
+    }
+    rig.link.exit();
+}
+
+/// A skinned result's strip draws a best not updated only for a reason the
+/// player does not expect: the five left out add no line to the view's
+/// strip, the others one (design.md "Rendering and Skins", a result skin;
+/// #886).
+#[test]
+fn the_strip_draws_only_an_unexpected_best_not_updated() {
+    use crate::end_screen::tests::{report, screen};
+    use crate::result_present::tests::strip_best_cases;
+    let dir = tempfile::tempdir().unwrap();
+    let mut played = report(rules::tapestry());
+    let shown = screen(dir.path(), &played);
+    let base = crate::result_present::view_lines(&played, &shown).len();
+    let (_skin_dir, skin) = fixed_skin();
+    let rig = Rig::new();
+    let lifetime = installed(&rig, &skin);
+    for (i, (view, line)) in (1_u64..).zip(strip_best_cases()) {
+        played.best = Some(view.clone());
+        let lines = crate::result_present::view_lines(&played, &shown);
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let p = payload(i, Some(&skin), 1_000, &lines);
+        show(&rig.link, lifetime, i, &p, &Overlay::default());
+        assert!(
+            wait_until(|| rig.link.result_status().shown == Some((i, true))),
+            "{view:?}: {:?}",
+            rig.link.result_status()
+        );
+        rig.clear();
+        assert!(wait_until(|| !rig.drawn().is_empty()), "{view:?}");
+        let want = base + usize::from(line.is_some());
+        for d in rig.drawn() {
+            let (_, n) = skin_frame(&d).expect("the skin draws");
+            assert_eq!(n, want, "{view:?}");
+        }
     }
     rig.link.exit();
 }

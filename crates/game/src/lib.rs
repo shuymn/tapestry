@@ -80,9 +80,9 @@ pub use audio_loop::{
 };
 pub use autoplay::{Autoplay, AutoplayError, schedule_iter};
 pub use bests::{
-    BestCompare, BestFigures, BestKey, BestLamp, BestLookup, BestRate, BestScore, BestView,
-    PlayBest, PlayerTotals, ProgressLookup, ProgressQuery, SavedPlay, ScoreTarget, TargetPlay,
-    best_series, score_target,
+    BestCompare, BestFigures, BestKey, BestLamp, BestLookup, BestMiss, BestRate, BestScore,
+    BestView, MissKind, PlayBest, PlayerTotals, ProgressLookup, ProgressQuery, SavedPlay,
+    ScoreTarget, TargetPlay, best_series, score_target,
 };
 pub use decision::{
     DECISION_INPUT, DECISION_TIME, Decision, DecisionCommand, DecisionLifetime, DecisionPresses,

@@ -2753,7 +2753,9 @@ impl game::RecordSink for Listening {
             notes: play.chart.lanes.iter().map(Vec::len).sum(),
             summary: play.summary.clone(),
         });
-        Some(game::BestView::NotCounted(format!("heard {}", heard.len())))
+        Some(game::BestView::NotCounted(game::BestMiss::unexpected(
+            format!("heard {}", heard.len()),
+        )))
     }
 }
 
@@ -2804,7 +2806,9 @@ fn finish_play_hands_each_recorded_play_to_the_sink() {
         assert_eq!(Some(&h.summary), report.result.as_ref());
         assert_eq!(
             report.best,
-            Some(game::BestView::NotCounted(format!("heard {}", i + 1)))
+            Some(game::BestView::NotCounted(game::BestMiss::unexpected(
+                format!("heard {}", i + 1)
+            )))
         );
     }
 }
@@ -2828,7 +2832,9 @@ fn failed_save_reaches_the_sink_unsaved() {
     assert_eq!(Some(&heard[0].summary), one.result.as_ref());
     assert_eq!(
         one.best,
-        Some(game::BestView::NotCounted("heard 1".to_owned()))
+        Some(game::BestView::NotCounted(game::BestMiss::unexpected(
+            "heard 1"
+        )))
     );
 }
 
