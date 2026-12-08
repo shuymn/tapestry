@@ -1,5 +1,3 @@
-//! Timed objects to lanes: long-note reconstruction and same-lane conflicts.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use bms_model::{
@@ -10,20 +8,14 @@ use crate::parse::ObjectKind;
 use crate::timing::Timed;
 use crate::{Warning, WarningKind};
 
-/// A note before conflicts are settled. Its anchors are the rows of its
-/// exact head and end positions ([`Timed::id`]), on which identity is
-/// decided.
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
     note: Note,
-    /// The real times of its head and its end ([`Timed::real`]).
     real: (TimeUs, TimeUs),
-    /// File order of the object, the tie-breaker (later wins).
     seq: usize,
     line: usize,
 }
 
-/// Long note 2, tap 1, mine 0: the winner at one position and lane.
 const fn priority(kind: NoteKind) -> u8 {
     match kind {
         NoteKind::Long { .. } => 2,
@@ -32,7 +24,6 @@ const fn priority(kind: NoteKind) -> u8 {
     }
 }
 
-/// Maps `#WAV` ids to the dense sound table, warning once per undefined id.
 pub struct Sounds<'a> {
     pub ids: &'a BTreeMap<u16, SoundId>,
     pub warned: BTreeSet<u16>,
@@ -51,22 +42,17 @@ impl Sounds<'_> {
     }
 }
 
-/// The resolved notes per lane and the BGM, at 1×.
 pub struct Resolved {
     pub lanes: [Vec<Note>; LANE_COUNT],
     pub bgm: Vec<BgmEvent>,
-    /// At another speed, the real times of the same objects in the same
-    /// order: each note's head and end, and each BGM event's.
     pub real: Option<RealTimes>,
 }
 
-/// The real times of [`Resolved`]'s objects.
 pub struct RealTimes {
     pub lanes: [Vec<(TimeUs, TimeUs)>; LANE_COUNT],
     pub bgm: Vec<TimeUs>,
 }
 
-/// A `#LNTYPE 1` endpoint before pairing.
 #[derive(Clone, Copy)]
 struct Endpoint {
     time: TimeUs,
@@ -78,10 +64,6 @@ struct Endpoint {
     line: usize,
 }
 
-/// Builds lanes from objects sorted by position. Identity, conflicts and
-/// pairing are decided on exact positions ([`Timed::id`]), so objects at
-/// distinct positions that floor to one µs stay distinct. With `mapped`,
-/// the real times are kept beside them.
 pub fn resolve(
     objects: &[Timed],
     mapped: bool,
@@ -92,8 +74,6 @@ pub fn resolve(
     let mut candidates: [Vec<Candidate>; LANE_COUNT] = Default::default();
     let mut bgm = Vec::new();
     let mut real_bgm = Vec::new();
-    // Per lane: the last plain note, which an #LNOBJ end may turn into a
-    // long note.
     let mut last_plain: [Option<usize>; LANE_COUNT] = [None; LANE_COUNT];
     let mut endpoints: [Vec<Endpoint>; LANE_COUNT] = Default::default();
 
@@ -196,9 +176,6 @@ pub fn resolve(
     Resolved { lanes, bgm, real }
 }
 
-/// Pairs one lane's `#LNTYPE 1` endpoints in position order. Endpoints at
-/// one position merge first, keeping the later object in the file, so a
-/// duplicated line does not split a long note.
 fn pair_long_notes(
     mut lane: Vec<Endpoint>,
     out: &mut Vec<Candidate>,
@@ -254,7 +231,6 @@ fn pair_long_notes(
     }
 }
 
-/// A tap's or a mine's anchors: both on its row.
 const fn at_row(row: TimelineId) -> NoteAnchors {
     NoteAnchors {
         head: row,
@@ -262,10 +238,6 @@ const fn at_row(row: TimelineId) -> NoteAnchors {
     }
 }
 
-/// Settles one lane: at one position the highest priority wins, then the
-/// later object in the file; a note at or inside an earlier long note's span
-/// is dropped. With `mapped`, the kept notes' real times come beside them;
-/// otherwise that list stays empty.
 fn settle(
     mut lane: Vec<Candidate>,
     mapped: bool,
@@ -274,7 +246,6 @@ fn settle(
     lane.sort_unstable_by_key(|c| (c.note.anchors.head, priority(c.note.kind), c.seq));
     let mut kept: Vec<Note> = Vec::with_capacity(lane.len());
     let mut real = Vec::with_capacity(if mapped { lane.len() } else { 0 });
-    // The end row of the last note kept.
     let mut last_end: Option<TimelineId> = None;
     for (i, c) in lane.iter().enumerate() {
         let drop = |warnings: &mut Vec<Warning>, kind| {
@@ -333,7 +304,6 @@ mod tests {
             warned: BTreeSet::new(),
         };
         let mut warnings = Vec::new();
-        // File order is the order given.
         let objects: Vec<Timed> = (0..)
             .zip(objects)
             .map(|(seq, o)| Timed { seq, ..*o })
@@ -390,14 +360,11 @@ mod tests {
     #[test]
     fn same_position_notes_keep_long_then_tap_then_later() {
         let (notes, warnings) = run(&[
-            // A tap and a long-note start at one time: the long note wins.
             at(10, ObjectKind::Note(K1, 2)),
             at(10, ObjectKind::Long(K1, 1)),
             at(20, ObjectKind::Long(K1, 1)),
-            // Two taps: the later in the file wins.
             at(30, ObjectKind::Note(K1, 1)),
             at(30, ObjectKind::Note(K1, 2)),
-            // A tap and a mine: the tap wins.
             at(40, ObjectKind::Note(K1, 1)),
             at(40, ObjectKind::Mine(K1, 9)),
         ]);
