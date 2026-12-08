@@ -1033,9 +1033,6 @@ pub struct PlayerSettings {
     /// choosing it); declared before the tables, so it is written before
     /// them.
     pub lane_option: LaneOptionSetting,
-    /// The LN mode a chart without its own `#LNMODE` is judged in, `"ln"`
-    /// by default (design.md "LN Judgment Modes"); declared before the
-    /// tables, so it is written before them.
     pub ln_mode: LnModeSetting,
     /// The speed settings, `[hispeed]` (design.md "Play Adjustments").
     pub hispeed: HiSpeedSettings,
@@ -1082,25 +1079,18 @@ impl Default for PlayerSettings {
     }
 }
 
-/// `ln_mode` of `player.toml` (design.md "LN Judgment Modes"): a value
-/// naming no mode refuses the file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LnModeSetting {
-    /// LN.
     #[default]
     Ln,
-    /// CN.
     Cn,
-    /// HCN.
     Hcn,
 }
 
 impl LnModeSetting {
-    /// Every setting, in the order the player steps through them.
     pub const ALL: [Self; 3] = [Self::Ln, Self::Cn, Self::Hcn];
 
-    /// The mode it chooses.
     #[must_use]
     pub const fn mode(self) -> LnMode {
         match self {
@@ -1110,7 +1100,6 @@ impl LnModeSetting {
         }
     }
 
-    /// The setting choosing `mode`.
     #[must_use]
     pub const fn of(mode: LnMode) -> Self {
         match mode {
@@ -1120,7 +1109,6 @@ impl LnModeSetting {
         }
     }
 
-    /// The value as `player.toml` writes it.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {

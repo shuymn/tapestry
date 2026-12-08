@@ -362,8 +362,7 @@ impl Shelf {
         }
     }
 
-    /// Every chart's score under the preset of SHA-256 `preset` and
-    /// `ln_mode`.
+    /// Every chart's score under the preset of SHA-256 `preset`.
     ///
     /// # Errors
     ///

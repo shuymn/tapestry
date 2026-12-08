@@ -3306,13 +3306,12 @@ impl PlayerRig<'_> {
     /// "Input", option panels), through the store the files are read
     /// through: the play options in the driver, or in the options
     /// `player.toml` is to hold where there is none; the lane option, the
-    /// LN mode, the displayed gauge, `on_failure`, `target` and `[bga]` in
-    /// the files, the rig's gauge and its BGA setting, from which the next
-    /// chart's attempts are prepared; each written at the next settings
-    /// write (design.md "Settings Files"). Then the next update shows them,
-    /// and a changed LN mode reads the list's bests again. Each edit that
-    /// changed a value sounds `o-change`; one at a clamped end, or one the
-    /// store refuses, nothing.
+    /// displayed gauge, `on_failure`, `target` and `[bga]` in the files,
+    /// the rig's gauge and its BGA setting, from which the next chart's
+    /// attempts are prepared; each written at the next settings write
+    /// (design.md "Settings Files"). Then the next update shows them. Each
+    /// edit that changed a value sounds `o-change`; one at a clamped end,
+    /// or one the store refuses, nothing.
     fn edit_panels(&mut self) {
         let Some(sel) = &mut self.selection else {
             return;
@@ -6721,9 +6720,8 @@ pub(crate) mod tests {
         assert!(!sel.screen.searching());
         assert_eq!(sel.preset_steps.len(), 1, "F12 stepped the preset");
         sel.preset_steps.clear();
-        // Panel 2 (SELECT): the scratch, and Down and Up, step the LN
-        // mode; its keys and the LN mode key `3` edit nothing, and nothing
-        // moves the list.
+        // Panel 2 (SELECT): only the scratch, Down and Up edit, and
+        // nothing moves the list.
         look(&mut sel, &mut set, 0x12, 0);
         look(&mut sel, &mut set, 0x11, 1);
         assert_eq!(sel.feed.panel(), Some(1));
@@ -7303,8 +7301,7 @@ pub(crate) mod tests {
                 "{:?}",
                 page(rig)
             );
-            // Panel 2 (SELECT alone): no key edits or sounds; Down, Down and
-            // Up, as the scratch's steps, step the LN mode, each sounding.
+            // Panel 2 (SELECT alone): only the scratch's steps edit or sound.
             panel_key(&mut set, 0x12, 0);
             assert!(look(rig, &[]).is_none());
             assert_eq!(rig.selection.as_ref().unwrap().feed.panel(), Some(1));
@@ -9204,8 +9201,6 @@ pub(crate) mod tests {
         assert_eq!(sel.screen.listed(), 1);
     }
 
-    /// The top-row `3` alone steps the LN mode, as panel 2's scratch down
-    /// step does (design.md "Play Lifecycle", Selection, other keys).
     #[test]
     fn the_ln_mode_key_steps_the_mode_as_panel_two_does() {
         let dir = tempfile::tempdir().unwrap();

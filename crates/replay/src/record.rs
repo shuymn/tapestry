@@ -320,8 +320,6 @@ pub struct PlayRecord {
     /// The practice speed the chart was loaded at: its times, and so the
     /// input's, are real times at it.
     pub speed: Speed,
-    /// The LN mode the chart was judged in
-    /// ([`Chart::ln_mode_in_effect`](bms_model::Chart::ln_mode_in_effect)).
     pub ln_mode: LnMode,
     /// The controls held when the opening's recording opened.
     pub start: InputStart,

@@ -241,8 +241,7 @@ pub struct SimpleSkin {
     masked: [Bits; LANE_COUNT],
     /// A practice round's section, its span alone.
     section: Option<Section>,
-    /// The LN mode the chart is judged in (design.md "LN Judgment Modes"),
-    /// which the notes are drawn by.
+    /// The LN mode the chart is judged in, which the notes are drawn by.
     ln_mode: LnMode,
     /// Latest hit per lane, for the bomb.
     hit: [Option<TimeUs>; LANE_COUNT],
@@ -274,9 +273,8 @@ impl SimpleSkin {
 
     /// Prepares an attempt on `chart`: its playhead first
     /// ([`ExactPlayhead::prepare`], over the practice round's `section` when
-    /// there is one), then the chart's notes and bar lines, the LN mode in
-    /// effect for the player's `ln_mode` ([`Chart::ln_mode_in_effect`]) and
-    /// a fresh play state. With a section, every note that is not one of its targets is
+    /// there is one), then the chart's notes and bar lines and a fresh play
+    /// state. With a section, every note that is not one of its targets is
     /// masked, so only the targets are drawn (design.md "Mid-Chart Start
     /// and Section Repeat"); the notes keep their indices, which effects
     /// and the note facts name. The previous attempt goes first, so a refusal leaves
@@ -371,8 +369,7 @@ impl SimpleSkin {
                 // A long note's completion, finished by a release or at its
                 // end after a head press before it: its press already gave
                 // the feedback, even when that press's `LnHeld` was
-                // dropped, so its judgment adds only its text. A charge
-                // note's end is a judgment of its own.
+                // dropped, so its judgment adds only its text.
                 let completion = !charge_end
                     && long.is_some_and(|(head, end)| {
                         release.is_some()
@@ -1736,8 +1733,6 @@ mod tests {
         let at_end = ln_judged(1_300 * MS, 0, Judgment::Great, Some(0), None, None);
         let batch = build(&mut s, &frame(&v, 1_300 * MS, &[at_end]));
         assert_eq!(bombs(&batch), 0);
-        // A CN or HCN end is a judgment of its own: its release starts a
-        // bomb.
         let mut charge_end = judged;
         if let JudgeEventKind::Judged { end, .. } = &mut charge_end.kind {
             *end = true;

@@ -14,31 +14,18 @@ use crate::input::{
 /// A lane's state change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaneEdge {
-    /// The lane went from released to pressed, by `PressInput`.
+    /// The lane went from released to pressed.
     Press(Lane, PressInput),
     /// The lane went from pressed to released.
     Release(Lane),
-    /// A control pressed the lane, or an axis turned the other way, while
-    /// another control kept it held: no change of the lane's state, but an
-    /// input a directional scratch end reads (design.md "LN Judgment
-    /// Modes").
     Turn(Lane, PressInput),
 }
 
-/// Which input pressed a lane: the control, and for an axis the direction
-/// it turned. Two presses with the same `PressInput` are the same input
-/// again; any other is another input, which ends a directional scratch
-/// charge note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PressInput {
-    /// The source.
     pub source: SourceId,
-    /// The button or axis.
     pub control: ControlId,
-    /// For an axis, the direction it turned; `None` for a button.
     pub direction: Option<AxisDirection>,
-    /// Whether a charge note's end on this lane is directional: pressed on
-    /// an axis, or by a source with two or more controls bound to the lane.
     pub directional: bool,
 }
 
@@ -87,7 +74,6 @@ struct SourceState {
     /// The source's axes sorted by control, with their index in
     /// [`ConversionState::axes`].
     axes: Vec<(ControlId, usize)>,
-    /// How many controls, buttons and axes, the source binds to each lane.
     controls: [u16; LANE_COUNT],
 }
 
@@ -496,8 +482,7 @@ impl ConversionState {
         }
     }
 
-    /// One more control, `input`, holds `lane`: a press edge if it was
-    /// released, else a turn.
+    /// One more control holds `lane`: a press edge if it was released.
     fn hold(&mut self, lane: Lane, input: PressInput) -> LaneEdge {
         #[expect(
             clippy::indexing_slicing,

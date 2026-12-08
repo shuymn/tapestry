@@ -17,14 +17,8 @@ pub enum EvalError {
     /// The chart's rank gives no usable window scale (a `#DEFEXRANK` that is
     /// not positive, or a window or LN-end edge scaled beyond 2^32 µs).
     InvalidRank,
-    /// The LN mode given is not the one the chart is judged in
-    /// ([`Chart::ln_mode_in_effect`](bms_model::Chart::ln_mode_in_effect)):
-    /// LN for a chart without long notes, the chart's `#LNMODE` when it
-    /// declares one.
     LnModeMismatch {
-        /// The mode given.
         given: LnMode,
-        /// The mode the chart is judged in.
         in_effect: LnMode,
     },
     /// The chart has no note to judge, so the gauge has no denominator.

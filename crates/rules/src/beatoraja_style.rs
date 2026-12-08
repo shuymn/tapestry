@@ -45,9 +45,6 @@
 //! | Mines: 1 % per unit of the chart's value, while the lane is held as it passes, not reduced by the gauge | `play/JudgeManager.java:244-246`, `play/GrooveGauge.java:63-66`; jbms-parser `Section.java:513`, `MineNote.java` |
 //! | EX score: PERFECT 2, GREAT 1 | `ScoreData.java:421-422` |
 //! | LN mode | `play/JudgeManager.java:425-441` |
-//! | CN and HCN: the head judged at its press, a BAD head still held and its end judged later; a missed head two POORs; the end graded on both sides | `play/JudgeManager.java:437-446`, `:603-608` at `0.8.9` |
-//! | A scratch charge note ends by the other direction; a plain release inside the end's BAD window does not end it | `play/JudgeManager.java:363-373`, `:513-520` at `0.8.9` |
-//! | HCN ticks ([`HcnTicks`]): every 200 ms of the body, half a GREAT's change while held or once its end is judged GOOD or better, half a BAD's while released | `play/JudgeManager.java:81`, `:310`, `:322` at `0.8.9` |
 //!
 //! # Known differences
 //!
@@ -146,12 +143,6 @@
 //!   a clear; a 1000-note chart without `#TOTAL` has 460.909 here and
 //!   460.909 09… there. These are arithmetic examples, not runs of the
 //!   source.
-//!
-//! - **A scratch charge note on one button.** The source ends a scratch
-//!   charge note only by the other direction, so a source with one scratch
-//!   button could never end it; here a head pressed on a source whose only
-//!   scratch control is that button ends at its release, graded as a key's
-//!   end (design.md "LN Judgment Modes").
 //!
 //! The digits and whitespace differences are examples in
 //! `crates/bms-parser/tests/judgment_headers.rs`; the `#DEFEXRANK`, scan

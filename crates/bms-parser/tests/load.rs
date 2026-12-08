@@ -336,8 +336,6 @@ fn time_past_the_duration_cap_by_less_than_a_microsecond_is_refused() {
     assert!(load_bms(b"#BPM 120\n", dir.path(), &opts).is_ok());
 }
 
-/// design.md "What the Loader Reads": `#LNMODE` 1, 2 and 3 declare LN, CN
-/// and HCN; none declares nothing, and 0 or 4 is refused.
 #[test]
 fn lnmode_declares_ln_cn_and_hcn() {
     let mode = |header: &str| {

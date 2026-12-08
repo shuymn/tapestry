@@ -9,10 +9,9 @@
 //! nothing to evaluate), the evaluator version, the recorded preset copy,
 //! the loader version, the
 //! load with the recorded seed and speed, the resolved-chart hash, the
-//! played-chart hash, the chart transform, which is then applied to the
-//! loaded chart with the record's seed and its output validated
-//! ([`Chart::validate`]), and the LN mode the record was judged in, which
-//! must be the one in effect for that chart. [`load_recorded_chart`]
+//! played-chart hash, and the chart transform, which is then applied to
+//! the loaded chart with the record's seed and its output validated
+//! ([`Chart::validate`]). [`load_recorded_chart`]
 //! runs every check and [`evaluate_record`] the first three again, so each
 //! entry point refuses in that order on its own. The chart file's SHA-256
 //! is not compared: an edited file that resolves to the same chart, at
@@ -72,16 +71,8 @@ pub enum VerifyError {
     },
     #[error("the transformed chart is invalid")]
     InvalidTransformedChart(#[source] ModelError),
-    /// The record's LN mode is not the one in effect for the chart
-    /// ([`Chart::ln_mode_in_effect`]): LN for a chart without long notes,
-    /// the chart's `#LNMODE` when it declares one.
     #[error("the record was judged in {recorded:?}, but the chart is judged in {in_effect:?}")]
-    LnModeMismatch {
-        /// The record's mode.
-        recorded: LnMode,
-        /// The mode in effect for the chart.
-        in_effect: LnMode,
-    },
+    LnModeMismatch { recorded: LnMode, in_effect: LnMode },
     /// The evaluator refused the record.
     #[error("the record cannot be evaluated")]
     Eval(#[source] EvalError),

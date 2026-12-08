@@ -118,8 +118,7 @@ pub struct Attempt {
     pub empty_poor_breaks_combo: bool,
     /// Whether an empty POOR is counted as a POOR.
     pub empty_poor_counted: bool,
-    /// The LN mode the chart is judged in
-    /// ([`Chart::ln_mode_in_effect`]).
+    /// The LN mode the chart is judged in.
     pub ln_mode: LnMode,
     /// The whole chart or a section.
     pub kind: AttemptKind,

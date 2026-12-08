@@ -277,8 +277,6 @@ pub struct ChartEntry {
     pub header: Header,
     /// Whether it declares `#RANDOM` or `#SETRANDOM`, in any branch.
     pub random: bool,
-    /// Its seed-0 branch's `#LNMODE`; `None` when it declares none or the
-    /// loader refuses that branch.
     pub ln_mode: Option<bms_model::LnMode>,
     /// Whether it defines a BGA image at the top level
     /// ([`bms_parser::Listing::bga`]).
@@ -318,10 +316,6 @@ pub struct ChartEntry {
 }
 
 impl ChartEntry {
-    /// The LN mode its seed-0 branch is judged in when the player chose
-    /// `chosen` ([`bms_model::LnMode::in_effect`]): LN without long notes,
-    /// else its `#LNMODE`, else `chosen`. A refused branch, whose notes are
-    /// unknown, counts as having long notes.
     #[must_use]
     pub fn ln_mode_in_effect(&self, chosen: bms_model::LnMode) -> bms_model::LnMode {
         let long = self.summary.is_none_or(|s| s.longs > 0);

@@ -32,14 +32,9 @@ pub(crate) enum Cause {
     EmptyPoor,
     /// A mine passed a held lane; the chart's damage value.
     Mine(i32),
-    /// An HCN tick: the GREAT change while gaining, the BAD change
-    /// otherwise, at the rate `num / den` (design.md "LN Judgment Modes").
     HcnTick {
-        /// Whether the body gains.
         gain: bool,
-        /// Numerator of the rate.
         num: u32,
-        /// Denominator of the rate, not zero.
         den: u32,
     },
 }
@@ -102,7 +97,6 @@ fn change(
     } else if d.0 < 0 {
         d = times(d, correction.damage);
     }
-    // 3. An HCN tick's rate.
     if let Cause::HcnTick { num, den, .. } = cause {
         d = times(
             d,

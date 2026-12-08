@@ -490,8 +490,6 @@ const LONG: &str = "#PLAYER 1
                     #00156:0100000001000000
 ";
 
-/// A playback is judged in its record's LN mode, whatever the player's
-/// `ln_mode` says now (design.md "Replay Slots", playback).
 #[test]
 fn a_playback_is_judged_in_its_records_ln_mode() {
     let verified = plays_as_verified(

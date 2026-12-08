@@ -845,9 +845,6 @@ fn bests_are_listed_by_chart_for_a_preset() {
     );
 }
 
-/// A play is counted under the LN mode its record was judged in (design.md
-/// "Personal Bests"), and a chart's entry keeps its declared `#LNMODE`: a
-/// CN chart's play counts its long note's head and end, under CN alone.
 #[test]
 fn a_play_counts_under_its_ln_mode() {
     use bms_model::LnMode;
@@ -873,7 +870,6 @@ fn a_play_counts_under_its_ln_mode() {
         .remove(&sha)
         .unwrap();
     assert_eq!(score.plays, 1);
-    // Two taps and a long note's head and end, each PERFECT (2 each).
     assert_eq!(score.best.unwrap().ex, 8);
 }
 
@@ -1065,8 +1061,7 @@ fn rebuild_equals_live_in_another_order() {
     let best = live.best.as_ref().unwrap();
     assert_eq!((live.plays, live.clears), (3, 3));
     assert_eq!((best.ex, best.play.ex, best.max_combo), (6, 6, 3));
-    // Of the plays with equal EX, 10 ms and 0 ms late (30 ms late is
-    // GREAT), the lowest body hash is kept.
+    // Of plays with equal EX, the lowest body hash is kept.
     let lowest = plays[1..]
         .iter()
         .map(|(_, r)| PlayId::of(String::new(), r, 0, 0).body_sha256)

@@ -86,7 +86,6 @@ pub struct BestKey {
     pub chart_sha256: [u8; 32],
     /// SHA-256 of the preset's canonical encoding.
     pub preset_sha256: [u8; 32],
-    /// The LN mode in effect.
     pub ln_mode: bms_model::LnMode,
 }
 

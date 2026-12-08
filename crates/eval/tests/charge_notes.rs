@@ -1,10 +1,3 @@
-//! CN and HCN (design.md "LN Judgment Modes"): a long note's head and end
-//! judged apart, the scratch's end by how its head was pressed, and the
-//! HCN body's gauge ticks. The tapestry preset: note windows PERFECT ±20,
-//! GREAT ±45, GOOD ±100, BAD ±180 ms; LN-end windows PERFECT ±100, GREAT
-//! ±150, GOOD ±200, BAD ±250 ms; a tick every 200 ms at half a GREAT's or a
-//! BAD's change.
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, Lane, LnMode, TimeUs};
@@ -18,14 +11,11 @@ use rules::GaugeValue;
 use rules::Judgment::{self, Bad, Good, Great, Perfect, Poor};
 
 const BPM: i64 = 150_000;
-/// Every long note's head.
 const T: i64 = 1_000 * MS;
-/// Every long note's end.
 const END: i64 = T + 1_000 * MS;
 const AFTER: i64 = 10_000 * MS;
 const SCRATCH: Lane = Lane::SCRATCH;
 const AXIS: ControlId = ControlId(0x1_0030);
-/// A second button bound to the scratch.
 const OTHER: ControlId = ControlId(100);
 
 fn long_on(l: Lane, mode: Option<LnMode>) -> Chart {
@@ -54,7 +44,6 @@ fn play(
     evaluate(chart, &input, &rules::tapestry()).unwrap()
 }
 
-/// The judgments: (time, judgment, deviation, whether an end).
 fn judged(e: &Evaluation) -> Vec<(i64, Judgment, Option<i64>, bool)> {
     e.events
         .iter()
@@ -70,7 +59,6 @@ fn judged(e: &Evaluation) -> Vec<(i64, Judgment, Option<i64>, bool)> {
         .collect()
 }
 
-/// The HCN ticks: (time, gain).
 fn ticks(e: &Evaluation) -> Vec<(i64, bool)> {
     e.events
         .iter()
@@ -81,7 +69,6 @@ fn ticks(e: &Evaluation) -> Vec<(i64, bool)> {
         .collect()
 }
 
-/// Key 1's head pressed on time and released at `END + d`, under CN.
 fn key_end(d: i64) -> Vec<(i64, Judgment, Option<i64>, bool)> {
     let chart = long_on(lane(1), None);
     let events = vec![press(T, 0, 1), release(END + d, 0, 1)];
@@ -162,7 +149,6 @@ fn a_bad_head_still_holds_for_its_end() {
 
 #[test]
 fn a_head_taken_after_its_end_is_still_ended() {
-    // A 100 ms note: its head's late BAD edge, 180 ms, is past its end.
     let mut chart = ChartBuilder::new(BPM)
         .long(lane(1), TimeUs(T), TimeUs(T + 100 * MS))
         .build()
@@ -208,7 +194,6 @@ fn the_mode_given_must_be_the_one_in_effect() {
     let new = |chart: &Chart, mode| {
         Evaluator::new(chart, &preset, mode, &dev, &start, None, 0).map(|_| ())
     };
-    // The chart's #LNMODE decides.
     let declared = long_on(lane(1), Some(LnMode::Hcn));
     assert_eq!(new(&declared, LnMode::Hcn), Ok(()));
     assert_eq!(
@@ -218,12 +203,10 @@ fn the_mode_given_must_be_the_one_in_effect() {
             in_effect: LnMode::Hcn
         })
     );
-    // Without one, the player's mode.
     let open = long_on(lane(1), None);
     for mode in LnMode::ALL {
         assert_eq!(new(&open, mode), Ok(()));
     }
-    // Without long notes, LN whatever the chart declares.
     let mut taps = ChartBuilder::new(BPM)
         .tap(lane(1), TimeUs(T))
         .build()
@@ -239,7 +222,6 @@ fn the_mode_given_must_be_the_one_in_effect() {
     );
 }
 
-/// Source 0 binding control 0 and [`OTHER`] to the scratch.
 fn two_scratch_buttons() -> DeviceProfile {
     let mut d = device(&[0]);
     d.sources[0].bindings.push(Binding {
@@ -272,8 +254,6 @@ fn scratch_cn(
 #[test]
 fn a_directional_scratch_end_is_the_other_input() {
     let head = (T, Perfect, Some(0), false);
-    // A release inside the end's BAD window does not end it; the other
-    // button does.
     let events = vec![
         press(T, 0, 0),
         release(END - 120 * MS, 0, 0),
@@ -283,7 +263,6 @@ fn a_directional_scratch_end_is_the_other_input() {
         scratch_cn(two_scratch_buttons(), events),
         [head, (END + 30 * MS, Perfect, Some(30 * MS), true)]
     );
-    // The same button again only holds it: the end is missed.
     let events = vec![
         press(T, 0, 0),
         release(END - 120 * MS, 0, 0),
@@ -294,13 +273,11 @@ fn a_directional_scratch_end_is_the_other_input() {
         scratch_cn(two_scratch_buttons(), events),
         [head, (END + 250 * MS, Poor, None, true)]
     );
-    // The other button while the first still holds it ends it too.
     let events = vec![press(T, 0, 0), other(END - 160 * MS, 1)];
     assert_eq!(
         scratch_cn(two_scratch_buttons(), events),
         [head, (END - 160 * MS, Good, Some(-160 * MS), true)]
     );
-    // A release before the early BAD edge is a POOR end.
     let events = vec![press(T, 0, 0), release(END - 300 * MS, 0, 0)];
     assert_eq!(
         scratch_cn(two_scratch_buttons(), events),
@@ -336,7 +313,6 @@ fn turn(received: i64, source: u16, value: i32) -> PhysicalInputEvent {
     }
 }
 
-/// Source 0 a keyboard with one scratch button, source 1 a turntable.
 fn keyboard_and_turntable() -> DeviceProfile {
     let mut d = device(&[0]);
     d.sources.push(SourceProfile {
@@ -355,9 +331,6 @@ fn keyboard_and_turntable() -> DeviceProfile {
 #[test]
 fn each_head_ends_by_the_device_that_pressed_it() {
     let head = (T, Perfect, Some(0), false);
-    // Pressed on the turntable, turned on to 150 ms before the end: its stop
-    // releases the scratch 100 ms later, which ends nothing inside the BAD
-    // window; turning back ends it.
     let turning = |then: i32| {
         let mut events = vec![turn(0, 1, 0), turn(T, 1, 2)];
         events.extend((1..=17).map(|k| turn(T + k * 50 * MS, 1, 2 + i32::try_from(k).unwrap())));
@@ -368,13 +341,11 @@ fn each_head_ends_by_the_device_that_pressed_it() {
         scratch_cn(keyboard_and_turntable(), turning(17)),
         [head, (END + 40 * MS, Perfect, Some(40 * MS), true)]
     );
-    // Turning on in the same direction does not end it.
     let events = turning(21);
     assert_eq!(
         scratch_cn(keyboard_and_turntable(), events),
         [head, (END + 250 * MS, Poor, None, true)]
     );
-    // Pressed on the keyboard: its release ends it, as a key's would.
     let events = vec![turn(0, 1, 0), press(T, 0, 0), release(END + 60 * MS, 0, 0)];
     assert_eq!(
         scratch_cn(keyboard_and_turntable(), events),
@@ -392,7 +363,6 @@ fn hcn(events: Vec<PhysicalInputEvent>, total_milli: Option<i64>) -> Evaluation 
 
 #[test]
 fn a_held_body_gains_every_interval_up_to_its_end() {
-    // #TOTAL 1.6 over 2 judgments: a GREAT adds 80 000, a tick 40 000.
     let e = hcn(vec![press(T, 0, 1), release(END, 0, 1)], Some(1_600));
     let gains: Vec<_> = (1..=5).map(|k| (T + k * 200 * MS, true)).collect();
     assert_eq!(ticks(&e), gains);
@@ -404,8 +374,6 @@ fn a_held_body_gains_every_interval_up_to_its_end() {
 
 #[test]
 fn a_released_body_loses_and_a_good_end_keeps_gaining() {
-    // Released 300 ms in: 100 ms held carries over, then 300 ms released
-    // reaches −200 ms.
     let e = hcn(vec![press(T, 0, 1), release(T + 300 * MS, 0, 1)], None);
     assert_eq!(
         ticks(&e),
@@ -416,11 +384,9 @@ fn a_released_body_loses_and_a_good_end_keeps_gaining() {
             (END, false)
         ]
     );
-    // An end judged GREAT before the end gains as holding does.
     let e = hcn(vec![press(T, 0, 1), release(END - 150 * MS, 0, 1)], None);
     assert_eq!(ticks(&e).len(), 5);
     assert!(ticks(&e).iter().all(|&(_, gain)| gain));
-    // Pressed again after a POOR end, the body gains again.
     let events = vec![
         press(T, 0, 1),
         release(T + 100 * MS, 0, 1),
@@ -429,7 +395,6 @@ fn a_released_body_loses_and_a_good_end_keeps_gaining() {
     ];
     let e = hcn(events, None);
     assert_eq!(judged(&e)[1], (T + 100 * MS, Poor, Some(-900 * MS), true));
-    // 100 ms held, 200 ms released: −100 ms, so 300 ms held to the next.
     assert_eq!(
         ticks(&e),
         [(T + 600 * MS, true), (T + 800 * MS, true), (END, true)]
@@ -446,8 +411,6 @@ fn a_missed_heads_body_loses_at_half_a_bads_change() {
             .map(|k| (miss + k * 200 * MS, false))
             .collect::<Vec<_>>()
     );
-    // Two POORs, then four ticks at half a BAD's change: the normal gauge's
-    // −2 % and the survival gauge's −5 %.
     assert_eq!(
         e.gauges[0].value,
         GaugeValue(2_000_000 - 600_000 * 2 - 100_000 * 4)

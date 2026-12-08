@@ -137,8 +137,6 @@
 //!   `#ENDIF` or `#ENDRANDOM` is ignored with a warning, and an `#IF` still
 //!   open at the end of the file is a warning. The stacks are bounded by the
 //!   line limit.
-//! - **LN mode:** `#LNMODE` 1, 2 and 3 declare LN, CN and HCN; another
-//!   value is refused.
 //! - **Unsupported:** `#LNTYPE` 2 or higher, `#LNMODE` other than 1 to 3, negative
 //!   `#STOPxx`, `#ELSEIF`, and `#SWITCH`/`#CASE`/`#SKIP`/`#DEF`/`#ENDSW`.
 //!   The branching ones are refused even inside a branch not taken.
@@ -381,9 +379,6 @@ pub struct Scanned {
     /// The seed-0 branch's facts a song list shows; none when the branch
     /// is refused.
     pub facts: Option<ChartFacts>,
-    /// The seed-0 branch's `#LNMODE` ([`ChartMeta::ln_mode`](bms_model::ChartMeta::ln_mode)),
-    /// which a song list looks the chart's bests up by; none when it
-    /// declares none or the branch is refused.
     pub ln_mode: Option<bms_model::LnMode>,
 }
 

@@ -236,10 +236,6 @@ fn advance_does_not_allocate() {
     .unwrap();
     let mut lr2_out = Vec::with_capacity(lev.max_events(inputs.len()));
     let lr2_capacity = lr2_out.capacity();
-    // A seventh and an eighth under beatoraja-style in CN and HCN (each
-    // long note's end judged on both sides, HCN ticks every 200 ms of a
-    // body, the scratch's ends by its axis or button), over the same
-    // inputs.
     let charge = rules::beatoraja_style();
     let charged = |mode| {
         Evaluator::new(
@@ -393,7 +389,6 @@ fn advance_does_not_allocate() {
     assert!(lev.is_complete());
     assert_eq!(lr2_out.capacity(), lr2_capacity);
     assert!(lev.tally().counts.perfect > 0 && lev.tally().empty_poor > 0);
-    // Each long note's end is a judgment of its own; HCN's bodies tick.
     let ends = |out: &[eval::JudgeEvent]| {
         out.iter()
             .filter(|e| matches!(e.kind, JudgeEventKind::Judged { end: true, .. }))

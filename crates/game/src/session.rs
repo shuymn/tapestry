@@ -1854,9 +1854,6 @@ impl Loaded {
         }
     }
 
-    /// The LN mode the coming attempt is judged in: a replay's recorded
-    /// one, else the one in effect for the chart under the player's
-    /// `ln_mode` ([`Chart::ln_mode_in_effect`]).
     #[must_use]
     pub fn ln_mode(&self) -> LnMode {
         match &self.playback {
@@ -3236,7 +3233,7 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    /// The reservation of a play of `chart` under `preset` in `ln_mode` with the
+    /// The reservation of a play of `chart` under `preset` with the
     /// sources of `device` and a render effect queue of `effects`; `None`
     /// when the evaluator refuses them, which the play then reports.
     #[must_use]

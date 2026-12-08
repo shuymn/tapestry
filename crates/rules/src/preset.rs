@@ -236,12 +236,7 @@ pub fn scale_edge_by(edge: TimeUs, num: i128, den: i128) -> Option<TimeUs> {
 }
 
 /// The windows of a long note's end, as distances from the end on each
-/// side, PERFECT to BAD (design.md "LN Judgment Modes").
-///
-/// LN reads the early PERFECT, GREAT and GOOD edges
-/// ([`early_judgment`](Self::early_judgment)); CN and HCN read both sides
-/// ([`judgment_of`](Self::judgment_of)). Every edge is inclusive, like a
-/// note window.
+/// side, PERFECT to BAD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LnEndWindows {
     /// PERFECT.
@@ -250,7 +245,6 @@ pub struct LnEndWindows {
     pub great: Window,
     /// GOOD.
     pub good: Window,
-    /// BAD.
     pub bad: Window,
 }
 
@@ -291,9 +285,6 @@ impl LnEndWindows {
         })
     }
 
-    /// LN's judgment of a release at `d = release − end`, before the end:
-    /// the best of PERFECT, GREAT and GOOD whose early edge holds
-    /// `−edge ≤ d`, else BAD. Compared in `i128`.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn early_judgment(&self, d: TimeUs) -> Judgment {
@@ -307,8 +298,8 @@ impl LnEndWindows {
         .map_or(Judgment::Bad, |(j, _)| j)
     }
 
-    /// CN's and HCN's judgment of an end at `d = input − end`: the best
-    /// window holding `−early ≤ d ≤ late`, else POOR. Compared in `i128`.
+    /// The judgment of an end at `d = input − end`: the best window
+    /// holding `−early ≤ d ≤ late`, else POOR. Compared in `i128`.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn judgment_of(&self, d: TimeUs) -> Judgment {
@@ -379,8 +370,8 @@ impl RankScale {
 /// Which notes make up the gauge denominator (the `notes` of `TOTAL/notes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Denominator {
-    /// The judgments the LN mode in effect makes: a tap one, a long note one
-    /// under LN and two under CN and HCN; mines are excluded.
+    /// Taps once and long notes once under LN, twice under CN and HCN;
+    /// mines are excluded.
     Judgments,
 }
 
@@ -629,25 +620,17 @@ pub enum LateHeadRule {
     CompletesAtPress,
 }
 
-/// The long-note judgment rules. Which LN mode a play is judged in is the
-/// play's, not the preset's (design.md "LN Judgment Modes").
+/// The long-note judgment rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LnModeRule {
-    /// What a head pressed after its LN's end does under LN.
+    /// What a head pressed after its LN's end does.
     pub late_head: LateHeadRule,
 }
 
-/// HCN's gauge ticks (design.md "LN Judgment Modes"): every `interval` of
-/// a body's net hold, each gauge changes by its GREAT change times
-/// `num / den`; every `interval` of net release, by its BAD change times
-/// it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HcnTicks {
-    /// The net hold or release a tick takes, positive.
     pub interval: TimeUs,
-    /// Numerator of the rate.
     pub num: u32,
-    /// Denominator of the rate, not zero.
     pub den: u32,
 }
 
@@ -758,7 +741,6 @@ pub struct RulePreset {
     pub assignment: Assignment,
     /// Long-note judgment.
     pub ln_mode: LnModeRule,
-    /// HCN's gauge ticks.
     pub hcn: HcnTicks,
     /// How `#TOTAL` applies.
     pub total_mode: TotalMode,

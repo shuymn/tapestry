@@ -89,10 +89,8 @@ fn windows_and_ln_end() -> impl Strategy<Value = (JudgeWindows, LnEndWindows)> {
                     late: l3,
                 },
             };
-            // Each early LN-end edge is at least its window's early edge and
-            // the better one's, BAD included, and each late one at least the
-            // better one's;
-            // they may tie, by a zero step or all at one width.
+            // Each LN-end edge is at least its window's early edge and the
+            // better one's; they may tie, by a zero step or all at one width.
             let perfect = e0.0 + ln[0];
             let great = perfect.max(e1.0) + ln[1];
             let good = great.max(e2.0) + ln[2];

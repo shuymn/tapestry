@@ -408,7 +408,6 @@ pub struct Row {
     pub header: Header,
     pub mode: ChartMode,
     pub random: bool,
-    /// [`ChartEntry::ln_mode`].
     pub ln_mode: Option<LnMode>,
     pub bga: bool,
     pub summary: Option<ChartSummary>,
@@ -867,7 +866,6 @@ pub fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChartEntry> {
     })
 }
 
-/// An LN mode as the `ln_mode` columns store it: 0 LN, 1 CN, 2 HCN.
 #[must_use]
 pub const fn ln_mode_value(mode: LnMode) -> i64 {
     match mode {
@@ -877,7 +875,6 @@ pub const fn ln_mode_value(mode: LnMode) -> i64 {
     }
 }
 
-/// The LN mode a stored `ln_mode` value names; none for another value.
 #[must_use]
 pub const fn ln_mode_of(value: i64) -> Option<LnMode> {
     match value {

@@ -33,7 +33,6 @@
 //! | HARD damage × 0.6 below 32 % | `play/GaugeProperty.java:120`, `play/GrooveGauge.java:232-243` |
 //! | A survival gauge a change leaves strictly below 2 % drops to 0, a mine's change included | `play/GrooveGauge.java:218-225`, `play/GaugeProperty.java:120-122` (death 2); a mine changes the gauge by `setValue`, `play/GrooveGauge.java:63-66`, `play/JudgeManager.java:266-269` |
 //! | Mines: 1 % per unit of the chart's value, while the lane is held as it passes | `play/JudgeManager.java:266-269`, `play/GrooveGauge.java:63-66` |
-//! | CN and HCN rules and HCN ticks: as beatoraja-style's, the same mechanism and numbers (design.md "LN Judgment Modes") | beatoraja-style's citations |
 //! | LN mode; a head pressed at or after its end decides the long note with its own judgment | `play/JudgeManager.java:465-486`; no rule of its own there: the end check completes the long note with the head's judgment at the next frame (`:619-620`), and here at the press ([`LateHeadRule::CompletesAtPress`]) |
 //!
 //! At `#RANK` 0-4, no rank and some `#DEFEXRANK` values, the note windows

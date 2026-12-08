@@ -60,7 +60,6 @@ pub enum PanelEdit {
     BgaExpand(Step),
     /// `on_failure`: close ↔ play-to-end.
     OnFailure,
-    /// `ln_mode`, around LN, CN, HCN.
     LnMode(Step),
 }
 
@@ -108,7 +107,6 @@ pub struct PanelValues {
     pub options: PlayOptions,
     /// `lane_option`.
     pub lane_option: LaneOptionSetting,
-    /// `ln_mode`.
     pub ln_mode: LnModeSetting,
     /// The displayed gauge, by its index in a preset.
     pub gauge: usize,
@@ -345,8 +343,6 @@ mod tests {
         }
     }
 
-    /// Panel 2's scratch steps `ln_mode` through LN, CN and HCN, wrapping
-    /// at both ends (design.md "Input", option panels).
     #[test]
     fn the_ln_mode_wraps_both_ways() {
         let mut v = values();

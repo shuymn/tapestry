@@ -56,7 +56,7 @@ impl SourceRead for SourceReader {
     }
 }
 
-/// Fixed sizes of a [`Logic`], and the LN mode it judges in.
+/// Fixed sizes of a [`Logic`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogicConfig {
     /// The control events of the whole play: the capacity of the recording
@@ -68,8 +68,6 @@ pub struct LogicConfig {
     pub inputs: usize,
     /// The effects the render queue holds.
     pub effects: usize,
-    /// The LN mode the chart is judged in
-    /// ([`Chart::ln_mode_in_effect`](bms_model::Chart::ln_mode_in_effect)).
     pub ln_mode: LnMode,
 }
 
@@ -168,7 +166,6 @@ pub struct Record {
     /// The watermark the evaluator last finalized; `None` if it never
     /// advanced.
     pub finalized: Option<TimeUs>,
-    /// The LN mode the chart was judged in.
     pub ln_mode: LnMode,
 }
 

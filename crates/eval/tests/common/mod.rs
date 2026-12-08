@@ -11,7 +11,6 @@ use rules::{Judgment, RulePreset};
 
 pub const MS: i64 = 1_000;
 
-/// A lane edge without the input that caused it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge {
     Press(Lane),
@@ -19,7 +18,6 @@ pub enum Edge {
     Turn(Lane),
 }
 
-/// `edges` without their inputs.
 pub fn edges(edges: &[LaneEdge]) -> Vec<Edge> {
     edges
         .iter()

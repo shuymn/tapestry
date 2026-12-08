@@ -628,12 +628,10 @@ fn table_of(raw: &RawTable) -> LaneTable {
     }
 }
 
-/// Valid LN-end windows for the note windows' `early` edges, the same on
-/// both sides: each at least its judgment's early edge and the better one,
-/// by 0, a grid multiple, or any µs count more; or, with the first's top
-/// bit set, all three at GOOD's (LR2-style's tie). BAD is GOOD's or the
-/// note BAD's early edge, the wider: under LN only the early PERFECT to
-/// GOOD edges judge.
+/// Valid LN-end edges for the note windows' `early` edges: each at least
+/// its judgment's early edge and the better one, by 0, a grid multiple, or
+/// any µs count more; or, with the first's top bit set, all three at
+/// GOOD's (LR2-style's tie).
 fn ln_end_of(raw: [u32; 3], early: [i64; 4]) -> LnEndWindows {
     let mut e = [0; 3];
     let mut floor = 0;

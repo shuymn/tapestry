@@ -287,8 +287,6 @@ fn interpolated(table: &LaneTable, num: i128, den: i128) -> Option<LaneTable> {
             .map_or(i128::from(wider.0), |v| v.min(i128::from(wider.0)));
         i64::try_from(v).ok().filter(|v| *v >= 0).map(TimeUs)
     };
-    // One table's PERFECT, GREAT and GOOD windows, each side clamped to
-    // the next wider, GOOD to the table's own BAD.
     let derive = |table: [Window; 4]| -> Option<[Window; 3]> {
         let [perfect, great, good, bad] = table;
         let side = |pick: fn(&Window) -> TimeUs| -> Option<[TimeUs; 3]> {

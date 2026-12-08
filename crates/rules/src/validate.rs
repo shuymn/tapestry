@@ -458,7 +458,6 @@ mod tests {
         assert_eq!(with(0, 45_000, 100_000), Ok(()));
         assert_eq!(with(0, 44_999, 100_000), narrower(keys, Judgment::Great));
         assert_eq!(with(0, 45_000, 99_999), narrower(keys, Judgment::Good));
-        // BAD too, so a derived GOOD clamped to it stays as wide.
         let mut bad = preset.clone();
         bad.tables.keys.windows.bad.early = TimeUs(bad.tables.keys.ln_end.bad.early.0 + 1);
         assert_eq!(bad.validate(), narrower(keys, Judgment::Bad));

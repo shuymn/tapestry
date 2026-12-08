@@ -249,11 +249,8 @@ fn verifies_a_record_of_each_lane_option() {
     assert_eq!(stdout(&o), expected);
 }
 
-/// A long note on key 1 from 2 s to 3 s.
 const LONG_CHART: &str = "#BPM 120\n#LNTYPE 1\n#WAV01 a.wav\n#00151:0101\n";
 
-/// A play of [`LONG_CHART`] judged in `mode`, the note held from its head to
-/// its end, completed at its end's late BAD edge.
 fn long_played(mode: LnMode) -> PlayRecord {
     let mut record = played(LONG_CHART);
     record.ln_mode = mode;

@@ -126,13 +126,10 @@ fn with_preset_bytes(mut record: PlayRecord, bytes: Vec<u8>) -> PlayRecord {
 /// Bytes the loader refuses.
 const UNLOADABLE: &[u8] = b"#LNTYPE 2\n#00111:01\n";
 
-/// A long note on key 1 from 2 s to 3 s, with `header` before it.
 fn long_note(header: &str) -> String {
     format!("#BPM 120\n#LNTYPE 1\n{header}#WAV01 a.wav\n#00151:0101\n")
 }
 
-/// A play of [`long_note`] judged in `mode`, the note held from its head to
-/// its end, completed at its end's late BAD edge under the tapestry preset.
 fn charge_play(header: &str, mode: LnMode) -> (TempDir, PlayRecord, String) {
     let text = long_note(header);
     let (dir, mut record) = played_from(&text, 0, 0);
@@ -152,7 +149,6 @@ fn a_charge_note_record_verifies_and_evaluates_in_its_mode() {
         assert!(r.evaluation.completed, "{mode:?}");
         assert_eq!(r.evaluation.tally.counts.perfect, 2, "{mode:?}");
     }
-    // Under LN the same input is one judgment.
     let (dir, record, text) = charge_play("", LnMode::Ln);
     let chart = load_recorded_chart(&record, text.as_bytes(), dir.path()).unwrap();
     let r = evaluate_record(&record, &chart, None).unwrap();
@@ -161,7 +157,6 @@ fn a_charge_note_record_verifies_and_evaluates_in_its_mode() {
 
 #[test]
 fn a_record_whose_ln_mode_the_chart_contradicts_is_refused() {
-    // The chart declares HCN.
     let (dir, record, text) = charge_play("#LNMODE 3\n", LnMode::Cn);
     assert_eq!(
         load_recorded_chart(&record, text.as_bytes(), dir.path()),
@@ -170,7 +165,6 @@ fn a_record_whose_ln_mode_the_chart_contradicts_is_refused() {
             in_effect: LnMode::Hcn
         })
     );
-    // A chart without long notes is LN.
     let (dir, mut record) = played();
     record.ln_mode = LnMode::Hcn;
     assert_eq!(

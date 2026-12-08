@@ -2006,10 +2006,6 @@ fn lane_option_reads_off_by_default_and_round_trips() {
     assert_eq!(Settings::load(&root).unwrap().player, s.player);
 }
 
-/// `ln_mode` in `player.toml` (design.md "LN Judgment Modes", "Settings
-/// Files"): each mode reads as itself, a missing key gives `ln`, any other
-/// value refuses the file naming it, and the value is written before the
-/// tables and reads back.
 #[test]
 fn ln_mode_reads_ln_by_default_and_round_trips() {
     let (_dir, root) = temp_root();

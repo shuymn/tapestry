@@ -332,8 +332,7 @@ pub struct Score {
 pub struct Key {
     /// SHA-256 of the preset's canonical encoding.
     pub preset_sha256: [u8; 32],
-    /// The LN mode the play was judged in, stored as
-    /// [`ln_mode_value`](crate::db::ln_mode_value) gives it.
+    /// The LN mode the play was judged in.
     pub ln_mode: LnMode,
     /// SHA-256 of the chart file.
     pub chart_sha256: [u8; 32],

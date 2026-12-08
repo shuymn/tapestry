@@ -88,7 +88,6 @@ fn older_preset_files_are_refused() {
         "poor_after_late_bad",
     );
     refused(&text.replacen("behind_us = 150000\n", "", 1), "behind_us");
-    // The LN-end windows as early edges alone: a file of the LN-only rule.
     let ln_end = "[tables.keys.ln_end.perfect]\nearly_us = 100000\nlate_us = 100000\n\n\
                   [tables.keys.ln_end.great]\nearly_us = 150000\nlate_us = 150000\n\n\
                   [tables.keys.ln_end.good]\nearly_us = 200000\nlate_us = 200000\n\n\
@@ -102,8 +101,6 @@ fn older_preset_files_are_refused() {
         ),
         "perfect",
     );
-    // An LN break table where the LN-end windows are: a file of the
-    // earlier LN rule.
     refused(
         &text.replacen(
             ln_end,
@@ -117,7 +114,7 @@ fn older_preset_files_are_refused() {
 #[test]
 fn ln_end_edges_and_the_implementation_version_read_back_and_validate() {
     let text = preset_to_toml(&rules::tapestry());
-    // The early GOOD LN-end edge widened to 250 ms, by hand in µs.
+    // The GOOD LN-end edge widened to 250 ms, by hand in µs.
     let good = "[tables.keys.ln_end.good]\nearly_us = 200000";
     let p = load_preset_toml(
         "mine",
@@ -140,8 +137,7 @@ fn ln_end_edges_and_the_implementation_version_read_back_and_validate() {
             judgment: rules::Judgment::Perfect
         }))
     );
-    // The standard evaluator's version 4, which judges no CN or HCN, is
-    // refused.
+    // The standard evaluator's version 4 is refused.
     let v4 = text.replacen(
         "[implementation]\nkind = \"standard\"\nversion = 5",
         "[implementation]\nkind = \"standard\"\nversion = 4",

@@ -71,9 +71,8 @@ pub enum Attempt<'a> {
     Section(&'a Section),
 }
 
-/// The target count of `attempt` over `chart` judged in the LN mode in
-/// effect for the player's `ln_mode`: what its point is over, whatever the
-/// skin (the reducer's rule).
+/// The target count of `attempt` over `chart`: what its point is over,
+/// whatever the skin (the reducer's rule).
 #[must_use]
 pub fn attempt_targets(chart: &Chart, ln_mode: LnMode, attempt: &Attempt<'_>) -> u32 {
     let section = match attempt {
@@ -84,8 +83,7 @@ pub fn attempt_targets(chart: &Chart, ln_mode: LnMode, attempt: &Attempt<'_>) ->
 }
 
 /// The whole chart's note count as the play's `chart.notes` gives it: the
-/// judgments of every tap and long note of `chart` judged in the LN mode
-/// in effect for the player's `ln_mode`, whatever the attempt's section,
+/// judgments of every tap and long note of `chart`, whatever the attempt's section,
 /// clamped as the field is.
 #[must_use]
 pub fn chart_notes(chart: &Chart, ln_mode: LnMode) -> i32 {
@@ -220,8 +218,7 @@ pub struct PlayContext<'a> {
     pub empty_poor_counted: bool,
     /// The player's scratch side, which the lanes are laid out for.
     pub scratch: Side,
-    /// The player's LN mode: the play is drawn and counted in the one in
-    /// effect for the chart ([`Chart::ln_mode_in_effect`]).
+    /// The player's LN mode.
     pub ln_mode: LnMode,
     /// The end of the attempt's notes on the play clock, where
     /// `last_note` starts: the last note's time for the whole chart,

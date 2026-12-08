@@ -779,7 +779,6 @@ pub struct SettingsFiles {
 pub struct PanelChoices {
     /// `lane_option`.
     pub lane_option: game::LaneOptionSetting,
-    /// `ln_mode`.
     pub ln_mode: game::LnModeSetting,
     /// `displayed_gauge`.
     pub gauge: usize,

@@ -266,7 +266,6 @@ pub(crate) fn check(
     let device = DeviceProfile {
         sources: Vec::new(),
     };
-    // Every mode judges the same targets: the chart's own mode, or LN.
     Evaluator::new(
         chart,
         preset,

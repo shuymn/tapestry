@@ -115,8 +115,7 @@ impl LaneJudge {
 pub(crate) struct Reducer {
     /// Per lane and note: its time, and its end for a long note.
     notes: [Box<[Times]>; LANE_COUNT],
-    /// The LN mode the chart is judged in (design.md "LN Judgment
-    /// Modes"), which the notes are drawn by.
+    /// The LN mode the chart is judged in, which the notes are drawn by.
     pub(crate) ln_mode: LnMode,
     pub(crate) bomb: [Option<TimeUs>; LANE_COUNT],
     pub(crate) mine: [Option<TimeUs>; LANE_COUNT],
@@ -157,11 +156,10 @@ pub(crate) fn is_target(section: Option<(TimeUs, TimeUs)>, time: TimeUs, end: Ti
 }
 
 /// The targets of `chart` within `section` (every tap and long note of
-/// the whole chart without one), counted as judgments under `mode`: a long
-/// note once under LN and twice, head and end, under CN and HCN. With the
-/// attempt's section, its target count, which its point is over; without
-/// one, the whole chart's, which its full combo is judged against. `mode`
-/// is the player's; the chart's mode in effect counts.
+/// the whole chart without one), a long note twice under CN and HCN: with
+/// the attempt's section, its target count, which its point is over;
+/// without one, the whole chart's note count, which its full combo is
+/// judged against.
 pub(crate) fn count_targets(chart: &Chart, section: Option<(TimeUs, TimeUs)>, mode: LnMode) -> u32 {
     let long = if chart.ln_mode_in_effect(mode) == LnMode::Ln {
         1

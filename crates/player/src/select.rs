@@ -684,8 +684,6 @@ pub enum Acted {
     /// The play preset is to step: the game thread's flow, which holds
     /// the presets, takes it.
     Preset(game::PresetStep),
-    /// The player's LN mode is to step to the next: the settings, which
-    /// hold it, take it as panel 2's scratch down step.
     LnMode,
 }
 
@@ -1015,8 +1013,6 @@ pub struct SelectScreen {
     bests_preset: Option<RulePreset>,
     /// Its scores, by LN mode and chart SHA-256.
     bests: HashMap<bms_model::LnMode, HashMap<[u8; 32], Score>>,
-    /// The LN mode the player chose; a chart's bests are its mode in
-    /// effect's ([`ChartEntry::ln_mode_in_effect`]).
     ln_mode: bms_model::LnMode,
     /// The player's totals over every counted play, every preset's.
     totals: skin_model::PlayerTotals,
@@ -1549,14 +1545,11 @@ impl SelectScreen {
         self.bests_preset.as_ref()
     }
 
-    /// The scores of [`bests_preset`](Self::bests_preset) under `ln_mode`,
-    /// by chart.
+    /// The scores of [`bests_preset`](Self::bests_preset), by chart.
     pub fn set_bests(&mut self, ln_mode: bms_model::LnMode, bests: HashMap<[u8; 32], Score>) {
         self.bests.insert(ln_mode, bests);
     }
 
-    /// The LN mode the player chose, which a chart without a `#LNMODE` and
-    /// with long notes is shown under.
     pub const fn set_ln_mode(&mut self, ln_mode: bms_model::LnMode) {
         self.ln_mode = ln_mode;
     }
@@ -2193,7 +2186,6 @@ impl SelectScreen {
         self.mode_best(e)
     }
 
-    /// The chart's stored score under its LN mode in effect.
     fn mode_best(&self, e: &ChartEntry) -> Option<&Score> {
         self.bests
             .get(&e.ln_mode_in_effect(self.ln_mode))?
@@ -2456,8 +2448,8 @@ fn difficulty(e: &ChartEntry) -> Option<u8> {
 }
 
 /// The largest EX score a chart's summary allows under `preset`: its
-/// judgments (taps, and long notes in its LN mode in effect under the
-/// player's `ln_mode`) at the preset's largest EX weight, at most
+/// judgments (taps and long notes, twice under CN and HCN) at the preset's
+/// largest EX weight, at most
 /// `u32::MAX` as the evaluator's EX score. `None` for a
 /// chart that draws, since its best may come from a draw with another note
 /// count, and without a summary or a preset.
@@ -3099,7 +3091,6 @@ mod tests {
         assert_eq!(s.input(key(MenuKey::Digit(one))), Acted::Nothing);
         assert_eq!(s.input(key(MenuKey::Digit(two))), Acted::Search);
         assert_eq!(s.search().sort, Sort::Artist);
-        // `3` alone steps the LN mode, with no panel open only.
         assert_eq!(s.input(key(MenuKey::Digit(three))), Acted::LnMode);
         assert!(super::acts_under_panel(MenuKey::Digit(three), None));
         for panel in 0..game::PANELS {
@@ -4097,10 +4088,6 @@ mod tests {
         assert_eq!(s.view(1, 1, true).rows[1].score, RowScore::Unplayed);
     }
 
-    /// Each chart's row and stored best are those of its LN mode in
-    /// effect (design.md "LN Judgment Modes"): a chart that declares a
-    /// `#LNMODE` shows that mode's whatever the player chose, one without
-    /// long notes LN's, and any other the chosen mode's.
     #[test]
     fn each_chart_shows_the_bests_of_its_mode_in_effect() {
         use bms_model::{ChartSummary, LnMode, Tempo, TimeUs};
@@ -4308,8 +4295,6 @@ mod tests {
             s.view(0, 0, true).selected.unwrap().max_ex
         };
         assert_eq!(max(&e, Some(rules::tapestry())), Some(30));
-        // Under CN and HCN a long note is judged at its head and its end;
-        // a chart's own `#LNMODE` outranks the player's.
         let mut charge = SelectScreen::new(Vec::new());
         charge.set_entries(vec![e.clone()]);
         charge.set_bests_preset(Some(rules::tapestry()));

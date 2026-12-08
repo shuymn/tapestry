@@ -26,8 +26,6 @@ pub struct EvalInput {
     /// The section to evaluate (design.md "Section Evaluation"); `None`
     /// evaluates the whole chart.
     pub section: Option<Section>,
-    /// The LN mode the chart is judged in
-    /// ([`Chart::ln_mode_in_effect`]).
     pub ln_mode: LnMode,
 }
 
