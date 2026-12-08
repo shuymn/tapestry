@@ -1,47 +1,3 @@
-//! The effect walk (design.md "beatoraja Lua Skins", effects by role):
-//! whether every root the configured definition holds stays inside the
-//! modeled subset (`Closed`), and which roots write.
-//!
-//! The walk visits the roots in conversion order, then the closures they
-//! call, each function prototype (its file, function and captured values)
-//! once. It decides each value's abstract kind, a set over nil, booleans,
-//! numbers, strings, tables, functions and unknown values, refined by a
-//! captured or fresh table without a metatable, a host module, a host API,
-//! a library function or a closure instance, and checks every construct
-//! against the subset by every kind a value may have:
-//!
-//! - statements: `local` without attributes, assignment to a local of the
-//!   same function (its kind the join of its initializer's and of every
-//!   value the function gives it, found by kind-only passes until a whole
-//!   pass changes none, before the pass that checks: each assignment joins
-//!   its value's kind, read under the kinds found so far, this pass's
-//!   included; the kind-only passes record no effect, and a closure they
-//!   call is walked for its results alone; a local another function
-//!   assigns is unknown), `return`, call statements, `if`, `while`, `repeat`, a
-//!   numeric `for` over numbers, a generic `for` over `pairs(t)`,
-//!   `ipairs(t)` or `next, t` with `t` a table without a metatable, `do`,
-//!   `break`, `goto` and labels;
-//! - expressions: literals, local, upvalue and global reads, indexes of a
-//!   table without a metatable or of a host module, table constructors,
-//!   parentheses, and calls of a walked closure, a host reader or a pure
-//!   library function meeting its condition;
-//! - operators: comparisons of numbers or of strings, arithmetic of
-//!   numbers, `..` of strings and numbers, `#` of strings and tables
-//!   without a metatable, `==` and `~=` unless both operands may be
-//!   unknown, and `not`, `and` and `or` of anything; no bitwise operator
-//!   and no `//`, which the source's grammar does not have.
-//!
-//! Anything else opens the analysis at the first place the walk meets it
-//! ([`Analysis::open`]), after any place the conversion opened it at. An
-//! assignment to an upvalue is a located write instead: its binding cell
-//! is recorded ([`Analysis::written`]), voiding only the proofs through
-//! it, and the candidate stays as it is. Every assignment to anything but
-//! a local of the same function, a writer host API, `table.insert`,
-//! `table.remove`, `table.sort` and `setmetatable` also make the roots
-//! that reach them writers, which never lower. The walk goes on past an open place, so every root's
-//! writer bit is known; a cap, cancellation or the time budget stops it,
-//! fatal.
-
 use std::collections::{HashMap, HashSet};
 
 use super::callback::{Analysis, Captured, Found, Open, ProtoKey, Site, TOO_DEEP, callable_nodes};
@@ -60,16 +16,11 @@ const STR: u8 = 8;
 const TABLE: u8 = 16;
 const FN: u8 = 32;
 const UNKNOWN: u8 = 64;
-/// What a string parameter of the library takes: a string, or a number
-/// read as its text.
 const TEXT: u8 = STR | NUM;
 
-/// What a value of a kind is known to be beyond its set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ref {
     None,
-    /// A table without a metatable: a captured one by its index, or a
-    /// fresh one (`None`).
     Table(Option<u32>),
     Module(u8),
     Host(u16),
@@ -77,8 +28,6 @@ enum Ref {
     Closure(u32),
 }
 
-/// An abstract kind: the set of what a value may be, and a refinement
-/// that holds for every member of a one-member set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct K {
     bits: u8,
@@ -108,7 +57,6 @@ impl K {
         }
     }
 
-    /// Whether every member is one of `bits`.
     fn only(self, bits: u8) -> bool {
         self.bits != 0 && self.bits & !bits == 0
     }
@@ -117,15 +65,11 @@ impl K {
         self.bits & UNKNOWN != 0
     }
 
-    /// A table without a metatable, every member.
     fn plain_table(self) -> bool {
         self.bits == TABLE && matches!(self.r, Ref::Table(_))
     }
 }
 
-/// A call's results: kinds by position, then the kind of each position
-/// past them when their number is not fixed (each may be absent, so nil
-/// too).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Tuple {
     fixed: Vec<K>,
@@ -147,7 +91,6 @@ impl Tuple {
         }
     }
 
-    /// The kind at position `n`, nil past the end.
     fn at(&self, n: usize) -> K {
         match self.fixed.get(n) {
             Some(&k) => k,
@@ -159,7 +102,6 @@ impl Tuple {
         self.at(0)
     }
 
-    /// The join of two result lists, position by position.
     fn join(&self, o: &Self) -> Self {
         let n = self.fixed.len().max(o.fixed.len());
         let fixed = (0..n).map(|k| self.at(k).join(o.at(k))).collect();
@@ -171,7 +113,6 @@ impl Tuple {
         Self { fixed, tail }
     }
 
-    /// Every position nil as well: a body that may fall through.
     fn or_nil(&self) -> Self {
         Self {
             fixed: self.fixed.iter().map(|k| k.join(K::NIL)).collect(),
@@ -180,22 +121,13 @@ impl Tuple {
     }
 }
 
-/// What the walk has of a prototype. Its results are fixed by its first
-/// walk, kind-only or diagnosing, so a caller's kind passes and its
-/// diagnosing pass get the same; its effects (open places, writes, call
-/// edges) only by its diagnosing walk.
 #[derive(Debug, Default)]
 struct State {
-    /// Its results, once a walk of its body has found them.
     results: Option<Tuple>,
-    /// Whether a walk of its body is running: a call meanwhile is a
-    /// recursion, of unknown results.
     busy: bool,
-    /// Whether its diagnosing walk has run or is running.
     diagnosed: bool,
 }
 
-/// The kind of captured value `c`, a table with a metatable `None`.
 fn captured(c: Captured) -> Option<K> {
     Some(match c {
         Captured::Nil => K::NIL,
@@ -227,8 +159,6 @@ fn captured(c: Captured) -> Option<K> {
     })
 }
 
-/// A host API's class: its results when it reads, `None` when it is
-/// outside the subset, with whether it writes.
 enum HostClass {
     Reads(Tuple),
     Writes,
@@ -263,7 +193,6 @@ fn host(api: u16, args: &Tuple) -> HostClass {
         | "gauge_type"
         | "judge"
         | "now_timer" => HostClass::Reads(Tuple::one(K::NUM)),
-        // One number an argument.
         "numbers" => HostClass::Reads(Tuple {
             fixed: vec![K::NUM; args.fixed.len()],
             tail: args.tail.map(|_| K::NUM),
@@ -280,12 +209,8 @@ fn host(api: u16, args: &Tuple) -> HostClass {
     }
 }
 
-/// The library functions that write: a table's entries or metatable.
 const LIB_WRITERS: [&str; 4] = ["table.insert", "table.remove", "table.sort", "setmetatable"];
 
-/// Whether `s`, a `string.format` format, uses only `%s` (strings and
-/// numbers), `%d` and `%f` (numbers) and `%%`, with flags, widths and
-/// precisions: the kinds each conversion takes, in order, or `None`.
 fn format_kinds(s: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut k = 0;
@@ -312,48 +237,32 @@ fn format_kinds(s: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// One function's walk: its locals' kinds and its results so far.
 struct Body<'a> {
     ast: &'a Ast,
     file: u16,
     func: u32,
     inst: u32,
     proto: u32,
-    /// The kinds of its locals declared so far.
     locals: HashMap<u32, K>,
-    /// Its locals assigned after their declaration in the function itself,
-    /// and in no other function.
     reassigned: HashSet<u32>,
-    /// The kind of each of them: the join of its initializer and every
-    /// value an assignment gives it, as far as the kind passes have found.
     kinds: HashMap<u32, K>,
-    /// Whether a kind changed in this pass.
     changed: bool,
-    /// Whether this is a kind-only pass, which records no open place, no
-    /// write and no call edge, and walks a closure it calls kind-only.
     quiet: bool,
-    /// The join of its `return` lists.
     ret: Option<Tuple>,
 }
 
 #[cfg(test)]
 thread_local! {
-    /// The most kind-only passes one body of this thread took, and whether
-    /// any body reached its bound.
     pub(crate) static PASSES: std::cell::Cell<(usize, bool)> =
         const { std::cell::Cell::new((0, false)) };
 }
 
-/// The walk over every root of an analysis.
 pub(crate) struct Walk<'a> {
     an: &'a Analysis,
-    /// Each prototype's index, and each instance's.
     protos: HashMap<ProtoKey, u32>,
     proto_of: HashMap<u32, u32>,
     states: Vec<State>,
-    /// Whether each prototype's own body writes.
     writes: Vec<bool>,
-    /// Calls between prototypes: caller, callee.
     edges: Vec<(u32, u32)>,
     depth: u32,
 }
@@ -373,15 +282,12 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Records the open place `why` at `site`, unless one came first.
     fn open(&self, site: Site, why: Unsupported) {
         if self.an.open.get().is_none() {
             self.an.open.set(Some(Open { site, why }));
         }
     }
 
-    /// Opens at expression or statement line `line` of `b`: the construct
-    /// `why` is outside the subset; its value is unknown.
     fn outside(&self, b: &Body<'_>, line: u32, why: Unsupported) -> K {
         if !b.quiet {
             self.open(Site::Code { file: b.file, line }, why);
@@ -389,7 +295,6 @@ impl<'a> Walk<'a> {
         K::UNKNOWN
     }
 
-    /// [`Self::outside`] for a write: `b`'s prototype writes.
     fn write(&mut self, b: &Body<'_>, line: u32, why: Unsupported) {
         if b.quiet {
             return;
@@ -400,9 +305,6 @@ impl<'a> Walk<'a> {
         self.outside(b, line, why);
     }
 
-    /// A located write of upvalue `d` at line `line` of `b`, of integer
-    /// numeral `int` when it is one: `b`'s prototype writes, and the cell
-    /// is recorded with what it gets, the candidate left as it is.
     fn write_cell(&mut self, b: &Body<'_>, d: u32, line: u32, int: Option<i64>) {
         if b.quiet {
             return;
@@ -432,14 +334,10 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// `n` units of work charged before they are done, located at `line`
-    /// of `b`.
     fn charge_at(&self, b: &Body<'_>, line: u32, n: u64) -> R<()> {
         self.an.charge(n).map_err(|w| self.fatal(b, line, w))
     }
 
-    /// Runs `f` on `b` one level deeper at `line`: one unit of work
-    /// charged first, then past [`MAX_AST_DEPTH`] the walk stops, fatal.
     fn deeper<'x, T>(
         &mut self,
         b: &mut Body<'x>,
@@ -456,9 +354,6 @@ impl<'a> Walk<'a> {
         r
     }
 
-    /// Walks every root of `arena` in conversion order, each callable
-    /// once, then gives each root instance whose reach writes to the
-    /// analysis's writers.
     pub(crate) fn roots(mut self, arena: &Arena) -> Result<(), (Option<u32>, Found)> {
         let lua = match arena.lua.as_deref() {
             Some(l) => l,
@@ -479,9 +374,7 @@ impl<'a> Walk<'a> {
             if !callable.root || !seen.insert(c) {
                 continue;
             }
-            // The time budget, checked at each root.
             self.an.clock.root(id).map_err(|w| (Some(id), unit(w)))?;
-            // An observer's predicate is walked as a frame root.
             let walked = matches!(
                 callable.kind,
                 CallableKind::Lua | CallableKind::Observer { .. }
@@ -496,9 +389,6 @@ impl<'a> Walk<'a> {
             roots.push(callable.instance);
         }
         self.an.clock.clear();
-        // Writers: every prototype that calls one, through any chain.
-        // Each prototype and call edge one unit, before the index is
-        // built.
         let unit = |w| Found {
             why: w,
             file: 0,
@@ -526,7 +416,6 @@ impl<'a> Walk<'a> {
                 .map(Vec::as_slice)
                 .unwrap_or_default()
             {
-                // Each call edge one unit, at most once a callee.
                 self.an.charge(1).map_err(|w| (None, unit(w)))?;
                 if let Some(w) = self.writes.get_mut(q as usize)
                     && !*w
@@ -553,14 +442,6 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// Instance `i`'s results, unknown while a walk of its body runs (a
-    /// recursion), and its prototype.
-    ///
-    /// Called from a kind-only pass (`quiet`), it walks the body kind-only
-    /// when no walk has found its results yet, and records nothing.
-    /// Otherwise it runs the diagnosing walk once a prototype, which
-    /// records its effects, and still gives the results the first walk
-    /// fixed.
     fn instance(&mut self, i: u32, quiet: bool) -> R<(Tuple, Option<u32>)> {
         let untagged = Found {
             why: Unsupported::Capture("an untagged closure"),
@@ -575,7 +456,6 @@ impl<'a> Walk<'a> {
                     .proto_key(i)
                     .map_err(|why| Found { why, ..untagged })?;
                 let Some(key) = key else {
-                    // No instance: nothing the walk can read.
                     return Ok((Tuple::unknown(), None));
                 };
                 let next = u32::try_from(self.states.len()).unwrap_or(u32::MAX);
@@ -608,7 +488,6 @@ impl<'a> Walk<'a> {
             s.busy = false;
             s.results.get_or_insert(r);
         }
-        // Its kept results, one unit each, charged before they are copied.
         let n = match self.states.get(p as usize).and_then(|s| s.results.as_ref()) {
             Some(t) => t.fixed.len(),
             None => return Ok((Tuple::unknown(), Some(p))),
@@ -624,10 +503,6 @@ impl<'a> Walk<'a> {
         Ok((t, Some(p)))
     }
 
-    /// `n` results' units charged before they are copied. For a test, the
-    /// charge can be made to meet an exhausted allowance
-    /// ([`super::tests::fail_next`], site `walk results`), so the real
-    /// check refuses it.
     fn charge_results(&self, n: usize) -> Result<(), Unsupported> {
         let n = u64::try_from(n).unwrap_or(u64::MAX);
         #[cfg(test)]
@@ -637,8 +512,6 @@ impl<'a> Walk<'a> {
         self.an.charge(n)
     }
 
-    /// The results of instance `i`'s body, prototype `p`: its kind passes,
-    /// then its diagnosing pass, or one more kind-only pass when `quiet`.
     fn body(&mut self, i: u32, p: u32, quiet: bool) -> R<Tuple> {
         let an = self.an;
         let Some(inst) = an.instance(i).copied() else {
@@ -674,11 +547,6 @@ impl<'a> Walk<'a> {
                 b.kinds.insert(d, K::UNKNOWN);
             }
         }
-        // Kind-only passes until no assigned local's kind changes: a kind
-        // only grows and a refinement is only lost, so each local changes
-        // at most 8 times (7 bits and one refinement). Each pass is charged
-        // as any walk of the body; past the bound every assigned local is
-        // unknown.
         if !b.reassigned.is_empty() {
             let bound = b.reassigned.len().saturating_mul(8).saturating_add(1);
             b.quiet = true;
@@ -710,8 +578,6 @@ impl<'a> Walk<'a> {
             b.locals.clear();
             b.ret = None;
         }
-        // The diagnosing pass, over the converged kinds, or the results'
-        // kind-only pass.
         for &d in params {
             b.locals.insert(d, K::UNKNOWN);
         }
@@ -721,13 +587,11 @@ impl<'a> Walk<'a> {
         if always {
             return Ok(ret);
         }
-        // Each position padded with nil, one unit each.
         let n = u64::try_from(ret.fixed.len()).unwrap_or(u64::MAX);
         self.charge_at(&b, f.line, n)?;
         Ok(ret.or_nil())
     }
 
-    /// Collects the locals of `b`'s function that block `l` assigns.
     fn reassigned(&mut self, b: &mut Body<'_>, l: List) -> R<()> {
         let ast = b.ast;
         for &s in ast.list(l) {
@@ -741,7 +605,6 @@ impl<'a> Walk<'a> {
         let ast = b.ast;
         match ast.stmt(s) {
             Stmt::Assign { targets, .. } => {
-                // Each target one unit.
                 let line = ast.stmt_line(s);
                 self.charge_at(b, line, u64::from(targets.1))?;
                 for &t in ast.list(targets) {
@@ -772,8 +635,6 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// Records `d` as assigned again by `b`'s function, unless another
-    /// function assigns it too, which leaves it unknown.
     fn reassigned_local(b: &mut Body<'_>, d: u32) {
         if !b.ast.decl(d).is_some_and(|x| x.assigned_inner) {
             b.reassigned.insert(d);
@@ -789,14 +650,10 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// Whether `d` is a local of `b`'s function.
     fn own(b: &Body<'_>, d: u32) -> bool {
         d != CHUNK_ENV && b.ast.decl(d).is_some_and(|x| x.func == b.func)
     }
 
-    /// Declares local `d` with kind `k`: unknown when another function
-    /// assigns it, and when this one does, the join of `k` and every value
-    /// it is given.
     fn declare(b: &mut Body<'_>, d: u32, k: K) {
         let k = if b.ast.decl(d).is_some_and(|x| x.assigned_inner) {
             K::UNKNOWN
@@ -808,8 +665,6 @@ impl<'a> Walk<'a> {
         b.locals.insert(d, k);
     }
 
-    /// Joins `k` into the kind of `d`, a local `b`'s function assigns:
-    /// the joined kind, which `d` then reads.
     fn assign(b: &mut Body<'_>, d: u32, k: K) -> K {
         let joined = b.kinds.get(&d).map_or(k, |&p| p.join(k));
         if b.kinds.get(&d) != Some(&joined) {
@@ -825,7 +680,6 @@ impl<'a> Walk<'a> {
             Stmt::Empty | Stmt::Break | Stmt::Goto(_) | Stmt::Label(_) => {}
             Stmt::Local { names, exprs } => {
                 let t = self.list(b, exprs)?;
-                // Each name one unit.
                 self.charge_at(b, line, u64::from(names.1))?;
                 for (k, &d) in ast.list(names).iter().enumerate() {
                     if ast.decl(d).is_some_and(|x| x.attrib != Attrib::None) {
@@ -836,7 +690,6 @@ impl<'a> Walk<'a> {
             }
             Stmt::Return(list) => {
                 let t = self.list(b, list)?;
-                // The join of the results so far, one unit a position.
                 let n = b
                     .ret
                     .as_ref()
@@ -849,13 +702,10 @@ impl<'a> Walk<'a> {
                 });
             }
             Stmt::Assign { targets, exprs } => {
-                // Each target one unit.
                 self.charge_at(b, line, u64::from(targets.1))?;
                 let values = ast.list(exprs);
                 let mut own = Vec::new();
                 for (k, &t) in ast.list(targets).iter().enumerate() {
-                    // The value an upvalue gets: an integer numeral, when
-                    // it is one and the list does not expand past it.
                     let int = match values.get(k).map(|&v| (v, ast.expr(v))) {
                         Some((v, Expr::Int(n))) if !ast.wide(v) => Some(n),
                         _ => None,
@@ -867,13 +717,11 @@ impl<'a> Walk<'a> {
                             self.one(b, key)?;
                             self.write(b, line, Unsupported::Construct("assignment"));
                         }
-                        // An upvalue: a located write of its binding cell.
                         Expr::Local(d) => self.write_cell(b, d, line, int),
                         _ => self.write(b, line, Unsupported::Construct("assignment")),
                     }
                 }
                 let given = self.list(b, exprs)?;
-                // Each local of this function takes its value's kind, joined.
                 for (k, d) in own {
                     if b.reassigned.contains(&d) {
                         let k = Self::assign(b, d, given.at(k));
@@ -924,7 +772,6 @@ impl<'a> Walk<'a> {
                 if modeled.is_none() {
                     self.outside(b, line, Unsupported::Construct("generic for header"));
                 }
-                // Each name one unit.
                 self.charge_at(b, line, u64::from(names.1))?;
                 for (k, &d) in ast.list(names).iter().enumerate() {
                     let num = k == 0 && modeled == Some(true);
@@ -951,9 +798,6 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// A generic `for`'s header: `Some(true)` for `ipairs(t)`, whose first
-    /// variable is a number, `Some(false)` for `pairs(t)` or `next, t[,
-    /// nil]`, with `t` a table without a metatable; `None` for any other.
     fn header(&mut self, b: &mut Body<'_>, exprs: List) -> R<Option<bool>> {
         let ast = b.ast;
         let lib = |k: K| match k {
@@ -996,8 +840,6 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// An expression list's results: each truncated to its first value
-    /// but the last, which expands.
     fn list(&mut self, b: &mut Body<'_>, l: List) -> R<Tuple> {
         let ids = b.ast.list(l);
         let mut out = Tuple::default();
@@ -1128,8 +970,6 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The kind of local `d` read in `b`: its own, or the captured value
-    /// of an upvalue.
     fn local(&mut self, b: &Body<'_>, d: u32, line: u32) -> K {
         if Self::own(b, d) {
             return b.locals.get(&d).copied().unwrap_or(K::UNKNOWN);
@@ -1143,7 +983,6 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The kind of `t[k]`, `k` a constant string key or `None`.
     fn index(&mut self, b: &Body<'_>, t: K, k: Option<&[u8]>, line: u32) -> R<K> {
         if t.bits != TABLE {
             return Ok(self.outside(b, line, Unsupported::Construct("index")));
@@ -1179,7 +1018,6 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// A call of `f` with results `args` of the expressions `ids`.
     fn call(&mut self, b: &mut Body<'_>, f: K, args: &Tuple, ids: &[u32], line: u32) -> R<Tuple> {
         if f.bits != FN {
             self.outside(b, line, Unsupported::Callee);
@@ -1224,17 +1062,12 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// A call of library function `l` with results `args` of the
-    /// expressions `ids`: its results when it is pure and its condition
-    /// holds; a protected call's target walked as a call.
     fn lib(&mut self, b: &mut Body<'_>, l: u16, args: &Tuple, ids: &[u32], line: u32) -> R<Tuple> {
         let name = LIBS.get(usize::from(l)).copied().unwrap_or("");
         if name == "pcall" || name == "xpcall" {
             let targets = if name == "pcall" { 1 } else { 2 };
             let mut ok = args.fixed.len() >= targets;
             for k in 0..targets.min(args.fixed.len()) {
-                // `f` gets the arguments after the targets; `xpcall`'s
-                // handler, the error.
                 let rest = if k == 0 {
                     Tuple {
                         fixed: args.fixed.iter().skip(targets).copied().collect(),
@@ -1273,9 +1106,6 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Whether `f`, the target of a protected call with `args`, is a
-    /// walked closure, a host reader or a pure library function meeting
-    /// its condition; a closure is walked.
     fn protected(
         &mut self,
         b: &mut Body<'_>,
@@ -1302,7 +1132,6 @@ impl<'a> Walk<'a> {
             },
             Ref::Lib(l) => {
                 let name = LIBS.get(usize::from(l)).copied().unwrap_or("");
-                // Charged as an unprotected call of it is.
                 self.lib_charge(b, args, ids, line)?;
                 if LIB_WRITERS.contains(&name) {
                     self.write(b, line, Unsupported::Construct(name));
@@ -1314,8 +1143,6 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// What a library call's condition reads, each argument and a
-    /// format's bytes one unit, charged before it is read.
     fn lib_charge(&self, b: &Body<'_>, args: &Tuple, ids: &[u32], line: u32) -> R<()> {
         let format = match ids.first().map(|&e| b.ast.expr(e)) {
             Some(Expr::Str(s)) => b.ast.str(s).len(),
@@ -1326,9 +1153,6 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The results of a call of pure library function `name` with results
-/// `args` of the expressions `ids`, when its condition holds (every kind
-/// each argument may have); `None` for any other call.
 fn pure(ast: &Ast, name: &str, args: &Tuple, ids: &[u32]) -> Option<Tuple> {
     let n = args.fixed.len();
     let fixed = args.tail.is_none();
@@ -1346,8 +1170,6 @@ fn pure(ast: &Ast, name: &str, args: &Tuple, ids: &[u32]) -> Option<Tuple> {
     let ok = match name {
         "math.floor" | "math.ceil" | "math.abs" => n == 1 && fixed && arg(0).only(NUM),
         "math.max" | "math.min" => n >= 1 && all(NUM),
-        // A string parameter takes a number too, as its text (the
-        // library's `number_text`); a numeric one takes numbers only.
         "string.len" | "string.upper" | "string.lower" => n == 1 && fixed && arg(0).only(TEXT),
         "string.sub" => (2..=3).contains(&n) && fixed && arg(0).only(TEXT) && rest(1, NUM),
         "string.byte" => n >= 1 && arg(0).only(TEXT) && rest(1, NUM),
@@ -1355,9 +1177,6 @@ fn pure(ast: &Ast, name: &str, args: &Tuple, ids: &[u32]) -> Option<Tuple> {
         "string.find" | "string.match" => {
             (2..=3).contains(&n) && fixed && arg(0).only(TEXT) && arg(1).only(TEXT) && rest(2, NUM)
         }
-        // A string replacement only: the source's matcher reads a table
-        // replacement through its metamethods, the sandbox's raw, and a
-        // function replacement runs skin code.
         "string.gsub" => {
             (3..=4).contains(&n)
                 && fixed
@@ -1391,7 +1210,6 @@ fn pure(ast: &Ast, name: &str, args: &Tuple, ids: &[u32]) -> Option<Tuple> {
         }
         "string.upper" | "string.lower" | "string.sub" | "string.char" | "string.format"
         | "type" | "table.concat" => Tuple::one(K::STR),
-        // Zero or more numbers.
         "string.byte" => Tuple {
             fixed: Vec::new(),
             tail: Some(K::NUM),
@@ -1411,10 +1229,6 @@ fn pure(ast: &Ast, name: &str, args: &Tuple, ids: &[u32]) -> Option<Tuple> {
     })
 }
 
-/// Whether block `l` always returns: it ends with `return`, with an `if`
-/// that has an `else` and whose arms all always return, or with a `do`
-/// block that always returns. Each statement it looks at is one unit of
-/// `an`'s work; the walk bounded the nesting already.
 fn returns(an: &Analysis, ast: &Ast, l: List) -> Result<bool, Unsupported> {
     let mut l = l;
     loop {
@@ -1445,9 +1259,6 @@ fn returns(an: &Analysis, ast: &Ast, l: List) -> Result<bool, Unsupported> {
     }
 }
 
-/// Walks the roots of `arena`'s analysis as [`Phase::Walk`]: `Err` with
-/// the node it was at and the stop for a cap, cancellation or the time
-/// budget.
 pub(crate) fn walk(an: &Analysis, arena: &Arena) -> Result<(), (Option<u32>, Found)> {
     let unit = |why| Found {
         why,
@@ -1457,10 +1268,6 @@ pub(crate) fn walk(an: &Analysis, arena: &Arena) -> Result<(), (Option<u32>, Fou
     an.clock
         .enter(Phase::Walk, None)
         .map_err(|w| (None, unit(w)))?;
-    // A fixed point: a walk reads a cell some root writes as unknown only
-    // once the write is recorded, so the walks repeat, the conversion's
-    // open place and no writers restored, until no new cell is written.
-    // Cells only accumulate, so it ends within one walk a cell.
     let open = an.open.get();
     let r = loop {
         let before = an.written.borrow().len();

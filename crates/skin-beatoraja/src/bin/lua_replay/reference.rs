@@ -1,15 +1,3 @@
-//! The reference: the configured pass's own VM, its skin table read as
-//! the source's loader reads it, each destination installed as the source
-//! installs it, and each installed object of a modelled kind prepared
-//! every frame by its own prepare path, its host answering from the
-//! recorded frame inputs (design.md "beatoraja Lua Skins", the reference
-//! executor; s7-06e-design.md §3.2-§3.3; s7-06e-1-r1-tables.md, B).
-//!
-//! Modelled kinds: system images, plain and grouped images, image sets,
-//! numbers, and texts and sliders whose value is a function (a slider
-//! holding no other function). Every other kind is listed with every
-//! callable it holds, its nested parts' included.
-
 use std::collections::BTreeMap;
 
 use mlua::{Function, Table, Value};
@@ -22,22 +10,14 @@ use crate::observed::{
 };
 use crate::production::compare::numeral;
 
-/// How an image or a number chooses what it shows.
 enum Sel {
-    /// Always 0: a system or plain image.
     Zero,
-    /// A function's value.
     Callable(Function, Key),
-    /// An image-index property (a group's or an image set's `ref`).
     Index(i32),
-    /// An integer property (a number's or an image set's resolved `value`,
-    /// or a number's `ref`).
     Int(PropRef),
-    /// A name the factory does not know: a script the source runs.
     Script,
 }
 
-/// An integer property, by id or by name.
 enum PropRef {
     Id(i32),
     Name(String),
@@ -46,17 +26,10 @@ enum PropRef {
 enum Kind {
     Image,
     Number,
-    /// A text whose value is a function: only that string is compared.
     Text,
-    /// A slider whose value is a function: only that float is compared.
     Slider,
 }
 
-/// A slider's destination timer as its serializer reads it
-/// (`LuaSkinLoader.java:132-134`, `:155-167`,
-/// `TimerPropertyFactory.java:6-8`): none (absent, a negative id, or a
-/// value the serializer ignores), an id, or a string the source runs as
-/// a script, which the model does not. A function is [`Obj::timer`].
 #[derive(Clone, Copy)]
 pub(crate) enum TimerRef {
     None,
@@ -64,10 +37,6 @@ pub(crate) enum TimerRef {
     Undecided,
 }
 
-/// What decides whether a slider past its conditions draws, and so reads
-/// its value (`SkinObject.java:591-607`, `:348-375`): its timer, its
-/// keyframes' first and last times (ms) and its loop, and whether a mouse
-/// rectangle decides it.
 pub(crate) struct Timing {
     pub timer: TimerRef,
     pub first: i64,
@@ -76,8 +45,6 @@ pub(crate) struct Timing {
     pub mouse: bool,
 }
 
-/// The clock an object's prepare path leaves its draw on: untimed, its
-/// timer function's start (µs), off, or undecided.
 #[derive(Clone, Copy)]
 enum Clock {
     Untimed,
@@ -87,15 +54,11 @@ enum Clock {
 }
 
 enum Cond {
-    /// A numeric boolean property.
     Prop(i32),
-    /// A named one (`!` negating it).
     Named(String),
-    /// A function.
     Func(Function, Key),
 }
 
-/// Whether the source's loader would build a valid object.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Validity {
     Valid,
@@ -108,13 +71,10 @@ struct Obj {
     dest: usize,
     kind: Kind,
     sel: Sel,
-    /// An image set's entries, each its source's fact.
     entries: Vec<Validity>,
     conds: Vec<Cond>,
     timer: Option<(Function, Key)>,
-    /// A text's or a slider's value, run after everything else.
     value: Option<(Function, Key)>,
-    /// A slider's draw past its conditions.
     timing: Option<Timing>,
     options: Vec<i32>,
     validity: Validity,
@@ -133,8 +93,6 @@ fn list(v: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// A value as the source serializer's `tojstring()` gives a string field
-/// (`LuaSkinLoader.java:107`): an integral number without a fraction.
 fn id_string(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => s.to_str().ok().map(|s| s.to_owned()),
@@ -145,8 +103,6 @@ fn id_string(v: &Value) -> Option<String> {
     }
 }
 
-/// LuaJ's `isnumber()` and its value: a number, or a string that reads as
-/// one.
 fn lua_number(v: &Value) -> Option<f64> {
     match v {
         #[expect(clippy::cast_precision_loss, reason = "LuaJ holds a double")]
@@ -157,7 +113,6 @@ fn lua_number(v: &Value) -> Option<f64> {
     }
 }
 
-/// Java's `(int)` of a double: truncated toward zero, saturated, NaN 0.
 fn d2i(f: f64) -> i32 {
     if f.is_nan() {
         0
@@ -168,10 +123,6 @@ fn d2i(f: f64) -> i32 {
     }
 }
 
-/// The source serializer's `toint()` of an `int` field (`LuaSkinLoader.
-/// java:103-104`, `:144-146`): a number or a numeric string truncated as
-/// Java's `(int)`, anything else 0; `None` for an absent field, which the
-/// definition's default then gives.
 fn toint(v: &Value) -> Option<i32> {
     match v {
         Value::Nil => None,
@@ -191,7 +142,6 @@ fn string(v: &Value) -> Option<String> {
     }
 }
 
-/// The entry of list `name` whose `id` is `id`.
 fn find(skin: &Table, name: &str, id: &str) -> Option<Table> {
     list(&raw(skin, name)).into_iter().find_map(|e| match e {
         Value::Table(t) if id_string(&raw(&t, "id")).as_deref() == Some(id) => Some(t),
@@ -199,8 +149,6 @@ fn find(skin: &Table, name: &str, id: &str) -> Option<Table> {
     })
 }
 
-/// The top-level key of another kind holding an object with id `id`, and
-/// that object: a list of tables with `id`s, or one table with an `id`.
 fn other_kind(skin: &Table, id: &str) -> Option<(String, Table)> {
     let mut found = None;
     let _ = skin.for_each(|k: Value, v: Value| {
@@ -242,14 +190,10 @@ pub struct Reference<'a> {
     sources: &'a BTreeMap<String, SourceFact>,
     objects: Vec<Obj>,
     observed: Observed,
-    /// A test's override of one page's point.
     page_point: Option<(usize, i32)>,
 }
 
 impl<'a> Reference<'a> {
-    /// Reads `vm`'s skin and resolves its destinations against the option
-    /// items `items` and the source facts `sources`; installation waits
-    /// for the first frame ([`Self::run`]).
     pub fn new(
         vm: &'a ReferenceVm,
         items: &'a BTreeMap<i32, bool>,
@@ -273,7 +217,6 @@ impl<'a> Reference<'a> {
         self.key_at(f, dest, (field, index), "")
     }
 
-    /// [`Self::key`] of a listed object's part at object path `path`.
     fn key_at(
         &mut self,
         f: &Function,
@@ -282,8 +225,6 @@ impl<'a> Reference<'a> {
         path: &'static str,
     ) -> Key {
         let callable = self.vm.callable(f).unwrap_or(u32::MAX);
-        // An observer's function is the host's: it is named by the call
-        // that returned it.
         if let Some((_, site)) = self.vm.observer(f) {
             self.observed.observers.insert(callable);
             self.observed
@@ -312,11 +253,6 @@ impl<'a> Reference<'a> {
         }
     }
 
-    /// Every function under `t` (to a few levels, each table once), keyed
-    /// by the consumer that holds it: `value`, `draw`, `timer`, an `op`
-    /// entry with its index, or `other`, at the object path `path` of
-    /// table keys: the callables of an object the reference does not run,
-    /// its nested parts' included.
     fn nested(
         &mut self,
         t: &Table,
@@ -325,8 +261,6 @@ impl<'a> Reference<'a> {
         out: &mut Vec<Key>,
         stack: &mut Vec<usize>,
     ) {
-        // A table on the way down is a cycle; one met again elsewhere is
-        // another occurrence, with its own path.
         let at = t.to_pointer().addr();
         if path.matches('.').count() > 6 || stack.contains(&at) {
             return;
@@ -360,8 +294,6 @@ impl<'a> Reference<'a> {
                     }
                 }
                 Value::Table(t) => {
-                    // An `op` list is a consumer of the object holding
-                    // it, its entries at that object's path.
                     let sub = if name == "op" {
                         path.to_owned()
                     } else if path.is_empty() {
@@ -377,8 +309,6 @@ impl<'a> Reference<'a> {
         stack.pop();
     }
 
-    /// Every callable of destination `d` (path empty) and of its
-    /// definition `def` (path `def`).
     fn all_callables(&mut self, d: usize, dest: &Table, def: Option<&Table>) -> Vec<Key> {
         let mut out = Vec::new();
         let mut stack = Vec::new();
@@ -390,7 +320,6 @@ impl<'a> Reference<'a> {
     }
 
     fn resolve(&mut self, skin: &Table) {
-        // Custom timers and events holding a function (not run in e-1).
         for name in ["customTimers", "customEvents"] {
             self.observed.custom += list(&raw(skin, name))
                 .iter()
@@ -411,9 +340,6 @@ impl<'a> Reference<'a> {
         }
     }
 
-    /// The fact of source `src`: valid when it loads, invalid when it is
-    /// missing or undefined, a movie, or unknown when production never
-    /// reached it (s7-06e-design.md §3.8).
     fn source(&self, skin: &Table, src: &Value) -> Validity {
         let Some(id) = id_string(src) else {
             return Validity::Invalid;
@@ -429,18 +355,11 @@ impl<'a> Reference<'a> {
         }
     }
 
-    /// A number's or an image set's `value` as its serializer resolves
-    /// it (`LuaSkinLoader.java:155-167`): a function, an id, a name the
-    /// factory knows, or a script; an id or name the factory returns null
-    /// for falls back to `fallback` (`JsonSkinObjectLoader.java:85`,
-    /// `:119-124`).
     fn value_sel(&mut self, v: &Value, index: usize, fallback: Sel) -> Sel {
         match v {
             Value::Function(f) => {
                 Sel::Callable(f.clone(), self.key_at(f, index, ("value", 0), "def"))
             }
-            // A number, or a string that reads as one, is an id by its
-            // `toint()`; another string a name; anything else null.
             v if lua_number(v).is_some() => match toint(v) {
                 Some(id) if self.vm.number_property(id) != PropValue::Null => {
                     Sel::Int(PropRef::Id(id))
@@ -473,9 +392,6 @@ impl<'a> Reference<'a> {
             });
             return;
         };
-        // `JSONSkinLoader.java:316-337`: a negative integer is a system
-        // image; else the object loader's lists, image first
-        // (`JsonSkinObjectLoader.java:42-124`).
         let system = id.parse::<i32>().is_ok_and(|n| n < 0);
         let mut entries = Vec::new();
         let mut value = None;
@@ -484,18 +400,11 @@ impl<'a> Reference<'a> {
         } else if let Some(img) = find(skin, "image", &id) {
             let len = i64::from(toint(&raw(&img, "len")).unwrap_or(0));
             let mut validity = self.source(skin, &raw(&img, "src"));
-            // A movie source is the movie constructor, before `len` or the
-            // grid (`JsonSkinObjectLoader.java:46-49`). A texture group
-            // splits its `divx·divy` cells into `len` arrays (`:50-59`):
-            // fewer cells than groups leave every array empty, so no source
-            // validates.
             let cells = i64::from(toint(&raw(&img, "divx")).filter(|&d| d > 0).unwrap_or(1))
                 * i64::from(toint(&raw(&img, "divy")).filter(|&d| d > 0).unwrap_or(1));
             if validity != Validity::Movie && len > 1 && cells / len == 0 {
                 validity = Validity::Invalid;
             }
-            // A plain image ignores `ref` and `value`; a group reads its
-            // image-index `ref` (`JsonSkinObjectLoader.java:49-64`).
             let sel = if len > 1 && validity != Validity::Movie {
                 Sel::Index(toint(&raw(&img, "ref")).unwrap_or(0))
             } else {
@@ -531,9 +440,6 @@ impl<'a> Reference<'a> {
                 _ => None,
             })
         {
-            // A text is built only with a declared font
-            // (`JsonSkinObjectLoader.java:627-629`); its value is a string
-            // property over the function (`SkinLuaAccessor.java:689-700`).
             let font = id_string(&raw(&def, "font")).and_then(|f| find(skin, "font", &f));
             let k = self.key_at(&f, index, ("value", 0), "def");
             self.observed.texts.insert(k);
@@ -550,9 +456,6 @@ impl<'a> Reference<'a> {
                 _ => None,
             })
         {
-            // A slider is built only from a loaded texture
-            // (`JsonSkinObjectLoader.java:393-416`); its value is a float
-            // property over the function (`SkinLuaAccessor.java:665-677`).
             let validity = self.source(skin, &raw(&def, "src"));
             let k = self.key_at(&f, index, ("value", 0), "def");
             self.observed.sliders.insert(k);
@@ -572,21 +475,14 @@ impl<'a> Reference<'a> {
             });
             return;
         };
-        // A keyframe is needed (`SkinObject.java:577-579`).
         let validity = if list(&raw(dest, "dst")).is_empty() {
             Validity::Invalid
         } else {
             validity
         };
-        // Conditions: numeric properties, then names and functions, then
-        // `draw` (`JSONSkinLoader.java:458-462`, `SkinObject.java:282-315`).
         let mut ids = Vec::new();
         let mut rest = Vec::new();
         let mut options = Vec::new();
-        // Each `op` entry by its serializer (`LuaSkinLoader.java:144-150`):
-        // a number, or a string that reads as one, is an id by its
-        // `toint()`; a function or another string a property; anything
-        // else a null property, no condition.
         for (i, v) in list(&raw(dest, "op")).into_iter().enumerate() {
             match &v {
                 Value::Function(f) => {
@@ -608,17 +504,11 @@ impl<'a> Reference<'a> {
         }
         let mut conds: Vec<Cond> = ids.into_iter().map(Cond::Prop).collect();
         conds.extend(rest);
-        // `draw` by its serializer: a function, an id or a name
-        // (`LuaSkinLoader.java:120-122`, `:155-167`).
         match raw(dest, "draw") {
             Value::Function(f) => {
                 let k = self.key(&f, index, "draw", 0);
                 conds.push(Cond::Func(f, k));
             }
-            // An id (a number, or a string that reads as one) the
-            // boolean-property factory does not know gives null, and the
-            // source adds no condition (`JSONSkinLoader.java:458-462`):
-            // `draw` holds no configured option.
             v if lua_number(&v).is_some() => {
                 if let Some(n) = toint(&v).filter(|&n| n != 0 && ReferenceVm::is_property(n)) {
                     conds.push(Cond::Prop(n));
@@ -659,13 +549,6 @@ impl<'a> Reference<'a> {
         self.objects.push(obj);
     }
 
-    /// The source's installation (`Skin.java:199-233`), on the first
-    /// frame: an object that does not validate, a false static condition
-    /// (numeric, named or negated, each keeping its property's class) or
-    /// an option not matching removes it; a true static one is dropped.
-    /// An object whose validity the facts leave unknown, or whose static
-    /// condition the model cannot evaluate, is unresolved unless another
-    /// step removes it.
     fn install(&mut self) {
         let objects = std::mem::take(&mut self.objects);
         for mut obj in objects {
@@ -697,7 +580,6 @@ impl<'a> Reference<'a> {
                 }
             }
             obj.conds = kept;
-            // Options (`Skin.java:214-226`): an absent one reads -1.
             if obj
                 .options
                 .iter()
@@ -727,9 +609,6 @@ impl<'a> Reference<'a> {
         }
     }
 
-    /// Runs every frame of `frames`: installation first, on `install`'s
-    /// host, since it reads only the play state's static facts; then each
-    /// frame on its own host (s7-06e-2-design.md §5).
     fn run_from(mut self, install: Option<&FrameInputs>, frames: &[FrameInputs]) -> Observed {
         if let Some(f) = install {
             self.host(f);
@@ -751,7 +630,6 @@ impl<'a> Reference<'a> {
         self.observed
     }
 
-    /// Sets the VM's host to frame `f`'s.
     fn host(&self, f: &FrameInputs) {
         match f.host() {
             Host::Play => {
@@ -772,30 +650,12 @@ impl<'a> Reference<'a> {
     }
 }
 
-/// One reference VM, fresh from the reference import, and the import's
-/// record it resolves its destinations against.
 pub struct Fresh {
     pub vm: ReferenceVm,
     pub items: BTreeMap<i32, bool>,
     pub sources: BTreeMap<String, SourceFact>,
 }
 
-/// Runs `frames` with a fresh reference at each round's first frame
-/// ([`FrameInputs::starts_round`]), as production prepares every round
-/// fresh (design.md "beatoraja Lua Skins", the reference executor): the
-/// frames before the first round run on a reference of their own, and an
-/// outside frame on the reference of the round before it, so a write it
-/// makes reaches no later round. Each observer's start is carried into
-/// the next round's reference, as the state clock runs on (and with it
-/// production's `screen`); a reference whose observers are other calls
-/// fails the run. Every reference installs on the run's first play frame;
-/// one that installs other objects than the first fails the run.
-/// `page_point` is a test's override of one page's point.
-///
-/// # Errors
-///
-/// `fresh` failing, or a reference installing other objects or holding
-/// other observers.
 pub fn run_rounds(
     frames: &[FrameInputs],
     mut fresh: impl FnMut() -> Result<Fresh, String>,
@@ -884,8 +744,6 @@ fn raw_of(v: &Value) -> Raw {
     }
 }
 
-/// LuaJ's `tolong()` of a returned value (`SkinLuaAccessor.java:736-747`):
-/// an integer as it is, a double saturated (NaN 0), anything else 0.
 pub fn to_long(v: &Value) -> i64 {
     match v {
         Value::Integer(n) => *n,
@@ -895,8 +753,6 @@ pub fn to_long(v: &Value) -> i64 {
     }
 }
 
-/// Every remaining occurrence of `o` from condition `from` on, and its
-/// timer, not reached for `why`.
 fn not_reached(o: &Obj, from: usize, why: Cause, out: &mut RefFrame) {
     for c in o.conds.iter().skip(from) {
         if let Cond::Func(_, k) = c {
@@ -908,9 +764,6 @@ fn not_reached(o: &Obj, from: usize, why: Cause, out: &mut RefFrame) {
     }
 }
 
-/// An integer property's value as the source's prepare reads it: a null
-/// one is `Integer.MIN_VALUE` for a number and 0 for an image
-/// (`SkinNumber.java:130-138`, `SkinImage.java:123-125`).
 fn prop(vm: &ReferenceVm, p: &PropRef, kind: &Kind) -> Result<i32, Cause> {
     let v = match p {
         PropRef::Id(id) => vm.number_property(*id),
@@ -927,9 +780,6 @@ fn prop(vm: &ReferenceVm, p: &PropRef, kind: &Kind) -> Result<i32, Cause> {
     }
 }
 
-/// A returned string, interned (a text's, or a slider's value, which the
-/// comparator reads as a number); any other outcome as [`outcome`] gives
-/// it.
 fn text_outcome(c: &Called) -> Outcome {
     match c {
         Called::Value(Value::String(s)) => Outcome::Value(Raw::Text(intern(&s.to_string_lossy()))),
@@ -937,16 +787,11 @@ fn text_outcome(c: &Called) -> Outcome {
     }
 }
 
-/// `o`'s prepare path on the frame the VM holds, then its value: a
-/// text runs it after its object's prepare, whatever that gave
-/// (`SkinText.java:100-109`); a slider only once that prepare leaves it
-/// drawn (`SkinSlider.java:104-114`, [`draws`]).
 fn prepare(vm: &ReferenceVm, items: &BTreeMap<i32, bool>, o: &Obj, out: &mut RefFrame) {
     let clock = prepare_object(vm, items, o, out);
     let Some((f, k)) = &o.value else {
         return;
     };
-    // Only a slider has a timing.
     let drawn = match &o.timing {
         Some(t) => clock.and_then(|c| draws(vm, t, c)),
         None => Ok(()),
@@ -964,13 +809,6 @@ fn prepare(vm: &ReferenceVm, items: &BTreeMap<i32, bool>, o: &Obj, out: &mut Ref
     }
 }
 
-/// Whether a slider past its conditions on clock `clock` draws on the
-/// frame the VM holds (`SkinObject.java:591-607`, `:348-375`): its timer
-/// on, its keyframes reaching the time, which the timer's start makes
-/// relative (both in ms, as Java's `long` division gives them), and then
-/// no mouse rectangle deciding it, which the model cannot. A slider's
-/// image is never null once it installs: a loaded texture's grid has a
-/// cell.
 fn draws(vm: &ReferenceVm, t: &Timing, clock: Clock) -> Result<(), Cause> {
     let start = match (clock, t.timer) {
         (Clock::Undecided, _) | (_, TimerRef::Undecided) => return Err(Cause::Inconclusive),
@@ -988,10 +826,6 @@ fn draws(vm: &ReferenceVm, t: &Timing, clock: Clock) -> Result<(), Cause> {
     shown(t, time)
 }
 
-/// Whether a slider whose timer is on draws at `time` (ms past its
-/// timer's start): hidden where its keyframes do not reach it, then
-/// undecided where a mouse rectangle decides it (`SkinObject.java:
-/// 591-607`).
 pub(crate) fn shown(t: &Timing, time: i64) -> Result<(), Cause> {
     if !reaches(t, time) {
         Err(Cause::Hidden)
@@ -1002,10 +836,6 @@ pub(crate) fn shown(t: &Timing, time: i64) -> Result<(), Cause> {
     }
 }
 
-/// Whether `t`'s keyframes reach `time` (ms past its timer's start):
-/// past the last one a loop of -1 hides it, a loop before it repeats from
-/// the loop, and a time before the first one hides it
-/// (`SkinObject.java:360-375`).
 pub(crate) fn reaches(t: &Timing, mut time: i64) -> bool {
     if t.looping == -1 {
         if time > t.last {
@@ -1024,15 +854,6 @@ pub(crate) fn reaches(t: &Timing, mut time: i64) -> bool {
     t.first <= time
 }
 
-/// A slider destination's [`Timing`] as the loader reads it
-/// (`JSONSkinLoader.java:425-462`): a keyframe's absent time, and one of
-/// `Integer.MIN_VALUE`, which the loader takes for absent, is the one
-/// before it (0 for the first), and the keyframes sort by time
-/// (`SkinObject.java:240-247`). The timer by its serializer
-/// (`LuaSkinLoader.java:155-167`): a function is [`Obj::timer`], a number
-/// an id, a string read as a number an id (as a plain numeral, so `"0x29"`
-/// is timer 41; design.md "beatoraja Lua Skins", numeric strings), another
-/// string a script, anything else (a boolean, a table) no timer.
 pub(crate) fn timing(dest: &Table) -> Timing {
     let id = |n: i32| {
         if n >= 0 {
@@ -1069,13 +890,7 @@ pub(crate) fn timing(dest: &Table) -> Timing {
     }
 }
 
-/// Whether slider `s` holds no function but its own `value`, at any
-/// depth: any other (a source timer, an event, one in a nested table)
-/// may run where the model does not, so such a slider is listed.
 pub(crate) fn only_value(s: &Table) -> bool {
-    /// Whether `t` holds a function, other than `value` at the top, each
-    /// table once on the way down; a table past a few levels counts as one,
-    /// since the scan cannot tell.
     fn other(t: &Table, top: bool, stack: &mut Vec<usize>) -> bool {
         let at = t.to_pointer().addr();
         if stack.contains(&at) {
@@ -1100,16 +915,12 @@ pub(crate) fn only_value(s: &Table) -> bool {
     !other(s, true, &mut Vec::new())
 }
 
-/// `o`'s object prepare path on the frame the VM holds: the clock it
-/// leaves the object's draw on, or why it stopped (every occurrence after
-/// the stop marked not reached).
 fn prepare_object(
     vm: &ReferenceVm,
     items: &BTreeMap<i32, bool>,
     o: &Obj,
     out: &mut RefFrame,
 ) -> Result<Clock, Cause> {
-    // 1. The selector or value.
     let sel: Result<i32, Cause> = match &o.sel {
         Sel::Zero => Ok(0),
         Sel::Callable(f, k) => {
@@ -1136,7 +947,6 @@ fn prepare_object(
             return Err(why);
         }
     };
-    // 2. The kind's own gate before the conditions.
     let gate = match o.kind {
         Kind::Image if sel < 0 => Some(Cause::Selector),
         Kind::Number if sel == i32::MIN || sel == i32::MAX => Some(Cause::Sentinel),
@@ -1146,7 +956,6 @@ fn prepare_object(
         not_reached(o, 0, why, out);
         return Err(why);
     }
-    // 3. The conditions, the first false stopping.
     for (i, c) in o.conds.iter().enumerate() {
         let holds = match c {
             Cond::Prop(n) => vm.condition(*n, items).ok_or(Cause::Inconclusive),
@@ -1177,9 +986,6 @@ fn prepare_object(
             }
         }
     }
-    // 4. The timer: once, its one result both whether it is on and its
-    // start, as the program runs it (design.md "beatoraja Lua Skins",
-    // Differences from the source, timer callbacks run once).
     let Some((f, k)) = &o.timer else {
         return Ok(Clock::Untimed);
     };
@@ -1194,8 +1000,6 @@ fn prepare_object(
         _ => None,
     };
     let on = start.is_some_and(|v| v != i64::MIN);
-    // 5. The chosen source (`SkinImage.java:133-139`): past the end
-    // selects 0; a hole hides the object after all this.
     let shown = if o.entries.is_empty() {
         Some(true)
     } else {

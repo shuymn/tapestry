@@ -1,7 +1,3 @@
-//! Assets: file choices, source paths, file admission through the
-//! model's [`SheetBuilder`] with request and failure caches, images per
-//! (object, filter, cut), and fonts.
-
 use std::collections::HashMap;
 
 use skin_model::{
@@ -15,17 +11,11 @@ use super::budget::{Budget, ImportLimit};
 use super::report::{FileChoice, NoteFallback, Rule};
 use crate::header::Header;
 
-/// The movie extensions the source plays as images
-/// (`VideoFormat.java:7-13` at `0.8.9`).
 const MOVIES: [&str; 8] = [
     ".mp4", ".m4v", ".wmv", ".webm", ".mpg", ".mpeg", ".m1v", ".m2v",
 ];
 const AVI: &str = ".avi";
 
-/// The candidate file choice `spec` uses, by owner decision 2 (D8,
-/// `SkinConfiguration.java:300-345`): the configured name if it is a
-/// candidate; else the first candidate equal to `def` ignoring ASCII case
-/// or whose stem is; else the first candidate.
 pub(crate) fn choose(
     candidates: &[String],
     name: Option<&str>,
@@ -55,26 +45,19 @@ pub(crate) fn choose(
     }
 }
 
-/// A source path after file-choice substitution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Path {
-    /// A name relative to the skin folder.
     File(String),
-    /// Covered by a choice with no candidate.
     Missing,
-    /// A glob no choice covers: the source picks a match at random.
     Glob,
 }
 
-/// The file choices as path prefixes (`SkinLoader.java:95-130`): each
-/// choice's path and the candidate it uses, if any.
 #[derive(Debug, Default)]
 pub(crate) struct Choices {
     prefixes: Vec<(String, Option<String>)>,
 }
 
 impl Choices {
-    /// Decides every file choice of `header`, reporting each.
     pub(crate) fn new(header: &Header, config: &Config, out: &mut Vec<FileChoice>) -> Self {
         let mut prefixes = Vec::with_capacity(header.files.len());
         for (choice, spec) in (0_u16..).zip(&header.files) {
@@ -98,9 +81,6 @@ impl Choices {
         Self { prefixes }
     }
 
-    /// Source path `path`, relative to the definition's folder, with the
-    /// first choice whose path prefixes it substituted: the part up to its
-    /// last `*` replaced by the chosen name.
     pub(crate) fn substitute(&self, path: &str) -> Path {
         for (prefix, chosen) in &self.prefixes {
             if let Some(foot) = path.strip_prefix(prefix.as_str()) {
@@ -119,26 +99,11 @@ impl Choices {
     }
 }
 
-/// Whether `path` names a movie.
 pub(crate) fn is_movie(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     MOVIES.iter().chain([&AVI]).any(|ext| lower.ends_with(ext))
 }
 
-/// Asset name `name`, written relative to the definition's folder `dir`,
-/// as the name the model admits, relative to the skin folder: `name`'s
-/// own form checked ([`Root::check_name`]), so a rooted, drive, UNC,
-/// verbatim or stream name or a NUL cannot become relative by joining;
-/// then joined to `dir` and normalised lexically ([`Root::normalise`]),
-/// so `..` may step up inside the skin folder and spellings differing
-/// only in separators, `.` and `..` are one name, for the caches and the
-/// font pages' folder. Case, 8.3 and link aliases stay names of their
-/// own, each held to the folder by the model's canonical path check. A
-/// name it refuses,
-/// by its form or by a `..` above the skin folder, is returned as written
-/// (joined, for the `..`): the model refuses it as such, with its usual
-/// errors. The model then checks the canonical path, links followed,
-/// the file type and the size of every name.
 pub(crate) fn resolve(dir: &str, name: &str) -> String {
     if Root::check_name(name).is_err() {
         return name.to_owned();
@@ -151,44 +116,27 @@ pub(crate) fn resolve(dir: &str, name: &str) -> String {
     Root::normalise(&joined).unwrap_or(joined)
 }
 
-/// Why a file did not prove to decode ([`Assets::validate`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Invalid {
-    /// It does not decode.
     Fails,
-    /// Only this importer refuses it (a cap): the source may decode it.
     Refused,
-    /// The import was cancelled.
     Cancelled,
 }
 
-/// Why an asset request stopped the import: an aggregate limit, or a
-/// cancellation, which no cache keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stop {
     Limit(ImportLimit),
     Cancelled,
 }
 
-/// Why a file was not admitted, for its users.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Failed {
-    /// A name of the wrong form: no file was looked at.
     Name,
-    /// The file failed a check ([`Assets::take_error`]): `refused` when
-    /// only this importer's confinement, format or limits refuse it, so
-    /// the source may draw it, else it is missing or unreadable for the
-    /// source too.
     File { refused: bool },
 }
 
-/// A cached file failure: whether it was refused ([`Failed::File`]) and
-/// its error until a critical user takes it.
 type FileFailure = (bool, Option<ImageError>);
 
-/// Whether `e` refuses a file the source may still draw: its name or
-/// place, its size or dimensions past the caps, a header past a
-/// decoder's allocation cap, or a format only the source decodes.
 fn refused(e: &ImageError) -> bool {
     matches!(
         e,
@@ -208,8 +156,6 @@ fn refused(e: &ImageError) -> bool {
     )
 }
 
-/// The per-file cap `e` names, if any, for
-/// [`NoteKind::OverCap`](super::report::NoteKind::OverCap).
 fn cap(e: &ImageError) -> Option<&'static str> {
     Some(match e {
         ImageError::TooWide { .. } => "per-file side",
@@ -230,33 +176,21 @@ fn cap(e: &ImageError) -> Option<&'static str> {
     })
 }
 
-/// A font as a text element uses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Font {
     File(u16),
     Failed,
 }
 
-/// Why a `.fnt` file was not admitted, for its users.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FntFailure {
-    /// The file could not be found or read.
     Missing,
-    /// Its name or size refused by the folder's confinement and file
-    /// limits, where the source may load it.
     Refused,
-    /// Its text or a page was refused.
     Fnt(FntError),
 }
 
-/// An image cache key: the source object, a linear filter, the cut
-/// (columns and rows kept), and whether an image choice uses it, without
-/// the sheet-level cycle its entries replace, and the records whose timer
-/// and cycle it runs on: its own, or for a song list placement those its
-/// image set takes.
 pub(crate) type ImageKey = (u32, bool, [u32; 2], bool, [u32; 2]);
 
-/// An axis of a frame: its columns or its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Axis {
     Cols,
@@ -264,8 +198,6 @@ pub(crate) enum Axis {
 }
 
 impl Axis {
-    /// The axis's index in an `[x, y]` pair, and its length's in an
-    /// `[x, y, w, h]` rect less 2.
     pub(crate) fn index(self) -> usize {
         match self {
             Self::Cols => 0,
@@ -274,8 +206,6 @@ impl Axis {
     }
 }
 
-/// The source texels an image keeps of its sheet on one axis, along which
-/// the sheet is one cell: the first column or row and the count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Crop {
     pub(crate) axis: Axis,
@@ -283,24 +213,16 @@ pub(crate) struct Crop {
     pub(crate) len: u32,
 }
 
-/// Why an image was not added to the sheet.
 #[derive(Debug)]
 pub(crate) enum NotAdded {
-    /// Its cell, as the sheet would admit it, fits no atlas page.
     CellTooLarge { w: u32, h: u32 },
-    /// The sheet refused it.
     Image(ImageError),
 }
 
-/// The size of a note part's generated paint, as the source generates
-/// it (`play/SkinNote.java:113-138`).
 pub(crate) const FALLBACK_SIZE: [u32; 2] = [32, 8];
 
-/// The size of the source's built-in black and white regions
-/// (`skin/SkinSourceReference.java:25-33`).
 pub(crate) const SYSTEM_SIZE: [u32; 2] = [1, 1];
 
-/// The aggregate limit a generated image's [`ImageError`] stands for.
 fn solid_limit(e: ImageError) -> ImportLimit {
     match e {
         ImageError::TooManyImages { .. } => ImportLimit::Images,
@@ -309,44 +231,24 @@ fn solid_limit(e: ImageError) -> ImportLimit {
     }
 }
 
-/// The sheet being built, with the importer's caches.
 pub(crate) struct Assets {
     builder: SheetBuilder,
-    /// Admitted files and cached failures (whether refused, and the error
-    /// until a critical user takes it), by name and @2x name.
     files: HashMap<(String, Option<String>), Result<u32, FileFailure>>,
-    /// Each key's uncropped image and cell, once one of its images is
-    /// added.
     bases: HashMap<ImageKey, (ImageDef, [u32; 2])>,
     images: HashMap<(ImageKey, Option<Crop>), (u32, [u32; 2])>,
     fonts: HashMap<String, Font>,
-    /// Admitted `.fnt` files and cached failures, by name.
     fnt_files: HashMap<String, Result<u16, FntFailure>>,
-    /// Bitmap fonts by font record, or the primary file's failure, each
-    /// with the first fallback only this importer refused.
     bitmap_fonts: HashMap<u32, (Result<u32, FntFailure>, Option<FntFailure>)>,
-    /// The generated note part images, by [`NoteFallback`]: at most
-    /// three, however many parts draw them.
     note_fallbacks: [Option<u32>; 3],
-    /// The built-in system images, by straight RGBA and a linear filter.
     systems: HashMap<([u8; 4], bool), u32>,
-    /// The judge graphs' white chip grids, by lit texels across and down:
-    /// at most four.
     chip_grids: HashMap<[u8; 2], u32>,
-    /// Each admitted file's whole-decode verdict ([`Self::validate`]),
-    /// kept for the import whatever the source caches: a cancellation is
-    /// never kept.
     validated: HashMap<u32, Result<(), Invalid>>,
 }
 
 #[cfg(test)]
 thread_local! {
-    /// The `admit_file` calls this thread has made: a header is read at
-    /// most once per call.
     pub(crate) static ADMITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    /// The whole decodes [`Assets::validate`] has run on this thread.
     pub(crate) static VALIDATIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    /// A request cancelled once the next whole decode has run.
     pub(crate) static CANCEL_AFTER: std::cell::RefCell<Option<crate::lua::Cancel>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -368,14 +270,6 @@ impl Assets {
         }
     }
 
-    /// The white chip grid of [`skin_model::CHIP_GRID_CELLS`] cells down,
-    /// lit `lit` texels of each cell, sampled at level 0, added once: its
-    /// image and frame are charged before it is added, and a later request
-    /// charges nothing. No file is admitted or attempted.
-    ///
-    /// # Errors
-    ///
-    /// The image or frame budget, or a variant's texel total.
     pub(crate) fn chip_grid(
         &mut self,
         budget: &mut Budget,
@@ -397,20 +291,11 @@ impl Assets {
         Ok(i)
     }
 
-    /// The generated image of `paint`, added once: its image and frame
-    /// are charged before it is added, and a later request charges
-    /// nothing. No file is admitted or attempted.
-    ///
-    /// # Errors
-    ///
-    /// The image or frame budget, or a variant's texel total.
     pub(crate) fn note_fallback(
         &mut self,
         budget: &mut Budget,
         paint: NoteFallback,
     ) -> Result<u32, ImportLimit> {
-        // The cache slot and the straight RGBA: the source's white,
-        // yellow and red.
         let (slot, color) = match paint {
             NoteFallback::Tap => (0, [255, 255, 255, 255]),
             NoteFallback::Long => (1, [255, 255, 0, 255]),
@@ -433,21 +318,12 @@ impl Assets {
         Ok(i)
     }
 
-    /// The system image of straight RGBA `color` sampled with `filter`,
-    /// once [`Self::add_system`] added it.
     pub(crate) fn system(&self, color: [u8; 4], filter: Filter) -> Option<u32> {
         self.systems
             .get(&(color, filter == Filter::Linear))
             .copied()
     }
 
-    /// Adds the [`SYSTEM_SIZE`] image of straight RGBA `color` sampled
-    /// with `filter`, its image and frame already charged. No file is
-    /// admitted or attempted.
-    ///
-    /// # Errors
-    ///
-    /// The image or frame limit, or a variant's texel total.
     pub(crate) fn add_system(
         &mut self,
         color: [u8; 4],
@@ -464,13 +340,6 @@ impl Assets {
         Ok(i)
     }
 
-    /// Admits `def` once: a repeated request returns the first outcome. A
-    /// name of the wrong form counts an attempt and is not cached, so each
-    /// request counts; a file that fails a check is cached.
-    ///
-    /// # Errors
-    ///
-    /// An aggregate limit: the attempts, or a variant's totals.
     pub(crate) fn admit(
         &mut self,
         budget: &mut Budget,
@@ -517,10 +386,6 @@ impl Assets {
         Ok(result)
     }
 
-    /// Whether admitted file `file` decodes completely
-    /// ([`SheetBuilder::validate_file`]), `cancel` asked as it goes: one
-    /// whole decode a file in an import, its verdict kept for every later
-    /// request, which asks `cancel` too. A cancellation is not kept.
     pub(crate) fn validate(&mut self, file: u32, cancel: &dyn Fn() -> bool) -> Result<(), Invalid> {
         if let Some(&v) = self.validated.get(&file) {
             return if cancel() { Err(Invalid::Cancelled) } else { v };
@@ -541,8 +406,6 @@ impl Assets {
         v
     }
 
-    /// The error a failed file was cached with, taken: a critical user
-    /// refuses the import with it.
     pub(crate) fn take_error(&mut self, path: &str) -> Option<ImageError> {
         let key = (path.to_owned(), None);
         match self.files.get_mut(&key) {
@@ -551,7 +414,6 @@ impl Assets {
         }
     }
 
-    /// The per-file cap a failed file passed, while its error is kept.
     pub(crate) fn failed_cap(&self, path: &str) -> Option<&'static str> {
         let key = (path.to_owned(), None);
         match self.files.get(&key) {
@@ -564,21 +426,14 @@ impl Assets {
         self.builder.file_dims(file)
     }
 
-    /// The model image for `key` cropped to `crop` and its cell size, if
-    /// one was added.
     pub(crate) fn image(&self, key: ImageKey, crop: Option<Crop>) -> Option<(u32, [u32; 2])> {
         self.images.get(&(key, crop)).copied()
     }
 
-    /// `key`'s uncropped image and cell, once one of its images was added.
     pub(crate) fn base(&self, key: ImageKey) -> Option<(ImageDef, [u32; 2])> {
         self.bases.get(&key).copied()
     }
 
-    /// Why the sheet would not take image `def` now, adding nothing. The
-    /// cell it admits, after an edge substitution and any crop in `def`,
-    /// must fit an atlas page; no import has an @2x file, so its 1x size is
-    /// the one an atlas reads.
     pub(crate) fn check_image(&self, def: &ImageDef) -> Result<(), NotAdded> {
         let [w, h] = self.builder.check_image(def).map_err(NotAdded::Image)?;
         if cell_fits_page([w, h]) {
@@ -588,18 +443,6 @@ impl Assets {
         }
     }
 
-    /// Adds image `def` with cells of `cell` under `key`, its sheet cut
-    /// to the columns or rows of `crop` when there is one, a sheet of one
-    /// cell along that axis;
-    /// returns the image and its cell. Checked as [`Self::check_image`]
-    /// says.
-    ///
-    /// A crop of a frame running past its file's right or bottom edge may
-    /// start at or past that edge, where the source's texture, clamped to
-    /// its edge, samples only the file's last column or row: that line is
-    /// cut in its place, one texel long, and the cell keeps the crop's
-    /// length. A crop starting inside the file is cut as it is, the sheet
-    /// padding it past the edge ([`skin_model::ImageDef::rect`]).
     pub(crate) fn add_image(
         &mut self,
         key: ImageKey,
@@ -636,11 +479,6 @@ impl Assets {
         Ok((i, added_cell))
     }
 
-    /// Admits font file `path` once.
-    ///
-    /// # Errors
-    ///
-    /// The font count or total bytes.
     pub(crate) fn font(&mut self, budget: &mut Budget, path: &str) -> Result<Font, ImportLimit> {
         if let Some(&f) = self.fonts.get(path) {
             return Ok(f);
@@ -659,16 +497,6 @@ impl Assets {
         Ok(font)
     }
 
-    /// Admits `.fnt` file `name` and its pages once: a repeated request
-    /// returns the first outcome. Each attempt, image and frame is charged
-    /// to `budget` as the builder reaches it; the builder's own totals
-    /// bound the bytes, glyphs and kerning pairs. `cancel` is asked while
-    /// the pages are validated.
-    ///
-    /// # Errors
-    ///
-    /// An aggregate limit, or the cancellation, which is not kept as the
-    /// file's outcome.
     pub(crate) fn fnt_file(
         &mut self,
         budget: &mut Budget,
@@ -690,7 +518,6 @@ impl Assets {
         let result = match admitted {
             Ok(i) => {
                 budget.usage.fonts = budget.usage.fonts.saturating_add(1);
-                // Its pages are files of the sheet.
                 let pages = self.builder.file_count().saturating_sub(files);
                 budget.usage.files = budget
                     .usage
@@ -701,7 +528,6 @@ impl Assets {
             Err(FntAdmitError::Cancelled) => return Err(Stop::Cancelled),
             Err(FntAdmitError::Limit(l)) => {
                 return Err(Stop::Limit(match l {
-                    // The limit `Budget::fnt_charge` refuses each charge with.
                     FntLimit::Charge(c) => match c {
                         Charge::FileAttempt => ImportLimit::FileAttempts,
                         Charge::Image => ImportLimit::Images,
@@ -731,8 +557,6 @@ impl Assets {
         Ok(result)
     }
 
-    /// The bitmap font made for font record `rec`, or its primary file's
-    /// failure, and the first fallback the source draws that it lost.
     pub(crate) fn bitmap_font(
         &self,
         rec: u32,
@@ -740,13 +564,6 @@ impl Assets {
         self.bitmap_fonts.get(&rec).copied()
     }
 
-    /// Records font record `rec`'s outcome: a bitmap font of admitted
-    /// files `primary` and `fallbacks`, or the primary's failure, with
-    /// `lost`, the first fallback the source draws that it lacks.
-    ///
-    /// # Errors
-    ///
-    /// More bitmap fonts than the model holds.
     pub(crate) fn add_bitmap_font(
         &mut self,
         rec: u32,
@@ -767,10 +584,6 @@ impl Assets {
         Ok(outcome)
     }
 
-    /// The slot of the skin movie in file `name`, shared by every
-    /// destination of the same file; refused when the file cannot be
-    /// opened or past the screen's movies
-    /// ([`SheetBuilder::add_movie`](skin_model::SheetBuilder::add_movie)).
     pub(crate) fn add_movie(&mut self, name: &str) -> Result<u8, skin_model::movie::MovieRefusal> {
         self.builder.add_movie(name)
     }
@@ -814,7 +627,6 @@ mod tests {
         );
     }
 
-    /// A `w`×`h` PNG at `dir/name`.
     fn png(dir: &std::path::Path, name: &str, w: u32, h: u32) {
         let file = std::fs::File::create(dir.join(name)).unwrap();
         let mut enc = png::Encoder::new(file, w, h);
@@ -835,21 +647,16 @@ mod tests {
         png(dir.path(), "a.png", 4, 4);
         png(dir.path(), "b.png", 4, 4);
         let mut assets = Assets::new(&Root::new(dir.path()).unwrap());
-        // All but one image allowance spent on images that failed: the
-        // builder holds none of them.
         let mut budget = Budget::default();
         budget.usage.images = u32::try_from(skin_model::MAX_IMAGES - 1).unwrap();
         assert_eq!(
             assets.fnt_file(&mut budget, "p.fnt", &|| false),
             Err(Stop::Limit(ImportLimit::Images))
         );
-        // The file and both pages were attempted; one page's image and
-        // frame were charged.
         assert_eq!(budget.usage.file_attempts, 3);
         assert_eq!(budget.usage.images as usize, skin_model::MAX_IMAGES);
         assert_eq!(budget.usage.frames, 1);
         assert_eq!(budget.usage.fonts, 0);
-        // With the allowance, the font is admitted once.
         let mut budget = Budget::default();
         let mut assets = Assets::new(&Root::new(dir.path()).unwrap());
         assert_eq!(assets.fnt_file(&mut budget, "p.fnt", &|| false), Ok(Ok(0)));
@@ -871,12 +678,8 @@ mod tests {
         let Ok(Ok(file)) = assets.admit(&mut budget, def) else {
             panic!("a.png is admitted");
         };
-        // Cancelled as its pixels are decoded (a judge's slot-6 texture):
-        // the import stops, and the verdict is not cached.
         assert_eq!(assets.validate(file, &|| true), Err(Invalid::Cancelled));
         assert_eq!(assets.validate(file, &|| false), Ok(()));
-        // The verdict kept: a later request decodes nothing, and still
-        // stops on a cancellation.
         VALIDATIONS.with(|n| n.set(0));
         assert_eq!(assets.validate(file, &|| false), Ok(()));
         assert_eq!(assets.validate(file, &|| true), Err(Invalid::Cancelled));
@@ -894,8 +697,6 @@ mod tests {
         png(dir.path(), "a.png", 4, 4);
         let mut assets = Assets::new(&Root::new(dir.path()).unwrap());
         let mut budget = Budget::default();
-        // Cancelled as its page is read: the import stops, and the file's
-        // outcome is not cached as a failure.
         assert_eq!(
             assets.fnt_file(&mut budget, "p.fnt", &|| true),
             Err(Stop::Cancelled)
@@ -907,13 +708,10 @@ mod tests {
     fn a_fallback_is_charged_once_and_shared() {
         let dir = tempfile::tempdir().unwrap();
         let mut assets = Assets::new(&Root::new(dir.path()).unwrap());
-        // One image allowance left: the first paint takes it.
         let mut budget = Budget::default();
         budget.usage.images = u32::try_from(skin_model::MAX_IMAGES - 1).unwrap();
         assert_eq!(assets.note_fallback(&mut budget, NoteFallback::Tap), Ok(0));
         assert_eq!(budget.usage.frames, 1);
-        // A miss at the cap stops; the cached paint is still shared and
-        // charges nothing more.
         assert_eq!(
             assets.note_fallback(&mut budget, NoteFallback::Long),
             Err(ImportLimit::Images)
@@ -921,7 +719,6 @@ mod tests {
         let charged = budget.usage;
         assert_eq!(assets.note_fallback(&mut budget, NoteFallback::Tap), Ok(0));
         assert_eq!(budget.usage, charged);
-        // The frame cap stops a miss the same way.
         let mut budget = Budget::default();
         budget.usage.frames = u32::try_from(skin_model::MAX_SKIN_FRAMES).unwrap();
         assert_eq!(
@@ -929,7 +726,6 @@ mod tests {
             Err(ImportLimit::Frames)
         );
         assert_eq!(assets.note_fallback(&mut budget, NoteFallback::Tap), Ok(0));
-        // No file was attempted.
         assert_eq!(budget.usage.file_attempts, 0);
         assert_eq!(assets.finish().image_count(), 1);
     }
@@ -937,7 +733,6 @@ mod tests {
     #[test]
     fn a_failed_file_keeps_its_class_on_every_reference() {
         let dir = tempfile::tempdir().unwrap();
-        // A WebP file: only the source decodes it.
         std::fs::write(
             dir.path().join("w.webp"),
             b"RIFF\x1a\0\0\0WEBPVP8L\x0d\0\0\0/\0\0\0\x10\x07\x10\x11\x11\x88\x88\xfe\x07\0",
@@ -957,14 +752,11 @@ mod tests {
             let failed = Err(Failed::File { refused });
             assert_eq!(admit(&mut assets, path), failed, "{path}");
             assert_eq!(admit(&mut assets, path), failed, "{path}");
-            // A critical user takes the error once; later references keep
-            // the class.
             assert!(assets.take_error(path).is_some(), "{path}");
             assert_eq!(admit(&mut assets, path), failed, "{path}");
             assert!(assets.take_error(path).is_none(), "{path}");
             assert_eq!(admit(&mut assets, path), failed, "{path}");
         }
-        // Each file was read once and none admitted.
         assert_eq!(ADMITS.with(std::cell::Cell::get), 2);
         assert_eq!((budget.usage.file_attempts, budget.usage.files), (2, 0));
     }
@@ -981,8 +773,6 @@ mod tests {
         };
         assert_eq!(c.substitute("bg/*.png"), Path::File("bg/dark.png".into()));
         assert_eq!(c.substitute("fx/*"), Path::Missing);
-        // A tagged key is the whole path: each source takes its own tag's
-        // pick, and an untagged source is no tagged key's.
         assert_eq!(
             c.substitute("parts/*.png|lift|"),
             Path::File("parts/b.png".into())
