@@ -213,7 +213,7 @@ pub fn list(slots: usize, center: u8) -> SongListDef {
         text: [None, None, None],
         level: std::array::from_fn(|_| None),
         lamp: std::array::from_fn(|_| None),
-        label: [None, None, None],
+        label: std::array::from_fn(|_| None),
         clickable: Vec::new(),
     }
 }
@@ -551,12 +551,17 @@ pub fn view(rows: Vec<RowView>, cursor: Option<usize>) -> SelectionView {
         selected,
         list_revision: 0,
         totals: Default::default(),
+        ln_mode: bms_model::LnMode::Ln,
     }
 }
 
-/// [`RowFeatures`] with long notes and mines as given.
+/// [`RowFeatures`] with long notes and mines as given, under LN.
 pub fn features(long_notes: bool, mines: bool) -> Option<RowFeatures> {
-    Some(RowFeatures { long_notes, mines })
+    Some(RowFeatures {
+        long_notes,
+        mines,
+        ln_mode: bms_model::LnMode::Ln,
+    })
 }
 
 /// An exact ratio.

@@ -18,7 +18,7 @@ use crate::gauge::{Cause, GaugeState, Gauges};
 use crate::input::{
     ControlId, DeviceProfile, InputStart, PhysicalInputEvent, Section, SourceId, evaluation_time,
 };
-use crate::notes::{InputFacts, NoteFacts, NoteHold};
+use crate::notes::{HcnBodyState, InputFacts, NoteFacts, NoteHold};
 
 /// The bytes of one event of the evaluator's output.
 pub const EVENT_BYTES: usize = size_of::<JudgeEvent>();
@@ -1022,13 +1022,46 @@ impl<'a> Evaluator<'a> {
                     };
                     if deadline_first {
                         self.process_deadline(d, lane, out);
+                        self.sync_hcn(d.time);
                     } else {
                         self.process_input(out);
+                        self.sync_hcn(t);
                     }
                 }
-                (Some(_), None) => self.process_input(out),
-                (None, Some((d, lane))) => self.process_deadline(d, lane, out),
+                (Some(t), None) => {
+                    self.process_input(out);
+                    self.sync_hcn(t);
+                }
+                (None, Some((d, lane))) => {
+                    self.process_deadline(d, lane, out);
+                    self.sync_hcn(d.time);
+                }
             }
+        }
+    }
+
+    fn sync_hcn(&mut self, t: TimeUs) {
+        if self.ln_mode != LnMode::Hcn {
+            return;
+        }
+        for (lane, state) in self.lanes.iter().enumerate() {
+            let l = lane_of(lane);
+            let held = self.conversion.is_held(l);
+            let next = state.bodies.first().map(|b| {
+                let note = state.targets.get(b.target).copied().unwrap_or(0);
+                let gaining = held || b.kept;
+                let since = match self.notes.hcn(l) {
+                    Some(p) if p.gaining == gaining => p.since,
+                    _ => t,
+                };
+                HcnBodyState {
+                    note,
+                    end: b.end,
+                    gaining,
+                    since,
+                }
+            });
+            self.notes.set_hcn(l, next);
         }
     }
 

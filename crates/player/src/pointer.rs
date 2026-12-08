@@ -913,6 +913,8 @@ pub enum PointerAct {
     Rows(i32),
     /// Turns this cover switch over (events 330 to 332).
     Cover(game::CoverKind),
+    /// Steps the LN mode, as the top-row `3` (event 308).
+    LnMode,
     /// Sets this volume to this whole percent (sliders 17 to 19).
     Volume(game::Channel, u32),
 }
@@ -1036,6 +1038,7 @@ pub fn resolve(
                 _ => PointerAct::Nothing,
             }
         }
+        Some(PointerHit::Action { event: 308, .. }) => PointerAct::LnMode,
         // Every other action takes the press and does nothing, but the
         // cover switches.
         Some(PointerHit::Action { event, .. }) => cover(event),
@@ -1620,6 +1623,18 @@ mod tests {
             resolve(l, on(action(330)), Some(built(8)), &facts(), kinds),
             NOTHING
         );
+    }
+
+    #[test]
+    fn the_ln_mode_event_steps_the_mode_but_not_under_a_panel() {
+        let l = press(Button::Left);
+        let action = Some(PointerHit::Action { event: 308, arg: 1 });
+        for cursor in [0, 1, 2] {
+            let f = Facts { cursor, ..facts() };
+            assert_eq!(act(l, action, &f), PointerAct::LnMode, "{cursor}");
+            let panel = Facts { panel: true, ..f };
+            assert_eq!(act(l, action, &panel), PointerAct::Nothing, "{cursor}");
+        }
     }
 
     #[test]

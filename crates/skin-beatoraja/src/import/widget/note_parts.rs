@@ -6,11 +6,14 @@
 //! `lnstart`, `lnend`, the two selected bodies and `mine`. Each must be
 //! an array with an id for each of the eight lanes; a missing, `null`,
 //! short or malformed one, or a lane's `null` or non-id entry, refuses
-//! with its field and index before anything is loaded. Entries past the
-//! lanes and the arrays the lanes never draw are not checked, where the
-//! source throws on some of them. An entry that names no image is not
-//! refused: the source draws generated paint for it ([`super::lanes`]).
-//! Only the eight lanes' entries are kept, as node ids.
+//! with its field and index before anything is loaded. The six HCN parts
+//! (`hcnstart`, `hcnend` and the four selected bodies) are checked alike
+//! where their array is non-empty, and drawn with the LN parts where it
+//! is not. Entries past the lanes and the arrays the lanes never draw are
+//! not checked, where the source throws on some of them. An entry that
+//! names no image is not refused: the source draws generated paint for it
+//! ([`super::lanes`]). Only the eight lanes' entries are kept, as node
+//! ids.
 
 use super::super::Cx;
 use super::super::geom::Q;
@@ -50,6 +53,15 @@ const LNEND: usize = 2;
 const LNBODY: usize = 3;
 const LNBODY_ACTIVE: usize = 4;
 const LNACTIVE: usize = 5;
+const HCNSTART: usize = 6;
+const HCNEND: usize = 7;
+const HCNBODY: usize = 8;
+const HCNACTIVE: usize = 9;
+const HCNBODY_ACTIVE: usize = 10;
+const HCNDAMAGE: usize = 11;
+const HCNBODY_MISS: usize = 12;
+const HCNREACTIVE: usize = 13;
+const HCNBODY_REACTIVE: usize = 14;
 const MINE: usize = 15;
 const HIDDEN: usize = 16;
 const PROCESSED: usize = 17;
@@ -63,19 +75,28 @@ struct Scan {
     first: [u32; LANES],
 }
 
+/// The parts a lane draws: note, long-note start, end, active body,
+/// inactive body, mine, then HCN start, end, held, inactive, reactive and
+/// damage bodies.
+pub(super) const PARTS: usize = 12;
+
+/// The LN part an HCN part absent from the record is drawn with.
+pub(super) const HCN_FALLBACK: [usize; 6] = [1, 2, 3, 4, 3, 4];
+
 /// The eight lanes' part entries, in source lane order, each the node of
-/// the id the lane draws: note, long-note start, end, active body,
-/// inactive body, mine.
+/// the id the lane draws.
 pub(super) struct NotePartsPlan {
-    pub(super) nodes: [[u32; 6]; LANES],
-    /// The field each part reads: the body pair follows `lnbodyActive`.
-    pub(super) fields: [&'static str; 6],
+    pub(super) nodes: [[u32; PARTS]; LANES],
+    /// The field each part reads: the LN body pair follows
+    /// `lnbodyActive`, the HCN bodies `hcnbodyActive`.
+    pub(super) fields: [&'static str; PARTS],
+    /// Whether the record gives each part: every LN part, and each HCN
+    /// part whose array is non-empty.
+    pub(super) given: [bool; PARTS],
     /// `hidden` and `processed` are non-empty: the model does not draw
     /// them.
     pub(super) hidden: bool,
     pub(super) processed: bool,
-    /// An HCN array is non-empty: its paint is drawn as a CN's.
-    pub(super) hcn: bool,
 }
 
 impl Cx<'_> {
@@ -166,6 +187,8 @@ impl Cx<'_> {
     /// entries, exactly eight for `note`. The bodies are `lnbodyActive`
     /// and `lnbody` when `lnbodyActive` is a non-empty array, else
     /// `lnbody` and `lnactive`. A missing array is located at the record.
+    /// The HCN bodies are chosen by `hcnbodyActive` alike, the older
+    /// names' reactive and damage swapped, as the source reads them.
     pub(super) fn note_parts(&self, rec: u32) -> Result<NotePartsPlan, ImportError> {
         let at = self.arena_span(rec);
         let nodes = self.def.fields(rec, FIELDS);
@@ -182,10 +205,28 @@ impl Cx<'_> {
         } else {
             (LNBODY, LNACTIVE)
         };
-        let parts = [NOTE, LNSTART, LNEND, on, off, MINE];
+        let hcn_new = self
+            .scan_part(at, HCNBODY_ACTIVE, node(HCNBODY_ACTIVE), false)?
+            .len
+            > 0;
+        // Source: SF-032
+        let [held, inactive, reactive, damage] = if hcn_new {
+            [HCNBODY_ACTIVE, HCNBODY, HCNBODY_REACTIVE, HCNBODY_MISS]
+        } else {
+            [HCNBODY, HCNACTIVE, HCNDAMAGE, HCNREACTIVE]
+        };
+        let ln = [NOTE, LNSTART, LNEND, on, off, MINE];
+        let hcn = [HCNSTART, HCNEND, held, inactive, reactive, damage];
+        let given = |i: usize| {
+            node(i).is_some_and(|n| {
+                let arena = &self.def.arena;
+                arena.is_array(n) && arena.children(n).next().is_some()
+            })
+        };
+        let drawn = |i: usize| ln.contains(&i) || (hcn.contains(&i) && given(i));
         let mut scans = [Scan::default(); FIELDS.len()];
         for (i, scan) in scans.iter_mut().enumerate() {
-            *scan = self.scan_part(at, i, node(i), parts.contains(&i))?;
+            *scan = self.scan_part(at, i, node(i), drawn(i))?;
         }
         let scan = |i: usize| scans.get(i).copied().unwrap_or_default();
         let need = |cx: &Self, i: usize| {
@@ -200,16 +241,20 @@ impl Cx<'_> {
             }
             Ok(())
         };
-        for i in parts {
+        let mut parts = [0; PARTS];
+        for (slot, &p) in parts.iter_mut().zip(ln.iter().chain(&hcn)) {
+            *slot = p;
+        }
+        for i in parts.into_iter().filter(|&i| drawn(i)) {
             need(self, i)?;
         }
 
         let mut plan = NotePartsPlan {
-            nodes: [[0; 6]; LANES],
+            nodes: [[0; PARTS]; LANES],
             fields: parts.map(field),
+            given: parts.map(drawn),
             hidden: scan(HIDDEN).len > 0,
             processed: scan(PROCESSED).len > 0,
-            hcn: (6..15).any(|i| scan(i).len > 0),
         };
         for (u, lane) in plan.nodes.iter_mut().enumerate() {
             for (slot, &p) in lane.iter_mut().zip(&parts) {

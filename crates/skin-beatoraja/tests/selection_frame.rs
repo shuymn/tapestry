@@ -697,6 +697,90 @@ fn labels_follow_the_row_s_features() {
     }
 }
 
+fn ln_labels(defined: usize, ln_mode: bms_model::LnMode) -> Vec<f32> {
+    let labels: Vec<String> = (0..defined)
+        .map(|k| {
+            format!(
+                r#"{{"id": "lab", "dst": [{}]}}"#,
+                at(10 * k as i32, 0, 8, 8)
+            )
+        })
+        .collect();
+    let list = song_list(
+        &[&at(0, 500, 300, 40)],
+        &[&at(0, 500, 300, 40)],
+        0,
+        &format!(r#"{TITLE}, "label": [{}]"#, labels.join(",")),
+    );
+    let d = folder(&with_list(&list, ""));
+    let mut s = Sel::of(d.path());
+    let mut row = chart("a");
+    row.features = Some(skin_model::RowFeatures {
+        long_notes: true,
+        mines: false,
+        ln_mode,
+    });
+    s.view(&view(vec![row], Some(0), None, None));
+    s.drawn(0)
+        .into_iter()
+        .filter(|(t, _)| *t == LABEL)
+        .map(|(_, r)| r[0] / 10.0)
+        .collect()
+}
+
+#[test]
+fn a_chart_s_ln_label_follows_its_mode_in_effect() {
+    use bms_model::LnMode;
+    assert_eq!(ln_labels(5, LnMode::Ln), [0.0]);
+    assert_eq!(ln_labels(5, LnMode::Cn), [3.0]);
+    assert_eq!(ln_labels(5, LnMode::Hcn), [4.0]);
+}
+
+// Source: SF-033
+#[test]
+fn an_undefined_cn_or_hcn_label_draws_label_zero() {
+    use bms_model::LnMode;
+    assert_eq!(ln_labels(3, LnMode::Cn), [0.0]);
+    assert_eq!(ln_labels(3, LnMode::Hcn), [0.0]);
+    assert_eq!(ln_labels(4, LnMode::Cn), [3.0]);
+    assert_eq!(ln_labels(4, LnMode::Hcn), [0.0]);
+}
+
+#[test]
+fn selection_308_follows_the_ln_mode() {
+    let list = song_list(&[&at(0, 900, 300, 40)], &[&at(0, 900, 300, 40)], 0, TITLE);
+    let body = format!(
+        r#""imageset": [{SET}], "text": [{TEXT_T}], {list},
+           "image": [{}, {{"id": "i308", "src": "s", "x": 0, "y": 64, "w": 88, "h": 8, "divx": 11, "len": 11, "ref": 308}}],
+           "destination": [{{"id": "list", "dst": [{{"x": 0, "y": 0, "w": 0, "h": 0}}]}}, {{"id": "i308", "dst": [{}]}}]"#,
+        common::selection::IMAGES,
+        at(1000, 900, 8, 8)
+    );
+    let d = folder(&body);
+    let i = import_selection(d.path()).unwrap();
+    let mut s = Sel::new(i.skin);
+    for (ln_mode, want) in [
+        (bms_model::LnMode::Cn, 1),
+        (bms_model::LnMode::Hcn, 2),
+        (bms_model::LnMode::Ln, 0),
+    ] {
+        for mut v in [
+            view(vec![chart("a")], Some(0), None, None),
+            view(vec![folder_row("f", 2)], Some(0), None, None),
+        ] {
+            v.ln_mode = ln_mode;
+            s.view(&v);
+            let drawn: Vec<u8> = s
+                .drawn(0)
+                .into_iter()
+                .filter(|(t, _)| t[1] == 68)
+                .map(|(t, _)| (t[0] - 4) / 8)
+                .collect();
+            assert_eq!(drawn, [want], "{ln_mode:?}");
+        }
+    }
+}
+
 /// A level's strip follows the selection loader
 /// (`JsonSelectSkinObjectLoader.java:181-196`): a ten-glyph strip pads
 /// with blanks whatever its `padding`, and its digit offsets are unread.

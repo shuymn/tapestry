@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use skin_model::{ScreenKind, TimerRef, timer};
+use skin_model::{LaneTimer, ScreenKind, TimerRef, timer};
 
 /// The built-in timer namespace (`TimerManager.java:20, 59-64` at
 /// `0.8.9`): ids at or below it are the player's.
@@ -29,10 +29,18 @@ const REACHED: [(i32, &str); 2] = [(351, "best.reached"), (352, "target.reached"
 /// best's and the target's.
 pub(crate) const WHEN_TIMERS: usize = RANKS.len() + REACHED.len();
 
-/// The per-lane timer blocks (`LaneProperty.java:46-51`): the first id
-/// (offset 0 is the scratch, the model's lane 0) and the model's kind
-/// (`press`, `release`, `bomb`, `hold`, in slot order).
-const LANE_BLOCKS: [(i32, u16); 4] = [(100, 0), (120, 1), (50, 2), (70, 3)];
+/// The per-lane timer blocks (`LaneProperty.java:46-51`,
+/// `SkinProperty.java:57-58, 70-71`): the first id (offset 0 is the
+/// scratch, the model's lane 0) and the model's kind (`press`, `release`,
+/// `bomb`, `hold`, `hcn_active`, `hcn_damage`, in slot order).
+const LANE_BLOCKS: [(i32, u16); 6] = [
+    (100, 0),
+    (120, 1),
+    (50, 2),
+    (70, 3),
+    (250, LaneTimer::HcnActive as u16),
+    (270, LaneTimer::HcnDamage as u16),
+];
 
 /// A timer as the importer maps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +245,8 @@ mod tests {
             (120, LaneTimer::Release),
             (50, LaneTimer::Bomb),
             (70, LaneTimer::Hold),
+            (250, LaneTimer::HcnActive),
+            (270, LaneTimer::HcnDamage),
         ] {
             for lane in 0..8_u8 {
                 let want = lane_timer(kind, Lane::new(lane).unwrap());

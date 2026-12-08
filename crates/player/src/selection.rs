@@ -766,6 +766,11 @@ impl Selection {
         self.dirty = true;
     }
 
+    fn step_ln_mode(&mut self) {
+        self.panel_edits
+            .push(game::PanelEdit::LnMode(game::PanelStep::Next));
+    }
+
     /// Reads the bests of the chosen preset again, for the list.
     fn refresh_bests(&mut self) {
         // The totals are every preset's: read whether or not one is
@@ -857,8 +862,7 @@ impl Selection {
                 }
             }
             Acted::LnMode => {
-                self.panel_edits
-                    .push(game::PanelEdit::LnMode(game::PanelStep::Next));
+                self.step_ln_mode();
                 None
             }
             Acted::Preset(step) => {
@@ -1150,6 +1154,10 @@ impl Selection {
                 if let Some(turned) = self.covers_turned.get_mut(cover_index(kind)) {
                     *turned = !*turned;
                 }
+                return None;
+            }
+            crate::pointer::PointerAct::LnMode => {
+                self.step_ln_mode();
                 return None;
             }
             crate::pointer::PointerAct::Volume(channel, percent) => {
@@ -9367,6 +9375,85 @@ pub(crate) mod tests {
             sel.panel_edits,
             [game::PanelEdit::LnMode(game::PanelStep::Next)]
         );
+    }
+
+    #[test]
+    fn the_ln_mode_event_steps_the_mode_as_the_key_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sel = selection(dir.path());
+        let act = crate::pointer::PointerAct::LnMode;
+        assert!(sel.pointer_act(act, None, TimeUs(0)).is_none());
+        assert_eq!(
+            sel.panel_edits,
+            [game::PanelEdit::LnMode(game::PanelStep::Next)]
+        );
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn the_ln_mode_event_reads_the_bests_of_the_next_mode() {
+        use game::AppRig as _;
+        let dir = tempfile::tempdir().unwrap();
+        let mut sel = selection(dir.path());
+        let preset = rules::tapestry();
+        sel.screen.set_bests_preset(Some(preset.clone()));
+        let chart = sel.screen.selected().unwrap().sha256;
+        let c = library::Contribution {
+            key: library::Key {
+                preset_sha256: replay::preset_hash(&preset),
+                ln_mode: bms_model::LnMode::Cn,
+                chart_sha256: chart,
+            },
+            id: library::PlayId {
+                path: "ab/1-1.tprl".to_owned(),
+                body_sha256: [7; 32],
+                size: 1,
+                mtime_ns: 1,
+            },
+            best: Some(library::Best {
+                ex: 2,
+                bp: 0,
+                cleared: vec![0b1],
+                combo_lamp: eval::ComboLamp::None,
+                play: library::Breakdown {
+                    body_sha256: [7; 32],
+                    ex: 2,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            progress: None,
+            clear: true,
+            ineligible: None,
+            sums: library::Sums::default(),
+            kind: library::PlayKind::Normal,
+        };
+        sel.shelf.best_writer().unwrap().ingest(&c).unwrap();
+        let line = |sel: &Selection| {
+            sel.screen
+                .page("")
+                .lines
+                .into_iter()
+                .find(|l| l.text.ends_with(" A  / Z"))
+                .unwrap()
+                .text
+        };
+        let lamp = preset.gauges[0].id.to_uppercase();
+        let shown = format!("    {lamp:11}     2 ☆-   A  / Z");
+        crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
+            rig.selection = Some(sel);
+            rig.entered_selection();
+            let sel = rig.selection.as_mut().unwrap();
+            assert_ne!(line(sel), shown);
+            let act = crate::pointer::PointerAct::LnMode;
+            assert!(sel.pointer_act(act, None, TimeUs(0)).is_none());
+            rig.edit_panels();
+            assert_eq!(rig.files.choices().ln_mode, game::LnModeSetting::Cn);
+            let sel = rig.selection.as_mut().unwrap();
+            assert_eq!(line(sel), shown);
+            assert_eq!(sel.screen.view(0, 0, false).ln_mode, bms_model::LnMode::Cn);
+            assert_eq!(took(sel), [0, 0, 0, 0, 0, 1]);
+        });
     }
 
     /// A play counted while the chart played shows on the select screen

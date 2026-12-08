@@ -53,8 +53,8 @@ const TEXT_STYLES: usize = 11;
 const SOURCE_LEVELS: usize = 7;
 /// The source's lamp styles, by clear type 0 to 10 (`ClearType.java`).
 const SOURCE_LAMPS: usize = 11;
-/// The source's label styles: long notes, random, mines, and the two long
-/// note modes tapestry never judges (`select/BarRenderer.java:374-397`).
+/// The source's label styles: long notes, random, mines, CN and HCN
+/// (`select/BarRenderer.java:374-397`).
 const SOURCE_LABELS: usize = 5;
 
 /// The model's lamp of the source's clear type index (docs/stage3.md
@@ -81,6 +81,8 @@ fn label(index: usize) -> Option<RowLabel> {
         0 => RowLabel::LongNotes,
         1 => RowLabel::Random,
         2 => RowLabel::Mines,
+        3 => RowLabel::Cn,
+        4 => RowLabel::Hcn,
         _ => return None,
     })
 }
@@ -948,6 +950,20 @@ impl Cx<'_> {
                 }
             }
         }
+        const {
+            assert!(matches!(
+                RowLabel::ALL,
+                [RowLabel::LongNotes, RowLabel::Cn, RowLabel::Hcn, ..]
+            ));
+        }
+        // Source: SF-033
+        if let [long @ Some(_), cn, hcn, ..] = &mut labelled {
+            for mode in [cn, hcn] {
+                if mode.is_none() {
+                    mode.clone_from(long);
+                }
+            }
+        }
         Ok((titles, levels, lamps, labelled))
     }
 
@@ -1132,7 +1148,7 @@ fn worst_quads(l: &SongListDef) -> u32 {
     let per_slot = 2_u32
         .saturating_add(text)
         .saturating_add(cells)
-        .saturating_add(u32::try_from(RowLabel::COUNT).unwrap_or(u32::MAX));
+        .saturating_add(u32::try_from(RowLabel::DRAWN).unwrap_or(u32::MAX));
     per_slot.saturating_mul(u32::try_from(l.placements.len()).unwrap_or(u32::MAX))
 }
 

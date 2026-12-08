@@ -1274,8 +1274,8 @@ fn check_f9(_: &Header, i: Imported) {
     assert_eq!(q.len(), skin_model::LANE_QUADS as usize + 1);
 }
 
-/// F11: lanes whose 48 mapped parts each name a distinct id with no
-/// image, every required array well formed, explicit equal sizes, no
+/// F11: lanes whose 96 mapped parts, the HCN ones naming the LN ones'
+/// ids, each name an id with no image, every required array well formed, explicit equal sizes, no
 /// image record and no file; `extra` more `size` entries past the eight.
 fn f11(root: &Path, extra: usize) {
     use common::lanes::{NOTES, indexed_ids as ids, lane_rects};
@@ -1328,7 +1328,7 @@ fn f11_chart() -> bms_model::Chart {
 
 fn check_f11(i: Imported, chart: &bms_model::Chart) {
     let u = i.report.usage;
-    assert_eq!(u.note_fallbacks, 48);
+    assert_eq!(u.note_fallbacks, 96);
     assert_eq!((u.images, u.frames), (3, 3));
     assert_eq!((u.file_attempts, u.files), (0, 0));
     let fallbacks = i
@@ -1337,7 +1337,7 @@ fn check_f11(i: Imported, chart: &bms_model::Chart) {
         .iter()
         .filter(|n| n.severity == skin_beatoraja::Severity::Fallback)
         .count();
-    assert_eq!(fallbacks, 48);
+    assert_eq!(fallbacks, 96);
     // The paint is in the atlas: a tap white, a mine red, the long note
     // yellow; the lanes spend their quads and drop the rest.
     let limits = skin_model::AtlasLimits {
@@ -1426,7 +1426,7 @@ fn import_peak(root: &Path) -> i64 {
     let config = Config::defaults(&header);
     let (imported, p) =
         peak(|| import(&mut def, &header, &config, skin_model::ScreenKind::Play).unwrap());
-    assert_eq!(imported.report.usage.note_fallbacks, 48);
+    assert_eq!(imported.report.usage.note_fallbacks, 96);
     p
 }
 
@@ -2212,7 +2212,7 @@ fn import_memory_is_measured() {
     peaks.push((
         "F11 long size array",
         measure_prepared(d.path(), &chart, |_, i| {
-            assert_eq!(i.report.usage.note_fallbacks, 48);
+            assert_eq!(i.report.usage.note_fallbacks, 96);
         }),
     ));
     let large = import_peak(d.path());

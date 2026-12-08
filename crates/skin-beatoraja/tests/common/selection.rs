@@ -404,12 +404,17 @@ pub fn view(
         selected,
         list_revision: 0,
         totals: Default::default(),
+        ln_mode: bms_model::LnMode::Ln,
     }
 }
 
-/// [`RowFeatures`] with long notes and mines as given.
+/// [`RowFeatures`] with long notes and mines as given, under LN.
 pub fn features(long_notes: bool, mines: bool) -> Option<RowFeatures> {
-    Some(RowFeatures { long_notes, mines })
+    Some(RowFeatures {
+        long_notes,
+        mines,
+        ln_mode: bms_model::LnMode::Ln,
+    })
 }
 
 /// An exact ratio.

@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bms_model::{ChartSummary, NOTE_CATEGORIES, SpeedRows, Tempo};
+use bms_model::{ChartSummary, LnMode, NOTE_CATEGORIES, SpeedRows, Tempo};
 
 use crate::GaugeLook;
 
@@ -37,6 +37,8 @@ pub struct SelectionView {
     pub list_revision: u64,
     /// The player's totals, shown on every row kind.
     pub totals: PlayerTotals,
+    /// The player's LN mode, which image index 308 reads.
+    pub ln_mode: LnMode,
 }
 
 /// The player's totals over every counted play, every chart and preset
@@ -342,15 +344,18 @@ pub struct RowView {
 pub struct RowFeatures {
     pub long_notes: bool,
     pub mines: bool,
+    /// The LN mode in effect for the chart, which its LN label follows.
+    pub ln_mode: LnMode,
 }
 
 impl RowFeatures {
-    /// The features `summary` shows.
+    /// The features `summary` shows, under `ln_mode`, the mode in effect.
     #[must_use]
-    pub const fn of(summary: &ChartSummary) -> Self {
+    pub const fn of(summary: &ChartSummary, ln_mode: LnMode) -> Self {
         Self {
             long_notes: summary.longs > 0,
             mines: summary.mines > 0,
+            ln_mode,
         }
     }
 }
@@ -540,7 +545,7 @@ impl BestPlay {
 
 #[cfg(test)]
 mod tests {
-    use bms_model::{ChartSummary, Tempo, TimeUs};
+    use bms_model::{ChartSummary, LnMode, Tempo, TimeUs};
 
     use super::{Ratio, RowFeatures};
 
@@ -558,11 +563,16 @@ mod tests {
             tempo_min: tempo,
             tempo_max: tempo,
         };
-        let f = |long_notes, mines| RowFeatures { long_notes, mines };
-        assert_eq!(RowFeatures::of(&summary(0, 0)), f(false, false));
-        assert_eq!(RowFeatures::of(&summary(1, 0)), f(true, false));
-        assert_eq!(RowFeatures::of(&summary(0, 1)), f(false, true));
-        assert_eq!(RowFeatures::of(&summary(5, 9)), f(true, true));
+        let f = |long_notes, mines| RowFeatures {
+            long_notes,
+            mines,
+            ln_mode: LnMode::Cn,
+        };
+        let of = |s| RowFeatures::of(&s, LnMode::Cn);
+        assert_eq!(of(summary(0, 0)), f(false, false));
+        assert_eq!(of(summary(1, 0)), f(true, false));
+        assert_eq!(of(summary(0, 1)), f(false, true));
+        assert_eq!(of(summary(5, 9)), f(true, true));
     }
 
     /// The point score floors its two terms apart, as the source's: notes

@@ -14,7 +14,7 @@ pub(crate) mod schema;
 use std::cell::Cell;
 use std::sync::Arc;
 
-use bms_model::{NOTE_CATEGORIES, Tempo, TimeUs};
+use bms_model::{LnMode, NOTE_CATEGORIES, Tempo, TimeUs};
 
 use self::schema::{VALUE_MAX, field, timer};
 use crate::chart_image::{ChartImage, ChartKey, ChartTable};
@@ -845,6 +845,14 @@ fn fields(view: &SelectionView, cursor: Option<&RowView>) -> [i32; field::COUNT]
     for (slot, v) in (field::PLAYER_TIME_H..).zip(player_fields(&view.totals)) {
         set(slot, v);
     }
+    set(
+        field::LN_MODE,
+        match view.ln_mode {
+            LnMode::Ln => 0,
+            LnMode::Cn => 1,
+            LnMode::Hcn => 2,
+        },
+    );
     let Some(c) = view.selected.as_ref() else {
         return f;
     };

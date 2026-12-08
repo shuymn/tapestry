@@ -638,3 +638,32 @@ tests = [
     "crates/eval/tests/charge_notes.rs::a_directional_scratch_end_is_the_other_input",
     "crates/eval/tests/charge_notes.rs::each_head_ends_by_the_device_that_pressed_it",
 ]
+
+[[entry]]
+id = "SF-032"
+summary = "HCN note images by the source's names, the older names' reactive and damage swapped"
+class = "compatibility"
+reason = """
+Skins name their HCN images for the source: with a non-empty `hcnbodyActive` \
+the held, inactive, reactive and damage bodies are `hcnbodyActive`, `hcnbody`, \
+`hcnbodyReactive` and `hcnbodyMiss`; otherwise `hcnbody`, `hcnactive`, \
+`hcndamage` and `hcnreactive`, which existing skins draw their reactive and \
+damage looks with (design.md "Rendering and Skins")."""
+source = [
+    "src/bms/player/beatoraja/skin/json/JsonPlaySkinObjectLoader.java:56-71 @beatoraja-0.8.9",
+    "src/bms/player/beatoraja/skin/lr2/LR2PlaySkinLoader.java:271-272 @beatoraja-0.8.9",
+]
+sites = ["crates/skin-beatoraja/src/import/widget/note_parts.rs"]
+tests = ["crates/skin-beatoraja/tests/import_lanes.rs::hcn_parts_follow_the_new_names_else_the_old_names"]
+
+[[entry]]
+id = "SF-033"
+summary = "A CN or HCN chart row draws label 0 where the skin defines no label 3 or 4"
+class = "compatibility"
+reason = """
+A selection skin made before the CN and HCN labels still marks a chart with \
+long notes under those modes, with its LN label (design.md "Rendering and \
+Skins")."""
+source = ["src/bms/player/beatoraja/select/BarRenderer.java:388-392 @beatoraja-0.8.9"]
+sites = ["crates/skin-beatoraja/src/import/selection/mod.rs"]
+tests = ["crates/skin-beatoraja/tests/selection_frame.rs::an_undefined_cn_or_hcn_label_draws_label_zero"]

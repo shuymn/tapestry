@@ -21,7 +21,7 @@
 
 use std::cell::Cell;
 
-use bms_model::TimeUs;
+use bms_model::{LnMode, TimeUs};
 
 use super::digits::{Align, Digits, DigitsDef};
 use super::glyphs::GlyphLine;
@@ -160,14 +160,25 @@ impl LampKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowLabel {
     LongNotes,
+    Cn,
+    Hcn,
     Mines,
     Random,
 }
 
 impl RowLabel {
-    pub const COUNT: usize = 3;
+    pub const COUNT: usize = 5;
+    /// The labels a row draws at most: one of the long-note labels, by the
+    /// mode in effect, then mines and random.
+    pub const DRAWN: usize = Self::COUNT - 2;
     /// Every label, in index order.
-    pub const ALL: [Self; Self::COUNT] = [Self::LongNotes, Self::Mines, Self::Random];
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::LongNotes,
+        Self::Cn,
+        Self::Hcn,
+        Self::Mines,
+        Self::Random,
+    ];
 }
 
 /// What a song list's part shares with an element: its track, its timer,
@@ -282,7 +293,7 @@ impl SongListDef {
         let per_slot = 2_u32
             .saturating_add(text)
             .saturating_add(cells)
-            .saturating_add(u32::try_from(RowLabel::COUNT).unwrap_or(u32::MAX));
+            .saturating_add(u32::try_from(RowLabel::DRAWN).unwrap_or(u32::MAX));
         per_slot.saturating_mul(u32::try_from(self.placements.len()).unwrap_or(u32::MAX))
     }
 }
@@ -364,7 +375,7 @@ pub(crate) struct RowBind {
     pub(crate) lamp: Option<LampKey>,
     /// The level's value and its style's index.
     pub(crate) level: Option<(i32, usize)>,
-    /// By [`RowLabel::ALL`]'s order: long notes, mines, random.
+    /// By [`RowLabel::ALL`]'s order.
     pub(crate) labels: [bool; RowLabel::COUNT],
     /// The row's identity in the list of revision `list_revision`; `None`
     /// for a heading or a row the view does not number.
@@ -403,7 +414,9 @@ impl RowBind {
                 row.difficulty.map_or(0, usize::from).min(LEVEL_STYLES - 1),
             )),
             labels: [
-                features.is_some_and(|f| f.long_notes),
+                features.is_some_and(|f| f.long_notes && f.ln_mode == LnMode::Ln),
+                features.is_some_and(|f| f.long_notes && f.ln_mode == LnMode::Cn),
+                features.is_some_and(|f| f.long_notes && f.ln_mode == LnMode::Hcn),
                 features.is_some_and(|f| f.mines),
                 row.random,
             ],

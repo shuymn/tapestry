@@ -381,6 +381,22 @@ pub static PLAY: Schema = Schema {
         timer("mine.5", T),
         timer("mine.6", T),
         timer("mine.7", T),
+        timer("hcn_active.0", E),
+        timer("hcn_active.1", E),
+        timer("hcn_active.2", E),
+        timer("hcn_active.3", E),
+        timer("hcn_active.4", E),
+        timer("hcn_active.5", E),
+        timer("hcn_active.6", E),
+        timer("hcn_active.7", E),
+        timer("hcn_damage.0", E),
+        timer("hcn_damage.1", E),
+        timer("hcn_damage.2", E),
+        timer("hcn_damage.3", E),
+        timer("hcn_damage.4", E),
+        timer("hcn_damage.5", E),
+        timer("hcn_damage.6", E),
+        timer("hcn_damage.7", E),
         timer("loading", E),
         timer("screen", E),
         timer("rhythm", E),
@@ -742,22 +758,22 @@ pub mod timer {
     pub const LANES: u16 = 15;
     /// The loading lifetime's origin while the play screen loads
     /// ([`LoadState::since`](crate::LoadState::since)); off in a play.
-    pub const LOADING: u16 = 55;
+    pub const LOADING: u16 = LANES + 8 * 7;
     /// The screen's start, which an untimed element runs on: the loading
     /// lifetime's origin while loading; in a play the play state's screen
     /// origin ([`SkinFrame::screen_us`](crate::SkinFrame::screen_us)), on
     /// from the first frame and never restarted at READY.
-    pub const SCREEN: u16 = 56;
+    pub const SCREEN: u16 = LOADING + 1;
     /// The rhythm clock: its start is `now` less the time since the
     /// latest bar line at 1 000 ms per chart beat, from `play`'s start
     /// through the completed tail until the attempt finishes (a full play's
     /// finish point, a section's whole ring-out), then held.
-    pub const RHYTHM: u16 = 57;
+    pub const RHYTHM: u16 = LOADING + 2;
     /// A completed full play's fade-out, from its start (the play view's
     /// `fading`); off in Closing, in a practice round and while loading.
-    pub const FADEOUT: u16 = 58;
+    pub const FADEOUT: u16 = LOADING + 3;
     /// The number of built-in timers.
-    pub const BUILTIN: u16 = 59;
+    pub const BUILTIN: u16 = LOADING + 4;
 }
 
 /// A judgment as the skin shows it: the five grades and the empty POOR.
@@ -817,10 +833,13 @@ pub enum LaneTimer {
     Hold,
     /// The lane's latest mine hit.
     Mine,
+    HcnActive,
+    HcnDamage,
 }
 
 /// The slot of `kind`'s timer on `lane`: `press.N`, `release.N`,
-/// `bomb.N`, `hold.N` or `mine.N`, where `N` is [`Lane::index`].
+/// `bomb.N`, `hold.N`, `mine.N`, `hcn_active.N` or `hcn_damage.N`, where
+/// `N` is [`Lane::index`].
 #[must_use]
 #[expect(
     clippy::cast_possible_truncation,
@@ -1283,6 +1302,8 @@ mod tests {
             (LaneTimer::Bomb, "bomb"),
             (LaneTimer::Hold, "hold"),
             (LaneTimer::Mine, "mine"),
+            (LaneTimer::HcnActive, "hcn_active"),
+            (LaneTimer::HcnDamage, "hcn_damage"),
         ];
         for (kind, prefix) in kinds {
             for lane in Lane::all() {

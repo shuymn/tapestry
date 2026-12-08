@@ -125,11 +125,11 @@ fn every_unresolved_part_draws_shared_generated_paint() {
     let json = format!(r#""image": [], {n}, "destination": [{NOTES}]"#);
     let l = import_body(&json);
     let r = l.report();
-    assert_eq!(r.usage.note_fallbacks, 48);
+    assert_eq!(r.usage.note_fallbacks, 96);
     assert_eq!((r.usage.images, r.usage.frames), (3, 3));
     assert_eq!((r.usage.file_attempts, r.usage.files), (0, 0));
     let f = fallbacks(&l);
-    assert_eq!(f.len(), 48);
+    assert_eq!(f.len(), 96);
     // Source lane 0 is model lane 1, source lane 7 the scratch, lane 0.
     assert_eq!(f[0], ("note", 1, NoteFallback::Tap));
     assert!(f.contains(&("note", 0, NoteFallback::Tap)));
@@ -172,12 +172,13 @@ fn an_unresolved_tail_keeps_the_mode_tail_rule() {
     let to = format!(r#""lnend": {}"#, indexed_ids("x"));
     let l = lanes_edit(&[(&list("lnend", "le"), &to)], SIZES);
     assert_eq!(l.report().usage.note_fallbacks, 8);
-    // LN draws body and head, no tail; CN and HCN draw the yellow tail.
-    for (mode, tail) in [
-        (None, false),
-        (Some(LnMode::Ln), false),
-        (Some(LnMode::Cn), true),
-        (Some(LnMode::Hcn), true),
+    // LN draws body and head, no tail; CN draws the yellow tail, HCN its
+    // own resolved `hcnend`.
+    for (mode, tail, yellow) in [
+        (None, false, false),
+        (Some(LnMode::Ln), false, false),
+        (Some(LnMode::Cn), true, true),
+        (Some(LnMode::Hcn), true, false),
     ] {
         let p = painted(&l, &long_note(mode, 0), 1_150);
         let rects: Vec<[i32; 4]> = p.iter().map(|e| e.0).collect();
@@ -187,7 +188,7 @@ fn an_unresolved_tail_keeps_the_mode_tail_rule() {
         }
         want.push([100, 860, 50, 20]);
         assert_eq!(rects, want, "{mode:?}");
-        assert_eq!(p.iter().any(|e| e.1 == YELLOW), tail, "{mode:?}");
+        assert_eq!(p.iter().any(|e| e.1 == YELLOW), yellow, "{mode:?}");
     }
 }
 
@@ -373,15 +374,24 @@ fn undrawn_part_data_is_not_checked() {
     }
     let le = format!(r#""lnend": {}"#, nine("le", r#""le""#));
     lanes_edit(&[(&list("lnend", "le"), &le)], "").ok();
-    for to in [
-        r#""hcnbody": ["lb"]"#,
-        r#""hcnbody": null"#,
-        r#""hcnbody": 7"#,
-    ] {
+    for to in [r#""hcnbody": []"#, r#""hcnbody": null"#, r#""hcnbody": 7"#] {
         lanes_edit(&[(&list("hcnbody", "lb"), to)], "").ok();
     }
+}
+
+#[test]
+fn a_given_hcn_part_is_checked_as_an_ln_part() {
+    part_refused(
+        lanes_edit(&[(&list("hcnbody", "lb"), r#""hcnbody": ["lb"]"#)], ""),
+        "hcnbody",
+        PartWhy::Length { len: 1, need: 8 },
+    );
     let hcn = format!(r#""hcnstart": {}, "#, eight("ls"));
-    lanes_edit(&[(&hcn, r#""hcnstart": [null], "#)], "").ok();
+    part_refused(
+        lanes_edit(&[(&hcn, r#""hcnstart": [null], "#)], ""),
+        "hcnstart",
+        PartWhy::NullEntry { index: 0 },
+    );
 }
 
 #[test]
@@ -391,7 +401,8 @@ fn body_aliases_keep_their_selection() {
     // supplied, the lanes load.
     let drop_active = format!(", {}", list("lnactive", "la"));
     let l = lanes_edit(&[(&drop_active, "")], &active);
-    assert_eq!(l.report().usage.images, 6);
+    // `la` still counts, drawn as the HCN's inactive body (`hcnactive`).
+    assert_eq!(l.report().usage.images, 7);
     for to in [r#""lnactive": null"#, r#""lnactive": ["la", null]"#] {
         lanes_edit(&[(&list("lnactive", "la"), to)], &active).ok();
     }

@@ -144,6 +144,7 @@ pub static SELECTION: Schema = Schema {
         flag("selected.replay.2"),
         flag("selected.replay.3"),
         flag("selected.replay.4"),
+        int("ln_mode", 0, 2),
         int("settings.display_offset", -VALUE_MAX, VALUE_MAX),
         int("settings.volume_system", 0, 100),
         flag("settings.floating"),
@@ -334,11 +335,13 @@ pub mod field {
     pub const SELECTED_STOP: u16 = SELECTED_BGA + 2;
     pub const SELECTED_REPLAY_1: u16 = SELECTED_STOP + 1;
     pub const SELECTED_REPLAY_4: u16 = SELECTED_REPLAY_1 + 3;
+    /// The player's LN mode: 0 LN, 1 CN, 2 HCN.
+    pub const LN_MODE: u16 = SELECTED_REPLAY_4 + 1;
     /// The settings' fields, then the application's readouts, from here
     /// on, which a view leaves as they are
     /// ([`SelectionSettings`](crate::SelectionSettings),
     /// [`SelectionFrame::app`](crate::SelectionFrame::app)).
-    pub const SETTINGS: u16 = SELECTED_REPLAY_4 + 1;
+    pub const SETTINGS: u16 = LN_MODE + 1;
     /// The display offset in whole ms.
     pub const SETTINGS_DISPLAY_OFFSET: u16 = SETTINGS;
     /// The system volume's number, its whole percent rounded half up.
@@ -494,6 +497,7 @@ mod tests {
             (field::SELECTED_STOP, "selected.stop"),
             (field::SELECTED_REPLAY_1, "selected.replay.1"),
             (field::SELECTED_REPLAY_4, "selected.replay.4"),
+            (field::LN_MODE, "ln_mode"),
             (field::SETTINGS, "settings.display_offset"),
             (field::SETTINGS_DISPLAY_OFFSET, "settings.display_offset"),
             (field::SETTINGS_VOLUME_SYSTEM, "settings.volume_system"),
@@ -529,7 +533,7 @@ mod tests {
                 "selected.info_valid"
             ]
         );
-        assert_eq!(field::SETTINGS, field::SELECTED_REPLAY_4 + 1);
+        assert_eq!(field::SETTINGS, field::LN_MODE + 1);
         assert_eq!(
             SELECTION.timers[usize::from(timer::CHANGE)].name,
             "select.change"

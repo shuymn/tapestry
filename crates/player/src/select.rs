@@ -2049,6 +2049,7 @@ impl SelectScreen {
             selected: self.selected().map(|e| self.selected_chart(e)),
             list_revision: 0,
             totals: self.totals,
+            ln_mode: self.ln_mode,
         }
     }
 
@@ -2193,7 +2194,10 @@ impl SelectScreen {
                         level_value: level_value(h.playlevel.as_deref()),
                         difficulty: difficulty(e),
                         score: self.score_of(e),
-                        features: e.summary.as_ref().map(RowFeatures::of),
+                        features: e
+                            .summary
+                            .as_ref()
+                            .map(|s| RowFeatures::of(s, e.ln_mode_in_effect(self.ln_mode))),
                         random: e.random,
                     }
                 },
@@ -4628,7 +4632,13 @@ mod tests {
             .iter()
             .map(|r| (r.level_value, r.features, r.random))
             .collect();
-        let f = |long_notes, mines| Some(RowFeatures { long_notes, mines });
+        let f = |long_notes, mines| {
+            Some(RowFeatures {
+                long_notes,
+                mines,
+                ln_mode: bms_model::LnMode::Ln,
+            })
+        };
         assert_eq!(
             read,
             [
@@ -4646,6 +4656,46 @@ mod tests {
         s.input(key(MenuKey::Down));
         let v = s.view(0, 0, false);
         assert_eq!(v.selected.unwrap().labels.level_value, 7);
+    }
+
+    #[test]
+    fn rows_carry_the_ln_mode_in_effect_and_the_view_the_players() {
+        use bms_model::{ChartSummary, LnMode, Tempo, TimeUs};
+        let tempo = Tempo::from_units(120 * Tempo::UNITS_PER_BPM).unwrap();
+        let summary = |longs| ChartSummary {
+            taps: 1,
+            longs,
+            mines: 0,
+            length: TimeUs(1),
+            last_note_end: TimeUs(1),
+            tempo_start: tempo,
+            tempo_min: tempo,
+            tempo_max: tempo,
+        };
+        let chart = |i: usize, longs, declared| {
+            let mut e = entry(&format!(r"C:\charts\a\{i}.bms"), "t");
+            e.summary = Some(summary(longs));
+            e.ln_mode = declared;
+            e
+        };
+        let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
+        s.set_entries(vec![
+            chart(0, 1, None),
+            chart(1, 1, Some(LnMode::Hcn)),
+            chart(2, 0, Some(LnMode::Hcn)),
+        ]);
+        s.set_ln_mode(LnMode::Cn);
+        let v = s.view(0, 2, false);
+        let modes: Vec<_> = v
+            .rows
+            .iter()
+            .map(|r| r.features.map(|f| f.ln_mode))
+            .collect();
+        assert_eq!(
+            modes,
+            [Some(LnMode::Cn), Some(LnMode::Hcn), Some(LnMode::Ln)]
+        );
+        assert_eq!(v.ln_mode, LnMode::Cn);
     }
 
     /// The labels a skin draws are the player's own strings in its

@@ -7,7 +7,9 @@
 //! are the notes, the judgment line and the bar line groups
 //! ([`super::bar`]). The covers' paint is apart ([`super::cover_paint`]).
 
-use skin_model::{Filter, LaneParts, LaneStyle, LanesDef, NoteOrder, Side, Source, SourceLanes};
+use skin_model::{
+    Filter, HcnParts, LaneParts, LaneStyle, LanesDef, NoteOrder, Side, Source, SourceLanes,
+};
 
 use super::super::asset::{Axis, Crop, FALLBACK_SIZE};
 use super::super::geom::{HEIGHT, Offset, Q, Rect};
@@ -18,7 +20,7 @@ use super::super::report::{
 use super::super::track::{self, Stretch};
 use super::super::{Colour, Common, Cx, Dst, Opts, RUNTIME_OFFSETS};
 use super::SrcImage;
-use super::note_parts::LANES;
+use super::note_parts::{HCN_FALLBACK, LANES, PARTS};
 use crate::error::ImportError;
 
 /// The lanes once their destination is mapped.
@@ -274,9 +276,10 @@ impl Cx<'_> {
         // the source's generated paint (`play/SkinNote.java:112-140`),
         // except an unsized tap: the source reads its height from the
         // missing image (`JsonPlaySkinObjectLoader.java:91`).
-        let mut resolved = [[None::<u32>; 6]; LANES];
+        let mut resolved = [[None::<u32>; PARTS]; LANES];
         for (u, (lane, nodes)) in resolved.iter_mut().zip(&plan.nodes).enumerate() {
-            for ((slot, &node), &field) in lane.iter_mut().zip(nodes).zip(&plan.fields) {
+            let parts = lane.iter_mut().zip(nodes).zip(&plan.fields).zip(plan.given);
+            for (((slot, &node), &field), _) in parts.filter(|(_, given)| *given) {
                 let name = self.def.string(node, field)?.unwrap_or_default();
                 *slot = self.image_rec(&name)?;
             }
@@ -294,16 +297,13 @@ impl Cx<'_> {
         // the scratch, model lane 0.
         let model = |u: usize| if u == LANES - 1 { 0 } else { u + 1 };
         c.filter = Filter::Nearest;
-        let paints = [
-            NoteFallback::Tap,
-            NoteFallback::Long,
-            NoteFallback::Long,
-            NoteFallback::Long,
-            NoteFallback::Long,
-            NoteFallback::Mine,
-        ];
+        let paints: [NoteFallback; PARTS] = std::array::from_fn(|p| match p {
+            0 => NoteFallback::Tap,
+            5 => NoteFallback::Mine,
+            _ => NoteFallback::Long,
+        });
         let mut cells = [[0_u32; 2]; LANES];
-        let mut images = [[0_u32; 6]; LANES];
+        let mut images = [[0_u32; PARTS]; LANES];
         for (u, ((recs, nodes), (lane_images, lane_cell))) in resolved
             .iter()
             .zip(&plan.nodes)
@@ -312,6 +312,9 @@ impl Cx<'_> {
         {
             let parts = recs.iter().zip(nodes).zip(plan.fields.iter().zip(paints));
             for (p, ((img, &node), (&field, paint))) in parts.enumerate() {
+                if !plan.given.get(p).copied().unwrap_or(false) {
+                    continue;
+                }
                 let (image, cell) = match *img {
                     Some(img) => {
                         let s = self.src_image(img)?;
@@ -342,6 +345,16 @@ impl Cx<'_> {
                 }
                 if p == 0 {
                     *lane_cell = cell;
+                }
+            }
+            let first_hcn = PARTS - HCN_FALLBACK.len();
+            for (k, &from) in HCN_FALLBACK.iter().enumerate() {
+                let p = first_hcn + k;
+                if !plan.given.get(p).copied().unwrap_or(false)
+                    && let Some(&image) = lane_images.get(from)
+                    && let Some(slot) = lane_images.get_mut(p)
+                {
+                    *slot = image;
                 }
             }
         }
@@ -442,6 +455,15 @@ impl Cx<'_> {
             body_off: [0; LANES],
             mine: [0; LANES],
             line: None,
+            hcn: None,
+        };
+        let mut hcn = HcnParts {
+            head: [0; LANES],
+            tail: [0; LANES],
+            held: [0; LANES],
+            inactive: [0; LANES],
+            reactive: [0; LANES],
+            damage: [0; LANES],
         };
         for (u, ([x0, x1], imgs)) in xs.iter().zip(images).enumerate() {
             let m = model(u);
@@ -450,7 +472,20 @@ impl Cx<'_> {
             if let Some(l) = lanes.get_mut(m) {
                 *l = [x, w];
             }
-            let [n, head, tail, body_on, body_off, mine] = imgs;
+            let [
+                n,
+                head,
+                tail,
+                body_on,
+                body_off,
+                mine,
+                hcn_head,
+                hcn_tail,
+                held,
+                inactive,
+                reactive,
+                damage,
+            ] = imgs;
             for (list, v) in [
                 (&mut parts.note, n),
                 (&mut parts.head, head),
@@ -458,11 +493,25 @@ impl Cx<'_> {
                 (&mut parts.body_on, body_on),
                 (&mut parts.body_off, body_off),
                 (&mut parts.mine, mine),
+                (&mut hcn.head, hcn_head),
+                (&mut hcn.tail, hcn_tail),
+                (&mut hcn.held, held),
+                (&mut hcn.inactive, inactive),
+                (&mut hcn.reactive, reactive),
+                (&mut hcn.damage, damage),
             ] {
                 if let Some(slot) = list.get_mut(m) {
                     *slot = v;
                 }
             }
+        }
+        if plan
+            .given
+            .iter()
+            .skip(PARTS - HCN_FALLBACK.len())
+            .any(|&g| g)
+        {
+            parts.hcn = Some(hcn);
         }
         let scratch_x = lanes.first().map_or(0, |l| l[0]);
         let scratch = if lanes.iter().skip(1).all(|l| scratch_x < l[0]) {
@@ -506,9 +555,6 @@ impl Cx<'_> {
             if set {
                 self.ignored(at, NoteKind::Ignored { field });
             }
-        }
-        if plan.hcn {
-            self.ignored(at, NoteKind::Ignored { field: "hcn" });
         }
         // The BPM, STOP and time guides, which the source draws only under
         // player settings (`play/LaneRenderer.java:401-438`), are not drawn.
