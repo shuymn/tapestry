@@ -1,160 +1,38 @@
-//! A consumed callback partially evaluated into its residual (design.md
-//! "beatoraja Lua Skins", per-frame closures; docs/stage3.md §3,
-//! per-frame functions): what is known at import folded, the rest kept as
-//! typed nodes a backend maps (`import::callback` onto the expressions),
-//! never by running the callback.
-//!
-//! [`evaluate`] reads an admitted analysis ([`Admitted`]) and walks the
-//! callback's tree and the helpers it calls:
-//!
-//! - **Values known at import**: nil, booleans, integers of at most 2^53
-//!   in magnitude, floats (by their bits), strings (a captured one by its interned id, a literal
-//!   by its bytes, compared by bytes), tables without a metatable,
-//!   closures, host modules, host functions and library functions; and
-//!   the host's off value ([`Val::OffValue`]).
-//! - **What folds**: captures (upvalues, and globals through an `_ENV`
-//!   without a metatable), table entries along the static paths
-//!   ([`Analysis::entry`]), `skin_config` included, so the configuration
-//!   folds whatever its kind; module members; locals; helper
-//!   calls, inlined with their arguments; operators on known operands;
-//!   `if`, `elseif` and `else` with a known condition. Each capture read
-//!   holds only while the candidate is closed and its binding cell is
-//!   never written at frame time ([`Unsupported::Interference`]
-//!   otherwise).
-//! - **Integers follow the source's doubles**: a numeral the parser
-//!   records as wide ([`super::syntax::Ast::wide_numerals`]) and a
-//!   captured integer past 2^53 in magnitude do not fold
-//!   ([`Unsupported::Range`]), but a captured `i64::MIN` read from a
-//!   never-assigned local whose every initialization the provenance marker
-//!   recorded as the host module's `timer_off_value`
-//!   ([`super::instrument`]), with the module's proxy as the pass built it,
-//!   which is the off value. Every folded integer stays within 2^53: an
-//!   integer result past it folds to the source's double, as the program
-//!   computes it ([`skin_model::present::num`]). Values construction
-//!   computed are taken as the source's, under the construction premise,
-//!   whatever arithmetic gave them.
-//! - **What stays residual**: host reads with a known integer argument
-//!   ([`Node::Read`], each recorded in [`Residual::reads`] as it is
-//!   created on a reached path), `main_state.time()` ([`Node::StateUs`],
-//!   the program's own read, no mapping's), a timer root's slots
-//!   ([`Node::Slot`], below), `-`, `not`, `+ - * / // %` of numbers,
-//!   `math.floor`, `ceil`, `abs`, `max` and `min` of numbers
-//!   ([`Node::Math`]), comparisons, and [`Node::Select`]; known operands
-//!   fold through the program's numerics (the source's, LuaJ's). `A and B` is `Select(A, B, A)`
-//!   and `A or B` `Select(A, A, B)` on `A`'s truthiness, only nil and
-//!   false being false; a known `A` short-circuits, and `B` is never
-//!   evaluated then. An operator on a [`Node::Select`] of mixed kinds
-//!   distributes into its arms; `==` and `~=` of different kinds fold.
-//! - **Statements**: `local` (each declaration its own binding), an
-//!   assignment to the function's own locals (every value evaluated
-//!   before any is stored; a statement assigning one twice is refused),
-//!   call statements, `do`, `return` of one value or none, and `if`
-//!   joined: a residual condition runs both arms from one state and
-//!   merges their locals with [`Node::Select`], and a `return` that may
-//!   have happened travels as a condition and a value, so paths are never
-//!   split.
-//! - **Refused**, each [`Unsupported`] following the callback's role:
-//!   loops, `goto`, function constructors, `^`, bitwise operators, `..`
-//!   outside a play text's value or over an unknown operand, `#`, library
-//!   calls but the five `math` functions, method calls, table
-//!   constructors, varargs, `return` lists, recursion, a host argument that
-//!   is not a known integer, a definite Lua error on a reached path, and
-//!   string arithmetic or ordering.
-//!
-//! - **Slots**: a timer root evaluated with its slot cells
-//!   ([`evaluate`]'s `cells`, decided by the caller) reads each as
-//!   [`Node::Slot`] and assigns it as a local of its own body: its final
-//!   values are [`Residual::stores`], every return path's cell values
-//!   carried with the return as a local's are, so a store survives an early
-//!   return. A slot compares with `==` and `~=` only; arithmetic and order
-//!   on one are refused as the off value's are. A helper reaches no slot:
-//!   one that reads the cell meets a written cell ([`Unsupported::
-//!   Interference`]), one that assigns it an assignment outside its locals.
-//!
-//! The callback's result is then converted as its consumer converts it
-//! ([`Conv`]): a `draw` or `op` by truthiness, a number's `value` or an
-//! image set's as an integer (nil and booleans 0), distributed into a
-//! [`Node::Select`]'s arms; a text's `value` as it is, for the lowering to
-//! read its shape. For a text alone, the scene's constants fold (texts 1001
-//! to 1003, options 290 and 1008, recording no read) and a string read
-//! compares with `""`. For a play text alone, the chart's facts fold
-//! through the analysis's import facts: number 368, the gauge total, and
-//! 74 and 106, the whole chart's note count, each read recorded once
-//! ([`Analysis::fact_reads`]). A total past
-//! [`READOUT_MAX`](skin_model::READOUT_MAX), what the number widget
-//! shows, is recorded and then refused, so the text follows its role; a
-//! pending fact stops the import, carried by the cancellation's fatal stop
-//! with [`Analysis::pending`] set; an unavailable one stays a read. In a
-//! play text's value, `..` of two known strings or numbers folds to the
-//! joined string ([`S::Built`]), a number written by the number text rule
-//! ([`super::number_text`]), its longest text charged before it is
-//! written: one past [`MAX_FOLDED_TEXT_BYTES`] is refused by the text's
-//! role, and the bytes of one within it are charged before it is built.
-//!
-//! The residual is a DAG in one arena a lowering, dropped with it. Every
-//! node is charged against [`MAX_EXPANDED_NODES`] before it is pushed
-//! (fatal), and one past R4's nesting is refused by role as it is made;
-//! every statement, expression level, inlined call, inline-stack scan,
-//! parameter binding, environment copy and merge, string comparison and
-//! conversion or distribution visit is charged before its work, the
-//! depth bounded by [`MAX_AST_DEPTH`].
-
 use super::callback::{Admitted, Analysis, Captured, MAIN_STATE, fatal};
 use super::limits::{MAX_AST_DEPTH, MAX_EXPANDED_NODES, MAX_FOLDED_TEXT_BYTES};
 use super::syntax::{Ast, Attrib, Bin, CHUNK_ENV, EXACT, Expr, List, NONE, Stmt, Un};
 use super::{HOST_APIS, LuaLimit, LuaWhy, Unsupported};
 use skin_model::present::{self, num};
 
-/// A residual's refusal for a shape the expressions cannot hold: nesting
-/// past [`skin_model::MAX_NESTING`], or a source the trial compile
-/// refuses.
 pub(crate) const LIMITS: Unsupported = Unsupported::Construct("past the expression's limits");
 
-/// Value kinds, a node's set of them.
 pub(crate) const NIL: u8 = 1;
 pub(crate) const BOOL: u8 = 2;
-/// An integer, or a float an integer `+ - *` promoted past ±2^53 (which
-/// later operations may bring back within it), and the ±inf or NaN
-/// further `+ - *` of such a float reach: the intervals bound such a node
-/// as one that may hold a double ([`super::compile::intervals`]).
 pub(crate) const INT: u8 = 4;
 pub(crate) const OFF: u8 = 8;
 pub(crate) const STR: u8 = 16;
 pub(crate) const TABLE: u8 = 32;
 pub(crate) const FUNC: u8 = 64;
 pub(crate) const FLT: u8 = 128;
-/// The number kinds.
 pub(crate) const NUM: u8 = INT | FLT;
-/// The kinds whose every value is true.
 const TRUTHY: u8 = INT | FLT | OFF | STR | TABLE | FUNC;
 
-/// A string known at import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum S {
-    /// A captured one, by its index among [`Analysis::names`].
     Name(u32),
-    /// A literal: its file and its index in that file's strings.
     Lit { file: u16, id: u32 },
-    /// The empty string of a scene constant.
     Empty,
-    /// One a play text's `..` built, by its index among
-    /// [`Residual::built`]; compared by its bytes.
     Built(u32),
 }
 
-/// A value known at import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Val {
     Nil,
     Bool(bool),
-    /// At most [`EXACT`] in magnitude.
     Int(i64),
-    /// A float, by its bits.
     Float(u64),
-    /// The host's timer off value, only from a recorded provenance.
     OffValue,
     Str(S),
-    /// A captured table without a metatable.
     Table(u32),
     Closure(u32),
     Module(u8),
@@ -177,46 +55,21 @@ impl Val {
     }
 }
 
-/// A residual node, by its index in [`Residual`]'s arena for operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Node {
     Known(Val),
-    /// A host reader with one result, by its index in [`HOST_APIS`], and
-    /// its known integer argument.
-    Read {
-        api: u16,
-        arg: Option<i64>,
-    },
-    /// `not` of a boolean.
+    Read { api: u16, arg: Option<i64> },
     Not(u32),
-    /// `-` of a number.
     Neg(u32),
-    /// `+ - * / // %` of numbers.
     Arith(Bin, u32, u32),
-    /// A `math` function of one number (both operands the same), or `max`
-    /// or `min` of two.
     Math(MathOp, u32, u32),
-    /// A comparison: integers, booleans (`==` and `~=`), a timer read
-    /// against the off value (`==` and `~=`), or, for a text's value, a
-    /// string read against `""` (`==` and `~=`).
     Cmp(Bin, u32, u32),
-    /// `then` where the boolean `cond` holds, else `other`.
-    Select {
-        cond: u32,
-        then: u32,
-        other: u32,
-    },
-    /// A value no path gives: a return that did not happen.
+    Select { cond: u32, then: u32, other: u32 },
     Unreachable,
-    /// The frame's state clock, `main_state.time()`: µs, an integer within
-    /// ±2^53 and past it the double the source holds.
     StateUs,
-    /// A slot's value as the invocation begins: the off value or an
-    /// integer.
     Slot(u16),
 }
 
-/// A `math` function the residual keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MathOp {
     Floor,
@@ -226,7 +79,6 @@ pub(crate) enum MathOp {
     Min,
 }
 
-/// A known value as the program's numerics take it.
 pub(crate) fn num_val(v: Val) -> Option<present::Val> {
     Some(match v {
         Val::Nil => present::Val::Nil,
@@ -237,8 +89,6 @@ pub(crate) fn num_val(v: Val) -> Option<present::Val> {
     })
 }
 
-/// A value the program's numerics gave, as a known value: an integer is
-/// within [`EXACT`], a result past it the source's double.
 fn known_of(v: present::Val) -> Val {
     match v {
         present::Val::Nil => Val::Nil,
@@ -248,8 +98,6 @@ fn known_of(v: present::Val) -> Val {
     }
 }
 
-/// A numeric operation's failure: a definite Lua error (an unavailable
-/// read is never folded).
 fn failed<T>(f: present::Fail) -> R<T> {
     match f {
         present::Fail::Error => construct("a Lua error"),
@@ -257,34 +105,21 @@ fn failed<T>(f: present::Fail) -> R<T> {
     }
 }
 
-/// How the consumer converts the callback's result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Conv {
-    /// A `draw` or an `op` item: Lua's truthiness.
     Truthy,
-    /// A number's `value`: an integer, nil and booleans 0.
     Int,
-    /// A text's `value`: left as it is, its shape the lowering's to read.
     Text,
-    /// An image set's `value`: as [`Self::Int`], and a root that is exactly
-    /// a `gauge_type()` read selects by the gauge's type.
     Index,
-    /// A destination's `timer`: left as it is, a number, nil, a boolean or
-    /// the off value, for the program's `tolong()`.
     Timer,
-    /// A slider's `value`: numbers kept, nil and booleans 0, a string known
-    /// here read as a numeral ([`crate::numeral::number`], none 0), for the
-    /// program's `tofloat()`.
     Float,
 }
 
-/// Why evaluation stopped.
 pub(crate) enum Stop {
     Unsupported(Unsupported),
     Fatal(LuaWhy),
 }
 
-/// A walk's stop for `why`: fatal for a cap or cancellation.
 pub(crate) fn stop(why: Unsupported) -> Stop {
     fatal(why).map_or(Stop::Unsupported(why), Stop::Fatal)
 }
@@ -299,10 +134,6 @@ fn construct<T>(what: &'static str) -> R<T> {
     refuse(Unsupported::Construct(what))
 }
 
-/// `n` units of analysis work charged at the named `site` before its
-/// work. For a test, the site records what the real charge added to the
-/// analysis's work, and can be made to meet an exhausted allowance at
-/// its first nonempty charge, so the real check refuses it.
 pub(crate) fn charge(an: &Analysis, site: &'static str, n: u64) -> R<()> {
     #[cfg(test)]
     let before = {
@@ -319,7 +150,6 @@ pub(crate) fn charge(an: &Analysis, site: &'static str, n: u64) -> R<()> {
     r
 }
 
-/// Records, for a test, that the work charged at `site` started.
 pub(crate) fn did(site: &'static str) {
     #[cfg(test)]
     super::tests::site_did(site);
@@ -327,30 +157,22 @@ pub(crate) fn did(site: &'static str) {
     let _ = site;
 }
 
-/// A length as work units.
 pub(crate) fn units(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// A callback's residual: its nodes, each with its kinds and height, the
-/// reads created on a reached path, and its converted result.
 #[derive(Debug, Default)]
 pub(crate) struct Residual {
     nodes: Vec<Node>,
     kinds: Vec<u8>,
     heights: Vec<u16>,
-    /// Every [`Node::Read`] created, in order.
     pub(crate) reads: Vec<u32>,
     pub(crate) root: u32,
-    /// Each slot's value as the invocation ends, by slot: what it stores.
     pub(crate) stores: Vec<(u16, u32)>,
-    /// The strings a play text's `..` built ([`S::Built`]), each at most
-    /// [`MAX_FOLDED_TEXT_BYTES`].
     built: Vec<Box<[u8]>>,
 }
 
 impl Residual {
-    /// The bytes of built string `k`.
     pub(crate) fn built(&self, k: u32) -> Option<&[u8]> {
         self.built.get(k as usize).map(|b| &**b)
     }
@@ -362,7 +184,6 @@ impl Residual {
             .unwrap_or(Node::Unreachable)
     }
 
-    /// The number of nodes.
     pub(crate) fn len(&self) -> u32 {
         u32::try_from(self.nodes.len()).unwrap_or(u32::MAX)
     }
@@ -371,7 +192,6 @@ impl Residual {
         self.kinds.get(r as usize).copied().unwrap_or(0)
     }
 
-    /// The value of node `r` when it is known.
     pub(crate) fn val(&self, r: u32) -> Option<Val> {
         match self.node(r) {
             Node::Known(v) => Some(v),
@@ -379,9 +199,6 @@ impl Residual {
         }
     }
 
-    /// A residual of `nodes` in order (operands first), each given its
-    /// kinds as an evaluation gives them, its root the last: what an
-    /// evaluation could leave, for a shape no closed candidate reaches.
     #[cfg(test)]
     pub(crate) fn of(nodes: &[Node]) -> Self {
         let mut kinds: Vec<u8> = Vec::new();
@@ -401,8 +218,6 @@ impl Residual {
     }
 }
 
-/// The kind of host API `api`'s read, when it is a reader with one result
-/// the residual keeps, and its arity.
 fn reader(api: u16) -> Option<(usize, u8)> {
     match HOST_APIS.get(usize::from(api)).copied()? {
         ("main_state", "number" | "timer" | "event_index" | "judge") => Some((1, INT)),
@@ -414,8 +229,6 @@ fn reader(api: u16) -> Option<(usize, u8)> {
     }
 }
 
-/// What host read `api` of `arg` answers when the scene holds it constant:
-/// the table texts and the course and table options.
 fn scene_constant(api: u16, arg: Option<i64>) -> Option<Val> {
     let id = i32::try_from(arg?).ok()?;
     match HOST_APIS.get(usize::from(api)).copied()? {
@@ -425,18 +238,14 @@ fn scene_constant(api: u16, arg: Option<i64>) -> Option<Val> {
     }
 }
 
-/// Whether host API `api` is `main_state.text`.
 pub(crate) fn is_text(api: u16) -> bool {
     HOST_APIS.get(usize::from(api)) == Some(&("main_state", "text"))
 }
 
-/// Whether host API `api` is `main_state.timer`.
 pub(crate) fn is_timer(api: u16) -> bool {
     HOST_APIS.get(usize::from(api)) == Some(&("main_state", "timer"))
 }
 
-/// Whether expression `call`, through parentheses, is a call and `other`,
-/// through parentheses, the literal 0 or 0.0.
 fn call_against_zero(ast: &Ast, call: u32, other: u32) -> bool {
     let bare = |mut e: u32| {
         while let Expr::Paren(x) = ast.expr(e) {
@@ -452,13 +261,10 @@ fn call_against_zero(ast: &Ast, call: u32, other: u32) -> bool {
         }
 }
 
-/// Whether host API `api` is `main_state.time`.
 fn is_time(api: u16) -> bool {
     HOST_APIS.get(usize::from(api)) == Some(&("main_state", "time"))
 }
 
-/// What a function body left: no `return` yet, one that happened, or one
-/// that happened where the condition holds, with its value.
 #[derive(Clone, Copy, Debug)]
 enum Done {
     No,
@@ -466,50 +272,30 @@ enum Done {
     Maybe(u32, u32),
 }
 
-/// Locals in scope, innermost last: each declaration to its node.
 type Env = Vec<(u32, u32)>;
 
-/// One function being evaluated: its tree, instance and file, and its
-/// locals in scope, the root's slot cells first.
 struct Frame<'a> {
     ast: &'a Ast,
     inst: u32,
     file: u16,
     env: Env,
-    /// How many of `env`'s first entries are slot cells: the root's, else
-    /// none.
     cells: usize,
 }
 
 struct Eval<'a> {
-    /// Where the first proof this evaluation needed was voided by a
-    /// frame-time write, carried with its refusal.
     interfered: &'a std::cell::Cell<Option<super::callback::Site>>,
     an: &'a Analysis,
     cancelled: &'a dyn Fn() -> bool,
     res: Residual,
     depth: u32,
-    /// The instances being inlined, outermost first.
     stack: Vec<u32>,
-    /// The consumer is a text's value ([`Conv::Text`]).
     text: bool,
-    /// The consumer is a play text's value: the chart's facts fold.
     play_text: bool,
-    /// The call being evaluated is an operand of `==` or `~=` whose other
-    /// operand is a literal 0: the one place a `float_number` read may be
-    /// ([`Self::call`]). Taken by the next call.
     zero_operand: bool,
-    /// The root's slot cells, by declaration of its file, each to its slot.
     cells: &'a [(u32, u16)],
-    /// The slot cells' values on the paths that returned, while one may
-    /// have.
     ret: Option<Vec<u32>>,
 }
 
-/// Instance `inst` of admitted analysis `adm` evaluated into its
-/// residual, converted by `conv`; `cancelled` seen at each inlined
-/// function. `cells` are its slot cells, declarations of its file it
-/// captures, each with its slot; only a timer root has any.
 pub(crate) fn evaluate(
     adm: Admitted<'_>,
     inst: u32,
@@ -552,13 +338,11 @@ pub(crate) fn evaluate(
     Ok(ev.res)
 }
 
-/// The kinds of `node`, its operands' kinds `k`.
 fn kind_of(node: Node, k: impl Fn(u32) -> u8) -> u8 {
     match node {
         Node::Known(v) => v.kind(),
         Node::Read { api, .. } => reader(api).map_or(0, |(_, k)| k),
         Node::Unreachable => 0,
-        // An integer within ±2^53, past it a float (the source's double).
         Node::StateUs => INT | FLT,
         Node::Slot(_) => INT | OFF,
         Node::Not(_) | Node::Cmp(..) => BOOL,
@@ -568,7 +352,6 @@ fn kind_of(node: Node, k: impl Fn(u32) -> u8) -> u8 {
             if op == Bin::Div {
                 FLT
             } else if op == Bin::Mod {
-                // The source's `%` by a zero integer is NaN.
                 (if ka & kb & INT != 0 { INT | FLT } else { 0 }) | ((ka | kb) & FLT)
             } else {
                 (if ka & kb & INT != 0 { INT } else { 0 }) | ((ka | kb) & FLT)
@@ -608,9 +391,6 @@ impl<'a> Eval<'a> {
             | Node::Slot(_) => height,
             _ => height.saturating_add(1),
         };
-        // Past R4's nesting, refused as it is made. A test can lower the
-        // nesting to 2, so the real check refuses the first node above a
-        // leaf's parent.
         #[cfg(test)]
         let nesting = if super::tests::fail_at("height") {
             2
@@ -622,8 +402,6 @@ impl<'a> Eval<'a> {
         if usize::from(height) > nesting {
             return refuse(LIMITS);
         }
-        // For a test, the expanded count can be exhausted, so the real
-        // check refuses this node, and records what the node added.
         #[cfg(test)]
         let before = {
             if super::tests::fail_at("node") {
@@ -659,8 +437,6 @@ impl<'a> Eval<'a> {
         self.res.kind(r)
     }
 
-    /// Whether node `r` may have more than one kind: a [`Node::Select`]
-    /// operators distribute into.
     fn mixed(&self, r: u32) -> Option<(u32, u32, u32)> {
         let k = self.kind(r);
         match self.res.node(r) {
@@ -671,21 +447,15 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// What a proof resting on the captured binding cell `d` of `file`
-    /// needs: the candidate closed and the cell never written at frame
-    /// time.
     fn bound(&self, file: u16, d: u32) -> R<()> {
         if !self.an.cell_holds(file, d) {
-            // The first failure ends the evaluation: its place is the one.
             self.interfered.set(self.an.written_at(file, d));
             return refuse(Unsupported::Interference);
         }
         Ok(())
     }
 
-    /// Runs `f` one level deeper: past [`MAX_AST_DEPTH`] fatal.
     fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
-        // A test can put the walk at the cap, so the real check refuses.
         #[cfg(test)]
         if super::tests::fail_at("depth") {
             self.depth = MAX_AST_DEPTH;
@@ -701,9 +471,6 @@ impl<'a> Eval<'a> {
         r
     }
 
-    /// `then` where `cond` holds, else `other`, simplified: a known
-    /// condition, equal arms, an unreachable arm, an arm selecting on the
-    /// same condition, and `Select(c, true, false)`.
     fn select(&mut self, cond: u32, then: u32, other: u32) -> R<u32> {
         match self.val(cond) {
             Some(Val::Bool(true)) => return Ok(then),
@@ -736,8 +503,6 @@ impl<'a> Eval<'a> {
         self.push(Node::Select { cond, then, other })
     }
 
-    /// Instance `j` called with `args`: the inline stack scanned, the
-    /// parameters bound, then its body.
     fn function(&mut self, j: u32, args: &[u32]) -> R<u32> {
         #[cfg(test)]
         super::tests::expansion_witness();
@@ -762,7 +527,6 @@ impl<'a> Eval<'a> {
             return refuse(Unsupported::Capture("no reader"));
         }
         let params = ast.list(f.params);
-        // The root's slot cells, each read as its slot.
         let cells = if self.stack.is_empty() {
             self.cells
         } else {
@@ -801,8 +565,6 @@ impl<'a> Eval<'a> {
         self.stack.pop();
         r?;
         if frame.cells > 0 {
-            // Each slot's final value: the returned paths' where one
-            // returned, the end's elsewhere.
             let ret = self.ret.take().unwrap_or_default();
             for (i, &(_, k)) in cells.iter().enumerate() {
                 let end = frame.env.get(i).map_or(0, |&(_, v)| v);
@@ -825,7 +587,6 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// A block, one level deeper: statements nest as expressions do.
     fn block(&mut self, f: &mut Frame<'a>, body: List, done: &mut Done) -> R<()> {
         self.deeper(|ev| ev.block_in(f, body, done))
     }
@@ -844,7 +605,6 @@ impl<'a> Eval<'a> {
         Ok(())
     }
 
-    /// The slot of local `d` in `f`'s environment, the scan charged.
     fn slot(&self, f: &Frame<'a>, d: u32) -> R<Option<usize>> {
         self.an.charge(units(f.env.len())).map_err(stop)?;
         Ok(f.env.iter().rposition(|&(x, _)| x == d))
@@ -856,8 +616,6 @@ impl<'a> Eval<'a> {
             Stmt::Empty => Ok(()),
             Stmt::Local { names, exprs } => {
                 let (ns, es) = (ast.list(names), ast.list(exprs));
-                // Each name and value, charged before the attributes are
-                // scanned and the values buffered.
                 charge(self.an, "list:local", units(ns.len() + es.len()))?;
                 did("list:local");
                 for &d in ns {
@@ -893,8 +651,6 @@ impl<'a> Eval<'a> {
                     };
                     slots.push(k);
                 }
-                // A target assigned twice: the order the source stores
-                // in decides it.
                 self.an.charge(units(slots.len())).map_err(stop)?;
                 let mut sorted = slots.clone();
                 sorted.sort_unstable();
@@ -921,8 +677,6 @@ impl<'a> Eval<'a> {
                     _ => return construct("return list"),
                 };
                 if f.cells > 0 {
-                    // The slot cells as this path returns: joined with the
-                    // paths that returned before it.
                     let now: Vec<u32> = f.env.iter().take(f.cells).map(|&(_, v)| v).collect();
                     self.ret = Some(match (*done, self.ret.take()) {
                         (Done::Maybe(c, _), Some(before)) => {
@@ -948,13 +702,7 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// An `if`'s arms (condition, block start, block length; the `else`
-    /// arm's condition [`NONE`]): known conditions take their arm, each
-    /// residual one runs its arm from the state before, and the states
-    /// are merged from the last.
     fn branches(&mut self, f: &mut Frame<'a>, arms: &[u32], done: &mut Done) -> R<()> {
-        // The residual arms: condition, locals, return state and returned
-        // slot cells after.
         let mut taken: Vec<(u32, Env, Done, Option<Vec<u32>>)> = Vec::new();
         for arm in arms.chunks(3) {
             let &[c, s, n] = arm else {
@@ -990,7 +738,6 @@ impl<'a> Eval<'a> {
             charge(self.an, "env", units(f.env.len()))?;
             did("env");
             match (after, *done) {
-                // The arm returned: the paths past the `if` took the rest.
                 (Done::Yes(_), _) => {}
                 (_, Done::Yes(_)) => f.env = env,
                 _ => {
@@ -1012,8 +759,6 @@ impl<'a> Eval<'a> {
         Ok(())
     }
 
-    /// The returned slot cells `a` where `cond` holds and `b` elsewhere,
-    /// joined; a side where no path returned has none.
     fn merge_cells(
         &mut self,
         cond: u32,
@@ -1040,7 +785,6 @@ impl<'a> Eval<'a> {
         Ok(Some(out))
     }
 
-    /// The return states `a` where `cond` holds and `b` elsewhere, joined.
     fn merge(&mut self, cond: u32, a: Done, b: Done) -> R<Done> {
         Ok(match (a, b) {
             (Done::No, Done::No) => Done::No,
@@ -1055,7 +799,6 @@ impl<'a> Eval<'a> {
         })
     }
 
-    /// A return state as whether it returned and its value.
     fn parts(&mut self, d: Done) -> R<(u32, u32)> {
         Ok(match d {
             Done::No => (self.known(Val::Bool(false))?, self.push(Node::Unreachable)?),
@@ -1113,7 +856,6 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// Local or upvalue `d`.
     fn local(&mut self, f: &mut Frame<'a>, d: u32) -> R<u32> {
         if let Some(k) = self.slot(f, d)?
             && let Some(&(_, v)) = f.env.get(k)
@@ -1127,7 +869,6 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// Global `name` read through `env`.
     fn global(&mut self, f: &mut Frame<'a>, name: u32, env: u32) -> R<u32> {
         if env != CHUNK_ENV && self.slot(f, env)?.is_some() {
             return construct("_ENV");
@@ -1139,8 +880,6 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// A captured value, from upvalue `decl` of its tree and file when it
-    /// is one.
     fn captured(&mut self, c: Captured, decl: Option<(&Ast, u16, u32)>) -> R<u32> {
         let v = match c {
             Captured::Nil => Val::Nil,
@@ -1148,8 +887,6 @@ impl<'a> Eval<'a> {
             Captured::Int(n) if n.unsigned_abs() <= EXACT => Val::Int(n),
             Captured::Int(i64::MIN) if self.off_provenance(decl) => Val::OffValue,
             Captured::Int(_) => return refuse(Unsupported::Range),
-            // The source builds a numeric -0.0 as integer zero
-            // (`LuaValue.valueOf(double)`): its sign is not kept.
             Captured::Float(bits) if f64::from_bits(bits) == 0.0 => Val::Float(0.0_f64.to_bits()),
             Captured::Float(bits) => Val::Float(bits),
             Captured::Str(id) => Val::Str(S::Name(id)),
@@ -1166,10 +903,6 @@ impl<'a> Eval<'a> {
         self.known(v)
     }
 
-    /// Whether upvalue `decl` holds the host's off value: it is never
-    /// assigned after its declaration, the marker recorded every value its
-    /// initializer read `timer_off_value` from as the host module, and the
-    /// module's proxy is as the pass built it.
     fn off_provenance(&self, decl: Option<(&Ast, u16, u32)>) -> bool {
         let Some((ast, file, d)) = decl else {
             return false;
@@ -1180,7 +913,6 @@ impl<'a> Eval<'a> {
             && ast.decl(d).is_some_and(|x| !x.assigned)
     }
 
-    /// What a captured table with a metatable is called in a refusal.
     fn metatable(&self, id: u32) -> &'static str {
         let option = self.an.config.and_then(|c| {
             let k = self.an.names.get(&b"option"[..])?;
@@ -1198,7 +930,6 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// The bytes of literal `s`.
     fn bytes(&self, file: u16, id: u32) -> &'a [u8] {
         self.an.ast(file).map_or(&[][..], |a| a.str(id))
     }
@@ -1253,8 +984,6 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// Expressions `es` evaluated left to right, every one of them, the
-    /// first `keep` values kept; the list's length already charged.
     fn values(&mut self, f: &mut Frame<'a>, es: &[u32], keep: usize) -> R<Vec<u32>> {
         let mut vals = Vec::with_capacity(keep.min(es.len()));
         for (k, &e) in es.iter().enumerate() {
@@ -1288,10 +1017,6 @@ impl<'a> Eval<'a> {
                 let Some((arity, kind)) = reader(api) else {
                     return refuse(Unsupported::HostApi(api));
                 };
-                // A float no expression holds is read only where it is
-                // compared with a literal 0: anywhere else (truthiness,
-                // `not`, arithmetic, a local, another operand) its use
-                // would fold away or need the float.
                 if kind == FLT && !zero_operand {
                     return refuse(Unsupported::Type);
                 }
@@ -1329,11 +1054,6 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// A play text's read of a chart fact, `api` called with `arg`: the
-    /// known value, recorded first; a total past what the number widget
-    /// shows refused once recorded; a pending one stops the import with
-    /// [`Analysis::pending`] set; `None` for an unavailable one or any
-    /// other read.
     fn chart_fact(&self, api: u16, arg: Option<i64>) -> R<Option<i32>> {
         use super::facts::{Fact, FactId, FactRead, FactValue};
         if HOST_APIS.get(usize::from(api)) != Some(&("main_state", "number")) {
@@ -1354,8 +1074,6 @@ impl<'a> Eval<'a> {
                     fact,
                     value: FactValue::Int(v),
                 });
-                // Every total past the range stops here, so the recorded
-                // value, saturated past `i32`, is exact for reuse.
                 if fact == FactId::ChartTotal && !(0..=skin_model::READOUT_MAX).contains(&v) {
                     return construct("a chart total past its range");
                 }
@@ -1371,14 +1089,12 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// One visit of a conversion or an operator's distribution, charged.
     fn visit(&self) -> R<()> {
         charge(self.an, "visit", 1)?;
         did("visit");
         Ok(())
     }
 
-    /// Node `v`'s truthiness: a boolean node.
     fn truthy(&mut self, v: u32) -> R<u32> {
         self.visit()?;
         let k = self.kind(v);
@@ -1399,7 +1115,6 @@ impl<'a> Eval<'a> {
         self.select(c, a, b)
     }
 
-    /// What `v`'s truthiness is known to be.
     fn truth_of(&self, v: u32) -> Option<bool> {
         let k = self.kind(v);
         if k == BOOL {
@@ -1414,11 +1129,9 @@ impl<'a> Eval<'a> {
         (k == NIL).then_some(false)
     }
 
-    /// Node `v` as a number's value: integers kept, nil and booleans 0.
     fn integer(&mut self, v: u32) -> R<u32> {
         self.visit()?;
         let k = self.kind(v);
-        // A number stays: a float is the program's to convert.
         if k & !NUM == 0 {
             return Ok(v);
         }
@@ -1436,10 +1149,6 @@ impl<'a> Eval<'a> {
         refuse(Unsupported::Type)
     }
 
-    /// Node `v` as a slider's value: numbers kept, nil and booleans 0, a
-    /// known string read as a numeral, none 0 (a −0 kept); the off value
-    /// out of range, anything else (a table, a function) refused, as for a
-    /// number's value.
     fn float(&mut self, v: u32) -> R<u32> {
         self.visit()?;
         let k = self.kind(v);
@@ -1473,7 +1182,6 @@ impl<'a> Eval<'a> {
                     charge(self.an, "str", units(b.len()))?;
                     crate::numeral::number(b).unwrap_or(0.0)
                 }
-                // Only a play text's value builds one.
                 S::Built(_) => return refuse(Unsupported::Type),
             };
             return self.known(Val::Float(d.to_bits()));
@@ -1522,7 +1230,6 @@ impl<'a> Eval<'a> {
     fn binary(&mut self, f: &mut Frame<'a>, op: Bin, a: u32, b: u32) -> R<u32> {
         match op {
             Bin::Pow => return construct("^"),
-            // A play text's value alone joins its operands.
             Bin::Concat if !self.play_text => return construct(".."),
             Bin::BAnd | Bin::BOr | Bin::BXor | Bin::Shl | Bin::Shr => return construct("bitwise"),
             _ => {}
@@ -1561,8 +1268,6 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// Binary operator `op` (arithmetic or a comparison) of `x` and `y`,
-    /// distributed into a mixed operand's arms.
     fn op(&mut self, op: Bin, x: u32, y: u32) -> R<u32> {
         self.visit()?;
         if let Some((c, a, b)) = self.mixed(x) {
@@ -1582,7 +1287,6 @@ impl<'a> Eval<'a> {
         if ky == 0 {
             return Ok(y);
         }
-        // Both operands known numbers: what the program's numerics give.
         let nums = match (self.val(x).and_then(num_val), self.val(y).and_then(num_val)) {
             (Some(p), Some(q)) if kx & !NUM == 0 && ky & !NUM == 0 => Some((p, q)),
             _ => None,
@@ -1628,8 +1332,6 @@ impl<'a> Eval<'a> {
             }
             Bin::Eq | Bin::Ne => {
                 let eq = op == Bin::Eq;
-                // A slot against the off value, an integer or a slot: the
-                // program compares them as the source's doubles.
                 let slot = |r: u32| matches!(self.res.node(r), Node::Slot(_));
                 let comparable = |ev: &Self, r: u32| {
                     slot(r) || matches!(ev.val(r), Some(Val::OffValue | Val::Int(_)))
@@ -1675,9 +1377,6 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// A call of library function `l` with `args`: `math.floor`, `ceil`
-    /// and `abs` of one number, `max` and `min` of one or more, folded
-    /// when every argument is known; any other a refusal.
     fn library(&mut self, f: &mut Frame<'a>, l: u16, args: &[u32]) -> R<u32> {
         let name = super::sandbox::LIBS
             .get(usize::from(l))
@@ -1736,12 +1435,6 @@ impl<'a> Eval<'a> {
         Ok(acc)
     }
 
-    /// `..` of `x` and `y` in a play text's value: two known strings or
-    /// numbers joined into a built string, a number by the number text
-    /// rule; the result refused past [`MAX_FOLDED_TEXT_BYTES`] and its
-    /// bytes charged before it is built. A known operand Lua's `..` raises
-    /// on is a Lua error, the off value out of range, any other operand
-    /// refused.
     fn concat(&mut self, x: u32, y: u32) -> R<u32> {
         let (p, q) = (self.val(x), self.val(y));
         let raises = |v: Option<Val>| {
@@ -1785,8 +1478,6 @@ impl<'a> Eval<'a> {
         self.known(Val::Str(S::Built(k)))
     }
 
-    /// Known string or number `v` as the bytes `..` joins, a number by the
-    /// number text rule, its longest text charged before it is written.
     fn piece(&self, v: Val) -> R<std::borrow::Cow<'_, [u8]>> {
         use super::number_text::{NUMBER_TEXT_MAX, number_text};
         use std::borrow::Cow;
@@ -1807,8 +1498,6 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// The bytes of known string `s`, a captured one's found by its id
-    /// (charged); `None` for an id no name holds.
     fn str_bytes(&self, s: S) -> R<Option<&[u8]>> {
         Ok(match s {
             S::Empty => Some(b""),
@@ -1826,7 +1515,6 @@ impl<'a> Eval<'a> {
         })
     }
 
-    /// Whether known string `s` is empty.
     fn is_empty(&self, s: S) -> bool {
         match s {
             S::Empty => true,
@@ -1836,8 +1524,6 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// Whether known values `a` and `b` are equal in Lua; strings by their
-    /// bytes, charged.
     fn equal(&self, a: Val, b: Val) -> R<bool> {
         let (Val::Str(p), Val::Str(q)) = (a, b) else {
             if let (Some(x), Some(y)) = (num_val(a), num_val(b)) {
@@ -1847,7 +1533,6 @@ impl<'a> Eval<'a> {
         };
         match (p, q) {
             (S::Empty, s) | (s, S::Empty) => Ok(self.is_empty(s)),
-            // Only names are unique by id: a built string by its bytes.
             (S::Built(_), _) | (_, S::Built(_)) => {
                 let (Some(s), Some(t)) = (self.str_bytes(p)?, self.str_bytes(q)?) else {
                     return refuse(Unsupported::Type);
@@ -1873,7 +1558,6 @@ impl<'a> Eval<'a> {
     }
 }
 
-/// The program's arithmetic operator for Lua operator `op`.
 pub(crate) fn arith(op: Bin) -> present::Arith {
     match op {
         Bin::Add => present::Arith::Add,

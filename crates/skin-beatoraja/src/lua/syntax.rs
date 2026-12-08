@@ -1,60 +1,17 @@
-//! The importer's own Lua 5.4 lexer and parser (design.md "beatoraja Lua
-//! Skins", per-frame closures): the whole syntax, into an arena with each
-//! node's line, lexical scopes resolved as it parses, and each function
-//! constructor recorded with its byte span, so that the configured pass
-//! can tag every closure before it runs ([`super::instrument`]) and the
-//! callbacks are evaluated on the tree ([`super::residual`]), never by
-//! matching source text.
-//!
-//! Every name is resolved where it is read: to a local declaration (a
-//! `local`, a parameter, `self`, a loop variable), to the chunk's own
-//! `_ENV` cell for a bare `_ENV` no local shadows, or to a global, read
-//! through the `_ENV` in scope. A declaration records whether an
-//! assignment after its own targets it, in any function. A function lists
-//! the declarations of enclosing functions it reads directly, its
-//! upvalues, `_ENV` among them when it reads a global, and its static
-//! access paths: each chain of indexes by constant strings from one of
-//! its upvalues or a global, the entries its captures copy. Every
-//! statement keeps its parts, a float numeral its value, and an integer
-//! numeral written past 2^53 is recorded as wide
-//! ([`Ast::wide_numerals`]); each `local d = X.timer_off_value` with one
-//! name and one expression is recorded for the tagger's marker
-//! ([`Ast::marks`]).
-//!
-//! Bounds, each charged before its work: [`MAX_AST_NODES`] nodes
-//! (expressions, statements, declarations, functions, path steps and list
-//! entries)
-//! across a candidate's files, and [`MAX_AST_DEPTH`] levels of statements
-//! and subexpressions, checked before recursing, as Lua's own parser
-//! counts them (`LUAI_MAXCCALLS`); cancellation is seen every
-//! [`CHECK_EVERY`] nodes. Besides its arena, the parser keeps a shared
-//! scratch stack and, for the scopes open at the current position, a
-//! stack of declarations, a map from each name to its declarations and
-//! each open function's upvalue set.
-
 use std::collections::{HashMap, HashSet};
 
 use super::limits::{MAX_AST_DEPTH, MAX_AST_NODES};
 
-/// How many nodes are added between two looks at the cancellation
-/// request.
 const CHECK_EVERY: u32 = 4_096;
 
-/// No node.
 pub(crate) const NONE: u32 = u32::MAX;
 
-/// The prefix of the tagger's name ([`super::instrument`]).
 pub(crate) const TAG_PREFIX: &[u8] = b"tapestry_tag";
 
-/// The `_ENV` a chunk's functions start with: the chunk's own upvalue,
-/// the pass's globals.
 pub(crate) const CHUNK_ENV: u32 = u32::MAX - 1;
 
-/// The most upvalues a function records for its capture reader: a
-/// function past it gets no reader, so none of its callbacks is lowered.
 pub(crate) const MAX_READER: usize = 200;
 
-/// A binary operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bin {
     Add,
@@ -80,7 +37,6 @@ pub(crate) enum Bin {
     Or,
 }
 
-/// A unary operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Un {
     Neg,
@@ -89,75 +45,42 @@ pub(crate) enum Un {
     BNot,
 }
 
-/// A list of ids: `(start, len)` in [`Ast::lists`].
 pub(crate) type List = (u32, u32);
 
-/// An expression.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Expr {
     Nil,
     True,
     False,
     Vararg,
-    /// An integer numeral.
     Int(i64),
-    /// A float numeral, by its value's bits.
     Float(u64),
-    /// A string literal, by its index in [`Ast::strs`].
     Str(u32),
-    /// A function constructor, by its index in [`Ast::funcs`].
     Func(u32),
-    /// A local declaration's value, or [`CHUNK_ENV`] for a bare `_ENV`
-    /// no local `_ENV` shadows: the chunk's own `_ENV` cell.
     Local(u32),
-    /// A global, by its name's index in [`Ast::strs`], read through `env`:
-    /// a declaration named `_ENV`, or [`CHUNK_ENV`].
-    Global {
-        name: u32,
-        env: u32,
-    },
-    Index {
-        obj: u32,
-        key: u32,
-    },
-    Call {
-        callee: u32,
-        args: List,
-    },
-    Method {
-        obj: u32,
-        name: u32,
-        args: List,
-    },
+    Global { name: u32, env: u32 },
+    Index { obj: u32, key: u32 },
+    Call { callee: u32, args: List },
+    Method { obj: u32, name: u32, args: List },
     Binary(Bin, u32, u32),
     Unary(Un, u32),
     Paren(u32),
-    /// A table constructor: key and value pairs, the key [`NONE`] for a
-    /// positional item.
     Table(List),
 }
 
-/// A statement, with its parts: a block is a list of statements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stmt {
-    /// `local` names (declarations) `=` expressions.
     Local {
         names: List,
         exprs: List,
     },
-    /// `return` expressions.
     Return(List),
-    /// `;`.
     Empty,
-    /// Targets (each a local, a global or an index) `=` expressions.
     Assign {
         targets: List,
         exprs: List,
     },
-    /// A call statement: its call or method call expression.
     Call(u32),
-    /// `if`: three ids an arm, its condition and its block's list (start,
-    /// length), the `else` arm's condition [`NONE`].
     If(List),
     While {
         cond: u32,
@@ -167,8 +90,6 @@ pub(crate) enum Stmt {
         body: List,
         cond: u32,
     },
-    /// A numeric `for`: its variable's declaration and its bounds, the
-    /// step [`NONE`] when absent.
     NumericFor {
         var: u32,
         start: u32,
@@ -176,32 +97,26 @@ pub(crate) enum Stmt {
         step: u32,
         body: List,
     },
-    /// A generic `for`: its variables' declarations and its expressions.
     GenericFor {
         names: List,
         exprs: List,
         body: List,
     },
     Do(List),
-    /// `local function`: its declaration and its function.
     LocalFunction {
         decl: u32,
         func: u32,
     },
-    /// A function statement: its target (a local, a global or an index)
-    /// and its function.
     Function {
         target: u32,
         func: u32,
     },
     Break,
-    /// `goto` and a label, by their name's index in [`Ast::strs`].
     Goto(u32),
     Label(u32),
 }
 
 impl Stmt {
-    /// The construct's name, as a refusal names it.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Local { .. } => "local",
@@ -223,12 +138,6 @@ impl Stmt {
     }
 }
 
-/// One step of a static access path: the constant string `key` (an index
-/// of [`Ast::strs`]) read from the value of step `parent` (an index among
-/// its function's paths) or, for a first step (`parent` [`NONE`]), from
-/// binding `root`, an upvalue of the function: an enclosing function's
-/// declaration or [`CHUNK_ENV`]. A global read is a first step from the
-/// `_ENV` it is read through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Path {
     pub(crate) parent: u32,
@@ -236,7 +145,6 @@ pub(crate) struct Path {
     pub(crate) key: u32,
 }
 
-/// What declared a local.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeclKind {
     Local,
@@ -246,7 +154,6 @@ pub(crate) enum DeclKind {
     ForVar,
 }
 
-/// A local's attribute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attrib {
     None,
@@ -254,68 +161,41 @@ pub(crate) enum Attrib {
     Close,
 }
 
-/// A local declaration.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Decl {
-    /// The name's bytes in the source.
     pub(crate) name: (u32, u32),
-    /// The function it belongs to.
     pub(crate) func: u32,
     pub(crate) kind: DeclKind,
     pub(crate) attrib: Attrib,
-    /// The expression whose first value initializes it (`local x = e`),
-    /// else [`NONE`]; a `local function`'s is its function's expression.
     pub(crate) init: u32,
-    /// Whether it is named `_ENV`.
     pub(crate) env: bool,
-    /// Whether an assignment after its declaration targets it, in any
-    /// function.
     pub(crate) assigned: bool,
-    /// Whether an assignment in a function other than its own targets it
-    /// (an upvalue write).
     pub(crate) assigned_inner: bool,
 }
 
-/// How a function constructor is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Form {
-    /// `function (...) ... end` as an expression.
     Expr,
-    /// `local function name`.
     Local { decl: u32 },
-    /// `function a.b:c`: the names' source spans in [`Ast::lists`]
-    /// (pairs), and whether the last is a method.
     Named { names: List, method: bool },
 }
 
-/// A function constructor.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Func {
     pub(crate) form: Form,
-    /// Where its `function` keyword (or `local`) starts, and where the
-    /// token after its parameter list's `(` starts.
     pub(crate) start: u32,
     pub(crate) open: u32,
-    /// Where the byte after its `end` is.
     pub(crate) end: u32,
     pub(crate) line: u32,
-    /// The column of `start` on its line, in characters from 1
-    /// ([`columns`]).
     pub(crate) col: u32,
     pub(crate) params: List,
     pub(crate) vararg: bool,
     pub(crate) body: List,
-    /// The declarations of enclosing functions it reads, or
-    /// [`CHUNK_ENV`]: its capture reader's order.
     pub(crate) upvalues: List,
-    /// More upvalues than [`MAX_READER`]: it has no reader.
     pub(crate) unread: bool,
-    /// Its static access paths, a span of [`Ast::paths`] (start, length),
-    /// each step after its parent: the entries its captures copy.
     pub(crate) paths: (u32, u32),
 }
 
-/// One file's tree.
 #[derive(Debug, Default)]
 pub(crate) struct Ast {
     pub(crate) exprs: Vec<Expr>,
@@ -325,29 +205,15 @@ pub(crate) struct Ast {
     pub(crate) decls: Vec<Decl>,
     pub(crate) funcs: Vec<Func>,
     pub(crate) lists: Vec<u32>,
-    /// Every function's static access paths, each function's together.
     pub(crate) paths: Vec<Path>,
-    /// String literals and field names: spans of [`Self::bytes`].
     pub(crate) strs: Vec<(u32, u32)>,
     pub(crate) bytes: Vec<u8>,
-    /// Where each statement but a `return` ends: the byte after its last
-    /// token, in increasing order.
     pub(crate) stmt_ends: Vec<u32>,
-    /// The numbers `n` of the names `tapestry_tag<n>` the source uses,
-    /// which the tagger's name avoids ([`super::instrument`]).
     pub(crate) tag_names: Vec<u64>,
-    /// The integer numerals whose value as written is past [`EXACT`], by
-    /// expression id in increasing order, each charged as a node: the
-    /// source's LuaJ holds another double ([`Ast::wide`]).
     pub(crate) wide_numerals: Vec<u32>,
-    /// The `local d = X.timer_off_value` declarations, one name and one
-    /// expression, each charged as a node: the tagger marks them
-    /// ([`super::instrument`]).
     pub(crate) marks: Vec<Mark>,
 }
 
-/// A `local d = X.timer_off_value` declaration: `d`, where `X` starts,
-/// and where the `.` after it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Mark {
     pub(crate) decl: u32,
@@ -356,7 +222,6 @@ pub(crate) struct Mark {
 }
 
 impl Ast {
-    /// The ids of list `l`.
     pub(crate) fn list(&self, (start, len): List) -> &[u32] {
         let (s, e) = (start as usize, start as usize + len as usize);
         self.lists.get(s..e).unwrap_or_default()
@@ -386,19 +251,15 @@ impl Ast {
         self.funcs.get(id as usize)
     }
 
-    /// Function `f`'s static access paths.
     pub(crate) fn paths(&self, f: &Func) -> &[Path] {
         let (s, n) = (f.paths.0 as usize, f.paths.1 as usize);
         self.paths.get(s..s + n).unwrap_or_default()
     }
 
-    /// Whether expression `e` is a wide integer numeral
-    /// ([`Self::wide_numerals`]): a binary search.
     pub(crate) fn wide(&self, e: u32) -> bool {
         self.wide_numerals.binary_search(&e).is_ok()
     }
 
-    /// The bytes of string `id`.
     pub(crate) fn str(&self, id: u32) -> &[u8] {
         self.strs
             .get(id as usize)
@@ -407,19 +268,14 @@ impl Ast {
     }
 }
 
-/// Why the parser stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fail {
-    /// The source is not Lua as this parser reads it, at a line.
     Syntax(u32),
-    /// [`MAX_AST_NODES`].
     Nodes,
-    /// [`MAX_AST_DEPTH`], at a line.
     Depth(u32),
     Cancelled,
 }
 
-/// 2^53: every integer of at most this magnitude is exact as a double.
 pub(crate) const EXACT: u64 = 1 << 53;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -427,13 +283,9 @@ enum Tok {
     Eof,
     Name,
     Int(i64),
-    /// An integer numeral whose value as written is past [`EXACT`], as
-    /// Lua 5.4 reads it.
     Wide(i64),
-    /// A float numeral, by its value's bits.
     Float(u64),
     Str(u32),
-    // Keywords.
     And,
     Break,
     Do,
@@ -456,7 +308,6 @@ enum Tok {
     True,
     Until,
     While,
-    // Symbols.
     Plus,
     Minus,
     Star,
@@ -533,29 +384,22 @@ fn is_alnum(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
 }
 
-/// Lua's whitespace (`lisspace` in the C locale).
 fn is_space(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
-/// The lexer: a cursor over the source.
 #[derive(Clone, Copy)]
 struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
     line: u32,
-    /// The cancellation request, seen every [`TICK_EVERY`] bytes scanned.
     cancel: &'a dyn Fn() -> bool,
     steps: u32,
 }
 
-/// How many bytes the lexer scans between two looks at the cancellation
-/// request, whatever token they are in.
 const TICK_EVERY: u32 = 1 << 16;
 
 impl Lexer<'_> {
-    /// One byte scanned: the cancellation request seen every
-    /// [`TICK_EVERY`].
     fn tick(&mut self) -> Result<(), Fail> {
         self.steps = self.steps.wrapping_add(1);
         if self.steps.is_multiple_of(TICK_EVERY) && (self.cancel)() {
@@ -576,8 +420,6 @@ impl Lexer<'_> {
         Fail::Syntax(self.line)
     }
 
-    /// Past a newline sequence (`inclinenumber`): `\n`, `\r`, `\n\r` or
-    /// `\r\n`, one line.
     fn newline(&mut self) {
         let first = self.cur();
         self.pos += 1;
@@ -587,8 +429,6 @@ impl Lexer<'_> {
         self.line = self.line.saturating_add(1);
     }
 
-    /// The level of a long bracket at the cursor (`[`, `=`s, `[`), the
-    /// cursor past it; `None`, and the cursor kept, when there is none.
     fn long_open(&mut self) -> Result<Option<usize>, Fail> {
         let mut k = 1;
         while self.at(k) == Some(b'=') {
@@ -605,8 +445,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// A long string's or comment's content after its opening bracket,
-    /// newlines as `\n`, into `out` when given.
     fn long_body(&mut self, level: usize, mut out: Option<&mut Vec<u8>>) -> Result<(), Fail> {
         if matches!(self.cur(), Some(b'\n' | b'\r')) {
             self.newline();
@@ -646,7 +484,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// A quoted string's content, the cursor past its opening quote.
     fn short_string(&mut self, quote: u8, out: &mut Vec<u8>) -> Result<(), Fail> {
         loop {
             self.tick()?;
@@ -671,7 +508,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// An escape after its `\` (`llex.c`, `read_string`).
     fn escape(&mut self, out: &mut Vec<u8>) -> Result<(), Fail> {
         let Some(c) = self.cur() else {
             return Err(self.fail());
@@ -767,7 +603,6 @@ impl Lexer<'_> {
         Ok(())
     }
 
-    /// A numeral (`read_numeral`): an integer when Lua reads one.
     fn numeral(&mut self) -> Result<Tok, Fail> {
         let start = self.pos;
         let hex = self.cur() == Some(b'0') && matches!(self.at(1), Some(b'x' | b'X'));
@@ -801,7 +636,6 @@ impl Lexer<'_> {
         r?.ok_or(fail)
     }
 
-    /// The next token, its strings decoded into `bytes`.
     fn next(&mut self, ast: &mut Ast) -> Result<Token, Fail> {
         loop {
             self.tick()?;
@@ -813,8 +647,6 @@ impl Lexer<'_> {
                 c if is_space(c) => self.pos += 1,
                 b'-' if self.at(1) == Some(b'-') => {
                     self.pos += 2;
-                    // A bracket that opens no long comment starts a short one
-                    // (`llex.c`): `--[=` is a comment to the line's end.
                     if self.cur() == Some(b'[')
                         && let Ok(Some(level)) = self.long_open()
                     {
@@ -931,7 +763,6 @@ impl Lexer<'_> {
     }
 }
 
-/// Records the bytes from `from` as a string.
 fn push_str(ast: &mut Ast, from: usize) -> u32 {
     let s = u32::try_from(from).unwrap_or(u32::MAX);
     let e = u32::try_from(ast.bytes.len()).unwrap_or(u32::MAX);
@@ -939,7 +770,6 @@ fn push_str(ast: &mut Ast, from: usize) -> u32 {
     u32::try_from(ast.strs.len() - 1).unwrap_or(u32::MAX)
 }
 
-/// `v` as Lua's `\u{}` writes it (`luaO_utf8esc`): up to six bytes.
 fn utf8(v: u32, out: &mut Vec<u8>) {
     let low = |x: u32| x.to_le_bytes()[0];
     if v < 0x80 {
@@ -963,16 +793,7 @@ fn utf8(v: u32, out: &mut Vec<u8>) {
     out.extend_from_slice(&buf[6 - n..]);
 }
 
-/// A numeral's token, as `luaO_str2num` reads it: an integer when it has
-/// only decimal digits that fit (an overflowing one is a float) or is
-/// hexadecimal without a point or an exponent (wrapping), else a float
-/// when it reads as one, its value rounded to nearest as `strtod` rounds
-/// it; `None` when it is malformed. An integer whose value as written is
-/// past [`EXACT`] is [`Tok::Wide`]: the source's LuaJ reads it as a double
-/// (`LexState.strx2number` accumulates a hexadecimal one in a double,
-/// which keeps it positive), another value than the integer.
 fn number(text: &[u8], tick: &mut dyn FnMut() -> Result<(), Fail>) -> Result<Option<Tok>, Fail> {
-    // Each byte visited once per scan, each visit a tick.
     let mut all = |t: &[u8], f: fn(&u8) -> bool| -> Result<bool, Fail> {
         for c in t {
             tick()?;
@@ -987,7 +808,6 @@ fn number(text: &[u8], tick: &mut dyn FnMut() -> Result<(), Fail>) -> Result<Opt
         let digits = &text[2..];
         if !digits.is_empty() && all(digits, u8::is_ascii_hexdigit)? {
             let mut v: u64 = 0;
-            // The value as written, while it is within `EXACT`.
             let mut exact = Some(0_u64);
             for &d in digits {
                 tick()?;
@@ -1030,8 +850,6 @@ fn number(text: &[u8], tick: &mut dyn FnMut() -> Result<(), Fail>) -> Result<Opt
     Ok(float(text, false, tick)?.then(|| Tok::Float(decimal_float(text))))
 }
 
-/// The bits of decimal float numeral `t`, already checked: Rust's reading
-/// rounds to nearest, as `strtod` does.
 fn decimal_float(t: &[u8]) -> u64 {
     std::str::from_utf8(t)
         .ok()
@@ -1040,17 +858,8 @@ fn decimal_float(t: &[u8]) -> u64 {
         .to_bits()
 }
 
-/// The most significant hexadecimal digits a float numeral's value keeps
-/// exactly: past them, a digit only moves the exponent and, when not
-/// zero, marks the value as above the kept ones (which rounding sees).
 const HEX_DIGITS: u32 = 30;
 
-/// The bits of hexadecimal float numeral `t` (after its `0x`), already
-/// checked: rounded to nearest, ties to even, as `strtod` rounds it; each
-/// digit visited a tick. The bits follow the sandbox's VM (Lua 5.4 with a
-/// correctly rounding `strtod`), not the source's LuaJ, which can round a
-/// long hexadecimal numeral otherwise; nothing reads float bits before
-/// the presentation program (docs/stage3.md S7-06d).
 fn hex_float(t: &[u8], tick: &mut dyn FnMut() -> Result<(), Fail>) -> Result<u64, Fail> {
     let (mut m, mut e, mut sig, mut sticky, mut dot) = (0_u128, 0_i64, 0_u32, false, false);
     let mut i = 0;
@@ -1060,7 +869,6 @@ fn hex_float(t: &[u8], tick: &mut dyn FnMut() -> Result<(), Fail>) -> Result<u64
         } else if let Some(d) = char::from(c).to_digit(16) {
             tick()?;
             if sig == 0 && d == 0 {
-                // A leading zero.
             } else if sig < HEX_DIGITS {
                 sig += 1;
                 m = m * 16 + u128::from(d);
@@ -1093,15 +901,11 @@ fn hex_float(t: &[u8], tick: &mut dyn FnMut() -> Result<(), Fail>) -> Result<u64
     Ok(scaled(m, e, sticky).to_bits())
 }
 
-/// `m · 2^e`, `sticky` when the true value is a little above it, rounded
-/// to the nearest `f64`, ties to even.
 fn scaled(m: u128, e: i64, sticky: bool) -> f64 {
     if m == 0 {
         return 0.0;
     }
     let n = i64::from(128 - m.leading_zeros());
-    // The value's top bit, then the significand bits a normal or a
-    // subnormal result keeps.
     let top = n - 1 + e;
     let keep = if top >= -1022 { 53 } else { 53 - (-1022 - top) };
     if keep < 0 {
@@ -1122,14 +926,10 @@ fn scaled(m: u128, e: i64, sticky: bool) -> f64 {
     if top + i64::from(q >> keep.max(0) != 0) > 1023 {
         return f64::INFINITY;
     }
-    // `q` holds at most 54 bits, its lowest bit's weight `2^low` is at
-    // least the least subnormal and at most the value's top bit, and the
-    // result is representable: an exact conversion and one exact product.
     let q = q as f64;
     q * pow2(low)
 }
 
-/// `2^k` for `k` in `-1074..=1023`, built from its bits.
 fn pow2(k: i64) -> f64 {
     if k >= -1022 {
         f64::from_bits(u64::try_from(k + 1023).unwrap_or(0) << 52)
@@ -1138,10 +938,6 @@ fn pow2(k: i64) -> f64 {
     }
 }
 
-/// Whether `t` is a float numeral's mantissa and exponent: digits with
-/// at most one point, at least one digit, and an optional exponent with a
-/// sign and at least one decimal digit (`p` for hexadecimal); each byte
-/// visited a tick.
 fn float(t: &[u8], hex: bool, tick: &mut dyn FnMut() -> Result<(), Fail>) -> Result<bool, Fail> {
     let digit = |c: u8| {
         if hex {
@@ -1188,58 +984,39 @@ fn float(t: &[u8], hex: bool, tick: &mut dyn FnMut() -> Result<(), Fail>) -> Res
     Ok(i == t.len())
 }
 
-/// A function being parsed: its index and its upvalues so far.
 struct FuncState {
     id: u32,
     upvalues: Vec<u32>,
-    /// [`Self::upvalues`] as a set, for O(1) membership.
     seen: HashSet<u32>,
     unread: bool,
-    /// The length of the scope stack where its locals start.
     base: usize,
-    /// Its static access paths so far.
     paths: Vec<Path>,
 }
 
-/// Where a suffixed expression stands on a static access path.
 #[derive(Clone, Copy)]
 enum PathAt {
-    /// On none.
     Off,
-    /// At an upvalue binding, before any step.
     Root(u32),
-    /// After a step, by its index among the function's paths.
     Step(u32),
 }
 
-/// The most locals a function has in scope at once: Lua's own
-/// (`MAXVARS`), so a chunk past it is one Lua refuses too.
 const MAX_LOCALS: usize = 200;
 
-/// The parser of one file.
 struct Parser<'a, 'c> {
     lex: Lexer<'a>,
     tok: Token,
     ast: Ast,
-    /// Nodes charged so far, across the candidate.
     charged: &'c mut u64,
     cancel: &'c dyn Fn() -> bool,
     depth: u32,
-    /// The locals in scope, innermost last, and by name.
     active: Vec<u32>,
     by_name: HashMap<Vec<u8>, Vec<u32>>,
     funcs: Vec<FuncState>,
-    /// The shared scratch stack lists are gathered on.
     scratch: Vec<u32>,
-    /// Where the last token consumed ends.
     last_end: u32,
-    /// The last index by `.name` parsed: its expression and where its
-    /// `.` starts.
     last_dot: (u32, u32),
 }
 
-/// Parses `src`, charging its nodes to `charged` (the candidate's count
-/// so far), looking at `cancel` every [`CHECK_EVERY`] nodes.
 pub(crate) fn parse(src: &[u8], charged: &mut u64, cancel: &dyn Fn() -> bool) -> Result<Ast, Fail> {
     let mut lex = Lexer {
         src,
@@ -1270,14 +1047,6 @@ pub(crate) fn parse(src: &[u8], charged: &mut u64, cancel: &dyn Fn() -> bool) ->
     Ok(ast)
 }
 
-/// Sets each function's column: the characters (UTF-8 lead bytes) from
-/// the last `\n` or `\r` before its `start` up to it, from 1. Every line
-/// end the lexer reads (`\n`, `\r`, `\r\n`, `\n\r`) ends in one of those
-/// bytes, so this is its line's column whatever the file's line ends (a
-/// leading byte order mark never reaches here: the lexer refuses it, as
-/// Lua's own loader does). The functions are in the order their
-/// constructors start, so one walk forward over `src` serves them all; a
-/// function out of that order starts the walk again.
 fn columns(src: &[u8], funcs: &mut [Func]) {
     let (mut pos, mut col) = (0_usize, 1_u32);
     for f in funcs {
@@ -1302,7 +1071,6 @@ impl<'a> Parser<'a, '_> {
         Fail::Syntax(self.tok.line)
     }
 
-    /// One node charged before it is added.
     fn charge(&mut self) -> Result<(), Fail> {
         if *self.charged >= MAX_AST_NODES {
             return Err(Fail::Nodes);
@@ -1314,10 +1082,6 @@ impl<'a> Parser<'a, '_> {
         Ok(())
     }
 
-    /// [`Self::charge`] at a named site, which a test can make fail.
-    /// For a test, the site records what the real charge added to the
-    /// node count, and can be made to meet a spent count, so the real
-    /// check refuses.
     fn charge_at(&mut self, site: &'static str) -> Result<(), Fail> {
         #[cfg(test)]
         let before = {
@@ -1374,7 +1138,6 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    /// The token after the current one, the lexer left where it was.
     fn peek(&mut self) -> Result<Tok, Fail> {
         let saved = self.lex;
         let (strs, bytes) = (self.ast.strs.len(), self.ast.bytes.len());
@@ -1405,7 +1168,6 @@ impl<'a> Parser<'a, '_> {
         Ok(u32::try_from(self.ast.stmts.len() - 1).unwrap_or(NONE))
     }
 
-    /// The scratch entries from `mark` moved into a list, each charged.
     fn list_from(&mut self, mark: usize) -> Result<List, Fail> {
         let n = self.scratch.len().saturating_sub(mark);
         for _ in 0..n {
@@ -1420,7 +1182,6 @@ impl<'a> Parser<'a, '_> {
         self.funcs.last().map_or(NONE, |f| f.id)
     }
 
-    /// Declares a local (not yet in scope).
     fn declare(&mut self, name: (u32, u32), kind: DeclKind) -> Result<u32, Fail> {
         self.charge()?;
         let env = self.name_bytes(name) == b"_ENV";
@@ -1437,13 +1198,10 @@ impl<'a> Parser<'a, '_> {
         Ok(u32::try_from(self.ast.decls.len() - 1).unwrap_or(NONE))
     }
 
-    /// The local named `name` in scope, innermost first: a hash of the
-    /// name, O(its length).
     fn lookup(&self, name: &[u8]) -> Option<u32> {
         self.by_name.get(name).and_then(|ds| ds.last().copied())
     }
 
-    /// The name declaration `d` is in scope by, borrowed from the source.
     fn decl_name(&self, d: u32) -> &'a [u8] {
         match self.ast.decls.get(d as usize) {
             Some(x) if x.kind == DeclKind::SelfParam => b"self",
@@ -1452,8 +1210,6 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    /// Brings declaration `d` into scope; past [`MAX_LOCALS`] in its
-    /// function the chunk is refused, as Lua refuses it.
     fn bind(&mut self, d: u32) -> Result<(), Fail> {
         let base = self.funcs.last().map_or(0, |f| f.base);
         if self.active.len() - base >= MAX_LOCALS {
@@ -1465,7 +1221,6 @@ impl<'a> Parser<'a, '_> {
         Ok(())
     }
 
-    /// Ends the scopes opened since the stack was `len` long.
     fn unbind_to(&mut self, len: usize) {
         while self.active.len() > len {
             let Some(d) = self.active.pop() else {
@@ -1481,8 +1236,6 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    /// Records that the current function reads `up` (a declaration or
-    /// [`CHUNK_ENV`]) when it belongs to an enclosing function.
     fn use_binding(&mut self, up: u32) {
         let owner = if up == CHUNK_ENV {
             NONE
@@ -1503,9 +1256,6 @@ impl<'a> Parser<'a, '_> {
         f.upvalues.push(up);
     }
 
-    /// A name read as a value: a local, the chunk's `_ENV` cell for a bare
-    /// `_ENV` no local shadows (Lua's own upvalue of the chunk, never a
-    /// global named `_ENV`), or a global through `_ENV`.
     fn name_expr(&mut self, t: Token) -> Result<u32, Fail> {
         let name = self.name_bytes((t.start, t.end));
         if let Some(d) = self.lookup(name) {
@@ -1521,9 +1271,6 @@ impl<'a> Parser<'a, '_> {
         self.expr(Expr::Global { name, env }, t.line)
     }
 
-    /// Whether binding `d` (a declaration or [`CHUNK_ENV`]) is an upvalue
-    /// of the current function, one whose captures are copied: never in
-    /// the chunk, which no root is.
     fn is_upvalue(&self, d: u32) -> bool {
         let current = self.current_func();
         if current == 0 || current == NONE {
@@ -1537,8 +1284,6 @@ impl<'a> Parser<'a, '_> {
                 .is_some_and(|x| x.func != current)
     }
 
-    /// Where expression `e`, just read, stands on a static access path: a
-    /// global read through an upvalue `_ENV` is its first step.
     fn path_root(&mut self, e: u32) -> Result<PathAt, Fail> {
         match self.ast.expr(e) {
             Expr::Local(d) if self.is_upvalue(d) => Ok(PathAt::Root(d)),
@@ -1549,8 +1294,6 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    /// The step reading the constant string `key` after `at`, charged
-    /// before it is added.
     fn path_step(&mut self, at: PathAt, key: u32) -> Result<PathAt, Fail> {
         let (parent, root) = match at {
             PathAt::Off => return Ok(PathAt::Off),
@@ -1566,7 +1309,6 @@ impl<'a> Parser<'a, '_> {
         Ok(PathAt::Step(i))
     }
 
-    /// A field name as a string.
     fn field_name(&mut self, t: Token) -> u32 {
         let from = self.ast.bytes.len();
         let (s, e) = (t.start as usize, t.end as usize);
@@ -1576,7 +1318,6 @@ impl<'a> Parser<'a, '_> {
     }
 
     fn chunk(&mut self) -> Result<(), Fail> {
-        // The chunk is function 0, a vararg function with no parameters.
         self.charge()?;
         self.ast.funcs.push(Func {
             form: Form::Expr,
@@ -1619,7 +1360,6 @@ impl<'a> Parser<'a, '_> {
         )
     }
 
-    /// A block, its scope closed after it.
     fn block(&mut self) -> Result<List, Fail> {
         let scope = self.active.len();
         let list = self.block_open()?;
@@ -1627,7 +1367,6 @@ impl<'a> Parser<'a, '_> {
         Ok(list)
     }
 
-    /// A block's statements; its locals stay in scope (for `until`).
     fn block_open(&mut self) -> Result<List, Fail> {
         let mark = self.scratch.len();
         while !self.block_end() {
@@ -1751,7 +1490,6 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    /// A condition, `kw` and a block.
     fn cond_block(&mut self, kw: Tok) -> Result<(u32, List), Fail> {
         let cond = self.expression()?;
         self.expect(kw)?;
@@ -1759,8 +1497,6 @@ impl<'a> Parser<'a, '_> {
         Ok((cond, body))
     }
 
-    /// An `if` arm onto the scratch stack: its condition, `kw`, and its
-    /// block's list.
     fn arm(&mut self, kw: Tok) -> Result<(), Fail> {
         let (cond, (s, n)) = self.cond_block(kw)?;
         for id in [cond, s, n] {
@@ -1825,9 +1561,6 @@ impl<'a> Parser<'a, '_> {
     fn function_stat(&mut self, line: u32) -> Result<u32, Fail> {
         let start = self.advance()?.start;
         let first = self.expect(Tok::Name)?;
-        // The first name is read (a field target) or assigned (a plain
-        // name); each name but the last is read, a static access path's
-        // step when it is one, and the last is assigned.
         let mark = self.scratch.len();
         self.scratch.push(first.start);
         self.scratch.push(first.end);
@@ -1895,8 +1628,6 @@ impl<'a> Parser<'a, '_> {
             self.exprlist()?;
         }
         let exprs = self.list_from(mark)?;
-        // `local d = X.timer_off_value`, the index by `.` the whole
-        // expression: a declaration the tagger marks.
         if let (&[decl], &[e]) = (self.ast.list(names), self.ast.list(exprs))
             && let Expr::Index { key, .. } = self.ast.expr(e)
             && matches!(self.ast.expr(key), Expr::Str(s) if self.ast.str(s) == b"timer_off_value")
@@ -1911,8 +1642,6 @@ impl<'a> Parser<'a, '_> {
                 dot: self.last_dot.1,
             });
         }
-        // Each name its own initializer, a call's first result; the names
-        // past the expressions have none.
         let ns = self.ast.list(names).to_vec();
         let es = self.ast.list(exprs).to_vec();
         for (i, &d) in ns.iter().enumerate() {
@@ -1951,8 +1680,6 @@ impl<'a> Parser<'a, '_> {
         self.stmt(Stmt::Call(e), line)
     }
 
-    /// Checks an assignment's target: a local (counted as assigned), a
-    /// global, or a field.
     fn target(&mut self, e: u32) -> Result<(), Fail> {
         match self.ast.expr(e) {
             Expr::Local(d) => {
@@ -1968,17 +1695,12 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    /// Entry `id` onto the scratch stack, charged as a list entry before
-    /// it is pushed: a list of such entries is taken by
-    /// [`Self::list_charged`].
     fn push_charged(&mut self, id: u32) -> Result<(), Fail> {
         self.charge()?;
         self.scratch.push(id);
         Ok(())
     }
 
-    /// The scratch entries from `mark`, each already charged by
-    /// [`Self::push_charged`], moved into a list.
     fn list_charged(&mut self, mark: usize) -> List {
         let n = self.scratch.len().saturating_sub(mark);
         let start = u32::try_from(self.ast.lists.len()).unwrap_or(NONE);
@@ -1986,7 +1708,6 @@ impl<'a> Parser<'a, '_> {
         (start, u32::try_from(n).unwrap_or(NONE))
     }
 
-    /// A function body after its name: parameters, block and `end`.
     fn body(&mut self, form: Form, start: u32, method: bool, line: u32) -> Result<u32, Fail> {
         self.charge()?;
         let id = u32::try_from(self.ast.funcs.len()).unwrap_or(NONE);
@@ -2018,7 +1739,6 @@ impl<'a> Parser<'a, '_> {
         let open = self.tok.start;
         let mark = self.scratch.len();
         if method {
-            // `self`, implicit: its name is not in the source.
             let d = self.declare((0, 0), DeclKind::SelfParam)?;
             self.bind(d)?;
             self.scratch.push(d);
@@ -2051,7 +1771,6 @@ impl<'a> Parser<'a, '_> {
         let mark = self.scratch.len();
         self.scratch.extend(ups.iter().copied());
         let upvalues = self.list_from(mark)?;
-        // Its paths, each charged as it was added, kept together.
         let start = u32::try_from(self.ast.paths.len()).unwrap_or(NONE);
         let count = u32::try_from(paths.len()).unwrap_or(0);
         self.ast.paths.extend(paths);
@@ -2065,15 +1784,12 @@ impl<'a> Parser<'a, '_> {
             f.upvalues = upvalues;
             f.unread = unread;
         }
-        // The enclosing function reads what this one reads from outside
-        // it, to build this one's reader.
         for up in ups {
             self.use_binding(up);
         }
         Ok(id)
     }
 
-    /// An expression list onto the scratch stack.
     fn exprlist(&mut self) -> Result<(), Fail> {
         loop {
             let e = self.expression()?;
@@ -2115,7 +1831,6 @@ impl<'a> Parser<'a, '_> {
         })
     }
 
-    /// `subexpr` with Lua's priorities: unary operators at 12.
     fn subexpr(&mut self, limit: u8) -> Result<u32, Fail> {
         self.enter()?;
         let r = self.subexpr_inner(limit);
@@ -2171,7 +1886,6 @@ impl<'a> Parser<'a, '_> {
         self.advance()?;
         let id = self.expr(e, t.line)?;
         if matches!(t.tok, Tok::Wide(_)) {
-            // One node, charged before it is recorded.
             self.charge_at("wide")?;
             #[cfg(test)]
             super::tests::site_did("wide");
@@ -2197,8 +1911,6 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    /// A primary expression and its suffixes, each index by a constant
-    /// string on a static access path a step of it.
     fn suffixed(&mut self) -> Result<u32, Fail> {
         let mut e = self.primary()?;
         let mut at = self.path_root(e)?;
@@ -2317,9 +2029,6 @@ mod tests {
 
     #[test]
     fn a_declaration_counts_every_assignment_after_it() {
-        // In its own function, in a nested function, as one target of a
-        // multiple assignment and as a function statement's plain name;
-        // never its own initialization.
         let src = "local function f(id, other, kept)\n\
              local g = function() id = 1 end\n\
              local x, y\n\
@@ -2357,7 +2066,6 @@ mod tests {
         assert_eq!(n(b"0x10"), Some(Tok::Int(16)));
         assert_eq!(n(b"0xffffffffffffffff"), Some(Tok::Wide(-1)));
         assert_eq!(n(b"9223372036854775807"), Some(Tok::Wide(i64::MAX)));
-        // Past 2^53, the source's double holds another value.
         assert_eq!(n(b"9007199254740992"), Some(Tok::Int(1 << 53)));
         assert_eq!(n(b"9007199254740993"), Some(Tok::Wide((1 << 53) + 1)));
         assert_eq!(n(b"0x20000000000000"), Some(Tok::Int(1 << 53)));
@@ -2384,10 +2092,8 @@ mod tests {
             ("0x1p-1075", 0.0),
             ("0x1.8p-1075", f64::from_bits(1)),
             ("0x1p-1076", 0.0),
-            // 2^53 + 1 and + 3: ties to even, down then up.
             ("0x20000000000001.", 9_007_199_254_740_992.0),
             ("0x20000000000003.", 9_007_199_254_740_996.0),
-            // Past the kept digits, a nonzero digit breaks the tie up.
             (
                 "0x20000000000001000000000000000001.",
                 9_007_199_254_740_994.0 * 2f64.powi(72),
@@ -2429,20 +2135,15 @@ mod tests {
     fn names_resolve_to_their_scopes() {
         let a = ok("local x = 1\nlocal function f() return x end\nlocal x = x\ny = x");
         let f = a.func(1).unwrap();
-        // `f` reads the first `x`.
         assert_eq!(a.list(f.upvalues), [0]);
-        // The second `x`'s initializer reads the first.
         let second = a.decl(2).unwrap();
         assert_eq!(a.expr(second.init), Expr::Local(0));
-        // A write in a nested function makes the local its upvalue.
         let a = ok("local m = 1\nm = 2\nlocal function h() m = 3 end");
         assert_eq!(a.list(a.func(1).unwrap().upvalues), [0]);
     }
 
     #[test]
     fn a_bare_env_is_the_chunk_s_cell() {
-        // Read with no local `_ENV` in scope: the chunk's own upvalue, not
-        // a global named `_ENV`; `_ENV.x` is the global `x`.
         let a = ok("local function f() return _ENV.x end\n_ENV = {}");
         let f = a.func(1).unwrap();
         assert_eq!(a.list(f.upvalues), [CHUNK_ENV]);
@@ -2455,13 +2156,11 @@ mod tests {
         };
         assert_eq!(a.expr(obj), Expr::Local(CHUNK_ENV));
         assert!(matches!(a.expr(key), Expr::Str(s) if a.str(s) == b"x"));
-        // Its one path step reads `x` from the cell.
         let &[p] = a.paths(f) else { panic!() };
         assert_eq!(
             (p.parent, p.root, a.str(p.key)),
             (NONE, CHUNK_ENV, &b"x"[..])
         );
-        // Assigned, it is the cell again.
         let &[_, assign] = a.list(a.func(0).unwrap().body) else {
             panic!()
         };
@@ -2469,7 +2168,6 @@ mod tests {
             panic!()
         };
         assert_eq!(a.expr(a.list(targets)[0]), Expr::Local(CHUNK_ENV));
-        // A local `_ENV` shadows it.
         let a = ok("local _ENV = {}\nlocal function g() return _ENV end");
         let g = a.func(1).unwrap();
         assert_eq!(a.list(g.upvalues), [0]);
@@ -2512,7 +2210,6 @@ mod tests {
             panic!()
         };
         assert_eq!((targets.1, exprs.1), (2, 2));
-        // Four arms, the `else` arm's condition none.
         let Stmt::If(arms) = a.stmt(top[2]) else {
             panic!()
         };
@@ -2540,7 +2237,6 @@ mod tests {
             a.stmt(top[10]),
             Stmt::LocalFunction { func: 1, .. }
         ));
-        // `function t.c:m()` targets `t.c.m`.
         let Stmt::Function { target, func: 2 } = a.stmt(top[11]) else {
             panic!()
         };
@@ -2563,9 +2259,6 @@ mod tests {
             .iter()
             .map(|p| (p.parent, p.root, a.str(p.key)))
             .collect();
-        // `u.a.b`, the global `g`, `.c`, `["d"]`, `u.a` before `:m`, and
-        // `u.a` again; not through a parameter, a local of its own, a
-        // dynamic key, parentheses or a call.
         assert_eq!(
             steps,
             [
@@ -2579,10 +2272,7 @@ mod tests {
                 (NONE, 0, b"a"),
             ]
         );
-        // The chunk, which no root is, records none.
         assert!(a.paths(a.func(0).unwrap()).is_empty());
-        // A function statement reads every name of its target but the
-        // last, which it assigns.
         let a = ok("local t = {}\nlocal function f() function t.c.d:m() end function g() end end");
         let steps: Vec<(u32, u32, &[u8])> = a
             .paths(a.func(1).unwrap())
@@ -2616,8 +2306,6 @@ mod tests {
 
     #[test]
     fn the_lexer_sees_cancellation_inside_a_long_token() {
-        // One token of a mebibyte each, with almost no nodes: only the
-        // lexer's byte count can see the request.
         let mib = 1 << 20;
         let zeros = "0".repeat(mib);
         let eqs = "=".repeat(mib);
@@ -2649,9 +2337,6 @@ mod tests {
 
     #[test]
     fn names_resolve_in_constant_time_and_locals_are_capped() {
-        // 80 nested functions of 199 locals each, about 16 000 in scope,
-        // then 100 000 assignments of a name none declares: each read is
-        // a hash of the name, not a scan of the scope.
         let locals: String = (0..199).map(|i| format!("local a{i} = 0 ")).collect();
         let mut src = String::new();
         for _ in 0..80 {
@@ -2663,14 +2348,12 @@ mod tests {
         let start = std::time::Instant::now();
         ok(&src);
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
-        // Lua's own cap on a function's locals.
         let over: String = (0..201).map(|i| format!("local a{i} = 0 ")).collect();
         let mut n = 0;
         assert!(matches!(
             parse(over.as_bytes(), &mut n, &|| false),
             Err(Fail::Syntax(_))
         ));
-        // A nested function counts its own.
         let nested = format!(
             "{} local function f() {} end",
             "local x = 0 ".repeat(150),
@@ -2687,7 +2370,6 @@ mod tests {
 
     #[test]
     fn malformed_sources_are_refused() {
-        // A bracket that opens no long string is an error.
         for bad in [
             "local s = [=x",
             "local",

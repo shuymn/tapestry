@@ -1,16 +1,3 @@
-//! The mapping: a resolved definition's images, numbers, text and play
-//! objects (lanes, SUDDEN+, LIFT, judge and gauge) to a
-//! [`skin_model::SkinDef`], with a [`Report`] of what was changed, dropped
-//! or ignored.
-//!
-//! [`import`] resolves the definition again with the configured options,
-//! walks the destinations in source order, maps each element (its role,
-//! property, conditions, timers, track, assets and widget), finishes the
-//! sheet, builds the skin and locates the report. Every table it grows is
-//! charged first ([`budget`]); a play-critical element it cannot
-//! reproduce refuses the import, anything else is dropped with a note
-//! ([`policy`]).
-
 pub(crate) mod asset;
 mod budget;
 pub(crate) mod callback;
@@ -68,61 +55,38 @@ use crate::header::Header;
 use crate::resolve::{Definition, Resolved, Tables, resolve};
 use crate::tree::Scalar;
 
-/// What the user configured for one skin: the item selected in each
-/// option, the file chosen for each file choice, and the offsets.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
-    /// Per option of the header, in its order: the selected item's
-    /// number, `None` for none. An option past the end selects none.
     pub options: Vec<Option<i32>>,
-    /// File choice name to the chosen candidate's name.
     pub files: BTreeMap<String, String>,
     pub offsets: BTreeMap<i32, OffsetValue>,
-    /// The player's BGA setting, which options 40 and 41 and selection's
-    /// image index 72 read on every screen: not the skin's, but fixed for
-    /// the session as the skin's configuration is.
     pub bga: Bga,
 }
 
-/// The player's BGA setting as a skin reads it (design.md "Differences
-/// from the source", BGA setting): `[bga]` in `player.toml`, and whether
-/// the session plays automatically, which its `Autoplay` reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bga {
     pub mode: BgaMode,
     pub autoplay: bool,
-    /// `[bga] expand`, settled when the skin loads as the source binds it
-    /// (`play/SkinBGA.java:24-31` at `0.8.9`).
     pub expand: BgaExpand,
 }
 
-/// `[bga] expand`: how a BGA destination without a stretch of its own
-/// fits the chart's pictures.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BgaExpand {
-    /// Stretched to the destination.
     Full,
-    /// Fitted inside it, its aspect kept, the default.
     #[default]
     KeepAspect,
-    /// At its own size, its aspect kept.
     Off,
 }
 
-/// `[bga] mode`: whether a play shows the chart's BGA.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BgaMode {
-    /// Always, the default (`Config.java:152` at `0.8.9`).
     #[default]
     On,
-    /// Only in an autoplay session.
     Autoplay,
-    /// Never.
     Off,
 }
 
 impl Bga {
-    /// Whether the BGA is shown: option 41 holds, and 40 does not.
     #[must_use]
     pub const fn shown(self) -> bool {
         match self.mode {
@@ -133,8 +97,6 @@ impl Bga {
     }
 }
 
-/// A user offset: reference pixels (the source at a 1920×1080 window),
-/// degrees, and a signed alpha delta in 1/255 units.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OffsetValue {
     pub x: i32,
@@ -146,9 +108,6 @@ pub struct OffsetValue {
 }
 
 impl Config {
-    /// The source's defaults (`SkinConfiguration.java:260-290` at
-    /// `0.8.9`): each option's item named by its default, else its first
-    /// item; no file chosen; no offsets.
     #[must_use]
     pub fn defaults(header: &Header) -> Self {
         let options = header
@@ -168,14 +127,6 @@ impl Config {
         }
     }
 
-    /// The configuration that names options and file choices against
-    /// `header`: each named option's item and each named file choice's
-    /// candidate, the rest the header's defaults ([`Self::defaults`]); no
-    /// offsets.
-    ///
-    /// # Errors
-    ///
-    /// The first name the header does not have, named.
     pub fn named<'a>(
         header: &Header,
         options: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -222,64 +173,32 @@ impl Config {
         Ok(config)
     }
 
-    /// Every selected item's number: what the source tree's conditions
-    /// (`JSONSkinLoader.java:254-260`) and a destination's ops see.
     #[must_use]
     pub fn enabled(&self) -> BTreeSet<i32> {
         self.options.iter().flatten().copied().collect()
     }
 }
 
-/// An imported skin and its report.
 #[derive(Debug)]
 pub struct Imported {
     pub skin: Skin,
     pub report: Report,
-    /// The side the skin draws the scratch lane on; `None` without lanes.
-    /// The caller plays with it until the player has a setting (owner
-    /// decision 11).
     pub scratch: Option<skin_model::Side>,
 }
 
-/// Every region anchored top left; a fixed-canvas skin uses only
-/// `screen`.
 const REGIONS: [RegionDef; Region::COUNT] = [RegionDef {
     anchor: Anchor::TopLeft,
     optional: false,
 }; Region::COUNT];
 
-/// The runtime offsets the play sets (`SkinProperty.java:943-947`).
 const RUNTIME_OFFSETS: std::ops::RangeInclusive<i32> = 1..=5;
-/// The offset the 1P turntable's angle sets
-/// (`play/KeyInputProccessor.java:92-108`).
 const OFFSET_TURNTABLE: i32 = 1;
-/// The offset that moves with LIFT (`SkinProperty.java:944`).
 const OFFSET_LIFT: i32 = 3;
-/// The offset SUDDEN+ moves (`SkinProperty.java:947`).
 const OFFSET_LANECOVER: i32 = 4;
-/// The offset HIDDEN+ moves (`SkinProperty.java:948`).
 const OFFSET_HIDDEN: i32 = 5;
-/// The all-elements offset, set by the player's settings (S11).
 const OFFSET_ALL: i32 = 10;
-/// The highest offset id (`SkinProperty.java:972`).
 const OFFSET_MAX: i32 = 199;
 
-/// Imports `def`, whose header `header` was read from it, with `config`
-/// into the `slot` kind's slot. A header of another kind than `slot`
-/// refuses before anything is resolved or read; selection, decision and
-/// result map their ids through their profiles ([`selection`],
-/// [`decision`], [`result`]).
-///
-/// # Errors
-///
-/// A skin of another kind than `slot`, by its header or by the `type` its
-/// resolution names ([`ImportError::Slot`]); what resolution refuses; an importer
-/// budget or aggregate asset limit ([`ImportError::Limit`]); geometry
-/// outside the model ([`ImportError::Range`]); a play-critical element
-/// the importer cannot reproduce ([`ImportError::Critical`],
-/// [`ImportError::Asset`]); a selection skin's essential part missing or
-/// not reproduced ([`ImportError::Essential`]); a skin the model refuses
-/// ([`ImportError::Model`]).
 pub fn import(
     def: &mut Definition,
     header: &Header,
@@ -335,7 +254,6 @@ pub fn import(
     cx.finish(files)
 }
 
-/// A destination's fields.
 struct Dst {
     span: Span,
     blend: i32,
@@ -348,101 +266,55 @@ struct Dst {
     ops: Vec<Op>,
     draw: Prop,
     keys: Vec<u32>,
-    /// Its `mouseRect` object, read only where a hover rect is kept
-    /// ([`Cx::hover`]).
     mouse: Option<u32>,
-    /// Whether it is a nested destination: a song list part's on a
-    /// selection skin, which keeps no hover rect.
     nested: bool,
-    /// The action of the image or image set it draws, on a selection
-    /// skin, set before its element is built.
     action: Option<ActionDef>,
-    /// Whether it is failure presentation ([`Cx::failure`]).
     failure: bool,
 }
 
-/// A property field as the source's script serializer reads it
-/// (`JsonSkinSerializer.java:341-371`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Prop {
-    /// Absent, null, or neither a number nor a string.
     Null,
     Id(i32),
     Name(String),
-    /// A Lua function, by its node, where the field takes one
-    /// ([`Cx::callback_prop`]).
     Callable(u32),
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Each element's compiled visibility this thread imported, in order.
     pub(crate) static VISIBLE: std::cell::RefCell<Vec<Option<Program>>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// A destination option (`JsonSkinSerializer.java:115-131`).
 #[derive(Clone, Debug)]
 enum Op {
     Id(i32),
     Name(String),
-    /// A Lua function, by its node ([`Cx::callback_prop`]).
     Callable(u32),
 }
 
-/// Whether a reading of a destination's keys ([`Cx::read_keys`]) draws
-/// their colour: a probe, or a track whose colour is not consumed, does
-/// not, and the reading that draws it reports a clamp.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Colour {
     Drawn,
     Unused,
 }
 
-/// How [`Cx::common_with`] reads a destination.
 #[derive(Clone, Copy, Default)]
 struct Opts<'a> {
-    /// A `text`: no angle, the blend only noted.
     text: bool,
-    /// Drawn unrotated: the keys' angles are cleared before the track is
-    /// accepted, and an angle is only noted.
     unrotated: bool,
-    /// Run-time offsets the receiving widget consumes itself (the covers).
     allow: &'a [i32],
-    /// Offsets 3, 4 and 5 become [`Follow`]: the element moves with LIFT,
-    /// SUDDEN+ and HIDDEN+, and is not drawn while HIDDEN+ is off
-    /// (`play/LaneRenderer.java:332-346`).
     follow: bool,
-    /// Offset 1 becomes [`AngleFollow::Turntable`]: the element turns
-    /// with the turntable (`skin/SkinObject.java:526-543`). A text accepts
-    /// it and stays unrotated, as the source draws text
-    /// (`skin/SkinTextImage.java:122`).
     turntable: bool,
-    /// Blend 4 maps to [`Blend::Multiply`]: an image, an image choice or
-    /// a player-drawn image drawn as an element of its own. Elsewhere it
-    /// drops as an unsupported blend.
     multiply: bool,
-    /// A relative element (a judge's combo): offsets 3 and 4 are taken
-    /// and move nothing, as the source skips a relative element's own
-    /// translation and attaches it to its grade (`skin/SkinObject.java:
-    /// 404-428`, `play/SkinJudge.java:122-125`).
     relative: bool,
-    /// A play widget's outer destination: the source's constructor key
-    /// at 0 joins the keys, every key is neutral (rect 0, white, opaque),
-    /// and blend and colour are not consumed.
     neutral: bool,
-    /// The offsets are not consumed: noted, never refused.
     no_offsets: bool,
-    /// The keys as written were charged before this read.
     charged: bool,
-    /// The keys' clip is unused: noted, never refused.
     unclipped: bool,
-    /// A condition the element is drawn under besides its own: a value's
-    /// availability ([`property::Value::availability`]), joined first.
     guard: Option<&'a str>,
 }
 
-/// What the common part of an element decided.
 struct Common {
     role: Role,
     span: Span,
@@ -454,51 +326,29 @@ struct Common {
     filter: Filter,
     pivot: Anchor,
     offset: Offset,
-    /// The covers it moves with, from offsets 3, 4 and 5.
     follow: Follow,
-    /// Whether it turns with the turntable (offset 1): an image, an image
-    /// choice or a number only.
     turntable: bool,
     stretch: Stretch,
     stretch_mode: i32,
     untimed: bool,
-    /// Whether a condition differs from the source's in an owner-decided
-    /// way, or the element's value does: a D4 note when it is retained.
     display_deviation: bool,
-    /// On a result skin, whether its visibility tests the clear status,
-    /// an essential part ([`result`]).
     tests_status: bool,
-    /// Its conditions' sources, in the source's order, as `visible` joins
-    /// them: what a value read after them is gated by.
     conds: Vec<String>,
-    /// On a selection skin: its hover rect ([`Cx::hover`]), its action
-    /// (an image's or an image set's) and whether it is the search box
-    /// (text 30's).
     hover: Option<HoverRect>,
     action: Option<ActionDef>,
     search: bool,
 }
 
-/// The import's running state.
 pub(crate) struct Cx<'d> {
     def: &'d mut Definition,
     header: &'d Header,
     config: &'d Config,
-    /// The screen the skin is imported for: its profile reads every id.
     kind: ScreenKind,
-    /// The y the source's y-up rects are reflected about: the reference
-    /// height for an element, 0 for a song list part, whose keys are
-    /// offsets from its placement's bottom-left corner.
     flip: Q,
-    /// The selection widgets, on a selection skin.
     sel: selection::State,
-    /// The essential parts retained, on a result skin.
     res: result::State,
     tables: Tables,
-    /// The scale from the skin's pixels to reference pixels.
     r: Q,
-    /// The skin's own height in its pixels, which scales a slider's
-    /// vertical range.
     height: u32,
     entry_dir: String,
     budget: Budget,
@@ -510,138 +360,68 @@ pub(crate) struct Cx<'d> {
     custom: Custom,
     assets: Assets,
     choices: Choices,
-    /// What a destination's numeric op reads of each declared option
-    /// item: whether any option selects it, the enabled set `if` reads
-    /// (design.md "Differences from the source", imported skins).
     items: BTreeMap<i32, bool>,
     whens: Vec<Program>,
     when_spans: Vec<Span>,
-    /// The play presentation program, its callbacks in the order the
-    /// import consumes them.
     present: skin_model::present::PresentDef,
-    /// The program's slot roots, by instance: their slots and the timer
-    /// callbacks compiled for them.
     slot_roots: HashMap<u32, callback::SlotRoot>,
-    /// Per callable instance, the play destinations whose `timer` it is.
     timer_sites: HashMap<u32, u32>,
-    /// The nodes holding an observer read as a play destination's
-    /// `timer`, whatever became of the destination
-    /// ([`Self::close_observers`]).
     observers: std::collections::HashSet<u32>,
-    /// The nodes holding a function a consumer read as a callback
-    /// ([`Self::callback_prop`]): uses beside the source's schema sites,
-    /// such as the fields of a record a wrapper chose
-    /// ([`Self::close_observers`]).
     read_callables: std::collections::HashSet<u32>,
-    /// Per callable instance, the `timer`s of play destinations whose
-    /// object the source removes, or whose timer is inert: no site, and
-    /// no reference ([`Cx::close_slots`]).
     removed_refs: HashMap<u32, usize>,
-    /// The play destination being read's installation ([`prepare`]).
     install: prepare::Install,
-    /// What its kind's `prepare` checks before its conditions.
     prepare: prepare::Prepare,
-    /// Whether a read of it so far is one the source sees as a
-    /// pre-judgment sentinel ([`property::Value::pre_judgment`]).
     sentinel_read: bool,
-    /// The schedule notes, by callback, held until the slot roots close
-    /// ([`Cx::schedule_notes`]).
     schedule: Vec<(u16, Span, NoteKind)>,
-    /// Each folder a source pattern lists, by name: its entries' names and
-    /// whether the listing skipped one, or `None` when it could not be
-    /// read; listed and charged once.
     listings: HashMap<String, Option<(Vec<String>, bool)>>,
-    /// While a number's destination is read, its value's expression: a
-    /// program draw after it runs only while the value is no sentinel.
     number_value: Option<String>,
-    /// Where the last lowering's capture proof was voided by a frame-time
-    /// write: its refusal's place.
     interference: std::cell::Cell<Option<crate::lua::callback::Site>>,
-    /// The output types of the callbacks a selection or result screen's
-    /// runtime runs, by index: `lua.<k>` in the expressions.
     outputs: Vec<skin_model::output::OutTy>,
-    /// The current element's runtime value, which the source reads before
-    /// its draws and which gates them: a number's draws run only when its
-    /// value is not a sentinel (`SkinNumber.java:138-150`), an image set's
-    /// only when its value is not negative (`SkinImage.java:127-132`).
-    /// Cleared after each element.
     value_gate: Option<String>,
     ranks: [Option<u16>; timer::WHEN_TIMERS],
     elements: Vec<ElementDef>,
     element_spans: Vec<Span>,
     widgets: WidgetDefs,
-    /// A result skin's judge graphs or a play skin's notes graphs, by
-    /// [`Source::JudgeGraph`] index.
     judge_graphs: Vec<skin_model::JudgeGraphDef>,
-    /// A play skin's BPM graphs, by [`Source::BpmGraph`] index.
     bpm_graphs: Vec<skin_model::BpmGraphDef>,
-    /// A play skin's timing visualizers, by [`Source::TimingVisualizer`]
-    /// index.
     timing_visualizers: Vec<skin_model::TimingVisualizerDef>,
-    /// A play skin's hit-error visualizers, by
-    /// [`Source::HitErrorVisualizer`] index.
     hit_errors: Vec<skin_model::HitErrorDef>,
-    /// A result skin's gauge graphs, by [`Source::GaugeGraph`] index.
     gauge_graphs: Vec<skin_model::GaugeGraphDef>,
-    /// A result skin's timing distributions, by [`Source::TimingGraph`]
-    /// index.
     timing_graphs: Vec<skin_model::TimingGraphDef>,
-    /// The lanes, once the note destination is mapped.
     lanes: Option<widget::lanes::LaneState>,
-    /// The lanes' span, read ahead of the walk for the offset-4 rule.
     span_hint: widget::lanes::SpanHint,
-    /// The judge records already drawn.
     judges: Vec<u32>,
-    /// The destinations keeping an image whose cycle has no timer.
     cycled: BTreeSet<Span>,
-    /// Image selectors compiled once, by source; each copy kept is
-    /// charged.
     selectors: HashMap<String, Program>,
-    /// The Lua scalar `op` values already noted ignored: a destination
-    /// read twice (the lanes read ahead, a selected row) notes once.
     ignored_ops: BTreeSet<Span>,
-    /// The destination being read, for the conversion report's records.
     #[cfg(feature = "dev-tools")]
     element: Option<crate::lua::survey::Element>,
-    /// The nested part being read, by its object path under the
-    /// destination's definition (`def.images.2`; empty for the
-    /// destination itself), for the replay's occurrence records.
     #[cfg(feature = "dev-tools")]
     part_path: String,
-    /// Each `op` entry node's position in its list, for the replay's
-    /// occurrence records.
     #[cfg(feature = "dev-tools")]
     op_positions: HashMap<u32, u32>,
-    /// A condition of the destination being read folded false, for the
-    /// conversion report's ledger.
     #[cfg(feature = "dev-tools")]
     folded: bool,
-    /// The notes as the ledger located them, for the report if none follow.
     #[cfg(feature = "dev-tools")]
     located: Option<Vec<Note>>,
 }
 
-/// A witness of the order of an import's work.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Charge,
     Compile,
     Admit,
-    /// An image choice table's entries charged.
     Refs,
-    /// An image choice table allocated.
     Table,
 }
 
 #[cfg(test)]
 thread_local! {
-    /// The order of this thread's charges, compiles and admissions.
     pub(crate) static TRACE: std::cell::RefCell<Vec<Event>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Records `e` in [`TRACE`].
 #[cfg(test)]
 pub(crate) fn trace(e: Event) {
     TRACE.with(|t| t.borrow_mut().push(e));
@@ -734,10 +514,6 @@ impl<'d> Cx<'d> {
         };
         cx.budget.usage.resolved_digit_offsets =
             u32::try_from(cx.tables.digit_offsets.len()).unwrap_or(u32::MAX);
-        // A Lua table's entries under keys other than strings are never
-        // read, as the source's Lua loader ignores them
-        // (`LuaSkinLoader.java:187-205` at `0.8.9`): noted at each table,
-        // in conversion order (a node's id). Only a Lua table is mixed.
         let nodes = u32::try_from(cx.def.arena.nodes.len()).unwrap_or(u32::MAX);
         for node in 0..nodes {
             if !cx.def.arena.is_mixed(node) {
@@ -771,8 +547,6 @@ impl<'d> Cx<'d> {
         }
     }
 
-    /// What stops the import when an asset request at `at` stopped: a
-    /// limit, or the candidate's cancellation.
     fn stopped(&self, at: Span, stop: asset::Stop) -> ImportError {
         match stop {
             asset::Stop::Limit(l) => self.limit(at, l),
@@ -802,7 +576,6 @@ impl<'d> Cx<'d> {
         r
     }
 
-    /// Configuration entries the header does not know.
     fn config_notes(&mut self) {
         let names: BTreeSet<&str> = self
             .header
@@ -816,8 +589,6 @@ impl<'d> Cx<'d> {
             .keys()
             .filter(|n| !names.contains(n.as_str()))
             .count();
-        // A configured value that is not a candidate, "Random" among them
-        // leaves the choice to its default.
         let not_candidates = self
             .header
             .files
@@ -857,8 +628,6 @@ impl<'d> Cx<'d> {
         }
     }
 
-    /// The custom timers (`Skin.java:741-743`, `CustomTimer.java:20-58`):
-    /// the last of an id wins; one in the built-in range has no effect.
     fn custom_timers(&mut self) -> Result<(), ImportError> {
         let recs = object::records(&self.tables, "customTimers").to_vec();
         for rec in recs {
@@ -867,8 +636,6 @@ impl<'d> Cx<'d> {
                 Some(f) => self.def.int(f, "id")?,
                 None => 0,
             };
-            // A function has no target the import follows: an unknown
-            // custom timer, never consumed.
             let t = t.filter(|&f| self.callable_at(f).is_none());
             let target = match self.prop(t, "timer")? {
                 Prop::Id(n) if n >= 0 => Some(n),
@@ -885,7 +652,6 @@ impl<'d> Cx<'d> {
         Ok(())
     }
 
-    /// A property field as the script serializer reads it.
     fn prop(&mut self, field: Option<u32>, name: &'static str) -> Result<Prop, ImportError> {
         let Some(f) = field else {
             return Ok(Prop::Null);
@@ -917,7 +683,6 @@ impl<'d> Cx<'d> {
         field.map_or(Ok(None), |f| self.def.string(f, name))
     }
 
-    /// The `int[]` items of a literal array field.
     fn ints(&mut self, field: Option<u32>, name: &'static str) -> Result<Vec<i32>, ImportError> {
         let Some(f) = field else {
             return Ok(Vec::new());
@@ -948,8 +713,6 @@ impl<'d> Cx<'d> {
         self.read_dst_keys(rec, keys)
     }
 
-    /// A nested destination (a play object's), its keys resolved under
-    /// its `dst` field.
     fn read_nested(&mut self, rec: u32) -> Result<(Option<String>, Dst), ImportError> {
         let keys = match self.def.fields(rec, ["dst"]) {
             [Some(f)] => self.tables.nested.get(&f).cloned().unwrap_or_default(),
@@ -965,7 +728,6 @@ impl<'d> Cx<'d> {
         ))
     }
 
-    /// A destination record's fields with `keys` as its `dst`.
     fn read_dst_keys(
         &mut self,
         rec: u32,
@@ -1016,8 +778,6 @@ impl<'d> Cx<'d> {
         let blend = self.int_or(blend, "blend", 0)?;
         let filter = self.int_or(filter, "filter", 0)?;
         let timer = self.callback_prop(timer, "timer")?;
-        // An observer here is met at a play destination's `timer`, whatever
-        // becomes of the destination.
         if self.kind == ScreenKind::Play
             && let Prop::Callable(id) = timer
         {
@@ -1048,15 +808,6 @@ impl<'d> Cx<'d> {
         Ok((id, dst))
     }
 
-    /// A destination's `op` items: numbers, names and Lua functions,
-    /// `null` items skipped. An `op` of a Lua skin's converted table that
-    /// is not a table (a number, string, boolean or function) is no
-    /// condition, as the source's Lua loader reads any array field
-    /// (`skin/lua/LuaSkinLoader.java:171-186` at `0.8.9`); any other
-    /// non-array, a Lua table with string keys or a JSON value (an
-    /// included file's too), fails the skin as before: the source reads
-    /// such a table's entries, and its JSON loader fails
-    /// (`skin/json/JSONSkinLoader.java:109`).
     // Source: SF-001
     fn ops(&mut self, op: Option<u32>) -> Result<Vec<Op>, ImportError> {
         let mut ops = Vec::new();
@@ -1085,9 +836,6 @@ impl<'d> Cx<'d> {
         Ok(ops)
     }
 
-    /// Whether destination record `rec` is failure presentation
-    /// ([`Self::failure`]), read from its `timer`, `op` and `draw` alone,
-    /// before anything else of it is read or charged.
     fn record_failure(&mut self, rec: u32) -> Result<bool, ImportError> {
         let [timer, op, draw] = self.def.fields(rec, ["timer", "op", "draw"]);
         let timer = self.callback_prop(timer, "timer")?;
@@ -1095,34 +843,19 @@ impl<'d> Cx<'d> {
             return Ok(false);
         }
         let ops = self.ops(op)?;
-        // Read for its errors as any destination's `draw` is; it never
-        // folds ([`Self::can_draw`]).
         self.callback_prop(draw, "draw")?;
         Ok(self.failure(&timer, &ops))
     }
 
-    /// Whether a destination of `timer` and `ops` is failure
-    /// presentation (owner decision 16): its timer resolves to `failed`
-    /// and it can still draw once the configured options are folded
-    /// ([`Self::can_draw`]). Reads nothing else, and notes, charges and
-    /// compiles nothing.
     fn failure(&self, timer: &Prop, ops: &[Op]) -> bool {
         self.failure_timed(timer) && self.can_draw(ops)
     }
 
-    /// Whether `timer` resolves to `failed`: built-in 3, or a custom
-    /// timer whose numeric chain reaches it ([`Custom::fails`]). A null,
-    /// negative or script timer does not.
     fn failure_timed(&self, timer: &Prop) -> bool {
         self.kind == ScreenKind::Play
             && matches!(*timer, Prop::Id(n) if n >= 0 && self.custom.fails(n))
     }
 
-    /// Whether a destination of `ops` can still draw once the configured
-    /// options are folded, as [`Self::common_with`] folds them: no numeric
-    /// op folds false or names nothing ([`Self::op_cond`]). Built-in and
-    /// named conditions are not folded, so they can draw, and nor is a
-    /// `draw`, which is a built-in condition or nothing ([`draw_cond`]).
     fn can_draw(&self, ops: &[Op]) -> bool {
         !ops.iter().any(|op| match op {
             Op::Id(n) => matches!(
@@ -1133,18 +866,10 @@ impl<'d> Cx<'d> {
         })
     }
 
-    /// Numeric op `n`'s condition: none for 0, else built-ins first, then
-    /// the declared items folded ([`ops::numeric`]).
     fn op_cond(&self, n: i32) -> Option<Cond> {
         (n != 0).then(|| ops::numeric_in(self.kind, n, &self.items, self.config.bga))
     }
 
-    /// Refuses a play destination `dst` the configured options leave
-    /// drawable ([`Self::can_draw`]) whose id `id` the judge or the note
-    /// holds while `by`, an earlier table's object or a built-in image,
-    /// takes it: that part would have no destination (design.md
-    /// "Differences from the source", imported skins, shared ids). The
-    /// judge is checked first.
     fn id_taken(&mut self, dst: &Dst, id: &str, by: Object) -> Result<(), ImportError> {
         if !self.can_draw(&dst.ops) {
             return Ok(());
@@ -1165,7 +890,6 @@ impl<'d> Cx<'d> {
         Ok(())
     }
 
-    /// One destination, in source order.
     fn destination(&mut self, index: usize, rec: u32) -> Result<(), ImportError> {
         let at = self.arena_span(rec);
         self.def.cancelled(|| Some(self.loc(at)))?;
@@ -1185,8 +909,6 @@ impl<'d> Cx<'d> {
             self.ignored(at, NoteKind::UndefinedObject);
             return Ok(());
         };
-        // A negative number is a player-drawn image (`JSONSkinLoader.java:
-        // 316-339`).
         if let Ok(n) = id.parse::<i32>()
             && n < 0
         {
@@ -1222,18 +944,6 @@ impl<'d> Cx<'d> {
         }
         self.id_taken(&dst, &id, object)?;
         self.install(&mut dst, Some((object, orec)))?;
-        // The source makes no object of these when `src` names no source
-        // (`JSONSkinLoader.java:326-338, 484-492`, `JsonSkinObjectLoader.
-        // java:42-72, 394-455`, `JsonPlaySkinObjectLoader.java:183-214`):
-        // with its id its own, it skips the destination, which is ignored
-        // whatever its role. An id a later table holds too stays this
-        // object's, drawing nothing (design.md "Differences from the
-        // source", imported skins), but the source's lookup may go on to
-        // that table's object, so failure presentation refuses there
-        // (design.md "Failure presentation"). So does a text naming no
-        // font, which the source makes no text of either
-        // (`JsonSkinObjectLoader.java:387-391`), decided before its string,
-        // whose emptiness would otherwise end its import first.
         if dst.failure
             && object == Object::Text
             && self
@@ -1284,10 +994,6 @@ impl<'d> Cx<'d> {
             Object::Judge => self.judge(dst, orec)?,
             Object::Gauge => self.gauge(dst, orec)?,
             Object::Slider => self.slider(dst, orec)?,
-            // A play graph (`type` 101, 102 or 110 to 115,
-            // `SkinGraph.java:95-106`) is a ratio bar of the play's
-            // progress, its load's or a score rate; any other type is
-            // dropped.
             Object::Graph if self.play_graph(orec)? => self.ratio_bar(dst, orec, true)?,
             Object::JudgeGraph => self.judge_graph(dst, orec)?,
             Object::BpmGraph => self.bpm_graph(dst, orec)?,
@@ -1302,19 +1008,6 @@ impl<'d> Cx<'d> {
         Ok(())
     }
 
-    /// The common part of an element, read as `o` says: track,
-    /// conditions, timer, offsets, blend and pivot, each through the role
-    /// policy.
-    /// `None` when the element was dropped or is never drawn.
-    ///
-    /// A `text` consumes neither the angle nor the blend
-    /// (`SkinTextFont.java:158-176`): its keys' angles are cleared before
-    /// the track is accepted, and an angle or a blend is only noted
-    /// (`Opts::text`).
-    /// Destination `dst`'s keys ([`track::read`]), the one reading every
-    /// caller uses. Colour is clamped rather than refused, so the skin
-    /// looks as its author saw it; when `colour` is drawn, a clamped
-    /// channel is reported once, as a `Fallback` note at its first key.
     fn read_keys(&mut self, dst: &Dst, colour: Colour) -> Result<track::Keys, ImportError> {
         let keys = track::read(self.def, &dst.keys)?;
         if colour == Colour::Drawn
@@ -1334,10 +1027,6 @@ impl<'d> Cx<'d> {
     ) -> Result<Option<Common>, ImportError> {
         let text = o.text;
         let at = dst.span;
-        // The source draws it only while the mouse is inside its rect
-        // (`SkinObject.java:603-607`): only a selection skin's elements
-        // keep it; the play, decision and result have no pointer, and a
-        // song list part has no hover of its own.
         let hover = match dst.mouse {
             None => None,
             Some(m) if self.kind == ScreenKind::Selection && !dst.nested => {
@@ -1348,8 +1037,6 @@ impl<'d> Cx<'d> {
                 return Ok(None);
             }
         };
-        // Keys: charged as written before they are read, then as emitted
-        // when more (a neutral track emits its first and last).
         let written = dst.keys.len();
         let fits = if o.charged {
             written <= skin_model::MAX_TRACK_KEYS
@@ -1363,8 +1050,6 @@ impl<'d> Cx<'d> {
         };
         let mut keys = self.read_keys(dst, drawn)?;
         if o.neutral {
-            // The emitted keys, at 0 and at the last time, charged before
-            // the constructor's key joins.
             let last = keys.keys.iter().map(|k| k.at).max().unwrap_or(0);
             let emitted = 1 + usize::from(last > 0);
             if emitted > written {
@@ -1372,8 +1057,6 @@ impl<'d> Cx<'d> {
                     .keys(emitted - written)
                     .map_err(|l| self.limit(at, l))?;
             }
-            // The constructor's key at 0 (`SkinObject.java:234-254`), then
-            // the destination's times; values are not consumed.
             keys.keys.push(track::SrcKey::NEUTRAL);
             for k in &mut keys.keys {
                 *k = track::SrcKey {
@@ -1423,9 +1106,6 @@ impl<'d> Cx<'d> {
             }
         };
 
-        // An observer at `timer` folds before the conditions: a false one
-        // never draws, whatever they are, as the source's never starts
-        // (`TimerUtility.java:89-108`).
         let observer = match dst.timer {
             Prop::Callable(id) => self.observer_timer(role, id)?,
             _ => None,
@@ -1450,15 +1130,10 @@ impl<'d> Cx<'d> {
             return Ok(None);
         }
 
-        // Conditions, after the value's availability.
         let mut conds: Vec<String> = o.guard.into_iter().map(str::to_owned).collect();
-        // The destination's own conditions start here.
         let own = conds.len();
         let mut deviates = false;
         let mut seen = BTreeSet::new();
-        // The source's order: the numeric ids first, then the names and
-        // functions in the list's order, then `draw`
-        // (`JsonSkin.java:468-480`, `SkinObject.java:282-315`).
         let ids = dst.ops.iter().filter(|op| matches!(op, Op::Id(_)));
         let others = dst.ops.iter().filter(|op| !matches!(op, Op::Id(_)));
         for op in ids.chain(others) {
@@ -1543,17 +1218,7 @@ impl<'d> Cx<'d> {
             }
         }
 
-        // Timer.
         let (timer, untimed) = match dst.timer {
-            // A true observer: untimed, as the source's starts at the first
-            // frame its destination is prepared, unless its object's own
-            // preparation or a condition may hold that frame back: a number
-            // leaves before the timer is read at a sentinel value
-            // (`SkinNumber.java:138-150`), an image choice at a negative
-            // index (`SkinImage.java:127-132`), a judge before its first
-            // judgment (`play/SkinJudge.java:97-103`). Every number is
-            // refused, a constant one included: the import does not prove
-            // a value is never a sentinel.
             Prop::Callable(id) if observer.is_some() => {
                 let held = self.number_value.is_some()
                     || self.sentinel_read
@@ -1616,9 +1281,6 @@ impl<'d> Cx<'d> {
             },
         };
 
-        // Offsets: each valid id once, whether listed as `offset` or among
-        // `offsets` (`skin/json/JsonSkinLoader.java:473-478`,
-        // `skin/SkinObject.java:832-844`).
         let mut ids: Vec<i32> = Vec::new();
         for &id in &dst.offsets {
             if (1..=OFFSET_MAX).contains(&id) && !ids.contains(&id) {
@@ -1626,8 +1288,6 @@ impl<'d> Cx<'d> {
             }
         }
         let mut offset = Offset::default();
-        // The configured alpha deltas: their sum, whether any is not 0 and
-        // whether any is above 0.
         let (mut alpha, mut alpha_set, mut alpha_raised) = (0_i64, false, false);
         let (mut lift, mut cover, mut hidden) = (false, false, false);
         let mut turntable = false;
@@ -1635,20 +1295,10 @@ impl<'d> Cx<'d> {
             self.ignored(at, NoteKind::Ignored { field: "offset" });
             ids.clear();
         }
-        // A value for an offset the header does not declare is ignored
-        // (`config_notes`).
         let value = |cx: &Self, id: i32| {
             let declared = cx.header.offsets.iter().any(|o| o.id == id);
             cx.config.offsets.get(&id).copied().filter(|_| declared)
         };
-        // The play sets the y of the offsets the covers move by
-        // (`play/LaneRenderer.java:332-345`), so a configured y is
-        // overridden; their other components, which the source adds too
-        // (`skin/SkinObject.java:404-428`), are not reproduced. That holds
-        // for the ids a cover consumes, listed or added by the source, for
-        // 3, 4 and 5 on a follower, and for 3 and 4 on a relative part.
-        // Only the play sets them: on another screen the run-time offsets
-        // are undefined, ignored with a note.
         let play = self.kind == ScreenKind::Play;
         let reserved = |id: i32| {
             play && (o.allow.contains(&id)
@@ -1711,20 +1361,10 @@ impl<'d> Cx<'d> {
             );
             (alpha, alpha_set, alpha_raised) = (0, false, false);
         }
-        // Offset 5 is an alpha offset too: −255 while HIDDEN+ is off, which
-        // the model reproduces by not drawing the follower. The source
-        // skips every alpha offset at an interpolated colour
-        // (`SkinObject.java:489-504`), and a configured delta above 0 could
-        // lift the follower's alpha past HIDDEN+'s −255, so a follower of
-        // HIDDEN+ needs a fixed colour and no configured alpha above 0, or
-        // it could show where the model hides it.
         if hidden && (!track.fixed_color() || alpha_raised) {
             self.drop_el(role, at, NoteKind::OffsetAlpha)?;
             return Ok(None);
         }
-        // Configured deltas add up, and the key's alpha plus their sum is
-        // clamped once (design.md "Differences from the source", imported
-        // skins).
         if alpha_set {
             if !track.fixed_color() {
                 self.drop_el(role, at, NoteKind::OffsetAlpha)?;
@@ -1736,13 +1376,6 @@ impl<'d> Cx<'d> {
             }
         }
 
-        // Blend (`Skin.java:655-665`). A neutral outer destination draws
-        // nothing of its own: its parts keep their blend, so its own is
-        // ignored. Blend 3 draws additive: the source sets the subtract
-        // equation and resets it to add before its quads draw
-        // (`:657-662`); the quads queued before it, which its batch
-        // flushes under subtract when that changes its blend factors, keep
-        // their own blend here.
         // Source: SF-006
         let blend = match dst.blend {
             2..=4 | 9 if o.neutral => {
@@ -1766,7 +1399,6 @@ impl<'d> Cx<'d> {
             _ => Blend::Alpha,
         };
 
-        // Visibility, compiled after its charges.
         let mut src = String::new();
         for c in &conds {
             if !src.is_empty() {
@@ -1824,11 +1456,6 @@ impl<'d> Cx<'d> {
         }))
     }
 
-    /// Applies one condition, setting `deviates` for a D4 one: `Ok(false)`
-    /// when the element is dropped or never drawn. A repeated expression
-    /// adds nothing: the supported conditions are a closed set, so a long
-    /// list builds no more; one destination listing more of them than one
-    /// source holds is refused at its location (`ops`' tests).
     fn condition(
         &mut self,
         role: Role,
@@ -1872,13 +1499,10 @@ impl<'d> Cx<'d> {
         }
     }
 
-    /// The schema the skin's expressions read: its screen's.
     fn schema(&self) -> &'static skin_model::Schema {
         callback::schema(self.kind)
     }
 
-    /// The screen's own `screen` timer, which an element without a timer
-    /// runs on.
     fn screen(&self) -> TimerRef {
         TimerRef::Builtin(match self.kind {
             ScreenKind::Selection => skin_model::selection_timer::SCREEN,
@@ -1888,8 +1512,6 @@ impl<'d> Cx<'d> {
         })
     }
 
-    /// The callback outputs the screen's expressions read: play's program
-    /// or a selection or result screen's runtime.
     fn outputs(&self) -> &[skin_model::output::OutTy] {
         match self.kind {
             ScreenKind::Play | ScreenKind::Decision => &self.present.signature,
@@ -1897,8 +1519,6 @@ impl<'d> Cx<'d> {
         }
     }
 
-    /// Compiles `src` against the screen's schema and charges its
-    /// operations before it is kept.
     fn compile(&mut self, src: &str, want: Ty, at: Span) -> Result<Program, ImportError> {
         #[cfg(test)]
         trace(Event::Compile);
@@ -1911,16 +1531,10 @@ impl<'d> Cx<'d> {
         Ok(p)
     }
 
-    /// `src` compiled against the play schema, or `None` when it does not
-    /// compile: a program read or gate past an expression's limits. It is
-    /// not charged: its callback charges it at each use
-    /// ([`skin_model::present::callback_cost`]).
     fn trial(&self, src: &str, want: Ty) -> Option<Program> {
         compile(src, &Scope::new(self.schema()), want).ok()
     }
 
-    /// The model reference of a mapped timer, adding a rank's `when`
-    /// condition on first use.
     fn timer_ref(&mut self, t: Timer, at: Span) -> Result<TimerRef, ImportError> {
         if let Timer::Rank(k) = t
             && self.ranks.get(k).copied().flatten().is_none()
@@ -1941,10 +1555,6 @@ impl<'d> Cx<'d> {
         timer::model_ref(t, &self.ranks).ok_or_else(|| self.range(at, "timer"))
     }
 
-    /// An image's frame cycle (`SkinSourceImage.java:73-89`), for an
-    /// element of `role`: `Ok(None)` for no cycle; `Err(why)` for one the
-    /// model cannot run. A cycle without a timer runs on `screen`, which
-    /// no timer id maps to.
     fn cycle(
         &mut self,
         (at, role): (Span, Role),
@@ -1986,7 +1596,6 @@ impl<'d> Cx<'d> {
         })))
     }
 
-    /// The model keys of `c`'s track with each key's rect from `rect`.
     fn model_track(&self, c: &Common, rects: &[[i32; 4]]) -> Result<Track, ImportError> {
         let mut keys = Vec::with_capacity(c.track.keys.len());
         for (k, rect) in c.track.keys.iter().zip(rects) {
@@ -2014,10 +1623,6 @@ impl<'d> Cx<'d> {
         Track::new(&keys, c.ease, c.track.end).map_err(|_| self.range(c.span, "dst"))
     }
 
-    /// `mouseRect` object `m` of the destination at `at` as a hover rect:
-    /// its `x`, `y`, `w` and `h` (0 when absent) scaled as the region is
-    /// (`skin/Skin.java:183-185`), an offset from the region's
-    /// bottom-left corner, y up.
     fn hover(&mut self, at: Span, m: u32) -> Result<HoverRect, ImportError> {
         let [x, y, w, h] = self.def.fields(m, ["x", "y", "w", "h"]);
         let src = [
@@ -2032,11 +1637,6 @@ impl<'d> Cx<'d> {
         Ok(HoverRect { x, y, w, h })
     }
 
-    /// `c`'s pointer region as its element's `track` is keyed: each key's
-    /// destination, before a stretch fits an image in it or an alignment
-    /// moves text (`skin/SkinObject.java:591-602`, where `region` comes
-    /// from the destination, and `623-643`, where only the drawn rect is
-    /// stretched). `None` when it is the track itself.
     fn pointer_region(&self, c: &Common, track: &Track) -> Result<Option<Track>, ImportError> {
         let rects = c
             .track
@@ -2052,20 +1652,16 @@ impl<'d> Cx<'d> {
         Ok((region != *track).then_some(region))
     }
 
-    /// Key `k`'s rect in reference pixels, y up, with the offsets.
     fn key_rect(&self, c: &Common, k: &SrcKey) -> Result<Rect, ImportError> {
         Rect::scaled(k.rect, self.r)
             .and_then(|r| r.offset(c.offset))
             .ok_or_else(|| self.range(c.span, "dst"))
     }
 
-    /// Adds an element and its location.
     fn push(&mut self, c: Common, source: Source, track: Track) -> Result<(), ImportError> {
         self.push_native(c, source, track, None)
     }
 
-    /// [`Self::push`] with the native size its quads keep. An element
-    /// that follows the covers is noted as D9 [`LaneApprox::CoverMotion`].
     fn push_native(
         &mut self,
         c: Common,
@@ -2075,8 +1671,6 @@ impl<'d> Cx<'d> {
     ) -> Result<(), ImportError> {
         self.retained(&c)?;
         if self.kind == ScreenKind::Selection {
-            // Only an image or an image choice carries an action, and only
-            // text showing the query is the search box.
             let action = c
                 .action
                 .filter(|_| matches!(source, Source::Image(_) | Source::ImageChoice(_)));
@@ -2115,10 +1709,6 @@ impl<'d> Cx<'d> {
         Ok(())
     }
 
-    /// Notes what a retained element or judge part carries: D3 once when
-    /// what it shows depends on the state's start ([`Self::untimed_phase`]),
-    /// D4 once when it deviates ([`Common::display_deviation`]), and D9
-    /// [`LaneApprox::CoverMotion`] once when it follows the covers.
     fn retained(&mut self, c: &Common) -> Result<(), ImportError> {
         if self.kind == ScreenKind::Result {
             self.result_retained(c.role, c.tests_status);
@@ -2134,11 +1724,6 @@ impl<'d> Cx<'d> {
         self.cover_motion(c)
     }
 
-    /// Notes D3 for retained critical `c` when its presentation phase
-    /// depends on the start ([`policy::start_dependent`]): an image it
-    /// keeps cycling without a timer, whatever its own timer, or, without
-    /// a timer itself, its track (owner decision 7). Each destination is
-    /// retained once.
     fn untimed_phase(&mut self, c: &Common) {
         let cycled = self.cycled.contains(&c.span);
         if matches!(c.role, Role::Critical(_))
@@ -2152,8 +1737,6 @@ impl<'d> Cx<'d> {
         }
     }
 
-    /// Notes D9 [`LaneApprox::CoverMotion`] once for a retained element
-    /// or grade that follows the covers.
     fn cover_motion(&mut self, c: &Common) -> Result<(), ImportError> {
         if c.follow == Follow::NONE {
             return Ok(());
@@ -2165,9 +1748,6 @@ impl<'d> Cx<'d> {
         self.lane_approx(c.span, part, LaneApprox::CoverMotion)
     }
 
-    /// The `source` record `src` names: the last of an id wins
-    /// (`JSONSkinLoader.java:312-314`). `None` when `src` is absent or no
-    /// record has it, which the source treats as no image.
     fn source_rec(&mut self, src: Option<&str>) -> Result<Option<u32>, ImportError> {
         if self.sources.is_none() {
             let recs = object::records(&self.tables, "source").to_vec();
@@ -2176,10 +1756,6 @@ impl<'d> Cx<'d> {
         Ok(src.and_then(|s| self.sources.as_ref().and_then(|m| m.get(s)).copied()))
     }
 
-    /// Records what the source's loader would find of each source no
-    /// element reached (dev-tools, the reference's facts): a movie by its
-    /// extension, else whether its file exists, read through the root as
-    /// admission reads it; a glob is unknown.
     #[cfg(feature = "dev-tools")]
     fn record_unreached_sources(&mut self) {
         use crate::lua::replay::{SourceFact, has_source, is_recording, record_source};
@@ -2214,22 +1790,16 @@ impl<'d> Cx<'d> {
         }
     }
 
-    /// Source record `rec`'s `path`.
     fn source_path(&mut self, rec: u32) -> Result<Option<String>, ImportError> {
         let [path] = self.def.fields(rec, ["path"]);
         self.opt_string(path, "path")
     }
 
-    /// The top-level integer `name`, `default` when absent.
     fn top_int(&mut self, name: &'static str, default: i32) -> Result<i32, ImportError> {
         let [f] = self.def.fields(self.def.top(), [name]);
         self.int_or(f, name, default)
     }
 
-    /// The grades that give a bomb, from the top-level `judgetimer`
-    /// (`JsonSkin.java:20`, default 1): a judgment at or below it, PERFECT
-    /// 0 to empty POOR 5 (`play/JudgeManager.java:673`). Its whole domain
-    /// maps exactly: below 0 none, above 5 every grade.
     fn bomb_up_to(&mut self) -> Result<Option<Grade>, ImportError> {
         let n = self.top_int("judgetimer", 1)?;
         Ok(usize::try_from(n)
@@ -2237,36 +1807,17 @@ impl<'d> Cx<'d> {
             .map(|i| Grade::ALL.get(i).copied().unwrap_or(Grade::EmptyPoor)))
     }
 
-    /// Closing's declared duration, from the top-level `close` in ms
-    /// (`JsonSkin.java:17`, default 0): a positive value in µs, `None`
-    /// for 0 or below. It is read whether or not the skin defines a
-    /// note, where the source sets it only while loading the note's
-    /// destination (`JsonPlaySkinObjectLoader.java:37-40`).
     fn close(&mut self) -> Result<Option<TimeUs>, ImportError> {
         let ms = self.top_int("close", 0)?;
         Ok((ms > 0).then(|| TimeUs(i64::from(ms) * 1_000)))
     }
 
-    /// The loading presentation's declared least length, from the
-    /// top-level `loadend` in ms: in µs, a negative value 0, `None` when
-    /// absent. Read as every integer field is: a value the reader refuses
-    /// refuses the import.
     fn loadend(&mut self) -> Result<Option<TimeUs>, ImportError> {
         let [f] = self.def.fields(self.def.top(), ["loadend"]);
         let ms = f.map(|f| self.def.int(f, "loadend")).transpose()?;
         Ok(ms.map(|ms| TimeUs(i64::from(ms.max(0)) * 1_000)))
     }
 
-    /// A play skin's declared ending (design.md "Play Lifecycle", Audio
-    /// tail), from the top-level `finishmargin` and `fadeout` in ms
-    /// (`JsonSkin.java:14, 21`, each 0 when absent; a Lua skin's table
-    /// converts to the same fields, `LuaSkinLoader.java:90-91`), in µs
-    /// up to the source's largest `int`, with no cap: each is a length,
-    /// and a negative one is 0. `finishmargin` is read whether or not the
-    /// skin defines a note, as `close` is, where the source sets it only
-    /// while loading the note's destination
-    /// (`JsonPlaySkinObjectLoader.java:37-44`). Each is read as every
-    /// integer field is: a value the reader refuses refuses the import.
     fn play_ending(&mut self) -> Result<PlayEnding, ImportError> {
         let finish_margin = self.top_int("finishmargin", 0)?;
         let fadeout = self.top_int("fadeout", 0)?;
@@ -2276,15 +1827,6 @@ impl<'d> Cx<'d> {
         })
     }
 
-    /// A result skin's declared timing (design.md "State Model", Result),
-    /// from the top-level `fadeout`, `input` and `scene` in ms
-    /// (`JsonSkin.java:14-16`, each 0 when absent; a Lua skin's table
-    /// converts to the same fields, `LuaSkinLoader.java:90`), in µs: a
-    /// negative value is 0, a `scene` of 0 or below is none, and a
-    /// `fadeout` past [`skin_model::MAX_RESULT_OUTRO`] is clamped to it
-    /// with a deviation note. Each is read as every integer field is: a
-    /// value the reader refuses (`null`, a string that is no number, one
-    /// past `i32`) refuses the import.
     fn result_timing(&mut self) -> Result<ResultTiming, ImportError> {
         let us = |ms: i32| TimeUs(i64::from(ms.max(0)) * 1_000);
         let fadeout = self.top_int("fadeout", 0)?;
@@ -2310,13 +1852,6 @@ impl<'d> Cx<'d> {
         })
     }
 
-    /// A decision skin's declared timing (design.md "Play Lifecycle", the
-    /// decision screen), from the top-level `scene`, `fadeout` and `input`
-    /// in ms (`JsonSkin.java:14-16`, each 0 when absent; a Lua skin's table
-    /// converts to the same fields), in µs: a negative value is 0, and a
-    /// `scene` or `fadeout` past [`skin_model::MAX_DECISION_PHASE`] is
-    /// clamped to it with a deviation note. Each is read as every integer
-    /// field is: a value the reader refuses refuses the import.
     fn decision_timing(&mut self) -> Result<DecisionTiming, ImportError> {
         let fadeout = self.top_int("fadeout", 0)?;
         let input = self.top_int("input", 0)?;
@@ -2328,8 +1863,6 @@ impl<'d> Cx<'d> {
         })
     }
 
-    /// The top-level `field`'s declared `ms` in µs, 0 for a negative value
-    /// and clamped to [`skin_model::MAX_DECISION_PHASE`] with a note.
     fn decision_phase(&mut self, field: &'static str, ms: i32) -> TimeUs {
         let us = TimeUs(i64::from(ms.max(0)) * 1_000);
         if us <= skin_model::MAX_DECISION_PHASE {
@@ -2378,7 +1911,6 @@ impl<'d> Cx<'d> {
         };
         let assets = std::mem::replace(&mut self.assets, Assets::new(self.def.root()));
         let sheet = assets.finish();
-        // The lanes' groups move to the skin; the rest is copied.
         let lanes = self.lanes.as_mut().map(|l| {
             let bar_groups = std::mem::take(&mut l.def.bar_groups);
             LanesDef {
@@ -2407,7 +1939,6 @@ impl<'d> Cx<'d> {
             let widgets = SelectionDefs {
                 song_list: self.sel.list.take(),
                 ratio_bars: std::mem::take(&mut self.sel.ratio_bars),
-                // Kept: a refusal names its entry's element.
                 pointer: self.sel.pointer.clone(),
                 judge_graphs: std::mem::take(&mut self.judge_graphs),
                 bpm_graphs: std::mem::take(&mut self.bpm_graphs),
@@ -2466,7 +1997,6 @@ impl<'d> Cx<'d> {
         })
     }
 
-    /// Where a model error points: the element or `when` it names.
     fn load_loc(&self, e: &LoadError) -> Option<Loc> {
         let element = match *e {
             LoadError::VisibleNotBool { element }
@@ -2505,25 +2035,16 @@ impl<'d> Cx<'d> {
 }
 
 impl Common {
-    /// Key `k`'s model angle: the source's plus the offsets, negated
-    /// for the model, which turns clockwise.
     fn angle_of(&self, k: &SrcKey) -> i64 {
         -(i64::from(k.angle) + self.offset.r)
     }
 }
 
-/// Numeric `draw` `n`'s condition: a boolean property joining the ops
-/// (`JsonSkinObjectLoader.java:734-737`), so a built-in only; anything
-/// else, an option item among them, has no effect (`None`) and never
-/// folds.
 fn draw_cond(kind: ScreenKind, n: i32, bga: Bga) -> Option<Cond> {
     ops::is_builtin(i32::try_from(n.unsigned_abs()).unwrap_or(0))
         .then(|| ops::numeric_in(kind, n, &BTreeMap::new(), bga))
 }
 
-/// The pivot of `center`: 1..=9 as the table of `SkinObject.java:80-81,
-/// 228-233`, the centre for 0 and anything else (design.md "Differences
-/// from the source", imported skins).
 fn pivot(center: i32) -> Anchor {
     match center {
         1 => Anchor::BottomLeft,
