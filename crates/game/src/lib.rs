@@ -184,10 +184,10 @@ pub use session::{
 pub use settings::{
     BgaExpand, BgaMode, BgaSession, BgaSettings, ControlSettings, ControllerDevice, CoverSettings,
     DEVICE_SETTINGS_VERSION, DataRoot, DeviceSettings, DeviceSettingsError, KeyConfig, KeyError,
-    LaneKey, LaneOptionSetting, Language, LibrarySettings, NEXT_PRESET_KEY, ORDER_KEY, OVERLAY_KEY,
-    PLAYER_SETTINGS_VERSION, PREV_PRESET_KEY, PlayerSettings, PlayerSettingsError, Role, SLOT_KEYS,
-    ScratchConfig, SettingsError, SettingsFile, SkinChoice, SkinChoices, load_settings,
-    reserved_key, save_settings, volume_key,
+    LaneKey, LaneOptionSetting, Language, LibrarySettings, LnModeSetting, NEXT_PRESET_KEY,
+    ORDER_KEY, OVERLAY_KEY, PLAYER_SETTINGS_VERSION, PREV_PRESET_KEY, PlayerSettings,
+    PlayerSettingsError, Role, SLOT_KEYS, ScratchConfig, SettingsError, SettingsFile, SkinChoice,
+    SkinChoices, load_settings, reserved_key, save_settings, volume_key,
 };
 pub use sound::{AudioQueue, AudioSink, RunnerAudio, Wakes, audio_link, audio_link_at};
 pub use sound_sets::SoundSettings;

@@ -818,7 +818,9 @@ fn both_skins_draw_one_snapshot_sequence() {
     let mut staging = Staging::with_runs(decl.capacity(), decl.run_capacity(), &canvas);
     staging.set_clips(a.clips().clone());
     let mut simple = render::SimpleSkin::new();
-    simple.prepare_attempt(&chart, None).unwrap();
+    simple
+        .prepare_attempt(&chart, None, bms_model::LnMode::Ln)
+        .unwrap();
     let mut batch = render::SpriteBatch::with_capacity(MAX_SPRITES);
     let v = view(0, 0);
 

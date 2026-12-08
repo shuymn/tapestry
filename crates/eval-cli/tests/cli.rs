@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use bms_model::{Lane, TimeUs};
+use bms_model::{Lane, LnMode, TimeUs};
 use bms_parser::{LoadOptions, load_bms};
 use chart_transform::{ChartTransform as _, LaneOption};
 use eval::{
@@ -61,6 +61,7 @@ fn played_with(chart: &str, seed: u64) -> PlayRecord {
     };
     let chart = load_bms(chart.as_bytes(), dir.path(), &opts).unwrap().chart;
     PlayRecord {
+        ln_mode: LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {
             evaluator: rules::Implementation::STANDARD_VERSION,
@@ -246,6 +247,48 @@ fn verifies_a_record_of_each_lane_option() {
          version 2 is unknown\n",
     );
     assert_eq!(stdout(&o), expected);
+}
+
+const LONG_CHART: &str = "#BPM 120\n#LNTYPE 1\n#WAV01 a.wav\n#00151:0101\n";
+
+fn long_played(mode: LnMode) -> PlayRecord {
+    let mut record = played(LONG_CHART);
+    record.ln_mode = mode;
+    record.events = vec![press(2_000 * MS, 1), press(3_000 * MS, 0)];
+    record.status.finalized = TimeUs(3_250 * MS);
+    record
+}
+
+#[test]
+fn verifies_charge_note_records_in_their_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("long.bms"), LONG_CHART).unwrap();
+    for (name, mode) in [
+        ("ln.tprl", LnMode::Ln),
+        ("cn.tprl", LnMode::Cn),
+        ("hcn.tprl", LnMode::Hcn),
+    ] {
+        save(dir.path(), name, &long_played(mode));
+    }
+    let o = run(
+        dir.path(),
+        &["--chart", "long.bms", "ln.tprl", "cn.tprl", "hcn.tprl"],
+    );
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let out = stdout(&o);
+    let perfects: Vec<&str> = out
+        .lines()
+        .map(|l| l.split(" | ").nth(3).unwrap())
+        .collect();
+    assert_eq!(
+        perfects,
+        [
+            "perfect 1 great 0 good 0 bad 0 poor 0",
+            "perfect 2 great 0 good 0 bad 0 poor 0",
+            "perfect 2 great 0 good 0 bad 0 poor 0"
+        ],
+        "{out}"
+    );
 }
 
 #[test]

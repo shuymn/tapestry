@@ -30,10 +30,10 @@
 
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
-use bms_model::{Chart, LANE_COUNT, Lane, Note, NoteKind, Position, TimeUs};
+use bms_model::{Chart, LANE_COUNT, Lane, LnMode, Note, NoteKind, Position, TimeUs};
 use eval::{InputFacts, JudgeEvent, JudgeEventKind, NoteFacts, Section};
 use game::ResultGraphs;
-use rules::{GaugeValue, Judgment, LnMode};
+use rules::{GaugeValue, Judgment};
 use skin_model::{BuildError, ExactPlayhead, NativeValues, PrepareError, native_values};
 
 use crate::atlas::{GLYPH_H, GLYPH_W, glyph_uv, solid_uv};
@@ -241,8 +241,7 @@ pub struct SimpleSkin {
     masked: [Bits; LANE_COUNT],
     /// A practice round's section, its span alone.
     section: Option<Section>,
-    /// The long-note judgment mode the notes are drawn by: LN, the only
-    /// mode judged (design.md "LN Judgment Modes").
+    /// The LN mode the chart is judged in, which the notes are drawn by.
     ln_mode: LnMode,
     /// Latest hit per lane, for the bomb.
     hit: [Option<TimeUs>; LANE_COUNT],
@@ -294,6 +293,7 @@ impl SimpleSkin {
         &mut self,
         chart: &Chart,
         section: Option<&Section>,
+        ln_mode: LnMode,
     ) -> Result<(), PrepareError> {
         *self = Self::new();
         let playhead = ExactPlayhead::prepare(chart, section.map(|s| (s.start, s.end)))?;
@@ -308,6 +308,7 @@ impl SimpleSkin {
             initial_gauges: Vec::new(),
         });
         self.mask();
+        self.ln_mode = chart.ln_mode_in_effect(ln_mode);
         Ok(())
     }
 
@@ -356,6 +357,7 @@ impl SimpleSkin {
                 judgment,
                 deviation,
                 release,
+                end: charge_end,
                 ..
             } => {
                 let l = lane.index();
@@ -368,13 +370,14 @@ impl SimpleSkin {
                 // end after a head press before it: its press already gave
                 // the feedback, even when that press's `LnHeld` was
                 // dropped, so its judgment adds only its text.
-                let completion = long.is_some_and(|(head, end)| {
-                    release.is_some()
-                        || (ev.time == end
-                            && deviation.is_some_and(|d| {
-                                i128::from(head.0) + i128::from(d.0) < i128::from(end.0)
-                            }))
-                });
+                let completion = !charge_end
+                    && long.is_some_and(|(head, end)| {
+                        release.is_some()
+                            || (ev.time == end
+                                && deviation.is_some_and(|d| {
+                                    i128::from(head.0) + i128::from(d.0) < i128::from(end.0)
+                                }))
+                    });
                 if !completion {
                     self.feedback(l, judgment, ev.time);
                 }
@@ -390,6 +393,7 @@ impl SimpleSkin {
             | JudgeEventKind::LnHoldEnded { .. }
             | JudgeEventKind::MineHit { .. }
             | JudgeEventKind::Gauge { .. }
+            | JudgeEventKind::HcnTick { .. }
             | JudgeEventKind::SongEnd => {}
         }
     }
@@ -681,7 +685,7 @@ impl PlaySkin for SimpleSkin {
     /// ([`prepare_attempt`](Self::prepare_attempt)). A refusal leaves no
     /// attempt.
     fn prepare(&mut self, _gpu: &Gpu, a: &AttemptInput<'_>) -> Result<(), SkinError> {
-        self.prepare_attempt(a.chart, a.section())
+        self.prepare_attempt(a.chart, a.section(), a.context.ln_mode)
             .map_err(|e| SkinError {
                 reason: e.to_string(),
             })
@@ -1184,10 +1188,10 @@ fn decimal(mut n: u32, buf: &mut [u8; 10]) -> &[u8] {
 }
 
 /// Whether a long note's body is drawn active under `mode`, given whether it
-/// is held: in LN mode exactly while held.
+/// is held: in every mode exactly while held.
 const fn body_active(mode: LnMode, held: bool) -> bool {
     match mode {
-        LnMode::Ln => held,
+        LnMode::Ln | LnMode::Cn | LnMode::Hcn => held,
     }
 }
 
@@ -1308,6 +1312,7 @@ mod tests {
             JudgeEventKind::EmptyPoor { .. }
             | JudgeEventKind::PlaySound { .. }
             | JudgeEventKind::Gauge { .. }
+            | JudgeEventKind::HcnTick { .. }
             | JudgeEventKind::SongEnd => {}
         }
     }
@@ -1365,7 +1370,8 @@ mod tests {
 
     fn skin(chart: &Chart) -> SimpleSkin {
         let mut s = SimpleSkin::new();
-        s.prepare_attempt(chart, None).unwrap();
+        s.prepare_attempt(chart, None, bms_model::LnMode::Ln)
+            .unwrap();
         s
     }
 
@@ -1450,6 +1456,7 @@ mod tests {
         origin: Option<i64>,
     ) -> JudgeEvent {
         let kind = JudgeEventKind::Judged {
+            end: false,
             lane: lane(2),
             note,
             judgment,
@@ -1567,6 +1574,7 @@ mod tests {
             1_000 * MS,
             Some(1_000 * MS),
             JudgeEventKind::Judged {
+                end: false,
                 lane: lane(3),
                 note: 0,
                 judgment: Judgment::Great,
@@ -1630,6 +1638,7 @@ mod tests {
                 1_040 * MS,
                 Some(1_040 * MS),
                 JudgeEventKind::Judged {
+                    end: false,
                     lane: lane(1),
                     note: 0,
                     judgment: Judgment::Great,
@@ -1724,6 +1733,13 @@ mod tests {
         let at_end = ln_judged(1_300 * MS, 0, Judgment::Great, Some(0), None, None);
         let batch = build(&mut s, &frame(&v, 1_300 * MS, &[at_end]));
         assert_eq!(bombs(&batch), 0);
+        let mut charge_end = judged;
+        if let JudgeEventKind::Judged { end, .. } = &mut charge_end.kind {
+            *end = true;
+        }
+        let mut s = skin(&chart);
+        let batch = build(&mut s, &frame(&v, 1_250 * MS, &[charge_end]));
+        assert_eq!(bombs(&batch), 1);
     }
 
     /// The long note's sprites drawn at `now` with `offset`, after `effects`.
@@ -1767,6 +1783,7 @@ mod tests {
         let mut ev = eval::Evaluator::new(
             chart,
             &preset,
+            bms_model::LnMode::Ln,
             &device,
             &eval::InputStart::default(),
             None,
@@ -2068,7 +2085,8 @@ mod tests {
         };
         for section in [None, Some(&round)] {
             let mut s = SimpleSkin::new();
-            s.prepare_attempt(&chart, section).unwrap();
+            s.prepare_attempt(&chart, section, bms_model::LnMode::Ln)
+                .unwrap();
             let mut checked = 0;
             for note in chart.lanes.iter().flatten() {
                 if section.is_some_and(|r| !r.is_target(note)) {
@@ -2260,19 +2278,21 @@ mod tests {
         let mut s = skin(&chart);
         assert!(drawn(&mut s) > 0);
         assert!(matches!(
-            s.prepare_attempt(&past, None),
+            s.prepare_attempt(&past, None, bms_model::LnMode::Ln),
             Err(PrepareError::TimeOutOfDomain { .. })
         ));
         assert!(s.playhead.is_none());
         assert_eq!(s.attempt_bytes(), bare);
         assert_eq!(drawn(&mut s), 0);
-        s.prepare_attempt(&chart, None).unwrap();
+        s.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
+            .unwrap();
         assert!(matches!(
-            s.prepare_attempt(&conflict, None),
+            s.prepare_attempt(&conflict, None, bms_model::LnMode::Ln),
             Err(PrepareError::Presentation(_))
         ));
         assert_eq!((s.attempt_bytes(), drawn(&mut s)), (bare, 0));
-        s.prepare_attempt(&chart, None).unwrap();
+        s.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
+            .unwrap();
         assert!(drawn(&mut s) > 0);
         s.load_chart(&chart, None).unwrap();
         assert!(s.playhead.is_none());
@@ -2285,7 +2305,8 @@ mod tests {
         // 4 bytes per stored µs of the timeline, which is the chart's.
         let chart = high_bpm();
         let mut s = SimpleSkin::new();
-        s.prepare_attempt(&chart, None).unwrap();
+        s.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
+            .unwrap();
         let notes: usize = chart.lanes.iter().map(Vec::len).sum();
         let words: usize = chart.lanes.iter().map(|l| l.len().div_ceil(64)).sum();
         let mut times: Vec<TimeUs> = chart.timeline.points().iter().map(|p| p.at).collect();
@@ -2415,7 +2436,8 @@ mod tests {
     fn only_section_targets_are_drawn() {
         let (chart, section) = sectioned();
         let mut s = SimpleSkin::new();
-        s.prepare_attempt(&chart, Some(&section)).unwrap();
+        s.prepare_attempt(&chart, Some(&section), bms_model::LnMode::Ln)
+            .unwrap();
         let (taps, crossing, inside) = notes_drawn(&mut s);
         assert_eq!(taps, 2);
         assert_eq!(crossing, 0);
@@ -2430,8 +2452,10 @@ mod tests {
     fn a_full_play_after_a_section_draws_every_note() {
         let (chart, section) = sectioned();
         let mut s = SimpleSkin::new();
-        s.prepare_attempt(&chart, Some(&section)).unwrap();
-        s.prepare_attempt(&chart, None).unwrap();
+        s.prepare_attempt(&chart, Some(&section), bms_model::LnMode::Ln)
+            .unwrap();
+        s.prepare_attempt(&chart, None, bms_model::LnMode::Ln)
+            .unwrap();
         let (taps, crossing, inside) = notes_drawn(&mut s);
         assert_eq!(taps, 4);
         assert!(crossing > 0 && inside > 0);
@@ -2507,6 +2531,7 @@ mod tests {
             time: TimeUs(1_000 * MS),
             origin: Some(TimeUs(999 * MS)),
             kind: JudgeEventKind::Judged {
+                end: false,
                 lane: lane(6),
                 note: 0,
                 judgment: Judgment::Great,

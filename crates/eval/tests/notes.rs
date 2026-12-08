@@ -65,7 +65,16 @@ fn facts_follow_the_judgments() {
     let chart = chart();
     let rule = rules::tapestry();
     let dev = device(&[0]);
-    let mut ev = Evaluator::new(&chart, &rule, &dev, &InputStart::default(), None, 64).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &rule,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        64,
+    )
+    .unwrap();
     let inputs = [
         // Tap 0 at +10 ms.
         press(1_010 * MS, 0, 1),

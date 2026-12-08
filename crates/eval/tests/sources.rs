@@ -3,10 +3,10 @@
 mod common;
 
 use bms_model::{ChartBuilder, TimeUs};
-use common::{MS, device, disconnect, judgments, lane, press, release};
+use common::{Edge, MS, device, disconnect, judgments, lane, press, release};
 use eval::{
-    Binding, ControlId, ConversionState, Evaluator, InputKind, InputStart, LaneEdge,
-    PhysicalInputEvent, Published, SourceId, SourceState, StageError, Staged, merge, watermark,
+    Binding, ControlId, ConversionState, Evaluator, InputKind, InputStart, PhysicalInputEvent,
+    Published, SourceId, SourceState, StageError, Staged, merge, watermark,
 };
 use rules::Judgment::{Great, Perfect, Poor};
 
@@ -82,7 +82,16 @@ fn removed_source_is_drained_before_retiring() {
         .unwrap();
     let preset = rules::tapestry();
     let dev = device(&[0, 0]);
-    let mut ev = Evaluator::new(&chart, &preset, &dev, &InputStart::default(), None, 8).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &preset,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        8,
+    )
+    .unwrap();
     let mut out = Vec::new();
     let mut merged = Vec::with_capacity(8);
 
@@ -145,7 +154,16 @@ fn crossing_offsets_judge_in_evaluation_order() {
     ];
     let mut merged = Vec::new();
     merge(&mut stages, &dev, TimeUs(2_000 * MS), &mut merged);
-    let mut ev = Evaluator::new(&chart, &preset, &dev, &InputStart::default(), None, 8).unwrap();
+    let mut ev = Evaluator::new(
+        &chart,
+        &preset,
+        bms_model::LnMode::Ln,
+        &dev,
+        &InputStart::default(),
+        None,
+        8,
+    )
+    .unwrap();
     for e in merged {
         ev.push_input(e).unwrap();
     }
@@ -175,18 +193,18 @@ fn lane_stays_held_while_any_control_holds_it() {
     };
     let mut c = ConversionState::init(&dev, &InputStart::default()).unwrap();
     let l1 = lane(1);
-    let mut step = |e: PhysicalInputEvent| c.apply(&e, e.received).as_slice().to_vec();
-    assert_eq!(step(press(1, 0, 1)), [LaneEdge::Press(l1)]);
-    assert_eq!(step(extra(2, 1)), []);
+    let mut step = |e: PhysicalInputEvent| common::edges(c.apply(&e, e.received).as_slice());
+    assert_eq!(step(press(1, 0, 1)), [Edge::Press(l1)]);
+    assert_eq!(step(extra(2, 1)), [Edge::Turn(l1)]);
     // Releasing one of two held controls keeps the lane held.
     assert_eq!(step(release(3, 0, 1)), []);
-    assert_eq!(step(extra(4, 0)), [LaneEdge::Release(l1)]);
+    assert_eq!(step(extra(4, 0)), [Edge::Release(l1)]);
     // A disconnect releases only its own source's controls.
-    assert_eq!(step(press(5, 1, 1)), [LaneEdge::Press(l1)]);
-    assert_eq!(step(press(6, 0, 1)), []);
+    assert_eq!(step(press(5, 1, 1)), [Edge::Press(l1)]);
+    assert_eq!(step(press(6, 0, 1)), [Edge::Turn(l1)]);
     assert_eq!(step(disconnect(7, 1)), []);
     assert_eq!(step(press(8, 0, 1)), []);
-    assert_eq!(step(release(9, 0, 1)), [LaneEdge::Release(l1)]);
+    assert_eq!(step(release(9, 0, 1)), [Edge::Release(l1)]);
     assert!(!c.is_held(l1));
 }
 
@@ -219,8 +237,8 @@ fn two_scratch_controls_held_across_a_retry_combine() {
             value,
         },
     };
-    let mut step = |e: PhysicalInputEvent| c.apply(&e, e.received).as_slice().to_vec();
+    let mut step = |e: PhysicalInputEvent| common::edges(c.apply(&e, e.received).as_slice());
     assert_eq!(step(set(100, 0)), [], "the other direction still holds it");
-    assert_eq!(step(set(0, 0)), [LaneEdge::Release(s)]);
-    assert_eq!(step(set(100, 1)), [LaneEdge::Press(s)]);
+    assert_eq!(step(set(0, 0)), [Edge::Release(s)]);
+    assert_eq!(step(set(100, 1)), [Edge::Press(s)]);
 }

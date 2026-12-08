@@ -171,10 +171,11 @@ class = "rule"
 decision = "#538"
 reason = """
 A rule a player sees: a charge scratch's end is played on the other scratch \
-direction, so autoplay turns the turntable back for a moment there. No chart \
-reaches it while CN and HCN are refused; it stays to be settled with the rule \
-that tells the scratch directions apart. Its 80 ms is tapestry's own tap hold \
-(design.md "Autoplay"), not a copy."""
+direction, so autoplay's turntable turns back for a moment there under CN and \
+HCN, the LN mode in effect. Autoplay's input presses one scratch button, whose \
+release ends the note (design.md "LN Judgment Modes"), so only the drawn \
+turntable shows the turn. Its 80 ms is tapestry's own tap hold (design.md \
+"Autoplay"), not a copy."""
 source = [
     "src/bms/player/beatoraja/play/JudgeManager.java:272-284 @beatoraja-0.8.9",
     "src/bms/player/beatoraja/play/JudgeManager.java:359-370 @beatoraja-0.8.9",
@@ -604,4 +605,36 @@ tests = [
     "crates/render/src/simple.rs::the_lanes_stand_still_through_ready_where_play_starts",
     "crates/skin-model/tests/lanes.rs::the_lanes_stand_still_through_ready_where_play_starts",
     "crates/skin-model/tests/playhead.rs::the_lanes_hold_chart_time_0_plus_the_offset_before_it",
+]
+
+[[entry]]
+id = "SF-030"
+summary = "A missed charge-note head is two POORs, its head's and its end's"
+class = "rule"
+reason = """
+A rule a player sees: under CN and HCN a long note is two judgments, so one \
+whose head is never pressed costs both, at the head's late BAD edge, and the \
+combo, BP and gauges show two misses (design.md "LN Judgment Modes")."""
+source = ["src/bms/player/beatoraja/play/JudgeManager.java:603-608 @beatoraja-0.8.9"]
+sites = ["crates/eval/src/evaluator.rs"]
+tests = ["crates/eval/tests/charge_notes.rs::a_missed_head_is_two_poors"]
+
+[[entry]]
+id = "SF-031"
+summary = "A directional scratch charge note ends by the other direction"
+class = "rule"
+reason = """
+A rule a player sees: a scratch charge note pressed on an axis, or on a source \
+with two or more scratch controls, ends when the scratch turns the other way, \
+not when it stops; a plain release inside the end's BAD window keeps it. A head \
+pressed on a single scratch button ends at its release instead, tapestry's own \
+rule for a device that has no other direction (design.md "LN Judgment Modes")."""
+source = [
+    "src/bms/player/beatoraja/play/JudgeManager.java:363-373 @beatoraja-0.8.9",
+    "src/bms/player/beatoraja/play/JudgeManager.java:513-520 @beatoraja-0.8.9",
+]
+sites = ["crates/eval/src/evaluator.rs"]
+tests = [
+    "crates/eval/tests/charge_notes.rs::a_directional_scratch_end_is_the_other_input",
+    "crates/eval/tests/charge_notes.rs::each_head_ends_by_the_device_that_pressed_it",
 ]

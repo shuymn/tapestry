@@ -125,6 +125,7 @@ fn check_final_deadline(play: &Play, e: &Evaluation) -> Result<(), TestCaseError
     let probe = Evaluator::new(
         &play.chart,
         &play.preset,
+        bms_model::LnMode::Ln,
         &i.device,
         &i.start,
         i.section.as_ref(),
@@ -355,6 +356,7 @@ fn check_long_notes(play: &Play, e: &Evaluation) -> Result<(), TestCaseError> {
                     ev
                 );
             }
+            K::HcnTick { .. } => prop_assert!(false, "an HCN tick under LN: {:?}", ev),
             K::MineHit { .. } | K::Gauge { .. } | K::SongEnd => {}
         }
     }
@@ -587,6 +589,7 @@ fn reversed_ties(play: &Play) -> Vec<eval::JudgeEvent> {
     let mut ev = Evaluator::new(
         &play.chart,
         &play.preset,
+        bms_model::LnMode::Ln,
         device,
         &play.input.start,
         play.input.section.as_ref(),
@@ -849,6 +852,7 @@ fn count_section(play: &Play, s: &eval::Section, whole: &Evaluation, c: &mut Cov
     let ev = Evaluator::new(
         &play.chart,
         &play.preset,
+        bms_model::LnMode::Ln,
         &play.input.device,
         &play.input.start,
         Some(s),

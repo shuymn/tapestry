@@ -1,4 +1,4 @@
-use bms_model::{Lane, Speed, TimeUs};
+use bms_model::{Lane, LnMode, Speed, TimeUs};
 use bms_parser::{LOADER_VERSION, LoadError, LoadOptions, load_bms};
 use chart_transform::{ChartTransform, LaneOption, PASSTHROUGH, TransformId};
 use eval::{
@@ -57,6 +57,7 @@ fn played_from(text: &str, seed: u64, offset: i64) -> (TempDir, PlayRecord) {
     };
     let chart = load_bms(text.as_bytes(), dir.path(), &opts).unwrap().chart;
     let record = PlayRecord {
+        ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(crate::StartTuning::default()),
         versions: Versions {
             evaluator: rules::Implementation::STANDARD_VERSION,
@@ -125,6 +126,56 @@ fn with_preset_bytes(mut record: PlayRecord, bytes: Vec<u8>) -> PlayRecord {
 /// Bytes the loader refuses.
 const UNLOADABLE: &[u8] = b"#LNTYPE 2\n#00111:01\n";
 
+fn long_note(header: &str) -> String {
+    format!("#BPM 120\n#LNTYPE 1\n{header}#WAV01 a.wav\n#00151:0101\n")
+}
+
+fn charge_play(header: &str, mode: LnMode) -> (TempDir, PlayRecord, String) {
+    let text = long_note(header);
+    let (dir, mut record) = played_from(&text, 0, 0);
+    record.ln_mode = mode;
+    record.events = vec![press(2_000 * MS, 1), press(3_000 * MS, 0)];
+    record.status.finalized = TimeUs(3_250 * MS);
+    (dir, record, text)
+}
+
+#[test]
+fn a_charge_note_record_verifies_and_evaluates_in_its_mode() {
+    for mode in [LnMode::Cn, LnMode::Hcn] {
+        let (dir, record, text) = charge_play("", mode);
+        let chart = load_recorded_chart(&record, text.as_bytes(), dir.path()).unwrap();
+        let r = evaluate_record(&record, &chart, None).unwrap();
+        assert_eq!(r.coverage, Coverage::Recorded, "{mode:?}");
+        assert!(r.evaluation.completed, "{mode:?}");
+        assert_eq!(r.evaluation.tally.counts.perfect, 2, "{mode:?}");
+    }
+    let (dir, record, text) = charge_play("", LnMode::Ln);
+    let chart = load_recorded_chart(&record, text.as_bytes(), dir.path()).unwrap();
+    let r = evaluate_record(&record, &chart, None).unwrap();
+    assert_eq!(r.evaluation.tally.counts.perfect, 1);
+}
+
+#[test]
+fn a_record_whose_ln_mode_the_chart_contradicts_is_refused() {
+    let (dir, record, text) = charge_play("#LNMODE 3\n", LnMode::Cn);
+    assert_eq!(
+        load_recorded_chart(&record, text.as_bytes(), dir.path()),
+        Err(VerifyError::LnModeMismatch {
+            recorded: LnMode::Cn,
+            in_effect: LnMode::Hcn
+        })
+    );
+    let (dir, mut record) = played();
+    record.ln_mode = LnMode::Hcn;
+    assert_eq!(
+        load_recorded_chart(&record, CHART.as_bytes(), dir.path()),
+        Err(VerifyError::LnModeMismatch {
+            recorded: LnMode::Hcn,
+            in_effect: LnMode::Ln
+        })
+    );
+}
+
 #[test]
 fn a_recorded_play_verifies_and_evaluates_as_played() {
     let (dir, record) = played();
@@ -140,13 +191,13 @@ fn a_recorded_play_verifies_and_evaluates_as_played() {
 fn decode_checks_precede_verify_checks() {
     let (_dir, record) = played();
     let mut other = record.clone();
-    other.versions.evaluator = 5;
+    other.versions.evaluator = 6;
     // With only the evaluator version wrong, the record decodes and
     // verification refuses it.
     let decoded = decode(&encode(&other), &DecodeLimits::STANDARD).unwrap();
     assert_eq!(
         load_recorded_chart(&decoded, UNLOADABLE, std::path::Path::new("missing")),
-        Err(VerifyError::UnsupportedEvaluator(5))
+        Err(VerifyError::UnsupportedEvaluator(6))
     );
     // With the preset hash wrong too, decoding refuses it first.
     other.preset.sha256[0] ^= 1;
@@ -160,7 +211,7 @@ fn decode_checks_precede_verify_checks() {
 fn refuses_another_evaluator_before_loading() {
     let (dir, record) = played();
     let chart = load_recorded_chart(&record, CHART.as_bytes(), dir.path()).unwrap();
-    for version in [3, 5] {
+    for version in [4, 6] {
         let mut other = record.clone();
         other.versions.evaluator = version;
         // Every later check would fail too: the preset copy, the loader
@@ -670,6 +721,7 @@ fn final_deadline_has_one_source() {
     };
     // Completion: a play with no input ends at the scratch's miss.
     let input = eval::EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events: Vec::new(),
         device: device.clone(),
         start: InputStart::default(),
@@ -692,7 +744,16 @@ fn final_deadline_has_one_source() {
         initial_gauges: style.gauges.iter().map(|g| g.start).collect(),
     };
     let start = InputStart::default();
-    let probe = eval::Evaluator::new(&chart, &style, &device, &start, Some(&section), 0).unwrap();
+    let probe = eval::Evaluator::new(
+        &chart,
+        &style,
+        bms_model::LnMode::Ln,
+        &device,
+        &start,
+        Some(&section),
+        0,
+    )
+    .unwrap();
     assert_eq!(probe.final_deadline(), scratch_miss);
 }
 
@@ -893,6 +954,7 @@ fn what_if_transfers_initial_gauges_by_id() {
         initial_gauges: expected,
     };
     let input = eval::EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events: round.events.clone(),
         device: round.devices.profile(),
         start: round.start.clone(),

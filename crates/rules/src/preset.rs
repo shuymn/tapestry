@@ -98,7 +98,7 @@ pub enum Implementation {
 impl Implementation {
     /// The version of the standard evaluator this build runs. A preset or
     /// record naming another version is refused, never evaluated.
-    pub const STANDARD_VERSION: u32 = 4;
+    pub const STANDARD_VERSION: u32 = 5;
 
     /// The implementation's name as recorded.
     #[must_use]
@@ -235,33 +235,29 @@ pub fn scale_edge_by(edge: TimeUs, num: i128, den: i128) -> Option<TimeUs> {
     (0..=MAX_WINDOW_EDGE.0).contains(&v).then_some(TimeUs(v))
 }
 
-/// The early edges of a long note's end, as distances before the end.
-///
-/// A release at `d = release − end`, before the end, gets the best judgment
-/// whose edge holds `−edge ≤ d` (inclusive, like a note window), else BAD.
-/// The long note's judgment is the worse of its head's and its release's,
-/// so a release at or after the end leaves the head's judgment. LN mode
-/// reads no late side, and a BAD edge would decide nothing, so neither is
-/// held.
+/// The windows of a long note's end, as distances from the end on each
+/// side, PERFECT to BAD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LnEndWindows {
     /// PERFECT.
-    pub perfect: TimeUs,
+    pub perfect: Window,
     /// GREAT.
-    pub great: TimeUs,
+    pub great: Window,
     /// GOOD.
-    pub good: TimeUs,
+    pub good: Window,
+    pub bad: Window,
 }
 
 impl LnEndWindows {
-    /// The edges best first, each with its judgment.
+    /// The windows best first, each with its judgment.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    pub const fn table(&self) -> [(Judgment, TimeUs); 3] {
+    pub const fn table(&self) -> [(Judgment, Window); 4] {
         [
             (Judgment::Perfect, self.perfect),
             (Judgment::Great, self.great),
             (Judgment::Good, self.good),
+            (Judgment::Bad, self.bad),
         ]
     }
 
@@ -275,22 +271,43 @@ impl LnEndWindows {
     /// Every edge scaled by `num / den` with [`scale_edge_by`].
     #[must_use]
     pub fn scaled_by(&self, num: i128, den: i128) -> Option<Self> {
+        let window = |w: Window| -> Option<Window> {
+            Some(Window {
+                early: scale_edge_by(w.early, num, den)?,
+                late: scale_edge_by(w.late, num, den)?,
+            })
+        };
         Some(Self {
-            perfect: scale_edge_by(self.perfect, num, den)?,
-            great: scale_edge_by(self.great, num, den)?,
-            good: scale_edge_by(self.good, num, den)?,
+            perfect: window(self.perfect)?,
+            great: window(self.great)?,
+            good: window(self.good)?,
+            bad: window(self.bad)?,
         })
     }
 
-    /// The judgment of a release at `d = release − end`: the best whose
-    /// edge holds `−edge ≤ d`, else BAD. Compared in `i128`.
+    #[must_use]
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    pub fn early_judgment(&self, d: TimeUs) -> Judgment {
+        [
+            (Judgment::Perfect, self.perfect.early),
+            (Judgment::Great, self.great.early),
+            (Judgment::Good, self.good.early),
+        ]
+        .into_iter()
+        .find(|&(_, edge)| -i128::from(edge.0) <= i128::from(d.0))
+        .map_or(Judgment::Bad, |(j, _)| j)
+    }
+
+    /// The judgment of an end at `d = input − end`: the best window
+    /// holding `−early ≤ d ≤ late`, else POOR. Compared in `i128`.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn judgment_of(&self, d: TimeUs) -> Judgment {
+        let d = i128::from(d.0);
         self.table()
             .into_iter()
-            .find(|&(_, edge)| -i128::from(edge.0) <= i128::from(d.0))
-            .map_or(Judgment::Bad, |(j, _)| j)
+            .find(|(_, w)| -i128::from(w.early.0) <= d && d <= i128::from(w.late.0))
+            .map_or(Judgment::Poor, |(j, _)| j)
     }
 }
 
@@ -353,8 +370,9 @@ impl RankScale {
 /// Which notes make up the gauge denominator (the `notes` of `TOTAL/notes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Denominator {
-    /// Taps and long notes, one judgment each; mines are excluded.
-    TapsAndLnHeads,
+    /// Taps once and long notes once under LN, twice under CN and HCN;
+    /// mines are excluded.
+    Judgments,
 }
 
 /// A gauge's change for one event.
@@ -593,15 +611,6 @@ pub enum Assignment {
     ComboPriority,
 }
 
-/// How long notes are judged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LnMode {
-    /// One judgment per long note: the worse of its head's (by the note
-    /// windows) and its release's (by [`LnEndWindows`]). A head graded BAD
-    /// decides the long note at the press, and a missed head is one POOR.
-    Ln,
-}
-
 /// What a head pressed after its LN's end does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LateHeadRule {
@@ -614,10 +623,15 @@ pub enum LateHeadRule {
 /// The long-note judgment rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LnModeRule {
-    /// The mode used when the chart declares none.
-    pub default: LnMode,
     /// What a head pressed after its LN's end does.
     pub late_head: LateHeadRule,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HcnTicks {
+    pub interval: TimeUs,
+    pub num: u32,
+    pub den: u32,
 }
 
 /// How `#TOTAL` applies.
@@ -727,6 +741,7 @@ pub struct RulePreset {
     pub assignment: Assignment,
     /// Long-note judgment.
     pub ln_mode: LnModeRule,
+    pub hcn: HcnTicks,
     /// How `#TOTAL` applies.
     pub total_mode: TotalMode,
     /// Mines.
@@ -769,38 +784,37 @@ mod tests {
     #[test]
     fn ln_end_edges_scale_like_note_windows_and_grade_inclusively() {
         let ln_end = tapestry().tables.keys.ln_end;
-        // 100, 150, 200 ms at 33.333 %: 33_333, 49_999.5 and 66_666 µs,
-        // floored.
+        // 100, 150, 200 and 250 ms at 33.333 %: 33_333, 49_999.5, 66_666
+        // and 83_332.5 µs, floored.
         let third = ln_end.scaled(33_333).unwrap();
         assert_eq!(
-            (third.perfect, third.great, third.good),
-            (TimeUs(33_333), TimeUs(49_999), TimeUs(66_666))
+            [third.perfect, third.great, third.good, third.bad].map(|w| w.early.0),
+            [33_333, 49_999, 66_666, 83_332]
         );
         assert_eq!(ln_end.scaled(100_000), Some(ln_end));
         assert_eq!(ln_end.scaled(0), None);
-        // A 1 µs edge at 50 % floors to 0.
-        let tiny = super::LnEndWindows {
-            perfect: TimeUs(1),
-            great: TimeUs(2),
-            good: TimeUs(3),
-        };
-        let half = tiny.scaled(50_000).unwrap();
-        assert_eq!(
-            (half.perfect, half.great, half.good),
-            (TimeUs(0), TimeUs(1), TimeUs(1))
-        );
-        use crate::Judgment::{Bad, Good, Great, Perfect};
-        for (d, j) in [
-            (0, Perfect),
-            (-100_000, Perfect),
-            (-100_001, Great),
-            (-150_000, Great),
-            (-150_001, Good),
-            (-200_000, Good),
-            (-200_001, Bad),
-            (i64::MIN, Bad),
+        use crate::Judgment::{Bad, Good, Great, Perfect, Poor};
+        for (d, ln, cn) in [
+            (0, Perfect, Perfect),
+            (-100_000, Perfect, Perfect),
+            (100_000, Perfect, Perfect),
+            (-100_001, Great, Great),
+            (100_001, Perfect, Great),
+            (-150_000, Great, Great),
+            (-150_001, Good, Good),
+            (150_001, Perfect, Good),
+            (-200_000, Good, Good),
+            (-200_001, Bad, Bad),
+            (200_001, Perfect, Bad),
+            (-250_000, Bad, Bad),
+            (250_000, Perfect, Bad),
+            (-250_001, Bad, Poor),
+            (250_001, Perfect, Poor),
+            (i64::MIN, Bad, Poor),
+            (i64::MAX, Perfect, Poor),
         ] {
-            assert_eq!(ln_end.judgment_of(TimeUs(d)), j, "release at {d}");
+            assert_eq!(ln_end.early_judgment(TimeUs(d)), ln, "LN release at {d}");
+            assert_eq!(ln_end.judgment_of(TimeUs(d)), cn, "CN end at {d}");
         }
     }
 

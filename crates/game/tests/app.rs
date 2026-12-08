@@ -2143,6 +2143,7 @@ fn slot_record(root: &DataRoot, path: &Path, opened_at: TimeUs) -> replay::PlayR
     chart.transform = chart_transform::LaneOption::Off.transform_id().into();
     let profile = DeviceSettings::default().profile(&[DeviceKind::Keyboard], &[]);
     replay::PlayRecord {
+        ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: replay::Versions {
             evaluator: rules::Implementation::STANDARD_VERSION,
@@ -4491,6 +4492,8 @@ fn widened(mut preset: rules::RulePreset) -> rules::RulePreset {
     let bad = rules::Window::symmetric(3_000_000_000);
     preset.tables.keys.windows.bad = bad;
     preset.tables.scratch.windows.bad = bad;
+    preset.tables.keys.ln_end.bad = bad;
+    preset.tables.scratch.ln_end.bad = bad;
     preset
 }
 

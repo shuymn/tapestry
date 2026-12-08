@@ -76,6 +76,7 @@ fn long(length: i64, rank: Option<JudgmentHeader>) -> Chart {
 
 fn play(chart: &Chart, events: Vec<PhysicalInputEvent>) -> Evaluation {
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events,
         device: device(&[0]),
         start: InputStart::default(),
@@ -375,6 +376,7 @@ fn empty_poor_after_the_last_hit_note() {
     for preset in [rules::beatoraja_style(), rules::tapestry()] {
         let run = |after: i64| {
             let input = EvalInput {
+                ln_mode: bms_model::LnMode::Ln,
                 events: taps_at(&[T - 400 * MS, T, T + after]),
                 device: device(&[0]),
                 start: InputStart::default(),
@@ -793,6 +795,7 @@ fn zero_total_after_a_total() {
     assert_eq!(e.gauges[NORMAL].history[0].value.0, 70 * PCT);
     // Tapestry: 160 % over 4 notes adds 40 %.
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events: tap_at(T),
         device: device(&[0]),
         start: InputStart::default(),
@@ -831,6 +834,7 @@ fn from_values(chart: &Chart, set: &[(usize, i64)], events: Vec<PhysicalInputEve
         initial[g] = GaugeValue(v);
     }
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events,
         device: device(&[0]),
         start: InputStart::default(),
@@ -1096,14 +1100,16 @@ fn derived_edges_may_tie() {
         bad: Window::symmetric(4),
     };
     tiny.tables.keys.ln_end = LnEndWindows {
-        perfect: TimeUs(1),
-        great: TimeUs(2),
-        good: TimeUs(3),
+        perfect: Window::symmetric(1),
+        great: Window::symmetric(2),
+        good: Window::symmetric(3),
+        bad: Window::symmetric(4),
     };
     assert_eq!(tiny.validate(), Ok(()));
     let chart = taps_ranked(&[T], Some(common::rank(0)));
     let judge = |at: i64| {
         let input = EvalInput {
+            ln_mode: bms_model::LnMode::Ln,
             events: tap_at(at),
             device: device(&[0]),
             start: InputStart::default(),
@@ -1125,7 +1131,16 @@ fn derived_edges_may_tie() {
     };
     assert_eq!(tied.validate(), Err(refused.clone()));
     assert_eq!(
-        Evaluator::new(&chart, &tied, &dev, &InputStart::default(), None, 0).map(|_| ()),
+        Evaluator::new(
+            &chart,
+            &tied,
+            bms_model::LnMode::Ln,
+            &dev,
+            &InputStart::default(),
+            None,
+            0
+        )
+        .map(|_| ()),
         Err(EvalError::InvalidPreset(refused))
     );
 }
@@ -1215,8 +1230,16 @@ fn a_defexrank_past_2_pow_32_is_refused() {
     let dev = device(&[0]);
     let late = |n| {
         let chart = taps_ranked(&[T], Some(common::defexrank(n)));
-        Evaluator::new(&chart, &style, &dev, &InputStart::default(), None, 0)
-            .map(|ev| ev.table(Lane::SCRATCH).windows.bad.late)
+        Evaluator::new(
+            &chart,
+            &style,
+            bms_model::LnMode::Ln,
+            &dev,
+            &InputStart::default(),
+            None,
+            0,
+        )
+        .map(|ev| ev.table(Lane::SCRATCH).windows.bad.late)
     };
     assert_eq!(late(1_974_697), Ok(TimeUs(4_294_965_975)));
     assert_eq!(late(1_974_698), Err(EvalError::InvalidRank));

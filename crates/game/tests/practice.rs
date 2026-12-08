@@ -1390,6 +1390,7 @@ fn excerpt_matches_mid_chart_start_end_to_end() {
     let excerpt = eval::evaluate(
         &chart,
         &eval::EvalInput {
+            ln_mode: bms_model::LnMode::Ln,
             events: full.events.clone(),
             device: full.devices.profile(),
             start: full.start.clone(),
@@ -1642,6 +1643,7 @@ fn a_section_without_targets_is_refused() {
         let e = eval::Evaluator::new(
             &chart,
             loaded.preset(),
+            bms_model::LnMode::Ln,
             &device,
             &eval::InputStart::default(),
             Some(&section),

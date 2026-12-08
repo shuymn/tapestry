@@ -32,6 +32,11 @@ pub(crate) enum Cause {
     EmptyPoor,
     /// A mine passed a held lane; the chart's damage value.
     Mine(i32),
+    HcnTick {
+        gain: bool,
+        num: u32,
+        den: u32,
+    },
 }
 
 /// One gauge's state.
@@ -62,8 +67,8 @@ fn times((num, den): (i128, i128), f: Factor) -> (i128, i128) {
 
 /// The change `cause` makes to a gauge at `before`, steps 1 to 5 of
 /// design.md "Evaluation Stages" accounting: the base change, the `#TOTAL`
-/// correction, the low-gauge reduction chosen from `before`, then one
-/// signed floor. A mine's change is its damage as it is.
+/// correction, an HCN tick's rate, the low-gauge reduction chosen from
+/// `before`, then one signed floor. A mine's change is its damage as it is.
 fn change(
     rule: &GaugeRule,
     mine: &MineRule,
@@ -77,6 +82,8 @@ fn change(
         Cause::Judged(j) => *rule.change.get(j),
         Cause::EmptyPoor => rule.empty_poor,
         Cause::Mine(damage) => return i128::from(mine.change(damage).0),
+        Cause::HcnTick { gain: true, .. } => rule.change.great,
+        Cause::HcnTick { gain: false, .. } => rule.change.bad,
     };
     let mut d = match base {
         GaugeDelta::Fixed(v) => (i128::from(v.0), 1),
@@ -89,6 +96,15 @@ fn change(
         d = times(d, correction.increase);
     } else if d.0 < 0 {
         d = times(d, correction.damage);
+    }
+    if let Cause::HcnTick { num, den, .. } = cause {
+        d = times(
+            d,
+            Factor {
+                num: i128::from(num),
+                den: i128::from(den),
+            },
+        );
     }
     // 4. The low-gauge reduction, the first band that applies to `before`.
     if d.0 < 0

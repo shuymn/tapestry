@@ -269,6 +269,7 @@ pub(crate) fn check(
     Evaluator::new(
         chart,
         preset,
+        chart.ln_mode_in_effect(bms_model::LnMode::Ln),
         &device,
         &InputStart::default(),
         Some(section),

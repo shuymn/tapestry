@@ -190,7 +190,6 @@ fn allowed(category: &str) -> bool {
     matches!(
         category,
         "unsupported directive"
-            | "unsupported long-note mode"
             | "no judgeable notes"
             // Timing values are never replaced silently (design.md "Chart
             // Time", "`#RANDOM`"): reverse scroll is not supported yet, a
@@ -212,7 +211,6 @@ fn allowed(category: &str) -> bool {
 /// Why the logic refused a play, as a category.
 fn logic_category(e: &LogicError) -> &'static str {
     match e {
-        LogicError::Eval(EvalError::UnsupportedLnMode(_)) => "unsupported long-note mode",
         LogicError::Eval(EvalError::NoJudgeableNotes) => "no judgeable notes",
         LogicError::Eval(_) => "evaluator refusal",
         LogicError::RecordingTooLarge { .. } => "over the recording budget",
@@ -292,6 +290,7 @@ fn sweep_one(path: &Path) -> Result<(usize, usize), &'static str> {
     let batch = eval::evaluate(
         &chart,
         &EvalInput {
+            ln_mode: bms_model::LnMode::Ln,
             events: record.events.clone(),
             device: record.devices.profile(),
             start: record.start.clone(),

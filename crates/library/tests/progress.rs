@@ -9,7 +9,7 @@ use std::path::Path;
 
 use bms_model::TimeUs;
 use common::{CHART, Fixture, MS, contribution, hex, key, record_of, sql};
-use library::{BestsState, Key, LN_MODE, PlayBest, Progress, ProgressQuery};
+use library::{BestsState, Key, PlayBest, Progress, ProgressQuery};
 use replay::{InitialGauge, PlayRecord, PlayType, Practice, PresetRecord};
 use rules::{Judgment, RulePreset};
 
@@ -111,7 +111,7 @@ fn play_b() -> PlayRecord {
 fn key_of(record: &PlayRecord) -> Key {
     Key {
         preset_sha256: record.preset.sha256,
-        ln_mode: LN_MODE,
+        ln_mode: bms_model::LnMode::Ln,
         chart_sha256: record.chart.identity.sha256,
     }
 }
@@ -124,10 +124,15 @@ fn body(record: &PlayRecord) -> [u8; 32] {
 fn row(db: &Path, record: &PlayRecord) -> Option<(Vec<u8>, Vec<u8>)> {
     let conn = rusqlite::Connection::open(db).unwrap();
     let k = key_of(record);
+    let ln_mode: i64 = match k.ln_mode {
+        bms_model::LnMode::Ln => 0,
+        bms_model::LnMode::Cn => 1,
+        bms_model::LnMode::Hcn => 2,
+    };
     rusqlite::OptionalExtension::optional(conn.query_row(
         "SELECT play_sha256, judgments FROM progress
          WHERE preset_sha256 = ?1 AND ln_mode = ?2 AND chart_sha256 = ?3",
-        rusqlite::params![k.preset_sha256, k.ln_mode, k.chart_sha256],
+        rusqlite::params![k.preset_sha256, ln_mode, k.chart_sha256],
         |r| Ok((r.get(0)?, r.get(1)?)),
     ))
     .unwrap()

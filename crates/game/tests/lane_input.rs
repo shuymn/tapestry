@@ -13,6 +13,7 @@ use game::{AbortCause, Logic, LogicConfig};
 use input::{SourceReader, source_queue};
 
 const CONFIG: LogicConfig = LogicConfig {
+    ln_mode: bms_model::LnMode::Ln,
     inputs: 64,
     effects: 64,
 };

@@ -74,20 +74,20 @@ pub enum Attempt<'a> {
 /// The target count of `attempt` over `chart`: what its point is over,
 /// whatever the skin (the reducer's rule).
 #[must_use]
-pub fn attempt_targets(chart: &Chart, attempt: &Attempt<'_>) -> u32 {
+pub fn attempt_targets(chart: &Chart, ln_mode: LnMode, attempt: &Attempt<'_>) -> u32 {
     let section = match attempt {
         Attempt::Full { .. } => None,
         Attempt::Section(s) => Some((s.start, s.end)),
     };
-    reducer::count_targets(chart, section)
+    reducer::count_targets(chart, section, ln_mode)
 }
 
-/// The whole chart's note count as the play's `chart.notes` gives it:
-/// every tap and long note of `chart`, whatever the attempt's section,
+/// The whole chart's note count as the play's `chart.notes` gives it: the
+/// judgments of every tap and long note of `chart`, whatever the attempt's section,
 /// clamped as the field is.
 #[must_use]
-pub fn chart_notes(chart: &Chart) -> i32 {
-    timers::chart_notes(reducer::count_targets(chart, None))
+pub fn chart_notes(chart: &Chart, ln_mode: LnMode) -> i32 {
+    timers::chart_notes(reducer::count_targets(chart, None, ln_mode))
 }
 
 /// A play's best and target EX scores, read once when the play began
@@ -218,9 +218,8 @@ pub struct PlayContext<'a> {
     pub empty_poor_counted: bool,
     /// The player's scratch side, which the lanes are laid out for.
     pub scratch: Side,
-    /// The preset's long-note mode for a chart that declares none
-    /// (`rule.ln_mode.default`).
-    pub ln_default: rules::LnMode,
+    /// The player's LN mode.
+    pub ln_mode: LnMode,
     /// The end of the attempt's notes on the play clock, where
     /// `last_note` starts: the last note's time for the whole chart,
     /// played or autoplayed, and the section's end in a practice round,
@@ -1027,6 +1026,7 @@ impl Play {
         });
         let reducer = Reducer::new(
             chart,
+            chart.ln_mode_in_effect(ctx.ln_mode),
             section,
             initial,
             play_at,
@@ -1097,12 +1097,7 @@ impl Play {
             random: ctx.score.basis.seeded,
             ratios: [None; 6],
             scratch: ctx.scratch,
-            // As eval decides the chart's mode (evaluator.rs, `ln_mode`):
-            // a new preset mode must be placed here.
-            separate_end_judgment: match (ctx.ln_default, chart.meta.ln_mode) {
-                (rules::LnMode::Ln, None | Some(LnMode::Ln)) => false,
-                (rules::LnMode::Ln, Some(LnMode::Cn | LnMode::Hcn)) => true,
-            },
+            separate_end_judgment: chart.ln_mode_in_effect(ctx.ln_mode) != LnMode::Ln,
             notes,
             gauges: ctx.gauges.into(),
             text: TextTable::default(),
@@ -1543,7 +1538,7 @@ mod tests {
             empty_poor_breaks_combo: false,
             empty_poor_counted: false,
             scratch: Side::Left,
-            ln_default: rules::LnMode::Ln,
+            ln_mode: bms_model::LnMode::Ln,
             last_note_end: TimeUs(3_000 * MS),
             bpm_range: None,
             bpm_whole_change: None,

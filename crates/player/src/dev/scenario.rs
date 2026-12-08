@@ -3881,6 +3881,7 @@ pub(crate) mod tests {
     ) -> game::PlayReport {
         let preset = rules::tapestry();
         let record = finalized.map(|f| replay::PlayRecord {
+            ln_mode: bms_model::LnMode::Ln,
             start_tuning: Some(replay::StartTuning::default()),
             versions: replay::Versions {
                 evaluator: 1,
@@ -5470,6 +5471,7 @@ pub(crate) mod tests {
         };
         let profile = game::DeviceSettings::default().profile(&[input::DeviceKind::Keyboard], &[]);
         let rec = PlayRecord {
+            ln_mode: bms_model::LnMode::Ln,
             start_tuning: Some(replay::StartTuning::default()),
             versions: Versions {
                 evaluator: 1,

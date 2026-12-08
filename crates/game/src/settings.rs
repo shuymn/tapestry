@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ::audio::{AudioEngine, Channel};
-use bms_model::{Lane, TimeUs};
+use bms_model::{Lane, LnMode, TimeUs};
 use chart_transform::{LaneOption, TransformId};
 use eval::{
     AxisBinding, AxisMode, Binding, ControlId, DeviceProfile, ScratchSettings, SourceProfile,
@@ -1033,6 +1033,7 @@ pub struct PlayerSettings {
     /// choosing it); declared before the tables, so it is written before
     /// them.
     pub lane_option: LaneOptionSetting,
+    pub ln_mode: LnModeSetting,
     /// The speed settings, `[hispeed]` (design.md "Play Adjustments").
     pub hispeed: HiSpeedSettings,
     /// The lane covers, `[covers]`.
@@ -1067,12 +1068,53 @@ impl Default for PlayerSettings {
             language: Language::Ja,
             target: ScoreTarget::Max,
             lane_option: LaneOptionSetting::Off,
+            ln_mode: LnModeSetting::Ln,
             hispeed: HiSpeedSettings::default(),
             covers: CoverSettings::default(),
             skins: SkinChoices::default(),
             sounds: SoundSettings::default(),
             bga: BgaSettings::default(),
             controls: ControlSettings::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LnModeSetting {
+    #[default]
+    Ln,
+    Cn,
+    Hcn,
+}
+
+impl LnModeSetting {
+    pub const ALL: [Self; 3] = [Self::Ln, Self::Cn, Self::Hcn];
+
+    #[must_use]
+    pub const fn mode(self) -> LnMode {
+        match self {
+            Self::Ln => LnMode::Ln,
+            Self::Cn => LnMode::Cn,
+            Self::Hcn => LnMode::Hcn,
+        }
+    }
+
+    #[must_use]
+    pub const fn of(mode: LnMode) -> Self {
+        match mode {
+            LnMode::Ln => Self::Ln,
+            LnMode::Cn => Self::Cn,
+            LnMode::Hcn => Self::Hcn,
+        }
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Ln => "ln",
+            Self::Cn => "cn",
+            Self::Hcn => "hcn",
         }
     }
 }

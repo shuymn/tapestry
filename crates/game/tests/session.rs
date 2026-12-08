@@ -1710,7 +1710,7 @@ fn reevaluation_refuses_a_record_of_another_evaluator_version() {
     let preset = rules::tapestry();
     let record = one.record.as_ref().unwrap();
     // The session records the version the preset runs on, and its preset.
-    assert_eq!(record.versions.evaluator, 4);
+    assert_eq!(record.versions.evaluator, 5);
     assert_eq!(record.preset.sha256, replay::preset_hash(&preset));
     let reevaluate = |record: &replay::PlayRecord| {
         game::ResultExtension::on_play_end(
@@ -1727,7 +1727,7 @@ fn reevaluation_refuses_a_record_of_another_evaluator_version() {
     assert!(reevaluate(record).matches_live);
     // The same record under another evaluator version, its preset hash
     // still matching: refused before the hash is compared.
-    for version in [3, 5] {
+    for version in [4, 6] {
         let mut other = record.clone();
         other.versions.evaluator = version;
         let summary = reevaluate(&other);
@@ -2306,9 +2306,15 @@ fn a_play_too_long_to_record_is_refused_before_it_starts() {
         ..DeviceSettings::default()
     }
     .profile(&both, &axes);
-    let allowed = game::Reservation::of(loaded.chart(), loaded.preset(), &device, config().effects)
-        .unwrap()
-        .capacity();
+    let allowed = game::Reservation::of(
+        loaded.chart(),
+        loaded.preset(),
+        bms_model::LnMode::Ln,
+        &device,
+        config().effects,
+    )
+    .unwrap()
+    .capacity();
     assert_eq!(
         err,
         game::LogicError::RecordingTooLarge {
@@ -2331,8 +2337,14 @@ fn recording_policy_fits_the_standard_decoder() {
     let decodable = replay::max_record_events(&replay::DecodeLimits::STANDARD);
     for n in 1..=8 {
         let device = DeviceSettings::default().profile(&vec![DeviceKind::Keyboard; n], &[]);
-        let r =
-            game::Reservation::of(&chart, &rules::tapestry(), &device, config().effects).unwrap();
+        let r = game::Reservation::of(
+            &chart,
+            &rules::tapestry(),
+            bms_model::LnMode::Ln,
+            &device,
+            config().effects,
+        )
+        .unwrap();
         assert!(r.capacity() + n <= decodable, "{n} sources");
         assert!(r.bytes(r.capacity()) <= game::RECORDING_MEMORY);
         assert!(r.bytes(r.capacity() + 1) > game::RECORDING_MEMORY);
@@ -2340,7 +2352,14 @@ fn recording_policy_fits_the_standard_decoder() {
     // Indicator: how long a play one keyboard, and one keyboard with a
     // controller's axis, can record.
     let one = DeviceSettings::default().profile(&[DeviceKind::Keyboard], &[]);
-    let r = game::Reservation::of(&chart, &rules::tapestry(), &one, config().effects).unwrap();
+    let r = game::Reservation::of(
+        &chart,
+        &rules::tapestry(),
+        bms_model::LnMode::Ln,
+        &one,
+        config().effects,
+    )
+    .unwrap();
     println!(
         "indicator: {} bytes per input, {} inputs: {} s for a keyboard, {} s with an axis",
         r.per_input,
@@ -2598,7 +2617,7 @@ fn under_checks_the_evaluator_version_first() {
     items.extend(presses(&NOTES));
     let one = s.play(script(items, &[])).unwrap();
     let mut record = one.record.clone().unwrap();
-    record.versions.evaluator = 5;
+    record.versions.evaluator = 6;
     let tapestry = rules::tapestry();
     let ctx = game::ResultContext {
         record: &record,
@@ -2610,7 +2629,7 @@ fn under_checks_the_evaluator_version_first() {
     for preset in [tapestry.clone(), bad_edge(220)] {
         assert_eq!(
             ReEvaluate::under(&ctx, &preset).map(|_| ()),
-            Err(game::ReEvaluationError::UnsupportedEvaluator(5))
+            Err(game::ReEvaluationError::UnsupportedEvaluator(6))
         );
     }
     // A capture cancelled before playback is refused before that: it has
@@ -3144,6 +3163,7 @@ fn a_play_begins_with_its_best_and_target_by_case() {
         };
         assert_eq!(loaded.attempt().score, expected, "{name}");
         let key = game::BestKey {
+            ln_mode: bms_model::LnMode::Ln,
             chart_sha256: [7; 32],
             preset_sha256: replay::preset_hash(loaded.preset()),
         };

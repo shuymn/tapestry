@@ -100,7 +100,7 @@ pub struct EmptyPoorRange {
 pub struct LaneTable {
     /// The note windows.
     pub windows: JudgeWindows,
-    /// The early edges of a long note's end.
+    /// The windows of a long note's end.
     pub ln_end: LnEndWindows,
     /// The empty POOR range.
     pub empty_poor: EmptyPoorRange,
@@ -163,10 +163,10 @@ pub enum WindowPolicy {
     /// edges are interpolated on the LR2 table below 100 % and scaled
     /// linearly from 100 %, each floored once in µs; then, on each side,
     /// GOOD is clamped to the BAD edge, GREAT to GOOD and PERFECT to GREAT.
-    /// The LN-end edges clamp the same way, GOOD to the class's early BAD
-    /// edge, since a release earlier than the GOOD edge is BAD at any
-    /// distance. BAD and the empty POOR range are not scaled, so no derived
-    /// edge is wider than the class's BAD edge, at any percentage.
+    /// The LN-end windows clamp the same way, GOOD to the LN-end BAD edge of
+    /// its side. BAD, the LN-end BAD and the empty POOR range are not
+    /// scaled, so no derived edge is wider than its BAD edge, at any
+    /// percentage.
     Interpolated(ScaledRank),
 }
 
@@ -287,29 +287,38 @@ fn interpolated(table: &LaneTable, num: i128, den: i128) -> Option<LaneTable> {
             .map_or(i128::from(wider.0), |v| v.min(i128::from(wider.0)));
         i64::try_from(v).ok().filter(|v| *v >= 0).map(TimeUs)
     };
-    let w = &table.windows;
-    let side = |pick: fn(&Window) -> TimeUs| -> Option<[TimeUs; 3]> {
-        let good = clamp(pick(&w.good), pick(&w.bad))?;
-        let great = clamp(pick(&w.great), good)?;
-        Some([clamp(pick(&w.perfect), great)?, great, good])
+    let derive = |table: [Window; 4]| -> Option<[Window; 3]> {
+        let [perfect, great, good, bad] = table;
+        let side = |pick: fn(&Window) -> TimeUs| -> Option<[TimeUs; 3]> {
+            let good = clamp(pick(&good), pick(&bad))?;
+            let great = clamp(pick(&great), good)?;
+            Some([clamp(pick(&perfect), great)?, great, good])
+        };
+        let [perfect, great, good] = side(|w| w.early)?;
+        let [perfect_late, great_late, good_late] = side(|w| w.late)?;
+        let window = |early, late| Window { early, late };
+        Some([
+            window(perfect, perfect_late),
+            window(great, great_late),
+            window(good, good_late),
+        ])
     };
-    let [perfect, great, good] = side(|w| w.early)?;
-    let [perfect_late, great_late, good_late] = side(|w| w.late)?;
-    let window = |early, late| Window { early, late };
+    let w = &table.windows;
+    let [perfect, great, good] = derive([w.perfect, w.great, w.good, w.bad])?;
     let end = &table.ln_end;
-    let end_good = clamp(end.good, w.bad.early)?;
-    let end_great = clamp(end.great, end_good)?;
+    let [end_perfect, end_great, end_good] = derive([end.perfect, end.great, end.good, end.bad])?;
     Some(LaneTable {
         windows: JudgeWindows {
-            perfect: window(perfect, perfect_late),
-            great: window(great, great_late),
-            good: window(good, good_late),
+            perfect,
+            great,
+            good,
             bad: w.bad,
         },
         ln_end: LnEndWindows {
-            perfect: clamp(end.perfect, end_great)?,
+            perfect: end_perfect,
             great: end_great,
             good: end_good,
+            bad: end.bad,
         },
         empty_poor: table.empty_poor,
     })
@@ -320,7 +329,7 @@ mod tests {
     use bms_model::TimeUs;
 
     use super::{ScaledRank, WindowPolicy};
-    use crate::{JudgeRank, beatoraja_style};
+    use crate::{JudgeRank, Window, beatoraja_style};
 
     const MS: i64 = 1_000;
 
@@ -383,12 +392,14 @@ mod tests {
             }
             let l = t.keys.ln_end;
             assert_eq!((l.perfect, l.great), (l.good, l.good));
+            assert_eq!(l.good.early, l.good.late);
+            assert_eq!(l.bad, Window::symmetric(200 * MS));
             assert_eq!(t.keys.empty_poor, preset.tables.keys.empty_poor);
             [
                 w.perfect.early,
                 w.great.early,
                 w.good.early,
-                l.good,
+                l.good.early,
                 w.bad.early,
             ]
             .map(|e| e.0)

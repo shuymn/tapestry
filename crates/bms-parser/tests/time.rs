@@ -278,7 +278,7 @@ fn every_fixture_keeps_its_judgment_projection() {
         ),
         (
             "unsupported_lnmode.bms",
-            "3989f302a72f1119f48b90987b61b7fae4640e0b523593b29d5e88c85b3acd5b",
+            "d4b4d2e7395e472a7f91f2d2c95c49c0aed87b882cc38d8a6d61d059bcd9ac6f",
         ),
         (
             "unsupported_lntype2.bms",

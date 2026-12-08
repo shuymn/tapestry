@@ -18,6 +18,7 @@ fn judged(deviation: Option<i64>, release: Option<i64>) -> JudgeEvent {
         time: TimeUs(0),
         origin: None,
         kind: JudgeEventKind::Judged {
+            end: false,
             lane: lane(1),
             note: 0,
             judgment: Judgment::Good,
@@ -46,7 +47,7 @@ fn summary(e: &Evaluation, chart: &Chart, preset: &RulePreset) -> ViewSummary {
         e,
         chart,
         preset,
-        ResultBasis::of(chart, None, false),
+        ResultBasis::of(chart, bms_model::LnMode::Ln, None, false),
         Axis {
             origin: TimeUs(0),
             end: e.final_deadline,
@@ -202,7 +203,7 @@ fn notes_count_in_their_final_bins() {
         .tap(lane(7), s(600_000))
         .build()
         .unwrap();
-    let basis = ResultBasis::of(&chart, None, false);
+    let basis = ResultBasis::of(&chart, bms_model::LnMode::Ln, None, false);
     assert_eq!(
         (basis.timeline.width, basis.timeline.count, basis.notes),
         (s(2_000), 301, 4)
@@ -214,7 +215,12 @@ fn notes_count_in_their_final_bins() {
     want[300] = 1;
     assert_eq!(basis.notes_per_bin, want);
     assert_eq!(basis.notes_used(), &want[..301]);
-    let section = ResultBasis::of(&chart, Some((s(10_000), s(30_000))), false);
+    let section = ResultBasis::of(
+        &chart,
+        bms_model::LnMode::Ln,
+        Some((s(10_000), s(30_000))),
+        false,
+    );
     assert_eq!(
         (
             section.timeline.width,
@@ -235,7 +241,7 @@ fn notes_count_in_their_final_bins() {
             b = b.tap(lane(l), TimeUs(i * 100));
         }
     }
-    let dense = ResultBasis::of(&b.build().unwrap(), None, false);
+    let dense = ResultBasis::of(&b.build().unwrap(), bms_model::LnMode::Ln, None, false);
     assert_eq!(dense.notes, 65_536);
     assert_eq!(dense.notes_used(), &[65_536]);
 }

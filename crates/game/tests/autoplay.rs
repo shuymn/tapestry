@@ -607,6 +607,7 @@ fn scheduled_key_sounds_are_the_sounds_the_evaluator_plays() {
     let evaluation = eval::evaluate(
         &chart,
         &EvalInput {
+            ln_mode: bms_model::LnMode::Ln,
             events: made.events.clone(),
             device: plan.device,
             start: InputStart::default(),

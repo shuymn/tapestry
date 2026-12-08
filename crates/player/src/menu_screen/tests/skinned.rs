@@ -142,6 +142,7 @@ fn the_strip_shows_the_search_and_its_composition_over_the_skin() {
 fn panel_view() -> crate::select::PanelView {
     crate::select::PanelView {
         values: game::PanelValues {
+            ln_mode: game::LnModeSetting::Ln,
             options: game::PlayOptions::default(),
             lane_option: game::LaneOptionSetting::Off,
             gauge: 0,
@@ -637,6 +638,7 @@ fn selection_frame_during_fill_alloc() {
 fn a_short_list_fills_every_slot_around_the_cursor() {
     use std::path::PathBuf;
     let entry = |name: &str| library::ChartEntry {
+        ln_mode: None,
         path: PathBuf::from(format!(r"C:\charts\a\{name}.bms")),
         size: 0,
         mtime_ns: 0,

@@ -455,6 +455,7 @@ fn two_sources() -> PlayRecord {
         },
         play_type: PlayType::Full,
         speed: bms_model::Speed::NORMAL,
+        ln_mode: bms_model::LnMode::Ln,
         start: InputStart {
             opened_at: TimeUs(1_000_000),
             held: vec![(SourceId(0), ControlId(0x2c), 1)],

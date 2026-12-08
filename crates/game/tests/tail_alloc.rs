@@ -63,6 +63,7 @@ fn the_handoff_and_the_tails_feedback_allocate_nothing() {
         &start,
         set.take_readers(),
         LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
             inputs: 256,
             effects: 64,
         },

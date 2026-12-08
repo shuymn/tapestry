@@ -13,10 +13,10 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 use rules::{
     Assignment, DefaultTotal, Denominator, EmptyPoorRange, EmptyPoorRule, GaugeDelta, GaugeKind,
-    GaugeRule, GaugeValue, HeaderPolicy, Implementation, JudgeWindows, LaneTable, LateHeadRule,
-    LnEndWindows, LnMode, LnModeRule, LowDamage, MineRule, MissRule, PerJudgment, PerLaneClass,
-    RankScale, RuleError, RulePreset, SameTimeOrder, ScaledRank, ScoreWeights, TotalCorrection,
-    TotalMode, Window, WindowPolicy,
+    GaugeRule, GaugeValue, HcnTicks, HeaderPolicy, Implementation, JudgeWindows, LaneTable,
+    LateHeadRule, LnEndWindows, LnModeRule, LowDamage, MineRule, MissRule, PerJudgment,
+    PerLaneClass, RankScale, RuleError, RulePreset, SameTimeOrder, ScaledRank, ScoreWeights,
+    TotalCorrection, TotalMode, Window, WindowPolicy,
 };
 
 const FULL: i64 = GaugeValue::FULL.0;
@@ -55,9 +55,13 @@ fn windows_and_ln_end() -> impl Strategy<Value = (JudgeWindows, LnEndWindows)> {
     (
         [first(), step(), step(), step()],
         [first(), step(), step(), step()],
-        ([first(), first(), first()], any::<bool>()),
+        (
+            [first(), first(), first(), first()],
+            [first(), first(), first(), first()],
+            any::<bool>(),
+        ),
     )
-        .prop_map(|(early, late, (ln, tied))| {
+        .prop_map(|(early, late, (ln, ln_late, tied))| {
             let ascending = |steps: [i64; 4]| {
                 let mut edge = -1;
                 steps.map(|s| {
@@ -90,15 +94,28 @@ fn windows_and_ln_end() -> impl Strategy<Value = (JudgeWindows, LnEndWindows)> {
             let perfect = e0.0 + ln[0];
             let great = perfect.max(e1.0) + ln[1];
             let good = great.max(e2.0) + ln[2];
-            let (perfect, great, good) = if tied {
-                (good, good, good)
+            let bad = good.max(e3.0) + ln[3];
+            let late_perfect = ln_late[0];
+            let late_great = late_perfect + ln_late[1];
+            let late_good = late_great + ln_late[2];
+            let late_bad = late_good + ln_late[3];
+            let ([perfect, great, good], [late_perfect, late_great, late_good]) = if tied {
+                ([good; 3], [late_good; 3])
             } else {
-                (perfect, great, good)
+                (
+                    [perfect, great, good],
+                    [late_perfect, late_great, late_good],
+                )
+            };
+            let w = |early: i64, late: i64| Window {
+                early: TimeUs(early),
+                late: TimeUs(late),
             };
             let ln_end = LnEndWindows {
-                perfect: TimeUs(perfect),
-                great: TimeUs(great),
-                good: TimeUs(good),
+                perfect: w(perfect, late_perfect),
+                great: w(great, late_great),
+                good: w(good, late_good),
+                bad: w(bad, late_bad),
             };
             (windows, ln_end)
         })
@@ -304,6 +321,7 @@ fn preset() -> impl Strategy<Value = RulePreset> {
         gauges(),
         ([u32s(), u32s(), u32s(), u32s(), u32s()], bools(), bools()),
         0..=FULL,
+        (1_i64..=1 << 32, any::<u32>(), 1_u32..=u32::MAX),
     )
         .prop_map(
             |(
@@ -314,6 +332,7 @@ fn preset() -> impl Strategy<Value = RulePreset> {
                 gauges,
                 (ex, breaks_combo_by, counts_bp_by),
                 per_unit,
+                (interval, num, den),
             )| {
                 RulePreset {
                     id,
@@ -331,7 +350,7 @@ fn preset() -> impl Strategy<Value = RulePreset> {
                     headers,
                     window_policy,
                     default_total,
-                    denominator: Denominator::TapsAndLnHeads,
+                    denominator: Denominator::Judgments,
                     gauges,
                     score: ScoreWeights {
                         ex: per_judgment(ex),
@@ -341,8 +360,12 @@ fn preset() -> impl Strategy<Value = RulePreset> {
                     same_time_order: SameTimeOrder::InputsFirst,
                     assignment,
                     ln_mode: LnModeRule {
-                        default: LnMode::Ln,
                         late_head: LateHeadRule::CompletesAtPress,
+                    },
+                    hcn: HcnTicks {
+                        interval: TimeUs(interval),
+                        num,
+                        den,
                     },
                     total_mode: TotalMode::ScalesIncrease,
                     mine: MineRule::WhileHeld {
@@ -485,8 +508,8 @@ fn canonical_round_trips_lamp_ranks() {
         rules::lr2_style(),
     ] {
         let bytes = preset.canonical_bytes();
-        assert_eq!(bytes.first(), Some(&12));
-        assert_eq!(rules::CANONICAL_VERSION, 12);
+        assert_eq!(bytes.first(), Some(&13));
+        assert_eq!(rules::CANONICAL_VERSION, 13);
         assert_eq!(RulePreset::from_canonical_bytes(&bytes), Ok(preset.clone()));
         let mut changed = preset.clone();
         let top = changed.gauges.iter().map(|g| g.lamp).max().unwrap();

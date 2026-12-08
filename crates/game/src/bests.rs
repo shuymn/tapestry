@@ -79,13 +79,14 @@ pub struct PlayerTotals {
 }
 
 /// The key a best is stored under, as `game` names it: the chart file's
-/// and the preset's SHA-256 (the LN mode is the store's one).
+/// and the preset's SHA-256 and the LN mode the play was judged in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BestKey {
     /// SHA-256 of the chart file.
     pub chart_sha256: [u8; 32],
     /// SHA-256 of the preset's canonical encoding.
     pub preset_sha256: [u8; 32],
+    pub ln_mode: bms_model::LnMode,
 }
 
 /// A key's best before this play, as a result view compares with it

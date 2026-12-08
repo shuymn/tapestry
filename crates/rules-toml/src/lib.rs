@@ -23,10 +23,10 @@ use std::time::SystemTime;
 use bms_model::TimeUs;
 use rules::{
     Assignment, DefaultTotal, Denominator, EmptyPoorRange, EmptyPoorRule, GaugeDelta, GaugeKind,
-    GaugeRule, GaugeValue, HeaderPolicy, Implementation, JudgeWindows, LaneTable, LateHeadRule,
-    LnEndWindows, LnMode, LnModeRule, LowDamage, MineRule, MissRule, PerJudgment, PerLaneClass,
-    RankScale, RuleError, RulePreset, SameTimeOrder, ScaledRank, ScoreWeights, TotalCorrection,
-    TotalMode, Window, WindowPolicy,
+    GaugeRule, GaugeValue, HcnTicks, HeaderPolicy, Implementation, JudgeWindows, LaneTable,
+    LateHeadRule, LnEndWindows, LnModeRule, LowDamage, MineRule, MissRule, PerJudgment,
+    PerLaneClass, RankScale, RuleError, RulePreset, SameTimeOrder, ScaledRank, ScoreWeights,
+    TotalCorrection, TotalMode, Window, WindowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -240,6 +240,7 @@ struct PresetFile {
     same_time_order: SameTimeOrderFile,
     assignment: AssignmentFile,
     ln_mode: LnModeFile,
+    hcn: HcnFile,
     total_mode: TotalModeFile,
     mine: MineFile,
     gauges: Vec<GaugeFile>,
@@ -291,7 +292,7 @@ struct TablesFile {
 #[serde(deny_unknown_fields)]
 struct TableFile {
     windows: WindowsFile,
-    ln_end: LnEndFile,
+    ln_end: WindowsFile,
     empty_poor: EmptyPoorRangeFile,
 }
 
@@ -330,17 +331,9 @@ enum WindowPolicyFile {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LnEndFile {
-    perfect_early_us: i64,
-    great_early_us: i64,
-    good_early_us: i64,
-}
-
-#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum DenominatorFile {
-    TapsAndLnHeads,
+    Judgments,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -399,14 +392,15 @@ enum AssignmentFile {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LnModeFile {
-    default: LnKindFile,
     late_head: LateHeadFile,
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum LnKindFile {
-    Ln,
+#[serde(deny_unknown_fields)]
+struct HcnFile {
+    interval_us: i64,
+    num: u32,
+    den: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -509,9 +503,10 @@ fn table(t: TableFile) -> LaneTable {
             bad: window(windows.bad),
         },
         ln_end: LnEndWindows {
-            perfect: TimeUs(ln_end.perfect_early_us),
-            great: TimeUs(ln_end.great_early_us),
-            good: TimeUs(ln_end.good_early_us),
+            perfect: window(ln_end.perfect),
+            great: window(ln_end.great),
+            good: window(ln_end.good),
+            bad: window(ln_end.bad),
         },
         empty_poor: EmptyPoorRange {
             ahead: TimeUs(empty_poor.ahead_us),
@@ -530,6 +525,7 @@ fn table_file(t: &LaneTable) -> TableFile {
         perfect,
         great,
         good,
+        bad,
     } = *ln_end;
     let EmptyPoorRange { ahead, behind } = *empty_poor;
     TableFile {
@@ -539,10 +535,11 @@ fn table_file(t: &LaneTable) -> TableFile {
             good: window_file(windows.good),
             bad: window_file(windows.bad),
         },
-        ln_end: LnEndFile {
-            perfect_early_us: perfect.0,
-            great_early_us: great.0,
-            good_early_us: good.0,
+        ln_end: WindowsFile {
+            perfect: window_file(perfect),
+            great: window_file(great),
+            good: window_file(good),
+            bad: window_file(bad),
         },
         empty_poor: EmptyPoorRangeFile {
             ahead_us: ahead.0,
@@ -582,6 +579,7 @@ impl PresetFile {
             same_time_order,
             assignment,
             ln_mode,
+            hcn,
             total_mode,
             mine,
             gauges,
@@ -641,7 +639,7 @@ impl PresetFile {
                 DefaultTotalFile::NotesLinear => DefaultTotal::NotesLinear,
             },
             denominator: match denominator {
-                DenominatorFile::TapsAndLnHeads => Denominator::TapsAndLnHeads,
+                DenominatorFile::Judgments => Denominator::Judgments,
             },
             gauges: gauges
                 .into_iter()
@@ -690,12 +688,14 @@ impl PresetFile {
                 AssignmentFile::ComboPriority => Assignment::ComboPriority,
             },
             ln_mode: LnModeRule {
-                default: match ln_mode.default {
-                    LnKindFile::Ln => LnMode::Ln,
-                },
                 late_head: match ln_mode.late_head {
                     LateHeadFile::CompletesAtPress => LateHeadRule::CompletesAtPress,
                 },
+            },
+            hcn: HcnTicks {
+                interval: TimeUs(hcn.interval_us),
+                num: hcn.num,
+                den: hcn.den,
             },
             total_mode: match total_mode {
                 TotalModeFile::ScalesIncrease => TotalMode::ScalesIncrease,
@@ -729,6 +729,7 @@ impl From<&RulePreset> for PresetFile {
             same_time_order,
             assignment,
             ln_mode,
+            hcn,
             total_mode,
             mine,
         } = p;
@@ -796,7 +797,7 @@ impl From<&RulePreset> for PresetFile {
                 DefaultTotal::NotesLinear => DefaultTotalFile::NotesLinear,
             },
             denominator: match denominator {
-                Denominator::TapsAndLnHeads => DenominatorFile::TapsAndLnHeads,
+                Denominator::Judgments => DenominatorFile::Judgments,
             },
             score: ScoreFile {
                 ex: PerJudgmentFile::of(&score.ex, |v| v),
@@ -811,12 +812,14 @@ impl From<&RulePreset> for PresetFile {
                 Assignment::ComboPriority => AssignmentFile::ComboPriority,
             },
             ln_mode: LnModeFile {
-                default: match ln_mode.default {
-                    LnMode::Ln => LnKindFile::Ln,
-                },
                 late_head: match ln_mode.late_head {
                     LateHeadRule::CompletesAtPress => LateHeadFile::CompletesAtPress,
                 },
+            },
+            hcn: HcnFile {
+                interval_us: hcn.interval.0,
+                num: hcn.num,
+                den: hcn.den,
             },
             total_mode: match total_mode {
                 TotalMode::ScalesIncrease => TotalModeFile::ScalesIncrease,

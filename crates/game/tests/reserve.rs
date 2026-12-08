@@ -84,7 +84,7 @@ fn reservation_matches_what_a_play_allocates() {
     let rule = rules::tapestry();
     let dev = device(&[0, 0, 0]);
     let effects = 1_000;
-    let r = Reservation::of(&chart, &rule, &dev, effects).unwrap();
+    let r = Reservation::of(&chart, &rule, bms_model::LnMode::Ln, &dev, effects).unwrap();
     // The judgment bins' terms, from the actual sizes and counts: the six
     // copies of the bins and 2 bytes for each of the 365 objects, mines
     // included, each of them in the fixed part.
@@ -103,7 +103,7 @@ fn reservation_matches_what_a_play_allocates() {
         }
         b.build().unwrap()
     };
-    let r10 = Reservation::of(&tens, &rule, &dev, effects).unwrap();
+    let r10 = Reservation::of(&tens, &rule, bms_model::LnMode::Ln, &dev, effects).unwrap();
     assert_eq!(r10.note_bins, 20_000);
     assert_eq!(r10.judge_bins, r.judge_bins);
     assert!(r10.fixed >= r10.judge_bins + r10.note_bins + SMALL_PARTS_BYTES);
@@ -111,7 +111,11 @@ fn reservation_matches_what_a_play_allocates() {
     // audio command queue and the copy of the events.
     let measure = |inputs: usize| {
         let readers: Vec<_> = (0..3).map(|_| source_queue(4).1).collect();
-        let config = LogicConfig { inputs, effects };
+        let config = LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
+            inputs,
+            effects,
+        };
         BYTES.store(0, Ordering::Relaxed);
         TRACK.with(|t| t.set(true));
         let (logic, side) = Logic::new(
@@ -165,7 +169,11 @@ fn reservation_matches_what_a_play_allocates() {
         let chart = lane_of(notes);
         let dev = device(&[0]);
         let readers = vec![source_queue(4).1];
-        let config = LogicConfig { inputs: 0, effects };
+        let config = LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
+            inputs: 0,
+            effects,
+        };
         BYTES.store(0, Ordering::Relaxed);
         TRACK.with(|t| t.set(true));
         let (logic, side) = Logic::new(
@@ -181,7 +189,7 @@ fn reservation_matches_what_a_play_allocates() {
         let view = logic.view();
         TRACK.with(|t| t.set(false));
         drop((logic, side, view));
-        let r = Reservation::of(&chart, &rule, &dev, effects).unwrap();
+        let r = Reservation::of(&chart, &rule, bms_model::LnMode::Ln, &dev, effects).unwrap();
         (BYTES.load(Ordering::Relaxed), r.fixed)
     };
     let ((full, full_r), (over, over_r)) = (at_notes(128), at_notes(129));
@@ -204,8 +212,16 @@ fn reservation_matches_what_a_play_allocates() {
         let one = device(&[0]);
         BYTES.store(0, Ordering::Relaxed);
         TRACK.with(|t| t.set(true));
-        let ev =
-            eval::Evaluator::new(&chart, &rule, &one, &InputStart::default(), None, 0).unwrap();
+        let ev = eval::Evaluator::new(
+            &chart,
+            &rule,
+            bms_model::LnMode::Ln,
+            &one,
+            &InputStart::default(),
+            None,
+            0,
+        )
+        .unwrap();
         TRACK.with(|t| t.set(false));
         let bits = ev.note_bytes();
         drop(ev);

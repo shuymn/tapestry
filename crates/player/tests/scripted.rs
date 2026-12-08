@@ -63,6 +63,7 @@ fn write_log(chart: &bms_model::Chart, path: &Path) -> Vec<eval::PhysicalInputEv
     let profile = DeviceSettings::default().profile(&[DeviceKind::Keyboard], &[]);
     let events = input::autoplay(chart, &profile.sources[0]).unwrap();
     let rec = PlayRecord {
+        ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {
             evaluator: 1,
@@ -255,6 +256,7 @@ fn scripted_play_writes_a_record() {
     let evaluation = eval::evaluate(
         &chart,
         &EvalInput {
+            ln_mode: bms_model::LnMode::Ln,
             events: rec.events.clone(),
             device: rec.devices.profile(),
             start: rec.start.clone(),
@@ -2159,6 +2161,7 @@ fn all_events(chart: &bms_model::Chart, rec: &PlayRecord) -> Vec<eval::JudgeEven
     eval::evaluate(
         chart,
         &EvalInput {
+            ln_mode: bms_model::LnMode::Ln,
             events: rec.events.clone(),
             device: rec.devices.profile(),
             start: rec.start.clone(),

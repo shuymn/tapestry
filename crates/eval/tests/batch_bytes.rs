@@ -165,13 +165,22 @@ fn check_held(
             .map(|c| (SourceId(0), ControlId(10_000 + c), 1))
             .collect(),
     };
-    let estimate = Evaluator::new(chart, preset, device, &start, None, 0)
-        .unwrap()
-        .batch_bytes(events.len(), start.held.len());
+    let estimate = Evaluator::new(
+        chart,
+        preset,
+        bms_model::LnMode::Ln,
+        device,
+        &start,
+        None,
+        0,
+    )
+    .unwrap()
+    .batch_bytes(events.len(), start.held.len());
     let snapshot = start.held.capacity() * eval::HELD_BYTES;
     let record = events.to_vec();
     let peak = peak_of(&mut || {
         let input = EvalInput {
+            ln_mode: bms_model::LnMode::Ln,
             events: record.clone(),
             device: device.clone(),
             start: start.clone(),

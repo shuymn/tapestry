@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use bms_model::{ChartSummary, Tempo, TimeUs};
+use bms_model::{ChartSummary, LnMode, Tempo, TimeUs};
 use bms_parser::{ChartFacts, ChartMode, Header};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 
@@ -180,6 +180,7 @@ pub fn create(conn: &Connection) -> rusqlite::Result<()> {
              folder TEXT NOT NULL,
              mode INTEGER NOT NULL,
              random INTEGER NOT NULL,
+             ln_mode INTEGER,
              bga INTEGER NOT NULL,
              loader INTEGER NOT NULL,
              taps INTEGER,
@@ -407,6 +408,7 @@ pub struct Row {
     pub header: Header,
     pub mode: ChartMode,
     pub random: bool,
+    pub ln_mode: Option<LnMode>,
     pub bga: bool,
     pub summary: Option<ChartSummary>,
     /// [`ChartEntry::tempo_main`].
@@ -601,11 +603,11 @@ pub fn commit(
                  stagefile, banner, image_names, key_taps, key_longs, scratch_taps,
                  scratch_longs, density_peak, density_end, density_end_x100, density_average,
                  density_average_x100, gauge_total, main_bpm, level, difficulty_level,
-                 last_note_end_us, tempo_main, has_text, has_stop, preview)
+                 last_note_end_us, tempo_main, has_text, has_stop, preview, ln_mode)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
                  ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
                  ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48,
-                 ?49, ?50, ?51, ?52)
+                 ?49, ?50, ?51, ?52, ?53)
              ON CONFLICT (path) DO UPDATE SET root = excluded.root, size = excluded.size,
                  mtime_ns = excluded.mtime_ns, sha256 = excluded.sha256, md5 = excluded.md5,
                  title = excluded.title, subtitle = excluded.subtitle,
@@ -632,7 +634,8 @@ pub fn commit(
                  level = excluded.level, difficulty_level = excluded.difficulty_level,
                  last_note_end_us = excluded.last_note_end_us,
                  tempo_main = excluded.tempo_main, has_text = excluded.has_text,
-                 has_stop = excluded.has_stop, preview = excluded.preview
+                 has_stop = excluded.has_stop, preview = excluded.preview,
+                 ln_mode = excluded.ln_mode
              RETURNING id",
         )?;
         let mut put_profile = tx.prepare(
@@ -705,6 +708,7 @@ pub fn commit(
                     row.facts.map(|f| f.text),
                     row.facts.map(|f| f.stop),
                     names.preview,
+                    row.ln_mode.map(ln_mode_value),
                 ],
                 |r| r.get(0),
             )?;
@@ -738,7 +742,7 @@ pub const ENTRY_COLUMNS: &str = "c.path, c.size, c.mtime_ns, c.sha256, c.md5, c.
      c.rank_kind, c.rank_value, c.stagefile, c.banner, c.image_names, c.key_taps, c.key_longs, \
      c.scratch_taps, c.scratch_longs, c.density_peak, c.density_end, c.density_end_x100, \
      c.density_average, c.density_average_x100, c.gauge_total, c.main_bpm, c.difficulty_level, \
-     c.last_note_end_us, c.tempo_main, c.has_text, c.has_stop, c.preview";
+     c.last_note_end_us, c.tempo_main, c.has_text, c.has_stop, c.preview, c.ln_mode";
 
 /// A tempo as a summary column stores it: `u128` does not fit an integer.
 const fn tempo_bytes(tempo: Tempo) -> [u8; 16] {
@@ -858,7 +862,27 @@ pub fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChartEntry> {
         images: images_of(r.get(24)?, r.get(25)?, r.get(43)?, r.get(26)?),
         info: info(r, 27)?,
         difficulty: r.get(38)?,
+        ln_mode: r.get::<_, Option<i64>>(44)?.and_then(ln_mode_of),
     })
+}
+
+#[must_use]
+pub const fn ln_mode_value(mode: LnMode) -> i64 {
+    match mode {
+        LnMode::Ln => 0,
+        LnMode::Cn => 1,
+        LnMode::Hcn => 2,
+    }
+}
+
+#[must_use]
+pub const fn ln_mode_of(value: i64) -> Option<LnMode> {
+    match value {
+        0 => Some(LnMode::Ln),
+        1 => Some(LnMode::Cn),
+        2 => Some(LnMode::Hcn),
+        _ => None,
+    }
 }
 
 /// The stored profile of the chart at `path`, if its row is this file's

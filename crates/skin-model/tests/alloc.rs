@@ -183,6 +183,7 @@ fn effects(chart: &Chart, section: Option<&Section>, clean: bool) -> Vec<JudgeEv
         for (n, note) in notes.iter().enumerate() {
             let t = note.time.0;
             let judged = |judgment, deviation, release| JudgeEventKind::Judged {
+                end: false,
                 lane,
                 note: n,
                 judgment,
@@ -1988,7 +1989,7 @@ fn build_does_not_allocate() {
         empty_poor_breaks_combo: true,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(0),
         bpm_range: None,
         bpm_whole_change: None,
@@ -3696,6 +3697,7 @@ fn grade_attachments_do_not_allocate(ctx: &PlayContext<'_>) {
         ev(
             1_000 * MS,
             JudgeEventKind::Judged {
+                end: false,
                 lane: lane(1),
                 note: 0,
                 judgment: Judgment::Perfect,
@@ -4022,7 +4024,7 @@ fn readouts_do_not_allocate(loaded: &Loaded, descs: &[GaugeDesc]) {
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(0),
         bpm_range: Some(BpmRange {
             min_x100: 15_000,
@@ -4200,7 +4202,7 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(4_000 * MS),
         bpm_range: None,
         bpm_whole_change: None,
@@ -4334,7 +4336,7 @@ fn main_bpm_does_not_allocate(descs: &[GaugeDesc]) {
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(2_000 * MS),
         bpm_range: None,
         bpm_whole_change: None,
@@ -4500,7 +4502,7 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
         empty_poor_breaks_combo: false,
         empty_poor_counted: false,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(2_000 * MS),
         bpm_range: None,
         bpm_whole_change: None,

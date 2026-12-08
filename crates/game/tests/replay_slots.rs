@@ -33,6 +33,7 @@ fn record(chart: [u8; 32]) -> PlayRecord {
     chart_record.identity.loader_version = bms_parser::LOADER_VERSION;
     chart_record.transform = chart_transform::LaneOption::Random.transform_id().into();
     PlayRecord {
+        ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {
             evaluator: Implementation::STANDARD_VERSION,
@@ -479,6 +480,32 @@ fn a_playback_runs_to_the_end_its_record_played_to_whatever_on_failure_says_now(
     );
 }
 
+const LONG: &str = "#PLAYER 1
+#TITLE long
+#BPM 120
+#WAV01 a.wav
+#LNTYPE 1
+                    #00111:0100000000000000
+#00152:0001000001000000
+                    #00156:0100000001000000
+";
+
+#[test]
+fn a_playback_is_judged_in_its_records_ln_mode() {
+    let verified = plays_as_verified(
+        LONG,
+        |s| s.player.ln_mode = game::LnModeSetting::Hcn,
+        |_| true,
+        |s| s.player.ln_mode = game::LnModeSetting::Ln,
+    );
+    assert!(
+        verified
+            .events
+            .iter()
+            .any(|e| matches!(e.kind, eval::JudgeEventKind::HcnTick { .. }))
+    );
+}
+
 fn playback_load(
     root: &DataRoot,
     path: &Path,
@@ -547,9 +574,15 @@ fn a_record_whose_feed_is_over_the_budget_is_refused_at_its_load() {
     let preset = replay::verify::check_record(&record).unwrap();
     let loaded = playback_load(&root, &path, record.clone(), config(1)).unwrap();
     let profile = record.devices.profile();
-    let capacity = game::Reservation::of(loaded.chart(), &preset, &profile, config(1).effects)
-        .unwrap()
-        .capacity();
+    let capacity = game::Reservation::of(
+        loaded.chart(),
+        &preset,
+        bms_model::LnMode::Ln,
+        &profile,
+        config(1).effects,
+    )
+    .unwrap()
+    .capacity();
     drop(loaded);
     let last = record.events.last().unwrap().received;
     let control = eval::ControlId(0x2c);

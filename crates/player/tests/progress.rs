@@ -30,6 +30,7 @@ const LIMITS: AtlasLimits = AtlasLimits {
 };
 
 const CONFIG: LogicConfig = LogicConfig {
+    ln_mode: bms_model::LnMode::Ln,
     inputs: 256,
     effects: 256,
 };
@@ -218,7 +219,7 @@ fn context<'a>(
         empty_poor_breaks_combo: rule.empty_poor.breaks_combo,
         empty_poor_counted: rule.empty_poor.counted,
         scratch: Side::Left,
-        ln_default: rules::LnMode::Ln,
+        ln_mode: bms_model::LnMode::Ln,
         last_note_end: TimeUs(i64::MAX),
         bpm_range: None,
         bpm_whole_change: None,

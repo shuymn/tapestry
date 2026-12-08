@@ -87,7 +87,9 @@ fn beams(batch: &SpriteBatch) -> [Option<f32>; 8] {
 
 impl Screen for Skins {
     fn load(&mut self, chart: &Chart, section: Option<&eval::Section>) -> Result<(), RenderError> {
-        self.simple.prepare_attempt(chart, section).unwrap();
+        self.simple
+            .prepare_attempt(chart, section, bms_model::LnMode::Ln)
+            .unwrap();
         let ctx = crate::render_common::context(&crate::render_common::GAUGES, false);
         self.play = Some(self.model.prepare(chart, &ctx).unwrap());
         Ok(())
@@ -100,7 +102,9 @@ impl Screen for Skins {
         _request: u64,
         _lifetime: Option<u64>,
     ) -> Option<Result<Preparation, RenderError>> {
-        self.simple.prepare_attempt(a.chart, a.section()).unwrap();
+        self.simple
+            .prepare_attempt(a.chart, a.section(), bms_model::LnMode::Ln)
+            .unwrap();
         self.play = Some(self.model.prepare(a.chart, a.context).unwrap());
         Some(Ok(Preparation::Ready))
     }
@@ -264,6 +268,7 @@ fn played(
         start,
         readers,
         LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
             inputs: 64,
             effects,
         },
@@ -632,6 +637,7 @@ fn key_timers_follow_the_lifecycles_own_clocks() {
         &held(6),
         vec![reader],
         LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
             inputs: 64,
             effects: 16,
         },
@@ -810,6 +816,7 @@ fn tail_presses_reach_both_skins_and_the_audio() {
         &InputStart::default(),
         vec![reader],
         LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
             inputs: 64,
             effects: 1,
         },
@@ -936,6 +943,7 @@ fn closing_presses_reach_neither_skin() {
         &InputStart::default(),
         vec![reader],
         LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
             inputs: 64,
             effects: 16,
         },
@@ -1020,6 +1028,7 @@ fn a_ready_view_past_the_start_records_ready() {
         &InputStart::default(),
         vec![reader],
         LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
             inputs: 64,
             effects: 1,
         },

@@ -143,7 +143,7 @@ impl Refusal {
             VerifyError::UnknownTransform { .. } | VerifyError::InvalidTransformedChart(_) => {
                 Self::Transform
             }
-            VerifyError::Eval(_) => Self::Eval,
+            VerifyError::Eval(_) | VerifyError::LnModeMismatch { .. } => Self::Eval,
             VerifyError::TooLarge { .. } => Self::TooLarge,
         }
     }

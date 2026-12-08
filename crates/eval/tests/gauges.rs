@@ -54,6 +54,7 @@ fn play_with(
     events: Vec<eval::PhysicalInputEvent>,
 ) -> Evaluation {
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events,
         device: device(&[0]),
         start: InputStart::default(),
@@ -423,6 +424,7 @@ fn ln_end_tap_miss_and_held_mine_at_one_time() {
                 note: 0,
             },
             JudgeEventKind::Judged {
+                end: false,
                 lane: lane(2),
                 note: 0,
                 judgment: Judgment::Perfect,
@@ -434,6 +436,7 @@ fn ln_end_tap_miss_and_held_mine_at_one_time() {
             g(0, 8_200_000),
             g(1, 3_416_000),
             JudgeEventKind::Judged {
+                end: false,
                 lane: lane(3),
                 note: 0,
                 judgment: Judgment::Poor,
@@ -661,6 +664,7 @@ fn gauges_start_at_their_rule_and_final_deadline_is_the_evaluators() {
     let deadline = eval::Evaluator::new(
         &chart,
         &preset,
+        bms_model::LnMode::Ln,
         &device(&[0]),
         &InputStart::default(),
         None,
@@ -672,6 +676,7 @@ fn gauges_start_at_their_rule_and_final_deadline_is_the_evaluators() {
     assert!(deadline > TimeUs(2_000 * MS));
     assert_eq!(e.final_deadline, deadline);
     let input = EvalInput {
+        ln_mode: bms_model::LnMode::Ln,
         events: vec![press(1_000 * MS, 0, 1)],
         device: device(&[0]),
         start: InputStart::default(),

@@ -184,6 +184,7 @@ fn the_cutoff_reads_and_publishes_nothing_until_finish_alloc() {
         &InputStart::default(),
         Vec::new(),
         LogicConfig {
+            ln_mode: bms_model::LnMode::Ln,
             inputs: 0,
             effects: 16,
         },
