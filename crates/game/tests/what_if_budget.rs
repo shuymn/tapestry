@@ -99,6 +99,7 @@ fn what_if_peak_stays_within_its_budget() {
     .unwrap()
     .final_deadline();
     let record = PlayRecord {
+        assist: Default::default(),
         ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {

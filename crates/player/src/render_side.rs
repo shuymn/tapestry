@@ -14701,6 +14701,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -14790,6 +14791,7 @@ pub(crate) mod tests {
                 &InputStart::default(),
                 Vec::new(),
                 LogicConfig {
+                    judge: eval::JudgeAssist::Off,
                     ln_mode: bms_model::LnMode::Ln,
                     inputs: 0,
                     effects: 16,
@@ -17213,6 +17215,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -17346,6 +17349,7 @@ pub(crate) mod tests {
                 &InputStart::default(),
                 Vec::new(),
                 LogicConfig {
+                    judge: eval::JudgeAssist::Off,
                     ln_mode: bms_model::LnMode::Ln,
                     inputs: 0,
                     effects: 16,
@@ -17461,6 +17465,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -17588,6 +17593,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -17681,6 +17687,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 16,
                 effects: 16,
@@ -17927,6 +17934,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 32,
                 effects: 64,
@@ -18054,6 +18062,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -18139,6 +18148,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -18679,6 +18689,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             Vec::new(),
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 0,
                 effects: 16,
@@ -22644,6 +22655,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 32,
                 effects: 64,
@@ -22751,6 +22763,7 @@ pub(crate) mod tests {
             &InputStart::default(),
             vec![reader],
             LogicConfig {
+                judge: eval::JudgeAssist::Off,
                 ln_mode: bms_model::LnMode::Ln,
                 inputs: 8,
                 effects: 8,

@@ -122,6 +122,7 @@ impl Playback {
         config.speed = Speed::NORMAL;
         parts.seeds = Box::new(RecordSeed(self.seed()));
         parts.transform = Box::new(self.transform);
+        parts.assist = self.record.assist;
         parts.records = None;
         Ok(())
     }

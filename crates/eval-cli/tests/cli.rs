@@ -61,6 +61,7 @@ fn played_with(chart: &str, seed: u64) -> PlayRecord {
     };
     let chart = load_bms(chart.as_bytes(), dir.path(), &opts).unwrap().chart;
     PlayRecord {
+        assist: Default::default(),
         ln_mode: LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {

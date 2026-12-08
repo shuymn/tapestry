@@ -4,8 +4,9 @@ use std::fmt;
 
 use bms_model::{Chart, Lane, LnMode, SoundId, TimeUs};
 use eval::{
-    DeviceProfile, EvalError, EvalInput, Evaluator, GaugeState, InputStart, JudgeEvent,
-    PhysicalInputEvent, Published, SourceId, SourceState, Staged, merge, watermark,
+    Conditions, DeviceProfile, EvalError, EvalInput, Evaluator, GaugeState, InputStart,
+    JudgeAssist, JudgeEvent, PhysicalInputEvent, Published, SourceId, SourceState, Staged, merge,
+    watermark,
 };
 use input::SourceReader;
 use rules::RulePreset;
@@ -47,6 +48,7 @@ pub struct LogicConfig {
     pub inputs: usize,
     pub effects: usize,
     pub ln_mode: LnMode,
+    pub judge: JudgeAssist,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -199,7 +201,11 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             return Err(LogicError::TooManySources(n));
         }
         let budget = config.inputs.saturating_add(n);
-        let evaluator = Evaluator::new(chart, rule, config.ln_mode, device, start, section, budget)
+        let conditions = Conditions {
+            ln_mode: config.ln_mode,
+            judge: config.judge,
+        };
+        let evaluator = Evaluator::new(chart, rule, conditions, device, start, section, budget)
             .map_err(LogicError::Eval)?;
         let per_source = config.inputs.saturating_add(1);
         let staged = (0..n)

@@ -3881,6 +3881,7 @@ pub(crate) mod tests {
     ) -> game::PlayReport {
         let preset = rules::tapestry();
         let record = finalized.map(|f| replay::PlayRecord {
+            assist: Default::default(),
             ln_mode: bms_model::LnMode::Ln,
             start_tuning: Some(replay::StartTuning::default()),
             versions: replay::Versions {
@@ -3911,6 +3912,7 @@ pub(crate) mod tests {
             },
         });
         game::PlayReport {
+            assisted: false,
             attempt: 1,
             seeded: false,
             end,
@@ -5471,6 +5473,7 @@ pub(crate) mod tests {
         };
         let profile = game::DeviceSettings::default().profile(&[input::DeviceKind::Keyboard], &[]);
         let rec = PlayRecord {
+            assist: Default::default(),
             ln_mode: bms_model::LnMode::Ln,
             start_tuning: Some(replay::StartTuning::default()),
             versions: Versions {

@@ -35,6 +35,7 @@ impl ResultSlots {
                     .and_then(|r| r.evaluation.as_ref().ok()),
             )
             .map(|(_, e)| library::Verified {
+                assisted: report.assisted,
                 completed: e.completed,
             });
         let saved = matches!(report.saved, Some(Ok(_)));

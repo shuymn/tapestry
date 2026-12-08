@@ -43,6 +43,7 @@ fn record(
 ) -> PlayRecord {
     let dev = device(&[0]);
     PlayRecord {
+        assist: Default::default(),
         ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {
@@ -492,6 +493,7 @@ fn emphasis_screen(dir: &std::path::Path) -> (Chart, game::PlayReport, ResultScr
     let result = ReEvaluate.on_play_end(&ctx);
     let tally = result.evaluation.as_ref().unwrap().tally;
     let report = game::PlayReport {
+        assisted: false,
         attempt: 1,
         seeded: false,
         end: game::PlayEnd::Completed,
@@ -714,6 +716,7 @@ fn the_first_what_if_fixes_the_axis_without_an_own_evaluation() {
     let rec = record(&preset, events, EndStatus::PlayedToEnd, end);
     let tally = re(&chart, &rec, &preset).evaluation.tally;
     let report = game::PlayReport {
+        assisted: false,
         attempt: 1,
         seeded: false,
         end: game::PlayEnd::Completed,
@@ -1040,6 +1043,7 @@ fn the_own_view_lamp_per_outcome() {
             })
         });
         game::PlayReport {
+            assisted: false,
             attempt: 1,
             seeded: false,
             end: played,

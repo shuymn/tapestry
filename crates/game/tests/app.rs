@@ -2143,6 +2143,7 @@ fn slot_record(root: &DataRoot, path: &Path, opened_at: TimeUs) -> replay::PlayR
     chart.transform = chart_transform::LaneOption::Off.transform_id().into();
     let profile = DeviceSettings::default().profile(&[DeviceKind::Keyboard], &[]);
     replay::PlayRecord {
+        assist: Default::default(),
         ln_mode: bms_model::LnMode::Ln,
         start_tuning: Some(replay::StartTuning::default()),
         versions: replay::Versions {

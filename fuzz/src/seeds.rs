@@ -415,6 +415,7 @@ fn two_sources() -> PlayRecord {
     ];
     controller.axis_out_of_range = 4;
     PlayRecord {
+        assist: Default::default(),
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {
             evaluator: 3,

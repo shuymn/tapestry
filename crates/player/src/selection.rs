@@ -2602,6 +2602,7 @@ impl PlayerRig<'_> {
                 let preset = sel.screen.bests_preset();
                 crate::select::PanelView {
                     values: game::PanelValues {
+                        assist: bms_model::AssistOptions::NONE,
                         options,
                         lane_option: choices.lane_option,
                         ln_mode: choices.ln_mode,
@@ -2705,6 +2706,7 @@ impl PlayerRig<'_> {
         };
         let choices = self.files.choices();
         let mut values = game::PanelValues {
+            assist: bms_model::AssistOptions::NONE,
             options,
             lane_option: choices.lane_option,
             ln_mode: choices.ln_mode,
@@ -2718,7 +2720,7 @@ impl PlayerRig<'_> {
         let mut changed = 0;
         for edit in edits {
             let before = values;
-            if !values.apply(edit) {
+            if matches!(edit, game::PanelEdit::Assist(_)) || !values.apply(edit) {
                 continue;
             }
             if values.options != before.options
@@ -5661,6 +5663,13 @@ pub(crate) mod tests {
             [
                 E::LnMode(Next),
                 E::LnMode(Prev),
+                E::Assist(game::AssistItem::ExpandJudge),
+                E::Assist(game::AssistItem::Constant),
+                E::Assist(game::AssistItem::JudgeArea),
+                E::Assist(game::AssistItem::LegacyNote),
+                E::Assist(game::AssistItem::MarkNote),
+                E::Assist(game::AssistItem::BpmGuide),
+                E::Assist(game::AssistItem::NoMine),
                 E::LnMode(Next),
                 E::LnMode(Prev),
             ]
@@ -6160,7 +6169,10 @@ pub(crate) mod tests {
             }
             let sel = rig.selection.as_mut().unwrap();
             assert!(sel.drain(&mut rig.result_input.pad).is_none());
-            assert_eq!(sel.panel_edits, []);
+            assert_eq!(
+                sel.panel_edits,
+                game::AssistItem::ALL.map(game::PanelEdit::Assist)
+            );
             rig.edit_panels();
             assert_eq!(took(rig.selection.as_mut().unwrap()), [0; 6]);
             assert_eq!(rig.files.choices(), choices);
@@ -7850,6 +7862,7 @@ pub(crate) mod tests {
         sel.screen.set_bests_preset(Some(preset.clone()));
         let chart = sel.screen.selected().unwrap().sha256;
         let c = library::Contribution {
+            assist: None,
             key: library::Key {
                 preset_sha256: replay::preset_hash(&preset),
                 ln_mode: bms_model::LnMode::Ln,
@@ -7926,6 +7939,7 @@ pub(crate) mod tests {
         assert!(line(&sel).starts_with(&format!("{} ☆", " ".repeat(4 + 17))));
         let chart = sel.screen.selected().unwrap().sha256;
         let c = library::Contribution {
+            assist: None,
             key: library::Key {
                 preset_sha256: replay::preset_hash(&preset),
                 ln_mode: bms_model::LnMode::Ln,
@@ -8086,6 +8100,7 @@ pub(crate) mod tests {
 
     pub(crate) fn counted(preset: &rules::RulePreset, chart: [u8; 32]) -> library::Contribution {
         library::Contribution {
+            assist: None,
             key: library::Key {
                 preset_sha256: replay::preset_hash(preset),
                 ln_mode: bms_model::LnMode::Ln,
@@ -8135,6 +8150,7 @@ pub(crate) mod tests {
         let count = |sel: &Selection, n: u8| {
             let v = u32::from(n);
             let c = library::Contribution {
+                assist: None,
                 key: library::Key {
                     preset_sha256: replay::preset_hash(&preset),
                     ln_mode: bms_model::LnMode::Ln,
@@ -9459,6 +9475,7 @@ pub(crate) mod tests {
             version: 1,
         };
         replay::PlayRecord {
+            assist: Default::default(),
             ln_mode: bms_model::LnMode::Ln,
             start_tuning: Some(replay::StartTuning::default()),
             versions: replay::Versions {
@@ -9972,6 +9989,7 @@ pub(crate) mod tests {
             std::collections::HashMap::from([(
                 c.sha256,
                 library::Score {
+                    assist: None,
                     plays: 3,
                     clears: 0,
                     best: Some(library::Best {

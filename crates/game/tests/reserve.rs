@@ -112,6 +112,7 @@ fn reservation_matches_what_a_play_allocates() {
     let measure = |inputs: usize| {
         let readers: Vec<_> = (0..3).map(|_| source_queue(4).1).collect();
         let config = LogicConfig {
+            judge: eval::JudgeAssist::Off,
             ln_mode: bms_model::LnMode::Ln,
             inputs,
             effects,
@@ -170,6 +171,7 @@ fn reservation_matches_what_a_play_allocates() {
         let dev = device(&[0]);
         let readers = vec![source_queue(4).1];
         let config = LogicConfig {
+            judge: eval::JudgeAssist::Off,
             ln_mode: bms_model::LnMode::Ln,
             inputs: 0,
             effects,

@@ -1,4 +1,4 @@
-use bms_model::{ChartIdentity, LnMode, Speed, TimeUs};
+use bms_model::{AssistOptions, ChartIdentity, LnMode, Speed, TimeUs};
 use chart_transform::TransformId;
 use eval::{DeviceProfile, InputStart, PhysicalInputEvent, SourceProfile};
 use rules::{GaugeValue, RulePreset};
@@ -202,6 +202,7 @@ pub struct PlayRecord {
     pub play_type: PlayType,
     pub speed: Speed,
     pub ln_mode: LnMode,
+    pub assist: AssistOptions,
     pub start: InputStart,
     pub start_tuning: Option<StartTuning>,
     pub events: Vec<PhysicalInputEvent>,

@@ -154,7 +154,8 @@ impl Fixture {
 /// live path makes it from the chart in `text`.
 pub fn contribution(records: &Path, rel: &str, text: &str, record: &PlayRecord) -> Contribution {
     let dir = tempfile::tempdir().unwrap();
-    let chart = replay::verify::load_recorded_chart(record, text.as_bytes(), dir.path()).unwrap();
+    let replay::verify::RecordedChart { chart, assisted } =
+        replay::verify::load_recorded(record, text.as_bytes(), dir.path()).unwrap();
     let re = replay::verify::evaluate_record(record, &chart, None).unwrap();
     let meta = fs::metadata(records.join(rel)).unwrap();
     let (size, mtime) = stamp(&meta);
@@ -163,6 +164,7 @@ pub fn contribution(records: &Path, rel: &str, text: &str, record: &PlayRecord) 
         PlayId::of(rel.to_owned(), record, size, mtime),
         record,
         &Verified {
+            assisted,
             completed: re.evaluation.completed,
         },
         &re.evaluation,
@@ -223,6 +225,7 @@ pub fn record_of(text: &str, seed: u64, events: Vec<PhysicalInputEvent>) -> Play
     .unwrap()
     .final_deadline();
     PlayRecord {
+        assist: Default::default(),
         ln_mode,
         start_tuning: Some(replay::StartTuning::default()),
         versions: Versions {

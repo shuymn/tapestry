@@ -170,6 +170,7 @@ fn through_ready(change: &Change) -> Seen {
         std::collections::HashMap::from([(
             listed.sha256,
             library::Score {
+                assist: None,
                 plays: 1,
                 clears: 0,
                 best: Some(library::Best {

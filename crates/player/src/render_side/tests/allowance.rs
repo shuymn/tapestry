@@ -1788,6 +1788,7 @@ fn play_passes_destroy_nothing() {
         &InputStart::default(),
         Vec::new(),
         LogicConfig {
+            judge: eval::JudgeAssist::Off,
             ln_mode: bms_model::LnMode::Ln,
             inputs: 0,
             effects: 16,
