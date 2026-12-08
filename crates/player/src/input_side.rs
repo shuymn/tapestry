@@ -1,43 +1,3 @@
-//! The input thread's side of each play: recording opens and closes at a
-//! boundary between two batches, on request from the game thread, and the input
-//! thread wakes the logic step after every publication (design.md "Overall
-//! Architecture").
-//!
-//! The requests go through a channel the hook polls at every wake (an
-//! empty poll allocates nothing), and the input thread's wake event is
-//! signaled after each, so an idle thread serves it at once; the replies
-//! carry what only the input thread can read: the snapshot, the readers,
-//! the arrivals and the overflow flags. Between requests the hook
-//! publishes the gate's state and whether a participating device is still
-//! connected, for the abort checks of the play and its audio tail.
-//!
-//! A completed play's close is a handoff (design.md "Play Lifecycle", the
-//! audio tail): the game thread asks for it through a bounded queue and the
-//! input thread answers at its next boundary with the closing, copied into
-//! storage reserved at the opening, so the handoff allocates nothing; the
-//! sources stay, and input goes on reaching the play's queues for the
-//! tail's feedback until the close that follows the tail. The hook's lines
-//! for the play are made at that close, outside the play.
-//!
-//! An aborted play's close can be the same exchange, sealed
-//! ([`InputLink::abort_close`]): the closing comes back in the same
-//! storage and nothing more reaches the play's queues, while the sources
-//! stay, and the hook's lines wait, until the close that follows.
-//!
-//! The hook reports the thread's phase (`input::cadence`): Open from an
-//! open through a handoff to the close, Tail from a close, and Idle only from [`Request::Idle`], which the
-//! game thread sends once a play's audio tail is over. At each boundary
-//! the hook also sets the controller's menu active only while Idle with the
-//! window focused, publishes START and SELECT as the select screen's panel
-//! level by the same rule, and wakes the game thread when the batch sent a
-//! menu event or the level changed (design.md "Input").
-//!
-//! The game thread waits for each reply at most [`INPUT_TIMEOUT`] of awake
-//! time; an input thread that is gone or does not answer fails the link for
-//! good. The input thread prints nothing: what the hook has to say travels
-//! with its reply and is printed by the game thread, so a blocked console
-//! never stalls the input thread.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::sync::Arc;
@@ -54,21 +14,13 @@ use input::{DeviceId, DeviceKind, Phase, SourceReader, SourceSet, Waker};
 
 use crate::controls::Controls;
 
-/// How long the game thread waits for the input thread to open or close
-/// recording: far beyond a wake, at which a live input thread answers.
 pub const INPUT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long each wait for a reply lasts before the awake time is read
-/// again.
 const WAIT_SLICE: Duration = Duration::from_millis(50);
 
-/// How long the game thread sleeps between looks for a handoff's answer,
-/// which the input thread gives at its next boundary.
 const HANDOFF_POLL: Duration = Duration::from_micros(200);
 
-/// The time the system has been awake, which stands still during a suspend
-/// (`QueryUnbiasedInterruptTime`), so a suspend during a handshake does
-/// not count against [`INPUT_TIMEOUT`].
+/// Stands still during a suspend, unlike the wall clock.
 fn awake_time() -> Duration {
     let mut t = 0_u64;
     // SAFETY: one u64 written.
@@ -78,152 +30,73 @@ fn awake_time() -> Duration {
     Duration::from_nanos(t.saturating_mul(100))
 }
 
-/// What the game thread asks of the input thread.
 pub enum Request {
-    /// Open recording at the next boundary; chart time 0 lies `lead_in`
-    /// after it.
     Open {
-        /// READY's length.
         lead_in: TimeUs,
-        /// The thread to wake after each publication.
         logic: Thread,
-        /// What the play records.
         recorded: Recorded,
-        /// With the start gate (design.md "Play Lifecycle", the start
-        /// gate), the READY candidate's generation: recording opens only
-        /// where START and SELECT are verifiably released
-        /// ([`input::SourceSet::open_candidate`]), else the opening is
-        /// deferred ([`Reply::Deferred`]).
         gate: Option<u32>,
-        /// With a gate out of the loading state, the window's focus-loss
-        /// generation the tuning acceptance closed with: a loss since
-        /// defers the opening too.
         focus: Option<u64>,
     },
-    /// Close recording at the next boundary.
     Close,
-    /// Feed the loading script ([`Script::loading`]) from now on, its time 0
-    /// at `at` on the clock, while recording is closed: its packets reach
-    /// only the adjustment tap, and the thread wakes for each of its items
-    /// though Idle. It ends at the boundary of the first successful
-    /// opening, which the play's script takes over from on the same
-    /// devices, or at [`Request::EndLoadingScript`]. Not answered (dev-tools).
     #[cfg(feature = "dev-tools")]
     LoadingScript {
-        /// The script's time 0 on the clock.
         at: TimeUs,
     },
-    /// Stop feeding the loading script: the load was cancelled or refused,
-    /// or the window closes. Not answered (dev-tools).
     #[cfg(feature = "dev-tools")]
     EndLoadingScript,
-    /// Answer fence `n` in the adjustment tap's stream at the next
-    /// boundary ([`input::TapEvent::Fence`]). Not answered otherwise.
     Fence(u64),
-    /// The adjustment controls' tap from now on, whose hold latch and
-    /// start gate the gated openings use. Not answered.
     Tap(Box<input::AdjustmentTap>),
-    /// Nothing waits on the input thread's publications until the next
-    /// open: it stops its heartbeat. Not answered; ignored while
-    /// recording is open.
     Idle,
-    /// Autoplay of another chart, between plays: its generated input, and
-    /// the events each source's queue holds for it. Not answered; ignored
-    /// by the other modes. The replaced input is freed on the input
-    /// thread, outside any play.
     Feed {
-        /// The chart's generated input.
         input: input::AutoplayInput,
-        /// Its source queue's size.
         queue_capacity: usize,
     },
     Replay(Option<Box<ReplayFeed>>),
-    /// Another chart of a development scenario, between plays: the input
-    /// thread starts over from a source set of `sources`, keeping its focus
-    /// gate and menu, and feeds every play from `mode`. Not answered; the
-    /// replaced mode is freed on the input thread, outside any play.
     #[cfg(feature = "dev-tools")]
     Switch {
-        /// How the chart's plays are fed.
         mode: Box<Mode>,
-        /// The source set's sizes.
         sources: input::SourceConfig,
     },
-    /// Stops the thread at its next fence ([`FenceGate`]; dev-tools
-    /// tests). Not answered.
     #[cfg(all(test, feature = "dev-tools"))]
     FenceGate(Box<FenceGate>),
-    /// Stops the thread at its next gated opening ([`OpenGate`]; tests).
-    /// Not answered.
     #[cfg(test)]
     OpenGate(Box<OpenGate>),
 }
 
-/// An interleaving with the game thread at the input thread's next fence
-/// (dev-tools tests): `before` runs on the source set as the fence is
-/// taken, and once the fence is answered the thread sends `reached` and
-/// waits for `resume` (at most 60 s) before the rest of its boundary.
 #[cfg(all(test, feature = "dev-tools"))]
 pub struct FenceGate {
-    /// Runs on the source set before the fence is answered.
     pub before: Box<dyn FnOnce(&mut SourceSet) + Send>,
-    /// Sent once the fence is answered.
     pub reached: mpsc::Sender<()>,
-    /// Waited for after `reached`.
     pub resume: mpsc::Receiver<()>,
 }
 
-/// What a play records, from the key configs.
 #[derive(Clone, Debug)]
 pub struct Recorded {
-    /// The controls recorded from every keyboard.
     pub keyboard: Vec<ControlId>,
-    /// The controls recorded from the controller.
     pub controller: Vec<ControlId>,
-    /// The controller they belong to; `None` when no controller binds a
-    /// lane.
     pub controller_device: Option<HidProduct>,
-    /// How the controller's bound axes are converted, for the range their
-    /// values are counted against.
     pub scratch: ScratchConfig,
 }
 
-/// The input thread's answers, each with the console lines the hook has
-/// for it.
 pub enum Reply {
-    /// Recording is open.
     Opened(Opening<SourceReader>, Vec<String>),
-    /// Recording is closed.
     Closed(Closing, Vec<String>),
-    /// A gated opening found START or SELECT held, or possibly held:
-    /// nothing opened.
     Deferred,
 }
 
-/// What a handoff does with the play's sources once its closing is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HandoffKind {
-    /// A completed play's: input goes on reaching the play's queues for
-    /// the tail's feedback ([`input::SourceSet::hand_off`]).
     Feedback,
-    /// An aborted play's: nothing more is pushed into the play's queues
-    /// ([`input::SourceSet::seal_recording`]).
     Sealed,
 }
 
-/// A play's closing, made at its handoff ([`HandoffKind`]) in storage the
-/// input thread reserved at the opening, and kept by the game thread until
-/// the close that follows, so neither side allocates or frees for it
-/// during the play.
 #[derive(Debug, Default)]
 pub struct Handoff {
-    /// The closing, moved out by the game thread.
     pub closing: Closing,
 }
 
 impl Handoff {
-    /// Storage for a closing of up to `arrivals` arrivals and `sources`
-    /// sources.
     fn reserved(arrivals: usize, sources: usize) -> Box<Self> {
         Box::new(Self {
             closing: Closing {
@@ -235,7 +108,6 @@ impl Handoff {
         })
     }
 
-    /// Fills the closing from `sources`, within the reserved storage.
     fn fill(&mut self, sources: &SourceSet) {
         let c = &mut self.closing;
         c.arrivals.clear();
@@ -251,25 +123,17 @@ impl Handoff {
     }
 }
 
-/// What the input thread publishes between requests.
 #[derive(Debug, Default)]
 pub struct InputState {
     tripped: AtomicBool,
     connected: AtomicBool,
-    /// The hook was dropped: the input thread ended, or is unwinding.
     gone: AtomicBool,
-    /// The first handshake of the link that failed: once set, no request
-    /// is sent and no reply read, so a late reply to a request that timed
-    /// out is never taken for the answer to another.
     failed: std::sync::OnceLock<InputWaitError>,
-    /// The hook's wakes so far (dev-tools).
     #[cfg(feature = "dev-tools")]
     wakes: std::sync::atomic::AtomicU64,
 }
 
 impl InputState {
-    /// Why the input thread failed: a handshake's failure, or the hook
-    /// gone. The one reading of it.
     fn failure(&self) -> Option<InputWaitError> {
         self.failed.get().copied().or_else(|| {
             self.gone
@@ -279,71 +143,42 @@ impl InputState {
     }
 }
 
-/// The input link's failure, readable from any thread
-/// ([`InputLink::failure_handle`]).
 #[derive(Clone, Debug)]
 pub struct InputFailure(Arc<InputState>);
 
 impl InputFailure {
-    /// As [`InputLink::failure`].
     pub fn get(&self) -> Option<InputWaitError> {
         self.0.failure()
     }
 }
 
-/// Candidate `generation`'s recording opened at this boundary: published
-/// as soon as the source set opened it, before the hook builds the opening
-/// and replies (design.md "Play Lifecycle", tuning while loading).
 fn published_opening(controls: &Controls, generation: u32) {
     controls.tuning().activity().set_opened(generation);
 }
 
-/// Whether an opening that accepted the window's focus-loss generation
-/// `accepted` finds focus lost since: the window wrote each loss into the
-/// activity record before the input thread could sample it, so a loss and
-/// return this boundary already sampled still shows here (design.md "Play
-/// Lifecycle", the loading state: focus).
 fn focus_moved(controls: &Controls, accepted: Option<u64>) -> bool {
     accepted.is_some_and(|g| controls.tuning().focus_losses() != g)
 }
 
-/// Stops the input thread once a gated opening's generation is published,
-/// before the hook builds the opening (tests): it sends `reached` and waits
-/// for `resume`, at most 60 s.
 #[cfg(test)]
 pub struct OpenGate {
-    /// Sent once the generation is published.
     pub reached: mpsc::Sender<()>,
-    /// Waited for after `reached`.
     pub resume: mpsc::Receiver<()>,
 }
 
-/// The game thread's end of the input side.
 pub struct InputLink {
     requests: Sender<Request>,
     replies: Receiver<Reply>,
     state: Arc<InputState>,
-    /// Wakes the input thread after each request.
     waker: Waker,
-    /// The most awake time a reply is waited for.
     timeout: Duration,
-    /// The awake-time clock the wait is measured on.
     awake: fn() -> Duration,
-    /// Handoffs asked of the input thread, and their answers
-    /// ([`hand_off`](Self::hand_off), [`abort_close`](Self::abort_close)).
     handoffs: rtrb::Producer<HandoffKind>,
     handed: rtrb::Consumer<Box<Handoff>>,
-    /// The last handoff's storage, freed at the close that follows.
     spent: Option<Box<Handoff>>,
 }
 
 impl InputLink {
-    /// Opens recording for a play.
-    ///
-    /// # Errors
-    ///
-    /// [`InputWaitError`] if the input thread is gone or did not answer
-    /// within [`INPUT_TIMEOUT`], now or at an earlier handshake.
     pub fn open(&mut self, request: Request) -> Result<Opening<SourceReader>, InputWaitError> {
         match self.open_candidate(request)? {
             Some(o) => Ok(o),
@@ -351,12 +186,6 @@ impl InputLink {
         }
     }
 
-    /// Opens recording for a play, or a gated play's READY candidate:
-    /// `None` when the input thread deferred it ([`Reply::Deferred`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`open`](Self::open).
     pub fn open_candidate(
         &mut self,
         request: Request,
@@ -371,8 +200,6 @@ impl InputLink {
         }
     }
 
-    /// Hands the input thread the adjustment controls' tap: sent without
-    /// waiting, as [`feed`](Self::feed). A failed link sends nothing.
     pub fn tap(&self, tap: input::AdjustmentTap) {
         if self.state.failed.get().is_none()
             && self.requests.send(Request::Tap(Box::new(tap))).is_ok()
@@ -381,17 +208,12 @@ impl InputLink {
         }
     }
 
-    /// Asks the input thread to answer fence `n` in the adjustment tap's
-    /// stream at its next boundary: sent without waiting; the answer is
-    /// the tap's marker. A failed link sends nothing.
     pub fn request_fence(&self, n: u64) {
         if self.state.failed.get().is_none() && self.requests.send(Request::Fence(n)).is_ok() {
             self.waker.wake();
         }
     }
 
-    /// Starts feeding the play's loading script, its time 0 at `at`
-    /// ([`Request::LoadingScript`]; dev-tools). A failed link sends nothing.
     #[cfg(feature = "dev-tools")]
     pub fn loading_script(&self, at: TimeUs) {
         if self.state.failed.get().is_none()
@@ -401,8 +223,6 @@ impl InputLink {
         }
     }
 
-    /// Stops feeding the loading script ([`Request::EndLoadingScript`];
-    /// dev-tools).
     #[cfg(feature = "dev-tools")]
     pub fn end_loading_script(&self) {
         if self.state.failed.get().is_none()
@@ -412,32 +232,25 @@ impl InputLink {
         }
     }
 
-    /// The awake time now: the clock the input thread's answers are bounded
-    /// on, which stands still through a suspend.
     #[must_use]
     pub fn awake_now(&self) -> Duration {
         (self.awake)()
     }
 
-    /// Measures the awake time with `awake` from now on (tests).
     #[cfg(all(test, feature = "dev-tools"))]
     pub(crate) fn set_awake(&mut self, awake: fn() -> Duration) {
         self.awake = awake;
     }
 
-    /// Wakes the input thread: the adjustment tap waits for room.
     pub fn wake_input(&self) {
         self.waker.wake();
     }
 
-    /// Whether the input thread is gone.
     #[must_use]
     pub fn gone(&self) -> bool {
         self.state.gone.load(Ordering::Acquire)
     }
 
-    /// Stops the input thread at its next fence ([`FenceGate`]; dev-tools
-    /// tests). A failed link sends nothing.
     #[cfg(all(test, feature = "dev-tools"))]
     pub fn fence_gate(&self, gate: FenceGate) {
         if self.state.failed.get().is_none()
@@ -450,9 +263,6 @@ impl InputLink {
         }
     }
 
-    /// Stops the input thread at its next gated opening, once its
-    /// generation is published ([`OpenGate`]; tests). A failed link sends
-    /// nothing.
     #[cfg(test)]
     pub fn open_gate(&self, gate: OpenGate) {
         if self.state.failed.get().is_none()
@@ -465,51 +275,25 @@ impl InputLink {
         }
     }
 
-    /// Marks the input thread gone, as its hook's end does, so the game
-    /// thread sees its failure (dev-tools: a script's input failure).
     #[cfg(feature = "dev-tools")]
     pub fn fail_for_script(&self) {
         self.state.gone.store(true, Ordering::Release);
     }
 
-    /// [`fail_for_script`](Self::fail_for_script) from another thread
-    /// (tests).
     #[cfg(all(test, feature = "dev-tools"))]
     pub fn failer(&self) -> impl Fn() + Send + Sync + use<> {
         let state = Arc::clone(&self.state);
         move || state.gone.store(true, Ordering::Release)
     }
 
-    /// Hands a completed play's recording off to its tail at the input
-    /// thread's next boundary ([`input::SourceSet::hand_off`]), and waits
-    /// for the closing as [`open`](Self::open) does. Allocates nothing:
-    /// the request and the answer go through bounded queues, and the
-    /// answer's storage is kept until [`close`](Self::close).
-    ///
-    /// # Errors
-    ///
-    /// As [`open`](Self::open).
     pub fn hand_off(&mut self) -> Result<Closing, InputWaitError> {
         self.exchange(HandoffKind::Feedback)
     }
 
-    /// Closes an aborted play's recording at the input thread's next
-    /// boundary without ending it: the recording is sealed there
-    /// ([`input::SourceSet::seal_recording`]), so nothing more reaches the
-    /// play's queues, while its sources stay until [`close`](Self::close),
-    /// which prints the hook's lines for the play. Waits and allocates as
-    /// [`hand_off`](Self::hand_off).
-    ///
-    /// # Errors
-    ///
-    /// As [`open`](Self::open).
     pub fn abort_close(&mut self) -> Result<Closing, InputWaitError> {
         self.exchange(HandoffKind::Sealed)
     }
 
-    /// Asks the input thread for a handoff of `kind` and waits for its
-    /// closing ([`hand_off`](Self::hand_off)). A failed wait fails the
-    /// link, so a late answer is never taken for another request's.
     fn exchange(&mut self, kind: HandoffKind) -> Result<Closing, InputWaitError> {
         if let Some(e) = self.state.failed.get().copied() {
             return Err(e);
@@ -544,14 +328,6 @@ impl InputLink {
         }
     }
 
-    /// Closes recording, or the sources of a play handed off to its tail
-    /// or sealed ([`hand_off`](Self::hand_off),
-    /// [`abort_close`](Self::abort_close)), and prints the hook's lines
-    /// for the play.
-    ///
-    /// # Errors
-    ///
-    /// As [`open`](Self::open).
     pub fn close(&mut self) -> Result<Closing, InputWaitError> {
         self.spent = None;
         match self.ask(Request::Close)? {
@@ -563,9 +339,6 @@ impl InputLink {
         }
     }
 
-    /// Hands the input thread another chart's generated input (autoplay),
-    /// between plays: sent without waiting, since nothing answers it; the
-    /// next open, sent after it, plays it. A failed link sends nothing.
     pub fn feed(&self, input: input::AutoplayInput, queue_capacity: usize) {
         let feed = Request::Feed {
             input,
@@ -576,9 +349,6 @@ impl InputLink {
         }
     }
 
-    /// Hands the input thread another chart's input (a development
-    /// scenario), between plays: sent without waiting, as
-    /// [`feed`](Self::feed). A failed link sends nothing.
     #[cfg(feature = "dev-tools")]
     pub fn switch(&self, mode: Mode, sources: input::SourceConfig) {
         let switch = Request::Switch {
@@ -597,17 +367,12 @@ impl InputLink {
         }
     }
 
-    /// Lets the input thread go idle: sent without waiting, since nothing
-    /// answers it. A failed link sends nothing.
     pub fn idle(&self) {
         if self.state.failed.get().is_none() && self.requests.send(Request::Idle).is_ok() {
             self.waker.wake();
         }
     }
 
-    /// Sends `request` and waits for its reply. Every request is answered
-    /// once, in order, so with the link failed at the first wait that does
-    /// not end in a reply, the reply read is always this request's.
     fn ask(&mut self, request: Request) -> Result<Reply, InputWaitError> {
         if let Some(e) = self.state.failed.get().copied() {
             return Err(e);
@@ -623,7 +388,6 @@ impl InputLink {
         self.requests
             .send(request)
             .map_err(|_| InputWaitError::Gone)?;
-        // After the send: the wake that follows finds the request.
         self.waker.wake();
         let since = (self.awake)();
         loop {
@@ -639,38 +403,28 @@ impl InputLink {
         }
     }
 
-    /// Why the input thread failed, once known: a handshake's failure, or
-    /// the hook gone (the thread ended or panicked). One atomic load.
     pub fn failure(&self) -> Option<InputWaitError> {
         self.state.failure()
     }
 
-    /// The link's failure as a handle read from any thread
-    /// ([`crate::failures::Failures`]).
     pub fn failure_handle(&self) -> InputFailure {
         InputFailure(Arc::clone(&self.state))
     }
 
-    /// The input thread's wakes so far: what its cadence costs while
-    /// nothing plays (dev-tools).
     #[cfg(feature = "dev-tools")]
     pub fn wakes(&self) -> u64 {
         self.state.wakes.load(Ordering::Relaxed)
     }
 
-    /// Whether the focus gate has tripped since recording last opened.
     pub fn tripped(&self) -> bool {
         self.state.tripped.load(Ordering::Acquire)
     }
 
-    /// Whether a device that took part in the last recording is still
-    /// connected (the same connection).
     pub fn connected(&self) -> bool {
         self.state.connected.load(Ordering::Acquire)
     }
 }
 
-/// Prints the hook's lines for a reply, on the game thread.
 fn print_lines(lines: &[String]) {
     for line in lines {
         eprintln!("{line}");
@@ -729,38 +483,21 @@ impl ReplayFeed {
     }
 }
 
-/// How the input thread maps its batch times onto a play.
 pub enum Mode {
-    /// Raw Input: batches carry the clock's time, and recording opens with
-    /// the play's origin, so the source set moves them onto the play.
     Clock,
-    /// Autoplay (design.md "Autoplay"): the generated input on the play's
-    /// timeline, fed at every wake with the play's time, on the one source
-    /// set the clocked input thread keeps for the session. Each play feeds
-    /// it from its first event on the generated keyboard connected again,
-    /// and no other device takes part.
     Autoplay(input::AutoplayInput),
-    /// A script on the play's timeline, polled with the play's time.
     #[cfg(feature = "dev-tools")]
     Script(Box<Script>),
 }
 
-/// A recorded play replayed by every play of the run: each play starts from
-/// the log's first item, on a source set in its initial state.
 #[cfg(feature = "dev-tools")]
 pub struct Script {
-    /// The log as a script, never polled.
     pub log: input::ScriptedInput,
-    /// The current play's copy.
     pub current: input::ScriptedInput,
-    /// The source set's sizes, for a fresh one at each play.
     pub sources: input::SourceConfig,
-    /// The keys held while the play loads, before its first opening
-    /// ([`Request::LoadingScript`]), if any.
     pub loading: Option<input::ScriptedInput>,
 }
 
-/// The input thread's end: called at every boundary between batches.
 pub struct Hook {
     requests: Receiver<Request>,
     replies: Sender<Reply>,
@@ -768,59 +505,36 @@ pub struct Hook {
     controls: Arc<Controls>,
     mode: Mode,
     logic: Option<Thread>,
-    /// Where the open play's time 0 lies on the clock.
     origin: Option<TimeUs>,
-    /// The last recording's participants and their connections.
     participants: Vec<(DeviceId, Option<u64>)>,
-    /// The input thread's phase.
     phase: Phase,
-    /// The ingress word the last boundary saw: a new generation masks the
-    /// panels held across it.
     ingress_seen: input::Ingress,
-    /// A script's timeline: the first opening's chart time 0 on the
-    /// clock, which an opening deferred before keeps (dev-tools).
     script_origin: Option<TimeUs>,
-    /// Handoffs from the game thread, and their answers.
     handoffs: rtrb::Consumer<HandoffKind>,
     handed: rtrb::Producer<Box<Handoff>>,
-    /// The open recording's handoff storage, reserved at its opening.
     handoff: Option<Box<Handoff>>,
-    /// The loading script being fed, with its time 0 on the clock
-    /// (dev-tools).
     #[cfg(feature = "dev-tools")]
     loading: Option<(input::ScriptedInput, TimeUs)>,
-    /// The gate at the next fence (dev-tools tests).
     #[cfg(all(test, feature = "dev-tools"))]
     fence_gate: Option<Box<FenceGate>>,
-    /// The gate at the next gated opening (tests).
     #[cfg(test)]
     open_gate: Option<Box<OpenGate>>,
-    /// A scenario's scripted controller (dev-tools).
     #[cfg(feature = "dev-tools")]
     pad: Option<PadFeed>,
     replay: Option<(Box<ReplayFeed>, usize)>,
     replaying: Option<input::ScriptedInput>,
-    /// Whether the last play was a playback, whose tail follows every
-    /// device connected rather than its participants.
     played_back: bool,
 }
 
-/// A scenario's scripted controller as the input thread feeds it
-/// (dev-tools; design.md "Shortening Launch-Based Checks", controller
-/// input).
 #[cfg(feature = "dev-tools")]
 struct PadFeed {
     shared: Arc<crate::dev::scenario::Pad>,
-    /// The changes taken, not yet fed, in the order queued.
     items: Vec<crate::dev::scenario::PadItem>,
-    /// Whether the device is in the set.
     connected: bool,
 }
 
 #[cfg(feature = "dev-tools")]
 impl PadFeed {
-    /// The device joins `sources` as a controller of the configured
-    /// model.
     fn connect(&mut self, sources: &mut SourceSet) {
         let device = crate::dev::scenario::PAD_DEVICE;
         sources.connect(device, DeviceKind::Controller);
@@ -830,9 +544,6 @@ impl PadFeed {
         self.connected = true;
     }
 
-    /// When the thread is next due for it, after `now`: its next change's
-    /// time, or a poll while a change waits for its loading state or its
-    /// play to resolve its time.
     fn next(&self, now: TimeUs) -> Option<TimeUs> {
         use crate::dev::scenario::PadAt;
         let clock = self
@@ -852,13 +563,10 @@ impl PadFeed {
     }
 }
 
-/// A linked hook and link; the link wakes the input thread through
-/// `waker`.
 pub fn link(controls: Arc<Controls>, mode: Mode, waker: Waker) -> (Hook, InputLink) {
     let (req_tx, req_rx) = mpsc::channel();
     let (rep_tx, rep_rx) = mpsc::channel();
     let state = Arc::new(InputState::default());
-    // One handoff is in flight at a time.
     let (handoff_tx, handoff_rx) = rtrb::RingBuffer::new(1);
     let (handed_tx, handed_rx) = rtrb::RingBuffer::new(1);
     (
@@ -904,18 +612,12 @@ pub fn link(controls: Arc<Controls>, mode: Mode, waker: Waker) -> (Hook, InputLi
 }
 
 impl Drop for Hook {
-    /// Runs when the input thread ends, and while it unwinds from a panic.
     fn drop(&mut self) {
         self.state.gone.store(true, Ordering::Release);
     }
 }
 
 impl Hook {
-    /// One boundary, `now` being the clock read there; returns the input
-    /// thread's phase from then on. Generated input or a script is first
-    /// fed up to the play's time; between plays, autoplay's wake still
-    /// checks the focus gate, so a focus loss during the audio tail or on
-    /// the end screen is published.
     pub fn wake(&mut self, sources: &mut SourceSet, now: TimeUs) -> Phase {
         #[cfg(feature = "dev-tools")]
         self.state.wakes.fetch_add(1, Ordering::Relaxed);
@@ -934,8 +636,6 @@ impl Hook {
                     input::InputAdapter::poll(script, now, sources);
                 }
             }
-            // A script runs on its own timeline; before its first opening a
-            // loading script runs on its own.
             #[cfg(feature = "dev-tools")]
             (Mode::Script(script), origin) => {
                 if let Some((loading, at)) = &mut self.loading {
@@ -970,8 +670,6 @@ impl Hook {
                     sources.set_presentation_focus(self.controls.presentation_focus().clone());
                     tap.set_activity(Arc::clone(self.controls.tuning().activity()));
                     sources.set_adjustment(*tap);
-                    // START and SELECT as the controller's session commands,
-                    // by what the game thread says they mean.
                     if let Some(tap) = sources.adjustment_mut() {
                         tap.set_pad_scene(self.controls.pad_scene().clone());
                     }
@@ -1004,8 +702,6 @@ impl Hook {
                         before(sources);
                         (reached, resume)
                     });
-                    // The panels' level before the fence's answer: a game
-                    // thread the answer lets go reads the level as of it.
                     if self.publish_panels(sources) {
                         self.controls.wake_game();
                     }
@@ -1063,9 +759,6 @@ impl Hook {
                     }
                     continue;
                 }
-                // Sent only between plays, after the last close was
-                // answered; with recording open, or a set that cannot be
-                // made, the old mode and set stay.
                 #[cfg(feature = "dev-tools")]
                 Request::Switch {
                     mode,
@@ -1082,19 +775,11 @@ impl Hook {
                     continue;
                 }
             };
-            // Published before the reply, so the game thread never reads
-            // the previous play's state after it.
             self.publish(sources);
-            // The game thread waits for the reply; if it is gone, so is
-            // the play.
             let _ = self.replies.send(reply);
         }
-        // A scenario's controller, its changes due by now.
         #[cfg(feature = "dev-tools")]
         self.feed_pad(sources, now);
-        // A handoff, at this boundary: one in flight at a time, so the
-        // answer always has room. Only an opening reserved its storage; a
-        // handoff without one answers an empty closing.
         if let Ok(kind) = self.handoffs.pop() {
             let mut handoff = self.handoff.take().unwrap_or_default();
             handoff.fill(sources);
@@ -1104,8 +789,6 @@ impl Hook {
             }
             let _ = self.handed.push(handoff);
         }
-        // A loading script wakes the thread for its next item, Idle or not,
-        // and so does a scenario's controller.
         #[cfg(feature = "dev-tools")]
         {
             let loading = self
@@ -1127,10 +810,6 @@ impl Hook {
         {
             logic.unpark();
         }
-        // The controller's session command, decided by now on the
-        // presentation clock, the wake's own time: the hold's deadline is
-        // among the tap's, so this wake comes at it (design.md "Controller
-        // Play Loop").
         if let Some(post) = sources.take_pad(now) {
             self.controls.pad_command(post);
         }
@@ -1138,7 +817,6 @@ impl Hook {
         self.phase
     }
 
-    /// Feeds a scenario's controller `pad` (dev-tools).
     #[cfg(feature = "dev-tools")]
     pub fn set_pad(&mut self, pad: Arc<crate::dev::scenario::Pad>) {
         self.pad = Some(PadFeed {
@@ -1148,17 +826,6 @@ impl Hook {
         });
     }
 
-    /// Feeds the scenario's controller's changes due by `now` (dev-tools):
-    /// those the game thread queued are taken, a chart time resolved on the
-    /// open play's origin and a loading time on the pad scene's boundary
-    /// into the loading state, and each due change fed, those of one time
-    /// in one batch stamped with this wake's time, as a device's packets
-    /// are received. The device joins the set with the first change. A
-    /// change still waiting for its chart or loading state once the game
-    /// thread has entered selection again since it was queued (a decision
-    /// screen cancelled, a loading state quit, the practice page left) is
-    /// dropped: its axis did not come. Only a `now` step's changes count
-    /// as fed. Allocates nothing once its buffer holds what was queued.
     #[cfg(feature = "dev-tools")]
     fn feed_pad(&mut self, sources: &mut SourceSet, now: TimeUs) {
         use crate::dev::scenario::{PAD_DEVICE, PadAt};
@@ -1168,9 +835,6 @@ impl Hook {
             return;
         };
         pad.shared.take_into(&mut pad.items);
-        // A change waiting for its chart or loading state goes once
-        // selection has been entered since it was queued; the practice
-        // page, which is no entry, keeps it for its Start.
         let entry = pad.shared.selection();
         pad.items
             .retain(|i| !matches!(i.at, PadAt::Chart(_) | PadAt::Loading(_)) || i.entry == entry);
@@ -1219,29 +883,8 @@ impl Hook {
         }
     }
 
-    /// The controller's menu: active from here to the next boundary only
-    /// while the thread is Idle and the window has focus, so a request
-    /// that opens recording or a focus change ends it at the boundary it
-    /// is seen at. A held scratch direction's repeat due by `now` (the
-    /// presentation clock) is sent then (design.md "Input", menu input).
-    /// The game thread is woken when this batch or the repeat sent events.
-    /// START and SELECT are published as the panels' level by the same
-    /// rule: held only while Idle with focus, so a focus loss, leaving
-    /// Idle or a device's removal (which drops what it held) closes a
-    /// panel at the boundary it is seen at; the game thread is woken when
-    /// the level changed. The level is published before that wake and a
-    /// fence's answer, so a game thread they let go reads it.
-    ///
-    /// While the decision screen's epoch is open (design.md "Play
-    /// Lifecycle", the decision screen) neither is: the menu source only
-    /// once Back is let through past the screen's time, and a START or
-    /// SELECT held across a new ingress generation opens no panel until
-    /// released.
     fn menu(&mut self, sources: &mut SourceSet, now: TimeUs) {
         let mut wake = self.publish_panels(sources);
-        // The controller's menu observes through the decision screen too:
-        // its events carry the word and the time they were observed at, and
-        // those of the screen are rejected where they are taken.
         let active = self.phase == Phase::Idle && self.controls.focused();
         if let Some(menu) = sources.menu_mut() {
             menu.set_active(active);
@@ -1255,11 +898,6 @@ impl Hook {
         }
     }
 
-    /// Publishes the panels' level as [`menu`](Self::menu) says; `true`
-    /// when it changed. The one point every panel level and every fence's
-    /// answer is published after: a new ingress generation seen here first
-    /// masks the START and SELECT held across it, so neither a level nor a
-    /// fence answer shows a panel held through the decision screen.
     fn publish_panels(&mut self, sources: &mut SourceSet) -> bool {
         let word = self.controls.ingress();
         if word != self.ingress_seen {
@@ -1330,8 +968,6 @@ impl Hook {
                         start
                     }
                 };
-                // Devices the source limit left out: keyboards, when any
-                // is (controllers come first), possibly one with lanes.
                 let n = sources.left_out();
                 if n > 0 {
                     lines.push(format!(
@@ -1342,8 +978,6 @@ impl Hook {
             }
             Mode::Autoplay(feeder) => {
                 feeder.restart(sources, recorded.keyboard.clone());
-                // No device but the generated keyboard plays, whatever the
-                // set has seen.
                 let others: Vec<DeviceId> = sources
                     .devices()
                     .map(|(d, _)| d)
@@ -1352,8 +986,6 @@ impl Hook {
                 for d in others {
                     sources.set_takes_part(d, false);
                 }
-                // A scenario's controller plays as the configured one
-                // would (dev-tools).
                 #[cfg(feature = "dev-tools")]
                 if self.pad.as_ref().is_some_and(|p| p.connected) {
                     let pad = crate::dev::scenario::PAD_DEVICE;
@@ -1361,8 +993,6 @@ impl Hook {
                     sources.set_recorded(pad, recorded.controller.clone());
                 }
                 reset_gate(sources, &self.controls);
-                // The feeder's batches are on the play's time: the tap
-                // stamps them on the clock from the opening's origin.
                 sources.set_presentation_offset(origin);
                 match gate {
                     None => sources.open_recording(TimeUs(-lead_in.0)),
@@ -1382,13 +1012,6 @@ impl Hook {
             }
             #[cfg(feature = "dev-tools")]
             Mode::Script(script) => {
-                // A gated opening deferred before keeps the script's
-                // timeline and devices; otherwise the log starts again
-                // from its start, on devices as they were before it: they
-                // connect, with their recorded controls, before the
-                // opening.
-                // A loading script's devices are the play's: the play's
-                // script takes over on the same set, its held state kept.
                 let loading = self.loading.is_some();
                 let script_origin = match self.script_origin.filter(|_| gate.is_some()) {
                     Some(o) => o,
@@ -1398,7 +1021,6 @@ impl Hook {
                     }
                     None => {
                         script.current = script.log.clone();
-                        // The same gate: the latch the controls hold trips it.
                         #[expect(
                             clippy::expect_used,
                             reason = "the run's source set was made with these sizes"
@@ -1406,7 +1028,6 @@ impl Hook {
                         sources
                             .reset(script.sources.clone())
                             .expect("the run's source set was made with these sizes");
-                        // A scenario's controller comes back, nothing held.
                         if let Some(p) = &mut self.pad
                             && p.connected
                         {
@@ -1423,8 +1044,6 @@ impl Hook {
                 input::InputAdapter::poll(&mut script.current, TimeUs(open_at.0 - 1), sources);
                 reset_gate(sources, &self.controls);
                 self.script_origin = Some(script_origin);
-                // The script's batches are on its timeline: the tap stamps
-                // them on the clock from its origin.
                 sources.set_presentation_offset(script_origin);
                 match gate {
                     None => sources.open_recording(open_at),
@@ -1435,9 +1054,6 @@ impl Hook {
                         }
                         let start = candidate(sources.open_candidate(open_at, chart0, generation))?;
                         published_opening(&self.controls, generation);
-                        // The first successful opening ends the loading
-                        // script; a deferred one keeps feeding it, so the
-                        // release it waits for arrives.
                         self.loading = None;
                         sources.set_wake_at(None);
                         start
@@ -1516,12 +1132,10 @@ impl Hook {
             source_limited: sources.source_limited(),
             axis_out_of_range: sources.axis_out_of_range().collect(),
         };
-        // Shown once per play: the record keeps the counts.
         let lines = out_of_range_warnings(sources);
         sources.close_recording();
         self.origin = None;
         self.played_back = self.end_playback(sources);
-        // Between plays every batch is on the clock.
         sources.set_presentation_offset(TimeUs(0));
         self.script_origin = None;
         self.handoff = None;
@@ -1529,8 +1143,6 @@ impl Hook {
     }
 }
 
-/// A gated opening's snapshot, with the storage the input side reserved for
-/// the attempt's snapshots; `None` when the opening was deferred.
 fn candidate(start: Option<&eval::InputStart>) -> Option<eval::InputStart> {
     let start = start?;
     let mut copy = eval::InputStart {
@@ -1541,10 +1153,6 @@ fn candidate(start: Option<&eval::InputStart>) -> Option<eval::InputStart> {
     Some(copy)
 }
 
-/// The console lines for the open recording's axis values outside the
-/// range their conversion uses: per source, one for the values counted
-/// against a range `device.toml` sets and one for those counted against a
-/// declared range, each only when there are any.
 fn out_of_range_warnings(sources: &SourceSet) -> Vec<String> {
     let mut lines = Vec::new();
     let counts = sources
@@ -1566,14 +1174,6 @@ fn out_of_range_warnings(sources: &SourceSet) -> Vec<String> {
     lines
 }
 
-/// Sets what each connected device records and whether it takes part:
-/// every keyboard records the keyboard controls, and the first controller
-/// of the configured model ([`Recorded::controller_device`]) the
-/// controller's; any other controller, a second of that model included,
-/// takes no part. The controller's bound axes to which `device.toml`
-/// gives a range other than the declared one ([`ScratchConfig::range`])
-/// are counted against it. Returns `false`
-/// when a controller is configured and none of its model is connected.
 fn take_part(sources: &mut SourceSet, recorded: &Recorded) -> bool {
     let devices: Vec<_> = sources.devices().collect();
     let mut matched = false;
@@ -1608,8 +1208,6 @@ fn take_part(sources: &mut SourceSet, recorded: &Recorded) -> bool {
     matched || recorded.controller_device.is_none()
 }
 
-/// Opens the gate for a new play; a window without focus latches it again
-/// at once, so a play never records while the game is in the background.
 fn reset_gate(sources: &mut SourceSet, controls: &Controls) {
     sources.gate_mut().reset();
     if !controls.focused() {
@@ -1629,25 +1227,20 @@ mod tests {
 
     use super::{Recorded, out_of_range_warnings, take_part};
 
-    /// The configured controller: function 1 of a composite device.
     const CONFIGURED: HidProduct = HidProduct {
         vendor_id: 0x1A2B,
         product_id: 0x3C4D,
         interface: Some(1),
     };
-    /// Function 0 of the same device: the same ids and, here, the same
-    /// control numbers, another interface.
     const OTHER_FUNCTION: HidProduct = HidProduct {
         interface: Some(0),
         ..CONFIGURED
     };
-    /// Another model.
     const GAMEPAD: HidProduct = HidProduct {
         vendor_id: 0x5E6F,
         product_id: 0x7081,
         interface: None,
     };
-    /// Button 1 plays key 1 on the controller; retry and quit are keys.
     const BUTTON: ControlId = ControlId(1);
 
     fn recorded(device: Option<HidProduct>) -> Recorded {
@@ -1670,8 +1263,6 @@ mod tests {
         .unwrap()
     }
 
-    /// Keyboards 1 and 2, then `controllers` in order, each with its
-    /// product.
     fn devices(controllers: &[(u64, HidProduct)]) -> SourceSet {
         let mut set = set_of(8);
         set.begin_batch(TimeUs(0));
@@ -1695,8 +1286,6 @@ mod tests {
         }
     }
 
-    /// Opens a play and presses button 1 on every device of `pressed`:
-    /// the sources' devices, and those whose press was recorded.
     fn play(set: &mut SourceSet, pressed: &[u64]) -> (Vec<u64>, Vec<u64>) {
         set.open_recording(TimeUs(10));
         let mut readers = set.take_readers();
@@ -1714,10 +1303,6 @@ mod tests {
         (sources, recorded)
     }
 
-    /// Only the first controller of the configured model and function
-    /// plays: a gamepad, the device's other function with the same ids and
-    /// control numbers, and a second unit of the model take no part and
-    /// record nothing, whichever order they are found in.
     #[test]
     fn only_the_configured_controller_takes_part() {
         let found: [&[(u64, HidProduct)]; 2] = [
@@ -1744,9 +1329,6 @@ mod tests {
         }
     }
 
-    /// With the configured controller not connected, or no controller
-    /// configured, only keyboards take part; only the first case is
-    /// reported as missing.
     #[test]
     fn without_the_configured_controller_only_keyboards_take_part() {
         let controllers = [(10, GAMEPAD), (11, OTHER_FUNCTION)];
@@ -1759,9 +1341,6 @@ mod tests {
         }
     }
 
-    /// At the source limit the configured controller takes part and the
-    /// keyboards beyond it are counted as left out, which the console
-    /// reports before the play; nothing is left out below the limit.
     #[test]
     fn devices_left_out_at_the_limit_are_counted() {
         let mut set = set_of(2);
@@ -1785,11 +1364,6 @@ mod tests {
     const X: ControlId = axis_control(0x01, 0x30);
     const Y: ControlId = axis_control(0x01, 0x31);
 
-    /// A play on the configured controller, with axes `caps`, X bound to a
-    /// lane, and `scratch` from `device.toml`: each of `reports` (a value
-    /// per axis of `caps`) goes through the controller's HID reader.
-    /// Returns each source's count (the controller, then keyboards 1 and
-    /// 2) and the warnings closing prints.
     fn hid_play(
         caps: &[AxisCap],
         scratch: ScratchConfig,
@@ -1844,10 +1418,6 @@ mod tests {
         )
     }
 
-    /// The bound axis is counted against the range its conversion uses:
-    /// the declared 0..=255, or the 128-value revolution `device.toml`
-    /// sets (0..=127), which the warning names; none when it sets the axis
-    /// relative.
     #[test]
     fn axis_values_are_counted_against_the_range_conversion_uses() {
         let caps = [axis_cap(X, true, 0, 255, 8).unwrap()];
@@ -1869,10 +1439,6 @@ mod tests {
         assert_eq!((counts, lines.len()), (vec![0, 0, 0], 0));
     }
 
-    /// The warning names the range each value fell outside: with X's
-    /// revolution set, an unbound Y declaring 0..=99 is still checked
-    /// against its declaration, and so is X when `device.toml` sets it
-    /// absolute without changing its range.
     #[test]
     fn the_warning_names_the_range_the_values_fell_outside() {
         let caps = [
@@ -1895,10 +1461,6 @@ mod tests {
         assert_eq!(lines, [declared_line(3)]);
     }
 
-    /// A signed 8-bit position field its descriptor declares relative,
-    /// set absolute with 256 values in `device.toml`: its revolution is
-    /// -128..=127, so valid negative positions are not counted, and values
-    /// beyond it are.
     #[test]
     fn a_signed_field_declared_relative_keeps_its_signedness() {
         let caps = [axis_cap(X, false, -127, 127, 8).unwrap()];
@@ -1932,10 +1494,8 @@ mod autoplay_tests {
 
     const MS: i64 = 1_000;
     pub(super) const LEAD_IN: TimeUs = TimeUs(1_000 * MS);
-    /// Lane 1's key in the built-in key config.
     const Z: ControlId = ControlId(0x2c);
 
-    /// Z pressed at 0.5 s and released at 0.55 s, on the play's timeline.
     fn events() -> Vec<PhysicalInputEvent> {
         [(500, 1), (550, 0)]
             .map(|(ms, value)| PhysicalInputEvent {
@@ -1966,9 +1526,6 @@ mod autoplay_tests {
         .unwrap()
     }
 
-    /// The hook of an autoplay session and its link, waking through
-    /// `waker`, with the window's controls holding the source set's latch
-    /// before any play opens (and not the waker).
     pub(super) fn hooked_with(
         sources: &SourceSet,
         waker: Waker,
@@ -1983,13 +1540,10 @@ mod autoplay_tests {
         (controls, hook, link)
     }
 
-    /// As [`hooked_with`], with a waker of its own.
     pub(super) fn hooked(sources: &SourceSet) -> (Arc<Controls>, Hook, InputLink) {
         hooked_with(sources, Waker::new().unwrap())
     }
 
-    /// Opens recording at clock time `at` through the request channel, as
-    /// the game thread does.
     fn open(
         hook: &mut Hook,
         link: &InputLink,
@@ -2018,9 +1572,6 @@ mod autoplay_tests {
         assert!(matches!(link.replies.try_recv(), Ok(Reply::Closed(..))));
     }
 
-    /// P1: the latch the controls got before the first play still trips
-    /// the gate after a retry: a focus loss in play is published on the
-    /// first play and on the next.
     #[test]
     fn autoplay_hook_keeps_the_focus_latch_across_plays() {
         let mut sources = set();
@@ -2038,9 +1589,6 @@ mod autoplay_tests {
         }
     }
 
-    /// A3: with recording closed (the audio tail, the end screen), every
-    /// wake still checks the gate: a focus loss then is published, on the
-    /// first play and after a retry.
     #[test]
     fn autoplay_hook_sees_a_focus_loss_after_recording_closes() {
         let mut sources = set();
@@ -2058,8 +1606,6 @@ mod autoplay_tests {
         }
     }
 
-    /// A play that opens while the window has no focus is latched at once,
-    /// and the next one, opened focused, plays.
     #[test]
     fn autoplay_hook_latches_a_play_opened_without_focus() {
         let mut sources = set();
@@ -2075,9 +1621,6 @@ mod autoplay_tests {
         assert!(!link.tripped());
     }
 
-    /// P2: a keyboard and a controller the set knew before the opening
-    /// take no part; only the generated keyboard plays, and a press on the
-    /// other keyboard is not recorded.
     #[test]
     fn autoplay_hook_takes_only_the_generated_source() {
         let mut sources = set();
@@ -2092,7 +1635,6 @@ mod autoplay_tests {
         assert_eq!(opening.kinds, [DeviceKind::Keyboard]);
         let participants: Vec<_> = sources.participants().map(|(d, _)| d).collect();
         assert_eq!(participants, [AUTOPLAY_DEVICE]);
-        // A press on the other keyboard during the play.
         sources.begin_batch(TimeUs(200 * MS));
         sources.packet(&Packet {
             device: DeviceId(1),
@@ -2110,7 +1652,6 @@ mod autoplay_tests {
         assert_eq!(got, [TimeUs(500 * MS), TimeUs(550 * MS)]);
     }
 
-    /// The set's sizes for a switch.
     #[cfg(feature = "dev-tools")]
     fn switched() -> SourceConfig {
         SourceConfig {
@@ -2122,8 +1663,6 @@ mod autoplay_tests {
         }
     }
 
-    /// A set whose every device slot holds a keyboard, as a log of many
-    /// sources leaves it.
     #[cfg(feature = "dev-tools")]
     fn full_set() -> SourceSet {
         let mut sources = set();
@@ -2135,10 +1674,6 @@ mod autoplay_tests {
         sources
     }
 
-    /// A switch between plays starts the input thread over: the devices a
-    /// log left in every slot go, so the generated keyboard of the next
-    /// chart takes part, and the latch the controls took before still
-    /// trips the gate.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_switch_starts_over_and_keeps_the_latch() {
@@ -2156,8 +1691,6 @@ mod autoplay_tests {
         assert!(link.tripped());
     }
 
-    /// Without the switch, the generated keyboard finds no slot: nothing
-    /// takes part.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn without_a_switch_a_full_set_leaves_autoplay_out() {
@@ -2167,8 +1700,6 @@ mod autoplay_tests {
         assert!(opening.kinds.is_empty());
     }
 
-    /// A switch that arrives with recording open is ignored: the open
-    /// play keeps its devices and mode.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_switch_while_recording_is_ignored() {
@@ -2186,7 +1717,6 @@ mod autoplay_tests {
         assert!(matches!(&hook.mode, Mode::Autoplay(a) if a.fed() == 2));
     }
 
-    /// A failed link sends no switch: the input thread keeps its set.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_failed_link_sends_no_switch() {
@@ -2215,17 +1745,11 @@ mod link_tests {
     use super::{Hook, Mode, Recorded, Reply, Request, link};
     use crate::controls::Controls;
 
-    /// A short bound for the tests that wait it out.
     const SHORT: Duration = Duration::from_millis(100);
 
-    /// An input thread double: wakes the hook about every millisecond
-    /// while not `stuck`, until stopped, and gives the hook back. It ends
-    /// by itself after 30 s, so a failing test cannot hang.
     struct Waker {
         stop: Arc<AtomicBool>,
         stuck: Arc<AtomicBool>,
-        /// Set by the thread once it has seen `stuck` between two wakes:
-        /// no wake is under way, and none starts until `stuck` clears.
         paused: Arc<AtomicBool>,
         wakes: Arc<AtomicU64>,
         handle: JoinHandle<Hook>,
@@ -2268,9 +1792,6 @@ mod link_tests {
             }
         }
 
-        /// Stops the wakes and waits (at most 5 s) until the thread says
-        /// its last wake has finished: a request sent after this is not
-        /// answered until [`resume`](Self::resume).
         fn pause(&self) {
             self.paused.store(false, Ordering::Release);
             self.stuck.store(true, Ordering::Release);
@@ -2285,8 +1806,6 @@ mod link_tests {
             self.stuck.store(false, Ordering::Release);
         }
 
-        /// Waits (at most 5 s) until the hook has woken twice more: a
-        /// request sent before has been answered.
         fn two_more_wakes(&self) {
             let from = self.wakes.load(Ordering::Acquire);
             let begun = Instant::now();
@@ -2312,8 +1831,6 @@ mod link_tests {
         }
     }
 
-    /// P1: with the hook gone, opening is an error, not a panic, and stays
-    /// one.
     #[test]
     fn open_after_the_hook_is_gone_is_an_error() {
         let sources = set();
@@ -2326,17 +1843,13 @@ mod link_tests {
         assert_eq!(link.failure(), Some(InputWaitError::Gone));
     }
 
-    /// P2: a close the input thread does not answer times out, and the link
-    /// stays failed: once the late reply has arrived, the next open fails
-    /// at once without reading it.
     #[test]
     fn an_unanswered_close_times_out_and_the_link_stays_failed() {
         let sources = set();
         let (_controls, hook, mut link) = hooked(&sources);
         let waker = Waker::spawn(hook, sources);
-        // The open is answered however late the machine runs the thread:
-        // its bound only catches one that never answers. Only the close
-        // below, which nothing answers, is given the short bound.
+        // A loaded machine can run the thread late: only the close below,
+        // which nothing answers, gets the short bound.
         link.timeout = Duration::from_secs(60);
         assert!(link.open(open_request()).is_ok());
         assert_eq!(link.failure(), None);
@@ -2349,30 +1862,23 @@ mod link_tests {
         let waited = link.awake_now().saturating_sub(begun);
         assert!(waited >= SHORT, "{waited:?}");
         waker.resume();
-        // The late reply to the close arrives.
         waker.two_more_wakes();
         assert_eq!(
             link.open(open_request()).err(),
             Some(InputWaitError::Timeout)
         );
         assert_eq!(link.failure(), Some(InputWaitError::Timeout));
-        // Never read, and no open was sent after it: a wait always sends
-        // first, so the open failed without waiting.
         assert!(matches!(link.replies.try_recv(), Ok(Reply::Closed(..))));
         waker.two_more_wakes();
         assert!(link.replies.try_recv().is_err());
         drop(waker.stop());
     }
 
-    /// A2: a handshake whose wall time passes the bound during a suspend,
-    /// while the awake time stands still, is answered and leaves the link
-    /// healthy.
     #[test]
     fn a_handshake_across_a_suspend_is_answered_and_not_poisoned() {
         let sources = set();
         let (_controls, hook, mut link) = hooked(&sources);
         link.timeout = SHORT;
-        // Asleep the whole time: the awake time does not move.
         link.awake = || Duration::ZERO;
         let waker = Waker::spawn(hook, sources);
         waker.pause();
@@ -2390,9 +1896,6 @@ mod link_tests {
         drop(waker.stop());
     }
 
-    /// An aborted play's close the input thread does not answer times out
-    /// and fails the link: once the late answer has arrived, no later
-    /// request reads it, the final close included, and none is sent.
     #[test]
     fn an_unanswered_abort_close_times_out_and_its_late_answer_is_never_read() {
         let sources = set();
@@ -2404,13 +1907,11 @@ mod link_tests {
         waker.pause();
         assert_eq!(link.abort_close().err(), Some(InputWaitError::Timeout));
         waker.resume();
-        // The late answer arrives.
         waker.two_more_wakes();
         assert_eq!(link.abort_close().err(), Some(InputWaitError::Timeout));
         assert_eq!(link.hand_off().err(), Some(InputWaitError::Timeout));
         assert_eq!(link.close().err(), Some(InputWaitError::Timeout));
         assert_eq!(link.failure(), Some(InputWaitError::Timeout));
-        // Still there, never read; nothing was asked after it.
         assert!(link.handed.pop().is_ok());
         waker.two_more_wakes();
         assert!(link.handed.pop().is_err());
@@ -2418,8 +1919,6 @@ mod link_tests {
         drop(waker.stop());
     }
 
-    /// With the hook gone, an aborted play's close is `Gone`, and stays
-    /// so.
     #[test]
     fn an_abort_close_after_the_hook_is_gone_is_an_error() {
         let sources = set();
@@ -2431,9 +1930,6 @@ mod link_tests {
         assert_eq!(link.failure(), Some(InputWaitError::Gone));
     }
 
-    /// An aborted play's close whose wall time passes the bound during a
-    /// suspend, while the awake time stands still, is answered and leaves
-    /// the link healthy for the final close.
     #[test]
     fn an_abort_close_across_a_suspend_is_answered_and_not_poisoned() {
         let sources = set();
@@ -2442,7 +1938,6 @@ mod link_tests {
         link.timeout = Duration::from_secs(60);
         assert!(link.open(open_request()).is_ok());
         link.timeout = SHORT;
-        // Asleep from here: the awake time does not move.
         link.awake = || Duration::ZERO;
         waker.pause();
         let begun = Instant::now();
@@ -2459,8 +1954,6 @@ mod link_tests {
         drop(waker.stop());
     }
 
-    /// P3: a hook dropped while its thread unwinds from a panic is seen as
-    /// gone, without any handshake.
     #[test]
     fn a_dropped_hook_is_seen_as_gone() {
         let sources = set();
@@ -2475,9 +1968,6 @@ mod link_tests {
         assert_eq!(link.failure(), Some(InputWaitError::Gone));
     }
 
-    /// P4: the open's console line (the configured controller is not
-    /// connected) travels with the reply instead of being printed by the
-    /// input thread.
     #[test]
     fn the_open_reply_carries_the_console_lines() {
         let mut sources = set();
@@ -2522,8 +2012,6 @@ mod link_tests {
     }
 }
 
-/// The hook on a real clocked input thread: how requests and focus
-/// changes reach a thread in its tail or idle.
 #[cfg(test)]
 mod wake_tests {
     use std::sync::Arc;
@@ -2535,7 +2023,6 @@ mod wake_tests {
     use super::autoplay_tests::{LEAD_IN, hooked_with, recorded, set};
     use super::{Hook, InputLink, Request};
 
-    /// The hook on a clocked thread, counting its wakes.
     fn spawn(mut hook: Hook, sources: SourceSet, waker: &Waker) -> (ClockedThread, Arc<AtomicU64>) {
         let wakes = Arc::new(AtomicU64::new(0));
         let counted = Arc::clone(&wakes);
@@ -2558,7 +2045,6 @@ mod wake_tests {
         assert!(opened.is_ok());
     }
 
-    /// Waits (at most 5 s) until `f` holds.
     fn until(f: impl Fn() -> bool) -> bool {
         let begun = Instant::now();
         while begun.elapsed() < Duration::from_secs(5) {
@@ -2570,7 +2056,6 @@ mod wake_tests {
         false
     }
 
-    /// Waits until `wakes` stays still for 50 ms: the thread is idle.
     fn settles(wakes: &AtomicU64) {
         assert!(until(|| {
             let before = wakes.load(Ordering::Acquire);
@@ -2579,8 +2064,6 @@ mod wake_tests {
         }));
     }
 
-    /// An idle thread, which has no timer, serves an open at once: the
-    /// link wakes it after the request.
     #[test]
     fn request_wakes_the_idle_thread() {
         let sources = set();
@@ -2596,16 +2079,12 @@ mod wake_tests {
             "{:?}",
             begun.elapsed()
         );
-        // Open again: the heartbeat runs.
         let from = wakes.load(Ordering::Acquire);
         assert!(until(|| wakes.load(Ordering::Acquire) >= from + 10));
         let report = thread.stop().unwrap();
         assert!(report.causes.event >= 2, "{:?}", report.causes);
     }
 
-    /// In an autoplay tail with no input and no wake from the window, the
-    /// heartbeat still checks the focus gate: a focus loss is published,
-    /// so the tail ends.
     #[test]
     fn focus_loss_in_the_tail_without_input_ends_the_tail() {
         let sources = set();
@@ -2615,14 +2094,11 @@ mod wake_tests {
         open(&mut link);
         assert!(link.close().is_ok());
         assert!(!link.tripped());
-        // The window's controls hold no waker here.
         controls.focus(false);
         assert!(until(|| link.tripped()));
         thread.stop().unwrap();
     }
 
-    /// An idle thread sees a focus loss through the window's wake, with no
-    /// timer.
     #[test]
     fn a_focus_loss_wakes_an_idle_input_thread() {
         let sources = set();
@@ -2641,9 +2117,6 @@ mod wake_tests {
     }
 }
 
-/// The controller's menu through the hook: menu events flow only while the
-/// thread is Idle and the window has focus, never from a background
-/// packet, and wake the game thread.
 #[cfg(test)]
 mod menu_tests {
     use std::sync::Arc;
@@ -2669,10 +2142,8 @@ mod menu_tests {
     };
     const X: ControlId = axis_control(0x01, 0x30);
 
-    /// One batch's reports: the buttons held and X's position.
     type Reports<'a> = &'a [(&'a [u16], Option<i32>)];
 
-    /// Buttons 1 to 7 play keys 1 to 7, X the scratch.
     fn keys() -> KeyConfig {
         let mut lanes: Vec<LaneKey> = (1..=7)
             .map(|n| LaneKey {
@@ -2704,19 +2175,14 @@ mod menu_tests {
     }
 
     impl Rig {
-        /// The configured controller connected, with its menu, the window
-        /// focused, and the thread in its tail as at its start.
         fn new() -> Self {
             Self::with(ScratchConfig::default())
         }
 
-        /// [`new`](Self::new) with the menu bound under `scratch`.
         fn with(scratch: ScratchConfig) -> Self {
             Self::configured(&keys(), scratch)
         }
 
-        /// [`new`](Self::new) with the menu bound from `keys` under
-        /// `scratch`.
         fn configured(keys: &KeyConfig, scratch: ScratchConfig) -> Self {
             let mut sources = SourceSet::new(SourceConfig {
                 max_devices: 4,
@@ -2756,20 +2222,16 @@ mod menu_tests {
             }
         }
 
-        /// A boundary with no batch before it.
         fn wake(&mut self) {
             self.now += 1_000;
             self.hook.wake(&mut self.sources, TimeUs(self.now));
         }
 
-        /// A boundary with no batch before it at `at`, the thread's clock.
         fn wake_at(&mut self, at: i64) {
             self.now = at;
             self.hook.wake(&mut self.sources, TimeUs(self.now));
         }
 
-        /// One batch of reports through the controller's reader, then its
-        /// boundary.
         fn batch(&mut self, reports: Reports<'_>, background: bool) {
             self.now += 1_000;
             self.sources.begin_batch(TimeUs(self.now));
@@ -2818,8 +2280,6 @@ mod menu_tests {
             std::iter::from_fn(|| self.menu.pop()).collect()
         }
 
-        /// Takes any unpark left, runs `reports`, and says whether the game
-        /// thread (this one) was unparked by them.
         fn unparks(&mut self, reports: Reports<'_>) -> bool {
             std::thread::park_timeout(Duration::ZERO);
             self.batch(reports, false);
@@ -2829,7 +2289,6 @@ mod menu_tests {
         }
     }
 
-    /// A press and release of each button of `buttons`.
     fn presses(buttons: &[u16]) -> Vec<(&[u16], Option<i32>)> {
         buttons
             .iter()
@@ -2837,11 +2296,6 @@ mod menu_tests {
             .collect()
     }
 
-    /// Idle and focused, every bound control of the configured controller
-    /// becomes its menu event, in order: each lane key its own, and the
-    /// scratch axis scrolls a line per press
-    /// threshold (2), higher values down; an unbound button sends nothing.
-    /// The game thread is woken for them.
     #[test]
     fn menu_events_from_bound_controls() {
         use MenuEvent::{Down, Key, Up};
@@ -2863,10 +2317,6 @@ mod menu_tests {
         assert_eq!(rig.events(), [Down, Up]);
     }
 
-    /// With the menu direction reversed in `device.toml`, the scratch axis
-    /// scrolls the other way on every menu that takes it: toward higher
-    /// values up the select screen's list, to the result's previous preset
-    /// and up the practice page's rows, toward lower values the other way.
     #[test]
     fn a_reversed_scratch_axis_scrolls_every_menu_the_other_way() {
         use crate::result_input::{Owner, ResultInput};
@@ -2875,7 +2325,6 @@ mod menu_tests {
 
         let higher_then_lower: Reports<'_> =
             &[(&[], Some(100)), (&[], Some(102)), (&[], Some(100))];
-        // As the default has it, for comparison.
         let mut rig = Rig::new();
         rig.idle();
         rig.batch(higher_then_lower, false);
@@ -2887,11 +2336,8 @@ mod menu_tests {
         };
         let mut rig = Rig::with(reversed);
         rig.idle();
-        // The select screen takes the events as they come.
         rig.batch(higher_then_lower, false);
         assert_eq!(rig.events(), [MenuEvent::Up, MenuEvent::Down]);
-        // The result screen and the practice page read them through the
-        // menus' shared input.
         let (_, spare) = input::menu_queue(menu_bindings(&keys(), Some(PAD), &reversed).unwrap());
         let pad = std::mem::replace(&mut rig.menu, spare);
         let mut menus = ResultInput::new(Arc::new(MenuQueue::default()), Some(pad));
@@ -2905,17 +2351,10 @@ mod menu_tests {
         assert_eq!(practice, [PracticeInput::Up, PracticeInput::Down]);
     }
 
-    /// A scratch of two buttons held on selection (design.md "Input", menu
-    /// input), through the controller's reader and the hook: its press
-    /// steps the list once, its repeats come at the wakes the thread is
-    /// due (the press plus the repeat delay, then every interval), each
-    /// waking the game thread, and its release stops them; the select
-    /// screen reads each as a line down. A tap is one step.
     #[test]
     fn a_held_scratch_button_repeats_through_the_hook() {
         use input::{MENU_REPEAT_DELAY, MENU_REPEAT_INTERVAL};
         let (delay, interval) = (MENU_REPEAT_DELAY.0, MENU_REPEAT_INTERVAL.0);
-        // Buttons 8 and 9 are the scratch: up, then down.
         let mut config = keys();
         config.lanes.retain(|k| k.lane != 0);
         config
@@ -2923,15 +2362,12 @@ mod menu_tests {
             .extend([8, 9].map(|control| LaneKey { control, lane: 0 }));
         let mut rig = Rig::configured(&config, ScratchConfig::default());
         rig.idle();
-        // A tap: one step.
         rig.batch(&[(&[8], None)], false);
         rig.batch(&[(&[], None)], false);
         assert_eq!(rig.sources.next_due(), None);
         rig.wake_at(rig.now + 4 * delay);
         assert_eq!(rig.events(), [MenuEvent::Up]);
-        // Held: one step at the press.
         rig.batch(&[(&[9], None)], false);
-        // The batch's receive time, a millisecond before its boundary.
         let pressed = rig.now - 1_000;
         assert_eq!(rig.events(), [MenuEvent::Down]);
         for k in 0..3 {
@@ -2951,20 +2387,16 @@ mod menu_tests {
                 .collect();
             assert_eq!(keys, [crate::select::MenuKey::Down], "repeat {k}");
         }
-        // Released: nothing more.
         rig.batch(&[(&[], None)], false);
         assert_eq!(rig.sources.next_due(), None);
         rig.wake_at(rig.now + 4 * delay);
         assert_eq!(rig.events(), []);
     }
 
-    /// While Open or Tail no menu events are sent; once Idle again they
-    /// are.
     #[test]
     fn no_menu_events_while_recording() {
         let mut rig = Rig::new();
         let press = presses(&[1]);
-        // The thread starts in its tail.
         rig.batch(&press, false);
         assert_eq!(rig.events(), []);
         rig.idle();
@@ -2981,9 +2413,6 @@ mod menu_tests {
         assert_eq!(rig.events(), [MenuEvent::Key(1)]);
     }
 
-    /// A packet received in the background never reaches the menu, nor
-    /// does any packet while the window has no focus; with focus back the
-    /// controls send again.
     #[test]
     fn background_packets_never_reach_the_menu() {
         let mut rig = Rig::new();
@@ -3003,10 +2432,6 @@ mod menu_tests {
     }
 }
 
-/// The input thread's side of the start gate (design.md "Play Lifecycle",
-/// the start gate), through `Hook::wake` as the clocked input thread calls
-/// it: a gated opening deferred while START is held, opened once both
-/// roles are released, and a hold in READY that cancels nothing.
 #[cfg(test)]
 mod gate_tests {
     use std::sync::Arc;
@@ -3035,8 +2460,6 @@ mod gate_tests {
         }
     }
 
-    /// Two keyboards, the hook of a device play with a START tap, and the
-    /// tap's gate.
     fn rig() -> (SourceSet, Hook, InputLink, StartGate) {
         let mut sources = SourceSet::new(SourceConfig {
             max_devices: 4,
@@ -3064,7 +2487,6 @@ mod gate_tests {
         (sources, hook, link, gate)
     }
 
-    /// One batch at `at` ms of `packets`, then the hook's boundary.
     fn batch(hook: &mut Hook, sources: &mut SourceSet, at: i64, packets: &[Packet]) {
         sources.begin_batch(TimeUs(at * MS));
         for p in packets {
@@ -3097,8 +2519,6 @@ mod gate_tests {
         }
     }
 
-    /// [`rig`]'s two keyboards and hook, its START published as START's
-    /// panel role, with the controls the hook publishes tuning into.
     fn tuning_rig() -> (SourceSet, Hook, InputLink, Arc<Controls>) {
         let mut sources = SourceSet::new(SourceConfig {
             max_devices: 4,
@@ -3127,11 +2547,6 @@ mod gate_tests {
         (sources, hook, link, controls)
     }
 
-    /// A7 and §2.10 R13, the input side's half: START held by two
-    /// keyboards is one hold in the activity record's input section. The
-    /// first one's removal leaves it held, moving nothing; the second's
-    /// releases it, moving the revision and the last activity to that
-    /// batch. The press counts at its batch too.
     #[test]
     fn a_removed_source_leaves_only_its_own_holds() {
         let (mut sources, mut hook, _link, controls) = tuning_rig();
@@ -3145,17 +2560,14 @@ mod gate_tests {
         assert_eq!(one.revision, idle.revision + 1);
         assert_eq!(one.last, Some(TimeUs(10 * MS)));
         assert!(controls.tuning().snapshot().held, "the snapshot holds");
-        // The second keyboard holds it too: one hold.
         batch(&mut hook, &mut sources, 20, &[packet(2, Q, 1)]);
         assert_eq!(read(), one);
-        // The first keyboard removed while it holds: the other's stays.
         sources.begin_batch(TimeUs(30 * MS));
         sources.disconnect(DeviceId(1));
         sources.end_batch(TimeUs(30 * MS + 1));
         hook.wake(&mut sources, TimeUs(30 * MS + 1));
         assert_eq!(read(), one);
         assert!(controls.tuning().snapshot().held);
-        // The second removed: released at that batch.
         sources.begin_batch(TimeUs(40 * MS));
         sources.disconnect(DeviceId(2));
         sources.end_batch(TimeUs(40 * MS + 1));
@@ -3170,12 +2582,6 @@ mod gate_tests {
         assert_eq!(s.last_activity, Some(TimeUs(40 * MS)));
     }
 
-    /// §2.10 R16 and I5: an opening out of the loading state carries the
-    /// window's focus-loss generation its tuning acceptance closed with.
-    /// Focus lost and back since, and the return sampled at a batch, so the
-    /// source set's own focus check passes: the hook defers it all the
-    /// same, before the source set opens anything. Asked again with the
-    /// generation now, it opens.
     #[test]
     fn an_opening_with_a_moved_focus_generation_is_deferred() {
         let (mut sources, mut hook, link, controls) = tuning_rig();
@@ -3185,7 +2591,6 @@ mod gate_tests {
         controls.focus(false);
         controls.focus(true);
         assert_eq!(controls.tuning().focus_losses(), 1);
-        // The input thread samples the return.
         batch(&mut hook, &mut sources, 10, &[]);
         let ask = |focus| Request::Open {
             lead_in: LEAD_IN,
@@ -3204,13 +2609,6 @@ mod gate_tests {
         assert_eq!(controls.tuning().activity().opened(), 1);
     }
 
-    /// A16 and A18p: the opening linearizes at the input thread's
-    /// focus-generation check. A focus loss after that check, while the
-    /// hook builds the opening (stopped at its gate), also lost and back
-    /// again, opens recording all the same, and the focus gate, reset
-    /// before the check, trips at the next batch: the play is aborted for
-    /// focus (`focus_lost`) and nothing after the loss is recorded. With
-    /// focus kept, the same press is recorded.
     #[test]
     fn a_focus_loss_after_the_generation_check_aborts_the_play() {
         use std::time::Duration;
@@ -3269,7 +2667,6 @@ mod gate_tests {
                     recorded.push(e.received);
                 }
             }
-            // The press, on the play's clock from the opening's origin.
             let expected: &[TimeUs] = if lose {
                 &[]
             } else {
@@ -3279,12 +2676,6 @@ mod gate_tests {
         }
     }
 
-    /// A16: the input thread publishes candidate generation 1 as opened as
-    /// soon as the source set opened it, before it builds the opening and
-    /// replies. Stopped there, tuning acceptance closed until generation
-    /// 1 reads open, and a settings key pressed in the window then steps
-    /// the in-play values and holds, while the starting tuning the close
-    /// returned keeps the value before it.
     #[test]
     fn a_press_after_recording_opens_before_the_hook_returns_is_in_play() {
         use std::time::Duration;
@@ -3306,7 +2697,6 @@ mod gate_tests {
             controls.tuning().acceptance(),
             Acceptance::Closed { reopen_at: 1 }
         );
-        // Closed: a press is discarded.
         controls.settings_key(Adjust::DisplayOffsetUp, KeyEvent::Press);
         controls.settings_key(Adjust::DisplayOffsetUp, KeyEvent::Release);
         assert_eq!(controls.tuning().get(), starting.values.unwrap());
@@ -3330,7 +2720,6 @@ mod gate_tests {
             reached
                 .recv_timeout(watchdog)
                 .expect("the opening reached its gate");
-            // Opened, published, not yet answered.
             assert_eq!(controls.tuning().activity().opened(), 1);
             assert!(link.replies.try_recv().is_err(), "no reply yet");
             controls.settings_key(Adjust::DisplayOffsetUp, KeyEvent::Press);
@@ -3354,11 +2743,6 @@ mod gate_tests {
         );
     }
 
-    /// START pressed at −300 ms and released at 200 ms by a scripted play
-    /// cancels nothing and holds nothing (design.md "Play Lifecycle", the
-    /// start gate; "Shortening Launch-Based Checks", scripted input): the
-    /// candidate stays armed, and Z, pressed at 1.7 s on the script's
-    /// timeline, lands at 1.7 s of the one opening, as the log has it.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_scripted_hold_in_ready_moves_nothing() {
@@ -3380,20 +2764,14 @@ mod gate_tests {
         assert_eq!(at(key(Z, 0)), Some(TimeUs(1_750 * MS)), "{fed:?}");
     }
 
-    /// Where the scripted play of [`scripted`] opens on the clock: 10 s.
     #[cfg(feature = "dev-tools")]
     const SCRIPT_OPENED: i64 = 10_000 * MS;
 
-    /// Script time `us` on the clock: its 0 one lead-in after the opening.
     #[cfg(feature = "dev-tools")]
     const fn script_clock(us: i64) -> TimeUs {
         TimeUs(SCRIPT_OPENED + LEAD_IN.0 + us)
     }
 
-    /// A scripted play's hook, opened at [`SCRIPT_OPENED`] on a keyboard
-    /// that holds START at −300 ms and releases it at 200 ms, then presses
-    /// Z at 1.7 s and releases it at 1.75 s; its START tap's gate, and the
-    /// first opening.
     #[cfg(feature = "dev-tools")]
     fn scripted() -> (
         SourceSet,
@@ -3459,28 +2837,15 @@ mod gate_tests {
         (sources, hook, link, gate, opening)
     }
 
-    /// A loading script holding START from the start of loading to 600 ms
-    /// (`--dev-loading`), on a scripted play whose log presses Z at 1.7 s
-    /// and releases it at 1.75 s: the opening asked at 400 ms is deferred,
-    /// the release is fed at 610 ms, and the opening asked again at 650 ms
-    /// opens on the timeline of the one first asked, so Z lands 250 ms
-    /// earlier on its chart time. Asked again later, the log's items before
-    /// the opening are fed before recording opens and stay out of it: past
-    /// Z's press only its release is recorded, past both nothing.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn a_deferred_opening_keeps_the_scripts_timeline() {
         let us = |ms: &[i64]| ms.iter().map(|&m| TimeUs(m * MS)).collect::<Vec<_>>();
         assert_eq!(deferred_opening(650), us(&[1_450, 1_500]));
-        // Opened at 1.72 s on the script's timeline: its chart time 0 is
-        // at 2.72 s.
         assert_eq!(deferred_opening(3_120), us(&[-970]));
         assert_eq!(deferred_opening(3_200), us(&[]));
     }
 
-    /// The times of Z's events recorded in
-    /// [`a_deferred_opening_keeps_the_scripts_timeline`] with the opening
-    /// asked again `reopen` ms after loading started.
     #[cfg(feature = "dev-tools")]
     fn deferred_opening(reopen: i64) -> Vec<TimeUs> {
         use input::{Action, ScriptItem, ScriptedInput};
@@ -3549,7 +2914,6 @@ mod gate_tests {
         let Reply::Opened(opening, _) = ask(&mut hook, &mut sources, reopen) else {
             panic!("the opening asked again did not open");
         };
-        // The script's time 0 is the first opening's chart time 0.
         let first_origin = LOADING + 400 * MS + LEAD_IN.0;
         let opened = LOADING + reopen * MS;
         for ms in [1_700, 1_760, 2_000] {
@@ -3567,9 +2931,6 @@ mod gate_tests {
             .collect()
     }
 
-    /// Two keyboards, the hook of a device play with START on Q and SELECT
-    /// on Z as the panels' roles, the quit key a command, START and SELECT
-    /// meaning `meaning`, and the controls.
     fn pad_rig(meaning: input::PadMeaning) -> (SourceSet, Hook, Arc<Controls>) {
         let mut sources = SourceSet::new(SourceConfig {
             max_devices: 4,
@@ -3602,17 +2963,11 @@ mod gate_tests {
         (sources, hook, controls)
     }
 
-    /// START and SELECT held through the input thread's hook: the wake at
-    /// the hold's deadline posts the quit key's command, received at the
-    /// deadline, with no input after the presses; a wake before it posts
-    /// nothing (design.md "Controller Play Loop").
     #[test]
     fn the_hook_posts_the_hold_at_its_deadline() {
         let (mut sources, mut hook, controls) = pad_rig(input::PadMeaning::Leave);
         batch(&mut hook, &mut sources, 10, &[packet(1, Q, 1)]);
         batch(&mut hook, &mut sources, 20, &[packet(2, Z, 1)]);
-        // Past the tick closing the presses' group, the hold is the
-        // thread's next due wake.
         sources.tick_presentation(TimeUs(20 * MS + 2));
         assert_eq!(sources.next_due(), Some(TimeUs(20 * MS + 300_000)));
         hook.wake(&mut sources, TimeUs(20 * MS + 299_999));
@@ -3624,8 +2979,6 @@ mod gate_tests {
         assert_eq!(controls.take(), None, "one quit per hold");
     }
 
-    /// In Closing, START alone at its release retries through the hook,
-    /// while a START held into Closing does nothing when released there.
     #[test]
     fn the_hook_posts_a_single_press_in_closing() {
         let (mut sources, mut hook, controls) = pad_rig(input::PadMeaning::Play);
@@ -3639,12 +2992,6 @@ mod gate_tests {
         assert_eq!(controls.take_closing(), Some(game::Command::Retry));
     }
 
-    /// A completed play's handoff, served at the input thread's boundary
-    /// while the game thread waits: the closing comes back in the storage
-    /// reserved at the opening, and the boundaries allocate nothing; the
-    /// start gate is disarmed, and the queues go on taking input, a key
-    /// held through the handoff released with no press repeated, until the
-    /// close after the tail.
     #[test]
     fn a_handoff_keeps_the_sources_until_the_close_alloc() {
         let (mut sources, mut hook, mut link, gate) = rig();
@@ -3664,9 +3011,6 @@ mod gate_tests {
                 "the allocation was not counted"
             );
         }
-        // Each side's own allocations (counted with dev-tools only): the
-        // input thread's boundaries, the thread's spawn aside, and the game
-        // thread's whole handoff, each thread with its positive control.
         let count = || {
             #[cfg(feature = "dev-tools")]
             return crate::alloc_count::this_thread();
@@ -3722,7 +3066,6 @@ mod gate_tests {
             }]
         );
         assert!(readers.iter().all(input::SourceReader::is_empty));
-        // The close after the tail: nothing more reaches the queues.
         link.requests.send(Request::Close).unwrap();
         batch(&mut hook, &mut sources, 110, &[]);
         assert!(matches!(link.replies.try_recv(), Ok(Reply::Closed(..))));
@@ -3731,9 +3074,6 @@ mod gate_tests {
         assert!(readers.iter().all(input::SourceReader::is_empty));
     }
 
-    /// Asks `ask` of the link on a thread of its own, as the game thread
-    /// does, while the input thread's batches run from `at` ms one per
-    /// millisecond until it is answered.
     fn served<R: Send>(
         hook: &mut Hook,
         sources: &mut SourceSet,
@@ -3752,10 +3092,6 @@ mod gate_tests {
         })
     }
 
-    /// An aborted play's close is answered at the input thread's next
-    /// boundary with the closing in the storage reserved at the opening:
-    /// its arrivals come back in the reserved buffer, capped at its
-    /// capacity, and the recording is sealed there, not closed.
     #[test]
     fn an_abort_close_is_answered_in_the_reserved_storage() {
         let (mut sources, mut hook, mut link, _gate) = rig();
@@ -3766,7 +3102,6 @@ mod gate_tests {
             reserved.closing.arrivals.capacity(),
         );
         assert_eq!(room, 4);
-        // More devices arrive than the reservation holds.
         sources.begin_batch(TimeUs(20 * MS));
         for d in 3..9 {
             sources.connect(DeviceId(d), DeviceKind::Keyboard);
@@ -3788,24 +3123,16 @@ mod gate_tests {
         );
         assert!(hook.handoff.is_none());
         assert!(sources.is_recording() && sources.is_sealed());
-        // The game thread's reply channel is untouched: the exchange went
-        // through the bounded queues.
         assert!(link.replies.try_recv().is_err());
         drop(opening);
     }
 
-    /// After the seal nothing more reaches the play's queues, a removal
-    /// included, and the start gate is disarmed; the sources and what the
-    /// record keeps stay as sealed until the final close, while every
-    /// device's held state goes on following its packets, so the next
-    /// opening's snapshot holds what is held then.
     #[test]
     fn a_sealed_recording_pushes_nothing_and_keeps_the_held_state() {
         let (mut sources, mut hook, mut link, gate) = rig();
         let opening = open(&mut hook, &link, &mut sources, 10).unwrap();
         assert_eq!(gate.state().phase, GatePhase::Armed);
         let mut readers = opening.readers;
-        // Z held on keyboard 2 through the seal.
         batch(&mut hook, &mut sources, 20, &[packet(2, Z, 1)]);
         for r in &mut readers {
             while r.pop().is_some() {}
@@ -3821,8 +3148,6 @@ mod gate_tests {
         assert!(closing.arrivals.is_empty());
         assert!(sources.is_sealed());
         assert_ne!(gate.state().phase, GatePhase::Armed);
-        // Z released on keyboard 2, pressed on keyboard 1; a device
-        // arrives, and keyboard 1 is pressed again past its queue's room.
         batch(&mut hook, &mut sources, 100, &[packet(2, Z, 0)]);
         batch(&mut hook, &mut sources, 101, &[packet(1, Z, 1)]);
         sources.begin_batch(TimeUs(102 * MS));
@@ -3834,7 +3159,6 @@ mod gate_tests {
         assert!(readers.iter().all(input::SourceReader::is_empty));
         assert_eq!(sources.participants().count(), 2);
         assert_eq!(sources.devices().count(), 3);
-        // The final close: what the record keeps is as sealed.
         link.requests.send(Request::Close).unwrap();
         batch(&mut hook, &mut sources, 200, &[]);
         match link.replies.try_recv() {
@@ -3846,15 +3170,10 @@ mod gate_tests {
             _ => panic!("a close is answered by a closing"),
         }
         assert!(!sources.is_recording());
-        // The next opening's snapshot: Z held on keyboard 1, released on
-        // keyboard 2.
         let next = open(&mut hook, &link, &mut sources, 300).unwrap();
         assert_eq!(next.start.held, [(SourceId(0), Z, 1)]);
     }
 
-    /// The out-of-range warnings wait for the final close, which prints
-    /// them once with what was counted before the seal, and closes
-    /// recording.
     #[test]
     fn the_final_close_after_an_abort_close_prints_the_warnings_once() {
         let (mut sources, mut hook, mut link, _gate) = rig();
@@ -3872,7 +3191,6 @@ mod gate_tests {
         );
         assert_eq!(closing.unwrap().axis_out_of_range, [2, 0]);
         assert!(link.replies.try_recv().is_err(), "the abort close printed");
-        // Counted no more once sealed.
         sources.axis_value(DeviceId(1), &cap, 400);
         let declared = "input: source 0 reported 2 axis values outside the range its controller declares; set its scratch range in device.toml";
         let close = |hook: &mut Hook, sources: &mut SourceSet, at| {
@@ -3888,11 +3206,6 @@ mod gate_tests {
         assert!(close(&mut hook, &mut sources, 40).is_empty());
     }
 
-    /// Nothing is allocated on either thread for an aborted play's close:
-    /// the game thread's request and wait, and the input thread's
-    /// boundaries that answer it and seal the recording, each thread with
-    /// a positive control proving its counter counts. The counter is the
-    /// development builds' allocator, so the test runs with dev-tools.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn abort_close_alloc() {
@@ -3934,14 +3247,6 @@ mod gate_tests {
     }
 }
 
-/// C16: the select screen's panels through `Hook::wake` as the input
-/// thread calls it, with the production key configs (START on E, SELECT on
-/// W) and the controller's menu table: START, both, SELECT, none; a release
-/// lost to a focus loss, a device's removal, menu events overflowing their
-/// queue, and leaving Idle for a play and coming back never keep a panel
-/// open, and a focus loss between two wakes restarts one; a panel still held at the next entry opens with a fresh start.
-/// The timers' starts are the select screen's update's, at the times the
-/// game thread reads the level.
 #[cfg(test)]
 mod panel_tests {
     use std::sync::Arc;
@@ -3983,10 +3288,6 @@ mod panel_tests {
     }
 
     impl Rig {
-        /// The default keyboard and a controller whose button 1 plays key
-        /// 1 and button 8 the scratch, planned and tapped as the player
-        /// installs them;
-        /// the thread Idle with focus, selection entered at 1 ms.
         fn new() -> Self {
             let mut device = DeviceSettings::default();
             device.controller.lanes = vec![
@@ -4052,14 +3353,11 @@ mod panel_tests {
             rig
         }
 
-        /// A boundary with no batch before it.
         fn wake(&mut self) {
             self.now += 1_000;
             self.hook.wake(&mut self.sources, TimeUs(self.now));
         }
 
-        /// One batch of `packets`, each `(device, control, value)`, then
-        /// its boundary.
         fn batch(&mut self, packets: &[(DeviceId, ControlId, i32)], background: bool) {
             self.now += 1_000;
             self.sources.begin_batch(TimeUs(self.now));
@@ -4075,8 +3373,6 @@ mod panel_tests {
             self.hook.wake(&mut self.sources, TimeUs(self.now));
         }
 
-        /// The game thread's look at `at`: the level read, and the
-        /// update's panel timers.
         fn look(&mut self, at: i64) -> [Option<TimeUs>; 3] {
             self.feed.panels(self.level.read(), false, TimeUs(at));
             let page = self.screen.page("");
@@ -4091,12 +3387,6 @@ mod panel_tests {
         (KEYBOARD, control, value)
     }
 
-    /// The controller's menu observes through the decision screen: the
-    /// epoch closed and the thread idle (a boundary seen since, which
-    /// would otherwise have turned the menu off), a Back pressed after the
-    /// screen's time `T` is queued in its own batch with its receive time
-    /// and leaves the waiting screen; one pressed before `T` does not.
-    /// Nothing is discarded before it is observed.
     #[test]
     fn a_fresh_back_reaches_the_waiting_decision_screen() {
         let mut r = Rig::new();
@@ -4129,11 +3419,6 @@ mod panel_tests {
         );
     }
 
-    /// START pressed during the decision screen and held through a
-    /// return's reopening: the boundary that answers the return's fence
-    /// masks it before it publishes the level or the answer, so no level
-    /// showing it is ever published (the level's generation does not
-    /// move); a fresh press opens the panel (the positive control).
     #[test]
     fn a_panel_held_through_the_epoch_is_masked_before_the_fence_answer() {
         let mut r = Rig::new();
@@ -4161,8 +3446,6 @@ mod panel_tests {
         let mut r = Rig::new();
         let t = |ms: i64| Some(TimeUs(ms * 1_000));
         assert_eq!(r.look(5_000), [None; 3]);
-        // START: panel 1, the game thread woken for it; START and
-        // SELECT: panel 3; START released: panel 2; SELECT released: none.
         std::thread::park_timeout(std::time::Duration::ZERO);
         r.batch(&[key(E, 1)], false);
         let began = std::time::Instant::now();
@@ -4179,22 +3462,16 @@ mod panel_tests {
         assert_eq!(r.look(30_000), [None, t(30), None]);
         r.batch(&[key(W, 0)], false);
         assert_eq!(r.look(40_000), [None; 3]);
-        // Released and held again between two looks: the same panel,
-        // opened afresh.
         r.batch(&[key(E, 1)], false);
         assert_eq!(r.look(41_000), [t(41), None, None]);
         r.batch(&[key(E, 0)], false);
         r.batch(&[key(E, 1)], false);
         assert_eq!(r.look(42_000), [t(42), None, None]);
-        // Held at an entry that never left Idle (back from the practice
-        // page): open from that entry.
         r.feed.enter(TimeUs(43_000));
         assert_eq!(r.look(43_000), [t(43), None, None]);
         r.batch(&[key(E, 0)], false);
         assert_eq!(r.look(44_000), [None; 3]);
 
-        // Menu events overflowing their queue while START is held: the
-        // controller's events say panel 1, and the release closes it.
         r.batch(&[key(E, 1)], false);
         let mut presses = Vec::new();
         for _ in 0..=input::MENU_QUEUE {
@@ -4207,8 +3484,6 @@ mod panel_tests {
         r.batch(&[key(E, 0)], false);
         assert_eq!(r.look(60_000), [None; 3]);
 
-        // Focus lost while START is held, released in the background:
-        // closed at the loss, and closed when focus comes back.
         r.batch(&[key(E, 1)], false);
         assert_eq!(r.look(70_000), [t(70), None, None]);
         r.controls.focus(false);
@@ -4218,7 +3493,6 @@ mod panel_tests {
         r.controls.focus(true);
         r.wake();
         assert_eq!(r.look(90_000), [None; 3]);
-        // Held through a focus loss: open again at its return, fresh.
         r.batch(&[key(E, 1)], false);
         r.controls.focus(false);
         r.wake();
@@ -4226,14 +3500,11 @@ mod panel_tests {
         r.controls.focus(true);
         r.wake();
         assert_eq!(r.look(110_000), [t(110), None, None]);
-        // Focus lost and back between two wakes, START held throughout:
-        // the loss closed the panel, which opens again afresh.
         r.controls.focus(false);
         r.controls.focus(true);
         r.wake();
         assert_eq!(r.look(115_000), [t(115), None, None]);
 
-        // The keyboard removed while it holds START: closed.
         r.sources.begin_batch(TimeUs(r.now + 500));
         r.sources.disconnect(KEYBOARD);
         r.sources.end_batch(TimeUs(r.now + 500));
@@ -4243,9 +3514,6 @@ mod panel_tests {
         r.sources.connect(KEYBOARD, DeviceKind::Keyboard);
         r.sources.end_batch(TimeUs(r.now + 500));
 
-        // Held while the thread leaves Idle for a play (a chart chosen),
-        // released before the play ends: closed at the opening and at the
-        // next entry.
         r.batch(&[key(E, 1)], false);
         assert_eq!(r.look(130_000), [t(130), None, None]);
         r.open();
@@ -4257,8 +3525,6 @@ mod panel_tests {
         r.feed.enter(TimeUs(150_000));
         assert_eq!(r.look(150_000), [None; 3]);
 
-        // Held across the play and still held at the next entry: open at
-        // the entry, its start the entry's, not the press's.
         r.batch(&[key(E, 1)], false);
         assert_eq!(r.look(160_000), [t(160), None, None]);
         r.open();
@@ -4270,7 +3536,6 @@ mod panel_tests {
     }
 
     impl Rig {
-        /// Recording opened at the next boundary, as a chosen chart does.
         fn open(&mut self) {
             self.link
                 .requests
@@ -4289,7 +3554,6 @@ mod panel_tests {
             ));
         }
 
-        /// Recording closed at the next boundary: the thread's tail.
         fn close(&mut self) {
             self.link.requests.send(Request::Close).unwrap();
             self.wake();
