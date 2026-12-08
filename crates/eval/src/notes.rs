@@ -1,22 +1,11 @@
-//! What a play has decided about each note so far, for drawing: the note
-//! facts the evaluator keeps beside its judgments (design.md "Rendering
-//! and Skins", the note snapshot), and each lane's input as conversion
-//! left it.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use bms_model::{Chart, LANE_COUNT, Lane, TimeUs};
 
-/// A lane's visual long-note hold: a press took the long note's head
-/// before its end (held, or decided BAD at the press), and neither a
-/// release nor its end has ended it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoteHold {
-    /// The long note's index in its lane of [`Chart::lanes`].
     pub note: usize,
-    /// The evaluation time of the press that started it.
     pub start: TimeUs,
-    /// The long note's end.
     pub end: TimeUs,
 }
 
@@ -28,27 +17,10 @@ pub struct HcnBodyState {
     pub since: TimeUs,
 }
 
-/// Every note's state as the evaluator decided it so far, by the chart's
-/// own note identities: one bit per note of each lane of
-/// [`Chart::lanes`], set for a tap that is judged, a long note whose head
-/// is taken (held or judged) and a mine that was hit; and each lane's
-/// visual long-note hold. It depends only on the chart, the input and the
-/// preset, as the judgments do.
-///
-/// Its storage is sized for the chart once: copying it into another of
-/// the same chart ([`copy_from`](Self::copy_from)) allocates nothing.
-/// Every change advances its [`revision`](Self::revision), which a
-/// [`reset`](Self::reset) advances too and never takes back, so a copy
-/// whose revision matches holds the same facts.
-///
-/// The default is the facts of a chart without notes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NoteFacts {
-    /// Per lane, its first word in `words`.
     starts: [usize; LANE_COUNT],
-    /// Per lane, its notes.
     lens: [usize; LANE_COUNT],
-    /// The bits, lane after lane, each lane's in whole words.
     words: Vec<u64>,
     holds: [Option<NoteHold>; LANE_COUNT],
     hcn: [Option<HcnBodyState>; LANE_COUNT],
@@ -56,7 +28,6 @@ pub struct NoteFacts {
 }
 
 impl NoteFacts {
-    /// No note decided and no hold, sized for `chart`'s lanes.
     #[must_use]
     pub fn new(chart: &Chart) -> Self {
         let mut starts = [0; LANE_COUNT];
@@ -81,29 +52,23 @@ impl NoteFacts {
         }
     }
 
-    /// The heap bytes facts of `chart` hold: one word per 64 notes of
-    /// each lane, rounded up per lane.
     #[must_use]
     pub fn heap_bytes_for(chart: &Chart) -> usize {
         let words: usize = chart.lanes.iter().map(|l| l.len().div_ceil(64)).sum();
         words.saturating_mul(size_of::<u64>())
     }
 
-    /// The heap bytes these facts hold.
     #[must_use]
     pub fn heap_bytes(&self) -> usize {
         self.words.capacity().saturating_mul(size_of::<u64>())
     }
 
-    /// Whether note `note` of `lane` is decided: a tap judged, a long
-    /// note's head taken, a mine hit. A note past the lane is not.
     #[must_use]
     pub fn is_done(&self, lane: Lane, note: usize) -> bool {
         self.word(lane.index(), note)
             .is_some_and(|w| w & (1 << (note % 64)) != 0)
     }
 
-    /// `lane`'s visual long-note hold.
     #[must_use]
     pub fn hold(&self, lane: Lane) -> Option<NoteHold> {
         self.holds.get(lane.index()).copied().flatten()
@@ -114,14 +79,11 @@ impl NoteFacts {
         self.hcn.get(lane.index()).copied().flatten()
     }
 
-    /// The revision of these facts: advanced by every change.
     #[must_use]
     pub const fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// Becomes a copy of `other`, revision included. Allocates nothing
-    /// when `other` is of the same chart.
     pub fn copy_from(&mut self, other: &Self) {
         self.starts = other.starts;
         self.lens = other.lens;
@@ -132,8 +94,6 @@ impl NoteFacts {
         self.revision = other.revision;
     }
 
-    /// Marks note `note` of `lane` decided; a note past the lane is
-    /// ignored.
     pub fn set_done(&mut self, lane: Lane, note: usize) {
         let l = lane.index();
         let Some(i) = self.index(l, note) else {
@@ -145,7 +105,6 @@ impl NoteFacts {
         }
     }
 
-    /// Sets `lane`'s visual hold, `None` ending it.
     pub fn set_hold(&mut self, lane: Lane, hold: Option<NoteHold>) {
         if let Some(slot) = self.holds.get_mut(lane.index())
             && *slot != hold
@@ -164,12 +123,10 @@ impl NoteFacts {
         }
     }
 
-    /// The word of `note` of lane `l`.
     fn word(&self, l: usize, note: usize) -> Option<u64> {
         self.words.get(self.index(l, note)?).copied()
     }
 
-    /// The index in `words` of `note` of lane `l`, if the lane has it.
     fn index(&self, l: usize, note: usize) -> Option<usize> {
         if note >= *self.lens.get(l)? {
             return None;
@@ -178,31 +135,15 @@ impl NoteFacts {
     }
 }
 
-/// One lane's input as conversion left it: whether a control holds it
-/// now, and the evaluation times of its latest press and release edges
-/// (receive time less the source's input offset), with how many press
-/// edges came at the latest press's µs. A lane held at the play's opening
-/// is held with no press: the opening has no edge.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LaneInput {
-    /// Whether some control holds the lane.
     pub held: bool,
-    /// The latest press edge.
     pub pressed: Option<TimeUs>,
-    /// The press edges at `pressed`'s µs so far, from 1, saturating at
-    /// `u32::MAX`; 0 with no press. An event of this lane carries the
-    /// count at its own µs when it came ([`JudgeEventKind::Judged`]'s
-    /// `presses`), so a press after it in the same µs reads greater.
-    ///
-    /// [`JudgeEventKind::Judged`]: crate::JudgeEventKind::Judged
     pub presses: u32,
-    /// The latest release edge.
     pub released: Option<TimeUs>,
 }
 
 impl LaneInput {
-    /// The press edges at `at` so far: [`presses`](Self::presses) when the
-    /// latest press is at `at`, else 0.
     #[must_use]
     pub fn presses_at(&self, at: TimeUs) -> u32 {
         if self.pressed == Some(at) {
@@ -213,21 +154,13 @@ impl LaneInput {
     }
 }
 
-/// Every lane's input ([`LaneInput`]) and how far conversion took it:
-/// filled from each edge the conversion returns, judged or not, scratch
-/// release deadlines included. A reversal's release and press come at one
-/// time, so `held` tells which came last. It depends only on the input
-/// and the device profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InputFacts {
     lanes: [LaneInput; LANE_COUNT],
-    /// The evaluation time conversion has processed input through; `None`
-    /// before the first advance.
     converted: Option<TimeUs>,
 }
 
 impl InputFacts {
-    /// No lane held and no edge: the facts of a play without input.
     pub const NONE: Self = Self {
         lanes: [LaneInput {
             held: false,
@@ -238,20 +171,16 @@ impl InputFacts {
         converted: None,
     };
 
-    /// `lane`'s input.
     #[must_use]
     pub fn lane(&self, lane: Lane) -> LaneInput {
         self.lanes.get(lane.index()).copied().unwrap_or_default()
     }
 
-    /// The evaluation time conversion has processed input through.
     #[must_use]
     pub const fn converted(&self) -> Option<TimeUs> {
         self.converted
     }
 
-    /// The opening's state, in place: each lane held as `held` says, with
-    /// no edge and nothing converted.
     pub(crate) fn open(&mut self, held: impl Fn(Lane) -> bool) {
         for (l, slot) in Lane::all().zip(&mut self.lanes) {
             *slot = LaneInput {
@@ -264,8 +193,6 @@ impl InputFacts {
         self.converted = None;
     }
 
-    /// A press edge of `lane` at `at`: counted after the earlier ones at
-    /// that µs, or the first.
     pub fn press(&mut self, lane: Lane, at: TimeUs) {
         if let Some(slot) = self.lanes.get_mut(lane.index()) {
             slot.held = true;
@@ -278,7 +205,6 @@ impl InputFacts {
         }
     }
 
-    /// A release edge of `lane` at `at`.
     pub fn release(&mut self, lane: Lane, at: TimeUs) {
         if let Some(slot) = self.lanes.get_mut(lane.index()) {
             slot.held = false;
@@ -286,7 +212,6 @@ impl InputFacts {
         }
     }
 
-    /// Conversion has processed input through `at`.
     pub const fn convert_to(&mut self, at: TimeUs) {
         self.converted = Some(at);
     }
@@ -302,9 +227,6 @@ mod tests {
         Lane::new(n).unwrap()
     }
 
-    /// Bits by the chart's note identities, each lane its own words; the
-    /// revision advances by each change and never back; a copy of the
-    /// same chart allocates nothing and equals its source.
     #[test]
     fn bits_holds_and_revisions() {
         let mut b = ChartBuilder::new(150_000);
@@ -349,8 +271,6 @@ mod tests {
         assert_eq!(copy.words.as_ptr(), words);
     }
 
-    /// The presses at one µs stop at `u32::MAX` and stay there; a press at
-    /// a later µs counts from 1 again.
     #[test]
     fn presses_at_one_microsecond_saturate() {
         let mut f = InputFacts::NONE;

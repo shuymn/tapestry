@@ -1,5 +1,3 @@
-//! Why evaluation could not start or run.
-
 use std::fmt;
 
 use bms_model::LnMode;
@@ -8,46 +6,24 @@ use rules::RuleError;
 use crate::evaluator::PushError;
 use crate::input::{ControlId, SourceId};
 
-/// Why [`Evaluator::new`](crate::Evaluator::new) refused to start, or
-/// [`evaluate`](crate::evaluate) could not run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EvalError {
-    /// The preset failed its validation.
     InvalidPreset(RuleError),
-    /// The chart's rank gives no usable window scale (a `#DEFEXRANK` that is
-    /// not positive, or a window or LN-end edge scaled beyond 2^32 µs).
     InvalidRank,
     LnModeMismatch {
         given: LnMode,
         in_effect: LnMode,
     },
-    /// The chart has no note to judge, so the gauge has no denominator.
     NoJudgeableNotes,
-    /// A note time or long-note end lies outside `±2^32` µs, the chart time
-    /// domain.
     TimeOverflow,
-    /// A source binds one control twice.
     DuplicateBinding {
-        /// The source.
         source: SourceId,
-        /// The control.
         control: ControlId,
     },
-    /// The profile binds more than its limits
-    /// ([`MAX_BINDINGS_PER_SOURCE`](crate::MAX_BINDINGS_PER_SOURCE),
-    /// [`MAX_AXES_PER_SOURCE`](crate::MAX_AXES_PER_SOURCE),
-    /// [`MAX_BINDINGS`](crate::MAX_BINDINGS), [`MAX_AXES`](crate::MAX_AXES)).
     TooManyBindings,
-    /// The section is unusable: `field` names what is wrong (`range` for an
-    /// end before the start, `lead_in` for a negative lead-in or a lead-in
-    /// start outside `i64`, `initial_gauges` for a count other than the
-    /// preset's gauges or a value outside a gauge's bounds or at 0 for a
-    /// survival gauge).
     InvalidSection {
-        /// What is wrong.
         field: &'static str,
     },
-    /// Batch evaluation could not queue an input of the log.
     Input(PushError),
 }
 
@@ -66,8 +42,6 @@ impl fmt::Display for EvalError {
             }
             Self::TooManyBindings => f.write_str("the device profile binds too many controls"),
             Self::InvalidSection { field } => write!(f, "the section's {field} is invalid"),
-            // `PushError` is a plain value, not an `Error`, so it is printed
-            // here and is no source.
             Self::Input(e) => write!(f, "the input log cannot be evaluated: {e:?}"),
         }
     }
