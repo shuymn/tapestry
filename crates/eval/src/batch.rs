@@ -1,6 +1,3 @@
-//! Batch evaluation of a recorded play, through the same merge and the same
-//! [`Evaluator`] as live play.
-
 use bms_model::{Chart, LnMode, TimeUs};
 use rules::{GaugeKind, GaugeValue, RulePreset};
 
@@ -9,72 +6,39 @@ use crate::evaluator::{Evaluator, JudgeEvent, JudgeEventKind, Tally};
 use crate::input::{DeviceProfile, InputStart, PhysicalInputEvent, Section, evaluation_time};
 use crate::merge::{Staged, merge};
 
-/// A recorded play, as evaluation needs it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EvalInput {
-    /// The physical input events in recording order; each source's events
-    /// are in its receive order.
     pub events: Vec<PhysicalInputEvent>,
-    /// How each source is evaluated.
     pub device: DeviceProfile,
-    /// The controls held when recording opened.
     pub start: InputStart,
-    /// For an aborted play, the watermark finalized before the abort;
-    /// evaluation stops there, and a long note still held there is not
-    /// judged or counted. `None` evaluates to the final deadline.
     pub finalized: Option<TimeUs>,
-    /// The section to evaluate (design.md "Section Evaluation"); `None`
-    /// evaluates the whole chart.
     pub section: Option<Section>,
     pub ln_mode: LnMode,
 }
 
-/// One point of a gauge's history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GaugePoint {
-    /// When the gauge changed.
     pub time: TimeUs,
-    /// The real value after the change.
     pub value: GaugeValue,
-    /// The value had the gauge never failed.
     pub reference: GaugeValue,
 }
 
-/// One gauge at the end of evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GaugeResult {
-    /// The value it started at: the section's initial value for it, or
-    /// else the rule's start value.
     pub start: GaugeValue,
-    /// The real value.
     pub value: GaugeValue,
-    /// The value had the gauge never failed.
     pub reference: GaugeValue,
-    /// When a survival gauge reached 0, if it did.
     pub failed_at: Option<TimeUs>,
-    /// Whether the gauge is cleared: evaluation completed and, for a gauge
-    /// decided at the end, the value is at or above its threshold, or, for a
-    /// survival gauge, it never failed.
     pub cleared: bool,
-    /// The value after every event that changed gauges, in time order.
     pub history: Vec<GaugePoint>,
 }
 
-/// The result of evaluating a play.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Evaluation {
-    /// Every event, as live play emits them.
     pub events: Vec<JudgeEvent>,
-    /// Counts and their early and late sides, EX score, BP, combo and
-    /// empty POORs.
     pub tally: Tally,
-    /// Every gauge, in the preset's order.
     pub gauges: Vec<GaugeResult>,
-    /// Whether evaluation reached the final deadline of the chart, or of
-    /// the section.
     pub completed: bool,
-    /// The final deadline of the chart, or of the section: where a play
-    /// that completes ends, whether or not this one did.
     pub final_deadline: TimeUs,
 }
 
@@ -109,14 +73,6 @@ impl Evaluation {
     }
 }
 
-/// Evaluates a recorded play: merges its sources' events as live play does,
-/// pushes them into an [`Evaluator`] with the input's section, if any, and
-/// advances to the finalized watermark of an aborted play, or else past
-/// every deadline and input.
-///
-/// # Errors
-///
-/// What [`Evaluator::new`] refuses, or an input the evaluator cannot queue.
 pub fn evaluate(
     chart: &Chart,
     input: &EvalInput,
@@ -141,7 +97,6 @@ pub fn evaluate(
         .finalized
         .unwrap_or_else(|| last_input.map_or(ev.final_deadline(), |t| t.max(ev.final_deadline())));
     let mut events = Vec::with_capacity(ev.max_events(inputs));
-    // The first advance cannot be backward.
     let _ = ev.advance_to(to, &mut events);
     let completed = ev.is_complete();
     let mut histories = vec![Vec::new(); rule.gauges.len()];
@@ -195,8 +150,6 @@ pub fn evaluate(
     })
 }
 
-/// The log's events in merge order: per source in recording order, merged
-/// by (evaluation time, source, order within the source).
 fn merge_log(events: &[PhysicalInputEvent], device: &DeviceProfile) -> Vec<PhysicalInputEvent> {
     let mut sources: Vec<_> = events.iter().map(|e| e.source).collect();
     sources.sort_unstable();
@@ -207,7 +160,6 @@ fn merge_log(events: &[PhysicalInputEvent], device: &DeviceProfile) -> Vec<Physi
         .collect();
     for e in events {
         if let Ok(i) = sources.binary_search(&e.source) {
-            // Sized for every event of its source, so it cannot be full.
             let _ = staged[i].push(*e);
         }
     }

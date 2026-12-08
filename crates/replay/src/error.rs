@@ -1,121 +1,63 @@
-//! Why a record could not be decoded.
-
-/// A section of the body, in the order they are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
-    /// Evaluator, loader and app versions, and the build provenance.
     Versions,
-    /// Chart identity, `#RANDOM` seed and results, and the chart transform.
     Chart,
-    /// The preset record.
     Preset,
-    /// Session policy, play type with its practice conditions, and speed.
     Session,
-    /// Sources and offsets.
     Devices,
-    /// The held-input snapshot.
     Start,
-    /// The starting tuning.
     Tuning,
-    /// The physical input events.
     Events,
-    /// Devices that arrived during play.
     Arrivals,
-    /// End status, finalized watermark and incompleteness.
     Status,
 }
 
-/// Why [`decode`](crate::decode) refused a record.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DecodeError {
-    /// The file is larger than [`DecodeLimits::max_compressed`](crate::DecodeLimits::max_compressed).
     #[error("the file is {len} bytes, above the limit of {max}")]
-    FileTooLarge {
-        /// The file's length.
-        len: usize,
-        /// The limit.
-        max: usize,
-    },
-    /// The file does not start with the magic bytes.
+    FileTooLarge { len: usize, max: usize },
     #[error("not an input log")]
     BadMagic,
-    /// The format version is newer than this decoder, or unknown.
     #[error("unsupported format version {0}")]
     UnsupportedVersion(u16),
-    /// The body encoding is unknown.
     #[error("unsupported body encoding {0}")]
     UnsupportedEncoding(u8),
-    /// The declared uncompressed length exceeds
-    /// [`DecodeLimits::max_uncompressed`](crate::DecodeLimits::max_uncompressed).
     #[error("the declared body length {declared} is above the limit of {max}")]
-    DeclaredLengthTooLarge {
-        /// The declared length.
-        declared: u32,
-        /// The limit.
-        max: u32,
-    },
-    /// The body is not valid compressed data, or it decompresses to more
-    /// than the declared length.
+    DeclaredLengthTooLarge { declared: u32, max: u32 },
     #[error("the body does not decompress within its declared length")]
     Decompress,
-    /// The body decompresses to fewer bytes than declared.
     #[error("the body decompresses to {actual} bytes, not the declared {declared}")]
-    LengthMismatch {
-        /// The declared length.
-        declared: u32,
-        /// The decompressed length.
-        actual: usize,
-    },
-    /// The data ended in the middle of a value.
+    LengthMismatch { declared: u32, actual: usize },
     #[error("the data ends in the middle of a value")]
     Truncated,
-    /// A section's length exceeds the bytes left in the body.
     #[error("section {section:?} declares {len} bytes but {remaining} remain")]
     SectionLength {
-        /// The section.
         section: Section,
-        /// Its declared length.
         len: u32,
-        /// The bytes left after its length.
         remaining: usize,
     },
-    /// A section or the body has bytes after its last value.
     #[error("unexpected bytes after the last value")]
     TrailingBytes,
-    /// A varint is overlong or exceeds its type.
     #[error("a varint is overlong or out of range")]
     BadVarint,
-    /// A value is out of its range or an unknown tag.
     #[error("invalid {0}")]
     InvalidValue(&'static str),
-    /// A string is not UTF-8.
     #[error("a string is not UTF-8")]
     InvalidUtf8,
-    /// The record has no source.
     #[error("the record has no source")]
     NoSources,
-    /// More sources than [`DecodeLimits::max_sources`](crate::DecodeLimits::max_sources).
     #[error("{0} sources exceed the limit")]
     TooManySources(u64),
-    /// More events than [`DecodeLimits::max_events`](crate::DecodeLimits::max_events).
     #[error("{0} events exceed the limit")]
     TooManyEvents(u64),
-    /// More bindings or axes than the evaluator's limits, per source or in
-    /// all.
     #[error("the record binds too many controls")]
     TooManyBindings,
-    /// The held-input snapshot names more controls than a source can bind
-    /// (its bindings and axes, at the evaluator's limits), per source or in
-    /// all, or names one control twice.
     #[error("the held-input snapshot names too many controls")]
     TooManyHeld,
-    /// A list declares more elements than the bytes left could hold.
     #[error("a list of {0} elements exceeds the data")]
     CountBeyondData(u64),
-    /// An event or held control names a source the record does not have.
     #[error("unknown source {0}")]
     UnknownSource(u16),
-    /// The stored preset hash does not match the stored preset bytes.
     #[error("the preset hash does not match its bytes")]
     PresetHashMismatch,
 }
@@ -126,7 +68,6 @@ mod tests {
 
     use super::{DecodeError, Section};
 
-    /// Every variant is a leaf: its message is the whole diagnostic.
     #[test]
     fn decode_errors_are_leaves_with_their_messages() {
         let cases = [

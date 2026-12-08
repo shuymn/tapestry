@@ -1,6 +1,3 @@
-//! The incremental evaluator: inputs and chart deadlines processed in one
-//! fixed order, finalized only up to the watermark.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::collections::VecDeque;
@@ -20,47 +17,23 @@ use crate::input::{
 };
 use crate::notes::{HcnBodyState, InputFacts, NoteFacts, NoteHold};
 
-/// The bytes of one event of the evaluator's output.
 pub const EVENT_BYTES: usize = size_of::<JudgeEvent>();
-/// The bytes of one recorded input.
 pub const INPUT_BYTES: usize = size_of::<PhysicalInputEvent>();
-/// The bytes of one control of a held-input snapshot.
 pub const HELD_BYTES: usize = size_of::<(SourceId, ControlId, i32)>();
-/// The bytes of one slot of the evaluator's input ring.
 pub const RING_SLOT_BYTES: usize = size_of::<(TimeUs, PhysicalInputEvent)>();
-/// The bytes the evaluator's own tables may take per chart object (its
-/// judgeable notes, their flags and its deadlines): an allowance, counted
-/// once for every object of the chart.
 pub const TABLE_BYTES_PER_OBJECT: usize = 64;
-/// The allowance per gauge for its state, its start, its `#TOTAL` correction and the
-/// preset's validation, beside its history and its result.
 pub const GAUGE_BYTES: usize = 256;
-/// The allowance for a batch evaluation's small fixed parts: the
-/// conversion state, the lane tables and each source's staging.
 pub const BATCH_SMALL_BYTES: usize = 64 << 10;
-/// The least capacity a growing vector of gauge points takes.
 const MIN_HISTORY_CAPACITY: usize = 4;
 
-/// One output of the evaluator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JudgeEvent {
-    /// Position in the evaluator's output, from 0 without gaps.
     pub seq: u64,
-    /// The evaluation time it happened at.
     pub time: TimeUs,
-    /// The raw receive time of the input that caused it (not offset), or
-    /// `None` for an event caused by a deadline. Several events of one batch
-    /// share it; it is for measuring latency, never an identifier.
     pub origin: Option<TimeUs>,
-    /// What happened.
     pub kind: JudgeEventKind,
 }
 
-/// The deviation that decides a judgment's side (design.md "Evaluation
-/// Stages", accounting): for a long note finished by a release
-/// (`release`), whichever of its head's press (`deviation`) and its
-/// release lies farther from its time, the release on a tie; otherwise the
-/// press's, `None` for a miss. Pure; allocates nothing.
 #[must_use]
 pub fn side_deviation(deviation: Option<TimeUs>, release: Option<TimeUs>) -> Option<TimeUs> {
     match (deviation, release) {
@@ -70,34 +43,15 @@ pub fn side_deviation(deviation: Option<TimeUs>, release: Option<TimeUs>) -> Opt
     }
 }
 
-/// What a [`JudgeEvent`] reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JudgeEventKind {
-    /// A note was judged: the only event that scores a note. A long note
-    /// is judged once under LN, at the press that decides it, at the
-    /// release that finishes it, or at its end, and twice under CN and HCN.
     Judged {
-        /// The note's lane.
         lane: Lane,
-        /// The note's index in its lane of [`Chart::lanes`].
         note: usize,
-        /// The judgment.
         judgment: Judgment,
-        /// Press time minus note time (a long note's head press), or `None`
-        /// for a miss.
         deviation: Option<TimeUs>,
-        /// For a long note finished by a release, release time minus its
-        /// end (not positive; `Some(0)` for a release exactly at the end);
-        /// otherwise `None`.
         release: Option<TimeUs>,
-        /// The combo after this judgment.
         combo: u32,
-        /// The presses of its lane at its own µs that came before it, its
-        /// own press included ([`LaneInput::presses`]); 0 with none. A press
-        /// later in that µs counts one more, so presentation can tell it
-        /// came after this event.
-        ///
-        /// [`LaneInput::presses`]: crate::LaneInput::presses
         presses: u32,
         end: bool,
     },
@@ -106,123 +60,53 @@ pub enum JudgeEventKind {
         note: usize,
         gain: bool,
     },
-    /// A long note's head was pressed before its end and graded GOOD or
-    /// better, and the long note is held now. Feedback only: it changes no
-    /// count, combo, EX score, BP or gauge; the long note's [`Judged`]
-    /// follows at its release or end.
-    ///
-    /// [`Judged`]: JudgeEventKind::Judged
     LnHeld {
-        /// The note's lane.
         lane: Lane,
-        /// The note's index in its lane of [`Chart::lanes`].
         note: usize,
-        /// The head's judgment.
         judgment: Judgment,
-        /// Press time minus note time.
         deviation: TimeUs,
-        /// The presses of its lane at its own µs that came before it, its
-        /// own press included ([`LaneInput::presses`]); 0 with none. A press
-        /// later in that µs counts one more, so presentation can tell it
-        /// came after this event.
-        ///
-        /// [`LaneInput::presses`]: crate::LaneInput::presses
         presses: u32,
     },
-    /// The visual hold of a long note whose head press started or decided
-    /// it before its end ended: its lane was released (at or before the
-    /// end) or its end passed while held. Emitted once per such long note,
-    /// before the long note's judgment when both come together. Feedback
-    /// only: it changes nothing scored.
     LnHoldEnded {
-        /// The note's lane.
         lane: Lane,
-        /// The note's index in its lane of [`Chart::lanes`].
         note: usize,
     },
-    /// A press judged no note but had one close by (an empty POOR).
     EmptyPoor {
-        /// The lane pressed.
         lane: Lane,
-        /// Press time minus the time of the note the empty POOR is
-        /// against.
         deviation: TimeUs,
-        /// The presses of its lane at its own µs that came before it, its
-        /// own press included ([`LaneInput::presses`]); 0 with none. A press
-        /// later in that µs counts one more, so presentation can tell it
-        /// came after this event.
-        ///
-        /// [`LaneInput::presses`]: crate::LaneInput::presses
         presses: u32,
     },
-    /// A press on `lane` plays `sound`.
     PlaySound {
-        /// The lane pressed.
         lane: Lane,
-        /// The sound.
         sound: SoundId,
     },
-    /// A mine passed while its lane was held.
     MineHit {
-        /// The mine's lane.
         lane: Lane,
-        /// The mine's index in its lane of [`Chart::lanes`].
         note: usize,
     },
-    /// A gauge's value after the event just before it. After each event
-    /// that changes gauges, every gauge is reported in the preset's order.
     Gauge {
-        /// The gauge's index in the preset's gauges.
         gauge: usize,
-        /// The real value.
         value: GaugeValue,
-        /// The value had the gauge never failed.
         reference: GaugeValue,
     },
-    /// Evaluation is complete: the watermark reached the chart's final
-    /// deadline. Emitted once, at that deadline's time.
     SongEnd,
 }
 
-/// Running totals of a play.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tally {
-    /// Judgments per kind; empty POORs are counted only if the preset says
-    /// so.
     pub counts: PerJudgment<u32>,
-    /// EX score.
     pub ex_score: u32,
-    /// BP (miss count).
     pub bp: u32,
-    /// Current combo.
     pub combo: u32,
-    /// Highest combo.
     pub max_combo: u32,
-    /// Number of empty POORs.
     pub empty_poor: u32,
-    /// The scored judgments per kind that came early: pressed at or before
-    /// their note (a deviation of 0 or less). A long note counts once, at
-    /// its judgment, on the side of whichever of its head's press and its
-    /// release lies farther from its time, the release on a tie; a long
-    /// note held through its end, or decided at its head's press, by its
-    /// head. Empty POORs are not among them, even when the preset counts
-    /// them as POOR.
     pub early: PerJudgment<u32>,
-    /// The scored judgments per kind that came late: pressed after their
-    /// note, or missed (a miss and a note a press passed are late), counted
-    /// as [`early`](Self::early). For each kind, `early + late` is the
-    /// number of that kind's judgments.
     pub late: PerJudgment<u32>,
-    /// The empty POORs pressed at or before the note they are against.
     pub empty_poor_early: u32,
-    /// The empty POORs pressed after the note they are against;
-    /// `empty_poor_early + empty_poor_late` is
-    /// [`empty_poor`](Self::empty_poor).
     pub empty_poor_late: u32,
 }
 
 impl Default for Tally {
-    /// Nothing judged yet.
     fn default() -> Self {
         Self::new()
     }
@@ -244,15 +128,11 @@ impl Tally {
         }
     }
 
-    /// FAST: the early judgments other than PERFECT, GREAT to POOR, and
-    /// the early empty POORs.
     #[must_use]
     pub const fn fast(&self) -> u32 {
         Self::without_perfect(&self.early, self.empty_poor_early)
     }
 
-    /// SLOW: the late judgments other than PERFECT and the late empty
-    /// POORs, as [`fast`](Self::fast).
     #[must_use]
     pub const fn slow(&self) -> u32 {
         Self::without_perfect(&self.late, self.empty_poor_late)
@@ -291,7 +171,6 @@ const ZERO_COUNTS: PerJudgment<u32> = PerJudgment {
     poor: 0,
 };
 
-/// `p`'s value for `j`.
 const fn per_mut(p: &mut PerJudgment<u32>, j: Judgment) -> &mut u32 {
     match j {
         Judgment::Perfect => &mut p.perfect,
@@ -302,47 +181,28 @@ const fn per_mut(p: &mut PerJudgment<u32>, j: Judgment) -> &mut u32 {
     }
 }
 
-/// Kinds of deadline; at equal times they are processed in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum DeadlineKind {
-    /// A pending scratch release (input-dependent, not stored per lane).
-    /// It stands for the release the player made by stopping, so it comes
-    /// first among deadlines, as a release input would.
     ScratchRelease,
     HcnTick,
-    /// The end of a long note not yet finished. Before misses, so the notes
-    /// of a lane are judged in note order even when a scaled late window
-    /// puts a later note's miss at this µs.
     LnEnd,
     ChargeEnd,
-    /// The late edge of an unjudged note's miss window.
     Miss,
-    /// A mine passing.
     Mine,
-    /// The chart's final deadline, after every lane deadline (not stored per
-    /// lane).
     SongEnd,
 }
 
-/// A chart deadline, prepared at construction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Deadline {
     time: TimeUs,
     kind: DeadlineKind,
-    /// Index into the lane's targets for `Miss` and `LnEnd`; into the chart
-    /// lane for `Mine`; the axis for `ScratchRelease`.
     index: usize,
 }
 
-/// A long note whose head was pressed before its end and graded GOOD or
-/// better, held now and not yet judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Held {
-    /// Its position in the lane's targets.
     target: usize,
-    /// The head's judgment.
     judgment: Judgment,
-    /// The head's press time minus note time.
     deviation: TimeUs,
 }
 
@@ -373,44 +233,23 @@ struct Body {
     kept: bool,
 }
 
-/// What a press's candidate scan found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Scan {
-    /// The note the press takes, as its deviation (press − note) and its
-    /// position in the lane's targets.
     primary: Option<(i128, usize)>,
-    /// The target an empty POOR is against: the nearest one, judged or
-    /// not, inside the empty POOR range, ties to the earlier one. Sought
-    /// only while no primary is found.
     against: Option<usize>,
-    /// The lane's latest target strictly before the press, judged or not.
     before: Option<usize>,
 }
 
-/// One lane's notes to judge and its deadlines.
 #[derive(Clone, Debug, Default)]
 struct LaneState {
-    /// Indices into the chart lane of the judgeable notes (taps and long
-    /// notes), in time order.
     targets: Vec<usize>,
-    /// Whether each target's head is taken: judged, or held as [`Held`].
-    /// It drives assignment and the cursor; a long note is scored once it
-    /// is taken and it is not `holding`.
     judged: Vec<bool>,
-    /// The long note held and not yet judged.
     holding: Option<Held>,
     charge: Option<Charge>,
     bodies: Vec<Body>,
-    /// The long note whose head press started or decided it before its
-    /// end, while its lane stays held and its end has not passed: the
-    /// visual hold, reported by [`JudgeEventKind::LnHoldEnded`] when a
-    /// release or the end ends it. It scores nothing.
     visual: Option<usize>,
-    /// The first unjudged target.
     cursor: usize,
-    /// Deadlines sorted by `(time, kind, index)`.
     deadlines: Vec<Deadline>,
-    /// The first deadline not yet processed or skipped.
     next: usize,
 }
 
@@ -428,11 +267,6 @@ impl LaneState {
         }
     }
 
-    /// The first deadline still to process, skipping those whose own
-    /// condition says so: a miss deadline of a taken note, an LN end of a
-    /// taken long note neither held, visually held nor moving the gauges,
-    /// and a charge note's missed end once its end is judged. A mine is
-    /// never skipped.
     fn head(&mut self) -> Option<Deadline> {
         while let Some(&d) = self.deadlines.get(self.next) {
             #[expect(
@@ -462,33 +296,19 @@ impl LaneState {
     }
 }
 
-/// Where a section's input is judged (design.md "Section Evaluation").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Bounds {
-    /// The lead-in start: earlier input feeds input conversion only.
     lead_in: TimeUs,
-    /// The section start: earlier presses are judged only when they judge a
-    /// target.
     start: TimeUs,
 }
 
-/// How an input at one time is taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Acceptance {
-    /// Judged as in a whole-chart play.
     Judged,
-    /// In a section's lead-in: a press is judged only when it judges a
-    /// target, and is otherwise ignored.
     LeadIn,
-    /// Before a section's lead-in or after its final deadline: input
-    /// conversion only.
     ConversionOnly,
 }
 
-/// The incremental evaluator. It references the chart, preset and device
-/// profile, and after construction allocates nothing in
-/// [`push_input`](Self::push_input) and [`advance_to`](Self::advance_to)
-/// while the output has room; a full input ring refuses input instead.
 #[derive(Debug)]
 pub struct Evaluator<'a> {
     chart: &'a Chart,
@@ -496,87 +316,38 @@ pub struct Evaluator<'a> {
     device: &'a DeviceProfile,
     ln_mode: LnMode,
     charge_events: usize,
-    /// Each lane class's table after the window policy.
     tables: PerLaneClass<LaneTable>,
     lanes: [LaneState; LANE_COUNT],
     conversion: ConversionState,
     inputs: VecDeque<(TimeUs, PhysicalInputEvent)>,
-    /// The ring's fixed capacity.
     input_capacity: usize,
-    /// The watermark last advanced to: everything at or before it is final.
     finalized: Option<TimeUs>,
-    /// The latest deadline of the chart, or of the section's targets;
-    /// evaluation is complete once the watermark reaches it.
     final_deadline: TimeUs,
-    /// The section's bounds; `None` evaluates the whole chart.
     section: Option<Bounds>,
-    /// Whether [`JudgeEventKind::SongEnd`] was emitted.
     ended: bool,
     gauges: Gauges,
     seq: u64,
     tally: Tally,
-    /// Each note's state and each lane's visual hold, for drawing.
     notes: NoteFacts,
-    /// Each lane's input as conversion left it, for drawing.
     input: InputFacts,
 }
 
-/// Why [`Evaluator::push_input`] refused an input. The evaluator is left
-/// unchanged; the caller marks the input log incomplete or aborts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PushError {
-    /// The input ring is at the capacity given at construction.
     Full,
-    /// The input's evaluation time is at or before the finalized watermark,
-    /// so it can no longer be evaluated in order.
-    Finalized {
-        /// The input's evaluation time.
-        time: TimeUs,
-        /// The finalized watermark.
-        finalized: TimeUs,
-    },
-    /// The input's evaluation time is earlier than the previous input's.
-    OutOfOrder {
-        /// The input's evaluation time.
-        time: TimeUs,
-        /// The previous input's evaluation time.
-        last: TimeUs,
-    },
+    Finalized { time: TimeUs, finalized: TimeUs },
+    OutOfOrder { time: TimeUs, last: TimeUs },
 }
 
-/// Why [`Evaluator::advance_to`] refused to advance. Nothing was processed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdvanceError {
-    /// The watermark is earlier than one already advanced to.
     Backward {
-        /// The requested watermark.
         watermark: TimeUs,
-        /// The finalized watermark.
         finalized: TimeUs,
     },
 }
 
 impl<'a> Evaluator<'a> {
-    /// Prepares evaluation: derives each lane class's windows, LN-end edges
-    /// and empty POOR range from the chart's rank by the preset's window
-    /// policy, builds each lane's deadlines from its own
-    /// class's table and the final deadline from them, computes the gauge
-    /// increment, the default `#TOTAL` and each gauge's correction, and sets
-    /// up input conversion from `start`.
-    /// `section`, if given, restricts the targets, the input judged and the
-    /// final deadline to it and sets the initial gauges ([`Section`]); the
-    /// gauge increment, the default `#TOTAL` and the corrections still count
-    /// the whole chart's judgeable notes.
-    /// `input_capacity` sizes the ring of inputs pushed but not yet
-    /// processed.
-    ///
-    /// # Errors
-    ///
-    /// An invalid preset (including an implementation version this build
-    /// does not run), a rank whose scale is unusable, an LN mode the chart
-    /// contradicts, a note time or long-note end outside `±2^32` µs, a
-    /// chart without judgeable notes, an unusable section, or a source
-    /// binding one control twice.
     pub fn new(
         chart: &'a Chart,
         rule: &'a RulePreset,
@@ -607,20 +378,12 @@ impl<'a> Evaluator<'a> {
                 })
             }
         };
-        // Without a section, every note is a target.
         let in_section = |n: &bms_model::Note| section.is_none_or(|s| s.is_target(n));
-        // The preset's header policy reads the chart's declarations into
-        // one rank and one #TOTAL (design.md "Evaluation Stages").
         let headers = rule.headers.read(&chart.meta.judgment_headers);
-        // The window policy derives every lane class's table from that rank
-        // (design.md "Evaluation Stages"); derived edges may tie.
         let tables = rule
             .window_policy
             .prepare(&rule.tables, headers.rank)
             .ok_or(EvalError::InvalidRank)?;
-        // With every edge within 2^32 µs (`MAX_WINDOW_EDGE`), times within
-        // ±2^32 µs keep a press deviation and a release's distance from its
-        // long note's end inside `i64`.
         let in_domain = |t: TimeUs| (-DOMAIN..=DOMAIN).contains(&t.0);
         if chart
             .lanes
@@ -645,13 +408,11 @@ impl<'a> Evaluator<'a> {
         let mut lanes: [LaneState; LANE_COUNT] = Default::default();
         for (lane, (state, notes)) in lanes.iter_mut().zip(&chart.lanes).enumerate() {
             let judgeable = |n: &bms_model::Note| judgeable(n) && in_section(n);
-            // Each lane's misses by its own class's late BAD edge.
             let miss_after = match rule.miss {
                 MissRule::PoorAfterLateBadOrOvertaken => {
                     tables.of_lane(lane_of(lane)).windows.bad.late
                 }
             };
-            // Reserved at its exact size, which the recording policy counts.
             state.targets = Vec::with_capacity(notes.iter().filter(|n| judgeable(n)).count());
             state.targets.extend(
                 notes
@@ -718,13 +479,9 @@ impl<'a> Evaluator<'a> {
                     });
                 }
             }
-            // Note times being sorted does not make deadlines sorted (a tap
-            // at 1000 ms misses at 1180 ms, after a mine at 1100 ms).
             deadlines.sort_unstable();
             state.deadlines = deadlines;
         }
-        // The whole chart's notes, also for a section, so a note moves the
-        // gauges as far as in a full play.
         let notes = match rule.denominator {
             Denominator::Judgments => chart
                 .lanes
@@ -741,8 +498,6 @@ impl<'a> Evaluator<'a> {
         if notes == 0 {
             return Err(EvalError::NoJudgeableNotes);
         }
-        // A whole chart has a judgeable note, so a deadline; a section
-        // without targets or mines is complete at its start.
         let final_deadline = lanes
             .iter()
             .filter_map(|l| l.deadlines.last().map(|d| d.time))
@@ -750,8 +505,6 @@ impl<'a> Evaluator<'a> {
             .max()
             .or(section.map(|s| s.start))
             .unwrap_or(TimeUs(0));
-        // The #TOTAL read, else the preset's default for the whole chart's
-        // notes; it sets the increment and each gauge's correction.
         let total_milli = match rule.total_mode {
             TotalMode::ScalesIncrease => headers
                 .total_milli
@@ -788,14 +541,11 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// The table `lane` is judged by after the window policy: its class's
-    /// windows, LN-end edges and empty POOR range.
     #[must_use]
     pub fn table(&self, lane: Lane) -> &LaneTable {
         self.tables.of_lane(lane)
     }
 
-    /// The table of the lane at `index`, below [`LANE_COUNT`].
     fn lane_table(&self, index: usize) -> &LaneTable {
         self.tables.of_lane(lane_of(index))
     }
@@ -805,67 +555,36 @@ impl<'a> Evaluator<'a> {
         self.ln_mode
     }
 
-    /// The running totals.
     #[must_use]
     pub const fn tally(&self) -> &Tally {
         &self.tally
     }
 
-    /// Each note's state and each lane's visual long-note hold as of the
-    /// last advance: what drawing takes from the play beside the totals
-    /// and gauges.
     #[must_use]
     pub const fn notes(&self) -> &NoteFacts {
         &self.notes
     }
 
-    /// Each lane's input as conversion left it as of the last advance:
-    /// every press and release edge conversion returned, judged or not
-    /// (section input outside its window and scratch release deadlines
-    /// included), and the lanes the opening holds as held without a press.
-    /// A [`reset`](Self::reset) starts it over from the new opening.
     #[must_use]
     pub const fn input(&self) -> &InputFacts {
         &self.input
     }
 
-    /// Every gauge's state, in the preset's order.
     #[must_use]
     pub fn gauges(&self) -> &[GaugeState] {
         self.gauges.states()
     }
 
-    /// The latest deadline of the chart, or of the section's targets: tap
-    /// and LN head misses (each by its lane class's late BAD edge), LN ends
-    /// and mines; for a section with none, its start. Completion, a
-    /// what-if's run and a section's recording window all read this one
-    /// value (design.md "Evaluation Stages"); none recomputes it.
     #[must_use]
     pub const fn final_deadline(&self) -> TimeUs {
         self.final_deadline
     }
 
-    /// Whether evaluation is complete ([`JudgeEventKind::SongEnd`] was
-    /// emitted).
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         self.ended
     }
 
-    /// The most events a whole play with at most `inputs` inputs can emit.
-    /// An output reserved to this capacity (and cleared between steps, never
-    /// shrunk) never reallocates in [`advance_to`](Self::advance_to).
-    ///
-    /// Each judgeable note is judged once (1 event plus one per gauge); a
-    /// long note is held at most once (1) and its visual hold, set only by
-    /// the press that takes its head, ends at most once (1), at a release
-    /// or at its end. Each input causes at most one press (an axis
-    /// reversing releases first, which only judges long notes and ends
-    /// visual holds), which plays a sound and may be an empty POOR (1 plus
-    /// one per gauge). A scratch release deadline only judges long notes
-    /// and ends visual holds. Each mine hits at most once (1 plus one per
-    /// gauge). Under CN and HCN, long-note ends and HCN ticks add theirs.
-    /// The song ends once.
     #[must_use]
     pub fn max_events(&self, inputs: usize) -> usize {
         let g = self.gauges.states().len();
@@ -878,7 +597,6 @@ impl<'a> Evaluator<'a> {
             .saturating_add(1)
     }
 
-    /// The judgeable notes and the mines evaluated.
     fn targets_and_mines(&self) -> (usize, usize) {
         let notes = self.lanes.iter().map(|l| l.targets.len()).sum();
         let mines = self
@@ -890,10 +608,6 @@ impl<'a> Evaluator<'a> {
         (notes, mines)
     }
 
-    /// The allowance for the evaluator's own tables:
-    /// [`TABLE_BYTES_PER_OBJECT`] per object of every lane of the chart, a
-    /// section's evaluation included, its note facts' exact bits
-    /// ([`NoteFacts::heap_bytes_for`]) and its HCN bodies' reserved table.
     #[must_use]
     pub fn table_bytes(&self) -> usize {
         let objects: usize = self.chart.lanes.iter().map(Vec::len).sum();
@@ -904,26 +618,11 @@ impl<'a> Evaluator<'a> {
             .saturating_add(bodies.saturating_mul(size_of::<Body>()))
     }
 
-    /// The heap bytes of the note facts ([`notes`](Self::notes)): what
-    /// each copy of them holds.
     #[must_use]
     pub fn note_bytes(&self) -> usize {
         NoteFacts::heap_bytes_for(self.chart)
     }
 
-    /// The most bytes [`evaluate`](crate::evaluate) holds at its peak for a
-    /// record of `inputs` inputs and `held` controls held at its start, under
-    /// this evaluator's chart and preset,
-    /// the caller's record included (design.md "Recording Capacity"): the
-    /// input four times (the record, the copy evaluated, the staging by
-    /// source and the merge) and the input ring; the event output at
-    /// [`max_events`](Self::max_events); each gauge's history at twice the
-    /// most points it can hold (one per judgment, empty POOR and mine hit),
-    /// never under a vector's least capacity, with its vector, its result
-    /// and [`GAUGE_BYTES`], and one history more for the copy a growth
-    /// makes; the [tables](Self::table_bytes); [`BATCH_SMALL_BYTES`]; and
-    /// the held-input snapshot twice (the record's and the copy evaluated).
-    /// Plain arithmetic, saturating.
     #[must_use]
     pub fn batch_bytes(&self, inputs: usize, held: usize) -> usize {
         let g = self.gauges.states().len();
@@ -951,14 +650,6 @@ impl<'a> Evaluator<'a> {
             .saturating_add(snapshot)
     }
 
-    /// Appends an input, in the order [`merge`](crate::merge) produced.
-    /// Never allocates: the ring keeps the capacity given at construction.
-    ///
-    /// # Errors
-    ///
-    /// The input is refused, and nothing changes, when the ring is full,
-    /// when its evaluation time is at or before the finalized watermark, or
-    /// when it is earlier than the previous input's.
     pub fn push_input(&mut self, ev: PhysicalInputEvent) -> Result<(), PushError> {
         let time = evaluation_time(&ev, self.device);
         if let Some(finalized) = self.finalized
@@ -966,8 +657,6 @@ impl<'a> Evaluator<'a> {
         {
             return Err(PushError::Finalized { time, finalized });
         }
-        // Inputs already processed are at or before `finalized`, so only the
-        // queued ones need checking.
         if let Some(&(last, _)) = self.inputs.back()
             && time < last
         {
@@ -980,16 +669,6 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
-    /// Processes every input and deadline at or before `watermark`, in the
-    /// order (time, inputs before deadlines, deadline kind, lane, sequence),
-    /// and appends the resulting events to `out`. Everything at or before
-    /// `watermark` is then final. `out` grows only past its capacity; see
-    /// [`max_events`](Self::max_events) for a capacity that is never passed.
-    ///
-    /// # Errors
-    ///
-    /// [`AdvanceError::Backward`], with nothing processed, when `watermark`
-    /// is earlier than one already advanced to.
     pub fn advance_to(
         &mut self,
         watermark: TimeUs,
@@ -1065,19 +744,6 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Converts `inputs`, in the order [`merge`](crate::merge) produced and
-    /// with evaluation times at or before `watermark`, without judging
-    /// (design.md "Play Lifecycle", the audio tail): each edge updates the
-    /// lanes' input ([`input`](Self::input)), each press edge calls
-    /// `sound` with its lane, the sound an unjudged press plays there (the
-    /// rule a press without a judgment follows in
-    /// [`advance_to`](Self::advance_to), over this evaluation's targets
-    /// only) and the input's receive time, and each pending scratch
-    /// release falls due at its deadline, after an input at the same
-    /// time. Nothing is judged, scored or emitted, and the finalized
-    /// watermark stays where it is: after completion, conversion goes on
-    /// past it. A press whose target has no sound calls nothing. Allocates
-    /// nothing.
     pub fn feedback_to(
         &mut self,
         inputs: &[PhysicalInputEvent],
@@ -1107,8 +773,6 @@ impl<'a> Evaluator<'a> {
         self.input.convert_to(watermark);
     }
 
-    /// Releases every pending scratch release whose deadline `due` takes,
-    /// in deadline order, into the lanes' input only.
     fn feedback_releases(&mut self, due: impl Fn(TimeUs) -> bool) {
         while let Some((at, _, axis)) = self.conversion.next_release().filter(|&(d, ..)| due(d)) {
             if let Some(LaneEdge::Release(lane)) = self.conversion.release_due(axis) {
@@ -1117,9 +781,6 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// The earliest pending deadline by (time, kind, lane): the lanes'
-    /// chart deadlines, the pending scratch releases, and the song end,
-    /// which comes after every chart deadline (none is later than it).
     fn next_deadline(&mut self) -> Option<(Deadline, usize)> {
         let mut best: Option<(Deadline, usize)> = None;
         let mut offer = |d: Deadline, lane: usize| {
@@ -1226,10 +887,6 @@ impl<'a> Evaluator<'a> {
             DeadlineKind::LnEnd => {
                 self.settle(lane, d.time, out);
                 let state = &mut self.lanes[lane];
-                // An unjudged head still waits for its press or its miss. A
-                // taken one is still held here, since a release would have
-                // ended both holds: the visual hold ends, and a long note
-                // held through its end keeps its head's judgment.
                 let visual = state.visual == Some(d.index);
                 let held = state.holding.filter(|h| h.target == d.index);
                 let note = state.targets[d.index];
@@ -1496,9 +1153,6 @@ impl<'a> Evaluator<'a> {
         let edges = self.conversion.apply(&ev, t);
         let acceptance = self.acceptance(t);
         let lead_in = acceptance == Acceptance::LeadIn;
-        // Every edge, judged or not, in its order (a reversal's release
-        // then its press, at one time): its lane's input, then its
-        // judgment, so each event carries the presses before it.
         for &edge in edges.as_slice() {
             match edge {
                 LaneEdge::Press(lane, _) => self.input.press(lane, t),
@@ -1523,8 +1177,6 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// How an input at evaluation time `t` is taken (design.md "Section
-    /// Evaluation").
     fn acceptance(&self, t: TimeUs) -> Acceptance {
         match self.section {
             None => Acceptance::Judged,
@@ -1534,17 +1186,6 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// The candidate scan of a press on `lane` at `t` (design.md "Evaluation
-    /// Stages", press resolution): one pass over the lane's targets, judged
-    /// and unjudged, located by time inside the envelope of the class's BAD
-    /// window and empty POOR range, each with its own bounds, not started at
-    /// the assignment cursor. It picks the primary among the unjudged
-    /// targets inside BAD by the assignment policy, and finds whether a
-    /// target lies inside the empty POOR range and names the nearest. It
-    /// also names the lane's latest target before the press: every target
-    /// before the press at or after the located start is visited, and the
-    /// one just before the start lies before the press, since the envelope
-    /// edges are magnitudes.
     fn scan(&self, lane: usize, t: TimeUs, table: &LaneTable) -> Scan {
         let (bad, good) = (table.windows.bad, table.windows.good);
         let range = table.empty_poor;
@@ -1565,9 +1206,6 @@ impl<'a> Evaluator<'a> {
         let mut primary: Option<(i128, usize)> = None;
         let mut against: Option<(i128, usize)> = None;
         let mut before = start.checked_sub(1);
-        // Each slice iterator skips to `start` directly, so the press costs
-        // no walk over the lane's earlier targets; `k` stays the position
-        // in `targets`.
         let targets = state.targets.iter().skip(start);
         let judged = state.judged.iter().skip(start);
         for (k, (&i, &judged)) in (start..).zip(targets.zip(judged)) {
@@ -1580,33 +1218,22 @@ impl<'a> Evaluator<'a> {
                 before = Some(k);
             }
             let past_bad = d < -i128::from(bad.early.0);
-            // Past the BAD window nothing can become the primary, and the
-            // empty POOR range matters only without one.
             if past_bad && primary.is_some() {
                 break;
             }
             let near = -i128::from(range.ahead.0) <= d && d <= i128::from(range.behind.0);
-            // Strictly nearer only, so a tie keeps the earlier note.
             if near && against.is_none_or(|(c, _)| d.abs() < c.abs()) {
                 against = Some((d, k));
             }
-            // Later notes lie farther ahead, so the first one past BAD
-            // also ends the search for the range's nearest.
             if past_bad && (against.is_some() || d < -i128::from(range.ahead.0)) {
                 break;
             }
-            // Every unjudged note inside BAD is eligible, taps and LN heads
-            // alike.
             if judged || past_bad || d > i128::from(bad.late.0) {
                 continue;
             }
             let replaces = match (self.rule.assignment, primary) {
                 (_, None) => true,
-                // Strictly nearer only, so a tie keeps the earlier note.
                 (Assignment::NearestTiesEarlier, Some((c, _))) => d.abs() < c.abs(),
-                // A later note takes over only once the press is past the
-                // taken note's late GOOD edge, and when it is not before
-                // the later note's early GOOD edge.
                 (Assignment::ComboPriority, Some((c, _))) => {
                     c > i128::from(good.late.0) && d >= -i128::from(good.early.0)
                 }
@@ -1622,11 +1249,6 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// The sound of a press on `lane` whose scan found `scan` (design.md
-    /// "The Only Output Is the Judgment Event Stream"): the note taken,
-    /// else the one an empty POOR is against, else the lane's latest
-    /// target before the press, else its first; `None` for a lane without
-    /// targets or a target without a sound.
     fn sound_of(&self, lane: usize, scan: &Scan) -> Option<SoundId> {
         let state = self.lanes.get(lane)?;
         let k = scan
@@ -1639,8 +1261,6 @@ impl<'a> Evaluator<'a> {
         self.chart.lanes.get(lane)?.get(i)?.sound
     }
 
-    /// A press edge on `lane` at evaluation time `t`. In a section's
-    /// lead-in (`lead_in`), a press that judges no target is ignored.
     fn press(
         &mut self,
         lane: usize,
@@ -1673,13 +1293,9 @@ impl<'a> Evaluator<'a> {
             against,
             ..
         } = scan;
-        // A lead-in press judges only inside its lane's first unjudged
-        // target's early window: no sound, no empty POOR otherwise.
         if lead_in && best.is_none() {
             return;
         }
-        // An empty POOR's deviation from the note it is against: early
-        // when pressed at or before it, 0 included.
         let empty_poor = against
             .filter(|_| best.is_none())
             .and_then(|k| state.targets.get(k))
@@ -1697,16 +1313,8 @@ impl<'a> Evaluator<'a> {
                 out,
             );
         }
-        // Emission order, all at the press's time (design.md "Evaluation
-        // Stages"): the sound above, the passed notes' POORs in note order,
-        // then the primary or the empty POOR.
         if let Some((deviation, k)) = best {
             match self.rule.miss {
-                // The earlier notes are passed: each is missed now, which
-                // also finishes a long note whose head it is, and its miss
-                // deadline is then skipped. All of them are unjudged, since
-                // under this rule a judgment passes every earlier note and
-                // misses come in note order.
                 MissRule::PoorAfterLateBadOrOvertaken =>
                 {
                     #[expect(
@@ -1726,7 +1334,6 @@ impl<'a> Evaluator<'a> {
                 let i = self.lanes[lane].targets[k];
                 (i, self.chart.lanes[lane][i])
             };
-            // Within the BAD window, at most 2^32 µs, so it fits in i64.
             let deviation = TimeUs(i64::try_from(deviation).unwrap_or(i64::MAX));
             let judgment = judgment_of(&table.windows, deviation);
             if let Some(end) = self.charge_end(lane, k) {
@@ -1737,8 +1344,6 @@ impl<'a> Evaluator<'a> {
             }
             let before_end = match note.kind {
                 NoteKind::Long { end, .. } => match self.rule.ln_mode.late_head {
-                    // A head pressed at or after its end decides the long
-                    // note at the press; the following release is ignored.
                     LateHeadRule::CompletesAtPress => (t < end).then_some(end),
                 },
                 NoteKind::Tap | NoteKind::Mine { .. } => None,
@@ -1752,9 +1357,6 @@ impl<'a> Evaluator<'a> {
                 reason = "`lane` comes from `Lane::index`, below LANE_COUNT"
             )]
             let state = &mut self.lanes[lane];
-            // A press edge needs the lane released, and every release ends
-            // both holds, so neither is set here. A BAD head's visual hold
-            // is kept though the note is scored at once.
             state.visual = Some(k);
             let hold = NoteHold {
                 note: index,
@@ -1763,7 +1365,6 @@ impl<'a> Evaluator<'a> {
             };
             self.notes.set_hold(lane_of(lane), Some(hold));
             if judgment == Judgment::Bad {
-                // No release can better a BAD head: decided at the press.
                 self.judge(lane, k, judgment, Some(deviation), t, Some(origin), out);
                 return;
             }
@@ -1816,11 +1417,6 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// A release edge on `lane` at evaluation time `t`: ends the visual
-    /// hold, reporting it, and judges the
-    /// held long note, the worse of its head's judgment and the release's
-    /// by the LN-end edges when before its end. `origin` is `None` for a
-    /// scratch release deadline.
     fn release(
         &mut self,
         lane: usize,
@@ -1864,10 +1460,6 @@ impl<'a> Evaluator<'a> {
             reason = "`lane` is below LANE_COUNT, `held.target` is a position in `targets`, and `targets` indexes the lane's notes"
         )]
         let end = self.chart.lanes[lane][self.lanes[lane].targets[held.target]].end();
-        // A held long note is judged by its end deadline, which comes after
-        // every input of its µs, so `t` is at most `end`. It is at least
-        // the head minus the BAD window, so with note times and LN ends in
-        // ±2^32 µs and edges at most 2^32 µs, −3·2^32 ≤ t − end ≤ 0.
         let before = TimeUs(t.0 - end.0);
         let judgment = held
             .judgment
@@ -1924,8 +1516,6 @@ impl<'a> Evaluator<'a> {
         self.start_body(lane, k, end, t);
     }
 
-    /// Takes and scores a target whose judgment is decided now: a tap, a
-    /// missed head, or a long note decided at its head's press.
     #[allow(clippy::too_many_arguments)]
     fn judge(
         &mut self,
@@ -1951,8 +1541,6 @@ impl<'a> Evaluator<'a> {
         );
     }
 
-    /// Scores a taken target: counts and their early and late sides, EX
-    /// score, combo, BP, its [`JudgeEventKind::Judged`] and the gauges.
     #[allow(clippy::too_many_arguments)]
     fn score(
         &mut self,
@@ -1979,10 +1567,6 @@ impl<'a> Evaluator<'a> {
             *score.breaks_combo.get(judgment),
             *score.counts_bp.get(judgment),
         );
-        // Early or late (design.md "Evaluation Stages", accounting): a
-        // miss is late; a long note finished by a release takes the side of
-        // whichever of its head and its release lies farther from its time,
-        // the release on a tie; otherwise the press's side, 0 early.
         let side = if side_deviation(deviation, release).is_some_and(|d| d.0 <= 0) {
             &mut self.tally.early
         } else {
@@ -2004,7 +1588,6 @@ impl<'a> Evaluator<'a> {
         self.change_gauges(Cause::Judged(judgment), time, origin, out);
     }
 
-    /// Applies `cause` to every gauge and reports each gauge's value.
     fn change_gauges(
         &mut self,
         cause: Cause,
@@ -2029,10 +1612,6 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// The presses of lane `lane` at `t` so far, which an event of that
-    /// lane at `t` carries ([`LaneInput::presses_at`]).
-    ///
-    /// [`LaneInput::presses_at`]: crate::LaneInput::presses_at
     fn presses_at(&self, lane: usize, t: TimeUs) -> u32 {
         self.input.lane(lane_of(lane)).presses_at(t)
     }
@@ -2054,7 +1633,6 @@ impl<'a> Evaluator<'a> {
     }
 }
 
-/// The best judgment whose window contains `deviation`; POOR if none does.
 fn judgment_of(windows: &JudgeWindows, deviation: TimeUs) -> Judgment {
     windows
         .table()
@@ -2070,7 +1648,6 @@ fn lane_of(index: usize) -> Lane {
         .unwrap_or(Lane::SCRATCH)
 }
 
-// Lint fixtures under this module's attribute: `cargo xtask check-lints`.
 #[cfg(tapestry_lint_fixtures)]
 #[path = "../lint-fixtures/in_play/mod.rs"]
 mod lint_fixtures;

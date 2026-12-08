@@ -1,6 +1,3 @@
-//! The tapestry preset: this player's own judgment. Every value is a starting
-//! point tuned by playing.
-
 use bms_model::TimeUs;
 
 use crate::{
@@ -25,7 +22,6 @@ const fn damage(v: GaugeValue) -> GaugeDelta {
     GaugeDelta::Fixed(GaugeValue(-v.0))
 }
 
-/// The tapestry preset.
 #[must_use]
 pub fn tapestry() -> RulePreset {
     let full_share = GaugeDelta::TotalShare { num: 1, den: 1 };
@@ -75,7 +71,6 @@ pub fn tapestry() -> RulePreset {
         id: "tapestry".to_owned(),
         version: 4,
         implementation: Implementation::Standard { version: 5 },
-        // One table for every lane: the scratch states the keys' table.
         tables: PerLaneClass::both(LaneTable {
             windows: JudgeWindows {
                 perfect: Window::symmetric(20 * MS),
@@ -170,8 +165,6 @@ mod tests {
         }
     }
 
-    /// The values of design.md "The tapestry Preset", written out in raw units (µs;
-    /// 1/100000 %), independent of the helpers `tapestry` uses.
     #[test]
     fn tapestry_preset_has_d7_values() {
         let w = |us| Window {

@@ -1,95 +1,52 @@
-//! Why a preset was rejected.
-
 use std::fmt;
 
 use crate::{Judgment, LaneClass};
 
-/// A side of a judgment window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
-    /// Before the note.
     Early,
-    /// After the note.
     Late,
 }
 
-/// Why [`RulePreset::validate`](crate::RulePreset::validate) rejected a
-/// preset.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuleError {
-    /// A name was empty.
     EmptyName {
-        /// The field.
         field: &'static str,
     },
-    /// A window edge was negative, or not wider than the better judgment's
-    /// edge on the same side.
     WindowsNotAscending {
-        /// The lane class whose table it is.
         class: LaneClass,
-        /// The side.
         side: Side,
-        /// The judgment whose edge is out of order.
         judgment: Judgment,
     },
-    /// The preset names an evaluation implementation or version this build
-    /// does not run.
     UnsupportedImplementation {
-        /// The implementation's name.
         name: &'static str,
-        /// Its version.
         version: u32,
     },
-    /// An LN-end edge was negative, or narrower than the better judgment's.
     LnEndFalling {
-        /// The lane class whose table it is.
         class: LaneClass,
-        /// The judgment whose edge is out of order.
         judgment: Judgment,
     },
-    /// An LN-end edge was narrower than the note window's early edge of the
-    /// same judgment and lane class, so a press held as long as its long
-    /// note could lose its head's judgment.
     LnEndNarrowerThanNote {
-        /// The lane class whose table it is.
         class: LaneClass,
-        /// The judgment.
         judgment: Judgment,
     },
-    /// A value that must be positive (or, for times, not negative) was not,
-    /// or a window edge, before or after a rank scale, passed
-    /// [`MAX_WINDOW_EDGE`](crate::MAX_WINDOW_EDGE).
     OutOfRange {
-        /// The field.
         field: &'static str,
     },
-    /// The preset has no gauge.
     NoGauges,
-    /// Two gauges share a name.
     DuplicateGauge {
-        /// The shared name.
         id: String,
     },
-    /// Two gauges share a lamp rank.
     DuplicateLamp {
-        /// The shared rank.
         rank: u16,
-        /// The gauge listed first with it.
         first: String,
-        /// The gauge listed second with it.
         second: String,
     },
-    /// A gauge value or factor is outside its bounds.
     GaugeOutOfBounds {
-        /// The gauge.
         id: String,
-        /// The field.
         field: &'static str,
     },
-    /// A gauge with a `#TOTAL` correction has a change that is a share of
-    /// the per-note increment, a combination no preset specifies.
     CorrectedShare {
-        /// The gauge.
         id: String,
     },
 }
@@ -143,58 +100,19 @@ impl fmt::Display for RuleError {
 
 impl std::error::Error for RuleError {}
 
-/// Why [`RulePreset::from_canonical_bytes`](crate::RulePreset::from_canonical_bytes)
-/// refused its bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CanonicalError {
-    /// The bytes start with another encoding version.
     UnsupportedVersion(u64),
-    /// The bytes ended inside a value.
     Truncated,
-    /// A varint does not fit in 64 bits.
     VarintOverflow,
-    /// A varint ends in a zero byte after its first, which the encoder never
-    /// writes.
     NonMinimalVarint,
-    /// A count is larger than the bytes left.
-    CountBeyondData {
-        /// The list or string.
-        field: &'static str,
-        /// The count read.
-        count: u64,
-    },
-    /// An enum tag or a boolean has no meaning.
-    UnknownTag {
-        /// The field.
-        field: &'static str,
-        /// The tag read.
-        tag: u64,
-    },
-    /// The implementation's name is not one this build knows.
-    UnknownImplementation {
-        /// The name read.
-        name: String,
-    },
-    /// A value does not fit in its field's type.
-    ValueTooLarge {
-        /// The field.
-        field: &'static str,
-    },
-    /// A string is not UTF-8.
-    InvalidUtf8 {
-        /// The field.
-        field: &'static str,
-    },
-    /// A fixed-length list has another length.
-    WrongLength {
-        /// The list.
-        field: &'static str,
-        /// The length read.
-        len: usize,
-    },
-    /// Bytes follow the preset; the count is how many.
+    CountBeyondData { field: &'static str, count: u64 },
+    UnknownTag { field: &'static str, tag: u64 },
+    UnknownImplementation { name: String },
+    ValueTooLarge { field: &'static str },
+    InvalidUtf8 { field: &'static str },
+    WrongLength { field: &'static str, len: usize },
     TrailingBytes(usize),
-    /// The decoded preset fails [`RulePreset::validate`](crate::RulePreset::validate).
     Invalid(RuleError),
 }
 

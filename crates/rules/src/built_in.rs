@@ -1,13 +1,7 @@
-//! The built-in presets, chosen by name (design.md "Standard Presets"). The
-//! list lives here so every crate that chooses a preset by name shares it.
-
 use crate::{RulePreset, beatoraja_style, lr2_style, tapestry};
 
-/// The built-in presets' names, each also its preset ID, in the order they
-/// are listed.
 pub const BUILT_IN_PRESETS: [&str; 3] = ["tapestry", "beatoraja-style", "lr2-style"];
 
-/// The built-in preset named `name`; `None` for any other name.
 #[must_use]
 pub fn built_in(name: &str) -> Option<RulePreset> {
     match name {
@@ -32,7 +26,6 @@ mod tests {
         assert_eq!(built_in("TAPESTRY"), None);
     }
 
-    /// The (gauge id, lamp rank) pairs, easiest clear first.
     fn by_lamp(preset: &RulePreset) -> Vec<(&str, u16)> {
         let mut gauges: Vec<_> = preset.gauges.iter().collect();
         gauges.sort_by_key(|g| g.lamp);
@@ -55,9 +48,6 @@ mod tests {
             by_lamp(&crate::tapestry()),
             [("normal", 0), ("survival", 1)]
         );
-        // Each lists its gauges easiest first, the order the displayed
-        // gauge steps through, so the default index 2 is NORMAL in the
-        // -style presets.
         for name in BUILT_IN_PRESETS {
             let preset = built_in(name).expect("a built-in");
             let listed: Vec<_> = preset

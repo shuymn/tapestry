@@ -1,17 +1,3 @@
-//! Judgment and gauge rule presets.
-//!
-//! A [`RulePreset`] holds every number and fixed choice the evaluator reads,
-//! plus the name and version of the evaluation implementation. Its
-//! [`canonical_bytes`](RulePreset::canonical_bytes) identify it in records.
-//! This crate takes no external dependency, so `eval`'s dependency closure
-//! stays `bms-model` and `rules`; reading preset files lives in `rules-toml`.
-//!
-//! Times are integer µs and gauges are fixed-point; this crate does not use
-//! floating point. The float lints below are partial checks: they catch float
-//! arithmetic and comparisons, not every use of a float type. The cast lints
-//! below reject `as` casts that may truncate, wrap, or lose the sign; they
-//! cover the library and its unit tests, not integration tests.
-
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic, clippy::float_cmp)]
 #![deny(

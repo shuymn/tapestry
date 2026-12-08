@@ -48,8 +48,6 @@ fn source(kind: DeviceKind, offset: i64, bindings: &[(u32, u8)]) -> SourceRecord
     }
 }
 
-/// `s` with an axis per `(control, lane, mode)`; the other settings are
-/// distinct per axis and from every other field.
 fn with_axes(mut s: SourceRecord, axes: &[(u32, u8, AxisMode)]) -> SourceRecord {
     s.axis_out_of_range = 3;
     s.profile.axes = axes
@@ -77,13 +75,9 @@ fn preset_record(bytes: &[u8]) -> PresetRecord {
     }
 }
 
-/// A record with three sources, a held control, a disconnect, an arrival
-/// and a suspend abort, and `n_events` input events.
 fn sample(n_events: usize) -> PlayRecord {
     let opened_at = 5_000_000;
     let mut events = Vec::with_capacity(n_events);
-    // Source 2 disconnects halfway and sends nothing after; sources 0 and 1
-    // interleave. Several events share a batch time.
     let half = n_events / 2;
     for i in 0..n_events {
         let at = opened_at + (i as i64 / 2) * 1_250;
@@ -170,7 +164,6 @@ fn sample(n_events: usize) -> PlayRecord {
     }
 }
 
-/// A file around `body`, as `encode` writes it, at zstd `level`.
 fn wrap(body: &[u8], level: i32) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -186,9 +179,6 @@ fn limits() -> DecodeLimits {
 
 #[test]
 fn an_event_takes_at_most_max_event_bytes() {
-    // Source 63, a delta from 0 to i64::MIN (zigzag u64::MAX: 10
-    // bytes), the control tag, control u32::MAX (5) and value i32::MIN
-    // (zigzag 0xFFFF_FFFF: 5).
     let worst = |kind| PhysicalInputEvent {
         received: TimeUs(i64::MIN),
         source: SourceId(63),
@@ -205,7 +195,6 @@ fn an_event_takes_at_most_max_event_bytes() {
     };
     assert_eq!(len(control), crate::MAX_EVENT_BYTES);
     assert_eq!(len(InputKind::Disconnected), 12);
-    // The standard limits leave room for about 2.9 Mi worst-case events.
     assert_eq!(
         crate::max_record_events(&DecodeLimits::STANDARD),
         ((64 << 20) - (1 << 20)) / 22
@@ -226,8 +215,6 @@ fn round_trip_preserves_every_field() {
 #[test]
 fn extreme_and_empty_values_round_trip() {
     let mut rec = sample(30);
-    // A source's first event at 0 with `opened_at` far above it, then the
-    // extremes of the time range on interleaved sources.
     rec.events = vec![
         control(0, 0, 1, 1),
         control(1, i64::MIN, 2, i32::MIN),
@@ -261,9 +248,6 @@ fn event_times_are_deltas_per_source() {
     ];
     let mut w = Writer::default();
     write_events(&mut w, TimeUs(100), &events);
-    // Per event: source, zigzag delta, tag 0, control, zigzag value. Source
-    // 0 counts from `opened_at` (100): deltas 0 then 5; source 1 starts at
-    // 0, so -100 then 3.
     assert_eq!(
         w.0,
         [
@@ -300,7 +284,6 @@ fn events_of_unknown_sources_are_refused() {
 fn newer_version_is_refused() {
     let file = encode(&sample(10));
     assert!(decode(&file, &limits()).is_ok());
-    // Before the first release, older versions are refused too.
     for v in [FORMAT_VERSION + 1, u16::MAX, 0, FORMAT_VERSION - 1] {
         let mut newer = file.clone();
         newer[4..6].copy_from_slice(&v.to_le_bytes());
@@ -313,8 +296,6 @@ fn newer_version_is_refused() {
 
 #[test]
 fn a_record_from_before_the_out_of_range_counts_is_refused() {
-    // Format 2 had no out-of-range count per source. Its files are refused
-    // by their version, before the body is read, with no conversion.
     let mut old = wrap(&body_bytes(&golden()), 3);
     old[4..6].copy_from_slice(&2_u16.to_le_bytes());
     assert_eq!(
@@ -325,8 +306,6 @@ fn a_record_from_before_the_out_of_range_counts_is_refused() {
 
 #[test]
 fn a_record_from_before_the_input_failure_reason_is_refused() {
-    // Format 3 had no "input failed" reason; its files are refused by
-    // their version, with no conversion.
     let mut old = wrap(&body_bytes(&golden()), 3);
     old[4..6].copy_from_slice(&3_u16.to_le_bytes());
     assert_eq!(
@@ -337,8 +316,6 @@ fn a_record_from_before_the_input_failure_reason_is_refused() {
 
 #[test]
 fn a_record_from_before_the_wake_policy_is_refused() {
-    // Format 4 had no wake policy; its files are refused by their version,
-    // with no conversion.
     let mut old = wrap(&body_bytes(&golden()), 3);
     old[4..6].copy_from_slice(&4_u16.to_le_bytes());
     assert_eq!(
@@ -349,8 +326,6 @@ fn a_record_from_before_the_wake_policy_is_refused() {
 
 #[test]
 fn a_record_from_before_the_speed_is_refused() {
-    // Format 5 had no speed; its files are refused by their version, with
-    // no conversion to 1×.
     let mut old = wrap(&body_bytes(&golden()), 3);
     old[4..6].copy_from_slice(&5_u16.to_le_bytes());
     assert_eq!(
@@ -361,8 +336,6 @@ fn a_record_from_before_the_speed_is_refused() {
 
 #[test]
 fn a_record_from_before_the_practice_fields_is_refused() {
-    // Format 6 had no practice conditions; its files are refused by their
-    // version, with no conversion to a full play.
     let mut old = wrap(&body_bytes(&golden()), 3);
     old[4..6].copy_from_slice(&6_u16.to_le_bytes());
     assert_eq!(
@@ -371,8 +344,6 @@ fn a_record_from_before_the_practice_fields_is_refused() {
     );
 }
 
-/// A round of `[10 s, 20 s)` with a 2 s lead-in, its third attempt, with
-/// `normal` at 50 % and `survival` at 70 %.
 fn practice() -> Practice {
     Practice {
         start: TimeUs(10_000_000),
@@ -414,7 +385,6 @@ fn practice_rounds_round_trip_and_a_repeated_gauge_id_is_refused() {
         decode(&encode(&rec), &limits()),
         Err(DecodeError::InvalidValue("initial gauge ID"))
     );
-    // Tag 3 names no play type.
     let sections = split_sections(&body_bytes(&golden()));
     let mut other = sections.clone();
     let session = &mut other[Section::Session as usize];
@@ -429,9 +399,6 @@ fn practice_rounds_round_trip_and_a_repeated_gauge_id_is_refused() {
 
 #[test]
 fn initial_gauges_beyond_the_data_are_refused_before_allocating() {
-    // A round's session section that claims u64::MAX gauges in a few
-    // bytes: refused by the bytes left, before anything is reserved for
-    // them.
     let sections = split_sections(&body_bytes(&golden()));
     let mut other = sections.clone();
     let session = &mut other[Section::Session as usize];
@@ -460,8 +427,6 @@ fn every_speed_round_trips_and_one_off_the_ladder_is_refused() {
         rec.speed = speed;
         assert_eq!(decode(&encode(&rec), &limits()), Ok(rec));
     }
-    // The session section ends with the speed's k, then the LN mode; 9, 31
-    // and a k past u32 name no speed.
     let rec = golden();
     let sections = split_sections(&body_bytes(&rec));
     let session = &sections[Section::Session as usize];
@@ -521,8 +486,6 @@ fn both_wake_policies_round_trip_and_another_is_refused() {
         rec.devices.wake = wake;
         assert_eq!(decode(&encode(&rec), &limits()), Ok(rec));
     }
-    // A timer policy ends the devices section with its tag and period;
-    // tag 2 names no policy.
     let mut rec = sample(5);
     rec.devices.wake = WakePolicy::Timer { heartbeat_us: 7 };
     let mut sections = split_sections(&body_bytes(&rec));
@@ -556,8 +519,6 @@ fn truncated_body_is_an_error_not_a_panic() {
 #[test]
 fn oversized_declared_length_is_refused_before_decompressing() {
     let max = DecodeLimits::STANDARD.max_uncompressed;
-    // The body is not zstd data: only a check made before decompressing
-    // can report the length.
     let mut file = MAGIC.to_vec();
     file.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     file.push(1);
@@ -573,7 +534,6 @@ fn oversized_declared_length_is_refused_before_decompressing() {
     file[7..11].copy_from_slice(&max.to_le_bytes());
     assert_eq!(decode(&file, &limits()), Err(DecodeError::Decompress));
 
-    // A body that decompresses beyond its declared length stops there.
     let body = body_bytes(&sample(40));
     let declared = u32::try_from(body.len()).unwrap();
     let mut short = wrap(&body, 3);
@@ -593,7 +553,6 @@ fn oversized_declared_length_is_refused_before_decompressing() {
 #[test]
 fn section_length_beyond_remaining_bytes_is_an_error() {
     let body = body_bytes(&sample(20));
-    // The first section's length.
     let mut first = body.clone();
     first[..4].copy_from_slice(&u32::MAX.to_le_bytes());
     assert_eq!(
@@ -604,7 +563,6 @@ fn section_length_beyond_remaining_bytes_is_an_error() {
             remaining: body.len() - 4,
         })
     );
-    // The last section's length, one past the end of the body.
     let mut offset = 0;
     let mut last = 0;
     while offset < body.len() {
@@ -626,9 +584,6 @@ fn section_length_beyond_remaining_bytes_is_an_error() {
     );
 }
 
-/// The golden record's starting tuning: Classic from MAIN, the multiplier,
-/// steps and target green number off their defaults, SUDDEN+ and HIDDEN+ on
-/// with SUDDEN+ the target, LIFT at its default, `H` = 3/2.
 fn golden_tuning() -> StartTuning {
     StartTuning {
         mode: TuningMode::Classic,
@@ -651,8 +606,6 @@ fn golden_tuning() -> StartTuning {
     }
 }
 
-/// [`golden_tuning`]'s section, written by hand from the layout in the
-/// crate documentation: each value a LEB128 varint.
 const GOLDEN_TUNING: [u8; 19] = [
     0, // Classic
     2, // MAIN
@@ -666,7 +619,6 @@ const GOLDEN_TUNING: [u8; 19] = [
     1, 3, 2, // H = 3/2
 ];
 
-/// The fixed record of [`golden`], before its axes.
 fn golden_base() -> PlayRecord {
     PlayRecord {
         ln_mode: bms_model::LnMode::Ln,
@@ -746,9 +698,6 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A small fixed record whose body is pinned by hash: two sources, the
-/// controller with two axes, one absolute and one relative, and a report
-/// of each.
 fn golden() -> PlayRecord {
     let mut rec = golden_base();
     let axis = |control, l, mode, press, hold, release| AxisBinding {
@@ -767,22 +716,12 @@ fn golden() -> PlayRecord {
     ];
     rec.events.insert(4, control(1, 1_200_000, 0x1_0030, 131));
     rec.events.insert(5, control(1, 1_250_000, 0x1_0035, -4));
-    // The absolute axis reported 4 values outside its declared range.
     rec.devices.sources[1].axis_out_of_range = 4;
     rec.ln_mode = LnMode::Hcn;
     rec
 }
 
-/// SHA-256 of `body_bytes(&golden())`: format 8's golden body
-/// ([`GOLDEN_BODY_SHA256_8`]) with [`GOLDEN_TUNING`] inserted as its
-/// tuning section, its empty history section (three zero counts) taken
-/// out and the LN mode (2, HCN) after the session's speed, which
-/// `golden_body` checks piece by piece.
 const GOLDEN_BODY_SHA256: &str = "c11ce2de5f6a20a9b65af2c471087ca7d44edb356278f04b80bf9422ff1de2b9";
-/// The same body without its tuning section and with the empty history
-/// section: format 8's golden body,
-/// computed by a separate encoder written from the layout in the crate
-/// documentation.
 const GOLDEN_BODY_SHA256_8: &str =
     "084307354a6c395baa664d6b428549053c61d3cb81f1f040339dc4859465c7ef";
 
@@ -792,9 +731,6 @@ fn golden_body() {
     let file = encode(&rec);
     assert_eq!(file[4..6], FORMAT_VERSION.to_le_bytes());
     let body = body_bytes(&rec);
-    // The tuning section and the LN mode, then the rest: format 8's body
-    // with both taken out and its empty history section put back is
-    // unchanged.
     let mut sections = split_sections(&body);
     assert_eq!(sections[Section::Tuning as usize], GOLDEN_TUNING);
     sections.remove(Section::Tuning as usize);
@@ -805,7 +741,6 @@ fn golden_body() {
         GOLDEN_BODY_SHA256_8
     );
     assert_eq!(hex(&Sha256::digest(&body)), GOLDEN_BODY_SHA256);
-    // Another zstd encoding of the same body decodes to the same record.
     for level in [1, 3, 19] {
         assert_eq!(decode(&wrap(&body, level), &limits()), Ok(rec.clone()));
     }
@@ -813,11 +748,8 @@ fn golden_body() {
 
 #[test]
 fn malformed_axes_are_refused() {
-    // The devices section of a single controller with one axis, each
-    // field forgeable: (axis count, lane, mode).
     let devices = |count: u64, l: u64, mode: u64| {
         let mut w = Writer::default();
-        // One source: controller, raw input, offset 0, no bindings.
         w.raw(&[1, 1, 0, 0, 0]);
         w.uint(count);
         w.uint(0x1_0030);
@@ -827,11 +759,8 @@ fn malformed_axes_are_refused() {
             w.uint(256);
         }
         w.raw(&[2, 1, 7]);
-        // No value outside the range.
         w.uint(0);
-        // Audio and display offsets.
         w.raw(&[0, 0]);
-        // A timer wake policy of 1 ms.
         w.uint(1);
         w.uint(1_000);
         w.0
@@ -841,8 +770,6 @@ fn malformed_axes_are_refused() {
         sections[4] = payload;
         decode(&wrap(&join_sections(sections), 3), &limits())
     };
-    // Well formed, the section reads, and the error comes from the events
-    // of source 1, which this single source does not have.
     assert_eq!(
         decode_with(&mut sections, devices(1, 0, 1)),
         Err(DecodeError::UnknownSource(1))
@@ -863,7 +790,6 @@ fn malformed_axes_are_refused() {
 
 #[test]
 fn records_binding_more_than_the_limits_are_refused() {
-    // Well-formed records whose bytes hold every binding they declare.
     let axis = |i: u32| AxisBinding {
         control: ControlId(0x1_0000 + i),
         lane: lane(0),
@@ -885,25 +811,18 @@ fn records_binding_more_than_the_limits_are_refused() {
     };
     let decoded = |rec: &PlayRecord| decode(&encode(rec), &limits()).map(|_| ());
     let refused = Err(DecodeError::TooManyBindings);
-    // Per source: 8 axes and 256 keys fit, one more of either does not.
     assert_eq!(decoded(&record(1, 256, 8)), Ok(()));
     assert_eq!(decoded(&record(1, 256, 9)), refused);
     assert_eq!(decoded(&record(1, 257, 8)), refused);
-    // In all: 16 axes and 1024 keys fit, more do not.
     assert_eq!(decoded(&record(2, 0, 8)), Ok(()));
     assert_eq!(decoded(&record(3, 0, 6)), refused);
     assert_eq!(decoded(&record(4, 256, 1)), Ok(()));
     assert_eq!(decoded(&record(5, 205, 1)), refused);
-    // A hundred thousand axes in about a megabyte is refused at its count.
     let huge = record(1, 0, 100_000);
     assert!(body_bytes(&huge).len() < 2 << 20);
     assert_eq!(decoded(&huge), refused);
 }
 
-/// The held-input snapshot names each control once, at most as many per
-/// source and in all as a profile can bind; a hundred thousand entries in
-/// a small record are refused at their count, before anything is
-/// allocated for them.
 #[test]
 fn an_oversized_held_snapshot_is_refused() {
     let with = |sources: u16, per_source: u32| {
@@ -921,10 +840,8 @@ fn an_oversized_held_snapshot_is_refused() {
         u32::try_from(eval::MAX_BINDINGS_PER_SOURCE + eval::MAX_AXES_PER_SOURCE).unwrap();
     assert_eq!(decoded(&with(1, per_source)), Ok(()));
     assert_eq!(decoded(&with(1, per_source + 1)), refused);
-    // In all: four full sources fit, a fifth does not.
     assert_eq!(decoded(&with(3, per_source)), Ok(()));
     assert_eq!(decoded(&with(5, per_source)), refused);
-    // One control named twice.
     let mut twice = with(1, 2);
     twice.start.held.push((SourceId(0), ControlId(1), 0));
     assert_eq!(decoded(&twice), refused);
@@ -935,9 +852,6 @@ fn an_oversized_held_snapshot_is_refused() {
 
 #[test]
 fn two_thousand_notes_fit_in_tens_of_kb() {
-    // Autoplay of 2000 taps 60 ms apart over 2 minutes, cycling the 8
-    // lanes: one scripted source presses each note's control at the note
-    // and releases it 40 ms later, so the events come out in time order.
     let scan = |l: Lane| 0x1e + l.index() as u32;
     let mut events = Vec::with_capacity(4000);
     for i in 0..2000_i64 {
@@ -977,7 +891,6 @@ fn preset_hash_is_sha256_of_canonical_bytes() {
         hash,
         <[u8; 32]>::from(Sha256::digest(preset.canonical_bytes()))
     );
-    // Of every built-in, and of one with long names, written in pieces.
     for name in rules::BUILT_IN_PRESETS {
         let p = rules::built_in(name).unwrap();
         assert_eq!(
@@ -1017,7 +930,6 @@ fn status_reasons_and_end_statuses_are_pinned() {
         },
     };
     let none = [false; 4];
-    // End status tag, zigzag finalized watermark (-2 is 3), reason bits.
     let cases = [
         (status(EndStatus::PlayedToEnd, none), [0, 3, 0]),
         (status(EndStatus::EndedMidway, none), [1, 3, 0]),
@@ -1048,8 +960,6 @@ fn status_reasons_and_end_statuses_are_pinned() {
     }
 }
 
-/// A play whose input thread failed is incomplete for that reason alone
-/// (its round trip is in `status_reasons_and_end_statuses_are_pinned`).
 #[test]
 fn an_input_failure_alone_marks_the_record_incomplete() {
     let input_failed = Incomplete {
@@ -1093,7 +1003,6 @@ fn lowered_limits_refuse_files_sources_and_events() {
     );
 }
 
-/// The payloads of `body`'s sections, in order.
 fn split_sections(body: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     let mut rest = body;
@@ -1131,31 +1040,23 @@ fn forged_counts_are_refused_before_allocating() {
         w.0
     };
     let beyond = DecodeError::CountBeyondData;
-    // (section index, forged payload, expected error, limits)
     let cases = [
-        // The app version string's length, after two versions.
         (0, payload(&[3, 5], huge, &[]), beyond(huge), limits()),
-        // `#RANDOM` results, after the four hashes and the seed.
         (1, payload(&[0; 113], huge, &[]), beyond(huge), limits()),
-        // Five sources take at least 20 bytes; none are left.
         (4, payload(&[], 5, &[]), beyond(5), limits()),
-        // Held controls, after `opened_at`.
         (5, payload(&[0], huge, &[]), beyond(huge), limits()),
-        // Events, with the event limit out of the way.
         (
             Section::Events as usize,
             payload(&[], huge, &[]),
             beyond(huge),
             no_event_limit,
         ),
-        // Two events take at least six bytes; five are left.
         (
             Section::Events as usize,
             payload(&[], 2, &[0, 0, 1, 0, 0]),
             beyond(2),
             limits(),
         ),
-        // Arrivals.
         (
             Section::Arrivals as usize,
             payload(&[], huge, &[]),

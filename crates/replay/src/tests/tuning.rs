@@ -1,16 +1,11 @@
-//! The starting tuning (design.md "Input Log Format"): its section, its
-//! value checks, and its presence exactly when the record played.
-
 use super::{GOLDEN_TUNING, golden, join_sections, limits, sample, split_sections, wrap};
 use crate::{
     CoverRecord, DecodeError, EndStatus, HiSpeedRatio, PlayRecord, Section, StartTuning,
     body_bytes, decode, encode,
 };
 
-/// A change to the starting tuning.
 type Change = fn(&mut StartTuning);
 
-/// `sample`'s record with its starting tuning changed by `change`.
 fn with(change: impl FnOnce(&mut StartTuning)) -> PlayRecord {
     let mut rec = sample(3);
     let mut t = StartTuning::default();
@@ -64,23 +59,19 @@ fn a_value_off_its_range_or_grid_is_refused() {
         (|t| t.classic_step_x100 = 101, "classic step"),
         (|t| t.floating_step_x100 = 0, "floating step"),
         (|t| t.floating_step_x100 = 105, "floating step"),
-        // In range, off the grid of fives.
         (|t| t.floating_step_x100 = 7, "floating step"),
         (|t| t.green_target = 0, "green target"),
         (|t| t.green_target = 6001, "green target"),
         (|t| t.sudden.amount = 1001, "cover amount"),
         (|t| t.hidden.amount = 1001, "cover amount"),
-        // A zero denominator.
         (
             |t| t.hispeed = Some(HiSpeedRatio { num: 1, den: 0 }),
             "hi-speed",
         ),
-        // Not in lowest terms.
         (
             |t| t.hispeed = Some(HiSpeedRatio { num: 4, den: 2 }),
             "hi-speed",
         ),
-        // Below 0.01 and above 20.
         (
             |t| t.hispeed = Some(HiSpeedRatio { num: 1, den: 101 }),
             "hi-speed",
@@ -102,8 +93,6 @@ fn a_value_off_its_range_or_grid_is_refused() {
 #[test]
 fn an_unknown_tag_is_refused() {
     let sections = split_sections(&body_bytes(&sample(3)));
-    // The default tuning's section: Floating, START, 100, 25, 50, 300,
-    // three covers off, no target, no multiplier.
     let base: Vec<u8> = vec![1, 0, 100, 25, 50, 0xac, 0x02, 0, 0, 0, 0, 0, 0, 0, 0];
     assert_eq!(sections[Section::Tuning as usize], base);
     let cases = [
@@ -140,10 +129,8 @@ fn a_played_record_without_its_tuning_section_is_refused() {
 fn a_capture_cancelled_before_playback_writes_and_reads_no_tuning() {
     let mut rec = golden();
     rec.status.end = EndStatus::CancelledBeforePlayback(crate::CancelReason::Quit);
-    // A tuning given with no played attempt is not written.
     let mut sections = split_sections(&body_bytes(&rec));
     assert!(sections[Section::Tuning as usize].is_empty());
-    // A tuning section on such a record is refused.
     sections[Section::Tuning as usize] = GOLDEN_TUNING.to_vec();
     assert_eq!(
         decode(&wrap(&join_sections(&sections), 3), &limits()),
