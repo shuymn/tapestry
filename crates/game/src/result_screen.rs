@@ -1,25 +1,3 @@
-//! The result screen's model (design.md "Play Lifecycle", "Extension
-//! Boundaries"): the presets a play can be viewed under, the view, and a
-//! summary of the play under each preset viewed.
-//!
-//! - **Entries** are the shelf's, identified by kind and name ([`EntryId`]),
-//!   with the preset the play used pinned as played when no listed preset
-//!   has the record's hash.
-//! - **Landing** on an entry resolves its status: the play's own summary
-//!   for the record's hash, a cached summary, a file that never loaded, an
-//!   evaluation over the budget, or else an evaluation now, on the caller's
-//!   thread, condensed into a [`ViewSummary`] and cached, the least
-//!   recently viewed summary evicted first when the cache is full.
-//! - **Graphs** of every view are condensed on one time axis, fixed when
-//!   the screen is built ([`Axis`]).
-//! - **A sync** with the shelf, when its revision moved, rebuilds the
-//!   entries, works out what changed for each by comparing the two
-//!   snapshots, keeps the latest notices, and lands the view again on its
-//!   entry, or on the play's own preset when its entry went away.
-//!
-//! The view never changes the play preset. Everything here runs on the
-//! result screen, where allocation is allowed.
-
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,69 +16,40 @@ use crate::result_graphs::{Axis, ResultGraphs, listed};
 use crate::results::{ReEvaluate, ReEvaluationError, ResultContext};
 use crate::session::PlayReport;
 
-/// The most summaries the screen keeps; the least recently viewed goes
-/// first, never the viewed one.
 pub const RESULT_CACHE: usize = 32;
 
-/// The gauges a summary shows, in the preset's order.
 pub const SHOWN_GAUGES: usize = 6;
 
-/// The notices the screen keeps: the latest ones.
 pub const NOTICES: usize = 2;
 
-/// What an entry is: names are not identities, since a refused user file
-/// can have a built-in's stem.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum EntryId {
-    /// A built-in, by name.
     BuiltIn(String),
-    /// A user preset file, by stem.
     UserFile(String),
-    /// The preset the play used, by its hash, listed while no shelf entry
-    /// has that hash.
     AsPlayed([u8; 32]),
 }
 
-/// One preset the play can be viewed under.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewEntry {
-    /// What it is.
     pub id: EntryId,
-    /// Its name.
     pub name: String,
-    /// Whether it is the shelf's chosen preset, which the next play uses.
     pub chosen: bool,
-    /// The preset, unless its file never loaded.
     pub preset: Option<Arc<RulePreset>>,
-    /// The preset's hash.
     pub hash: Option<[u8; 32]>,
-    /// Why its file did not load at the last check, if it did not.
     pub error: Option<PresetFileError>,
 }
 
-/// A listed gauge at the end of a view's evaluation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GaugeEnd {
-    /// Its index in the viewed preset.
     pub gauge: u16,
-    /// Its value.
     pub value: GaugeValue,
-    /// Whether it is cleared.
     pub cleared: bool,
-    /// When a survival gauge failed, if it did.
     pub failed_at: Option<TimeUs>,
-    /// It started at its start value, the practice record holding no
-    /// value it accepts.
     pub started_at_default: bool,
 }
 
-/// The bytes a [`ViewSummary`] holds on the heap: its graphs' one
-/// allocation, the timelines in it, the reference counts included. The
-/// same for every play.
 pub const SUMMARY_BYTES: usize = size_of::<ArcBlock>();
 
-/// The layout of an `Arc<ResultGraphs>`'s allocation: two counts, then
-/// the value.
 #[expect(dead_code, reason = "measured for its size only")]
 struct ArcBlock {
     strong: usize,
@@ -108,40 +57,19 @@ struct ArcBlock {
     value: ResultGraphs,
 }
 
-/// What a view shows of the play under one preset: the totals, the listed
-/// gauges, what the input covers, the gauges' graphs and the deviations.
-/// [`SUMMARY_BYTES`] on the heap and a fixed size inline, whatever the
-/// play.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewSummary {
-    /// Counts, EX score, BP, max combo and empty POORs.
     pub tally: Tally,
-    /// The listed gauges, in the list's order
-    /// ([`listed`](crate::result_graphs::listed)): the preset's first six,
-    /// or its first five with the emphasized one in the fifth slot when it
-    /// is not among them.
     pub gauges: [Option<GaugeEnd>; SHOWN_GAUGES],
-    /// How many gauges are not listed.
     pub more_gauges: u16,
-    /// What the recorded input covers.
     pub coverage: Coverage,
-    /// Whether this is the play as it was judged.
     pub as_played: bool,
-    /// The listed gauges' graphs, the press deviations and the timelines.
     pub graphs: Arc<ResultGraphs>,
-    /// The rates, grade, clear, gauge and timing statistics a skin reads.
     pub figures: ResultFigures,
-    /// The view against the best under its preset before this play; `None`
-    /// until it is read ([`ResultScreen::compare_best`]).
     pub best: Option<BestCompare>,
 }
 
 impl ViewSummary {
-    /// The summary of `e`, evaluated on `chart` under `preset`, on `axis`
-    /// and `basis`: `defaults` says per gauge whether it started at its
-    /// start value (empty for a full play), and the gauge of ID
-    /// `displayed`, if the preset has one, is emphasized, or else the
-    /// preset's first. Allocates only the graphs, [`SUMMARY_BYTES`].
     #[must_use]
     #[expect(clippy::too_many_arguments, reason = "each a part of the view")]
     pub fn of(
@@ -195,8 +123,6 @@ impl ViewSummary {
         }
     }
 
-    /// The slot of the listed gauge whose rule in `preset`, the viewed
-    /// preset, has the ID `id`.
     fn slot_of(&self, preset: &RulePreset, id: &str) -> Option<usize> {
         self.graphs.traces.iter().position(|t| {
             t.as_ref()
@@ -205,9 +131,6 @@ impl ViewSummary {
         })
     }
 
-    /// Emphasizes the listed gauge in `slot`: the graph's emphasized trace
-    /// and the figures' gauge end value become its; the clear and every
-    /// other figure stay. Whether the emphasis moved.
     fn emphasize(&mut self, slot: usize) -> bool {
         let to = u8::try_from(slot).ok();
         if self.graphs.emphasized == to {
@@ -222,56 +145,32 @@ impl ViewSummary {
     }
 }
 
-/// What the view shows, by precedence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewStatus<'a> {
-    /// The play recorded nothing, whatever is viewed.
     NothingRecorded,
-    /// The viewed file never loaded.
     CannotLoad(&'a PresetFileError),
-    /// Evaluating under the viewed preset needs more than the budget.
-    OverBudget {
-        /// The bytes it needs.
-        needed: usize,
-        /// The budget.
-        budget: usize,
-    },
-    /// The play could not be evaluated under it.
+    OverBudget { needed: usize, budget: usize },
     Failed(&'a ReEvaluationError),
-    /// The play under it.
     Ready(&'a ViewSummary),
 }
 
-/// Something that changed on the shelf while the result shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Notice {
-    /// The viewed or chosen entry of this name loaded a new version.
     Reloaded(String),
-    /// The chosen preset of this name reloaded: the next play uses it.
     NextPlayUsesIt(String),
-    /// The viewed entry of this name went away: the view is back on the
-    /// play's own preset.
     Removed(String),
-    /// A file failed to load, newly or with another error.
     Failed(PresetFileError),
-    /// The presets folder could not be listed.
     ListingFailed(PresetFileError),
 }
 
-/// How the view landed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Landed {
     Nothing,
     CannotLoad,
-    OverBudget {
-        needed: usize,
-        budget: usize,
-    },
-    /// A summary by hash: the play's own, or the cache's.
+    OverBudget { needed: usize, budget: usize },
     Hash([u8; 32]),
 }
 
-/// A cached summary of the play under the preset of `hash`.
 #[derive(Clone, Debug)]
 struct Cached {
     hash: [u8; 32],
@@ -279,28 +178,17 @@ struct Cached {
     used: u64,
 }
 
-/// The result screen of one play.
 #[derive(Clone, Debug)]
 pub struct ResultScreen {
     entries: Vec<ViewEntry>,
     cursor: usize,
-    /// The shelf's revision the entries were built from.
     revision: u64,
     listing_error: Option<PresetFileError>,
-    /// The hash of the preset the play used.
     played: [u8; 32],
-    /// The play's own summary; `None` without a record.
     own: Option<Result<ViewSummary, ReEvaluationError>>,
-    /// The time axis every view is condensed on: from the play's start to
-    /// the as-played final deadline, or, when the play has no own
-    /// evaluation, the first what-if's.
     axis: Option<Axis>,
-    /// The ID of the gauge the play displayed.
     displayed: Option<String>,
-    /// The ID of the gauge the last gauge step chose, emphasized in every
-    /// view that lists it ([`step_gauge`](Self::step_gauge)).
     chosen: Option<String>,
-    /// What every view shares: the attempt's notes and timeline bins.
     basis: ResultBasis,
     cache: Vec<Cached>,
     uses: u64,
@@ -309,15 +197,10 @@ pub struct ResultScreen {
     budget: usize,
     evaluations: u64,
     last_evaluation: Option<Duration>,
-    /// The player's totals every view shows: `None` until read, then the
-    /// read's answer, `None` within when they are unavailable.
     totals: Option<Option<PlayerTotals>>,
 }
 
 impl ResultScreen {
-    /// The screen of `report`'s play of `chart`, listing `shelf`, the view on
-    /// the play's own preset; an evaluation needing more than `budget`
-    /// bytes is refused.
     #[must_use]
     pub fn new(report: &PlayReport, shelf: &Shelf, chart: &Chart, budget: usize) -> Self {
         let played = report
@@ -400,8 +283,6 @@ impl ResultScreen {
             totals: None,
         };
         screen.entries = screen.snapshot(report, shelf);
-        // A folder that could not be listed before the result showed is
-        // still not listed: said on entry, as a later failure would be.
         if let Some(e) = shelf.listing_error() {
             screen.notify(Notice::ListingFailed(e.clone()));
         }
@@ -410,28 +291,21 @@ impl ResultScreen {
         screen
     }
 
-    /// The entries, in the order the view steps through them.
     #[must_use]
     pub fn entries(&self) -> &[ViewEntry] {
         &self.entries
     }
 
-    /// The viewed entry's index.
     #[must_use]
     pub const fn cursor(&self) -> usize {
         self.cursor
     }
 
-    /// The hash of the preset the play used: its entry is its own.
     #[must_use]
     pub const fn played(&self) -> [u8; 32] {
         self.played
     }
 
-    /// Whether the play's own view cleared: its lamp is not failed
-    /// ([`ResultFigures::cleared`](crate::ResultFigures::cleared)),
-    /// whichever view is shown; `None` when the play has no lamp of its
-    /// own (no record, or its own evaluation failed).
     #[must_use]
     pub fn own_cleared(&self) -> Option<bool> {
         match &self.own {
@@ -440,13 +314,11 @@ impl ResultScreen {
         }
     }
 
-    /// The viewed entry.
     #[must_use]
     pub fn viewed(&self) -> Option<&ViewEntry> {
         self.entries.get(self.cursor)
     }
 
-    /// What the view shows.
     #[must_use]
     pub fn status(&self) -> ViewStatus<'_> {
         match &self.landed {
@@ -471,8 +343,6 @@ impl ResultScreen {
         }
     }
 
-    /// The viewed file's standing error while its last good version is
-    /// viewed.
     #[must_use]
     pub fn file_error(&self) -> Option<&PresetFileError> {
         self.viewed()
@@ -480,38 +350,30 @@ impl ResultScreen {
             .and_then(|e| e.error.as_ref())
     }
 
-    /// The latest notices, oldest first.
     pub fn notices(&self) -> impl Iterator<Item = &Notice> {
         self.notices.iter()
     }
 
-    /// How many evaluations the screen ran.
     #[must_use]
     pub const fn evaluations(&self) -> u64 {
         self.evaluations
     }
 
-    /// How long the latest evaluation took.
     #[must_use]
     pub const fn last_evaluation(&self) -> Option<Duration> {
         self.last_evaluation
     }
 
-    /// The time axis every view is condensed on, once any evaluation
-    /// fixed it.
     #[must_use]
     pub const fn axis(&self) -> Option<Axis> {
         self.axis
     }
 
-    /// How many summaries are cached.
     #[must_use]
     pub fn cached(&self) -> usize {
         self.cache.len()
     }
 
-    /// Moves the view `by` entries, wrapping at both ends, and lands it.
-    /// Whether anything shown changed.
     pub fn step(&mut self, by: isize, report: &PlayReport, chart: &Chart) -> bool {
         let n = self.entries.len();
         if n <= 1 {
@@ -523,11 +385,6 @@ impl ResultScreen {
         true
     }
 
-    /// A gauge step (design.md "Play Lifecycle", a view shows): chooses the
-    /// viewed summary's listed gauge after the emphasized one, the last
-    /// followed by the first, by its gauge ID, and emphasizes it. A view
-    /// with fewer than two listed gauges, or with no summary, takes no
-    /// step. Whether anything shown changed.
     pub fn step_gauge(&mut self) -> bool {
         let Some(preset) = self.viewed().and_then(|e| e.preset.clone()) else {
             return false;
@@ -553,9 +410,6 @@ impl ResultScreen {
         self.emphasize_viewed()
     }
 
-    /// Emphasizes in the viewed summary the gauge the last gauge step chose
-    /// while it is listed, else the one the play displayed, else the viewed
-    /// preset's first. Whether the emphasis moved.
     fn emphasize_viewed(&mut self) -> bool {
         let Some(preset) = self.viewed().and_then(|e| e.preset.clone()) else {
             return false;
@@ -578,7 +432,6 @@ impl ResultScreen {
         slot.is_some_and(|s| summary.emphasize(s))
     }
 
-    /// The viewed summary, while the view has one.
     fn viewed_summary_mut(&mut self) -> Option<&mut ViewSummary> {
         let Landed::Hash(hash) = self.landed else {
             return None;
@@ -594,10 +447,6 @@ impl ResultScreen {
         summary.and_then(|s| s.as_mut().ok())
     }
 
-    /// Catches up with `shelf` if its revision moved since the last sync:
-    /// rebuilds the entries, notes what changed, and lands the view again
-    /// on its entry, or on the play's own preset when its entry went away.
-    /// Whether anything shown changed.
     pub fn sync(&mut self, report: &PlayReport, shelf: &Shelf, chart: &Chart) -> bool {
         if shelf.revision() == self.revision {
             return false;
@@ -631,7 +480,6 @@ impl ResultScreen {
             }
             match (&new.error, &before.error) {
                 (Some(e), b) if b.as_ref() != Some(e) => found.push(Notice::Failed(e.clone())),
-                // Recovered: the file's failure notices go.
                 (None, Some(b)) => self
                     .notices
                     .retain(|n| !matches!(n, Notice::Failed(f) if f.path == b.path)),
@@ -645,8 +493,6 @@ impl ResultScreen {
         self.cursor = match at {
             Some(i) => i,
             None => {
-                // The pinned entry goes when a listed preset has the play's
-                // hash again: that is no removal.
                 if let Some(o) = old.get(self.cursor)
                     && !matches!(o.id, EntryId::AsPlayed(_))
                 {
@@ -659,37 +505,22 @@ impl ResultScreen {
         true
     }
 
-    /// What every view shares: the attempt's notes and timeline bins.
     #[must_use]
     pub const fn basis(&self) -> ResultBasis {
         self.basis
     }
 
-    /// Reads the player's totals through `read` while they are unread:
-    /// once per result, every view sharing the answer, an unavailable one
-    /// included (design.md "Personal Bests", skin projections).
     pub fn read_totals(&mut self, read: &mut dyn FnMut() -> Option<PlayerTotals>) {
         if self.totals.is_none() {
             self.totals = Some(read());
         }
     }
 
-    /// The player's totals every view shows: `None` while unread, `Some`
-    /// of `None` when they were read as unavailable.
     #[must_use]
     pub const fn totals(&self) -> Option<Option<PlayerTotals>> {
         self.totals
     }
 
-    /// Compares the viewed result with the best under the viewed preset
-    /// before this play, once per summary (design.md "Personal Bests",
-    /// skin projections): for the play's own preset the best its count's
-    /// transaction read before it, and otherwise, or when the play was not
-    /// counted, what `lookup` answers for the view's key and preset. A
-    /// practice round's section compares with none: its largest EX score
-    /// is the section's and a best the whole chart's, so its best is
-    /// unavailable, with no read. A view that is not ready, or whose best
-    /// was read, is left as it is.
     pub fn compare_best(
         &mut self,
         report: &PlayReport,
@@ -747,7 +578,6 @@ impl ResultScreen {
         self.notices.push_back(notice);
     }
 
-    /// The entry of the play's own preset.
     fn played_entry(&self) -> usize {
         self.entries
             .iter()
@@ -755,8 +585,6 @@ impl ResultScreen {
             .unwrap_or(0)
     }
 
-    /// The shelf's entries, with the play's preset pinned when none has
-    /// its hash, before the entry of its name.
     fn snapshot(&self, report: &PlayReport, shelf: &Shelf) -> Vec<ViewEntry> {
         let mut entries: Vec<ViewEntry> = shelf
             .entries()
@@ -794,16 +622,11 @@ impl ResultScreen {
         entries
     }
 
-    /// Resolves the viewed entry's status, evaluating the play under it
-    /// when nothing has yet, and emphasizes the gauge a gauge step chose
-    /// while the view lists it.
     fn land(&mut self, report: &PlayReport, chart: &Chart) {
         self.resolve(report, chart);
         self.emphasize_viewed();
     }
 
-    /// Resolves the viewed entry's status, evaluating the play under it
-    /// when nothing has yet.
     fn resolve(&mut self, report: &PlayReport, chart: &Chart) {
         let Some(record) = &report.record else {
             self.landed = Landed::Nothing;
@@ -835,8 +658,6 @@ impl ResultScreen {
             };
             return;
         }
-        // Evicted before the new summary is condensed: the cache never
-        // holds more than its capacity.
         if self.cache.len() >= RESULT_CACHE
             && let Some(lru) = self
                 .cache
@@ -860,8 +681,6 @@ impl ResultScreen {
         );
         self.last_evaluation = Some(began.elapsed());
         self.evaluations += 1;
-        // Condensed at once: the event stream and the histories go with
-        // the evaluation.
         let summary = evaluated.map(|r| {
             let axis = *self.axis.get_or_insert(Axis {
                 origin: record.play_type.practice().map_or(TimeUs(0), |p| p.start),
@@ -887,12 +706,6 @@ impl ResultScreen {
     }
 }
 
-/// The bytes evaluating `record` of `chart` under `preset` and condensing
-/// it hold at their peak: `replay::verify::batch_bytes`, the estimate a
-/// rebuild admits each record with, and the summary built while the
-/// evaluation is alive ([`SUMMARY_BYTES`]); `None` when the evaluator
-/// refuses them, which the evaluation then reports. Every lane object
-/// counts, a section's record included.
 #[must_use]
 pub fn what_if_bytes(chart: &Chart, preset: &RulePreset, record: &PlayRecord) -> Option<usize> {
     replay::verify::batch_bytes(record, chart, preset)

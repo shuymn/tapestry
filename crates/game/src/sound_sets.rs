@@ -1,29 +1,3 @@
-//! Sound sets (design.md "Audio", system sounds; "Threat Model", T18): the
-//! `[sounds]` settings, the scan for sets, one pick's resolution of each
-//! kind's file, the recovery state that keeps a set that crashed a launch
-//! from crashing the next, and the decode of one pick into a
-//! [`SystemGeneration`].
-//!
-//! - [`scan`] lists the folders under a root without entering a link or
-//!   junction, and keeps each folder whose own marker resolves (`clear` for
-//!   a sound set, `select` for a BGM set), within [`ScanLimits`].
-//! - [`resolve`] finds each kind's file: its `.wav` name, then `.flac`,
-//!   `.ogg` and `.mp3`, first in the picked set and then in `defaultsound\`.
-//!   A candidate must stay inside its folder once canonicalized, be a
-//!   regular file and keep its extension; one that does not is refused and
-//!   named, and lookup moves on.
-//! - [`Recovery`] owns `sound-sets.toml` under the exclusive lock
-//!   `sound-sets.lock`: a source's identity is committed as the marker
-//!   before any of its files is read for decoding and cleared after, and a
-//!   marker found at startup quarantines that identity.
-//! - [`decode_pick`] decodes a pick source by source under its marker,
-//!   charging one [`PickBudget`]. A pick is a whole: a kind it finds no
-//!   file for is silent in it, whatever an earlier pick played.
-//!
-//! The candidates' names are this module's constants, so they pass the
-//! chart sounds' name rules ("Loading Limits") by construction; their
-//! containment and file type are checked on disk.
-
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
@@ -45,49 +19,31 @@ pub use crate::save::LinkCount;
 use crate::save::{open_lock, write_atomic};
 use crate::settings::{DataRoot, PlayerSettingsError};
 
-/// The decoded bytes one pick may hold (design.md "Memory Budget").
 pub const PICK_BYTES: u64 = 128 * 1024 * 1024;
 
-/// The version of `sound-sets.toml` this build reads and writes.
 pub const SOUND_SETS_VERSION: i64 = 1;
 
-/// The extensions a kind's file is tried with, in order.
 pub const EXTENSIONS: [&str; 4] = ["wav", "flac", "ogg", "mp3"];
 
-/// The keys `[sounds]` takes.
 pub(crate) const SOUND_KEYS: [&str; 3] = ["sound_root", "bgm_root", "loop_result"];
 
-/// `[sounds]` of `player.toml`: where the sets are found, and whether the
-/// result's sound loops. Absent, a root is the data root's `sound\` or
-/// `bgm\`; empty, no set of that kind is found.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct SoundSettings {
-    /// The sound sets' root, an absolute path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound_root: Option<PathBuf>,
-    /// The BGM sets' root, an absolute path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bgm_root: Option<PathBuf>,
-    /// Whether the result's `clear` or `fail` loops (design.md "State
-    /// Model", system sounds, Result), `false` by default. Read once, at
-    /// startup.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub loop_result: bool,
 }
 
 impl SoundSettings {
-    /// Whether nothing is set, so nothing is written.
     #[must_use]
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }
 
-    /// Checks that each root given is empty or absolute.
-    ///
-    /// # Errors
-    ///
-    /// [`PlayerSettingsError::SoundRoot`] for the first root refused.
     pub fn check(&self) -> Result<(), PlayerSettingsError> {
         for (key, root) in [
             ("sound_root", &self.sound_root),
@@ -106,7 +62,6 @@ impl SoundSettings {
         Ok(())
     }
 
-    /// The root of `role`'s sets, `None` when it is set empty.
     #[must_use]
     pub fn root(&self, role: SetRole, data: &DataRoot) -> Option<PathBuf> {
         let (given, default) = match role {
@@ -121,17 +76,13 @@ impl SoundSettings {
     }
 }
 
-/// Which sets a root holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SetRole {
-    /// Sound sets: every kind but `select` and `decide`; marked by `clear`.
     Sound,
-    /// BGM sets: `select` and `decide`; marked by `select`.
     Bgm,
 }
 
 impl SetRole {
-    /// The kind whose file makes a folder a set of this role.
     #[must_use]
     pub const fn marker(self) -> SystemKind {
         match self {
@@ -140,7 +91,6 @@ impl SetRole {
         }
     }
 
-    /// The role of the set that gives `kind`.
     #[must_use]
     pub const fn of(kind: SystemKind) -> Self {
         match kind {
@@ -150,7 +100,6 @@ impl SetRole {
     }
 }
 
-/// The file name of `kind` without its extension, as the source names it.
 #[must_use]
 pub const fn file_stem(kind: SystemKind) -> &'static str {
     match kind {
@@ -170,19 +119,14 @@ pub const fn file_stem(kind: SystemKind) -> &'static str {
     }
 }
 
-/// Bounds on a scan. Provisional: no source value or measurement fixes them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanLimits {
-    /// The deepest folder entered, the root at depth 0.
     pub depth: usize,
-    /// Folders listed per root, the root included.
     pub folders: usize,
-    /// Entries listed per root.
     pub entries: usize,
 }
 
 impl Default for ScanLimits {
-    /// Depth 8, 4 096 folders and 65 536 entries.
     fn default() -> Self {
         Self {
             depth: 8,
@@ -192,14 +136,10 @@ impl Default for ScanLimits {
     }
 }
 
-/// A scan bound that was reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanCap {
-    /// A folder deeper than [`ScanLimits::depth`] was not entered.
     Depth,
-    /// [`ScanLimits::folders`] were listed: the scan stopped.
     Folders,
-    /// [`ScanLimits::entries`] were listed: the scan stopped.
     Entries,
 }
 
@@ -214,20 +154,12 @@ impl fmt::Display for ScanCap {
     }
 }
 
-/// What a scan found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scanned {
-    /// The sets' canonical folders, sorted.
     pub sets: Vec<PathBuf>,
-    /// The caps reached, each once.
     pub caps: Vec<ScanCap>,
 }
 
-/// Lists the folders under `root`, at any depth and the root included, and
-/// keeps those whose own `role` marker resolves ([`SetRole::marker`],
-/// looked up in that folder only). A link or junction is never entered, a
-/// linked root included. At a cap the scan stops with what it found
-/// ([`ScanCap`]).
 #[must_use]
 pub fn scan(root: &Path, role: SetRole, limits: &ScanLimits) -> Scanned {
     let mut out = Scanned::default();
@@ -254,7 +186,6 @@ pub fn scan(root: &Path, role: SetRole, limits: &ScanLimits) -> Scanned {
         };
         let mut children = Vec::new();
         for entry in list {
-            // A folder whose listing the cap cuts is not kept.
             if entries == limits.entries {
                 cap(&mut out, ScanCap::Entries);
                 break 'scan;
@@ -286,20 +217,13 @@ fn set_if_marked(folder: &Path, role: SetRole, out: &mut Scanned) {
     }
 }
 
-/// Why a candidate file was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// It leads out of its folder once links are resolved.
     Escapes,
-    /// It is not a regular file (a folder, a FIFO, a device).
     NotAFile,
-    /// It could not be resolved (a dangling link).
     Unresolved,
-    /// It leads to a file named with another extension.
     Extension,
-    /// Its metadata could not be read for a reason other than its absence.
     Unreadable(io::ErrorKind),
-    /// Its decode refused it.
     File(FileRefusal),
 }
 
@@ -316,12 +240,9 @@ impl fmt::Display for Why {
     }
 }
 
-/// A file refused, to be named once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
-    /// The candidate's path.
     pub path: PathBuf,
-    /// Why.
     pub why: Why,
 }
 
@@ -336,11 +257,6 @@ impl fmt::Display for Refused {
     }
 }
 
-/// `kind`'s file in the canonical `folder`: the first of its names with
-/// [`EXTENSIONS`] that exists and that [`admit`] admits. Only a name the
-/// system reports not found is absent: one whose metadata cannot be read,
-/// or that exists but is not admitted, is refused into `refused` and the
-/// next is tried. Nothing is opened: a FIFO is refused by its type.
 fn locate(folder: &Path, kind: SystemKind, refused: &mut Vec<Refused>) -> Option<PathBuf> {
     for ext in EXTENSIONS {
         let joined = folder.join(format!("{}.{ext}", file_stem(kind)));
@@ -357,14 +273,6 @@ fn locate(folder: &Path, kind: SystemKind, refused: &mut Vec<Refused>) -> Option
     None
 }
 
-/// The canonical path and metadata of the existing candidate `joined` of
-/// the canonical `folder`, named with `ext`, when it is admitted: once
-/// canonicalized it stays inside the folder, is a regular file and keeps
-/// the extension `ext`. tapestry writes no file with an audio extension,
-/// so a symbolic link or junction never admits one of its own files. A
-/// hard link can: it is a second name of the file, with the name's own
-/// extension. So [`SourceIdentity`] stamps an admitted file only while it
-/// has no other name.
 fn admit(folder: &Path, joined: &Path, ext: &str) -> Result<(PathBuf, fs::Metadata), Why> {
     let canonical = joined.canonicalize().map_err(|_| Why::Unresolved)?;
     if !canonical.starts_with(folder) {
@@ -383,8 +291,6 @@ fn admit(folder: &Path, joined: &Path, ext: &str) -> Result<(PathBuf, fs::Metada
     Ok((canonical, meta))
 }
 
-/// A candidate's own metadata, links not followed; in tests, an injected
-/// error first.
 fn candidate_metadata(path: &Path) -> io::Result<fs::Metadata> {
     #[cfg(test)]
     if let Some(kind) = inject::metadata_fault(path) {
@@ -393,7 +299,6 @@ fn candidate_metadata(path: &Path) -> io::Result<fs::Metadata> {
     fs::symlink_metadata(path)
 }
 
-/// A test-only hook that fails a chosen candidate's metadata read.
 #[cfg(test)]
 mod inject {
     use std::cell::RefCell;
@@ -401,11 +306,9 @@ mod inject {
     use std::path::{Path, PathBuf};
 
     thread_local! {
-        /// The candidates whose metadata read fails on this thread.
         static METADATA: RefCell<Vec<(PathBuf, ErrorKind)>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// The metadata read of `path` fails with `kind` on this thread.
     pub fn fail_metadata(path: &Path, kind: ErrorKind) {
         METADATA.with(|m| m.borrow_mut().push((path.to_owned(), kind)));
     }
@@ -415,48 +318,22 @@ mod inject {
     }
 }
 
-/// One file of a source's identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileStamp {
-    /// Its name in the source's folder.
     pub name: String,
-    /// Its size in bytes.
     pub size: u64,
-    /// Its modification time, ns since the Unix epoch.
     pub mtime_ns: i64,
 }
 
-/// A source's identity (design.md T18): its canonical folder with a stamp
-/// of each candidate file of every kind that exists in it, sorted by name.
-/// A candidate lookup admits ([`admit`]) and whose file has no other name
-/// is stamped with the size and modification time of the file it resolves
-/// to, so a link is followed only to a regular file inside the folder.
-/// Any other candidate (a link or junction to a folder, out of the folder
-/// or that cannot be resolved, a folder, a device, a file that also has
-/// another name or whose count of names cannot be read) is stamped by its
-/// name alone: the identity reads none of its size and times, which can
-/// move with whatever is written in or through it, the recovery state
-/// included when the data root lies in the set. (An admitted file with
-/// another name or no count still decodes; only its stamp is its name.)
-/// tapestry makes no link, and its writes never go through one
-/// ([`crate::create_fresh`], [`crate::open_lock`]), so they can at most
-/// end one, which changes the identity once. It covers every kind
-/// whatever role the folder serves, so a folder that is a sound set, a BGM
-/// set and `defaultsound\` at once has one identity, and its quarantine
-/// holds for every role. A change of any stamp makes another identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceIdentity {
-    /// The canonical folder.
     pub path: PathBuf,
-    /// Its candidate files that exist.
     pub files: Vec<FileStamp>,
 }
 
 impl SourceIdentity {
-    /// The identity of the canonical `folder`, `links` giving the count of
-    /// names of an admitted candidate's file.
     fn of(folder: &Path, links: LinkCount) -> Self {
         let mut files = Vec::new();
         for kind in SystemKind::ALL {
@@ -487,8 +364,6 @@ impl SourceIdentity {
     }
 }
 
-/// `meta`'s modification time in ns since the Unix epoch, 0 when the system
-/// gives none.
 fn mtime_ns(meta: &fs::Metadata) -> i64 {
     meta.modified()
         .ok()
@@ -504,19 +379,14 @@ impl fmt::Display for SourceIdentity {
     }
 }
 
-/// Where a kind's file comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
-    /// The picked sound set.
     SoundSet,
-    /// The picked BGM set.
     BgmSet,
-    /// `defaultsound\`.
     Defaults,
 }
 
 impl Source {
-    /// Every source, in the order a pick decodes them.
     pub const ALL: [Self; 3] = [Self::SoundSet, Self::BgmSet, Self::Defaults];
 
     const fn index(self) -> usize {
@@ -524,58 +394,30 @@ impl Source {
     }
 }
 
-/// What a pick decodes: at most one set of each role, chosen beforehand,
-/// and `defaultsound\` behind them.
 #[derive(Clone, Debug)]
 pub struct SetPick {
-    /// The sound set, if one was chosen.
     pub sound_set: Option<PathBuf>,
-    /// The BGM set, if one was chosen.
     pub bgm_set: Option<PathBuf>,
-    /// `defaultsound\`.
     pub defaults: PathBuf,
-    /// The generation's id.
     pub id: GenId,
-    /// The device rate the sounds are decoded at.
     pub rate: u32,
-    /// The per-file caps.
     pub limits: BankLimits,
-    /// Sources skipped for the run (a decode of theirs panicked).
     pub skipped: Vec<SourceIdentity>,
 }
 
-/// A kind's file after resolution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resolved {
-    /// The file, from `source`.
-    Found {
-        /// The canonical path.
-        path: PathBuf,
-        /// Where it comes from.
-        source: Source,
-    },
-    /// No candidate exists, or every one that exists was refused: the
-    /// kind is silent in the pick (the decision sound: the tone).
+    Found { path: PathBuf, source: Source },
     Silent,
 }
 
-/// One pick's resolution.
 #[derive(Clone, Debug)]
 pub struct Resolution {
-    /// Per kind ([`SystemKind::index`]).
     pub kinds: [Resolved; SYSTEM_KINDS],
-    /// Per source ([`Source::ALL`]), its identity when it takes part: it
-    /// exists and is not excluded.
     pub sources: [Option<SourceIdentity>; 3],
-    /// The candidates refused.
     pub refused: Vec<Refused>,
 }
 
-/// Resolves each kind of `pick`: its `.wav` name, then `.flac`, `.ogg` and
-/// `.mp3`, in the picked set of its role and then in `defaultsound\`. A
-/// source that `excluded` names (quarantined or skipped) takes no part, as
-/// if absent. `links` counts the names of a candidate's file, for its
-/// source's identity.
 pub fn resolve(
     pick: &SetPick,
     links: LinkCount,
@@ -620,8 +462,6 @@ pub fn resolve(
     }
 }
 
-/// An index below `n` from a hasher with fresh random keys, as the source
-/// draws a set at random; 0 when `n` is 0.
 #[must_use]
 pub fn random_index(n: usize) -> usize {
     let n = u64::try_from(n).unwrap_or(u64::MAX).max(1);
@@ -630,9 +470,6 @@ pub fn random_index(n: usize) -> usize {
     usize::try_from(h.finish() % n).unwrap_or(0)
 }
 
-/// Chooses one of `sets` (a [`scan`]'s) with `index`, leaving out those
-/// whose identity `recovery` quarantines or `skipped` holds; the identity
-/// is read only for a set whose folder one of them names.
 pub fn choose(
     sets: &[PathBuf],
     recovery: &mut Recovery,
@@ -657,45 +494,22 @@ pub fn choose(
     open.get(at).map(|p| (*p).clone())
 }
 
-/// What a lock, read and write of the recovery state go through: the disk,
-/// or a test's seam.
 pub trait RecoveryFs: Send {
-    /// Takes the exclusive lock at `path`, creating the file, and holds it
-    /// until this value is dropped: `Ok(false)` when another holds it.
-    ///
-    /// # Errors
-    ///
-    /// The I/O error that kept it from being tried.
     fn lock(&mut self, path: &Path) -> io::Result<bool>;
 
-    /// The bytes of `path`, `None` when it does not exist.
-    ///
-    /// # Errors
-    ///
-    /// The I/O error of the read.
     fn read(&mut self, path: &Path) -> io::Result<Option<Vec<u8>>>;
 
-    /// Writes `bytes` to `path` atomically and flushed.
-    ///
-    /// # Errors
-    ///
-    /// The I/O error of the write.
     fn write(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()>;
 
-    /// How a candidate's count of names is read for a [`SourceIdentity`].
     /// The standard library reads it portably only on Unix, so the caller
     /// supplies it.
     fn links(&self) -> LinkCount;
 }
 
-/// A [`LinkCount`] that reads nothing: every candidate counts by its name
-/// alone.
 const fn no_count(_: &Path) -> Option<u64> {
     None
 }
 
-/// The recovery state on disk, with an OS lock held by its file handle,
-/// and the [`LinkCount`] it was given.
 #[derive(Debug)]
 pub struct DiskFs {
     lock: Option<File>,
@@ -703,7 +517,6 @@ pub struct DiskFs {
 }
 
 impl DiskFs {
-    /// The disk, counting a candidate's names with `links`.
     #[must_use]
     pub fn new(links: LinkCount) -> Self {
         Self { lock: None, links }
@@ -711,9 +524,6 @@ impl DiskFs {
 }
 
 impl Default for DiskFs {
-    /// The disk with no count of names: an identity then stamps every
-    /// candidate by its name alone, so a quarantine expires only when a
-    /// candidate is added, removed or renamed.
     fn default() -> Self {
         Self::new(no_count)
     }
@@ -755,74 +565,38 @@ impl RecoveryFs for DiskFs {
     }
 }
 
-/// Why the recovery state is unavailable: no set decodes for the run.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Unavailable {
-    /// Another instance holds `sound-sets.lock`.
     #[error(
         "{} is held by another tapestry: sound sets are off for this run",
         .path.display()
     )]
-    Locked {
-        /// The lock file.
-        path: PathBuf,
-    },
-    /// The lock could not be tried.
+    Locked { path: PathBuf },
     #[error("{} cannot be locked ({}): sound sets are off for this run", .path.display(), .failure.message())]
-    Lock {
-        /// The lock file.
-        path: PathBuf,
-        /// What the system said.
-        failure: IoFailure,
-    },
-    /// The state file could not be read.
+    Lock { path: PathBuf, failure: IoFailure },
     #[error(
         "{} cannot be read ({}): sound sets are off for this run; move it aside to use them again",
         .path.display(),
         .failure.message()
     )]
-    Read {
-        /// The state file.
-        path: PathBuf,
-        /// What the system said.
-        failure: IoFailure,
-    },
-    /// The state file is not of its shape.
+    Read { path: PathBuf, failure: IoFailure },
     #[error(
         "{} cannot be parsed ({detail}): sound sets are off for this run; move it aside to use \
          them again",
         .path.display()
     )]
-    Parse {
-        /// The state file.
-        path: PathBuf,
-        /// What the parser said.
-        detail: String,
-    },
-    /// The state file is of another version: nothing is converted.
+    Parse { path: PathBuf, detail: String },
     #[error(
         "{} has version {}; this tapestry reads only version {SOUND_SETS_VERSION}: sound sets \
          are off for this run; move it aside to use them again",
         .path.display(),
         .found.map_or_else(|| "none".to_owned(), |v| v.to_string())
     )]
-    Version {
-        /// The state file.
-        path: PathBuf,
-        /// Its `version`, if it has one.
-        found: Option<i64>,
-    },
-    /// A commit of the state file failed.
+    Version { path: PathBuf, found: Option<i64> },
     #[error("{} cannot be written ({}): sound sets are off for this run", .path.display(), .failure.message())]
-    Commit {
-        /// The state file.
-        path: PathBuf,
-        /// What the system said.
-        failure: IoFailure,
-    },
+    Commit { path: PathBuf, failure: IoFailure },
 }
 
-/// `sound-sets.toml`, version 1.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StateFile {
@@ -833,9 +607,6 @@ struct StateFile {
     quarantined: Vec<SourceIdentity>,
 }
 
-/// The one owner of `sound-sets.toml` (design.md T18): it holds the
-/// exclusive lock for its life, and writes the file only from the state it
-/// holds.
 pub struct Recovery {
     fs: Box<dyn RecoveryFs>,
     path: PathBuf,
@@ -851,25 +622,13 @@ impl fmt::Debug for Recovery {
     }
 }
 
-/// A recovery state opened at startup.
 #[derive(Debug)]
 pub struct Opened {
-    /// The state, locked.
     pub recovery: Recovery,
-    /// The source a marker named, now quarantined, to be named once.
     pub quarantined: Option<SourceIdentity>,
 }
 
 impl Recovery {
-    /// Takes the lock on `sound-sets.lock`, then reads `sound-sets.toml`:
-    /// no file is created and committed; a marker found is moved to the
-    /// quarantine and committed.
-    ///
-    /// # Errors
-    ///
-    /// [`Unavailable`]: the lock is held or cannot be tried, the file
-    /// cannot be read or parsed or is of another version (it is left as it
-    /// is), or a commit failed.
     pub fn open(root: &DataRoot, mut fs: Box<dyn RecoveryFs>) -> Result<Opened, Unavailable> {
         let lock = root.sound_sets_lock();
         match fs.lock(&lock) {
@@ -936,28 +695,21 @@ impl Recovery {
         toml::from_str(text).map_err(|e| parse(e.to_string()))
     }
 
-    /// The quarantined identities.
     #[must_use]
     pub fn quarantined(&self) -> &[SourceIdentity] {
         &self.state.quarantined
     }
 
-    /// The marker committed now, if any.
     #[must_use]
     pub fn decoding(&self) -> Option<&SourceIdentity> {
         self.state.decoding.as_ref()
     }
 
-    /// Whether a quarantined identity names `folder`.
     #[must_use]
     pub fn names(&self, folder: &Path) -> bool {
         self.state.quarantined.iter().any(|q| q.path == folder)
     }
 
-    /// Whether `identity` may decode: not while it equals a quarantined
-    /// one. A folder has one identity whatever role it serves, so a
-    /// quarantined identity of the same folder that differs is stale (its
-    /// candidates changed): it is dropped, and the next commit writes that.
     pub fn admits(&mut self, identity: &SourceIdentity) -> bool {
         if self.state.quarantined.contains(identity) {
             return false;
@@ -966,21 +718,11 @@ impl Recovery {
         true
     }
 
-    /// Commits `identity` as the marker of the source about to decode.
-    ///
-    /// # Errors
-    ///
-    /// [`Unavailable::Commit`]: nothing of the source may be read.
     pub fn mark(&mut self, identity: &SourceIdentity) -> Result<(), Unavailable> {
         self.state.decoding = Some(identity.clone());
         self.commit().inspect_err(|_| self.state.decoding = None)
     }
 
-    /// Clears the marker and commits.
-    ///
-    /// # Errors
-    ///
-    /// [`Unavailable::Commit`].
     pub fn clear(&mut self) -> Result<(), Unavailable> {
         self.state.decoding = None;
         self.commit()
@@ -999,13 +741,7 @@ impl Recovery {
     }
 }
 
-/// How a pick decodes one file: [`audio::decode_one`], or a test's seam.
 pub trait DecodeFile: Sync {
-    /// Decodes `path` as [`audio::decode_one`] does.
-    ///
-    /// # Errors
-    ///
-    /// Its [`FileRefusal`].
     fn decode(
         &self,
         path: &Path,
@@ -1016,7 +752,6 @@ pub trait DecodeFile: Sync {
     ) -> Result<Decoded, FileRefusal>;
 }
 
-/// [`audio::decode_one`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OneFile;
 
@@ -1033,44 +768,23 @@ impl DecodeFile for OneFile {
     }
 }
 
-/// How a pick's decoding ended.
 #[derive(Debug)]
 pub enum PickDecode {
-    /// The generation, a refused file's kind silent in it.
     Ready(SystemGeneration),
-    /// A cancel stopped it.
     Cancelled,
-    /// It panicked outside a source's decode.
     Panicked,
 }
 
-/// What one pick came to: the decode and the recovery state's outcomes,
-/// kept apart.
 #[derive(Debug)]
 pub struct PickReport {
-    /// The decode's outcome.
     pub decode: PickDecode,
-    /// The recovery state's: `Err` when a marker could not be committed or
-    /// cleared, so no set may decode for the rest of the run.
     pub recovery: Result<(), Unavailable>,
-    /// Files refused, each to be named once.
     pub refused: Vec<Refused>,
-    /// Sources whose decode panicked: their kinds are silent, and they are
-    /// skipped for the run.
     pub panicked: Vec<SourceIdentity>,
 }
 
-/// Per kind, its sound in the pick being made.
 type Slots = [Option<Arc<Sound>>; SYSTEM_KINDS];
 
-/// Decodes `pick` into a generation, under `budget`: every kind is resolved
-/// first, then each source with a file to decode is decoded under its
-/// marker, committed before its first byte is read and cleared after,
-/// whatever the outcome. Every sound of the generation is decoded from the
-/// pick's own sources: a kind with no file is silent in it. Identical bytes
-/// at different paths are decoded and charged once. A cancel stops at the
-/// next check; a marker that cannot be committed stops the pick before that
-/// source is read; one that cannot be cleared stops it after.
 pub fn decode_pick(
     pick: &SetPick,
     budget: &PickBudget,
@@ -1180,7 +894,6 @@ fn pick_body(
     report
 }
 
-/// What one source's decode made.
 struct SourceDecode {
     sounds: Vec<(SystemKind, Arc<Sound>)>,
     refused: Vec<Refused>,
@@ -1231,7 +944,6 @@ mod tests {
 
     use super::*;
 
-    /// A 16-bit mono WAV at 48 kHz holding 64 frames of `value`.
     fn wav(value: i16) -> Vec<u8> {
         let data: u32 = 128;
         let mut b = Vec::new();
@@ -1258,9 +970,6 @@ mod tests {
         decode_pick(pick, &budget, recovery, &|| false, &OneFile)
     }
 
-    /// A candidate whose metadata cannot be read is refused and named once,
-    /// not taken as absent: lookup moves on to the next candidate, and a
-    /// kind left with no other is silent (design.md T18).
     #[test]
     fn an_unreadable_candidate_is_refused_and_named() {
         let tmp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
@@ -1309,7 +1018,6 @@ mod tests {
             "each refused once"
         );
         assert_eq!(generation.sound(SystemKind::Fail), None);
-        // `scratch.wav` refused, so its sound is `scratch.flac`'s.
         assert!(generation.sound(SystemKind::Scratch).is_some());
         assert!(generation.sound(SystemKind::Clear).is_some());
     }

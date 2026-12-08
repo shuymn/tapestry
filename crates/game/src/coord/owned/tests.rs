@@ -1,9 +1,3 @@
-//! Owned jobs: one test per row of the lifecycle table (Y1-Y32, Z1-Z2)
-//! and its in-flight rows (YI1-YI10). Threads meet at gates and
-//! channels; a settle's bound is read on a test clock, never the wall
-//! clock. Every test arms a watchdog that aborts the process, naming the
-//! test, when it hangs: a join that never ends would otherwise never fail.
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -17,19 +11,13 @@ use super::super::{
 };
 use super::{Handed, OwnedJob, Promotion, Settled, Waited, WorkerLeases};
 
-/// How long a test may run before its watchdog aborts the process.
 static WATCHDOG: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
-    // `TAPESTRY_TEST_WATCHDOG` (seconds) shortens it for mutation runs.
     let secs = std::env::var("TAPESTRY_TEST_WATCHDOG").ok();
     Duration::from_secs(secs.and_then(|s| s.parse().ok()).unwrap_or(600))
 });
 
-/// A long wait for something that must happen: a safety net only, half
-/// the watchdog, so a missing event fails its own test by name.
 static LONG: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| *WATCHDOG / 2);
 
-/// Aborts the process when the test it was armed for has not ended in
-/// time: a hung join would never fail the test.
 struct Watchdog(Arc<AtomicBool>);
 
 impl Watchdog {
@@ -69,7 +57,6 @@ fn key(name: &str) -> JobKey {
     }
 }
 
-/// Spawns `work` as an owned job of `name` for the current choice.
 fn spawn<T, W>(
     coord: &Coordinator,
     name: &str,
@@ -94,7 +81,6 @@ where
         .unwrap()
 }
 
-/// Waits for the job's outcome without a stop.
 fn outcome<T: Clone>(job: &OwnedJob<T>) -> Observed<T> {
     match job.wait(Duration::from_millis(1), || false) {
         Waited::Done(o) => o,
@@ -102,7 +88,6 @@ fn outcome<T: Clone>(job: &OwnedJob<T>) -> Observed<T> {
     }
 }
 
-/// Runs the checkpoint until it says stop.
 fn until_cancelled(ctx: &Ctx<'_>) {
     while !ctx.checkpoint() {
         thread::yield_now();
@@ -117,7 +102,6 @@ fn reach(g: &Gate, what: &str) {
     assert!(g.reached(*LONG), "{what} never happened");
 }
 
-/// A clock a test moves by hand, counting its reads.
 struct TestClock {
     base: Instant,
     us: AtomicI64,
@@ -146,7 +130,6 @@ impl TestClock {
         self.reads.load(Ordering::SeqCst)
     }
 
-    /// Waits until the clock was read `n` more times than `since`.
     fn read_past(&self, since: usize, n: usize) {
         let begun = Instant::now();
         while self.reads() < since + n {
@@ -156,8 +139,6 @@ impl TestClock {
     }
 }
 
-/// A value whose drop waits at a gate and then may panic: what the job's
-/// thread drops after it published (its hook's captures).
 struct Unwinding {
     entered: Arc<Gate>,
     hold: Arc<Gate>,
@@ -172,8 +153,6 @@ impl Drop for Unwinding {
     }
 }
 
-/// Spawns a job publishing `Done(1)` whose thread then waits at `hold`
-/// (state U), and panics there when `panic`.
 fn unwinding(coord: &Coordinator, name: &str, hold: &Arc<Gate>, panic: bool) -> OwnedJob<u32> {
     let entered = gate();
     let guard = Unwinding {
@@ -197,8 +176,6 @@ fn unwinding(coord: &Coordinator, name: &str, hold: &Arc<Gate>, panic: bool) -> 
     job
 }
 
-/// What a settle on its own thread needs: the clock, the terminal cause's
-/// switch and the count of looks at it.
 struct Settling {
     clock: Arc<TestClock>,
     cause: Arc<AtomicBool>,
@@ -214,8 +191,6 @@ impl Settling {
         }
     }
 
-    /// Settles `job` on its own thread, bound 1 000 µs; the result comes
-    /// on the receiver.
     fn start(&self, job: OwnedJob<u32>) -> Receiver<Settled<u32, &'static str>> {
         let (tx, rx) = mpsc::channel();
         let (clock, cause, asked) = (
@@ -233,7 +208,6 @@ impl Settling {
         rx
     }
 
-    /// Waits until the terminal was asked `n` times.
     fn asked(&self, n: usize) {
         let begun = Instant::now();
         while self.asked.load(Ordering::SeqCst) < n {
@@ -242,10 +216,6 @@ impl Settling {
         }
     }
 
-    /// The cause at 0 µs, the deadline at 1 000 µs: at 999 µs a decision
-    /// is taken (a read there and the next one) and the settle goes on;
-    /// at 1 000 µs it gives up. The clock stays at each time until the
-    /// settle's next read shows the decision there was taken.
     fn abandon_at_the_bound(
         &self,
         rx: &Receiver<Settled<u32, &'static str>>,
@@ -263,7 +233,6 @@ impl Settling {
     }
 }
 
-/// Y1.
 #[test]
 fn an_owned_job_whose_thread_is_refused_holds_nothing() {
     let _w = Watchdog::arm("an_owned_job_whose_thread_is_refused_holds_nothing");
@@ -280,7 +249,6 @@ fn an_owned_job_whose_thread_is_refused_holds_nothing() {
     assert!(matches!(e.cause, Failure::ThreadStart(_)), "{e}");
     assert_eq!(coord.held(Class::Foreground), 0);
     assert_eq!(coord.held(Class::Speculative), 0);
-    // The key is free again.
     let job = spawn(
         &coord,
         "a",
@@ -292,8 +260,6 @@ fn an_owned_job_whose_thread_is_refused_holds_nothing() {
     assert_eq!(outcome(&job).outcome, Outcome::Done(2));
 }
 
-/// Y2, two cases: a keyed job of another result type, and an owned one;
-/// both refuse with [`Failure::AlreadyRuns`], never a thread failure.
 #[test]
 fn an_owned_spawn_of_a_running_key_is_refused() {
     let _w = Watchdog::arm("an_owned_spawn_of_a_running_key_is_refused");
@@ -315,7 +281,6 @@ fn an_owned_spawn_of_a_running_key_is_refused() {
         e.to_string(),
         "the chart's sound decode cannot start: the same job already runs"
     );
-    // The running job is untouched: its own kind still joins it.
     let (joined, none) =
         coord.begin::<u32>(key("a"), Class::Foreground, coord.subscriber(Scope::Choice));
     assert!(none.is_none());
@@ -340,7 +305,6 @@ fn an_owned_spawn_of_a_running_key_is_refused() {
     while !owned.finished() {
         thread::park_timeout(Duration::from_millis(1));
     }
-    // Finished: the settle joins at once, with no terminal cause asked for.
     let begun = Instant::now();
     let settled = owned.settle(Duration::from_secs(3600), &Instant::now, &mut || None::<()>);
     assert!(matches!(
@@ -353,7 +317,6 @@ fn an_owned_spawn_of_a_running_key_is_refused() {
     assert!(begun.elapsed() < Duration::from_secs(5));
 }
 
-/// Y3.
 #[test]
 fn a_promoted_spawn_is_admitted_in_the_foreground() {
     let _w = Watchdog::arm("a_promoted_spawn_is_admitted_in_the_foreground");
@@ -372,7 +335,6 @@ fn a_promoted_spawn_is_admitted_in_the_foreground() {
     );
 }
 
-/// Y4.
 #[test]
 fn a_queued_owned_job_promoted_takes_a_foreground_permit() {
     let _w = Watchdog::arm("a_queued_owned_job_promoted_takes_a_foreground_permit");
@@ -394,8 +356,6 @@ fn a_queued_owned_job_promoted_takes_a_foreground_permit() {
     drop(busy);
 }
 
-/// The owner's stop ends a job waiting for its permit without running
-/// it, and a running job at its next checkpoint, both cancelled.
 #[test]
 fn a_stopped_owned_job_ends_cancelled_queued_or_running() {
     let _w = Watchdog::arm("a_stopped_owned_job_ends_cancelled_queued_or_running");
@@ -441,9 +401,6 @@ fn a_stopped_owned_job_ends_cancelled_queued_or_running() {
     }
     job.stop();
     let ended = outcome_within(&job, *LONG).map(|o| o.outcome);
-    // The cleanup's own deadline, inside the watchdog's after the wait
-    // above: a job its stop did not end is detached then, so the assertion
-    // below fails by name, not the watchdog.
     let cleanup = Instant::now() + *LONG / 2;
     for j in [queued, job] {
         let _ = j.settle(Duration::ZERO, &Instant::now, &mut || {
@@ -457,7 +414,6 @@ fn a_stopped_owned_job_ends_cancelled_queued_or_running() {
     );
 }
 
-/// The job's outcome, if it ends within `bound`.
 fn outcome_within<T: Clone>(job: &OwnedJob<T>, bound: Duration) -> Option<Observed<T>> {
     let end = Instant::now() + bound;
     match job.wait(Duration::from_millis(1), || Instant::now() >= end) {
@@ -466,7 +422,6 @@ fn outcome_within<T: Clone>(job: &OwnedJob<T>, bound: Duration) -> Option<Observ
     }
 }
 
-/// Y5.
 #[test]
 fn a_demoted_queued_job_with_no_speculative_permit_ends_cancelled() {
     let _w = Watchdog::arm("a_demoted_queued_job_with_no_speculative_permit_ends_cancelled");
@@ -493,7 +448,6 @@ fn a_demoted_queued_job_with_no_speculative_permit_ends_cancelled() {
     drop(busy);
 }
 
-/// Y6.
 #[test]
 fn promotion_and_demotion_move_at_the_owners_checkpoint() {
     let _w = Watchdog::arm("promotion_and_demotion_move_at_the_owners_checkpoint");
@@ -537,18 +491,12 @@ fn promotion_and_demotion_move_at_the_owners_checkpoint() {
     assert_eq!(next(&both), Some(Class::Speculative));
     drop(step_tx);
     let _ = outcome(&job);
-    // Its new thread entered the speculative mode at its admission (Z1),
-    // then each move at a checkpoint called the hook once.
     assert_eq!(
         *hook.lock().unwrap(),
         [Class::Speculative, Class::Foreground, Class::Speculative]
     );
 }
 
-/// Z1, Z2: an owned job's new thread is in the normal mode. Admitted
-/// speculative, it calls the hook once with that class, on its own
-/// thread, before its work; promoted at its spawn and admitted in the
-/// foreground, it calls none.
 #[test]
 fn an_owned_jobs_first_speculative_admission_enters_background_mode() {
     let _w = Watchdog::arm("an_owned_jobs_first_speculative_admission_enters_background_mode");
@@ -588,10 +536,6 @@ fn an_owned_jobs_first_speculative_admission_enters_background_mode() {
     }
 }
 
-/// YI4: while the hook runs on the job's thread for a promotion (held
-/// there, the coordinator's lock let go), the job is demoted and promoted
-/// again and then demoted: the hook's run neither blocks those requests
-/// nor is undone by them, and the next checkpoint follows the last one.
 #[test]
 fn a_hook_running_while_promoted_and_demoted_follows_the_last_request() {
     let _w = Watchdog::arm("a_hook_running_while_promoted_and_demoted_follows_the_last_request");
@@ -645,8 +589,6 @@ fn a_hook_running_while_promoted_and_demoted_follows_the_last_request() {
     assert_eq!((o.outcome, o.responsible), (Outcome::Done(()), true));
 }
 
-/// A speculative job that waits at `hold`, then passes a checkpoint and
-/// returns 7, or 0 when that checkpoint says stop.
 fn checked_after(coord: &Coordinator, name: &str, hold: &Arc<Gate>) -> OwnedJob<u32> {
     let held = Arc::clone(hold);
     spawn(
@@ -662,8 +604,6 @@ fn checked_after(coord: &Coordinator, name: &str, hold: &Arc<Gate>) -> OwnedJob<
     )
 }
 
-/// A foreground job that ignores its stop until `hold` opens, then
-/// returns 1.
 fn stuck(coord: &Coordinator, name: &str, hold: &Arc<Gate>) -> OwnedJob<u32> {
     let held = Arc::clone(hold);
     spawn(
@@ -679,8 +619,6 @@ fn stuck(coord: &Coordinator, name: &str, hold: &Arc<Gate>) -> OwnedJob<u32> {
     )
 }
 
-/// Y7: the stopped waiter neither cancels nor stops the job, which passes
-/// a checkpoint after the stop and finishes.
 #[test]
 fn a_stopped_wait_leaves_the_job_running_and_responsible() {
     let _w = Watchdog::arm("a_stopped_wait_leaves_the_job_running_and_responsible");
@@ -699,7 +637,6 @@ fn a_stopped_wait_leaves_the_job_running_and_responsible() {
     assert!(o.responsible);
 }
 
-/// Y8.
 #[test]
 fn a_promotion_after_a_stopped_wait_is_live_again() {
     let _w = Watchdog::arm("a_promotion_after_a_stopped_wait_is_live_again");
@@ -731,7 +668,6 @@ fn a_promotion_after_a_stopped_wait_is_live_again() {
     assert!(o.responsible);
 }
 
-/// Y9.
 #[test]
 fn the_owner_at_publication_is_recorded() {
     let _w = Watchdog::arm("the_owner_at_publication_is_recorded");
@@ -746,7 +682,6 @@ fn the_owner_at_publication_is_recorded() {
     assert_eq!((o.owner, o.responsible), (Owner::Speculative, true));
 }
 
-/// Y10.
 #[test]
 fn advancing_the_choice_cancels_an_owned_job() {
     let _w = Watchdog::arm("advancing_the_choice_cancels_an_owned_job");
@@ -769,8 +704,6 @@ fn advancing_the_choice_cancels_an_owned_job() {
     assert_eq!(outcome(&job).outcome, Outcome::Cancelled);
 }
 
-/// Y11: a cancel requested and not yet seen; and with responsibility
-/// taken before it, which stays.
 #[test]
 fn a_cancel_requested_job_is_not_promoted() {
     let _w = Watchdog::arm("a_cancel_requested_job_is_not_promoted");
@@ -795,8 +728,6 @@ fn a_cancel_requested_job_is_not_promoted() {
     assert_eq!((o.outcome, o.responsible), (Outcome::Cancelled, true));
 }
 
-/// A job that loops until it sees its cancel, then waits at `hold`: its
-/// thread held in CO. The gate returned opens once the cancel is seen.
 fn observed_cancel(
     coord: &Coordinator,
     name: &str,
@@ -818,12 +749,10 @@ fn observed_cancel(
             9_u32
         },
     );
-    // Computing before the cancel comes.
     reach(&started, "the job's start");
     (job, seen)
 }
 
-/// Y12.
 #[test]
 fn a_cancel_observed_job_is_not_revived() {
     let _w = Watchdog::arm("a_cancel_observed_job_is_not_revived");
@@ -832,7 +761,6 @@ fn a_cancel_observed_job_is_not_revived() {
     let (job, seen) = observed_cancel(&coord, "a", &hold);
     let _ = coord.advance(Scope::Choice);
     reach(&seen, "the cancel seen");
-    // The thread is held in CO.
     assert_eq!(job.promote_unless_ended(), Promotion::Ending);
     assert_eq!(job.poll(), None);
     hold.open();
@@ -840,7 +768,6 @@ fn a_cancel_observed_job_is_not_revived() {
     assert_eq!((o.outcome, o.responsible), (Outcome::Cancelled, false));
 }
 
-/// Y13.
 #[test]
 fn settling_a_cancelled_job_joins_it() {
     let _w = Watchdog::arm("settling_a_cancelled_job_joins_it");
@@ -868,10 +795,6 @@ fn in_the_hook(c: Class) {
     assert!(c != Class::Foreground, "in the hook");
 }
 
-/// Y14, four cases: a panic in the work; in the hook at admission (the
-/// first speculative one, which calls it, Z1); in the hook at a checkpoint
-/// after a promotion; and in the hook where the work catches it and
-/// returns normally, passing no checkpoint after.
 #[test]
 fn an_owned_panic_carries_its_owner_and_responsibility() {
     let _w = Watchdog::arm("an_owned_panic_carries_its_owner_and_responsibility");
@@ -888,8 +811,6 @@ fn an_owned_panic_carries_its_owner_and_responsibility() {
     assert!(matches!(o.outcome, Outcome::Panicked(ref p) if p.0 == "in the work"));
     assert_eq!((o.owner, o.responsible), (Owner::Foreground, false));
 
-    // The job signals once admitted, so a promotion lands at a checkpoint
-    // of its work, not at its admission.
     let hooked = |name: &str, promoted: bool, work: fn(&Ctx<'_>) -> u32| {
         let admitted = gate();
         let a = Arc::clone(&admitted);
@@ -954,7 +875,6 @@ fn an_owned_panic_carries_its_owner_and_responsibility() {
     }
 }
 
-/// Y15.
 #[test]
 fn a_published_job_is_not_promoted() {
     let _w = Watchdog::arm("a_published_job_is_not_promoted");
@@ -972,8 +892,6 @@ fn a_published_job_is_not_promoted() {
     assert_eq!(job.promote_unless_ended(), Promotion::Published(done));
 }
 
-/// Y16: a responsible wait stopped, the job panicking later; without and
-/// with a second promotion before the panic.
 #[test]
 fn a_late_panic_after_a_stopped_responsible_wait_stays_responsible() {
     let _w = Watchdog::arm("a_late_panic_after_a_stopped_responsible_wait_stays_responsible");
@@ -1011,7 +929,6 @@ fn a_late_panic_after_a_stopped_responsible_wait_stays_responsible() {
     }
 }
 
-/// Y17.
 #[test]
 fn an_outcome_published_before_the_boundary_keeps_its_owner() {
     let _w = Watchdog::arm("an_outcome_published_before_the_boundary_keeps_its_owner");
@@ -1029,7 +946,6 @@ fn an_outcome_published_before_the_boundary_keeps_its_owner() {
     assert_eq!(job.to_owner(Owner::Speculative), Handed::Published(o));
 }
 
-/// Y18.
 #[test]
 fn settling_stops_and_joins() {
     let _w = Watchdog::arm("settling_stops_and_joins");
@@ -1060,8 +976,6 @@ fn settling_stops_and_joins() {
     assert_eq!(coord.held(Class::Foreground), 0);
 }
 
-/// Y19: abandoned at the deadline and not a microsecond before, with the
-/// cause returned exactly.
 #[test]
 fn a_terminal_during_a_settle_abandons_at_the_bound() {
     let _w = Watchdog::arm("a_terminal_during_a_settle_abandons_at_the_bound");
@@ -1083,7 +997,6 @@ fn a_terminal_during_a_settle_abandons_at_the_bound() {
     hold.open();
 }
 
-/// Y20.
 #[test]
 fn settling_after_publication_waits_for_the_thread() {
     let _w = Watchdog::arm("settling_after_publication_waits_for_the_thread");
@@ -1093,7 +1006,6 @@ fn settling_after_publication_waits_for_the_thread() {
     assert_eq!(job.poll().map(|o| o.outcome), Some(Outcome::Done(1)));
     let settling = Settling::new();
     let rx = settling.start(job);
-    // It looked three times and still waits for the thread.
     settling.asked(3);
     assert!(rx.try_recv().is_err(), "settled before the thread ended");
     hold.open();
@@ -1108,8 +1020,6 @@ fn settling_after_publication_waits_for_the_thread() {
     );
 }
 
-/// Y21: the cause arrives after the settle began looking, while the
-/// thread unwinds after publication.
 #[test]
 fn a_terminal_while_the_thread_unwinds_abandons_at_the_bound() {
     let _w = Watchdog::arm("a_terminal_while_the_thread_unwinds_abandons_at_the_bound");
@@ -1129,7 +1039,6 @@ fn a_terminal_while_the_thread_unwinds_abandons_at_the_bound() {
     hold.open();
 }
 
-/// Y22.
 #[test]
 fn a_panic_after_publication_is_reported() {
     let _w = Watchdog::arm("a_panic_after_publication_is_reported");
@@ -1153,7 +1062,6 @@ fn a_panic_after_publication_is_reported() {
     );
 }
 
-/// Y23.
 #[test]
 fn an_abandoned_job_is_not_joined_on_drop() {
     let _w = Watchdog::arm("an_abandoned_job_is_not_joined_on_drop");
@@ -1176,7 +1084,6 @@ fn an_abandoned_job_is_not_joined_on_drop() {
     hold.open();
 }
 
-/// Y24.
 #[test]
 fn dropping_an_unsettled_owned_job_detaches_it() {
     let _w = Watchdog::arm("dropping_an_unsettled_owned_job_detaches_it");
@@ -1196,8 +1103,6 @@ fn dropping_an_unsettled_owned_job_detaches_it() {
         },
     );
     reach(&hold, "the job's start");
-    // Dropped on another thread: a drop that joins would wait on the held
-    // job forever, and fails here instead.
     let (dropped_tx, dropped) = mpsc::channel();
     thread::spawn(move || {
         drop(job);
@@ -1212,7 +1117,6 @@ fn dropping_an_unsettled_owned_job_detaches_it() {
     assert_eq!(rx.recv_timeout(*LONG), Ok(true), "the drop stopped it");
 }
 
-/// Y24b, two cases: the terminal unwinds; the clock unwinds.
 #[test]
 fn an_unwinding_terminal_or_clock_leaves_settle_without_blocking() {
     let _w = Watchdog::arm("an_unwinding_terminal_or_clock_leaves_settle_without_blocking");
@@ -1244,7 +1148,6 @@ fn an_unwinding_terminal_or_clock_leaves_settle_without_blocking() {
     hold.open();
 }
 
-/// Y25.
 #[test]
 fn two_speculative_jobs_on_one_permit_both_finish() {
     let _w = Watchdog::arm("two_speculative_jobs_on_one_permit_both_finish");
@@ -1283,7 +1186,6 @@ fn two_speculative_jobs_on_one_permit_both_finish() {
     );
 }
 
-/// Y25's other half.
 #[test]
 fn a_queued_job_promoted_is_admitted_in_the_foreground() {
     let _w = Watchdog::arm("a_queued_job_promoted_is_admitted_in_the_foreground");
@@ -1318,8 +1220,6 @@ fn a_queued_job_promoted_is_admitted_in_the_foreground() {
     let _ = outcome(&first);
 }
 
-/// Y26: the pool's cap less the job's own thread; none at cap 1 (or 0);
-/// none once the cap shrinks to the extras already running.
 #[test]
 fn worker_leases_stop_at_the_pools_cap() {
     let _w = Watchdog::arm("worker_leases_stop_at_the_pools_cap");
@@ -1350,7 +1250,6 @@ fn worker_leases_stop_at_the_pools_cap() {
     assert_eq!(coord.held(Class::Foreground), 0);
 }
 
-/// Y27.
 #[test]
 fn a_failed_spawn_returns_its_reservation() {
     let _w = Watchdog::arm("a_failed_spawn_returns_its_reservation");
@@ -1365,8 +1264,6 @@ fn a_failed_spawn_returns_its_reservation() {
         move |ctx| {
             let pending = WorkerLeases::new(&c).reserve(ctx, 4, 0);
             let reserved = c.held(Class::Foreground);
-            // The worker's start failed: the reservation goes back while the
-            // decode goes on.
             drop(pending);
             (reserved, c.held(Class::Foreground))
         },
@@ -1374,8 +1271,6 @@ fn a_failed_spawn_returns_its_reservation() {
     assert_eq!(outcome(&job).outcome, Outcome::Done((2, 1)));
 }
 
-/// Y28: a working extra keeps its permit through a demotion and a smaller
-/// cap, and gives it back when it retires.
 #[test]
 fn a_working_extra_keeps_its_permit_until_it_retires() {
     let _w = Watchdog::arm("a_working_extra_keeps_its_permit_until_it_retires");
@@ -1413,23 +1308,15 @@ fn a_working_extra_keeps_its_permit_until_it_retires() {
     reach(&reserved, "the reservation");
     job.demote();
     demoted.open();
-    // The job's own permit stays foreground until its next checkpoint,
-    // which it does not pass: two held while the extra works, one after.
     assert_eq!(outcome(&job).outcome, Outcome::Done((true, 2, 1)));
 }
 
 thread_local! {
-    /// The clone of an `Asking` running on this thread: a nested clone
-    /// asks nothing more.
     static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Reads the slot an `Asking` result was published in.
 type Probe = Arc<std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>>;
 
-/// A result whose clone asks the coordinator and reads its own slot again,
-/// as a result type may: a clone run under the registry's or the slot's
-/// lock deadlocks.
 struct Asking(Coordinator, Probe);
 
 impl Clone for Asking {
@@ -1447,9 +1334,6 @@ impl Clone for Asking {
     }
 }
 
-/// Y29: run on its own thread, so a deadlock fails this test by name. The
-/// probes hold weak references, so the fixture lets its payloads go and
-/// the owned job is settled at the end.
 #[test]
 fn a_payload_clone_may_query_the_coordinator() {
     let _w = Watchdog::arm("a_payload_clone_may_query_the_coordinator");
@@ -1504,8 +1388,6 @@ fn a_payload_clone_may_query_the_coordinator() {
                 });
             }
         });
-        // The job's thread clones the published result on its way out:
-        // it holds no reference once it has ended.
         let begun = Instant::now();
         while !job.finished() {
             assert!(begun.elapsed() < *LONG, "the job's thread never ended");
@@ -1532,18 +1414,6 @@ fn a_payload_clone_may_query_the_coordinator() {
     assert!(rx.recv_timeout(*LONG).is_ok(), "a payload clone deadlocked");
 }
 
-/// Y30: an `Ending` job's computed result is not published: the final
-/// cancel is read in the same critical section as the publication, and
-/// nothing brings an owned job back from `Ending`. Each case holds a job
-/// whose work returned before its finish, advances the choice, finds it
-/// ending, then lets it go:
-///
-/// - an owned job: it publishes `Cancelled`;
-/// - an owned job, and between `Ending` and its finish a same-key,
-///   same-type `begin` with a current subscriber, its handle kept: the
-///   `begin` does not join it (a job of its own begins), so nothing
-///   withdraws its cancel, and it publishes `Cancelled`;
-/// - a keyed job: `run` returns what was published, `Cancelled`.
 #[test]
 fn an_ending_job_never_publishes_done() {
     let _w = Watchdog::arm("an_ending_job_never_publishes_done");
@@ -1594,19 +1464,12 @@ fn an_ending_job_never_publishes_done() {
     let _ = coord.advance(Scope::Choice);
     cut.open();
     assert_eq!(ran.join().unwrap(), Outcome::Cancelled);
-    // The handle's generation is superseded: what was published is read
-    // through the slot directly.
     assert_eq!(
         handle.slot.record().map(|r| r.outcome.clone()),
         Some(Outcome::Cancelled)
     );
 }
 
-/// Y32: an owned job's requested cancel is never withdrawn, whatever
-/// subscriber turns current afterwards. Held before its admission reads
-/// the cancel: spawned for a generation ahead of the current one (so its
-/// cancel is requested at once), found `Ending`, then the scope advanced
-/// to that generation; let go, it ends `Cancelled`, its work never run.
 #[test]
 fn an_owned_jobs_requested_cancel_is_never_withdrawn() {
     let _w = Watchdog::arm("an_owned_jobs_requested_cancel_is_never_withdrawn");
@@ -1640,8 +1503,6 @@ fn an_owned_jobs_requested_cancel_is_never_withdrawn() {
     assert!(!ran.load(Ordering::SeqCst), "the work ran");
 }
 
-/// A result whose drop asks the coordinator: a drop run under its lock
-/// deadlocks.
 #[derive(Clone, Debug)]
 struct Discarded(Coordinator, Arc<AtomicBool>);
 
@@ -1653,9 +1514,6 @@ impl Drop for Discarded {
     }
 }
 
-/// Y31: the result an `Ending` job discards at its finish drops after the
-/// finish lets its lock go, without a panic. Run on its own thread, so a
-/// deadlock fails this test by name.
 #[test]
 fn a_discarded_result_drops_after_the_lock() {
     let _w = Watchdog::arm("a_discarded_result_drops_after_the_lock");
@@ -1701,7 +1559,6 @@ fn a_discarded_result_drops_after_the_lock() {
     );
 }
 
-/// YI1.
 #[test]
 fn a_promotion_just_before_publication_makes_it_responsible() {
     let _w = Watchdog::arm("a_promotion_just_before_publication_makes_it_responsible");
@@ -1722,8 +1579,6 @@ fn a_promotion_just_before_publication_makes_it_responsible() {
     assert_eq!((o.outcome, o.responsible), (Outcome::Done(1), true));
 }
 
-/// YI2: held between the registry removal and the publication, the state
-/// lock is taken, so observers wait; let go, they see `Published`.
 #[test]
 fn observers_are_excluded_between_removal_and_publication() {
     let _w = Watchdog::arm("observers_are_excluded_between_removal_and_publication");
@@ -1751,8 +1606,6 @@ fn observers_are_excluded_between_removal_and_publication() {
     });
 }
 
-/// YI3: a promotion first, then a cancel the job sees: it ends cancelled,
-/// which is no failure, keeping the responsibility it was given.
 #[test]
 fn promotion_and_an_observed_cancel_are_ordered_by_the_lock() {
     let _w = Watchdog::arm("promotion_and_an_observed_cancel_are_ordered_by_the_lock");
@@ -1767,7 +1620,6 @@ fn promotion_and_an_observed_cancel_are_ordered_by_the_lock() {
     assert_eq!((o.outcome, o.responsible), (Outcome::Cancelled, true));
 }
 
-/// YI5.
 #[test]
 fn a_stop_with_a_published_result_keeps_it() {
     let _w = Watchdog::arm("a_stop_with_a_published_result_keeps_it");
@@ -1788,8 +1640,6 @@ fn a_stop_with_a_published_result_keeps_it() {
     assert_eq!(job.poll().map(|o| o.outcome), Some(Outcome::Done(1)));
 }
 
-/// YI8: the thread has ended before the settle begins, so the one look
-/// at the terminal is the one after the join, and its cause is kept.
 #[test]
 fn a_cause_arriving_at_the_join_is_kept() {
     let _w = Watchdog::arm("a_cause_arriving_at_the_join_is_kept");
@@ -1826,8 +1676,6 @@ fn a_cause_arriving_at_the_join_is_kept() {
     assert_eq!(looks, 1, "the cause came from the look after the join");
 }
 
-/// YI9: a replacement begun while the old job settles in CO; the old
-/// finish leaves the replacement's key.
 #[test]
 fn an_old_finish_leaves_the_replacements_key() {
     let _w = Watchdog::arm("an_old_finish_leaves_the_replacements_key");

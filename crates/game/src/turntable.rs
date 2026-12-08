@@ -1,22 +1,3 @@
-//! The turntable's input for the presentation (docs/stage3.md, offset 1):
-//! which scratch directions the devices hold, published with the
-//! adjustments' snapshot; the play states its clock belongs to; and the
-//! scratch lane's notes autoplay's presentation presses.
-//!
-//! - **Device input** ([`ScratchDevice`]): the adjustment driver counts
-//!   the holders of each digital scratch direction and steps the
-//!   evaluator's analog rule ([`eval::AxisTurn`]) with every movement of
-//!   the scratch axis, its reversal applied, before the cover
-//!   adjustment's quantum filters it. Priority is the frame's
-//!   ([`ScratchInput`]).
-//! - **Play states** ([`PlayStates`]): created by a chart chosen to play,
-//!   P, or a retry outside practice (a practice session's retries keep
-//!   its play state), each numbered and stamped with its origin on the
-//!   shared clock.
-//! - **Autoplay notes** ([`scratch_notes`]): the scratch lane's taps and
-//!   long notes as events, built before READY, which autoplay's presses
-//!   ([`AutoplayScratch`]) read by chart time alone.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use bms_model::{Chart, Lane, LnMode, NoteKind, TimeUs};
@@ -26,53 +7,33 @@ use input::{TapEvent, TapObservation};
 use crate::adjust_keys::AdjustmentPlan;
 use crate::adjustment::{ControlId, Role};
 
-/// The analog scratch's press as the presentation reads it: its direction
-/// and when its release is due on the input clock, unless it moves again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AnalogTurn {
-    /// Whether it presses the negative direction.
     pub negative: bool,
-    /// Its release deadline: from then on it no longer presses.
     pub until: TimeUs,
 }
 
-/// The devices' scratch directions in one snapshot: the digital
-/// directions held, and the analog press with its deadline. A frame
-/// expires the analog press at its time, then Negative wins over Positive
-/// ([`direction`](Self::direction)).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScratchInput {
-    /// A Positive holder is down.
     pub positive: bool,
-    /// A Negative holder is down.
     pub negative: bool,
-    /// The analog scratch's press, while it presses.
     pub analog: Option<AnalogTurn>,
 }
 
-/// The direction the turntable turns in on a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Turn {
-    /// Neither direction: the idle turn.
     Idle,
-    /// The positive direction (`ScratchPositive`).
     Positive,
-    /// The negative direction (`ScratchNegative`).
     Negative,
 }
 
 impl ScratchInput {
-    /// Nothing held.
     pub const NONE: Self = Self {
         positive: false,
         negative: false,
         analog: None,
     };
 
-    /// The direction at `now` on the input clock, with autoplay's
-    /// presses (`auto`: Positive, Negative): the analog press expires
-    /// first (its deadline at or before `now`), then Negative wins if any
-    /// Negative is live, else Positive, else neither. Allocates nothing.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn direction(&self, now: TimeUs, auto: [bool; 2]) -> Turn {
@@ -90,28 +51,18 @@ impl ScratchInput {
     }
 }
 
-/// The scratch's device state the adjustment driver keeps beside its
-/// reducer: the controls holding each digital direction, a loss, and the
-/// analog rule stepped with the scratch axis's movements. It lives with
-/// the driver: an attempt's entry, a context or evaluation reset and the
-/// adjustment's gesture suppression leave it alone.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ScratchDevice {
-    /// The controls of each direction, a bit each.
     positive: u128,
     negative: u128,
-    /// The controls held, a bit each.
     held: u128,
-    /// A loss not yet resynchronized with a verified held set.
     lost: bool,
-    /// The scratch axis's number, and whether its movement is reversed.
     axis: Option<u8>,
     reversed: bool,
     turn: AxisTurn,
 }
 
 impl ScratchDevice {
-    /// Nothing held, for `plan`'s controls and scratch axis.
     pub(crate) fn new(plan: &AdjustmentPlan) -> Self {
         let mut positive = 0;
         let mut negative = 0;
@@ -133,7 +84,6 @@ impl ScratchDevice {
         }
     }
 
-    /// Takes one of the tap's observations, before the plan filters it.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub(crate) fn observe(&mut self, o: &TapObservation) {
         let bit = |n: u8| 1u128.checked_shl(u32::from(n)).unwrap_or(0);
@@ -146,9 +96,6 @@ impl ScratchDevice {
                 } else {
                     delta
                 };
-                // A press whose deadline passed before this movement was
-                // released then, as the evaluator releases it; at the
-                // deadline itself the input comes first.
                 if self.turn.pressed().is_some_and(|(_, until)| until < o.at) {
                     let _ = self.turn.release();
                 }
@@ -167,7 +114,6 @@ impl ScratchDevice {
         }
     }
 
-    /// What the snapshot publishes: nothing during a loss.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub(crate) fn input(&self) -> ScratchInput {
         if self.lost {
@@ -184,27 +130,18 @@ impl ScratchDevice {
     }
 }
 
-/// A play state: its number, counting the run's from 1, and its origin on
-/// the shared clock, stamped when the game thread created it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayState {
-    /// Its number.
     pub number: u64,
-    /// Its origin on the shared clock (QPC µs).
     pub origin: TimeUs,
 }
 
-/// The run's play states (docs/design.md "Play Lifecycle"): one per chart
-/// chosen to play, P, and retry outside practice; a practice Start, a
-/// round, an automatic round, a practice result and a retry within
-/// practice keep it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlayStates {
     current: Option<PlayState>,
 }
 
 impl PlayStates {
-    /// A new play state, created at `origin` on the shared clock.
     pub const fn begin(&mut self, origin: TimeUs) -> PlayState {
         let number = match self.current {
             Some(s) => s.number.wrapping_add(1),
@@ -215,47 +152,25 @@ impl PlayStates {
         s
     }
 
-    /// The play state created last, if any.
     #[must_use]
     pub const fn current(&self) -> Option<PlayState> {
         self.current
     }
 }
 
-/// What a scratch note is to autoplay's presentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScratchNoteKind {
-    /// A tap.
     Tap,
-    /// A long note's start, ending at `end` (chart µs), a charge note's
-    /// (CN or HCN) when `charge`.
-    LongStart {
-        /// Its end.
-        end: TimeUs,
-        /// Whether it is a CN or HCN rather than a plain LN.
-        charge: bool,
-    },
-    /// A long note's end, a charge note's (CN or HCN) when `charge`.
-    LongEnd {
-        /// Whether it is a CN or HCN rather than a plain LN.
-        charge: bool,
-    },
+    LongStart { end: TimeUs, charge: bool },
+    LongEnd { charge: bool },
 }
 
-/// One scratch note event, at its chart time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScratchNote {
-    /// Its chart time, µs.
     pub time: TimeUs,
-    /// What it is.
     pub kind: ScratchNoteKind,
 }
 
-/// The scratch lane's taps and long notes of `chart` as autoplay's
-/// presentation crosses them, in time order (a long note's start and end
-/// apart, mines left out): a long note is a charge note (CN or HCN) when
-/// the LN mode the chart is judged in, `ln_mode`, says so, a plain LN
-/// otherwise. Built before READY: it allocates.
 #[must_use]
 pub fn scratch_notes(chart: &Chart, ln_mode: LnMode) -> Vec<ScratchNote> {
     let charge = ln_mode != LnMode::Ln;
@@ -279,44 +194,21 @@ pub fn scratch_notes(chart: &Chart, ln_mode: LnMode) -> Vec<ScratchNote> {
             NoteKind::Mine { .. } => {}
         }
     }
-    // Ends join the starts that follow them; a stable sort keeps a lane's
-    // order at equal times (an end before the next start at its time).
     out.sort_by_key(|n| n.time);
     out
 }
 
-/// One revolution in the clock's units: 2 160 sixths of a degree, each
-/// counted in thousandths (the rate per ms times µs).
 const REVOLUTION: i64 = 2_160_000;
 
-/// The turntable's angle on a play state's clock (docs/stage3.md, offset
-/// 1), as the source's turn accumulates it (`KeyInputProccessor.java:
-/// 92-108`): each tick after the first adds the time since the previous
-/// one times the rate of the direction the frame reads, in sixths of a
-/// degree per ms: −1 idle, +1 with Negative, −3 with Positive. Integers
-/// only: µs times the rate, modulo a revolution.
-///
-/// One clock lives for the play state it was given
-/// ([`adopt`](Self::adopt)): its first presented frame sets the baseline
-/// and adds 0; a pause (a practice round's result) stops the ticks and
-/// keeps the angle; a resume ticks again from a fresh baseline; another
-/// play state starts it over. Allocation-free.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TurntableClock {
-    /// The play state it belongs to.
     number: Option<u64>,
-    /// The accumulated angle in the source's sense, in thousandths of a
-    /// sixth of a degree, within one revolution.
     scratch: i64,
-    /// The previous tick's time; `None` until the first, and after a
-    /// pause or a resume.
     prev: Option<TimeUs>,
     paused: bool,
 }
 
 impl TurntableClock {
-    /// Takes play state `number`: another number than its own starts it
-    /// over (angle 0, no previous tick, running); its own changes nothing.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn adopt(&mut self, number: u64) {
         if !matches!(self.number, Some(n) if n == number) {
@@ -329,15 +221,12 @@ impl TurntableClock {
         }
     }
 
-    /// The play state it belongs to.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn number(&self) -> Option<u64> {
         self.number
     }
 
-    /// Play state `number`'s pause: the ticks stop and the previous one
-    /// is forgotten; the angle stays. Another number's is ignored.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn pause(&mut self, number: u64) {
         if matches!(self.number, Some(n) if n == number) {
@@ -346,9 +235,6 @@ impl TurntableClock {
         }
     }
 
-    /// Play state `number`'s resume: a paused clock ticks again, its next
-    /// tick a fresh baseline adding 0; a running one runs on. Another
-    /// number's is ignored.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn resume(&mut self, number: u64) {
         if matches!(self.number, Some(n) if n == number) && self.paused {
@@ -357,10 +243,6 @@ impl TurntableClock {
         }
     }
 
-    /// The frame's tick at `now` on the frame clock with the direction
-    /// `turn`: the first records the time and adds 0, each later one adds
-    /// the time since the previous at `turn`'s rate. Nothing while paused
-    /// or without a play state.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn tick(&mut self, now: TimeUs, turn: Turn) {
         if self.paused || self.number.is_none() {
@@ -380,54 +262,25 @@ impl TurntableClock {
         self.prev = Some(now);
     }
 
-    /// The angle in the source's sense, in sixths of a degree, whole
-    /// ones (what the source's `scratch` holds): for comparisons.
     #[must_use]
     pub const fn source_sixths(&self) -> i64 {
         self.scratch / 1_000
     }
 
-    /// The angle a turntable follower adds, clockwise on y-down, in
-    /// sixths of a millidegree (`skin_model::TURNTABLE_UNITS_PER_DEGREE`),
-    /// within one revolution: the source's angle negated, as every source
-    /// angle is.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn angle(&self) -> i32 {
-        // Within one revolution, so it fits.
         i32::try_from((REVOLUTION - self.scratch) % REVOLUTION).unwrap_or(0)
     }
 }
 
-/// How long autoplay turns the turntable for a tap, and at least for a
-/// long note: the time its generated input holds a tap (design.md
-/// "Autoplay", Input).
 const AUTO_HOLD: TimeUs = TimeUs(80_000);
 
-/// Autoplay's scratch presses for the turntable, by chart time alone
-/// (design.md "Autoplay", Turntable): at chart time `t`, Positive while
-/// `t` is in `[n, n + 80 ms)` for a tap at `n` or in `[s, max(e, s +
-/// 80 ms))` for a long note from `s` to `e`, and Negative while it is in
-/// `[e, e + 80 ms)` for a charge note's (CN or HCN) end `e`. The answer
-/// is the union of those intervals at `t`, whatever frames came before.
-///
-/// Every note crossed starts at or before `t`, so `t` is in the union of
-/// the crossed notes' intervals exactly when it is below the largest of
-/// their ends: the state is that running maximum per direction. An end
-/// saturates at `i64::MAX`; note times within the evaluator's domain
-/// (±2^32 µs) never reach it. Fixed size, allocation-free.
-///
-/// The notes are in time order, as [`scratch_notes`] builds them, and a
-/// caller [`reset`](Self::reset)s it when it hands over other notes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AutoplayScratch {
-    /// The next note not yet crossed.
     cursor: usize,
-    /// The last update's chart time.
     at: TimeUs,
-    /// The largest end of the crossed notes' Positive intervals.
     positive_until: TimeUs,
-    /// The largest end of the crossed charge ends' Negative intervals.
     negative_until: TimeUs,
 }
 
@@ -438,8 +291,6 @@ impl Default for AutoplayScratch {
 }
 
 impl AutoplayScratch {
-    /// Nothing crossed or pressed: the state before a play's first frame
-    /// or a round's.
     pub const NEW: Self = Self {
         cursor: 0,
         at: TimeUs(i64::MIN),
@@ -447,17 +298,11 @@ impl AutoplayScratch {
         negative_until: TimeUs(i64::MIN),
     };
 
-    /// Back to [`NEW`](Self::NEW), in place.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn reset(&mut self) {
         *self = Self::NEW;
     }
 
-    /// Takes chart time `t` over `notes`: crosses every note at or before
-    /// `t` not yet crossed. A `t` before the previous update's starts over
-    /// from the first note, so the answer never depends on earlier calls.
-    /// Over updates whose times do not decrease, each note is crossed
-    /// once.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn update(&mut self, notes: &[ScratchNote], t: TimeUs) {
         if t < self.at {
@@ -484,8 +329,6 @@ impl AutoplayScratch {
         }
     }
 
-    /// Whether Positive and Negative are pressed at the last update's
-    /// chart time.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub const fn pressed(&self) -> [bool; 2] {
