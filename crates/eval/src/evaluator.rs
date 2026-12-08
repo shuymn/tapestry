@@ -892,14 +892,16 @@ impl<'a> Evaluator<'a> {
 
     /// The allowance for the evaluator's own tables:
     /// [`TABLE_BYTES_PER_OBJECT`] per object of every lane of the chart, a
-    /// section's evaluation included, and its note facts' exact bits
-    /// ([`NoteFacts::heap_bytes_for`]).
+    /// section's evaluation included, its note facts' exact bits
+    /// ([`NoteFacts::heap_bytes_for`]) and its HCN bodies' reserved table.
     #[must_use]
     pub fn table_bytes(&self) -> usize {
         let objects: usize = self.chart.lanes.iter().map(Vec::len).sum();
+        let bodies: usize = self.lanes.iter().map(|l| l.bodies.capacity()).sum();
         objects
             .saturating_mul(TABLE_BYTES_PER_OBJECT)
             .saturating_add(self.note_bytes())
+            .saturating_add(bodies.saturating_mul(size_of::<Body>()))
     }
 
     /// The heap bytes of the note facts ([`notes`](Self::notes)): what
