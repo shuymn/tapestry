@@ -1,22 +1,3 @@
-//! The select screen's state on the game thread (design.md "Play
-//! Lifecycle", "Loading and Song Selection"): the place in the library's
-//! folders, or the all-chart list, or a search's results, what it lists, the
-//! cursor, the search box and the order, and the page the render thread draws
-//! from them ([`MenuPage`]).
-//!
-//! The keyboard's input comes through winit: the navigation keys move the
-//! cursor, Enter and Right enter a folder or choose a chart, Escape,
-//! Backspace and Left go back one place, the top-row `2` steps the order,
-//! F11 and F12 step the play preset, which the game thread's flow applies,
-//! Tab gives the search box focus, and text typed or committed through
-//! the IME goes into the search box only while it has focus. The
-//! keyboard's lane keys type nothing into the list. The controller's bound
-//! lane controls come from the input thread as menu events
-//! ([`menu_bindings`]) and act as the keys they stand for ([`event_key`]),
-//! or, under an open option panel, as that panel's controls
-//! ([`panel_control`]). Everything here runs on menus, where allocation is
-//! allowed.
-
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -37,7 +18,6 @@ use skin_model::{
 use crate::menu_screen::{Caret, LineStyle, MenuLine, MenuPage, PAGE_LINES};
 use crate::ui_text::{Label, Message};
 
-/// The most charts one search lists; a search that finds more says so.
 pub const LIMIT: usize = 5_000;
 
 pub fn table_store(root: &game::DataRoot) -> library::tables::TableStore {
@@ -73,19 +53,11 @@ fn open_tables_lock(path: &Path) -> Result<std::fs::File, TableError> {
     }
     Ok(file)
 }
-/// The list's lines on a page: the rest are the title, the search box, the
-/// notice and the keys.
 const LIST_LINES: usize = PAGE_LINES - 4;
-/// Lines Page Up and Page Down move.
 const PAGE_STEP: usize = LIST_LINES - 2;
-/// The list's line a moved cursor shows on, where the list allows.
 const CURSOR_LINE: usize = LIST_LINES / 3;
-/// The most notices the page joins between two looks' pages that showed
-/// them: the first ones set stay, as later ones repeat or follow from
-/// them, and the strip says that more came after.
 pub const NOTICES: usize = 8;
 
-/// A key the select screen acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuKey {
     Up,
@@ -94,81 +66,50 @@ pub enum MenuKey {
     PageDown,
     Home,
     End,
-    /// Leaves the place for its parent, as Escape does; the practice page
-    /// steps a value down with it.
     Left,
-    /// Acts on the row under the cursor, as Enter does; the practice page
-    /// steps a value up with it.
     Right,
-    /// The top-row `2`: the next order.
     Order,
-    /// The previous order (the order button's negative argument).
     OrderBack,
     Enter,
     Tab,
-    /// The first press of Backspace.
     Backspace,
-    /// Backspace repeating while held: only the search box reads it, so a
-    /// held key never climbs the folders.
     BackspaceHeld,
     Escape,
-    /// P: the practice screen of the chart under the cursor.
     Practice,
-    /// The controller's white key 3: practice on a chart row, as P does,
-    /// and Enter on any other row.
     PracticeOrEnter,
-    /// F11: the previous play preset.
     PrevPreset,
-    /// F12: the next play preset.
     NextPreset,
     Digit(game::ReplaySlot),
     Replay(game::ReplaySlot),
 }
 
-/// What the window hands the select screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuInput {
-    /// A key press.
     Key(MenuKey),
-    /// Text typed, or committed through the IME.
     Text(String),
-    /// The IME's composition so far; empty when it ends.
     Preedit(String),
-    /// A controller's menu `event`, sent while `panel` was open: the key
-    /// it stands for ([`event_key`]), queued with the window's keys.
     Pad {
-        /// The event.
         event: MenuEvent,
-        /// The panel open as its packet came.
         panel: Option<usize>,
     },
-    /// A press of `button` at `at` (window pixels), observed under the
-    /// pointer `word` ([`crate::pointer::PointerShared::word`]).
     Pointer {
         button: skin_model::Button,
         at: [i32; 2],
         word: u64,
     },
-    /// Wheel notches, a row down each toward the user, observed under the
-    /// pointer `word`.
-    Wheel { notches: i32, word: u64 },
+    Wheel {
+        notches: i32,
+        word: u64,
+    },
 }
 
 impl MenuInput {
-    /// Whether it is the pointer's: a press or wheel notches.
     #[must_use]
     pub const fn is_pointer(&self) -> bool {
         matches!(self, Self::Pointer { .. } | Self::Wheel { .. })
     }
 }
 
-/// What a controller's bound lane control sends on the menus (design.md
-/// "Input"), the one table of it: each lane key its own event, which each
-/// menu reads ([`event_key`], [`panel_control`]), and the scratch scrolls:
-/// an axis one line per press threshold of movement, toward higher values
-/// down and lower values up (the other way round when `reversed`), and a
-/// scratch of two buttons up for the first bound and down for the second,
-/// a line per press and per repeat while held ([`input::MenuTap::tick`]).
 fn lane_menu(lane: u8, axis: bool, nth_scratch: usize, reversed: bool) -> Option<MenuAction> {
     use input::MenuEvent::{Down, Key, Up};
     Some(match (lane, axis) {
@@ -183,12 +124,6 @@ fn lane_menu(lane: u8, axis: bool, nth_scratch: usize, reversed: bool) -> Option
     })
 }
 
-/// The controller's menu controls from its key config, or `None` when no
-/// controller is configured: each bound lane control as [`lane_menu`]
-/// says, of the configured controller, an axis stepping every press
-/// threshold of `scratch`'s movement, measured in the revolution play
-/// converts it with (`scratch`'s mode and revolution when set), scrolling
-/// the way `scratch`'s menu direction says.
 pub fn menu_bindings(
     config: &game::KeyConfig,
     device: Option<HidProduct>,
@@ -218,11 +153,6 @@ pub fn menu_bindings(
     })
 }
 
-/// The select screen's key for a controller's menu event with no panel
-/// open (design.md "Controller Play Loop", selection): the white keys 1
-/// and 5 confirm, the white key 3 practises on a chart row and confirms on
-/// any other, the white key 7 chooses the next play preset, as F12 does,
-/// and the black keys go back.
 pub const fn event_key(event: MenuEvent) -> MenuKey {
     match event {
         MenuEvent::Key(3) => MenuKey::PracticeOrEnter,
@@ -234,8 +164,6 @@ pub const fn event_key(event: MenuEvent) -> MenuKey {
     }
 }
 
-/// The option panel's control a controller's menu event is (design.md
-/// "Input", option panels): its lane key, or the scratch's line.
 pub const fn panel_control(event: MenuEvent) -> game::PanelControl {
     match event {
         MenuEvent::Key(n) => game::PanelControl::Key(n),
@@ -244,9 +172,6 @@ pub const fn panel_control(event: MenuEvent) -> game::PanelControl {
     }
 }
 
-/// The option panel's control window key `key` is, if any: Up and Down
-/// act as the scratch's up and down steps (design.md "Input", option
-/// panels).
 pub const fn key_panel_control(key: MenuKey) -> Option<game::PanelControl> {
     match key {
         MenuKey::Up => Some(game::PanelControl::Up),
@@ -255,15 +180,6 @@ pub const fn key_panel_control(key: MenuKey) -> Option<game::PanelControl> {
     }
 }
 
-/// Whether window key `key` acts on the select screen while `panel` is
-/// open (design.md "Input", Menu input), as the reference's option panels
-/// hold the song list (`MusicSelectInputProcessor.java` at 0.8.9): the
-/// list's own input runs only with no panel open (`bar.input()`, `:290`),
-/// so under any panel nothing moves the list, chooses, practises, opens
-/// or leaves a folder or pages (`:115`, `:205`, `:242`); Up and Down are
-/// the panel's ([`key_panel_control`]); the order key, the search box and
-/// the presets act as without a panel (the order is the reference's sort
-/// key, taken before the panels, `:90`; the presets are tapestry's own).
 #[must_use]
 pub const fn acts_under_panel(key: MenuKey, panel: Option<usize>) -> bool {
     match (panel, key) {
@@ -299,9 +215,6 @@ pub const fn acts_under_panel(key: MenuKey, panel: Option<usize>) -> bool {
     }
 }
 
-/// The result screen's command for a window key: the arrow keys switch
-/// presets, and every other key does nothing there (the retry and quit
-/// keys arrive as controls, which the window takes from the same press).
 pub const fn result_key(key: MenuKey) -> Option<game::MenuCommand> {
     match key {
         MenuKey::Left | MenuKey::Up => Some(game::MenuCommand::PrevPreset),
@@ -311,10 +224,6 @@ pub const fn result_key(key: MenuKey) -> Option<game::MenuCommand> {
     }
 }
 
-/// The result screen's command for a controller's menu event (design.md
-/// "Controller Play Loop", the result): the scratch switches presets, the
-/// keys 1 to 4 go back and the keys 5 and 7 retry, two blocks a hand finds
-/// without looking; the key 6 steps the gauge the view's graph shows.
 pub const fn result_event(event: MenuEvent) -> Option<game::MenuCommand> {
     Some(match event {
         MenuEvent::Up => game::MenuCommand::PrevPreset,
@@ -326,44 +235,16 @@ pub const fn result_event(event: MenuEvent) -> Option<game::MenuCommand> {
     })
 }
 
-/// Keys the queue holds at most; a key past them is dropped and counted.
 pub const QUEUED_KEYS: usize = 64;
-/// Pointer entries (presses and runs of notches) the queue holds at most,
-/// counted apart from the keys; one past them is refused at the window.
 pub const QUEUED_POINTER: usize = 64;
-/// Queue entries one pass of the game thread takes at most (design.md
-/// "Input", **Pointer input**): what is pushed beyond them waits for the
-/// next pass, which the push's wake schedules.
 pub const MENU_PASS: usize = 128;
 
-/// What the window hands the select screen, until the game thread takes it
-/// at its next look. Nothing that carries state is ever dropped: committed
-/// text joins the text before it, and an IME composition replaces the one
-/// before it, so its last state, the end of a composition included, always
-/// arrives. Keys are bounded ([`QUEUED_KEYS`]), and the pointer's entries
-/// apart from them ([`QUEUED_POINTER`]); one past its bound is refused and
-/// counted. A wheel notch joins a run of notches queued just before it.
-/// The storage for both bounds is reserved once, when the queue is made,
-/// and kept.
-///
-/// What the window publishes carries the ingress word it was observed
-/// under (design.md "Play Lifecycle", the decision screen), and is
-/// validated where it is taken: under the tuning step lock, an input
-/// stamped with another generation, or under a closed word, is dropped
-/// there. Text, compositions and notches join only those with the same
-/// stamp.
 #[derive(Debug)]
 pub struct MenuQueue {
     inputs: Mutex<Queued>,
     dropped: AtomicU64,
-    /// The keys dropped as last reported or settled
-    /// ([`take_dropped`](Self::take_dropped)).
     reported: AtomicU64,
-    /// Inputs observed at or before it are refused and not counted
-    /// ([`refuse_until`](Self::refuse_until)); `i64::MIN`: none.
     refused_until: AtomicI64,
-    /// The tuning whose ingress word validates stamped inputs; none: every
-    /// input is taken.
     gate: Option<Arc<crate::tuning::LiveTuning>>,
 }
 
@@ -384,20 +265,15 @@ impl Default for MenuQueue {
     }
 }
 
-/// The queue's entries and its count of the pointer's.
 #[derive(Debug)]
 struct Queued {
     entries: VecDeque<(MenuInput, Option<Observed>)>,
-    /// Pointer entries queued.
     pointers: usize,
-    /// Presses admitted so far.
     presses_in: u64,
-    /// Presses taken out so far, however (dispatched, stale or cleared).
     presses_out: u64,
 }
 
 impl Queued {
-    /// Takes the front entry out, counting a pointer one.
     fn pop_front(&mut self) -> Option<(MenuInput, Option<Observed>)> {
         let entry = self.entries.pop_front()?;
         if entry.0.is_pointer() {
@@ -410,22 +286,14 @@ impl Queued {
     }
 }
 
-/// What became of an input handed to the queue
-/// ([`MenuQueue::push_stamped`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pushed {
-    /// Queued, or joined to the one before it: the presses admitted so
-    /// far.
     Queued(u64),
-    /// Refused for room: past its bound.
     Full,
-    /// Refused, and counted nowhere: observed by the refusal bound, while
-    /// no screen owns the input or before a screen's takeover.
     Refused,
 }
 
 impl Pushed {
-    /// The presses admitted so far, when it was queued.
     pub const fn queued(self) -> Option<u64> {
         match self {
             Self::Queued(n) => Some(n),
@@ -434,18 +302,13 @@ impl Pushed {
     }
 }
 
-/// How the window observed an input: the ingress word then, and when, on
-/// the clock (design.md "Play Lifecycle", the decision screen).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Observed {
-    /// The ingress word it was observed under.
     pub stamp: input::Ingress,
-    /// When it was observed.
     pub at: bms_model::TimeUs,
 }
 
 impl MenuQueue {
-    /// A queue whose stamped inputs `tuning`'s ingress word validates.
     pub fn gated(tuning: Arc<crate::tuning::LiveTuning>) -> Self {
         Self {
             gate: Some(tuning),
@@ -453,22 +316,11 @@ impl MenuQueue {
         }
     }
 
-    /// Queues `input`, unstamped: the game thread's own (a development
-    /// script's, a test's), always taken.
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn push(&self, input: MenuInput) {
         self.push_stamped(input, None);
     }
 
-    /// Queues `input` as it was `observed` (none: the game thread's own).
-    /// Text, a composition and a wheel notch join only one observed under
-    /// the same word. What became of it: queued, with the presses admitted
-    /// so far, this one included; refused for room, a key past
-    /// [`QUEUED_KEYS`] (counted here) or a press or a notch past
-    /// [`QUEUED_POINTER`] (counted by the caller); or refused uncounted,
-    /// whatever it is, when it was observed by the refusal bound
-    /// ([`refuse_until`](Self::refuse_until)), before it could join one
-    /// before it.
     pub fn push_stamped(&self, input: MenuInput, observed: Option<Observed>) -> Pushed {
         let stamp = observed.map(|o| o.stamp);
         let mut q = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
@@ -520,8 +372,6 @@ impl MenuQueue {
         Pushed::Queued(q.presses_in)
     }
 
-    /// Takes the oldest input whose stamp is valid now, dropping the
-    /// stale ones before it.
     pub fn pop(&self) -> Option<MenuInput> {
         loop {
             if let Some((input, _)) = self.pop_observed()? {
@@ -530,9 +380,6 @@ impl MenuQueue {
         }
     }
 
-    /// Takes the oldest entry: none when the queue is empty, `Some(None)`
-    /// when its stamp is not valid now (it is dropped), else the input and
-    /// how it was observed. One entry a call, so a pass counts them.
     pub fn pop_observed(&self) -> Option<Option<(MenuInput, Option<Observed>)>> {
         let (input, observed) = self
             .inputs
@@ -546,7 +393,6 @@ impl MenuQueue {
         Some(valid.then_some((input, observed)))
     }
 
-    /// Whether the oldest entry is the pointer's.
     pub fn front_is_pointer(&self) -> bool {
         self.inputs
             .lock()
@@ -556,7 +402,6 @@ impl MenuQueue {
             .is_some_and(|(i, _)| i.is_pointer())
     }
 
-    /// Presses taken out of the queue so far, however.
     pub fn presses_taken(&self) -> u64 {
         self.inputs
             .lock()
@@ -564,11 +409,6 @@ impl MenuQueue {
             .presses_out
     }
 
-    /// Takes every input queued, and the decision screen's presses among
-    /// them observed at or after `from` (design.md "Play Lifecycle",
-    /// leaving the decision screen early): Enter and a controller's white
-    /// key skip, Escape and a black key cancel. One the window did not
-    /// observe is never a press. The storage stays.
     pub fn take_presses(&self, from: bms_model::TimeUs) -> game::DecisionPresses {
         let mut q = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
         let mut presses = game::DecisionPresses::default();
@@ -587,7 +427,6 @@ impl MenuQueue {
         presses
     }
 
-    /// The entries queued (tests).
     #[cfg(test)]
     pub fn queued(&self) -> usize {
         self.inputs
@@ -597,7 +436,6 @@ impl MenuQueue {
             .len()
     }
 
-    /// The keys and controller events queued (tests).
     #[cfg(test)]
     pub fn queued_keys(&self) -> usize {
         self.inputs
@@ -609,7 +447,6 @@ impl MenuQueue {
             .count()
     }
 
-    /// The entries the queue's storage holds without growing (tests).
     #[cfg(test)]
     pub fn capacity(&self) -> usize {
         self.inputs
@@ -619,29 +456,19 @@ impl MenuQueue {
             .capacity()
     }
 
-    /// Keys dropped so far.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    /// The keys dropped since the last report or settlement, which this
-    /// one is: the count the screen reading the queue reports as its own.
     pub fn take_dropped(&self) -> u64 {
         let dropped = self.dropped();
         dropped.saturating_sub(self.reported.swap(dropped, Ordering::Relaxed))
     }
 
-    /// From now on, inputs observed at or before `at` are refused and not
-    /// counted as dropped (`TimeUs(i64::MIN)`: none is, `TimeUs(i64::MAX)`:
-    /// all are): the reader drops them anyway. An input's time is read
-    /// before it is pushed, so one observed after a clock reading taken
-    /// once this returns is judged by this bound or a later one.
     pub fn refuse_until(&self, at: bms_model::TimeUs) {
         self.refused_until.store(at.0, Ordering::SeqCst);
     }
 
-    /// Drops the keys queued that were observed at or before `at`; the
-    /// rest keep their order.
     pub fn drop_until(&self, at: bms_model::TimeUs) {
         let mut q = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
         q.entries.retain(|(i, o)| {
@@ -650,15 +477,6 @@ impl MenuQueue {
         });
     }
 
-    /// The boundary at the clock's reading `now` gives, taken under the
-    /// queue's lock (selection's takeover from the launch screen, design.md
-    /// "Input", Menu input): what was observed by it is refused from now on
-    /// and what is queued of it dropped, keys, presses, notches and text
-    /// alike, each counted out as a pop counts it; the rest keep their
-    /// order. An input observed after the reading is pushed after the lock
-    /// is let go, so it finds no earlier input to join and is never
-    /// refused; one observed by it and pushed after is refused. The
-    /// reading.
     pub fn cut(&self, now: impl FnOnce() -> bms_model::TimeUs) -> bms_model::TimeUs {
         let mut q = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
         let at = now();
@@ -682,43 +500,28 @@ impl MenuQueue {
         at
     }
 
-    /// The keys dropped so far are no screen's to report (design.md
-    /// "Input", Menu input: they were dropped while no screen read the
-    /// queue).
     pub fn settle_dropped(&self) {
         self.reported.store(self.dropped(), Ordering::Relaxed);
     }
 }
 
-/// What an input did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Acted {
-    /// Nothing changed.
     Nothing,
-    /// What the page shows changed.
     Changed,
-    /// The place, the search or the order changed: the list is read again.
     Search,
-    /// The search box gained or lost focus: the IME is allowed only while
-    /// it has it.
     Focus(bool),
-    /// The chart under the cursor was chosen.
     Choose(PathBuf),
-    /// The chart under the cursor is to be practiced.
     Practice(PathBuf),
     Replay {
         path: PathBuf,
         sha256: [u8; 32],
         slot: game::ReplaySlot,
     },
-    /// The play preset is to step: the game thread's flow, which holds
-    /// the presets, takes it.
     Preset(game::PresetStep),
     LnMode,
 }
 
-/// The cue sounds selection's own sounds play, in the order a look starts
-/// them.
 const CUE_KINDS: [SystemKind; 6] = [
     SystemKind::Scratch,
     SystemKind::FolderOpen,
@@ -728,20 +531,13 @@ const CUE_KINDS: [SystemKind; 6] = [
     SystemKind::OptionChange,
 ];
 
-/// The cue sounds selection's input asked for since the last look
-/// (design.md "State Model", system sounds, Selection): a count per kind,
-/// which the look after the input starts once each, and whether the visit
-/// showed an option panel at the last read, which `o-open` and `o-close`
-/// follow. Every input path adds here; nothing else starts a cue.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SelectCues {
     counts: [u32; CUE_KINDS.len()],
-    /// A panel showed at the last read, no panel at each entry.
     panel: bool,
 }
 
 impl SelectCues {
-    /// `n` more of `kind`; a kind no cue plays is not counted.
     pub fn add(&mut self, kind: SystemKind, n: u32) {
         if let Some(i) = CUE_KINDS.iter().position(|&k| k == kind)
             && let Some(c) = self.counts.get_mut(i)
@@ -750,7 +546,6 @@ impl SelectCues {
         }
     }
 
-    /// The `kind`s asked for and not yet taken (tests).
     #[cfg(test)]
     #[must_use]
     pub fn count(&self, kind: SystemKind) -> u32 {
@@ -762,9 +557,6 @@ impl SelectCues {
             .unwrap_or(0)
     }
 
-    /// Whether the screen shows an option panel now: `o-open` when it
-    /// shows one after none, `o-close` when it shows none after one; a
-    /// change between panels plays nothing.
     pub fn panel(&mut self, shown: bool) {
         if shown != std::mem::replace(&mut self.panel, shown) {
             self.add(
@@ -778,15 +570,10 @@ impl SelectCues {
         }
     }
 
-    /// Selection is entered: nothing asked for, and no panel shown, so a
-    /// panel still held from the last visit opens anew and one released
-    /// meanwhile closes nothing.
     pub fn entered(&mut self) {
         *self = Self::default();
     }
 
-    /// Takes the counts: `start` once for each cue asked for, in
-    /// [`CUE_KINDS`] order.
     pub fn take(&mut self, mut start: impl FnMut(SystemKind)) {
         for (kind, n) in CUE_KINDS.into_iter().zip(std::mem::take(&mut self.counts)) {
             for _ in 0..n {
@@ -796,7 +583,6 @@ impl SelectCues {
     }
 }
 
-/// The orders, in the order Left and Right cycle them, with their labels.
 const SORTS: [(Sort, Label); 4] = [
     (Sort::Title, Label::SortTitle),
     (Sort::Artist, Label::SortArtist),
@@ -804,20 +590,14 @@ const SORTS: [(Sort, Label); 4] = [
     (Sort::Modified, Label::SortModified),
 ];
 
-/// One line of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
-    /// The "all charts" row.
     All,
-    /// Folder row `.0`.
     Folder(usize),
-    /// The heading of the folder of chart `.0`, the first in it.
     Heading(usize),
-    /// Chart `.0`.
     Chart(usize),
 }
 
-/// A selectable row's identity, which outlives the list it was read in.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum RowId {
     All,
@@ -899,8 +679,6 @@ impl Tables {
     }
 }
 
-/// A list as the cursor left it: its selectable rows in order, the cursor's
-/// index among them and the line it showed on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Saved {
     order: Vec<RowId>,
@@ -909,9 +687,6 @@ struct Saved {
 }
 
 impl Saved {
-    /// The one rule of restoration: the first row of `order` from `at` onward
-    /// that the fresh list holds, else the nearest before `at`, else the
-    /// fresh list's first row. A new row is never picked by it.
     fn resolve(&self, fresh: &HashMap<RowId, usize>) -> usize {
         let find = |id: &RowId| fresh.get(id).copied();
         let after = self.order.get(self.at..).unwrap_or_default();
@@ -924,52 +699,35 @@ impl Saved {
     }
 }
 
-/// A place in the library, which a query's results cover without leaving.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Place {
-    /// The "all charts" row, then the one root's level or the roots' rows.
     #[default]
     Top,
-    /// A folder's level. A configured root stays a level while it has rows,
-    /// however it was reached; any other folder also stops being one when it
-    /// becomes a song folder.
     Folder {
         key: FolderKey,
         name: String,
     },
-    /// The all-chart list.
     All,
     Table(usize),
     Level(usize, usize),
 }
 
-/// Where the cursor goes when the next list arrives.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Arrival {
-    /// To its row by the rule, over the list it is on.
     #[default]
     Keep,
-    /// To the first row: a place just entered. The place left is saved only
-    /// for the return to it.
     First,
-    /// To this saved list's row by the rule, at its line.
     Restore(Saved),
 }
 
-/// How the current list is read: the caller reads it from the library and
-/// hands it to the method named.
 #[derive(Clone, Debug)]
 pub enum ListQuery<'a> {
-    /// A search: [`SelectScreen::set_entries`].
     Search(Search<'a>),
-    /// Top: [`SelectScreen::set_top`], of the one root's level when `one_root`
-    /// and the library has rows of it, else of the rows of the roots.
     Top {
         one_root: bool,
         sort: Sort,
         counts: bool,
     },
-    /// A folder's level: [`SelectScreen::set_level`].
     Level {
         key: FolderKey,
         sort: Sort,
@@ -981,70 +739,34 @@ pub enum ListQuery<'a> {
     },
 }
 
-/// The select screen.
 #[derive(Clone, Debug, Default)]
 pub struct SelectScreen {
-    /// The place, and those it was entered from, each as the cursor left it.
     place: Place,
     stack: Vec<(Place, Saved)>,
-    /// The place as it was when the query became non-empty.
     under_query: Option<Saved>,
-    /// Where the cursor goes when the next list arrives.
     arrival: Arrival,
-    /// Whether the list starts with the "all charts" row, and its count.
     all_row: Option<u64>,
-    /// The folder rows, after it.
     folders: Vec<Folder>,
-    /// The charts listed, after them; with the folder rows at most [`LIMIT`].
     entries: Vec<ChartEntry>,
-    /// Whether there were more rows than [`LIMIT`].
     more: bool,
-    /// The list's lines.
     rows: Vec<Row>,
-    /// The selectable row under the cursor: the "all charts" row, the folder
-    /// rows and the charts, in that order.
     cursor: usize,
-    /// The first of `rows` the list shows.
     top: usize,
-    /// The search box's text.
     query: String,
-    /// The IME's composition, shown after the text.
     preedit: String,
-    /// Whether the search box has focus.
     searching: bool,
-    /// The order, by index into [`SORTS`].
     sort: usize,
-    /// The notices the page shows (a chart's or a skin's refusal, a line the
-    /// system sounds named): the ones a look's page last showed until a
-    /// clear or the next one set replaces them, else the ones set since,
-    /// each text once and at most [`NOTICES`], in the order they were set
-    /// ([`add_notice`](Self::add_notice)).
     notices: Vec<String>,
-    /// Whether a notice was dropped from `notices`, all [`NOTICES`] set:
-    /// the page says so after them.
     notices_dropped: bool,
-    /// Whether `notices` were set since a look's page last showed them
-    /// ([`notice_shown`](Self::notice_shown)): nothing set or cleared
-    /// before that page replaces them.
     unshown: bool,
-    /// How many of `notices` a clear asked for before a look's page showed
-    /// them: they go once it did ([`clear_notice`](Self::clear_notice)).
     clear_waiting: usize,
-    /// The chosen preset's name, for the title.
     preset: String,
-    /// The chosen preset file's error, or why the shelf cannot open.
     preset_error: Option<String>,
-    /// Why `player.toml` could not be written, until it is.
     save_error: Option<String>,
-    /// The library roots as configured: for folder names, how many, and which
-    /// folders are roots, never song folders.
     roots: Vec<PathBuf>,
-    /// The chosen preset, whose bests the list shows.
     bests_preset: Option<RulePreset>,
-    /// Its scores, by LN mode and chart SHA-256.
     bests: HashMap<bms_model::LnMode, HashMap<[u8; 32], Score>>,
     ln_mode: bms_model::LnMode,
-    /// The player's totals over every counted play, every preset's.
     totals: skin_model::PlayerTotals,
     tables: Tables,
     entering: bool,
@@ -1058,7 +780,6 @@ pub enum Arrived {
 }
 
 impl SelectScreen {
-    /// An empty screen naming folders relative to `roots`.
     pub fn new(roots: Vec<PathBuf>) -> Self {
         Self {
             roots,
@@ -1080,7 +801,6 @@ impl SelectScreen {
         self.tables.counts = Arc::new(counts);
     }
 
-    /// How the current list is read.
     pub fn list_query(&self) -> ListQuery<'_> {
         let sort = self.sort_key();
         match &self.place {
@@ -1107,8 +827,6 @@ impl SelectScreen {
         }
     }
 
-    /// The search of the all-chart list or of a query's results: one more
-    /// than [`LIMIT`], to tell when there are more.
     pub fn search(&self) -> Search<'_> {
         Search {
             text: &self.query,
@@ -1122,13 +840,10 @@ impl SelectScreen {
         SORTS.get(self.sort).map_or(Sort::Title, |&(s, _)| s)
     }
 
-    /// The order the list is in, by its place among those Left and Right
-    /// cycle.
     pub const fn order(&self) -> usize {
         self.sort
     }
 
-    /// The order the list is in, as a selection skin shows it.
     pub fn order_view(&self) -> skin_model::SelectionOrder {
         match self.sort_key() {
             Sort::Title => skin_model::SelectionOrder::Title,
@@ -1138,32 +853,25 @@ impl SelectScreen {
         }
     }
 
-    /// The name of the order the list is in.
     pub fn order_label(&self) -> Label {
         SORTS
             .get(self.sort)
             .map_or(Label::SortTitle, |&(_, label)| label)
     }
 
-    /// Whether the search box has focus.
     pub const fn searching(&self) -> bool {
         self.searching
     }
 
-    /// The search text (dev-tools: a scenario types toward its own).
     #[cfg(feature = "dev-tools")]
     pub fn query(&self) -> &str {
         &self.query
     }
 
-    /// The charts a search or a scan's pass found, in its order, under their
-    /// folders' headings. See [`arrive`](Self::arrive) for the cursor.
     pub fn set_entries(&mut self, entries: Vec<ChartEntry>) {
         self.arrive(None, Vec::new(), entries, false, true);
     }
 
-    /// Top's list: the "all charts" row of the library's `charts` listed, then
-    /// `level`, which is the one root's or the rows of the roots.
     pub fn set_top(&mut self, level: Level, charts: u64) {
         let mut folders = self.tables.rows();
         folders.extend(level.folders.into_iter().map(Folder::from));
@@ -1208,19 +916,11 @@ impl SelectScreen {
         std::mem::take(&mut self.entering)
     }
 
-    /// A folder's level, read for [`ListQuery::Level`]. [`Arrived::Climbed`]
-    /// when that folder is no longer a level: nothing listed remains under
-    /// it, or it has become a song folder, its own charts and nothing listed
-    /// below them. Selection is then one place up, restored by that place's
-    /// saved list, and the list is to be read again; [`Arrived::Unentered`]
-    /// when the folder was just entered and lists nothing.
     pub fn set_level(&mut self, level: Level) -> Arrived {
         let navigable = match &self.place {
             Place::Folder { key, .. } => {
                 let folder = key.path();
                 let own = |c: &ChartEntry| c.path.parent() == Some(folder.as_path());
-                // A configured root, as its path's components compare: the
-                // stored key is that root's one spelling.
                 let root = self.roots.contains(&folder);
                 let song_folder = !root
                     && level.folders.is_empty()
@@ -1245,9 +945,6 @@ impl SelectScreen {
         Arrived::Listed
     }
 
-    /// Puts a new list in place. The cursor goes where [`Arrival`] says, by
-    /// [`Saved::resolve`] unless the place was just entered, and the list
-    /// scrolls so it stays on its line where the list allows.
     fn arrive(
         &mut self,
         all_row: Option<u64>,
@@ -1295,12 +992,10 @@ impl SelectScreen {
         }
     }
 
-    /// How many selectable rows come before the charts.
     fn lead(&self) -> usize {
         usize::from(self.all_row.is_some()) + self.folders.len()
     }
 
-    /// The selectable rows' identities, in order.
     fn row_ids(&self) -> impl Iterator<Item = RowId> + '_ {
         self.all_row
             .iter()
@@ -1309,7 +1004,6 @@ impl SelectScreen {
             .chain(self.entries.iter().map(|e| RowId::Chart(e.path.clone())))
     }
 
-    /// The list as the cursor leaves it.
     fn saved(&self) -> Saved {
         Saved {
             order: self.row_ids().collect(),
@@ -1318,7 +1012,6 @@ impl SelectScreen {
         }
     }
 
-    /// Goes one place up, restored by that place's saved list: `false` at Top.
     fn go_back_a_place(&mut self) -> bool {
         let Some((place, saved)) = self.stack.pop() else {
             return false;
@@ -1329,7 +1022,6 @@ impl SelectScreen {
         true
     }
 
-    /// Enters `place` from the current one, the cursor on its first row.
     fn enter(&mut self, place: Place) -> Acted {
         let left = std::mem::replace(&mut self.place, place);
         self.stack.push((left, self.saved()));
@@ -1338,8 +1030,6 @@ impl SelectScreen {
         Acted::Search
     }
 
-    /// Opens on the all-chart list, as "all charts" entered from Top does
-    /// (dev-tools scripts and the tests that run in that list).
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn show_all(&mut self) {
         self.place = Place::All;
@@ -1354,9 +1044,6 @@ impl SelectScreen {
         self.arrival = Arrival::First;
     }
 
-    /// Puts the cursor on the chart at `path`; `false` when it is not
-    /// listed. The list stays as it is when the chart is already under the
-    /// cursor.
     pub fn select_path(&mut self, path: &Path) -> bool {
         match self.entries.iter().position(|e| e.path == path) {
             Some(i) => {
@@ -1371,59 +1058,44 @@ impl SelectScreen {
         }
     }
 
-    /// The list's row of the selectable row under the cursor; none while
-    /// nothing is listed.
     fn cursor_row(&self) -> Option<usize> {
         let row = self.row_at_cursor()?;
         self.rows.iter().position(|r| *r == row)
     }
 
-    /// The selectable row under the cursor; none while nothing is listed.
     fn row_at_cursor(&self) -> Option<Row> {
         self.row_of(self.cursor)
     }
 
-    /// The line of the list the cursor shows on; none while nothing is
-    /// listed.
     pub fn cursor_line(&self) -> Option<usize> {
         self.cursor_row().map(|at| at.saturating_sub(self.top))
     }
 
-    /// Scrolls the list so the cursor shows on its `line`, or as near it
-    /// as the list allows: the list neither starts above its first row
-    /// nor ends short of a page while it has more rows.
     fn scroll(&mut self, line: usize) {
         let at = self.cursor_row().unwrap_or(0);
         let last = self.rows.len().saturating_sub(LIST_LINES);
         self.top = at.saturating_sub(line).min(last);
     }
 
-    /// The chart under the cursor; none on another row.
     pub fn selected(&self) -> Option<&ChartEntry> {
         self.cursor
             .checked_sub(self.lead())
             .and_then(|i| self.entries.get(i))
     }
 
-    /// How many charts are under the current place: its folder rows' counts
-    /// and its chart rows.
     pub fn listed(&self) -> usize {
         let below: u64 = self.folders.iter().map(|f| f.charts).sum();
         usize::try_from(below).unwrap_or(usize::MAX) + self.entries.len()
     }
 
-    /// The selectable row under the cursor: the all-chart row, the folders
-    /// and the charts count together, in that order.
     pub const fn cursor(&self) -> usize {
         self.cursor
     }
 
-    /// The selectable rows listed.
     pub fn selectable(&self) -> usize {
         self.lead() + self.entries.len()
     }
 
-    /// The kind of the selectable row at `index`; none past the list.
     pub fn row_kind_at(&self, index: usize) -> Option<skin_model::RowRefKind> {
         let all = usize::from(self.all_row.is_some());
         if index < all {
@@ -1435,8 +1107,6 @@ impl SelectScreen {
         }
     }
 
-    /// Moves the cursor to the selectable row at `index`, as a key's move
-    /// does; whether it moved.
     pub fn move_to(&mut self, index: usize) -> bool {
         if index >= self.selectable() || index == self.cursor {
             return false;
@@ -1446,13 +1116,10 @@ impl SelectScreen {
         true
     }
 
-    /// Whether the IME composes in the search box: its keys, and the
-    /// pointer, do nothing meanwhile.
     pub fn composing(&self) -> bool {
         !self.preedit.is_empty()
     }
 
-    /// The selectable index of a listed row; none for a heading.
     fn selectable_index(&self, row: Row) -> Option<u32> {
         let all = usize::from(self.all_row.is_some());
         let index = match row {
@@ -1464,22 +1131,17 @@ impl SelectScreen {
         u32::try_from(index).ok()
     }
 
-    /// The selectable row of chart `i` of [`entries`](Self::entries)
-    /// (dev-tools scripts).
     #[cfg(feature = "dev-tools")]
     pub fn chart_row(&self, i: usize) -> usize {
         self.lead() + i
     }
 
-    /// The selectable row of the folder row of this name (dev-tools scripts).
     #[cfg(feature = "dev-tools")]
     pub fn folder_row(&self, name: &str) -> Option<usize> {
         let at = self.folders.iter().position(|f| f.name == name)?;
         Some(usize::from(self.all_row.is_some()) + at)
     }
 
-    /// What the row under the cursor names (dev-tools scripts): `all`, a
-    /// folder's name or a chart's file name.
     #[cfg(feature = "dev-tools")]
     pub fn cursor_name(&self) -> Option<String> {
         Some(match self.row_at_cursor()? {
@@ -1492,19 +1154,15 @@ impl SelectScreen {
         })
     }
 
-    /// The charts listed, in order (dev-tools scripts).
     #[cfg(feature = "dev-tools")]
     pub fn entries(&self) -> &[ChartEntry] {
         &self.entries
     }
 
-    /// Forgets an IME composition left from before a chart: its end may
-    /// have arrived while the chart played, with what it typed.
     pub fn end_composition(&mut self) {
         self.preedit.clear();
     }
 
-    /// Shows `notice` as one a look's page showed, or nothing.
     #[cfg(test)]
     pub fn set_notice(&mut self, notice: Option<String>) {
         self.notices = notice.into_iter().collect();
@@ -1513,9 +1171,6 @@ impl SelectScreen {
         self.clear_waiting = 0;
     }
 
-    /// A page of a look that chose nothing carries the notices: from now
-    /// on the next notice replaces them, and a clear removes them; the
-    /// ones a clear asked for before go now. Whether any went.
     pub fn notice_shown(&mut self) -> bool {
         self.unshown = false;
         let asked = std::mem::take(&mut self.clear_waiting);
@@ -1529,11 +1184,6 @@ impl SelectScreen {
         true
     }
 
-    /// Shows `notice` after the ones set since a look's page last showed
-    /// them, joined with " / " in the order they were set, unless it is
-    /// one of them (one a clear asked for moves here, out of the clear);
-    /// after [`NOTICES`] it is dropped, and the page says so. Ones that
-    /// page showed are replaced. Whether they were (or nothing showed).
     pub fn add_notice(&mut self, notice: String) -> bool {
         let replaced = !self.unshown;
         if replaced {
@@ -1554,10 +1204,6 @@ impl SelectScreen {
         replaced
     }
 
-    /// Clears the notices a look's page showed; ones set since stay for
-    /// the next such page, and go after it ([`notice_shown`]).
-    ///
-    /// [`notice_shown`]: Self::notice_shown
     pub fn clear_notice(&mut self) {
         if self.unshown {
             self.clear_waiting = self.notices.len();
@@ -1567,13 +1213,10 @@ impl SelectScreen {
         }
     }
 
-    /// Whether a clear waits for a look's page to show the notices it
-    /// clears ([`clear_notice`](Self::clear_notice)).
     pub const fn clear_waits(&self) -> bool {
         self.clear_waiting > 0
     }
 
-    /// The notices the page shows, joined.
     fn notice(&self) -> Option<String> {
         if self.notices.is_empty() {
             return None;
@@ -1585,27 +1228,19 @@ impl SelectScreen {
         Some(text)
     }
 
-    /// Shows the chosen preset in the title and, while no refusal shows,
-    /// the error of its file, or why the shelf cannot open.
     pub fn set_preset(&mut self, name: String, error: Option<String>) {
         self.preset = name;
         self.preset_error = error;
     }
 
-    /// The chosen preset's name, as the title shows it.
     pub fn preset(&self) -> &str {
         &self.preset
     }
 
-    /// Shows why `player.toml` could not be written, while no refusal
-    /// shows; `None` once it was.
     pub fn set_save_error(&mut self, error: Option<String>) {
         self.save_error = error;
     }
 
-    /// The preset whose bests the list shows; `None` shows none. Another
-    /// preset drops the scores read under the one before, which
-    /// [`set_bests`](Self::set_bests) replaces with its own.
     pub fn set_bests_preset(&mut self, preset: Option<RulePreset>) {
         if preset != self.bests_preset {
             self.bests.clear();
@@ -1613,12 +1248,10 @@ impl SelectScreen {
         self.bests_preset = preset;
     }
 
-    /// The preset whose bests the list shows.
     pub const fn bests_preset(&self) -> Option<&RulePreset> {
         self.bests_preset.as_ref()
     }
 
-    /// The scores of [`bests_preset`](Self::bests_preset), by chart.
     pub fn set_bests(&mut self, ln_mode: bms_model::LnMode, bests: HashMap<[u8; 32], Score>) {
         self.bests.insert(ln_mode, bests);
     }
@@ -1627,23 +1260,15 @@ impl SelectScreen {
         self.ln_mode = ln_mode;
     }
 
-    /// The player's totals the view shows on every row.
     pub const fn set_totals(&mut self, totals: skin_model::PlayerTotals) {
         self.totals = totals;
     }
 
-    /// Acts on one input, its cue sounds dropped (tests).
     #[cfg(test)]
     pub fn input(&mut self, input: MenuInput) -> Acted {
         self.input_cued(input, &mut SelectCues::default())
     }
 
-    /// Acts on one input, adding the cue sounds it asks for to `cues`: one
-    /// `scratch` for a key that moves the cursor (a one-row step moves one
-    /// row, and a jump, which the source has no key for, sounds once
-    /// however far it goes), `f-close` for a place left for its parent
-    /// (none when Back clears a query, which leaves no place, or finds
-    /// Top), and `o-change` for an order step.
     pub fn input_cued(&mut self, input: MenuInput, cues: &mut SelectCues) -> Acted {
         if let MenuInput::Pad { event, .. } = input {
             return self.input_cued(MenuInput::Key(event_key(event)), cues);
@@ -1652,12 +1277,9 @@ impl SelectScreen {
             return self.search_input(input);
         }
         let MenuInput::Key(key) = input else {
-            // Typing goes to the search box only while it has focus: the
-            // lane keys type letters.
             return Acted::Nothing;
         };
         let last = self.selectable().saturating_sub(1);
-        // A ring step or a page step: none with nothing listed.
         let step = |forward, steps| self.ring_to(forward, steps).map(|to| (to, true));
         let page = |forward| self.page_to(forward).map(|to| (to, true));
         let key = match key {
@@ -1708,8 +1330,6 @@ impl SelectScreen {
         let Some((to, ring)) = to else {
             return Acted::Nothing;
         };
-        // A ring step sounds as it is asked for, even back onto its own
-        // row; Home and End only when they move.
         // Source: SF-012
         // Source: SF-016
         if ring || to != self.cursor {
@@ -1723,11 +1343,6 @@ impl SelectScreen {
         Acted::Changed
     }
 
-    /// The charts within `reach` selectable rows of the cursor around the
-    /// list's ring, as the cursor moves, nearest first (+1, −1, +2, −2,
-    /// …), each row once and never the cursor's own; the all-charts row
-    /// and folder rows are passed over (design.md "Rendering and Skins",
-    /// chart images: the fill).
     pub fn charts_near(&self, reach: usize) -> Vec<&ChartEntry> {
         let n = self.selectable();
         let mut near = Vec::new();
@@ -1740,7 +1355,6 @@ impl SelectScreen {
                 .checked_sub(self.lead())
                 .and_then(|i| self.entries.get(i))
         };
-        // Past half the ring a distance reaches rows a nearer one did.
         for d in 1..=reach.min(n / 2) {
             near.extend(chart((at + d) % n));
             if 2 * d != n {
@@ -1750,8 +1364,6 @@ impl SelectScreen {
         near
     }
 
-    /// The selectable row `steps` rows forward (or back) of the cursor
-    /// around the list's ring; none while nothing is listed.
     // Source: SF-016
     pub fn ring_to(&self, forward: bool, steps: usize) -> Option<usize> {
         let n = self.selectable();
@@ -1767,9 +1379,6 @@ impl SelectScreen {
         })
     }
 
-    /// The row a page step lands on: [`PAGE_STEP`] rows forward (or
-    /// back) of the cursor, stopping at the list's last (or first) row;
-    /// from that end row, the other end. None while nothing is listed.
     pub fn page_to(&self, forward: bool) -> Option<usize> {
         let last = self.selectable().checked_sub(1)?;
         let at = self.cursor.min(last);
@@ -1781,7 +1390,6 @@ impl SelectScreen {
         })
     }
 
-    /// The selectable row at `index`; none past the list.
     fn row_of(&self, index: usize) -> Option<Row> {
         let all = usize::from(self.all_row.is_some());
         if index < all {
@@ -1794,14 +1402,10 @@ impl SelectScreen {
         }
     }
 
-    /// The line saying the list is cut at [`LIMIT`] rows, while it is.
     pub fn cut_line(&self) -> Option<String> {
         self.more.then(|| Message::ListCut { limit: LIMIT }.text())
     }
 
-    /// Enter (or Right), P, or the controller's white key 3 on the row
-    /// under the cursor: a chart is chosen, or practiced with P and the
-    /// white key 3; every key but P enters a folder or the all-chart list.
     fn act_on_row(&mut self, key: MenuKey) -> Acted {
         let practice = matches!(key, MenuKey::Practice | MenuKey::PracticeOrEnter);
         let enters = key != MenuKey::Practice;
@@ -1848,8 +1452,6 @@ impl SelectScreen {
         Acted::Replay { path, sha256, slot }
     }
 
-    /// Back, outside the search box: results clear their query, a place
-    /// returns to the one it was entered from, and Top stays.
     fn back(&mut self) -> Acted {
         if !self.query.is_empty() {
             self.query.clear();
@@ -1863,7 +1465,6 @@ impl SelectScreen {
         }
     }
 
-    /// The query is empty: the place returns as it was saved.
     fn return_from_query(&mut self) {
         if let Some(saved) = self.under_query.take() {
             self.arrival = Arrival::Restore(saved);
@@ -1874,8 +1475,6 @@ impl SelectScreen {
         match input {
             MenuInput::Text(text) => {
                 if self.query.is_empty() && !text.is_empty() {
-                    // A query retyped before the emptied one's list was read
-                    // keeps the place saved then.
                     self.under_query = Some(match std::mem::take(&mut self.arrival) {
                         Arrival::Restore(saved) => saved,
                         Arrival::Keep | Arrival::First => self.saved(),
@@ -1904,8 +1503,6 @@ impl SelectScreen {
                 self.searching = false;
                 Acted::Focus(false)
             }
-            // A controller's event came as its key ([`Self::input`]); the
-            // pointer acts through the game thread's dispatch, never here.
             MenuInput::Key(_)
             | MenuInput::Pad { .. }
             | MenuInput::Pointer { .. }
@@ -1913,8 +1510,6 @@ impl SelectScreen {
         }
     }
 
-    /// The page as it stands, with `status` (the library's state) in the
-    /// title.
     pub fn page(&self, status: &str) -> MenuPage {
         let line = |text: String, style| MenuLine { text, style };
         let sort = SORTS
@@ -1962,7 +1557,6 @@ impl SelectScreen {
                 .unwrap_or_default(),
             LineStyle::Notice,
         ));
-        // The list's page of rows, from the cursor's line to the page's end.
         let view = self
             .cursor_line()
             .map_or_else(SelectionView::default, |at| {
@@ -2011,17 +1605,6 @@ impl SelectScreen {
         MenuPage { lines, caret }
     }
 
-    /// The snapshot of the list: the cursor's row with up to `before` rows
-    /// above it and `after` below it that the list has, at most
-    /// [`MAX_VISIBLE_ROWS`] together, and what is known of the place, the
-    /// query and the chart under the cursor. Without `headings` the list's
-    /// heading rows are left out, so `before` and `after` count selectable
-    /// rows only: a skin's song list shows no headings, which group the
-    /// built-in page's lines. A skin's window also runs around the list's
-    /// ring: it has exactly `before + 1 + after` rows (capped), the row
-    /// above the first being the last, so a list shorter than the window
-    /// repeats; with nothing listed it has none. The built-in page's
-    /// window stops at the list's ends.
     pub fn view(&self, before: usize, after: usize, headings: bool) -> SelectionView {
         let (rows, cursor) = if headings {
             self.page_window(before, after)
@@ -2053,9 +1636,6 @@ impl SelectScreen {
         }
     }
 
-    /// The built-in page's window: the cursor's line with up to `before`
-    /// lines above it and `after` below that the list has, headings
-    /// included, and the cursor's place in it.
     fn page_window(&self, before: usize, after: usize) -> (Vec<RowView>, Option<usize>) {
         let at = self
             .row_at_cursor()
@@ -2070,7 +1650,6 @@ impl SelectScreen {
             .iter()
             .skip(start)
             .take(end - start)
-            // The built-in page's lines name no selectable row.
             .map(|&row| RowView {
                 index: None,
                 ..self.row_view(row)
@@ -2079,10 +1658,6 @@ impl SelectScreen {
         (rows, at.map(|at| at - start))
     }
 
-    /// A skin's window: `before` rows above the cursor and `after` below,
-    /// capped together at [`MAX_VISIBLE_ROWS`], taken around the list's
-    /// ring of selectable rows, each with its selectable index; none and
-    /// no cursor while nothing is listed.
     // Source: SF-016
     fn ring_window(&self, before: usize, after: usize) -> (Vec<RowView>, Option<usize>) {
         let n = self.selectable();
@@ -2102,8 +1677,6 @@ impl SelectScreen {
         (rows, Some(before))
     }
 
-    /// The names of the folders entered from Top's level to the current
-    /// place, outermost first: with several roots, the root's row first.
     fn breadcrumb(&self) -> Vec<String> {
         self.stack
             .iter()
@@ -2118,7 +1691,6 @@ impl SelectScreen {
             .collect()
     }
 
-    /// A row of the list as the snapshot shows it.
     fn row_view(&self, row: Row) -> RowView {
         let count = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
         let blank = |key, kind, title| RowView {
@@ -2205,14 +1777,12 @@ impl SelectScreen {
         }
     }
 
-    /// The chart's score under the chosen preset; unplayed without one.
     fn score_of(&self, e: &ChartEntry) -> RowScore {
         self.bests_preset.as_ref().map_or(RowScore::Unplayed, |p| {
             crate::bests::row_score(self.mode_best(e), p)
         })
     }
 
-    /// What is known of the chart under the cursor.
     fn selected_chart(&self, e: &ChartEntry) -> SelectedChart {
         let h = &e.header;
         let stored = self.stored(e);
@@ -2236,9 +1806,6 @@ impl SelectScreen {
             text: e.facts.is_some_and(|f| f.text),
             stop: e.facts.is_some_and(|f| f.stop),
             replays: [false; 4],
-            // The stored rank (the seed-0 parse's) classed by the rule
-            // play and result class their parse's rank with (design.md
-            // "Rendering and Skins", chart metadata).
             judge_class: e
                 .rank
                 .and_then(skin_beatoraja::JudgeClass::of_rank)
@@ -2252,7 +1819,6 @@ impl SelectScreen {
         }
     }
 
-    /// The chart's stored score under the chosen preset; none without one.
     fn stored(&self, e: &ChartEntry) -> Option<&Score> {
         self.bests_preset.as_ref()?;
         self.mode_best(e)
@@ -2264,7 +1830,6 @@ impl SelectScreen {
             .get(&e.sha256)
     }
 
-    /// A heading's text: its folder under its root.
     fn folder_name(&self, folder: &Path) -> String {
         let under = self
             .roots
@@ -2275,9 +1840,6 @@ impl SelectScreen {
         under.display().to_string()
     }
 
-    /// A chart row's line: its lamp and best EX under the chosen preset
-    /// ([`crate::bests::chart_cell`]), level, title, subtitle and artist, or
-    /// its file name when it has no title.
     fn chart_line(&self, row: &RowView) -> String {
         let title = match &row.key {
             RowKey::Chart(path) if row.title.is_empty() => path
@@ -2304,9 +1866,6 @@ impl SelectScreen {
     }
 }
 
-/// What an option panel shows of its items (design.md "Input", option
-/// panels): their values, the chosen preset's displayed gauge by its id
-/// (none without a preset), and the order's name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelView {
     pub values: game::PanelValues,
@@ -2314,10 +1873,6 @@ pub struct PanelView {
     pub order: Label,
 }
 
-/// The built-in page's lines for option panel `panel` (0 to 2): its
-/// heading, then each item of its table with the controls that edit it
-/// and its value, as `player.toml` writes it (design.md "Input", option
-/// panels). SELECT's panel has no items.
 #[must_use]
 pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
     use game::PanelControl::{Down, Key, Up};
@@ -2443,9 +1998,6 @@ pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
         .collect()
 }
 
-/// `page` with the list's lines given to `lines` (an open panel's,
-/// [`panel_lines`]): the title, the search line, the notice and the keys
-/// stay.
 #[must_use]
 pub fn with_panel(mut page: MenuPage, lines: Vec<String>) -> MenuPage {
     let list = 3..PAGE_LINES - 1;
@@ -2467,11 +2019,6 @@ pub fn with_panel(mut page: MenuPage, lines: Vec<String>) -> MenuPage {
     page
 }
 
-/// The player's strings a selection skin draws, in the chosen language
-/// (docs/stage3.md S10-09d, #176 C10): the results' name holds no query,
-/// which a skin reads as data; and the names of `target`, the chosen
-/// target, and of the ten before and after it in the list, wrapping
-/// (design.md "Personal Bests", Target).
 pub fn labels(target: game::ScoreTarget) -> SelectionLabels {
     let name = |k: i32| Label::Target(target.offset(k)).text().to_owned();
     let mut targets = skin_model::TargetNames {
@@ -2489,14 +2036,10 @@ pub fn labels(target: game::ScoreTarget) -> SelectionLabels {
     }
 }
 
-/// `#PLAYLEVEL` as a number, as a skin draws it
-/// ([`crate::imports::facts::level_of`]), 0 when it is absent or reads
-/// none.
 fn level_value(text: Option<&str>) -> i32 {
     text.map_or(0, crate::imports::facts::level_of)
 }
 
-/// The library's preview numbers as a selection skin reads them.
 const fn selected_info(i: library::ChartInfoView) -> SelectedInfo {
     SelectedInfo {
         key_taps: i.key_taps,
@@ -2513,18 +2056,10 @@ const fn selected_info(i: library::ChartInfoView) -> SelectedInfo {
     }
 }
 
-/// The chart's difficulty the library stores, declared or inferred
-/// ([`ChartEntry::difficulty`]), when it is 1 to 5.
 fn difficulty(e: &ChartEntry) -> Option<u8> {
     Some(e.difficulty).filter(|d| (1..=5).contains(d))
 }
 
-/// The largest EX score a chart's summary allows under `preset`: its
-/// judgments (taps and long notes, twice under CN and HCN) at the preset's
-/// largest EX weight, at most
-/// `u32::MAX` as the evaluator's EX score. `None` for a
-/// chart that draws, since its best may come from a draw with another note
-/// count, and without a summary or a preset.
 fn max_ex(e: &ChartEntry, preset: Option<&RulePreset>, ln_mode: bms_model::LnMode) -> Option<u64> {
     if e.random {
         return None;
@@ -2537,7 +2072,6 @@ fn max_ex(e: &ChartEntry, preset: Option<&RulePreset>, ln_mode: bms_model::LnMod
         .unwrap_or(0);
     let long = e.ln_mode_in_effect(ln_mode).long_judgments();
     let notes = u64::from(summary.taps) + u64::from(summary.longs) * u64::from(long);
-    // The evaluator's EX score saturates at `u32::MAX`.
     Some((notes * u64::from(weight)).min(u64::from(u32::MAX)))
 }
 
@@ -2671,11 +2205,6 @@ mod tests {
         t.assert_refused(&target);
     }
 
-    /// The selected chart's judgment class from its library entry's rank,
-    /// with one validation in plain arithmetic: `#RANK 3` easy,
-    /// `#DEFEXRANK 1` very hard (0), `#DEFEXRANK 10` in no class (7),
-    /// `#DEFEXRANK 30000000` and `57266231` very easy (22 500 000 and
-    /// 42 949 673, past `i32`), no header normal, a refused draw none.
     #[test]
     fn a_table_keeps_no_more_levels_than_a_list_shows() {
         let dir = tempfile::tempdir().unwrap();
@@ -2728,11 +2257,6 @@ mod tests {
         }
     }
 
-    /// The selected chart's `#TEXT` and STOP facts are its library entry's,
-    /// as a scan of its file stores them (design.md "Loading and Song
-    /// Selection", Summaries): a shown `#TEXT` and a kept STOP hold, an
-    /// unused `#TEXTxx` and a zero-length STOP do not, and a refused
-    /// seed-0 draw has neither.
     #[test]
     fn the_selected_charts_facts_come_from_its_entry() {
         let s = SelectScreen::new(Vec::new());
@@ -2752,7 +2276,6 @@ mod tests {
         }
     }
 
-    /// The library entry a scan of `dir` stores for its one chart.
     fn scanned(dir: &Path) -> ChartEntry {
         let db = tempfile::tempdir().unwrap();
         let (library, _) = library::Library::open(&db.path().join("library.db")).unwrap();
@@ -2766,7 +2289,6 @@ mod tests {
         charts.remove(0)
     }
 
-    /// The class `loaded`'s play import facts and its result's chart give.
     fn played_classes(loaded: &game::Loaded) -> (Option<u8>, Option<u8>) {
         let play = match crate::imports::facts::attempt_facts(loaded, false).judge_class {
             skin_beatoraja::Fact::Known(c) => c.map(skin_beatoraja::JudgeClass::index),
@@ -2778,13 +2300,6 @@ mod tests {
         (play, result)
     }
 
-    /// Every screen classes a rank by one rule: for a chart whose rank
-    /// every parse reads alike, selection's class, from the rank the
-    /// library scan stored for the chart's file, is the class its play's
-    /// import facts and its result's chart give, for a `#DEFEXRANK` whose
-    /// one validation is 0 (`1`, very hard) or whose product passes `i32`
-    /// (`30000000` and `57266231`, very easy), and for ranks every screen
-    /// agreed on before.
     #[test]
     fn every_screen_classes_one_rank_alike() {
         let s = SelectScreen::new(Vec::new());
@@ -2804,12 +2319,6 @@ mod tests {
         }
     }
 
-    /// A chart whose rank stands in a `#RANDOM` branch has the class of
-    /// each parse's rank: loads under seeds that take its two branches
-    /// (`#RANK 0` and `#RANK 4`) give very hard and very easy, each on play
-    /// and result alike and each `JudgeClass::of_rank` of that load's rank;
-    /// selection gives the class of the library's seed-0 parse, which is
-    /// the seed-0 load's.
     #[test]
     fn a_branch_dependent_rank_takes_each_parses_class() {
         const CHART: &str =
@@ -2840,9 +2349,6 @@ mod tests {
         assert_eq!(seen, [Some(0), Some(4)]);
     }
 
-    /// The charts near the cursor go nearest first around the ring, each
-    /// row once and never the cursor's own, within the reach; the
-    /// all-charts row is passed over, and a short ring stops at its half.
     #[test]
     fn the_charts_near_the_cursor_go_nearest_first_around_the_ring() {
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
@@ -2862,15 +2368,12 @@ mod tests {
                 .map(|c| c.path.file_stem().unwrap().to_string_lossy().into_owned())
                 .collect()
         };
-        // The all-charts row, then charts 0 to 5: the cursor on chart 2.
         assert!(s.move_to(3));
         assert_eq!(near(&s, 16), ["3", "1", "4", "0", "5"]);
         assert_eq!(near(&s, 2), ["3", "1", "4", "0"]);
         assert_eq!(near(&s, 0), Vec::<String>::new());
-        // On chart 5, the ring wraps: the all-charts row is passed over.
         assert!(s.move_to(6));
         assert_eq!(near(&s, 16), ["4", "0", "3", "1", "2"]);
-        // Two rows: the other once; one row: none; none listed: none.
         s.set_entries(vec![
             entry(r"C:\charts\a.bms", "a"),
             entry(r"C:\charts\b.bms", "b"),
@@ -2896,16 +2399,6 @@ mod tests {
         MenuInput::Key(k)
     }
 
-    /// The controller's menu table: the white keys 1, 3 and 5 confirm, the
-    /// white key 7 sends its own event, which steps to the next preset on
-    /// the select screen, the black keys 2, 4 and 6 go back; a scratch axis scrolls down
-    /// toward higher values and up toward lower ones, a scratch of two
-    /// buttons up with the first bound and down with the second, at the
-    /// press threshold; without a configured controller there is no menu.
-    /// On a result: the arrows switch presets (left and up back, right and
-    /// down on), and Enter, Escape, Backspace, F11, F12 and the rest do
-    /// nothing; the scratch switches presets, the keys 1 to 4 go back, the
-    /// keys 5 and 7 retry and the key 6 does nothing.
     #[test]
     fn result_keys_and_controller_events_map_to_menu_commands() {
         use game::MenuCommand::{Back, NextGauge, NextPreset, PrevPreset, Retry};
@@ -2950,8 +2443,6 @@ mod tests {
         }
     }
 
-    /// The title names the chosen preset; its file's error shows on the
-    /// notice line unless a refusal shows there.
     #[test]
     fn the_title_names_the_chosen_preset_and_its_error() {
         let mut s = screen();
@@ -3019,8 +2510,6 @@ mod tests {
             },
         ));
         assert_eq!(b.controls, want);
-        // The menu direction reversed: the axis scrolls up toward higher
-        // values, and nothing else changes.
         let reversed = game::ScratchConfig {
             menu_reversed: true,
             ..scratch
@@ -3033,8 +2522,6 @@ mod tests {
         }
         let b = menu_bindings(&config, Some(product), &reversed).unwrap();
         assert_eq!(b.controls, want);
-        // A scratch of two buttons, bound after key 1; a third plays the
-        // lane but sends nothing.
         let config = KeyConfig {
             lanes: vec![lane(11, 1), lane(20, 0), lane(21, 0), lane(22, 0)],
             retry: None,
@@ -3050,7 +2537,6 @@ mod tests {
                 (ControlId(21), press(MenuEvent::Down)),
             ]
         );
-        // The menu direction is the axis's alone.
         assert_eq!(
             menu_bindings(&config, Some(product), &reversed)
                 .unwrap()
@@ -3060,12 +2546,6 @@ mod tests {
         assert_eq!(menu_bindings(&config, None, &scratch), None);
     }
 
-    /// With no panel open the white keys 1 and 5 confirm, the white key 3
-    /// practises on a chart row and confirms on any other, the white key 7
-    /// steps the preset and the black keys go back (design.md "Controller
-    /// Play Loop", selection); under a panel each key and the scratch are
-    /// its own control, and the window's Up and Down the scratch's steps
-    /// (design.md "Input", option panels).
     #[test]
     fn controller_events_map_to_keys_and_panel_controls() {
         use game::PanelControl;
@@ -3102,12 +2582,9 @@ mod tests {
         }
     }
 
-    /// The navigation keys move the cursor around the list, Enter chooses
-    /// the chart under it, and the order keys cycle the four orders.
     #[test]
     fn menu_keys_move_order_and_choose() {
         let mut s = screen();
-        // Up from the first chart is the last.
         assert_eq!(s.input(key(MenuKey::Up)), Acted::Changed);
         assert_eq!(
             s.input(key(MenuKey::Enter)),
@@ -3128,17 +2605,10 @@ mod tests {
         assert_eq!(s.input(key(MenuKey::OrderBack)), Acted::Search);
         assert_eq!(s.search().sort, Sort::Modified);
         assert!(s.search().by_folder);
-        // At Top, Back has nowhere to go.
         assert_eq!(s.input(key(MenuKey::Backspace)), Acted::Nothing);
         assert_eq!(s.input(key(MenuKey::Escape)), Acted::Nothing);
     }
 
-    /// Right acts as Enter and Left as Escape (design.md "Controller Play
-    /// Loop", selection): Right enters the "all charts" row and chooses a
-    /// chart, Left leaves the place and does nothing at Top. The
-    /// controller's white key 3 enters a row that is no chart, as Enter
-    /// does, and practises a chart, as P does, which on the other row does
-    /// nothing.
     #[test]
     fn the_arrows_walk_the_places_and_key_3_practises_a_chart() {
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
@@ -3170,9 +2640,6 @@ mod tests {
         );
     }
 
-    /// The built-in page lists the open panel's items with the controls
-    /// that edit them and their values, in place of the list; the title,
-    /// the search line, the notice and the keys stay.
     #[test]
     fn the_built_in_page_lists_the_open_panels_items() {
         let view = super::PanelView {
@@ -3270,9 +2737,6 @@ mod tests {
         assert!(!super::acts_under_panel(MenuKey::Replay(one), Some(0)));
     }
 
-    /// P picks the chart under the cursor for practice; while the search
-    /// box has focus it picks nothing, its letter arriving as text; with
-    /// nothing listed it does nothing.
     #[test]
     fn practice_key_picks_the_chart_under_the_cursor() {
         let mut s = screen();
@@ -3292,8 +2756,6 @@ mod tests {
         assert_eq!(empty.input(key(MenuKey::Practice)), Acted::Nothing);
     }
 
-    /// Text reaches the search box only while it has focus; the IME's
-    /// composition shows until it is committed, and its keys are its own.
     #[test]
     fn text_goes_to_the_search_box_only_while_it_has_focus() {
         let mut s = screen();
@@ -3312,15 +2774,11 @@ mod tests {
         assert_eq!(s.search().text, "a日本");
         assert_eq!(s.input(key(MenuKey::Backspace)), Acted::Search);
         assert_eq!(s.search().text, "a日");
-        // Enter leaves the box; it chooses nothing.
         assert_eq!(s.input(key(MenuKey::Enter)), Acted::Focus(false));
         assert!(!s.searching());
         assert_eq!(s.input(MenuInput::Text("x".to_owned())), Acted::Nothing);
     }
 
-    /// A full queue drops and counts keys only: committed text and the
-    /// IME's last composition, its end included, always arrive, joined or
-    /// replaced rather than queued one by one.
     #[test]
     fn the_menu_queue_keeps_text_and_the_end_of_a_composition() {
         let q = MenuQueue::default();
@@ -3353,9 +2811,6 @@ mod tests {
         }
     }
 
-    /// The pointer's entries are bounded apart from the keys: a full key
-    /// bound admits presses, and the 65th pointer entry is refused while
-    /// keys still go in. Admission returns the presses admitted so far.
     #[test]
     fn the_pointer_is_admitted_apart_from_the_keys() {
         let q = MenuQueue::default();
@@ -3379,9 +2834,7 @@ mod tests {
             word: 3,
         };
         assert_eq!(q.push_stamped(notch.clone(), None), Pushed::Full);
-        // A refused pointer entry is not a dropped key.
         assert_eq!(q.dropped(), 1);
-        // The keys taken out free no pointer room; a press taken out does.
         for _ in 0..QUEUED_KEYS {
             assert_eq!(q.pop(), Some(key(MenuKey::Down)));
         }
@@ -3391,9 +2844,6 @@ mod tests {
         assert!(q.push_stamped(notch, None).queued().is_some());
     }
 
-    /// A notch joins the notch queued just before it under the same word
-    /// and stamp, saturating; anything between, or another word, starts a
-    /// new entry. Order among keys and presses is kept.
     #[test]
     fn notches_join_and_the_order_stays() {
         let q = MenuQueue::default();
@@ -3410,7 +2860,6 @@ mod tests {
             stamp: input::Ingress::INITIAL,
             at: bms_model::TimeUs(0),
         };
-        // Another stamp: not joined.
         assert!(q.push_stamped(wheel(1, 5), Some(stamp)).queued().is_some());
         let all: Vec<MenuInput> = std::iter::from_fn(|| q.pop()).collect();
         assert_eq!(
@@ -3428,12 +2877,6 @@ mod tests {
         assert_eq!(q.presses_taken(), 1);
     }
 
-    /// design.md "Input", Menu input: every input the window observed by
-    /// the refusal bound is refused uncounted, a press, a notch, text and a
-    /// composition as a key is, before it could join one queued before it;
-    /// the cut at a reading drops what was queued by it, so a notch or text
-    /// observed after it never joins one observed before, and refuses what
-    /// comes of it later.
     #[test]
     fn the_bound_refuses_every_input_by_its_observation() {
         let q = MenuQueue::default();
@@ -3457,8 +2900,6 @@ mod tests {
             assert_eq!(q.push_stamped(input, at(100)), Pushed::Refused);
         }
         assert_eq!((q.queued(), q.dropped()), (0, 0));
-        // Unrefused, a notch and text queue before the cut, and the same
-        // kinds come after it under the same stamp.
         q.refuse_until(bms_model::TimeUs(i64::MIN));
         assert!(q.push_stamped(wheel(2), at(900)).queued().is_some());
         assert!(q.push_stamped(text("x"), at(950)).queued().is_some());
@@ -3466,7 +2907,6 @@ mod tests {
         assert_eq!(q.queued(), 0);
         assert!(q.push_stamped(text("y"), at(1_100)).queued().is_some());
         assert!(q.push_stamped(wheel(1), at(1_150)).queued().is_some());
-        // Observed by the cut, published after it: refused, joining nothing.
         for input in all {
             assert_eq!(q.push_stamped(input, at(990)), Pushed::Refused);
         }
@@ -3477,8 +2917,6 @@ mod tests {
         assert_eq!(q.dropped(), 0);
     }
 
-    /// The storage is reserved once for both bounds and kept: filling both
-    /// grows nothing, and the decision screen's take keeps it.
     #[test]
     fn the_queue_keeps_its_reserved_storage() {
         let q = MenuQueue::default();
@@ -3495,9 +2933,7 @@ mod tests {
         );
         assert_eq!(q.capacity(), reserved);
         assert_eq!(q.pop(), None);
-        // Every press taken out is counted, however.
         assert_eq!(q.presses_taken(), QUEUED_POINTER as u64);
-        // Emptied, it admits a full bound again.
         for _ in 0..QUEUED_POINTER {
             assert!(
                 q.push_stamped(press(skin_model::Button::Left, 3), None)
@@ -3508,8 +2944,6 @@ mod tests {
         assert!(q.front_is_pointer());
     }
 
-    /// The list is grouped under folder headings, the cursor's chart is
-    /// marked, and a new search keeps the cursor on its chart.
     #[test]
     fn the_page_groups_by_folder_and_keeps_the_cursor() {
         let mut s = screen();
@@ -3528,14 +2962,12 @@ mod tests {
             entry(r"C:\charts\a\2.bms", "い"),
         ]);
         assert_eq!(s.selected().unwrap().path, Path::new(r"C:\charts\a\2.bms"));
-        // Its chart gone, the cursor stays within the list.
         s.set_entries(vec![entry(r"C:\charts\a\0.bms", "ん")]);
         assert_eq!(s.selected().unwrap().path, Path::new(r"C:\charts\a\0.bms"));
         assert!(s.select_path(Path::new(r"C:\charts\a\0.bms")));
         assert!(!s.select_path(Path::new(r"C:\charts\a\9.bms")));
     }
 
-    /// `n` charts in `folder`, in the order a search lists them.
     fn folder(folder: &str, n: usize) -> Vec<ChartEntry> {
         (0..n)
             .map(|i| {
@@ -3545,8 +2977,6 @@ mod tests {
             .collect()
     }
 
-    /// The listing of `folders`' charts, each `(folder, n)`, without the
-    /// charts titled in `gone`.
     fn listing(folders: &[(&str, usize)], gone: &[&str]) -> Vec<ChartEntry> {
         folders
             .iter()
@@ -3555,7 +2985,6 @@ mod tests {
             .collect()
     }
 
-    /// The chart under the cursor and the list's line it is drawn on.
     fn drawn(s: &SelectScreen) -> (String, usize) {
         let page = s.page("");
         let at = page
@@ -3569,12 +2998,9 @@ mod tests {
             "{:?}",
             page.lines[at]
         );
-        // The title, the search box and the notice come first.
         (title, at - 3)
     }
 
-    /// Charts listed above the cursor keep it on its chart and its line:
-    /// the list scrolls down by what was inserted.
     #[test]
     fn charts_listed_above_keep_the_cursor_on_its_chart_and_line() {
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
@@ -3588,8 +3014,6 @@ mod tests {
         assert_eq!(drawn(&s), ("m01".to_owned(), 2));
     }
 
-    /// Charts listed below the cursor keep it on its line, even where the
-    /// list's end held it there.
     #[test]
     fn charts_listed_below_keep_the_cursor_on_its_chart_and_line() {
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
@@ -3603,8 +3027,6 @@ mod tests {
         assert_eq!(drawn(&s), ("m00".to_owned(), 1));
     }
 
-    /// Charts listed above and below at once keep the cursor on its chart
-    /// and line.
     #[test]
     fn charts_listed_above_and_below_keep_the_cursor_on_its_chart_and_line() {
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
@@ -3621,9 +3043,6 @@ mod tests {
         assert_eq!(drawn(&s), at);
     }
 
-    /// When the chart under the cursor is no longer listed, the cursor
-    /// moves to the nearest chart after it that still is, else the nearest
-    /// before it, on the same line.
     #[test]
     fn a_gone_chart_moves_the_cursor_to_its_nearest_neighbour() {
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
@@ -3643,7 +3062,6 @@ mod tests {
         assert_eq!(drawn(&s), ("m27".to_owned(), line));
     }
 
-    /// An empty list that gains charts puts the cursor on the first.
     #[test]
     fn an_empty_list_gaining_charts_selects_the_first() {
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
@@ -3653,9 +3071,6 @@ mod tests {
         assert_eq!(drawn(&s), ("m00".to_owned(), 1));
     }
 
-    /// The rule of restoration over rows of any kind: with `[a, b, c]` saved on
-    /// `b`, `b` gone and `bb` new, `c`; a new row is never picked; before the
-    /// saved row when nothing after it remains; else the first.
     #[test]
     fn a_saved_list_finds_its_row_by_the_one_rule() {
         use std::collections::HashMap;
@@ -3682,8 +3097,6 @@ mod tests {
         }
     }
 
-    /// Past [`LIMIT`](super::LIMIT) rows a level lists the first and says so,
-    /// its count naming what is under it.
     #[test]
     fn a_top_past_the_limit_says_so() {
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
@@ -3704,9 +3117,6 @@ mod tests {
         );
     }
 
-    /// The page's fixed wording in full: the title with each order and
-    /// the library's status, the idle and the editing search line with a
-    /// non-ASCII query, the results' title, both empty lists and the keys.
     #[test]
     fn page_wording() {
         let mut s = SelectScreen::new(Vec::new());
@@ -3745,9 +3155,6 @@ mod tests {
         assert_eq!(s.page("").lines[1].text, "検索 (Tab): 日本");
     }
 
-    /// Each chart line starts with the chart's lamp and best EX under the
-    /// chosen preset: blank for a chart never played under it, `-` for one
-    /// whose plays set no best.
     #[test]
     fn chart_line_shows_lamp_and_ex_of_the_chosen_preset() {
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
@@ -3818,10 +3225,6 @@ mod tests {
             .collect()
     }
 
-    /// The window holds at most `MAX_VISIBLE_ROWS` rows with the cursor's
-    /// inside, as many above and below as asked and the list has, headings
-    /// included; the position is exact over the selectable rows, none under
-    /// two.
     #[test]
     fn the_view_is_a_bounded_window_around_the_cursor() {
         use skin_model::{MAX_VISIBLE_ROWS, Ratio, RowKey, RowKind};
@@ -3840,12 +3243,10 @@ mod tests {
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
         let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
         s.set_entries(names.iter().flat_map(|f| folder(f, 10)).collect());
-        // At the start: the first heading, then the cursor's chart.
         let v = s.view(100, 100, true);
         assert_eq!(v.rows.len(), MAX_VISIBLE_ROWS);
         assert_eq!(v.cursor, Some(1));
         assert_eq!(v.position, Ratio::new(0, 99));
-        // In the middle, as asked.
         for _ in 0..45 {
             s.input(key(MenuKey::Down));
         }
@@ -3857,7 +3258,6 @@ mod tests {
             ]
         );
         assert_eq!((v.cursor, v.position), (Some(2), Ratio::new(45, 99)));
-        // At the end.
         s.input(key(MenuKey::End));
         let v = s.view(100, 100, true);
         assert_eq!(v.rows.len(), MAX_VISIBLE_ROWS);
@@ -3869,18 +3269,12 @@ mod tests {
         assert_eq!(v.position, Ratio::new(99, 99));
     }
 
-    /// The cursor's row (or `None`), the step's answer and the `scratch`
-    /// cues it asked for, after `k`.
     fn step(s: &mut SelectScreen, k: MenuKey) -> (Acted, usize, u32) {
         let mut cues = super::SelectCues::default();
         let acted = s.input_cued(key(k), &mut cues);
         (acted, s.cursor(), cues.count(audio::SystemKind::Scratch))
     }
 
-    /// Up and Down step around the list's ring, past either end to the
-    /// other; Page Up and Page Down stop at the first or last row and from
-    /// that row go to the other end; one `scratch` each. Home and End go
-    /// to the first and last row, sounding only when they move.
     // Source: SF-016
     #[test]
     fn the_arrow_and_page_keys_step_around_the_ring() {
@@ -3888,12 +3282,9 @@ mod tests {
         s.set_entries(folder("a", 4));
         assert_eq!(step(&mut s, MenuKey::Up), (Acted::Changed, 3, 1));
         assert_eq!(step(&mut s, MenuKey::Down), (Acted::Changed, 0, 1));
-        // A page from row 2 stops at the last row, and from there wraps.
         assert!(s.move_to(2));
         assert_eq!(step(&mut s, MenuKey::PageDown), (Acted::Changed, 3, 1));
         assert_eq!(step(&mut s, MenuKey::PageDown), (Acted::Changed, 0, 1));
-        // A page back from row 1 stops at the first row, and from there
-        // wraps.
         assert!(s.move_to(1));
         assert_eq!(step(&mut s, MenuKey::PageUp), (Acted::Changed, 0, 1));
         assert_eq!(step(&mut s, MenuKey::PageUp), (Acted::Changed, 3, 1));
@@ -3903,12 +3294,6 @@ mod tests {
         assert_eq!(step(&mut s, MenuKey::End), (Acted::Nothing, 3, 0));
     }
 
-    /// A step that comes back to the row it left changes nothing but
-    /// still sounds: a one-row list's arrows and pages. A page on a longer
-    /// list never laps back onto its row: on three rows, a page from row
-    /// 1 stops at the last row (a whole lap of 18 would have stayed on
-    /// row 1), and on a page's 18 rows a page from the first row stops at
-    /// the last and the next wraps to the first; one `scratch` each.
     // Source: SF-016
     #[test]
     fn a_step_back_onto_the_same_row_still_sounds() {
@@ -3923,7 +3308,6 @@ mod tests {
         ] {
             assert_eq!(step(&mut s, k), (Acted::Nothing, 0, 1), "{k:?}");
         }
-        // Three rows, where 18 is whole laps.
         s.set_entries(folder("b", 3));
         assert_eq!(PAGE_STEP % 3, 0);
         assert!(s.move_to(1));
@@ -3932,7 +3316,6 @@ mod tests {
         assert!(s.move_to(1));
         assert_eq!(step(&mut s, MenuKey::PageUp), (Acted::Changed, 0, 1));
         assert_eq!(step(&mut s, MenuKey::PageUp), (Acted::Changed, 2, 1));
-        // A page's rows: 0, then the last row, then 0 again.
         s.set_entries(folder("c", PAGE_STEP));
         assert_eq!(s.cursor(), 0);
         assert_eq!(
@@ -3947,10 +3330,6 @@ mod tests {
         assert_eq!(step(&mut s, MenuKey::PageUp), (Acted::Changed, 0, 1));
     }
 
-    /// Inside a list longer than a page, a page step moves exactly
-    /// `PAGE_STEP` rows: on 40 rows Page Down goes 0, 18, 36, then stops
-    /// at 39 and wraps to 0; Page Up goes 0, 39, 21, 3, then stops at 0;
-    /// one `scratch` each.
     #[test]
     fn a_page_inside_a_long_list_moves_a_page_of_rows() {
         use super::PAGE_STEP;
@@ -3974,8 +3353,6 @@ mod tests {
         }
     }
 
-    /// A query whose results become empty lists nothing: no key steps or
-    /// sounds, and a skin's window has no row and no cursor.
     // Source: SF-016
     #[test]
     fn an_empty_list_takes_no_step() {
@@ -4001,10 +3378,6 @@ mod tests {
         assert_eq!((v.rows.len(), v.cursor), (0, None));
     }
 
-    /// A skin's window has exactly the rows asked for around the cursor,
-    /// on the list's ring: a short list repeats, the row above the first is
-    /// the last and the row below the last the first, an inner window runs
-    /// in order, and the window is capped at `MAX_VISIBLE_ROWS`.
     // Source: SF-016
     #[test]
     fn the_skin_window_runs_around_the_ring() {
@@ -4048,12 +3421,6 @@ mod tests {
         assert_eq!(rows[0], u32::try_from((9 + 640 - 63) % 10).unwrap());
     }
 
-    /// A skin's update carries the ring: its window repeats a short list
-    /// around the cursor at the center slot; a wrap restarts `change`, a
-    /// step back onto the same row does not; a populated query whose
-    /// results become empty gives no row and no cursor; and while the list
-    /// is cut at its bound, every update's strip says so, under a notice,
-    /// through moves and wraps.
     // Source: SF-016
     #[test]
     fn the_feed_carries_the_ring_its_change_and_the_cut() {
@@ -4075,20 +3442,16 @@ mod tests {
         );
         assert_eq!(u.events.changed, TimeUs(5));
         assert_eq!(u.strip.cut, None);
-        // Up at the first row wraps to the last: the cursor's row changed.
         assert_eq!(s.input(key(MenuKey::Up)), Acted::Changed);
         let u = update(&s, 20);
         assert_eq!(index(&u), [2, 0, 1, 2, 0, 1, 2]);
         assert_eq!(u.events.changed, TimeUs(20));
-        // A one-row list: Down comes back to the row; `change` stays.
         s.set_entries(folder("b", 1));
         let u = update(&s, 30);
         assert_eq!(index(&u), [0; 7]);
         assert_eq!(u.events.changed, TimeUs(30));
         assert_eq!(s.input(key(MenuKey::Down)), Acted::Nothing);
         assert_eq!(update(&s, 40).events.changed, TimeUs(30));
-        // Past the bound: the cut line, under a notice, kept through a
-        // wrap and a step.
         let charts = (0..=super::LIMIT)
             .map(|i| entry(&format!(r"C:\charts\{i}.bms"), "t"))
             .collect();
@@ -4118,7 +3481,6 @@ mod tests {
         let u = update(&s, 70);
         assert_eq!(s.cursor(), 1);
         assert_eq!(u.strip.cut.as_deref(), Some(cut.as_str()));
-        // A populated query whose results become empty.
         assert_eq!(s.input(key(MenuKey::Tab)), Acted::Focus(true));
         assert_eq!(s.input(MenuInput::Text("zz".to_owned())), Acted::Search);
         s.set_entries(folder("c", 2));
@@ -4130,9 +3492,6 @@ mod tests {
         assert_eq!((u.view.rows.len(), u.view.cursor), (0, None));
     }
 
-    /// The built-in page's cursor runs around the ring too, but its page
-    /// lists each row once: Up at the first row puts the cursor on the
-    /// last, and no line repeats.
     // Source: SF-016
     #[test]
     fn the_built_in_page_wraps_its_cursor_without_repeating_lines() {
@@ -4155,11 +3514,6 @@ mod tests {
         assert!(cursor[0].contains("a02"), "{cursor:?}");
     }
 
-    /// The page drawn from the view is the page the list draws: headings, the
-    /// cursor's row, and each chart's lamp, best EX, level, title, subtitle
-    /// and artist under the chosen preset. A field present but empty shows as
-    /// an absent one: `-` for the level, no subtitle or artist, and the file
-    /// name for the title.
     #[test]
     fn the_page_is_drawn_from_the_view() {
         use eval::ComboLamp;
@@ -4174,7 +3528,6 @@ mod tests {
         let mut c = entry(r"C:\charts\y\3.bms", "う");
         c.sha256 = [3; 32];
         c.header.title = None;
-        // Present but empty: no level, no subtitle, no artist, the file name.
         let mut d = entry(r"C:\charts\y\4.bms", "");
         d.sha256 = [4; 32];
         d.header.playlevel = Some(String::new());
@@ -4224,9 +3577,6 @@ mod tests {
         );
     }
 
-    /// A preset switch drops the scores read under the one before, so none
-    /// shows under the new preset until its own are read: a read that then
-    /// fails leaves the list unplayed, never the old preset's lamps.
     #[test]
     fn a_preset_switch_drops_the_old_presets_scores() {
         use skin_model::RowScore;
@@ -4309,8 +3659,6 @@ mod tests {
         assert_eq!(s.view(0, 0, true).selected.unwrap().clears, 0);
     }
 
-    /// A row's difficulty is the one the library stores when it is 1 to
-    /// 5, none for 0, whatever `#DIFFICULTY` text the entry holds.
     #[test]
     fn a_difficulty_is_the_librarys_from_one_to_five() {
         for (stored, want) in [(1, Some(1)), (5, Some(5)), (0, None)] {
@@ -4325,9 +3673,6 @@ mod tests {
         }
     }
 
-    /// A chart that declares no `#DIFFICULTY` shows the difficulty the
-    /// library scan inferred for it: a subtitle naming the third step
-    /// gives 3 on its row and as the selected chart.
     #[test]
     fn an_undeclared_difficulty_shows_the_scans_inference() {
         let dir = tempfile::tempdir().unwrap();
@@ -4345,14 +3690,6 @@ mod tests {
         assert_eq!(v.selected.unwrap().labels.difficulty, Some(3));
     }
 
-    /// A chart that does not draw has a largest EX score: its judged notes at
-    /// the preset's largest EX weight. One that draws has none, even when its
-    /// best, from another draw, is past what its summary allows; so has one
-    /// without a summary or a preset.
-    /// The selected chart carries its key's clear count, best max combo
-    /// and best EX play under the chosen preset, value for value, and the
-    /// point score takes that play's own max combo, 4, not the best max
-    /// combo 9 another play reached; without a preset nothing of it.
     #[test]
     fn the_selected_chart_carries_its_best_play() {
         let mut e = entry(r"C:\charts\x\1.bms", "a");
@@ -4470,8 +3807,6 @@ mod tests {
         declared.ln_mode = Some(bms_model::LnMode::Ln);
         charge.set_entries(vec![declared]);
         assert_eq!(charge.view(0, 0, true).selected.unwrap().max_ex, Some(30));
-        // The native selection data keeps an unplayed chart's largest EX
-        // score, which tapestry's own screens show.
         let mut unplayed = SelectScreen::new(Vec::new());
         unplayed.set_entries(vec![e.clone()]);
         unplayed.set_bests_preset(Some(rules::tapestry()));
@@ -4483,7 +3818,6 @@ mod tests {
         let mut heavier = rules::tapestry();
         heavier.score.ex.great = 4;
         assert_eq!(max(&e, Some(heavier)), Some(60));
-        // The evaluator's EX score saturates at `u32::MAX`, and so does this.
         let mut huge = rules::tapestry();
         huge.score.ex.perfect = 3_000_000_000;
         let mut two = e.clone();
@@ -4502,15 +3836,9 @@ mod tests {
         assert_eq!(max(&refused, Some(rules::tapestry())), None);
     }
 
-    /// Without headings the window holds the selectable rows alone, the
-    /// rows asked for above and below the cursor counted among them around
-    /// the list's ring; with headings it is the built-in page's window.
     #[test]
     fn a_view_without_headings_counts_selectable_rows() {
         use skin_model::{MAX_VISIBLE_ROWS, Ratio, RowKind};
-        // A hundred charts in ten folders: `MAX_VISIBLE_ROWS` rows, the
-        // cursor's last, none a heading, the position exact over the
-        // hundred.
         let mut s = SelectScreen::new(vec![PathBuf::from(r"C:\charts")]);
         let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
         s.set_entries(names.iter().flat_map(|f| folder(f, 10)).collect());
@@ -4562,9 +3890,6 @@ mod tests {
         );
     }
 
-    /// A skin's view names each row by its selectable index, the built-in
-    /// page's by none; the pointer reads the row kinds, moves the cursor
-    /// as a key does and sees the IME composing.
     #[test]
     fn rows_carry_their_selectable_index_for_the_pointer() {
         use skin_model::RowRefKind;
@@ -4585,14 +3910,9 @@ mod tests {
         s.input(key(MenuKey::Tab));
         s.input(MenuInput::Preedit("か".to_owned()));
         assert!(s.composing());
-        // A pointer entry reaching the screen does nothing, focused or not.
         assert_eq!(s.input(press(skin_model::Button::Left, 3)), Acted::Nothing);
     }
 
-    /// A chart row carries its level as a skin draws it, `#PLAYLEVEL` read
-    /// as an integer token (0 when it reads none), its summary's long notes
-    /// and mines, unknown without a summary, and whether it draws; the
-    /// chart under the cursor carries the same level.
     #[test]
     fn a_chart_row_carries_its_level_value_features_and_random() {
         use bms_model::{ChartSummary, Tempo, TimeUs};
@@ -4698,9 +4018,6 @@ mod tests {
         assert_eq!(v.ln_mode, LnMode::Cn);
     }
 
-    /// The labels a skin draws are the player's own strings in its
-    /// language: the "all charts" name and the results' name, without the
-    /// query.
     #[test]
     fn the_skin_labels_are_the_players_strings() {
         let l = super::labels(game::ScoreTarget::Max);
@@ -4708,10 +4025,6 @@ mod tests {
         assert_eq!(l.search_results, "検索結果");
     }
 
-    /// The target names are the chosen target's and the ten before and
-    /// after it, nearest first, wrapping around the list both ways from
-    /// its first and its last target (design.md "Personal Bests",
-    /// Target).
     #[test]
     fn the_target_names_wrap_around_the_list() {
         let names = |t: game::ScoreTarget| {
@@ -4719,7 +4032,6 @@ mod tests {
             (l.chosen, l.before.to_vec(), l.after.to_vec())
         };
         let s = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        // The first: one before is the last, and ten after is MAX.
         assert_eq!(
             names(game::ScoreTarget::AMinus),
             (
@@ -4750,7 +4062,6 @@ mod tests {
                 ]),
             )
         );
-        // The last: one after is the first, and ten before is RANK A+.
         assert_eq!(
             names(game::ScoreTarget::Next),
             (
