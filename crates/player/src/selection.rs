@@ -893,6 +893,10 @@ impl Selection {
                 self.panel_edits.push(game::PanelEdit::Assist(item));
                 return None;
             }
+            crate::pointer::PointerAct::Panel(edit) => {
+                self.panel_edits.push(edit);
+                return None;
+            }
             crate::pointer::PointerAct::Volume(channel, percent) => {
                 #[cfg(feature = "dev-tools")]
                 crate::dev::present_shot::volume_reached(channel, percent, self.act_origin);
@@ -2638,6 +2642,7 @@ impl PlayerRig<'_> {
                         gauges: preset.map_or(0, |p| p.gauges.len()),
                         target: choices.target,
                         on_failure: choices.on_failure,
+                        gauge_shift_floor: choices.gauge_shift_floor,
                         bga: choices.bga,
                         cover,
                     },
@@ -2645,6 +2650,7 @@ impl PlayerRig<'_> {
                         let policy = game::DefaultPolicy {
                             displayed: choices.gauge,
                             on_failure: choices.on_failure,
+                            floor: choices.gauge_shift_floor,
                         };
                         p.gauges
                             .get(game::resolve_displayed(&policy, p).0)
@@ -2666,6 +2672,7 @@ impl PlayerRig<'_> {
                 bga,
                 lane_option: choices.lane_option.index(),
                 assist: choices.assist,
+                gauge_shift_floor: crate::selection_skin::shift_floor(choices.gauge_shift_floor),
                 ..s
             });
         }
@@ -2743,6 +2750,7 @@ impl PlayerRig<'_> {
             gauges: sel.screen.bests_preset().map_or(0, |p| p.gauges.len()),
             target: choices.target,
             on_failure: choices.on_failure,
+            gauge_shift_floor: choices.gauge_shift_floor,
             bga: choices.bga,
             cover: sel.panel_cover,
         };
@@ -2771,6 +2779,7 @@ impl PlayerRig<'_> {
             assist: values.assist,
             gauge: values.gauge,
             on_failure: values.on_failure,
+            gauge_shift_floor: values.gauge_shift_floor,
             target: values.target,
             bga: values.bga,
         });
@@ -3972,10 +3981,7 @@ impl AppRig for PlayerRig<'_> {
             .position(|o| o.option().transform_id() == id)
             .and_then(|i| u8::try_from(i).ok())
             .unwrap_or(0);
-        crate::dev::scenario::set_attempt_facts(
-            lane,
-            parts.policy.on_survival_failure() == game::FailureAction::PlayToEnd,
-        );
+        crate::dev::scenario::set_attempt_facts(lane, parts.policy.on_survival_failure());
         let script = self.selection.as_ref().and_then(|s| s.script.as_ref());
         let input = match script.and_then(crate::dev::SelectScript::front) {
             Some(&SelectStep::Play(p)) => p.input,
@@ -5747,7 +5753,7 @@ pub(crate) mod tests {
                 E::BgaMode(Prev),
                 E::BgaExpand(Next),
                 E::BgaExpand(Prev),
-                E::OnFailure,
+                E::OnFailure(Next),
                 E::CoverOn,
                 E::CoverTarget,
                 E::CoverAmount(Next),
@@ -6199,7 +6205,7 @@ pub(crate) mod tests {
                     shown: rig.autoplay,
                 }
             );
-            assert!(shown.play_to_end);
+            assert_eq!(shown.gauge_shift, skin_model::GaugeShift::PlayToEnd);
             send(Some(2), 7);
             send(Some(2), 6);
             assert!(look(rig, &[]).is_none());
@@ -7957,6 +7963,43 @@ pub(crate) mod tests {
                 crate::tuning::PanelChoices::of(&written),
                 rig.files.choices()
             );
+        });
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn the_failure_events_step_and_save_their_settings() {
+        use game::AppRig as _;
+        use game::PanelStep::{Next, Prev};
+        let dir = tempfile::tempdir().unwrap();
+        let sel = selection(dir.path());
+        crate::tests::on_rig(game::DeviceSettings::default(), |rig, _| {
+            rig.selection = Some(sel);
+            rig.entered_selection();
+            for edit in [
+                game::PanelEdit::OnFailure(Next),
+                game::PanelEdit::OnFailure(Next),
+                game::PanelEdit::GaugeShiftFloor(Prev),
+            ] {
+                let act = crate::pointer::PointerAct::Panel(edit);
+                let sel = rig.selection.as_mut().unwrap();
+                assert!(sel.pointer_act(act, None, TimeUs(0)).is_none());
+                assert_eq!(sel.panel_edits, [edit]);
+                rig.edit_panels();
+                assert_eq!(took(rig.selection.as_mut().unwrap()), [0, 0, 0, 0, 0, 1]);
+            }
+            assert_eq!(rig.files.on_failure(), game::FailureAction::AutoShift);
+            let choices = rig.files.choices();
+            assert_eq!(choices.gauge_shift_floor, game::GaugeShiftFloor::Easy);
+            let shown = rig.selection.as_ref().unwrap().feed.settings.unwrap();
+            assert_eq!(shown.gauge_shift, skin_model::GaugeShift::AutoShift);
+            assert_eq!(shown.gauge_shift_floor, skin_model::ShiftFloor::Easy);
+            rig.persist();
+            let path = rig.files.root().player_settings();
+            let written: game::PlayerSettings = game::load_settings(&path).unwrap();
+            assert_eq!(written.on_failure, game::FailureAction::AutoShift);
+            assert_eq!(written.gauge_shift_floor, game::GaugeShiftFloor::Easy);
+            assert_eq!(crate::tuning::PanelChoices::of(&written), choices);
         });
     }
 

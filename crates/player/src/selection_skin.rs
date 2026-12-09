@@ -264,6 +264,7 @@ pub fn settings_of(
         let policy = game::DefaultPolicy {
             displayed: gauge,
             on_failure: game::FailureAction::default(),
+            floor: game::GaugeShiftFloor::default(),
         };
         p.gauges
             .get(game::resolve_displayed(&policy, p).0)
@@ -278,13 +279,27 @@ pub fn settings_of(
         order,
         gauge,
         covers_on: [covers.sudden.on, covers.lift.on, covers.hidden.on],
-        play_to_end: on_failure == game::FailureAction::PlayToEnd,
+        gauge_shift: match on_failure {
+            game::FailureAction::Close => skin_model::GaugeShift::Close,
+            game::FailureAction::PlayToEnd => skin_model::GaugeShift::PlayToEnd,
+            game::FailureAction::AutoShift => skin_model::GaugeShift::AutoShift,
+        },
+        gauge_shift_floor: skin_model::ShiftFloor::Normal,
         assignment: preset.map(|p| p.assignment),
         bga: Default::default(),
         lane_option: 0,
         assist: bms_model::AssistOptions::NONE,
     };
     Some(live_settings(&s, tuning))
+}
+
+/// The auto-shift floor as a selection skin reads it.
+pub const fn shift_floor(floor: game::GaugeShiftFloor) -> skin_model::ShiftFloor {
+    match floor {
+        game::GaugeShiftFloor::AssistEasy => skin_model::ShiftFloor::AssistEasy,
+        game::GaugeShiftFloor::Easy => skin_model::ShiftFloor::Easy,
+        game::GaugeShiftFloor::Normal => skin_model::ShiftFloor::Normal,
+    }
 }
 
 /// The newest update and the lifetime it may belong to, between the game
@@ -1202,6 +1217,7 @@ mod tests {
             let policy = game::DefaultPolicy {
                 displayed: gauge,
                 on_failure: game::FailureAction::default(),
+                floor: game::GaugeShiftFloor::default(),
             };
             let shown = &preset.gauges[game::resolve_displayed(&policy, &preset).0];
             let s = super::settings_of(
@@ -1230,7 +1246,7 @@ mod tests {
             // The key and background volumes, each its own (20 % and 99 %).
             assert_eq!(s.key_volume, VolumeReading::of_gain(0.2));
             assert_eq!(s.background_volume, VolumeReading::of_gain(0.99));
-            assert!(!s.play_to_end);
+            assert_eq!(s.gauge_shift, skin_model::GaugeShift::Close);
             assert_eq!(s.assignment, Some(rules::Assignment::NearestTiesEarlier));
         }
         // The failure handling the files hold, and no assignment without a
@@ -1244,7 +1260,7 @@ mod tests {
             &tuning,
         )
         .unwrap();
-        assert!(s.play_to_end);
+        assert_eq!(s.gauge_shift, skin_model::GaugeShift::PlayToEnd);
         assert_eq!(s.assignment, None);
         assert_eq!(
             super::settings_of(

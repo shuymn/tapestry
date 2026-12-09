@@ -418,7 +418,7 @@ pub(crate) fn image_index(id: i32) -> Option<Class<&'static str>> {
         342 => Bridge("if settings.floating then 1 else 0"),
         340 => Bridge("settings.judge_algorithm"),
         78 => Bridge("settings.gauge_shift"),
-        341 => Bridge("0"),
+        341 => Bridge("settings.gauge_shift_floor"),
         308 => Bridge("ln_mode"),
         11 => Bridge("2"),
         301 => Bridge("assist.expand_judge"),
@@ -463,8 +463,8 @@ pub(crate) fn graph(ty: i32) -> Option<Class<RatioSource>> {
 pub(crate) fn event(id: i32) -> Option<Class<()>> {
     use Class::{Bridge, Omit};
     Some(match id {
-        12 | 15 | 19 | 301..=308 | 315..=318 | 330..=332 => Bridge(()),
-        11 | 13 | 14 | 16 | 17 | 340..=342 => Omit,
+        12 | 15 | 19 | 78 | 301..=308 | 315..=318 | 330..=332 | 341 => Bridge(()),
+        11 | 13 | 14 | 16 | 17 | 340 | 342 => Omit,
         _ => return None,
     })
 }
@@ -582,9 +582,7 @@ mod tests {
         (301, 308, C::N),
         (315, 318, C::K(0)),
         (330, 332, C::N),
-        (340, 340, C::N),
-        (341, 341, C::K(0)),
-        (342, 342, C::N),
+        (340, 342, C::N),
         (370, 370, C::N),
         (371, 371, C::D),
     ];
@@ -596,10 +594,13 @@ mod tests {
         (15, 15, C::N),
         (16, 17, C::D),
         (19, 19, C::N),
+        (78, 78, C::N),
         (301, 308, C::N),
         (315, 318, C::N),
         (330, 332, C::N),
-        (340, 342, C::D),
+        (340, 340, C::D),
+        (341, 341, C::N),
+        (342, 342, C::D),
     ];
 
     const OPTION_N: &[(i32, i32)] = &[
@@ -837,6 +838,31 @@ mod tests {
             let slot = field::ASSIST_EXPAND_JUDGE + u16::try_from(k).unwrap();
             for v in [0, 1] {
                 let fields = state(&[(slot, v)]);
+                let state = State {
+                    fields: &fields,
+                    timers: &[],
+                };
+                assert_eq!(index.eval(&state), v, "{id}");
+            }
+            assert_eq!(event(id), Some(Class::Bridge(())), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_failure_handling_and_its_floor_read_their_fields() {
+        use skin_model::{State, selection_field as field};
+        let scope = Scope::new(&SELECTION);
+        for (id, slot, values) in [
+            (78, field::SETTINGS_GAUGE_SHIFT, &[0, 1, 4][..]),
+            (341, field::SETTINGS_GAUGE_SHIFT_FLOOR, &[0, 1, 2][..]),
+        ] {
+            let Some(Class::Bridge(e)) = image_index(id) else {
+                panic!("{id}");
+            };
+            let index = compile(e, &scope, Ty::Int).unwrap();
+            for &v in values {
+                let mut fields = vec![0; field::COUNT];
+                fields[usize::from(slot)] = v;
                 let state = State {
                     fields: &fields,
                     timers: &[],

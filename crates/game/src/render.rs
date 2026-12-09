@@ -9,6 +9,7 @@ use rules::Judgment;
 
 use crate::judge_bins::JudgeBins;
 use crate::logic::EventSink;
+use crate::policy::GaugeIndex;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlayView {
@@ -26,6 +27,7 @@ pub struct PlayView {
     pub events: u64,
     pub offsets: OffsetRing,
     pub judge_bins: Box<JudgeBins>,
+    pub displayed: GaugeIndex,
 }
 
 impl PlayView {
@@ -46,6 +48,7 @@ impl PlayView {
             events: 0,
             offsets: OffsetRing::EMPTY,
             judge_bins,
+            displayed: GaugeIndex(0),
         }
     }
 }

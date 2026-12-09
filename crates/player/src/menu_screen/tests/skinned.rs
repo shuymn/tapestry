@@ -150,6 +150,7 @@ fn panel_view() -> crate::select::PanelView {
             gauges: 2,
             target: game::ScoreTarget::Max,
             on_failure: game::FailureAction::Close,
+            gauge_shift_floor: game::GaugeShiftFloor::Normal,
             bga: game::BgaSettings::default(),
             cover: game::CoverKind::Sudden,
         },
@@ -351,6 +352,7 @@ fn a_preset_step_gives_the_update_the_new_presets_gauge() {
         let policy = game::DefaultPolicy {
             displayed,
             on_failure: game::FailureAction::default(),
+            floor: game::GaugeShiftFloor::default(),
         };
         skin_model::GaugeLook::of(&p.gauges[game::resolve_displayed(&policy, p).0])
     };

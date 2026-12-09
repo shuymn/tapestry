@@ -118,8 +118,8 @@ pub use panels::{
     AssistItem, PANELS, PanelControl, PanelEdit, PanelValues, Step as PanelStep, edit as panel_edit,
 };
 pub use policy::{
-    DefaultPolicy, FailureAction, GaugeIndex, NoSessionEvents, SessionEvent, SessionEventSink,
-    SessionPolicy,
+    DefaultPolicy, FailureAction, GaugeIndex, GaugeShiftFloor, NoSessionEvents, SessionEvent,
+    SessionEventSink, SessionPolicy,
 };
 pub use practice::{
     FADE, LEAD_IN, Practice, PracticeError, RESTORE_AHEAD, RESTORE_RETRY, RING_OUT, Reset, Unfit,

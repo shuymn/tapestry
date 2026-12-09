@@ -195,7 +195,6 @@ fn the_cutoff_reads_and_publishes_nothing_until_finish_alloc() {
     link.send(RenderMsg::Play {
         state_origin: TimeUs(0),
         side,
-        gauge: 0,
         measure: play_measure(TimeUs(clock.now().0 + 50_000)),
     });
     let playing = frames();

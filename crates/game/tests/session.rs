@@ -20,10 +20,10 @@ use common::{MS, PERIOD, RATE, count_judged, judgments, lane, rewrite, tapestry_
 use eval::{ControlId, InputKind, SourceId};
 use game::{
     AbortCause, ChartIngest, Command, DataRoot, DefaultPolicy, DeviceSettings, FailureAction,
-    GaugeIndex, IngestError, Ingested, Loaded, Parts, PlayEnd, PlayReport, PlayScript, PresetError,
-    PresetFileCause, PresetFileError, ReEvaluate, RunnerAudio, SaveError, Session, SessionConfig,
-    SessionError, SessionEvent, SessionEventSink, SessionPolicy, Settings, ShelfError,
-    UnknownPreset, preset_to_toml,
+    GaugeIndex, GaugeShiftFloor, IngestError, Ingested, Loaded, Parts, PlayEnd, PlayReport,
+    PlayScript, PresetError, PresetFileCause, PresetFileError, ReEvaluate, RunnerAudio, SaveError,
+    Session, SessionConfig, SessionError, SessionEvent, SessionEventSink, SessionPolicy, Settings,
+    ShelfError, UnknownPreset, preset_to_toml,
 };
 use input::{Action, DeviceId, DeviceKind, Packet, ScriptItem, ScriptedInput, SourceSet};
 use replay::{BuildProvenance, DecodeLimits, EndStatus, ReceiveMethod};
@@ -1278,8 +1278,15 @@ impl SessionPolicy for Strict {
     fn id(&self) -> &str {
         "strict"
     }
-    fn displayed_gauge(&self, _gauges: &[eval::GaugeState]) -> GaugeIndex {
+    fn initial_gauge(&self, _rules: &[rules::GaugeRule]) -> GaugeIndex {
         GaugeIndex(1)
+    }
+    fn displayed_gauge(
+        &self,
+        rules: &[rules::GaugeRule],
+        _gauges: &[eval::GaugeState],
+    ) -> GaugeIndex {
+        self.initial_gauge(rules)
     }
     fn on_survival_failure(&self) -> FailureAction {
         FailureAction::Close
@@ -1344,6 +1351,7 @@ fn a_failure_in_the_completing_advance_leaves_the_play_complete() {
 
 #[test]
 fn default_policy_shows_the_chosen_gauge_or_the_first() {
+    let preset = rules::tapestry();
     let gauges = vec![
         eval::GaugeState {
             value: rules::GaugeValue(1),
@@ -1352,22 +1360,174 @@ fn default_policy_shows_the_chosen_gauge_or_the_first() {
         };
         2
     ];
-    assert_eq!(
-        DefaultPolicy {
-            displayed: 1,
-            on_failure: FailureAction::Close,
+    for on_failure in [FailureAction::Close, FailureAction::PlayToEnd] {
+        let shown = |displayed| DefaultPolicy {
+            displayed,
+            on_failure,
+            floor: GaugeShiftFloor::Normal,
+        };
+        assert_eq!(shown(1).initial_gauge(&preset.gauges), GaugeIndex(1));
+        assert_eq!(
+            shown(1).displayed_gauge(&preset.gauges, &gauges),
+            GaugeIndex(1)
+        );
+        assert_eq!(shown(2).initial_gauge(&preset.gauges), GaugeIndex(0));
+        assert_eq!(
+            shown(2).displayed_gauge(&preset.gauges, &gauges),
+            GaugeIndex(0)
+        );
+    }
+}
+
+fn shifting(displayed: usize, floor: GaugeShiftFloor) -> DefaultPolicy {
+    DefaultPolicy {
+        displayed,
+        on_failure: FailureAction::AutoShift,
+        floor,
+    }
+}
+
+/// Each gauge at `percent` %, failed where it is 0.
+fn at(percent: &[i64]) -> Vec<eval::GaugeState> {
+    percent
+        .iter()
+        .map(|&p| eval::GaugeState {
+            value: rules::GaugeValue(p * rules::GaugeValue::PERCENT),
+            reference: rules::GaugeValue(p * rules::GaugeValue::PERCENT),
+            failed_at: (p == 0).then_some(TimeUs(1)),
+        })
+        .collect()
+}
+
+/// beatoraja-style lists ASSIST EASY (clear 60 %), EASY and NORMAL (80 %),
+/// HARD, EX HARD and HAZARD: auto-shift shows the highest qualifying gauge
+/// from the floor to the selected one, else the floor.
+#[test]
+fn auto_shift_steps_down_to_the_highest_qualifying_gauge_above_the_floor() {
+    use GaugeShiftFloor::{AssistEasy, Easy, Normal};
+    let rules = rules::beatoraja_style().gauges;
+    let shown = |displayed, floor, percent: &[i64]| {
+        shifting(displayed, floor)
+            .displayed_gauge(&rules, &at(percent))
+            .0
+    };
+    // Every gauge alive: the selected one.
+    for selected in 0..6 {
+        assert_eq!(shown(selected, Normal, &[100; 6]), selected);
+    }
+    // HARD fails to NORMAL, cleared or not: the floor.
+    assert_eq!(shown(3, Normal, &[90, 90, 90, 0, 0, 0]), 2);
+    assert_eq!(shown(3, Normal, &[50, 50, 50, 0, 0, 0]), 2);
+    // EX HARD to HARD, then to the floor of each kind.
+    assert_eq!(shown(4, Normal, &[90, 90, 90, 40, 0, 0]), 3);
+    assert_eq!(shown(4, Normal, &[90, 90, 90, 0, 0, 0]), 2);
+    assert_eq!(shown(4, Easy, &[50, 50, 50, 0, 0, 0]), 1);
+    assert_eq!(shown(4, AssistEasy, &[50, 50, 50, 0, 0, 0]), 0);
+    // Above the floor, a cleared end-threshold gauge is shown.
+    assert_eq!(shown(4, AssistEasy, &[70, 70, 50, 0, 0, 0]), 0);
+    assert_eq!(shown(4, AssistEasy, &[90, 85, 50, 0, 0, 0]), 1);
+    assert_eq!(shown(4, AssistEasy, &[90, 85, 85, 0, 0, 0]), 2);
+    // HAZARD to EX HARD to HARD to the floor.
+    assert_eq!(shown(5, Normal, &[90, 90, 90, 40, 30, 0]), 4);
+    assert_eq!(shown(5, Normal, &[90, 90, 90, 40, 0, 0]), 3);
+    assert_eq!(shown(5, Normal, &[10, 10, 10, 0, 0, 0]), 2);
+}
+
+#[test]
+fn auto_shift_climbs_back_from_the_floor() {
+    let rules = rules::beatoraja_style().gauges;
+    let policy = shifting(3, GaugeShiftFloor::AssistEasy);
+    let mut path = Vec::new();
+    for percent in [
+        [50, 50, 50, 0, 0, 0],
+        [70, 70, 70, 0, 0, 0],
+        [85, 85, 70, 0, 0, 0],
+        [90, 90, 85, 0, 0, 0],
+        [70, 75, 75, 0, 0, 0],
+    ] {
+        path.push(policy.displayed_gauge(&rules, &at(&percent)).0);
+    }
+    assert_eq!(path, [0, 0, 1, 2, 0]);
+}
+
+/// A selected end-threshold gauge at or below the floor is its own floor
+/// and never moves, up or down.
+#[test]
+fn auto_shift_keeps_a_selected_gauge_below_the_floor() {
+    let rules = rules::beatoraja_style().gauges;
+    for (selected, floor) in [
+        (1, GaugeShiftFloor::Normal),
+        (0, GaugeShiftFloor::Easy),
+        (1, GaugeShiftFloor::Easy),
+        (2, GaugeShiftFloor::Normal),
+    ] {
+        for percent in [[100; 6], [10, 10, 10, 0, 0, 0], [0; 6]] {
+            assert_eq!(
+                shifting(selected, floor)
+                    .displayed_gauge(&rules, &at(&percent))
+                    .0,
+                selected,
+                "{selected} {floor:?} {percent:?}"
+            );
         }
-        .displayed_gauge(&gauges),
+    }
+}
+
+/// The tapestry preset (`normal`, `survival`): every floor is `normal`.
+#[test]
+fn auto_shift_on_the_tapestry_preset_falls_to_normal() {
+    let rules = rules::tapestry().gauges;
+    for floor in GaugeShiftFloor::ALL {
+        let policy = shifting(1, floor);
+        assert_eq!(policy.initial_gauge(&rules), GaugeIndex(1));
+        assert_eq!(
+            policy.displayed_gauge(&rules, &at(&[50, 40])),
+            GaugeIndex(1)
+        );
+        assert_eq!(policy.displayed_gauge(&rules, &at(&[50, 0])), GaugeIndex(0));
+        assert_eq!(policy.displayed_gauge(&rules, &at(&[90, 0])), GaugeIndex(0));
+    }
+}
+
+/// A preset of survival gauges only has no floor rank: the floor is its
+/// first gauge.
+#[test]
+fn auto_shift_on_survival_gauges_only_falls_to_the_first() {
+    let all = rules::beatoraja_style().gauges;
+    let rules = all.get(3..).unwrap().to_vec();
+    let policy = shifting(2, GaugeShiftFloor::Normal);
+    assert_eq!(
+        policy.displayed_gauge(&rules, &at(&[50, 40, 30])),
+        GaugeIndex(2)
+    );
+    assert_eq!(
+        policy.displayed_gauge(&rules, &at(&[50, 40, 0])),
         GaugeIndex(1)
     );
     assert_eq!(
-        DefaultPolicy {
-            displayed: 2,
-            on_failure: FailureAction::Close,
-        }
-        .displayed_gauge(&gauges),
+        policy.displayed_gauge(&rules, &at(&[0, 0, 0])),
         GaugeIndex(0)
     );
+    assert_eq!(policy.displayed_gauge(&rules, &[]), GaugeIndex(0));
+    assert_eq!(policy.displayed_gauge(&[], &[]), GaugeIndex(0));
+}
+
+/// Each policy's id is what a record names it by.
+#[test]
+fn each_failure_action_has_its_policy_id() {
+    for (on_failure, id) in [
+        (FailureAction::Close, "close-on-failure"),
+        (FailureAction::PlayToEnd, "play-to-end"),
+        (FailureAction::AutoShift, "auto-shift"),
+    ] {
+        let policy = DefaultPolicy {
+            displayed: 0,
+            on_failure,
+            floor: GaugeShiftFloor::Normal,
+        };
+        assert_eq!(policy.id(), id);
+        assert_eq!(policy.on_survival_failure(), on_failure);
+    }
 }
 
 #[test]

@@ -1057,7 +1057,7 @@ fn settings_frame(s: &mut Sel) -> SettingsFrame {
 /// The image indices the settings set: the order, the gauge, the fixed
 /// hi-speed, the three covers' switches, the gauge auto shift, the judge
 /// algorithm and the hi-speed auto adjustment.
-const SETTABLE: [i32; 9] = [12, 40, 55, 330, 331, 332, 78, 340, 342];
+const SETTABLE: [i32; 10] = [12, 40, 55, 330, 331, 332, 78, 340, 342, 341];
 
 /// Settings of `display_offset_ms`, `gain`, `speed`, `order`, `gauge` and
 /// `covers_on`, a failed play closing and no preset's assignment.
@@ -1078,7 +1078,8 @@ fn settings(
         order,
         gauge,
         covers_on,
-        play_to_end: false,
+        gauge_shift: skin_model::GaugeShift::Close,
+        gauge_shift_floor: skin_model::ShiftFloor::Normal,
         assignment: None,
         bga: Default::default(),
         lane_option: 0,
@@ -1124,7 +1125,7 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
     // setting (72), `on` in these settings.
     let mut want_constants: BTreeMap<i32, u8> = [
         11, 15, 16, 19, 42, 43, 54, 72, 75, 77, 301, 302, 303, 304, 305, 306, 307, 308, 315, 316,
-        317, 318, 341,
+        317, 318,
     ]
     .into_iter()
     .map(|id| (id, 0))
@@ -1161,7 +1162,8 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
             Some(1),
             Some(0),
             None,
-            Some(0)
+            Some(0),
+            Some(2)
         ]
     );
     // 0.45 as the f32 gain: 7 549 747 / 2^24 of the travel and width.
@@ -1204,7 +1206,8 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
             Some(0),
             Some(0),
             None,
-            Some(1)
+            Some(1),
+            Some(2)
         ]
     );
     assert_eq!(f.slider.unwrap()[0], 100.0);
@@ -1251,7 +1254,8 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
             Some(0),
             Some(0),
             None,
-            Some(1)
+            Some(1),
+            Some(2)
         ]
     );
     assert_eq!(f.slider.unwrap()[0], 0.0);
@@ -1410,10 +1414,11 @@ fn the_settings_indices_follow_the_players_settings() {
         [true; 3],
     );
     // A hard gauge (2 if the look were clamped to 0-2), Floating and
-    // play-to-end: 78 continue (1), 341 assist easy (0), 342 on (1); the
-    // same on a folder row.
+    // play-to-end: 78 play-to-end (1), 341 the normal floor (2), 342 on
+    // (1); the same on a folder row.
     let shift = skin_model::SelectionSettings {
-        play_to_end: true,
+        gauge_shift: skin_model::GaugeShift::PlayToEnd,
+        gauge_shift_floor: skin_model::ShiftFloor::Normal,
         assignment: Some(rules::tapestry().assignment),
         ..base
     };
@@ -1423,20 +1428,49 @@ fn the_settings_indices_follow_the_players_settings() {
         Some(1),
         Some(1),
         Some(1),
-        Some(0),
+        Some(2),
         Some(1),
     ];
     assert_eq!(at(&mut s, &chart_row, &shift), all_on);
     assert_eq!(at(&mut s, &folder_row, &shift), all_on);
     // Close: 78 none (0). Classic: 342 off (0). On both rows.
     let close = skin_model::SelectionSettings {
-        play_to_end: false,
+        gauge_shift: skin_model::GaugeShift::Close,
+        gauge_shift_floor: skin_model::ShiftFloor::Normal,
         speed: SpeedView::Classic,
         ..shift
     };
     for row in [&chart_row, &folder_row] {
         let f = at(&mut s, row, &close);
         assert_eq!((f[0], f[6]), (Some(0), Some(0)));
+    }
+    // 78 by the failure handling, close 0, play-to-end 1 and auto-shift 4,
+    // and 341 by the auto-shift floor, assist-easy 0, easy 1 and normal 2.
+    for (gauge_shift, want) in [
+        (skin_model::GaugeShift::Close, 0),
+        (skin_model::GaugeShift::PlayToEnd, 1),
+        (skin_model::GaugeShift::AutoShift, 4),
+    ] {
+        let a = skin_model::SelectionSettings {
+            gauge_shift,
+            ..shift
+        };
+        for row in [&chart_row, &folder_row] {
+            assert_eq!(at(&mut s, row, &a)[0], Some(want), "{gauge_shift:?}");
+        }
+    }
+    for (gauge_shift_floor, want) in [
+        (skin_model::ShiftFloor::AssistEasy, 0),
+        (skin_model::ShiftFloor::Easy, 1),
+        (skin_model::ShiftFloor::Normal, 2),
+    ] {
+        let a = skin_model::SelectionSettings {
+            gauge_shift_floor,
+            ..shift
+        };
+        for row in [&chart_row, &folder_row] {
+            assert_eq!(at(&mut s, row, &a)[5], Some(want), "{gauge_shift_floor:?}");
+        }
     }
     // 340 by preset: combo (0) for the two source-style presets,
     // duration (1) for tapestry's, nothing without one, on both rows.

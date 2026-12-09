@@ -916,6 +916,8 @@ pub enum PointerAct {
     /// Steps the LN mode, as the top-row `3` (event 308).
     LnMode,
     Assist(game::AssistItem),
+    /// Steps `on_failure` or the auto-shift floor (events 78 and 341).
+    Panel(game::PanelEdit),
     /// Sets this volume to this whole percent (sliders 17 to 19).
     Volume(game::Channel, u32),
 }
@@ -977,12 +979,19 @@ pub fn resolve(
         PointerRequest::Press { button, .. } => button,
     };
     if facts.panel {
-        // Under a panel only the order button, the cover switches and the
-        // volume sliders act.
+        // Under a panel only the order button, the cover switches, the
+        // failure handling and its floor and the volume sliders act.
         return match hit {
             Some(PointerHit::Action { event: 12, arg }) => Resolved {
                 unfocus: false,
                 act: order(arg),
+            },
+            Some(PointerHit::Action {
+                event: event @ (78 | 341),
+                arg,
+            }) => Resolved {
+                unfocus: false,
+                act: failure(event, arg),
             },
             Some(PointerHit::Action { event, .. }) => Resolved {
                 unfocus: false,
@@ -1041,6 +1050,10 @@ pub fn resolve(
         }
         Some(PointerHit::Action { event: 308, .. }) => PointerAct::LnMode,
         Some(PointerHit::Action {
+            event: event @ (78 | 341),
+            arg,
+        }) => failure(event, arg),
+        Some(PointerHit::Action {
             event: event @ 301..=307,
             ..
         }) => game::AssistItem::of_event(event).map_or(PointerAct::Nothing, PointerAct::Assist),
@@ -1075,6 +1088,22 @@ const fn order(arg: i8) -> PointerAct {
     } else {
         PointerAct::Nothing
     }
+}
+
+/// Events 78 and 341 step `on_failure` and the auto-shift floor, to the
+/// next value for an argument of 0 or more and to the previous for a
+/// negative one.
+const fn failure(event: u16, arg: i8) -> PointerAct {
+    let step = if arg < 0 {
+        game::PanelStep::Prev
+    } else {
+        game::PanelStep::Next
+    };
+    PointerAct::Panel(if event == 78 {
+        game::PanelEdit::OnFailure(step)
+    } else {
+        game::PanelEdit::GaugeShiftFloor(step)
+    })
 }
 
 /// Event `event` as a cover switch: 330, 331 and 332 turn SUDDEN+, LIFT
@@ -1628,6 +1657,33 @@ mod tests {
             resolve(l, on(action(330)), Some(built(8)), &facts(), kinds),
             NOTHING
         );
+    }
+
+    /// Events 78 and 341 step the failure handling and its floor, under a
+    /// panel too: to the next value for an argument of 0 or more, to the
+    /// previous for a negative one.
+    #[test]
+    fn the_failure_events_step_their_settings_under_a_panel_too() {
+        use game::PanelStep::{Next, Prev};
+        let l = press(Button::Left);
+        for panel in [false, true] {
+            let f = Facts { panel, ..facts() };
+            for (event, edit) in [
+                (
+                    78,
+                    game::PanelEdit::OnFailure as fn(game::PanelStep) -> game::PanelEdit,
+                ),
+                (341, game::PanelEdit::GaugeShiftFloor),
+            ] {
+                for (arg, step) in [(1, Next), (0, Next), (-1, Prev)] {
+                    assert_eq!(
+                        act(l, Some(PointerHit::Action { event, arg }), &f),
+                        PointerAct::Panel(edit(step)),
+                        "{event} {arg}, under a panel: {panel}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::adjust_keys::{AdjustKeyError, AdjustmentKeys};
 use crate::bests::ScoreTarget;
 use crate::error::IoFailure;
 use crate::hispeed::{Cover, Covers, HiSpeedSettings, PlayOptions, PlayOptionsError};
-use crate::policy::FailureAction;
+use crate::policy::{FailureAction, GaugeShiftFloor};
 use crate::presets::UnknownPreset;
 use crate::queue::{DEFAULT_QUEUED_PERIODS, QUEUED_PERIODS};
 use crate::save::write_atomic;
@@ -723,6 +723,7 @@ pub struct PlayerSettings {
     pub preset: String,
     pub displayed_gauge: usize,
     pub on_failure: FailureAction,
+    pub gauge_shift_floor: GaugeShiftFloor,
     pub language: Language,
     pub target: ScoreTarget,
     pub lane_option: LaneOptionSetting,
@@ -748,6 +749,7 @@ impl Default for PlayerSettings {
             preset: "beatoraja-style".to_owned(),
             displayed_gauge: 2,
             on_failure: FailureAction::Close,
+            gauge_shift_floor: GaugeShiftFloor::Normal,
             language: Language::Ja,
             target: ScoreTarget::Max,
             lane_option: LaneOptionSetting::Off,

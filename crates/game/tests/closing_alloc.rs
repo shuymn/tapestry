@@ -8,7 +8,9 @@
 //! close, and every Closing wake's drain of commands, its failure polls
 //! and its exit, up to the final close. A quit admitted to Closing,
 //! repeated in it and ended by a retry, takes the same path, and so do
-//! gated plays (the start gate). The rig's
+//! gated plays (the start gate). Under auto-shift the failing step's
+//! shift of the shown gauge (`Loaded::displayed_for`,
+//! `Logic::set_displayed`) is counted too, before a quit's Closing. The rig's
 //! own waits, standing in for the other threads, are not counted. This
 //! file holds a single test, so the harness's other threads are not
 //! tracked.
@@ -270,10 +272,14 @@ impl Rig for Counted {
 }
 
 fn loaded(dir: &Path, chart: Chart) -> Loaded {
+    loaded_with(dir, chart, FailureAction::Close)
+}
+
+fn loaded_with(dir: &Path, chart: Chart, on_failure: FailureAction) -> Loaded {
     let root = DataRoot::new(dir.to_owned());
     let mut settings = tapestry_settings(&root);
     settings.player.displayed_gauge = 1;
-    settings.player.on_failure = FailureAction::Close;
+    settings.player.on_failure = on_failure;
     let path = dir.join("play.chart");
     std::fs::write(&path, b"built in code").unwrap();
     let parts = Parts {
@@ -331,6 +337,17 @@ fn closing_allocates_nothing() {
     assert_eq!(report.closing.map(|c| c.end), Some(ClosingEnd::Retry));
     assert_eq!(rig.calls, 0, "the quit's Closing allocated");
     assert_eq!((rig.readies, rig.closings), (1, 1));
+
+    // Auto-shift: the failure at 2.58 s shifts the shown gauge to normal in
+    // a counted step, and the quit at 2.62 s of play time closes the play.
+    let dir = tempfile::tempdir().unwrap();
+    let mut shifted = loaded_with(dir.path(), sixteen.clone(), FailureAction::AutoShift);
+    let mut rig = Counted::new([(3_620 * MS, Command::Quit), never, never, never]);
+    let report = game::live::play(&mut shifted, &mut rig).unwrap().unwrap();
+    assert_eq!(report.end, PlayEnd::Aborted(game::AbortCause::Quit));
+    assert_eq!(report.displayed_gauge, game::GaugeIndex(0));
+    assert_eq!(report.closing.map(|c| c.end), Some(ClosingEnd::RanOut));
+    assert_eq!(rig.calls, 0, "the shift or the quit's Closing allocated");
 
     // Gated, committed at its chart time 0: for the failure and for the
     // quit at 3 s, during play.

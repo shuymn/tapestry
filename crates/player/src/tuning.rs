@@ -785,6 +785,7 @@ pub struct PanelChoices {
     pub gauge: usize,
     /// `on_failure`.
     pub on_failure: game::FailureAction,
+    pub gauge_shift_floor: game::GaugeShiftFloor,
     /// `target`.
     pub target: game::ScoreTarget,
     /// `[bga]`.
@@ -801,6 +802,7 @@ impl PanelChoices {
             assist: player.assist.options(),
             gauge: player.displayed_gauge,
             on_failure: player.on_failure,
+            gauge_shift_floor: player.gauge_shift_floor,
             target: player.target,
             bga: player.bga,
         }
@@ -813,6 +815,7 @@ impl PanelChoices {
         player.assist = game::AssistSettings::of(self.assist);
         player.displayed_gauge = self.gauge;
         player.on_failure = self.on_failure;
+        player.gauge_shift_floor = self.gauge_shift_floor;
         player.target = self.target;
         player.bga = self.bga;
     }
@@ -1431,7 +1434,8 @@ mod tests {
             ln_mode: game::LnModeSetting::Hcn,
             assist: bms_model::AssistOptions::from_bits(0b101_0011).unwrap(),
             gauge: 2,
-            on_failure: game::FailureAction::PlayToEnd,
+            on_failure: game::FailureAction::AutoShift,
+            gauge_shift_floor: game::GaugeShiftFloor::AssistEasy,
             target: game::ScoreTarget::AaPlus,
             bga: game::BgaSettings {
                 mode: game::BgaMode::Off,

@@ -1380,6 +1380,7 @@ pub(crate) fn open_and_play<R: Rig>(
     }
     logic.add_sink(Box::new(sink));
     let mut live = Vec::with_capacity(logic.max_events());
+    logic.set_displayed(loaded.displayed());
     rig.start(origin, sounds, screen);
     // Source: SF-013
     rig.ready_began();
@@ -1458,6 +1459,9 @@ pub(crate) fn open_and_play<R: Rig>(
         live.extend_from_slice(logic.events());
         let delivered = TimeUs(rig.now().0 - origin.0);
         rig.measured(&advance, logic.events(), delivered);
+        if now >= starts_at || advance.emitted > 0 {
+            logic.set_displayed(loaded.displayed_for(logic.gauges()));
+        }
         rig.stepped(advance.aborted.is_some());
         if let Some(cause) = advance.aborted {
             rig.cancel_audio();

@@ -314,7 +314,6 @@ fn played(
     link.send(RenderMsg::Play {
         state_origin: TimeUs(0),
         side,
-        gauge: 0,
         measure: play_measure(clock.now()),
     });
     let last = |finalized: Option<TimeUs>| {
@@ -663,7 +662,6 @@ fn key_timers_follow_the_lifecycles_own_clocks() {
     link.send(RenderMsg::Play {
         state_origin: TimeUs(0),
         side,
-        gauge: 0,
         measure: play_measure(origin),
     });
     // The first frame built with a view finalized at `finalized`.
@@ -862,7 +860,6 @@ fn tail_presses_reach_both_skins_and_the_audio() {
     link.send(RenderMsg::Play {
         state_origin: TimeUs(0),
         side,
-        gauge: 0,
         measure: play_measure(clock.now()),
     });
     let frame = |converted: i64| {
@@ -976,7 +973,6 @@ fn closing_presses_reach_neither_skin() {
     link.send(RenderMsg::Play {
         state_origin: TimeUs(0),
         side,
-        gauge: 0,
         measure: play_measure(clock.now()),
     });
     let frames_after = |n: usize| {
@@ -1063,7 +1059,6 @@ fn a_ready_view_past_the_start_records_ready() {
     link.send(RenderMsg::Play {
         state_origin: TimeUs(0),
         side,
-        gauge: 0,
         measure: play_measure(TimeUs(clock.now().0 - 400)),
     });
     let frames_after = |n: usize| {

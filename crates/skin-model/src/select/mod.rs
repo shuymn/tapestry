@@ -494,7 +494,11 @@ impl Selection {
         set(field::SETTINGS_SUDDEN, i32::from(sudden));
         set(field::SETTINGS_LIFT, i32::from(lift));
         set(field::SETTINGS_HIDDEN, i32::from(hidden));
-        set(field::SETTINGS_GAUGE_SHIFT, i32::from(s.play_to_end));
+        set(field::SETTINGS_GAUGE_SHIFT, s.gauge_shift.schema_value());
+        set(
+            field::SETTINGS_GAUGE_SHIFT_FLOOR,
+            s.gauge_shift_floor.schema_value(),
+        );
         set(
             field::SETTINGS_JUDGE_ALGORITHM,
             match s.assignment {

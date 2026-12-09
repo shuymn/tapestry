@@ -14,6 +14,7 @@ use rules::RulePreset;
 use bms_model::ChartProfile;
 
 use crate::judge_bins::{JudgeBins, NoteBins};
+use crate::policy::GaugeIndex;
 use crate::render::{OffsetRing, PlayView, RenderSide, RenderSink, ViewWriter, render_link};
 
 pub trait EventSink {
@@ -146,6 +147,7 @@ pub struct Logic<'a, R = SourceReader> {
     offsets: OffsetRing,
     judge_bins: Box<JudgeBins>,
     note_bins: NoteBins,
+    displayed: GaugeIndex,
     playing: bool,
     closing: Option<TimeUs>,
     fading: Option<TimeUs>,
@@ -230,6 +232,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             events: 0,
             offsets: OffsetRing::EMPTY,
             judge_bins: JudgeBins::boxed(),
+            displayed: GaugeIndex(0),
         };
         let (render, view, side) = render_link(config.effects, &initial);
         let max_events = evaluator.max_events(budget);
@@ -253,6 +256,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             offsets: OffsetRing::EMPTY,
             judge_bins: JudgeBins::boxed(),
             note_bins: NoteBins::default(),
+            displayed: GaugeIndex(0),
             playing: false,
             closing: None,
             fading: None,
@@ -502,6 +506,14 @@ impl<'a, R: SourceRead> Logic<'a, R> {
     }
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    pub fn set_displayed(&mut self, displayed: GaugeIndex) {
+        if self.displayed != displayed {
+            self.displayed = displayed;
+            self.publish_view();
+        }
+    }
+
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn enter_fade(&mut self, at: TimeUs) {
         self.fading = Some(at);
         self.publish_view();
@@ -563,6 +575,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             events: self.emitted,
             offsets: self.offsets,
             judge_bins: self.judge_bins.clone(),
+            displayed: self.displayed,
         }
     }
 
@@ -635,6 +648,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
         }
         v.events = self.emitted;
         v.offsets = self.offsets;
+        v.displayed = self.displayed;
         if v.judge_bins.revision != self.judge_bins.revision {
             v.judge_bins.copy_from(&self.judge_bins);
         }

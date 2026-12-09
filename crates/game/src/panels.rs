@@ -9,7 +9,7 @@ use bms_model::AssistOptions;
 
 use crate::bests::ScoreTarget;
 use crate::hispeed::{CoverKind, HiSpeedReference, PlayOptions, SpeedMode};
-use crate::policy::FailureAction;
+use crate::policy::{FailureAction, GaugeShiftFloor};
 use crate::settings::{BgaExpand, BgaMode, BgaSettings, LaneOptionSetting, LnModeSetting};
 
 /// A control of an open panel: a lane key's fresh press, or one line of
@@ -60,8 +60,10 @@ pub enum PanelEdit {
     BgaMode(Step),
     /// `[bga] expand`, around full, keep-aspect, off.
     BgaExpand(Step),
-    /// `on_failure`: close ↔ play-to-end.
-    OnFailure,
+    /// `on_failure`, around close, play-to-end, auto-shift.
+    OnFailure(Step),
+    /// `gauge_shift_floor`, around assist-easy, easy, normal.
+    GaugeShiftFloor(Step),
     LnMode(Step),
     Assist(AssistItem),
 }
@@ -161,7 +163,7 @@ pub const fn edit(panel: usize, control: PanelControl) -> Option<PanelEdit> {
         (2, Key(2)) => E::BgaMode(Prev),
         (2, Key(3)) => E::BgaExpand(Next),
         (2, Key(4)) => E::BgaExpand(Prev),
-        (2, Key(5)) => E::OnFailure,
+        (2, Key(5)) => E::OnFailure(Next),
         (2, Key(6)) => E::CoverOn,
         (2, Key(7)) => E::CoverTarget,
         (2, Down) => E::CoverAmount(Next),
@@ -187,6 +189,7 @@ pub struct PanelValues {
     pub target: ScoreTarget,
     /// `on_failure`.
     pub on_failure: FailureAction,
+    pub gauge_shift_floor: GaugeShiftFloor,
     /// `[bga]`.
     pub bga: BgaSettings,
     /// The panel's cover target: SUDDEN+ at each entry into selection.
@@ -304,11 +307,11 @@ impl PanelValues {
                     step,
                 );
             }
-            PanelEdit::OnFailure => {
-                self.on_failure = match self.on_failure {
-                    FailureAction::Close => FailureAction::PlayToEnd,
-                    FailureAction::PlayToEnd => FailureAction::Close,
-                };
+            PanelEdit::OnFailure(step) => {
+                self.on_failure = wrap(&FailureAction::ALL, self.on_failure, step);
+            }
+            PanelEdit::GaugeShiftFloor(step) => {
+                self.gauge_shift_floor = wrap(&GaugeShiftFloor::ALL, self.gauge_shift_floor, step);
             }
         }
         *self != before
@@ -335,7 +338,7 @@ mod tests {
     use super::{AssistItem, PanelControl, PanelEdit, PanelValues, Step, edit};
     use crate::bests::ScoreTarget;
     use crate::hispeed::{CoverKind, HiSpeedReference, PlayOptions, SpeedMode};
-    use crate::policy::FailureAction;
+    use crate::policy::{FailureAction, GaugeShiftFloor};
     use crate::settings::{BgaExpand, BgaMode, BgaSettings, LaneOptionSetting, LnModeSetting};
 
     fn values() -> PanelValues {
@@ -348,6 +351,7 @@ mod tests {
             gauges: 3,
             target: ScoreTarget::Max,
             on_failure: FailureAction::Close,
+            gauge_shift_floor: GaugeShiftFloor::Normal,
             bga: BgaSettings::default(),
             cover: CoverKind::Sudden,
         }
@@ -386,7 +390,7 @@ mod tests {
                 Some(E::BgaMode(Prev)),
                 Some(E::BgaExpand(Next)),
                 Some(E::BgaExpand(Prev)),
-                Some(E::OnFailure),
+                Some(E::OnFailure(Next)),
                 Some(E::CoverOn),
                 Some(E::CoverTarget),
                 Some(E::CoverAmount(Next)),
@@ -640,9 +644,37 @@ mod tests {
         );
         assert!(v.apply(PanelEdit::BgaExpand(Step::Prev)));
         assert_eq!(v.bga.expand, BgaExpand::Full);
-        assert!(v.apply(PanelEdit::OnFailure));
-        assert_eq!(v.on_failure, FailureAction::PlayToEnd);
-        assert!(v.apply(PanelEdit::OnFailure));
-        assert_eq!(v.on_failure, FailureAction::Close);
+        let mut failures = Vec::new();
+        for _ in 0..3 {
+            assert!(v.apply(PanelEdit::OnFailure(Step::Next)));
+            failures.push(v.on_failure);
+        }
+        assert_eq!(
+            failures,
+            [
+                FailureAction::PlayToEnd,
+                FailureAction::AutoShift,
+                FailureAction::Close
+            ],
+            "wraps from auto-shift to close"
+        );
+        assert!(v.apply(PanelEdit::OnFailure(Step::Prev)));
+        assert_eq!(v.on_failure, FailureAction::AutoShift);
+        let mut floors = Vec::new();
+        for _ in 0..3 {
+            assert!(v.apply(PanelEdit::GaugeShiftFloor(Step::Next)));
+            floors.push(v.gauge_shift_floor);
+        }
+        assert_eq!(
+            floors,
+            [
+                GaugeShiftFloor::AssistEasy,
+                GaugeShiftFloor::Easy,
+                GaugeShiftFloor::Normal
+            ],
+            "wraps from normal to assist-easy"
+        );
+        assert!(v.apply(PanelEdit::GaugeShiftFloor(Step::Prev)));
+        assert_eq!(v.gauge_shift_floor, GaugeShiftFloor::Easy);
     }
 }
