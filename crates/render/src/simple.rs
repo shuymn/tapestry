@@ -4,7 +4,10 @@ use bms_model::{Chart, LANE_COUNT, Lane, LnMode, Note, NoteKind, Position, TimeU
 use eval::{InputFacts, JudgeEvent, JudgeEventKind, NoteFacts, Section};
 use game::ResultGraphs;
 use rules::{GaugeValue, Judgment};
-use skin_model::{BuildError, ExactPlayhead, NativeValues, PrepareError, native_values};
+use skin_model::{
+    AREA_COLORS, BuildError, ExactPlayhead, LaneAssist, MARK_DIM, NativeValues, PrepareError,
+    native_values,
+};
 
 use crate::atlas::{GLYPH_H, GLYPH_W, glyph_uv, solid_uv};
 use crate::{
@@ -83,6 +86,8 @@ const LANE_BG: Rgba = [0.04, 0.04, 0.05, 1.0];
 const SCRATCH_BG: Rgba = [0.07, 0.04, 0.04, 1.0];
 const SEPARATOR: Rgba = [0.18, 0.18, 0.2, 1.0];
 const BAR_LINE: Rgba = [0.5, 0.5, 0.5, 1.0];
+const BPM_LINE: Rgba = [0.2, 0.9, 0.2, 1.0];
+const STOP_LINE: Rgba = [0.95, 0.9, 0.2, 1.0];
 const JUDGE_LINE: Rgba = [1.0, 0.2, 0.2, 1.0];
 const NOTE_WHITE: Rgba = [0.95, 0.95, 0.95, 1.0];
 const NOTE_BLUE: Rgba = [0.35, 0.55, 1.0, 1.0];
@@ -143,6 +148,9 @@ impl Bits {
 pub struct SimpleSkin {
     lanes: [Vec<Note>; LANE_COUNT],
     bar_lines: Vec<Position>,
+    bpm_lines: Vec<Position>,
+    stop_lines: Vec<Position>,
+    assist: LaneAssist,
     playhead: Option<ExactPlayhead>,
     masked: [Bits; LANE_COUNT],
     section: Option<Section>,
@@ -163,6 +171,9 @@ impl SimpleSkin {
         Self {
             lanes: Default::default(),
             bar_lines: Vec::new(),
+            bpm_lines: Vec::new(),
+            stop_lines: Vec::new(),
+            assist: LaneAssist::OFF,
             playhead: None,
             masked: Default::default(),
             section: None,
@@ -197,6 +208,13 @@ impl SimpleSkin {
         self.mask();
         self.ln_mode = chart.ln_mode_in_effect(ln_mode);
         Ok(())
+    }
+
+    pub fn assist(&mut self, chart: &Chart, assist: LaneAssist) {
+        self.assist = assist;
+        if assist.bpm_guide {
+            (self.bpm_lines, self.stop_lines) = skin_model::guide_positions(chart);
+        }
     }
 
     // Source: SF-029
@@ -322,19 +340,33 @@ impl SimpleSkin {
         );
     }
 
-    fn bar_lines(&self, out: &mut SpriteBatch, scale: &Scale, from: Position, to: Position) {
-        let start = self.bar_lines.partition_point(|&p| p < from);
-        for &p in self.bar_lines.iter().skip(start).take_while(|&&p| p <= to) {
-            let y = scale.y(p);
-            if !cap(
-                out,
-                LANE_LEFT,
-                LANES_RIGHT - LANE_LEFT,
-                y,
-                BAR_LINE_H,
-                BAR_LINE,
-            ) {
+    fn bar_lines(&self, out: &mut SpriteBatch, scale: &Scale, range: (Position, Position)) {
+        let guides: [(&[Position], Rgba); 2] = if self.assist.bpm_guide {
+            [(&self.bpm_lines, BPM_LINE), (&self.stop_lines, STOP_LINE)]
+        } else {
+            [(&[], BPM_LINE), (&[], STOP_LINE)]
+        };
+        for (lines, color) in [(&self.bar_lines[..], BAR_LINE)].into_iter().chain(guides) {
+            if !lines_in(out, lines, color, scale, range) {
                 return;
+            }
+        }
+    }
+
+    fn judge_area(&self, out: &mut SpriteBatch, scale: &Scale, at: TimeUs) {
+        let (Some(area), Some(head)) = (self.assist.judge_area, self.playhead.as_ref()) else {
+            return;
+        };
+        for lane in Lane::all() {
+            let (x, w) = layout::lane_x(lane);
+            for (&[early, late], color) in area.of_lane(lane).iter().zip(AREA_COLORS).rev() {
+                let ahead = scale.y(head.position_at(TimeUs(at.0.saturating_add(early.0))));
+                let behind = scale.y(head.position_at(TimeUs(at.0.saturating_sub(late.0))));
+                if let Some((y0, y1)) = clip(ahead.min(behind), ahead.max(behind))
+                    && !rect(out, Blend::Alpha, x, y0, w, y1 - y0, color)
+                {
+                    return;
+                }
             }
         }
     }
@@ -345,7 +377,7 @@ impl SimpleSkin {
         scale: &Scale,
         (from, to): (Position, Position),
         facts: &NoteFacts,
-        now: TimeUs,
+        (now, display): (TimeUs, TimeUs),
     ) {
         for lane in Lane::all() {
             let l = lane.index();
@@ -366,12 +398,18 @@ impl SimpleSkin {
                     clippy::indexing_slicing,
                     reason = "`l` is a `Lane::index`, below LANE_COUNT"
                 )]
-                if self.masked[l].get(i)
-                    || (!matches!(note.kind, NoteKind::Long { .. }) && facts.is_done(lane, i))
-                {
+                if self.masked[l].get(i) {
                     continue;
                 }
                 let head = scale.y(note.pos);
+                if !matches!(note.kind, NoteKind::Long { .. }) && facts.is_done(lane, i) {
+                    let marked =
+                        self.assist.mark_note && note.kind == NoteKind::Tap && note.time >= display;
+                    if marked && !cap(out, x, w, head, NOTE_H, shade(color, MARK_DIM)) {
+                        return;
+                    }
+                    continue;
+                }
                 let pushed = match note.kind {
                     NoteKind::Tap => cap(out, x, w, head, NOTE_H, color),
                     NoteKind::Mine { .. } => cap(out, x, w, head, MINE_H, MINE),
@@ -540,7 +578,9 @@ impl PlaySkin for SimpleSkin {
         self.prepare_attempt(a.chart, a.section(), a.context.ln_mode)
             .map_err(|e| SkinError {
                 reason: e.to_string(),
-            })
+            })?;
+        self.assist(a.chart, a.context.lane_assist);
+        Ok(())
     }
 
     fn load_chart(&mut self, _chart: &Chart, _section: Option<&Section>) -> Result<(), SkinError> {
@@ -574,13 +614,15 @@ impl PlaySkin for SimpleSkin {
             let (from, to) = s.positions(LANE_BOTTOM - line_y + half, line_y - LANE_TOP + half);
             (s, from, to)
         });
+        let display = TimeUs(f.now.0.max(0).saturating_add(f.display_offset.0));
         Self::lanes_and_lines(out);
         if let Some((scale, from, to)) = range {
-            self.bar_lines(out, &scale, from, to);
+            self.bar_lines(out, &scale, (from, to));
+            self.judge_area(out, &scale, display);
         }
         Self::line(out, line_y);
         if let Some((scale, from, to)) = range {
-            self.notes(out, &scale, (from, to), &f.view.notes, f.now);
+            self.notes(out, &scale, (from, to), &f.view.notes, (f.now, display));
         }
         Self::covers(out, &field);
         self.hud(f, out, f.now);
@@ -602,11 +644,28 @@ impl PlaySkin for SimpleSkin {
             .sum();
         let bytes = size_of::<Self>()
             + lanes
-            + self.bar_lines.capacity() * size_of::<Position>()
+            + (self.bar_lines.capacity() + self.bpm_lines.capacity() + self.stop_lines.capacity())
+                * size_of::<Position>()
             + self.playhead.as_ref().map_or(0, ExactPlayhead::heap_bytes)
             + bits;
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
+}
+
+fn lines_in(
+    out: &mut SpriteBatch,
+    lines: &[Position],
+    color: Rgba,
+    scale: &Scale,
+    (from, to): (Position, Position),
+) -> bool {
+    let start = lines.partition_point(|&p| p < from);
+    let w = LANES_RIGHT - LANE_LEFT;
+    lines
+        .iter()
+        .skip(start)
+        .take_while(|&&p| p <= to)
+        .all(|&p| cap(out, LANE_LEFT, w, scale.y(p), BAR_LINE_H, color))
 }
 
 fn fade(at: TimeUs, t: TimeUs, len: i64) -> Option<f32> {
@@ -1170,6 +1229,61 @@ mod tests {
         );
         let above = build(&mut s, &frame(&v, 394 * MS, &[]));
         assert_eq!(in_lane(&above, lane(3), NOTE_WHITE), Vec::<[f32; 4]>::new());
+    }
+
+    #[test]
+    fn the_lane_assists_draw_bands_marks_and_guides_only_when_on() {
+        let chart = ChartBuilder::new(BPM)
+            .tap(lane(3), TimeUs(1_000 * MS))
+            .bpm(TimeUs(2_000 * MS), 300_000)
+            .stop(TimeUs(2_500 * MS), TimeUs(200 * MS))
+            .build()
+            .unwrap();
+        let windows = game::attempt_windows(&chart, &rules::tapestry(), false).unwrap();
+        let mut on = skin(&chart);
+        on.assist(
+            &chart,
+            LaneAssist {
+                judge_area: Some(skin_model::JudgeArea::of(&windows)),
+                mark_note: true,
+                bpm_guide: true,
+            },
+        );
+        let mut off = skin(&chart);
+        let mut v = view_of(&chart, &[]);
+        v.notes.set_done(lane(3), 0);
+        let bands = |b: &SpriteBatch| {
+            b.blended(Blend::Alpha)
+                .filter(|s| AREA_COLORS.contains(&s.color))
+                .count()
+        };
+        assert_eq!(bands(&build(&mut on, &frame(&v, 500 * MS, &[]))), 40);
+        assert_eq!(bands(&build(&mut off, &frame(&v, 500 * MS, &[]))), 0);
+        let dimmed = shade(note_color(lane(3)), MARK_DIM);
+        let marked = build(&mut on, &frame(&v, 950 * MS, &[]));
+        assert_eq!(in_lane(&marked, lane(3), dimmed).len(), 1);
+        let plain = build(&mut off, &frame(&v, 950 * MS, &[]));
+        assert!(in_lane(&plain, lane(3), dimmed).is_empty());
+        let passed = build(&mut on, &frame(&v, 1_001 * MS, &[]));
+        assert!(in_lane(&passed, lane(3), dimmed).is_empty());
+        let offset = |now: i64, offset: i64| FrameInput {
+            display_offset: TimeUs(offset * MS),
+            ..frame(&v, now * MS, &[])
+        };
+        let behind = build(&mut on, &offset(1_020, -100));
+        assert_eq!(in_lane(&behind, lane(3), dimmed).len(), 1);
+        let ahead = build(&mut on, &offset(950, 100));
+        assert!(in_lane(&ahead, lane(3), dimmed).is_empty());
+        let guides = |s: &mut SimpleSkin, at: i64, color: Rgba| {
+            build(s, &frame(&v, at * MS, &[]))
+                .blended(Blend::Alpha)
+                .filter(|s| s.color == color)
+                .count()
+        };
+        assert_eq!(guides(&mut on, 2_000, BPM_LINE), 1);
+        assert_eq!(guides(&mut on, 2_600, STOP_LINE), 1);
+        assert_eq!(guides(&mut off, 2_000, BPM_LINE), 0);
+        assert_eq!(guides(&mut off, 2_600, STOP_LINE), 0);
     }
 
     fn long_parts(batch: &SpriteBatch, l: Lane) -> [Vec<[f32; 4]>; 3] {

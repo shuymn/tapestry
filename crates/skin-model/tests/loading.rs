@@ -68,6 +68,8 @@ fn lanes() -> LanesDef {
             mine: [NOTES; 8],
             line: Some(LINE),
             hcn: None,
+            processed: [None; 8],
+            area: None,
         },
         bar_groups: vec![BarGroupDef {
             image: BARS,

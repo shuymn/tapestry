@@ -75,12 +75,14 @@ impl RowStyle {
 }
 
 /// A row's own lamp, as a skin's lamp images are chosen: unplayed, failed,
-/// a cleared gauge's look, a full combo, PERFECT or MAX. A hazard clear
-/// shows as a full combo, as the source's clear types do.
+/// an assisted play's clear, a cleared gauge's look, a full combo, PERFECT
+/// or MAX. A hazard clear shows as a full combo, as the source's clear
+/// types do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LampKey {
     NoPlay,
     Failed,
+    Assist,
     AssistEasy,
     Easy,
     Normal,
@@ -92,11 +94,12 @@ pub enum LampKey {
 }
 
 impl LampKey {
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 11;
     /// Every key, in index order.
     pub const ALL: [Self; Self::COUNT] = [
         Self::NoPlay,
         Self::Failed,
+        Self::Assist,
         Self::AssistEasy,
         Self::Easy,
         Self::Normal,
@@ -107,13 +110,17 @@ impl LampKey {
         Self::Max,
     ];
 
-    /// The lamp a row's score shows: `NoPlay` without a best.
+    /// The lamp a row's score shows: `NoPlay` without a lamp.
     #[must_use]
     pub const fn of(score: RowScore) -> Self {
         match score {
-            RowScore::Unplayed | RowScore::NoBest { .. } => Self::NoPlay,
-            RowScore::Best { lamp, .. } => match lamp {
+            RowScore::Unplayed | RowScore::NoBest { lamp: None, .. } => Self::NoPlay,
+            RowScore::NoBest {
+                lamp: Some(lamp), ..
+            }
+            | RowScore::Best { lamp, .. } => match lamp {
                 OwnLamp::Failed => Self::Failed,
+                OwnLamp::Assist => Self::Assist,
                 OwnLamp::FullCombo => Self::FullCombo,
                 OwnLamp::Perfect => Self::Perfect,
                 OwnLamp::Max => Self::Max,
@@ -136,13 +143,14 @@ impl LampKey {
     }
 
     /// The source's clear type index of this key (`ClearType.java`): an
-    /// assist clear is its light assist-easy clear (3), and the
-    /// assist-option clear (2) is never given.
+    /// assisted play's clear is its assist clear (2), an assist-easy gauge's
+    /// clear its light assist-easy clear (3).
     #[must_use]
     pub const fn clear_type(self) -> i32 {
         match self {
             Self::NoPlay => 0,
             Self::Failed => 1,
+            Self::Assist => 2,
             Self::AssistEasy => 3,
             Self::Easy => 4,
             Self::Normal => 5,

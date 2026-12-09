@@ -583,11 +583,13 @@ impl PendingLoad {
     }
 }
 
+type Arranged = (Chart, Option<Chart>, ArrangedFacts, bool);
+
 fn arranged(
     (transform, assist): (&dyn ChartTransform, AssistOptions),
     ingested: Chart,
     seed: u64,
-) -> Result<(Chart, Option<Chart>, ArrangedFacts), SessionError> {
+) -> Result<Arranged, SessionError> {
     let facts = ArrangedFacts {
         assisted: assist.applied(&ingested),
         long_notes: ingested
@@ -601,12 +603,13 @@ fn arranged(
     } else {
         (transform.apply(ingested.clone(), seed), Some(ingested))
     };
+    let constant = assist.constant_applies(&chart);
     let chart = assist.apply(chart).map_err(SessionError::Transform)?;
     chart.validate().map_err(SessionError::Transform)?;
     chart
         .validate_presentation_links()
         .map_err(|e| SessionError::TransformLinks(Box::new(e)))?;
-    Ok((chart, kept, facts))
+    Ok((chart, kept, facts, constant))
 }
 
 pub(crate) fn read_for_load(
@@ -729,7 +732,10 @@ impl Loaded {
             .ingest(&bytes, dir, seed, speed)
             .map_err(SessionError::Ingest)?;
         let identity = ingested.chart.identity.clone();
-        let (chart, untransformed, facts) = arranged(arrangement, ingested.chart, seed)?;
+        let (chart, untransformed, facts, constant) = arranged(arrangement, ingested.chart, seed)?;
+        let profile = ingested
+            .profile
+            .assisted(arrangement.1, constant, &chart.timeline);
         let chart_record = ChartRecord {
             identity,
             random_seed: seed,
@@ -743,7 +749,7 @@ impl Loaded {
             bytes: ingested.seeded.then(|| Arc::from(bytes)),
             record: chart_record,
             labels: ingested.labels,
-            profile: ingested.profile,
+            profile,
             warnings: ingested.warnings,
         })
     }
@@ -793,6 +799,9 @@ impl Loaded {
         self.chart_record = read.record;
         self.labels = read.labels;
         self.warnings = read.warnings;
+        if *self.profile != read.profile {
+            self.profile = Arc::new(read.profile);
+        }
         self.clear_practice();
         Ok(())
     }
@@ -1076,7 +1085,7 @@ impl Loaded {
         };
         let arrangement = (&*self.parts.transform, self.parts.assist);
         let drawn = arranged(arrangement, ingested.clone(), seed)
-            .and_then(|(chart, _, _)| admit(&chart, self.config.speed).map(|()| chart));
+            .and_then(|(chart, ..)| admit(&chart, self.config.speed).map(|()| chart));
         let chart = match drawn {
             Ok(chart) => chart,
             Err(e) => {
@@ -1108,8 +1117,11 @@ impl Loaded {
             .map_err(SessionError::Ingest)?;
         let identity = ingested.chart.identity.clone();
         let arrangement = (&*self.parts.transform, self.parts.assist);
-        let (chart, untransformed, facts) = arranged(arrangement, ingested.chart, seed)?;
+        let (chart, untransformed, facts, constant) = arranged(arrangement, ingested.chart, seed)?;
         admit(&chart, self.config.speed)?;
+        let profile = ingested
+            .profile
+            .assisted(arrangement.1, constant, &chart.timeline);
         self.main = crate::tempo::whole_main(&chart, crate::MAIN_HISTOGRAM_LIMIT).ok();
         (self.finish_anchor, self.finish) = finish_of(&chart, self.config.autoplay.is_some());
         self.chart = chart;
@@ -1121,7 +1133,7 @@ impl Loaded {
         self.chart_record.random_seed = seed;
         self.labels = ingested.labels;
         self.warnings = ingested.warnings;
-        self.profile = Arc::new(ingested.profile);
+        self.profile = Arc::new(profile);
         self.draws += 1;
         self.rearranged = true;
         self.redrawn = true;
@@ -1297,6 +1309,12 @@ impl Loaded {
             speed: self.config.speed,
             transform: self.parts.transform.id(),
             replay: self.playback.is_some(),
+            assist: self.parts.assist,
+            windows: crate::attempt::windows(
+                &self.chart,
+                &self.preset,
+                self.parts.assist.expand_judge,
+            ),
             ..Attempt::new(
                 if self.ahead {
                     self.attempt + 1

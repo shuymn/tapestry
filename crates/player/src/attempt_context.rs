@@ -82,6 +82,7 @@ pub struct AttemptContext {
     bga_shown: bool,
     /// The lane option the chart was arranged by ([`lane_option_of`]).
     lane_option: u8,
+    lane_assist: skin_model::LaneAssist,
 }
 
 impl AttemptContext {
@@ -124,6 +125,7 @@ impl AttemptContext {
             scratch_notes: Vec::new(),
             bga_shown: true,
             lane_option: lane_option_of(attempt.transform),
+            lane_assist: lane_assist(attempt.assist, attempt.windows.as_ref()),
         }
     }
 
@@ -242,7 +244,21 @@ impl AttemptContext {
                 speed: self.speed,
             },
             lane_option: self.lane_option,
+            lane_assist: self.lane_assist,
         }
+    }
+}
+
+fn lane_assist(
+    assist: bms_model::AssistOptions,
+    windows: Option<&rules::PerLaneClass<rules::LaneTable>>,
+) -> skin_model::LaneAssist {
+    skin_model::LaneAssist {
+        judge_area: windows
+            .filter(|_| assist.judge_area)
+            .map(skin_model::JudgeArea::of),
+        mark_note: assist.mark_note,
+        bpm_guide: assist.bpm_guide,
     }
 }
 
@@ -378,6 +394,52 @@ mod tests {
                 text.genre
             ],
             ["t", "s", "a", "sa", "g"]
+        );
+    }
+
+    #[test]
+    fn the_lanes_draw_the_attempts_assist_with_its_effective_windows() {
+        let preset = rules::tapestry();
+        let chart = bms_model::ChartBuilder::new(150_000).build().unwrap();
+        let labels = ChartLabels::default();
+        let made = |assist: bms_model::AssistOptions| {
+            let attempt = Attempt {
+                assist,
+                windows: game::attempt_windows(&chart, &preset, assist.expand_judge),
+                ..Attempt::new(
+                    1,
+                    &preset,
+                    TimeUs(0),
+                    None,
+                    TimeUs(0),
+                    TimeUs(0),
+                    &labels,
+                    &chart,
+                    bms_model::LnMode::Ln,
+                )
+            };
+            AttemptContext::new(attempt, Side::Left, 0, false)
+                .context()
+                .lane_assist
+        };
+        assert_eq!(
+            made(bms_model::AssistOptions::NONE),
+            skin_model::LaneAssist::OFF
+        );
+        let all = bms_model::AssistOptions::from_bits(0x7f).unwrap();
+        let on = made(all);
+        assert!(on.mark_note && on.bpm_guide);
+        let expanded = game::attempt_windows(&chart, &preset, true).unwrap();
+        assert_eq!(on.judge_area, Some(skin_model::JudgeArea::of(&expanded)));
+        let plain = game::attempt_windows(&chart, &preset, false).unwrap();
+        assert_ne!(expanded, plain);
+        let unexpanded = bms_model::AssistOptions {
+            expand_judge: false,
+            ..all
+        };
+        assert_eq!(
+            made(unexpanded).judge_area,
+            Some(skin_model::JudgeArea::of(&plain))
         );
     }
 

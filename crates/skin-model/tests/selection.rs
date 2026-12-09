@@ -420,7 +420,13 @@ fn lamps_follow_the_typed_lamp() {
     };
     for (score, key) in [
         (RowScore::Unplayed, LampKey::NoPlay),
-        (RowScore::NoBest { plays: 2 }, LampKey::NoPlay),
+        (
+            RowScore::NoBest {
+                plays: 2,
+                lamp: None,
+            },
+            LampKey::NoPlay,
+        ),
         (best(OwnLamp::Failed), LampKey::Failed),
         (cleared(GaugeLook::AssistEasy), LampKey::AssistEasy),
         (cleared(GaugeLook::Easy), LampKey::Easy),
@@ -1534,6 +1540,7 @@ fn the_other_kinds_entry_points_draw_nothing() {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
     };
     assert!(matches!(
@@ -1969,6 +1976,7 @@ fn the_selected_charts_class_reads_before_the_settings() {
         assignment: None,
         bga: Default::default(),
         lane_option: 0,
+        assist: bms_model::AssistOptions::NONE,
     };
     fx.skin
         .update_selection_settings(&mut fx.sel, &settings)
@@ -2090,7 +2098,10 @@ fn the_best_play_breakdown_fills_the_fields() {
     let c = no_best.selected.as_mut().unwrap();
     c.best = None;
     c.clears = 0;
-    c.score = RowScore::NoBest { plays: 5 };
+    c.score = RowScore::NoBest {
+        plays: 5,
+        lamp: None,
+    };
     for (field, guard, want) in [
         ("selected.point", "true", vec![0]),
         ("selected.count.perfect", "true", vec![0]),

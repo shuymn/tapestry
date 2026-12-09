@@ -306,6 +306,7 @@ pub fn best_lamp(lamp: OwnLamp) -> BestLamp {
         OwnLamp::Perfect => BestLamp::Perfect,
         OwnLamp::FullCombo => BestLamp::FullCombo,
         OwnLamp::Cleared { gauge, .. } => BestLamp::Cleared { gauge },
+        OwnLamp::Assist => BestLamp::Assist,
         OwnLamp::Failed => BestLamp::Failed,
     }
 }
@@ -364,22 +365,27 @@ pub fn lamp_text(best: &Best, preset: &RulePreset) -> String {
 }
 
 /// A chart's stored score under `preset` as a row shows it: unplayed when
-/// there is none.
+/// there is none, its shown lamp ([`Score::lamp`]) beside its best's
+/// values.
 pub fn row_score(score: Option<&Score>, preset: &RulePreset) -> RowScore {
-    match score {
-        None => RowScore::Unplayed,
-        Some(Score {
-            plays, best: None, ..
-        }) => RowScore::NoBest { plays: *plays },
-        Some(Score {
-            plays,
-            best: Some(b),
-            ..
-        }) => RowScore::Best {
-            plays: *plays,
+    let Some(score) = score else {
+        return RowScore::Unplayed;
+    };
+    let lamp = score.lamp().map(|lamp| match lamp {
+        ShownLamp::Best(b) => own_lamp(b, preset),
+        ShownLamp::Assist => OwnLamp::Assist,
+        ShownLamp::Failed => OwnLamp::Failed,
+    });
+    match (&score.best, lamp) {
+        (Some(b), Some(lamp)) => RowScore::Best {
+            plays: score.plays,
             ex: b.ex,
             bp: b.bp,
-            lamp: own_lamp(b, preset),
+            lamp,
+        },
+        _ => RowScore::NoBest {
+            plays: score.plays,
+            lamp,
         },
     }
 }
@@ -467,6 +473,12 @@ pub const LAMP_COLUMNS: usize = 11;
 /// never played under the preset, `-` when it was but no play set a best.
 pub fn chart_cell(score: &RowScore, preset: Option<&RulePreset>) -> String {
     let (lamp, ex) = match (score, preset) {
+        (
+            RowScore::NoBest {
+                lamp: Some(lamp), ..
+            },
+            Some(p),
+        ) => (lamp_name(*lamp, p), "-".to_owned()),
         (RowScore::NoBest { .. }, _) => ("-".to_owned(), "-".to_owned()),
         (RowScore::Best { ex, lamp, .. }, Some(p)) => (lamp_name(*lamp, p), ex.to_string()),
         (RowScore::Unplayed | RowScore::Best { .. }, _) => (String::new(), String::new()),
@@ -702,6 +714,67 @@ mod tests {
         let mut long = p.clone();
         long.gauges[3].id = "much_harder_than_hard".to_owned();
         assert_eq!(cell(Some(&scored), &long), "MUCH_HARDER    10");
+    }
+
+    #[test]
+    fn an_assisted_play_is_an_expected_miss_with_its_reason() {
+        let m = miss(Ineligible::Assisted);
+        assert_eq!(m.kind, MissKind::Expected);
+        assert_eq!(m.why, Ineligible::Assisted.to_string());
+        assert!(!m.why.is_empty());
+    }
+
+    #[test]
+    fn an_assist_only_row_shows_its_assist_lamp_and_no_score() {
+        use library::AssistLamp;
+        use skin_model::{LampKey, RowScore};
+        let p = ranked();
+        let only = |assist| Score {
+            assist: Some(assist),
+            plays: 3,
+            clears: 0,
+            best: None,
+        };
+        for (assist, own, key, text) in [
+            (
+                AssistLamp::Cleared,
+                OwnLamp::Assist,
+                LampKey::Assist,
+                "ASSIST",
+            ),
+            (
+                AssistLamp::Failed,
+                OwnLamp::Failed,
+                LampKey::Failed,
+                "FAILED",
+            ),
+        ] {
+            let row = super::row_score(Some(&only(assist)), &p);
+            assert_eq!(
+                row,
+                RowScore::NoBest {
+                    plays: 3,
+                    lamp: Some(own)
+                }
+            );
+            assert_eq!(LampKey::of(row), key);
+            assert_eq!(chart_cell(&row, Some(&p)), format!("{text:11}     -"));
+        }
+        let failed_best = Score {
+            assist: Some(AssistLamp::Cleared),
+            plays: 2,
+            clears: 0,
+            best: Some(cleared(&[], NONE)),
+        };
+        let row = super::row_score(Some(&failed_best), &p);
+        assert!(matches!(
+            row,
+            RowScore::Best {
+                lamp: OwnLamp::Assist,
+                ..
+            }
+        ));
+        assert_eq!(LampKey::of(row), LampKey::Assist);
     }
 
     /// The sink over the fixture's records and library.

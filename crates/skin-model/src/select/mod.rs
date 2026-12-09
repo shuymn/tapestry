@@ -517,6 +517,10 @@ impl Selection {
             field::SETTINGS_LANE_OPTION,
             i32::from(s.lane_option).min(crate::LANE_OPTION_MAX),
         );
+        let bits = s.assist.bits();
+        for (slot, bit) in (field::ASSIST_EXPAND_JUDGE..=field::ASSIST_NO_MINE).zip(0..) {
+            set(slot, i32::from((bits >> bit) & 1));
+        }
         self.system_volume = Some(s.system_volume.ratio);
         self.key_volume = Some(s.key_volume.ratio);
         self.background_volume = Some(s.background_volume.ratio);
@@ -689,7 +693,7 @@ fn fields(view: &SelectionView, cursor: Option<&RowView>) -> [i32; field::COUNT]
     };
     match c.score {
         RowScore::Unplayed => {}
-        RowScore::NoBest { plays } => {
+        RowScore::NoBest { plays, .. } => {
             set(field::SELECTED_PLAYED, 1);
             set(field::SELECTED_PLAYS, value(plays));
         }
@@ -701,7 +705,7 @@ fn fields(view: &SelectionView, cursor: Option<&RowView>) -> [i32; field::COUNT]
             set(field::SELECTED_BP, value(u64::from(bp)));
         }
     }
-    if let RowScore::NoBest { plays } | RowScore::Best { plays, .. } = c.score {
+    if let RowScore::NoBest { plays, .. } | RowScore::Best { plays, .. } = c.score {
         set(field::SELECTED_CLEARS, value(c.clears));
         set(field::SELECTED_FAILS, value(plays.saturating_sub(c.clears)));
     }

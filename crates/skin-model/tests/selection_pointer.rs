@@ -214,6 +214,7 @@ fn the_panel_runs_volume_targets_hit_exact_quarters() {
         assignment: None,
         bga: Default::default(),
         lane_option: 0,
+        assist: bms_model::AssistOptions::NONE,
     };
     fx.skin
         .update_selection_settings(&mut fx.sel, &settings)

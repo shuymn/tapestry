@@ -102,8 +102,9 @@ fn lanes_import_with_their_approximations() {
         assert!(!has(r, NoteKind::Deviation(DeviationId::D9(a))), "{a:?}");
     }
     assert_eq!(l.ok().scratch, Some(Side::Left));
-    // Six distinct part images, one synthesized key.
-    assert_eq!(r.usage.images, 6);
+    // Six distinct part images and the judge area's white, one
+    // synthesized key.
+    assert_eq!(r.usage.images, 7);
     assert_eq!(r.usage.keys, 1);
     // `dst2` and an expansion are approximations too.
     let l = lanes(r#""dst2": 900, "expansionrate": [120, 100]"#, &[]);
@@ -436,11 +437,12 @@ fn the_lane_rects_are_checked() {
 fn bodies_follow_the_active_branch() {
     // With `lnbodyActive`, the body pair is (lnbodyActive, lnbody);
     // otherwise (lnbody, lnactive). The other three distinct images
-    // count either way, and `lnactive`'s through the HCN's `hcnactive`.
+    // count either way, and `lnactive`'s through the HCN's `hcnactive`;
+    // the judge area's white is one more.
     let l = lanes("", &[]);
-    assert_eq!(l.report().usage.images, 6);
-    let l = lanes(&format!(r#""lnbodyActive": {}"#, eight("deco")), &[]);
     assert_eq!(l.report().usage.images, 7);
+    let l = lanes(&format!(r#""lnbodyActive": {}"#, eight("deco")), &[]);
+    assert_eq!(l.report().usage.images, 8);
     // A held long note draws the active body, an idle one the other.
     let chart = ChartBuilder::new(150_000)
         .long(
@@ -1204,22 +1206,76 @@ fn what_the_model_does_not_draw_is_noted() {
         eight("deco")
     );
     let l = lanes(&extra, &[]);
-    // The guides the source draws under player settings are dropped.
     for field in ["bpm", "stop", "time"] {
-        assert!(
-            l.report()
-                .notes
-                .iter()
-                .any(|n| n.severity == Severity::Dropped
-                    && n.kind == NoteKind::UnsupportedField { field }),
-            "{field}"
-        );
+        let why = NoteKind::UnsupportedField { field };
+        assert_eq!(drops(l.report(), why), field == "time", "{field}");
         assert!(!has(l.report(), NoteKind::Ignored { field }), "{field}");
     }
-    for field in ["hidden", "processed"] {
-        assert!(has(l.report(), NoteKind::Ignored { field }), "{field}");
-    }
+    assert!(has(l.report(), NoteKind::Ignored { field: "hidden" }));
+    assert!(!has(l.report(), NoteKind::Ignored { field: "processed" }));
     assert!(!has(l.report(), NoteKind::Ignored { field: "hcn" }));
+}
+
+fn assisted(mark_note: bool, bpm_guide: bool) -> skin_model::PlayContext<'static> {
+    skin_model::PlayContext {
+        lane_assist: skin_model::LaneAssist {
+            judge_area: None,
+            mark_note,
+            bpm_guide,
+        },
+        ..common::play::context()
+    }
+}
+
+#[test]
+fn a_judged_tap_draws_its_processed_image_or_dims_under_mark_note() {
+    let chart = tap(1, 1_000);
+    let quad = |l: &Loaded, mark: bool| {
+        let mut d = Drawn::over_context(l.ok().skin.clone(), &chart, &assisted(mark, false));
+        d.notes.set_done(Lane::new(1).unwrap(), 0);
+        let q = d.frame(900, &[]);
+        assert_eq!(q.len(), 1, "{q:?}");
+        q[0]
+    };
+    let marked = lanes(&format!(r#""processed": {}"#, eight("deco")), &[]);
+    let (note, processed) = (quad(&marked, false), quad(&marked, true));
+    assert_eq!(processed.rect, note.rect);
+    assert_ne!(processed.uv, note.uv);
+    assert_eq!(processed.color, note.color);
+    let plain = lanes("", &[]);
+    let (note, dimmed) = (quad(&plain, false), quad(&plain, true));
+    assert_eq!(dimmed.uv, note.uv);
+    let dim = skin_model::MARK_DIM;
+    assert_eq!(dimmed.color, [dim, dim, dim, 1.0]);
+}
+
+#[test]
+fn the_bpm_and_stop_guides_draw_their_own_groups_under_bpm_guide() {
+    let bar = dst("bar", "", ACROSS);
+    let bpm = dst("deco", "", r#""x": 100, "y": 197, "w": 50, "h": 6"#);
+    let l = lanes(
+        &format!(r#""group": [{bar}], "bpm": [{bpm}], "stop": [{bar}], "time": [{bar}]"#),
+        &[],
+    );
+    let r = l.report();
+    assert_eq!(r.usage.bar_groups, 3);
+    for field in ["bpm", "stop", "time"] {
+        let why = NoteKind::UnsupportedField { field };
+        assert_eq!(drops(r, why), field == "time", "{field}");
+    }
+    let chart = ChartBuilder::new(150_000)
+        .tap(Lane::new(1).unwrap(), TimeUs(5_000 * MS))
+        .bpm(TimeUs(1_000 * MS), 300_000)
+        .stop(TimeUs(3_000 * MS), TimeUs(500 * MS))
+        .build()
+        .unwrap();
+    let rects = |guide: bool, ms: i64| {
+        Drawn::over_context(l.ok().skin.clone(), &chart, &assisted(false, guide)).rects(ms)
+    };
+    assert!(rects(true, 1_000).contains(&[100, 877, 50, 6]));
+    assert!(rects(true, 3_200).contains(&[20, 878, 430, 2]));
+    assert!(!rects(false, 1_000).contains(&[100, 877, 50, 6]));
+    assert!(!rects(false, 3_200).contains(&[20, 878, 430, 2]));
 }
 
 fn record(fields: &str) -> Loaded {

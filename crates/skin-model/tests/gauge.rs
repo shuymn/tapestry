@@ -53,6 +53,7 @@ fn harness_with(g: GaugeDef, descs: &[GaugeDesc]) -> Harness {
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
     };
     Harness::new(skin_of(g).unwrap(), &chart(), &ctx)
@@ -466,6 +467,7 @@ fn narrow_and_degenerate_gauges_keep_their_cells() {
             score: skin_model::PlayScore::NONE,
             bga_shown: true,
             lane_option: 0,
+            lane_assist: skin_model::LaneAssist::OFF,
             replay: false,
         };
         let mut h = Harness::new(skin, &chart(), &ctx);

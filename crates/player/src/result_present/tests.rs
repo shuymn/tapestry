@@ -396,6 +396,7 @@ pub(crate) fn strip_best_cases() -> Vec<(game::BestView, Option<&'static str>)> 
         (counted(miss(Ineligible::EndedMidway)), None),
         (counted(miss(Ineligible::NotFullPlay)), None),
         (counted(miss(Ineligible::NotNormalSpeed)), None),
+        (counted(miss(Ineligible::Assisted)), None),
         (
             game::BestView::NotCounted(miss(Ineligible::NoPlayedAttempt)),
             None,

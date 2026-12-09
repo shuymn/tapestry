@@ -47,6 +47,7 @@ fn group(image: u32, r: [i32; 4], follow: Follow) -> BarGroupDef {
         timer: TimerRef::Builtin(timer::READY),
         visible: None,
         blend: Blend::Alpha,
+        line: skin_model::BarLine::Bar,
         place: Place {
             region: Region::Playfield,
             follow,

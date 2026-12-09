@@ -451,6 +451,7 @@ pub fn record(
                         score: play_score(tempo.main),
                         bga_shown: true,
                         lane_option: 0,
+                        lane_assist: skin_model::LaneAssist::OFF,
                         replay: false,
                     };
                     let mut play = skin

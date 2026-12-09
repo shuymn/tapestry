@@ -1,4 +1,6 @@
-use crate::{Chart, ChartTimeline, Lane, NoteKind, Tempo, TimeUs, TimelineId, TimelinePoint};
+use crate::{
+    AssistOptions, Chart, ChartTimeline, Lane, NoteKind, Tempo, TimeUs, TimelineId, TimelinePoint,
+};
 
 pub const NOTE_CATEGORIES: usize = 7;
 pub const NOTE_BINS: usize = 512;
@@ -202,6 +204,54 @@ impl ChartProfile {
             row_bins: Box::default(),
             rows: None,
         }
+    }
+
+    #[must_use]
+    pub fn assisted(
+        mut self,
+        options: AssistOptions,
+        constant: bool,
+        played: &ChartTimeline,
+    ) -> Self {
+        if options.legacy_note || options.no_mine {
+            for s in &mut self.seconds {
+                if options.legacy_note {
+                    s[SCRATCH_TAP] = s[SCRATCH_TAP].saturating_add(s[SCRATCH_LONG_HEAD]);
+                    s[KEY_TAP] = s[KEY_TAP].saturating_add(s[KEY_LONG_HEAD]);
+                    for c in [
+                        SCRATCH_LONG_HEAD,
+                        SCRATCH_LONG_BODY,
+                        KEY_LONG_HEAD,
+                        KEY_LONG_BODY,
+                    ] {
+                        s[c] = 0;
+                    }
+                }
+                if options.no_mine {
+                    s[MINE] = 0;
+                }
+            }
+            (self.bins, self.bin_seconds) = condense(&self.seconds);
+        }
+        if constant {
+            let initial = Some(played.meta().initial);
+            let last = self.speeds.last().map_or(0, |r| r.ms);
+            let ends: &[u32] = if last == 0 { &[0] } else { &[0, last] };
+            self.speeds = ends
+                .iter()
+                .map(|&ms| SpeedRow {
+                    ms,
+                    tempo: initial,
+                    scroll: SCROLL_ONE,
+                })
+                .collect();
+            let rows = u32::try_from(played.points().len()).ok();
+            self.rows = self
+                .rows
+                .filter(|r| Some(r.rows) == rows)
+                .map(|_| RowIdentity::of(played));
+        }
+        self
     }
 
     #[must_use]

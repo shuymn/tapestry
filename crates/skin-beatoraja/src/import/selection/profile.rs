@@ -300,7 +300,7 @@ const RANKS: [&str; 8] = [
     "selected.rate_valid && selected.rank == 0",
 ];
 
-const LAMPS: [&str; 10] = [
+const LAMPS: [&str; 11] = [
     "cursor.chart && selected.lamp == 0",
     "cursor.chart && selected.lamp == 1",
     "cursor.chart && selected.lamp == 2",
@@ -311,6 +311,7 @@ const LAMPS: [&str; 10] = [
     "cursor.chart && selected.lamp == 7",
     "cursor.chart && selected.lamp == 8",
     "cursor.chart && selected.lamp == 9",
+    "cursor.chart && selected.lamp == 10",
 ];
 
 fn lamp(k: usize) -> SelOption {
@@ -348,15 +349,15 @@ pub(crate) fn option(id: i32) -> Option<Class<SelOption>> {
         41 => Expr("settings.bga_shown"),
         100 => lamp(0),
         101 => lamp(1),
-        1101 => lamp(2),
-        102 => lamp(3),
-        103 => lamp(4),
-        104 => lamp(5),
-        1102 => lamp(6),
-        105 => lamp(7),
-        1103 => lamp(8),
-        1104 => lamp(9),
-        1100 => Constant(false),
+        1100 => lamp(2),
+        1101 => lamp(3),
+        102 => lamp(4),
+        103 => lamp(5),
+        104 => lamp(6),
+        1102 => lamp(7),
+        105 => lamp(8),
+        1103 => lamp(9),
+        1104 => lamp(10),
         161..=164 | 1160 | 1161 => Constant(false),
         170 => Expr("cursor.chart && !selected.bga"),
         171 => Expr("selected.bga"),
@@ -401,8 +402,7 @@ pub(crate) fn timer(id: i32) -> Option<u16> {
     })
 }
 
-pub(crate) const CLEAR_TYPE: &str = "if cursor.chart && selected.played then \
-     (if selected.lamp >= 2 then selected.lamp + 1 else selected.lamp) else -1";
+pub(crate) const CLEAR_TYPE: &str = "if cursor.chart && selected.played then selected.lamp else -1";
 
 pub(crate) fn image_index(id: i32) -> Option<Class<&'static str>> {
     use Class::{Bridge, Omit};
@@ -421,7 +421,14 @@ pub(crate) fn image_index(id: i32) -> Option<Class<&'static str>> {
         341 => Bridge("0"),
         308 => Bridge("ln_mode"),
         11 => Bridge("2"),
-        43 | 54 | 75 | 301..=307 => Bridge("0"),
+        301 => Bridge("assist.expand_judge"),
+        302 => Bridge("assist.constant"),
+        303 => Bridge("assist.judge_area"),
+        304 => Bridge("assist.legacy_note"),
+        305 => Bridge("assist.mark_note"),
+        306 => Bridge("assist.bpm_guide"),
+        307 => Bridge("assist.no_mine"),
+        43 | 54 | 75 => Bridge("0"),
         15 | 16 | 19 | 77 | 315..=318 => Bridge("0"),
         371 => Omit,
         _ => return None,
@@ -456,7 +463,7 @@ pub(crate) fn graph(ty: i32) -> Option<Class<RatioSource>> {
 pub(crate) fn event(id: i32) -> Option<Class<()>> {
     use Class::{Bridge, Omit};
     Some(match id {
-        12 | 15 | 19 | 308 | 315..=318 | 330..=332 => Bridge(()),
+        12 | 15 | 19 | 301..=308 | 315..=318 | 330..=332 => Bridge(()),
         11 | 13 | 14 | 16 | 17 | 340..=342 => Omit,
         _ => return None,
     })
@@ -572,8 +579,7 @@ mod tests {
         (75, 75, C::K(0)),
         (77, 77, C::K(0)),
         (78, 78, C::N),
-        (301, 307, C::K(0)),
-        (308, 308, C::N),
+        (301, 308, C::N),
         (315, 318, C::K(0)),
         (330, 332, C::N),
         (340, 340, C::N),
@@ -590,7 +596,7 @@ mod tests {
         (15, 15, C::N),
         (16, 17, C::D),
         (19, 19, C::N),
-        (308, 308, C::N),
+        (301, 308, C::N),
         (315, 318, C::N),
         (330, 332, C::N),
         (340, 342, C::D),
@@ -776,6 +782,69 @@ mod tests {
             }
         }
         compile(CLEAR_TYPE, &scope, Ty::Int).unwrap();
+    }
+
+    #[test]
+    fn the_assist_lamps_and_options_read_their_own_values() {
+        use skin_model::{LampKey, State, selection_field as field};
+        let scope = Scope::new(&SELECTION);
+        let state = |set: &[(u16, i32)]| {
+            let mut fields = vec![0; field::COUNT];
+            for &(slot, v) in set {
+                fields[usize::from(slot)] = v;
+            }
+            fields
+        };
+        let chart = |lamp: LampKey| {
+            state(&[
+                (field::CURSOR_CHART, 1),
+                (field::SELECTED_PLAYED, 1),
+                (field::SELECTED_LAMP, i32::try_from(lamp.index()).unwrap()),
+            ])
+        };
+        let clear = compile(CLEAR_TYPE, &scope, Ty::Int).unwrap();
+        let bool_of = |id: i32, fields: &[i32]| {
+            let Some(Class::Bridge(SelOption::Expr(e))) = option(id) else {
+                panic!("{id}");
+            };
+            let state = State {
+                fields,
+                timers: &[],
+            };
+            compile(e, &scope, Ty::Bool).unwrap().eval_bool(&state)
+        };
+        for key in LampKey::ALL {
+            let fields = chart(key);
+            let state = State {
+                fields: &fields,
+                timers: &[],
+            };
+            assert_eq!(clear.eval(&state), key.clear_type(), "{key:?}");
+            assert_eq!(bool_of(1100, &fields), key == LampKey::Assist, "{key:?}");
+            assert_eq!(
+                bool_of(1101, &fields),
+                key == LampKey::AssistEasy,
+                "{key:?}"
+            );
+        }
+        assert_eq!(LampKey::Assist.clear_type(), 2);
+        assert_eq!(LampKey::AssistEasy.clear_type(), 3);
+        for (k, id) in (301..=307).enumerate() {
+            let Some(Class::Bridge(e)) = image_index(id) else {
+                panic!("{id}");
+            };
+            let index = compile(e, &scope, Ty::Int).unwrap();
+            let slot = field::ASSIST_EXPAND_JUDGE + u16::try_from(k).unwrap();
+            for v in [0, 1] {
+                let fields = state(&[(slot, v)]);
+                let state = State {
+                    fields: &fields,
+                    timers: &[],
+                };
+                assert_eq!(index.eval(&state), v, "{id}");
+            }
+            assert_eq!(event(id), Some(Class::Bridge(())), "{id}");
+        }
     }
 
     #[test]

@@ -268,6 +268,7 @@ pub fn context_with(
         score: skin_model::PlayScore::NONE,
         bga_shown: true,
         lane_option: 0,
+        lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
     }
 }

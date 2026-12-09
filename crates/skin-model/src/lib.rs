@@ -244,7 +244,7 @@ pub use skin::{
 pub use track::{
     Ease, End, KeyDef, MAX_GEOMETRY, MAX_KEY_US, MAX_TRACK_KEYS, Prop, Sample, Track, TrackError,
 };
-pub use widget::bar::{BarGroupDef, BarGroupError, MAX_BAR_GROUPS};
+pub use widget::bar::{BarGroupDef, BarGroupError, BarLine, MAX_BAR_GROUPS};
 pub use widget::bpm_graph::{
     BpmColors, BpmGraphDef, MAX_BPM_COLUMNS, MAX_BPM_LINE_WIDTH, RUNS_PER_COLUMN, bpm_columns,
 };
@@ -268,8 +268,9 @@ pub use widget::image_choice::{
 pub use widget::judge::{Attach, ComboPart, GradePart, JudgeDef, JudgeError, JudgePart, JudgeSlot};
 pub use widget::judge_graph::{CHIP_GRID_CELLS, GraphFit, JudgeGraphDef, JudgeGraphKind};
 pub use widget::lanes::{
-    HcnParts, LANE_QUADS, LANE_RESERVED, LANE_VISITS, LanePart, LaneParts, LaneStyle, LaneView,
-    LanesDef, LanesError, NoteOrder, Side, SourceLanes,
+    AREA_COLORS, HcnParts, JudgeArea, LANE_QUADS, LANE_RESERVED, LANE_VISITS, LaneAssist, LanePart,
+    LaneParts, LaneStyle, LaneView, LanesDef, LanesError, MARK_DIM, NoteOrder, Side, SourceLanes,
+    guide_positions,
 };
 pub use widget::ratio_bar::{
     RatioBarDef, RatioBarError, RatioForm, RatioSource, SLIDER_STEPS, ScoreRate, SliderCommand,

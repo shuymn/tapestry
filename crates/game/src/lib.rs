@@ -69,7 +69,7 @@ pub use adjust_keys::{
 pub use app::{App, AppRig, IDLE_WAIT, LoadRefusal, Loading, Pick, Refused, StepOutcome};
 pub use attempt::{
     Attempt, AttemptKind, NoteEnd, Preparation, PreparationRefusal, ScoreBasis, finish_anchor,
-    song_total,
+    song_total, windows as attempt_windows,
 };
 #[cfg(feature = "dev-tools")]
 pub use audio_loop::SnapshotPoint;

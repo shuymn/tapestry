@@ -181,6 +181,7 @@ fn shown() -> skin_model::SelectionSettings {
         assignment: None,
         bga: Default::default(),
         lane_option: 0,
+        assist: bms_model::AssistOptions::NONE,
     }
 }
 

@@ -118,7 +118,8 @@ impl ViewSummary {
             coverage,
             as_played,
             graphs: Arc::new(graphs),
-            figures: ResultFigures::of(e, chart, preset, basis.notes, emphasized),
+            figures: ResultFigures::of(e, chart, preset, basis.notes, emphasized)
+                .assisted(basis.assisted),
             best: None,
         }
     }
@@ -222,7 +223,10 @@ impl ResultScreen {
             || chart.ln_mode_in_effect(bms_model::LnMode::Ln),
             |r| r.ln_mode,
         );
-        let basis = ResultBasis::of(chart, ln_mode, section, report.seeded);
+        let basis = ResultBasis {
+            assisted: report.assisted,
+            ..ResultBasis::of(chart, ln_mode, section, report.seeded)
+        };
         let axis = report
             .result
             .as_ref()

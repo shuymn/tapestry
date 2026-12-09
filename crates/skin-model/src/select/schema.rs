@@ -58,7 +58,7 @@ pub static SELECTION: Schema = Schema {
             "selected.lamp",
             0,
             // `LampKey::COUNT - 1`.
-            9,
+            10,
         ),
         flag("selected.max_ex_valid"),
         value("selected.max_ex"),
@@ -163,6 +163,13 @@ pub static SELECTION: Schema = Schema {
         int("settings.bga", 0, 2),
         flag("settings.bga_shown"),
         int("settings.lane_option", 0, LANE_OPTION_MAX),
+        int("assist.expand_judge", 0, 1),
+        int("assist.constant", 0, 1),
+        int("assist.judge_area", 0, 1),
+        int("assist.legacy_note", 0, 1),
+        int("assist.mark_note", 0, 1),
+        int("assist.bpm_guide", 0, 1),
+        int("assist.no_mine", 0, 1),
         int("app.fps", 0, FPS_MAX),
         int("clock.year", 0, YEAR_MAX),
         int("clock.month", 0, 12),
@@ -386,13 +393,18 @@ pub mod field {
     /// panels leave it (design.md "Lane Options"), numbered as play's
     /// `lane_option`.
     pub const SETTINGS_LANE_OPTION: u16 = SETTINGS_BGA_SHOWN + 1;
+    /// The seven assist options the next chart chosen plays with, 1 when
+    /// on, in `AssistOptions`' bit order: `expand_judge` first, `no_mine`
+    /// last.
+    pub const ASSIST_EXPAND_JUDGE: u16 = SETTINGS_LANE_OPTION + 1;
+    pub const ASSIST_NO_MINE: u16 = ASSIST_EXPAND_JUDGE + 6;
     /// The application's readouts of the frame
     /// ([`SelectionFrame::app`](crate::SelectionFrame::app)), as play's
     /// fields of the same names, after the settings: the frames presented
     /// in the last second, the local year, month (1 to 12), day, 24-hour
     /// hour, minute and second, then the uptime's whole hours (unwrapped),
     /// its minutes within the hour and its seconds within the minute.
-    pub const APP_FPS: u16 = SETTINGS_LANE_OPTION + 1;
+    pub const APP_FPS: u16 = ASSIST_NO_MINE + 1;
     pub const CLOCK_YEAR: u16 = APP_FPS + 1;
     pub const CLOCK_SECOND: u16 = APP_FPS + 6;
     pub const APP_UPTIME_H: u16 = APP_FPS + 7;
@@ -514,6 +526,13 @@ mod tests {
             (field::SETTINGS_BGA, "settings.bga"),
             (field::SETTINGS_BGA_SHOWN, "settings.bga_shown"),
             (field::SETTINGS_LANE_OPTION, "settings.lane_option"),
+            (field::ASSIST_EXPAND_JUDGE, "assist.expand_judge"),
+            (field::ASSIST_EXPAND_JUDGE + 1, "assist.constant"),
+            (field::ASSIST_EXPAND_JUDGE + 2, "assist.judge_area"),
+            (field::ASSIST_EXPAND_JUDGE + 3, "assist.legacy_note"),
+            (field::ASSIST_EXPAND_JUDGE + 4, "assist.mark_note"),
+            (field::ASSIST_EXPAND_JUDGE + 5, "assist.bpm_guide"),
+            (field::ASSIST_NO_MINE, "assist.no_mine"),
             (field::APP_FPS, "app.fps"),
             (field::CLOCK_YEAR, "clock.year"),
             (field::CLOCK_SECOND, "clock.second"),

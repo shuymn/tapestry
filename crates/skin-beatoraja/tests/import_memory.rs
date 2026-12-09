@@ -1130,8 +1130,9 @@ fn check_f10(_: &Header, i: Imported) {
     let u = i.report.usage;
     assert_eq!(u.elements, as_u32(MAX_ELEMENTS));
     assert_eq!(u.keys, 65_533);
-    // One paint image besides the lanes' parts.
-    assert_eq!(u.images, 7);
+    // One paint image and the judge area's white besides the lanes'
+    // parts.
+    assert_eq!(u.images, 8);
     // A quad for each paint and the lanes' budget with the judgment line:
     // no cover reserves lane quads.
     assert_eq!(
@@ -1236,7 +1237,7 @@ fn check_f9(_: &Header, i: Imported) {
     assert_eq!(i.skin.bar_group_count(), MAX_BAR_GROUPS);
     assert_eq!((u.elements, u.keys, u.ops), (2, n + 2, n));
     assert_eq!(i.skin.ops().total(), MAX_BAR_GROUPS);
-    assert_eq!(u.images, 8);
+    assert_eq!(u.images, 9);
     // The groups add no quads of their own to the batch.
     assert_eq!(
         i.skin.quad_capacity(),
@@ -1329,7 +1330,8 @@ fn f11_chart() -> bms_model::Chart {
 fn check_f11(i: Imported, chart: &bms_model::Chart) {
     let u = i.report.usage;
     assert_eq!(u.note_fallbacks, 96);
-    assert_eq!((u.images, u.frames), (3, 3));
+    // The three generated paints and the judge area's white.
+    assert_eq!((u.images, u.frames), (4, 4));
     assert_eq!((u.file_attempts, u.files), (0, 0));
     let fallbacks = i
         .report
@@ -1926,7 +1928,7 @@ fn check_f16a(_: &Header, i: Imported) {
             .iter()
             .all(|n| !matches!(n.kind, skin_beatoraja::NoteKind::UnsupportedField { .. }))
     );
-    assert_eq!(i.report.usage.images, 51);
+    assert_eq!(i.report.usage.images, 52);
     // The two bars' three groups take six of the 8 192 quads, the taps
     // the rest: 1 023 chords whole, keys 1 to 7 then the scratch, then
     // keys 1 and 2 of the next; one drop.

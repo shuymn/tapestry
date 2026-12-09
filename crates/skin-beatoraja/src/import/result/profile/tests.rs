@@ -107,6 +107,7 @@ const OPTION_N: &[(i32, i32)] = &[
     (332, 332),
     (335, 335),
     (352, 354),
+    (1100, 1101),
     (1196, 1204),
     (2244, 2245),
 ];
@@ -147,7 +148,7 @@ fn every_profile_id_has_its_class() {
     let n = OPTION_N.iter().flat_map(|&(a, b)| a..=b);
     let d = OPTION_D.iter().flat_map(|&(a, b, _)| a..=b);
     // 160 to 164 are N (constant per kind) with constant values.
-    assert_eq!((n.clone().count(), d.clone().count()), (59, 9));
+    assert_eq!((n.clone().count(), d.clone().count()), (61, 9));
     for id in 0..=3_000 {
         let class = option(id);
         if n.clone().any(|i| i == id) {
@@ -230,6 +231,45 @@ fn every_bridge_compiles_against_the_result_schema() {
             compile(e, &scope, Ty::Int).unwrap();
         }
     }
+}
+
+#[test]
+fn the_assist_lamps_read_the_results_own_clear_type_apart() {
+    use skin_model::{LampKey, result_field as f};
+    for key in LampKey::ALL {
+        let mut a = [0; f::COUNT];
+        a[usize::from(f::RESULT_VALID)] = 1;
+        a[usize::from(f::RESULT_CLEAR)] = key.clear_type();
+        let fields = ResultFields(a);
+        let index = ResValue {
+            expr: CLEAR_TYPE,
+            guard: "true",
+            range: (-1, 10),
+            part: None,
+        };
+        assert_eq!(read_number(&index, &fields), Read::Value(key.clear_type()));
+        let lit = |b: bool| Read::Value(i32::from(b));
+        assert_eq!(
+            read_option(1100, &fields),
+            lit(key == LampKey::Assist),
+            "{key:?}"
+        );
+        assert_eq!(
+            read_option(1101, &fields),
+            lit(key == LampKey::AssistEasy),
+            "{key:?}"
+        );
+    }
+    assert_eq!(
+        (
+            LampKey::Assist.clear_type(),
+            LampKey::AssistEasy.clear_type()
+        ),
+        (2, 3)
+    );
+    let mut a = [0; f::COUNT];
+    a[usize::from(f::RESULT_CLEAR)] = 2;
+    assert_eq!(read_option(1100, &ResultFields(a)), Read::Unavailable);
 }
 
 /// The mean's whole ms and hundredths truncate toward 0 with the mean's

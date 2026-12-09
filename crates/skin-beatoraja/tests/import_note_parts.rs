@@ -126,7 +126,7 @@ fn every_unresolved_part_draws_shared_generated_paint() {
     let l = import_body(&json);
     let r = l.report();
     assert_eq!(r.usage.note_fallbacks, 96);
-    assert_eq!((r.usage.images, r.usage.frames), (3, 3));
+    assert_eq!((r.usage.images, r.usage.frames), (4, 4));
     assert_eq!((r.usage.file_attempts, r.usage.files), (0, 0));
     let f = fallbacks(&l);
     assert_eq!(f.len(), skin_beatoraja::limits::MAX_NOTE_FALLBACKS);
@@ -213,7 +213,7 @@ fn an_unresolved_tap_needs_its_size() {
     // Sized, it draws white on model lane 4.
     let l = lanes_edit(&edit, SIZES);
     assert_eq!(fallbacks(&l), [("note", 4, NoteFallback::Tap)]);
-    assert_eq!(l.report().usage.images, 7);
+    assert_eq!(l.report().usage.images, 8);
     let tap = ChartBuilder::new(150_000)
         .tap(Lane::new(4).unwrap(), TimeUs(1_000 * MS))
         .build()
@@ -402,7 +402,7 @@ fn body_aliases_keep_their_selection() {
     let drop_active = format!(", {}", list("lnactive", "la"));
     let l = lanes_edit(&[(&drop_active, "")], &active);
     // `la` still counts, drawn as the HCN's inactive body (`hcnactive`).
-    assert_eq!(l.report().usage.images, 7);
+    assert_eq!(l.report().usage.images, 8);
     for to in [r#""lnactive": null"#, r#""lnactive": ["la", null]"#] {
         lanes_edit(&[(&list("lnactive", "la"), to)], &active).ok();
     }

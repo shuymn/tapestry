@@ -101,10 +101,15 @@ impl AssistOptions {
                 lane.retain(|n| !matches!(n.kind, NoteKind::Mine { .. }));
             }
         }
-        if self.constant && scroll_changes(&chart) {
+        if self.constant_applies(&chart) {
             chart = constant(chart)?;
         }
         Ok(chart)
+    }
+
+    #[must_use]
+    pub fn constant_applies(self, chart: &Chart) -> bool {
+        self.constant && scroll_changes(chart)
     }
 }
 

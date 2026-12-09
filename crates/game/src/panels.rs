@@ -88,6 +88,33 @@ impl AssistItem {
         Self::NoMine,
     ];
 
+    #[must_use]
+    pub const fn of_event(event: u16) -> Option<Self> {
+        match event {
+            301 => Some(Self::ExpandJudge),
+            302 => Some(Self::Constant),
+            303 => Some(Self::JudgeArea),
+            304 => Some(Self::LegacyNote),
+            305 => Some(Self::MarkNote),
+            306 => Some(Self::BpmGuide),
+            307 => Some(Self::NoMine),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self, options: AssistOptions) -> bool {
+        match self {
+            Self::ExpandJudge => options.expand_judge,
+            Self::Constant => options.constant,
+            Self::JudgeArea => options.judge_area,
+            Self::LegacyNote => options.legacy_note,
+            Self::MarkNote => options.mark_note,
+            Self::BpmGuide => options.bpm_guide,
+            Self::NoMine => options.no_mine,
+        }
+    }
+
     pub const fn flag(self, options: &mut AssistOptions) -> &mut bool {
         match self {
             Self::ExpandJudge => &mut options.expand_judge,
@@ -426,7 +453,14 @@ mod tests {
             );
             assert!(v.apply(PanelEdit::Assist(item)));
             assert_eq!(v, values());
+            let event = 301 + u16::try_from(i).unwrap();
+            assert_eq!(AssistItem::of_event(event), Some(item));
+            let mut on = bms_model::AssistOptions::NONE;
+            *item.flag(&mut on) = true;
+            assert!(item.get(on) && !item.get(bms_model::AssistOptions::NONE));
         }
+        assert_eq!(AssistItem::of_event(300), None);
+        assert_eq!(AssistItem::of_event(308), None);
     }
 
     /// The order changes no stored value.

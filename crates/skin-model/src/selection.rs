@@ -147,6 +147,7 @@ pub struct SelectionSettings {
     pub assignment: Option<rules::Assignment>,
     pub bga: SelectionBga,
     pub lane_option: u8,
+    pub assist: bms_model::AssistOptions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,6 +248,7 @@ pub enum RowScore {
     Unplayed,
     NoBest {
         plays: u64,
+        lamp: Option<OwnLamp>,
     },
     Best {
         plays: u64,
@@ -259,6 +261,7 @@ pub enum RowScore {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnLamp {
     Failed,
+    Assist,
     Cleared {
         gauge: u16,
         rank: u16,
