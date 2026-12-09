@@ -373,9 +373,6 @@ pub mod field {
     pub const SETTINGS_SUDDEN: u16 = SETTINGS + 8;
     pub const SETTINGS_LIFT: u16 = SETTINGS + 9;
     pub const SETTINGS_HIDDEN: u16 = SETTINGS + 10;
-    /// The failure handling `player.toml` sets, numbered as the imported
-    /// skins draw it: 0 close, 1 play-to-end, 4 auto-shift; and the
-    /// auto-shift floor: 0 assist-easy, 1 easy, 2 normal.
     pub const SETTINGS_GAUGE_SHIFT: u16 = SETTINGS_HIDDEN + 1;
     pub const SETTINGS_GAUGE_SHIFT_FLOOR: u16 = SETTINGS_GAUGE_SHIFT + 1;
     /// The source's judgment-algorithm index of the chosen preset's press

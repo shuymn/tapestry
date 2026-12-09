@@ -283,6 +283,9 @@ struct Fake {
     /// Each step's play time, the gauge its view showed and whether it
     /// published Closing, by play.
     shown: Vec<Vec<(i64, usize, bool)>>,
+    /// At each step's measurement, the gauge its view showed and whether
+    /// its second gauge had failed.
+    paired: Vec<(usize, bool)>,
     /// The phase published once each play's recording closes.
     closed_phases: Vec<bool>,
     /// Whether plays run the start gate; with `lifetime`, a deferred opening
@@ -540,6 +543,7 @@ impl Fake {
             side: None,
             phases: Vec::new(),
             shown: Vec::new(),
+            paired: Vec::new(),
             closed_phases: Vec::new(),
             gated: false,
             lifetime: false,
@@ -1169,6 +1173,13 @@ impl Rig for Fake {
             self.judged_at.push(Vec::new());
         }
         self.measured.last_mut().unwrap().push(*advance);
+        if let Some(side) = &mut self.side {
+            let view = side.view();
+            self.paired.push((
+                view.displayed.0,
+                view.gauges.get(1).is_some_and(|g| g.failed_at.is_some()),
+            ));
+        }
         for e in events {
             if let (JudgeEventKind::Judged { .. }, Some(o)) = (e.kind, e.origin) {
                 self.judged_at
@@ -5292,11 +5303,6 @@ fn play_to_end_keeps_playing_after_a_displayed_failure() {
     assert_eq!(gauges[1].failed_at, Some(TimeUs(2_580_000)));
 }
 
-/// Under auto-shift the shown survival gauge's failure steps the shown
-/// gauge down to `normal`, the floor, at the step that fails it: no Closing
-/// and no `failed` timer, READY shows the selected gauge, the report and
-/// the result take the last shown gauge, and every gauge evaluates and
-/// clears as under play-to-end.
 #[test]
 fn auto_shift_steps_down_and_plays_to_the_end() {
     let dir = tempfile::tempdir().unwrap();
@@ -5324,6 +5330,13 @@ fn auto_shift_steps_down_and_plays_to_the_end() {
         "{shown:?}"
     );
     assert!(shown.iter().any(|&(at, _, _)| at < 0), "READY was stepped");
+    assert!(
+        rig.paired
+            .iter()
+            .all(|&(gauge, failed)| (gauge == 0) == failed),
+        "{:?}",
+        rig.paired
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let mut loaded = failing(dir.path(), FailureAction::PlayToEnd, &Events::default());
@@ -5336,8 +5349,6 @@ fn auto_shift_steps_down_and_plays_to_the_end() {
     assert_eq!(evaluation(one).gauges[1].failed_at, Some(TimeUs(2_580_000)));
 }
 
-/// A failure that the play's last note brings, in the advance that
-/// completes it, shifts the shown gauge, and the report takes it.
 #[test]
 fn auto_shift_on_the_last_note_is_shown() {
     let fifteen = (0..15)
@@ -5369,7 +5380,6 @@ fn auto_shift_on_the_last_note_is_shown() {
     );
 }
 
-/// A retry after a shift starts again from the selected gauge.
 #[test]
 fn a_retry_after_auto_shift_shows_the_selected_gauge() {
     let dir = tempfile::tempdir().unwrap();

@@ -1455,13 +1455,13 @@ pub(crate) fn open_and_play<R: Rig>(
             }
             continue;
         }
-        let advance = logic.advance_to(now);
+        let started = now >= starts_at;
+        let advance = logic.advance_showing(now, |gauges, emitted| {
+            (started || emitted > 0).then(|| loaded.displayed_for(gauges))
+        });
         live.extend_from_slice(logic.events());
         let delivered = TimeUs(rig.now().0 - origin.0);
         rig.measured(&advance, logic.events(), delivered);
-        if now >= starts_at || advance.emitted > 0 {
-            logic.set_displayed(loaded.displayed_for(logic.gauges()));
-        }
         rig.stepped(advance.aborted.is_some());
         if let Some(cause) = advance.aborted {
             rig.cancel_audio();

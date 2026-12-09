@@ -151,8 +151,6 @@ pub struct SelectionSettings {
     pub assist: bms_model::AssistOptions,
 }
 
-/// The failure handling `on_failure` sets, as `settings.gauge_shift` reads
-/// it: 0 close, 1 play-to-end, 4 auto-shift.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GaugeShift {
     #[default]
@@ -172,8 +170,6 @@ impl GaugeShift {
     }
 }
 
-/// The auto-shift floor `gauge_shift_floor` sets, as
-/// `settings.gauge_shift_floor` reads it: 0 assist-easy, 1 easy, 2 normal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShiftFloor {
     AssistEasy,

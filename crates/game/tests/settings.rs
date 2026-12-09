@@ -1967,10 +1967,6 @@ fn on_failure_reads_closes_by_default_and_round_trips() {
     assert_eq!(Settings::load(&root).unwrap().player, s.player);
 }
 
-/// `gauge_shift_floor` in `player.toml` (design.md "Session Policy Lives
-/// Outside the Evaluator"): each floor reads as itself, a missing key gives
-/// `normal`, any other value (`hard` included) refuses the file naming it,
-/// and the value is written before the tables and reads back.
 #[test]
 fn gauge_shift_floor_reads_normal_by_default_and_round_trips() {
     use game::GaugeShiftFloor;

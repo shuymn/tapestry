@@ -979,23 +979,10 @@ pub fn resolve(
         PointerRequest::Press { button, .. } => button,
     };
     if facts.panel {
-        // Under a panel only the order button, the cover switches, the
-        // failure handling and its floor and the volume sliders act.
         return match hit {
-            Some(PointerHit::Action { event: 12, arg }) => Resolved {
+            Some(PointerHit::Action { event, arg }) => Resolved {
                 unfocus: false,
-                act: order(arg),
-            },
-            Some(PointerHit::Action {
-                event: event @ (78 | 341),
-                arg,
-            }) => Resolved {
-                unfocus: false,
-                act: failure(event, arg),
-            },
-            Some(PointerHit::Action { event, .. }) => Resolved {
-                unfocus: false,
-                act: cover(event),
+                act: action(event, arg),
             },
             Some(PointerHit::Slider(command)) => Resolved {
                 unfocus: false,
@@ -1028,7 +1015,6 @@ pub fn resolve(
                 (true, _) => PointerAct::Key(MenuKey::Escape),
             }
         }
-        Some(PointerHit::Action { event: 12, arg }) => order(arg),
         Some(PointerHit::Action {
             event: event @ (15 | 19 | 315..=318),
             ..
@@ -1050,16 +1036,10 @@ pub fn resolve(
         }
         Some(PointerHit::Action { event: 308, .. }) => PointerAct::LnMode,
         Some(PointerHit::Action {
-            event: event @ (78 | 341),
-            arg,
-        }) => failure(event, arg),
-        Some(PointerHit::Action {
             event: event @ 301..=307,
             ..
         }) => game::AssistItem::of_event(event).map_or(PointerAct::Nothing, PointerAct::Assist),
-        // Every other action takes the press and does nothing, but the
-        // cover switches.
-        Some(PointerHit::Action { event, .. }) => cover(event),
+        Some(PointerHit::Action { event, arg }) => action(event, arg),
         Some(PointerHit::Slider(command)) => slider(command, &built, facts),
         None if button == Button::Right => PointerAct::Key(MenuKey::Escape),
         None => PointerAct::Nothing,
@@ -1090,20 +1070,18 @@ const fn order(arg: i8) -> PointerAct {
     }
 }
 
-/// Events 78 and 341 step `on_failure` and the auto-shift floor, to the
-/// next value for an argument of 0 or more and to the previous for a
-/// negative one.
-const fn failure(event: u16, arg: i8) -> PointerAct {
+const fn action(event: u16, arg: i8) -> PointerAct {
     let step = if arg < 0 {
         game::PanelStep::Prev
     } else {
         game::PanelStep::Next
     };
-    PointerAct::Panel(if event == 78 {
-        game::PanelEdit::OnFailure(step)
-    } else {
-        game::PanelEdit::GaugeShiftFloor(step)
-    })
+    match event {
+        12 => order(arg),
+        78 => PointerAct::Panel(game::PanelEdit::OnFailure(step)),
+        341 => PointerAct::Panel(game::PanelEdit::GaugeShiftFloor(step)),
+        _ => cover(event),
+    }
 }
 
 /// Event `event` as a cover switch: 330, 331 and 332 turn SUDDEN+, LIFT

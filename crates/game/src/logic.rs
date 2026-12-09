@@ -271,13 +271,39 @@ impl<'a, R: SourceRead> Logic<'a, R> {
     }
 
     pub fn advance_to(&mut self, now: TimeUs) -> Advance {
+        self.advance_showing(now, |_, _| None)
+    }
+
+    pub fn advance_showing(
+        &mut self,
+        now: TimeUs,
+        show: impl FnOnce(&[GaugeState], usize) -> Option<GaugeIndex>,
+    ) -> Advance {
         self.out.clear();
-        if self.aborted.is_some() {
-            return self.idle();
+        let w = if self.aborted.is_some() {
+            None
+        } else {
+            self.take_inputs()
+        };
+        match w {
+            Some(w) => self.advance_through(now, w, show),
+            None => {
+                if self.show(show) {
+                    self.publish_view();
+                }
+                self.idle()
+            }
         }
-        match self.take_inputs() {
-            Some(w) => self.advance_through(now, w),
-            None => self.idle(),
+    }
+
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    fn show(&mut self, show: impl FnOnce(&[GaugeState], usize) -> Option<GaugeIndex>) -> bool {
+        match show(self.evaluator.gauges(), self.out.len()) {
+            Some(displayed) if displayed != self.displayed => {
+                self.displayed = displayed;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -334,7 +360,12 @@ impl<'a, R: SourceRead> Logic<'a, R> {
         Some(w)
     }
 
-    fn advance_through(&mut self, now: TimeUs, w: TimeUs) -> Advance {
+    fn advance_through(
+        &mut self,
+        now: TimeUs,
+        w: TimeUs,
+        show: impl FnOnce(&[GaugeState], usize) -> Option<GaugeIndex>,
+    ) -> Advance {
         merge(&mut self.staged, self.device, w, &mut self.merged);
         let refused = self
             .merged
@@ -343,6 +374,9 @@ impl<'a, R: SourceRead> Logic<'a, R> {
         self.merged.clear();
         if refused {
             self.abort(AbortCause::Overflow);
+            if self.show(show) {
+                self.publish_view();
+            }
             return self.idle();
         }
         if self.evaluator.advance_to(w, &mut self.out).is_ok() {
@@ -366,6 +400,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             self.judge_bins.revision += 1;
         }
         self.retire_drained();
+        self.show(show);
         self.publish_view();
         Advance {
             watermark: Some(w),

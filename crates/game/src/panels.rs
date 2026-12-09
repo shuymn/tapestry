@@ -60,9 +60,7 @@ pub enum PanelEdit {
     BgaMode(Step),
     /// `[bga] expand`, around full, keep-aspect, off.
     BgaExpand(Step),
-    /// `on_failure`, around close, play-to-end, auto-shift.
     OnFailure(Step),
-    /// `gauge_shift_floor`, around assist-easy, easy, normal.
     GaugeShiftFloor(Step),
     LnMode(Step),
     Assist(AssistItem),

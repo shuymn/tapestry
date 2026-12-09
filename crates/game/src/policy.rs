@@ -27,8 +27,6 @@ pub enum FailureAction {
     /// The play goes on to the end; the failure stays in the record and
     /// starts no `failed` timer.
     PlayToEnd,
-    /// The play goes on to the end, the shown gauge following
-    /// [`SessionPolicy::displayed_gauge`] no lower than the floor.
     AutoShift,
 }
 
@@ -66,16 +64,6 @@ impl GaugeShiftFloor {
             Self::AssistEasy => 0,
             Self::Easy => 1,
             Self::Normal => 2,
-        }
-    }
-
-    /// The value `player.toml` writes.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::AssistEasy => "assist-easy",
-            Self::Easy => "easy",
-            Self::Normal => "normal",
         }
     }
 }
@@ -133,8 +121,7 @@ impl SessionPolicy for DefaultPolicy {
     fn id(&self) -> &str {
         match self.on_failure {
             FailureAction::Close => "close-on-failure",
-            FailureAction::PlayToEnd => "play-to-end",
-            FailureAction::AutoShift => "auto-shift",
+            action @ (FailureAction::PlayToEnd | FailureAction::AutoShift) => action.name(),
         }
     }
 
@@ -171,7 +158,7 @@ impl SessionPolicy for DefaultPolicy {
                 .position(|r| floor_rank(r).is_some_and(|rank| rank >= floor))
                 .unwrap_or(0)
         };
-        let chosen = (floor_idx..=selected)
+        let chosen = (floor_idx + 1..=selected)
             .rev()
             .find(|&i| {
                 rules

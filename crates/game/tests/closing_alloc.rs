@@ -8,9 +8,7 @@
 //! close, and every Closing wake's drain of commands, its failure polls
 //! and its exit, up to the final close. A quit admitted to Closing,
 //! repeated in it and ended by a retry, takes the same path, and so do
-//! gated plays (the start gate). Under auto-shift the failing step's
-//! shift of the shown gauge (`Loaded::displayed_for`,
-//! `Logic::set_displayed`) is counted too, before a quit's Closing. The rig's
+//! gated plays (the start gate). The rig's
 //! own waits, standing in for the other threads, are not counted. This
 //! file holds a single test, so the harness's other threads are not
 //! tracked.
@@ -33,9 +31,10 @@ use replay::{BuildProvenance, ReceiveMethod};
 static GLOBAL: counting::Counting = counting::Counting;
 
 /// A rig on a 1 ms clock whose input side is a source set in the test's
-/// thread: each wait publishes an empty batch. Counting runs from the end
-/// of each advance (`measured`) and from each READY's and Closing's hook to
-/// the next wait, and through Closing's wakes, until the final close.
+/// thread: each wait publishes an empty batch. Counting runs from each
+/// step's commands (`take`) after the first step, and from each READY's and
+/// Closing's hook to the next wait, and through Closing's wakes, until the
+/// final close.
 struct Counted {
     now: i64,
     sources: SourceSet,
@@ -137,6 +136,9 @@ impl Rig for Counted {
     }
 
     fn take(&mut self) -> Option<Command> {
+        if self.now > MS {
+            self.on();
+        }
         let &(at, c) = self.commands.get(self.next)?;
         (at <= self.now).then(|| {
             self.next += 1;
