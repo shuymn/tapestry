@@ -799,7 +799,9 @@ impl Loaded {
         self.chart_record = read.record;
         self.labels = read.labels;
         self.warnings = read.warnings;
-        self.profile = Arc::new(read.profile);
+        if *self.profile != read.profile {
+            self.profile = Arc::new(read.profile);
+        }
         self.clear_practice();
         Ok(())
     }
