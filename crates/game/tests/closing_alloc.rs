@@ -338,8 +338,6 @@ fn closing_allocates_nothing() {
     assert_eq!(rig.calls, 0, "the quit's Closing allocated");
     assert_eq!((rig.readies, rig.closings), (1, 1));
 
-    // Auto-shift: the failure at 2.58 s shifts the shown gauge to normal in
-    // a counted step, and the quit at 2.62 s of play time closes the play.
     let dir = tempfile::tempdir().unwrap();
     let mut shifted = loaded_with(dir.path(), sixteen.clone(), FailureAction::AutoShift);
     let mut rig = Counted::new([(3_620 * MS, Command::Quit), never, never, never]);

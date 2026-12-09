@@ -1444,8 +1444,6 @@ fn the_settings_indices_follow_the_players_settings() {
         let f = at(&mut s, row, &close);
         assert_eq!((f[0], f[6]), (Some(0), Some(0)));
     }
-    // 78 by the failure handling, close 0, play-to-end 1 and auto-shift 4,
-    // and 341 by the auto-shift floor, assist-easy 0, easy 1 and normal 2.
     for (gauge_shift, want) in [
         (skin_model::GaugeShift::Close, 0),
         (skin_model::GaugeShift::PlayToEnd, 1),

@@ -1411,23 +1411,18 @@ fn auto_shift_steps_down_to_the_highest_qualifying_gauge_above_the_floor() {
             .displayed_gauge(&rules, &at(percent))
             .0
     };
-    // Every gauge alive: the selected one.
     for selected in 0..6 {
         assert_eq!(shown(selected, Normal, &[100; 6]), selected);
     }
-    // HARD fails to NORMAL, cleared or not: the floor.
     assert_eq!(shown(3, Normal, &[90, 90, 90, 0, 0, 0]), 2);
     assert_eq!(shown(3, Normal, &[50, 50, 50, 0, 0, 0]), 2);
-    // EX HARD to HARD, then to the floor of each kind.
     assert_eq!(shown(4, Normal, &[90, 90, 90, 40, 0, 0]), 3);
     assert_eq!(shown(4, Normal, &[90, 90, 90, 0, 0, 0]), 2);
     assert_eq!(shown(4, Easy, &[50, 50, 50, 0, 0, 0]), 1);
     assert_eq!(shown(4, AssistEasy, &[50, 50, 50, 0, 0, 0]), 0);
-    // Above the floor, a cleared end-threshold gauge is shown.
     assert_eq!(shown(4, AssistEasy, &[70, 70, 50, 0, 0, 0]), 0);
     assert_eq!(shown(4, AssistEasy, &[90, 85, 50, 0, 0, 0]), 1);
     assert_eq!(shown(4, AssistEasy, &[90, 85, 85, 0, 0, 0]), 2);
-    // HAZARD to EX HARD to HARD to the floor.
     assert_eq!(shown(5, Normal, &[90, 90, 90, 40, 30, 0]), 4);
     assert_eq!(shown(5, Normal, &[90, 90, 90, 40, 0, 0]), 3);
     assert_eq!(shown(5, Normal, &[10, 10, 10, 0, 0, 0]), 2);
