@@ -916,6 +916,7 @@ pub enum PointerAct {
     /// Steps the LN mode, as the top-row `3` (event 308).
     LnMode,
     Assist(game::AssistItem),
+    Panel(game::PanelEdit),
     /// Sets this volume to this whole percent (sliders 17 to 19).
     Volume(game::Channel, u32),
 }
@@ -977,16 +978,10 @@ pub fn resolve(
         PointerRequest::Press { button, .. } => button,
     };
     if facts.panel {
-        // Under a panel only the order button, the cover switches and the
-        // volume sliders act.
         return match hit {
-            Some(PointerHit::Action { event: 12, arg }) => Resolved {
+            Some(PointerHit::Action { event, arg }) => Resolved {
                 unfocus: false,
-                act: order(arg),
-            },
-            Some(PointerHit::Action { event, .. }) => Resolved {
-                unfocus: false,
-                act: cover(event),
+                act: action(event, arg),
             },
             Some(PointerHit::Slider(command)) => Resolved {
                 unfocus: false,
@@ -1019,7 +1014,6 @@ pub fn resolve(
                 (true, _) => PointerAct::Key(MenuKey::Escape),
             }
         }
-        Some(PointerHit::Action { event: 12, arg }) => order(arg),
         Some(PointerHit::Action {
             event: event @ (15 | 19 | 315..=318),
             ..
@@ -1044,9 +1038,7 @@ pub fn resolve(
             event: event @ 301..=307,
             ..
         }) => game::AssistItem::of_event(event).map_or(PointerAct::Nothing, PointerAct::Assist),
-        // Every other action takes the press and does nothing, but the
-        // cover switches.
-        Some(PointerHit::Action { event, .. }) => cover(event),
+        Some(PointerHit::Action { event, arg }) => action(event, arg),
         Some(PointerHit::Slider(command)) => slider(command, &built, facts),
         None if button == Button::Right => PointerAct::Key(MenuKey::Escape),
         None => PointerAct::Nothing,
@@ -1074,6 +1066,20 @@ const fn order(arg: i8) -> PointerAct {
         PointerAct::Key(MenuKey::OrderBack)
     } else {
         PointerAct::Nothing
+    }
+}
+
+const fn action(event: u16, arg: i8) -> PointerAct {
+    let step = if arg < 0 {
+        game::PanelStep::Prev
+    } else {
+        game::PanelStep::Next
+    };
+    match event {
+        12 => order(arg),
+        78 => PointerAct::Panel(game::PanelEdit::OnFailure(step)),
+        341 => PointerAct::Panel(game::PanelEdit::GaugeShiftFloor(step)),
+        _ => cover(event),
     }
 }
 
@@ -1628,6 +1634,30 @@ mod tests {
             resolve(l, on(action(330)), Some(built(8)), &facts(), kinds),
             NOTHING
         );
+    }
+
+    #[test]
+    fn the_failure_events_step_their_settings_under_a_panel_too() {
+        use game::PanelStep::{Next, Prev};
+        let l = press(Button::Left);
+        for panel in [false, true] {
+            let f = Facts { panel, ..facts() };
+            for (event, edit) in [
+                (
+                    78,
+                    game::PanelEdit::OnFailure as fn(game::PanelStep) -> game::PanelEdit,
+                ),
+                (341, game::PanelEdit::GaugeShiftFloor),
+            ] {
+                for (arg, step) in [(1, Next), (0, Next), (-1, Prev)] {
+                    assert_eq!(
+                        act(l, Some(PointerHit::Action { event, arg }), &f),
+                        PointerAct::Panel(edit(step)),
+                        "{event} {arg}, under a panel: {panel}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

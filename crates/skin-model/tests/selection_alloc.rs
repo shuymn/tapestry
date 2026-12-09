@@ -364,7 +364,12 @@ fn settings(ms: i64) -> SelectionSettings {
         ][usize::try_from(k % 4).unwrap()],
         gauge: (k % 3 > 0).then_some(GaugeLook::Normal),
         covers_on: [k % 2 == 0, k % 3 == 0, k % 5 == 0],
-        play_to_end: k % 2 == 1,
+        gauge_shift: if k % 2 == 1 {
+            skin_model::GaugeShift::PlayToEnd
+        } else {
+            skin_model::GaugeShift::Close
+        },
+        gauge_shift_floor: skin_model::ShiftFloor::Normal,
         assignment: [
             None,
             Some(rules::Assignment::ComboPriority),

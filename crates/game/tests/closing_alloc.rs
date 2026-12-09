@@ -31,9 +31,10 @@ use replay::{BuildProvenance, ReceiveMethod};
 static GLOBAL: counting::Counting = counting::Counting;
 
 /// A rig on a 1 ms clock whose input side is a source set in the test's
-/// thread: each wait publishes an empty batch. Counting runs from the end
-/// of each advance (`measured`) and from each READY's and Closing's hook to
-/// the next wait, and through Closing's wakes, until the final close.
+/// thread: each wait publishes an empty batch. Counting runs from each
+/// step's commands (`take`) after the first step, and from each READY's and
+/// Closing's hook to the next wait, and through Closing's wakes, until the
+/// final close.
 struct Counted {
     now: i64,
     sources: SourceSet,
@@ -135,6 +136,9 @@ impl Rig for Counted {
     }
 
     fn take(&mut self) -> Option<Command> {
+        if self.now > MS {
+            self.on();
+        }
         let &(at, c) = self.commands.get(self.next)?;
         (at <= self.now).then(|| {
             self.next += 1;
@@ -270,10 +274,14 @@ impl Rig for Counted {
 }
 
 fn loaded(dir: &Path, chart: Chart) -> Loaded {
+    loaded_with(dir, chart, FailureAction::Close)
+}
+
+fn loaded_with(dir: &Path, chart: Chart, on_failure: FailureAction) -> Loaded {
     let root = DataRoot::new(dir.to_owned());
     let mut settings = tapestry_settings(&root);
     settings.player.displayed_gauge = 1;
-    settings.player.on_failure = FailureAction::Close;
+    settings.player.on_failure = on_failure;
     let path = dir.join("play.chart");
     std::fs::write(&path, b"built in code").unwrap();
     let parts = Parts {
@@ -331,6 +339,15 @@ fn closing_allocates_nothing() {
     assert_eq!(report.closing.map(|c| c.end), Some(ClosingEnd::Retry));
     assert_eq!(rig.calls, 0, "the quit's Closing allocated");
     assert_eq!((rig.readies, rig.closings), (1, 1));
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut shifted = loaded_with(dir.path(), sixteen.clone(), FailureAction::AutoShift);
+    let mut rig = Counted::new([(3_620 * MS, Command::Quit), never, never, never]);
+    let report = game::live::play(&mut shifted, &mut rig).unwrap().unwrap();
+    assert_eq!(report.end, PlayEnd::Aborted(game::AbortCause::Quit));
+    assert_eq!(report.displayed_gauge, game::GaugeIndex(0));
+    assert_eq!(report.closing.map(|c| c.end), Some(ClosingEnd::RanOut));
+    assert_eq!(rig.calls, 0, "the shift or the quit's Closing allocated");
 
     // Gated, committed at its chart time 0: for the failure and for the
     // quit at 3 s, during play.

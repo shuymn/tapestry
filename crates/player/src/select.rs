@@ -1997,11 +1997,7 @@ pub fn panel_lines(panel: usize, v: &PanelView) -> Vec<String> {
             (
                 &[Key(5)],
                 "on_failure",
-                match v.values.on_failure {
-                    game::FailureAction::Close => "close",
-                    game::FailureAction::PlayToEnd => "play-to-end",
-                }
-                .to_owned(),
+                v.values.on_failure.name().to_owned(),
             ),
             (
                 &[Key(6)],
@@ -2686,6 +2682,7 @@ mod tests {
                 gauges: 2,
                 target: game::ScoreTarget::Max,
                 on_failure: game::FailureAction::Close,
+                gauge_shift_floor: game::GaugeShiftFloor::Normal,
                 bga: game::BgaSettings::default(),
                 cover: game::CoverKind::Lift,
             },

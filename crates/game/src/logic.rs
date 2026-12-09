@@ -14,6 +14,7 @@ use rules::RulePreset;
 use bms_model::ChartProfile;
 
 use crate::judge_bins::{JudgeBins, NoteBins};
+use crate::policy::GaugeIndex;
 use crate::render::{OffsetRing, PlayView, RenderSide, RenderSink, ViewWriter, render_link};
 
 pub trait EventSink {
@@ -146,6 +147,7 @@ pub struct Logic<'a, R = SourceReader> {
     offsets: OffsetRing,
     judge_bins: Box<JudgeBins>,
     note_bins: NoteBins,
+    displayed: GaugeIndex,
     playing: bool,
     closing: Option<TimeUs>,
     fading: Option<TimeUs>,
@@ -230,6 +232,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             events: 0,
             offsets: OffsetRing::EMPTY,
             judge_bins: JudgeBins::boxed(),
+            displayed: GaugeIndex(0),
         };
         let (render, view, side) = render_link(config.effects, &initial);
         let max_events = evaluator.max_events(budget);
@@ -253,6 +256,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             offsets: OffsetRing::EMPTY,
             judge_bins: JudgeBins::boxed(),
             note_bins: NoteBins::default(),
+            displayed: GaugeIndex(0),
             playing: false,
             closing: None,
             fading: None,
@@ -267,13 +271,39 @@ impl<'a, R: SourceRead> Logic<'a, R> {
     }
 
     pub fn advance_to(&mut self, now: TimeUs) -> Advance {
+        self.advance_showing(now, |_, _| None)
+    }
+
+    pub fn advance_showing(
+        &mut self,
+        now: TimeUs,
+        show: impl FnOnce(&[GaugeState], usize) -> Option<GaugeIndex>,
+    ) -> Advance {
         self.out.clear();
-        if self.aborted.is_some() {
-            return self.idle();
+        let w = if self.aborted.is_some() {
+            None
+        } else {
+            self.take_inputs()
+        };
+        match w {
+            Some(w) => self.advance_through(now, w, show),
+            None => {
+                if self.show(show) {
+                    self.publish_view();
+                }
+                self.idle()
+            }
         }
-        match self.take_inputs() {
-            Some(w) => self.advance_through(now, w),
-            None => self.idle(),
+    }
+
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    fn show(&mut self, show: impl FnOnce(&[GaugeState], usize) -> Option<GaugeIndex>) -> bool {
+        match show(self.evaluator.gauges(), self.out.len()) {
+            Some(displayed) if displayed != self.displayed => {
+                self.displayed = displayed;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -330,7 +360,12 @@ impl<'a, R: SourceRead> Logic<'a, R> {
         Some(w)
     }
 
-    fn advance_through(&mut self, now: TimeUs, w: TimeUs) -> Advance {
+    fn advance_through(
+        &mut self,
+        now: TimeUs,
+        w: TimeUs,
+        show: impl FnOnce(&[GaugeState], usize) -> Option<GaugeIndex>,
+    ) -> Advance {
         merge(&mut self.staged, self.device, w, &mut self.merged);
         let refused = self
             .merged
@@ -339,6 +374,9 @@ impl<'a, R: SourceRead> Logic<'a, R> {
         self.merged.clear();
         if refused {
             self.abort(AbortCause::Overflow);
+            if self.show(show) {
+                self.publish_view();
+            }
             return self.idle();
         }
         if self.evaluator.advance_to(w, &mut self.out).is_ok() {
@@ -362,6 +400,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             self.judge_bins.revision += 1;
         }
         self.retire_drained();
+        self.show(show);
         self.publish_view();
         Advance {
             watermark: Some(w),
@@ -502,6 +541,14 @@ impl<'a, R: SourceRead> Logic<'a, R> {
     }
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    pub fn set_displayed(&mut self, displayed: GaugeIndex) {
+        if self.displayed != displayed {
+            self.displayed = displayed;
+            self.publish_view();
+        }
+    }
+
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn enter_fade(&mut self, at: TimeUs) {
         self.fading = Some(at);
         self.publish_view();
@@ -563,6 +610,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
             events: self.emitted,
             offsets: self.offsets,
             judge_bins: self.judge_bins.clone(),
+            displayed: self.displayed,
         }
     }
 
@@ -635,6 +683,7 @@ impl<'a, R: SourceRead> Logic<'a, R> {
         }
         v.events = self.emitted;
         v.offsets = self.offsets;
+        v.displayed = self.displayed;
         if v.judge_bins.revision != self.judge_bins.revision {
             v.judge_bins.copy_from(&self.judge_bins);
         }

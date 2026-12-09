@@ -271,6 +271,7 @@ pub const IN_PLAY: &[Site] = &[
         "crates/game/src/session.rs",
         &[
             "Loaded::closes_on",
+            "Loaded::displayed_for",
             "Loaded::finish_anchor",
             "Loaded::finish",
             "Command::cause",
@@ -283,6 +284,8 @@ pub const IN_PLAY: &[Site] = &[
         &[
             "DefaultPolicy::on_survival_failure",
             "DefaultPolicy::displayed_gauge",
+            "floor_rank",
+            "qualified",
         ],
     ),
     Site::Fns(

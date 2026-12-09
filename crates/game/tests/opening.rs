@@ -1234,8 +1234,15 @@ impl game::SessionPolicy for Shown {
         "shown"
     }
 
-    fn displayed_gauge(&self, _gauges: &[eval::GaugeState]) -> game::GaugeIndex {
+    fn initial_gauge(&self, _rules: &[rules::GaugeRule]) -> game::GaugeIndex {
         game::GaugeIndex(self.0.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    fn displayed_gauge(
+        &self,
+        rules: &[rules::GaugeRule],
+        _gauges: &[eval::GaugeState],
+    ) -> game::GaugeIndex {
+        self.initial_gauge(rules)
     }
 
     fn on_survival_failure(&self) -> game::FailureAction {

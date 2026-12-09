@@ -1380,6 +1380,7 @@ pub(crate) fn open_and_play<R: Rig>(
     }
     logic.add_sink(Box::new(sink));
     let mut live = Vec::with_capacity(logic.max_events());
+    logic.set_displayed(loaded.displayed());
     rig.start(origin, sounds, screen);
     // Source: SF-013
     rig.ready_began();
@@ -1454,7 +1455,10 @@ pub(crate) fn open_and_play<R: Rig>(
             }
             continue;
         }
-        let advance = logic.advance_to(now);
+        let started = now >= starts_at;
+        let advance = logic.advance_showing(now, |gauges, emitted| {
+            (started || emitted > 0).then(|| loaded.displayed_for(gauges))
+        });
         live.extend_from_slice(logic.events());
         let delivered = TimeUs(rig.now().0 - origin.0);
         rig.measured(&advance, logic.events(), delivered);

@@ -307,7 +307,6 @@ fn both_skins_show_the_snapshot_when_effects_are_dropped() {
     link.send(RenderMsg::Play {
         state_origin: TimeUs(0),
         side,
-        gauge: 0,
         measure: play_measure(clock.now()),
     });
     assert!(wait_until(|| seen.lock().unwrap().len() >= 3));

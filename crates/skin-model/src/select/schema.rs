@@ -156,7 +156,8 @@ pub static SELECTION: Schema = Schema {
         flag("settings.sudden"),
         flag("settings.lift"),
         flag("settings.hidden"),
-        int("settings.gauge_shift", 0, 1),
+        int("settings.gauge_shift", 0, 4),
+        int("settings.gauge_shift_floor", 0, 2),
         int("settings.judge_algorithm", -1, 1),
         int("settings.volume_key", 0, 100),
         int("settings.volume_background", 0, 100),
@@ -372,14 +373,12 @@ pub mod field {
     pub const SETTINGS_SUDDEN: u16 = SETTINGS + 8;
     pub const SETTINGS_LIFT: u16 = SETTINGS + 9;
     pub const SETTINGS_HIDDEN: u16 = SETTINGS + 10;
-    /// The source's gauge auto-shift index for the failure handling
-    /// `player.toml` sets: 0 (none) when a failed play closes, 1
-    /// (continue) when it plays to the end.
     pub const SETTINGS_GAUGE_SHIFT: u16 = SETTINGS_HIDDEN + 1;
+    pub const SETTINGS_GAUGE_SHIFT_FLOOR: u16 = SETTINGS_GAUGE_SHIFT + 1;
     /// The source's judgment-algorithm index of the chosen preset's press
     /// assignment: 0 (combo) for combo priority, 1 (duration) for the
     /// nearest note, earlier at a tie; −1 without a preset.
-    pub const SETTINGS_JUDGE_ALGORITHM: u16 = SETTINGS_GAUGE_SHIFT + 1;
+    pub const SETTINGS_JUDGE_ALGORITHM: u16 = SETTINGS_GAUGE_SHIFT_FLOOR + 1;
     /// The key and background volumes' numbers, each its whole percent
     /// rounded half up.
     pub const SETTINGS_VOLUME_KEY: u16 = SETTINGS_JUDGE_ALGORITHM + 1;
@@ -517,6 +516,10 @@ mod tests {
             (field::SETTINGS_ORDER, "settings.order"),
             (field::SETTINGS_HIDDEN, "settings.hidden"),
             (field::SETTINGS_GAUGE_SHIFT, "settings.gauge_shift"),
+            (
+                field::SETTINGS_GAUGE_SHIFT_FLOOR,
+                "settings.gauge_shift_floor",
+            ),
             (field::SETTINGS_JUDGE_ALGORITHM, "settings.judge_algorithm"),
             (field::SETTINGS_VOLUME_KEY, "settings.volume_key"),
             (

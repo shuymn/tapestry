@@ -97,7 +97,6 @@ fn a_play_frame_s_time_is_after_what_its_view_finalized() {
     link.send(RenderMsg::Play {
         state_origin: origin,
         side,
-        gauge: 0,
         measure: play_measure(origin),
     });
     assert!(wait_until(|| holding.load(Ordering::SeqCst)));
@@ -172,7 +171,6 @@ fn a_fade_frame_sampled_past_its_deadline_is_not_drawn() {
     link.send(RenderMsg::Play {
         state_origin: origin,
         side,
-        gauge: 0,
         measure: play_measure(origin),
     });
     let play_frames = || {

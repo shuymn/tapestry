@@ -1079,7 +1079,6 @@ fn rig<'a>(
             scratch: device.scratch,
         },
         gauge: settings.player.displayed_gauge,
-        attempt_gauge: settings.player.displayed_gauge,
         autoplay,
         replay_slots: game::ReplaySlots::new(root.replays(), sound_sets_disk::link_count),
         slots: crate::result_slots::ResultSlots::default(),
@@ -3682,7 +3681,6 @@ mod tests {
                 rig.prepare_attempt(&short).unwrap(),
                 game::Preparation::Ready
             );
-            assert_eq!(rig.attempt_gauge, 0);
             let preset = rules::beatoraja_style();
             assert!(crate::loading_state::shown_gauge(&preset, 5).is_some());
             assert_eq!(
@@ -3693,14 +3691,13 @@ mod tests {
                 rig.prepare_attempt(&long).unwrap(),
                 game::Preparation::Ready
             );
-            assert_eq!(rig.attempt_gauge, 5);
         });
     }
 
-    /// The play's frames are drawn with the gauge the attempt resolved
-    /// (`game::Loaded::displayed`), sent with the play
-    /// (`RenderMsg::Play`), whatever the settings name: the HARD gauge as
-    /// set, and a gauge the preset does not have as its first.
+    /// The play's frames are drawn with the gauge the play view shows: the
+    /// gauge the attempt resolved (`game::Loaded::displayed`) whatever the
+    /// settings name, the HARD gauge as set and a gauge the preset does not
+    /// have as its first, until the view shows another (auto-shift).
     #[cfg(feature = "dev-tools")]
     #[test]
     fn the_play_frames_show_the_attempts_resolved_gauge() {
@@ -3720,7 +3717,7 @@ mod tests {
                 rig.commit_attempt().unwrap();
                 let device = settings.device.profile(&[input::DeviceKind::Keyboard], &[]);
                 let (_writer, reader) = input::source_queue(8);
-                let (_logic, side) = game::Logic::<input::SourceReader>::new(
+                let (mut logic, side) = game::Logic::<input::SourceReader>::new(
                     loaded.chart(),
                     loaded.preset(),
                     &device,
@@ -3737,15 +3734,24 @@ mod tests {
                 .unwrap();
                 let origin = bms_model::TimeSource::now(&rig.clock);
                 let (_sink, sounds) = game::audio_link_at(8, origin);
+                logic.set_displayed(loaded.displayed());
                 rig.start(origin, sounds, side);
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 while seen.lock().unwrap().len() < 3 && std::time::Instant::now() < deadline {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
+                let frames = seen.lock().unwrap().clone();
+                assert!(frames.len() >= 3, "{set}: {frames:?}");
+                assert!(frames.iter().all(|&g| g == shown), "{set}: {frames:?}");
+                logic.set_displayed(game::GaugeIndex(1));
+                while seen.lock().unwrap().last() != Some(&1)
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
             });
             let frames = seen.lock().unwrap().clone();
-            assert!(frames.len() >= 3, "{set}: {frames:?}");
-            assert!(frames.iter().all(|&g| g == shown), "{set}: {frames:?}");
+            assert_eq!(frames.last(), Some(&1), "{set}: {frames:?}");
         }
     }
 

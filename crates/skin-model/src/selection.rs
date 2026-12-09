@@ -143,11 +143,50 @@ pub struct SelectionSettings {
     pub order: SelectionOrder,
     pub gauge: Option<GaugeLook>,
     pub covers_on: [bool; 3],
-    pub play_to_end: bool,
+    pub gauge_shift: GaugeShift,
+    pub gauge_shift_floor: ShiftFloor,
     pub assignment: Option<rules::Assignment>,
     pub bga: SelectionBga,
     pub lane_option: u8,
     pub assist: bms_model::AssistOptions,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GaugeShift {
+    #[default]
+    Close,
+    PlayToEnd,
+    AutoShift,
+}
+
+impl GaugeShift {
+    #[must_use]
+    pub const fn schema_value(self) -> i32 {
+        match self {
+            Self::Close => 0,
+            Self::PlayToEnd => 1,
+            Self::AutoShift => 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShiftFloor {
+    AssistEasy,
+    Easy,
+    #[default]
+    Normal,
+}
+
+impl ShiftFloor {
+    #[must_use]
+    pub const fn schema_value(self) -> i32 {
+        match self {
+            Self::AssistEasy => 0,
+            Self::Easy => 1,
+            Self::Normal => 2,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -428,7 +428,6 @@ fn a_deferred_entry_goes_with_the_next_screen_or_the_screen() {
         link.send(RenderMsg::Play {
             state_origin: origin,
             side,
-            gauge: 0,
             measure: super::super::play_measure(origin),
         });
         // The notice on a play frame: its update stays in its slot.

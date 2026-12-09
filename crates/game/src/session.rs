@@ -89,6 +89,7 @@ impl Parts {
             policy: Box::new(DefaultPolicy {
                 displayed: player.displayed_gauge,
                 on_failure: player.on_failure,
+                floor: player.gauge_shift_floor,
             }),
             events: Box::new(NoSessionEvents),
             results: Box::new(ReEvaluate),
@@ -1389,6 +1390,14 @@ impl Loaded {
         self.displayed
     }
 
+    #[must_use]
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    pub fn displayed_for(&self, gauges: &[GaugeState]) -> GaugeIndex {
+        self.parts
+            .policy
+            .displayed_gauge(&self.preset.gauges, gauges)
+    }
+
     pub fn plan(
         &self,
         kinds: &[DeviceKind],
@@ -1752,7 +1761,7 @@ impl Loaded {
             input_error,
             live,
             tally: view.tally,
-            displayed_gauge: self.displayed,
+            displayed_gauge: view.displayed,
             record: play_record,
             saved,
             result,
@@ -1764,16 +1773,7 @@ impl Loaded {
 
 #[must_use]
 pub fn resolve_displayed(policy: &dyn SessionPolicy, preset: &RulePreset) -> GaugeIndex {
-    let states: Vec<GaugeState> = preset
-        .gauges
-        .iter()
-        .map(|g| GaugeState {
-            value: g.start,
-            reference: g.start,
-            failed_at: None,
-        })
-        .collect();
-    policy.displayed_gauge(&states)
+    policy.initial_gauge(&preset.gauges)
 }
 
 fn generated() -> eval::SourceProfile {

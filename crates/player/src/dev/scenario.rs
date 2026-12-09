@@ -3427,13 +3427,18 @@ fn sidecar(
 
 /// The chosen chart's lane option and failure handling, from its parts
 /// (`AppRig::configure`): bit 8 set once given, bits 0 to 7 the lane
-/// option, bit 9 `play-to-end`.
+/// option, bits 9 and 10 the failure handling's index in
+/// [`game::FailureAction::ALL`].
 static ATTEMPT_FACTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The chart chosen plays with lane option `lane_option` (0 OFF to 4
-/// S-RANDOM) and, when `play_to_end`, plays on past a failure.
-pub fn set_attempt_facts(lane_option: u8, play_to_end: bool) {
-    let v = 0x100 | u64::from(lane_option) | (u64::from(play_to_end) << 9);
+/// S-RANDOM) and `on_failure`.
+pub fn set_attempt_facts(lane_option: u8, on_failure: game::FailureAction) {
+    let failure = game::FailureAction::ALL
+        .iter()
+        .position(|&f| f == on_failure)
+        .unwrap_or(0);
+    let v = 0x100 | u64::from(lane_option) | ((failure as u64) << 9);
     ATTEMPT_FACTS.store(v, std::sync::atomic::Ordering::Release);
 }
 
@@ -3443,13 +3448,14 @@ fn attempt_facts() -> Option<(u8, &'static str)> {
     let v = ATTEMPT_FACTS.load(std::sync::atomic::Ordering::Acquire);
     (v & 0x100 != 0).then(|| {
         let lane = u8::try_from(v & 0xff).unwrap_or(0);
+        let failure = usize::try_from((v >> 9) & 0b11).unwrap_or(0);
         (
             lane,
-            if v & 0x200 != 0 {
-                "play-to-end"
-            } else {
-                "close"
-            },
+            game::FailureAction::ALL
+                .get(failure)
+                .copied()
+                .unwrap_or_default()
+                .name(),
         )
     })
 }
@@ -3518,10 +3524,11 @@ fn half_up_ms(d: skin_model::DurationRatio) -> Option<i64> {
 fn selection_values_json(s: &crate::measure::SelectionValues) -> String {
     format!(
         "{{\"state\":\"selection\",\"settings\":{{\"gauge\":{{\"kind\":{}}},\
-         \"gauge_shift\":{},\"lane_option\":{}}}}}",
+         \"gauge_shift\":{},\"gauge_shift_floor\":{},\"lane_option\":{}}}}}",
         s.gauge
             .map_or_else(|| "null".to_owned(), |l| json_string(&format!("{l:?}"))),
-        u8::from(s.play_to_end),
+        s.gauge_shift.schema_value(),
+        s.gauge_shift_floor.schema_value(),
         s.lane_option,
     )
 }

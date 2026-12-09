@@ -982,7 +982,6 @@ pub enum RenderMsg {
     },
     Play {
         side: RenderSide,
-        gauge: usize,
         measure: Box<PlayMeasure>,
         state_origin: TimeUs,
     },
@@ -5723,7 +5722,6 @@ enum Mode {
         state_origin: TimeUs,
         screen_origin: TimeUs,
         side: RenderSide,
-        gauge: usize,
         first: bool,
     },
     End,
@@ -7289,7 +7287,6 @@ impl Run {
                 }
                 Ok(RenderMsg::Play {
                     side,
-                    gauge,
                     measure,
                     state_origin,
                 }) => {
@@ -7318,7 +7315,6 @@ impl Run {
                         state_origin,
                         screen_origin,
                         side,
-                        gauge,
                         first: true,
                     };
                 }
@@ -7953,7 +7949,6 @@ impl Run {
                     state_origin,
                     screen_origin,
                     side,
-                    gauge,
                     first,
                 } => {
                     #[cfg(feature = "dev-tools")]
@@ -7963,6 +7958,7 @@ impl Run {
                     self.shared.hold_play_frame();
                     let room = effects.capacity();
                     let view = side.acquire(room, |e| effects.push(*e));
+                    let gauge = view.displayed.0;
                     frame_at = self.clock.now();
                     if Self::fade_passed_at(self.result_hold, &self.shared, frame_at) {
                         continue;
@@ -7979,12 +7975,12 @@ impl Run {
                             stopped: view.stopped,
                             ready: self.ready,
                             tally: view.tally,
-                            shown_gauge: *gauge,
+                            shown_gauge: gauge,
                             gauges: crate::measure::gauge_values(&view.gauges),
                             look: self
                                 .gauge_looks
                                 .as_ref()
-                                .and_then(|l| l.get(*gauge).copied()),
+                                .and_then(|l| l.get(gauge).copied()),
                         });
                     }
                     let now = TimeUs(frame_at.0 - origin.0);
@@ -8043,7 +8039,7 @@ impl Run {
                         readouts,
                         view,
                         effects: &effects,
-                        gauge: *gauge,
+                        gauge,
                         overlay: &overlay[..shown],
                         target: screen.target(),
                         turntable: self.turntable.angle(),
@@ -8286,7 +8282,8 @@ impl Run {
                         selection_values = shown.update.settings.as_ref().map(|s| {
                             crate::measure::SelectionValues {
                                 gauge: s.gauge,
-                                play_to_end: s.play_to_end,
+                                gauge_shift: s.gauge_shift,
+                                gauge_shift_floor: s.gauge_shift_floor,
                                 lane_option: s.lane_option,
                             }
                         });
@@ -14747,7 +14744,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(TimeUs(clock.now().0 + 100_000)),
         });
         assert!(wait_until(|| seen
@@ -14833,7 +14829,6 @@ pub(crate) mod tests {
             link.send(RenderMsg::Play {
                 state_origin: TimeUs(0),
                 side: side(),
-                gauge: 0,
                 measure: play_measure(TimeUs(clock.now().0 + 50_000)),
             });
         };
@@ -17272,7 +17267,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(origin),
         });
         assert!(wait_until(|| frames.lock().unwrap().len() >= 4));
@@ -17294,7 +17288,6 @@ pub(crate) mod tests {
         let first = TimeUs(clock.now().0 + 2_000_000);
         link.send(RenderMsg::Play {
             side,
-            gauge: 0,
             measure: play_measure(first),
             state_origin,
         });
@@ -17318,7 +17311,6 @@ pub(crate) mod tests {
         let first = TimeUs(clock.now().0 + 2_000_000);
         link.send(RenderMsg::Play {
             side,
-            gauge: 0,
             measure: play_measure(first),
             state_origin,
         });
@@ -17393,7 +17385,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(clock.now()),
         });
         assert!(wait_until(|| calls.draws.load(Ordering::Acquire) >= 3));
@@ -17437,7 +17428,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(clock.now()),
         });
         assert!(wait_until(
@@ -17495,7 +17485,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(origin),
         });
         assert!(wait_until(|| link.first_frame().is_some()));
@@ -17610,7 +17599,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(origin),
         });
         let gain = |n, d| skin_model::Gain::new(n, d);
@@ -17723,7 +17711,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(origin),
         });
         assert!(wait_until(|| link.failed()));
@@ -17979,7 +17966,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(clock.now()),
         });
         assert!(wait_until(|| waits.load(Ordering::Acquire) > DRAWN_FRAMES));
@@ -18102,7 +18088,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(clock.now()),
         });
         let [_, _, sunk] = &counters;
@@ -18192,7 +18177,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(TimeUs(clock.now().0 - 3_000_000)),
         });
         assert!(link.finish(clock.now()).is_some());
@@ -18714,7 +18698,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(clock.now()),
         });
         assert!(drawn(&drew, "<play>"), "{:?}", drew.lock().unwrap());
@@ -21143,7 +21126,8 @@ pub(crate) mod tests {
             order: skin_model::SelectionOrder::Title,
             gauge: None,
             covers_on: [false; 3],
-            play_to_end: false,
+            gauge_shift: skin_model::GaugeShift::Close,
+            gauge_shift_floor: skin_model::ShiftFloor::Normal,
             assignment: None,
             bga: Default::default(),
             lane_option: 0,
@@ -22693,7 +22677,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(clock.now()),
         });
         let drawn = || -> usize { seen.lock().unwrap().iter().map(|(s, _)| s.len()).sum() };
@@ -22801,7 +22784,6 @@ pub(crate) mod tests {
         link.send(RenderMsg::Play {
             state_origin: TimeUs(0),
             side,
-            gauge: 0,
             measure: play_measure(clock.now()),
         });
         let closing = || {
@@ -24767,7 +24749,6 @@ mod screen_kind_tests {
             state_origin: TimeUs(4_000_013),
             screen_origin: TimeUs(4_000_013),
             side,
-            gauge: 0,
             first: false,
         };
         let at = |t: i64, v| StageFacts {

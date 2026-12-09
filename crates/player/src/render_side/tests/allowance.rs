@@ -1799,7 +1799,6 @@ fn play_passes_destroy_nothing() {
     r.link.send(RenderMsg::Play {
         state_origin: TimeUs(0),
         side,
-        gauge: 0,
         measure: play_measure(TimeUs(clock.now().0 + 20_000)),
     });
     r.passes(3);

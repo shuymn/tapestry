@@ -117,7 +117,6 @@ impl Rig {
         measure.ready_state_at = ready_state_at;
         self.link.send(RenderMsg::Play {
             side,
-            gauge: 0,
             measure,
             // The state clock's origin, apart from every screen origin.
             state_origin: TimeUs(ready_state_at.0 - 7_654 * MS),

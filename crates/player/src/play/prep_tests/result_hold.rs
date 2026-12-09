@@ -1968,7 +1968,6 @@ fn playing(rig: &PlayerRig<'_>) -> (game::RenderSink, game::ViewWriter) {
     let (sink, writer, side) = game::render_link(16, &initial);
     rig.render.send(RenderMsg::Play {
         side,
-        gauge: 0,
         measure: Box::new(crate::measure::PlayMeasure {
             generation: 1,
             origin,

@@ -523,8 +523,10 @@ pub struct SelectionValues {
     /// The displayed gauge's look (`settings.gauge`); `None` without a
     /// preset.
     pub gauge: Option<skin_model::GaugeLook>,
-    /// Whether a survival failure plays to the end (`settings.gauge_shift`).
-    pub play_to_end: bool,
+    /// The failure handling (`settings.gauge_shift`).
+    pub gauge_shift: skin_model::GaugeShift,
+    /// The auto-shift floor (`settings.gauge_shift_floor`).
+    pub gauge_shift_floor: skin_model::ShiftFloor,
     /// The lane option (`settings.lane_option`).
     pub lane_option: u8,
 }

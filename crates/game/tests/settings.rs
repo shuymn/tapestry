@@ -112,6 +112,7 @@ fn changed() -> Settings {
             preset: "wide".to_owned(),
             displayed_gauge: 1,
             on_failure: FailureAction::PlayToEnd,
+            gauge_shift_floor: game::GaugeShiftFloor::Easy,
             language: Language::Ja,
             target: ScoreTarget::AaaMinus,
             lane_option: LaneOptionSetting::SRandom,
@@ -458,6 +459,7 @@ fn device_and_player_settings_round_trip() {
     write_player(
         &root,
         "preset = \"wide\"\ndisplayed_gauge = 1\non_failure = \"play-to-end\"\n\
+         gauge_shift_floor = \"easy\"\n\
          target = \"aaa-\"\nlane_option = \"s-random\"\n\
          [hispeed]\nmode = \"classic\"\nreference = \"max\"\nclassic_hispeed_x100 = 235\n\
          classic_step_x100 = 10\nfloating_step_x100 = 25\ngreen_target = 280\n\
@@ -1928,6 +1930,7 @@ fn on_failure_reads_closes_by_default_and_round_trips() {
     for (text, read) in [
         ("on_failure = \"close\"\n", FailureAction::Close),
         ("on_failure = \"play-to-end\"\n", FailureAction::PlayToEnd),
+        ("on_failure = \"auto-shift\"\n", FailureAction::AutoShift),
         ("preset = \"wide\"\n", FailureAction::Close),
     ] {
         write_player(&root, text).unwrap();
@@ -1945,7 +1948,9 @@ fn on_failure_reads_closes_by_default_and_round_trips() {
     let message = parse.to_string();
     assert!(message.contains("line 3"), "{message}");
     assert!(
-        message.contains("close") && message.contains("play-to-end"),
+        message.contains("close")
+            && message.contains("play-to-end")
+            && message.contains("auto-shift"),
         "{message}"
     );
     // Written first, ahead of the tables, and read back.
@@ -1957,6 +1962,60 @@ fn on_failure_reads_closes_by_default_and_round_trips() {
     let line = text
         .lines()
         .position(|l| l == "on_failure = \"play-to-end\"");
+    let table = text.lines().position(|l| l.starts_with('['));
+    assert!(line.is_some() && line < table, "{text}");
+    assert_eq!(Settings::load(&root).unwrap().player, s.player);
+}
+
+#[test]
+fn gauge_shift_floor_reads_normal_by_default_and_round_trips() {
+    use game::GaugeShiftFloor;
+    let (_dir, root) = temp_root();
+    fs::create_dir_all(root.path()).unwrap();
+    for (text, read) in [
+        (
+            "gauge_shift_floor = \"assist-easy\"\n",
+            GaugeShiftFloor::AssistEasy,
+        ),
+        ("gauge_shift_floor = \"easy\"\n", GaugeShiftFloor::Easy),
+        ("gauge_shift_floor = \"normal\"\n", GaugeShiftFloor::Normal),
+        ("preset = \"wide\"\n", GaugeShiftFloor::Normal),
+    ] {
+        write_player(&root, text).unwrap();
+        assert_eq!(
+            Settings::load(&root).unwrap().player.gauge_shift_floor,
+            read,
+            "{text}"
+        );
+    }
+    for bad in ["hard", "assist_easy", "ex-hard"] {
+        write_player(
+            &root,
+            format!("preset = \"wide\"\ngauge_shift_floor = \"{bad}\"\n"),
+        )
+        .unwrap();
+        let e = Settings::load(&root).unwrap_err();
+        let SettingsError::Parse(parse) = &e else {
+            panic!("{e:?}");
+        };
+        let message = parse.to_string();
+        assert!(
+            message.contains("line 3") && message.contains("gauge_shift_floor"),
+            "{message}"
+        );
+        assert!(
+            message.contains("assist-easy") && message.contains("normal"),
+            "{message}"
+        );
+    }
+    fs::remove_file(root.player_settings()).unwrap();
+    let mut s = Settings::load(&root).unwrap();
+    s.player.gauge_shift_floor = GaugeShiftFloor::AssistEasy;
+    s.save(&root).unwrap();
+    let text = fs::read_to_string(root.player_settings()).unwrap();
+    let line = text
+        .lines()
+        .position(|l| l == "gauge_shift_floor = \"assist-easy\"");
     let table = text.lines().position(|l| l.starts_with('['));
     assert!(line.is_some() && line < table, "{text}");
     assert_eq!(Settings::load(&root).unwrap().player, s.player);

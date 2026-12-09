@@ -280,6 +280,8 @@ struct Fake {
     side: Option<RenderSide>,
     /// Each step's play time and the phase its view published, by play.
     phases: Vec<Vec<(i64, bool)>>,
+    shown: Vec<Vec<(i64, usize, bool)>>,
+    paired: Vec<(usize, bool)>,
     /// The phase published once each play's recording closes.
     closed_phases: Vec<bool>,
     /// Whether plays run the start gate; with `lifetime`, a deferred opening
@@ -536,6 +538,8 @@ impl Fake {
             prepare_waits: 0,
             side: None,
             phases: Vec::new(),
+            shown: Vec::new(),
+            paired: Vec::new(),
             closed_phases: Vec::new(),
             gated: false,
             lifetime: false,
@@ -1010,6 +1014,7 @@ impl Rig for Fake {
         self.origin = Some(origin);
         self.side = Some(screen);
         self.phases.push(Vec::new());
+        self.shown.push(Vec::new());
         self.sounds = Some(sounds);
         self.sealed = false;
         self.waits_since_seal = 0;
@@ -1144,7 +1149,12 @@ impl Rig for Fake {
         if let (Some(side), Some(origin), Some(phases)) =
             (&mut self.side, self.origin, self.phases.last_mut())
         {
-            phases.push((self.clock.now().0 - origin.0, side.view().playing));
+            let at = self.clock.now().0 - origin.0;
+            let view = side.view();
+            phases.push((at, view.playing));
+            if let Some(shown) = self.shown.last_mut() {
+                shown.push((at, view.displayed.0, view.closing.is_some()));
+            }
         }
     }
 
@@ -1159,6 +1169,13 @@ impl Rig for Fake {
             self.judged_at.push(Vec::new());
         }
         self.measured.last_mut().unwrap().push(*advance);
+        if let Some(side) = &mut self.side {
+            let view = side.view();
+            self.paired.push((
+                view.displayed.0,
+                view.gauges.get(1).is_some_and(|g| g.failed_at.is_some()),
+            ));
+        }
         for e in events {
             if let (JudgeEventKind::Judged { .. }, Some(o)) = (e.kind, e.origin) {
                 self.judged_at
@@ -4270,8 +4287,15 @@ impl game::SessionPolicy for ShownGauge {
         "shown-gauge"
     }
 
-    fn displayed_gauge(&self, _gauges: &[eval::GaugeState]) -> game::GaugeIndex {
+    fn initial_gauge(&self, _rules: &[rules::GaugeRule]) -> game::GaugeIndex {
         game::GaugeIndex(self.0.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    fn displayed_gauge(
+        &self,
+        rules: &[rules::GaugeRule],
+        _gauges: &[eval::GaugeState],
+    ) -> game::GaugeIndex {
+        self.initial_gauge(rules)
     }
 
     fn on_survival_failure(&self) -> game::FailureAction {
@@ -4935,8 +4959,15 @@ impl game::SessionPolicy for Strict {
     fn id(&self) -> &str {
         "strict"
     }
-    fn displayed_gauge(&self, _gauges: &[eval::GaugeState]) -> game::GaugeIndex {
+    fn initial_gauge(&self, _rules: &[rules::GaugeRule]) -> game::GaugeIndex {
         game::GaugeIndex(1)
+    }
+    fn displayed_gauge(
+        &self,
+        rules: &[rules::GaugeRule],
+        _gauges: &[eval::GaugeState],
+    ) -> game::GaugeIndex {
+        self.initial_gauge(rules)
     }
     fn on_survival_failure(&self) -> game::FailureAction {
         game::FailureAction::Close
@@ -5266,6 +5297,107 @@ fn play_to_end_keeps_playing_after_a_displayed_failure() {
         .unwrap()
         .gauges;
     assert_eq!(gauges[1].failed_at, Some(TimeUs(2_580_000)));
+}
+
+#[test]
+fn auto_shift_steps_down_and_plays_to_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut loaded = failing(dir.path(), FailureAction::AutoShift, &Events::default());
+    let mut rig = Fake::new(Vec::new(), &[(30_000_000, Command::Quit)], i64::MAX);
+    game::live::run_chart(&mut loaded, &mut rig).unwrap();
+    let one = &rig.reports[0];
+    assert_eq!(one.end, PlayEnd::Completed);
+    assert_eq!(one.closing, None);
+    assert_eq!(one.displayed_gauge, game::GaugeIndex(0));
+    assert_eq!(
+        loaded.displayed(),
+        game::GaugeIndex(1),
+        "the selected gauge"
+    );
+    let record = one.record.as_ref().unwrap();
+    assert_eq!(record.status.end, replay::EndStatus::PlayedToEnd);
+    assert_eq!(record.session_policy, "auto-shift");
+    let shown = &rig.shown[0];
+    assert!(shown.iter().all(|&(_, _, closing)| !closing), "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .all(|&(at, gauge, _)| (gauge == 1) == (at < FAILS_AT)),
+        "{shown:?}"
+    );
+    assert!(shown.iter().any(|&(at, _, _)| at < 0), "READY was stepped");
+    assert!(
+        rig.paired
+            .iter()
+            .all(|&(gauge, failed)| (gauge == 0) == failed),
+        "{:?}",
+        rig.paired
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut loaded = failing(dir.path(), FailureAction::PlayToEnd, &Events::default());
+    let mut rig = Fake::new(Vec::new(), &[(30_000_000, Command::Quit)], i64::MAX);
+    game::live::run_chart(&mut loaded, &mut rig).unwrap();
+    let two = &rig.reports[0];
+    assert_eq!(two.displayed_gauge, game::GaugeIndex(1));
+    let evaluation = |r: &PlayReport| r.result.as_ref().unwrap().evaluation.clone().unwrap();
+    assert_eq!(evaluation(one), evaluation(two));
+    assert_eq!(evaluation(one).gauges[1].failed_at, Some(TimeUs(2_580_000)));
+}
+
+#[test]
+fn auto_shift_on_the_last_note_is_shown() {
+    let fifteen = (0..15)
+        .fold(ChartBuilder::new(150_000), |b, i| {
+            b.tap(lane(1), TimeUs((1_000 + i * 100) * MS))
+        })
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut loaded = closing_loaded(
+        dir.path(),
+        fifteen,
+        1,
+        FailureAction::AutoShift,
+        &Events::default(),
+        None,
+        TimeUs(1_000 * MS),
+    );
+    let mut rig = Fake::new(Vec::new(), &[(30_000_000, Command::Quit)], i64::MAX);
+    game::live::run_chart(&mut loaded, &mut rig).unwrap();
+    let one = &rig.reports[0];
+    assert_eq!(one.end, PlayEnd::Completed);
+    assert_eq!(one.displayed_gauge, game::GaugeIndex(0));
+    assert_eq!(
+        rig.shown[0].last().map(|s| s.1),
+        Some(0),
+        "{:?}",
+        rig.shown[0]
+    );
+}
+
+#[test]
+fn a_retry_after_auto_shift_shows_the_selected_gauge() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut loaded = failing(dir.path(), FailureAction::AutoShift, &Events::default());
+    let commands = [
+        (ORIGIN + FAILS_AT + 20_000, Command::Retry),
+        (60_000_000, Command::Quit),
+    ];
+    let mut rig = Fake::new(Vec::new(), &commands, i64::MAX);
+    game::live::run_chart(&mut loaded, &mut rig).unwrap();
+    let [one, two] = &rig.reports[..] else {
+        panic!("{} plays", rig.reports.len());
+    };
+    assert_eq!(one.end, PlayEnd::Aborted(AbortCause::Retry));
+    assert_eq!(one.displayed_gauge, game::GaugeIndex(0));
+    assert_eq!(
+        rig.shown[1].first().map(|s| s.1),
+        Some(1),
+        "{:?}",
+        rig.shown[1]
+    );
+    assert_eq!(two.displayed_gauge, game::GaugeIndex(0));
 }
 
 /// The quit key while the chart plays, its gauges healthy, enters Closing

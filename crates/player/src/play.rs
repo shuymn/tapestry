@@ -171,7 +171,6 @@ pub struct PlayerRig<'a> {
     pub clock: QpcClock,
     pub recorded: Recorded,
     pub gauge: usize,
-    pub attempt_gauge: usize,
     pub autoplay: bool,
     pub replay_slots: game::ReplaySlots,
     pub slots: crate::result_slots::ResultSlots,
@@ -301,7 +300,6 @@ pub struct AttemptPrep {
     ticket: u64,
     attempt: Option<game::Attempt>,
     loading_gauge: Option<skin_model::LoadingGauge>,
-    displayed: usize,
     chart: crate::result_skin::PendingChart,
     class: Option<skin_beatoraja::JudgeClass>,
     difficulty: Option<u8>,
@@ -564,7 +562,6 @@ impl PlayerRig<'_> {
                 ticket: self.preps,
                 attempt: None,
                 loading_gauge: None,
-                displayed: loaded.displayed().0,
                 chart: crate::result_skin::attempt_chart(loaded),
                 class: crate::result_skin::attempt_class(loaded),
                 difficulty: None,
@@ -605,7 +602,6 @@ impl PlayerRig<'_> {
             ticket: self.preps,
             attempt: Some(attempt),
             loading_gauge: shown_gauge(loaded.preset(), loaded.displayed().0),
-            displayed: loaded.displayed().0,
             chart: crate::result_skin::attempt_chart(loaded).with_difficulty(difficulty),
             class: crate::result_skin::attempt_class(loaded),
             difficulty,
@@ -710,7 +706,6 @@ impl PlayerRig<'_> {
             play,
             result,
         });
-        self.attempt_gauge = prep.displayed;
         refresh_loading_gauge(&self.render, self.loading_active(), prep.loading_gauge);
         let epoch = self.adjust.as_mut().and_then(game::AdjustDriver::prepared);
         let attempt =
@@ -1961,6 +1956,7 @@ pub(crate) fn loading_gauge(
     let policy = game::DefaultPolicy {
         displayed: gauge,
         on_failure: game::FailureAction::default(),
+        floor: game::GaugeShiftFloor::default(),
     };
     shown_gauge(preset, game::resolve_displayed(&policy, preset).0)
 }
@@ -2898,7 +2894,6 @@ impl Rig for PlayerRig<'_> {
         self.committed = None;
         self.render.send(RenderMsg::Play {
             side: screen,
-            gauge: self.attempt_gauge,
             measure: Box::new(measure),
             state_origin,
         });

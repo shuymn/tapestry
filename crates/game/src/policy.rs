@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use eval::GaugeState;
 use replay::EndStatus;
+use rules::{GaugeKind, GaugeRule, GaugeValue};
 use serde::{Deserialize, Serialize};
 
 /// Which of the preset's gauges is shown, by its index in the preset.
@@ -26,14 +27,50 @@ pub enum FailureAction {
     /// The play goes on to the end; the failure stays in the record and
     /// starts no `failed` timer.
     PlayToEnd,
+    AutoShift,
+}
+
+impl FailureAction {
+    pub const ALL: [Self; 3] = [Self::Close, Self::PlayToEnd, Self::AutoShift];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Close => "close",
+            Self::PlayToEnd => "play-to-end",
+            Self::AutoShift => "auto-shift",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GaugeShiftFloor {
+    AssistEasy,
+    Easy,
+    #[default]
+    Normal,
+}
+
+impl GaugeShiftFloor {
+    pub const ALL: [Self; 3] = [Self::AssistEasy, Self::Easy, Self::Normal];
+
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::AssistEasy => 0,
+            Self::Easy => 1,
+            Self::Normal => 2,
+        }
+    }
 }
 
 /// The session policy extension point. It never changes evaluation.
 pub trait SessionPolicy {
     /// The id recorded in the input log.
     fn id(&self) -> &str;
-    /// The gauge shown, given every gauge's state in the preset's order.
-    fn displayed_gauge(&self, gauges: &[GaugeState]) -> GaugeIndex;
+    fn initial_gauge(&self, rules: &[GaugeRule]) -> GaugeIndex;
+    fn displayed_gauge(&self, rules: &[GaugeRule], gauges: &[GaugeState]) -> GaugeIndex;
     /// What to do when the displayed survival gauge fails.
     fn on_survival_failure(&self) -> FailureAction;
 }
@@ -47,23 +84,82 @@ pub struct DefaultPolicy {
     pub displayed: usize,
     /// What the displayed survival gauge's failure does.
     pub on_failure: FailureAction,
+    pub floor: GaugeShiftFloor,
+}
+
+#[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+fn floor_rank(rule: &GaugeRule) -> Option<u8> {
+    match rule.kind {
+        GaugeKind::EndThreshold { .. } => Some(match rule.id.as_str() {
+            "assist_easy" => 0,
+            "easy" => 1,
+            _ => 2,
+        }),
+        GaugeKind::Survival { .. } => None,
+    }
+}
+
+#[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+fn qualified(rule: &GaugeRule, state: &GaugeState) -> bool {
+    match rule.kind {
+        GaugeKind::Survival { .. } => state.failed_at.is_none() && state.value > GaugeValue::EMPTY,
+        GaugeKind::EndThreshold { clear } => {
+            state.value > GaugeValue::EMPTY && state.value >= clear
+        }
+    }
 }
 
 impl SessionPolicy for DefaultPolicy {
     fn id(&self) -> &str {
         match self.on_failure {
             FailureAction::Close => "close-on-failure",
-            FailureAction::PlayToEnd => "play-to-end",
+            action @ (FailureAction::PlayToEnd | FailureAction::AutoShift) => action.name(),
         }
     }
 
-    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
-    fn displayed_gauge(&self, gauges: &[GaugeState]) -> GaugeIndex {
-        GaugeIndex(if self.displayed < gauges.len() {
+    fn initial_gauge(&self, rules: &[GaugeRule]) -> GaugeIndex {
+        GaugeIndex(if self.displayed < rules.len() {
             self.displayed
         } else {
             0
         })
+    }
+
+    #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    fn displayed_gauge(&self, rules: &[GaugeRule], gauges: &[GaugeState]) -> GaugeIndex {
+        let n = rules.len().min(gauges.len());
+        let selected = if self.displayed < n {
+            self.displayed
+        } else {
+            0
+        };
+        if self.on_failure != FailureAction::AutoShift {
+            return GaugeIndex(selected);
+        }
+        let floor = self.floor.rank();
+        let pinned = rules
+            .get(selected)
+            .and_then(floor_rank)
+            .is_some_and(|rank| rank <= floor);
+        let floor_idx = if pinned {
+            selected
+        } else {
+            rules
+                .iter()
+                .take(selected + 1)
+                .position(|r| floor_rank(r).is_some_and(|rank| rank >= floor))
+                .unwrap_or(0)
+        };
+        let chosen = (floor_idx + 1..=selected)
+            .rev()
+            .find(|&i| {
+                rules
+                    .get(i)
+                    .zip(gauges.get(i))
+                    .is_some_and(|(rule, state)| qualified(rule, state))
+            })
+            .unwrap_or(floor_idx);
+        GaugeIndex(chosen)
     }
 
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
