@@ -293,7 +293,6 @@ pub fn settings_of(
     Some(live_settings(&s, tuning))
 }
 
-/// The auto-shift floor as a selection skin reads it.
 pub const fn shift_floor(floor: game::GaugeShiftFloor) -> skin_model::ShiftFloor {
     match floor {
         game::GaugeShiftFloor::AssistEasy => skin_model::ShiftFloor::AssistEasy,

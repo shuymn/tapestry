@@ -280,11 +280,7 @@ struct Fake {
     side: Option<RenderSide>,
     /// Each step's play time and the phase its view published, by play.
     phases: Vec<Vec<(i64, bool)>>,
-    /// Each step's play time, the gauge its view showed and whether it
-    /// published Closing, by play.
     shown: Vec<Vec<(i64, usize, bool)>>,
-    /// At each step's measurement, the gauge its view showed and whether
-    /// its second gauge had failed.
     paired: Vec<(usize, bool)>,
     /// The phase published once each play's recording closes.
     closed_phases: Vec<bool>,

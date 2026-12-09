@@ -33,7 +33,6 @@ pub enum FailureAction {
 impl FailureAction {
     pub const ALL: [Self; 3] = [Self::Close, Self::PlayToEnd, Self::AutoShift];
 
-    /// The value `player.toml` writes.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -44,8 +43,6 @@ impl FailureAction {
     }
 }
 
-/// The lowest gauge auto-shift steps down to (`gauge_shift_floor` in
-/// `player.toml`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GaugeShiftFloor {
@@ -72,11 +69,7 @@ impl GaugeShiftFloor {
 pub trait SessionPolicy {
     /// The id recorded in the input log.
     fn id(&self) -> &str;
-    /// The gauge shown before play: on selection, while loading and in
-    /// READY until something is judged.
     fn initial_gauge(&self, rules: &[GaugeRule]) -> GaugeIndex;
-    /// The gauge shown in play, given every gauge's rule and state in the
-    /// preset's order.
     fn displayed_gauge(&self, rules: &[GaugeRule], gauges: &[GaugeState]) -> GaugeIndex;
     /// What to do when the displayed survival gauge fails.
     fn on_survival_failure(&self) -> FailureAction;
@@ -91,7 +84,6 @@ pub struct DefaultPolicy {
     pub displayed: usize,
     /// What the displayed survival gauge's failure does.
     pub on_failure: FailureAction,
-    /// The lowest gauge auto-shift shows.
     pub floor: GaugeShiftFloor,
 }
 

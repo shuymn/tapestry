@@ -916,7 +916,6 @@ pub enum PointerAct {
     /// Steps the LN mode, as the top-row `3` (event 308).
     LnMode,
     Assist(game::AssistItem),
-    /// Steps `on_failure` or the auto-shift floor (events 78 and 341).
     Panel(game::PanelEdit),
     /// Sets this volume to this whole percent (sliders 17 to 19).
     Volume(game::Channel, u32),
@@ -1637,9 +1636,6 @@ mod tests {
         );
     }
 
-    /// Events 78 and 341 step the failure handling and its floor, under a
-    /// panel too: to the next value for an argument of 0 or more, to the
-    /// previous for a negative one.
     #[test]
     fn the_failure_events_step_their_settings_under_a_panel_too() {
         use game::PanelStep::{Next, Prev};

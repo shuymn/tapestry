@@ -1387,7 +1387,6 @@ fn shifting(displayed: usize, floor: GaugeShiftFloor) -> DefaultPolicy {
     }
 }
 
-/// Each gauge at `percent` %, failed where it is 0.
 fn at(percent: &[i64]) -> Vec<eval::GaugeState> {
     percent
         .iter()
@@ -1399,9 +1398,6 @@ fn at(percent: &[i64]) -> Vec<eval::GaugeState> {
         .collect()
 }
 
-/// beatoraja-style lists ASSIST EASY (clear 60 %), EASY and NORMAL (80 %),
-/// HARD, EX HARD and HAZARD: auto-shift shows the highest qualifying gauge
-/// from the floor to the selected one, else the floor.
 #[test]
 fn auto_shift_steps_down_to_the_highest_qualifying_gauge_above_the_floor() {
     use GaugeShiftFloor::{AssistEasy, Easy, Normal};
@@ -1445,8 +1441,6 @@ fn auto_shift_climbs_back_from_the_floor() {
     assert_eq!(path, [0, 0, 1, 2, 0]);
 }
 
-/// A selected end-threshold gauge at or below the floor is its own floor
-/// and never moves, up or down.
 #[test]
 fn auto_shift_keeps_a_selected_gauge_below_the_floor() {
     let rules = rules::beatoraja_style().gauges;
@@ -1468,7 +1462,6 @@ fn auto_shift_keeps_a_selected_gauge_below_the_floor() {
     }
 }
 
-/// The tapestry preset (`normal`, `survival`): every floor is `normal`.
 #[test]
 fn auto_shift_on_the_tapestry_preset_falls_to_normal() {
     let rules = rules::tapestry().gauges;
@@ -1484,8 +1477,6 @@ fn auto_shift_on_the_tapestry_preset_falls_to_normal() {
     }
 }
 
-/// A preset of survival gauges only has no floor rank: the floor is its
-/// first gauge.
 #[test]
 fn auto_shift_on_survival_gauges_only_falls_to_the_first() {
     let all = rules::beatoraja_style().gauges;
@@ -1507,7 +1498,6 @@ fn auto_shift_on_survival_gauges_only_falls_to_the_first() {
     assert_eq!(policy.displayed_gauge(&[], &[]), GaugeIndex(0));
 }
 
-/// Each policy's id is what a record names it by.
 #[test]
 fn each_failure_action_has_its_policy_id() {
     for (on_failure, id) in [
