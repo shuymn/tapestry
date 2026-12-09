@@ -459,6 +459,7 @@ fn device_and_player_settings_round_trip() {
     write_player(
         &root,
         "preset = \"wide\"\ndisplayed_gauge = 1\non_failure = \"play-to-end\"\n\
+         gauge_shift_floor = \"easy\"\n\
          target = \"aaa-\"\nlane_option = \"s-random\"\n\
          [hispeed]\nmode = \"classic\"\nreference = \"max\"\nclassic_hispeed_x100 = 235\n\
          classic_step_x100 = 10\nfloating_step_x100 = 25\ngreen_target = 280\n\
