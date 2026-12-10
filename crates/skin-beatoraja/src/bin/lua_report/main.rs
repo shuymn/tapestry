@@ -66,6 +66,7 @@
 //! configuration could not be judged, else 0 ([`compare`]). Neither mode
 //! prints a skin's names, paths or strings, nor its file arguments.
 
+mod catalogue;
 mod compare;
 mod label;
 mod record;
@@ -531,7 +532,7 @@ fn escaped(s: &str) -> String {
 }
 
 /// The header catalogue of each `<root> <entry>` pair in `args`, as
-/// `--catalogue` prints it: the walk's rows ([`walk::rows`]) by name; a
+/// `--catalogue` prints it: the walk's rows ([`catalogue::rows`]) by name; a
 /// header refused prints its refusal's label.
 fn catalogue(args: &[String]) -> String {
     let mut s = String::new();
@@ -544,13 +545,13 @@ fn catalogue(args: &[String]) -> String {
             let _ = writeln!(s, "refused\t{refused}");
             continue;
         };
-        for row in walk::rows(header) {
+        for row in catalogue::rows(header) {
             let (kind, name, value) = match row {
-                walk::Row::Option { option, item } => {
+                catalogue::Row::Option { option, item } => {
                     let o = &header.options[option];
                     ("option", &o.name, &o.items[item].name)
                 }
-                walk::Row::File { file, candidate } => {
+                catalogue::Row::File { file, candidate } => {
                     let f = &header.files[file];
                     ("file", &f.name, &Some(f.candidates[candidate].clone()))
                 }
