@@ -25,6 +25,14 @@
 //! public method compiles; reading its fields or naming the per-frame
 //! trace fails with a privacy error; with `pub(in crate::production)`
 //! widened to `pub(crate)`, every failing case compiles.
+//!
+//! It also holds the Lua analysis's charge token
+//! (`crates/skin-beatoraja/src/lua/residual/paid.rs`, design.md "Loading
+//! Limits") and the number text that takes it, beside stand-ins for the
+//! analysis they charge: a token from `charge` pays for a number text;
+//! building a token, or paying a number text with one not from `charge`,
+//! fails with a privacy error; with the token's fields widened to
+//! `pub(crate)`, both compile.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -54,6 +62,42 @@ const REPLAY_MODULES: [&str; 6] = [
     "observed",
     "report",
     "script",
+];
+
+/// The charge token's folder, its file, its fields' restricted
+/// visibility, and the number text that takes it, relative to the
+/// workspace root.
+const PAID: &str = "crates/skin-beatoraja/src/lua/residual";
+const PAID_FILE: &str = "paid.rs";
+const PAID_RESTRICTED: &str = "pub(in crate::lua::residual::paid)";
+const NUMBER_TEXT: &str = "crates/skin-beatoraja/src/lua/number_text.rs";
+
+/// The charge token's cases: only `charge` makes a token, and a number
+/// text needs one.
+const PAID_CASES: &[Case] = &[
+    (
+        "pays_with_a_charge",
+        "pub(crate) fn caller(an: &crate::lua::residual::Analysis) -> Option<String> {
+            let paid = crate::lua::residual::charge(an, \"site\", 24).ok()?;
+            crate::lua::number_text::number_text(paid, skin_model::present::Val::Int(1))
+        }",
+        None,
+    ),
+    (
+        "builds_a_token",
+        "pub(crate) fn caller() -> crate::lua::residual::Paid {
+            crate::lua::residual::Paid { units: 24, site: \"site\" }
+        }",
+        Some("E0451"),
+    ),
+    (
+        "pays_with_a_built_token",
+        "pub(crate) fn caller() -> Option<String> {
+            let paid = crate::lua::residual::Paid { units: 24, site: \"site\" };
+            crate::lua::number_text::number_text(paid, skin_model::present::Val::Int(1))
+        }",
+        Some("E0451"),
+    ),
 ];
 
 /// One case: its name, the sibling's code, and the error code it must
@@ -138,6 +182,7 @@ const CASES: &[Case] = &[
 pub fn run(root: &Path) -> anyhow::Result<Vec<String>> {
     let mut d = run_tree(root, &screens_tree(root))?;
     d.extend(run_tree(root, &replay_tree(root))?);
+    d.extend(run_tree(root, &paid_tree(root))?);
     Ok(d)
 }
 
@@ -147,6 +192,8 @@ struct Tree {
     scratch: &'static str,
     /// The tree, relative to the workspace root.
     dir: &'static str,
+    /// The file the tree must hold.
+    entry: &'static str,
     restricted: &'static str,
     /// The case crate's `lib.rs` for a tree at a path.
     lib: fn(&Path, &Path) -> String,
@@ -159,6 +206,7 @@ fn screens_tree(_root: &Path) -> Tree {
     Tree {
         scratch: "privacy-harness",
         dir: SCREENS,
+        entry: "mod.rs",
         restricted: RESTRICTED,
         lib: |_, tree| {
             format!(
@@ -179,6 +227,7 @@ fn replay_tree(_root: &Path) -> Tree {
     Tree {
         scratch: "privacy-harness-replay",
         dir: PRODUCTION,
+        entry: "mod.rs",
         restricted: PRODUCTION_RESTRICTED,
         lib: |root, tree| {
             let mut lib = String::from("#![allow(warnings)]\n");
@@ -206,12 +255,48 @@ fn replay_tree(_root: &Path) -> Tree {
     }
 }
 
+fn paid_tree(_root: &Path) -> Tree {
+    Tree {
+        scratch: "privacy-harness-paid",
+        dir: PAID,
+        entry: PAID_FILE,
+        restricted: PAID_RESTRICTED,
+        lib: |root, tree| {
+            format!(
+                "#![allow(warnings)]\n\
+                 mod lua {{\n\
+                 pub(crate) mod residual {{\n\
+                 pub(crate) struct Analysis;\n\
+                 impl Analysis {{\n\
+                 pub(crate) fn charge(&self, _: u64) -> Result<(), ()> {{ Ok(()) }}\n\
+                 }}\n\
+                 pub(crate) type R<T> = Result<T, ()>;\n\
+                 pub(crate) fn stop(_: ()) {{}}\n\
+                 pub(crate) fn did(_: &'static str) {{}}\n\
+                 pub(crate) fn units(n: usize) -> u64 {{ n as u64 }}\n\
+                 #[path = \"{}\"]\n\
+                 mod paid;\n\
+                 pub(crate) use paid::{{Paid, charge}};\n\
+                 }}\n\
+                 #[path = \"{}\"]\n\
+                 pub(crate) mod number_text;\n\
+                 }}\n\
+                 mod sibling;\n",
+                slashes(&tree.join(PAID_FILE)),
+                slashes(&root.join(NUMBER_TEXT))
+            )
+        },
+        deps: &[("skin-model", "")],
+        cases: PAID_CASES,
+    }
+}
+
 /// The harness over `t`: its real and widened trees, every case.
 fn run_tree(root: &Path, t: &Tree) -> anyhow::Result<Vec<String>> {
     let scratch = root.join("target").join(t.scratch);
     let real = root.join(t.dir);
-    if !real.join("mod.rs").is_file() {
-        bail!("{}/mod.rs not found", t.dir);
+    if !real.join(t.entry).is_file() {
+        bail!("{}/{} not found", t.dir, t.entry);
     }
     let widened = scratch.join("widened");
     if widened.exists() {
