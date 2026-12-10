@@ -2098,7 +2098,7 @@ mod wake_tests {
         let waker = Waker::new().unwrap();
         let (_controls, hook, mut link) = hooked_with(&sources, waker.clone());
         let (thread, wakes) = spawn(hook, sources, &waker);
-        link.idle();
+        link.requests.send(Request::Idle).unwrap();
         assert!(until(|| wakes.first_idle.load(Ordering::Acquire) != 0));
         let idle = wakes.first_idle.load(Ordering::Acquire);
         open(&mut link);
