@@ -5941,14 +5941,9 @@ fn a_first_payload_switched_from_is_owned_only_where_the_report_counts_it() {
     rig.link.exit();
 }
 
-/// A switch from view A to a distinct B whose first submission loses the
-/// device drains A before the report that leaves A's atlas out is
-/// published (design.md "Memory Budget", "Recovery"): with the recovery
-/// held, nothing keeps A's bundle or its pages at that report, the
-/// recovery draws B, and a switch to a distinct C then names only B's
-/// and C's atlases.
+#[cfg(feature = "dev-tools")]
 #[test]
-fn a_switch_lost_on_its_first_submission_drains_the_view_it_replaced() {
+fn a_switch_whose_first_submission_loses_the_surface_drains_the_view_it_replaced() {
     let (_x0d, x0) = fixed_skin();
     let (_ad, a) = fixed_skin();
     let (_bd, b) = fixed_skin();
@@ -5972,6 +5967,9 @@ fn a_switch_lost_on_its_first_submission_drains_the_view_it_replaced() {
         rig.link.result_status()
     );
     assert!(rig.until(|d| skin_frame(d).is_some()));
+    let Some(Drawn::Skin(frame_a, _)) = rig.drawn().last().cloned() else {
+        panic!("{:?}", rig.drawn().last());
+    };
     rig.faults.slow_prepare.store(1, Ordering::Release);
     rig.faults.lose_after_prepare.store(true, Ordering::Release);
     show(
@@ -5987,6 +5985,11 @@ fn a_switch_lost_on_its_first_submission_drains_the_view_it_replaced() {
         "A's atlas still named: {:?}",
         rig.link.result_status()
     );
+    let held = rig.link.result_status();
+    assert!(
+        held.retained.contains(&b_id),
+        "B's atlas not kept: {held:?}"
+    );
     assert!(
         weak_a.upgrade().is_none(),
         "A's bundle kept past the report: {:?}",
@@ -6000,11 +6003,28 @@ fn a_switch_lost_on_its_first_submission_drains_the_view_it_replaced() {
     rig.clear();
     rig.link.prepare().unwrap();
     assert!(
-        wait_until(|| rig.link.result_status().shown == Some((2, true))),
-        "B not drawn after the recovery: {:?}",
-        rig.link.result_status()
+        rig.until(|d| skin_frame(d).is_some()),
+        "no skin frame after the recovery: {:?}",
+        rig.drawn()
     );
-    assert!(rig.until(|d| skin_frame(d).is_some()));
+    let recovered = rig
+        .drawn()
+        .into_iter()
+        .find_map(|d| match d {
+            Drawn::Skin(q, _) => Some(q),
+            Drawn::Page(_) => None,
+        })
+        .unwrap();
+    assert_ne!(
+        skin_quads(&recovered),
+        skin_quads(&frame_a),
+        "A drawn after the recovery"
+    );
+    let status = rig.link.result_status();
+    assert_eq!(status.shown, Some((2, true)), "{status:?}");
+    assert_eq!(status.installed, Some(b_id), "{status:?}");
+    assert_eq!(status.disabled, None, "{status:?}");
+    rig.link.hold_destruction(true);
     show(
         &rig.link,
         lifetime,
@@ -6019,9 +6039,12 @@ fn a_switch_lost_on_its_first_submission_drains_the_view_it_replaced() {
     );
     let retained = rig.link.result_status().retained;
     assert!(
-        retained.contains(&c_id) && retained.iter().all(|id| *id == b_id || *id == c_id),
+        retained.contains(&b_id)
+            && retained.contains(&c_id)
+            && retained.iter().all(|id| *id == b_id || *id == c_id),
         "the report after C: {retained:?} (A {a_id:?}, B {b_id:?}, C {c_id:?})"
     );
+    rig.link.hold_destruction(false);
     rig.link.exit();
 }
 
