@@ -1461,12 +1461,17 @@ fn settled(game: u32, before: &Held, worker: u32) -> Held {
 
 /// Whether process `pid` has ended (or is gone).
 fn ended(pid: u32) -> bool {
+    ends_within(pid, Duration::ZERO)
+}
+
+fn ends_within(pid: u32, limit: Duration) -> bool {
     // SAFETY: a process id; the handle is closed below.
     let Ok(process) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
         return true;
     };
-    // SAFETY: the process just opened, polled.
-    let done = unsafe { WaitForSingleObject(process, 0) } == WAIT_OBJECT_0;
+    let limit = u32::try_from(limit.as_millis()).unwrap();
+    // SAFETY: the process just opened, waited on.
+    let done = unsafe { WaitForSingleObject(process, limit) } == WAIT_OBJECT_0;
     // SAFETY: the handle, unused after this.
     let _ = unsafe { CloseHandle(process) };
     done
@@ -1537,7 +1542,7 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
         c.fire();
         c.capture("r1185");
         second = c.worker();
-        reaped = ended(first);
+        reaped = ends_within(first, REAP);
         c.capture("r2133");
         after = settled(c.game, &before, first);
     });
