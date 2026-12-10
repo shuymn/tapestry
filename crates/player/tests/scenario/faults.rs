@@ -11,12 +11,18 @@
 use std::time::Duration;
 
 use windows::Win32::Foundation::{
-    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, UNICODE_STRING, WAIT_OBJECT_0,
+    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0,
 };
+use windows::Win32::System::JobObjects::CreateJobObjectW;
+use windows::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
+use windows::Win32::System::StationsAndDesktops::{GetProcessWindowStation, GetThreadDesktop};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessId, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_SUSPEND_RESUME,
+    GetCurrentProcess, GetCurrentThreadId, GetProcessId, OpenProcess, PROCESS_DUP_HANDLE,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME,
     PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
+use windows::core::PCWSTR;
 
 use super::*;
 
@@ -25,8 +31,6 @@ unsafe extern "system" {
     /// Suspends every thread of `process` (ntdll; the debuggers' and the
     /// process tools' suspend).
     fn NtSuspendProcess(process: HANDLE) -> i32;
-    fn NtQuerySystemInformation(class: u32, info: *mut u8, len: u32, needed: *mut u32) -> i32;
-    fn NtQueryObject(handle: HANDLE, class: u32, info: *mut u8, len: u32, needed: *mut u32) -> i32;
 }
 
 /// `media:lost`'s codes (the session's `Loss`, in its order).
@@ -1314,114 +1318,111 @@ fn side(dir: &Path, name: &str, key: &str) -> i64 {
     )
 }
 
-const WORKER_KINDS: [&str; 5] = ["Process", "Job", "Section", "Desktop", "WindowStation"];
-
 const SETTLE: Duration = Duration::from_secs(3);
-
-#[repr(C)]
-struct HandleEntry {
-    _object: usize,
-    pid: usize,
-    value: usize,
-    _access: u32,
-    _trace: u16,
-    kind: u16,
-    _attributes: u32,
-    _reserved: u32,
-}
 
 #[derive(Debug, Default)]
 struct Held {
     kinds: std::collections::BTreeMap<&'static str, usize>,
     processes: Vec<u32>,
+    unreadable: usize,
 }
 
 impl Held {
     fn within(&self, before: &Self, worker: u32) -> bool {
-        !self.processes.contains(&worker)
+        self.unreadable == 0
+            && !self.processes.contains(&worker)
             && self
                 .kinds
                 .iter()
                 .all(|(k, n)| *n <= before.kinds.get(k).copied().unwrap_or(0))
     }
+
+    fn sees(&self, worker: u32) -> bool {
+        self.processes.contains(&worker)
+            && ["Process", "Job"]
+                .iter()
+                .all(|k| self.kinds.get(k).is_some_and(|&n| n > 0))
+    }
 }
 
-fn system_handles() -> Vec<usize> {
-    const MISMATCH: i32 = 0xC000_0004_u32.cast_signed();
-    const EXTENDED_HANDLES: u32 = 64;
-    let mut buf = vec![0_usize; 1 << 20];
-    loop {
-        let len = u32::try_from(buf.len() * size_of::<usize>()).unwrap();
-        let mut needed = 0;
-        // SAFETY: a buffer of `len` bytes, aligned for the table it is filled with.
-        let status = unsafe {
-            NtQuerySystemInformation(
-                EXTENDED_HANDLES,
-                buf.as_mut_ptr().cast(),
-                len,
-                &raw mut needed,
+fn worker_kinds() -> &'static [(u32, &'static str); 5] {
+    static KINDS: std::sync::OnceLock<[(u32, &'static str); 5]> = std::sync::OnceLock::new();
+    KINDS.get_or_init(|| {
+        // SAFETY: this process's id; the handle is closed below.
+        let process =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, std::process::id()) }
+                .unwrap();
+        // SAFETY: an unnamed job, closed below.
+        let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.unwrap();
+        // SAFETY: an unnamed section of the paging file, closed below.
+        let section = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                None,
+                PAGE_READWRITE,
+                0,
+                4096,
+                PCWSTR::null(),
+            )
+        }
+        .unwrap();
+        // SAFETY: this thread's desktop and this process's window station,
+        // which the system keeps open.
+        let (desktop, station) = unsafe {
+            (
+                GetThreadDesktop(GetCurrentThreadId()).unwrap(),
+                GetProcessWindowStation().unwrap(),
             )
         };
-        if status == MISMATCH {
-            buf = vec![0; buf.len() * 2];
-            continue;
+        // SAFETY: this process's pseudo handle.
+        let ours = handles::table(unsafe { GetCurrentProcess() }).unwrap();
+        let index = |value: *mut std::ffi::c_void| {
+            let value = u64::try_from(value.expose_provenance()).unwrap();
+            ours.iter()
+                .find(|e| e.value == value)
+                .map(|e| e.type_index)
+                .unwrap()
+        };
+        let kinds = [
+            (index(process.0), "Process"),
+            (index(job.0), "Job"),
+            (index(section.0), "Section"),
+            (index(desktop.0), "Desktop"),
+            (index(station.0), "WindowStation"),
+        ];
+        for h in [process, job, section] {
+            // SAFETY: a handle made above, unused after this.
+            let _ = unsafe { CloseHandle(h) };
         }
-        assert!(status >= 0, "the system's handles: {status:#x}");
-        return buf;
-    }
-}
-
-fn kind_of(handle: HANDLE) -> Option<String> {
-    const TYPE_INFORMATION: u32 = 2;
-    let mut buf = [0_usize; 128];
-    let len = u32::try_from(size_of_val(&buf)).unwrap();
-    let mut needed = 0;
-    // SAFETY: a handle of this process and a buffer of `len` bytes, aligned
-    // for the type information it is filled with.
-    let status = unsafe {
-        NtQueryObject(
-            handle,
-            TYPE_INFORMATION,
-            buf.as_mut_ptr().cast(),
-            len,
-            &raw mut needed,
-        )
-    };
-    if status < 0 {
-        return None;
-    }
-    // SAFETY: the type information's name, a counted UTF-16 string in the buffer.
-    let name = unsafe {
-        let name = &*buf.as_ptr().cast::<UNICODE_STRING>();
-        std::slice::from_raw_parts(name.Buffer.0, usize::from(name.Length) / 2)
-    };
-    Some(String::from_utf16_lossy(name))
+        kinds
+    })
 }
 
 /// The handles of a worker's kinds that the game process `pid` holds.
 fn held(pid: u32) -> Held {
-    let buf = system_handles();
-    let count = buf[0];
-    assert!(
-        (count * size_of::<HandleEntry>()).div_ceil(size_of::<usize>()) + 2 <= buf.len(),
-        "{count} handles"
-    );
-    // SAFETY: the table's entries, after its count and a reserved word,
-    // within the buffer as checked above.
-    let entries =
-        unsafe { std::slice::from_raw_parts(buf.as_ptr().add(2).cast::<HandleEntry>(), count) };
+    let kinds = worker_kinds();
     // SAFETY: a process id; the handle is closed below.
-    let game = unsafe { OpenProcess(PROCESS_DUP_HANDLE, false, pid) }.unwrap();
-    let mut kinds = std::collections::HashMap::new();
+    let game =
+        unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE, false, pid) }.unwrap();
+    let table = handles::table(game).unwrap();
     let mut held = Held::default();
-    for e in entries.iter().filter(|e| Ok(e.pid) == usize::try_from(pid)) {
+    for e in &table {
+        let Some(&(_, kind)) = kinds.iter().find(|(i, _)| *i == e.type_index) else {
+            continue;
+        };
+        *held.kinds.entry(kind).or_default() += 1;
+        if kind != "Process" {
+            continue;
+        }
         let mut ours = HANDLE::default();
         // SAFETY: a handle value of the game's, duplicated into this process
         // and closed below.
         let duplicated = unsafe {
             DuplicateHandle(
                 game,
-                HANDLE(std::ptr::with_exposed_provenance_mut(e.value)),
+                HANDLE(std::ptr::with_exposed_provenance_mut(
+                    usize::try_from(e.value).unwrap(),
+                )),
                 GetCurrentProcess(),
                 &raw mut ours,
                 0,
@@ -1430,19 +1431,13 @@ fn held(pid: u32) -> Held {
             )
         };
         if duplicated.is_err() {
+            held.unreadable += 1;
             continue;
         }
-        if !kinds.contains_key(&e.kind)
-            && let Some(name) = kind_of(ours)
-        {
-            kinds.insert(e.kind, WORKER_KINDS.into_iter().find(|k| *k == name));
-        }
-        if let Some(Some(kind)) = kinds.get(&e.kind) {
-            *held.kinds.entry(kind).or_default() += 1;
-            if *kind == "Process" {
-                // SAFETY: the process handle just duplicated.
-                held.processes.push(unsafe { GetProcessId(ours) });
-            }
+        // SAFETY: the process handle just duplicated.
+        match unsafe { GetProcessId(ours) } {
+            0 => held.unreadable += 1,
+            p => held.processes.push(p),
         }
         // SAFETY: the duplicate, unused after this.
         let _ = unsafe { CloseHandle(ours) };
@@ -1535,6 +1530,10 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
         c.taken("c237", 0);
         first = c.worker();
         before = held(c.game);
+        assert!(
+            before.sees(first),
+            "{before:?} before the fault, its worker {first}"
+        );
         c.fire();
         c.capture("r1185");
         second = c.worker();
@@ -1568,6 +1567,10 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
     assert!(
         after.within(&before, first),
         "{after:?} held after the return, {before:?} before the fault, the hung worker {first}"
+    );
+    assert!(
+        after.sees(second),
+        "{after:?} after the return, its worker {second}"
     );
 }
 

@@ -6382,5 +6382,7 @@ fn a_random_chart_s_retries_draw_anew_sharing_or_loading_their_sounds() {
 mod chroma;
 #[path = "scenario/faults.rs"]
 mod faults;
+#[path = "../src/media_host/handles.rs"]
+mod handles;
 #[path = "scenario/matrix.rs"]
 mod matrix;
