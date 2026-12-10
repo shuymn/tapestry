@@ -126,6 +126,7 @@ mod screen;
 mod select;
 mod selection;
 mod skin;
+mod slot;
 mod track;
 mod widget;
 

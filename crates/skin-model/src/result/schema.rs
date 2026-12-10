@@ -179,171 +179,179 @@ pub static RESULT: Schema = Schema {
 
 /// The field slots of [`RESULT`].
 pub mod field {
-    /// Whether the view's result is known: false while the view is
-    /// unavailable.
-    pub const RESULT_VALID: u16 = 0;
-    /// The EX score.
-    pub const EX_SCORE: u16 = 1;
-    pub const MAX_COMBO: u16 = 2;
-    /// The BP.
-    pub const RESULT_BP: u16 = 3;
-    /// The chart's judged notes of the draw played, under
-    /// [`CHART_NOTES_VALID`].
-    pub const CHART_NOTES: u16 = 4;
-    /// Each grade's judgments, PERFECT to POOR, then the empty POORs.
-    pub const COUNT_PERFECT: u16 = 5;
-    pub const COUNT_GREAT: u16 = 6;
-    pub const COUNT_GOOD: u16 = 7;
-    pub const COUNT_BAD: u16 = 8;
-    pub const COUNT_POOR: u16 = 9;
-    pub const COUNT_EMPTY_POOR: u16 = 10;
-    /// FAST and SLOW, as play's.
-    pub const COUNT_FAST: u16 = 11;
-    pub const COUNT_SLOW: u16 = 12;
-    /// Each kind's early and late judgments in pairs, PERFECT to POOR, then
-    /// the empty POORs', from 13 to 24, as play's.
-    pub const COUNT_EARLY_PERFECT: u16 = 13;
-    pub const COUNT_LATE_EMPTY_POOR: u16 = 24;
-    /// The emphasized gauge's end value, in ‰.
-    pub const GAUGE: u16 = 25;
-    /// Whether the rate and grade are known: a largest EX score above 0.
-    pub const RESULT_RATE_VALID: u16 = 26;
-    /// `⌊10 000 · ex / max_ex⌋`.
-    pub const RATE_CURRENT_BP: u16 = 27;
-    /// The grade, 0 (F) to 7 (AAA).
-    pub const RESULT_GRADE: u16 = 28;
-    /// The EX score to the next grade, or to the largest at the top grade.
-    pub const RESULT_NEXT_RANK: u16 = 29;
-    /// The clear type, the source's index ([`LampKey::clear_type`](crate::LampKey::clear_type)).
-    pub const RESULT_CLEAR: u16 = 30;
-    /// Whether the view cleared: its lamp is not failed (options 90 and 91).
-    pub const RESULT_CLEARED: u16 = 31;
-    /// Whether the timing statistics are known: one sample or more.
-    pub const TIMING_VALID: u16 = 32;
-    /// The mean deviation in hundredths of a ms, truncated toward 0, early
-    /// positive.
-    pub const TIMING_MEAN_X100: u16 = 33;
-    /// The population standard deviation in hundredths of a ms, rounded
-    /// down.
-    pub const TIMING_SD_X100: u16 = 34;
-    /// Whether the best before this play is known, an empty one included.
-    pub const BEST_KNOWN: u16 = 35;
-    /// Its EX score.
-    pub const BEST_EX: u16 = 36;
-    /// The EX score minus it.
-    pub const BEST_EX_DIFF: u16 = 37;
-    /// Its BP; [`HIDDEN`](super::HIDDEN) when it has none.
-    pub const BEST_BP: u16 = 38;
-    /// The BP minus it; hidden as `best.bp`.
-    pub const BEST_BP_DIFF: u16 = 39;
-    /// Its clear type.
-    pub const BEST_CLEAR: u16 = 40;
-    /// Whether the EX score beat it, and the BP.
-    pub const BEST_EX_UPDATED: u16 = 41;
-    pub const BEST_BP_UPDATED: u16 = 42;
-    /// Whether its rate is known: not for a chart that draws.
-    pub const BEST_RATE_VALID: u16 = 43;
-    /// Its rate, grade, and whether the rate beat it.
-    pub const BEST_RATE_BP: u16 = 44;
-    pub const BEST_GRADE: u16 = 45;
-    pub const BEST_RATE_UPDATED: u16 = 46;
-    /// The chart's play level and gauge total, each with its validity.
-    pub const CHART_LEVEL: u16 = 47;
-    pub const CHART_LEVEL_VALID: u16 = 48;
-    pub const CHART_TOTAL: u16 = 49;
-    pub const CHART_TOTAL_VALID: u16 = 50;
-    /// Its lowest and highest tempos in floored hundredths of a BPM,
-    /// whether they differ, and whether they are known.
-    pub const CHART_BPM_MIN_X100: u16 = 51;
-    pub const CHART_BPM_MAX_X100: u16 = 52;
-    pub const CHART_BPM_CHANGES: u16 = 53;
-    pub const CHART_BPM_VALID: u16 = 54;
-    /// Its `#DIFFICULTY` from 1 to 5, 0 for any other or none.
-    pub const CHART_DIFFICULTY: u16 = 55;
-    /// Its length in whole ms, and whether it is known.
-    pub const CHART_LENGTH_MS: u16 = 56;
-    pub const CHART_LENGTH_VALID: u16 = 57;
-    /// Whether [`CHART_NOTES`] is known.
-    pub const CHART_NOTES_VALID: u16 = 58;
-    /// Whether the mean absolute duration is known: the result has notes.
-    pub const DURATION_VALID: u16 = 59;
-    /// The mean absolute duration in units of 10 µs, rounded down, the
-    /// source's penalized mean: its whole ms and their hundredths are
-    /// exact within the field's bound for every duration a `u32` of µs
-    /// holds, where µs themselves would pass it past about 35 minutes.
-    pub const DURATION_10US: u16 = 60;
-    /// The chart's judgment class, 0 the hardest to 4 the easiest, as
-    /// play's `chart.judge_class`; 0 while unknown.
-    pub const CHART_JUDGE_CLASS: u16 = 61;
-    /// Whether [`CHART_JUDGE_CLASS`] is known: the chart's rank is in a
-    /// class.
-    pub const CHART_JUDGE_CLASS_VALID: u16 = 62;
-    /// Whether the chart's stage file and back image are images, as the
-    /// attempt resolved them before any result import (options 190, 191,
-    /// 194 and 195).
-    pub const CHART_STAGEFILE: u16 = 63;
-    pub const CHART_BACKBMP: u16 = 64;
-    /// The application's readouts of the frame
-    /// ([`ResultFrame::app`](crate::ResultFrame::app)), as play's and
-    /// selection's fields of the same names: the frames presented in the
-    /// last second, the local year, month (1 to 12), day, 24-hour hour,
-    /// minute and second, then the uptime's whole hours (unwrapped), its
-    /// minutes within the hour and its seconds within the minute. Filled
-    /// per frame, never from the view: a view's fields leave them 0.
-    pub const APP_FPS: u16 = 65;
-    pub const CLOCK_YEAR: u16 = APP_FPS + 1;
-    pub const CLOCK_SECOND: u16 = APP_FPS + 6;
-    pub const APP_UPTIME_H: u16 = APP_FPS + 7;
-    pub const APP_UPTIME_S: u16 = APP_FPS + 9;
-    /// The best's max combo, of any counted play, and the view's max combo
-    /// minus it; each [`HIDDEN`](super::HIDDEN) while no play counts for
-    /// the best.
-    pub const BEST_MAX_COMBO: u16 = APP_UPTIME_S + 1;
-    pub const BEST_MAX_COMBO_DIFF: u16 = APP_UPTIME_S + 2;
-    /// The player's totals over every counted play
-    /// ([`PlayerTotals`](crate::PlayerTotals)), on every view and status, this play included once it was counted, 0
-    /// when they cannot be read: their play
-    /// time's whole hours, minutes and seconds, each split from the full
-    /// total; the plays, the clears and the plays less them; the PERFECT
-    /// to POOR totals; and PERFECT to BAD. Each saturates at
-    /// [`VALUE_MAX`](super::VALUE_MAX).
-    pub const PLAYER_TIME_H: u16 = BEST_MAX_COMBO_DIFF + 1;
-    pub const PLAYER_TIME_M: u16 = PLAYER_TIME_H + 1;
-    pub const PLAYER_TIME_S: u16 = PLAYER_TIME_H + 2;
-    pub const PLAYER_PLAYS: u16 = PLAYER_TIME_H + 3;
-    pub const PLAYER_CLEARS: u16 = PLAYER_TIME_H + 4;
-    pub const PLAYER_FAILS: u16 = PLAYER_TIME_H + 5;
-    pub const PLAYER_COUNT_PERFECT: u16 = PLAYER_TIME_H + 6;
-    pub const PLAYER_COUNT_POOR: u16 = PLAYER_TIME_H + 10;
-    pub const PLAYER_NOTES: u16 = PLAYER_TIME_H + 11;
-    /// The play's target EX score
-    /// ([`ResultChart::target`](crate::ResultChart::target)), under every
-    /// status, and its rate over the view's judged notes in basis points,
-    /// `⌊10 000 · T / 2n⌋`, 0 at `n = 0`, as play's `target.rate_bp`;
-    /// the rate is filled only while [`CHART_NOTES_VALID`].
-    pub const TARGET_EX: u16 = PLAYER_NOTES + 1;
-    pub const TARGET_RATE_BP: u16 = PLAYER_NOTES + 2;
-    /// The lane option the play was arranged by
-    /// ([`ResultChart::lane_option`](crate::ResultChart::lane_option)),
-    /// numbered as play's `lane_option`, under every status.
-    pub const LANE_OPTION: u16 = TARGET_RATE_BP + 1;
-    pub const LANE_SOURCE_1: u16 = LANE_OPTION + 1;
-    pub const LANE_SOURCE_7: u16 = LANE_SOURCE_1 + 6;
-    pub const REPLAY_SLOT_1: u16 = LANE_SOURCE_7 + 1;
-    pub const REPLAY_SLOT_4: u16 = REPLAY_SLOT_1 + 3;
+    crate::slot::slots! {
+        field(super::RESULT.fields);
+        /// Whether the view's result is known: false while the view is
+        /// unavailable.
+        RESULT_VALID = "result.valid",
+        /// The EX score.
+        EX_SCORE = "ex_score",
+        MAX_COMBO = "max_combo",
+        /// The BP.
+        RESULT_BP = "result.bp",
+        /// The chart's judged notes of the draw played, under
+        /// [`CHART_NOTES_VALID`].
+        CHART_NOTES = "chart.notes",
+        /// Each grade's judgments, PERFECT to POOR, then the empty POORs.
+        COUNT_PERFECT = "count.perfect",
+        COUNT_GREAT = "count.great",
+        COUNT_GOOD = "count.good",
+        COUNT_BAD = "count.bad",
+        COUNT_POOR = "count.poor",
+        COUNT_EMPTY_POOR = "count.empty_poor",
+        /// FAST and SLOW, as play's.
+        COUNT_FAST = "count.fast",
+        COUNT_SLOW = "count.slow",
+        /// Each kind's early and late judgments in pairs, PERFECT to POOR, then
+        /// the empty POORs', as play's.
+        COUNT_EARLY_PERFECT = "count.early.perfect",
+        COUNT_LATE_EMPTY_POOR = "count.late.empty_poor",
+        /// The emphasized gauge's end value, in ‰.
+        GAUGE = "gauge",
+        /// Whether the rate and grade are known: a largest EX score above 0.
+        RESULT_RATE_VALID = "result.rate_valid",
+        /// `⌊10 000 · ex / max_ex⌋`.
+        RATE_CURRENT_BP = "rate.current_bp",
+        /// The grade, 0 (F) to 7 (AAA).
+        RESULT_GRADE = "result.grade",
+        /// The EX score to the next grade, or to the largest at the top grade.
+        RESULT_NEXT_RANK = "result.next_rank",
+        /// The clear type, the source's index ([`LampKey::clear_type`](crate::LampKey::clear_type)).
+        RESULT_CLEAR = "result.clear",
+        /// Whether the view cleared: its lamp is not failed (options 90 and 91).
+        RESULT_CLEARED = "result.cleared",
+        /// Whether the timing statistics are known: one sample or more.
+        TIMING_VALID = "timing.valid",
+        /// The mean deviation in hundredths of a ms, truncated toward 0, early
+        /// positive.
+        TIMING_MEAN_X100 = "timing.mean_x100",
+        /// The population standard deviation in hundredths of a ms, rounded
+        /// down.
+        TIMING_SD_X100 = "timing.sd_x100",
+        /// Whether the best before this play is known, an empty one included.
+        BEST_KNOWN = "best.known",
+        /// Its EX score.
+        BEST_EX = "best.ex",
+        /// The EX score minus it.
+        BEST_EX_DIFF = "best.ex_diff",
+        /// Its BP; [`HIDDEN`](super::HIDDEN) when it has none.
+        BEST_BP = "best.bp",
+        /// The BP minus it; hidden as `best.bp`.
+        BEST_BP_DIFF = "best.bp_diff",
+        /// Its clear type.
+        BEST_CLEAR = "best.clear",
+        /// Whether the EX score beat it, and the BP.
+        BEST_EX_UPDATED = "best.ex_updated",
+        BEST_BP_UPDATED = "best.bp_updated",
+        /// Whether its rate is known: not for a chart that draws.
+        BEST_RATE_VALID = "best.rate_valid",
+        /// Its rate, grade, and whether the rate beat it.
+        BEST_RATE_BP = "best.rate_bp",
+        BEST_GRADE = "best.grade",
+        BEST_RATE_UPDATED = "best.rate_updated",
+        /// The chart's play level and gauge total, each with its validity.
+        CHART_LEVEL = "chart.level",
+        CHART_LEVEL_VALID = "chart.level_valid",
+        CHART_TOTAL = "chart.total",
+        CHART_TOTAL_VALID = "chart.total_valid",
+        /// Its lowest and highest tempos in floored hundredths of a BPM,
+        /// whether they differ, and whether they are known.
+        CHART_BPM_MIN_X100 = "chart.bpm_min_x100",
+        CHART_BPM_MAX_X100 = "chart.bpm_max_x100",
+        CHART_BPM_CHANGES = "chart.bpm_changes",
+        CHART_BPM_VALID = "chart.bpm_valid",
+        /// Its `#DIFFICULTY` from 1 to 5, 0 for any other or none.
+        CHART_DIFFICULTY = "chart.difficulty",
+        /// Its length in whole ms, and whether it is known.
+        CHART_LENGTH_MS = "chart.length_ms",
+        CHART_LENGTH_VALID = "chart.length_valid",
+        /// Whether [`CHART_NOTES`] is known.
+        CHART_NOTES_VALID = "chart.notes_valid",
+        /// Whether the mean absolute duration is known: the result has notes.
+        DURATION_VALID = "duration.valid",
+        /// The mean absolute duration in units of 10 µs, rounded down, the
+        /// source's penalized mean: its whole ms and their hundredths are
+        /// exact within the field's bound for every duration a `u32` of µs
+        /// holds, where µs themselves would pass it past about 35 minutes.
+        DURATION_10US = "duration_10us",
+        /// The chart's judgment class, 0 the hardest to 4 the easiest, as
+        /// play's `chart.judge_class`; 0 while unknown.
+        CHART_JUDGE_CLASS = "chart.judge_class",
+        /// Whether [`CHART_JUDGE_CLASS`] is known: the chart's rank is in a
+        /// class.
+        CHART_JUDGE_CLASS_VALID = "chart.judge_class_valid",
+        /// Whether the chart's stage file and back image are images, as the
+        /// attempt resolved them before any result import (options 190, 191,
+        /// 194 and 195).
+        CHART_STAGEFILE = "chart.stagefile",
+        CHART_BACKBMP = "chart.backbmp",
+        /// The application's readouts of the frame
+        /// ([`ResultFrame::app`](crate::ResultFrame::app)), as play's and
+        /// selection's fields of the same names: the frames presented in the
+        /// last second, the local year, month (1 to 12), day, 24-hour hour,
+        /// minute and second, then the uptime's whole hours (unwrapped), its
+        /// minutes within the hour and its seconds within the minute. Filled
+        /// per frame, never from the view: a view's fields leave them 0.
+        APP_FPS = "app.fps",
+        CLOCK_YEAR = "clock.year",
+        CLOCK_SECOND = "clock.second",
+        APP_UPTIME_H = "app.uptime_h",
+        APP_UPTIME_S = "app.uptime_s",
+        /// The best's max combo, of any counted play, and the view's max combo
+        /// minus it; each [`HIDDEN`](super::HIDDEN) while no play counts for
+        /// the best.
+        BEST_MAX_COMBO = "best.max_combo",
+        BEST_MAX_COMBO_DIFF = "best.max_combo_diff",
+        /// The player's totals over every counted play
+        /// ([`PlayerTotals`](crate::PlayerTotals)), on every view and status, this play included once it was counted, 0
+        /// when they cannot be read: their play
+        /// time's whole hours, minutes and seconds, each split from the full
+        /// total; the plays, the clears and the plays less them; the PERFECT
+        /// to POOR totals; and PERFECT to BAD. Each saturates at
+        /// [`VALUE_MAX`](super::VALUE_MAX).
+        PLAYER_TIME_H = "player.time_h",
+        PLAYER_TIME_M = "player.time_m",
+        PLAYER_TIME_S = "player.time_s",
+        PLAYER_PLAYS = "player.plays",
+        PLAYER_CLEARS = "player.clears",
+        PLAYER_FAILS = "player.fails",
+        PLAYER_COUNT_PERFECT = "player.count.perfect",
+        PLAYER_COUNT_POOR = "player.count.poor",
+        PLAYER_NOTES = "player.notes",
+        /// The play's target EX score
+        /// ([`ResultChart::target`](crate::ResultChart::target)), under every
+        /// status, and its rate over the view's judged notes in basis points,
+        /// `⌊10 000 · T / 2n⌋`, 0 at `n = 0`, as play's `target.rate_bp`;
+        /// the rate is filled only while [`CHART_NOTES_VALID`].
+        TARGET_EX = "target.ex",
+        TARGET_RATE_BP = "target.rate_bp",
+        /// The lane option the play was arranged by
+        /// ([`ResultChart::lane_option`](crate::ResultChart::lane_option)),
+        /// numbered as play's `lane_option`, under every status.
+        LANE_OPTION = "lane_option",
+        LANE_SOURCE_1 = "lane_source.1",
+        LANE_SOURCE_7 = "lane_source.7",
+        REPLAY_SLOT_1 = "replay.slot.1",
+        REPLAY_SLOT_4 = "replay.slot.4",
+    }
+
     /// The number of fields.
-    pub const COUNT: usize = REPLAY_SLOT_4 as usize + 1;
+    pub const COUNT: usize = super::RESULT.fields.len();
 }
 
 /// The built-in timer slots of [`RESULT`]; `when` timers follow from
 /// [`BUILTIN`](timer::BUILTIN).
 pub mod timer {
-    /// The screen's entry.
-    pub const SCREEN: u16 = 0;
-    /// The fade-out's start; off until it starts.
-    pub const FADEOUT: u16 = 1;
+    crate::slot::slots! {
+        timer(super::RESULT.timers);
+        /// The screen's entry.
+        SCREEN = "screen",
+        /// The fade-out's start; off until it starts.
+        FADEOUT = "fadeout",
+    }
+
     /// The number of built-in timers.
-    pub const BUILTIN: u16 = 2;
+    pub const BUILTIN: u16 = crate::slot::timer_count(super::RESULT.timers);
 }
 
 #[cfg(test)]

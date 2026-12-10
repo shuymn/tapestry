@@ -194,237 +194,245 @@ pub static SELECTION: Schema = Schema {
 
 /// The field slots of [`SELECTION`].
 pub mod field {
-    /// Whether the cursor is on a chart row.
-    pub const CURSOR_CHART: u16 = 0;
-    /// Whether the cursor is on a folder row.
-    pub const CURSOR_FOLDER: u16 = 1;
-    /// Whether the cursor is on the "all charts" row.
-    pub const CURSOR_ALL: u16 = 2;
-    /// The listed charts under a folder row or the "all charts" row under
-    /// the cursor; 0 on another row.
-    pub const CURSOR_CHARTS: u16 = 3;
-    /// Whether the chart under the cursor was played under the chosen
-    /// preset.
-    pub const SELECTED_PLAYED: u16 = 4;
-    /// Its plays; 0 while `selected.played` is false.
-    pub const SELECTED_PLAYS: u16 = 5;
-    /// Whether it has a best under the chosen preset.
-    pub const SELECTED_BEST: u16 = 6;
-    /// The best's EX score; 0 while `selected.best` is false.
-    pub const SELECTED_EX: u16 = 7;
-    /// The best's BP.
-    pub const SELECTED_BP: u16 = 8;
-    /// Its lamp, a [`LampKey`](crate::LampKey) index: `NoPlay` without a
-    /// best, and on a row that is not a chart.
-    pub const SELECTED_LAMP: u16 = 9;
-    /// Whether the largest EX score its summary allows is known.
-    pub const SELECTED_MAX_EX_VALID: u16 = 10;
-    /// That largest EX score; 0 while unknown.
-    pub const SELECTED_MAX_EX: u16 = 11;
-    /// Whether the rate and rank are known: a best and a largest EX score
-    /// above 0.
-    pub const SELECTED_RATE_VALID: u16 = 12;
-    /// `⌊100 · ex / max_ex⌋`.
-    pub const SELECTED_RATE_PERCENT: u16 = 13;
-    /// `⌊10 000 · ex / max_ex⌋ mod 100`.
-    pub const SELECTED_RATE_HUNDREDTHS: u16 = 14;
-    /// The rank, 0 (lowest) to 7 (highest): the greatest `k` with
-    /// `27 · ex ≥ low_k · max_ex`, `low` being 0, 6, 9, 12, 15, 18, 21, 24.
-    pub const SELECTED_RANK: u16 = 15;
-    /// The EX score to the next rank, or to the largest at the top rank.
-    pub const SELECTED_NEXT_RANK: u16 = 16;
-    /// Whether the chart has a summary.
-    pub const SELECTED_SUMMARY: u16 = 17;
-    /// Its judged notes: taps and long notes.
-    pub const SELECTED_NOTES: u16 = 18;
-    /// Its fastest and slowest tempos, whole BPM rounded down.
-    pub const SELECTED_BPM_MAX: u16 = 19;
-    pub const SELECTED_BPM_MIN: u16 = 20;
-    /// Whether its tempos differ.
-    pub const SELECTED_BPM_CHANGE: u16 = 21;
-    /// Its `#PLAYLEVEL` as a number.
-    pub const SELECTED_LEVEL: u16 = 22;
-    /// Its length's whole minutes, and the seconds past them.
-    pub const SELECTED_LENGTH_MIN: u16 = 23;
-    pub const SELECTED_LENGTH_SEC: u16 = 24;
-    /// The chart's judgment class, 0 the hardest to 4 the easiest, from
-    /// its library entry's rank with one validation, as the reference's
-    /// song database computes it; 0 and not valid without a class or off a
-    /// chart row.
-    pub const SELECTED_JUDGE_CLASS: u16 = 25;
-    pub const SELECTED_JUDGE_CLASS_VALID: u16 = 26;
-    /// The counted plays that were clears, and the plays less them; 0
-    /// while `selected.played` is false.
-    pub const SELECTED_CLEARS: u16 = 27;
-    pub const SELECTED_FAILS: u16 = 28;
-    /// The best max combo, of any counted play; 0 without a best.
-    pub const SELECTED_MAX_COMBO: u16 = 29;
-    /// The best EX play's point score
-    /// ([`BestPlay::point`](crate::BestPlay::point)); 0 without one.
-    pub const SELECTED_POINT: u16 = 30;
-    /// Whether the best EX play's notes are known and above 0, which its
-    /// judgment rates divide by.
-    pub const SELECTED_PLAY_NOTES_VALID: u16 = 31;
-    /// The best EX play's judgments, PERFECT to POOR, then its empty
-    /// POORs, FAST and SLOW, as the result's `count.*` fields; 0 without
-    /// one.
-    pub const SELECTED_COUNT_PERFECT: u16 = 32;
-    pub const SELECTED_COUNT_POOR: u16 = 36;
-    pub const SELECTED_COUNT_EMPTY_POOR: u16 = 37;
-    pub const SELECTED_COUNT_FAST: u16 = 38;
-    pub const SELECTED_COUNT_SLOW: u16 = 39;
-    /// Each kind's early and late judgments in pairs, PERFECT to POOR,
-    /// then the empty POORs'.
-    pub const SELECTED_COUNT_EARLY_PERFECT: u16 = 40;
-    pub const SELECTED_COUNT_LATE_EMPTY_POOR: u16 = 51;
-    /// BAD and POOR, POOR and the empty POORs, and all three.
-    pub const SELECTED_COUNT_BAD_POOR: u16 = 52;
-    pub const SELECTED_COUNT_POOR_MISS: u16 = 53;
-    pub const SELECTED_COUNT_BAD_POOR_MISS: u16 = 54;
-    /// Each judgment's count, PERFECT to POOR, in whole percent of the
-    /// best EX play's notes, rounded down; 0 while
-    /// `selected.play_notes_valid` is false.
-    pub const SELECTED_RATE_PERFECT: u16 = 55;
-    pub const SELECTED_RATE_POOR: u16 = 59;
-    /// The player's totals over every counted play
-    /// ([`PlayerTotals`](crate::PlayerTotals)), on every row kind, a folder's too: their play
-    /// time's whole hours, minutes and seconds, each split from the full
-    /// total; the plays, the clears and the plays less them; the PERFECT
-    /// to POOR totals; and PERFECT to BAD. Each saturates at
-    /// [`VALUE_MAX`](super::VALUE_MAX).
-    pub const PLAYER_TIME_H: u16 = SELECTED_RATE_POOR + 1;
-    pub const PLAYER_TIME_M: u16 = PLAYER_TIME_H + 1;
-    pub const PLAYER_TIME_S: u16 = PLAYER_TIME_H + 2;
-    pub const PLAYER_PLAYS: u16 = PLAYER_TIME_H + 3;
-    pub const PLAYER_CLEARS: u16 = PLAYER_TIME_H + 4;
-    pub const PLAYER_FAILS: u16 = PLAYER_TIME_H + 5;
-    pub const PLAYER_COUNT_PERFECT: u16 = PLAYER_TIME_H + 6;
-    pub const PLAYER_COUNT_POOR: u16 = PLAYER_TIME_H + 10;
-    pub const PLAYER_NOTES: u16 = PLAYER_TIME_H + 11;
-    /// Whether the cursor's chart's stage file and banner are drawable
-    /// (options 190 to 193): they read the table the frame builds from
-    /// the displayed update's cursor chart, true when it names a resident
-    /// slot of the live pool generation holding that image, false while
-    /// that chart is pending or absent. The player writes them after the
-    /// view's fields, which reset them.
-    pub const SELECTED_STAGEFILE: u16 = PLAYER_NOTES + 1;
-    pub const SELECTED_BANNER: u16 = SELECTED_STAGEFILE + 1;
-    /// Whether the chart has the scan's preview numbers: its draw with
-    /// seed 0 loaded (design.md "Loading and Song Selection", Summaries).
-    pub const SELECTED_INFO_VALID: u16 = SELECTED_BANNER + 1;
-    /// Its key taps, key long notes, scratch taps and scratch long notes,
-    /// then the rest of its preview numbers; each 0 while
-    /// `selected.info_valid` is false.
-    pub const SELECTED_KEY_TAPS: u16 = SELECTED_INFO_VALID + 1;
-    pub const SELECTED_SCRATCH_LONGS: u16 = SELECTED_INFO_VALID + 4;
-    /// The most notes in any 1× second.
-    pub const SELECTED_DENSITY_PEAK: u16 = SELECTED_INFO_VALID + 5;
-    /// The end density's whole notes per second, and its hundredths.
-    pub const SELECTED_DENSITY_END: u16 = SELECTED_INFO_VALID + 6;
-    pub const SELECTED_DENSITY_END_HUNDREDTHS: u16 = SELECTED_INFO_VALID + 7;
-    /// The average density's whole notes per second, and its hundredths.
-    pub const SELECTED_DENSITY_AVERAGE: u16 = SELECTED_INFO_VALID + 8;
-    pub const SELECTED_DENSITY_AVERAGE_HUNDREDTHS: u16 = SELECTED_INFO_VALID + 9;
-    /// The gauge's TOTAL as the source validates it, truncated.
-    pub const SELECTED_TOTAL: u16 = SELECTED_INFO_VALID + 10;
-    /// The MAIN tempo in whole BPM, rounded down: 0 for a chart whose
-    /// notes weigh nothing; not valid while it is unknown.
-    pub const SELECTED_MAIN_BPM: u16 = SELECTED_INFO_VALID + 11;
-    pub const SELECTED_MAIN_BPM_VALID: u16 = SELECTED_INFO_VALID + 12;
-    /// Whether its library entry has the BGA flag: a `#BMPxx` definition
-    /// naming a file.
-    pub const SELECTED_BGA: u16 = SELECTED_MAIN_BPM_VALID + 1;
-    /// Whether its library entry's seed-0 branch shows a `#TEXT` (a
-    /// channel-99 event naming a defined, non-empty `#TEXTxx`); false
-    /// without a summary.
-    pub const SELECTED_TEXT: u16 = SELECTED_BGA + 1;
-    /// Whether that branch stops: a STOP of positive length stays in its
-    /// play timeline; false without a summary.
-    pub const SELECTED_STOP: u16 = SELECTED_BGA + 2;
-    pub const SELECTED_REPLAY_1: u16 = SELECTED_STOP + 1;
-    pub const SELECTED_REPLAY_4: u16 = SELECTED_REPLAY_1 + 3;
-    /// The player's LN mode: 0 LN, 1 CN, 2 HCN.
-    pub const LN_MODE: u16 = SELECTED_REPLAY_4 + 1;
-    /// The settings' fields, then the application's readouts, from here
-    /// on, which a view leaves as they are
-    /// ([`SelectionSettings`](crate::SelectionSettings),
-    /// [`SelectionFrame::app`](crate::SelectionFrame::app)).
-    pub const SETTINGS: u16 = LN_MODE + 1;
-    /// The display offset in whole ms.
-    pub const SETTINGS_DISPLAY_OFFSET: u16 = SETTINGS;
-    /// The system volume's number, its whole percent rounded half up.
-    pub const SETTINGS_VOLUME_SYSTEM: u16 = SETTINGS + 1;
-    /// Whether the hi-speed is Floating.
-    pub const SETTINGS_FLOATING: u16 = SETTINGS + 2;
-    /// In Floating, the travel duration of the target green number `G`,
-    /// `⌊5 · G / 3⌋` ms, and `G`; 0 in Classic.
-    pub const SETTINGS_DURATION: u16 = SETTINGS + 3;
-    pub const SETTINGS_GREEN: u16 = SETTINGS + 4;
-    /// The source's fixed hi-speed index: 0 in Classic; in Floating 1 to
-    /// 4 by the reference tempo, start, maximum, main and minimum.
-    pub const SETTINGS_FIX_HISPEED: u16 = SETTINGS + 5;
-    /// The source's sorter index of the order: title 0, artist 1, level 4;
-    /// −1 for an order it has no sorter for.
-    pub const SETTINGS_ORDER: u16 = SETTINGS + 6;
-    /// The displayed gauge's look, assist-easy 0 to hazard 5; −1 without
-    /// one.
-    pub const SETTINGS_GAUGE: u16 = SETTINGS + 7;
-    /// Whether SUDDEN+, LIFT and HIDDEN+ are on.
-    pub const SETTINGS_SUDDEN: u16 = SETTINGS + 8;
-    pub const SETTINGS_LIFT: u16 = SETTINGS + 9;
-    pub const SETTINGS_HIDDEN: u16 = SETTINGS + 10;
-    pub const SETTINGS_GAUGE_SHIFT: u16 = SETTINGS_HIDDEN + 1;
-    pub const SETTINGS_GAUGE_SHIFT_FLOOR: u16 = SETTINGS_GAUGE_SHIFT + 1;
-    /// The source's judgment-algorithm index of the chosen preset's press
-    /// assignment: 0 (combo) for combo priority, 1 (duration) for the
-    /// nearest note, earlier at a tie; −1 without a preset.
-    pub const SETTINGS_JUDGE_ALGORITHM: u16 = SETTINGS_GAUGE_SHIFT_FLOOR + 1;
-    /// The key and background volumes' numbers, each its whole percent
-    /// rounded half up.
-    pub const SETTINGS_VOLUME_KEY: u16 = SETTINGS_JUDGE_ALGORITHM + 1;
-    pub const SETTINGS_VOLUME_BACKGROUND: u16 = SETTINGS_VOLUME_KEY + 1;
-    /// The BGA setting (`[bga] mode`): 0 on, 1 autoplay, 2 off, the
-    /// source's numbering; and whether it shows a play's BGA in this
-    /// session (options 40 and 41).
-    pub const SETTINGS_BGA: u16 = SETTINGS_VOLUME_BACKGROUND + 1;
-    pub const SETTINGS_BGA_SHOWN: u16 = SETTINGS_BGA + 1;
-    /// The lane option the next chart chosen plays with, as the option
-    /// panels leave it (design.md "Lane Options"), numbered as play's
-    /// `lane_option`.
-    pub const SETTINGS_LANE_OPTION: u16 = SETTINGS_BGA_SHOWN + 1;
-    /// The seven assist options the next chart chosen plays with, 1 when
-    /// on, in `AssistOptions`' bit order: `expand_judge` first, `no_mine`
-    /// last.
-    pub const ASSIST_EXPAND_JUDGE: u16 = SETTINGS_LANE_OPTION + 1;
-    pub const ASSIST_NO_MINE: u16 = ASSIST_EXPAND_JUDGE + 6;
-    /// The application's readouts of the frame
-    /// ([`SelectionFrame::app`](crate::SelectionFrame::app)), as play's
-    /// fields of the same names, after the settings: the frames presented
-    /// in the last second, the local year, month (1 to 12), day, 24-hour
-    /// hour, minute and second, then the uptime's whole hours (unwrapped),
-    /// its minutes within the hour and its seconds within the minute.
-    pub const APP_FPS: u16 = ASSIST_NO_MINE + 1;
-    pub const CLOCK_YEAR: u16 = APP_FPS + 1;
-    pub const CLOCK_SECOND: u16 = APP_FPS + 6;
-    pub const APP_UPTIME_H: u16 = APP_FPS + 7;
-    pub const APP_UPTIME_S: u16 = APP_FPS + 9;
+    crate::slot::slots! {
+        field(super::SELECTION.fields);
+        /// Whether the cursor is on a chart row.
+        CURSOR_CHART = "cursor.chart",
+        /// Whether the cursor is on a folder row.
+        CURSOR_FOLDER = "cursor.folder",
+        /// Whether the cursor is on the "all charts" row.
+        CURSOR_ALL = "cursor.all",
+        /// The listed charts under a folder row or the "all charts" row under
+        /// the cursor; 0 on another row.
+        CURSOR_CHARTS = "cursor.charts",
+        /// Whether the chart under the cursor was played under the chosen
+        /// preset.
+        SELECTED_PLAYED = "selected.played",
+        /// Its plays; 0 while `selected.played` is false.
+        SELECTED_PLAYS = "selected.plays",
+        /// Whether it has a best under the chosen preset.
+        SELECTED_BEST = "selected.best",
+        /// The best's EX score; 0 while `selected.best` is false.
+        SELECTED_EX = "selected.ex",
+        /// The best's BP.
+        SELECTED_BP = "selected.bp",
+        /// Its lamp, a [`LampKey`](crate::LampKey) index: `NoPlay` without a
+        /// best, and on a row that is not a chart.
+        SELECTED_LAMP = "selected.lamp",
+        /// Whether the largest EX score its summary allows is known.
+        SELECTED_MAX_EX_VALID = "selected.max_ex_valid",
+        /// That largest EX score; 0 while unknown.
+        SELECTED_MAX_EX = "selected.max_ex",
+        /// Whether the rate and rank are known: a best and a largest EX score
+        /// above 0.
+        SELECTED_RATE_VALID = "selected.rate_valid",
+        /// `⌊100 · ex / max_ex⌋`.
+        SELECTED_RATE_PERCENT = "selected.rate_percent",
+        /// `⌊10 000 · ex / max_ex⌋ mod 100`.
+        SELECTED_RATE_HUNDREDTHS = "selected.rate_hundredths",
+        /// The rank, 0 (lowest) to 7 (highest): the greatest `k` with
+        /// `27 · ex ≥ low_k · max_ex`, `low` being 0, 6, 9, 12, 15, 18, 21, 24.
+        SELECTED_RANK = "selected.rank",
+        /// The EX score to the next rank, or to the largest at the top rank.
+        SELECTED_NEXT_RANK = "selected.next_rank",
+        /// Whether the chart has a summary.
+        SELECTED_SUMMARY = "selected.summary",
+        /// Its judged notes: taps and long notes.
+        SELECTED_NOTES = "selected.notes",
+        /// Its fastest and slowest tempos, whole BPM rounded down.
+        SELECTED_BPM_MAX = "selected.bpm_max",
+        SELECTED_BPM_MIN = "selected.bpm_min",
+        /// Whether its tempos differ.
+        SELECTED_BPM_CHANGE = "selected.bpm_change",
+        /// Its `#PLAYLEVEL` as a number.
+        SELECTED_LEVEL = "selected.level",
+        /// Its length's whole minutes, and the seconds past them.
+        SELECTED_LENGTH_MIN = "selected.length_min",
+        SELECTED_LENGTH_SEC = "selected.length_sec",
+        /// The chart's judgment class, 0 the hardest to 4 the easiest, from
+        /// its library entry's rank with one validation, as the reference's
+        /// song database computes it; 0 and not valid without a class or off a
+        /// chart row.
+        SELECTED_JUDGE_CLASS = "selected.judge_class",
+        SELECTED_JUDGE_CLASS_VALID = "selected.judge_class_valid",
+        /// The counted plays that were clears, and the plays less them; 0
+        /// while `selected.played` is false.
+        SELECTED_CLEARS = "selected.clears",
+        SELECTED_FAILS = "selected.fails",
+        /// The best max combo, of any counted play; 0 without a best.
+        SELECTED_MAX_COMBO = "selected.max_combo",
+        /// The best EX play's point score
+        /// ([`BestPlay::point`](crate::BestPlay::point)); 0 without one.
+        SELECTED_POINT = "selected.point",
+        /// Whether the best EX play's notes are known and above 0, which its
+        /// judgment rates divide by.
+        SELECTED_PLAY_NOTES_VALID = "selected.play_notes_valid",
+        /// The best EX play's judgments, PERFECT to POOR, then its empty
+        /// POORs, FAST and SLOW, as the result's `count.*` fields; 0 without
+        /// one.
+        SELECTED_COUNT_PERFECT = "selected.count.perfect",
+        SELECTED_COUNT_POOR = "selected.count.poor",
+        SELECTED_COUNT_EMPTY_POOR = "selected.count.empty_poor",
+        SELECTED_COUNT_FAST = "selected.count.fast",
+        SELECTED_COUNT_SLOW = "selected.count.slow",
+        /// Each kind's early and late judgments in pairs, PERFECT to POOR,
+        /// then the empty POORs'.
+        SELECTED_COUNT_EARLY_PERFECT = "selected.count.early.perfect",
+        SELECTED_COUNT_LATE_EMPTY_POOR = "selected.count.late.empty_poor",
+        /// BAD and POOR, POOR and the empty POORs, and all three.
+        SELECTED_COUNT_BAD_POOR = "selected.count.bad_poor",
+        SELECTED_COUNT_POOR_MISS = "selected.count.poor_miss",
+        SELECTED_COUNT_BAD_POOR_MISS = "selected.count.bad_poor_miss",
+        /// Each judgment's count, PERFECT to POOR, in whole percent of the
+        /// best EX play's notes, rounded down; 0 while
+        /// `selected.play_notes_valid` is false.
+        SELECTED_RATE_PERFECT = "selected.rate.perfect",
+        SELECTED_RATE_POOR = "selected.rate.poor",
+        /// The player's totals over every counted play
+        /// ([`PlayerTotals`](crate::PlayerTotals)), on every row kind, a folder's too: their play
+        /// time's whole hours, minutes and seconds, each split from the full
+        /// total; the plays, the clears and the plays less them; the PERFECT
+        /// to POOR totals; and PERFECT to BAD. Each saturates at
+        /// [`VALUE_MAX`](super::VALUE_MAX).
+        PLAYER_TIME_H = "player.time_h",
+        PLAYER_TIME_M = "player.time_m",
+        PLAYER_TIME_S = "player.time_s",
+        PLAYER_PLAYS = "player.plays",
+        PLAYER_CLEARS = "player.clears",
+        PLAYER_FAILS = "player.fails",
+        PLAYER_COUNT_PERFECT = "player.count.perfect",
+        PLAYER_COUNT_POOR = "player.count.poor",
+        PLAYER_NOTES = "player.notes",
+        /// Whether the cursor's chart's stage file and banner are drawable
+        /// (options 190 to 193): they read the table the frame builds from
+        /// the displayed update's cursor chart, true when it names a resident
+        /// slot of the live pool generation holding that image, false while
+        /// that chart is pending or absent. The player writes them after the
+        /// view's fields, which reset them.
+        SELECTED_STAGEFILE = "selected.stagefile",
+        SELECTED_BANNER = "selected.banner",
+        /// Whether the chart has the scan's preview numbers: its draw with
+        /// seed 0 loaded (design.md "Loading and Song Selection", Summaries).
+        SELECTED_INFO_VALID = "selected.info_valid",
+        /// Its key taps, key long notes, scratch taps and scratch long notes,
+        /// then the rest of its preview numbers; each 0 while
+        /// `selected.info_valid` is false.
+        SELECTED_KEY_TAPS = "selected.key_taps",
+        SELECTED_SCRATCH_LONGS = "selected.scratch_longs",
+        /// The most notes in any 1× second.
+        SELECTED_DENSITY_PEAK = "selected.density_peak",
+        /// The end density's whole notes per second, and its hundredths.
+        SELECTED_DENSITY_END = "selected.density_end",
+        SELECTED_DENSITY_END_HUNDREDTHS = "selected.density_end_hundredths",
+        /// The average density's whole notes per second, and its hundredths.
+        SELECTED_DENSITY_AVERAGE = "selected.density_average",
+        SELECTED_DENSITY_AVERAGE_HUNDREDTHS = "selected.density_average_hundredths",
+        /// The gauge's TOTAL as the source validates it, truncated.
+        SELECTED_TOTAL = "selected.total",
+        /// The MAIN tempo in whole BPM, rounded down: 0 for a chart whose
+        /// notes weigh nothing; not valid while it is unknown.
+        SELECTED_MAIN_BPM = "selected.main_bpm",
+        SELECTED_MAIN_BPM_VALID = "selected.main_bpm_valid",
+        /// Whether its library entry has the BGA flag: a `#BMPxx` definition
+        /// naming a file.
+        SELECTED_BGA = "selected.bga",
+        /// Whether its library entry's seed-0 branch shows a `#TEXT` (a
+        /// channel-99 event naming a defined, non-empty `#TEXTxx`); false
+        /// without a summary.
+        SELECTED_TEXT = "selected.text",
+        /// Whether that branch stops: a STOP of positive length stays in its
+        /// play timeline; false without a summary.
+        SELECTED_STOP = "selected.stop",
+        SELECTED_REPLAY_1 = "selected.replay.1",
+        SELECTED_REPLAY_4 = "selected.replay.4",
+        /// The player's LN mode: 0 LN, 1 CN, 2 HCN.
+        LN_MODE = "ln_mode",
+        /// The settings' fields, then the application's readouts, from here
+        /// on, which a view leaves as they are
+        /// ([`SelectionSettings`](crate::SelectionSettings),
+        /// [`SelectionFrame::app`](crate::SelectionFrame::app)).
+        SETTINGS = "settings.display_offset",
+        /// The display offset in whole ms.
+        SETTINGS_DISPLAY_OFFSET = "settings.display_offset",
+        /// The system volume's number, its whole percent rounded half up.
+        SETTINGS_VOLUME_SYSTEM = "settings.volume_system",
+        /// Whether the hi-speed is Floating.
+        SETTINGS_FLOATING = "settings.floating",
+        /// In Floating, the travel duration of the target green number `G`,
+        /// `⌊5 · G / 3⌋` ms, and `G`; 0 in Classic.
+        SETTINGS_DURATION = "settings.duration",
+        SETTINGS_GREEN = "settings.green",
+        /// The source's fixed hi-speed index: 0 in Classic; in Floating 1 to
+        /// 4 by the reference tempo, start, maximum, main and minimum.
+        SETTINGS_FIX_HISPEED = "settings.fix_hispeed",
+        /// The source's sorter index of the order: title 0, artist 1, level 4;
+        /// −1 for an order it has no sorter for.
+        SETTINGS_ORDER = "settings.order",
+        /// The displayed gauge's look, assist-easy 0 to hazard 5; −1 without
+        /// one.
+        SETTINGS_GAUGE = "settings.gauge",
+        /// Whether SUDDEN+, LIFT and HIDDEN+ are on.
+        SETTINGS_SUDDEN = "settings.sudden",
+        SETTINGS_LIFT = "settings.lift",
+        SETTINGS_HIDDEN = "settings.hidden",
+        SETTINGS_GAUGE_SHIFT = "settings.gauge_shift",
+        SETTINGS_GAUGE_SHIFT_FLOOR = "settings.gauge_shift_floor",
+        /// The source's judgment-algorithm index of the chosen preset's press
+        /// assignment: 0 (combo) for combo priority, 1 (duration) for the
+        /// nearest note, earlier at a tie; −1 without a preset.
+        SETTINGS_JUDGE_ALGORITHM = "settings.judge_algorithm",
+        /// The key and background volumes' numbers, each its whole percent
+        /// rounded half up.
+        SETTINGS_VOLUME_KEY = "settings.volume_key",
+        SETTINGS_VOLUME_BACKGROUND = "settings.volume_background",
+        /// The BGA setting (`[bga] mode`): 0 on, 1 autoplay, 2 off, the
+        /// source's numbering; and whether it shows a play's BGA in this
+        /// session (options 40 and 41).
+        SETTINGS_BGA = "settings.bga",
+        SETTINGS_BGA_SHOWN = "settings.bga_shown",
+        /// The lane option the next chart chosen plays with, as the option
+        /// panels leave it (design.md "Lane Options"), numbered as play's
+        /// `lane_option`.
+        SETTINGS_LANE_OPTION = "settings.lane_option",
+        /// The seven assist options the next chart chosen plays with, 1 when
+        /// on, in `AssistOptions`' bit order: `expand_judge` first, `no_mine`
+        /// last.
+        ASSIST_EXPAND_JUDGE = "assist.expand_judge",
+        ASSIST_NO_MINE = "assist.no_mine",
+        /// The application's readouts of the frame
+        /// ([`SelectionFrame::app`](crate::SelectionFrame::app)), as play's
+        /// fields of the same names, after the settings: the frames presented
+        /// in the last second, the local year, month (1 to 12), day, 24-hour
+        /// hour, minute and second, then the uptime's whole hours (unwrapped),
+        /// its minutes within the hour and its seconds within the minute.
+        APP_FPS = "app.fps",
+        CLOCK_YEAR = "clock.year",
+        CLOCK_SECOND = "clock.second",
+        APP_UPTIME_H = "app.uptime_h",
+        APP_UPTIME_S = "app.uptime_s",
+    }
+
     /// The number of fields.
-    pub const COUNT: usize = APP_UPTIME_S as usize + 1;
+    pub const COUNT: usize = super::SELECTION.fields.len();
 }
 
 /// The built-in timer slots of [`SELECTION`]; `when` timers follow from
 /// [`BUILTIN`](timer::BUILTIN).
 pub mod timer {
-    /// The screen's entry.
-    pub const SCREEN: u16 = 0;
-    /// The cursor's latest move.
-    pub const CHANGE: u16 = 1;
-    /// Panel 1 to 3's opening; off while it is closed.
-    pub const PANEL1: u16 = 2;
-    pub const PANEL2: u16 = 3;
-    pub const PANEL3: u16 = 4;
+    crate::slot::slots! {
+        timer(super::SELECTION.timers);
+        /// The screen's entry.
+        SCREEN = "screen",
+        /// The cursor's latest move.
+        CHANGE = "select.change",
+        /// Panel 1 to 3's opening; off while it is closed.
+        PANEL1 = "panel1",
+        PANEL2 = "panel2",
+        PANEL3 = "panel3",
+    }
+
     /// The number of built-in timers.
-    pub const BUILTIN: u16 = 5;
+    pub const BUILTIN: u16 = crate::slot::timer_count(super::SELECTION.timers);
 }
 
 #[cfg(test)]

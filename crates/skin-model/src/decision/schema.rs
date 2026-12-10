@@ -22,16 +22,20 @@ pub static DECISION: Schema = Schema {
 
 /// The built-in timer slots of [`DECISION`].
 pub mod timer {
-    /// The choice: the screen's start.
-    pub const SCREEN: u16 = 0;
-    /// The fade-out's start (the source's timer 2); off until it starts.
-    pub const FADEOUT: u16 = 1;
-    /// The end of the skin's input declaration (the source's timer 1):
-    /// on from the choice plus `input`. It drives the skin's drawing
-    /// and changes nothing else.
-    pub const INPUT: u16 = 2;
+    crate::slot::slots! {
+        timer(super::DECISION.timers);
+        /// The choice: the screen's start.
+        SCREEN = "screen",
+        /// The fade-out's start (the source's timer 2); off until it starts.
+        FADEOUT = "fadeout",
+        /// The end of the skin's input declaration (the source's timer 1):
+        /// on from the choice plus `input`. It drives the skin's drawing
+        /// and changes nothing else.
+        INPUT = "input",
+    }
+
     /// The number of built-in timers.
-    pub const BUILTIN: u16 = 3;
+    pub const BUILTIN: u16 = crate::slot::timer_count(super::DECISION.timers);
 }
 
 #[cfg(test)]
