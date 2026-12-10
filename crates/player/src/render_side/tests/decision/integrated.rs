@@ -1451,6 +1451,13 @@ fn full_set_draws_the_decision_then_plays_to_a_skinned_result() {
             ran, frames, ended, ..
         } = run(&set, None, |side| {
             side.prepared();
+            assert!(
+                wait_until(|| first(&side.seen.frames(), 0, |f| {
+                    matches!(f, Frame::Selection { skinned: true })
+                })
+                .is_some()),
+                "{entry}: never drew the select screen's skin"
+            );
             side.seen.probe.store(true, Ordering::Release);
             let (chosen, origin, mark) = side.choose(MenuKey::Enter);
             assert_eq!(
@@ -3369,7 +3376,15 @@ fn a_replay_slot_plays_back_through_the_decision_skin() {
             side.slot_held(one)
         });
         let played = side.seen.playing.load(Ordering::Acquire);
+        let from = side.seen.frames().len();
         side.controls.command(Command::Quit);
+        assert!(
+            wait_until(|| first(&side.seen.frames(), from, |f| {
+                matches!(f, Frame::Selection { .. })
+            })
+            .is_some()),
+            "never back on the select screen"
+        );
         play_back_slot_one(side);
         play_to_the_result(side, played);
     });
