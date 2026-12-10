@@ -803,9 +803,8 @@ fn heartbeat_stall_reaps_the_worker_in_selection() {
         })
         .expect("not terminated within 5 s");
     assert!(
-        terminated - suspended <= Deadlines::GAME.heartbeat + SLACK,
-        "{:?}",
-        terminated - suspended
+        terminated <= suspended + Deadlines::GAME.heartbeat + SLACK,
+        "terminated at {terminated:?}, suspended at {suspended:?}"
     );
     let opened = rig.event(Duration::ZERO, |e| *e == Event::Opened);
     assert!(
