@@ -14583,7 +14583,7 @@ pub(crate) mod tests {
             "the first frame adds 0"
         );
         clock.set(at(60));
-        until_drawn_at(at(60), 2);
+        until_drawn_at(at(60), 3);
         let (angle, previous) = {
             let s = seen.lock().unwrap();
             (s[s.len() - 1].0, s[s.len() - 2].1)
@@ -14603,6 +14603,7 @@ pub(crate) mod tests {
         link.turntable(1, false);
         assert!(link.fence(Duration::from_secs(5)));
         let n = count();
+        assert!(wait_until(|| count() > n + 1));
         clock.set(at(200));
         until_drawn_at(at(200), 3);
         assert!(
