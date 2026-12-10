@@ -380,7 +380,6 @@ fn wait_until(done: impl Fn() -> bool) -> bool {
     wait_for(Duration::from_secs(30), done)
 }
 
-/// Waits up to `bound` for `done`.
 fn wait_for(bound: Duration, done: impl Fn() -> bool) -> bool {
     let end = Instant::now() + bound;
     while Instant::now() < end {
@@ -1729,10 +1728,10 @@ fn a_job_past_the_stop_wait_is_abandoned() {
             && WORKERS.load(Ordering::SeqCst) == 0),
         "the abandoned thread never ended"
     );
-    drop(serial);
     assert_eq!(dropped.lock().unwrap().as_deref(), Some("skin-import"));
     assert_eq!(vm_hooks::live(), base);
     assert_eq!(counted(), (started_before + 1, joined));
+    drop(serial);
 }
 
 /// An outcome already received does not end the wait for the thread: held
