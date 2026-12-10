@@ -207,7 +207,6 @@ mod paid {
             n: usize,
             write: impl FnOnce(&mut String) -> Option<()>,
         ) -> Option<String> {
-            self.fits(n);
             self.begin();
             let mut out = String::with_capacity(n);
             write(&mut out)?;
