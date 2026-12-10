@@ -48,9 +48,10 @@
 //! jobs and `PART` to its own `<n>` in its job-level `env` and nowhere else,
 //! so the parts are 1 to `PARTS` once each; one job defines the shared steps
 //! as `&dev-tools-steps` and the others alias them, and those steps run
-//! `cargo nextest run` once, with the partition `slice:$PART/$PARTS`; and the
-//! `windows` job needs each part and the jobs of [`GATED_JOBS`], names each
-//! result once in its `RESULTS` and checks that list's length. A workflow
+//! `cargo nextest run` once, with the partition `slice:$PART/$PARTS`, in a
+//! step without an `if:`; and the `windows` job needs each part and the jobs
+//! of [`GATED_JOBS`], names each result once in its `RESULTS` and checks that
+//! list's length in a step without an `if:`. A workflow
 //! that is not in this shape fails the check.
 //!
 //! The workflow is read line by line, enough for its own form: the list
@@ -1474,6 +1475,50 @@ pub const STEPS_ANCHOR: &str = "dev-tools-steps";
 pub const PARTITION: &str = "slice:$PART/$PARTS";
 pub const GATED_JOBS: &[&str] = &["windows-test", "windows-release"];
 
+fn conditioned_steps(steps: &[&str], marker: &str) -> Vec<String> {
+    let Some(indent) = steps
+        .iter()
+        .find(|l| l.trim_start().starts_with("- "))
+        .map(|l| indent_of(l))
+    else {
+        return Vec::new();
+    };
+    let mut items: Vec<Vec<&str>> = Vec::new();
+    for line in steps {
+        if indent_of(line) == indent && line.trim_start().starts_with("- ") {
+            items.push(Vec::new());
+        }
+        if let Some(item) = items.last_mut() {
+            item.push(line);
+        }
+    }
+    items
+        .iter()
+        .filter(|item| item.iter().any(|l| l.contains(marker)))
+        .filter(|item| {
+            item.iter().any(|l| {
+                let key = if indent_of(l) == indent {
+                    l.trim_start().strip_prefix("- ").unwrap_or_default()
+                } else if indent_of(l) == indent + 2 {
+                    l
+                } else {
+                    ""
+                };
+                key_value(key, "if").is_some()
+            })
+        })
+        .map(|item| {
+            item.iter()
+                .find_map(|l| {
+                    let l = l.trim_start();
+                    key_value(l.strip_prefix("- ").unwrap_or(l), "name")
+                })
+                .unwrap_or("(unnamed)")
+                .to_owned()
+        })
+        .collect()
+}
+
 fn partition_runs(steps: &[&str]) -> anyhow::Result<Vec<String>> {
     let text: String = steps.iter().map(|l| format!("{l}\n")).collect();
     let mut out = Vec::new();
@@ -1587,6 +1632,13 @@ pub fn check_dev_tools_parts(workflow: &str) -> Vec<String> {
             ));
         }
     }
+    for steps in &anchors {
+        for name in conditioned_steps(steps, "nextest run") {
+            out.push(format!(
+                "{WORKFLOW}: the `&{STEPS_ANCHOR}` step `{name}` runs the tests under an `if:`"
+            ));
+        }
+    }
     match anchors.as_slice() {
         [steps] => match partition_runs(steps) {
             Ok(runs) => match runs.as_slice() {
@@ -1667,6 +1719,13 @@ pub fn check_dev_tools_parts(workflow: &str) -> Vec<String> {
         if !needs.iter().any(|n| n == name) {
             out.push(format!(
                 "{WORKFLOW}: `{AGGREGATE_JOB}`'s `RESULTS` names `{name}`, which it does not need"
+            ));
+        }
+    }
+    if let [(k, _)] = keys_at(lines, "steps", 4).as_slice() {
+        for name in conditioned_steps(&block_at(lines, *k), "test \"$#\" -eq") {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}`'s step `{name}` checks the results under an `if:`"
             ));
         }
     }
@@ -1864,6 +1923,27 @@ mod tests {
             [
                 "job `windows-dev-tools-2`'s `steps` are neither `&dev-tools-steps` nor `*dev-tools-steps`"
             ]
+        );
+        assert_eq!(
+            parts_out(&edited(
+                "      - name: Test\n",
+                "      - name: Test\n        if: ${{ env.PART == '1' }}\n",
+            )),
+            ["the `&dev-tools-steps` step `Test` runs the tests under an `if:`"]
+        );
+        assert_eq!(
+            parts_out(&edited(
+                "      - name: Check\n",
+                "      - name: Check\n        if: false\n",
+            )),
+            ["`windows`'s step `Check` checks the results under an `if:`"]
+        );
+        assert_eq!(
+            parts_out(&edited(
+                "      - name: List\n",
+                "      - name: List\n        if: ${{ env.PART == '1' }}\n",
+            )),
+            Vec::<String>::new()
         );
         let release_gone = parts_workflow(
             &HEALTHY,
