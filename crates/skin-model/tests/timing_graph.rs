@@ -320,6 +320,28 @@ fn a_negative_size_draws_nothing() {
     }
 }
 
+#[test]
+fn an_untrimmed_fit_at_a_negative_size_draws_nothing() {
+    use skin_model::GraphFit;
+    let cases = [
+        ([0, 0, 10, -5], GraphFit::Width { trim: false }),
+        ([0, 0, -5, 10], GraphFit::Height { trim: false }),
+        ([0, 0, 10, 0], GraphFit::Outer { trim: false }),
+        ([10, 10, -5, -5], GraphFit::Exact { trim: false }),
+        ([10, 10, 0, 0], GraphFit::NoLarger),
+    ];
+    for (r, fit) in cases {
+        let mut fx = fixture(vec![TimingGraphDef { fit, ..graph(301) }], &[(0, r)]);
+        fx.view(&view(&[(-150, 5), (0, 9), (150, 5)], Some((140, 260))));
+        fx.frame(0);
+        assert!(
+            fx.quads().is_empty(),
+            "{r:?} {fit:?}: {:?}",
+            fx.quads().first()
+        );
+    }
+}
+
 /// The distribution fits by its `GraphFit` against its texture of `gx` ×
 /// scale texels, as the source's stretch fits it (D8): 301 columns at
 /// scale 10 with no sample. No resize centres 301 × 10 in a 602 × 200
