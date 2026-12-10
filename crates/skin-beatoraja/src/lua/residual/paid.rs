@@ -1,5 +1,19 @@
 use super::{Analysis, R, did, stop, units};
 
+#[cfg(test)]
+macro_rules! overshoot {
+    ($($check:tt)*) => {
+        assert!($($check)*)
+    };
+}
+
+#[cfg(not(test))]
+macro_rules! overshoot {
+    ($($check:tt)*) => {
+        debug_assert!($($check)*)
+    };
+}
+
 #[must_use]
 #[derive(Debug)]
 pub(crate) struct Paid {
@@ -29,7 +43,7 @@ impl Paid {
     }
 
     fn fits(&self, n: usize) {
-        debug_assert!(
+        overshoot!(
             units(n) <= self.units,
             "{}: {n} units past a charge of {}",
             self.site,
@@ -115,7 +129,7 @@ pub(crate) struct Buffer<T> {
 impl<T> Buffer<T> {
     pub(crate) fn push(&mut self, item: T) {
         let len = self.items.len().saturating_add(1);
-        debug_assert!(
+        overshoot!(
             len <= self.n,
             "{}: held {len} items past its {}",
             self.site,
@@ -139,7 +153,7 @@ pub(crate) struct Text {
 impl Text {
     pub(crate) fn push_str(&mut self, s: &str) {
         let len = self.out.len().saturating_add(s.len());
-        debug_assert!(
+        overshoot!(
             len <= self.n,
             "{}: wrote {len} bytes past its {}",
             self.site,
