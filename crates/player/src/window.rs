@@ -38,7 +38,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::monitor::MonitorHandle;
 use winit::platform::scancode::PhysicalKeyExtScancode;
 use winit::platform::windows::EventLoopBuilderExtWindows;
@@ -605,7 +605,7 @@ impl ApplicationHandler<Ask> for App {
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
-                self.keys.shift = modifiers.state().shift_key();
+                self.keys.modifiers(modifiers.state());
             }
             WindowEvent::KeyboardInput {
                 event,
@@ -726,6 +726,9 @@ impl ApplicationHandler<Ask> for App {
 impl App {
     /// The window's focus is `focused` ([`focus_changed`]).
     fn focus(&mut self, focused: bool) {
+        if !focused {
+            self.keys.focus_lost();
+        }
         let window = self.window.as_ref();
         focus_changed(
             &mut self.capture,
@@ -1331,6 +1334,7 @@ struct Keys {
     /// pressed in: only it repeats, while that epoch is current.
     menu_press: Option<(PhysicalKey, u64)>,
     shift: bool,
+    system: bool,
 }
 
 impl Keys {
@@ -1345,7 +1349,17 @@ impl Keys {
             pressed_in: [None; 6],
             menu_press: None,
             shift: false,
+            system: false,
         }
+    }
+
+    fn modifiers(&mut self, state: ModifiersState) {
+        self.shift = state.shift_key();
+        self.system = state.alt_key() || state.control_key() || state.super_key();
+    }
+
+    fn focus_lost(&mut self) {
+        self.system = false;
     }
 
     /// F1 (0) or F2 (1), if `key` is one.
@@ -1444,7 +1458,9 @@ fn key_pressed(controls: &Controls, key: PhysicalKey, repeat: bool, keys: &mut K
             .get_mut(i)
             .zip(keys.settings.get(i))
             .map(|(p, s)| {
-                if !repeat {
+                if keys.system {
+                    *p = None;
+                } else if !repeat {
                     *p = Some(scene);
                 }
                 (*p, s)
@@ -2513,7 +2529,7 @@ mod tests {
     }
     use game::{Adjust, Command, DeviceSettings};
     use input::{DeviceKind, QpcClock};
-    use winit::keyboard::{KeyCode, PhysicalKey};
+    use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
     use winit::platform::scancode::PhysicalKeyExtScancode;
 
     use super::{Keys, key_pressed, window_key};
@@ -2696,6 +2712,73 @@ mod tests {
         assert_eq!(offset(&c), 2_000, "held across the scene change");
         key_pressed(&c, f6, false, &mut keys);
         assert_eq!(offset(&c), 3_000, "pressed afresh");
+    }
+
+    fn half_volume_controls() -> Controls {
+        let half = game::Volume {
+            percent: 50,
+            intent: false,
+        };
+        let tuning = crate::tuning::LiveTuning::new(game::Tuning {
+            system: half,
+            key: half,
+            background: half,
+            display_offset_us: 0,
+            input_offset_us: 0,
+        });
+        Controls::with_tuning(QpcClock::start(), std::sync::Arc::new(tuning))
+    }
+
+    #[test]
+    fn settings_keys_under_a_system_modifier_step_nothing() {
+        for held in [
+            ModifiersState::ALT,
+            ModifiersState::CONTROL,
+            ModifiersState::SUPER,
+            ModifiersState::ALT | ModifiersState::SHIFT,
+        ] {
+            let c = half_volume_controls();
+            let mut keys = Keys::new(None, None);
+            let before = c.tuning().get();
+            keys.modifiers(held);
+            for a in Adjust::ALL {
+                press(&c, &mut keys, a, false);
+                press(&c, &mut keys, a, true);
+                release(&c, &keys, a);
+            }
+            assert_eq!(c.tuning().get(), before, "{held:?}");
+        }
+    }
+
+    #[test]
+    fn f4_after_alt_is_released_steps_the_volume() {
+        let c = half_volume_controls();
+        let mut keys = Keys::new(None, None);
+        let f4 = PhysicalKey::Code(KeyCode::F4);
+        let volume = |c: &Controls| c.tuning().get().key.percent;
+        key_pressed(&c, f4, false, &mut keys);
+        super::key_released(&c, f4, &keys);
+        assert_eq!(volume(&c), 55);
+        keys.modifiers(ModifiersState::ALT);
+        key_pressed(&c, f4, false, &mut keys);
+        assert_eq!(volume(&c), 55);
+        keys.modifiers(ModifiersState::empty());
+        key_pressed(&c, f4, true, &mut keys);
+        assert_eq!(volume(&c), 55, "a repeat of the press under Alt");
+        key_pressed(&c, f4, false, &mut keys);
+        assert_eq!(volume(&c), 60);
+        assert_eq!(c.tuning().get().background.percent, 60);
+    }
+
+    #[test]
+    fn focus_loss_clears_the_system_modifiers() {
+        let c = half_volume_controls();
+        let mut keys = Keys::new(None, None);
+        keys.modifiers(ModifiersState::ALT | ModifiersState::SHIFT);
+        keys.focus_lost();
+        assert!(keys.shift);
+        press(&c, &mut keys, Adjust::VolumeUp, false);
+        assert_eq!(c.tuning().get().key.percent, 55);
     }
 
     /// Controls on the clock, the settings keys starting from 100 %
