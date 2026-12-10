@@ -1092,6 +1092,34 @@ fn presses_whose_chart_never_came_are_dropped() {
     assert_eq!(val(&v, "cover.adjusting"), "false", "{v}");
 }
 
+#[test]
+fn a_pad_choice_waits_for_the_decision_skin_it_cancels() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(&fx, "a_pad_choice_waits_for_the_decision_skin_it_cancels");
+    write_chart(&fx.library(), "a", "譜面A");
+    write_pad_device(&fx);
+    write_player(&fx, &decision_skin(&fx));
+    let stdout = run_ok(
+        &fx,
+        &[
+            "cursor = { path = \"library/a/a.bms\" }",
+            "pad = { on = \"choice\", presses = [[\"key2\", 900, 950]] }",
+            "pad = { presses = [[\"key1\", 0, 50]] }",
+            "quit = {}",
+        ],
+    );
+    let decisions = lines(&stdout, "dev: decision ");
+    assert_eq!(decisions.len(), 1, "{stdout}");
+    assert!(decisions[0].contains(": skin,"), "{stdout}");
+    let spans = lines(&stdout, "dev: span decision ");
+    assert_eq!(spans.len(), 1, "{stdout}");
+    assert!(
+        figure(spans[0], "last") - figure(spans[0], "first") < 5_000_000,
+        "{stdout}"
+    );
+    assert!(lines(&stdout, "play 1:").is_empty(), "{stdout}");
+}
+
 /// Presses waiting for the chart of a practice choice are kept through
 /// the practice page, which is no entry into selection, and reach the
 /// round its Start plays: START held from 500 to 1 500 ms of the round's
