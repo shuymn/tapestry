@@ -5941,6 +5941,90 @@ fn a_first_payload_switched_from_is_owned_only_where_the_report_counts_it() {
     rig.link.exit();
 }
 
+/// A switch from view A to a distinct B whose first submission loses the
+/// device drains A before the report that leaves A's atlas out is
+/// published (design.md "Memory Budget", "Recovery"): with the recovery
+/// held, nothing keeps A's bundle or its pages at that report, the
+/// recovery draws B, and a switch to a distinct C then names only B's
+/// and C's atlases.
+#[test]
+fn a_switch_lost_on_its_first_submission_drains_the_view_it_replaced() {
+    let (_x0d, x0) = fixed_skin();
+    let (_ad, a) = fixed_skin();
+    let (_bd, b) = fixed_skin();
+    let (_cd, c) = fixed_skin();
+    let rig = Rig::new();
+    let lifetime = installed(&rig, &x0);
+    let (a_id, b_id, c_id) = (a.atlas_id(), b.atlas_id(), c.atlas_id());
+    let weak_a = Arc::downgrade(&a);
+    let weak_pages = Arc::downgrade(a.atlas_pages());
+    show(
+        &rig.link,
+        lifetime,
+        1,
+        &payload(1, Some(&a), 1_000, &[]),
+        &Overlay::default(),
+    );
+    drop(a);
+    assert!(
+        wait_until(|| rig.link.result_status().shown == Some((1, true))),
+        "A never shown: {:?}",
+        rig.link.result_status()
+    );
+    assert!(rig.until(|d| skin_frame(d).is_some()));
+    rig.faults.slow_prepare.store(1, Ordering::Release);
+    rig.faults.lose_after_prepare.store(true, Ordering::Release);
+    show(
+        &rig.link,
+        lifetime,
+        2,
+        &payload(2, Some(&b), 2_000, &[]),
+        &Overlay::default(),
+    );
+    assert!(wait_until(|| rig.link.failed()));
+    assert!(
+        wait_until(|| !rig.link.result_status().retained.contains(&a_id)),
+        "A's atlas still named: {:?}",
+        rig.link.result_status()
+    );
+    assert!(
+        weak_a.upgrade().is_none(),
+        "A's bundle kept past the report: {:?}",
+        rig.link.result_status()
+    );
+    assert!(
+        weak_pages.upgrade().is_none(),
+        "A's pages kept past the report: {:?}",
+        rig.link.result_status()
+    );
+    rig.clear();
+    rig.link.prepare().unwrap();
+    assert!(
+        wait_until(|| rig.link.result_status().shown == Some((2, true))),
+        "B not drawn after the recovery: {:?}",
+        rig.link.result_status()
+    );
+    assert!(rig.until(|d| skin_frame(d).is_some()));
+    show(
+        &rig.link,
+        lifetime,
+        3,
+        &payload(3, Some(&c), 3_000, &[]),
+        &Overlay::default(),
+    );
+    assert!(
+        wait_until(|| rig.link.result_status().shown == Some((3, true))),
+        "C never shown: {:?}",
+        rig.link.result_status()
+    );
+    let retained = rig.link.result_status().retained;
+    assert!(
+        retained.contains(&c_id) && retained.iter().all(|id| *id == b_id || *id == c_id),
+        "the report after C: {retained:?} (A {a_id:?}, B {b_id:?}, C {c_id:?})"
+    );
+    rig.link.exit();
+}
+
 /// The lifetime's first view whose commit is refused falls back to its
 /// built-in page (design.md "beatoraja Lua Skins", the result skin): no
 /// built-in end page with nothing presented, the view's own page next, and
