@@ -22,8 +22,43 @@ const fn starts_with(s: &str, prefix: &str) -> bool {
     }
 }
 
+const fn suffix_number(name: &str, prefix: &str) -> Option<u16> {
+    let (mut s, mut p) = (name.as_bytes(), prefix.as_bytes());
+    while let Some((y, rp)) = p.split_first() {
+        match s.split_first() {
+            Some((x, rs)) if *x == *y => (s, p) = (rs, rp),
+            _ => return None,
+        }
+    }
+    if let [b'0', _, ..] = s {
+        return None;
+    }
+    let mut n: Option<u16> = None;
+    while let Some((d, rest)) = s.split_first() {
+        if !d.is_ascii_digit() {
+            return None;
+        }
+        let digit = (*d - b'0') as u16;
+        n = match n {
+            None => Some(digit),
+            Some(v) => match v.checked_mul(10) {
+                Some(v) => v.checked_add(digit),
+                None => None,
+            },
+        };
+        if n.is_none() {
+            return None;
+        }
+        s = rest;
+    }
+    n
+}
+
 macro_rules! table_fns {
-    ($entry:ty, $slot:ident, $run:ident, $unknown:literal, $no_run:literal, $split:literal) => {
+    (
+        $entry:ty, $slot:ident, $run:ident, $numbered:ident,
+        $unknown:literal, $no_run:literal, $split:literal, $misnumbered:literal
+    ) => {
         #[must_use]
         #[track_caller]
         pub(crate) const fn $slot(table: &[$entry], name: &str) -> u16 {
@@ -63,6 +98,23 @@ macro_rules! table_fns {
                 None => panic!($no_run),
             }
         }
+
+        #[must_use]
+        #[track_caller]
+        pub(crate) const fn $numbered(table: &[$entry], prefix: &str) -> Run {
+            let run = $run(table, prefix);
+            let (mut rest, mut slot) = (table, 0_u16);
+            while let Some((e, tail)) = rest.split_first() {
+                if slot >= run.start && slot < run.start + run.len {
+                    match suffix_number(e.name, prefix) {
+                        Some(n) if n == slot - run.start => {}
+                        _ => panic!($misnumbered),
+                    }
+                }
+                (rest, slot) = (tail, slot + 1);
+            }
+            run
+        }
     };
 }
 
@@ -76,17 +128,21 @@ table_fns!(
     Field,
     field,
     field_run,
+    field_numbered_run,
     "no field of that name in the table",
     "no field with that prefix in the table",
-    "the fields with that prefix are not contiguous"
+    "the fields with that prefix are not contiguous",
+    "the fields with that prefix are not numbered in order from 0"
 );
 table_fns!(
     TimerDef,
     timer,
     timer_run,
+    timer_numbered_run,
     "no timer of that name in the table",
     "no timer with that prefix in the table",
-    "the timers with that prefix are not contiguous"
+    "the timers with that prefix are not contiguous",
+    "the timers with that prefix are not numbered in order from 0"
 );
 
 #[must_use]

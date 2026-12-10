@@ -480,10 +480,14 @@ pub mod field {
         REPLAY = "replay",
     }
 
-    use crate::slot::{Run, field_run};
+    use crate::slot::{Run, field_numbered_run, field_run};
 
     const fn run(prefix: &str) -> Run {
         field_run(super::PLAY.fields, prefix)
+    }
+
+    const fn numbered(prefix: &str) -> Run {
+        field_numbered_run(super::PLAY.fields, prefix)
     }
 
     const DURATION_RUNS: [Run; 4] = [
@@ -492,9 +496,9 @@ pub mod field {
         run("duration.min."),
         run("duration.max."),
     ];
-    const RANK_CURRENT_RUN: Run = run("rank.current.");
-    const RANK_WHOLE_RUN: Run = run("rank.whole.");
-    const JUDGE_LANE_RUN: Run = run("judge.lane.");
+    const RANK_CURRENT_RUN: Run = numbered("rank.current.");
+    const RANK_WHOLE_RUN: Run = numbered("rank.whole.");
+    const JUDGE_LANE_RUN: Run = numbered("judge.lane.");
 
     pub const DURATION_VARIANTS: u16 = DURATION_RUNS[0].start;
     pub const JUDGE_LANES: u16 = JUDGE_LANE_RUN.start;
@@ -558,22 +562,37 @@ pub mod timer {
         FADEOUT = "fadeout",
     }
 
-    use crate::slot::{Run, timer_count, timer_run};
+    use crate::slot::{Run, timer_count, timer_numbered_run, timer_run};
 
     const fn run(prefix: &str) -> Run {
         timer_run(super::PLAY.timers, prefix)
     }
 
+    const fn numbered(prefix: &str) -> Run {
+        timer_numbered_run(super::PLAY.timers, prefix)
+    }
+
     const LANE_RUNS: [(super::LaneTimer, Run); 7] = [
-        (super::LaneTimer::Press, run("press.")),
-        (super::LaneTimer::Release, run("release.")),
-        (super::LaneTimer::Bomb, run("bomb.")),
-        (super::LaneTimer::Hold, run("hold.")),
-        (super::LaneTimer::Mine, run("mine.")),
-        (super::LaneTimer::HcnActive, run("hcn_active.")),
-        (super::LaneTimer::HcnDamage, run("hcn_damage.")),
+        (super::LaneTimer::Press, numbered("press.")),
+        (super::LaneTimer::Release, numbered("release.")),
+        (super::LaneTimer::Bomb, numbered("bomb.")),
+        (super::LaneTimer::Hold, numbered("hold.")),
+        (super::LaneTimer::Mine, numbered("mine.")),
+        (super::LaneTimer::HcnActive, numbered("hcn_active.")),
+        (super::LaneTimer::HcnDamage, numbered("hcn_damage.")),
     ];
     const GRADE_RUN: Run = run("judge.");
+
+    const fn grade_name(grade: super::Grade) -> &'static str {
+        match grade {
+            super::Grade::Perfect => "judge.perfect",
+            super::Grade::Great => "judge.great",
+            super::Grade::Good => "judge.good",
+            super::Grade::Bad => "judge.bad",
+            super::Grade::Poor => "judge.poor",
+            super::Grade::EmptyPoor => "judge.empty_poor",
+        }
+    }
 
     pub const LANES: u16 = LANE_RUNS[0].1.start;
     pub const BUILTIN: u16 = timer_count(super::PLAY.timers);
@@ -588,6 +607,11 @@ pub mod timer {
         assert!(GRADE_RUN.start == JUDGE_PERFECT);
         assert!(GRADE_RUN.len as usize == super::Grade::ALL.len());
         assert!(JUDGE_EMPTY_POOR + 1 == GRADE_RUN.start + GRADE_RUN.len);
+        let mut grades = super::Grade::ALL.as_slice();
+        while let Some((grade, rest)) = grades.split_first() {
+            assert!(crate::slot::timer(super::PLAY.timers, grade_name(*grade)) == grade.timer());
+            grades = rest;
+        }
     };
 }
 
