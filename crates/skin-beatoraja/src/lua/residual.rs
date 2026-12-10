@@ -134,7 +134,7 @@ fn construct<T>(what: &'static str) -> R<T> {
     refuse(Unsupported::Construct(what))
 }
 
-pub(crate) use paid::{Paid, charge};
+pub(crate) use paid::{Paid, Text, charge};
 
 mod paid;
 
@@ -533,6 +533,7 @@ impl<'a> Eval<'a> {
             };
             env.push((p, v));
         }
+        let env = env.into_vec();
         let mut frame = Frame {
             ast,
             inst: j,
@@ -630,6 +631,7 @@ impl<'a> Eval<'a> {
                     };
                     slots.push(k);
                 }
+                let slots = slots.into_vec();
                 let mut sorted = charge(self.an, "targets", units(slots.len()))?.copy(&slots);
                 sorted.sort_unstable();
                 if sorted.windows(2).any(|w| w.first() == w.get(1)) {
@@ -968,7 +970,7 @@ impl<'a> Eval<'a> {
                 vals.push(v);
             }
         }
-        Ok(vals)
+        Ok(vals.into_vec())
     }
 
     fn call(&mut self, f: &mut Frame<'a>, callee: u32, args: List) -> R<u32> {

@@ -276,7 +276,7 @@ fn paid_tree(_root: &Path) -> Tree {
                  pub(crate) fn units(n: usize) -> u64 {{ n as u64 }}\n\
                  #[path = \"{}\"]\n\
                  mod paid;\n\
-                 pub(crate) use paid::{{Paid, charge}};\n\
+                 pub(crate) use paid::{{Paid, Text, charge}};\n\
                  }}\n\
                  #[path = \"{}\"]\n\
                  pub(crate) mod number_text;\n\

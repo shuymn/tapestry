@@ -1328,10 +1328,10 @@ fn a_charge_pays_for_up_to_its_units() {
     assert_eq!(&*paid(3).join(b"ab", b"c"), b"abc");
     assert_eq!(paid(2).copy(&[1, 2]), [1, 2]);
     assert_eq!(paid(2).owned("ab"), "ab");
-    assert!(paid(4).buffer::<u8>(4).capacity() >= 4);
+    assert!(paid(4).buffer::<u8>(4).into_vec().capacity() >= 4);
     let (a, b) = paid(5).split(2);
-    assert!(a.buffer::<u8>(2).capacity() >= 2);
-    assert!(b.buffer::<u8>(3).capacity() >= 3);
+    assert!(a.buffer::<u8>(2).into_vec().capacity() >= 2);
+    assert!(b.buffer::<u8>(3).into_vec().capacity() >= 3);
     let text = number_text(paid(24), skin_model::present::Val::Float(50.5));
     assert_eq!(text.as_deref(), Some("50.5"));
 }
@@ -1386,4 +1386,30 @@ fn a_text_written_past_its_length_panics() {
         out.push_str("12345");
         Ok::<(), ()>(())
     });
+}
+
+#[test]
+#[should_panic(expected = "test: wrote 2 bytes past its 1")]
+fn a_text_written_past_its_charge_then_refused_panics() {
+    let _ = paid(1).text(1, |out| {
+        out.push_str("ab");
+        Err(())
+    });
+}
+
+#[test]
+#[should_panic(expected = "test: wrote 2 bytes past its 1")]
+fn a_text_formatted_past_its_charge_panics_before_it_returns() {
+    let _ = paid(1).text(1, |out| {
+        std::fmt::Write::write_fmt(out, format_args!("{}", 10)).map_err(|_| ())
+    });
+}
+
+#[test]
+#[should_panic(expected = "test: held 3 items past its 2")]
+fn a_buffer_pushed_past_its_charge_panics() {
+    let mut b = paid(2).buffer(2);
+    for k in 0..3 {
+        b.push(k);
+    }
 }

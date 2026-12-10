@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 
 use skin_model::present::Val;
 
-use super::residual::Paid;
+use super::residual::{Paid, Text};
 
 /// The longest text [`number_text`] writes, in bytes.
 pub(crate) const NUMBER_TEXT_MAX: usize = 24;
@@ -67,7 +67,7 @@ fn whole(f: f64) -> Option<i64> {
 /// `%.14g` of a finite `f`: its 14 significant digits rounded exactly
 /// (Rust's float formatting is exact, so the same on every platform),
 /// laid out by the decimal exponent.
-fn general(f: f64, out: &mut String) -> Option<()> {
+fn general(f: f64, out: &mut Text) -> Option<()> {
     let sci = format!("{:.*e}", PRECISION - 1, f);
     let (mantissa, exp) = sci.split_once('e')?;
     let exp: i32 = exp.parse().ok()?;

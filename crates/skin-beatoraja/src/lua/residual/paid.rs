@@ -56,10 +56,14 @@ impl Paid {
         )
     }
 
-    pub(crate) fn buffer<T>(self, n: usize) -> Vec<T> {
+    pub(crate) fn buffer<T>(self, n: usize) -> Buffer<T> {
         self.fits(n);
         self.begin();
-        Vec::with_capacity(n)
+        Buffer {
+            items: Vec::with_capacity(n),
+            n,
+            site: self.site,
+        }
     }
 
     pub(crate) fn copy<T: Clone>(self, from: &[T]) -> Vec<T> {
@@ -87,18 +91,71 @@ impl Paid {
     pub(crate) fn text<E>(
         self,
         n: usize,
-        write: impl FnOnce(&mut String) -> Result<(), E>,
+        write: impl FnOnce(&mut Text) -> Result<(), E>,
     ) -> Result<String, E> {
         self.fits(n);
         self.begin();
-        let mut out = String::with_capacity(n);
+        let mut out = Text {
+            out: String::with_capacity(n),
+            n,
+            site: self.site,
+        };
         write(&mut out)?;
+        Ok(out.out)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Buffer<T> {
+    items: Vec<T>,
+    n: usize,
+    site: &'static str,
+}
+
+impl<T> Buffer<T> {
+    pub(crate) fn push(&mut self, item: T) {
+        let len = self.items.len().saturating_add(1);
         debug_assert!(
-            out.len() <= n,
-            "{}: wrote {} bytes past its {n}",
+            len <= self.n,
+            "{}: held {len} items past its {}",
             self.site,
-            out.len()
+            self.n
         );
-        Ok(out)
+        self.items.push(item);
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<T> {
+        self.items
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Text {
+    out: String,
+    n: usize,
+    site: &'static str,
+}
+
+impl Text {
+    pub(crate) fn push_str(&mut self, s: &str) {
+        let len = self.out.len().saturating_add(s.len());
+        debug_assert!(
+            len <= self.n,
+            "{}: wrote {len} bytes past its {}",
+            self.site,
+            self.n
+        );
+        self.out.push_str(s);
+    }
+
+    pub(crate) fn push(&mut self, c: char) {
+        self.push_str(c.encode_utf8(&mut [0; 4]));
+    }
+}
+
+impl std::fmt::Write for Text {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.push_str(s);
+        Ok(())
     }
 }
