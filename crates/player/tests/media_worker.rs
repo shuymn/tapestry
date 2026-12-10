@@ -4608,9 +4608,13 @@ fn a_landing_with_no_duration_or_rate_lasts_the_frame_interval() {
 }
 
 fn play_sited(dir: &Path, changes: &[(Vui, u64)]) -> (Worker, Ring) {
-    let path = dir.join("sited.avi");
     let units = h264_sited((32, 32), (32, 32), changes, &sited_sample);
-    std::fs::write(&path, avi((32, 32), 24, b"H264", &units)).unwrap();
+    play_avi(dir, &avi((32, 32), 24, b"H264", &units))
+}
+
+fn play_avi(dir: &Path, file: &[u8]) -> (Worker, Ring) {
+    let path = dir.join("sited.avi");
+    std::fs::write(&path, file).unwrap();
     let mut worker = Worker::start(&[]);
     assert!(matches!(
         worker.open(1, &path),
@@ -4731,5 +4735,168 @@ fn a_repeated_sequence_keeps_a_seek_to_one_attempt() {
     );
     let taken = take_one(&worker, &mut ring, stamp_24(2));
     assert_eq!(taken.chroma, ChromaLocation::Left);
+    worker.close(1);
+}
+
+fn with_extradata(file: &[u8], extradata: &[u8]) -> Vec<u8> {
+    let mut extradata = extradata.to_vec();
+    if extradata.len() % 2 == 1 {
+        extradata.push(0);
+    }
+    let grow = u32::try_from(extradata.len()).unwrap();
+    let find = |tag: &[u8]| file.windows(4).position(|w| w == tag).unwrap();
+    let mut out = file.to_vec();
+    let strf = find(b"strf");
+    out.splice(strf + 48..strf + 48, extradata);
+    for size_at in [4, find(b"hdrl") - 4, find(b"strl") - 4, strf + 4] {
+        let size = u32::from_le_bytes(out[size_at..size_at + 4].try_into().unwrap());
+        out[size_at..size_at + 4].copy_from_slice(&(size + grow).to_le_bytes());
+    }
+    out
+}
+
+fn length_prefixed(unit: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let starts: Vec<usize> = (0..unit.len().saturating_sub(3))
+        .filter(|&i| unit[i..i + 4] == [0, 0, 0, 1])
+        .collect();
+    for (k, &start) in starts.iter().enumerate() {
+        let end = starts.get(k + 1).copied().unwrap_or(unit.len());
+        let body = &unit[start + 4..end];
+        out.extend(u32::try_from(body.len()).unwrap().to_be_bytes());
+        out.extend(body);
+    }
+    out
+}
+
+fn restart_takes_the_configured_sets_again(record: bool) {
+    let changes = [(Vui::Sited(0), 3), (Vui::Sited(2), 3)];
+    let mut units = h264_sited((32, 32), (32, 32), &changes, &sited_sample);
+    let (sps, pps) = h264_sets_with((32, 32), (32, 32), Vui::Sited(0));
+    let (sps, pps) = (nal(0x67, &sps), nal(0x68, &pps));
+    let sets = [sps.as_slice(), &pps].concat();
+    assert!(units[0].starts_with(&sets));
+    units[0].drain(..sets.len());
+    let extradata = if record {
+        units = units.iter().map(|u| length_prefixed(u)).collect();
+        let (sps, pps) = (&sps[4..], &pps[4..]);
+        let length = |u: &[u8]| u16::try_from(u.len()).unwrap().to_be_bytes();
+        [
+            &[1, sps[1], sps[2], sps[3], 0xff, 0xe1][..],
+            &length(sps),
+            sps,
+            &[1],
+            &length(pps),
+            pps,
+        ]
+        .concat()
+    } else {
+        sets
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = with_extradata(&avi((32, 32), 24, b"H264", &units), &extradata);
+    let (mut worker, mut ring) = play_avi(dir.path(), &file);
+    let schedule = schedule_of(&changes);
+    for (i, want) in (0..).zip(&schedule) {
+        let taken = take_one(&worker, &mut ring, stamp_24(i));
+        assert_eq!(
+            (taken.stamp, taken.chroma),
+            (stamp_24(i), *want),
+            "frame {i}"
+        );
+    }
+    let run = ring.start_run(0);
+    assert_eq!(
+        seek_from(&mut worker, 1, run, 0),
+        Some((0, 1)),
+        "the worker's log:\n{}",
+        worker.log()
+    );
+    for i in 0..2 {
+        let taken = take_one(&worker, &mut ring, stamp_24(i));
+        assert_eq!(taken.chroma, ChromaLocation::Left, "frame {i}");
+        assert_eq!(taken.bytes, sited_frame(u64::try_from(i).unwrap(), 32, 32));
+    }
+    worker.close(1);
+}
+
+// Covers: T02
+#[test]
+fn a_restart_takes_the_start_s_configured_sets_again() {
+    restart_takes_the_configured_sets_again(false);
+}
+
+// Covers: T02
+#[test]
+fn a_restart_takes_the_start_s_configured_record_again() {
+    restart_takes_the_configured_sets_again(true);
+}
+
+fn h264_pcm_recovered(
+    frame_num: u64,
+    coded: (u32, u32),
+    sample: &dyn Fn(usize, u32, u32) -> u8,
+) -> Vec<u8> {
+    let mut bits = Bits::default();
+    bits.ue(0)
+        .ue(7)
+        .ue(0)
+        .u(4, frame_num)
+        .bit(false)
+        .se(0)
+        .ue(1);
+    for my in 0..coded.1 / 16 {
+        for mx in 0..coded.0 / 16 {
+            bits.ue(25).align();
+            for y in 0..16 {
+                for x in 0..16 {
+                    bits.u(8, sample(0, mx * 16 + x, my * 16 + y).into());
+                }
+            }
+            for plane in [1, 2] {
+                for y in 0..8 {
+                    for x in 0..8 {
+                        bits.u(8, sample(plane, mx * 8 + x, my * 8 + y).into());
+                    }
+                }
+            }
+        }
+    }
+    [nal(0x06, &[6, 1, 0xc4, 0x80]), nal(0x21, &bits.rbsp())].concat()
+}
+
+// Covers: T02
+#[test]
+fn a_later_sequence_does_not_vouch_for_a_landing_before_it() {
+    let changes = [(Vui::Sited(0), 4), (Vui::Sited(2), 2)];
+    let mut units = h264_sited((32, 32), (32, 32), &changes, &sited_sample);
+    units[3] = h264_pcm_recovered(1, (32, 32), &|p, x, y| sited_sample(3, p, x, y));
+    let dir = tempfile::tempdir().unwrap();
+    let (mut worker, mut ring) = play_avi(dir.path(), &avi((32, 32), 24, b"H264", &units));
+    let schedule = schedule_of(&changes);
+    for (i, want) in (0..).zip(&schedule) {
+        let taken = take_one(&worker, &mut ring, stamp_24(i));
+        assert_eq!(
+            (taken.stamp, taken.chroma),
+            (stamp_24(i), *want),
+            "frame {i}"
+        );
+    }
+    let run = ring.start_run(0);
+    assert_eq!(
+        land_at(&mut worker, 1, run, 130_000),
+        Some((stamp_24(3), 2)),
+        "the worker's log:\n{}",
+        worker.log()
+    );
+    for i in [3, 4] {
+        let taken = take_one(&worker, &mut ring, stamp_24(i));
+        assert_eq!(
+            taken.chroma,
+            schedule[usize::try_from(i).unwrap()],
+            "frame {i}"
+        );
+        assert_eq!(taken.bytes, sited_frame(u64::try_from(i).unwrap(), 32, 32));
+    }
     worker.close(1);
 }
