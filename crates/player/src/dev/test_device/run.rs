@@ -1791,6 +1791,9 @@ impl end::Window for Windows<'_> {
 ///
 /// The run could not begin (nothing of it is held then).
 pub fn run(a: &Args) -> anyhow::Result<i32> {
+    if (a.row == "p5") != a.player_sha256.is_some() {
+        bail!("--player-sha256 names P5's mutated player: row p5 takes it, and no other row does");
+    }
     if let Some(o) = outer_of(&a.row) {
         return outer(a, &o);
     }
@@ -1805,9 +1808,6 @@ pub fn run(a: &Args) -> anyhow::Result<i32> {
         bail!(
             "--attach names the reference player: the reference rows take it, and no other row does"
         );
-    }
-    if (a.row == "p5") != a.player_sha256.is_some() {
-        bail!("--player-sha256 names P5's mutated player: row p5 takes it, and no other row does");
     }
     match (panel, &a.player) {
         (true, None) => bail!(
@@ -2624,7 +2624,13 @@ mod tests {
             attach: None,
             kill_barrier: false,
         };
-        for (row, sha) in [("p5", None), ("p1", Some("ab")), ("p4", Some("ab"))] {
+        for (row, sha) in [
+            ("p5", None),
+            ("p1", Some("ab")),
+            ("p4", Some("ab")),
+            ("p1-kill", Some("ab")),
+            ("sink-kill", Some("ab")),
+        ] {
             let e = format!("{:#}", run(&args(row, sha)).unwrap_err());
             assert!(e.contains("--player-sha256"), "{row}: {e}");
         }
