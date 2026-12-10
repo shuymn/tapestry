@@ -17,7 +17,9 @@
 //!   them to `allow` or `warn`, and its file names neither `anyhow` nor
 //!   the `log` facade (both scans partial, see [`names_log`]); every file
 //!   carrying [`MODULE_ATTR`] and every function carrying [`FN_ATTR`] is
-//!   in [`IN_PLAY`] or, with its reason, in [`NOT_IN_PLAY`]; the test
+//!   in [`IN_PLAY`] or, with its reason, in [`NOT_IN_PLAY`], and the
+//!   function attribute stands only where an entry can name it (a function
+//!   or a method outside test modules); the test
 //!   allowances of the two `clippy.toml` files match;
 //!   `crates/eval/clippy.toml` lists every path in [`REQUIRED_DISALLOWED`];
 //!   and the fixture files are exactly
@@ -1335,6 +1337,42 @@ fn source_files(root: &Path, members: &[PathBuf]) -> anyhow::Result<Vec<String>>
     Ok(files.into_iter().collect())
 }
 
+fn fn_attr_count(tokens: TokenStream, fn_attr: &str) -> usize {
+    let mut n = 0;
+    for_each_tree(tokens, &mut |tree, rest| {
+        if let TokenTree::Punct(p) = tree
+            && p.as_char() == '#'
+            && let Some(("", g)) = attribute_after(rest)
+            && attribute_text("", g) == fn_attr
+        {
+            n += 1;
+        }
+    });
+    n
+}
+
+fn fn_attr_in_tests(items: &[syn::Item], fn_attr: &str) -> usize {
+    struct Count<'a>(&'a str, usize);
+    impl<'ast> syn::visit::Visit<'ast> for Count<'_> {
+        fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+            if attr_text(attr) == self.0 {
+                self.1 += 1;
+            }
+        }
+    }
+    let mut count = Count(fn_attr, 0);
+    for item in items {
+        if let syn::Item::Mod(m) = item {
+            if is_test_module(&m.attrs) {
+                syn::visit::Visit::visit_item_mod(&mut count, m);
+            } else if let Some((_, items)) = &m.content {
+                count.1 += fn_attr_in_tests(items, fn_attr);
+            }
+        }
+    }
+    count.1
+}
+
 fn names_site(table: &[Site], file: &str, name: Option<&str>) -> bool {
     table.iter().any(|site| match (*site, name) {
         (Site::File(f), _) | (Site::Fns(f, _), None) => f == file,
@@ -1353,7 +1391,21 @@ fn check_registered(
     let mut out = Vec::new();
     let mut carried: BTreeSet<(&str, Option<String>)> = BTreeSet::new();
     for file in files {
-        let source = parse_source(root, file)?;
+        let (source, tokens) = parse_and_lex(root, file)?;
+        let unnamed = fn_attr_count(tokens, &fn_attr)
+            .saturating_sub(fn_attr_in_tests(&source.items, &fn_attr))
+            .saturating_sub(
+                fn_attributes(&source)
+                    .iter()
+                    .filter(|(_, attrs)| attrs.contains(&fn_attr))
+                    .count(),
+            );
+        if unnamed > 0 {
+            out.push(format!(
+                "{file}: carries `{FN_ATTR}` {unnamed} time(s) where no IN_PLAY entry can name \
+                 it; put it on a function or a method"
+            ));
+        }
         if has_module_attr(&source) {
             carried.insert((file, None));
             let excluded_file = excluded_sites
@@ -1993,6 +2045,38 @@ mod tests {
         assert!(late[0].contains("lacks"), "{late:?}");
         // A file that does not parse fails closed.
         assert!(check_site(dir.path(), Site::Fns("broken.rs", &["f"])).is_err());
+    }
+
+    #[test]
+    fn a_function_attribute_no_entry_can_name_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        file(
+            "hidden.rs",
+            &format!(
+                "{FN_ATTR}\nimpl S {{\n    fn f() {{}}\n}}\n\
+                 fn outer() {{\n    {FN_ATTR}\n    fn inner() {{}}\n}}\n\
+                 macro_rules! m {{ () => {{ {FN_ATTR} fn g() {{}} }}; }}\n\
+                 const S: &str = \"{FN_ATTR}\";\n"
+            ),
+        );
+        file(
+            "named.rs",
+            &format!(
+                "{MODULE_ATTR}\n{FN_ATTR}\nfn hot() {{}}\nfn cold() {{}}\n\
+                 #[cfg(test)]\nmod tests {{\n    {FN_ATTR}\n    impl T {{}}\n}}\n"
+            ),
+        );
+        let files = ["hidden.rs".to_owned(), "named.rs".to_owned()];
+        let in_play = [Site::Fns("named.rs", &["hot"])];
+        let excluded = [(Site::File("named.rs"), "the rest")];
+        let out = check_registered(root, &files, &in_play, &excluded).unwrap();
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(
+            out[0].starts_with(&format!("hidden.rs: carries `{FN_ATTR}` 3 time(s)")),
+            "{out:?}"
+        );
     }
 
     #[test]
