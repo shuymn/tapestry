@@ -276,6 +276,8 @@ enum Request {
     },
     #[cfg(test)]
     Stuff(usize),
+    #[cfg(test)]
+    Post(u32),
 }
 
 enum Inner {
@@ -295,6 +297,7 @@ pub enum Event {
     Launched { pid: u32 },
     Lost { why: Loss },
     Terminated { pid: u32, why: Loss },
+    Accepted { pid: u32 },
     Reaped { pid: u32 },
     Seek { run: u64, id: u32 },
     Play { player: u8, id: u32 },
@@ -322,9 +325,22 @@ struct Shared {
     origin: Instant,
     #[cfg(test)]
     beats: Mutex<Vec<Duration>>,
+    #[cfg(test)]
+    refused: Arc<AtomicBool>,
+    #[cfg(test)]
+    unchecked: AtomicBool,
 }
 
 impl Shared {
+    fn terminate(&self, worker: &Worker) {
+        #[cfg(test)]
+        if self.unchecked.load(Ordering::Acquire) {
+            worker.terminate_hung_unchecked();
+            return;
+        }
+        worker.terminate_hung();
+    }
+
     #[cfg(test)]
     fn event(&self, event: Event) {
         if let Ok(mut events) = self.events.lock() {
@@ -513,6 +529,10 @@ impl Session {
             origin: Instant::now(),
             #[cfg(test)]
             beats: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            refused: Arc::default(),
+            #[cfg(test)]
+            unchecked: AtomicBool::new(false),
         });
         let thread = {
             let shared = Arc::clone(&shared);
@@ -593,6 +613,23 @@ impl Session {
         if self.tx.try_send(Request::Stuff(len)).is_ok() {
             self.thread.unpark();
         }
+    }
+
+    #[cfg(test)]
+    pub fn post_job_message(&self, message: u32) {
+        if self.tx.try_send(Request::Post(message)).is_ok() {
+            self.thread.unpark();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn refuse_terminations(&self, refused: bool) {
+        self.shared.refused.store(refused, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub fn terminate_unchecked(&self) {
+        self.shared.unchecked.store(true, Ordering::Release);
     }
 
     #[cfg(test)]
@@ -830,6 +867,12 @@ impl Supervisor {
             } => self.queue(movie, file, looping),
             #[cfg(test)]
             Request::Stuff(len) => self.stuff(len),
+            #[cfg(test)]
+            Request::Post(message) => {
+                if let Some(worker) = &self.worker {
+                    let _ = worker.post_job_message(message);
+                }
+            }
         }
     }
 
@@ -1009,6 +1052,8 @@ impl Supervisor {
                 if let Ok(mut closes) = self.shared.closes.lock() {
                     *closes = Some(worker.closes());
                 }
+                #[cfg(test)]
+                let worker = worker.refusing_when(Arc::clone(&self.shared.refused));
                 self.notes.note(format!("worker {} launched", worker.pid()));
                 worker.supervise();
                 self.worker = Some(worker);
@@ -1080,7 +1125,7 @@ impl Supervisor {
         }
         let pid = self.worker.as_ref().map(Worker::pid);
         if let Some(worker) = self.worker.take() {
-            worker.terminate_hung();
+            self.shared.terminate(&worker);
             event!(
                 self.shared,
                 Event::Terminated {
@@ -1088,6 +1133,9 @@ impl Supervisor {
                     why
                 }
             );
+            if worker.ended_for_hang() {
+                event!(self.shared, Event::Accepted { pid: worker.pid() });
+            }
             self.shared.pid.store(0, Ordering::Release);
             self.dying.push(worker);
         }
@@ -1100,13 +1148,17 @@ impl Supervisor {
     }
 
     fn reap(&mut self) {
-        let strikes = &mut self.strikes;
         self.dying.retain_mut(|w| {
-            let reaped = w.reap(strikes, |_| {}).is_some();
-            if reaped {
+            if w.reap(&mut self.strikes, |_| {}).is_some() {
                 event!(self.shared, Event::Reaped { pid: w.pid() });
+                return false;
             }
-            !reaped
+            if w.retry_hung() {
+                event!(self.shared, Event::Accepted { pid: w.pid() });
+                self.notes
+                    .note(format!("worker {} ended on a retried termination", w.pid()));
+            }
+            true
         });
     }
 
@@ -1793,7 +1845,7 @@ impl Supervisor {
                     movie.lose(Loss::Ended);
                 }
                 #[cfg(test)]
-                Request::Stuff(_) => {}
+                Request::Stuff(_) | Request::Post(_) => {}
             }
         }
         self.players.clear();
@@ -1882,6 +1934,8 @@ mod tests {
             events: Mutex::new(Vec::new()),
             origin: Instant::now(),
             beats: Mutex::new(Vec::new()),
+            refused: Arc::default(),
+            unchecked: AtomicBool::new(false),
         });
         let launching = Launching {
             installation: PathBuf::new(),

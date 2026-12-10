@@ -32,6 +32,7 @@ use media_support::media_host::session::{
 use media_support::{Made, Stage, Step, WORKER, read_tight, recipe};
 use skin_model::media::{self, Frame, Reader, State, Window};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::SystemServices::JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT;
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME,
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
@@ -830,6 +831,73 @@ fn heartbeat_stall_reaps_the_worker_in_selection() {
     rig.open_as(&next, "next.mpg", true);
     let again = rig.worker(LAUNCH);
     assert_ne!(again.pid, worker.pid);
+}
+
+/// A deaf worker the session ends for its heartbeat while every
+/// termination is refused, as the system refuses one: its process.
+fn refused_termination() -> (Rig, Process) {
+    let rig = Rig::with_args(&["--dev-deaf"]);
+    rig.session.refuse_terminations(true);
+    rig.session.enter(1);
+    let movie = Movie::new(1);
+    rig.open(&movie, true);
+    let worker = rig.worker(LAUNCH);
+    rig.event(Duration::from_secs(5), |e| {
+        *e == Event::Terminated {
+            pid: worker.pid,
+            why: Loss::Heartbeat,
+        }
+    })
+    .unwrap_or_else(|| panic!("not terminated: {:?}", rig.session.events()));
+    assert_eq!(worker.exit(Duration::from_secs(1)), None, "it ran on");
+    (rig, worker)
+}
+
+/// How many terminations of `worker` the session saw accepted.
+fn accepted(rig: &Rig, worker: &Process) -> usize {
+    rig.count(|e| *e == Event::Accepted { pid: worker.pid })
+}
+
+/// A hung worker whose termination is refused is asked again at each of
+/// the session's turns while it runs: the first one accepted ends it with
+/// the hang's code, and it is reaped.
+// Covers: T02
+#[test]
+fn a_refused_termination_is_retried_until_accepted() {
+    let (rig, worker) = refused_termination();
+    assert_eq!(accepted(&rig, &worker), 0);
+    rig.session.refuse_terminations(false);
+    assert_eq!(worker.exit(Duration::from_secs(5)), Some(EXIT_HUNG));
+    rig.event(Duration::from_secs(5), |e| {
+        *e == Event::Reaped { pid: worker.pid }
+    })
+    .unwrap_or_else(|| panic!("not reaped: {:?}", rig.session.events()));
+    assert_eq!(accepted(&rig, &worker), 1);
+}
+
+/// A hung worker whose termination is refused and that then ends by itself
+/// is reaped, no termination of it accepted.
+// Covers: T02
+#[test]
+fn a_refused_termination_ends_with_the_worker() {
+    let (rig, worker) = refused_termination();
+    worker.terminate();
+    assert_eq!(worker.exit(Duration::from_secs(5)), Some(1));
+    rig.event(Duration::from_secs(5), |e| {
+        *e == Event::Reaped { pid: worker.pid }
+    })
+    .unwrap_or_else(|| panic!("not reaped: {:?}", rig.session.events()));
+    assert_eq!(accepted(&rig, &worker), 0);
+}
+
+/// A hung worker whose termination is still refused when the session ends
+/// ends with it.
+// Covers: T02
+#[test]
+fn a_refused_termination_ends_with_the_session() {
+    let (rig, worker) = refused_termination();
+    drop(rig);
+    assert!(worker.exit(Duration::from_secs(5)).is_some(), "it ran on");
 }
 
 // Covers: T02
@@ -2073,11 +2141,50 @@ fn a_worker_ending_itself_with_the_hang_code_strikes_its_peer() {
     peer_struck_when_its_worker_ends_with(EXIT_HUNG);
 }
 
-/// A peer's close unanswered (the worker reads the two opens and two plays
-/// only) while its worker ends on its own with exit `code`, twice: the
-/// peer's file is then refused.
+/// A peer closed while its worker crashes is struck even when the game's
+/// termination, made as the crash ends it, is accepted: the worker's end is
+/// not the hang's code.
+// Covers: T02
+#[test]
+fn a_crash_after_an_accepted_termination_strikes_its_peer() {
+    peer_struck_when_its_worker_ends(Ending::Exit(1), true);
+}
+
+/// A peer closed while its worker is ended for its memory is struck even
+/// when the game's termination, made after that end, is accepted.
+// Covers: T02
+#[test]
+fn a_memory_end_after_an_accepted_termination_strikes_its_peer() {
+    peer_struck_when_its_worker_ends(Ending::Memory, true);
+}
+
+/// How a worker ends in [`peer_struck_when_its_worker_ends`].
+#[derive(Clone, Copy)]
+enum Ending {
+    /// It exits with this code while the session is held, so the session
+    /// sees its handle signalled along with its pipe's end.
+    Exit(u32),
+    /// Its job's watcher ends it on the job's message that it refused a
+    /// commit.
+    Memory,
+}
+
+/// [`peer_struck_when_its_worker_ends`] for an exit with `code`, the
+/// session's termination checked.
 fn peer_struck_when_its_worker_ends_with(code: u32) {
-    let rig = Rig::serving(&["deaf=4"]);
+    peer_struck_when_its_worker_ends(Ending::Exit(code), false);
+}
+
+/// A peer's close unanswered (the worker reads the two opens and two plays
+/// only) while its worker ends as `ending`, twice: the peer's file is then
+/// refused. When `unchecked`, the session's termination skips its check
+/// that the worker runs, so the system accepts it after the worker's end.
+fn peer_struck_when_its_worker_ends(ending: Ending, unchecked: bool) {
+    let h = Holding::start(&["--dev-serve", "deaf=4"]);
+    let rig = &h.rig;
+    if unchecked {
+        rig.session.terminate_unchecked();
+    }
     let reaped = || rig.count(|e| matches!(e, Event::Reaped { .. }));
     for generation in 1..=2 {
         rig.session.enter(generation);
@@ -2096,11 +2203,24 @@ fn peer_struck_when_its_worker_ends_with(code: u32) {
         until(Duration::from_secs(1), || rig.session.written(5).is_some())
             .expect("the peer's close never written");
         let before = reaped();
-        worker.terminate_with(code);
-        assert_eq!(worker.exit(Duration::from_secs(5)), Some(code));
+        match ending {
+            Ending::Exit(code) => {
+                h.arm(Held::Looked);
+                h.wait("the session never looked");
+                worker.terminate_with(code);
+                assert_eq!(worker.exit(Duration::from_secs(5)), Some(code));
+                h.release();
+            }
+            Ending::Memory => {
+                rig.session
+                    .post_job_message(JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT);
+                assert!(worker.exit(Duration::from_secs(5)).is_some());
+            }
+        }
         until(LAUNCH, || reaped() > before).expect("the ended worker never reaped");
         assert_eq!(live.status(), Status::Lost);
         assert_eq!(reaped(), n);
+        assert_eq!(accepted(rig, &worker), usize::from(unchecked));
     }
     rig.session.enter(3);
     let struck = Movie::new(3);
