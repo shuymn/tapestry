@@ -791,13 +791,8 @@ fn heartbeat_stall_reaps_the_worker_in_selection() {
     .expect("player 1 never filled its ring");
     let worker = rig.worker(Duration::ZERO);
     worker.suspend();
-    let suspended = Instant::now();
-    let at = lost(&movie, Duration::from_secs(5)).expect("no loss within 5 s");
-    assert!(
-        at - suspended <= Deadlines::GAME.heartbeat + SLACK,
-        "{:?}",
-        at - suspended
-    );
+    let suspended = rig.session.now();
+    lost(&movie, Duration::from_secs(5)).expect("no loss within 5 s");
     assert_eq!(movie.loss(), Some(Loss::Heartbeat));
     let terminated = rig
         .event(Duration::from_secs(5), |e| {
@@ -807,6 +802,11 @@ fn heartbeat_stall_reaps_the_worker_in_selection() {
             }
         })
         .expect("not terminated within 5 s");
+    assert!(
+        terminated - suspended <= Deadlines::GAME.heartbeat + SLACK,
+        "{:?}",
+        terminated - suspended
+    );
     let opened = rig.event(Duration::ZERO, |e| *e == Event::Opened);
     assert!(
         opened.is_some_and(|at| at < terminated),
