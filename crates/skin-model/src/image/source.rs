@@ -701,9 +701,9 @@ impl FileSource {
             Mode::Cim(format) => {
                 #[cfg(any(test, feature = "dev-tools"))]
                 crate::dev::whole_decode();
-                cim::decode(bytes, CimHeader { dims, format })
+                cim::decode(bytes, CimHeader { dims, format }, cancel)
                     .map(Some)
-                    .map_err(|e| Stop::Image(ImageError::decode(at, e)))
+                    .map_err(|h| Stop::halt(at, h))
             }
         }
     }

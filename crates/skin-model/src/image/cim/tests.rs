@@ -55,8 +55,23 @@ pub(crate) fn padded(content: &[u8], pad: usize) -> Vec<u8> {
     out
 }
 
+fn failed(h: Halt) -> DecodeError {
+    match h {
+        Halt::Failed(e) => e,
+        Halt::Cancelled => panic!("cancelled with nothing to cancel it"),
+    }
+}
+
+fn decoded_within(bytes: Vec<u8>, expect: CimHeader, limit: u64) -> Result<RgbaImage, DecodeError> {
+    super::decode_within(bytes, expect, limit, &|| false).map_err(failed)
+}
+
+fn decoded(bytes: Vec<u8>, expect: CimHeader) -> Result<RgbaImage, DecodeError> {
+    decode(bytes, expect, &|| false).map_err(failed)
+}
+
 fn refusal(bytes: Vec<u8>, expect: CimHeader) -> DecodeError {
-    decode(bytes, expect).unwrap_err()
+    decoded(bytes, expect).unwrap_err()
 }
 
 fn is_cim(e: &DecodeError, why: CimError) -> bool {
@@ -128,7 +143,7 @@ fn each_format_converts_to_rgba8() {
         let probe = Inflater::new(&bytes).header(false).map(probe).unwrap();
         assert_eq!(probe.dims, [w, 1]);
         assert_eq!(probe.mode.unwrap(), Mode::Cim(format), "{format:?}");
-        let image = decode(bytes, header(w, 1, format)).unwrap();
+        let image = decoded(bytes, header(w, 1, format)).unwrap();
         assert_eq!(texels(&image), want, "{format:?}");
     }
 }
@@ -152,7 +167,7 @@ fn every_field_width_widens_to_the_nearest() {
 #[test]
 fn rows_run_top_first() {
     let bytes = cim(2, 2, 3, &[1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]);
-    let image = decode(bytes, header(2, 2, CimFormat::Rgb888)).unwrap();
+    let image = decoded(bytes, header(2, 2, CimFormat::Rgb888)).unwrap();
     assert_eq!(image.get_pixel(1, 0).0, [2, 2, 2, 255]);
     assert_eq!(image.get_pixel(0, 1).0, [3, 3, 3, 255]);
 }
@@ -269,10 +284,10 @@ fn decoded_bytes_are_charged_before_each_allocation() {
     let pixels: Vec<u8> = (0..24).collect();
     let rgb = header(4, 2, CimFormat::Rgb888);
     let whole = cim(4, 2, 3, &pixels);
-    assert!(decode_within(whole.clone(), rgb, 24 + 32).is_ok());
+    assert!(decoded_within(whole.clone(), rgb, 24 + 32).is_ok());
     // Short of the copy: refused after the native pixels, before the copy.
     assert!(matches!(
-        decode_within(whole, rgb, 24 + 31),
+        decoded_within(whole, rgb, 24 + 31),
         Err(DecodeError::Refused)
     ));
     // Short of the native pixels: refused before the buffer is allocated
@@ -280,16 +295,16 @@ fn decoded_bytes_are_charged_before_each_allocation() {
     // not for its end.
     let short = cim(4, 2, 3, &pixels[..3]);
     assert!(matches!(
-        decode_within(short.clone(), rgb, 23),
+        decoded_within(short.clone(), rgb, 23),
         Err(DecodeError::Refused)
     ));
     assert!(is_cim(
-        &decode_within(short, rgb, 24 + 32).unwrap_err(),
+        &decoded_within(short, rgb, 24 + 32).unwrap_err(),
         CimError::Short
     ));
     // RGBA8888 is its own copy: the native pixels are all it charges.
     let rgba = cim(2, 1, 4, &[1, 2, 3, 4, 5, 6, 7, 8]);
-    assert!(decode_within(rgba, header(2, 1, CimFormat::Rgba8888), 8).is_ok());
+    assert!(decoded_within(rgba, header(2, 1, CimFormat::Rgba8888), 8).is_ok());
     // The bound is the native pixels and their copy at the texel cap.
     assert_eq!(DECODED_BYTES, 8 * MAX_IMAGE_TEXELS);
 }
@@ -312,7 +327,7 @@ fn a_header_past_the_prefix_is_refused_on_reload_too() {
     let prefix = usize::try_from(HEADER_BYTES).unwrap();
     // The header's last byte is within the prefix: read whole.
     let within = padded(&raw, (prefix - 2 - 5 - 12) / 5 * 5);
-    assert!(decode(within, rgb).is_ok());
+    assert!(decoded(within, rgb).is_ok());
     // The header inflates only past the prefix: refused before any pixel
     // memory, at admission and at reload alike.
     let past = padded(&raw, prefix / 5 * 5 + 5);
@@ -325,4 +340,31 @@ fn a_header_past_the_prefix_is_refused_on_reload_too() {
         Err(DecodeError::HeaderTooLarge)
     ));
     assert!(matches!(refusal(past, rgb), DecodeError::HeaderTooLarge));
+}
+
+#[test]
+fn a_cancel_stops_the_inflation_part_way() {
+    let side = 1_024;
+    let pixels = vec![7_u8; 4 * side * side];
+    let side = u32::try_from(side).unwrap();
+    let bytes = cim(side, side, 4, &pixels);
+    let expect = header(side, side, CimFormat::Rgba8888);
+    let run = |stop_at: u32| {
+        let asked = std::cell::Cell::new(0_u32);
+        let cancel = || {
+            if decode::SITE.with(std::cell::Cell::get) != Some(Site::Band) {
+                return false;
+            }
+            asked.set(asked.get() + 1);
+            asked.get() >= stop_at
+        };
+        let r = decode(bytes.clone(), expect, &cancel);
+        (r, asked.get())
+    };
+    let (r, asked) = run(2);
+    assert!(matches!(r, Err(Halt::Cancelled)), "{r:?}");
+    assert_eq!(asked, 2);
+    let (r, asked) = run(u32::MAX);
+    assert_eq!(texels(&r.unwrap()), vec![[7; 4]; 1 << 20]);
+    assert_eq!(asked, 4);
 }
