@@ -221,6 +221,8 @@ pub struct Worker {
     suspended: Vec<handles::Entry>,
     #[cfg(test)]
     pipe_ends: [u64; 2],
+    #[cfg(test)]
+    refused: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -288,16 +290,41 @@ impl Worker {
     /// [`Worker::reap`]. A process that has ended is the worker's own end,
     /// whatever its code: nothing is terminated or recorded.
     pub fn terminate_hung(&self) {
+        if let Err(e) = self.end_hung() {
+            log::warn!("media worker: its job could not be ended for a hang ({e})");
+        }
+    }
+
+    pub fn retry_hung(&self) -> bool {
+        !self.hung.get() && self.end_hung().is_ok() && self.hung.get()
+    }
+
+    pub fn ended_for_hang(&self) -> bool {
+        self.hung.get()
+    }
+
+    fn end_hung(&self) -> windows::core::Result<()> {
         if self.exited() {
-            return;
+            return Ok(());
         }
+        self.end_job()
+    }
+
+    fn end_job(&self) -> windows::core::Result<()> {
         if let Some(job) = &self.job {
-            // SAFETY: the worker's job, which this value holds.
-            match unsafe { TerminateJobObject(job.0, EXIT_HUNG) } {
-                Ok(()) => self.hung.set(true),
-                Err(e) => log::warn!("media worker: its job could not be ended for a hang ({e})"),
-            }
+            let job = job.0;
+            #[cfg(test)]
+            let job = if self.refused.load(Ordering::Acquire) {
+                HANDLE::default()
+            } else {
+                job
+            };
+            // SAFETY: the worker's job, which this value holds, or no
+            // handle, which the call refuses.
+            unsafe { TerminateJobObject(job, EXIT_HUNG) }?;
+            self.hung.set(true);
         }
+        Ok(())
     }
 
     /// Whether the worker's replies ended for a failure of theirs (one that
@@ -589,6 +616,16 @@ impl Worker {
     /// The worker's process handle, with every access.
     pub const fn process(&self) -> HANDLE {
         self.process.0
+    }
+
+    #[must_use]
+    pub fn refusing_when(mut self, refused: Arc<AtomicBool>) -> Self {
+        self.refused = refused;
+        self
+    }
+
+    pub fn terminate_hung_unchecked(&self) {
+        let _ = self.end_job();
     }
 
     /// Where player `player` stands, from the replies the game took.
