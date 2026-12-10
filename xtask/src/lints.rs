@@ -17,7 +17,8 @@
 //!   them to `allow` or `warn`, and its file names neither `anyhow` nor
 //!   the `log` facade (both scans partial, see [`names_log`]); every file
 //!   carrying [`MODULE_ATTR`] and every function carrying [`FN_ATTR`] is
-//!   in [`IN_PLAY`] or, with its reason, in [`NOT_IN_PLAY`], and the
+//!   in [`IN_PLAY`] or, with its reason, in [`NOT_IN_PLAY`] (a function
+//!   by an entry that names it, not a whole-file one), and the
 //!   function attribute stands only where an entry can name it (a function
 //!   or a method outside test modules); the test
 //!   allowances of the two `clippy.toml` files match;
@@ -1422,9 +1423,10 @@ fn check_registered(
             if !attrs.contains(&fn_attr) {
                 continue;
             }
-            if !names_site(in_play, file, Some(&name))
-                && !names_site(&excluded_sites, file, Some(&name))
-            {
+            let excluded_fn = excluded_sites.iter().any(
+                |site| matches!(site, Site::Fns(f, names) if f == file && names.contains(&name.as_str())),
+            );
+            if !names_site(in_play, file, Some(&name)) && !excluded_fn {
                 out.push(format!(
                     "{file}: function `{name}` carries `{FN_ATTR}` but is in neither IN_PLAY \
                      nor NOT_IN_PLAY (xtask/src/lints.rs)"
@@ -1440,9 +1442,9 @@ fn check_registered(
         }
         match site {
             Site::File(file) => {
-                if !carried.iter().any(|(f, _)| *f == file) {
+                if !carried.contains(&(file, None)) {
                     out.push(format!(
-                        "{file}: NOT_IN_PLAY entry carries neither `{MODULE_ATTR}` nor `{FN_ATTR}`"
+                        "{file}: NOT_IN_PLAY file entry, but the file does not carry `{MODULE_ATTR}`"
                     ));
                 }
                 if in_play
@@ -2048,6 +2050,47 @@ mod tests {
     }
 
     #[test]
+    fn a_file_entry_in_not_in_play_names_no_function() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        let mixed = |extra: &str| {
+            format!("{MODULE_ATTR}\n{FN_ATTR}\nfn hot() {{}}\nfn cold() {{}}\n{extra}")
+        };
+        file("mixed.rs", &mixed(""));
+        file("plain.rs", &format!("{FN_ATTR}\nfn spare() {{}}\n"));
+        let files = ["mixed.rs".to_owned(), "plain.rs".to_owned()];
+        let in_play = [Site::Fns("mixed.rs", &["hot"])];
+        let listed = [
+            (Site::File("mixed.rs"), "the rest"),
+            (Site::Fns("plain.rs", &["spare"]), "why"),
+        ];
+        assert!(
+            check_registered(root, &files, &in_play, &listed)
+                .unwrap()
+                .is_empty()
+        );
+
+        file("mixed.rs", &mixed(&format!("{FN_ATTR}\nfn added() {{}}\n")));
+        let out = check_registered(root, &files, &in_play, &listed).unwrap();
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].starts_with("mixed.rs: function `added`"), "{out:?}");
+
+        let whole = [
+            (Site::File("mixed.rs"), "the rest"),
+            (Site::File("plain.rs"), "why"),
+        ];
+        let out = check_registered(root, &files, &in_play, &whole).unwrap();
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert!(out[0].starts_with("mixed.rs: function `added`"), "{out:?}");
+        assert!(out[1].starts_with("plain.rs: function `spare`"), "{out:?}");
+        assert!(
+            out[2].starts_with("plain.rs: NOT_IN_PLAY file entry"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
     fn a_function_attribute_no_entry_can_name_fails() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -2164,7 +2207,7 @@ mod tests {
             [
                 "a/src/fns.rs: function `S::hot` in both IN_PLAY and NOT_IN_PLAY".to_owned(),
                 format!(
-                    "a/src/cold.rs: NOT_IN_PLAY entry carries neither `{MODULE_ATTR}` nor `{FN_ATTR}`"
+                    "a/src/cold.rs: NOT_IN_PLAY file entry, but the file does not carry `{MODULE_ATTR}`"
                 ),
                 "a/src/hot.rs: in both IN_PLAY and NOT_IN_PLAY".to_owned(),
                 format!("a/src/cold.rs: NOT_IN_PLAY function `f` does not carry `{FN_ATTR}`"),
