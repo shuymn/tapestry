@@ -42,6 +42,13 @@
 //! disables (`if: false`) still counts, and a shell variable before `--`
 //! (`$DEV_TOOLS`) is taken for flags, not read.
 //!
+//! [`WORKFLOW`] splits the dev-tools tests into jobs named
+//! `windows-dev-tools-<n>`, one nextest partition each
+//! ([`check_dev_tools_parts`]): every such job sets `PARTS` to the number of
+//! jobs and `PART` to its own `<n>`, so the parts are 1 to `PARTS` once each,
+//! and the `windows` job needs each of them, names each result once in its
+//! `RESULTS` and checks that list's length.
+//!
 //! The workflow is read line by line, enough for its own form: the list
 //! items with a `name:` and a `run:` (inline or a `|` block; a folded `>`
 //! block is refused), with a trailing `\` joining lines, comments dropped
@@ -208,6 +215,7 @@ pub fn run(manifest: &Path) -> anyhow::Result<Vec<String>> {
     let workflow =
         std::fs::read_to_string(&ci).with_context(|| format!("cannot read {}", ci.display()))?;
     let mut diagnostics = check(&guards, unit.as_deref(), &workflow)?;
+    diagnostics.extend(check_dev_tools_parts(&workflow));
     let tests_of = |package: &str, target: &Target| -> anyhow::Result<Option<Vec<UnitTest>>> {
         let Some(found) = metadata
             .workspace_packages()
@@ -1365,9 +1373,312 @@ fn release_test(tokens: &[&str]) -> Option<ReleaseTest> {
     release.then_some(command)
 }
 
+pub const DEV_TOOLS_JOB: &str = "windows-dev-tools-";
+pub const AGGREGATE_JOB: &str = "windows";
+
+fn jobs(workflow: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut in_jobs = false;
+    for line in workflow.lines() {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if indent == 0 {
+            in_jobs = trimmed == "jobs:";
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        if indent == 2 {
+            if let Some(name) = trimmed.strip_suffix(':') {
+                out.push((name, Vec::new()));
+            }
+        } else if let Some((_, lines)) = out.last_mut() {
+            lines.push(line);
+        }
+    }
+    out
+}
+
+fn key_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let rest = line.trim_start().strip_prefix(key)?.strip_prefix(':')?;
+    Some(unquote(rest.trim()))
+}
+
+fn block_value(lines: &[&str], key: &str) -> Option<String> {
+    let (k, line) = lines
+        .iter()
+        .enumerate()
+        .find(|(_, l)| key_value(l, key).is_some())?;
+    let indent = line.len() - line.trim_start().len();
+    let mut value = key_value(line, key)?.to_owned();
+    if value.is_empty() || value.starts_with(['|', '>']) {
+        value.clear();
+        for more in lines.get(k + 1..).unwrap_or_default() {
+            let trimmed = more.trim_start();
+            if more.len() - trimmed.len() <= indent {
+                break;
+            }
+            value.push_str(trimmed);
+            value.push('\n');
+        }
+    }
+    Some(value)
+}
+
+fn list_value(value: &str) -> Vec<String> {
+    let value = value.trim();
+    let inner = value
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .map(|v| v.replace(',', "\n"));
+    inner
+        .as_deref()
+        .unwrap_or(value)
+        .lines()
+        .map(|l| unquote(l.trim().trim_start_matches("- ").trim()).to_owned())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+fn result_names(value: &str) -> Vec<&str> {
+    value
+        .split("needs.")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(".result").map(|(name, _)| name))
+        .collect()
+}
+
+pub fn check_dev_tools_parts(workflow: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let jobs = jobs(workflow);
+    let parts: Vec<_> = jobs
+        .iter()
+        .filter(|(name, _)| name.starts_with(DEV_TOOLS_JOB))
+        .collect();
+    if parts.is_empty() {
+        out.push(format!("{WORKFLOW}: no `{DEV_TOOLS_JOB}<n>` job"));
+        return out;
+    }
+    let count = parts.len();
+    let mut seen = vec![0_usize; count];
+    for (name, lines) in &parts {
+        let value = |key: &str| -> Result<usize, String> {
+            let found: Vec<_> = lines.iter().filter_map(|l| key_value(l, key)).collect();
+            match found.as_slice() {
+                [v] => v.parse().map_err(|_| {
+                    format!("{WORKFLOW}: job `{name}` has `{key}: {v}`, not a number")
+                }),
+                _ => Err(format!(
+                    "{WORKFLOW}: job `{name}` sets `{key}` {} times, not once",
+                    found.len()
+                )),
+            }
+        };
+        match value("PARTS") {
+            Ok(n) if n != count => out.push(format!(
+                "{WORKFLOW}: job `{name}` has `PARTS: {n}`, but there are {count} \
+                 `{DEV_TOOLS_JOB}<n>` jobs"
+            )),
+            Ok(_) => {}
+            Err(e) => out.push(e),
+        }
+        match value("PART") {
+            Ok(part) => {
+                if name.strip_prefix(DEV_TOOLS_JOB) != Some(part.to_string().as_str()) {
+                    out.push(format!("{WORKFLOW}: job `{name}` has `PART: {part}`"));
+                }
+                match part.checked_sub(1).and_then(|k| seen.get_mut(k)) {
+                    Some(n) => *n += 1,
+                    None => out.push(format!(
+                        "{WORKFLOW}: job `{name}` has `PART: {part}`, outside 1..={count}"
+                    )),
+                }
+            }
+            Err(e) => out.push(e),
+        }
+    }
+    for (k, n) in seen.iter().enumerate() {
+        if *n != 1 {
+            out.push(format!(
+                "{WORKFLOW}: `PART: {}` is set by {n} jobs, not one",
+                k + 1
+            ));
+        }
+    }
+    let Some((_, lines)) = jobs.iter().find(|(name, _)| *name == AGGREGATE_JOB) else {
+        out.push(format!("{WORKFLOW}: no `{AGGREGATE_JOB}` job"));
+        return out;
+    };
+    let needs = block_value(lines, "needs")
+        .map(|v| list_value(&v))
+        .unwrap_or_default();
+    let results = block_value(lines, "RESULTS").unwrap_or_default();
+    let results = result_names(&results);
+    for (name, _) in &parts {
+        if !needs.iter().any(|n| n == name) {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}` does not need `{name}`"
+            ));
+        }
+        let n = results.iter().filter(|r| *r == name).count();
+        if n != 1 {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}`'s `RESULTS` names `{name}` {n} times, not once"
+            ));
+        }
+    }
+    for name in &needs {
+        if name.starts_with(DEV_TOOLS_JOB) && !parts.iter().any(|(p, _)| p == name) {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}` needs `{name}`, which is no job"
+            ));
+        }
+    }
+    for name in &results {
+        if !needs.iter().any(|n| n == name) {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}`'s `RESULTS` names `{name}`, which it does not need"
+            ));
+        }
+    }
+    let counts: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| l.trim().strip_prefix("test \"$#\" -eq "))
+        .collect();
+    match counts.as_slice() {
+        [k] if k.trim().parse() == Ok(results.len()) => {}
+        [k] => out.push(format!(
+            "{WORKFLOW}: `{AGGREGATE_JOB}` checks {k} results, but `RESULTS` names {}",
+            results.len()
+        )),
+        _ => out.push(format!(
+            "{WORKFLOW}: `{AGGREGATE_JOB}` has {} `test \"$#\" -eq` checks, not one",
+            counts.len()
+        )),
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parts_workflow(parts: &[(u32, u32)], needs: &str, results: &str, count: u32) -> String {
+        let mut text = String::from("on:\n  push:\njobs:\n  changes:\n    runs-on: x\n");
+        for (k, (part, of)) in parts.iter().enumerate() {
+            text.push_str(&format!(
+                "  # Part {k}.\n  windows-dev-tools-{}:\n    needs: changes\n    env:\n      \
+                 DEV_TOOLS: -p player\n      PART: {part}\n      PARTS: \"{of}\"\n    \
+                 steps:\n      - run: echo \"$PART/$PARTS\"\n\n",
+                k + 1
+            ));
+        }
+        text.push_str(&format!(
+            "  windows:\n    needs:\n{needs}    if: ${{{{ always() }}}}\n    steps:\n      \
+             - name: Check\n        env:\n          RESULTS: >-\n{results}        run: |\n          \
+             set -- $RESULTS\n          test \"$#\" -eq {count}\n  linux:\n    needs: changes\n"
+        ));
+        text
+    }
+
+    #[test]
+    fn dev_tools_parts_agree_with_the_aggregate() {
+        let needs = "      - changes\n      - windows-test\n      - windows-dev-tools-1\n      \
+                     - windows-dev-tools-2\n      - windows-dev-tools-3\n";
+        let results = "            ${{ needs.windows-test.result }} ${{ needs.windows-dev-tools-1.result }}\n            \
+                       ${{ needs.windows-dev-tools-2.result }} ${{ needs.windows-dev-tools-3.result }}\n";
+        let healthy = [(1, 3), (2, 3), (3, 3)];
+        assert_eq!(
+            check_dev_tools_parts(&parts_workflow(&healthy, needs, results, 4)),
+            Vec::<String>::new()
+        );
+        let inline = "      [changes, windows-test, windows-dev-tools-1, windows-dev-tools-2, windows-dev-tools-3]\n";
+        assert_eq!(
+            check_dev_tools_parts(&parts_workflow(&healthy, inline, results, 4)),
+            Vec::<String>::new()
+        );
+
+        let out = check_dev_tools_parts(&parts_workflow(
+            &[(1, 3), (2, 2), (3, 3)],
+            needs,
+            results,
+            4,
+        ));
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(
+            out[0].contains("`windows-dev-tools-2` has `PARTS: 2`, but there are 3"),
+            "{out:?}"
+        );
+
+        let out = check_dev_tools_parts(&parts_workflow(
+            &[(1, 3), (2, 3), (2, 3)],
+            needs,
+            results,
+            4,
+        ));
+        assert_eq!(
+            out,
+            [
+                format!("{WORKFLOW}: job `windows-dev-tools-3` has `PART: 2`"),
+                format!("{WORKFLOW}: `PART: 2` is set by 2 jobs, not one"),
+                format!("{WORKFLOW}: `PART: 3` is set by 0 jobs, not one"),
+            ]
+        );
+
+        let four = [(1, 4), (2, 4), (3, 4), (4, 4)];
+        let out = check_dev_tools_parts(&parts_workflow(&four, needs, results, 4));
+        assert_eq!(
+            out,
+            [
+                format!("{WORKFLOW}: `windows` does not need `windows-dev-tools-4`"),
+                format!(
+                    "{WORKFLOW}: `windows`'s `RESULTS` names `windows-dev-tools-4` 0 times, not once"
+                ),
+            ]
+        );
+
+        let out = check_dev_tools_parts(&parts_workflow(&healthy, needs, results, 3));
+        assert_eq!(
+            out,
+            [format!(
+                "{WORKFLOW}: `windows` checks 3 results, but `RESULTS` names 4"
+            )]
+        );
+
+        let extra = format!("{needs}      - windows-dev-tools-9\n");
+        let doubled = format!(
+            "{results}            ${{{{ needs.windows-dev-tools-1.result }}}} ${{{{ needs.linux.result }}}}\n"
+        );
+        let out = check_dev_tools_parts(&parts_workflow(&healthy, &extra, &doubled, 6));
+        assert_eq!(
+            out,
+            [
+                format!(
+                    "{WORKFLOW}: `windows`'s `RESULTS` names `windows-dev-tools-1` 2 times, not once"
+                ),
+                format!("{WORKFLOW}: `windows` needs `windows-dev-tools-9`, which is no job"),
+                format!("{WORKFLOW}: `windows`'s `RESULTS` names `linux`, which it does not need"),
+            ]
+        );
+
+        let missing = parts_workflow(&healthy, needs, results, 4).replace("      PART: 1\n", "");
+        let out = check_dev_tools_parts(&missing);
+        assert_eq!(
+            out,
+            [
+                format!("{WORKFLOW}: job `windows-dev-tools-1` sets `PART` 0 times, not once"),
+                format!("{WORKFLOW}: `PART: 1` is set by 0 jobs, not one"),
+            ]
+        );
+        assert_eq!(
+            check_dev_tools_parts("jobs:\n  windows:\n    runs-on: x\n"),
+            [format!("{WORKFLOW}: no `windows-dev-tools-<n>` job")]
+        );
+    }
 
     fn guard(package: &str, test: &str) -> Guard {
         Guard {
