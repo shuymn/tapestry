@@ -58,7 +58,8 @@ jobs:
               ':(exclude,top)lefthook.yml' \
               ':(exclude,top).github/infra.yaml' ':(exclude,top).github/renovate.json' \
               ':(exclude,top).github/workflows/audit.yml' ':(exclude,top).github/workflows/bench.yml' \
-              ':(exclude,top).github/workflows/fuzz.yml' ':(exclude,top).github/workflows/mise-update.yml'; then
+              ':(exclude,top).github/workflows/ci-repeat.yml' ':(exclude,top).github/workflows/fuzz.yml' \
+              ':(exclude,top).github/workflows/mise-update.yml'; then
             code=false
           fi
           echo "code=$code"
