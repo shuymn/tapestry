@@ -1884,14 +1884,25 @@ impl Input {
         Ok(None)
     }
 
-    /// Seeks the demuxer to the keyframe at or before `to` µs of the clip
-    /// and flushes the decoder.
+    /// Seeks the demuxer to the keyframe at or before `to` µs of the clip,
+    /// or to the clip's start when `to` is before it and the demuxer finds
+    /// no keyframe there, and flushes the decoder.
     fn seek_back(&mut self, to: i64) -> Result<(), (Failure, c_int)> {
         // SAFETY: this input's contexts.
         let r = unsafe {
-            let ts = ff::av_rescale_q(to.max(0), ff::AV_TIME_BASE_Q, self.time_base)
-                .saturating_add(self.start);
-            let r = ff::avformat_seek_file(self.fc, self.stream, i64::MIN, ts, ts, 0);
+            let ts =
+                ff::av_rescale_q(to, ff::AV_TIME_BASE_Q, self.time_base).saturating_add(self.start);
+            let mut r = ff::avformat_seek_file(self.fc, self.stream, i64::MIN, ts, ts, 0);
+            if r < 0 && to < 0 {
+                r = ff::avformat_seek_file(
+                    self.fc,
+                    self.stream,
+                    i64::MIN,
+                    self.start,
+                    self.start,
+                    0,
+                );
+            }
             ff::avcodec_flush_buffers(self.dec);
             r
         };
