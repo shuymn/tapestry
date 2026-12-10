@@ -3,7 +3,7 @@
 //! `lua_replay [--autoplay on|off] [--class veryhard|hard|normal|easy|veryeasy|none]
 //! [--level <n>] [--option <name> <item>]... [--file <name> <candidate>]...
 //! [--script full|mixed|rounds|closing] [--total <n>|unavailable] [--notes <n>|unavailable]
-//! [--perturb <id>=<delta>]... [--isolation <file>] [--local] <root> <entry> [<root> <entry>]...`
+//! [--perturb <id>=<delta>]... [--isolation <file>] [--local] [--all] [--walk] <root> <entry> [<root> <entry>]...`
 //!
 //! The import's chart facts are the script chart's gauge total and note
 //! count, as an attempt's are; `--total` and `--notes` replace them, and
@@ -24,7 +24,15 @@
 //! located by destination index, field and line; file names only under
 //! `--local`. The exit status is 1 when any skin disagrees, 2 on a usage
 //! error or when the two imports differ.
+//!
+//! `--walk` replays each skin's configurations as `lua_report --walk`
+//! numbers them, the default and each catalogue row toggled alone
+//! ([`catalogue`]), each printed under its index, then lists per skin the
+//! indices that disagreed, were unselectable or did not compare;
+//! `lua_report --catalogue` names a row. It takes no `--option` or `--file`.
 
+#[path = "../lua_report/catalogue.rs"]
+mod catalogue;
 mod hints;
 mod inputs;
 mod isolation;
@@ -45,11 +53,14 @@ mod slider_tests;
 mod tests;
 #[cfg(test)]
 mod text_tests;
+mod walk;
+#[cfg(test)]
+mod walk_tests;
 
 use std::path::Path;
 
 use skin_beatoraja::lua::facts::{Fact, ImportFacts, JudgeClass};
-use skin_beatoraja::{Cancel, Config, LuaOutcome, read_lua_header};
+use skin_beatoraja::{Cancel, Config, LuaHeader, LuaOutcome, read_lua_header};
 use skin_model::ScreenKind;
 
 use crate::report::Report;
@@ -58,7 +69,7 @@ use crate::script::Script;
 const USAGE: &str = "usage: lua_replay [--autoplay on|off] \
      [--class veryhard|hard|normal|easy|veryeasy|none] [--level <n>] \
      [--option <name> <item>]... [--file <name> <candidate>]... [--script full|mixed|rounds|closing] \
-     [--total <n>|unavailable] [--notes <n>|unavailable] [--perturb <id>=<delta>]... [--isolation <file>] [--local] [--all] <root> <entry> [<root> <entry>]...";
+     [--total <n>|unavailable] [--notes <n>|unavailable] [--perturb <id>=<delta>]... [--isolation <file>] [--local] [--all] [--walk] <root> <entry> [<root> <entry>]...";
 
 /// What the flags ask for.
 #[derive(Debug)]
@@ -77,6 +88,8 @@ pub struct Options {
     pub local: bool,
     /// Every finding printed, not only the first [`report::SHOWN`].
     pub all: bool,
+    /// Every configuration replayed ([`walk`]).
+    pub walk: bool,
     /// A test's override of one practice page's point (its ordinal, the
     /// point).
     #[cfg(test)]
@@ -100,6 +113,7 @@ fn parse(mut args: &[String]) -> Option<(Options, &[String])> {
         isolation: Vec::new(),
         local: false,
         all: false,
+        walk: false,
         #[cfg(test)]
         page_point: None,
         #[cfg(test)]
@@ -121,6 +135,10 @@ fn parse(mut args: &[String]) -> Option<(Options, &[String])> {
             }
             [flag, rest @ ..] if flag == "--all" => {
                 o.all = true;
+                args = rest;
+            }
+            [flag, rest @ ..] if flag == "--walk" => {
+                o.walk = true;
                 args = rest;
             }
             [flag, v, rest @ ..] if flag == "--script" => {
@@ -170,6 +188,7 @@ fn parse(mut args: &[String]) -> Option<(Options, &[String])> {
                 args = rest;
             }
             [flag, ..] if flag.starts_with("--") => return None,
+            _ if o.walk && !(o.options.is_empty() && o.files.is_empty()) => return None,
             rest => return Some((o, rest)),
         }
     }
@@ -224,13 +243,38 @@ pub enum Stop {
 ///
 /// [`Stop`].
 pub fn replay(root: &Path, entry: &str, o: &Options) -> Result<Report, Stop> {
+    let h = header(root, entry)?;
+    replay_named(root, &h, &o.options, &o.files, o)
+}
+
+/// The Lua header of the skin at `entry` under `root`.
+///
+/// # Errors
+///
+/// [`Stop::Failed`] when it is not read.
+pub fn header(root: &Path, entry: &str) -> Result<LuaHeader, Stop> {
+    read_lua_header(root, entry, &Cancel::new()).map_err(|e| Stop::Failed(format!("header: {e}")))
+}
+
+/// Replays `h`, read from `root`, with the options and file choices
+/// named, under `o`'s facts and script.
+///
+/// # Errors
+///
+/// [`Stop`].
+pub fn replay_named(
+    root: &Path,
+    h: &LuaHeader,
+    options: &[(String, String)],
+    files: &[(String, String)],
+    o: &Options,
+) -> Result<Report, Stop> {
     let fail = |e: String| Stop::Failed(e);
     let cancel = Cancel::new();
-    let h = read_lua_header(root, entry, &cancel).map_err(|e| fail(format!("header: {e}")))?;
     let config = Config::named(
         h.header(),
-        o.options.iter().map(|(a, b)| (a.as_str(), b.as_str())),
-        o.files.iter().map(|(a, b)| (a.as_str(), b.as_str())),
+        options.iter().map(|(a, b)| (a.as_str(), b.as_str())),
+        files.iter().map(|(a, b)| (a.as_str(), b.as_str())),
     )
     .map_err(|e| fail(format!("configuration: {e:?}")))?;
     let facts = o.import_facts();
@@ -301,6 +345,12 @@ fn main() {
     let mut status = 0;
     for (i, pair) in rest.chunks(2).enumerate() {
         let [root, entry] = pair else { continue };
+        if o.walk {
+            let (text, s) = walk::text(i, &walk::walk(Path::new(root), entry, &o), &o);
+            print!("{text}");
+            status = status.max(s);
+            continue;
+        }
         match replay(Path::new(root), entry, &o) {
             Ok(r) => {
                 print!("{}", r.text(i, o.local, o.all));

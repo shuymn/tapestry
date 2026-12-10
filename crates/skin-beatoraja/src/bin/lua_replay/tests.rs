@@ -64,6 +64,7 @@ pub(crate) fn options(script: Script) -> Options {
         isolation: Vec::new(),
         local: true,
         all: true,
+        walk: false,
         page_point: None,
         deny: Vec::new(),
     }
