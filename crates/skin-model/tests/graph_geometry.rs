@@ -547,18 +547,47 @@ fn rect_promise(
     Ok(())
 }
 
-fn quads_inside(quads: &[skin_model::Quad], [x, y, w, h]: [f32; 4]) -> Result<(), String> {
+fn quads_inside(quads: &[skin_model::Quad], outer: [f32; 4]) -> Result<(), String> {
+    for q in quads {
+        if !corners_inside(q.rect, outer) {
+            return Err(format!("{:?} outside {outer:?}", q.rect));
+        }
+    }
+    Ok(())
+}
+
+fn corners_inside([qx, qy, qw, qh]: [f32; 4], [x, y, w, h]: [f32; 4]) -> bool {
     let magnitude = [x, y, x + w, y + h]
         .iter()
         .fold(1.0_f32, |m, v| m.max(v.abs()));
     let eps = 1e-3 + 8.0 * f32::EPSILON * magnitude;
-    for q in quads {
-        let [qx, qy, qw, qh] = q.rect;
-        if !(qx >= x - eps && qy >= y - eps && qx + qw <= x + w + eps && qy + qh <= y + h + eps) {
-            return Err(format!("{:?} outside {:?}", q.rect, [x, y, w, h]));
-        }
+    let within = |v: f32, low: f32, high: f32| v >= low - eps && v <= high + eps;
+    within(qx, x, x + w)
+        && within(qx + qw, x, x + w)
+        && within(qy, y, y + h)
+        && within(qy + qh, y, y + h)
+}
+
+#[test]
+fn a_quad_is_inside_only_with_both_corners() {
+    let outer = [0.0, 0.0, 10.0, 10.0];
+    for inside in [
+        [0.0, 0.0, 10.0, 10.0],
+        [2.0, 3.0, 4.0, 5.0],
+        [9.0, 9.0, -3.0, -3.0],
+    ] {
+        assert!(corners_inside(inside, outer), "{inside:?}");
     }
-    Ok(())
+    for outside in [
+        [11.0, 2.0, 1.0, 3.0],
+        [11.0, 2.0, -3.0, 3.0],
+        [2.0, 11.0, 3.0, -3.0],
+        [2.0, 2.0, -3.0, 3.0],
+        [2.0, 2.0, 3.0, -3.0],
+        [8.0, 2.0, 3.0, 3.0],
+    ] {
+        assert!(!corners_inside(outside, outer), "{outside:?}");
+    }
 }
 
 fn tempo(bpm: u128) -> Tempo {
