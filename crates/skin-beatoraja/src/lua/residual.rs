@@ -134,20 +134,87 @@ fn construct<T>(what: &'static str) -> R<T> {
     refuse(Unsupported::Construct(what))
 }
 
-pub(crate) fn charge(an: &Analysis, site: &'static str, n: u64) -> R<()> {
-    #[cfg(test)]
-    let before = {
-        if n > 0 && super::tests::fail_at(site) {
-            an.work.set(super::limits::MAX_ANALYSIS_WORK);
+pub(crate) use paid::{Paid, charge};
+
+mod paid {
+    use super::{Analysis, R, did, stop, units};
+
+    #[must_use]
+    #[derive(Debug)]
+    pub(crate) struct Paid {
+        units: u64,
+        site: &'static str,
+    }
+
+    pub(crate) fn charge(an: &Analysis, site: &'static str, n: u64) -> R<Paid> {
+        #[cfg(test)]
+        let before = {
+            if n > 0 && crate::lua::tests::fail_at(site) {
+                an.work.set(crate::lua::limits::MAX_ANALYSIS_WORK);
+            }
+            an.work.get()
+        };
+        let r = an.charge(n).map_err(stop);
+        #[cfg(test)]
+        crate::lua::tests::site_charged(site, an.work.get().saturating_sub(before));
+        r.map(|()| Paid { units: n, site })
+    }
+
+    impl Paid {
+        fn begin(&self) {
+            if self.units > 0 {
+                did(self.site);
+            }
         }
-        an.work.get()
-    };
-    #[cfg(not(test))]
-    let _ = site;
-    let r = an.charge(n).map_err(stop);
-    #[cfg(test)]
-    super::tests::site_charged(site, an.work.get().saturating_sub(before));
-    r
+
+        fn fits(&self, n: usize) {
+            debug_assert!(
+                units(n) <= self.units,
+                "{}: {n} units past a charge of {}",
+                self.site,
+                self.units
+            );
+        }
+
+        pub(crate) fn start(self) {
+            self.begin();
+        }
+
+        pub(crate) fn buffer<T>(self, n: usize) -> Vec<T> {
+            self.fits(n);
+            self.begin();
+            Vec::with_capacity(n)
+        }
+
+        pub(crate) fn copy<T: Clone>(self, from: &[T]) -> Vec<T> {
+            self.fits(from.len());
+            self.begin();
+            from.to_vec()
+        }
+
+        pub(crate) fn join(self, a: &[u8], b: &[u8]) -> Box<[u8]> {
+            let n = a.len().saturating_add(b.len());
+            self.fits(n);
+            self.begin();
+            let mut joined = Vec::with_capacity(n);
+            joined.extend_from_slice(a);
+            joined.extend_from_slice(b);
+            joined.into_boxed_slice()
+        }
+
+        pub(crate) fn text(
+            self,
+            n: usize,
+            write: impl FnOnce(&mut String) -> Option<()>,
+        ) -> Option<String> {
+            self.fits(n);
+            self.begin();
+            let mut out = String::with_capacity(n);
+            write(&mut out)?;
+            self.fits(out.capacity());
+            Some(out)
+        }
+    }
 }
 
 pub(crate) fn did(site: &'static str) {
@@ -463,8 +530,7 @@ impl<'a> Eval<'a> {
         if self.depth >= MAX_AST_DEPTH {
             return Err(Stop::Fatal(LuaWhy::Limit(LuaLimit::AstDepth)));
         }
-        charge(self.an, "depth", 1)?;
-        did("depth");
+        charge(self.an, "depth", 1)?.start();
         self.depth += 1;
         let r = f(self);
         self.depth -= 1;
@@ -509,10 +575,7 @@ impl<'a> Eval<'a> {
         if (self.cancelled)() {
             return Err(Stop::Fatal(LuaWhy::Cancelled));
         }
-        charge(self.an, "scan", units(self.stack.len()))?;
-        if !self.stack.is_empty() {
-            did("scan");
-        }
+        charge(self.an, "scan", units(self.stack.len()))?.start();
         if self.stack.contains(&j) {
             return refuse(Unsupported::Recursion);
         }
@@ -532,15 +595,12 @@ impl<'a> Eval<'a> {
         } else {
             &[]
         };
-        charge(
+        let mut env = charge(
             self.an,
             "bind",
             units(params.len().max(args.len()) + cells.len()),
-        )?;
-        if !params.is_empty() || !args.is_empty() || !cells.is_empty() {
-            did("bind");
-        }
-        let mut env = Vec::with_capacity(params.len() + cells.len());
+        )?
+        .buffer(params.len() + cells.len());
         for &(d, k) in cells {
             let v = self.push(Node::Slot(k))?;
             env.push((d, v));
@@ -597,8 +657,7 @@ impl<'a> Eval<'a> {
             if matches!(done, Done::Yes(_)) {
                 break;
             }
-            charge(self.an, "stmt", 1)?;
-            did("stmt");
+            charge(self.an, "stmt", 1)?.start();
             self.stmt(f, s, done)?;
         }
         f.env.truncate(mark);
@@ -616,8 +675,7 @@ impl<'a> Eval<'a> {
             Stmt::Empty => Ok(()),
             Stmt::Local { names, exprs } => {
                 let (ns, es) = (ast.list(names), ast.list(exprs));
-                charge(self.an, "list:local", units(ns.len() + es.len()))?;
-                did("list:local");
+                charge(self.an, "list:local", units(ns.len() + es.len()))?.start();
                 for &d in ns {
                     if ast.decl(d).is_some_and(|x| x.attrib == Attrib::Close) {
                         return construct("<close>");
@@ -635,13 +693,12 @@ impl<'a> Eval<'a> {
             }
             Stmt::Assign { targets, exprs } => {
                 let ts = ast.list(targets);
-                charge(
+                let mut slots = charge(
                     self.an,
                     "list:assign",
                     units(ts.len() + ast.list(exprs).len()),
-                )?;
-                did("list:assign");
-                let mut slots = Vec::with_capacity(ts.len());
+                )?
+                .buffer(ts.len());
                 for &t in ts {
                     let Expr::Local(d) = ast.expr(t) else {
                         return construct("assignment");
@@ -651,8 +708,7 @@ impl<'a> Eval<'a> {
                     };
                     slots.push(k);
                 }
-                self.an.charge(units(slots.len())).map_err(stop)?;
-                let mut sorted = slots.clone();
+                let mut sorted = charge(self.an, "targets", units(slots.len()))?.copy(&slots);
                 sorted.sort_unstable();
                 if sorted.windows(2).any(|w| w.first() == w.get(1)) {
                     return construct("a target assigned twice");
@@ -721,9 +777,8 @@ impl<'a> Eval<'a> {
                 }
                 Some(Val::Bool(false)) => {}
                 _ => {
-                    charge(self.an, "env", units(f.env.len()))?;
-                    did("env");
-                    let before = (f.env.clone(), *done, self.ret.clone());
+                    let env = charge(self.an, "env", units(f.env.len()))?.copy(&f.env);
+                    let before = (env, *done, self.ret.clone());
                     self.block(f, (s, n), done)?;
                     let env = std::mem::replace(&mut f.env, before.0);
                     let after = std::mem::replace(done, before.1);
@@ -735,8 +790,7 @@ impl<'a> Eval<'a> {
         while let Some((cond, env, after, ret)) = taken.pop() {
             let rest = self.ret.take();
             self.ret = self.merge_cells(cond, ret, rest)?;
-            charge(self.an, "env", units(f.env.len()))?;
-            did("env");
+            charge(self.an, "env", units(f.env.len()))?.start();
             match (after, *done) {
                 (Done::Yes(_), _) => {}
                 (_, Done::Yes(_)) => f.env = env,
@@ -1002,8 +1056,7 @@ impl<'a> Eval<'a> {
         match self.val(c) {
             Some(Val::Closure(j)) => {
                 self.an.charge(1).map_err(stop)?;
-                charge(self.an, "list:call", units(args.len()))?;
-                did("list:call");
+                charge(self.an, "list:call", units(args.len()))?.start();
                 let xs = self.values(f, args, args.len())?;
                 self.deeper(|ev| ev.function(j, &xs))
             }
@@ -1020,8 +1073,7 @@ impl<'a> Eval<'a> {
                 if kind == FLT && !zero_operand {
                     return refuse(Unsupported::Type);
                 }
-                charge(self.an, "list:host", units(args.len()))?;
-                did("list:host");
+                charge(self.an, "list:host", units(args.len()))?.start();
                 let xs = self.values(f, args, args.len())?;
                 if xs.len() != arity {
                     return construct("host arguments");
@@ -1044,8 +1096,7 @@ impl<'a> Eval<'a> {
                     return self.known(Val::Int(v.into()));
                 }
                 let r = self.push(Node::Read { api, arg })?;
-                charge(self.an, "read", 1)?;
-                did("read");
+                charge(self.an, "read", 1)?.start();
                 self.res.reads.push(r);
                 Ok(r)
             }
@@ -1090,8 +1141,7 @@ impl<'a> Eval<'a> {
     }
 
     fn visit(&self) -> R<()> {
-        charge(self.an, "visit", 1)?;
-        did("visit");
+        charge(self.an, "visit", 1)?.start();
         Ok(())
     }
 
@@ -1163,13 +1213,11 @@ impl<'a> Eval<'a> {
                 S::Empty => 0.0,
                 S::Lit { file, id } => {
                     let b = self.bytes(file, id);
-                    charge(self.an, "str", units(b.len()))?;
-                    did("str");
+                    charge(self.an, "str", units(b.len()))?.start();
                     crate::numeral::number(b).unwrap_or(0.0)
                 }
                 S::Name(n) => {
-                    charge(self.an, "str", units(self.an.names.len()))?;
-                    did("str");
+                    charge(self.an, "str", units(self.an.names.len()))?.start();
                     let b = self
                         .an
                         .names
@@ -1179,7 +1227,7 @@ impl<'a> Eval<'a> {
                     let Some(b) = b else {
                         return refuse(Unsupported::Type);
                     };
-                    charge(self.an, "str", units(b.len()))?;
+                    charge(self.an, "str", units(b.len()))?.start();
                     crate::numeral::number(b).unwrap_or(0.0)
                 }
                 S::Built(_) => return refuse(Unsupported::Type),
@@ -1390,8 +1438,7 @@ impl<'a> Eval<'a> {
             "math.min" => MathOp::Min,
             _ => return construct("library call"),
         };
-        charge(self.an, "list:lib", units(args.len()))?;
-        did("list:lib");
+        charge(self.an, "list:lib", units(args.len()))?.start();
         let xs = self.values(f, args, args.len())?;
         let one = matches!(op, MathOp::Floor | MathOp::Ceil | MathOp::Abs);
         if xs.is_empty() || (one && xs.len() != 1) {
@@ -1466,12 +1513,7 @@ impl<'a> Eval<'a> {
             if len > MAX_FOLDED_TEXT_BYTES {
                 return construct("a folded string past its cap");
             }
-            charge(self.an, "concat", units(len))?;
-            did("concat");
-            let mut joined = Vec::with_capacity(len);
-            joined.extend_from_slice(&a);
-            joined.extend_from_slice(&b);
-            joined.into_boxed_slice()
+            charge(self.an, "concat", units(len))?.join(&a, &b)
         };
         let k = u32::try_from(self.res.built.len()).map_err(|_| Stop::Unsupported(LIMITS))?;
         self.res.built.push(joined);
@@ -1490,9 +1532,10 @@ impl<'a> Eval<'a> {
         if !matches!(v, Val::Int(_) | Val::Float(_)) {
             return construct("a Lua error");
         }
-        charge(self.an, "number text", units(NUMBER_TEXT_MAX))?;
-        did("number text");
-        match num_val(v).and_then(number_text) {
+        let Some(v) = num_val(v) else {
+            return construct("a Lua error");
+        };
+        match number_text(charge(self.an, "number text", units(NUMBER_TEXT_MAX))?, v) {
             Some(t) => Ok(Cow::Owned(t.into_bytes())),
             None => construct("a Lua error"),
         }
@@ -1503,8 +1546,7 @@ impl<'a> Eval<'a> {
             S::Empty => Some(b""),
             S::Lit { file, id } => Some(self.bytes(file, id)),
             S::Name(n) => {
-                charge(self.an, "str", units(self.an.names.len()))?;
-                did("str");
+                charge(self.an, "str", units(self.an.names.len()))?.start();
                 self.an
                     .names
                     .iter()
@@ -1537,21 +1579,18 @@ impl<'a> Eval<'a> {
                 let (Some(s), Some(t)) = (self.str_bytes(p)?, self.str_bytes(q)?) else {
                     return refuse(Unsupported::Type);
                 };
-                charge(self.an, "str", units(s.len().max(t.len())))?;
-                did("str");
+                charge(self.an, "str", units(s.len().max(t.len())))?.start();
                 Ok(s == t)
             }
             (S::Name(m), S::Name(n)) => Ok(m == n),
             (S::Lit { file, id }, S::Name(n)) | (S::Name(n), S::Lit { file, id }) => {
                 let s = self.bytes(file, id);
-                charge(self.an, "str", units(s.len()))?;
-                did("str");
+                charge(self.an, "str", units(s.len()))?.start();
                 Ok(self.an.names.get(s) == Some(&n))
             }
             (S::Lit { file: f, id: i }, S::Lit { file: g, id: j }) => {
                 let (s, t) = (self.bytes(f, i), self.bytes(g, j));
-                charge(self.an, "str", units(s.len().max(t.len())))?;
-                did("str");
+                charge(self.an, "str", units(s.len().max(t.len())))?.start();
                 Ok(s == t)
             }
         }
