@@ -135,11 +135,13 @@ impl Audio {
         let theirs = Arc::clone(&shared);
         let thread = thread::spawn(move || {
             while !theirs.stop.load(Ordering::Acquire) {
-                if !theirs.held.load(Ordering::Acquire) {
+                {
                     let mut w = theirs.worker.lock().unwrap();
-                    let (worker, out) = &mut *w;
-                    worker.step(out).unwrap();
-                    theirs.steps.fetch_add(1, Ordering::AcqRel);
+                    if !theirs.held.load(Ordering::Acquire) {
+                        let (worker, out) = &mut *w;
+                        worker.step(out).unwrap();
+                        theirs.steps.fetch_add(1, Ordering::AcqRel);
+                    }
                 }
                 thread::sleep(Duration::from_millis(1));
             }
@@ -152,9 +154,12 @@ impl Audio {
     }
 
     fn hold(&self, held: bool) {
-        // Taking the lock waits out a step under way.
         let _w = self.shared.worker.lock().unwrap();
         self.shared.held.store(held, Ordering::Release);
+    }
+
+    fn stepped(&self) -> u64 {
+        self.shared.steps.load(Ordering::Acquire)
     }
 
     /// Steps it `n` times on this thread, held or not.
@@ -1355,10 +1360,12 @@ fn an_entry_that_cannot_settle_skips_its_reroll() {
         run.settle();
         run.entry();
         run.audio.hold(true);
+        let held_at = run.audio.stepped();
         run.pick(1);
         let b = run.entry();
         run.until("B's push", |s| s.unacked == Some(b));
         assert_eq!(run.entry(), b, "the newest pushed");
+        assert_eq!(run.audio.stepped(), held_at, "a step after the hold");
         assert_eq!(run.sounds.skipped_rerolls, 1);
         assert!(
             run.said()
@@ -1397,8 +1404,10 @@ fn an_entry_that_cannot_settle_skips_its_reroll() {
     let (_, b) = run.retire_holding_scratch();
     assert_eq!(run.sounds.retired_count(), 1);
     run.audio.hold(true);
+    let held_at = run.audio.stepped();
     let from = clock.elapsed();
     assert_eq!(run.entry(), b);
+    assert_eq!(run.audio.stepped(), held_at, "a step after the hold");
     let waited = clock.elapsed() - from;
     assert!(waited < super::ENTRY_SETTLE_WAIT + SLICES, "{waited:?}");
     assert_eq!(run.sounds.skipped_rerolls, 1);
