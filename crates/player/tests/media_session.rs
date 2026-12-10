@@ -2155,7 +2155,6 @@ fn peer_struck_when_its_worker_ends(ending: Ending, terminated_after_its_end: bo
     if terminated_after_its_end {
         rig.session.terminate_unchecked();
     }
-    let reaped = || rig.count(|e| matches!(e, Event::Reaped { .. }));
     for generation in 1..=2 {
         rig.session.enter(generation);
         let (live, peer) = (Movie::new(generation), Movie::new(generation));
@@ -2167,12 +2166,10 @@ fn peer_struck_when_its_worker_ends(ending: Ending, terminated_after_its_end: bo
         }
         let worker = rig.worker(Duration::ZERO);
         peer.lose(Loss::Peer);
-        let n = usize::try_from(generation).unwrap();
         // Its close written: the worker's fifth command, after the two
         // opens and the two plays it read.
         until(Duration::from_secs(1), || rig.session.written(5).is_some())
             .expect("the peer's close never written");
-        let before = reaped();
         match ending {
             Ending::ExitWhileHeld(code) => {
                 h.arm(Held::Looked);
@@ -2187,9 +2184,11 @@ fn peer_struck_when_its_worker_ends(ending: Ending, terminated_after_its_end: bo
                 assert!(worker.exit(Duration::from_secs(5)).is_some());
             }
         }
-        until(LAUNCH, || reaped() > before).expect("the ended worker never reaped");
+        let reaped = || rig.count(|e| *e == Event::Reaped { pid: worker.pid });
+        until(LAUNCH, || reaped() > 0)
+            .unwrap_or_else(|| panic!("not reaped: {:?}", rig.session.events()));
         assert_eq!(live.status(), Status::Lost);
-        assert_eq!(reaped(), n);
+        assert_eq!(reaped(), 1);
         assert_eq!(
             accepted(rig, &worker),
             usize::from(terminated_after_its_end)
