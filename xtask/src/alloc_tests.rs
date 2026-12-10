@@ -42,6 +42,18 @@
 //! disables (`if: false`) still counts, and a shell variable before `--`
 //! (`$DEV_TOOLS`) is taken for flags, not read.
 //!
+//! [`WORKFLOW`] splits the dev-tools tests into jobs named
+//! `windows-dev-tools-<n>`, one nextest partition each
+//! ([`check_dev_tools_parts`]): every such job sets `PARTS` to the number of
+//! jobs and `PART` to its own `<n>` in its job-level `env` and nowhere else,
+//! so the parts are 1 to `PARTS` once each; one job defines the shared steps
+//! as `&dev-tools-steps` and the others alias them, and those steps run
+//! `cargo nextest run` once, with the partition `slice:$PART/$PARTS`, in a
+//! step without an `if:`; and the `windows` job needs each part and the jobs
+//! of [`GATED_JOBS`], names each result once in its `RESULTS` and checks that
+//! list's length in a step without an `if:`. A workflow
+//! that is not in this shape fails the check.
+//!
 //! The workflow is read line by line, enough for its own form: the list
 //! items with a `name:` and a `run:` (inline or a `|` block; a folded `>`
 //! block is refused), with a trailing `\` joining lines, comments dropped
@@ -208,6 +220,7 @@ pub fn run(manifest: &Path) -> anyhow::Result<Vec<String>> {
     let workflow =
         std::fs::read_to_string(&ci).with_context(|| format!("cannot read {}", ci.display()))?;
     let mut diagnostics = check(&guards, unit.as_deref(), &workflow)?;
+    diagnostics.extend(check_dev_tools_parts(&workflow));
     let tests_of = |package: &str, target: &Target| -> anyhow::Result<Option<Vec<UnitTest>>> {
         let Some(found) = metadata
             .workspace_packages()
@@ -1365,9 +1378,597 @@ fn release_test(tokens: &[&str]) -> Option<ReleaseTest> {
     release.then_some(command)
 }
 
+pub const DEV_TOOLS_JOB: &str = "windows-dev-tools-";
+pub const AGGREGATE_JOB: &str = "windows";
+
+fn jobs(workflow: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut in_jobs = false;
+    for line in workflow.lines() {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if indent == 0 {
+            in_jobs = trimmed == "jobs:";
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        if indent == 2 {
+            if let Some(name) = trimmed.strip_suffix(':') {
+                out.push((name, Vec::new()));
+            }
+        } else if let Some((_, lines)) = out.last_mut() {
+            lines.push(line);
+        }
+    }
+    out
+}
+
+fn key_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let rest = line.trim_start().strip_prefix(key)?.strip_prefix(':')?;
+    Some(unquote(rest.trim()))
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+fn block_at<'a>(lines: &[&'a str], k: usize) -> Vec<&'a str> {
+    let indent = lines.get(k).map_or(0, |l| indent_of(l));
+    lines
+        .get(k + 1..)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .take_while(|l| indent_of(l) > indent)
+        .collect()
+}
+
+fn keys_at<'a>(lines: &[&'a str], key: &str, indent: usize) -> Vec<(usize, &'a str)> {
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| indent_of(l) == indent)
+        .filter_map(|(k, l)| key_value(l, key).map(|v| (k, v)))
+        .collect()
+}
+
+fn value_at(lines: &[&str], k: usize, value: &str) -> String {
+    if value.is_empty() || value.starts_with(['|', '>']) {
+        block_at(lines, k)
+            .iter()
+            .map(|l| format!("{}\n", l.trim_start()))
+            .collect()
+    } else {
+        value.to_owned()
+    }
+}
+
+fn list_value(value: &str) -> Vec<String> {
+    let value = value.trim();
+    let inner = value
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .map(|v| v.replace(',', "\n"));
+    inner
+        .as_deref()
+        .unwrap_or(value)
+        .lines()
+        .map(|l| unquote(l.trim().trim_start_matches("- ").trim()).to_owned())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+fn result_names(value: &str) -> Vec<&str> {
+    value
+        .split("needs.")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(".result").map(|(name, _)| name))
+        .collect()
+}
+
+pub const STEPS_ANCHOR: &str = "dev-tools-steps";
+pub const PARTITION: &str = "slice:$PART/$PARTS";
+pub const GATED_JOBS: &[&str] = &["windows-test", "windows-release"];
+
+fn conditioned_steps(steps: &[&str], marker: &str) -> Vec<String> {
+    let Some(indent) = steps
+        .iter()
+        .find(|l| l.trim_start().starts_with("- "))
+        .map(|l| indent_of(l))
+    else {
+        return Vec::new();
+    };
+    let mut items: Vec<Vec<&str>> = Vec::new();
+    for line in steps {
+        if indent_of(line) == indent && line.trim_start().starts_with("- ") {
+            items.push(Vec::new());
+        }
+        if let Some(item) = items.last_mut() {
+            item.push(line);
+        }
+    }
+    items
+        .iter()
+        .filter(|item| item.iter().any(|l| l.contains(marker)))
+        .filter(|item| {
+            item.iter().any(|l| {
+                let key = if indent_of(l) == indent {
+                    l.trim_start().strip_prefix("- ").unwrap_or_default()
+                } else if indent_of(l) == indent + 2 {
+                    l
+                } else {
+                    ""
+                };
+                key_value(key, "if").is_some()
+            })
+        })
+        .map(|item| {
+            item.iter()
+                .find_map(|l| {
+                    let l = l.trim_start();
+                    key_value(l.strip_prefix("- ").unwrap_or(l), "name")
+                })
+                .unwrap_or("(unnamed)")
+                .to_owned()
+        })
+        .collect()
+}
+
+fn partition_runs(steps: &[&str]) -> anyhow::Result<Vec<String>> {
+    let text: String = steps.iter().map(|l| format!("{l}\n")).collect();
+    let mut out = Vec::new();
+    for step in steps_in(&text, WORKFLOW)? {
+        for line in step.run.replace("\\\n", " ").lines() {
+            for command in commands(line) {
+                let tokens: Vec<&str> = command.split_whitespace().collect();
+                if tokens.windows(2).any(|w| w == ["nextest", "run"]) {
+                    out.push(
+                        tokens
+                            .windows(2)
+                            .find(|w| w.first() == Some(&"--partition"))
+                            .and_then(|w| w.get(1))
+                            .map(|v| unquote(v).to_owned())
+                            .or_else(|| {
+                                tokens
+                                    .iter()
+                                    .find_map(|t| t.strip_prefix("--partition="))
+                                    .map(|v| unquote(v).to_owned())
+                            })
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn check_dev_tools_parts(workflow: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let jobs = jobs(workflow);
+    let parts: Vec<_> = jobs
+        .iter()
+        .filter(|(name, _)| name.starts_with(DEV_TOOLS_JOB))
+        .collect();
+    if parts.is_empty() {
+        out.push(format!("{WORKFLOW}: no `{DEV_TOOLS_JOB}<n>` job"));
+        return out;
+    }
+    let count = parts.len();
+    let mut seen = vec![0_usize; count];
+    let mut anchors = Vec::new();
+    for (name, lines) in &parts {
+        let env = match keys_at(lines, "env", 4).as_slice() {
+            [(k, "")] => block_at(lines, *k),
+            _ => {
+                out.push(format!(
+                    "{WORKFLOW}: job `{name}` has no job-level `env:` block this check reads"
+                ));
+                Vec::new()
+            }
+        };
+        for key in ["PART", "PARTS"] {
+            let elsewhere = lines.iter().filter(|l| key_value(l, key).is_some()).count()
+                - keys_at(&env, key, 6).len();
+            if elsewhere > 0 {
+                out.push(format!(
+                    "{WORKFLOW}: job `{name}` sets `{key}` outside its job-level `env`"
+                ));
+            }
+        }
+        let value = |key: &str| -> Result<usize, String> {
+            match keys_at(&env, key, 6).as_slice() {
+                [(_, v)] => v.parse().map_err(|_| {
+                    format!("{WORKFLOW}: job `{name}` has `{key}: {v}`, not a number")
+                }),
+                found => Err(format!(
+                    "{WORKFLOW}: job `{name}` sets `{key}` in its job-level `env` {} times, \
+                     not once",
+                    found.len()
+                )),
+            }
+        };
+        match value("PARTS") {
+            Ok(n) if n != count => out.push(format!(
+                "{WORKFLOW}: job `{name}` has `PARTS: {n}`, but there are {count} \
+                 `{DEV_TOOLS_JOB}<n>` jobs"
+            )),
+            Ok(_) => {}
+            Err(e) => out.push(e),
+        }
+        match value("PART") {
+            Ok(part) => {
+                if name.strip_prefix(DEV_TOOLS_JOB) != Some(part.to_string().as_str()) {
+                    out.push(format!("{WORKFLOW}: job `{name}` has `PART: {part}`"));
+                }
+                match part.checked_sub(1).and_then(|k| seen.get_mut(k)) {
+                    Some(n) => *n += 1,
+                    None => out.push(format!(
+                        "{WORKFLOW}: job `{name}` has `PART: {part}`, outside 1..={count}"
+                    )),
+                }
+            }
+            Err(e) => out.push(e),
+        }
+        match keys_at(lines, "steps", 4).as_slice() {
+            [(k, v)] if *v == format!("&{STEPS_ANCHOR}") => anchors.push(block_at(lines, *k)),
+            [(_, v)] if *v == format!("*{STEPS_ANCHOR}") => {}
+            _ => out.push(format!(
+                "{WORKFLOW}: job `{name}`'s `steps` are neither `&{STEPS_ANCHOR}` nor \
+                 `*{STEPS_ANCHOR}`"
+            )),
+        }
+    }
+    for (k, n) in seen.iter().enumerate() {
+        if *n != 1 {
+            out.push(format!(
+                "{WORKFLOW}: `PART: {}` is set by {n} jobs, not one",
+                k + 1
+            ));
+        }
+    }
+    for steps in &anchors {
+        for name in conditioned_steps(steps, "nextest run") {
+            out.push(format!(
+                "{WORKFLOW}: the `&{STEPS_ANCHOR}` step `{name}` runs the tests under an `if:`"
+            ));
+        }
+    }
+    match anchors.as_slice() {
+        [steps] => match partition_runs(steps) {
+            Ok(runs) => match runs.as_slice() {
+                [p] if p == PARTITION => {}
+                [p] => out.push(format!(
+                    "{WORKFLOW}: the `&{STEPS_ANCHOR}` test run's partition is `{p}`, not \
+                     `{PARTITION}`"
+                )),
+                _ => out.push(format!(
+                    "{WORKFLOW}: the `&{STEPS_ANCHOR}` steps run `cargo nextest run` {} times, \
+                     not once",
+                    runs.len()
+                )),
+            },
+            Err(e) => out.push(format!("{e:#}")),
+        },
+        _ => out.push(format!(
+            "{WORKFLOW}: {} jobs define `&{STEPS_ANCHOR}`, not one",
+            anchors.len()
+        )),
+    }
+    let Some((_, lines)) = jobs.iter().find(|(name, _)| *name == AGGREGATE_JOB) else {
+        out.push(format!("{WORKFLOW}: no `{AGGREGATE_JOB}` job"));
+        return out;
+    };
+    let needs = match keys_at(lines, "needs", 4).as_slice() {
+        [(k, v)] => list_value(&value_at(lines, *k, v)),
+        _ => {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}` has no job-level `needs` this check reads"
+            ));
+            Vec::new()
+        }
+    };
+    let results: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(k, l)| key_value(l, "RESULTS").map(|v| value_at(lines, k, v)))
+        .collect();
+    let results = match results.as_slice() {
+        [r] => result_names(r),
+        _ => {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}` sets `RESULTS` {} times, not once",
+                results.len()
+            ));
+            Vec::new()
+        }
+    };
+    let required = GATED_JOBS
+        .iter()
+        .copied()
+        .chain(parts.iter().map(|(name, _)| *name));
+    for name in required {
+        if !jobs.iter().any(|(j, _)| *j == name) {
+            out.push(format!("{WORKFLOW}: no `{name}` job"));
+        }
+        if !needs.iter().any(|n| n == name) {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}` does not need `{name}`"
+            ));
+        }
+        let n = results.iter().filter(|r| **r == name).count();
+        if n != 1 {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}`'s `RESULTS` names `{name}` {n} times, not once"
+            ));
+        }
+    }
+    for name in &needs {
+        if name.starts_with(DEV_TOOLS_JOB) && !parts.iter().any(|(p, _)| p == name) {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}` needs `{name}`, which is no job"
+            ));
+        }
+    }
+    for name in &results {
+        if !needs.iter().any(|n| n == name) {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}`'s `RESULTS` names `{name}`, which it does not need"
+            ));
+        }
+    }
+    if let [(k, _)] = keys_at(lines, "steps", 4).as_slice() {
+        for name in conditioned_steps(&block_at(lines, *k), "test \"$#\" -eq") {
+            out.push(format!(
+                "{WORKFLOW}: `{AGGREGATE_JOB}`'s step `{name}` checks the results under an `if:`"
+            ));
+        }
+    }
+    let counts: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| l.trim().strip_prefix("test \"$#\" -eq "))
+        .collect();
+    match counts.as_slice() {
+        [k] if k.trim().parse() == Ok(results.len()) => {}
+        [k] => out.push(format!(
+            "{WORKFLOW}: `{AGGREGATE_JOB}` checks {k} results, but `RESULTS` names {}",
+            results.len()
+        )),
+        _ => out.push(format!(
+            "{WORKFLOW}: `{AGGREGATE_JOB}` has {} `test \"$#\" -eq` checks, not one",
+            counts.len()
+        )),
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parts_workflow(parts: &[(u32, u32)], needs: &str, results: &str, count: u32) -> String {
+        let mut text = String::from(
+            "on:\n  push:\njobs:\n  changes:\n    runs-on: x\n  windows-test:\n    runs-on: x\n  \
+             windows-release:\n    runs-on: x\n",
+        );
+        for (k, (part, of)) in parts.iter().enumerate() {
+            let steps = if k == 0 {
+                "steps: &dev-tools-steps\n      - name: List\n        run: |\n          \
+                 for k in $(seq 1 \"$PARTS\"); do\n            \
+                 mise exec -- cargo nextest list --partition \"slice:$k/$PARTS\"\n          \
+                 done\n      - name: Test\n        run: |\n          \
+                 mise exec -- cargo nextest run $DEV_TOOLS --partition \"slice:$PART/$PARTS\" \
+                 --no-fail-fast\n"
+            } else {
+                "steps: *dev-tools-steps\n"
+            };
+            text.push_str(&format!(
+                "  # Part {k}.\n  windows-dev-tools-{}:\n    needs: changes\n    env:\n      \
+                 DEV_TOOLS: -p player\n      PART: {part}\n      PARTS: \"{of}\"\n    \
+                 {steps}\n",
+                k + 1
+            ));
+        }
+        text.push_str(&format!(
+            "  windows:\n    needs:\n{needs}    if: ${{{{ always() }}}}\n    steps:\n      \
+             - name: Check\n        env:\n          RESULTS: >-\n{results}        run: |\n          \
+             set -- $RESULTS\n          test \"$#\" -eq {count}\n  linux:\n    needs: changes\n"
+        ));
+        text
+    }
+
+    const NEEDS: &str = "      - changes\n      - windows-test\n      - windows-release\n      \
+                         - windows-dev-tools-1\n      - windows-dev-tools-2\n      \
+                         - windows-dev-tools-3\n";
+    const RESULTS: &str = "            ${{ needs.windows-test.result }} \
+                           ${{ needs.windows-release.result }}\n            \
+                           ${{ needs.windows-dev-tools-1.result }} \
+                           ${{ needs.windows-dev-tools-2.result }}\n            \
+                           ${{ needs.windows-dev-tools-3.result }}\n";
+    const HEALTHY: [(u32, u32); 3] = [(1, 3), (2, 3), (3, 3)];
+
+    fn parts_healthy() -> String {
+        parts_workflow(&HEALTHY, NEEDS, RESULTS, 5)
+    }
+
+    fn parts_out(text: &str) -> Vec<String> {
+        check_dev_tools_parts(text)
+            .into_iter()
+            .map(|d| d.trim_start_matches(&format!("{WORKFLOW}: ")).to_owned())
+            .collect()
+    }
+
+    fn edited(from: &str, to: &str) -> String {
+        let text = parts_healthy();
+        assert!(text.contains(from), "{from}");
+        text.replacen(from, to, 1)
+    }
+
+    #[test]
+    fn dev_tools_parts_agree_with_the_aggregate() {
+        assert_eq!(parts_out(&parts_healthy()), Vec::<String>::new());
+        let inline = "      [changes, windows-test, windows-release, windows-dev-tools-1, \
+                      windows-dev-tools-2, windows-dev-tools-3]\n";
+        assert_eq!(
+            parts_out(&parts_workflow(&HEALTHY, inline, RESULTS, 5)),
+            Vec::<String>::new()
+        );
+
+        assert_eq!(
+            parts_out(&parts_workflow(
+                &[(1, 3), (2, 2), (3, 3)],
+                NEEDS,
+                RESULTS,
+                5
+            )),
+            [
+                "job `windows-dev-tools-2` has `PARTS: 2`, but there are 3 `windows-dev-tools-<n>` jobs"
+            ]
+        );
+        assert_eq!(
+            parts_out(&parts_workflow(
+                &[(1, 3), (2, 3), (2, 3)],
+                NEEDS,
+                RESULTS,
+                5
+            )),
+            [
+                "job `windows-dev-tools-3` has `PART: 2`",
+                "`PART: 2` is set by 2 jobs, not one",
+                "`PART: 3` is set by 0 jobs, not one",
+            ]
+        );
+        let four = [(1, 4), (2, 4), (3, 4), (4, 4)];
+        assert_eq!(
+            parts_out(&parts_workflow(&four, NEEDS, RESULTS, 5)),
+            [
+                "`windows` does not need `windows-dev-tools-4`",
+                "`windows`'s `RESULTS` names `windows-dev-tools-4` 0 times, not once",
+            ]
+        );
+        assert_eq!(
+            parts_out(&parts_workflow(&HEALTHY, NEEDS, RESULTS, 4)),
+            ["`windows` checks 4 results, but `RESULTS` names 5"]
+        );
+        let extra = format!("{NEEDS}      - windows-dev-tools-9\n");
+        let doubled = format!(
+            "{RESULTS}            ${{{{ needs.windows-dev-tools-1.result }}}} \
+             ${{{{ needs.linux.result }}}}\n"
+        );
+        assert_eq!(
+            parts_out(&parts_workflow(&HEALTHY, &extra, &doubled, 7)),
+            [
+                "`windows`'s `RESULTS` names `windows-dev-tools-1` 2 times, not once",
+                "`windows` needs `windows-dev-tools-9`, which is no job",
+                "`windows`'s `RESULTS` names `linux`, which it does not need",
+            ]
+        );
+        assert_eq!(
+            parts_out(&edited("      PART: 1\n", "")),
+            [
+                "job `windows-dev-tools-1` sets `PART` in its job-level `env` 0 times, not once",
+                "`PART: 1` is set by 0 jobs, not one",
+            ]
+        );
+        assert_eq!(
+            check_dev_tools_parts("jobs:\n  windows:\n    runs-on: x\n"),
+            [format!("{WORKFLOW}: no `windows-dev-tools-<n>` job")]
+        );
+    }
+
+    #[test]
+    fn dev_tools_parts_fail_closed_on_what_bypasses_the_partition() {
+        assert_eq!(
+            parts_out(&edited(
+                "--partition \"slice:$PART/$PARTS\"",
+                "--partition \"slice:1/$PARTS\""
+            )),
+            [
+                "the `&dev-tools-steps` test run's partition is `slice:1/$PARTS`, not `slice:$PART/$PARTS`"
+            ]
+        );
+        assert_eq!(
+            parts_out(&edited(" --partition \"slice:$PART/$PARTS\"", "")),
+            ["the `&dev-tools-steps` test run's partition is ``, not `slice:$PART/$PARTS`"]
+        );
+        assert_eq!(
+            parts_out(&edited("      PART: 1\n", "",).replacen(
+                "      - name: Test\n",
+                "      - name: Test\n        env:\n          PART: 1\n",
+                1
+            )),
+            [
+                "job `windows-dev-tools-1` sets `PART` outside its job-level `env`",
+                "job `windows-dev-tools-1` sets `PART` in its job-level `env` 0 times, not once",
+                "`PART: 1` is set by 0 jobs, not one",
+            ]
+        );
+        assert_eq!(
+            parts_out(&edited(
+                "      - name: Test\n",
+                "      - name: Again\n        run: mise exec -- cargo nextest run -p game\n      - name: Test\n",
+            )),
+            ["the `&dev-tools-steps` steps run `cargo nextest run` 2 times, not once"]
+        );
+        assert_eq!(
+            parts_out(&edited(
+                "    steps: *dev-tools-steps\n",
+                "    steps:\n      - run: mise exec -- cargo nextest run -p game\n",
+            )),
+            [
+                "job `windows-dev-tools-2`'s `steps` are neither `&dev-tools-steps` nor `*dev-tools-steps`"
+            ]
+        );
+        assert_eq!(
+            parts_out(&edited(
+                "      - name: Test\n",
+                "      - name: Test\n        if: ${{ env.PART == '1' }}\n",
+            )),
+            ["the `&dev-tools-steps` step `Test` runs the tests under an `if:`"]
+        );
+        assert_eq!(
+            parts_out(&edited(
+                "      - name: Check\n",
+                "      - name: Check\n        if: false\n",
+            )),
+            ["`windows`'s step `Check` checks the results under an `if:`"]
+        );
+        assert_eq!(
+            parts_out(&edited(
+                "      - name: List\n",
+                "      - name: List\n        if: ${{ env.PART == '1' }}\n",
+            )),
+            Vec::<String>::new()
+        );
+        let release_gone = parts_workflow(
+            &HEALTHY,
+            &NEEDS.replace("      - windows-release\n", ""),
+            &RESULTS.replace("${{ needs.windows-release.result }}", ""),
+            4,
+        );
+        assert_eq!(
+            parts_out(&release_gone),
+            [
+                "`windows` does not need `windows-release`",
+                "`windows`'s `RESULTS` names `windows-release` 0 times, not once",
+            ]
+        );
+        let nested = edited(
+            "  windows:\n    needs:\n",
+            "  windows:\n    strategy:\n      needs:\n",
+        );
+        let out = parts_out(&nested);
+        assert_eq!(
+            out.first().map(String::as_str),
+            Some("`windows` has no job-level `needs` this check reads"),
+            "{out:?}"
+        );
+    }
 
     fn guard(package: &str, test: &str) -> Guard {
         Guard {

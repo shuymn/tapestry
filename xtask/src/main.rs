@@ -39,7 +39,8 @@ commands:
   check-lints                             check that the lints enforcing the design
                                           rules are configured and fire on their fixtures
   check-alloc-tests                       check that every allocation test runs in a
-                                          release step of CI
+                                          release step of CI and that CI's dev-tools
+                                          test parts agree with the `windows` job
   check-contract [--update]               check that the design.md contract clauses cite
                                           headings and tests that exist, the threat IDs,
                                           the Covers: tags and the Verification table;
