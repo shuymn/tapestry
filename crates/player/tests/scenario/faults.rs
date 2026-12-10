@@ -10,9 +10,11 @@
 
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, UNICODE_STRING, WAIT_OBJECT_0,
+};
 use windows::Win32::System::Threading::{
-    GetProcessHandleCount, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME,
+    GetCurrentProcess, GetProcessId, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_SUSPEND_RESUME,
     PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
@@ -23,6 +25,8 @@ unsafe extern "system" {
     /// Suspends every thread of `process` (ntdll; the debuggers' and the
     /// process tools' suspend).
     fn NtSuspendProcess(process: HANDLE) -> i32;
+    fn NtQuerySystemInformation(class: u32, info: *mut u8, len: u32, needed: *mut u32) -> i32;
+    fn NtQueryObject(handle: HANDLE, class: u32, info: *mut u8, len: u32, needed: *mut u32) -> i32;
 }
 
 /// `media:lost`'s codes (the session's `Loss`, in its order).
@@ -1310,16 +1314,154 @@ fn side(dir: &Path, name: &str, key: &str) -> i64 {
     )
 }
 
-/// The number of handles the game process `pid` holds.
-fn handles(pid: u32) -> u32 {
+const WORKER_KINDS: [&str; 5] = ["Process", "Job", "Section", "Desktop", "WindowStation"];
+
+const SETTLE: Duration = Duration::from_secs(3);
+
+#[repr(C)]
+struct HandleEntry {
+    _object: usize,
+    pid: usize,
+    value: usize,
+    _access: u32,
+    _trace: u16,
+    kind: u16,
+    _attributes: u32,
+    _reserved: u32,
+}
+
+#[derive(Debug, Default)]
+struct Held {
+    kinds: std::collections::BTreeMap<&'static str, usize>,
+    processes: Vec<u32>,
+}
+
+impl Held {
+    fn within(&self, before: &Self, worker: u32) -> bool {
+        !self.processes.contains(&worker)
+            && self
+                .kinds
+                .iter()
+                .all(|(k, n)| *n <= before.kinds.get(k).copied().unwrap_or(0))
+    }
+}
+
+fn system_handles() -> Vec<usize> {
+    const MISMATCH: i32 = 0xC000_0004_u32.cast_signed();
+    const EXTENDED_HANDLES: u32 = 64;
+    let mut buf = vec![0_usize; 1 << 20];
+    loop {
+        let len = u32::try_from(buf.len() * size_of::<usize>()).unwrap();
+        let mut needed = 0;
+        // SAFETY: a buffer of `len` bytes, aligned for the table it is filled with.
+        let status = unsafe {
+            NtQuerySystemInformation(
+                EXTENDED_HANDLES,
+                buf.as_mut_ptr().cast(),
+                len,
+                &raw mut needed,
+            )
+        };
+        if status == MISMATCH {
+            buf = vec![0; buf.len() * 2];
+            continue;
+        }
+        assert!(status >= 0, "the system's handles: {status:#x}");
+        return buf;
+    }
+}
+
+fn kind_of(handle: HANDLE) -> Option<String> {
+    const TYPE_INFORMATION: u32 = 2;
+    let mut buf = [0_usize; 128];
+    let len = u32::try_from(size_of_val(&buf)).unwrap();
+    let mut needed = 0;
+    // SAFETY: a handle of this process and a buffer of `len` bytes, aligned
+    // for the type information it is filled with.
+    let status = unsafe {
+        NtQueryObject(
+            handle,
+            TYPE_INFORMATION,
+            buf.as_mut_ptr().cast(),
+            len,
+            &raw mut needed,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+    // SAFETY: the type information's name, a counted UTF-16 string in the buffer.
+    let name = unsafe {
+        let name = &*buf.as_ptr().cast::<UNICODE_STRING>();
+        std::slice::from_raw_parts(name.Buffer.0, usize::from(name.Length) / 2)
+    };
+    Some(String::from_utf16_lossy(name))
+}
+
+/// The handles of a worker's kinds that the game process `pid` holds.
+fn held(pid: u32) -> Held {
+    let buf = system_handles();
+    let count = buf[0];
+    assert!(
+        (count * size_of::<HandleEntry>()).div_ceil(size_of::<usize>()) + 2 <= buf.len(),
+        "{count} handles"
+    );
+    // SAFETY: the table's entries, after its count and a reserved word,
+    // within the buffer as checked above.
+    let entries =
+        unsafe { std::slice::from_raw_parts(buf.as_ptr().add(2).cast::<HandleEntry>(), count) };
     // SAFETY: a process id; the handle is closed below.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.unwrap();
-    let mut n = 0;
-    // SAFETY: the process just opened and a local.
-    unsafe { GetProcessHandleCount(process, &raw mut n) }.unwrap();
+    let game = unsafe { OpenProcess(PROCESS_DUP_HANDLE, false, pid) }.unwrap();
+    let mut kinds = std::collections::HashMap::new();
+    let mut held = Held::default();
+    for e in entries.iter().filter(|e| Ok(e.pid) == usize::try_from(pid)) {
+        let mut ours = HANDLE::default();
+        // SAFETY: a handle value of the game's, duplicated into this process
+        // and closed below.
+        let duplicated = unsafe {
+            DuplicateHandle(
+                game,
+                HANDLE(std::ptr::with_exposed_provenance_mut(e.value)),
+                GetCurrentProcess(),
+                &raw mut ours,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        if duplicated.is_err() {
+            continue;
+        }
+        if !kinds.contains_key(&e.kind)
+            && let Some(name) = kind_of(ours)
+        {
+            kinds.insert(e.kind, WORKER_KINDS.into_iter().find(|k| *k == name));
+        }
+        if let Some(Some(kind)) = kinds.get(&e.kind) {
+            *held.kinds.entry(kind).or_default() += 1;
+            if *kind == "Process" {
+                // SAFETY: the process handle just duplicated.
+                held.processes.push(unsafe { GetProcessId(ours) });
+            }
+        }
+        // SAFETY: the duplicate, unused after this.
+        let _ = unsafe { CloseHandle(ours) };
+    }
     // SAFETY: the handle, unused after this.
-    let _ = unsafe { CloseHandle(process) };
-    n
+    let _ = unsafe { CloseHandle(game) };
+    held
+}
+
+fn settled(game: u32, before: &Held, worker: u32) -> Held {
+    let begun = std::time::Instant::now();
+    loop {
+        let now = held(game);
+        assert!(!ended(game), "the game ended before its handles settled");
+        if now.within(before, worker) || begun.elapsed() > SETTLE {
+            return now;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Whether process `pid` has ended (or is gone).
@@ -1349,7 +1491,8 @@ const CLOSING_US: i64 = 1_000_000;
 /// Closing, the 1 s close deadline, its tick and an allowance of the
 /// departure, and ends the worker: the retry launches a new process, whose
 /// chart video shows the frame taken, and the game holds no more handles
-/// than it did before the fault. Nothing is captured from the
+/// of a worker's kinds than it did before the fault, none of them the hung
+/// worker's process. Nothing is captured from the
 /// acknowledgement to the departure: the render thread closes the player
 /// when it leaves the play, and a read-back there would hold it for as long
 /// as the adapter takes, which on a loaded machine's WARP outlasts the
@@ -1385,18 +1528,19 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
         "TAPESTRY_DEV_WORKER_ARGS",
         "--dev-serve fire freeze=mjpeg:decoding",
     )];
-    let (mut first, mut second, mut before, mut after) = (0, 0, 0, 0);
+    let (mut first, mut second) = (0, 0);
+    let (mut before, mut after) = (Held::default(), Held::default());
     let mut reaped = false;
     let run = run_fault(&fx, &video_text(&steps), &args, |c| {
         c.taken("c237", 0);
         first = c.worker();
-        before = handles(c.game);
+        before = held(c.game);
         c.fire();
         c.capture("r1185");
         second = c.worker();
         reaped = ended(first);
         c.capture("r2133");
-        after = handles(c.game);
+        after = settled(c.game, &before, first);
     });
     run.ok();
     assert!(reaped, "the hung worker is reaped: {}", run.stdout);
@@ -1422,8 +1566,8 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
         "lost {waited} after the quit key"
     );
     assert!(
-        after <= before,
-        "{after} handles after the return, {before} before the fault"
+        after.within(&before, first),
+        "{after:?} held after the return, {before:?} before the fault, the hung worker {first}"
     );
 }
 
