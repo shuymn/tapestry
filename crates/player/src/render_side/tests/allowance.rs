@@ -2102,8 +2102,9 @@ fn a_loading_lifetime_destroys_nothing_at_a_boundary_before_its_first_frame() {
     r.fake.unpresented.store(true, Ordering::SeqCst);
     r.passes(2);
     let shown = r.shown();
-    r.due(1, Duration::ZERO);
     r.link.loading().show(one_line("L"));
+    r.passes(2);
+    r.due(1, Duration::ZERO);
     r.passes(6);
     assert!(
         r.ran().is_empty(),
