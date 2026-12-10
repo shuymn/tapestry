@@ -1055,7 +1055,6 @@ impl Supervisor {
                 #[cfg(test)]
                 let worker = worker.refusing_when(Arc::clone(&self.shared.refused));
                 self.notes.note(format!("worker {} launched", worker.pid()));
-                worker.supervise();
                 self.worker = Some(worker);
                 self.marked = false;
                 self.pipe_end = None;

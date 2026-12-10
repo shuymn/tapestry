@@ -777,45 +777,42 @@ fn session_close_deadline_bounds_the_departure() {
 // Covers: T02
 #[test]
 fn heartbeat_stall_reaps_the_worker_in_selection() {
-    let h = Holding::start(&["--dev-deaf"]);
-    let rig = &h.rig;
+    let rig = Rig::serving(&["freeze=1:waiting"]);
     rig.session.enter(1);
-    h.arm(Held::Looked);
-    h.wait("the session never looked");
     let movie = Movie::new(1);
     rig.open(&movie, true);
-    h.arm(Held::Looked);
-    h.release();
-    h.wait("the session never launched");
-    std::thread::sleep(Deadlines::GAME.heartbeat * 3);
-    h.release();
-    let worker = rig.worker(LAUNCH);
-    let launched = rig
-        .event(Duration::ZERO, |e| matches!(e, Event::Launched { .. }))
-        .unwrap();
+    until(LAUNCH, || movie.status() == Status::Live)
+        .unwrap_or_else(|| panic!("never live: {:?}", movie.loss()));
+    let words = movie.live().unwrap().ring.words();
+    until(Duration::from_secs(5), || {
+        media::supervision(words).is_some_and(|(_, s)| s == Some(State::Waiting))
+            && media::watermark(words) == Some(u64::try_from(media::SLOTS).unwrap())
+    })
+    .expect("player 1 never filled its ring");
+    let worker = rig.worker(Duration::ZERO);
+    worker.suspend();
+    let suspended = Instant::now();
+    let at = lost(&movie, Duration::from_secs(5)).expect("no loss within 5 s");
+    assert!(
+        at - suspended <= Deadlines::GAME.heartbeat + SLACK,
+        "{:?}",
+        at - suspended
+    );
+    assert_eq!(movie.loss(), Some(Loss::Heartbeat));
     let terminated = rig
         .event(Duration::from_secs(5), |e| {
-            matches!(
-                e,
-                Event::Terminated {
-                    why: Loss::Heartbeat,
-                    ..
-                }
-            )
+            *e == Event::Terminated {
+                pid: worker.pid,
+                why: Loss::Heartbeat,
+            }
         })
         .expect("not terminated within 5 s");
-    took_on_time(
-        "the heartbeat's loss",
-        terminated - launched,
-        Deadlines::GAME.heartbeat,
-    );
     let opened = rig.event(Duration::ZERO, |e| *e == Event::Opened);
     assert!(
         opened.is_some_and(|at| at < terminated),
         "{:?}",
         rig.session.events()
     );
-    assert_eq!(movie.loss(), Some(Loss::Heartbeat));
     assert_eq!(worker.exit(Duration::from_secs(5)), Some(EXIT_HUNG));
     assert!(
         rig.event(Duration::from_secs(5), |e| *e
