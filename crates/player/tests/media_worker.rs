@@ -4076,7 +4076,11 @@ const CHANGES: [(Vui, u64); 3] = [(Vui::Sited(0), 3), (Vui::Sited(2), 3), (Vui::
 
 /// Each frame's location in [`CHANGES`].
 fn changes_schedule() -> Vec<ChromaLocation> {
-    CHANGES
+    schedule_of(&CHANGES)
+}
+
+fn schedule_of(changes: &[(Vui, u64)]) -> Vec<ChromaLocation> {
+    changes
         .iter()
         .flat_map(|&(vui, n)| {
             let c = match vui {
@@ -4281,11 +4285,25 @@ fn land_at(worker: &mut Worker, player: u8, run: u64, at: i64) -> Option<(i64, u
 /// [`land_at`], with whether the landing's end is open (a last frame whose
 /// length was found from nothing).
 fn land_open(worker: &mut Worker, player: u8, run: u64, at: i64) -> Option<(i64, u8, bool)> {
+    seek_open(worker, player, run, at, SeekTo::Landing)
+}
+
+fn seek_from(worker: &mut Worker, player: u8, run: u64, at: i64) -> Option<(i64, u8)> {
+    seek_open(worker, player, run, at, SeekTo::From).map(|(l, a, _)| (l, a))
+}
+
+fn seek_open(
+    worker: &mut Worker,
+    player: u8,
+    run: u64,
+    at: i64,
+    to: SeekTo,
+) -> Option<(i64, u8, bool)> {
     worker.send(&Order::Seek {
         player,
         run,
         at,
-        to: SeekTo::Landing,
+        to,
     });
     loop {
         match worker.reply() {
@@ -4589,46 +4607,55 @@ fn a_landing_with_no_duration_or_rate_lasts_the_frame_interval() {
     }
 }
 
-/// A landing and the frame kept after it each carry the stamp, duration
-/// and chroma location they were decoded with (design.md "Rendering and
-/// Skins", Video frames): in the mid-stream change at 24 fps, frame 2
-/// (left) lands before frame 3, the first of a new sequence (top-left),
-/// and frame 4 (41 666 µs) before frame 5 (41 667 µs), both top-left
-/// though frame 4 carries no parameter sets of its own.
-// Covers: T02
-#[test]
-fn a_landing_keeps_each_frame_s_own_duration_and_chroma() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("changes.avi");
-    let units = h264_sited((32, 32), (32, 32), &CHANGES, &sited_sample);
+fn play_sited(dir: &Path, changes: &[(Vui, u64)]) -> (Worker, Ring) {
+    let path = dir.join("sited.avi");
+    let units = h264_sited((32, 32), (32, 32), changes, &sited_sample);
     std::fs::write(&path, avi((32, 32), 24, b"H264", &units)).unwrap();
-    let schedule = changes_schedule();
-    let stamp = |i: i64| (i * 1_000_000 + 12) / 24;
     let mut worker = Worker::start(&[]);
     assert!(matches!(
         worker.open(1, &path),
         Reply::Probed { player: 1, .. }
     ));
-    let mut ring = Ring::new(32, 32);
+    let ring = Ring::new(32, 32);
     assert!(matches!(
         worker.play(1, &ring),
         Reply::Playing { player: 1, .. }
     ));
-    take_one(&worker, &mut ring, 0);
-    for (landing, target) in [(2, 100_000), (4, 180_000)] {
+    (worker, ring)
+}
+
+fn stamp_24(i: i64) -> i64 {
+    (i * 1_000_000 + 12) / 24
+}
+
+/// A landing and the frame kept after it each carry the stamp, duration
+/// and chroma location they were decoded with (design.md "Rendering and
+/// Skins", Video frames): in the mid-stream change at 24 fps, once frame
+/// 3's new sequence (top-left) has been read, frame 2 (left) and frame 4
+/// (41 666 µs, before frame 5's 41 667 µs) land from the clip's start,
+/// their keyframes carrying no parameter sets, and frame 3 in one attempt.
+// Covers: T02
+#[test]
+fn a_landing_keeps_each_frame_s_own_duration_and_chroma() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut worker, mut ring) = play_sited(dir.path(), &CHANGES);
+    let schedule = changes_schedule();
+    for i in 0..4 {
+        take_one(&worker, &mut ring, stamp_24(i));
+    }
+    for (landing, target, attempts) in [(2, 100_000, 2), (4, 180_000, 2), (3, 130_000, 1)] {
         let run = ring.start_run(0);
         assert_eq!(
-            land_at(&mut worker, 1, run, target).map(|(l, _)| l),
-            Some(stamp(landing)),
-            "the worker's log:
-{}",
+            land_at(&mut worker, 1, run, target),
+            Some((stamp_24(landing), attempts)),
+            "the worker's log:\n{}",
             worker.log()
         );
         for i in [landing, landing + 1] {
-            let taken = take_one(&worker, &mut ring, stamp(i));
+            let taken = take_one(&worker, &mut ring, stamp_24(i));
             assert_eq!(
                 (taken.stamp, taken.duration),
-                (stamp(i), stamp(i + 1) - stamp(i)),
+                (stamp_24(i), stamp_24(i + 1) - stamp_24(i)),
                 "frame {i}"
             );
             assert_eq!(
@@ -4642,59 +4669,67 @@ fn a_landing_keeps_each_frame_s_own_duration_and_chroma() {
     worker.close(1);
 }
 
-/// A seek from a time back into an earlier sequence lands on a frame with
-/// its own chroma location, not the one of the sequence decoded last
-/// (design.md "Rendering and Skins", Video frames): after the mid-stream
-/// change has played through all three sequences, a seek from 50 000 µs
-/// lands on frame 2, which carries no parameter sets of its own, left.
-// Covers: T02
-#[test]
-fn a_seek_back_keeps_the_landing_s_own_chroma() {
+fn seek_back_lands_with_its_own_chroma(changes: &[(Vui, u64)], at: i64, frame: i64, attempts: u8) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("changes.avi");
-    let units = h264_sited((32, 32), (32, 32), &CHANGES, &sited_sample);
-    std::fs::write(&path, avi((32, 32), 24, b"H264", &units)).unwrap();
-    let schedule = changes_schedule();
-    let stamp = |i: i64| (i * 1_000_000 + 12) / 24;
-    let mut worker = Worker::start(&[]);
-    assert!(matches!(
-        worker.open(1, &path),
-        Reply::Probed { player: 1, .. }
-    ));
-    let mut ring = Ring::new(32, 32);
-    assert!(matches!(
-        worker.play(1, &ring),
-        Reply::Playing { player: 1, .. }
-    ));
+    let (mut worker, mut ring) = play_sited(dir.path(), changes);
+    let schedule = schedule_of(changes);
     for i in 0..i64::try_from(schedule.len()).unwrap() {
-        assert_eq!(take_one(&worker, &mut ring, stamp(i)).stamp, stamp(i));
+        assert_eq!(take_one(&worker, &mut ring, stamp_24(i)).stamp, stamp_24(i));
     }
-    let run = ring.start_run(50_000);
-    worker.send(&Order::Seek {
-        player: 1,
-        run,
-        at: 50_000,
-        to: SeekTo::From,
-    });
-    loop {
-        match worker.reply() {
-            Reply::Sought { run: r, landed, .. } if r == run => {
-                assert_eq!(landed, Some(stamp(2)));
-                break;
-            }
-            Reply::Ended { run: r, .. } if r < run => {}
-            other => panic!("{other:?}; the worker's log:\n{}", worker.log()),
-        }
-    }
-    let taken = take_one(&worker, &mut ring, stamp(2));
-    assert_eq!(taken.stamp, stamp(2));
+    let run = ring.start_run(at);
     assert_eq!(
-        taken.chroma,
-        schedule[2],
+        seek_from(&mut worker, 1, run, at),
+        Some((stamp_24(frame), attempts)),
         "the worker's log:\n{}",
         worker.log()
     );
+    let taken = take_one(&worker, &mut ring, stamp_24(frame));
+    assert_eq!(taken.stamp, stamp_24(frame));
+    assert_eq!(
+        taken.chroma,
+        schedule[usize::try_from(frame).unwrap()],
+        "the worker's log:\n{}",
+        worker.log()
+    );
+    assert_eq!(
+        taken.bytes,
+        sited_frame(u64::try_from(frame).unwrap(), 32, 32)
+    );
+    worker.close(1);
+}
+
+// Covers: T02
+#[test]
+fn a_seek_back_keeps_the_landing_s_own_chroma() {
+    seek_back_lands_with_its_own_chroma(&CHANGES, 50_000, 2, 2);
+}
+
+// Covers: T02
+#[test]
+fn a_seek_back_starts_from_the_sequence_a_second_earlier() {
+    let changes = [(Vui::Sited(0), 24), (Vui::Sited(2), 26), (Vui::Sited(1), 2)];
+    seek_back_lands_with_its_own_chroma(&changes, 2_000_000, 48, 2);
+}
+
+// Covers: T02
+#[test]
+fn a_repeated_sequence_keeps_a_seek_to_one_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut worker, mut ring) = play_sited(dir.path(), &[(Vui::Sited(0), 8)]);
+    for i in 0..8 {
+        take_one(&worker, &mut ring, stamp_24(i));
+    }
+    let run = ring.start_run(0);
+    assert_eq!(seek_from(&mut worker, 1, run, 0), Some((0, 1)));
+    take_one(&worker, &mut ring, 0);
+    let run = ring.start_run(0);
+    assert_eq!(
+        land_at(&mut worker, 1, run, 100_000),
+        Some((stamp_24(2), 1)),
+        "the worker's log:\n{}",
+        worker.log()
+    );
+    let taken = take_one(&worker, &mut ring, stamp_24(2));
     assert_eq!(taken.chroma, ChromaLocation::Left);
-    assert_eq!(taken.bytes, sited_frame(2, 32, 32));
     worker.close(1);
 }

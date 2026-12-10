@@ -1138,19 +1138,26 @@ unsafe fn scale(
     }
 }
 
-/// How an H.264 stream's packets delimit their NAL units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Nals {
-    /// Start codes (ITU-T H.264 Annex B).
     StartCodes,
-    /// A big-endian length of this many bytes before each unit (ISO/IEC
-    /// 14496-15).
     Lengths(usize),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccessUnit {
+    Sequence(u64),
+    Idr,
+    Other,
+}
+
+fn sps_digest(unit: &[u8]) -> u64 {
+    unit.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 impl Nals {
-    /// The delimiting an H.264 decoder whose extradata is `extradata`
-    /// expects: a configuration record (version 1) sets the length's size.
     fn of(extradata: &[u8]) -> Self {
         match extradata {
             [1, _, _, _, size, ..] => Self::Lengths(usize::from(size & 3) + 1),
@@ -1158,37 +1165,52 @@ impl Nals {
         }
     }
 
-    /// Whether the access unit `data` carries a sequence parameter set
-    /// before its first slice.
-    fn carry_sps(self, data: &[u8]) -> bool {
-        let starts_sequence = |header: u8| match header & 0x1f {
-            7 => Some(true),
-            1..=5 => Some(false),
-            _ => None,
-        };
-        match self {
-            Self::StartCodes => data
-                .windows(4)
-                .filter(|w| w.starts_with(&[0, 0, 1]))
-                .find_map(|w| w.get(3).copied().and_then(starts_sequence))
-                .unwrap_or(false),
-            Self::Lengths(size) => {
-                let mut rest = data;
-                while let (Some(length), Some(unit)) = (rest.get(..size), rest.get(size..)) {
-                    let length = length.iter().fold(0_usize, |n, &b| {
-                        n.saturating_mul(256).saturating_add(b.into())
-                    });
-                    if let Some(found) = unit.first().copied().and_then(starts_sequence) {
-                        return found;
-                    }
-                    let Some(next) = unit.get(length..) else {
-                        return false;
-                    };
-                    rest = next;
-                }
-                false
-            }
+    fn configured_sps(extradata: &[u8]) -> Option<u64> {
+        match extradata {
+            [1, _, _, _, _, count, high, low, rest @ ..] if count & 0x1f > 0 => rest
+                .get(..usize::from(u16::from_be_bytes([*high, *low])))
+                .map(sps_digest),
+            [1, ..] => None,
+            _ => Self::StartCodes
+                .units(extradata)
+                .find(|u| u.first().is_some_and(|h| h & 0x1f == 7))
+                .map(sps_digest),
         }
+    }
+
+    fn units(self, data: &[u8]) -> impl Iterator<Item = &[u8]> {
+        let mut rest = data;
+        std::iter::from_fn(move || match self {
+            Self::StartCodes => {
+                let start = rest.windows(3).position(|w| w == [0, 0, 1])? + 3;
+                let after = rest.get(start..)?;
+                let end = after.windows(3).position(|w| w == [0, 0, 1]);
+                let (unit, next) = end.map_or((after, &[][..]), |e| after.split_at(e));
+                rest = next;
+                let kept = unit.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+                unit.get(..kept)
+            }
+            Self::Lengths(size) => {
+                let length = rest.get(..size)?.iter().fold(0_usize, |n, &b| {
+                    n.saturating_mul(256).saturating_add(b.into())
+                });
+                let after = rest.get(size..)?;
+                let (unit, next) = after.split_at(length.min(after.len()));
+                rest = next;
+                Some(unit)
+            }
+        })
+    }
+
+    fn access_unit(self, data: &[u8]) -> AccessUnit {
+        self.units(data)
+            .find_map(|unit| match unit.first()? & 0x1f {
+                7 => Some(AccessUnit::Sequence(sps_digest(unit))),
+                5 => Some(AccessUnit::Idr),
+                1..=4 => Some(AccessUnit::Other),
+                _ => None,
+            })
+            .unwrap_or(AccessUnit::Other)
     }
 }
 
@@ -1331,16 +1353,10 @@ pub struct Input {
     height: c_int,
     /// The demuxer has given its last packet and the decoder is draining.
     drained: bool,
-    /// How the packets delimit their NAL units, for an H.264 stream.
     nals: Option<Nals>,
-    /// A packet without a sequence parameter set has been decoded.
-    plain: bool,
-    /// A sequence parameter set came after such a packet: the decoder's
-    /// sets after a seek may be a later sequence's.
+    last_sps: Option<u64>,
     resequenced: bool,
-    /// Whether the first packet decoded since the last seek carried a
-    /// sequence parameter set.
-    opened: Option<bool>,
+    opened_on_sps: Option<bool>,
     /// What this input's player records, on its thread and on FFmpeg's:
     /// the last field, given back after the drop has freed the contexts and
     /// stopped FFmpeg's threads.
@@ -1397,9 +1413,9 @@ impl Input {
             height: 0,
             drained: false,
             nals: None,
-            plain: false,
+            last_sps: None,
             resequenced: false,
-            opened: None,
+            opened_on_sps: None,
             owner,
         };
         // SAFETY: each call gets the contexts this function allocated (or
@@ -1575,6 +1591,7 @@ impl Input {
                     _ => &[],
                 };
                 self.nals = Some(Nals::of(extradata));
+                self.last_sps = Nals::configured_sps(extradata);
             }
             self.stream = s;
             self.time_base = (*st).time_base;
@@ -1884,9 +1901,8 @@ impl Input {
         Ok(None)
     }
 
-    /// Seeks the demuxer to the keyframe at or before `to` µs of the clip,
-    /// or to the clip's start when `to` is before it and the demuxer finds
-    /// no keyframe there, and flushes the decoder.
+    /// Seeks the demuxer to the keyframe at or before `to` µs of the clip
+    /// (else to its start) and flushes the decoder.
     fn seek_back(&mut self, to: i64) -> Result<(), (Failure, c_int)> {
         // SAFETY: this input's contexts.
         let r = unsafe {
@@ -1911,7 +1927,7 @@ impl Input {
             return Err((Failure::Seek, r));
         }
         self.drained = false;
-        self.opened = None;
+        self.opened_on_sps = None;
         self.clock.sever();
         Ok(())
     }
@@ -2095,8 +2111,6 @@ impl Input {
         }
     }
 
-    /// Notes whether the packet about to be decoded carries a sequence
-    /// parameter set, for [`Input::anchored`].
     fn note_sets(&mut self) {
         let Some(nals) = self.nals else {
             return;
@@ -2110,18 +2124,24 @@ impl Input {
                 _ => &[],
             }
         };
-        let sets = nals.carry_sps(data);
-        self.opened.get_or_insert(sets);
-        self.resequenced |= sets && self.plain;
-        self.plain |= !sets;
+        let unit = nals.access_unit(data);
+        if let AccessUnit::Sequence(sps) = unit {
+            self.resequenced |= self.last_sps.is_some_and(|last| last != sps);
+            self.last_sps = Some(sps);
+        }
+        if self.opened_on_sps.is_none() {
+            self.opened_on_sps = match unit {
+                AccessUnit::Sequence(_) => Some(true),
+                AccessUnit::Idr => Some(false),
+                AccessUnit::Other => None,
+            };
+        }
     }
 
-    /// Whether the frames decoded since the last seek were decoded with
-    /// their own sequence's parameter sets: the decoder keeps the sets it
-    /// read last across a seek, so once a stream has carried a later
-    /// sequence's, an attempt counts only when it starts on sets of its own.
+    // FFmpeg's H.264 decoder keeps the parameter sets it read last across a
+    // flush, so an IDR picture without its own SPS takes a later sequence's.
     const fn anchored(&self) -> bool {
-        !self.resequenced || matches!(self.opened, Some(true))
+        !self.resequenced || matches!(self.opened_on_sps, Some(true))
     }
 
     /// The decoded frame's stamp in µs from the play's start (the passes
@@ -3072,25 +3092,63 @@ mod tests {
     }
 
     #[test]
-    fn a_sequence_parameter_set_is_found_before_the_first_slice() {
+    fn an_access_unit_is_classified_by_what_precedes_its_first_slice() {
+        use AccessUnit::{Idr, Other, Sequence};
+        let sps = [0x67, 0x64, 0, 0x1f];
+        let other_sps = [0x67, 0x64, 0, 0x20];
+        let digest = sps_digest(&sps);
+        assert_ne!(digest, sps_digest(&other_sps));
         assert_eq!(Nals::of(&[]), Nals::StartCodes);
         assert_eq!(Nals::of(&[0, 0, 0, 1, 0x67]), Nals::StartCodes);
         assert_eq!(Nals::of(&[1, 0x64, 0, 0x1f, 0xff, 0xe1]), Nals::Lengths(4));
         assert_eq!(Nals::of(&[1, 0x64, 0, 0x1f, 0xfd, 0xe1]), Nals::Lengths(2));
         let annex_b = Nals::StartCodes;
-        assert!(annex_b.carry_sps(&[0, 0, 0, 1, 0x67, 0x64, 0, 0, 1, 0x68, 0xee]));
-        assert!(annex_b.carry_sps(&[0, 0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x67, 0x64]));
-        assert!(!annex_b.carry_sps(&[0, 0, 0, 1, 0x65, 0x88, 0, 0, 1, 0x67, 0x64]));
-        assert!(!annex_b.carry_sps(&[0, 0, 1, 0x41, 0x9a]));
-        assert!(!annex_b.carry_sps(&[0x67, 0, 0, 1]));
-        assert!(!annex_b.carry_sps(&[]));
+        for (data, want) in [
+            (
+                &[0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xee][..],
+                Sequence(digest),
+            ),
+            (
+                &[0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x67, 0x64, 0, 0x1f],
+                Sequence(digest),
+            ),
+            (
+                &[0, 0, 1, 0x67, 0x64, 0, 0x20, 0, 0, 1, 0x65],
+                Sequence(sps_digest(&other_sps)),
+            ),
+            (&[0, 0, 0, 1, 0x65, 0x88, 0, 0, 1, 0x67, 0x64], Idr),
+            (&[0, 0, 1, 0x06, 0x05, 0, 0, 1, 0x65, 0x88], Idr),
+            (&[0, 0, 1, 0x41, 0x9a, 0, 0, 1, 0x67, 0x64], Other),
+            (&[0x67, 0, 0, 1], Other),
+            (&[], Other),
+        ] {
+            assert_eq!(annex_b.access_unit(data), want, "{data:?}");
+        }
         let lengths = Nals::Lengths(4);
-        assert!(lengths.carry_sps(&[0, 0, 0, 2, 0x09, 0xf0, 0, 0, 0, 2, 0x67, 0x64]));
-        assert!(!lengths.carry_sps(&[0, 0, 0, 2, 0x65, 0x88, 0, 0, 0, 2, 0x67, 0x64]));
-        assert!(!lengths.carry_sps(&[0, 0, 0, 9, 0x06, 0x05]));
-        assert!(!lengths.carry_sps(&[0xff, 0xff, 0xff, 0xff, 0x06, 0, 0, 0, 1, 0x67]));
-        assert!(!lengths.carry_sps(&[0, 0, 0]));
-        assert!(Nals::Lengths(2).carry_sps(&[0, 1, 0x06, 0, 1, 0x67]));
+        for (data, want) in [
+            (
+                &[0, 0, 0, 2, 0x09, 0xf0, 0, 0, 0, 4, 0x67, 0x64, 0, 0x1f][..],
+                Sequence(digest),
+            ),
+            (&[0, 0, 0, 2, 0x65, 0x88, 0, 0, 0, 2, 0x67, 0x64], Idr),
+            (&[0, 0, 0, 2, 0x21, 0x88], Other),
+            (&[0, 0, 0, 9, 0x06, 0x05], Other),
+            (&[0xff, 0xff, 0xff, 0xff, 0x06, 0, 0, 0, 1, 0x67], Other),
+            (&[0, 0, 0], Other),
+        ] {
+            assert_eq!(lengths.access_unit(data), want, "{data:?}");
+        }
+        assert_eq!(Nals::Lengths(2).access_unit(&[0, 1, 0x06, 0, 1, 0x65]), Idr);
+        assert_eq!(
+            Nals::configured_sps(&[1, 0x64, 0, 0x1f, 0xff, 0xe1, 0, 4, 0x67, 0x64, 0, 0x1f, 1]),
+            Some(digest)
+        );
+        assert_eq!(Nals::configured_sps(&[1, 0x64, 0, 0x1f, 0xff, 0xe0]), None);
+        assert_eq!(
+            Nals::configured_sps(&[0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 1, 0x68, 0xee]),
+            Some(digest)
+        );
+        assert_eq!(Nals::configured_sps(&[]), None);
     }
 
     /// The chroma location a codec's stream has when neither its frames
