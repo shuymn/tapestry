@@ -2087,6 +2087,7 @@ mod wake_tests {
         settles(&wakes.count);
         let settled = wakes.count.load(Ordering::Acquire);
         open(&mut link);
+        assert!(until(|| wakes.first_open.load(Ordering::Acquire) != 0));
         assert_eq!(
             wakes.first_open.load(Ordering::Acquire),
             settled + 1,
