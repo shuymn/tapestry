@@ -1128,22 +1128,36 @@ struct Witnesses {
     later: Vec<(String, Vec<ArmEntry>)>,
 }
 
-/// Each answer's witness in the run's `shot` records: each entry's slider,
-/// percent, counter and the pointer input that brought it. Error: not
-/// exactly one shot A record, or a record whose witness does not read.
+/// Each answer's witness in the run's `shot` records, read by its shot's
+/// name: each entry's slider, percent, counter and the pointer input that
+/// brought it. Error: not exactly one record of each of the row's shots, a
+/// record of another shot, records out of phase order, or a record whose
+/// witness does not read.
 fn arm_witness(run: &[Value]) -> Result<Witnesses, String> {
+    use super::run::{SHOT_A, SHOT_B};
     let shots: Vec<&Value> = run.iter().filter(|v| v["t"] == "shot").collect();
-    let at_a: Vec<usize> = shots
+    let names: Vec<&str> = shots
         .iter()
-        .enumerate()
-        .filter(|(_, v)| v["what"] == "shot-a.png")
-        .map(|(i, _)| i)
+        .map(|v| v["what"].as_str().unwrap_or("a shot"))
         .collect();
-    let [at_a] = at_a.as_slice() else {
-        return Err(format!("{} shot A records, not one", at_a.len()));
+    if let Some(other) = names.iter().find(|n| ![SHOT_A, SHOT_B].contains(n)) {
+        return Err(format!("{other} is no shot of the row"));
+    }
+    for name in [SHOT_A, SHOT_B] {
+        let n = names.iter().filter(|w| **w == name).count();
+        if n != 1 {
+            return Err(format!("{n} {name} records, not one"));
+        }
+    }
+    if names != [SHOT_A, SHOT_B] {
+        return Err(format!(
+            "the shot records are {names:?}, not in phase order ({SHOT_A}, {SHOT_B})"
+        ));
+    }
+    let [shot_a, shot_b] = shots.as_slice() else {
+        return Err(format!("{} shot records, not two", shots.len()));
     };
-    let read = |shot: &Value| -> Result<Vec<ArmEntry>, String> {
-        let what = shot["what"].as_str().unwrap_or("a shot");
+    let read = |shot: &Value, what: &str| -> Result<Vec<ArmEntry>, String> {
         shot["volumes"]
             .as_array()
             .ok_or_else(|| format!("{what}'s record has no volume witness"))?
@@ -1160,16 +1174,11 @@ fn arm_witness(run: &[Value]) -> Result<Witnesses, String> {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| format!("a volume in {what}'s witness does not read"))
     };
-    let shot = shots.get(*at_a).ok_or("shot A's record is gone")?;
-    let acquired = shot["frame"]["acquired"]
+    let acquired = shot_a["frame"]["acquired"]
         .as_i64()
         .ok_or("shot A's record has no frame counter")?;
-    let a = read(shot)?;
-    let later = shots
-        .iter()
-        .skip(at_a + 1)
-        .map(|v| Ok((v["what"].as_str().unwrap_or("a shot").to_owned(), read(v)?)))
-        .collect::<Result<Vec<_>, String>>()?;
+    let a = read(shot_a, SHOT_A)?;
+    let later = vec![(SHOT_B.to_owned(), read(shot_b, SHOT_B)?)];
     Ok(Witnesses { acquired, a, later })
 }
 
@@ -1263,7 +1272,7 @@ fn volume_arm(run: &[Value]) -> Result<Result<(), String>, String> {
 /// late. Outer error (incomplete): a witness does not read.
 fn no_volume_arm(run: &[Value]) -> Result<Result<(), String>, String> {
     let w = arm_witness(run)?;
-    let reached: Vec<String> = std::iter::once(("shot-a.png", &w.a))
+    let reached: Vec<String> = std::iter::once((super::run::SHOT_A, &w.a))
         .chain(w.later.iter().map(|(what, l)| (what.as_str(), l)))
         .filter(|(_, l)| !l.is_empty())
         .map(|(what, l)| format!("{what}: {l:?}"))
@@ -3565,6 +3574,32 @@ pub mod tests {
             only_b("p4", "p4.no-volume-arm", Value::Null).0,
             Outcome::Incomplete
         );
+    }
+
+    #[test]
+    fn a_shot_b_record_before_shot_a_s_is_incomplete() {
+        let b_first = |row: &str, check: &str, extra: Value| {
+            let (mut f, x) = panel_good();
+            edit(&mut f.run, |r| {
+                let a = r.iter().position(|v| v["what"] == "shot-a.png").unwrap();
+                let b = r.iter().position(|v| v["what"] == "shot-b.png").unwrap();
+                if row == "p4" {
+                    r[a]["volumes"] = json!([]);
+                    r[b]["volumes"] = json!([]);
+                }
+                r[b]["volumes"].as_array_mut().unwrap().push(extra.clone());
+                let shot_b = r.remove(b);
+                r.insert(a, shot_b);
+            });
+            let x = if row == "p4" { kept_of(x) } else { x };
+            panel_outcome(&f, &x, row, check)
+        };
+        let extra = json!([18, 100, 3300, "press"]);
+        for (row, check) in [("p4", "p4.no-volume-arm"), ("p1", "p1.volume-arm")] {
+            let (o, d) = b_first(row, check, extra.clone());
+            assert_eq!(o, Outcome::Incomplete, "{check}: {d}");
+            assert!(d.contains("phase order"), "{check}: {d}");
+        }
     }
 
     /// P4's clicks bring nothing to the volume arm (`p4.no-volume-arm`): an
