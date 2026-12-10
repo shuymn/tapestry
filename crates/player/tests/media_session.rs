@@ -774,10 +774,6 @@ fn session_close_deadline_bounds_the_departure() {
     assert_eq!(rig.count(|e| matches!(e, Event::Lost { .. })), 0);
 }
 
-/// A worker that answers its hello and never beats is ended for its
-/// heartbeat, its movie lost with it. The session is held across the
-/// launch, so it takes the worker long after the hello; the heartbeat runs
-/// from that taking, and the movie opens before a beat is due.
 // Covers: T02
 #[test]
 fn heartbeat_stall_reaps_the_worker_in_selection() {
@@ -833,8 +829,6 @@ fn heartbeat_stall_reaps_the_worker_in_selection() {
     assert_ne!(again.pid, worker.pid);
 }
 
-/// A deaf worker the session ends for its heartbeat while every
-/// termination is refused, as the system refuses one: its process.
 fn refused_termination() -> (Rig, Process) {
     let rig = Rig::with_args(&["--dev-deaf"]);
     rig.session.refuse_terminations(true);
@@ -853,14 +847,10 @@ fn refused_termination() -> (Rig, Process) {
     (rig, worker)
 }
 
-/// How many terminations of `worker` the session saw accepted.
 fn accepted(rig: &Rig, worker: &Process) -> usize {
     rig.count(|e| *e == Event::Accepted { pid: worker.pid })
 }
 
-/// A hung worker whose termination is refused is asked again at each of
-/// the session's turns while it runs: the first one accepted ends it with
-/// the hang's code, and it is reaped.
 // Covers: T02
 #[test]
 fn a_refused_termination_is_retried_until_accepted() {
@@ -875,8 +865,6 @@ fn a_refused_termination_is_retried_until_accepted() {
     assert_eq!(accepted(&rig, &worker), 1);
 }
 
-/// A hung worker whose termination is refused and that then ends by itself
-/// is reaped, no termination of it accepted.
 // Covers: T02
 #[test]
 fn a_refused_termination_ends_with_the_worker() {
@@ -890,8 +878,6 @@ fn a_refused_termination_ends_with_the_worker() {
     assert_eq!(accepted(&rig, &worker), 0);
 }
 
-/// A hung worker whose termination is still refused when the session ends
-/// ends with it.
 // Covers: T02
 #[test]
 fn a_refused_termination_ends_with_the_session() {
@@ -2141,48 +2127,35 @@ fn a_worker_ending_itself_with_the_hang_code_strikes_its_peer() {
     peer_struck_when_its_worker_ends_with(EXIT_HUNG);
 }
 
-/// A peer closed while its worker crashes is struck even when the game's
-/// termination, made as the crash ends it, is accepted: the worker's end is
-/// not the hang's code.
 // Covers: T02
 #[test]
 fn a_crash_after_an_accepted_termination_strikes_its_peer() {
-    peer_struck_when_its_worker_ends(Ending::Exit(1), true);
+    peer_struck_when_its_worker_ends(Ending::ExitWhileHeld(1), true);
 }
 
-/// A peer closed while its worker is ended for its memory is struck even
-/// when the game's termination, made after that end, is accepted.
 // Covers: T02
 #[test]
 fn a_memory_end_after_an_accepted_termination_strikes_its_peer() {
-    peer_struck_when_its_worker_ends(Ending::Memory, true);
+    peer_struck_when_its_worker_ends(Ending::MemoryMessage, true);
 }
 
-/// How a worker ends in [`peer_struck_when_its_worker_ends`].
 #[derive(Clone, Copy)]
 enum Ending {
-    /// It exits with this code while the session is held, so the session
-    /// sees its handle signalled along with its pipe's end.
-    Exit(u32),
-    /// Its job's watcher ends it on the job's message that it refused a
-    /// commit.
-    Memory,
-}
-
-/// [`peer_struck_when_its_worker_ends`] for an exit with `code`, the
-/// session's termination checked.
-fn peer_struck_when_its_worker_ends_with(code: u32) {
-    peer_struck_when_its_worker_ends(Ending::Exit(code), false);
+    ExitWhileHeld(u32),
+    MemoryMessage,
 }
 
 /// A peer's close unanswered (the worker reads the two opens and two plays
-/// only) while its worker ends as `ending`, twice: the peer's file is then
-/// refused. When `unchecked`, the session's termination skips its check
-/// that the worker runs, so the system accepts it after the worker's end.
-fn peer_struck_when_its_worker_ends(ending: Ending, unchecked: bool) {
+/// only) while its worker ends on its own with exit `code`, twice: the
+/// peer's file is then refused.
+fn peer_struck_when_its_worker_ends_with(code: u32) {
+    peer_struck_when_its_worker_ends(Ending::ExitWhileHeld(code), false);
+}
+
+fn peer_struck_when_its_worker_ends(ending: Ending, terminated_after_its_end: bool) {
     let h = Holding::start(&["--dev-serve", "deaf=4"]);
     let rig = &h.rig;
-    if unchecked {
+    if terminated_after_its_end {
         rig.session.terminate_unchecked();
     }
     let reaped = || rig.count(|e| matches!(e, Event::Reaped { .. }));
@@ -2204,14 +2177,14 @@ fn peer_struck_when_its_worker_ends(ending: Ending, unchecked: bool) {
             .expect("the peer's close never written");
         let before = reaped();
         match ending {
-            Ending::Exit(code) => {
+            Ending::ExitWhileHeld(code) => {
                 h.arm(Held::Looked);
                 h.wait("the session never looked");
                 worker.terminate_with(code);
                 assert_eq!(worker.exit(Duration::from_secs(5)), Some(code));
                 h.release();
             }
-            Ending::Memory => {
+            Ending::MemoryMessage => {
                 rig.session
                     .post_job_message(JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT);
                 assert!(worker.exit(Duration::from_secs(5)).is_some());
@@ -2220,7 +2193,10 @@ fn peer_struck_when_its_worker_ends(ending: Ending, unchecked: bool) {
         until(LAUNCH, || reaped() > before).expect("the ended worker never reaped");
         assert_eq!(live.status(), Status::Lost);
         assert_eq!(reaped(), n);
-        assert_eq!(accepted(rig, &worker), usize::from(unchecked));
+        assert_eq!(
+            accepted(rig, &worker),
+            usize::from(terminated_after_its_end)
+        );
     }
     rig.session.enter(3);
     let struck = Movie::new(3);

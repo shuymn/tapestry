@@ -295,13 +295,10 @@ impl Worker {
         }
     }
 
-    /// [`Self::terminate_hung`] again, unlogged, unless a termination was
-    /// accepted: whether this one was.
     pub fn retry_hung(&self) -> bool {
         !self.hung.get() && self.end_hung().is_ok() && self.hung.get()
     }
 
-    /// Whether a termination for a hang was accepted.
     pub fn ended_for_hang(&self) -> bool {
         self.hung.get()
     }
@@ -346,14 +343,11 @@ impl Worker {
         self.in_hand.load(Ordering::SeqCst)
     }
 
-    /// How long since the worker's control loop last beat (since
-    /// [`Self::supervise`], before its first beat).
+    /// How long since its last beat or supervision, or its handshake before either.
     pub fn since_beat(&self) -> Duration {
         self.beats.since()
     }
 
-    /// Starts the heartbeat's count as its supervisor takes the worker, so
-    /// its launch's length is never charged to it.
     pub fn supervise(&self) {
         self.beats.restart();
     }
@@ -635,16 +629,12 @@ impl Worker {
         self.process.0
     }
 
-    /// The worker whose terminations for a hang fail, as the system refuses
-    /// them, while `refused` is set.
     #[must_use]
     pub fn refusing_when(mut self, refused: Arc<AtomicBool>) -> Self {
         self.refused = refused;
         self
     }
 
-    /// [`Self::terminate_hung`] without its check that the process runs, as
-    /// when the worker ends between that check and the termination.
     pub fn terminate_hung_unchecked(&self) {
         let _ = self.end_job();
     }
