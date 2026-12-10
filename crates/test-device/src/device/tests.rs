@@ -189,15 +189,16 @@ impl World {
     }
 
     fn with_draw(rate: Rate, phase: u64, draw: Option<u64>) -> Self {
+        let mode = Mode {
+            rate,
+            reporting: Reporting::OnChange,
+        };
+        Self::booted(mode, phase, draw)
+    }
+
+    fn booted(mode: Mode, phase: u64, draw: Option<u64>) -> Self {
         let mut state = Box::new(State::new());
-        state.set_boot(
-            Mode {
-                rate,
-                reporting: Reporting::OnChange,
-            },
-            Cause::PowerOn,
-            0,
-        );
+        state.set_boot(mode, Cause::PowerOn, 0);
         state.set_draw(draw);
         let mut w = Self {
             hw: Sim::new(),
@@ -211,7 +212,7 @@ impl World {
             waiting: [Wait::Ask; 2],
             watchdog: None,
             phase,
-            interval: u64::from(rate.interval_us()),
+            interval: u64::from(mode.rate.interval_us()),
             expect: [false; 2],
             accepted: Vec::new(),
             discarded: 0,
@@ -1698,4 +1699,471 @@ fn a_trial_needs_its_mode_and_an_idle_lease() {
     );
     assert_eq!(w.send(&format!("revoke-test {id} p 1")), "ok");
     assert_eq!(w.send("item 0 b1+"), "err playing");
+}
+
+mod runs {
+    use proptest::prelude::*;
+    use proptest::sample::{select, subsequence};
+    use proptest::strategy::Union;
+    use proptest::test_runner::{Config, TestCaseError, TestRunner};
+
+    use super::*;
+    use crate::lease::MAX_MS;
+    use crate::protocol::BUTTONS;
+
+    const LEASE_MS: u32 = 250;
+    const LONGEST_LEASE_US: u64 = LEASE_MS as u64 * 1_000;
+    const SETTLE_US: u64 = 50_000;
+    const PLACEHOLDER: Token = Token { boot: 0, count: 0 };
+    const HELD: LeaseId = LeaseId {
+        token: PLACEHOLDER,
+        n: 0,
+    };
+    const KEYS: [Control; 4] = [
+        Control::Key(4),
+        Control::Key(5),
+        Control::Key(0x73),
+        Control::Key(0xE0),
+    ];
+    const PADS: [Control; 4] = [
+        Control::Button(1),
+        Control::Button(2),
+        Control::Button(BUTTONS),
+        Control::Axis,
+    ];
+    const MODES: [Mode; 4] = [
+        Mode {
+            rate: Rate::Hz1000,
+            reporting: Reporting::OnChange,
+        },
+        Mode {
+            rate: Rate::Hz1000,
+            reporting: Reporting::Continuous,
+        },
+        Mode {
+            rate: Rate::Hz125,
+            reporting: Reporting::OnChange,
+        },
+        Mode {
+            rate: Rate::Hz125,
+            reporting: Reporting::Continuous,
+        },
+    ];
+    const REASONS: [Reason; 9] = [
+        Reason::None,
+        Reason::Expired,
+        Reason::Closed,
+        Reason::Suspended,
+        Reason::Reset,
+        Reason::Unconfigured,
+        Reason::Detached,
+        Reason::Released,
+        Reason::Protocol,
+    ];
+    const EVENTS: [Event; 8] = [
+        Event::Dtr(false),
+        Event::Baud(0),
+        Event::Reset,
+        Event::Lost,
+        Event::Configure,
+        Event::Unconfigure,
+        Event::SetInterface(Ep::Keyboard),
+        Event::Suspend(false),
+    ];
+
+    fn commands() -> Vec<(u32, Command)> {
+        let axis = Change {
+            control: Control::Axis,
+            value: 0,
+        };
+        vec![
+            (1, Command::Hello),
+            (1, Command::Mode(MODES[0])),
+            (
+                1,
+                Command::Lease {
+                    token: PLACEHOLDER,
+                    ms: 1,
+                    deadline: 1,
+                },
+            ),
+            (
+                2,
+                Command::Renew {
+                    id: HELD,
+                    deadline: 1,
+                },
+            ),
+            (
+                12,
+                Command::Set {
+                    id: HELD,
+                    change: axis,
+                },
+            ),
+            (1, Command::Load),
+            (
+                4,
+                Command::Item(Item::new(0, &[axis]).expect("a one-change item")),
+            ),
+            (3, Command::Arm { id: HELD, at: 0 }),
+            (1, Command::Ping(0)),
+            (1, Command::Trace(false)),
+            (1, Command::Flush),
+            (1, Command::Release),
+            (1, Command::Bootsel),
+            (1, Command::Detach { ms: 0 }),
+            (
+                1,
+                Command::Fault {
+                    fault: Fault::Hang,
+                    arg: 0,
+                },
+            ),
+            (
+                2,
+                Command::RevokeTest {
+                    id: HELD,
+                    ep: Ep::Keyboard,
+                    trial: 0,
+                },
+            ),
+        ]
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Send(Command),
+        Event(Event),
+        End(Reason),
+        LoseAck(Ep),
+        Run(u64),
+    }
+
+    #[derive(Clone, Debug)]
+    struct Grant {
+        lease: Command,
+        ops: Vec<Op>,
+        end: Reason,
+    }
+
+    #[derive(Clone, Debug)]
+    struct Case {
+        mode: Mode,
+        phase: u64,
+        grants: Vec<Grant>,
+    }
+
+    fn ep() -> impl Strategy<Value = Ep> {
+        prop_oneof![Just(Ep::Keyboard), Just(Ep::Pad)]
+    }
+
+    fn id() -> impl Strategy<Value = LeaseId> {
+        prop_oneof![
+            4 => Just(HELD),
+            1 => (1_u32..4).prop_map(|n| LeaseId {
+                token: PLACEHOLDER,
+                n,
+            }),
+        ]
+    }
+
+    fn value(control: Control) -> BoxedStrategy<u8> {
+        match control {
+            Control::Key(_) | Control::Button(_) => prop_oneof![3 => Just(1), 1 => Just(0)].boxed(),
+            Control::Axis => any::<u8>().boxed(),
+        }
+    }
+
+    fn change() -> impl Strategy<Value = Change> {
+        select([KEYS, PADS].concat()).prop_flat_map(|control| {
+            value(control).prop_map(move |value| Change { control, value })
+        })
+    }
+
+    fn item() -> impl Strategy<Value = Item> {
+        let controls = ep().prop_flat_map(|ep| {
+            let pool = match ep {
+                Ep::Keyboard => KEYS,
+                Ep::Pad => PADS,
+            };
+            subsequence(pool.to_vec(), 1..=3)
+        });
+        let changes = controls.prop_flat_map(|controls| {
+            controls
+                .into_iter()
+                .map(|control| value(control).prop_map(move |value| Change { control, value }))
+                .collect::<Vec<_>>()
+        });
+        (0_u64..=40_000, changes).prop_map(|(at, changes)| {
+            Item::new(at, &changes).expect("distinct controls of one endpoint")
+        })
+    }
+
+    fn lease() -> impl Strategy<Value = Command> {
+        (1..=LEASE_MS)
+            .prop_flat_map(|ms| {
+                let longest = u64::from(ms) * 1_000;
+                let deadline = prop_oneof![
+                    3 => longest / 2..=longest,
+                    1 => 1..=longest,
+                ];
+                (Just(ms), deadline)
+            })
+            .prop_map(|(ms, deadline)| Command::Lease {
+                token: PLACEHOLDER,
+                ms,
+                deadline,
+            })
+    }
+
+    fn vary_command(template: Command) -> BoxedStrategy<Command> {
+        match template {
+            Command::Hello => Just(Command::Hello).boxed(),
+            Command::Mode(_) => select(MODES.to_vec()).prop_map(Command::Mode).boxed(),
+            Command::Lease { .. } => lease().boxed(),
+            Command::Renew { .. } => (id(), 1..=LONGEST_LEASE_US)
+                .prop_map(|(id, deadline)| Command::Renew { id, deadline })
+                .boxed(),
+            Command::Set { .. } => (id(), change())
+                .prop_map(|(id, change)| Command::Set { id, change })
+                .boxed(),
+            Command::Load => Just(Command::Load).boxed(),
+            Command::Item(_) => item().prop_map(Command::Item).boxed(),
+            Command::Arm { .. } => (id(), 0_u64..=20_000)
+                .prop_map(|(id, at)| Command::Arm { id, at })
+                .boxed(),
+            Command::Ping(_) => any::<u32>().prop_map(Command::Ping).boxed(),
+            Command::Trace(_) => any::<bool>().prop_map(Command::Trace).boxed(),
+            Command::Flush => Just(Command::Flush).boxed(),
+            Command::Release => Just(Command::Release).boxed(),
+            Command::Bootsel => Just(Command::Bootsel).boxed(),
+            Command::Detach { .. } => (0_u32..=1_000)
+                .prop_map(|ms| Command::Detach { ms })
+                .boxed(),
+            Command::Fault { .. } => (
+                select(vec![Fault::Hang, Fault::DropItem, Fault::Suspend]),
+                0_i64..=3,
+            )
+                .prop_map(|(fault, arg)| Command::Fault { fault, arg })
+                .boxed(),
+            Command::RevokeTest { .. } => (id(), ep(), 0_u32..=3)
+                .prop_map(|(id, ep, trial)| Command::RevokeTest { id, ep, trial })
+                .boxed(),
+        }
+    }
+
+    fn vary_event(template: Event) -> BoxedStrategy<Event> {
+        match template {
+            Event::Dtr(_) => any::<bool>().prop_map(Event::Dtr).boxed(),
+            Event::Baud(_) => select(vec![1_200, 115_200]).prop_map(Event::Baud).boxed(),
+            Event::Reset => Just(Event::Reset).boxed(),
+            Event::Lost => Just(Event::Lost).boxed(),
+            Event::Configure => Just(Event::Configure).boxed(),
+            Event::Unconfigure => Just(Event::Unconfigure).boxed(),
+            Event::SetInterface(_) => ep().prop_map(Event::SetInterface).boxed(),
+            Event::Suspend(_) => any::<bool>().prop_map(Event::Suspend).boxed(),
+        }
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            8 => Union::new_weighted(
+                commands()
+                    .into_iter()
+                    .map(|(weight, template)| (weight, vary_command(template)))
+                    .collect(),
+            )
+            .prop_map(Op::Send),
+            3 => select(EVENTS.to_vec()).prop_flat_map(vary_event).prop_map(Op::Event),
+            1 => select(REASONS.to_vec()).prop_map(Op::End),
+            1 => ep().prop_map(Op::LoseAck),
+            4 => (0_u64..=5_000).prop_map(Op::Run),
+        ]
+    }
+
+    fn case() -> impl Strategy<Value = Case> {
+        let grant = (
+            lease(),
+            prop::collection::vec(op(), 0..12),
+            select(REASONS.to_vec()),
+        )
+            .prop_map(|(lease, ops, end)| Grant { lease, ops, end });
+        (
+            select(MODES.to_vec()),
+            0_u64..160,
+            prop::collection::vec(grant, 1..5),
+        )
+            .prop_map(|(mode, phase, grants)| Case {
+                mode,
+                phase: phase * STEP % u64::from(mode.rate.interval_us()),
+                grants,
+            })
+    }
+
+    fn fit_id(w: &World, id: LeaseId) -> LeaseId {
+        let n = if id == HELD {
+            w.state.lease.held().unwrap_or(1)
+        } else {
+            id.n
+        };
+        LeaseId {
+            token: w.token(),
+            n,
+        }
+    }
+
+    fn fit(w: &World, cmd: Command) -> Command {
+        match cmd {
+            Command::Lease { ms, deadline, .. } => Command::Lease {
+                token: w.token(),
+                ms,
+                deadline: w.device_in(deadline),
+            },
+            Command::Renew { id, deadline } => Command::Renew {
+                id: fit_id(w, id),
+                deadline: w.device_in(deadline),
+            },
+            Command::Set { id, change } => Command::Set {
+                id: fit_id(w, id),
+                change,
+            },
+            Command::Arm { id, at } => Command::Arm {
+                id: fit_id(w, id),
+                at: w.device_in(at),
+            },
+            Command::RevokeTest { id, ep, trial } => Command::RevokeTest {
+                id: fit_id(w, id),
+                ep,
+                trial,
+            },
+            Command::Hello
+            | Command::Mode(_)
+            | Command::Load
+            | Command::Item(_)
+            | Command::Ping(_)
+            | Command::Trace(_)
+            | Command::Flush
+            | Command::Release
+            | Command::Bootsel
+            | Command::Detach { .. }
+            | Command::Fault { .. } => cmd,
+        }
+    }
+
+    fn end(w: &mut World, reason: Reason) {
+        match reason {
+            Reason::None => w.run_for(LONGEST_LEASE_US),
+            Reason::Expired => {
+                w.timer = false;
+                w.run_for(LONGEST_LEASE_US);
+                w.timer = true;
+            }
+            Reason::Closed => w.event(Event::Dtr(false)),
+            Reason::Suspended => w.event(Event::Suspend(true)),
+            Reason::Reset => w.event(Event::Reset),
+            Reason::Unconfigured => w.event(Event::Unconfigure),
+            Reason::Detached => {
+                w.receive(b"detach 0\n");
+            }
+            Reason::Released => {
+                w.receive(b"release\n");
+            }
+            Reason::Protocol => {
+                w.receive(b"?\n");
+            }
+        }
+    }
+
+    fn send(w: &mut World, cmd: Command) {
+        let line = format!("{}\n", fit(w, cmd));
+        w.receive(line.as_bytes());
+    }
+
+    fn pressed(w: &World) -> bool {
+        [Ep::Keyboard, Ep::Pad].into_iter().any(|ep| {
+            w.accepted
+                .iter()
+                .rev()
+                .find(|a| a.ep == ep)
+                .is_some_and(|last| match ep {
+                    Ep::Keyboard => last.data.iter().any(|&b| b != 0),
+                    Ep::Pad => PadReport::decode(&last.data).is_none_or(|r| r.buttons != 0),
+                })
+        })
+    }
+
+    fn end_seen(w: &mut World, reason: Reason, reach: &mut Vec<Reason>) {
+        if pressed(w) {
+            reach.push(reason);
+        }
+        end(w, reason);
+    }
+
+    fn apply(w: &mut World, op: Op, reach: &mut Vec<Reason>) {
+        match op {
+            Op::Send(cmd) => send(w, cmd),
+            Op::Event(event) => w.event(event),
+            Op::End(reason) => end_seen(w, reason, reach),
+            Op::LoseAck(ep) => w.lose_ack[index(ep)] = 1,
+            Op::Run(us) => w.run_for(us),
+        }
+    }
+
+    fn polled(w: &mut World) {
+        if w.suspended {
+            w.event(Event::Suspend(false));
+        }
+        if w.enabled != [true; 2] {
+            w.event(Event::Configure);
+        }
+    }
+
+    fn run(case: &Case) -> Result<Vec<Reason>, TestCaseError> {
+        let mut w = World::booted(case.mode, case.phase, Some(DRAW));
+        let mut reach = Vec::new();
+        for grant in &case.grants {
+            send(&mut w, grant.lease);
+            for &op in &grant.ops {
+                apply(&mut w, op, &mut reach);
+            }
+            end_seen(&mut w, grant.end, &mut reach);
+            polled(&mut w);
+            w.run_for(2 * w.interval);
+            prop_assert!(!pressed(&w), "input pressed two polls after its end");
+        }
+        w.run_for(SETTLE_US);
+        prop_assert!(!pressed(&w), "input still pressed");
+        prop_assert!(w.state.quiet(), "the device is not quiet");
+        Ok(reach)
+    }
+
+    fn runner() -> TestRunner {
+        TestRunner::new_with_rng(
+            Config {
+                cases: 2_048,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            TestRunner::deterministic().new_rng(),
+        )
+    }
+
+    #[test]
+    fn no_input_stays_pressed_after_a_run() {
+        const { assert!(LEASE_MS <= MAX_MS) };
+        let reached = RefCell::new(Vec::new());
+        let result = runner().run(&case(), |case| {
+            reached.borrow_mut().extend(run(&case)?);
+            Ok(())
+        });
+        if let Err(e) = result {
+            panic!("{e}");
+        }
+        let reached = reached.into_inner();
+        for reason in REASONS {
+            let n = reached.iter().filter(|&&r| r == reason).count();
+            assert!(n >= 10, "{reason:?} ended a press {n} times");
+        }
+    }
 }
