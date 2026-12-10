@@ -1,6 +1,7 @@
 name: Set up mise
 description: >-
-  jdx/mise-action with the pinned mise, its tool cache saved only on main, and
+  jdx/mise-action with the pinned mise, its tool cache saved only on main (and
+  never with `save: false`), and
   the mise binary cached on its own so a job that fetched it once does not
   download it from GitHub releases again.
 
@@ -21,6 +22,9 @@ inputs:
     default: ""
   cache:
     description: mise-action's `cache` (the tool cache, not the binary cache).
+    default: "true"
+  save:
+    description: Whether a run on main saves the tool and binary caches; "false" only restores them.
     default: "true"
 
 runs:
@@ -50,17 +54,17 @@ runs:
         restore-keys: ${{ steps.bin.outputs.prefix }}
     - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
       with:
-        version: 2026.12.5
+        version: 2026.12.6
         install: ${{ inputs.install }}
         install_args: ${{ inputs.install_args }}
         cache: ${{ inputs.cache }}
-        cache_save: ${{ github.ref == 'refs/heads/main' }}
+        cache_save: ${{ inputs.save == 'true' && github.ref == 'refs/heads/main' }}
     # Saved only with the signed checksums, which the next run verifies the
     # binary against without the network, and only when not restored under
     # the same key.
     - name: Key the mise binary
       id: key
-      if: github.ref == 'refs/heads/main'
+      if: inputs.save == 'true' && github.ref == 'refs/heads/main'
       shell: bash
       env:
         BIN: ${{ steps.bin.outputs.dir }}
@@ -76,7 +80,7 @@ runs:
         if [ "$key" = "$MATCHED" ]; then key=; fi
         echo "key=$key"
         echo "key=$key" >> "$GITHUB_OUTPUT"
-    - if: github.ref == 'refs/heads/main' && steps.key.outputs.key != ''
+    - if: inputs.save == 'true' && github.ref == 'refs/heads/main' && steps.key.outputs.key != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.bin.outputs.dir }}

@@ -775,6 +775,8 @@ pub fn launch(installation: &Path, data: &Path, setup: &Setup) -> Result<Worker,
         suspended: table,
         #[cfg(test)]
         pipe_ends,
+        #[cfg(test)]
+        refused: Arc::default(),
     })
 }
 

@@ -32,6 +32,7 @@ use media_support::media_host::session::{
 use media_support::{Made, Stage, Step, WORKER, read_tight, recipe};
 use skin_model::media::{self, Frame, Reader, State, Window};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::SystemServices::JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT;
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME,
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
@@ -776,33 +777,41 @@ fn session_close_deadline_bounds_the_departure() {
 // Covers: T02
 #[test]
 fn heartbeat_stall_reaps_the_worker_in_selection() {
-    // A worker that answers its hello and never beats.
-    let rig = Rig::with_args(&["--dev-deaf"]);
+    let rig = Rig::serving(&["freeze=1:waiting"]);
     rig.session.enter(1);
     let movie = Movie::new(1);
     rig.open(&movie, true);
-    let worker = rig.worker(LAUNCH);
-    let launched = rig
-        .event(Duration::ZERO, |e| matches!(e, Event::Launched { .. }))
-        .unwrap();
+    until(LAUNCH, || movie.status() == Status::Live)
+        .unwrap_or_else(|| panic!("never live: {:?}", movie.loss()));
+    let words = movie.live().unwrap().ring.words();
+    until(Duration::from_secs(5), || {
+        media::supervision(words).is_some_and(|(_, s)| s == Some(State::Waiting))
+            && media::watermark(words) == Some(u64::try_from(media::SLOTS).unwrap())
+    })
+    .expect("player 1 never filled its ring");
+    let worker = rig.worker(Duration::ZERO);
+    worker.suspend();
+    let suspended = rig.session.now();
+    lost(&movie, Duration::from_secs(5)).expect("no loss within 5 s");
+    assert_eq!(movie.loss(), Some(Loss::Heartbeat));
     let terminated = rig
         .event(Duration::from_secs(5), |e| {
-            matches!(
-                e,
-                Event::Terminated {
-                    why: Loss::Heartbeat,
-                    ..
-                }
-            )
+            *e == Event::Terminated {
+                pid: worker.pid,
+                why: Loss::Heartbeat,
+            }
         })
         .expect("not terminated within 5 s");
-    // Its beats are counted from its handshake, before its launch ended.
     assert!(
-        terminated - launched <= Deadlines::GAME.heartbeat + SLACK,
-        "{:?}",
-        terminated - launched
+        terminated <= suspended + Deadlines::GAME.heartbeat + SLACK,
+        "terminated at {terminated:?}, suspended at {suspended:?}"
     );
-    assert_eq!(movie.loss(), Some(Loss::Heartbeat));
+    let opened = rig.event(Duration::ZERO, |e| *e == Event::Opened);
+    assert!(
+        opened.is_some_and(|at| at < terminated),
+        "{:?}",
+        rig.session.events()
+    );
     assert_eq!(worker.exit(Duration::from_secs(5)), Some(EXIT_HUNG));
     assert!(
         rig.event(Duration::from_secs(5), |e| *e
@@ -814,6 +823,63 @@ fn heartbeat_stall_reaps_the_worker_in_selection() {
     rig.open_as(&next, "next.mpg", true);
     let again = rig.worker(LAUNCH);
     assert_ne!(again.pid, worker.pid);
+}
+
+fn refused_termination() -> (Rig, Process) {
+    let rig = Rig::with_args(&["--dev-deaf"]);
+    rig.session.refuse_terminations(true);
+    rig.session.enter(1);
+    let movie = Movie::new(1);
+    rig.open(&movie, true);
+    let worker = rig.worker(LAUNCH);
+    rig.event(Duration::from_secs(5), |e| {
+        *e == Event::Terminated {
+            pid: worker.pid,
+            why: Loss::Heartbeat,
+        }
+    })
+    .unwrap_or_else(|| panic!("not terminated: {:?}", rig.session.events()));
+    assert_eq!(worker.exit(Duration::from_secs(1)), None, "it ran on");
+    (rig, worker)
+}
+
+fn accepted(rig: &Rig, worker: &Process) -> usize {
+    rig.count(|e| *e == Event::Accepted { pid: worker.pid })
+}
+
+// Covers: T02
+#[test]
+fn a_refused_termination_is_retried_until_accepted() {
+    let (rig, worker) = refused_termination();
+    assert_eq!(accepted(&rig, &worker), 0);
+    rig.session.refuse_terminations(false);
+    assert_eq!(worker.exit(Duration::from_secs(5)), Some(EXIT_HUNG));
+    rig.event(Duration::from_secs(5), |e| {
+        *e == Event::Reaped { pid: worker.pid }
+    })
+    .unwrap_or_else(|| panic!("not reaped: {:?}", rig.session.events()));
+    assert_eq!(accepted(&rig, &worker), 1);
+}
+
+// Covers: T02
+#[test]
+fn a_refused_termination_ends_with_the_worker() {
+    let (rig, worker) = refused_termination();
+    worker.terminate();
+    assert_eq!(worker.exit(Duration::from_secs(5)), Some(1));
+    rig.event(Duration::from_secs(5), |e| {
+        *e == Event::Reaped { pid: worker.pid }
+    })
+    .unwrap_or_else(|| panic!("not reaped: {:?}", rig.session.events()));
+    assert_eq!(accepted(&rig, &worker), 0);
+}
+
+// Covers: T02
+#[test]
+fn a_refused_termination_ends_with_the_session() {
+    let (rig, worker) = refused_termination();
+    drop(rig);
+    assert!(worker.exit(Duration::from_secs(5)).is_some(), "it ran on");
 }
 
 // Covers: T02
@@ -2057,12 +2123,37 @@ fn a_worker_ending_itself_with_the_hang_code_strikes_its_peer() {
     peer_struck_when_its_worker_ends_with(EXIT_HUNG);
 }
 
+// Covers: T02
+#[test]
+fn a_crash_after_an_accepted_termination_strikes_its_peer() {
+    peer_struck_when_its_worker_ends(Ending::ExitWhileHeld(1), true);
+}
+
+// Covers: T02
+#[test]
+fn a_memory_end_after_an_accepted_termination_strikes_its_peer() {
+    peer_struck_when_its_worker_ends(Ending::MemoryMessage, true);
+}
+
+#[derive(Clone, Copy)]
+enum Ending {
+    ExitWhileHeld(u32),
+    MemoryMessage,
+}
+
 /// A peer's close unanswered (the worker reads the two opens and two plays
 /// only) while its worker ends on its own with exit `code`, twice: the
 /// peer's file is then refused.
 fn peer_struck_when_its_worker_ends_with(code: u32) {
-    let rig = Rig::serving(&["deaf=4"]);
-    let reaped = || rig.count(|e| matches!(e, Event::Reaped { .. }));
+    peer_struck_when_its_worker_ends(Ending::ExitWhileHeld(code), false);
+}
+
+fn peer_struck_when_its_worker_ends(ending: Ending, terminated_after_its_end: bool) {
+    let h = Holding::start(&["--dev-serve", "deaf=4"]);
+    let rig = &h.rig;
+    if terminated_after_its_end {
+        rig.session.terminate_unchecked();
+    }
     for generation in 1..=2 {
         rig.session.enter(generation);
         let (live, peer) = (Movie::new(generation), Movie::new(generation));
@@ -2074,17 +2165,33 @@ fn peer_struck_when_its_worker_ends_with(code: u32) {
         }
         let worker = rig.worker(Duration::ZERO);
         peer.lose(Loss::Peer);
-        let n = usize::try_from(generation).unwrap();
         // Its close written: the worker's fifth command, after the two
         // opens and the two plays it read.
         until(Duration::from_secs(1), || rig.session.written(5).is_some())
             .expect("the peer's close never written");
-        let before = reaped();
-        worker.terminate_with(code);
-        assert_eq!(worker.exit(Duration::from_secs(5)), Some(code));
-        until(LAUNCH, || reaped() > before).expect("the ended worker never reaped");
+        match ending {
+            Ending::ExitWhileHeld(code) => {
+                h.arm(Held::Looked);
+                h.wait("the session never looked");
+                worker.terminate_with(code);
+                assert_eq!(worker.exit(Duration::from_secs(5)), Some(code));
+                h.release();
+            }
+            Ending::MemoryMessage => {
+                rig.session
+                    .post_job_message(JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT);
+                assert!(worker.exit(Duration::from_secs(5)).is_some());
+            }
+        }
+        let reaped = || rig.count(|e| *e == Event::Reaped { pid: worker.pid });
+        until(LAUNCH, || reaped() > 0)
+            .unwrap_or_else(|| panic!("not reaped: {:?}", rig.session.events()));
         assert_eq!(live.status(), Status::Lost);
-        assert_eq!(reaped(), n);
+        assert_eq!(reaped(), 1);
+        assert_eq!(
+            accepted(rig, &worker),
+            usize::from(terminated_after_its_end)
+        );
     }
     rig.session.enter(3);
     let struck = Movie::new(3);
