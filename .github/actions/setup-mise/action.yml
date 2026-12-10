@@ -30,20 +30,30 @@ inputs:
 runs:
   using: composite
   steps:
-    # The directory mise-action installs mise into: `bin` under its default
-    # mise directory.
+    # mise-action's own choice of data directory, passed to it as `mise_dir`
+    # so the binary cache and the install use one directory: on a hosted
+    # Windows runner it moves the default to the workspace drive.
     - name: Locate the mise binary
       id: bin
       shell: bash
       run: |
+        drive=${GITHUB_WORKSPACE:-}
+        drive=${drive%%:*}
+        system=${SYSTEMDRIVE:-}
+        system=${system%%:*}
         if [ -n "${MISE_DATA_DIR:-}" ]; then dir=$MISE_DATA_DIR
         elif [ -n "${XDG_DATA_HOME:-}" ]; then dir=$XDG_DATA_HOME/mise
+        elif [ "$RUNNER_OS" = Windows ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] \
+            && [ "${#drive}" = 1 ] && [ "${drive^^}" != "${system^^}" ]; then dir=${drive^^}:\\mise
         elif [ "$RUNNER_OS" = Windows ] && [ -n "${LOCALAPPDATA:-}" ]; then dir=$LOCALAPPDATA\\mise
         else dir=$HOME/.local/share/mise
         fi
         if [ "$RUNNER_OS" = Windows ]; then bin=$dir\\bin; else bin=$dir/bin; fi
-        echo "dir=$bin" >> "$GITHUB_OUTPUT"
-        echo "prefix=mise-binary-v1-$RUNNER_OS-$RUNNER_ARCH-${ImageOS:-self-hosted}-" >> "$GITHUB_OUTPUT"
+        {
+          echo "data=$dir"
+          echo "dir=$bin"
+          echo "prefix=mise-binary-v2-$RUNNER_OS-$RUNNER_ARCH-${ImageOS:-self-hosted}-"
+        } >> "$GITHUB_OUTPUT"
     # The newest binary saved for this image; after a version bump it is the
     # old one, which the action replaces.
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -55,6 +65,7 @@ runs:
     - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
       with:
         version: 2026.12.6
+        mise_dir: ${{ steps.bin.outputs.data }}
         install: ${{ inputs.install }}
         install_args: ${{ inputs.install_args }}
         cache: ${{ inputs.cache }}
