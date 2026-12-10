@@ -368,3 +368,38 @@ fn a_cancel_stops_the_inflation_part_way() {
     assert_eq!(texels(&r.unwrap()), vec![[7; 4]; 1 << 20]);
     assert_eq!(asked, 4);
 }
+
+#[test]
+fn the_whole_decode_is_noted_after_the_inflate_steps() {
+    let pixels = vec![9_u8; 4 * 512 * 1_024];
+    let bytes = cim(512, 1_024, 4, &pixels);
+    let expect = header(512, 1_024, CimFormat::Rgba8888);
+    let _ = crate::dev::take_kinds();
+    let at_steps = std::cell::RefCell::new(Vec::new());
+    let cancel = || {
+        if decode::SITE.with(std::cell::Cell::get) == Some(Site::Band) {
+            at_steps.borrow_mut().push(crate::dev::take_kinds());
+        }
+        false
+    };
+    decode(bytes, expect, &cancel).unwrap();
+    let whole = 1 << crate::dev::kind::WHOLE_DECODE;
+    assert_eq!(*at_steps.borrow(), vec![0, 0]);
+    assert_eq!(crate::dev::take_kinds() & whole, whole);
+}
+
+#[test]
+fn a_short_stream_under_large_dimensions_ends_at_its_first_step() {
+    let bytes = cim(4_096, 3_072, 4, &[]);
+    let expect = header(4_096, 3_072, CimFormat::Rgba8888);
+    let asked = std::cell::Cell::new(0_u32);
+    let cancel = || {
+        if decode::SITE.with(std::cell::Cell::get) == Some(Site::Band) {
+            asked.set(asked.get() + 1);
+        }
+        false
+    };
+    let e = decode(bytes, expect, &cancel).map_err(failed).unwrap_err();
+    assert!(is_cim(&e, CimError::Short), "{e:?}");
+    assert_eq!(asked.get(), 1);
+}

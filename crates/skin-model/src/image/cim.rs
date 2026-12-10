@@ -28,7 +28,6 @@ use super::{HEADER_BYTES, MAX_IMAGE_TEXELS, MAX_SIDE, Unbanded};
 /// The header's bytes: width, height and format code.
 const HEADER_LEN: usize = 12;
 
-/// The most pixel bytes inflated between two asks of the cancel flag.
 const INFLATE_STEP: usize = 1 << 20;
 
 /// The most decoded bytes one image holds at once: the native pixels and
@@ -352,6 +351,8 @@ fn decode_within(
                 Fill::Ended | Fill::Starved => return Err(DecodeError::Cim(CimError::Short).into()),
             }
         }
+        #[cfg(any(test, feature = "dev-tools"))]
+        crate::dev::whole_decode();
         inflater.finish().map_err(DecodeError::Cim)?;
         pixels
     };
