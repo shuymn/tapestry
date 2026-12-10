@@ -4900,3 +4900,10 @@ fn a_later_sequence_does_not_vouch_for_a_landing_before_it() {
     }
     worker.close(1);
 }
+
+// Covers: T02
+#[test]
+fn a_seek_whose_sequence_starts_out_of_reach_takes_every_attempt() {
+    let changes = [(Vui::Sited(0), 2), (Vui::Sited(2), 100)];
+    seek_back_lands_with_its_own_chroma(&changes, 4_000_000, 96, 4);
+}

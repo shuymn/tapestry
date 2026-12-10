@@ -1173,6 +1173,51 @@ fn record_units(record: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Sequences {
+    configured: [u64; 32],
+    count: usize,
+    last: Option<u64>,
+    changed: bool,
+}
+
+impl Sequences {
+    fn of(extradata: &[u8]) -> Self {
+        let mut sequences = Self {
+            configured: [0; 32],
+            count: 0,
+            last: None,
+            changed: false,
+        };
+        for (slot, sps) in sequences
+            .configured
+            .iter_mut()
+            .zip(Nals::configured(extradata).filter(|u| is_sps(u)))
+        {
+            *slot = sps_digest(sps);
+            sequences.count += 1;
+        }
+        sequences.last = sequences.first_configured();
+        sequences
+    }
+
+    fn first_configured(&self) -> Option<u64> {
+        self.configured.get(..self.count)?.first().copied()
+    }
+
+    fn is_configured(&self, sps: u64) -> bool {
+        self.configured
+            .get(..self.count)
+            .is_some_and(|c| c.contains(&sps))
+    }
+
+    fn note(&mut self, sps: u64) {
+        let known = self.last.is_none_or(|last| last == sps) || self.is_configured(sps);
+        self.changed |= !known;
+        self.last = Some(sps);
+    }
+}
+
 impl Nals {
     fn of(extradata: &[u8]) -> Self {
         match extradata {
@@ -1212,6 +1257,32 @@ impl Nals {
                 rest = next;
                 Some(unit)
             }
+        })
+    }
+
+    fn for_packet(self, data: &[u8]) -> Self {
+        if self == Self::Lengths(4)
+            && (data.starts_with(&[0, 0, 0, 1]) || data.starts_with(&[0, 0, 1]))
+        {
+            Self::StartCodes
+        } else {
+            self
+        }
+    }
+
+    fn fits(self, unit: &[u8]) -> bool {
+        match self {
+            Self::StartCodes => true,
+            Self::Lengths(size) => u32::try_from(size)
+                .ok()
+                .and_then(|size| 1_usize.checked_shl(size.saturating_mul(8)))
+                .is_none_or(|limit| unit.len() < limit),
+        }
+    }
+
+    fn framed_sets_len(self, extradata: &[u8]) -> Option<usize> {
+        Nals::configured(extradata).try_fold(0_usize, |n, u| {
+            self.fits(u).then(|| n.saturating_add(self.framed_len(u)))
         })
     }
 
@@ -1390,12 +1461,12 @@ pub struct Input {
     /// The demuxer has given its last packet and the decoder is draining.
     drained: bool,
     nals: Option<Nals>,
-    last_sps: Option<u64>,
-    configured_sps: Option<u64>,
-    resequenced: bool,
+    sequences: Sequences,
+    first_packet: Option<(i64, i64)>,
     packets_sent: u64,
     sets_sent_at: Option<u64>,
     opened_at: Option<i64>,
+    opened_first: bool,
     frame_anchored: bool,
     /// What this input's player records, on its thread and on FFmpeg's:
     /// the last field, given back after the drop has freed the contexts and
@@ -1453,9 +1524,9 @@ impl Input {
             height: 0,
             drained: false,
             nals: None,
-            last_sps: None,
-            configured_sps: None,
-            resequenced: false,
+            sequences: Sequences::of(&[]),
+            first_packet: None,
+            opened_first: false,
             packets_sent: 0,
             sets_sent_at: None,
             opened_at: None,
@@ -1638,10 +1709,7 @@ impl Input {
                     _ => &[],
                 };
                 self.nals = Some(Nals::of(extradata));
-                self.configured_sps = Nals::configured(extradata)
-                    .find(|u| is_sps(u))
-                    .map(sps_digest);
-                self.last_sps = self.configured_sps;
+                self.sequences = Sequences::of(extradata);
             }
             self.stream = s;
             self.time_base = (*st).time_base;
@@ -1988,6 +2056,7 @@ impl Input {
         self.drained = false;
         self.sets_sent_at = None;
         self.opened_at = None;
+        self.opened_first = false;
         self.clock.sever();
         Ok(())
     }
@@ -2186,7 +2255,7 @@ impl Input {
         self.packets_sent = self.packets_sent.wrapping_add(1);
         // SAFETY: this input's packet, read and not yet sent: `size` bytes
         // at `data`, or none.
-        let (data, at) = unsafe {
+        let (data, at, id) = unsafe {
             let p = self.packet;
             (*p).opaque = ptr::without_provenance_mut(
                 usize::try_from(self.packets_sent).unwrap_or(usize::MAX),
@@ -2201,9 +2270,13 @@ impl Input {
                 Ok(size) if !data.is_null() => std::slice::from_raw_parts(data, size),
                 _ => &[],
             };
-            (data, at)
+            (data, at, ((*p).dts, (*p).pos))
         };
+        let nals = nals.for_packet(data);
         let mut sps = nals.leading_sps(data);
+        if !self.sought {
+            self.first_packet.get_or_insert(id);
+        }
         if self.opened_at.is_none() {
             let tb = self.time_base;
             let opened = if at == ff::AV_NOPTS_VALUE {
@@ -2212,13 +2285,17 @@ impl Input {
                 rescale_us(at.saturating_sub(self.start), tb.num, tb.den)
             };
             self.opened_at = Some(opened);
-            if opened <= 0 && sps.is_none() && self.resequenced && self.prepend_configured(nals) {
-                sps = self.configured_sps;
+            self.opened_first = self.first_packet == Some(id);
+            if self.opened_first
+                && sps.is_none()
+                && self.sequences.changed
+                && self.prepend_configured(nals)
+            {
+                sps = self.sequences.first_configured();
             }
         }
         if let Some(sps) = sps {
-            self.resequenced |= self.last_sps.is_some_and(|last| last != sps);
-            self.last_sps = Some(sps);
+            self.sequences.note(sps);
             self.sets_sent_at.get_or_insert(self.packets_sent);
         }
     }
@@ -2232,8 +2309,9 @@ impl Input {
                 Ok(size) if !data.is_null() => std::slice::from_raw_parts(data, size),
                 _ => return false,
             };
-            let sets = Nals::configured(extradata)
-                .fold(0_usize, |n, u| n.saturating_add(nals.framed_len(u)));
+            let Some(sets) = nals.framed_sets_len(extradata) else {
+                return false;
+            };
             let (Ok(grow), Ok(old)) = (c_int::try_from(sets), usize::try_from((*self.packet).size))
             else {
                 return false;
@@ -2257,15 +2335,17 @@ impl Input {
     fn anchored_now(&self) -> bool {
         // SAFETY: this input's frame, its packet number copied by the decoder.
         let packet = u64::try_from(unsafe { (*self.frame).opaque }.addr()).unwrap_or(0);
-        !self.resequenced || self.sets_sent_at.is_some_and(|sent| sent <= packet)
+        !self.sequences.changed || self.sets_sent_at.is_some_and(|sent| sent <= packet)
     }
 
     fn earlier_sets_may_exist(&self, target: i64, attempts: u8) -> bool {
         let Some(&next) = BACK_OFF.get(usize::from(attempts)) else {
             return false;
         };
-        self.opened_at
-            .is_none_or(|opened| opened > 0 && target.saturating_sub(next) < opened)
+        !self.opened_first
+            && self
+                .opened_at
+                .is_none_or(|opened| target.saturating_sub(next) < opened)
     }
 
     /// The decoded frame's stamp in µs from the play's start (the passes
@@ -3295,6 +3375,76 @@ mod tests {
             assert_eq!((at, &out[..]), (want.len(), want), "{nals:?}");
             assert_eq!(nals.leading_sps(&out), digest, "{nals:?}");
         }
+    }
+
+    #[test]
+    fn annex_b_packets_under_a_four_byte_record_are_read_as_annex_b() {
+        let sps = [0x67, 0x64, 0, 0x1f];
+        let packet = [&[0, 0, 0, 1][..], &sps, &[0, 0, 0, 1, 0x65, 0x88]].concat();
+        let short = [&[0, 0, 1][..], &sps, &[0, 0, 1, 0x65, 0x88]].concat();
+        let four = Nals::Lengths(4);
+        for data in [&packet, &short] {
+            assert_eq!(four.for_packet(data), Nals::StartCodes);
+            assert_eq!(
+                four.for_packet(data).leading_sps(data),
+                Some(sps_digest(&sps))
+            );
+        }
+        let framed = [&[0, 0, 0, 4][..], &sps].concat();
+        assert_eq!(four.for_packet(&framed), four);
+        assert_eq!(Nals::Lengths(2).for_packet(&packet), Nals::Lengths(2));
+        assert_eq!(Nals::StartCodes.for_packet(&framed), Nals::StartCodes);
+    }
+
+    #[test]
+    fn every_configured_sps_is_known_until_the_sequence_changes() {
+        let (a, b, c) = (
+            [0x67, 0x64, 0, 0x1f],
+            [0x67, 0x64, 0, 0x20],
+            [0x67, 0x64, 0, 0x21],
+        );
+        let record = [
+            &[1, 0x64, 0, 0x1f, 0xff, 0xe2, 0, 4][..],
+            &a,
+            &[0, 4],
+            &b,
+            &[0],
+        ]
+        .concat();
+        let mut sequences = Sequences::of(&record);
+        assert_eq!(sequences.first_configured(), Some(sps_digest(&a)));
+        for sps in [b, a, b] {
+            sequences.note(sps_digest(&sps));
+            assert!(!sequences.changed, "{sps:?}");
+        }
+        sequences.note(sps_digest(&c));
+        assert!(sequences.changed);
+        let mut unconfigured = Sequences::of(&[]);
+        for sps in [a, a] {
+            unconfigured.note(sps_digest(&sps));
+            assert!(!unconfigured.changed);
+        }
+        unconfigured.note(sps_digest(&b));
+        assert!(unconfigured.changed);
+    }
+
+    #[test]
+    fn configured_sets_too_long_for_the_length_field_are_not_prepended() {
+        let long = [&[0x67, 0x64, 0, 0x1f][..], &[0x11; 300]].concat();
+        let length = u16::try_from(long.len()).unwrap().to_be_bytes();
+        let record = [&[1, 0x64, 0, 0x1f, 0xff, 0xe1][..], &length, &long, &[0]].concat();
+        assert_eq!(Nals::Lengths(1).framed_sets_len(&record), None);
+        assert_eq!(
+            Nals::Lengths(2).framed_sets_len(&record),
+            Some(2 + long.len())
+        );
+        assert_eq!(
+            Nals::StartCodes.framed_sets_len(&record),
+            Some(4 + long.len())
+        );
+        assert!(Nals::Lengths(1).fits(&[0; 255]));
+        assert!(!Nals::Lengths(1).fits(&[0; 256]));
+        assert!(Nals::Lengths(4).fits(&long));
     }
 
     /// The chroma location a codec's stream has when neither its frames
