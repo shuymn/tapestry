@@ -377,7 +377,12 @@ impl Drop for Serial {
 
 /// Waits up to 30 s for `done`.
 fn wait_until(done: impl Fn() -> bool) -> bool {
-    let end = Instant::now() + Duration::from_secs(30);
+    wait_for(Duration::from_secs(30), done)
+}
+
+/// Waits up to `bound` for `done`.
+fn wait_for(bound: Duration, done: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + bound;
     while Instant::now() < end {
         if done() {
             return true;
@@ -1681,14 +1686,16 @@ const LATE: Duration = Duration::from_millis(750);
 /// How long the abandonment tests wait for the runner, the job held
 /// meanwhile; past [`STOP_WAIT`] + [`LATE`].
 const HELD_FOR: Duration = Duration::from_secs(7);
+#[cfg(feature = "dev-tools")]
+const ENDS_WITHIN: Duration = Duration::from_secs(300);
 
 /// A VM held past the stop bound when the run ends: the runner gives up
-/// at the bound, the VM still counted and the job started but not
-/// joined. Ending the test's serialization releases the VM and waits for
-/// the abandoned thread: by then its outcome, finding nobody, has been
-/// dropped on its own thread, and it is joined by nobody. Unheld and
-/// uncancelled, the looping fixture would run to the sandbox's 5 s Lua
-/// time cap; held, it never ends before the release.
+/// at the bound, on the decision's frozen clock, the VM still counted and
+/// the job started but not joined. Released, the abandoned thread ends:
+/// its outcome, finding nobody, has been dropped on its own thread, and
+/// it is joined by nobody. Unheld and uncancelled, the looping fixture
+/// would run to the sandbox's 5 s Lua time cap; held, it never ends
+/// before the release.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_job_past_the_stop_wait_is_abandoned() {
@@ -1699,19 +1706,30 @@ fn a_job_past_the_stop_wait_is_abandoned() {
     let base = vm_hooks::live();
     let (started_before, joined) = counted();
     vm_hooks::hold();
+    let clock = stop_clock();
     let (stop, rx) = started(looping_job(dir.path(), &dropped));
     executing(base);
-    let stopped = Instant::now();
     stop.store(true, Ordering::SeqCst);
-    let ran = rx.recv_timeout(HELD_FOR);
-    let after = stopped.elapsed();
+    assert!(wait_until(|| clock.seen().stopped.is_some()));
+    let (seen, by) = clock.seen().stopped.unwrap();
+    assert_eq!(by - seen, STOP_WAIT);
+    clock.advance_to(by - Duration::from_micros(1));
+    clock.continued_now();
+    assert_eq!(clock.seen().gave_up, None, "given up before the bound");
+    assert!(rx.try_recv().is_err());
+    clock.advance_to(by);
+    let ran = rx.recv_timeout(ENDS_WITHIN);
     assert!(matches!(ran, Ok(Ran::Abandoned)), "{ran:?}");
-    assert!(after >= STOP_WAIT, "{after:?}");
-    assert!(after < STOP_WAIT + LATE, "{after:?}");
+    assert_eq!(clock.seen().gave_up, Some(by));
     assert_eq!(vm_hooks::live(), base + 1);
     assert_eq!(counted(), (started_before + 1, joined));
+    vm_hooks::release();
+    assert!(
+        wait_for(ENDS_WITHIN, || dropped.lock().unwrap().is_some()
+            && WORKERS.load(Ordering::SeqCst) == 0),
+        "the abandoned thread never ended"
+    );
     drop(serial);
-    assert_eq!(WORKERS.load(Ordering::SeqCst), 0);
     assert_eq!(dropped.lock().unwrap().as_deref(), Some("skin-import"));
     assert_eq!(vm_hooks::live(), base);
     assert_eq!(counted(), (started_before + 1, joined));
