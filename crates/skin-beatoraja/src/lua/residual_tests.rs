@@ -1327,7 +1327,11 @@ fn paid(n: u64) -> Paid {
 fn a_charge_pays_for_up_to_its_units() {
     assert_eq!(&*paid(3).join(b"ab", b"c"), b"abc");
     assert_eq!(paid(2).copy(&[1, 2]), [1, 2]);
+    assert_eq!(paid(2).owned("ab"), "ab");
     assert!(paid(4).buffer::<u8>(4).capacity() >= 4);
+    let (a, b) = paid(5).split(2);
+    assert!(a.buffer::<u8>(2).capacity() >= 2);
+    assert!(b.buffer::<u8>(3).capacity() >= 3);
     let text = number_text(paid(24), skin_model::present::Val::Float(50.5));
     assert_eq!(text.as_deref(), Some("50.5"));
 }
@@ -1345,9 +1349,28 @@ fn a_copy_past_its_charge_panics() {
 }
 
 #[test]
+#[should_panic(expected = "test: 3 units past a charge of 2")]
+fn an_owned_string_past_its_charge_panics() {
+    let _ = paid(2).owned("abc");
+}
+
+#[test]
 #[should_panic(expected = "test: 5 units past a charge of 4")]
 fn a_buffer_past_its_charge_panics() {
     let _ = paid(4).buffer::<u8>(5);
+}
+
+#[test]
+#[should_panic(expected = "test: 6 units past a charge of 5")]
+fn a_split_past_its_charge_panics() {
+    let _ = paid(5).split(6);
+}
+
+#[test]
+#[should_panic(expected = "test: 3 units past a charge of 2")]
+fn a_split_s_rest_holds_only_what_is_left() {
+    let (_, rest) = paid(5).split(3);
+    let _ = rest.buffer::<u8>(3);
 }
 
 #[test]
@@ -1357,10 +1380,10 @@ fn a_number_text_past_its_charge_panics() {
 }
 
 #[test]
-#[should_panic(expected = "test: 8 units past a charge of 4")]
-fn a_text_grown_past_its_charge_panics() {
+#[should_panic(expected = "test: wrote 5 bytes past its 4")]
+fn a_text_written_past_its_length_panics() {
     let _ = paid(4).text(4, |out| {
         out.push_str("12345");
-        Some(())
+        Ok::<(), ()>(())
     });
 }

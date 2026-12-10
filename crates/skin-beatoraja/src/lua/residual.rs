@@ -136,85 +136,7 @@ fn construct<T>(what: &'static str) -> R<T> {
 
 pub(crate) use paid::{Paid, charge};
 
-mod paid {
-    use super::{Analysis, R, did, stop, units};
-
-    #[must_use]
-    #[derive(Debug)]
-    pub(crate) struct Paid {
-        units: u64,
-        site: &'static str,
-    }
-
-    pub(crate) fn charge(an: &Analysis, site: &'static str, n: u64) -> R<Paid> {
-        #[cfg(test)]
-        let before = {
-            if n > 0 && crate::lua::tests::fail_at(site) {
-                an.work.set(crate::lua::limits::MAX_ANALYSIS_WORK);
-            }
-            an.work.get()
-        };
-        let r = an.charge(n).map_err(stop);
-        #[cfg(test)]
-        crate::lua::tests::site_charged(site, an.work.get().saturating_sub(before));
-        r.map(|()| Paid { units: n, site })
-    }
-
-    impl Paid {
-        fn begin(&self) {
-            if self.units > 0 {
-                did(self.site);
-            }
-        }
-
-        fn fits(&self, n: usize) {
-            debug_assert!(
-                units(n) <= self.units,
-                "{}: {n} units past a charge of {}",
-                self.site,
-                self.units
-            );
-        }
-
-        pub(crate) fn start(self) {
-            self.begin();
-        }
-
-        pub(crate) fn buffer<T>(self, n: usize) -> Vec<T> {
-            self.fits(n);
-            self.begin();
-            Vec::with_capacity(n)
-        }
-
-        pub(crate) fn copy<T: Clone>(self, from: &[T]) -> Vec<T> {
-            self.fits(from.len());
-            self.begin();
-            from.to_vec()
-        }
-
-        pub(crate) fn join(self, a: &[u8], b: &[u8]) -> Box<[u8]> {
-            let n = a.len().saturating_add(b.len());
-            self.fits(n);
-            self.begin();
-            let mut joined = Vec::with_capacity(n);
-            joined.extend_from_slice(a);
-            joined.extend_from_slice(b);
-            joined.into_boxed_slice()
-        }
-
-        pub(crate) fn text(
-            self,
-            n: usize,
-            write: impl FnOnce(&mut String) -> Option<()>,
-        ) -> Option<String> {
-            self.begin();
-            let mut out = String::with_capacity(n);
-            write(&mut out)?;
-            self.fits(out.capacity());
-            Some(out)
-        }
-    }
-}
+mod paid;
 
 pub(crate) fn did(site: &'static str) {
     #[cfg(test)]
@@ -674,13 +596,13 @@ impl<'a> Eval<'a> {
             Stmt::Empty => Ok(()),
             Stmt::Local { names, exprs } => {
                 let (ns, es) = (ast.list(names), ast.list(exprs));
-                charge(self.an, "list:local", units(ns.len() + es.len()))?.start();
+                let paid = charge(self.an, "list:local", units(ns.len() + es.len()))?;
                 for &d in ns {
                     if ast.decl(d).is_some_and(|x| x.attrib == Attrib::Close) {
                         return construct("<close>");
                     }
                 }
-                let vals = self.values(f, es, ns.len())?;
+                let vals = self.values(paid, f, es, ns.len())?;
                 for (k, &d) in ns.iter().enumerate() {
                     let v = match vals.get(k) {
                         Some(&v) => v,
@@ -692,12 +614,13 @@ impl<'a> Eval<'a> {
             }
             Stmt::Assign { targets, exprs } => {
                 let ts = ast.list(targets);
-                let mut slots = charge(
+                let (paid, rest) = charge(
                     self.an,
                     "list:assign",
                     units(ts.len() + ast.list(exprs).len()),
                 )?
-                .buffer(ts.len());
+                .split(ts.len());
+                let mut slots = paid.buffer(ts.len());
                 for &t in ts {
                     let Expr::Local(d) = ast.expr(t) else {
                         return construct("assignment");
@@ -712,7 +635,7 @@ impl<'a> Eval<'a> {
                 if sorted.windows(2).any(|w| w.first() == w.get(1)) {
                     return construct("a target assigned twice");
                 }
-                let vals = self.values(f, ast.list(exprs), slots.len())?;
+                let vals = self.values(rest, f, ast.list(exprs), slots.len())?;
                 for (k, &slot) in slots.iter().enumerate() {
                     let v = match vals.get(k) {
                         Some(&v) => v,
@@ -1037,8 +960,8 @@ impl<'a> Eval<'a> {
         }
     }
 
-    fn values(&mut self, f: &mut Frame<'a>, es: &[u32], keep: usize) -> R<Vec<u32>> {
-        let mut vals = Vec::with_capacity(keep.min(es.len()));
+    fn values(&mut self, paid: Paid, f: &mut Frame<'a>, es: &[u32], keep: usize) -> R<Vec<u32>> {
+        let mut vals = paid.buffer(keep.min(es.len()));
         for (k, &e) in es.iter().enumerate() {
             let v = self.expr(f, e)?;
             if k < keep {
@@ -1055,8 +978,8 @@ impl<'a> Eval<'a> {
         match self.val(c) {
             Some(Val::Closure(j)) => {
                 self.an.charge(1).map_err(stop)?;
-                charge(self.an, "list:call", units(args.len()))?.start();
-                let xs = self.values(f, args, args.len())?;
+                let paid = charge(self.an, "list:call", units(args.len()))?;
+                let xs = self.values(paid, f, args, args.len())?;
                 self.deeper(|ev| ev.function(j, &xs))
             }
             Some(Val::Host(api)) if is_time(api) => {
@@ -1072,8 +995,8 @@ impl<'a> Eval<'a> {
                 if kind == FLT && !zero_operand {
                     return refuse(Unsupported::Type);
                 }
-                charge(self.an, "list:host", units(args.len()))?.start();
-                let xs = self.values(f, args, args.len())?;
+                let paid = charge(self.an, "list:host", units(args.len()))?;
+                let xs = self.values(paid, f, args, args.len())?;
                 if xs.len() != arity {
                     return construct("host arguments");
                 }
@@ -1437,8 +1360,8 @@ impl<'a> Eval<'a> {
             "math.min" => MathOp::Min,
             _ => return construct("library call"),
         };
-        charge(self.an, "list:lib", units(args.len()))?.start();
-        let xs = self.values(f, args, args.len())?;
+        let paid = charge(self.an, "list:lib", units(args.len()))?;
+        let xs = self.values(paid, f, args, args.len())?;
         let one = matches!(op, MathOp::Floor | MathOp::Ceil | MathOp::Abs);
         if xs.is_empty() || (one && xs.len() != 1) {
             return construct("library call");

@@ -28,22 +28,26 @@ pub(crate) fn number_text(paid: Paid, v: Val) -> Option<String> {
     if matches!(v, Val::Nil | Val::Bool(_)) {
         return None;
     }
-    paid.text(NUMBER_TEXT_MAX, |out| match v {
-        Val::Nil | Val::Bool(_) => None,
-        Val::Int(n) => write!(out, "{n}").ok(),
-        Val::Float(f) if f.is_nan() => {
-            out.push_str("nan");
-            Some(())
+    paid.text(NUMBER_TEXT_MAX, |out| {
+        match v {
+            Val::Nil | Val::Bool(_) => None,
+            Val::Int(n) => write!(out, "{n}").ok(),
+            Val::Float(f) if f.is_nan() => {
+                out.push_str("nan");
+                Some(())
+            }
+            Val::Float(f) if f.is_infinite() => {
+                out.push_str(if f > 0.0 { "inf" } else { "-inf" });
+                Some(())
+            }
+            Val::Float(f) => match whole(f) {
+                Some(n) => write!(out, "{n}").ok(),
+                None => general(f, out),
+            },
         }
-        Val::Float(f) if f.is_infinite() => {
-            out.push_str(if f > 0.0 { "inf" } else { "-inf" });
-            Some(())
-        }
-        Val::Float(f) => match whole(f) {
-            Some(n) => write!(out, "{n}").ok(),
-            None => general(f, out),
-        },
+        .ok_or(())
     })
+    .ok()
 }
 
 /// `f`'s integer when it holds one in `-2^63 <= x < 2^63`.
