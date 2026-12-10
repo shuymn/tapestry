@@ -25,6 +25,10 @@
 //! public method compiles; reading its fields or naming the per-frame
 //! trace fails with a privacy error; with `pub(in crate::production)`
 //! widened to `pub(crate)`, every failing case compiles.
+//!
+//! It also holds skin-model's slot derivation (`crates/skin-model/src/slot/`)
+//! with no widened variant: a slot named by its schema table compiles; a
+//! name missing from the table or a hand-written number fails.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -55,6 +59,9 @@ const REPLAY_MODULES: [&str; 6] = [
     "report",
     "script",
 ];
+
+/// skin-model's slot derivation, relative to the workspace root.
+const SLOT: &str = "crates/skin-model/src/slot";
 
 /// One case: its name, the sibling's code, and the error code it must
 /// fail with (`None`: it compiles).
@@ -138,6 +145,7 @@ const CASES: &[Case] = &[
 pub fn run(root: &Path) -> anyhow::Result<Vec<String>> {
     let mut d = run_tree(root, &screens_tree(root))?;
     d.extend(run_tree(root, &replay_tree(root))?);
+    d.extend(run_tree(root, &slot_tree(root))?);
     Ok(d)
 }
 
@@ -147,7 +155,8 @@ struct Tree {
     scratch: &'static str,
     /// The tree, relative to the workspace root.
     dir: &'static str,
-    restricted: &'static str,
+    /// `None`: the tree has no widened variant.
+    restricted: Option<&'static str>,
     /// The case crate's `lib.rs` for a tree at a path.
     lib: fn(&Path, &Path) -> String,
     /// The crates a case depends on, each with its features.
@@ -159,7 +168,7 @@ fn screens_tree(_root: &Path) -> Tree {
     Tree {
         scratch: "privacy-harness",
         dir: SCREENS,
-        restricted: RESTRICTED,
+        restricted: Some(RESTRICTED),
         lib: |_, tree| {
             format!(
                 "#![allow(warnings)]\n#[path = \"{}\"]\nmod screens;\nmod sibling;\n",
@@ -179,7 +188,7 @@ fn replay_tree(_root: &Path) -> Tree {
     Tree {
         scratch: "privacy-harness-replay",
         dir: PRODUCTION,
-        restricted: PRODUCTION_RESTRICTED,
+        restricted: Some(PRODUCTION_RESTRICTED),
         lib: |root, tree| {
             let mut lib = String::from("#![allow(warnings)]\n");
             for m in REPLAY_MODULES {
@@ -206,6 +215,50 @@ fn replay_tree(_root: &Path) -> Tree {
     }
 }
 
+/// The skin-model slot derivation's cases: a slot comes from its schema
+/// table by name; a name missing from the table or a hand-written number
+/// does not build.
+const SLOT_CASES: &[Case] = &[
+    (
+        "derives_a_slot",
+        "crate::slot::slots! {
+            field(skin_model::PLAY.fields);
+            REPLAY = \"replay\",
+        }
+        const _: () = assert!(REPLAY as usize + 1 == skin_model::PLAY.fields.len());",
+        None,
+    ),
+    (
+        "names_a_missing_entry",
+        "pub const MISSING: u16 = crate::slot::field(skin_model::PLAY.fields, \"no.such.field\");",
+        Some("E0080"),
+    ),
+    (
+        "writes_a_number",
+        "crate::slot::slots! {
+            field(skin_model::PLAY.fields);
+            COMBO = 0,
+        }",
+        Some("E0308"),
+    ),
+];
+
+fn slot_tree(_root: &Path) -> Tree {
+    Tree {
+        scratch: "privacy-harness-slot",
+        dir: SLOT,
+        restricted: None,
+        lib: |_, tree| {
+            format!(
+                "#![allow(warnings)]\nuse skin_model::{{Field, TimerDef}};\n#[path = \"{}\"]\nmod slot;\nmod sibling;\n",
+                slashes(&tree.join("mod.rs"))
+            )
+        },
+        deps: &[("skin-model", "")],
+        cases: SLOT_CASES,
+    }
+}
+
 /// The harness over `t`: its real and widened trees, every case.
 fn run_tree(root: &Path, t: &Tree) -> anyhow::Result<Vec<String>> {
     let scratch = root.join("target").join(t.scratch);
@@ -217,9 +270,13 @@ fn run_tree(root: &Path, t: &Tree) -> anyhow::Result<Vec<String>> {
     if widened.exists() {
         fs::remove_dir_all(&widened).context("clearing the widened tree")?;
     }
-    copy_widened(&real, &widened, t.restricted)?;
+    let mut variants = vec![(&real, "real", false)];
+    if let Some(restricted) = t.restricted {
+        copy_widened(&real, &widened, restricted)?;
+        variants.push((&widened, "widened", true));
+    }
     let mut members = Vec::new();
-    for (tree, variant) in [(&real, "real"), (&widened, "widened")] {
+    for &(tree, variant, _) in &variants {
         for (case, code, _) in t.cases {
             let name = format!("{variant}-{case}").replace('_', "-");
             write_case(root, &scratch.join(&name), &name, t, tree, code)?;
@@ -237,7 +294,7 @@ fn run_tree(root: &Path, t: &Tree) -> anyhow::Result<Vec<String>> {
     fs::copy(root.join("Cargo.lock"), scratch.join("Cargo.lock")).context("copying Cargo.lock")?;
     let errors = check(&scratch)?;
     let mut diagnostics = Vec::new();
-    for (variant, widened) in [("real", false), ("widened", true)] {
+    for &(_, variant, widened) in &variants {
         for (case, _, expected) in t.cases {
             let name = format!("{variant}-{case}").replace('_', "-");
             let got = errors.get(&name).cloned().unwrap_or_default();
