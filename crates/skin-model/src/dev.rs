@@ -15,7 +15,7 @@ use crate::image::decode::SITE;
 pub mod site {
     /// Each piece of a capped read.
     pub const READ: u8 = 0;
-    /// Each band of rows.
+    /// Each band of rows, or each step of a `.cim`'s pixels inflated.
     pub const BAND: u8 = 1;
     /// Each read of the chunks after the image data.
     pub const TRAILING: u8 = 2;
