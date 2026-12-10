@@ -773,14 +773,25 @@ fn session_close_deadline_bounds_the_departure() {
     assert_eq!(rig.count(|e| matches!(e, Event::Lost { .. })), 0);
 }
 
+/// A worker that answers its hello and never beats is ended for its
+/// heartbeat, its movie lost with it. The session is held across the
+/// launch, so it takes the worker long after the hello; the heartbeat runs
+/// from that taking, and the movie opens before a beat is due.
 // Covers: T02
 #[test]
 fn heartbeat_stall_reaps_the_worker_in_selection() {
-    // A worker that answers its hello and never beats.
-    let rig = Rig::with_args(&["--dev-deaf"]);
+    let h = Holding::start(&["--dev-deaf"]);
+    let rig = &h.rig;
     rig.session.enter(1);
+    h.arm(Held::Looked);
+    h.wait("the session never looked");
     let movie = Movie::new(1);
     rig.open(&movie, true);
+    h.arm(Held::Looked);
+    h.release();
+    h.wait("the session never launched");
+    std::thread::sleep(Deadlines::GAME.heartbeat * 3);
+    h.release();
     let worker = rig.worker(LAUNCH);
     let launched = rig
         .event(Duration::ZERO, |e| matches!(e, Event::Launched { .. }))
@@ -796,11 +807,16 @@ fn heartbeat_stall_reaps_the_worker_in_selection() {
             )
         })
         .expect("not terminated within 5 s");
-    // Its beats are counted from its handshake, before its launch ended.
+    took_on_time(
+        "the heartbeat's loss",
+        terminated - launched,
+        Deadlines::GAME.heartbeat,
+    );
+    let opened = rig.event(Duration::ZERO, |e| *e == Event::Opened);
     assert!(
-        terminated - launched <= Deadlines::GAME.heartbeat + SLACK,
+        opened.is_some_and(|at| at < terminated),
         "{:?}",
-        terminated - launched
+        rig.session.events()
     );
     assert_eq!(movie.loss(), Some(Loss::Heartbeat));
     assert_eq!(worker.exit(Duration::from_secs(5)), Some(EXIT_HUNG));

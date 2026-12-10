@@ -316,10 +316,16 @@ impl Worker {
         self.in_hand.load(Ordering::SeqCst)
     }
 
-    /// How long since the worker's control loop last beat (since the
-    /// launch's handshake, before its first beat).
+    /// How long since the worker's control loop last beat (since
+    /// [`Self::supervise`], before its first beat).
     pub fn since_beat(&self) -> Duration {
         self.beats.since()
+    }
+
+    /// Starts the heartbeat's count as its supervisor takes the worker, so
+    /// its launch's length is never charged to it.
+    pub fn supervise(&self) {
+        self.beats.restart();
     }
 
     /// The next reply other than a log line, waiting up to `timeout`.
@@ -539,15 +545,23 @@ impl Beats {
     /// Records a beat's arrival.
     fn beat(&self) {
         let at = self.origin.elapsed();
-        self.last.store(
-            u64::try_from(at.as_micros()).unwrap_or(u64::MAX),
-            Ordering::Release,
-        );
+        self.mark(at);
         #[cfg(test)]
         self.all
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(at);
+    }
+
+    fn restart(&self) {
+        self.mark(self.origin.elapsed());
+    }
+
+    fn mark(&self, at: Duration) {
+        self.last.fetch_max(
+            u64::try_from(at.as_micros()).unwrap_or(u64::MAX),
+            Ordering::AcqRel,
+        );
     }
 
     /// How long since the last beat.
