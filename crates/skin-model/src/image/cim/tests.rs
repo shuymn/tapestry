@@ -35,21 +35,29 @@ fn texels(image: &RgbaImage) -> Vec<[u8; 4]> {
 /// 2-byte zlib header) are empty stored blocks, so that nothing of the
 /// content inflates before them; `pad` is a multiple of 5.
 pub(crate) fn padded(content: &[u8], pad: usize) -> Vec<u8> {
-    assert_eq!(pad % 5, 0);
-    let len = u16::try_from(content.len()).unwrap();
+    stored(&[(pad, content)])
+}
+
+/// A zlib stream of stored blocks: for each piece, `pad` encoded bytes of
+/// empty stored blocks, then its bytes in one block, the last one final.
+fn stored(pieces: &[(usize, &[u8])]) -> Vec<u8> {
     let mut out = vec![0x78, 0x01];
-    for _ in 0..pad / 5 {
-        // A stored block, not final, of no bytes.
-        out.extend_from_slice(&[0x00, 0x00, 0x00, 0xFF, 0xFF]);
-    }
-    out.push(0x01);
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&(!len).to_le_bytes());
-    out.extend_from_slice(content);
     let (mut a, mut b) = (1_u32, 0_u32);
-    for &x in content {
-        a = (a + u32::from(x)) % 65_521;
-        b = (b + a) % 65_521;
+    for (i, &(pad, bytes)) in pieces.iter().enumerate() {
+        assert_eq!(pad % 5, 0);
+        for _ in 0..pad / 5 {
+            // A stored block, not final, of no bytes.
+            out.extend_from_slice(&[0x00, 0x00, 0x00, 0xFF, 0xFF]);
+        }
+        let len = u16::try_from(bytes.len()).unwrap();
+        out.push(u8::from(i + 1 == pieces.len()));
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(bytes);
+        for &x in bytes {
+            a = (a + u32::from(x)) % 65_521;
+            b = (b + a) % 65_521;
+        }
     }
     out.extend_from_slice(&((b << 16) | a).to_be_bytes());
     out
@@ -366,7 +374,7 @@ fn a_cancel_stops_the_inflation_part_way() {
     assert_eq!(asked, 2);
     let (r, asked) = run(u32::MAX);
     assert_eq!(texels(&r.unwrap()), vec![[7; 4]; 1 << 20]);
-    assert_eq!(asked, 4);
+    assert!(asked > 2, "{asked}");
 }
 
 #[test]
@@ -384,13 +392,15 @@ fn the_whole_decode_is_noted_after_the_inflate_steps() {
     };
     decode(bytes, expect, &cancel).unwrap();
     let whole = 1 << crate::dev::kind::WHOLE_DECODE;
-    assert_eq!(*at_steps.borrow(), vec![0, 0]);
+    assert!(!at_steps.borrow().is_empty());
+    assert!(at_steps.borrow().iter().all(|&k| k == 0), "{at_steps:?}");
     assert_eq!(crate::dev::take_kinds() & whole, whole);
 }
 
 #[test]
 fn a_short_stream_under_large_dimensions_ends_at_its_first_step() {
-    let bytes = cim(4_096, 3_072, 4, &[]);
+    let mut bytes = stored(&[(0, &content(4_096, 3_072, 4, &[])), (0, &[])]);
+    bytes.truncate(2 + 5 + HEADER_LEN);
     let expect = header(4_096, 3_072, CimFormat::Rgba8888);
     let asked = std::cell::Cell::new(0_u32);
     let cancel = || {
@@ -402,4 +412,70 @@ fn a_short_stream_under_large_dimensions_ends_at_its_first_step() {
     let e = decode(bytes, expect, &cancel).map_err(failed).unwrap_err();
     assert!(is_cim(&e, CimError::Short), "{e:?}");
     assert_eq!(asked.get(), 1);
+}
+
+fn asks(bytes: &[u8], expect: CimHeader, stop_at: u32) -> (Result<RgbaImage, Halt>, u32) {
+    let asked = std::cell::Cell::new(0_u32);
+    let cancel = || {
+        if decode::SITE.with(std::cell::Cell::get) != Some(Site::Band) {
+            return false;
+        }
+        asked.set(asked.get() + 1);
+        asked.get() >= stop_at
+    };
+    let r = decode(bytes.to_vec(), expect, &cancel);
+    (r, asked.get())
+}
+
+const PAD: usize = (3 << 20) / 5 * 5;
+
+#[test]
+fn a_cancel_is_asked_through_padding_in_the_pixels() {
+    let head = content(1, 1, 4, &[]);
+    let bytes = stored(&[(0, &head), (PAD, &[1, 2, 3, 4])]);
+    let expect = header(1, 1, CimFormat::Rgba8888);
+    let (r, asked) = asks(&bytes, expect, u32::MAX);
+    assert_eq!(texels(&r.unwrap()), vec![[1, 2, 3, 4]]);
+    assert!(asked >= 3, "{asked}");
+    let (r, at) = asks(&bytes, expect, 2);
+    assert!(matches!(r, Err(Halt::Cancelled)), "{r:?}");
+    assert_eq!(at, 2);
+}
+
+#[test]
+fn a_cancel_is_asked_through_padding_after_the_pixels() {
+    let whole = content(1, 1, 4, &[1, 2, 3, 4]);
+    let bytes = stored(&[(0, &whole), (PAD, &[])]);
+    let expect = header(1, 1, CimFormat::Rgba8888);
+    let (r, asked) = asks(&bytes, expect, u32::MAX);
+    assert_eq!(texels(&r.unwrap()), vec![[1, 2, 3, 4]]);
+    assert!(asked > 3, "{asked}");
+    let (r, at) = asks(&bytes, expect, asked - 1);
+    assert!(matches!(r, Err(Halt::Cancelled)), "{r:?}");
+    assert_eq!(at, asked - 1);
+}
+
+#[test]
+fn a_cancel_is_asked_before_the_conversion() {
+    let pixels = [10, 20, 30, 40];
+    let converted = cim(2, 1, 2, &pixels);
+    let native = cim(1, 1, 4, &pixels);
+    let (r, converted_asks) = asks(
+        &converted,
+        header(2, 1, CimFormat::LuminanceAlpha),
+        u32::MAX,
+    );
+    assert_eq!(
+        texels(&r.unwrap()),
+        vec![[10, 10, 10, 20], [30, 30, 30, 40]]
+    );
+    let (r, native_asks) = asks(&native, header(1, 1, CimFormat::Rgba8888), u32::MAX);
+    assert_eq!(texels(&r.unwrap()), vec![[10, 20, 30, 40]]);
+    assert_eq!(converted_asks, native_asks + 1);
+    let (r, _) = asks(
+        &converted,
+        header(2, 1, CimFormat::LuminanceAlpha),
+        converted_asks,
+    );
+    assert!(matches!(r, Err(Halt::Cancelled)), "{r:?}");
 }

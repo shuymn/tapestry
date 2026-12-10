@@ -176,15 +176,26 @@ impl<'a> Inflater<'a> {
         }
     }
 
+    /// The next input of at most [`INFLATE_STEP`] bytes, up to `end`.
+    fn next_input(&self, end: usize) -> &'a [u8] {
+        let stop = end.min(self.used.saturating_add(INFLATE_STEP));
+        self.input.get(self.used..stop).unwrap_or_default()
+    }
+
     /// Inflates into `out` until it is full, the stream ends or the input
-    /// runs out.
-    fn fill(&mut self, out: &mut [u8]) -> Result<Fill, CimError> {
+    /// runs out, calling `ask` before each inflate call.
+    fn fill<E: From<CimError>>(
+        &mut self,
+        out: &mut [u8],
+        ask: &mut dyn FnMut() -> Result<(), E>,
+    ) -> Result<Fill, E> {
         let mut written = 0;
         while written < out.len() {
             if self.ended {
                 return Ok(Fill::Ended);
             }
-            let input = self.input.get(self.used..self.end).unwrap_or_default();
+            ask()?;
+            let input = self.next_input(self.end);
             let output = out.get_mut(written..).unwrap_or_default();
             let r = inflate(&mut self.state, input, output, MZFlush::None);
             self.used = self.used.saturating_add(r.bytes_consumed);
@@ -196,7 +207,7 @@ impl<'a> Inflater<'a> {
                 }
                 Ok(_) => {}
                 Err(MZError::Buf) => return Ok(Fill::Starved),
-                Err(_) => return Err(CimError::Zlib),
+                Err(_) => return Err(CimError::Zlib.into()),
             }
         }
         Ok(Fill::Full)
@@ -215,7 +226,7 @@ impl<'a> Inflater<'a> {
         let more = more || self.input.len() > prefix;
         self.end = prefix;
         let mut raw = [0_u8; HEADER_LEN];
-        let filled = self.fill(&mut raw).map_err(DecodeError::Cim)?;
+        let filled = self.fill(&mut raw, &mut || Ok::<(), DecodeError>(()))?;
         self.end = self.input.len();
         match filled {
             Fill::Full => {}
@@ -233,28 +244,42 @@ impl<'a> Inflater<'a> {
     }
 
     /// Checks that the stream ends where its content did and that nothing
-    /// follows it: one more byte inflated is an overrun.
-    fn finish(&mut self) -> Result<(), CimError> {
+    /// follows it: one more byte inflated is an overrun. `ask` is called
+    /// before each inflate call.
+    fn finish(&mut self, ask: &mut dyn FnMut() -> Result<(), Halt>) -> Result<(), Halt> {
         let mut probe = [0_u8; 1];
         while !self.ended {
-            let input = self.input.get(self.used..).unwrap_or_default();
+            ask()?;
+            let input = self.next_input(self.input.len());
             let r = inflate(&mut self.state, input, &mut probe, MZFlush::None);
             self.used = self.used.saturating_add(r.bytes_consumed);
             if r.bytes_written > 0 {
-                return Err(CimError::Overrun);
+                return Err(CimError::Overrun.into());
             }
             match r.status {
                 Ok(MZStatus::StreamEnd) => self.ended = true,
-                Ok(_) if r.bytes_consumed == 0 => return Err(CimError::Short),
+                Ok(_) if r.bytes_consumed == 0 => return Err(CimError::Short.into()),
                 Ok(_) => {}
-                Err(MZError::Buf) => return Err(CimError::Short),
-                Err(_) => return Err(CimError::Zlib),
+                Err(MZError::Buf) => return Err(CimError::Short.into()),
+                Err(_) => return Err(CimError::Zlib.into()),
             }
         }
         if self.used < self.input.len() {
-            return Err(CimError::Trailing);
+            return Err(CimError::Trailing.into());
         }
         Ok(())
+    }
+}
+
+impl From<CimError> for DecodeError {
+    fn from(e: CimError) -> Self {
+        Self::Cim(e)
+    }
+}
+
+impl From<CimError> for Halt {
+    fn from(e: CimError) -> Self {
+        Self::Failed(e.into())
     }
 }
 
@@ -288,9 +313,10 @@ pub(crate) fn header(file: &mut File, len: u64) -> Result<Probe, DecodeError> {
 /// inflated into a buffer of exactly their length and the stream checked
 /// to end there with nothing after it, the encoded bytes freed, then the
 /// pixels converted and their buffer freed. The pixel buffer and its RGBA8
-/// copy are charged to [`DECODED_BYTES`] before each is allocated. The
-/// pixel buffer is reserved whole and zeroed only as far as the pixels
-/// inflate, [`INFLATE_STEP`] at a time, `cancel` asked before each step.
+/// copy are charged to [`DECODED_BYTES`] before each is allocated. Pixels
+/// are zeroed up to one [`INFLATE_STEP`] ahead of those inflated; `cancel`
+/// is asked before each inflate call, of at most that much input and
+/// output, and before the conversion.
 ///
 /// # Errors
 ///
@@ -341,19 +367,22 @@ fn decode_within(
         pixels
             .try_reserve_exact(total)
             .map_err(|_| DecodeError::Refused)?;
+        let mut ask = || decode::checkpoint(cancel, Site::Band).map_err(|_| Halt::Cancelled);
         while pixels.len() < total {
-            decode::checkpoint(cancel, Site::Band).map_err(|_| Halt::Cancelled)?;
             let from = pixels.len();
             pixels.resize(total.min(from.saturating_add(INFLATE_STEP)), 0);
             let step = pixels.get_mut(from..).unwrap_or_default();
-            match inflater.fill(step).map_err(DecodeError::Cim)? {
+            match inflater.fill(step, &mut ask)? {
                 Fill::Full => {}
-                Fill::Ended | Fill::Starved => return Err(DecodeError::Cim(CimError::Short).into()),
+                Fill::Ended | Fill::Starved => return Err(CimError::Short.into()),
             }
+        }
+        inflater.finish(&mut ask)?;
+        if expect.format != CimFormat::Rgba8888 {
+            ask()?;
         }
         #[cfg(any(test, feature = "dev-tools"))]
         crate::dev::whole_decode();
-        inflater.finish().map_err(DecodeError::Cim)?;
         pixels
     };
     drop(bytes);
