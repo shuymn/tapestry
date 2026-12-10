@@ -274,7 +274,8 @@ pub const IN_PLAY: &[Site] = &[
             "Rig::result_view_shown",
         ],
     ),
-    // The loading opener's deferral, as `open_gated`'s.
+    // The loading opener's READY and deferral, as `ready_standard`'s and
+    // `open_gated`'s.
     Site::Fns(
         "crates/game/src/opening.rs",
         &[
@@ -614,7 +615,7 @@ pub const IN_PLAY: &[Site] = &[
         "crates/bms-model/src/bga.rs",
         &["ChartBga::base", "ChartBga::layer", "ChartBga::poor"],
     ),
-    // Each play frame's live BGA key.
+    // Each play frame's live BGA key and the BGA's boundary writes.
     Site::Fns(
         "crates/render/src/bga.rs",
         &["BgaArray::key", "BgaArray::write_some"],
@@ -628,7 +629,7 @@ pub const IN_PLAY: &[Site] = &[
     ),
     Site::Fns(
         "crates/render/src/upload.rs",
-        // The slice clock's fallback, read at every frame boundary.
+        // The boundary's writes and the slice clock's fallback.
         &[
             "write_buffer_with_unpaced",
             "MonoClock::now",
@@ -665,8 +666,8 @@ pub const IN_PLAY: &[Site] = &[
             "Gpu::writes",
         ],
     ),
-    // A result frame's live chart key reads its array's number, and a
-    // use stamps its array's last submission.
+    // A result frame's live chart key reads its array's number, a use
+    // stamps its array's last submission, and the boundary writes pages.
     Site::Fns(
         "crates/render/src/skin_atlas.rs",
         &[
@@ -677,6 +678,56 @@ pub const IN_PLAY: &[Site] = &[
             "AtlasWrites::write_one",
         ],
     ),
+    Site::Fns(
+        "crates/skin-model/src/atlas/mod.rs",
+        &["PackedPages::side", "PackedPages::pages", "Page::level"],
+    ),
+    Site::Fns(
+        "crates/render/src/text_upload.rs",
+        &[
+            "TextUpload::write_step",
+            "TextUpload::advance",
+            "TextUpload::bytes",
+            "TextUpload::written",
+            "TextUpload::abort",
+            "TextScratch::bytes",
+            "TextScratch::mask_bound",
+            "rasterize",
+            "expand",
+            "band_rows",
+            "padded",
+            "padded_side",
+            "a8_bytes",
+        ],
+    ),
+    Site::Fns(
+        "crates/render/src/text_cache.rs",
+        &[
+            "Placement::bytes",
+            "TextCache::bytes",
+            "TextCache::side",
+            "TextCache::abandon",
+            "TextCache::rollback",
+            "TextCache::release",
+            "Holder::bytes",
+            "Holder::release_named",
+        ],
+    ),
+    Site::Fns(
+        "crates/render/src/outline.rs",
+        &[
+            "OutlineText::raster_line",
+            "OutlineText::lock",
+            "system_mut",
+            "place_points",
+            "composite",
+        ],
+    ),
+    Site::Fns(
+        "crates/skin-model/src/atlas/mip.rs",
+        &["downsample_rgba", "mean"],
+    ),
+    Site::Fns("crates/player/src/attempt_context.rs", &["bpm_range"]),
     Site::File("crates/player/src/measure.rs"),
     Site::File("crates/player/src/render_side.rs"),
     // The render thread's report lines: a frame's refusal or failure
@@ -822,7 +873,9 @@ pub const NOT_IN_PLAY: &[(Site, &str)] = &[
     ),
     (
         Site::File("crates/player/src/attempt_context.rs"),
-        "the attempt's skin data, made for the call that prepares the play screen",
+        "the attempt's skin data, made for the call that prepares the play screen, and the \
+         result's and loading text's facts (`bpm_whole_change`, `lane_option_of`), read when \
+         those are prepared",
     ),
     (
         Site::File("crates/player/src/loading_state.rs"),
@@ -830,23 +883,27 @@ pub const NOT_IN_PLAY: &[(Site, &str)] = &[
     ),
     (
         Site::File("crates/render/src/outline.rs"),
-        "outline fonts' loading, shaping and rasterizing, done when text is prepared",
+        "outline fonts' loading and line layout, done when text is prepared",
     ),
     (
         Site::File("crates/render/src/text_cache.rs"),
-        "an array's text placements, made and published when its text is prepared",
+        "text placement and publication (`place`, `publish`, `Holder::extend`), which \
+         allocate when text is prepared or its upload is published",
     ),
     (
         Site::File("crates/render/src/text_upload.rs"),
-        "text rasterizing and its staged upload, done when text is prepared",
+        "text preparation (`prepare`, `TextUpload::begin`), its publication \
+         (`TextUpload::finish`) and the decision labels' lines (`line_levels`), which allocate \
+         when text is prepared or published",
     ),
     (
         Site::File("crates/skin-model/src/atlas/mod.rs"),
-        "the atlas build at a skin's load; the per-frame `atlas/uv.rs` is in IN_PLAY",
+        "the atlas build at a skin's load",
     ),
     (
         Site::File("crates/skin-model/src/atlas/mip.rs"),
-        "cell writes and mip levels, made when an atlas or a text page is built",
+        "cell writes and premultiplication, made when an atlas, a BGA or a chart image is \
+         packed",
     ),
     (
         Site::File("crates/skin-model/src/atlas/pack.rs"),
@@ -1336,7 +1393,10 @@ fn check_registered(
                         "{file}: NOT_IN_PLAY entry carries neither `{MODULE_ATTR}` nor `{FN_ATTR}`"
                     ));
                 }
-                if names_site(in_play, file, None) {
+                if in_play
+                    .iter()
+                    .any(|site| matches!(site, Site::File(f) if *f == file))
+                {
                     out.push(format!("{file}: in both IN_PLAY and NOT_IN_PLAY"));
                 }
             }
@@ -1956,6 +2016,7 @@ mod tests {
             ),
         );
         file("a/src/cold.rs", "fn f() {}\n");
+
         file("a/target/debug/build.rs", &format!("{MODULE_ATTR}\n"));
         file("a/nested/Cargo.toml", "");
         file("a/nested/src/lib.rs", &format!("{MODULE_ATTR}\n"));
