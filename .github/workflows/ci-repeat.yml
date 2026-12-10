@@ -1,0 +1,256 @@
+name: CI repeat
+
+# Runs CI's test jobs several times over one commit in one parallel wave, to
+# tell a fault that recurs from one seen once (docs/setup.md "CI"). A failed
+# test fails its job and is not retried. `plan` resolves `ref` once, and every
+# leg checks out that commit. Each job's cache key matches its counterpart in
+# ci.yml, so it restores that cache. The composite actions come from this
+# workflow's own commit, not the tested one, so their `save: false` holds for
+# an older tested commit too.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: >-
+          Commit to test: a branch, a tag, a full commit SHA on a branch of this
+          repository, or refs/pull/N/merge of a pull request from this repository
+        required: true
+        type: string
+      runs:
+        description: How many times each test job runs
+        required: true
+        type: choice
+        options: ["2", "3", "4", "5"]
+        default: "4"
+
+permissions: {}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      runs: ${{ steps.runs.outputs.runs }}
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - name: List the runs
+        id: runs
+        env:
+          RUNS: ${{ inputs.runs }}
+        run: |
+          case "$RUNS" in
+            2|3|4|5) ;;
+            *) echo "runs must be 2 to 5: got '$RUNS'" >&2; exit 1 ;;
+          esac
+          echo "runs=[$(seq -s, 1 "$RUNS")]" | tee -a "$GITHUB_OUTPUT"
+      # This workflow's own commit with every branch's history, without
+      # blobs; nothing from the tested commit runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: /.github/workflows/
+          sparse-checkout-cone-mode: false
+      # A dispatch shares main's cache scope and the legs run the tested
+      # tree's code, so only this repository's own commits are accepted:
+      # one on a branch, or the current merge commit of a pull request
+      # from a branch of this repository.
+      - name: Resolve and check the commit
+        id: sha
+        env:
+          REF: ${{ inputs.ref }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          refuse() { echo "::error::ref '$REF': $1"; exit 1; }
+          if ! [[ $REF =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ ]]; then
+            refuse "not a branch, tag, refs/pull/<n>/merge or commit SHA"
+          fi
+          if [[ $REF =~ ^[0-9a-f]{40}$ ]]; then
+            git cat-file -e "$REF^{commit}" 2>/dev/null \
+              || git fetch --quiet --no-tags --filter=blob:none origin --end-of-options "$REF" \
+              || refuse "no such commit"
+            sha=$REF
+          else
+            git fetch --quiet --no-tags --filter=blob:none origin --end-of-options "$REF" \
+              || refuse "no such ref"
+            sha=$(git rev-parse --verify --end-of-options 'FETCH_HEAD^{commit}')
+          fi
+          branches=$(git branch -r --contains "$sha" --format='%(refname:short)')
+          if [ -n "$branches" ]; then
+            echo "$sha is on $(echo "$branches" | head -n 3 | paste -sd ' ')"
+          else
+            [[ $REF =~ ^refs/pull/([0-9]+)/merge$ ]] || refuse "$sha is on no branch of $REPO"
+            pr=${BASH_REMATCH[1]}
+            head=$(gh api "repos/$REPO/pulls/$pr" --jq '.head.repo.full_name // ""') \
+              || refuse "cannot read pull request #$pr"
+            [ "$head" = "$REPO" ] || refuse "pull request #$pr comes from '$head', not $REPO"
+            current=$(git ls-remote origin "refs/pull/$pr/merge" | cut -f1)
+            [ "$current" = "$sha" ] || refuse "$sha is not pull request #$pr's current merge commit"
+            echo "$sha is pull request #$pr's merge commit"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  windows-test:
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.plan.outputs.runs) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-repeat
+          persist-credentials: false
+          sparse-checkout: /.github/actions/
+          sparse-checkout-cone-mode: false
+      - name: Keep the workflow's actions out of the tested tree
+        run: echo /.ci-repeat/ >> .git/info/exclude
+      - uses: ./.ci-repeat/.github/actions/setup-mise
+        with:
+          save: "false"
+      - name: Show commit and runner image
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$SHA"
+          echo "runner image $ImageOS $ImageVersion"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cmd-format: mise exec -- {0}
+          cache-bin: false
+          save-if: false
+      - uses: ./.ci-repeat/.github/actions/fetch-ffmpeg
+        with:
+          save: "false"
+      - name: Test
+        run: mise exec -- cargo nextest run --workspace --locked --no-fail-fast
+
+  windows-dev-tools:
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.plan.outputs.runs) }}
+        part: [1, 2, 3]
+    env:
+      DEV_TOOLS: -p player -p game -p audio -p input -p skin-beatoraja -p skin-model --features player/dev-tools,game/dev-tools,audio/dev-tools,input/dev-tools,skin-beatoraja/dev-tools,skin-model/dev-tools --locked
+      PART: ${{ matrix.part }}
+      PARTS: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-repeat
+          persist-credentials: false
+          sparse-checkout: /.github/actions/
+          sparse-checkout-cone-mode: false
+      - name: Keep the workflow's actions out of the tested tree
+        run: echo /.ci-repeat/ >> .git/info/exclude
+      - uses: ./.ci-repeat/.github/actions/setup-mise
+        with:
+          save: "false"
+      - name: Show commit and runner image
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$SHA"
+          echo "runner image $ImageOS $ImageVersion"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cmd-format: mise exec -- {0}
+          cache-bin: false
+          shared-key: windows-dev-tools
+          save-if: false
+      - uses: ./.ci-repeat/.github/actions/fetch-ffmpeg
+        with:
+          save: "false"
+      - name: Test (dev-tools)
+        run: |
+          # shellcheck disable=SC2086 # DEV_TOOLS is split into arguments on purpose
+          mise exec -- cargo nextest run $DEV_TOOLS --partition "slice:$PART/$PARTS" --no-fail-fast
+
+  linux:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.plan.outputs.runs) }}
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-repeat
+          persist-credentials: false
+          sparse-checkout: /.github/actions/
+          sparse-checkout-cone-mode: false
+      - name: Keep the workflow's actions out of the tested tree
+        run: echo /.ci-repeat/ >> .git/info/exclude
+      - uses: ./.ci-repeat/.github/actions/setup-mise
+        with:
+          save: "false"
+      - name: Show commit
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$SHA"
+      # As in ci.yml's `linux`, before rust-cache, which hashes
+      # .cargo/config.toml and the workspaces into its key.
+      - name: Keep dependencies unoptimized in debug builds
+        run: printf '\n[profile.dev.package."*"]\nopt-level = 0\n' >> .cargo/config.toml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cmd-format: mise exec -- {0}
+          cache-bin: false
+          save-if: false
+          workspaces: |
+            . -> target
+            fuzz -> target
+            test-device/firmware -> target
+      - name: Test (portable crates)
+        run: mise exec -- cargo xtask portable nextest run --locked --no-fail-fast
+      - name: Lua runtime and replay tests (dev-tools)
+        run: mise exec -- cargo nextest run --locked --no-fail-fast -p skin-beatoraja --features dev-tools --test lua_runtime --bin lua_replay

@@ -58,17 +58,18 @@ jobs:
               ':(exclude,top)lefthook.yml' \
               ':(exclude,top).github/infra.yaml' ':(exclude,top).github/renovate.json' \
               ':(exclude,top).github/workflows/audit.yml' ':(exclude,top).github/workflows/bench.yml' \
-              ':(exclude,top).github/workflows/fuzz.yml' ':(exclude,top).github/workflows/mise-update.yml'; then
+              ':(exclude,top).github/workflows/ci-repeat.yml' ':(exclude,top).github/workflows/fuzz.yml' \
+              ':(exclude,top).github/workflows/mise-update.yml'; then
             code=false
           fi
           echo "code=$code"
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
-  # The Windows checks run as five jobs in parallel, each building on its
+  # The Windows checks run as eight jobs in parallel, each building on its
   # own runner: `windows-test` the workspace's lints and tests,
   # `windows-release` the optimized builds and the production binary, and
-  # `windows-dev-tools-1` to `-3` the development features and the game on
-  # its threads, in three parts. `windows` is the required check over all.
+  # `windows-dev-tools-1` to `-6` the development features and the game on
+  # its threads, in six parts. `windows` is the required check over all.
   windows-test:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
@@ -208,7 +209,7 @@ jobs:
       - name: Player allocation guards (release)
         run: mise exec -- cargo test --release --locked -p player --features dev-tools --bin tapestry -- _alloc
 
-  # The dev-tools tests, bound by a runner's cores, run as three jobs, each
+  # The dev-tools tests, bound by a runner's cores, run as six jobs, each
   # on its own runner with one nextest partition (`slice`, round-robin over
   # the sorted test list); `PART` and `PARTS` select it. Separate jobs, not
   # a matrix, so `windows` sees each one's result: a matrix leg cancelled
@@ -229,7 +230,7 @@ jobs:
     env:
       DEV_TOOLS: -p player -p game -p audio -p input -p skin-beatoraja -p skin-model --features player/dev-tools,game/dev-tools,audio/dev-tools,input/dev-tools,skin-beatoraja/dev-tools,skin-model/dev-tools --locked
       PART: 1
-      PARTS: 3
+      PARTS: 6
     defaults:
       run:
         shell: bash
@@ -302,7 +303,7 @@ jobs:
     env:
       DEV_TOOLS: -p player -p game -p audio -p input -p skin-beatoraja -p skin-model --features player/dev-tools,game/dev-tools,audio/dev-tools,input/dev-tools,skin-beatoraja/dev-tools,skin-model/dev-tools --locked
       PART: 2
-      PARTS: 3
+      PARTS: 6
     defaults:
       run:
         shell: bash
@@ -318,7 +319,55 @@ jobs:
     env:
       DEV_TOOLS: -p player -p game -p audio -p input -p skin-beatoraja -p skin-model --features player/dev-tools,game/dev-tools,audio/dev-tools,input/dev-tools,skin-beatoraja/dev-tools,skin-model/dev-tools --locked
       PART: 3
-      PARTS: 3
+      PARTS: 6
+    defaults:
+      run:
+        shell: bash
+    steps: *dev-tools-steps
+
+  windows-dev-tools-4:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DEV_TOOLS: -p player -p game -p audio -p input -p skin-beatoraja -p skin-model --features player/dev-tools,game/dev-tools,audio/dev-tools,input/dev-tools,skin-beatoraja/dev-tools,skin-model/dev-tools --locked
+      PART: 4
+      PARTS: 6
+    defaults:
+      run:
+        shell: bash
+    steps: *dev-tools-steps
+
+  windows-dev-tools-5:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DEV_TOOLS: -p player -p game -p audio -p input -p skin-beatoraja -p skin-model --features player/dev-tools,game/dev-tools,audio/dev-tools,input/dev-tools,skin-beatoraja/dev-tools,skin-model/dev-tools --locked
+      PART: 5
+      PARTS: 6
+    defaults:
+      run:
+        shell: bash
+    steps: *dev-tools-steps
+
+  windows-dev-tools-6:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DEV_TOOLS: -p player -p game -p audio -p input -p skin-beatoraja -p skin-model --features player/dev-tools,game/dev-tools,audio/dev-tools,input/dev-tools,skin-beatoraja/dev-tools,skin-model/dev-tools --locked
+      PART: 6
+      PARTS: 6
     defaults:
       run:
         shell: bash
@@ -328,7 +377,16 @@ jobs:
   # the build jobs read and they were all skipped; anything else (a failed,
   # cancelled or unexpectedly skipped job, or a missing result) fails it.
   windows:
-    needs: [changes, windows-test, windows-release, windows-dev-tools-1, windows-dev-tools-2, windows-dev-tools-3]
+    needs:
+      - changes
+      - windows-test
+      - windows-release
+      - windows-dev-tools-1
+      - windows-dev-tools-2
+      - windows-dev-tools-3
+      - windows-dev-tools-4
+      - windows-dev-tools-5
+      - windows-dev-tools-6
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -338,14 +396,18 @@ jobs:
         env:
           CLASSIFIED: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
-          RESULTS: ${{ needs.windows-test.result }} ${{ needs.windows-release.result }} ${{ needs.windows-dev-tools-1.result }} ${{ needs.windows-dev-tools-2.result }} ${{ needs.windows-dev-tools-3.result }}
+          RESULTS: >-
+            ${{ needs.windows-test.result }} ${{ needs.windows-release.result }}
+            ${{ needs.windows-dev-tools-1.result }} ${{ needs.windows-dev-tools-2.result }}
+            ${{ needs.windows-dev-tools-3.result }} ${{ needs.windows-dev-tools-4.result }}
+            ${{ needs.windows-dev-tools-5.result }} ${{ needs.windows-dev-tools-6.result }}
         run: |
-          echo "changes $CLASSIFIED (code=$CODE); windows-test, windows-release, windows-dev-tools-1..3: $RESULTS"
+          echo "changes $CLASSIFIED (code=$CODE); windows-test, windows-release, windows-dev-tools-1..6: $RESULTS"
           allowed=success
           if [ "$CLASSIFIED" = success ] && [ "$CODE" = false ]; then allowed=skipped; fi
           # shellcheck disable=SC2086 # one word per job
           set -- $RESULTS
-          test "$#" -eq 5
+          test "$#" -eq 8
           for result in "$@"; do
             test "$result" = "$allowed"
           done
