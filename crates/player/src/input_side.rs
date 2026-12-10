@@ -2018,17 +2018,30 @@ mod wake_tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
-    use input::{ClockedThread, QpcClock, SourceSet, Waker};
+    use input::{ClockedThread, Phase, QpcClock, SourceSet, Waker};
 
     use super::autoplay_tests::{LEAD_IN, hooked_with, recorded, set};
     use super::{Hook, InputLink, Request};
 
-    fn spawn(mut hook: Hook, sources: SourceSet, waker: &Waker) -> (ClockedThread, Arc<AtomicU64>) {
-        let wakes = Arc::new(AtomicU64::new(0));
+    #[derive(Default)]
+    struct Wakes {
+        count: AtomicU64,
+        first_open: AtomicU64,
+    }
+
+    fn spawn(mut hook: Hook, sources: SourceSet, waker: &Waker) -> (ClockedThread, Arc<Wakes>) {
+        let wakes = Arc::new(Wakes::default());
         let counted = Arc::clone(&wakes);
         let thread = ClockedThread::spawn(QpcClock::start(), sources, waker, move |s, now| {
-            counted.fetch_add(1, Ordering::AcqRel);
-            hook.wake(s, now)
+            let n = counted.count.fetch_add(1, Ordering::AcqRel) + 1;
+            let phase = hook.wake(s, now);
+            if phase == Phase::Open {
+                let _ =
+                    counted
+                        .first_open
+                        .compare_exchange(0, n, Ordering::AcqRel, Ordering::Acquire);
+            }
+            phase
         })
         .unwrap();
         (thread, wakes)
@@ -2071,16 +2084,16 @@ mod wake_tests {
         let (_controls, hook, mut link) = hooked_with(&sources, waker.clone());
         let (thread, wakes) = spawn(hook, sources, &waker);
         link.idle();
-        settles(&wakes);
-        let begun = Instant::now();
+        settles(&wakes.count);
+        let settled = wakes.count.load(Ordering::Acquire);
         open(&mut link);
-        assert!(
-            begun.elapsed() < Duration::from_millis(500),
-            "{:?}",
-            begun.elapsed()
+        assert_eq!(
+            wakes.first_open.load(Ordering::Acquire),
+            settled + 1,
+            "the wake after the request served it"
         );
-        let from = wakes.load(Ordering::Acquire);
-        assert!(until(|| wakes.load(Ordering::Acquire) >= from + 10));
+        let from = wakes.count.load(Ordering::Acquire);
+        assert!(until(|| wakes.count.load(Ordering::Acquire) >= from + 10));
         let report = thread.stop().unwrap();
         assert!(report.causes.event >= 2, "{:?}", report.causes);
     }
@@ -2107,11 +2120,11 @@ mod wake_tests {
         controls.set_waker(waker.clone());
         let (thread, wakes) = spawn(hook, sources, &waker);
         link.idle();
-        settles(&wakes);
-        let from = wakes.load(Ordering::Acquire);
+        settles(&wakes.count);
+        let from = wakes.count.load(Ordering::Acquire);
         controls.focus(false);
         assert!(until(|| link.tripped()));
-        assert_eq!(wakes.load(Ordering::Acquire), from + 1);
+        assert_eq!(wakes.count.load(Ordering::Acquire), from + 1);
         let report = thread.stop().unwrap();
         assert!(report.causes.heartbeat <= 2, "{:?}", report.causes);
     }
