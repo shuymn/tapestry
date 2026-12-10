@@ -2,13 +2,16 @@ name: CI repeat
 
 # Runs CI's test jobs several times over one commit in one parallel wave, to
 # tell a fault that recurs from one seen once (docs/setup.md "CI"). A failed
-# test fails its job and is not retried. Each job's cache key matches its
-# counterpart in ci.yml, so it restores that cache; nothing here saves one.
+# test fails its job and is not retried. `plan` resolves `ref` once, and every
+# leg checks out that commit. Each job's cache key matches its counterpart in
+# ci.yml, so it restores that cache; nothing here saves one. The composite
+# actions come from this workflow's own commit, not the tested one, so their
+# `save: false` holds whatever commit is tested.
 on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Branch or commit SHA to test
+        description: Branch, tag, ref (refs/pull/N/merge) or full commit SHA to test
         required: true
         type: string
       runs:
@@ -28,19 +31,33 @@ jobs:
       contents: read
     outputs:
       runs: ${{ steps.runs.outputs.runs }}
+      sha: ${{ steps.sha.outputs.sha }}
     steps:
       - name: List the runs
         id: runs
         env:
-          REF: ${{ inputs.ref }}
           RUNS: ${{ inputs.runs }}
         run: |
           case "$RUNS" in
             2|3|4|5) ;;
             *) echo "runs must be 2 to 5: got '$RUNS'" >&2; exit 1 ;;
           esac
-          echo "ref $REF, $RUNS runs"
-          echo "runs=[$(seq -s, 1 "$RUNS")]" >> "$GITHUB_OUTPUT"
+          echo "runs=[$(seq -s, 1 "$RUNS")]" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          sparse-checkout: /.github/workflows/
+          sparse-checkout-cone-mode: false
+      - name: Resolve the commit
+        id: sha
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "$sha" | grep -qx '[0-9a-f]\{40\}'
+          echo "ref $REF is $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   windows-test:
     needs: plan
@@ -58,19 +75,35 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/setup-mise
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-repeat
+          persist-credentials: false
+          sparse-checkout: /.github/actions/
+          sparse-checkout-cone-mode: false
+      - name: Keep the workflow's actions out of the tested tree
+        run: echo /.ci-repeat/ >> .git/info/exclude
+      - uses: ./.ci-repeat/.github/actions/setup-mise
+        with:
+          save: "false"
       - name: Show commit and runner image
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
         run: |
           git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$SHA"
           echo "runner image $ImageOS $ImageVersion"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cmd-format: mise exec -- {0}
           cache-bin: false
           save-if: false
-      - uses: ./.github/actions/fetch-ffmpeg
+      - uses: ./.ci-repeat/.github/actions/fetch-ffmpeg
+        with:
+          save: "false"
       - name: Test
         run: mise exec -- cargo nextest run --workspace --locked --no-fail-fast
 
@@ -95,12 +128,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/setup-mise
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-repeat
+          persist-credentials: false
+          sparse-checkout: /.github/actions/
+          sparse-checkout-cone-mode: false
+      - name: Keep the workflow's actions out of the tested tree
+        run: echo /.ci-repeat/ >> .git/info/exclude
+      - uses: ./.ci-repeat/.github/actions/setup-mise
+        with:
+          save: "false"
       - name: Show commit and runner image
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
         run: |
           git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$SHA"
           echo "runner image $ImageOS $ImageVersion"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -108,7 +155,9 @@ jobs:
           cache-bin: false
           shared-key: windows-dev-tools
           save-if: false
-      - uses: ./.github/actions/fetch-ffmpeg
+      - uses: ./.ci-repeat/.github/actions/fetch-ffmpeg
+        with:
+          save: "false"
       - name: Test (dev-tools)
         run: |
           # shellcheck disable=SC2086 # DEV_TOOLS is split into arguments on purpose
@@ -132,11 +181,26 @@ jobs:
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/setup-mise
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-repeat
+          persist-credentials: false
+          sparse-checkout: /.github/actions/
+          sparse-checkout-cone-mode: false
+      - name: Keep the workflow's actions out of the tested tree
+        run: echo /.ci-repeat/ >> .git/info/exclude
+      - uses: ./.ci-repeat/.github/actions/setup-mise
+        with:
+          save: "false"
       - name: Show commit
-        run: git rev-parse HEAD
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$SHA"
       # As in ci.yml's `linux`, before rust-cache, which hashes
       # .cargo/config.toml and the workspaces into its key.
       - name: Keep dependencies unoptimized in debug builds

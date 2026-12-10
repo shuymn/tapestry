@@ -2,8 +2,14 @@ name: Fetch FFmpeg
 description: >-
   tapestry's FFmpeg release (docs/setup.md "FFmpeg"), which the player's build
   script requires in target/ffmpeg: fetched and refused unless its sha256 is
-  ffmpeg.toml's, kept in a cache keyed by that sha256 and saved only on main.
-  With no release pinned, fetch says so and does nothing.
+  ffmpeg.toml's, kept in a cache keyed by that sha256 and saved only on main
+  (and never with `save: false`). With no release pinned, fetch says so and
+  does nothing.
+
+inputs:
+  save:
+    description: Whether a run on main saves the cache; "false" only restores it.
+    default: "true"
 
 runs:
   using: composite
@@ -23,7 +29,7 @@ runs:
     - name: Fetch FFmpeg
       shell: bash
       run: mise exec -- cargo xtask ffmpeg fetch
-    - if: github.ref == 'refs/heads/main' && steps.release.outputs.sha256 != '' && steps.cache.outputs.cache-hit != 'true'
+    - if: inputs.save == 'true' && github.ref == 'refs/heads/main' && steps.release.outputs.sha256 != '' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: target/ffmpeg
