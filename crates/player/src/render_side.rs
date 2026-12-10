@@ -14488,7 +14488,7 @@ pub(crate) mod tests {
 
     type Turned = (i32, TimeUs);
 
-    struct Turning(Arc<std::sync::Mutex<Vec<Turned>>>);
+    struct Turning(Arc<std::sync::Mutex<Vec<Turned>>>, Arc<AtomicU64>);
 
     impl Screen for Turning {
         fn load(
@@ -14518,6 +14518,7 @@ pub(crate) mod tests {
             _page: &crate::menu_screen::MenuPage,
             _changed: bool,
         ) -> Result<FrameTiming, RenderError> {
+            self.1.fetch_add(1, Ordering::SeqCst);
             Ok(timing(true))
         }
         fn loading(
@@ -14536,13 +14537,16 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(feature = "dev-tools")]
     #[test]
     fn loading_frames_carry_the_play_states_turntable() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let noted = Arc::clone(&seen);
-        let make: MakeScreen =
-            Box::new(move |_| Ok(Box::new(Turning(Arc::clone(&noted))) as Box<dyn Screen>));
-        let clock = QpcClock::start();
+        let pages = Arc::new(AtomicU64::new(0));
+        let (noted, paged) = (Arc::clone(&seen), Arc::clone(&pages));
+        let make: MakeScreen = Box::new(move |_| {
+            Ok(Box::new(Turning(Arc::clone(&noted), Arc::clone(&paged))) as Box<dyn Screen>)
+        });
+        let clock = QpcClock::holdable();
         let link = spawn(
             make,
             None,
@@ -14553,7 +14557,19 @@ pub(crate) mod tests {
             Box::new(NoFrames),
         )
         .unwrap();
+        let start = clock.hold();
+        let at = |ms: i64| TimeUs(start.0 + ms * 1_000);
         let count = || seen.lock().unwrap().len();
+        let until_drawn_at = |t: TimeUs, frames: usize| {
+            assert!(wait_until(|| {
+                let s = seen.lock().unwrap();
+                s.iter().rev().take(frames).filter(|f| f.1 == t).count() == frames
+            }));
+        };
+        let until_pages = |more: u64| {
+            let p = pages.load(Ordering::SeqCst);
+            assert!(wait_until(|| pages.load(Ordering::SeqCst) > p + more));
+        };
         let state = |number| game::PlayState {
             number,
             origin: clock.now(),
@@ -14561,25 +14577,24 @@ pub(crate) mod tests {
         link.play_state(state(1));
         link.loading().show(one_line("L"));
         assert!(wait_until(|| count() >= 1));
-        assert_eq!(seen.lock().unwrap()[0].0, 0, "the first frame adds 0");
-        std::thread::sleep(Duration::from_millis(60));
-        let n = count();
-        assert!(wait_until(|| count() > n + 1));
-        let (angle, previous, first) = {
-            let s = seen.lock().unwrap();
-            (s[s.len() - 1].0, s[s.len() - 2].1, s[0].1)
-        };
-        let off = i64::from(angle) - (previous.0 - first.0);
-        assert!(
-            off.abs() < 5_000,
-            "{angle} after {} µs",
-            previous.0 - first.0
+        assert_eq!(
+            seen.lock().unwrap()[0],
+            (0, start),
+            "the first frame adds 0"
         );
+        clock.set(at(60));
+        until_drawn_at(at(60), 2);
+        let (angle, previous) = {
+            let s = seen.lock().unwrap();
+            (s[s.len() - 1].0, s[s.len() - 2].1)
+        };
+        assert_eq!(i64::from(angle), previous.0 - start.0);
         link.turntable(2, true);
         link.turntable(1, true);
         assert!(link.fence(Duration::from_secs(5)));
         let n = count();
-        assert!(wait_until(|| count() > n + 3));
+        clock.set(at(100));
+        until_drawn_at(at(100), 3);
         let held = seen.lock().unwrap()[n].0;
         assert!(
             seen.lock().unwrap()[n..].iter().all(|f| f.0 == held),
@@ -14588,24 +14603,24 @@ pub(crate) mod tests {
         link.turntable(1, false);
         assert!(link.fence(Duration::from_secs(5)));
         let n = count();
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(wait_until(|| count() > n + 3));
+        clock.set(at(200));
+        until_drawn_at(at(200), 3);
         assert!(
             seen.lock().unwrap()[n..].iter().all(|f| f.0 == held),
             "frames before the page after the resume"
         );
         link.end_loading().unwrap();
-        let page = clock.now();
         link.send(RenderMsg::PracticePage(Box::new(one_line("page"))));
-        std::thread::sleep(Duration::from_millis(60));
+        until_pages(1);
+        clock.set(at(260));
+        until_pages(1);
         let n = count();
         link.loading().show(one_line("Start"));
         assert!(wait_until(|| count() > n + 1));
-        let turned = i64::from(seen.lock().unwrap()[n + 1].0) - i64::from(held);
-        let since = clock.now().0 - page.0;
-        assert!(
-            turned > 0 && turned <= since,
-            "from the held angle at the page: {turned} in {since} µs"
+        assert_eq!(
+            i64::from(seen.lock().unwrap()[n + 1].0) - i64::from(held),
+            60_000,
+            "from the held angle at the page"
         );
         link.end_loading().unwrap();
         link.play_state(state(2));
@@ -14619,14 +14634,16 @@ pub(crate) mod tests {
         );
         link.end_loading().unwrap();
         link.exit();
+        clock.run();
     }
 
     #[test]
     fn a_generic_page_does_not_turn_the_turntable() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let noted = Arc::clone(&seen);
-        let make: MakeScreen =
-            Box::new(move |_| Ok(Box::new(Turning(Arc::clone(&noted))) as Box<dyn Screen>));
+        let make: MakeScreen = Box::new(move |_| {
+            Ok(Box::new(Turning(Arc::clone(&noted), Arc::default())) as Box<dyn Screen>)
+        });
         let chart = Arc::new(ChartBuilder::new(120_000).build().unwrap());
         let clock = QpcClock::start();
         let link = spawn(
