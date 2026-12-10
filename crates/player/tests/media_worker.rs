@@ -4589,14 +4589,12 @@ fn a_landing_with_no_duration_or_rate_lasts_the_frame_interval() {
     }
 }
 
-/// A landing and the frame kept after it each carry the stamp and
-/// duration they were decoded with, and the frame kept its own chroma
-/// location (design.md "Rendering and Skins", Video frames): in the
-/// mid-stream change at 24 fps, frame 2 lands before frame 3, the first of
-/// a new sequence (top-left), and frame 4 (41 666 µs) before frame 5
-/// (41 667 µs). A landing's own location is not checked: after a seek
-/// back into an earlier sequence the decoder may label its first frames
-/// with the location it saw last, whichever mode the seek has.
+/// A landing and the frame kept after it each carry the stamp, duration
+/// and chroma location they were decoded with (design.md "Rendering and
+/// Skins", Video frames): in the mid-stream change at 24 fps, frame 2
+/// (left) lands before frame 3, the first of a new sequence (top-left),
+/// and frame 4 (41 666 µs) before frame 5 (41 667 µs), both top-left
+/// though frame 4 carries no parameter sets of its own.
 // Covers: T02
 #[test]
 fn a_landing_keeps_each_frame_s_own_duration_and_chroma() {
@@ -4633,15 +4631,70 @@ fn a_landing_keeps_each_frame_s_own_duration_and_chroma() {
                 (stamp(i), stamp(i + 1) - stamp(i)),
                 "frame {i}"
             );
-            if i == 3 {
-                assert_eq!(
-                    taken.chroma,
-                    schedule[usize::try_from(i).unwrap()],
-                    "frame {i}"
-                );
-            }
+            assert_eq!(
+                taken.chroma,
+                schedule[usize::try_from(i).unwrap()],
+                "frame {i}"
+            );
             assert_eq!(taken.bytes, sited_frame(u64::try_from(i).unwrap(), 32, 32));
         }
     }
+    worker.close(1);
+}
+
+/// A seek from a time back into an earlier sequence lands on a frame with
+/// its own chroma location, not the one of the sequence decoded last
+/// (design.md "Rendering and Skins", Video frames): after the mid-stream
+/// change has played through all three sequences, a seek from 50 000 µs
+/// lands on frame 2, which carries no parameter sets of its own, left.
+// Covers: T02
+#[test]
+fn a_seek_back_keeps_the_landing_s_own_chroma() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("changes.avi");
+    let units = h264_sited((32, 32), (32, 32), &CHANGES, &sited_sample);
+    std::fs::write(&path, avi((32, 32), 24, b"H264", &units)).unwrap();
+    let schedule = changes_schedule();
+    let stamp = |i: i64| (i * 1_000_000 + 12) / 24;
+    let mut worker = Worker::start(&[]);
+    assert!(matches!(
+        worker.open(1, &path),
+        Reply::Probed { player: 1, .. }
+    ));
+    let mut ring = Ring::new(32, 32);
+    assert!(matches!(
+        worker.play(1, &ring),
+        Reply::Playing { player: 1, .. }
+    ));
+    for i in 0..i64::try_from(schedule.len()).unwrap() {
+        assert_eq!(take_one(&worker, &mut ring, stamp(i)).stamp, stamp(i));
+    }
+    let run = ring.start_run(50_000);
+    worker.send(&Order::Seek {
+        player: 1,
+        run,
+        at: 50_000,
+        to: SeekTo::From,
+    });
+    loop {
+        match worker.reply() {
+            Reply::Sought { run: r, landed, .. } if r == run => {
+                assert_eq!(landed, Some(stamp(2)));
+                break;
+            }
+            Reply::Ended { run: r, .. } if r < run => {}
+            other => panic!("{other:?}; the worker's log:\n{}", worker.log()),
+        }
+    }
+    let taken = take_one(&worker, &mut ring, stamp(2));
+    assert_eq!(taken.stamp, stamp(2));
+    assert_eq!(
+        taken.chroma,
+        schedule[2],
+        "the worker's log:\n{}",
+        worker.log()
+    );
+    assert_eq!(taken.chroma, ChromaLocation::Left);
+    assert_eq!(taken.bytes, sited_frame(2, 32, 32));
     worker.close(1);
 }

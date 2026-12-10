@@ -1138,6 +1138,60 @@ unsafe fn scale(
     }
 }
 
+/// How an H.264 stream's packets delimit their NAL units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Nals {
+    /// Start codes (ITU-T H.264 Annex B).
+    StartCodes,
+    /// A big-endian length of this many bytes before each unit (ISO/IEC
+    /// 14496-15).
+    Lengths(usize),
+}
+
+impl Nals {
+    /// The delimiting an H.264 decoder whose extradata is `extradata`
+    /// expects: a configuration record (version 1) sets the length's size.
+    fn of(extradata: &[u8]) -> Self {
+        match extradata {
+            [1, _, _, _, size, ..] => Self::Lengths(usize::from(size & 3) + 1),
+            _ => Self::StartCodes,
+        }
+    }
+
+    /// Whether the access unit `data` carries a sequence parameter set
+    /// before its first slice.
+    fn carry_sps(self, data: &[u8]) -> bool {
+        let starts_sequence = |header: u8| match header & 0x1f {
+            7 => Some(true),
+            1..=5 => Some(false),
+            _ => None,
+        };
+        match self {
+            Self::StartCodes => data
+                .windows(4)
+                .filter(|w| w.starts_with(&[0, 0, 1]))
+                .find_map(|w| w.get(3).copied().and_then(starts_sequence))
+                .unwrap_or(false),
+            Self::Lengths(size) => {
+                let mut rest = data;
+                while let (Some(length), Some(unit)) = (rest.get(..size), rest.get(size..)) {
+                    let length = length.iter().fold(0_usize, |n, &b| {
+                        n.saturating_mul(256).saturating_add(b.into())
+                    });
+                    if let Some(found) = unit.first().copied().and_then(starts_sequence) {
+                        return found;
+                    }
+                    let Some(next) = unit.get(length..) else {
+                        return false;
+                    };
+                    rest = next;
+                }
+                false
+            }
+        }
+    }
+}
+
 /// The chroma location FFmpeg's `loc` names, or `None` when it names none
 /// (unspecified, or a value past the six).
 pub fn location(loc: ff::AVChromaLocation) -> Option<ChromaLocation> {
@@ -1277,6 +1331,16 @@ pub struct Input {
     height: c_int,
     /// The demuxer has given its last packet and the decoder is draining.
     drained: bool,
+    /// How the packets delimit their NAL units, for an H.264 stream.
+    nals: Option<Nals>,
+    /// A packet without a sequence parameter set has been decoded.
+    plain: bool,
+    /// A sequence parameter set came after such a packet: the decoder's
+    /// sets after a seek may be a later sequence's.
+    resequenced: bool,
+    /// Whether the first packet decoded since the last seek carried a
+    /// sequence parameter set.
+    opened: Option<bool>,
     /// What this input's player records, on its thread and on FFmpeg's:
     /// the last field, given back after the drop has freed the contexts and
     /// stopped FFmpeg's threads.
@@ -1332,6 +1396,10 @@ impl Input {
             width: 0,
             height: 0,
             drained: false,
+            nals: None,
+            plain: false,
+            resequenced: false,
+            opened: None,
             owner,
         };
         // SAFETY: each call gets the contexts this function allocated (or
@@ -1497,6 +1565,16 @@ impl Input {
             let r = ff::av_frame_get_buffer(self.scaled, 0);
             if r < 0 {
                 return Err((Refusal::Decoder, r));
+            }
+            if id == ff::AVCodecID::AV_CODEC_ID_H264 {
+                let (data, size) = ((*self.dec).extradata, (*self.dec).extradata_size);
+                let extradata = match usize::try_from(size) {
+                    // SAFETY: the decoder's extradata, `size` bytes, alive
+                    // while it is open.
+                    Ok(size) if !data.is_null() => std::slice::from_raw_parts(data, size),
+                    _ => &[],
+                };
+                self.nals = Some(Nals::of(extradata));
             }
             self.stream = s;
             self.time_base = (*st).time_base;
@@ -1760,7 +1838,7 @@ impl Input {
             // frame before it is decoded and the landing lasts the interval
             // measured from it, as in a play from the start (a frame that
             // states no duration in a stream with no average rate).
-            let exact = first.is_some_and(|f| f <= stamped) && !lone;
+            let exact = first.is_some_and(|f| f <= stamped) && !lone && self.anchored();
             if !(exact || back == MAX_BACK_OFF) {
                 continue;
             }
@@ -1811,8 +1889,8 @@ impl Input {
     fn seek_back(&mut self, to: i64) -> Result<(), (Failure, c_int)> {
         // SAFETY: this input's contexts.
         let r = unsafe {
-            let ts =
-                ff::av_rescale_q(to, ff::AV_TIME_BASE_Q, self.time_base).saturating_add(self.start);
+            let ts = ff::av_rescale_q(to.max(0), ff::AV_TIME_BASE_Q, self.time_base)
+                .saturating_add(self.start);
             let r = ff::avformat_seek_file(self.fc, self.stream, i64::MIN, ts, ts, 0);
             ff::avcodec_flush_buffers(self.dec);
             r
@@ -1822,6 +1900,7 @@ impl Input {
             return Err((Failure::Seek, r));
         }
         self.drained = false;
+        self.opened = None;
         self.clock.sever();
         Ok(())
     }
@@ -1871,7 +1950,7 @@ impl Input {
                     break Some(stamp);
                 }
             };
-            let exact = first.is_some_and(|f| f <= stamped);
+            let exact = first.is_some_and(|f| f <= stamped) && self.anchored();
             if exact || back == MAX_BACK_OFF || landed.is_none() {
                 return match landed {
                     Some(stamp) => {
@@ -1992,6 +2071,7 @@ impl Input {
                     ff::av_packet_unref(self.packet);
                     continue;
                 }
+                self.note_sets();
                 let r = ff::avcodec_send_packet(self.dec, self.packet);
                 ff::av_packet_unref(self.packet);
                 if r == averror(ff::ENOMEM) {
@@ -2002,6 +2082,35 @@ impl Input {
                 }
             }
         }
+    }
+
+    /// Notes whether the packet about to be decoded carries a sequence
+    /// parameter set, for [`Input::anchored`].
+    fn note_sets(&mut self) {
+        let Some(nals) = self.nals else {
+            return;
+        };
+        // SAFETY: this input's packet, read and not yet sent: `size` bytes
+        // at `data`, or none.
+        let data = unsafe {
+            let (data, size) = ((*self.packet).data, (*self.packet).size);
+            match usize::try_from(size) {
+                Ok(size) if !data.is_null() => std::slice::from_raw_parts(data, size),
+                _ => &[],
+            }
+        };
+        let sets = nals.carry_sps(data);
+        self.opened.get_or_insert(sets);
+        self.resequenced |= sets && self.plain;
+        self.plain |= !sets;
+    }
+
+    /// Whether the frames decoded since the last seek were decoded with
+    /// their own sequence's parameter sets: the decoder keeps the sets it
+    /// read last across a seek, so once a stream has carried a later
+    /// sequence's, an attempt counts only when it starts on sets of its own.
+    const fn anchored(&self) -> bool {
+        !self.resequenced || matches!(self.opened, Some(true))
     }
 
     /// The decoded frame's stamp in µs from the play's start (the passes
@@ -2949,6 +3058,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_sequence_parameter_set_is_found_before_the_first_slice() {
+        assert_eq!(Nals::of(&[]), Nals::StartCodes);
+        assert_eq!(Nals::of(&[0, 0, 0, 1, 0x67]), Nals::StartCodes);
+        assert_eq!(Nals::of(&[1, 0x64, 0, 0x1f, 0xff, 0xe1]), Nals::Lengths(4));
+        assert_eq!(Nals::of(&[1, 0x64, 0, 0x1f, 0xfd, 0xe1]), Nals::Lengths(2));
+        let annex_b = Nals::StartCodes;
+        assert!(annex_b.carry_sps(&[0, 0, 0, 1, 0x67, 0x64, 0, 0, 1, 0x68, 0xee]));
+        assert!(annex_b.carry_sps(&[0, 0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x67, 0x64]));
+        assert!(!annex_b.carry_sps(&[0, 0, 0, 1, 0x65, 0x88, 0, 0, 1, 0x67, 0x64]));
+        assert!(!annex_b.carry_sps(&[0, 0, 1, 0x41, 0x9a]));
+        assert!(!annex_b.carry_sps(&[0x67, 0, 0, 1]));
+        assert!(!annex_b.carry_sps(&[]));
+        let lengths = Nals::Lengths(4);
+        assert!(lengths.carry_sps(&[0, 0, 0, 2, 0x09, 0xf0, 0, 0, 0, 2, 0x67, 0x64]));
+        assert!(!lengths.carry_sps(&[0, 0, 0, 2, 0x65, 0x88, 0, 0, 0, 2, 0x67, 0x64]));
+        assert!(!lengths.carry_sps(&[0, 0, 0, 9, 0x06, 0x05]));
+        assert!(!lengths.carry_sps(&[0xff, 0xff, 0xff, 0xff, 0x06, 0, 0, 0, 1, 0x67]));
+        assert!(!lengths.carry_sps(&[0, 0, 0]));
+        assert!(Nals::Lengths(2).carry_sps(&[0, 1, 0x06, 0, 1, 0x67]));
     }
 
     /// The chroma location a codec's stream has when neither its frames
