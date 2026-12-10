@@ -1320,6 +1320,23 @@ impl Nals {
     }
 }
 
+fn anchoring_step(
+    step: usize,
+    target: i64,
+    opened_at: Option<i64>,
+    opened_first: bool,
+) -> Option<usize> {
+    if opened_first {
+        return None;
+    }
+    BACK_OFF
+        .iter()
+        .enumerate()
+        .skip(step.saturating_add(1))
+        .find(|&(_, &off)| opened_at.is_none_or(|opened| target.saturating_sub(off) < opened))
+        .map(|(next, _)| next)
+}
+
 /// The chroma location FFmpeg's `loc` names, or `None` when it names none
 /// (unspecified, or a value past the six).
 pub fn location(loc: ff::AVChromaLocation) -> Option<ChromaLocation> {
@@ -1931,8 +1948,9 @@ impl Input {
         stamped: i64,
         out: &mut [u8],
     ) -> Result<Option<Landed>, (Failure, c_int)> {
-        let mut from_start = false;
-        for (attempts, back) in (1..).zip(BACK_OFF) {
+        let (mut from_start, mut step, mut attempts) = (false, 0, 0_u8);
+        while let Some(&back) = BACK_OFF.get(step) {
+            attempts = attempts.saturating_add(1);
             self.drop_kept();
             self.seek_back(target.saturating_sub(back), from_start)?;
             let mut first = None;
@@ -1976,14 +1994,14 @@ impl Input {
             // states no duration in a stream with no average rate).
             let exact = first.is_some_and(|f| f <= stamped) && !lone;
             if !(exact || back == MAX_BACK_OFF) {
-                from_start = false;
+                (from_start, step) = (false, step + 1);
                 continue;
             }
             if exact
                 && landing.is_some_and(|l| !l.anchored)
-                && self.earlier_sets_may_exist(target, attempts)
+                && let Some(next) = self.anchoring_step(step, target)
             {
-                from_start = true;
+                (from_start, step) = (true, next);
                 continue;
             }
             return match (landing, after) {
@@ -2091,8 +2109,9 @@ impl Input {
         stamped: i64,
         mut out: Option<&mut [u8]>,
     ) -> Result<Option<Landed>, (Failure, c_int)> {
-        let mut from_start = false;
-        for (attempts, back) in (1..).zip(BACK_OFF) {
+        let (mut from_start, mut step, mut attempts) = (false, 0, 0_u8);
+        while let Some(&back) = BACK_OFF.get(step) {
+            attempts = attempts.saturating_add(1);
             self.seek_back(target.saturating_sub(back), from_start)?;
             let mut first = None;
             let landed = loop {
@@ -2108,13 +2127,15 @@ impl Input {
                 }
             };
             let exact = first.is_some_and(|f| f <= stamped);
-            from_start = exact
+            if exact
                 && landed.is_some()
                 && !self.frame_anchored
-                && self.earlier_sets_may_exist(target, attempts);
-            if from_start {
+                && let Some(next) = self.anchoring_step(step, target)
+            {
+                (from_start, step) = (true, next);
                 continue;
             }
+            (from_start, step) = (false, step + 1);
             if exact || back == MAX_BACK_OFF || landed.is_none() {
                 return match landed {
                     Some(stamp) => {
@@ -2338,14 +2359,8 @@ impl Input {
         !self.sequences.changed || self.sets_sent_at.is_some_and(|sent| sent <= packet)
     }
 
-    fn earlier_sets_may_exist(&self, target: i64, attempts: u8) -> bool {
-        let Some(&next) = BACK_OFF.get(usize::from(attempts)) else {
-            return false;
-        };
-        !self.opened_first
-            && self
-                .opened_at
-                .is_none_or(|opened| target.saturating_sub(next) < opened)
+    fn anchoring_step(&self, step: usize, target: i64) -> Option<usize> {
+        anchoring_step(step, target, self.opened_at, self.opened_first)
     }
 
     /// The decoded frame's stamp in µs from the play's start (the passes
@@ -3445,6 +3460,29 @@ mod tests {
         assert!(Nals::Lengths(1).fits(&[0; 255]));
         assert!(!Nals::Lengths(1).fits(&[0; 256]));
         assert!(Nals::Lengths(4).fits(&long));
+    }
+
+    #[test]
+    fn an_anchoring_back_off_skips_the_steps_that_reopen_its_keyframe() {
+        assert_eq!(
+            anchoring_step(0, 2_500_000, Some(1_000_000), false),
+            Some(2)
+        );
+        assert_eq!(anchoring_step(0, 4_000_000, Some(500_000), false), None);
+        assert_eq!(anchoring_step(0, 2_500_000, Some(1_000_000), true), None);
+        assert_eq!(anchoring_step(0, 2_500_000, None, false), Some(1));
+        for (step, opened, next) in [
+            (0, 3_200_000, Some(1)),
+            (1, 2_200_000, Some(2)),
+            (2, 1_200_000, Some(3)),
+            (3, 200_000, None),
+        ] {
+            assert_eq!(
+                anchoring_step(step, 3_500_000, Some(opened), false),
+                next,
+                "step {step}"
+            );
+        }
     }
 
     /// The chroma location a codec's stream has when neither its frames
