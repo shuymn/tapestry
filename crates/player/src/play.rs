@@ -1991,8 +1991,6 @@ pub(crate) fn until_fired<C: Copy>(
     Some(command)
 }
 
-/// `until`'s command once due at `now` and, when `after_fault`, the
-/// development fault `fired`: taken.
 #[cfg(feature = "dev-tools")]
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 pub(crate) fn until_released<C: Copy>(

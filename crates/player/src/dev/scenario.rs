@@ -1269,10 +1269,6 @@ fn parse(text: &str, base: &Path) -> Result<Scenario, String> {
     })
 }
 
-/// The axis a `capture` step names, exactly one of `at`, `ready_at`,
-/// `closing_at`, `loading = true`, `select_at`, `movie_at` and
-/// `result_at`, and whether it holds: `select_at`, `movie_at` and
-/// `result_at` do unless `hold = false`; the others take no `hold`.
 fn capture_axis(c: &CaptureSpec) -> Result<(Axis, bool), String> {
     let ms = |v: i64, name: &str| {
         if v < 0 && name != "at" {
@@ -1344,7 +1340,7 @@ fn capture_axis(c: &CaptureSpec) -> Result<(Axis, bool), String> {
             return Err(format!("{name} = true stands alone"));
         }
         if c.hold.is_some() {
-            return Err("hold is for select_at and result_at".to_owned());
+            return Err("hold is for select_at, movie_at and result_at".to_owned());
         }
         return Ok((axis, false));
     }
@@ -1373,7 +1369,8 @@ fn capture_axis(c: &CaptureSpec) -> Result<(Axis, bool), String> {
         _ => {
             return Err(
                 "give one of at, ready_at, closing_at, loading = true, loading_at, \
-                 select_at, result_at and decision_at"
+                 select_at, movie_at, since_previous, result_at, decision_at, \
+                 chart_lost = true and skin_lost = true"
                     .to_owned(),
             );
         }
@@ -1381,7 +1378,7 @@ fn capture_axis(c: &CaptureSpec) -> Result<(Axis, bool), String> {
     match (axis, c.hold) {
         (Axis::Select(_) | Axis::Result(_), hold) => Ok((axis, hold.unwrap_or(true))),
         (_, None) => Ok((axis, false)),
-        (_, Some(_)) => Err("hold is for select_at and result_at".to_owned()),
+        (_, Some(_)) => Err("hold is for select_at, movie_at and result_at".to_owned()),
     }
 }
 
@@ -5196,6 +5193,55 @@ pub(crate) mod tests {
             e.contains("since_previous follows a play capture's step"),
             "{e}"
         );
+        let placed = |before: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("a.bms"), "").unwrap();
+            let steps: String = before
+                .iter()
+                .chain(&[
+                    "capture = { since_previous = 1, file = \"s.png\" }",
+                    "select = { path = \"a.bms\" }",
+                    "play = { input = \"auto\", until = \"end\" }",
+                    "result = \"back\"",
+                    "quit = {}",
+                ])
+                .map(|s| format!("[[step]]\n{s}\n"))
+                .collect();
+            let text =
+                format!("version = 9\noutput = \"out\"\n[library]\nroots = [\".\"]\n{steps}");
+            parse(&text, dir.path()).map(|p| {
+                p.session
+                    .captures
+                    .0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c.axis)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            placed(&["capture = { at = 5, file = \"a.png\" }"]),
+            Ok(vec![
+                super::Axis::Chart(TimeUs(5_000)),
+                super::Axis::SincePrevious(TimeUs(1_000))
+            ])
+        );
+        for before in [
+            &[
+                "capture = { at = 5, file = \"a.png\" }",
+                "select = { path = \"a.bms\" }",
+                "play = { input = \"auto\", until = \"end\" }",
+                "result = \"back\"",
+            ][..],
+            &["capture = { loading = true, file = \"a.png\" }"][..],
+        ] {
+            let e = placed(before).unwrap_err();
+            assert!(
+                e.contains("since_previous follows a play capture's step"),
+                "{before:?}: {e}"
+            );
+        }
         for bad in ["closing_at = 1, at = 1, ", "closing_at = 1, ready_at = 1, "] {
             let e = capture(bad).unwrap_err();
             assert!(e.contains("give one of"), "{bad}: {e}");
@@ -5507,7 +5553,7 @@ pub(crate) mod tests {
         use super::FrameSink as _;
 
         let (_dir, c, mut sink, screen) = released_sink(2);
-        c.set_axis(1, super::Axis::SincePrevious(TimeUs(1_000)));
+        c.set_axis(1, super::Axis::SincePrevious(TimeUs(0)));
         sink.frame(&screen, &drawn(1, 5));
         assert_eq!(
             c.states(),
@@ -5518,6 +5564,15 @@ pub(crate) mod tests {
         assert_eq!(c.states()[1], CaptureState::Bound(1), "the same chart time");
         sink.frame(&screen, &drawn(1, 6));
         assert_eq!(c.states()[1], CaptureState::Saving(1), "a later frame");
+        sink.finish();
+
+        let (_dir, c, mut sink, screen) = released_sink(2);
+        c.set_axis(1, super::Axis::SincePrevious(TimeUs(2_000)));
+        sink.frame(&screen, &drawn(1, 5));
+        sink.frame(&screen, &drawn(1, 6));
+        assert_eq!(c.states()[1], CaptureState::Bound(1), "before its time");
+        sink.frame(&screen, &drawn(1, 7));
+        assert_eq!(c.states()[1], CaptureState::Saving(1), "at its time");
         sink.finish();
 
         let other = Captures::of(vec![(TimeUs(0), PathBuf::from("/work/a.png"))]);
@@ -6977,7 +7032,7 @@ pub(crate) mod tests {
                     "quit = {}"
                 ]
             ),
-            "step 1 (capture): hold is for select_at and result_at"
+            "step 1 (capture): hold is for select_at, movie_at and result_at"
         );
         // Not holding, a result capture may wait on stay.
         parse(

@@ -1562,11 +1562,17 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
     let retry = [run.taken("r1185", 0), run.taken("r_later", 0)];
     check_advances("the retry", &retry);
     assert_ne!(first, second, "the retry's worker is a new process");
-    assert_eq!(run.losses(), [LOSS_ANSWER + LOSS_CHART], "{}", run.stdout);
     let fired = run.fired();
     let [(quit, _)] = run.marks("until:sent")[..] else {
         panic!("one quit key sent: {}", run.stdout);
     };
+    let closed = quit + CLOSING_US - fired;
+    assert!(
+        closed < PROGRESS_US,
+        "the departure's close came {closed} after the fire, not within the progress \
+         deadline {PROGRESS_US}: the progress deadline, not the close's, loses the player"
+    );
+    assert_eq!(run.losses(), [LOSS_ANSWER + LOSS_CHART], "{}", run.stdout);
     assert!(
         fired <= quit,
         "fired at {fired}, after the quit key at {quit}"
