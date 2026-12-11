@@ -1,43 +1,3 @@
-//! Every interleaving of a cooperating worker with the game's reads of a
-//! frame ring (design.md "Rendering and Skins", video frames; "Threat
-//! Model" T02): the worker's frames, across runs and seeks, are never
-//! failed, torn, shown twice or out of order, and never left behind.
-//!
-//! The check is a small explicit-state model checker over the real
-//! [`Reader`] and [`Writer`]. Every word the reader asks for goes through
-//! the ring's [`Words`], so before each word that a worker's step can change
-//! (the watermark, read before the scan, and each slot's state, read as the
-//! scan reaches it) the checker may run any step the worker could take
-//! next: take the game's seek, claim any free slot (the worker's own scan
-//! for one can pass a slot the game frees an instant later), publish the
-//! frame it claimed, or raise the watermark after it, which lands in a
-//! shadow word until that step. The words a step cannot change (a published
-//! slot's other words and its frame, which only the game frees) need no
-//! choice there, and a worker's step between two of the game's frees, or
-//! after the poll, is the same as one before the next poll's watermark. The
-//! checker enumerates the choices depth first, replaying each prefix from
-//! the start, and does not explore a state twice: a state is the poll in
-//! progress (the reader's state before it, the due stamp and every word it
-//! read so far), the ring, the worker and what the game has sent.
-//!
-//! It checks, at every poll, that the reader faults nothing and takes the
-//! newest frame of its run due and published before its watermark read,
-//! whole, after every frame it took before, leaving behind only frames of
-//! its run not due yet and every frame above the watermark, published before
-//! the poll or during it; and, at the end of the game's script, that once
-//! the worker has nothing left to publish the polls drain the ring and show
-//! the run's last frame. A loom model would also explore the atomics'
-//! weaker orderings, but it needs the ring built on loom's own atomics
-//! (`skin-model` has no such build) and its thread-by-thread exploration
-//! grows past what this test can afford at four slots and two runs; the
-//! orderings are the reader's acquire loads of each slot's state and of the
-//! watermark against the worker's release stores, the standard publication
-//! pattern, and are not explored here.
-//!
-//! A control breaks the hand-over of runs: a worker that publishes a frame
-//! of an earlier run after one of a later run. The checker must find the
-//! sequence fault that frame causes.
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -49,39 +9,32 @@ use skin_model::media::{
     Writer,
 };
 
-/// The protocol's slot states.
 const FREE: u64 = 0;
 const WRITING: u64 = 1;
 const READY: u64 = 2;
 
-/// A slot header's words, as the layout orders them.
 const SEQ: usize = 1;
 const RUN: usize = 2;
 const STAMP: usize = 3;
 
-/// Frames of two words: twelve bytes, four of them spare.
 fn geometry() -> Geometry {
     let g = Geometry::new(4, 2).unwrap();
     assert_eq!((g.frame_bytes(), g.frame_words()), (12, 2));
     g
 }
 
-/// Frame `seq`'s bytes, unlike every other frame's.
 fn frame(seq: u64) -> Vec<u8> {
     (0..12_u64).map(|i| (seq * 37 + i * 11 + 1) as u8).collect()
 }
 
-/// Slot `slot`'s state word.
 fn state_word(g: Geometry, slot: usize) -> usize {
     g.frame_start(slot) - SLOT_HEADER_WORDS
 }
 
-/// Slot `slot`'s word `i`.
 fn slot_word(ring: &[AtomicU64], g: Geometry, slot: usize, i: usize) -> u64 {
     ring[state_word(g, slot) + i].load(Ordering::Relaxed)
 }
 
-/// The published frames in the ring: (sequence, run, stamp, slot).
 fn ready(ring: &[AtomicU64], g: Geometry) -> Vec<(u64, u64, i64, usize)> {
     (0..SLOTS)
         .filter(|&s| slot_word(ring, g, s, 0) == READY)
@@ -96,51 +49,33 @@ fn ready(ring: &[AtomicU64], g: Geometry) -> Vec<(u64, u64, i64, usize)> {
         .collect()
 }
 
-/// A run the game starts: its window and the stamps of the frames the
-/// worker decodes for it, from the run's position on.
 pub struct RunPlan {
     window: Window,
     stamps: &'static [i64],
 }
 
-/// What the game does next.
 #[derive(Clone, Copy, Debug)]
 pub enum Game {
-    /// Polls the ring at this due stamp: a peek and the take of the frame
-    /// it finds due.
     Poll(i64),
-    /// Starts the plan's next run and sends the worker the seek naming it.
     Start,
 }
 
-/// A model: the runs, the game's script, and whether the worker breaks the
-/// hand-over of runs.
 pub struct Plan {
     runs: &'static [RunPlan],
     script: &'static [Game],
     breach: bool,
 }
 
-/// A step the checker can take at a choice point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
-    /// The reader goes on.
     Proceed,
-    /// The worker takes the game's next seek.
     Take,
-    /// It claims this slot for its run's next frame.
     Claim(usize),
-    /// It claims this slot for the earlier run's frame it held back (the
-    /// breach).
     ClaimLate(usize),
-    /// It publishes the frame it claimed a slot for.
     Publish,
-    /// It raises the watermark to the frame it published.
     Raise,
 }
 
-/// The worker's view while it claims: every free slot but `target` looks
-/// taken, so the real [`Writer::claim`] picks `target`.
 struct ClaimView<'a> {
     ring: &'a [AtomicU64],
     g: Geometry,
@@ -159,8 +94,6 @@ impl Words for ClaimView<'_> {
     }
 }
 
-/// The worker's view while it publishes: its watermark raise lands in a
-/// shadow word, and every word it asks for is logged.
 struct PublishView<'a> {
     ring: &'a [AtomicU64],
     shadow: &'a AtomicU64,
@@ -177,26 +110,16 @@ impl Words for PublishView<'_> {
     }
 }
 
-/// The worker: the real [`Writer`] and where it is in the plan.
 struct WorkerModel {
     writer: Writer,
-    /// Its watermark raise, until the step that makes it.
     shadow: AtomicU64,
-    /// The plan's run it publishes in.
     run: usize,
-    /// That run's next frame.
     next: usize,
-    /// The last sequence it published.
     seq: u64,
-    /// The slot it claimed and the run and stamp of the frame going in.
     claimed: Option<(Slot, u64, i64)>,
-    /// Whether its last publication's watermark raise is still to come.
     raise: bool,
-    /// The seeks it has taken.
     taken: usize,
-    /// The breach: an earlier run's frame held back, its run and stamp.
     late: Option<(u64, i64)>,
-    /// Every frame it published: (sequence, run, stamp).
     published: Vec<(u64, u64, i64)>,
 }
 
@@ -230,13 +153,10 @@ impl WorkerModel {
             .hash(h);
     }
 
-    /// Whether it has frames of its run left to publish.
     fn has_frames(&self, plan: &Plan) -> bool {
         self.next < plan.runs[self.run].stamps.len()
     }
 
-    /// The steps it can take next, the reader's going on first, given the
-    /// seeks sent and the ring.
     fn options(&self, sent: usize, ring: &[AtomicU64], g: Geometry, plan: &Plan) -> Vec<Step> {
         let mut steps = vec![Step::Proceed];
         if self.raise {
@@ -260,8 +180,6 @@ impl WorkerModel {
         steps
     }
 
-    /// Takes `step`; `loaded` is how many slots' states the poll in progress
-    /// has loaded. Returns whether it published into one of those slots.
     fn apply(
         &mut self,
         step: Step,
@@ -330,7 +248,6 @@ impl WorkerModel {
         false
     }
 
-    /// Claims `target`, a free slot, through the real [`Writer::claim`].
     fn claim(&self, ring: &[AtomicU64], g: Geometry, target: usize) -> Slot {
         let view = ClaimView {
             ring,
@@ -344,7 +261,6 @@ impl WorkerModel {
         slot
     }
 
-    /// Whether it has taken every seek sent and published everything.
     fn finished(&self, sent: usize, plan: &Plan) -> bool {
         self.taken == sent
             && !self.has_frames(plan)
@@ -354,8 +270,6 @@ impl WorkerModel {
     }
 }
 
-/// Asserts the real [`Writer::publish`] wrote slot `slot`'s frame and words
-/// first, then marked it ready, then raised the watermark.
 #[track_caller]
 fn assert_publication_order(log: &[(usize, usize)], g: Geometry, slot: usize) {
     let state = state_word(g, slot);
@@ -382,60 +296,41 @@ fn assert_publication_order(log: &[(usize, usize)], g: Geometry, slot: usize) {
     }
 }
 
-/// What the game has taken so far: the last frame and its run.
 #[derive(Clone, Copy, Debug, Default, Hash)]
 struct Shown(Option<(u64, i64, u64)>);
 
-/// The events the enumeration must reach, so that a weakened model shows.
 #[derive(Debug, Default)]
 pub struct Reached {
     pub runs: u64,
     pub states: usize,
     pub polls: u64,
-    /// A frame published into a slot whose state the poll had already
-    /// loaded.
     pub passed: u64,
-    /// A frame left in the ring above the watermark a poll read.
     pub deferred: u64,
-    /// A frame of an earlier run freed unread.
     pub unread: u64,
-    /// The worker with frames to publish and no free slot.
     pub blocked: u64,
-    /// A poll that took a frame.
     pub staged: u64,
 }
 
-/// One execution: the ring, the reader's poll in progress, the worker, and
-/// the choices made.
 struct Exec<'a> {
     plan: &'a Plan,
     g: Geometry,
     ring: &'a [AtomicU64],
     worker: RefCell<WorkerModel>,
-    /// The seeks the game has sent.
     sent: Cell<usize>,
     prefix: &'a [(usize, usize)],
     made: RefCell<Vec<(usize, usize)>>,
     visited: &'a RefCell<HashSet<u64>>,
     reached: &'a RefCell<Reached>,
-    /// A state seen before: the run goes on without choices to the end of
-    /// the poll in progress and stops.
     pruned: Cell<bool>,
-    /// The drain after the script: no choices.
     draining: Cell<bool>,
-    /// The poll in progress: its state before it, the words it read, how
-    /// many slots' states it has loaded, the watermark it read and the
-    /// frames in the ring at or below it then.
     poll_key: Cell<u64>,
     trace: RefCell<Vec<u64>>,
     loaded: Cell<usize>,
     watermark: Cell<Option<u64>>,
     below: RefCell<Vec<(u64, u64, i64, usize)>>,
-    /// The reader's state before the poll, as text.
     debug: RefCell<String>,
 }
 
-/// The reader's view of the ring: the checker's choice points.
 struct ReaderView<'e, 'a>(&'e Exec<'a>);
 
 impl Words for ReaderView<'_, '_> {
@@ -447,8 +342,6 @@ impl Words for ReaderView<'_, '_> {
         if watermark || state {
             e.schedule(start, len);
         }
-        // The reader loads the slot's state once the worker's steps here are
-        // done: a frame published into it now is one the poll sees.
         if state {
             e.loaded.set(scan + 1);
         }
@@ -474,7 +367,6 @@ impl Words for ReaderView<'_, '_> {
 }
 
 impl Exec<'_> {
-    /// Runs the worker's steps the choices give, until the reader goes on.
     fn schedule(&self, start: usize, len: usize) {
         loop {
             let steps = self
@@ -527,7 +419,6 @@ impl Exec<'_> {
         steps[index]
     }
 
-    /// The state at a choice point.
     fn key(&self, start: usize, len: usize) -> u64 {
         let mut h = DefaultHasher::new();
         self.poll_key.get().hash(&mut h);
@@ -553,7 +444,6 @@ impl Exec<'_> {
         h.finish()
     }
 
-    /// Polls at `due`, step `at` of the script, and checks the poll.
     fn poll(
         &self,
         reader: &mut Reader,
@@ -600,9 +490,6 @@ impl Exec<'_> {
             reached.staged += 1;
         }
         let left = ready(self.ring, self.g);
-        // Every frame published above the watermark the poll read, before
-        // the poll or during it, stays queued: the poll frees none of them,
-        // whatever else it frees.
         for p in self.worker.borrow().published.iter().filter(|p| p.0 > w) {
             assert!(
                 left.iter().any(|l| l.0 == p.0),
@@ -631,15 +518,11 @@ impl Exec<'_> {
     }
 }
 
-/// What a peek and the take after it did: the frame taken and its bytes,
-/// and whether slots were freed.
 struct Read {
     taken: Option<(Frame, Vec<u8>)>,
     freed: bool,
 }
 
-/// Peeks at `due` and takes the frame due, if any, at the tight pitch into
-/// a buffer of the frame's bytes, each written once.
 fn read<W: Words + ?Sized>(reader: &mut Reader, ring: &W, due: i64) -> Result<Read, Fault> {
     let peek = reader.peek(ring, due)?;
     let Some(d) = peek.due else {
@@ -673,16 +556,11 @@ fn read<W: Words + ?Sized>(reader: &mut Reader, ring: &W, due: i64) -> Result<Re
     })
 }
 
-/// How one execution ended.
 enum Ended {
-    /// The script ran out, or a state seen before stopped it.
     Done(Vec<(usize, usize)>),
-    /// A poll faulted.
     Fault(Fault, Vec<(usize, usize)>),
 }
 
-/// Runs `plan` once, the choices taken from `prefix` and, past it, the
-/// first of each.
 fn execute(
     plan: &Plan,
     prefix: &[(usize, usize)],
@@ -731,8 +609,6 @@ fn execute(
         }
     }
 
-    // The drain: the worker publishes what it can, the game polls with
-    // everything due, until nothing is left.
     e.draining.set(true);
     for _ in 0..64 {
         loop {
@@ -770,8 +646,6 @@ fn execute(
     Ended::Done(e.made.take())
 }
 
-/// Enumerates every interleaving of `plan`: what it reached, or the first
-/// fault and the choices that led to it.
 pub fn explore(plan: &Plan) -> Result<Reached, (Fault, Vec<(usize, usize)>)> {
     let visited = RefCell::new(HashSet::new());
     let reached = RefCell::new(Reached::default());
@@ -807,9 +681,6 @@ const fn open(first: i64) -> Window {
     }
 }
 
-/// Three runs: the video from its start, a seek back behind run 1's frames,
-/// a seek forward; every slot, frames above the watermark and frames of
-/// earlier runs come into play.
 static COOPERATING: Plan = Plan {
     runs: &[
         RunPlan {
@@ -838,8 +709,6 @@ static COOPERATING: Plan = Plan {
     breach: false,
 };
 
-/// The control: a worker that may publish a frame of run 1 after one of
-/// run 2.
 static BREACH: Plan = Plan {
     runs: &[
         RunPlan {
@@ -871,7 +740,6 @@ fn ring_cooperating_writer_plays_in_order_in_every_interleaving() {
         "the enumeration reaches every kind of interleaving: {reached:?}"
     );
 
-    // The control: a worker that breaks the hand-over of runs.
     let (fault, choices) = explore(&BREACH).expect_err("a breach of the hand-over faults");
     assert!(
         matches!(fault, Fault::Sequence { .. }),

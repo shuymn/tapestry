@@ -1,10 +1,3 @@
-//! A BPM graph's preparation is bounded by its tempo rows and its stroke
-//! width, not by the rows times the columns each stroke covers (design.md
-//! "Threat Model" T08; s10-10-design.md C32): a chart of 60 000 tempo
-//! changes over a 2 048-column graph at the widest stroke, 16 texels,
-//! prepares with its live heap peaking under 24 MiB above where it began.
-//! And a stroke past 16 texels is refused at load.
-
 mod play_support;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -19,7 +12,6 @@ use skin_model::{
 
 use play_support::{MS, full, lane};
 
-/// The system allocator, counting the live bytes and their peak.
 struct Peak;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -48,8 +40,6 @@ unsafe impl GlobalAlloc for Peak {
 #[global_allocator]
 static ALLOC: Peak = Peak;
 
-/// A play skin of one BPM graph over `[0, 0, 2048, 1000]` with strokes
-/// `line_width` texels wide.
 fn skin(line_width: u32) -> Result<Skin, LoadError> {
     let dir = tempfile::tempdir().unwrap();
     let mut b = SheetBuilder::new(&Root::new(dir.path()).unwrap());
@@ -116,8 +106,6 @@ fn skin(line_width: u32) -> Result<Skin, LoadError> {
     )
 }
 
-/// 60 000 tempo changes 1 ms apart, alternating 300 and 150 BPM, after
-/// five notes at 150 (MAIN), and a note at the end.
 #[test]
 fn a_bpm_graph_prepares_within_its_rows_and_stroke() {
     let mut b = ChartBuilder::new(150_000);
@@ -152,7 +140,6 @@ fn a_bpm_graph_prepares_within_its_rows_and_stroke() {
     );
 }
 
-/// C32: the model refuses a BPM graph whose stroke passes 16 texels.
 #[test]
 fn a_stroke_past_16_texels_is_refused() {
     assert!(skin(MAX_BPM_LINE_WIDTH).is_ok());

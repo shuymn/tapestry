@@ -1,18 +1,3 @@
-//! The outputs of a skin's callbacks that run outside the expressions: on
-//! the selection and result screens, the bounded runtime's (docs/stage3.md
-//! S7-07). Each callback `k` writes two field slots after the schema's
-//! fields, its value `lua.<k>` and its availability `lua.<k>.ok`; an
-//! expression reads them by those names ([`crate::expr::Scope::outputs`]).
-//!
-//! The play presentation program (S7-06d, [`crate::present`]) writes the
-//! same slots by the same names, its callbacks' types its signature.
-
-/// A callback output's type: a `draw` gives a boolean, a number's `value`
-/// an integer, a play program's timer callback a timer, which only an
-/// element's timer reads ([`crate::TimerRef::Output`]): no expression
-/// reads it, as a field or otherwise; and a play slider's `value` a float,
-/// its `f32` bits, which only its slider reads
-/// ([`crate::SliderRate::Program`]): an expression reads only its `ok`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutTy {
     Bool,
@@ -21,10 +6,6 @@ pub enum OutTy {
     Float,
 }
 
-/// The slot, type and whether it is the `ok` flag of output `name` after
-/// `base` schema fields, for the outputs `signature`: `lua.<k>` and
-/// `lua.<k>.ok`, `k` a decimal index with no leading zero; `None` for
-/// any other name.
 #[must_use]
 pub fn output(base: usize, signature: &[OutTy], name: &str) -> Option<(u16, OutTy, bool)> {
     let rest = name.strip_prefix("lua.")?;
@@ -44,7 +25,6 @@ pub fn output(base: usize, signature: &[OutTy], name: &str) -> Option<(u16, OutT
     Some((u16::try_from(slot).ok()?, ty, ok))
 }
 
-/// The field slots `n` outputs take after the schema's fields.
 #[must_use]
 pub const fn slots(n: usize) -> usize {
     n.saturating_mul(2)

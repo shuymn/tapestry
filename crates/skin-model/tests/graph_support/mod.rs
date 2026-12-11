@@ -1,8 +1,3 @@
-//! Result graphs for the graph tests: a sheet of generated images (a
-//! white solid and the four chip grids), a result skin of judge graphs,
-//! its atlas, and a compositor that rasterizes a build's quads at chosen
-//! canvas points as the renderer draws them.
-
 #![allow(dead_code)]
 
 use bms_model::TimeUs;
@@ -13,8 +8,6 @@ use skin_model::{
     Track, Variant, result_timer,
 };
 
-/// The generated images: a white solid, then the chip grids lit 4 × 4,
-/// 5 wide (no x gap), 5 tall (no y gap), and 5 × 5.
 pub const SOLID: u32 = 0;
 pub const GRID: u32 = 1;
 pub const GRID_NO_GAP_X: u32 = 2;
@@ -22,18 +15,14 @@ pub const GRID_NO_GAP_Y: u32 = 3;
 pub const GRID_NO_GAPS: u32 = 4;
 const GRIDS: [[u8; 2]; 4] = [[4, 4], [5, 4], [4, 5], [5, 5]];
 
-/// Room for the 5 × 500 grids with their gutters.
 pub const LIMITS: AtlasLimits = AtlasLimits {
     max_side: 1_024,
     max_layers: 8,
     reserved_layers: 1,
 };
 
-/// The opaque grey backdrop the compositor draws over.
 pub const BACKDROP: f32 = 128.0;
 
-/// A judge graph of `kind` on grid `chips`, with the background when
-/// `back`, revealed over `delay_ms`.
 pub fn graph(kind: JudgeGraphKind, chips: u32, back: bool, delay_ms: i64) -> JudgeGraphDef {
     JudgeGraphDef {
         kind,
@@ -46,7 +35,6 @@ pub fn graph(kind: JudgeGraphKind, chips: u32, back: bool, delay_ms: i64) -> Jud
     }
 }
 
-/// A still track over `[x, y, w, h]` at alpha `alpha`.
 pub fn track(r: [i32; 4], alpha: i32) -> Track {
     let mut props = [None; 9];
     for (p, v) in props.iter_mut().zip(r) {
@@ -64,12 +52,10 @@ pub fn track(r: [i32; 4], alpha: i32) -> Track {
     .unwrap()
 }
 
-/// An element drawing judge graph `i` over `r` at `alpha` on `timer`.
 pub fn element(i: u32, r: [i32; 4], alpha: i32, timer: u16) -> ElementDef {
     source_element(Source::JudgeGraph(i), r, alpha, timer)
 }
 
-/// An element drawing `source` over `r` at `alpha` on `timer`.
 pub fn source_element(source: Source, r: [i32; 4], alpha: i32, timer: u16) -> ElementDef {
     ElementDef {
         source,
@@ -82,8 +68,6 @@ pub fn source_element(source: Source, r: [i32; 4], alpha: i32, timer: u16) -> El
     }
 }
 
-/// An element drawing judge graph `i` over `r` on the screen timer,
-/// turned `angle` degrees about `pivot`, with no native size.
 pub fn placed_element(i: u32, r: [i32; 4], angle: i32, pivot: skin_model::Anchor) -> ElementDef {
     ElementDef {
         place: Place {
@@ -94,13 +78,10 @@ pub fn placed_element(i: u32, r: [i32; 4], angle: i32, pivot: skin_model::Anchor
     }
 }
 
-/// An element on the screen timer.
 pub fn screen_element(i: u32, r: [i32; 4], alpha: i32) -> ElementDef {
     element(i, r, alpha, result_timer::SCREEN)
 }
 
-/// The sheet of the generated images, in [`SOLID`]..[`GRID_NO_GAPS`]
-/// order.
 pub fn sheet_builder(dir: &std::path::Path) -> SheetBuilder {
     let mut b = SheetBuilder::new(&Root::new(dir).unwrap());
     let solid = b
@@ -126,7 +107,6 @@ pub fn sheet_builder(dir: &std::path::Path) -> SheetBuilder {
     b
 }
 
-/// A result skin of `elements` drawing the judge graphs `graphs`.
 pub fn skin(elements: Vec<ElementDef>, graphs: Vec<JudgeGraphDef>) -> Skin {
     skin_with(
         elements,
@@ -137,12 +117,10 @@ pub fn skin(elements: Vec<ElementDef>, graphs: Vec<JudgeGraphDef>) -> Skin {
     )
 }
 
-/// A result skin of `elements` drawing the result widgets `widgets`.
 pub fn skin_with(elements: Vec<ElementDef>, widgets: ResultDefs) -> Skin {
     load_with(elements, widgets).unwrap()
 }
 
-/// [`skin_with`], refused or not.
 pub fn load_with(
     elements: Vec<ElementDef>,
     widgets: ResultDefs,
@@ -150,8 +128,6 @@ pub fn load_with(
     load_sheet(elements, widgets, |_| {})
 }
 
-/// A result skin of `elements` whose sheet has `more` images added after
-/// the generated ones, from index [`GRID_NO_GAPS`] + 1.
 pub fn skin_more(elements: Vec<ElementDef>, more: impl FnOnce(&mut SheetBuilder)) -> Skin {
     load_sheet(elements, ResultDefs::default(), more).unwrap()
 }
@@ -183,13 +159,11 @@ fn load_sheet(
     Skin::new_result(def, widgets)
 }
 
-/// Timelines of 1 s bins, every note judged.
 pub fn timelines(bins: Vec<[u32; 9]>) -> Timelines {
     let notes = bins.iter().map(|b| b.iter().sum()).collect();
     Timelines::new(TimeUs(1_000_000), bins, notes, None).unwrap()
 }
 
-/// A ready view whose timelines are `bins`.
 pub fn view(bins: Vec<[u32; 9]>) -> ResultView {
     ResultView {
         timelines: Some(timelines(bins)),
@@ -197,7 +171,6 @@ pub fn view(bins: Vec<[u32; 9]>) -> ResultView {
     }
 }
 
-/// The result tests' ready view, its timelines replaced by callers.
 pub fn ready() -> ResultView {
     use eval::Tally;
     use skin_model::{BestView, LampKey, ResultChart, ResultScore, ResultStatus};
@@ -223,8 +196,6 @@ pub fn ready() -> ResultView {
     }
 }
 
-/// A result skin with its state, atlas and batch, on a 1920 × 1080
-/// target (the fixed canvas at scale 1).
 pub struct GFx {
     pub skin: Skin,
     pub res: ResultScreen,
@@ -259,7 +230,6 @@ impl GFx {
             .unwrap();
     }
 
-    /// Builds the frame at `ms`; every push accepted.
     pub fn frame(&mut self, ms: i64) {
         self.batch.clear();
         let frame = ResultFrame {
@@ -280,14 +250,10 @@ impl GFx {
         self.batch.quads()
     }
 
-    /// The RGB the frame shows at canvas point `[x, y]` and the quads
-    /// covering it, each quad read at the level its own filter picks
-    /// ([`composite`]).
     pub fn pixel(&self, [x, y]: [f32; 2]) -> ([f32; 3], u32) {
         composite(self.quads(), &self.atlas, x, y, None)
     }
 
-    /// The quads drawn on a chip grid, in push order.
     pub fn chips(&self) -> Vec<Quad> {
         self.quads()
             .iter()
@@ -296,7 +262,6 @@ impl GFx {
             .collect()
     }
 
-    /// The quads drawn on the white solid, in push order.
     pub fn back(&self) -> Vec<Quad> {
         self.quads()
             .iter()
@@ -306,11 +271,6 @@ impl GFx {
     }
 }
 
-/// The mip level the shader's sampler reads for quad `q` under `filter`:
-/// level 0 for [`Filter::NearestBase`]; else the level of detail from both
-/// screen-space uv derivatives (`log2` of the larger texel step a canvas
-/// pixel takes, the canvas at scale 1), rounded to the nearest level and
-/// clamped to the levels, as a nearest mipmap filter picks it.
 pub fn level(q: &Quad, side: u32, filter: Filter) -> usize {
     if filter == Filter::NearestBase {
         return 0;
@@ -318,7 +278,6 @@ pub fn level(q: &Quad, side: u32, filter: Filter) -> usize {
     (lod(q, side).round().max(0.0) as usize).min(MIP_LEVELS - 1)
 }
 
-/// The level of detail of quad `q` (no rounding), as [`level`] computes it.
 pub fn lod(q: &Quad, side: u32) -> f32 {
     let [l, t, r, b] = q.uv;
     let [.., w, h] = q.rect;
@@ -326,8 +285,6 @@ pub fn lod(q: &Quad, side: u32) -> f32 {
     ((r - l).abs() * s / w).max((b - t).abs() * s / h).log2()
 }
 
-/// The premultiplied texel of `atlas` at uv `[u, v]` on `layer`, nearest
-/// at `level`.
 pub fn sample(atlas: &Atlas, layer: u16, level: usize, [u, v]: [f32; 2]) -> [f32; 4] {
     let page = usize::from(layer - LIMITS.reserved_layers as u16);
     let side = atlas.side() >> level;
@@ -338,14 +295,6 @@ pub fn sample(atlas: &Atlas, layer: u16, level: usize, [u, v]: [f32; 2]) -> [f32
     std::array::from_fn(|c| f32::from(px[at + c]) / 255.0)
 }
 
-/// The RGB (0 to 255) the renderer draws at canvas point `(x, y)`: the
-/// quads in push order over an opaque grey [`BACKDROP`], each quad
-/// covering the point (turned clockwise by its angle about its pivot, as
-/// the vertex shader turns its corners) sampled at its uv there (nearest, at the level
-/// [`level`] gives for its own filter, or for `force` when given), times
-/// its colour premultiplied once, blended premultiplied over (design.md
-/// "Rendering and Skins", premultiplied colour); and how many quads cover
-/// the point.
 pub fn composite(
     quads: &[Quad],
     atlas: &Atlas,
@@ -361,10 +310,6 @@ pub fn composite(
     (dst.map(|c| c * 255.0), covered)
 }
 
-/// [`composite`] of a batch, each run's quads blended by its run's blend:
-/// over, added, or multiplied by the straight colour (the premultiplied
-/// product divided by its alpha, black at alpha 0; design.md "Rendering
-/// and Skins").
 pub fn composite_runs(batch: &QuadBatch, atlas: &Atlas, [x, y]: [f32; 2]) -> ([f32; 3], u32) {
     let mut dst = [BACKDROP / 255.0; 3];
     let mut covered = 0;
@@ -376,8 +321,6 @@ pub fn composite_runs(batch: &QuadBatch, atlas: &Atlas, [x, y]: [f32; 2]) -> ([f
     (dst.map(|c| c * 255.0), covered)
 }
 
-/// Draws quad `q` with `blend` into `dst` (0 to 1) at canvas point
-/// `[x, y]`, as [`composite`] says; whether it covers the point.
 fn draw(
     dst: &mut [f32; 3],
     q: &Quad,
@@ -386,7 +329,6 @@ fn draw(
     [x, y]: [f32; 2],
     force: Option<Filter>,
 ) -> bool {
-    // The point turned back about the quad's pivot.
     let [cx, cy] = q.pivot;
     let (s, k) = q.angle.sin_cos();
     let (dx, dy) = (x - cx, y - cy);
@@ -414,7 +356,6 @@ fn draw(
     true
 }
 
-/// `got` is `want` within `tolerance` (8-bit units) per channel.
 #[track_caller]
 pub fn near(got: [f32; 3], want: [f32; 3], tolerance: f32) {
     assert!(
@@ -425,13 +366,10 @@ pub fn near(got: [f32; 3], want: [f32; 3], tolerance: f32) {
     );
 }
 
-/// Straight colour `rgb` (8-bit) at alpha `a` (0 to 1) over the backdrop.
 pub fn over_backdrop(rgb: [f32; 3], a: f32) -> [f32; 3] {
     rgb.map(|c| c * a + BACKDROP * (1.0 - a))
 }
 
-/// An element drawing `source` on the screen timer whose track runs
-/// linearly through `keys`, each `(ms, [x, y, w, h], angle)` at alpha 255.
 pub fn moving_element(source: Source, keys: &[(i64, [i32; 4], i32)]) -> ElementDef {
     let keys: Vec<KeyDef> = keys
         .iter()
@@ -459,8 +397,6 @@ pub fn moving_element(source: Source, keys: &[(i64, [i32; 4], i32)]) -> ElementD
     }
 }
 
-/// Every quad of `quads` has a positive width and height and lies inside
-/// `[x, y, w, h]` (unturned, within `eps`).
 #[track_caller]
 pub fn inside(quads: &[Quad], [x, y, w, h]: [f32; 4], eps: f32) {
     for q in quads {

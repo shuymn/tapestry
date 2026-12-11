@@ -1,19 +1,9 @@
-//! CPU benchmarks of the exact playhead (design.md "Measurement",
-//! "Rendering and Skins").
-//!
-//! `skin_model_playhead_query` is one `ExactPlayhead::position_at` on a
-//! timeline of 1 000 000 rows, each at its own µs (499 999 STOPs at
-//! 1 000 BPM, then a tap, loaded as a session loads it): a frame's one
-//! sample at the worst row count. `skin_model_playhead_prepare` is
-//! `ExactPlayhead::prepare` of that chart, load-time work.
-
 use std::hint::black_box;
 
 use bms_model::{Chart, TimeUs};
 use criterion::{Criterion, criterion_group, criterion_main};
 use skin_model::ExactPlayhead;
 
-/// The chart of the benchmarks, F17c's.
 fn chart() -> Chart {
     let mut text = String::from("#BPM 1000\n#WAV01 a.wav\n#STOP01 1\n");
     let (stops, per) = (499_999_usize, 600);
@@ -38,7 +28,6 @@ fn bench_playhead(c: &mut Criterion) {
     assert_eq!(chart.timeline.points().len(), 1_000_000);
     let p = ExactPlayhead::prepare(&chart, None).expect("the chart prepares");
     let end = chart.timeline.points().last().map_or(0, |r| r.at.0);
-    // Query times spread over the chart, 16 ms apart as frames are.
     let mut t = 0_i64;
     c.bench_function("skin_model_playhead_query", |b| {
         b.iter(|| {

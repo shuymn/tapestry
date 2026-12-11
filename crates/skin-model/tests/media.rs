@@ -1,17 +1,3 @@
-//! The frame ring a video's frames cross from the media worker (design.md
-//! "Rendering and Skins", video frames; "Threat Model" T02): frames come out
-//! whole, and whatever a worker writes, the game's reads stay inside the
-//! ring and a broken slot fails the player. `media_interleavings.rs` checks
-//! a cooperating worker against every interleaving with the game's reads.
-//!
-//! The tests that interleave a reader and a writer that breaks the
-//! protocol hold the two threads at a meeting point: one of them asks the
-//! ring for a chosen run of words,
-//! and waits there while the other acts. Neither waits forever: the test
-//! fails at once when that thread finishes without asking for those words,
-//! and the stopped thread goes on when the test's thread lets it go or
-//! unwinds.
-
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -23,14 +9,11 @@ use skin_model::media::{
     Words, Writer, supervision, watermark,
 };
 
-/// Run 1's window: the first minute.
 const WINDOW: Window = Window {
     first: 0,
     last: 60_000_000,
 };
 
-/// A frame that takes two chunks, at odd sides so the chroma planes round
-/// up and the last word has a spare byte.
 fn large() -> Geometry {
     let g = Geometry::new(255, 193).unwrap();
     assert!(g.frame_words() > CHUNK_WORDS && g.frame_words() < 2 * CHUNK_WORDS);
@@ -38,26 +21,20 @@ fn large() -> Geometry {
     g
 }
 
-/// A zeroed section for `g`'s ring.
 fn section(g: Geometry) -> Vec<AtomicU64> {
     (0..g.words()).map(|_| AtomicU64::new(0)).collect()
 }
 
-/// Frame `seq` of `g`: bytes that differ from every other frame's almost
-/// everywhere, so a frame mixed from two shows.
 fn frame(g: Geometry, seq: u64) -> Vec<u8> {
     (0..g.frame_bytes() as u64)
         .map(|i| ((seq * 89 + i * 7 + (i >> 8) * 3) % 251) as u8)
         .collect()
 }
 
-/// Frame `seq`'s stamp at 30 frames a second, from 0.
 fn stamp(seq: u64) -> i64 {
     i64::try_from(seq).unwrap() * 1_000_000 / 30
 }
 
-/// What a peek and the take after it did: the frame taken and its bytes,
-/// and whether slots were freed.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Read {
     taken: Option<(Frame, Vec<u8>)>,
@@ -65,21 +42,16 @@ struct Read {
 }
 
 impl Read {
-    /// The frame taken, if any.
     fn frame(&self) -> Option<Frame> {
         self.taken.as_ref().map(|(f, _)| *f)
     }
 }
 
-/// The tight pitch of `g`'s planes: rows of the luma and chroma widths.
 fn tight(g: Geometry) -> [usize; 2] {
     let w = g.width() as usize;
     [w, w.div_ceil(2)]
 }
 
-/// Peeks at `due` and takes the frame due, if any, at the tight pitch into
-/// a buffer of the frame's bytes; asserts the take handed it every byte of
-/// the frame once and nothing outside it.
 fn read<W: Words + ?Sized>(reader: &mut Reader, ring: &W, due: i64) -> Result<Read, Fault> {
     let peek = reader.peek(ring, due)?;
     let Some(d) = peek.due else {
@@ -119,7 +91,6 @@ fn read<W: Words + ?Sized>(reader: &mut Reader, ring: &W, due: i64) -> Result<Re
     })
 }
 
-/// Asserts `read` took frame `seq` of `g`, whole.
 #[track_caller]
 fn assert_whole(read: &Read, g: Geometry, seq: u64) {
     let (f, bytes) = read.taken.as_ref().expect("a frame taken");
@@ -127,13 +98,10 @@ fn assert_whole(read: &Read, g: Geometry, seq: u64) {
     assert!(*bytes == frame(g, seq), "frame {seq} is taken whole");
 }
 
-/// How long the test frames last.
 const DURATION: i64 = 33_333;
 
-/// Where the test frames' chroma sits.
 const SITED: ChromaLocation = ChromaLocation::Left;
 
-/// A frame at `at` lasting [`DURATION`].
 const fn timed(at: i64) -> Stamp {
     Stamp {
         at,
@@ -141,7 +109,6 @@ const fn timed(at: i64) -> Stamp {
     }
 }
 
-/// Publishes frame `seq` of run `run` in a slot it claims.
 #[track_caller]
 fn publish(ring: &[AtomicU64], seq: u64, run: u64, at: i64) -> usize {
     let w = Writer::attach(ring).unwrap();
@@ -160,12 +127,10 @@ fn publish(ring: &[AtomicU64], seq: u64, run: u64, at: i64) -> usize {
     index
 }
 
-/// The word `i` of slot `slot`'s header.
 fn slot_word(ring: &[AtomicU64], g: Geometry, slot: usize, i: usize) -> &AtomicU64 {
     &ring[g.frame_start(slot) - SLOT_HEADER_WORDS + i]
 }
 
-/// A slot header's words, as the layout orders them.
 const STATE: usize = 0;
 const SEQ: usize = 1;
 const RUN: usize = 2;
@@ -174,17 +139,11 @@ const INDEX: usize = 4;
 const BYTES: usize = 5;
 const CHROMA: usize = 7;
 
-/// How long a thread waits at a meeting point before the test fails: far
-/// beyond any wait of a run that passes, so it ends only a thread that is
-/// stuck. `TAPESTRY_TEST_WATCHDOG` (seconds) overrides it, as in the
-/// game's tests.
 fn watchdog() -> Duration {
     let secs = std::env::var("TAPESTRY_TEST_WATCHDOG").ok();
     Duration::from_secs(secs.and_then(|s| s.parse().ok()).unwrap_or(600))
 }
 
-/// Where a thread that asks a [`Watched`] ring for its chosen words stops
-/// while the test's thread acts.
 #[derive(Default)]
 struct Meeting {
     state: Mutex<Met>,
@@ -208,8 +167,6 @@ impl Meeting {
         self.changed.notify_all();
     }
 
-    /// The stopped thread's side: waits there until the test's thread lets
-    /// it go.
     fn stop(&self) {
         self.set(|m| m.arrived = true);
         let (met, waited) = self
@@ -223,9 +180,6 @@ impl Meeting {
         );
     }
 
-    /// The test's side: waits until the other thread stops there, failing
-    /// at once if it finished without stopping; the returned guard lets it
-    /// go when it drops, unwinding included.
     #[track_caller]
     fn meet(&self) -> Release<'_> {
         let (met, _) = self
@@ -243,8 +197,6 @@ impl Meeting {
     }
 }
 
-/// Marks a [`Meeting`]'s other thread finished when it drops, whether
-/// that thread's work returned or unwound.
 struct Done<'a>(&'a Meeting);
 
 impl Drop for Done<'_> {
@@ -253,7 +205,6 @@ impl Drop for Done<'_> {
     }
 }
 
-/// Lets a [`Meeting`]'s stopped thread go when it drops.
 struct Release<'a>(&'a Meeting);
 
 impl Drop for Release<'_> {
@@ -262,10 +213,6 @@ impl Drop for Release<'_> {
     }
 }
 
-/// A ring's memory seen through the requests made of it: each one is
-/// logged, and the one for `stop`'s words (asked for once) stops at its
-/// meeting point until the test's thread lets it go, so that thread can act
-/// in between.
 struct Watched<'a> {
     ring: &'a [AtomicU64],
     log: Mutex<Vec<(usize, usize)>>,
@@ -311,7 +258,6 @@ impl Words for Watched<'_> {
     }
 }
 
-/// The two runs of words a copy of slot `slot`'s frame asks for.
 fn copy_chunks(g: Geometry, slot: usize) -> [(usize, usize); 2] {
     let start = g.frame_start(slot);
     [
@@ -320,14 +266,10 @@ fn copy_chunks(g: Geometry, slot: usize) -> [(usize, usize); 2] {
     ]
 }
 
-/// Whether a request is the watermark's word or lies inside `g`'s slots,
-/// the only words a reader asks for.
 fn in_ring(g: Geometry, (start, len): (usize, usize)) -> bool {
     (start, len) == (WATERMARK_WORD, 1) || (start >= HEADER_WORDS && start + len <= g.words())
 }
 
-/// Asserts every request in `log` is the watermark or lies inside `g`'s
-/// slots, and every run of more than one word inside slot `slot`'s frame.
 #[track_caller]
 fn assert_bounded(log: &[(usize, usize)], g: Geometry, slot: usize) {
     let frame = g.frame_start(slot)..g.frame_start(slot) + g.frame_words();
@@ -351,15 +293,11 @@ fn assert_bounded(log: &[(usize, usize)], g: Geometry, slot: usize) {
 fn ring_supervision_words_read_back_what_the_worker_wrote() {
     let g = Geometry::new(64, 48).unwrap();
     let ring = section(g);
-    // A new ring starts its supervision words at zero, whatever the
-    // section held.
     ring[PROGRESS_WORD].store(99, Ordering::Relaxed);
     ring[STATE_WORD].store(2, Ordering::Relaxed);
     let mut reader = Reader::new(&ring[..], g, WINDOW).unwrap();
     assert_eq!(supervision(&ring[..]), Some((0, None)));
     assert_eq!(ring[1].load(Ordering::Relaxed), VERSION);
-    // The decoder's progress and the player's state, as the worker writes
-    // them.
     let w = Writer::attach(&ring[..]).unwrap();
     for _ in 0..3 {
         w.progress(&ring[..]);
@@ -368,11 +306,8 @@ fn ring_supervision_words_read_back_what_the_worker_wrote() {
         w.state(&ring[..], state);
         assert_eq!(supervision(&ring[..]), Some((3, Some(state))));
     }
-    // A word no state has reads as none.
     ring[STATE_WORD].store(9, Ordering::Relaxed);
     assert_eq!(supervision(&ring[..]), Some((3, None)));
-    // The reader counts the slots it frees, the game's own count beside
-    // the worker's watermark.
     for seq in 1..=3 {
         publish(&ring, seq, 1, stamp(seq - 1));
     }
@@ -383,10 +318,8 @@ fn ring_supervision_words_read_back_what_the_worker_wrote() {
     assert_eq!(reader.freed(), 2);
     read(&mut reader, &ring[..], stamp(2)).unwrap();
     assert_eq!(reader.freed(), 3);
-    // A ring of the version before is not this layout.
     ring[1].store(VERSION - 1, Ordering::Relaxed);
     assert_eq!(Writer::attach(&ring[..]).err(), Some(Refused::Layout));
-    // A section too short for the header has no supervision words.
     assert_eq!(supervision(&ring[..STATE_WORD]), None);
     assert_eq!(watermark(&ring[..WATERMARK_WORD]), None);
 }
@@ -417,14 +350,11 @@ fn ring_round_trip_writer_to_reader() {
     let writer = Writer::attach(ring).unwrap();
     assert_eq!(writer.geometry(), g, "the worker reads the game's geometry");
 
-    // Three frames; the first is not due yet.
     for seq in 1..=3 {
         publish(ring, seq, 1, stamp(seq));
     }
     assert_eq!(read(&mut reader, ring, stamp(1) - 1), Ok(Read::default()));
 
-    // At the second's stamp it is taken whole, freed with the first; the
-    // third stays.
     let at_two = read(&mut reader, ring, stamp(2)).unwrap();
     assert_eq!(
         (at_two.frame(), at_two.freed),
@@ -445,8 +375,6 @@ fn ring_round_trip_writer_to_reader() {
         "nothing is taken while nothing newer is due"
     );
 
-    // The two freed slots and the first one claimed take three more
-    // frames: the ring is full, with frames 3 to 6.
     for seq in 4..=6 {
         publish(ring, seq, 1, stamp(seq));
     }
@@ -455,7 +383,6 @@ fn ring_round_trip_writer_to_reader() {
     assert_whole(&at_five, g, 5);
     let free = writer.claim(ring).expect("frames 3 to 5 freed a slot");
 
-    // A new run: frame 6 of run 1, due as it is, is freed unread.
     let window = Window {
         first: 5_000_000,
         last: 9_000_000,
@@ -495,8 +422,6 @@ fn ring_round_trip_writer_to_reader() {
     assert_eq!(read(&mut reader, ring, 0), Ok(Read::default()));
 }
 
-/// A ring with frame 1 (stamp 1 000) taken and frame 2 (stamp 2 000) in
-/// slot 1, and frame 1's slot free again.
 fn taken_one(g: Geometry) -> (Vec<AtomicU64>, Reader) {
     let mem = section(g);
     let mut reader = Reader::new(&*mem, g, WINDOW).unwrap();
@@ -587,7 +512,6 @@ fn ring_rejects_bad_index_sequence_stamp_state() {
     ];
     for (what, corrupt, fault) in cases {
         let (mem, mut reader) = taken_one(g);
-        // Another player's ring, which keeps serving.
         let (other_mem, mut other) = taken_one(g);
         corrupt(&mem, g);
         let watched = Watched::new(&mem);
@@ -627,8 +551,6 @@ fn ring_reader_copies_only_parent_sized_bytes() {
     let ring = &*mem;
     let mut reader = Reader::new(ring, g, WINDOW).unwrap();
     let writer = Writer::attach(ring).unwrap();
-    // Slot 0 stays claimed and is never published; frame 1 goes in slot 1,
-    // between it and slot 2, whose words hold a sentinel.
     let _held = writer.claim(ring).unwrap();
     assert_eq!(publish(ring, 1, 1, 1_000), 1);
     let sentinel = 0xa5a5_a5a5_a5a5_a5a5;
@@ -679,11 +601,9 @@ fn ring_reader_copies_only_parent_sized_bytes() {
         copy_chunks(g, 1),
         "the copy reads the slot's frame, word for word"
     );
-    // `read` asserts the take wrote nothing outside the frame's bytes.
     assert_whole(&one, g, 1);
 }
 
-/// A small generator of words, the same for every run.
 struct Xorshift(u64);
 
 impl Xorshift {
@@ -701,9 +621,6 @@ fn ring_arbitrary_writer_stays_safe_and_bounded() {
     let g = large();
     let scribble = 0x5a5a_5a5a_5a5a_5a5a;
 
-    // A writer that rewrites the frame being copied, its slot's words left
-    // as they were: the copy stays inside the slot and the sink's frame,
-    // and the frame it gives is torn, which no check can tell.
     let mem = section(g);
     let ring = &*mem;
     let mut reader = Reader::new(ring, g, WINDOW).unwrap();
@@ -736,8 +653,6 @@ fn ring_arbitrary_writer_stays_safe_and_bounded() {
         "the second chunk, copied after the rewrite: a torn frame"
     );
 
-    // A writer that rewrites the slot's own words during the copy fails the
-    // player, whichever word it rewrites.
     for (what, i, value) in [
         ("its sequence", SEQ, 9),
         ("its state", STATE, 0),
@@ -776,10 +691,6 @@ fn ring_arbitrary_writer_stays_safe_and_bounded() {
         );
     }
 
-    // Arbitrary words in every slot, some of them near a valid frame's:
-    // each read stays inside the ring, runs of words inside one slot's
-    // frame; a frame it takes is due and in the window, and a fault is
-    // kept.
     let g = Geometry::new(16, 9).unwrap();
     let mut rng = Xorshift(0x9e37_79b9_7f4a_7c15);
     let mut outcomes = [0_usize; 3];
@@ -789,8 +700,6 @@ fn ring_arbitrary_writer_stays_safe_and_bounded() {
         for w in &mem[HEADER_WORDS..] {
             w.store(rng.next(), Ordering::Relaxed);
         }
-        // The watermark at or above every near-valid sequence, and each
-        // slot word near a valid frame's; one in eight of them arbitrary.
         let watermark = if rng.next().is_multiple_of(8) {
             rng.next()
         } else {
@@ -855,9 +764,6 @@ fn ring_arbitrary_writer_stays_safe_and_bounded() {
     );
 }
 
-/// `peek` then `take` writes the frame due, each plane's rows at the pitch,
-/// the planes back to back, touches no row's padding, and frees the frames
-/// up to it.
 #[test]
 fn ring_take_into_writes_the_due_frame_at_the_pitch() {
     let g = large();
@@ -925,7 +831,6 @@ fn ring_take_into_writes_the_due_frame_at_the_pitch() {
         out == want,
         "each plane's rows at the pitch, the padding untouched"
     );
-    // Frames 1 and 2 are free, 3 is not due.
     assert_eq!(reader.freed(), 2);
     assert_eq!(reader.peek(ring, stamp(2)).unwrap().due, None);
     publish(ring, 4, 1, stamp(4));
@@ -934,9 +839,6 @@ fn ring_take_into_writes_the_due_frame_at_the_pitch() {
     assert_whole(&five, g, 5);
 }
 
-/// A take refuses a pitch below its plane's width, a sink that refuses
-/// bytes, and a frame peeked before a new run or taken already: each fails
-/// the player, which then reads nothing more.
 #[test]
 fn ring_take_refused_fails_the_player() {
     let g = Geometry::new(16, 9).unwrap();
@@ -1000,12 +902,6 @@ fn ring_take_refused_fails_the_player() {
     }
 }
 
-/// A first peek takes the run's oldest frame (design.md "Rendering and
-/// Skins", video frames; skin movies, before a movie's clock starts),
-/// whatever the stamps, and frees nothing after it; the header's reserved
-/// words are written zero over whatever the section held.
-// Revert: the first peek choosing the newest frame -> "the run's oldest
-// frame".
 #[test]
 fn ring_first_peek_takes_the_runs_oldest_frame() {
     let g = Geometry::new(16, 9).unwrap();
@@ -1024,7 +920,6 @@ fn ring_first_peek_takes_the_runs_oldest_frame() {
     let r = first(&mut reader, &mem).unwrap();
     assert_whole(&r, g, 1);
     assert_eq!(reader.freed(), 1, "the run's oldest frame");
-    // The frames after it are later than it: none is due at its stamp.
     assert_eq!(
         read(&mut reader, &*mem, 500_000 + stamp(1)),
         Ok(Read::default())
@@ -1033,14 +928,6 @@ fn ring_first_peek_takes_the_runs_oldest_frame() {
     assert_whole(&r, g, 3);
 }
 
-/// A first peek keeps the run boundary as a peek does (design.md
-/// "Rendering and Skins", video frames): over a full queue of an earlier
-/// run it frees that run unread and takes nothing, then takes the new
-/// run's oldest frame across a gap in its stamps; a frame of a run not
-/// started fails the player; and a later peek invalidates the frame the
-/// first one found.
-// Revert: the first peek skipping the old run's release -> "the old run
-// freed unread".
 #[test]
 fn ring_first_peek_keeps_the_run_boundary() {
     let g = Geometry::new(16, 9).unwrap();
@@ -1058,7 +945,6 @@ fn ring_first_peek_keeps_the_run_boundary() {
     assert_eq!(reader.freed(), 4);
     publish(&mem, 5, run, 0);
     publish(&mem, 6, run, 2_000_000);
-    // The token of a first peek is gone once a later peek finds nothing.
     let found = reader.peek_first(&*mem).unwrap().due.unwrap();
     assert_eq!(found.seq(), 5);
     assert_eq!(reader.peek(&*mem, -1).unwrap().due, None);
@@ -1089,7 +975,6 @@ fn ring_first_peek_keeps_the_run_boundary() {
     );
 }
 
-/// A first peek and the take after it, as [`read`] does at a time.
 fn first(reader: &mut Reader, ring: &[AtomicU64]) -> Result<Read, Fault> {
     let peek = reader.peek_first(ring)?;
     let Some(d) = peek.due else {
@@ -1111,7 +996,6 @@ fn first(reader: &mut Reader, ring: &[AtomicU64]) -> Result<Read, Fault> {
     })
 }
 
-/// The slot holding frame `seq`, as a fault names it.
 fn found_slot(ring: &[AtomicU64], g: Geometry, seq: u64) -> u8 {
     let slot = (0..SLOTS)
         .find(|&s| slot_word(ring, g, s, SEQ).load(Ordering::Relaxed) == seq)
@@ -1119,12 +1003,6 @@ fn found_slot(ring: &[AtomicU64], g: Geometry, seq: u64) -> u8 {
     u8::try_from(slot).unwrap()
 }
 
-/// A late frame is dropped only for a newer one that is also due
-/// (design.md "Rendering and Skins", video frames): with the ring holding
-/// four frames and the time 780 ms in, the peek takes the newest, late,
-/// and frees the three before it unread; a frame not due yet stays.
-// Revert: a peek taking the oldest due frame -> "the newest late frame
-// taken".
 #[test]
 fn ring_takes_the_newest_late_frame() {
     let g = Geometry::new(16, 9).unwrap();
@@ -1142,10 +1020,8 @@ fn ring_takes_the_newest_late_frame() {
     assert_whole(&r, g, 4);
 }
 
-/// The slot header's duration word.
 const DURATION_WORD: usize = 6;
 
-/// Publishes frame `seq` of run 1 at `at`, lasting `duration`.
 #[track_caller]
 fn publish_lasting(ring: &[AtomicU64], seq: u64, at: i64, duration: i64) -> usize {
     let w = Writer::attach(ring).unwrap();
@@ -1157,9 +1033,6 @@ fn publish_lasting(ring: &[AtomicU64], seq: u64, at: i64, duration: i64) -> usiz
     index
 }
 
-/// A frame taken carries the duration the worker published with it
-/// (design.md "Rendering and Skins", video frames), and a ring of the
-/// version before durations is not this layout.
 // Covers: T02
 #[test]
 fn a_taken_frame_carries_its_duration() {
@@ -1187,9 +1060,6 @@ fn a_taken_frame_carries_its_duration() {
     );
 }
 
-/// A duration of 0, past the longest frame, or whose end overflows the
-/// stamps fails the player ("Threat Model" T02), which then reads nothing
-/// more; a duration of the longest frame passes.
 // Covers: T02
 #[test]
 fn a_duration_out_of_range_fails_the_player() {
@@ -1224,8 +1094,6 @@ fn a_duration_out_of_range_fails_the_player() {
     );
 }
 
-/// A duration that changes while its frame is copied fails the take: the
-/// words read again after the copy name another frame.
 // Covers: T02
 #[test]
 fn a_duration_changed_during_the_copy_fails_the_take() {
@@ -1247,10 +1115,6 @@ fn a_duration_changed_during_the_copy_fails_the_take() {
     assert_eq!(reader.fault(), Some(Fault::Changed { slot: 0 }));
 }
 
-/// A peek says whether a published frame of the current run stays untaken
-/// once its choice is taken (design.md "Rendering and Skins", video
-/// frames): a newer frame not due yet does, a frame of an earlier run does
-/// not.
 // Covers: T02
 #[test]
 fn left_tells_whether_frames_of_the_run_remain() {
@@ -1268,7 +1132,6 @@ fn left_tells_whether_frames_of_the_run_remain() {
     assert_eq!(peek.due.map(|d| d.seq()), Some(2));
     assert!(!peek.left, "frame 2 is the last");
     read(&mut reader, ring, 250_000).unwrap();
-    // A frame of run 1 the game never took, then run 2.
     publish(ring, 3, 1, 300_000);
     assert_eq!(reader.start_run(WINDOW), 2);
     let peek = reader.peek(ring, 0).unwrap();
@@ -1279,7 +1142,6 @@ fn left_tells_whether_frames_of_the_run_remain() {
     assert!(peek.left, "run 2's frame, none due");
 }
 
-/// Publishes frame `seq` of run 1 at `at`, its chroma sited at `chroma`.
 #[track_caller]
 fn publish_sited(ring: &[AtomicU64], seq: u64, at: i64, chroma: ChromaLocation) -> usize {
     let w = Writer::attach(ring).unwrap();
@@ -1291,12 +1153,6 @@ fn publish_sited(ring: &[AtomicU64], seq: u64, at: i64, chroma: ChromaLocation) 
     index
 }
 
-/// Each frame carries its own chroma location (design.md "Rendering and
-/// Skins", video frames): the peek's choice and the frame taken hold the
-/// one its slot held, every location FFmpeg names passes, and a slot word
-/// that names none (unspecified, or past the six) fails the player as a
-/// ring fault, which then reads nothing more. A ring of version 6, whose
-/// slots hold no location, is not this layout.
 // Covers: T02
 #[test]
 fn each_frame_carries_its_chroma_location() {
@@ -1344,9 +1200,6 @@ fn each_frame_carries_its_chroma_location() {
     );
 }
 
-/// A chroma location that changes to another valid one while its frame is
-/// copied fails the take as a torn read: the words read again after the
-/// copy name another frame.
 // Covers: T02
 #[test]
 fn a_chroma_location_changed_during_the_copy_fails_the_take() {
@@ -1368,9 +1221,6 @@ fn a_chroma_location_changed_during_the_copy_fails_the_take() {
     assert_eq!(reader.fault(), Some(Fault::Changed { slot: 0 }));
 }
 
-/// A ring whose worker reuses a slot the moment the reader frees it: at
-/// each access, every free slot already holds the next frame's chroma
-/// location, as a worker that claimed it and wrote its words would.
 struct Reusing<'a> {
     ring: &'a [AtomicU64],
     g: Geometry,
@@ -1389,9 +1239,6 @@ impl Words for Reusing<'_> {
     }
 }
 
-/// The frame a take returns carries the location its slot held when the
-/// take found it, never one read from the slot after the take freed it,
-/// which the worker may already be writing for its next frame.
 // Covers: T02
 #[test]
 fn a_taken_frame_keeps_its_location_when_its_slot_is_reused_at_once() {
@@ -1409,7 +1256,6 @@ fn a_taken_frame_keeps_its_location_when_its_slot_is_reused_at_once() {
         .take(&reusing, due, tight(g), &mut |_, _| true)
         .unwrap();
     assert_eq!(f.chroma, ChromaLocation::Left);
-    // The worker's next access finds the slot free and reuses it.
     let _ = reusing.words(0, 1);
     assert_eq!(
         slot_word(&mem, g, 0, CHROMA).load(Ordering::Relaxed),

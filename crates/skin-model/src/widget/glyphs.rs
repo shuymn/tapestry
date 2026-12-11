@@ -35,31 +35,20 @@ const FULLWIDTH_TILDE: u32 = 0xFF5E;
 /// `□ ▢ ☐ ■ ?` (`SkinTextBitmap.java:350`).
 const MISSING_CANDIDATES: [u32; 5] = [0x25A1, 0x25A2, 0x2610, 0x25A0, '?' as u32];
 
-/// One glyph of a laid-out line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GlyphQuad {
-    /// Left, top, width and height in em, from the pen origin on the
-    /// box's top.
     pub(crate) ink: [f32; 4],
-    /// The uv-table index of its page's frame.
     pub(crate) frame: u32,
-    /// Its rectangle in its page, in pixels.
     pub(crate) src: [u16; 4],
-    /// Its page's width and height, in pixels.
     pub(crate) page: [u16; 2],
 }
 
-/// A laid-out line: its width and its glyphs, in em.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GlyphLine {
     pub(crate) width_em: f32,
     pub(crate) quads: Box<[GlyphQuad]>,
 }
 
-/// Bitmap lines laid out before they install, one entry per text slot of
-/// the skin that laid them out
-/// ([`Skin::loading_bitmap_lines`](crate::Skin::loading_bitmap_lines));
-/// a slot without a line is `None`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BitmapLines(Box<[Option<GlyphLine>]>);
 
@@ -68,46 +57,37 @@ impl BitmapLines {
         Self(lines)
     }
 
-    /// The number of slots.
     #[must_use]
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// Whether it has no slots.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// The bytes its slots and their glyphs take on the heap.
     #[must_use]
     pub fn heap_bytes(&self) -> usize {
         lines_bytes(&self.0)
     }
 
-    /// The lines, one per slot. Allocates nothing.
     #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     pub(crate) fn lines(&self) -> &[Option<GlyphLine>] {
         &self.0
     }
 
-    /// Takes `slot`'s line, leaving none.
     pub(crate) fn take(&mut self, slot: u16) -> Option<GlyphLine> {
         self.0.get_mut(usize::from(slot)).and_then(Option::take)
     }
 }
 
-/// The heap bytes of `lines`, one per text slot: the slots and every
-/// line's glyphs. Allocates nothing.
 pub(crate) fn lines_bytes(lines: &[Option<GlyphLine>]) -> usize {
     let glyphs: usize = lines.iter().flatten().map(|l| size_of_val(&*l.quads)).sum();
     size_of_val(lines) + glyphs
 }
 
-/// A glyph found for a character: from which file, with which y adjust,
-/// and whether it keeps its kerning.
 #[derive(Clone, Copy)]
 struct Pick<'a> {
     glyph: FntGlyph,
@@ -116,12 +96,8 @@ struct Pick<'a> {
     kerns: bool,
 }
 
-/// The glyph for `code` by the missing-glyph chain.
 fn pick<'a>(primary: &'a Fnt, fallbacks: &[&'a Fnt], code: u32) -> Option<Pick<'a>> {
     let own = |code: u32| primary.file.glyph(code).copied();
-    // A fallback's glyph moves by the representative offsets' difference,
-    // as the source aligns it, so imported text lands where its author
-    // placed it.
     let copy = |glyph, font: &'a Fnt| Pick {
         glyph,
         font,
@@ -174,15 +150,12 @@ fn pick<'a>(primary: &'a Fnt, fallbacks: &[&'a Fnt], code: u32) -> Option<Pick<'
     primary.file.missing().map(primary_copy)
 }
 
-/// `v` pixels in em of `size`, if within ±[`MAX_TEXT_EM`].
 fn em(v: i64, size: f64) -> Option<f32> {
     // Every value is below 2^40: exact in f64.
     let e = v as f64 / size;
     (e.abs() <= f64::from(MAX_TEXT_EM)).then_some(f32_of(e))
 }
 
-/// Lays out `text` with bitmap font `font` of `sheet`; `None` for an
-/// unknown font, or a line with a value beyond ±[`MAX_TEXT_EM`].
 pub(crate) fn layout(sheet: &Sheet, font: u32, text: &str) -> Option<GlyphLine> {
     let chain = sheet.bitmap_fonts().get(usize::try_from(font).ok()?)?;
     let fonts = chain

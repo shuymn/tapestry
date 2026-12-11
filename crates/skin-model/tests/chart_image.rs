@@ -1,8 +1,3 @@
-//! A chart's own images (`skin_model::chart_image`): names confined to the
-//! chart folder (design.md "Threat Model", T08), the skin images' caps,
-//! the observation a read returns, and the pixels fitted into a slot as
-//! the atlas lays out a cell. Every image is generated here.
-
 mod image_support;
 
 use std::cell::Cell;
@@ -18,8 +13,6 @@ use skin_model::chart_image::{
 };
 use skin_model::{GUTTER, MAX_FILE_BYTES, MAX_PATH_BYTES, MIP_LEVELS};
 
-/// An identity every file shares: observations then differ only by path,
-/// length and modification time.
 fn fixed(_: &File) -> Option<FileIdentity> {
     Some(FileIdentity(1))
 }
@@ -32,7 +25,6 @@ fn slot(side: u32) -> Slot {
     Slot::new([side, side]).unwrap()
 }
 
-/// Reads `label` in `root` into a slot of `side`, never cancelled.
 fn read_in(root: &Path, label: &str, side: u32) -> Read {
     let dir = ChartDir::new(root).unwrap();
     read(&dir, label, &[], slot(side), &never, &fixed)
@@ -49,18 +41,15 @@ fn absent(r: &Read) -> Absent {
     r.image.clone().unwrap_err()
 }
 
-/// The texel at (`x`, `y`) of level `k`.
 fn texel(f: &Fitted, k: usize, x: u32, y: u32) -> [u8; 4] {
     let [w, _] = f.level_size(k).unwrap();
     let at = ((y * w + x) * 4) as usize;
     f.levels()[k][at..at + 4].try_into().unwrap()
 }
 
-/// `img` encoded as `format`.
 fn encoded(img: &RgbaImage, format: ImageFormat) -> Vec<u8> {
     let mut bytes = Cursor::new(Vec::new());
     match format {
-        // JPEG and BMP here carry no alpha.
         ImageFormat::Jpeg => image::DynamicImage::ImageRgba8(img.clone())
             .to_rgb8()
             .write_to(&mut bytes, format)
@@ -70,8 +59,6 @@ fn encoded(img: &RgbaImage, format: ImageFormat) -> Vec<u8> {
     bytes.into_inner()
 }
 
-/// A PNG whose header says `w`×`h`, with an empty image data chunk:
-/// enough for the header's caps, which refuse it before any decode.
 fn png_header(w: u32, h: u32) -> Vec<u8> {
     fn crc(bytes: &[u8]) -> u32 {
         let mut c = !0_u32;
@@ -106,7 +93,6 @@ fn names_that_leave_the_folder_are_unresolved_without_reading() {
     let outer = dir();
     let root = outer.path().join("chart");
     fs::create_dir_all(root.join("a")).unwrap();
-    // Every target exists, so only the name rules can refuse them.
     save(outer.path(), "x.png", &solid(1, 1, [255; 4]));
     save(&root, "x.png", &solid(1, 1, [255; 4]));
     let unc = "\\\\server\\s\\x.png".to_owned();
@@ -149,9 +135,6 @@ fn names_that_leave_the_folder_are_unresolved_without_reading() {
 #[test]
 fn an_overlong_name_is_refused_whole_never_shortened() {
     let d = dir();
-    // The first `MAX_PATH_BYTES` bytes would name a file that exists if
-    // the name were cut; no such cut name can be created on every file
-    // system, so the check is that the refusal comes before any lookup.
     let long = format!("{}.png", "a".repeat(MAX_PATH_BYTES + 1 - 4));
     assert_eq!(long.len(), MAX_PATH_BYTES + 1);
     let r = read_in(d.path(), &long, 64);
@@ -162,9 +145,6 @@ fn an_overlong_name_is_refused_whole_never_shortened() {
             why: Unresolved::Overlong
         }
     );
-    // Trimming happens before the length is checked: at the limit with
-    // surrounding spaces is a name, kept whole, which the file system then
-    // finds missing or refuses itself.
     let at = format!("  {}.png ", "a".repeat(MAX_PATH_BYTES - 4));
     let r = read_in(d.path(), &at, 64);
     let Binding::Unresolved { name, why } = &r.binding else {
@@ -224,7 +204,6 @@ fn missing_files_and_folders_are_unresolved_and_no_other_extension_is_tried() {
     assert_eq!(absent(&r), Absent::Unresolved(Unresolved::Missing));
     let r = read_in(d.path(), "folder", 64);
     assert_eq!(absent(&r), Absent::Unresolved(Unresolved::NotAFile));
-    // A caller's fallbacks (S15's BGA) are tried in order after the name.
     let chart = ChartDir::new(d.path()).unwrap();
     let r = read(&chart, "x.png", &["jpg", "bmp"], slot(64), &never, &fixed);
     let Binding::Resolved { path, name, .. } = &r.binding else {
@@ -272,7 +251,6 @@ fn files_over_the_byte_cap_are_refused_before_reading() {
     assert_eq!(absent(&r), Absent::Unresolved(Unresolved::TooLarge));
 }
 
-/// A side of exactly the cap is admitted and decoded.
 #[test]
 fn a_side_of_exactly_the_cap_is_decoded() {
     let d = dir();
@@ -286,7 +264,6 @@ fn a_side_of_exactly_the_cap_is_decoded() {
 fn the_side_and_texel_caps_refuse_by_the_header() {
     let d = dir();
     fs::write(d.path().join("wide.png"), png_header(16_385, 1)).unwrap();
-    // 2 191 × 5 743 is 12 Mi + 1 texels.
     assert_eq!(2_191 * 5_743, (12 << 20) + 1);
     fs::write(d.path().join("over.png"), png_header(2_191, 5_743)).unwrap();
     assert_eq!(
@@ -302,7 +279,6 @@ fn the_side_and_texel_caps_refuse_by_the_header() {
 #[test]
 fn an_image_of_exactly_the_texel_cap_is_decoded_and_fitted() {
     let d = dir();
-    // 4 096 × 3 072 is exactly 12 Mi texels.
     save(d.path(), "cap.png", &solid(4_096, 3_072, [10, 20, 30, 255]));
     let f = fitted(read_in(d.path(), "cap.png", 1_024));
     assert_eq!(f.native(), [4_096, 3_072]);
@@ -323,7 +299,6 @@ fn png_jpeg_and_bmp_decode_and_other_formats_are_absent() {
         let f = fitted(read_in(d.path(), name, 64));
         assert_eq!((f.native(), f.content()), ([4, 2], [4, 2]), "{name}");
     }
-    // A GIF's signature is recognised, but no GIF decoder is built in.
     fs::write(
         d.path().join("a.gif"),
         b"GIF89a\x01\x00\x01\x00\x00\x00\x00;",
@@ -332,7 +307,6 @@ fn png_jpeg_and_bmp_decode_and_other_formats_are_absent() {
     assert_eq!(absent(&read_in(d.path(), "a.gif", 64)), Absent::Format);
     fs::write(d.path().join("a.txt"), b"not an image at all").unwrap();
     assert_eq!(absent(&read_in(d.path(), "a.txt", 64)), Absent::Format);
-    // A PNG cut after its header decodes to nothing.
     let mut cut = encoded(&solid(64, 64, [1; 4]), ImageFormat::Png);
     cut.truncate(cut.len() - 20);
     fs::write(d.path().join("cut.png"), cut).unwrap();
@@ -349,12 +323,6 @@ fn slots_take_gutters_aligned_sides_only() {
     assert_eq!(slot(1_024).max_content(), [1_008, 1_008]);
 }
 
-/// A pool cell is a reach padded as a fit is (aligned to 8, a gutter on
-/// each side), aligned up to 64 and capped at its slot (AC-S12): content
-/// of `64k - 16` texels fits a `64k` side, one more texel takes the next
-/// step; a reach of 0 gets one step; a capped side is the slot's, which
-/// may be a multiple of 8 only; every cell is a slot holding its reach
-/// unless capped.
 #[test]
 fn a_cell_holds_its_reach_aligned_and_capped() {
     use skin_model::chart_image::CELL_ALIGN;
@@ -371,9 +339,7 @@ fn a_cell_holds_its_reach_aligned_and_capped() {
             "{k}"
         );
     }
-    // The 8 alignment comes first: 41 pads to 48, then 64.
     assert_eq!(Slot::cell([41, 49], cap).size(), [64, 128]);
-    // Capped: the slot's side, past a 64 step or not.
     assert_eq!(Slot::cell([1_009, 529], cap).size(), [1_024, 544]);
     assert_eq!(Slot::cell([u32::MAX, u32::MAX], cap).size(), [1_024, 544]);
     for r in (0..1_100).step_by(7) {
@@ -390,9 +356,6 @@ fn a_cell_holds_its_reach_aligned_and_capped() {
     }
 }
 
-/// A picture that fills its slot less the gutters is written at its own
-/// size, and its allocation, gutters included, is the whole slot: level 0
-/// is uploaded at the slot's origin, its content `GUTTER` texels in.
 #[test]
 fn a_full_slot_is_one_allocation_with_its_gutters() {
     let d = dir();
@@ -427,12 +390,10 @@ fn a_large_picture_is_downscaled_keeping_its_aspect() {
     let f = fitted(read_in(d.path(), "wide.png", 1_024));
     assert_eq!(f.native(), [1_920, 1_080]);
     assert_eq!(f.content(), [1_008, 567]);
-    // 567 rounds up to 568, then a gutter each side.
     assert_eq!(f.padded(), [1_024, 584]);
     assert_eq!(texel(&f, 0, GUTTER + 500, GUTTER + 300), [40, 80, 120, 255]);
 }
 
-/// A very thin picture keeps at least one texel across.
 #[test]
 fn thin_pictures_keep_a_texel_and_pad_to_alignment() {
     let d = dir();
@@ -447,9 +408,6 @@ fn thin_pictures_keep_a_texel_and_pad_to_alignment() {
     }
 }
 
-/// An odd size is padded to the alignment, and every texel outside the
-/// content, padding and gutter alike, repeats the nearest content texel,
-/// premultiplied.
 #[test]
 fn odd_sizes_are_padded_and_extruded() {
     let d = dir();
@@ -461,18 +419,14 @@ fn odd_sizes_are_padded_and_extruded() {
     save(d.path(), "odd.png", &img);
     let f = fitted(read_in(d.path(), "odd.png", 64));
     assert_eq!((f.content(), f.padded()), ([5, 3], [24, 24]));
-    // Premultiplied: 255 · 128 / 255 rounds to 128.
     assert_eq!(texel(&f, 0, GUTTER, GUTTER), [128, 0, 0, 128]);
     assert_eq!(texel(&f, 0, 0, 0), [128, 0, 0, 128]);
     let last = [200, 200, 7, 255];
     assert_eq!(texel(&f, 0, GUTTER + 4, GUTTER + 2), last);
-    // The alignment padding right of and below the content, and the far
-    // gutter corner.
     assert_eq!(texel(&f, 0, GUTTER + 5, GUTTER + 2), last);
     assert_eq!(texel(&f, 0, GUTTER + 4, GUTTER + 4), last);
     assert_eq!(texel(&f, 0, 23, 23), last);
     assert_eq!(texel(&f, 0, GUTTER + 2, 23), [100, 200, 7, 255]);
-    // Level 1 is the 2×2 mean of level 0, rounded to nearest.
     let mean = |c: usize| {
         let s: u32 = [(22, 22), (23, 22), (22, 23), (23, 23)]
             .iter()
@@ -483,10 +437,6 @@ fn odd_sizes_are_padded_and_extruded() {
     assert_eq!(texel(&f, 1, 11, 11), [mean(0), mean(1), mean(2), mean(3)]);
 }
 
-/// Filtering premultiplied texels keeps colour off fully transparent
-/// texels: every texel of a downscaled white over transparent black stays
-/// white premultiplied (colour equal to alpha). Filtering straight colour
-/// first would darken the half-covered texels.
 #[test]
 fn the_area_filter_runs_on_premultiplied_texels() {
     let d = dir();
@@ -508,10 +458,6 @@ fn the_area_filter_runs_on_premultiplied_texels() {
     }
 }
 
-/// The observation a read returns is the one whose bytes it decoded: a
-/// file replaced while it is read is read again, and the new observation
-/// returned with the new pixels. Restoring the original bytes, length
-/// and time afterwards is still a change against that observation.
 #[test]
 fn a_read_returns_the_observation_it_decoded() {
     let d = dir();
@@ -521,7 +467,6 @@ fn a_read_returns_the_observation_it_decoded() {
     fs::write(&file, &first).unwrap();
     let original = fs::metadata(&file).unwrap().modified().unwrap();
     let chart = ChartDir::new(d.path()).unwrap();
-    // Replaced once, at the first checkpoint, after resolution.
     let calls = Cell::new(0);
     let replace_once = || {
         calls.set(calls.get() + 1);
@@ -538,7 +483,6 @@ fn a_read_returns_the_observation_it_decoded() {
     let f = fitted(r.clone());
     assert_eq!(f.native(), [3, 3]);
     assert_eq!(texel(&f, 0, GUTTER, GUTTER), [2, 2, 2, 255]);
-    // The original bytes and time back: not the observation just read.
     fs::write(&file, &first).unwrap();
     File::options()
         .write(true)
@@ -548,21 +492,12 @@ fn a_read_returns_the_observation_it_decoded() {
         .unwrap();
     let now = resolve(&chart, "s.png", &[], &fixed);
     assert!(!now.same_as(&r.binding));
-    // And an unchanged file is the same observation.
     assert!(now.same_as(&resolve(&chart, "s.png", &[], &fixed)));
 }
 
-/// A file changed in place after the handle's first observation (here
-/// while its identity is asked, after its metadata was read) is not the
-/// file resolved, whatever its new bytes make of the read: a valid image,
-/// a header over a cap, or bytes that are no image. Each outcome carries
-/// the observation of the bytes it came from, so restoring the original
-/// bytes, time and identity is not taken for the file just read.
 #[test]
 fn an_outcome_carries_the_observation_of_its_own_bytes() {
     let original = encoded(&solid(2, 2, [1, 1, 1, 255]), ImageFormat::Png);
-    // What each replacement is, its bytes, and the native size or absence
-    // a read of it gives.
     type Case = (&'static str, Vec<u8>, Result<[u32; 2], Absent>);
     let replacements: [Case; 3] = [
         (
@@ -587,8 +522,6 @@ fn an_outcome_carries_the_observation_of_its_own_bytes() {
         fs::write(&file, &original).unwrap();
         let time = fs::metadata(&file).unwrap().modified().unwrap();
         let chart = ChartDir::new(d.path()).unwrap();
-        // The second identity asked is the data handle's first
-        // observation, after resolution's.
         let asked = Cell::new(0);
         let change_in_place = |_: &File| {
             asked.set(asked.get() + 1);
@@ -607,7 +540,6 @@ fn an_outcome_carries_the_observation_of_its_own_bytes() {
             expected,
             "{what}"
         );
-        // The original bytes, time and identity back.
         fs::write(&file, &original).unwrap();
         File::options()
             .write(true)
@@ -628,7 +560,6 @@ fn a_file_changing_on_every_read_is_absent() {
     fs::write(&file, bytes(1)).unwrap();
     let chart = ChartDir::new(d.path()).unwrap();
     let n = Cell::new(1);
-    // Replaced at the first checkpoint of each attempt: before the open.
     let replace = || {
         n.set(n.get() + 1);
         fs::write(&file, bytes(n.get())).unwrap();
@@ -638,8 +569,6 @@ fn a_file_changing_on_every_read_is_absent() {
     assert_eq!(absent(&r), Absent::Changed);
 }
 
-/// Two observations match only when both identities are known: without
-/// one, a file is never taken as unchanged.
 #[test]
 fn an_unavailable_identity_never_matches() {
     let d = dir();
@@ -656,8 +585,6 @@ fn an_unavailable_identity_never_matches() {
     assert!(c.same_as(&resolve(&chart, "s.png", &[], &fixed)));
 }
 
-/// Resolving again observes absence too: a file that appears, and a link
-/// moved to another target, are changes.
 #[test]
 fn a_missing_file_appearing_and_a_retargeted_link_are_changes() {
     let d = dir();
@@ -688,8 +615,6 @@ fn remove_link(link: &Path) {
     fs::remove_file(link).unwrap();
 }
 
-/// Every checkpoint cancels: before the open, each piece of the read,
-/// after the decode, after the fit and before each mip level.
 #[test]
 fn each_checkpoint_cancels_the_read() {
     let d = dir();
@@ -703,8 +628,6 @@ fn each_checkpoint_cancels_the_read() {
     let whole = read(&chart, "s.png", &[], slot(128), &counting, &fixed);
     assert!(whole.image.is_ok());
     let total = count.get();
-    // The open, one read piece and the read's end (the file is under one
-    // piece), the decode, the fit and the three mip levels.
     assert_eq!(total, 8, "checkpoints");
     for at in 1..=total {
         let n = Cell::new(0);
@@ -717,12 +640,6 @@ fn each_checkpoint_cancels_the_read() {
     }
 }
 
-/// A source is read once, level 0 only, fitted to the largest
-/// chart slot; every slot's fit derives from it as a read for that slot
-/// would place it (the same content, gutters and levels), up to the
-/// native size in a larger slot and an area downscale in a smaller one,
-/// never upscaled; a fit derives as itself only for slots that would
-/// derive the same content.
 #[test]
 fn a_source_derives_each_slots_fit() {
     use skin_model::chart_image::{derive, read_source, source_slot};
@@ -751,12 +668,6 @@ fn a_source_derives_each_slots_fit() {
     );
 }
 
-/// A fit filling its cell (a pool cell of an image a `Fill` element
-/// draws) downscales the source to the cell's content on each axis, its
-/// aspect not kept, never past the source's: a 16:9 1 920×1 080 picture
-/// in a 448×320 cell keeps 432×304 where an aspect-kept fit keeps
-/// 432×243, its halves still split at the middle; a 320×180 one keeps
-/// its own size. Both keep the native size, and every level.
 #[test]
 fn a_filling_fit_covers_its_cell_on_each_axis() {
     use skin_model::chart_image::{derive, derive_filling, read_source};
@@ -788,11 +699,6 @@ fn a_filling_fit_covers_its_cell_on_each_axis() {
     );
 }
 
-/// A chart image is held to one whole-decode bound ([`DECODE_LIMIT`]) as
-/// its allocation limit (design.md "Memory Budget"; T08): a JPEG whose file
-/// runs on to 21 MiB, so that its decoder's buffers by their bound pass the
-/// limit, is refused before it decodes; the same picture run on to 15 MiB,
-/// whose bound fits, is read.
 #[test]
 fn a_chart_image_past_the_whole_decode_bound_is_refused() {
     assert_eq!(DECODE_LIMIT, 161 << 20);

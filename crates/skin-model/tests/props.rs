@@ -1,22 +1,3 @@
-//! Properties of expression compilation and evaluation over generated
-//! well-typed trees, checked against an independent reference interpreter.
-//!
-//! - P1 agreement: a compiled program evaluates to the reference's value.
-//! - P2 soundness: when a tree compiles, no node's reference value leaves
-//!   `i32` (the range check is sound).
-//! - P3 no spurious errors: a generated tree is refused only for its range,
-//!   depth, length or stack depth; a tree of the bounded subset compiles.
-//! - P4 clamping: arbitrary state slices evaluate as their clamped state.
-//! - P5 folding is invisible: under every option configuration a tree
-//!   compiles the same way and agrees with the reference.
-//! - P6 totality: arbitrary text never panics, and error spans lie inside
-//!   the source.
-//!
-//! `generators_reach_the_fragile_spots` checks that the generators still
-//! reach the cases the properties need.
-
-// A crate root's modules sit beside it, so the paths name the directory
-// that keeps them out of Cargo's test discovery.
 mod common;
 #[path = "props/reference.rs"]
 mod reference;
@@ -66,7 +47,6 @@ fn eval(p: &Program, s: &InRange) -> i32 {
     })
 }
 
-/// The refusals a generated well-typed tree may meet.
 fn allowed(kind: &ErrorKind) -> bool {
     matches!(
         kind,
@@ -104,8 +84,6 @@ const ALL_OPTIONS: [Options; 6] = [
     },
 ];
 
-/// Checks P1 to P3 for one tree, state and option configuration; returns
-/// whether the tree compiled.
 fn check_one(e: &E, root: Root, s: &InRange, opts: Options) -> Result<bool, TestCaseError> {
     let src = print(e);
     prop_assert!(
@@ -131,14 +109,12 @@ fn check_one(e: &E, root: Root, s: &InRange, opts: Options) -> Result<bool, Test
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
-    /// P1, P2 and P3 over the whole generator.
     #[test]
     fn compiled_programs_agree_with_the_reference(raw in raw_tree(), state in raw_state()) {
         let (e, root) = build(&raw, false);
         check_one(&e, root, &build_state(&state), Options { cover: true, style: 1 })?;
     }
 
-    /// P1 over the bounded subset, every tree of which must compile.
     #[test]
     fn bounded_trees_compile_and_agree(raw in raw_tree(), state in raw_state()) {
         let (e, root) = build(&raw, true);
@@ -146,7 +122,6 @@ proptest! {
         prop_assert!(compiled, "{} was refused", print(&e));
     }
 
-    /// P4: arbitrary slices of any length read as their clamped state.
     #[test]
     fn reads_clamp_arbitrary_state(
         raw in raw_tree(),
@@ -163,8 +138,6 @@ proptest! {
         }
     }
 
-    /// P5: compiling does not depend on the options, and each configuration
-    /// agrees with the reference.
     #[test]
     fn folding_is_invisible(raw in raw_tree(), state in raw_state()) {
         let (e, root) = build(&raw, raw.root % 8 < 4);
@@ -180,14 +153,12 @@ proptest! {
         );
     }
 
-    /// P6: arbitrary ASCII never panics, and spans lie inside the source.
     #[test]
     fn arbitrary_ascii_is_total(bytes in vec(0x20u8..0x7f, 0..MAX_SOURCE_BYTES + 16)) {
         let src = String::from_utf8(bytes).unwrap();
         check_total(&src)?;
     }
 
-    /// P6 over token soup, which reaches deeper than random characters.
     #[test]
     fn token_soup_is_total(tokens in vec(0usize..SOUP.len(), 0..400), any_char in any::<char>()) {
         let mut src: String = tokens.iter().map(|&t| SOUP[t]).collect();
@@ -259,8 +230,6 @@ fn check_total(src: &str) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// Whether `e` holds an operator `op` whose divisor is exactly `small`,
-/// whose interval `[-10, 10]` is mixed-sign and holds 0.
 fn has_mixed_divisor(e: &E, op: Arith) -> bool {
     let mut found = false;
     visit(e, &mut |n| {
@@ -271,8 +240,6 @@ fn has_mixed_divisor(e: &E, op: Arith) -> bool {
     found
 }
 
-/// The arithmetic operators in `e` with a dynamic operand (one reading a
-/// field), which folding keeps.
 fn dynamic_ops(e: &E, out: &mut Vec<&'static str>) {
     visit(e, &mut |n| {
         let name = match n {
@@ -319,8 +286,6 @@ fn visit<'e>(e: &'e E, f: &mut impl FnMut(&'e E)) {
     }
 }
 
-/// The generators' own checks: a generator change cannot make a property
-/// vacuous.
 #[test]
 fn generators_reach_the_fragile_spots() {
     let mut runner = TestRunner::deterministic();
@@ -396,9 +361,6 @@ fn node_count(e: &E) -> u32 {
     n
 }
 
-/// Deterministic sweeps of raw choices, including a case that once grew
-/// past the node budget (pending siblings were not reserved): a tree stays
-/// within `MAX_NODES` and its source within `MAX_SOURCE_BYTES`.
 #[test]
 fn generated_trees_stay_within_their_budget() {
     let mut cases = vec![RawTree {

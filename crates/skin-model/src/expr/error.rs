@@ -1,12 +1,9 @@
-//! Compile errors and their source spans.
-
 use super::{MAX_NAME_BYTES, MAX_NESTING, MAX_OPS, MAX_SKIN_OPS, MAX_SOURCE_BYTES, MAX_STACK};
 use std::error::Error;
 use std::fmt;
 
 use crate::schema::{SchemaError, Ty};
 
-/// Byte offsets into an expression's source, `start..end`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Span {
     pub start: u32,
@@ -14,8 +11,6 @@ pub struct Span {
 }
 
 impl Span {
-    /// The span `start..end`; offsets beyond `u32` saturate (sources are
-    /// bounded far below that).
     pub(crate) fn new(start: usize, end: usize) -> Self {
         Self {
             start: u32::try_from(start).unwrap_or(u32::MAX),
@@ -23,14 +18,12 @@ impl Span {
         }
     }
 
-    /// The source text this span covers.
     pub(crate) fn text(self, src: &str) -> &str {
         let start = usize::try_from(self.start).unwrap_or(usize::MAX);
         let end = usize::try_from(self.end).unwrap_or(usize::MAX);
         src.get(start..end).unwrap_or("")
     }
 
-    /// The smallest span covering both.
     pub(crate) fn to(self, other: Self) -> Self {
         Self {
             start: self.start.min(other.start),
@@ -39,10 +32,6 @@ impl Span {
     }
 }
 
-/// The first error found while compiling an expression, and where.
-///
-/// It displays as its kind, and its source is the kind's source, so an
-/// error chain names each cause once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompileError {
     pub span: Span,
@@ -67,8 +56,6 @@ impl CompileError {
     }
 }
 
-/// What went wrong. Messages name the offending identifier but quote no
-/// other source; rendering the source around a span is the caller's.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ErrorKind {
     #[error("the expression is {len} bytes long; the limit is {MAX_SOURCE_BYTES}")]

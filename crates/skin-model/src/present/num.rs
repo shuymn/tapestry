@@ -41,14 +41,10 @@
 
 use super::{Arith, Cmp, Fail, MathFn, Val};
 
-/// 2^63 as a float: `-i64::MIN`, the first float past `i64`.
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
-/// 2^53: the integers within it are exact doubles.
 const TWO_53: f64 = 9_007_199_254_740_992.0;
-/// 2^53, the largest magnitude of a [`Val::Int`].
 const EXACT: u64 = 1 << 53;
 
-/// An integer as a float, rounded to nearest.
 #[expect(
     clippy::cast_precision_loss,
     reason = "every Int is within ±2^53, so exact; a wider one rounds once, \
@@ -58,7 +54,6 @@ fn float(n: i64) -> f64 {
     n as f64
 }
 
-/// Float `f` as an integer when it is one within ±2^53.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "checked integral and within ±2^53 before the cast"
@@ -67,10 +62,6 @@ fn int_within(f: f64) -> Option<i64> {
     (f.floor() == f && f.abs() <= TWO_53).then_some(f as i64)
 }
 
-/// The result of `+ - *` of integers `x` and `y`, `r` its exact value
-/// (`None` past `i64`): an integer within ±2^53, else the double `op`
-/// gives of their doubles. Both are exact, so that is the exact result
-/// rounded once, as the source's `l2d` of its `long` result does.
 fn promote(r: Option<i64>, x: i64, y: i64, op: fn(f64, f64) -> f64) -> Val {
     match r {
         Some(n) if n.unsigned_abs() <= EXACT => Val::Int(n),
@@ -78,12 +69,10 @@ fn promote(r: Option<i64>, x: i64, y: i64, op: fn(f64, f64) -> f64) -> Val {
     }
 }
 
-/// A float result as the source holds it: no negative zero.
 fn out(f: f64) -> Val {
     Val::Float(if f == 0.0 { 0.0 } else { f })
 }
 
-/// A number's double; `None` for a non-number.
 fn num(v: Val) -> Option<f64> {
     match v {
         Val::Int(n) => Some(float(n)),
@@ -92,9 +81,6 @@ fn num(v: Val) -> Option<f64> {
     }
 }
 
-/// Floor division of integers (Lua 5.4's `luaV_idiv`), a Lua error for
-/// `b` 0; `i64::MIN // -1`, whose quotient no integer holds, the float
-/// quotient.
 fn idiv(a: i64, b: i64) -> Result<Val, Fail> {
     if b == 0 {
         return Err(Fail::Error);
@@ -109,7 +95,6 @@ fn idiv(a: i64, b: i64) -> Result<Val, Fail> {
     }))
 }
 
-/// The source's float division (`LuaDouble.ddiv`).
 fn ddiv(a: f64, b: f64) -> f64 {
     if b != 0.0 {
         a / b
@@ -122,7 +107,6 @@ fn ddiv(a: f64, b: f64) -> f64 {
     }
 }
 
-/// The source's modulo (`LuaDouble.dmod`).
 fn dmod(a: f64, b: f64) -> f64 {
     if b == 0.0 || a.is_infinite() {
         f64::NAN
@@ -135,11 +119,6 @@ fn dmod(a: f64, b: f64) -> f64 {
     }
 }
 
-/// Arithmetic operator `op` of `a` and `b`.
-///
-/// # Errors
-///
-/// [`Fail::Error`] for a non-number operand or an integer `//` by zero.
 pub fn arith(op: Arith, a: Val, b: Val) -> Result<Val, Fail> {
     if let (Val::Int(x), Val::Int(y)) = (a, b) {
         return Ok(match op {
@@ -167,11 +146,6 @@ pub fn arith(op: Arith, a: Val, b: Val) -> Result<Val, Fail> {
     }))
 }
 
-/// Unary minus of `a`.
-///
-/// # Errors
-///
-/// [`Fail::Error`] for a non-number.
 pub fn neg(a: Val) -> Result<Val, Fail> {
     match a {
         Val::Int(n) => Ok(n.checked_neg().map_or(Val::Float(TWO_63), Val::Int)),
@@ -180,9 +154,6 @@ pub fn neg(a: Val) -> Result<Val, Fail> {
     }
 }
 
-/// The state clock `us` as the source's `main_state.time()` gives it,
-/// `LuaValue.valueOf(double)` of the `long`: an integer within ±2^53,
-/// else its double, negative values included.
 #[must_use]
 pub fn clock(us: i64) -> Val {
     if us.unsigned_abs() <= EXACT {
@@ -192,13 +163,11 @@ pub fn clock(us: i64) -> Val {
     }
 }
 
-/// Lua's truthiness: only nil and false are false.
 #[must_use]
 pub fn truthy(a: Val) -> bool {
     !matches!(a, Val::Nil | Val::Bool(false))
 }
 
-/// Whether `a` equals `b`, raw: numbers by their doubles.
 #[must_use]
 pub fn equal(a: Val, b: Val) -> bool {
     match (a, b) {
@@ -212,11 +181,6 @@ pub fn equal(a: Val, b: Val) -> bool {
     }
 }
 
-/// Comparison `op` of `a` and `b`.
-///
-/// # Errors
-///
-/// [`Fail::Error`] for an ordering of a non-number.
 pub fn compare(op: Cmp, a: Val, b: Val) -> Result<bool, Fail> {
     let le = match op {
         Cmp::Eq => return Ok(equal(a, b)),
@@ -249,17 +213,10 @@ pub fn compare(op: Cmp, a: Val, b: Val) -> Result<bool, Fail> {
     })
 }
 
-/// A float result of `floor` or `ceil`: an integer when it is one within
-/// ±2^53, else the float.
 fn int_or_float(f: f64) -> Val {
     int_within(f).map_or(out(f), Val::Int)
 }
 
-/// `math.floor`, `math.ceil` or `math.abs` of `a`.
-///
-/// # Errors
-///
-/// [`Fail::Error`] for a non-number.
 pub fn math(f: MathFn, a: Val) -> Result<Val, Fail> {
     match (f, a) {
         (MathFn::Floor | MathFn::Ceil, Val::Int(n)) => Ok(Val::Int(n)),
@@ -271,14 +228,7 @@ pub fn math(f: MathFn, a: Val) -> Result<Val, Fail> {
     }
 }
 
-/// `math.max(a, b)` (`max`) or `math.min(a, b)`: `b` only when it is
-/// strictly larger (smaller), so the first of equal ones stays.
-///
-/// # Errors
-///
-/// [`Fail::Error`] for a non-number argument.
 pub fn extreme(max: bool, a: Val, b: Val) -> Result<Val, Fail> {
-    // `compare` refuses a non-number either way.
     let better = if max {
         compare(Cmp::Lt, a, b)?
     } else {
@@ -290,16 +240,11 @@ pub fn extreme(max: bool, a: Val, b: Val) -> Result<Val, Fail> {
     })
 }
 
-/// Lua's `toboolean()`, as a `draw` reads its result.
 #[must_use]
 pub fn to_bool(a: Val) -> bool {
     truthy(a)
 }
 
-/// A number's `value` as its consumer reads it: the number truncated
-/// toward zero and saturated to `i32` (NaN 0); nil and booleans 0. Both
-/// ends of the range are a number's no-value markers, so a value past
-/// either draws nothing.
 #[must_use]
 #[expect(
     clippy::cast_possible_truncation,
@@ -315,12 +260,6 @@ pub fn to_int(a: Val) -> i32 {
     }
 }
 
-/// The source's `tofloat()` (LuaJ 3.0.2) as a slider's `value` reads it:
-/// an integer by `i2f`, a float by `d2f` (round to nearest, ties to even;
-/// past `f32` an infinity; NaN kept), nil and booleans 0. Every integer
-/// is within ±2^53, where `(n as f64) as f32` equals both `i2f` and `d2f`
-/// of its exact double. No sign is normalized: the program's values carry
-/// no −0 but the ones luaj's `d2f` gives too.
 #[must_use]
 #[expect(
     clippy::cast_possible_truncation,
@@ -335,8 +274,6 @@ pub fn to_float(a: Val) -> f32 {
     }
 }
 
-/// The source's `tolong()` (LuaJ): an integer as it is, a float
-/// saturated to 64 bits with NaN 0 (Java's `(long)`), nil and booleans 0.
 #[must_use]
 #[expect(
     clippy::cast_possible_truncation,

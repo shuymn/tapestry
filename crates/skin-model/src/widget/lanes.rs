@@ -80,9 +80,6 @@ impl LaneAssist {
     };
 }
 
-/// The played chart's tempo changes (a row whose tempo differs from the
-/// row before it, the first from the initial tempo) and STOPs (a segment
-/// of the scroll that stands still), each list in chart order.
 #[must_use]
 pub fn guide_positions(chart: &Chart) -> (Vec<Position>, Vec<Position>) {
     let mut tempo = chart.timeline.meta().initial;

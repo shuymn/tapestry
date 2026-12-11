@@ -1,17 +1,3 @@
-//! Where each region lands on the canvas this frame: the transform order
-//! of a region (lane geometry, scale about its anchor point, translation,
-//! anchor shift), the translation clamp, and the bind map of lane-bound
-//! elements.
-//!
-//! **The clamp is a visibility rule.** Each region's logical box (the
-//! unrotated union of its elements' key rects, bound envelopes moved with
-//! their lanes) keeps an overlap with the canvas of at least
-//! `min(extent, MIN_VISIBLE)` on each axis after scale, translation and
-//! anchor shift. It does not keep rotated geometry or a pivot on screen;
-//! hiding is the `visible` control's job. A range is widened to include 0
-//! when the author's own box breaks the rule at the current canvas, so
-//! the author's placement is never moved.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use bms_model::{LANE_COUNT, Lane};
@@ -20,34 +6,20 @@ use crate::canvas::{Canvas, Fit, f32_of};
 use crate::layout::{Adjust, Anchor, Controls, Layout, Region, RegionDef};
 use crate::widget::lanes::{Geometry, LaneFrameGeometry, Lanes, Side};
 
-/// The overlap with the canvas a region's box keeps on each axis, in
-/// reference pixels (all of a smaller box).
 pub const MIN_VISIBLE: i32 = 64;
 
-/// Where an element sits: its region, the point of its rect it rotates
-/// about, its lane binding, its fill and its native size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
     pub region: Region,
-    /// The 9-point pivot inside the sampled rect, whose `(x, y)` is its
-    /// top-left corner: the rotation centre.
     pub pivot: Anchor,
     pub bind: Bind,
     pub fill: Fill,
-    /// A size in target pixels each image quad of the element keeps; text
-    /// and the lanes ignore it.
     pub native: Option<Native>,
-    /// The covers the element moves with; only an image, a number, a
-    /// gauge or a text may follow them.
     pub follow: Follow,
-    /// What the element's angle turns with; only an image or a number
-    /// may follow one, and a text ignores it, staying unrotated.
     pub angle: AngleFollow,
 }
 
 impl Place {
-    /// In `screen`, pivot at the top left, unbound, no fill, no native
-    /// size, following nothing.
     pub const SCREEN: Self = Self {
         region: Region::Screen,
         pivot: Anchor::TopLeft,
@@ -59,25 +31,17 @@ impl Place {
     };
 }
 
-/// What an element's angle turns with, added to its sampled angle in
-/// play and loading frames alike.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AngleFollow {
     #[default]
     None,
-    /// The turntable: the frame's turntable angle
-    /// ([`SkinFrame::turntable`](crate::SkinFrame::turntable)).
     Turntable,
 }
 
-/// The turntable angle's units per degree: a frame carries it as an
-/// integer of sixths of a millidegree.
 pub const TURNTABLE_UNITS_PER_DEGREE: i32 = 6_000;
 
 impl AngleFollow {
-    /// The degrees it adds to a sampled angle, clockwise on y-down, for
-    /// the frame's turntable angle `turntable`.
     pub(crate) fn degrees(self, turntable: i32) -> f32 {
         match self {
             Self::None => 0.0,
@@ -86,62 +50,37 @@ impl AngleFollow {
     }
 }
 
-/// The covers an element, a judge's grade or a bar group moves with,
-/// vertically and in the frame's own geometry: any set of up by the
-/// lift's raise, down by the lane cover's travel, and up by the hidden
-/// cover's own share, the displacements added as the source adds its
-/// offsets (`skin/SkinObject.java:401-410`). A hidden-cover follower is
-/// also not drawn while HIDDEN+ is off (`play/LaneRenderer.java:335-346`).
-///
-/// The motion is a translation of the sampled rect, in reference pixels,
-/// after the track and before the lane binding and the region's
-/// transform, so it scales with the region and moves the pivot along;
-/// it changes no key, clock, clip or region placement. Without lanes it
-/// is zero and nothing is hidden.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Follow {
-    /// Up by the lift's raise.
     pub lift: bool,
-    /// Down by the lane cover's travel.
     pub cover: bool,
-    /// Up by the hidden cover's own share, as drawn, and not drawn while
-    /// HIDDEN+ is off.
     pub hidden: bool,
 }
 
 impl Follow {
-    /// No cover.
     pub const NONE: Self = Self {
         lift: false,
         cover: false,
         hidden: false,
     };
-    /// The lift alone.
     pub const LIFT: Self = Self {
         lift: true,
         ..Self::NONE
     };
-    /// The lane cover alone.
     pub const COVER: Self = Self {
         cover: true,
         ..Self::NONE
     };
-    /// The lift and the lane cover: the cover's travel less the lift's
-    /// raise.
     pub const LIFT_AND_COVER: Self = Self {
         lift: true,
         cover: true,
         hidden: false,
     };
-    /// The hidden cover alone.
     pub const HIDDEN: Self = Self {
         hidden: true,
         ..Self::NONE
     };
 
-    /// The vertical displacement in reference pixels, y down, for the
-    /// frame's geometry `g`: the lane cover's travel, less the lift's
-    /// raise, less the hidden cover's share, each when followed.
     pub(crate) fn dy(self, g: Option<&LaneFrameGeometry>) -> f64 {
         let Some(g) = g else {
             return 0.0;
@@ -156,15 +95,10 @@ impl Follow {
         dy
     }
 
-    /// Whether the follower is not drawn this frame: it follows the
-    /// hidden cover and the frame's lanes have HIDDEN+ off. Without lanes
-    /// it is drawn.
     pub(crate) fn hides(self, g: Option<&LaneFrameGeometry>) -> bool {
         self.hidden && g.is_some_and(|g| !g.hidden_on)
     }
 
-    /// `[x, y, w, h]` moved by [`dy`](Self::dy): x, w and h kept, y summed
-    /// in `f64`.
     pub(crate) fn translate(self, rect: [f32; 4], g: Option<&LaneFrameGeometry>) -> [f32; 4] {
         if self == Self::NONE {
             return rect;
@@ -174,21 +108,13 @@ impl Follow {
     }
 }
 
-/// A quad size kept in target pixels whatever the canvas's scale, centred
-/// on the placed rect, from a frame's size in texels: an imported skin's
-/// stretch 8 and 9, which the source applies after scaling to the window
-/// (`skin/StretchType.java:85-98`, `skin/SkinObject.java:626-629`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Native {
-    /// Shrunk uniformly to fit the placed rect, never enlarged.
     NoLarger([u32; 2]),
-    /// Exactly the frame's size.
     Exact([u32; 2]),
 }
 
 impl Native {
-    /// The placed canvas rect `[x, y, w, h]` resized at `scale` target
-    /// pixels per canvas pixel. A frame without area keeps the rect.
     pub(crate) fn fit(self, [x, y, w, h]: [f32; 4], scale: f32) -> [f32; 4] {
         let (Self::NoLarger([iw, ih]) | Self::Exact([iw, ih])) = self;
         if iw == 0 || ih == 0 || scale <= 0.0 {
@@ -211,29 +137,20 @@ impl Native {
     }
 }
 
-/// What an element's x and width follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bind {
     None,
-    /// The lane: authored against its authored rect, mapped to its current
-    /// one (scratch side and lane width).
     Lane(Lane),
-    /// The span of all lanes, likewise.
     Lanes,
 }
 
-/// How a `screen` element meets the canvas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fill {
-    /// Moved with the screen's anchor.
     None,
-    /// Scaled uniformly about the centre until it covers the canvas.
     Cover,
-    /// Stretched to the canvas on each axis.
     Stretch,
 }
 
-/// `p' = scale · p + offset`, per axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Affine {
     pub scale: [f32; 2],
@@ -246,14 +163,12 @@ impl Affine {
         offset: [0.0, 0.0],
     };
 
-    /// The point `p`.
     #[must_use]
     pub fn point(&self, [x, y]: [f32; 2]) -> [f32; 2] {
         let ([sx, sy], [ox, oy]) = (self.scale, self.offset);
         [sx * x + ox, sy * y + oy]
     }
 
-    /// The rect `[x, y, w, h]`.
     #[must_use]
     pub fn rect(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
         let [sx, sy] = self.scale;
@@ -262,20 +177,13 @@ impl Affine {
     }
 }
 
-/// One region this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RegionPlacement {
-    /// From reference pixels (after lane geometry) to the canvas.
     pub affine: Affine,
-    /// Whether it is drawn.
     pub visible: bool,
-    /// Its logical box on the canvas, `[x, y, w, h]`, for outlines; `None`
-    /// for a region without elements.
     pub bounds: Option<[f32; 4]>,
 }
 
-/// Every region's transform, the fills and the lanes' geometry for one
-/// canvas, layout and scratch side.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     regions: [RegionPlacement; Region::COUNT],
@@ -285,36 +193,25 @@ pub struct Placement {
     authored: Geometry,
 }
 
-/// A box as `[x0, y0, x1, y1]`.
 pub(crate) type Bounds = [i64; 4];
 
-/// The union of two boxes.
 pub(crate) fn union(a: Option<Bounds>, b: Bounds) -> Bounds {
     a.map_or(b, |[x0, y0, x1, y1]| {
         [x0.min(b[0]), y0.min(b[1]), x1.max(b[2]), y1.max(b[3])]
     })
 }
 
-/// What a skin knows of its regions for placing them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Regions {
     pub(crate) fit: Fit,
     pub(crate) defs: [RegionDef; Region::COUNT],
-    /// Per region: the box of its unbound elements' keys.
     pub(crate) fixed: [Option<Bounds>; Region::COUNT],
-    /// Per region: the box of all its elements at the authored geometry,
-    /// whose anchor point is its scale pivot.
     pub(crate) authored: [Option<Bounds>; Region::COUNT],
-    /// The keys of the elements bound to each lane, and to the span with
-    /// the lanes widget's own rect, as authored.
     pub(crate) lanes: [Option<Bounds>; LANE_COUNT],
     pub(crate) span: Option<Bounds>,
-    /// The region the lanes widget sits in.
     pub(crate) lanes_in: Option<Region>,
 }
 
-/// `[lo, hi]` translations keeping `[a, b]` overlapping `[0, c]` by
-/// `min(b − a, MIN_VISIBLE)`.
 fn interval(a: f64, b: f64, c: f64) -> [f64; 2] {
     let m = (b - a).min(f64::from(MIN_VISIBLE));
     [m - b, c - m - a]
@@ -324,16 +221,12 @@ fn contains_zero([lo, hi]: [f64; 2]) -> bool {
     lo <= 0.0 && 0.0 <= hi
 }
 
-/// `v` limited to `[lo, hi]` (`lo ≤ hi`), without `clamp`'s panic.
 fn clamp(v: f64, [lo, hi]: [f64; 2]) -> f64 {
     v.max(lo).min(hi)
 }
 
-/// One axis of a region before its translation: the box's ends after
-/// scale and shift with no translation, and the allowed translations.
 #[derive(Clone, Copy)]
 struct Axis {
-    /// The offset with no translation: `P·(1 − s) + shift`.
     base: f64,
     range: [f64; 2],
 }
@@ -341,9 +234,6 @@ struct Axis {
 impl Axis {
     const FREE: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
 
-    /// The axis of a box `[b0, b1]` scaled by `s` about `p`, shifted by
-    /// `shift`, on a canvas `c` long; the author's box `[a0, a1]` decides
-    /// whether 0 must stay allowed.
     fn new(b: [f64; 2], a: [f64; 2], p: f64, s: f64, shift: f64, c: f64) -> Self {
         let base = p * (1.0 - s) + shift;
         let range = interval(s * b[0] + base, s * b[1] + base, c);
@@ -366,7 +256,6 @@ fn f(v: i64) -> f64 {
 }
 
 impl Regions {
-    /// The controls the skin offers for `r` (design: R5's table).
     pub(crate) fn controls(&self, r: Region) -> Controls {
         let has = self.authored.get(r.index()).is_some_and(Option::is_some);
         if !has || self.fit == Fit::Fixed {
@@ -396,8 +285,6 @@ impl Regions {
         }
     }
 
-    /// `r`'s adjustment with every control the skin does not offer at its
-    /// identity.
     pub(crate) fn effective(&self, r: Region, layout: &Layout) -> Adjust {
         let c = self.controls(r);
         let a = layout.get(r);
@@ -410,7 +297,6 @@ impl Regions {
         }
     }
 
-    /// The lane width the lanes get, in percent.
     pub(crate) fn lane_width(&self, layout: &Layout) -> u16 {
         if self.controls(Region::Playfield).lane_width {
             layout.lane_width()
@@ -425,7 +311,6 @@ impl Regions {
             .map_or(Anchor::TopLeft, |d| d.anchor)
     }
 
-    /// `r`'s logical box at the `current` lane geometry.
     fn current(&self, r: Region, authored: &Geometry, current: &Geometry) -> Option<[f64; 4]> {
         let fixed = self.fixed.get(r.index()).copied().flatten();
         let mut out = fixed.map(|b| b.map(f));
@@ -455,8 +340,6 @@ impl Regions {
         out
     }
 
-    /// The placement on `canvas` for `layout` and `scratch`, with `lanes`
-    /// the skin's lanes. Allocates nothing.
     pub(crate) fn place(
         &self,
         lanes: Option<&Lanes>,
@@ -500,7 +383,6 @@ impl Regions {
             let i = if r == Region::Screen { 0.0 } else { inset };
             [i + fx * (cw - 2.0 * i - 1_920.0), fy * (ch - 1_080.0)]
         };
-        // Per region: its box now, its axes and its requested translation.
         let axes = |r: Region| -> Option<([f64; 4], [Axis; 2], f64)> {
             let now = self.current(r, &authored, &current)?;
             let author = self.authored.get(r.index()).copied().flatten()?.map(f);
@@ -511,7 +393,6 @@ impl Regions {
                 author[0] + fx * (author[2] - author[0]),
                 author[1] + fy * (author[3] - author[1]),
             ];
-            // The judge moves with the playfield's anchor shift.
             let sh = shift(if r == Region::Judge {
                 Region::Playfield
             } else {
@@ -525,7 +406,6 @@ impl Regions {
             let y = Axis::new([ny0, ny1], [ay0, ay1], py, s, shy, ch);
             Some((now, [x, y], s))
         };
-        // A region whose position the skin does not offer stays put.
         let range_of = |r: Region, ax: &Axis| {
             if self.controls(r).position {
                 ax.range
@@ -555,13 +435,9 @@ impl Regions {
                 };
             }
         };
-        // The playfield and the judge, translated jointly: the
-        // judge's own translation first, within what the playfield's
-        // range leaves possible, then the playfield's within both.
         let play = axes(Region::Playfield);
         let judge_axes = axes(Region::Judge);
         let judge_visible = self.effective(Region::Judge, layout).visible;
-        // A hidden judge does not limit the playfield.
         let judge = judge_axes.filter(|_| judge_visible);
         let mut t_play = [0.0; 2];
         let mut t_judge = [0.0; 2];
@@ -618,7 +494,6 @@ impl Regions {
 }
 
 impl Placement {
-    /// Region `r` this frame.
     #[must_use]
     pub fn region(&self, r: Region) -> RegionPlacement {
         self.regions
@@ -631,9 +506,6 @@ impl Placement {
             })
     }
 
-    /// `lane`'s current `(x, w)` before its region's transform: after the
-    /// scratch side and the lane width. Without lanes, `(0, 1)`: a unit
-    /// width, so a binding never divides by zero.
     #[must_use]
     pub fn lane(&self, lane: Lane) -> [f32; 2] {
         self.current
@@ -642,7 +514,6 @@ impl Placement {
             .map_or([0.0; 2], |l| l.map(f32_of))
     }
 
-    /// The transform of an element with `fill` in `region`.
     pub(crate) fn affine(&self, region: Region, fill: Fill) -> Affine {
         match fill {
             Fill::None => self.region(region).affine,
@@ -651,13 +522,10 @@ impl Placement {
         }
     }
 
-    /// The lanes' current geometry.
     pub(crate) fn geometry(&self) -> &Geometry {
         &self.current
     }
 
-    /// The map of an element bound by `bind` from its authored lane to the
-    /// current one; the identity when unbound.
     pub(crate) fn bind(&self, bind: Bind) -> LaneMap {
         let pair = match bind {
             Bind::None => None,
@@ -673,23 +541,18 @@ impl Placement {
     }
 }
 
-/// An x mapping from an authored lane to its current place, as
-/// `[ax, cx, cw/aw]`: `x' = cx + (x − ax)·cw/aw`, `w' = w·cw/aw`.
 #[derive(Clone, Copy)]
 pub(crate) struct LaneMap(Option<[f64; 3]>);
 
 impl LaneMap {
-    /// The map of an unbound element.
     #[cfg(test)]
     pub(crate) const IDENTITY: Self = Self(None);
 
-    /// A point's x.
     pub(crate) fn x(self, x: f32) -> f32 {
         self.0
             .map_or(x, |[ax, cx, r]| f32_of(cx + (f64::from(x) - ax) * r))
     }
 
-    /// A width.
     pub(crate) fn w(self, w: f32) -> f32 {
         self.0.map_or(w, |[_, _, r]| f32_of(f64::from(w) * r))
     }

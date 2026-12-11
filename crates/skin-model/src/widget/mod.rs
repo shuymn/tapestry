@@ -1,10 +1,3 @@
-//! Widgets: elements that draw many quads from player logic. Stage 3 S5
-//! has the lanes, whose scroll math is a copy of the simple skin's; S5b
-//! adds the glyph strips of `number` and the judge's combo, the `judge`
-//! and the `gauge`; S5c adds `text`; S6c-04 adds expression-selected
-//! images (`image_choice`); S6c-05 paints SUDDEN+ apart from the lanes
-//! (`cover_paint`); S6c-06 draws the lanes' bar groups (`bar`).
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 pub(crate) mod bar;
@@ -38,8 +31,6 @@ use crate::play::timers::elapsed_us;
 use crate::quad::{ClipRect, Filter, Quad, QuadBatch, RunKey};
 use crate::track::{Sample, Track};
 
-/// An image as a build reads it: its first frame in the uv table, its
-/// frame count, cycle and filter, copied so a build never reads the sheet.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ImageRef {
     pub(crate) first: u32,
@@ -48,29 +39,21 @@ pub(crate) struct ImageRef {
     pub(crate) filter: Filter,
 }
 
-/// Every timer slot's start as of the last fill, `None` while off: what
-/// tracks and image cycles age from, a play's or the loading runtime's.
 #[derive(Clone, Copy)]
 pub(crate) struct Starts<'a>(pub(crate) &'a [Option<TimeUs>]);
 
 impl Starts<'_> {
-    /// Timer `slot`'s start, `None` while off or past the slots.
     pub(crate) fn at(self, slot: usize) -> Option<TimeUs> {
         self.0.get(slot).copied().flatten()
     }
 }
 
 impl ImageRef {
-    /// The frame the image shows at `now`, from its cycle's timer: frame 0
-    /// while that timer is off, without a cycle, or with one frame.
     pub(crate) fn frame(&self, starts: Starts<'_>, now: TimeUs, uvs: &UvTable) -> Option<FrameUv> {
         let shown = self.group(starts, now, self.frames);
         self.first.checked_add(shown).and_then(|i| uvs.get(i))
     }
 
-    /// Which of `groups` equal runs of the image's frames its cycle shows
-    /// at `now`: run 0 while the cycle's timer is off, without a cycle, or
-    /// with one run. With `groups` the frame count, a run is a frame.
     pub(crate) fn group(&self, starts: Starts<'_>, now: TimeUs, groups: u16) -> u32 {
         self.cycle.map_or(0, |c| {
             starts
@@ -80,9 +63,6 @@ impl ImageRef {
     }
 }
 
-/// What every widget reads of this frame: the timers' starts as of the
-/// last fill, the frame's clock, which image cycles age on, and the uv
-/// table.
 #[derive(Clone, Copy)]
 pub(crate) struct Frame<'a> {
     pub(crate) starts: Starts<'a>,
@@ -90,29 +70,19 @@ pub(crate) struct Frame<'a> {
     pub(crate) uvs: &'a UvTable,
 }
 
-/// What the quads of one widget part share: the run key, the transform
-/// of the element's region or fill, the lane map of its binding, the
-/// pivot's fractions of each quad's rect, the angle, the color, and the
-/// native size each quad keeps at the canvas's scale.
 #[derive(Clone, Copy)]
 pub(crate) struct Brush {
     pub(crate) key: RunKey,
     pub(crate) affine: Affine,
     pub(crate) map: LaneMap,
     pub(crate) pivot: [f32; 2],
-    /// Radians in `[0, 2π)`.
     pub(crate) angle: f32,
     pub(crate) color: [f32; 4],
     pub(crate) native: Option<Native>,
-    /// Target pixels per canvas pixel.
     pub(crate) scale: f32,
 }
 
 impl Brush {
-    /// The quad showing `f` over the reference rect `[x, y, w, h]`: moved
-    /// with its lane (when bound), then by the affine, resized to its
-    /// native size (when it has one), turned about its own pivot in that
-    /// rect.
     pub(crate) fn quad(&self, [x, y, w, h]: [f32; 4], f: FrameUv, filter: Filter) -> Quad {
         let [fx, fy] = self.pivot;
         let Some(native) = self.native else {
@@ -123,8 +93,6 @@ impl Brush {
         self.quad_at(native.fit(placed, self.scale), f, filter)
     }
 
-    /// The quad showing `f` over the placed canvas rect `rect`, turned
-    /// about its own pivot in it.
     fn quad_at(&self, rect @ [qx, qy, qw, qh]: [f32; 4], f: FrameUv, filter: Filter) -> Quad {
         let [fx, fy] = self.pivot;
         Quad {
@@ -138,11 +106,6 @@ impl Brush {
         }
     }
 
-    /// [`quad`](Self::quad) with a strip cell's paint delta `d` added to
-    /// the placed rect, `d / scale` canvas pixels in `f64`, before its
-    /// native size and its pivot, as the source adds a digit's offset
-    /// before it draws the glyph (`skin/SkinNumber.java:196-205`,
-    /// `skin/SkinObject.java:649-667`). A zero delta is `quad`.
     pub(crate) fn quad_offset(
         &self,
         rect: [f32; 4],
@@ -165,9 +128,6 @@ impl Brush {
         self.quad_at(rect, f, filter)
     }
 
-    /// The quad showing `f` over the reference rect `[x, y, w, h]` turned
-    /// about the reference point `pivot`, both moved as
-    /// [`quad`](Self::quad) moves them.
     pub(crate) fn quad_about(
         &self,
         [x, y, w, h]: [f32; 4],
@@ -187,7 +147,6 @@ impl Brush {
         }
     }
 
-    /// Pushes [`quad`](Self::quad); `false` when the batch refused it.
     pub(crate) fn push(
         &self,
         out: &mut QuadBatch,
@@ -198,8 +157,6 @@ impl Brush {
         out.push(self.key, self.quad(rect, f, filter))
     }
 
-    /// Pushes [`quad_offset`](Self::quad_offset); `false` when the batch
-    /// refused it.
     pub(crate) fn push_offset(
         &self,
         out: &mut QuadBatch,
@@ -211,7 +168,6 @@ impl Brush {
         out.push(self.key, self.quad_offset(rect, d, f, filter))
     }
 
-    /// [`push`](Self::push) clipped to `clip` as well when one.
     pub(crate) fn push_clipped(
         &self,
         out: &mut QuadBatch,
@@ -227,10 +183,6 @@ impl Brush {
         }
     }
 
-    /// Pushes the quad showing `f` over the placed canvas rect `rect`,
-    /// turned about the placed canvas point `pivot`: a widget that places
-    /// its whole region once and turns all of its quads about one point;
-    /// `false` when the batch refused it.
     pub(crate) fn push_placed(
         &self,
         out: &mut QuadBatch,
@@ -251,8 +203,6 @@ impl Brush {
         out.push(self.key, quad)
     }
 
-    /// Pushes [`quad_about`](Self::quad_about); `false` when the batch
-    /// refused it.
     pub(crate) fn push_about(
         &self,
         out: &mut QuadBatch,
@@ -265,9 +215,6 @@ impl Brush {
     }
 }
 
-/// `track` on the timer in `slot` at `now`, with the µs since that timer
-/// started: nothing while the timer is off, `visible` is false, or the
-/// track does not draw.
 pub(crate) fn sample(
     starts: Starts<'_>,
     now: TimeUs,
@@ -286,7 +233,6 @@ pub(crate) fn sample(
     Some((t, track.sample(t)?))
 }
 
-/// Two colors multiplied component by component.
 pub(crate) fn tint(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let [a0, a1, a2, a3] = a;
     let [b0, b1, b2, b3] = b;

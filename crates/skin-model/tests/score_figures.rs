@@ -1,26 +1,3 @@
-//! A play skin's score figures and bars (stage 3, S10-10): the best B and
-//! the target T a play reads, their rates and the EX score's differences
-//! from their paced values, the rank flags, the 351/352 conditions and the
-//! six score-rate bars, each through `Skin::new_play` → `prepare` →
-//! `build` (design.md "Rendering and Skins", the play's score figures).
-//!
-//! The expected values are worked out by hand, apart from the code, on a
-//! chart of n = 7 targets (2n = 14) with B = 11 and T = 13, after p = 3
-//! judged targets with ex = 5:
-//! - paced best `⌊33/7⌋ = 4`, so `best.diff` = 1; paced target
-//!   `⌊39/7⌋ = 5`, so `target.diff` = 0;
-//! - B's rate 7857 bp, T's 9285 bp;
-//! - bars 5/14, 5/6, 4/14, 11/14, 5/14 and 13/14;
-//! - the current band over 5/6 (`27 · 5 = 135` against `6 · lo`: 144 >
-//!   135 ≥ 126) is AA, `rank.current.1`; the whole ranks over 5/14 (`135`
-//!   against `14 · i`) reach i = 9 (126) but not 12 (168): `rank.whole.5`
-//!   to `.7`.
-//!
-//! With the best play's series `[0, 2, 4, 6, 8, 9, 11, 11]` (PERFECTs, then
-//! a GREAT, a PERFECT and a miss: its misses in the second half), the best
-//! paces by `ghost[p]` instead: at p = 3, `best.diff` = 5 − 6 = −1 and bar
-//! 112 is 6/14, while `target.diff` stays 0 and bar 114 5/14.
-
 mod graph_support;
 mod play_support;
 
@@ -35,10 +12,8 @@ use skin_model::{
 
 use play_support::{GAUGES, Harness, MS, bool_program, def, full, lane, white_sheet};
 
-/// The bars' length: 168 reference pixels, a multiple of 14 and of 6.
 const LONG: f32 = 168.0;
 
-/// The ratio bar of `rate`, cut from the bottom when `vertical`.
 fn bar(rate: ScoreRate, vertical: bool) -> RatioBarDef {
     RatioBarDef {
         image: 0,
@@ -47,8 +22,6 @@ fn bar(rate: ScoreRate, vertical: bool) -> RatioBarDef {
     }
 }
 
-/// Horizontal bar `i` (rate `ScoreRate::ALL[i]`) at y = 100 + 30i, 168
-/// wide; vertical bar `i` at x = 400 + 30i, 168 tall.
 fn bar_rect(i: usize, vertical: bool) -> [i32; 4] {
     let at = 30 * i32::try_from(i).unwrap();
     if vertical {
@@ -58,15 +31,10 @@ fn bar_rect(i: usize, vertical: bool) -> [i32; 4] {
     }
 }
 
-/// An element on `screen` drawing `source` over `r`.
 fn screen(source: Source, r: [i32; 4]) -> ElementDef {
     graph_support::source_element(source, r, 255, timer::SCREEN)
 }
 
-/// A play skin of the six score bars, horizontal then vertical (bar `i`
-/// and `6 + i`), then three markers: shown while `best.valid` at x = 700,
-/// and on the `when` timers 0 (`best.reached`) at x = 720 and 1
-/// (`target.reached`) at x = 740.
 fn skin() -> Skin {
     let mut elements = Vec::new();
     let mut bars = Vec::new();
@@ -98,8 +66,6 @@ fn skin() -> Skin {
     .unwrap()
 }
 
-/// A chart of `n` taps, 100 ms apart from 1 s; `random` records one
-/// `#RANDOM` or `#SETRANDOM` value.
 fn chart(n: usize, random: bool) -> Chart {
     let mut b = ChartBuilder::new(150_000);
     for i in 0..n {
@@ -113,7 +79,6 @@ fn chart(n: usize, random: bool) -> Chart {
     chart
 }
 
-/// The whole chart played with `basis`.
 fn ctx(basis: ScoreBasis) -> PlayContext<'static> {
     PlayContext {
         score: PlayScore {
@@ -124,7 +89,6 @@ fn ctx(basis: ScoreBasis) -> PlayContext<'static> {
     }
 }
 
-/// The whole chart played with `basis` and the best play's series `pace`.
 fn paced_ctx(basis: ScoreBasis, pace: &'static [u32]) -> PlayContext<'static> {
     PlayContext {
         score: PlayScore {
@@ -136,11 +100,8 @@ fn paced_ctx(basis: ScoreBasis, pace: &'static [u32]) -> PlayContext<'static> {
     }
 }
 
-/// The best play's EX after each of its 7 judged targets: PERFECT four
-/// times, GREAT, PERFECT, then a miss; it ends at B = 11.
 const PACE: [u32; 8] = [0, 2, 4, 6, 8, 9, 11, 11];
 
-/// B = 11 and T = 13, the best known.
 const KNOWN: ScoreBasis = ScoreBasis {
     best: 11,
     best_known: true,
@@ -153,8 +114,6 @@ const SEEDED: ScoreBasis = ScoreBasis {
     ..KNOWN
 };
 
-/// A tally of `perfect` PERFECTs, `great` GREATs, `poor` POORs and
-/// `empty_poor` empty POORs (not counted as POORs).
 fn tally(perfect: u32, great: u32, poor: u32, empty_poor: u32) -> Tally {
     Tally {
         counts: PerJudgment {
@@ -170,7 +129,6 @@ fn tally(perfect: u32, great: u32, poor: u32, empty_poor: u32) -> Tally {
     }
 }
 
-/// A skin's play over its own atlas, so the frame can be composited.
 struct Fx {
     h: Harness,
     atlas: Atlas,
@@ -189,7 +147,6 @@ impl Fx {
         Self { h, atlas }
     }
 
-    /// Builds the frame at `ms` over `t`.
     fn frame(&mut self, ms: i64, t: Tally) {
         self.h.tally = t;
         self.h.frame(ms, &[]);
@@ -199,8 +156,6 @@ impl Fx {
         self.h.field(slot)
     }
 
-    /// Whether the frame lights canvas point `[x, y]` with the white
-    /// image.
     fn lit(&self, x: f32, y: f32) -> bool {
         let (rgb, covered) =
             graph_support::composite(self.h.batch.quads(), &self.atlas, x, y, None);
@@ -211,10 +166,6 @@ impl Fx {
         true
     }
 
-    /// Bar `i` (of [`ScoreRate::ALL`]) shows exactly `n / d` of its box,
-    /// at most all of it, in both orientations: horizontal from the left,
-    /// vertical from the bottom, half a pixel inside its edge lit and half
-    /// a pixel past it not. `None` draws neither.
     #[track_caller]
     fn bar(&self, i: usize, ratio: Option<(u32, u32)>) {
         let [hx, hy, ..] = bar_rect(i, false).map(|v| v as f32);
@@ -245,7 +196,6 @@ impl Fx {
                 "bar {i}: {n}/{d} long (vertical)"
             );
         }
-        // The cut keeps the left end, or the bottom: never the far end.
         if n > 0 && n < d {
             assert!(
                 !self.lit(hx + LONG - 0.5, hy + 10.0),
@@ -255,7 +205,6 @@ impl Fx {
         }
     }
 
-    /// Every score field from `best.ex` on.
     fn figures(&self) -> Figures {
         figures(&|slot| self.field(slot))
     }
@@ -284,7 +233,6 @@ fn figures(field: &dyn Fn(u16) -> i32) -> Figures {
     }
 }
 
-/// The score fields as one value.
 #[derive(Debug, PartialEq, Eq)]
 struct Figures {
     best: i32,
@@ -297,13 +245,10 @@ struct Figures {
     best_ppm: i32,
     best_reached: bool,
     target_reached: bool,
-    /// The `rank.current.K` flags on.
     current: Vec<usize>,
-    /// The `rank.whole.K` flags on.
     whole: Vec<usize>,
 }
 
-/// The figures with B = 11, T = 13 and n = 7 before any judgment.
 const fn before() -> Figures {
     Figures {
         best: 11,
@@ -321,15 +266,11 @@ const fn before() -> Figures {
     }
 }
 
-/// 150, 151/121, 152, 153, 122/123 and 183/184: B, T, the differences
-/// from their linearly paced values and their exact rates, at p = 0, 3 and
-/// 7 of the hand-worked chart.
 #[test]
 fn the_figures_follow_the_best_and_the_target() {
     let mut fx = Fx::new(&chart(7, false), &ctx(KNOWN));
     fx.frame(0, tally(0, 0, 0, 0));
     assert_eq!(fx.figures(), before());
-    // p = 3, ex = 5.
     fx.frame(1_300, tally(2, 1, 0, 0));
     assert_eq!(
         fx.figures(),
@@ -341,7 +282,6 @@ fn the_figures_follow_the_best_and_the_target() {
             ..before()
         }
     );
-    // p = 7, ex = 12: 12 − 11 and 12 − 13; 12/14 is AA by both rates.
     fx.frame(1_700, tally(5, 2, 0, 0));
     assert_eq!(
         fx.figures(),
@@ -354,16 +294,11 @@ fn the_figures_follow_the_best_and_the_target() {
             ..before()
         }
     );
-    // p = 7, ex = 7, POORs among them: the paced values are B and T.
     fx.frame(1_800, tally(3, 1, 3, 0));
     assert_eq!(fx.figures().best_diff, 7 - 11);
     assert_eq!(fx.figures().target_diff, 7 - 13);
 }
 
-/// A chart a `#RANDOM` drew hides what compares against its best:
-/// `best.valid` is false, the best's rate in ppm (Lua `float_number(113)`)
-/// is 0, and bars 112 and 113 draw nothing. B, T and the target's figures
-/// stay. A chart whose values all come from `#SETRANDOM` shows them.
 #[test]
 fn random_hides_the_comparisons_with_the_best() {
     let mut fx = Fx::new(&chart(7, true), &ctx(SEEDED));
@@ -372,14 +307,12 @@ fn random_hides_the_comparisons_with_the_best() {
     assert!(!f.valid);
     assert_eq!(f.best_ppm, 0);
     assert_eq!((f.best, f.target, f.target_bp), (11, 13, 9_285));
-    // The marker shown while `best.valid` is not drawn.
     assert!(!fx.lit(705.0, 105.0));
     fx.bar(2, None);
     fx.bar(3, None);
     fx.bar(0, Some((5, 14)));
     fx.bar(4, Some((5, 14)));
     fx.bar(5, Some((13, 14)));
-    // With the best play's series too: still hidden.
     let mut fx = Fx::new(&chart(7, true), &paced_ctx(SEEDED, &PACE));
     fx.frame(1_300, tally(2, 1, 0, 0));
     assert!(!fx.figures().valid);
@@ -387,7 +320,6 @@ fn random_hides_the_comparisons_with_the_best() {
     fx.bar(2, None);
     fx.bar(3, None);
     fx.bar(4, Some((5, 14)));
-    // The same values fixed by `#SETRANDOM` show them.
     let mut fx = Fx::new(&chart(7, true), &ctx(KNOWN));
     fx.frame(1_300, tally(2, 1, 0, 0));
     assert!(fx.figures().valid);
@@ -396,17 +328,12 @@ fn random_hides_the_comparisons_with_the_best() {
     fx.bar(3, Some((11, 14)));
 }
 
-/// 152 and bar 112 pace the best by its play's series, `ex − ghost[p]`
-/// and `ghost[p] / 2n`; 153 and bar 114 keep the line. At p = 3, ex = 5:
-/// −1 and 6/14 where the line gives 1 and 4/14; at p = 5, ex = 8: −1
-/// where the line gives 1; at p = 7 the series ends at B.
 #[test]
 fn the_best_paces_by_its_play() {
     let mut fx = Fx::new(&chart(7, false), &paced_ctx(KNOWN, &PACE));
     fx.frame(0, tally(0, 0, 0, 0));
     assert_eq!(fx.figures(), before());
     fx.bar(2, Some((0, 14)));
-    // p = 3, ex = 5.
     fx.frame(1_300, tally(2, 1, 0, 0));
     assert_eq!(
         fx.figures(),
@@ -420,19 +347,14 @@ fn the_best_paces_by_its_play() {
     );
     fx.bar(2, Some((6, 14)));
     fx.bar(4, Some((5, 14)));
-    // p = 5, ex = 8: ghost 9 where the line gives ⌊55/7⌋ = 7.
     fx.frame(1_500, tally(3, 2, 0, 0));
     assert_eq!(fx.figures().best_diff, -1);
     fx.bar(2, Some((9, 14)));
-    // p = 7, ex = 12: the series' end is B.
     fx.frame(1_700, tally(5, 2, 0, 0));
     assert_eq!(fx.figures().best_diff, 1);
     fx.bar(2, Some((11, 14)));
 }
 
-/// A series that is not this attempt's paces the best by the line: one
-/// entry short of `n + 1`, and one of the right length that does not end
-/// at B. Both read 1 and 4/14 at p = 3, ex = 5.
 #[test]
 fn a_series_not_of_this_attempt_paces_linearly() {
     const SHORT: [u32; 7] = [0, 2, 4, 6, 8, 9, 11];
@@ -445,14 +367,8 @@ fn a_series_not_of_this_attempt_paces_linearly() {
     }
 }
 
-/// An unavailable best (no library, a failed read) is the empty score,
-/// shown: 150 is 0, 183/184 are 0.00, bar 113 is empty and 152 is the EX
-/// score, and the ppm rate is 0; and with no target, 122/123 read 0, not
-/// 100 %.
 #[test]
 fn an_unavailable_best_shows_as_the_empty_score() {
-    // No library and a failed read give the same basis, each with the
-    // target its choice gives: max (14) and a rank (13).
     for target in [14, 13] {
         let basis = ScoreBasis {
             best: 0,
@@ -472,7 +388,6 @@ fn an_unavailable_best_shows_as_the_empty_score() {
         fx.bar(3, Some((0, 14)));
         fx.bar(2, Some((0, 14)));
     }
-    // n = 0: every rate over the chart is 0, never 100 %.
     let mut fx = Fx::new(&chart(0, false), &ctx(KNOWN));
     fx.frame(0, tally(0, 0, 0, 0));
     let f = fx.figures();
@@ -481,34 +396,25 @@ fn an_unavailable_best_shows_as_the_empty_score() {
     for i in 0..6 {
         fx.bar(i, Some((0, 1)));
     }
-    // Nor does a chart without targets rank, even once updated.
     fx.frame(900, tally(0, 0, 0, 1));
     assert!(fx.figures().current.is_empty());
     assert!(fx.figures().whole.is_empty());
 }
 
-/// 200-207 hold the one band of the rate over the judged targets once
-/// the attempt has a judgment, the rate 1 while none is judged, and
-/// nothing before; 220-227 each rank the whole-chart rate reached, nothing
-/// before: exactly at each threshold, and not one EX below it.
 #[test]
 fn the_ranks_switch_at_their_edges() {
     let lows = [24, 21, 18, 15, 12, 9, 6, 0];
-    // n = 27 targets, all judged: a rate of ex/54 is at least i/27
-    // exactly when ex ≥ 2i.
     let mut fx = Fx::new(&chart(27, false), &ctx(KNOWN));
     fx.frame(0, tally(0, 0, 0, 0));
     assert!(fx.figures().current.is_empty());
     assert!(fx.figures().whole.is_empty());
     for (k, &lo) in lows.iter().enumerate() {
-        // `lo` PERFECTs and the rest POORs: p stays 27.
         let t = tally(lo, 0, 27 - lo, 0);
         assert_eq!(t.ex_score, 2 * lo);
         fx.frame(2_000, t);
         assert_eq!(fx.figures().current, vec![k], "at {lo}/27");
         assert_eq!(fx.figures().whole, (k..8).collect::<Vec<_>>(), "at {lo}/27");
         if lo > 0 {
-            // One EX below: the band below, and that rank not reached.
             let t = tally(lo - 1, 1, 27 - lo, 0);
             assert_eq!(t.ex_score, 2 * lo - 1);
             fx.frame(2_000, t);
@@ -520,17 +426,12 @@ fn the_ranks_switch_at_their_edges() {
             );
         }
     }
-    // An empty POOR first: updated with nothing judged, the current rate
-    // is 1 (200, AAA) and only 227 (F) is reached.
     let mut fx = Fx::new(&chart(7, false), &ctx(KNOWN));
     fx.frame(900, tally(0, 0, 0, 1));
     assert_eq!(fx.figures().current, vec![0]);
     assert_eq!(fx.figures().whole, vec![7]);
 }
 
-/// Timers 351 and 352 (`when best.reached`, `when target.reached`) start
-/// at the first update where the EX score reaches B or T: with B = 0 at
-/// the first judgment, an empty POOR, and at exactly B and T.
 #[test]
 fn the_pass_timers_start_where_the_score_reaches() {
     let basis = ScoreBasis {
@@ -552,7 +453,6 @@ fn the_pass_timers_start_where_the_score_reaches() {
     fx.frame(1_700, tally(6, 1, 0, 1));
     assert_eq!((when(&fx, 0), when(&fx, 1)), (Some(900), Some(1_700)));
     assert!(fx.lit(745.0, 105.0));
-    // B = 11, reached at exactly 11.
     let mut fx = Fx::new(&chart(7, false), &ctx(KNOWN));
     fx.frame(1_500, tally(5, 0, 0, 0));
     assert_eq!(when(&fx, 0), None);
@@ -560,9 +460,6 @@ fn the_pass_timers_start_where_the_score_reaches() {
     assert_eq!(when(&fx, 0), Some(1_600));
 }
 
-/// Bars 110-115 cut to their exact rates, horizontal from the left and
-/// vertical from the bottom; 111 is 0 before the first judgment and full
-/// after an empty POOR with nothing judged.
 #[test]
 fn the_bars_cut_to_the_exact_rates() {
     let mut fx = Fx::new(&chart(7, false), &ctx(KNOWN));
@@ -578,13 +475,9 @@ fn the_bars_cut_to_the_exact_rates() {
     for (i, r) in mid.into_iter().enumerate() {
         fx.bar(i, Some(r));
     }
-    // The twelve bars and the `best.valid` marker; neither pass timer.
     assert_eq!(fx.h.batch.quads().len(), 12 + 1);
 }
 
-/// A practice round's attempt starts its projections fresh: the second
-/// round's READY frame shows every value as before the first judgment,
-/// whatever the first round reached.
 #[test]
 fn a_new_round_starts_its_projections_fresh() {
     let chart = chart(7, false);
@@ -602,7 +495,6 @@ fn a_new_round_starts_its_projections_fresh() {
     fx.frame(1_300, tally(2, 1, 0, 0));
     assert_eq!(fx.figures().current, vec![1]);
     fx.bar(1, Some((5, 6)));
-    // The next round, prepared fresh.
     let mut next = fx.h.skin.prepare(&chart, &practice).unwrap();
     std::mem::swap(&mut fx.h.play, &mut next);
     fx.frame(400, tally(0, 0, 0, 0));
@@ -794,17 +686,9 @@ fn the_loading_frames_show_a_known_best_and_target_as_ready() {
     }
 }
 
-/// A loading frame without the best and the target (a practice Start, a
-/// retry, autoplay, a chart that draws) leaves them and what reads them
-/// undrawn: bars 113 and 115, an element reading `best.ex`, the markers on
-/// `best.valid` and on both pass timers; the values that wait for the
-/// first judgment show their READY value: the other four bars at 0, and
-/// the markers on `best.diff`, the ranks and the counts.
 #[test]
 fn the_loading_frames_leave_out_an_unknown_best_and_target() {
     let l = LoadingFx::first(None);
-    // Bars 110, 111, 112 and 114 in both orientations, each cut to 0 (an
-    // empty quad); the `best.diff`, rank and count markers.
     let quads = l.batch.quads();
     assert_eq!(quads.len(), 8 + 3, "{quads:?}");
     for (i, r) in ScoreRate::ALL.into_iter().enumerate() {

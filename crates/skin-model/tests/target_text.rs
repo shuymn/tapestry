@@ -1,9 +1,3 @@
-//! Target names in text (docs/stage3.md S10-44; design.md "Personal
-//! Bests", Target): a selection skin shows the chosen target's name and
-//! its neighbours', a result skin the chosen one's alone, through the
-//! outline requests and the bitmap lines alike; a neighbour beyond ten,
-//! or a target on a screen that shows none, is refused at load.
-
 mod result_support;
 mod selection_support;
 
@@ -31,9 +25,6 @@ fn bitmap(name: TargetName) -> TextDef {
     }
 }
 
-/// Names the player would not give: `A`, `B` and `AB` runs whose lengths
-/// tell each name apart in glyph quads, the chosen `AAAAAAAAAAA` (11),
-/// `k` before it `k` `A`s, `k` after it `k` `B`s.
 fn names() -> TargetNames {
     TargetNames {
         chosen: "A".repeat(11),
@@ -78,10 +69,6 @@ fn result(texts: Vec<TextDef>, sheet: Option<skin_model::Sheet>) -> Result<Skin,
     Skin::new_result(def, ResultDefs::default())
 }
 
-/// The selection skin's names: the chosen one, the tenth and first before
-/// it, the first and tenth after it, through the outline requests on a
-/// chart row, a folder row and an empty list, and in a bitmap font the
-/// same names' glyphs.
 #[test]
 fn selection_texts_show_the_labels_target_names() {
     use TargetName::{After, Before, Chosen};
@@ -111,8 +98,6 @@ fn selection_texts_show_the_labels_target_names() {
         let got: Vec<&str> = req.texts.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(got, want, "{:?}", v.cursor);
     }
-    // Bitmap lines: one glyph quad per character of each name, 11 + 10 +
-    // 1 + 1 + 10.
     let (_dir, sheet) = selection_support::bitmap_sheet();
     let mut fx =
         Fx::new(selection(shown.iter().map(|&n| bitmap(n)).collect(), Some(sheet)).unwrap());
@@ -124,9 +109,6 @@ fn selection_texts_show_the_labels_target_names() {
     assert_eq!(fx.batch.quads().len(), 11 + 10 + 1 + 1 + 10);
 }
 
-/// The result skin's text 3: the labels' name in the outline requests and
-/// the bitmap line, and none once a practice round's labels, which name
-/// none, land: its bitmap line goes with it.
 #[test]
 fn result_text_shows_the_plays_target_name_and_a_practice_round_none() {
     let named = ResultLabels {
@@ -165,8 +147,6 @@ fn result_text_shows_the_plays_target_name_and_a_practice_round_none() {
     assert_eq!(fx.batch.quads().len(), 0);
 }
 
-/// A target's name shows its first 16 characters, in the outline requests
-/// and the bitmap lines, on selection and the result.
 #[test]
 fn target_names_show_at_most_their_cap() {
     let cap = skin_model::MAX_TARGET_NAME_CHARS;
@@ -188,7 +168,6 @@ fn target_names_show_at_most_their_cap() {
         .selection_text_requests(&fx.sel, fx.target, &fx.layout);
     let got: Vec<&str> = req.texts.iter().map(|r| r.text.as_str()).collect();
     assert_eq!(got, [want.as_str()]);
-    // The bitmap sheet has A and B: one quad a character.
     let shown = SelectionLabels {
         targets: TargetNames {
             chosen: "AB".repeat(cap),
@@ -216,8 +195,6 @@ fn target_names_show_at_most_their_cap() {
     assert_eq!(got, [want.as_str()]);
 }
 
-/// A neighbour beyond ten, or none, is refused at load; a result skin
-/// shows the chosen target alone, a play or decision skin none.
 #[test]
 fn target_texts_out_of_range_or_off_their_screens_are_refused() {
     use TargetName::{After, Before, Chosen};

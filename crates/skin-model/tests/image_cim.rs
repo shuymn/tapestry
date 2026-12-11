@@ -1,8 +1,3 @@
-//! A skin's `.cim` images on the skin images' one path: admission reads
-//! and checks their header through the reader, and the atlas reads them
-//! again through it and draws their pixels; their refusals carry their
-//! reasons. Every file is made here.
-
 mod image_support;
 
 use image_support::{LIMITS, atlas, content, dir, file, load, load_files, texel, whole, write};
@@ -14,7 +9,6 @@ use skin_model::{
 
 const AT0: FileAt = FileAt { file: 0, hi: false };
 
-/// Whether an error is the refusal a case expects.
 type Refused = fn(&ImageError) -> bool;
 
 fn cim(w: u32, h: u32, code: u32, pixels: &[u8]) -> Vec<u8> {
@@ -26,7 +20,6 @@ fn cim(w: u32, h: u32, code: u32, pixels: &[u8]) -> Vec<u8> {
     compress_to_vec_zlib(&raw, 6)
 }
 
-/// A `w`×`h` RGB888 image whose texel (x, y) is `[x, y, 7]`.
 fn ramp(w: u32, h: u32) -> Vec<u8> {
     let mut out = Vec::new();
     for y in 0..h {
@@ -58,8 +51,6 @@ fn a_skin_draws_a_cim_image() {
     }
 }
 
-/// An alpha-format image keeps its alpha through the atlas: zero RGB,
-/// premultiplied as it is, each texel's alpha as stored.
 // Covers: T02
 #[test]
 fn an_alpha_cim_keeps_its_alpha_in_the_atlas() {
@@ -99,8 +90,6 @@ fn admission_refuses_a_cim_by_its_header() {
                 }
             )
         }),
-        // One row past the full-decode cap: a `.cim` is never decoded in
-        // bands.
         ("big.cim", cim(4_096, 3_073, 4, &[]), |e| {
             matches!(
                 e,
@@ -146,7 +135,6 @@ fn admission_refuses_a_cim_by_its_header() {
         let e = load_files(d.path(), &[name]).unwrap_err();
         assert!(refused(&e), "{name}: {e:?}");
     }
-    // At the cap, the header alone is admitted: no pixel is read.
     write(d.path(), "cap.cim", &cim(4_096, 3_072, 4, &[]));
     load_files(d.path(), &["cap.cim"]).unwrap();
 }
@@ -156,7 +144,6 @@ fn admission_refuses_a_cim_by_its_header() {
 fn the_atlas_reads_a_cim_again_through_the_reader() {
     let d = dir();
     let good = cim(2, 2, 3, &ramp(2, 2));
-    // Each rewrite between admission and the atlas, and its refusal there.
     let mut trailing = good.clone();
     trailing.push(0);
     let cases: [(Vec<u8>, Refused); 5] = [
@@ -247,7 +234,6 @@ fn a_cim_s_hi_version_is_twice_its_size() {
     let ([l, t, w, h], page) = content(&hi, 0, 1);
     assert_eq!([w, h], [4, 2]);
     assert_eq!(texel(&hi, page, 0, l + 3, t + 1), [3, 1, 7, 255]);
-    // An @2x version of another size is refused as any file's is.
     write(d.path(), "a@2x.cim", &cim(4, 4, 3, &ramp(4, 4)));
     let e = SheetBuilder::new(&Root::new(d.path()).unwrap())
         .admit_file(FileDef {
@@ -261,9 +247,6 @@ fn a_cim_s_hi_version_is_twice_its_size() {
     ));
 }
 
-/// A zlib stream of `raw` whose first `pad` encoded bytes after its
-/// 2-byte header are empty stored blocks (`pad` a multiple of 5), so no
-/// byte of `raw` inflates before them.
 fn padded(raw: &[u8], pad: usize) -> Vec<u8> {
     let len = u16::try_from(raw.len()).unwrap();
     let mut out = vec![0x78, 0x01];
@@ -283,10 +266,6 @@ fn padded(raw: &[u8], pad: usize) -> Vec<u8> {
     out
 }
 
-/// Admission reads a header from at most the file's first 1 MiB, and so
-/// does the atlas's reload: a file rewritten after admission whose header
-/// matches but completes only past that prefix is refused before any
-/// pixel memory.
 // Covers: T08
 #[test]
 fn a_reload_reads_the_header_from_the_same_prefix() {
@@ -308,7 +287,6 @@ fn a_reload_reads_the_header_from_the_same_prefix() {
         ),
         "{e:?}"
     );
-    // Admission refuses the same file the same way.
     let e = load_files(d.path(), &["a.cim"]).unwrap_err();
     assert!(matches!(e, ImageError::HeaderTooLarge { at: AT0 }), "{e:?}");
 }

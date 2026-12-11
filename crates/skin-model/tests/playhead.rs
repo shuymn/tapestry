@@ -1,9 +1,3 @@
-//! The exact presentation playhead (`ExactPlayhead`): every eligible note
-//! endpoint is met at its judgment µs, every stored µs of the timeline
-//! takes part, rows of other kinds yield to an endpoint at their µs, a
-//! section changes precedence but never admits a refused chart, and the
-//! curve never decreases. Charts are loaded as a session loads them.
-
 mod play_support;
 
 use bms_model::{
@@ -19,14 +13,12 @@ fn loaded(text: &str) -> Chart {
         .chart
 }
 
-/// `slots` object pairs with `01` at `index`.
 fn line(slots: usize, index: usize) -> String {
     (0..slots)
         .map(|i| if i == index { "01" } else { "00" })
         .collect()
 }
 
-/// Every note endpoint of `chart` with its judgment µs and position.
 fn endpoints(chart: &Chart) -> Vec<(TimeUs, Position)> {
     let mut out = Vec::new();
     for n in chart.lanes.iter().flatten() {
@@ -38,7 +30,6 @@ fn endpoints(chart: &Chart) -> Vec<(TimeUs, Position)> {
     out
 }
 
-/// Positions at every µs of `[from, to]` never decrease.
 fn assert_monotone(p: &ExactPlayhead, from: i64, to: i64) {
     let mut prev = p.position_at(TimeUs(from));
     for t in from + 1..=to {
@@ -50,10 +41,6 @@ fn assert_monotone(p: &ExactPlayhead, from: i64, to: i64) {
 
 #[test]
 fn every_endpoint_meets_the_line_at_its_judgment_us() {
-    // Quarter-beat measures at 9,990,400 BPM: measure k starts k ×
-    // 1.5014416 µs in, so its notes floor to µs between their exact
-    // times; a BPM change to 7,777,777 at measure 4 and a STOP at measure
-    // 6, with a long note across both and a tap on the STOP.
     let mut text = String::from(
         "#BPM 9990400\n#BPM01 7777777\n#STOP01 7\n#LNTYPE 1\n#WAV01 a.wav\n#00408:01\n#00609:01\n",
     );
@@ -69,8 +56,6 @@ fn every_endpoint_meets_the_line_at_its_judgment_us() {
     let ends = endpoints(&chart);
     assert!(ends.len() > 12);
     for (t, pos) in ends {
-        // The sampled scroll map misses most of them by up to a µs of
-        // scroll; the playhead meets each exactly.
         assert_eq!(p.position_at(t), pos, "{t:?}");
     }
     assert_monotone(&p, -20, 40);
@@ -78,10 +63,6 @@ fn every_endpoint_meets_the_line_at_its_judgment_us() {
 
 #[test]
 fn every_stored_us_takes_part_without_endpoints() {
-    // No note: BGM at beat 1, a change to 300 BPM at beat 2, a STOP of a
-    // beat at beat 3 (200 ms at 300 BPM), BGM at beat 4. Every row's µs
-    // has a representative, the last row of its µs, and the curve meets
-    // each; it holds still through the STOP.
     let text = "#BPM 150\n#BPM01 300\n#STOP01 48\n#WAV01 a.wav\n\
                 #00001:00010001\n#00008:00000100\n#00009:00000001\n#00101:01\n";
     let chart = loaded(text);
@@ -94,8 +75,6 @@ fn every_stored_us_takes_part_without_endpoints() {
     for r in rows {
         assert_eq!(p.position_at(r.at), r.pos, "{:?}", r.at);
     }
-    // Beat 1 at 400 ms; beat 2 at 800 ms; the STOP from beat 3 (1 000 ms)
-    // to 1 200 ms; the rate between rows is the tempo's.
     let beat = |b: i128| Position(BEAT * b);
     assert_eq!(p.position_at(TimeUs(400_000)), beat(1));
     assert_eq!(p.position_at(TimeUs(600_000)), Position(BEAT * 3 / 2));
@@ -107,8 +86,6 @@ fn every_stored_us_takes_part_without_endpoints() {
     assert_monotone(&p, -1_000, 1_500_000);
 }
 
-/// 150 BPM: a tap on key 1 at `note` of measure 0 and a BGM object at
-/// `bgm`, each `(index, slots)`.
 fn note_and_bgm(note: (usize, usize), bgm: (usize, usize)) -> Chart {
     loaded(&format!(
         "#BPM 150\n#WAV01 a.wav\n#00011:{}\n#00001:{}\n",
@@ -119,8 +96,6 @@ fn note_and_bgm(note: (usize, usize), bgm: (usize, usize)) -> Chart {
 
 #[test]
 fn rows_of_other_kinds_yield_to_an_endpoint_at_their_us() {
-    // 1000/2001 and 1001/2003 both floor to 799 600 µs: whichever the note
-    // holds, the playhead takes the note's position there.
     for (note, bgm) in [((1000, 2001), (1001, 2003)), ((1001, 2003), (1000, 2001))] {
         let chart = note_and_bgm(note, bgm);
         let n = chart.lanes[1][0];
@@ -133,16 +108,12 @@ fn rows_of_other_kinds_yield_to_an_endpoint_at_their_us() {
 
 #[test]
 fn a_section_sets_precedence_and_never_admits_a_refused_chart() {
-    // The note outside the section is no endpoint of the attempt: its µs
-    // takes its last row, the later BGM's.
     let chart = note_and_bgm((1000, 2001), (1001, 2003));
     let rows = chart.timeline.points();
     let after = Some((TimeUs(900_000), TimeUs(1_600_000)));
     let p = ExactPlayhead::prepare(&chart, after).unwrap();
     assert_eq!(p.position_at(TimeUs(799_600)), rows[2].pos);
     assert_ne!(rows[2].pos, chart.lanes[1][0].pos);
-    // Two notes at one µs at two positions: refused, whatever the
-    // section leaves out.
     let conflict = loaded(&format!(
         "#BPM 150\n#WAV01 a.wav\n#00011:{}\n#00012:{}\n",
         line(2001, 1000),
@@ -163,9 +134,6 @@ fn a_section_sets_precedence_and_never_admits_a_refused_chart() {
 
 #[test]
 fn a_stop_aliasing_an_endpoint_follows_the_endpoint() {
-    // A STOP at 1001/2003 and a tap at 1000/2001 share 799 600 µs: the µs
-    // takes the tap's position, and the curve rises from it to the STOP's
-    // position by the STOP's end instead of holding still.
     let chart = loaded(&format!(
         "#BPM 150\n#STOP01 48\n#WAV01 a.wav\n#00011:{}\n#00009:{}\n#00111:01\n",
         line(2001, 1000),
@@ -184,9 +152,6 @@ fn a_stop_aliasing_an_endpoint_follows_the_endpoint() {
 
 #[test]
 fn interpolation_is_exact_and_extrapolation_takes_the_map_rates() {
-    // 150 BPM, a tap at 1 s (2.5 beats) and a change to 300 BPM there: in
-    // between, floor(P · t / 1 s); before 0 and after the last row, the
-    // scroll map's initial and final rates.
     let chart = loaded(
         "#BPM 150\n#BPM01 300\n#WAV01 a.wav\n#00011:0000000000010000\n#00008:0000000000010000\n",
     );
@@ -206,17 +171,12 @@ fn interpolation_is_exact_and_extrapolation_takes_the_map_rates() {
         p.position_at(TimeUs(2_000_000)),
         Position(n.pos.0 + 1_000_000 * last)
     );
-    // Clamped to the domain, saturating rather than wrapping.
     assert!(p.position_at(TimeUs(i64::MAX)) >= p.position_at(TimeUs(2_000_000)));
     assert!(p.position_at(TimeUs(i64::MIN)) <= p.position_at(TimeUs(-1_000)));
 }
 
 #[test]
 fn rows_past_the_domain_are_refused_before_preparing() {
-    // A chart built in code may hold a time past the scroll map's domain,
-    // where a query is clamped: the playhead could not meet it there, so
-    // preparation refuses it, through the skin too. At the domain's end
-    // the note is met.
     let past = ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000))
         .tap(lane(2), TimeUs(DOMAIN + 1))
@@ -241,9 +201,6 @@ fn rows_past_the_domain_are_refused_before_preparing() {
 // Source: SF-029
 #[test]
 fn the_lanes_hold_chart_time_0_plus_the_offset_before_it() {
-    // 150 BPM: before chart time 0 the lanes take the position at 0 plus
-    // the display offset, the one play starts from; from 0 on, the
-    // position at the play time plus the offset.
     let chart = loaded("#BPM 150\n#WAV01 a.wav\n#00011:01\n");
     let p = ExactPlayhead::prepare(&chart, None).unwrap();
     for offset in [-40_000, 0, 15_000] {
@@ -263,7 +220,5 @@ fn the_lanes_hold_chart_time_0_plus_the_offset_before_it() {
             );
         }
     }
-    // The hold is the only change: before 0 the curve itself still runs
-    // back at the initial rate.
     assert!(p.position_at(TimeUs(-1_000_000)) < p.position_at(TimeUs(0)));
 }

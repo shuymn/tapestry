@@ -1,7 +1,3 @@
-//! The bar groups' windows and walk against an exhaustive oracle: every
-//! bar's quad of every group built and tested by its actual bounds, in
-//! chart order then group order.
-
 #![allow(clippy::indexing_slicing, clippy::unwrap_used)]
 
 use super::*;
@@ -13,8 +9,6 @@ const FRAME: FrameUv = FrameUv {
     layer: 1,
 };
 
-/// A group's template: `[x, w, h]` at `base`, on `affine`, turned by
-/// `angle` about its pivot fractions `pivot`, kept at `native`.
 fn template(
     base: f64,
     [x, w, h]: [f32; 3],
@@ -46,11 +40,8 @@ fn template(
     }
 }
 
-/// A drawn bar: its bar's index, its group's and its rect's bits.
 type Drawn = (usize, usize, [u32; 4]);
 
-/// Every pair of bar and group whose quad meets the band, in chart order
-/// then group order.
 fn oracle(groups: &[Option<Template>], f: &Field<'_>) -> Vec<Drawn> {
     let mut out = Vec::new();
     for (b, &p) in f.bars.iter().enumerate() {
@@ -65,8 +56,6 @@ fn oracle(groups: &[Option<Template>], f: &Field<'_>) -> Vec<Drawn> {
     out
 }
 
-/// The walk's drawn pairs and every candidate it met, stopping after
-/// `visits` candidates or `quads` drawn ones.
 fn walked(
     groups: &[Option<Template>],
     f: &Field<'_>,
@@ -98,8 +87,6 @@ fn affine(scale: [f32; 2], offset: [f32; 2]) -> Affine {
     Affine { scale, offset }
 }
 
-/// The groups the oracle draws: tall, displaced far above and below,
-/// turned, natively sized, scaled, translated, hidden.
 fn groups() -> Vec<Option<Template>> {
     let id = Affine::IDENTITY;
     vec![
@@ -195,7 +182,6 @@ fn groups() -> Vec<Option<Template>> {
     ]
 }
 
-/// Bar lists with gaps, equal positions and extremes.
 fn bar_lists() -> Vec<Vec<Position>> {
     let p = Position;
     vec![
@@ -205,13 +191,10 @@ fn bar_lists() -> Vec<Vec<Position>> {
         (0..30).map(|i| p(i * i * 11)).collect(),
         vec![p(i128::MIN), p(-1), p(0), p(1), p(i128::MAX)],
         vec![p(i128::MIN + 7), p(i128::MAX - 7)],
-        // 2^127 positions past a playhead at −2^126: beyond `i128`.
         vec![p(-1), p(1 << 126)],
     ]
 }
 
-/// Scales: positions per pixel across magnitudes, playheads at and away
-/// from 0 and near the ends of the range.
 fn scales() -> Vec<Scale> {
     let mut out = Vec::new();
     for at in [0, 3, -250, 1_000, i128::MAX - 2, i128::MIN + 2] {
@@ -223,7 +206,6 @@ fn scales() -> Vec<Scale> {
             });
         }
     }
-    // A bar 2^127 positions ahead travels 170 px.
     out.push(Scale {
         at_line: Position(-(1 << 126)),
         px_per_pos: 1e-36,
@@ -246,11 +228,8 @@ fn the_walk_draws_exactly_what_the_oracle_draws() {
                 let want = oracle(&groups, &f);
                 let (got, met) = walked(&groups, &f, usize::MAX, usize::MAX);
                 assert_eq!(got, want, "{scale:?} {band:?} {bars:?}");
-                // Candidates in strictly increasing (bar, group) order.
                 assert!(met.windows(2).all(|w| w[0] < w[1]), "{met:?}");
-                // A hidden group is never a candidate.
                 assert!(met.iter().all(|&(_, g)| g != 2));
-                // Every budget prefix draws a prefix of the oracle.
                 for quads in [0, 1, 2, 5] {
                     let (got, _) = walked(&groups, &f, usize::MAX, quads);
                     assert_eq!(got, want[..quads.min(want.len())]);
@@ -279,8 +258,6 @@ fn a_quad_merely_touching_the_band_draws_nothing() {
         px_per_pos: 1.0,
         line_y: 880.0,
     };
-    // Travel 0 ends the quad at 80, the band's top; one pixel down it
-    // overlaps by one.
     let bars = [Position(-882), Position(-1), Position(0)];
     let f = Field {
         bars: &bars,
@@ -292,9 +269,6 @@ fn a_quad_merely_touching_the_band_draws_nothing() {
     assert_eq!(drawn, [1]);
 }
 
-/// The margin bounds the whole construction: under a region far from
-/// its reference, the quad `f32` builds can meet the band though the
-/// exact rect does not.
 #[test]
 fn the_window_covers_rounding_far_from_the_reference() {
     let t = template(
@@ -305,8 +279,6 @@ fn the_window_covers_rounding_far_from_the_reference() {
         0.0,
         None,
     );
-    // Travel −1.03 at 103 positions ahead, past the exact window's last
-    // whole position, 101.
     let scale = Scale {
         at_line: Position(0),
         px_per_pos: 0.01,
@@ -318,8 +290,6 @@ fn the_window_covers_rounding_far_from_the_reference() {
         scale: &scale,
         band: [0.0, 1_200.0],
     };
-    // The exact bottom is 2·(1e6 − 1.03 + 1.01) − 2e6 = −0.04; the quad
-    // built in `f32` ends near +0.02.
     let q = t.quad(travel(&scale, Position(103)));
     let [_, e1] = extent(&q);
     assert!(e1 > 0.0 && e1 < 0.05, "{e1}");

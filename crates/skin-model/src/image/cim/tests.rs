@@ -1,11 +1,7 @@
-//! The `.cim` reader over self-made streams: each format's conversion,
-//! each refusal, and the decoded bytes charged before each allocation.
-
 use miniz_oxide::deflate::compress_to_vec_zlib;
 
 use super::*;
 
-/// A stream's content: the big-endian header, then `pixels`.
 fn content(w: u32, h: u32, code: u32, pixels: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for v in [w, h, code] {
@@ -26,27 +22,20 @@ fn header(w: u32, h: u32, format: CimFormat) -> CimHeader {
     }
 }
 
-/// The texels of a decoded image, row by row.
 fn texels(image: &RgbaImage) -> Vec<[u8; 4]> {
     image.pixels().map(|p| p.0).collect()
 }
 
-/// A zlib stream of `content` whose first `pad` encoded bytes (after the
-/// 2-byte zlib header) are empty stored blocks, so that nothing of the
-/// content inflates before them; `pad` is a multiple of 5.
 pub(crate) fn padded(content: &[u8], pad: usize) -> Vec<u8> {
     stored(&[(pad, content)])
 }
 
-/// A zlib stream of stored blocks: for each piece, `pad` encoded bytes of
-/// empty stored blocks, then its bytes in one block, the last one final.
 fn stored(pieces: &[(usize, &[u8])]) -> Vec<u8> {
     let mut out = vec![0x78, 0x01];
     let (mut a, mut b) = (1_u32, 0_u32);
     for (i, &(pad, bytes)) in pieces.iter().enumerate() {
         assert_eq!(pad % 5, 0);
         for _ in 0..pad / 5 {
-            // A stored block, not final, of no bytes.
             out.extend_from_slice(&[0x00, 0x00, 0x00, 0xFF, 0xFF]);
         }
         let len = u16::try_from(bytes.len()).unwrap();
@@ -86,14 +75,12 @@ fn is_cim(e: &DecodeError, why: CimError) -> bool {
     matches!(e, DecodeError::Cim(w) if *w == why)
 }
 
-/// A format, its code, its pixels and their RGBA8.
 type Conversion = (CimFormat, u32, Vec<u8>, Vec<[u8; 4]>);
 
 // Covers: T02
 #[test]
 fn each_format_converts_to_rgba8() {
     let cases: [Conversion; 6] = [
-        // One byte, the alpha: zero RGB with it.
         (
             CimFormat::Alpha,
             1,
@@ -118,8 +105,6 @@ fn each_format_converts_to_rgba8() {
             vec![1, 2, 3, 4, 5, 6, 7, 8],
             vec![[1, 2, 3, 4], [5, 6, 7, 8]],
         ),
-        // Little-endian: 0xF800 is red, 0x07E0 green, 0x001F blue; 3 of 31
-        // widens to 25 (24.68), 1 of 63 to 4 (4.05), 30 of 31 to 247.
         (
             CimFormat::Rgb565,
             5,
@@ -134,7 +119,6 @@ fn each_format_converts_to_rgba8() {
                 [25, 4, 247, 255],
             ],
         ),
-        // Red in the top nibble, alpha in the low one; 4 bits widen by 17.
         (
             CimFormat::Rgba4444,
             6,
@@ -184,10 +168,8 @@ fn rows_run_top_first() {
 #[test]
 fn a_corrupt_stream_is_refused() {
     let rgb = header(1, 1, CimFormat::Rgb888);
-    // Not zlib at all: a PNG's signature.
     let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     assert!(is_cim(&refusal(png, rgb), CimError::Zlib));
-    // A checksum that does not match.
     let mut bad = cim(1, 1, 3, &[1, 2, 3]);
     let last = bad.len() - 1;
     bad[last] ^= 1;
@@ -198,18 +180,14 @@ fn a_corrupt_stream_is_refused() {
 #[test]
 fn a_stream_short_of_its_pixels_is_refused() {
     let rgb = header(2, 1, CimFormat::Rgb888);
-    // The content ends one byte short.
     let short = cim(2, 1, 3, &[1, 2, 3, 4, 5]);
     assert!(is_cim(&refusal(short, rgb), CimError::Short));
-    // The file ends inside the stream.
     let mut cut = cim(2, 1, 3, &[1, 2, 3, 4, 5, 6]);
     cut.truncate(cut.len() - 5);
     assert!(is_cim(&refusal(cut, rgb), CimError::Short));
-    // The file ends inside the header.
     let mut cut = cim(2, 1, 3, &[1, 2, 3, 4, 5, 6]);
     cut.truncate(4);
     assert!(is_cim(&refusal(cut, rgb), CimError::Short));
-    // A prefix of a longer file is not short: its header lies past it.
     let mut cut = cim(2, 1, 3, &[1, 2, 3, 4, 5, 6]);
     cut.truncate(4);
     assert!(matches!(
@@ -224,7 +202,6 @@ fn a_stream_past_its_pixels_is_refused() {
     let rgb = header(2, 1, CimFormat::Rgb888);
     let long = cim(2, 1, 3, &[1, 2, 3, 4, 5, 6, 7]);
     assert!(is_cim(&refusal(long, rgb), CimError::Overrun));
-    // Far past them: the inflation stops at the pixels' end.
     let long = cim(2, 1, 3, &vec![9; 1 << 20]);
     assert!(is_cim(&refusal(long, rgb), CimError::Overrun));
 }
@@ -236,7 +213,6 @@ fn bytes_after_the_stream_are_refused() {
     let mut trailing = cim(2, 1, 3, &[1, 2, 3, 4, 5, 6]);
     trailing.push(0);
     assert!(is_cim(&refusal(trailing, rgb), CimError::Trailing));
-    // A second stream after the first is trailing bytes too.
     let mut two = cim(2, 1, 3, &[1, 2, 3, 4, 5, 6]);
     two.extend(cim(2, 1, 3, &[1, 2, 3, 4, 5, 6]));
     assert!(is_cim(&refusal(two, rgb), CimError::Trailing));
@@ -256,7 +232,6 @@ fn an_unknown_format_is_refused_at_the_header() {
 
 #[test]
 fn a_header_past_the_full_decode_cap_has_no_mode() {
-    // 4 096 × 3 072 is the cap; one row more decodes by no path.
     let at = cim(4_096, 3_072, 4, &[]);
     let at = Inflater::new(&at).header(false).map(probe).unwrap();
     assert_eq!(at.mode.unwrap(), Mode::Cim(CimFormat::Rgba8888));
@@ -277,7 +252,6 @@ fn a_changed_header_is_refused_before_any_pixel_memory() {
         refusal(bytes, header(2, 1, CimFormat::Rgba8888)),
         DecodeError::HeaderChanged
     ));
-    // An admission's dimensions past the caps are refused, never sized.
     let past = cim(4_096, 3_073, 4, &[]);
     assert!(matches!(
         refusal(past, header(4_096, 3_073, CimFormat::Rgba8888)),
@@ -288,19 +262,14 @@ fn a_changed_header_is_refused_before_any_pixel_memory() {
 // Covers: T08
 #[test]
 fn decoded_bytes_are_charged_before_each_allocation() {
-    // 4 × 2 RGB888: 24 native bytes, then a 32-byte RGBA8 copy.
     let pixels: Vec<u8> = (0..24).collect();
     let rgb = header(4, 2, CimFormat::Rgb888);
     let whole = cim(4, 2, 3, &pixels);
     assert!(decoded_within(whole.clone(), rgb, 24 + 32).is_ok());
-    // Short of the copy: refused after the native pixels, before the copy.
     assert!(matches!(
         decoded_within(whole, rgb, 24 + 31),
         Err(DecodeError::Refused)
     ));
-    // Short of the native pixels: refused before the buffer is allocated
-    // or a pixel inflated, so a stream cut short is refused for the charge,
-    // not for its end.
     let short = cim(4, 2, 3, &pixels[..3]);
     assert!(matches!(
         decoded_within(short.clone(), rgb, 23),
@@ -310,10 +279,8 @@ fn decoded_bytes_are_charged_before_each_allocation() {
         &decoded_within(short, rgb, 24 + 32).unwrap_err(),
         CimError::Short
     ));
-    // RGBA8888 is its own copy: the native pixels are all it charges.
     let rgba = cim(2, 1, 4, &[1, 2, 3, 4, 5, 6, 7, 8]);
     assert!(decoded_within(rgba, header(2, 1, CimFormat::Rgba8888), 8).is_ok());
-    // The bound is the native pixels and their copy at the texel cap.
     assert_eq!(DECODED_BYTES, 8 * MAX_IMAGE_TEXELS);
 }
 
@@ -333,11 +300,8 @@ fn a_header_past_the_prefix_is_refused_on_reload_too() {
     let rgb = header(2, 1, CimFormat::Rgb888);
     let raw = content(2, 1, 3, &[1, 2, 3, 4, 5, 6]);
     let prefix = usize::try_from(HEADER_BYTES).unwrap();
-    // The header's last byte is within the prefix: read whole.
     let within = padded(&raw, (prefix - 2 - 5 - 12) / 5 * 5);
     assert!(decoded(within, rgb).is_ok());
-    // The header inflates only past the prefix: refused before any pixel
-    // memory, at admission and at reload alike.
     let past = padded(&raw, prefix / 5 * 5 + 5);
     assert!(matches!(
         Inflater::new(&past).header(false),

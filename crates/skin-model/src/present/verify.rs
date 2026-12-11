@@ -1,21 +1,3 @@
-//! The verifier: a [`PresentDef`] checked exactly before the skin is
-//! installed (design.md "Threat Model", T08), so the executor's bounds hold
-//! for any definition it accepts.
-//!
-//! | Rule | Checks |
-//! |---|---|
-//! | V1 | at most [`MAX_CALLBACKS`] callbacks, one signature entry each matching its conversion; constants and reads fit `u16` indices; at most [`MAX_SKIN_OPS`] instructions |
-//! | V2 | each span inside the code, 1 to [`MAX_CALLBACK_OPS`] long, with at most [`MAX_REGISTERS`] registers |
-//! | V3 | every register below the callback's count, every constant and read index valid, every integer a `Const` loads within ±2^53, every jump forward and within the span (`pc < to <= len`; the end returns nil) |
-//! | V4 | each read's value an integer or a boolean, each guard and gate a boolean, every read set within the schema's fields; `after` names an earlier `Int` callback, for a timer callback an earlier `draw` or timer, or for a slider's `Float` value an earlier `draw` |
-//! | V5 | the per-frame cost (every instruction, every read's and guard's operations at each `Read`, each gate's, and every slot the callback loads or stores) charged to the skin's [`SkinOps`] |
-//! | V7 | at most [`MAX_SLOTS`] slots, each domain's bounds ordered and within ±2^53, each initial value within its slot's domain, every slot and domain index valid, and each store's domain within its slot's |
-//!
-//! V6, that each consumer reads an output inside the signature at its type,
-//! and V8, that an element's program timer names a timer callback and that
-//! no expression reads a timer output, are [`crate::Skin::new`]'s, which
-//! holds the consumers.
-
 use super::{
     CallbackDef, Conv, Domain, Insn, MAX_CALLBACK_OPS, MAX_CALLBACKS, MAX_REGISTERS, MAX_SLOTS,
     OutTy, Present, PresentDef, ReadDef, Val,
@@ -23,7 +5,6 @@ use super::{
 use crate::expr::{MAX_SKIN_OPS, Program, SkinOps};
 use crate::schema::Ty;
 
-/// Why a program was refused; `callback` is an index.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PresentError {
     #[error("the program has {n} callbacks, more than {MAX_CALLBACKS}")]
@@ -65,13 +46,6 @@ pub enum PresentError {
 }
 
 impl Present {
-    /// `def` checked against V1 to V5 and V7, its per-frame cost charged
-    /// to `ops`;
-    /// `base` is the schema's field count, the first output slot.
-    ///
-    /// # Errors
-    ///
-    /// The first rule `def` breaks.
     pub fn verify(def: PresentDef, base: usize, ops: &mut SkinOps) -> Result<Self, PresentError> {
         v1(&def)?;
         v7_slots(&def)?;
@@ -133,7 +107,6 @@ fn v1(def: &PresentDef) -> Result<(), PresentError> {
     Ok(())
 }
 
-/// Callback `k`'s span, checked.
 fn v2<'a>(def: &'a PresentDef, cb: &CallbackDef, k: usize) -> Result<&'a [Insn], PresentError> {
     let len = usize::from(cb.len);
     let start = usize::try_from(cb.start).map_err(|_| PresentError::Span { callback: k })?;
@@ -173,7 +146,6 @@ fn v3(def: &PresentDef, cb: &CallbackDef, code: &[Insn], k: usize) -> Result<(),
                 reg(dst)?;
                 match def.consts.get(usize::from(c)) {
                     None => return Err(operand),
-                    // Every integer the program holds is an exact double.
                     Some(&Val::Int(n)) if n.unsigned_abs() > EXACT.unsigned_abs() => {
                         return Err(PresentError::Constant { callback: k, pc });
                     }
@@ -222,17 +194,13 @@ fn v3(def: &PresentDef, cb: &CallbackDef, code: &[Insn], k: usize) -> Result<(),
     Ok(())
 }
 
-/// The largest integer the source's doubles hold exactly.
 const EXACT: i64 = 1 << 53;
 
-/// Whether domain `d`'s bounds are ordered and exact.
 fn well_formed(d: Domain) -> bool {
     d.ints
         .is_none_or(|(lo, hi)| lo <= hi && -EXACT <= lo && hi <= EXACT)
 }
 
-/// V7's slots: their count, domains and initial values, and every store
-/// domain's bounds.
 fn v7_slots(def: &PresentDef) -> Result<(), PresentError> {
     let n = def.slots.len();
     if n > MAX_SLOTS {
@@ -246,7 +214,6 @@ fn v7_slots(def: &PresentDef) -> Result<(), PresentError> {
     Ok(())
 }
 
-/// V7's stores in `code`: each store's domain within its slot's.
 fn v7_stores(def: &PresentDef, code: &[Insn], k: usize) -> Result<(), PresentError> {
     for (pc, insn) in code.iter().enumerate() {
         if let Insn::StoreSlot { slot, domain, .. } = *insn {
@@ -265,7 +232,6 @@ fn v7_stores(def: &PresentDef, code: &[Insn], k: usize) -> Result<(), PresentErr
     Ok(())
 }
 
-/// Whether `p` reads only the schema's `base` fields.
 fn within(p: &Program, base: usize) -> bool {
     p.fields().all(|s| usize::from(s) < base)
 }
@@ -307,7 +273,6 @@ fn v4_gating(def: &PresentDef, cb: &CallbackDef, k: usize) -> Result<(), Present
     Ok(())
 }
 
-/// A read's operations: its value's and its guard's.
 fn read_cost(r: Option<&ReadDef>) -> usize {
     r.map_or(0, |r| {
         r.value
@@ -316,19 +281,11 @@ fn read_cost(r: Option<&ReadDef>) -> usize {
     })
 }
 
-/// The most work a frame's run of `cb` does, as [`callback_cost`].
 fn cost_of(def: &PresentDef, cb: &CallbackDef, code: &[Insn]) -> usize {
     let gate = cb.gate.and_then(|g| def.reads.get(usize::from(g)));
     callback_cost(code, &def.reads, gate)
 }
 
-/// The most work a frame's run of a callback does, both arms of every
-/// branch counted: its instructions `code`, each `Read`'s operations (the
-/// read it names in `reads`, its value's and its guard's), each slot it
-/// loads or stores, and its `gate` read's; every callback, a timer
-/// callback too, runs once a frame. V5
-/// charges this; an importer charges the same before it keeps the
-/// callback, so its count of the skin's operations covers the program's.
 #[must_use]
 pub fn callback_cost(code: &[Insn], reads: &[ReadDef], gate: Option<&ReadDef>) -> usize {
     let at_reads = code.iter().fold(0_usize, |n, insn| match *insn {

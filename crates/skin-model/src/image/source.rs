@@ -1,22 +1,3 @@
-//! The one seam every read of a skin's image or font content goes
-//! through: a name's resolution and check, an image header, a bitmap
-//! font's text, a bitmap font page's validating decode, an outline font's
-//! magic and bytes, and an atlas file's encoded bytes. [`FileSource`] is
-//! the disk by default; [`FileSource::cached`] puts a [`ResourceCache`]
-//! of one skin folder's file observations in front of it, so another
-//! import of that skin reads only what the cache has not seen.
-//!
-//! The cache records observations of files, never what an import made of
-//! them: indices, notes, charges and limits are the importer's, worked out
-//! again on every run. It keeps no decoded pixels and no encoded image
-//! bytes: an atlas's encoded reads always reach the disk. A failure is
-//! recorded only when it is the file's own and can be given again exactly
-//! (a path or header verdict); a cancellation, a refused charge or an I/O
-//! error is not. Past its bounds ([`CacheBounds`]) a miss is served from
-//! the disk and not recorded.
-//!
-//! Not in-play code: it locks and allocates freely.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::collections::HashMap;
@@ -31,9 +12,6 @@ use super::font::{FontError, MAX_TOTAL_FONT_BYTES};
 use super::path::{self, PathError};
 use super::{FileAt, ImageError, MAX_FILE_BYTES, MAX_FILES, MAX_PATH_BYTES, Stop};
 
-/// A file verdict that is the file's own and can be given again exactly:
-/// a path check or a header check, with no I/O error or decoder source
-/// behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failed {
     Rejected,
@@ -93,7 +71,6 @@ impl Failed {
         }
     }
 
-    /// The path error, for a path verdict.
     fn path(self) -> Option<PathError> {
         match self {
             Self::Rejected => Some(PathError::Rejected),
@@ -105,7 +82,6 @@ impl Failed {
         }
     }
 
-    /// The header failure, path or decode, as the disk gave it.
     fn header(self) -> HeaderFail {
         match self.path() {
             Some(p) => HeaderFail::Path(p),
@@ -120,7 +96,6 @@ impl Failed {
         }
     }
 
-    /// The error for version `at`.
     fn image(self, at: FileAt) -> ImageError {
         match self.header() {
             HeaderFail::Path(p) => ImageError::path(at, p),
@@ -129,7 +104,6 @@ impl Failed {
     }
 }
 
-/// Why a header was not read: its file's path, or the header itself.
 #[derive(Debug)]
 pub(crate) enum HeaderFail {
     Path(PathError),
@@ -145,24 +119,15 @@ impl HeaderFail {
     }
 }
 
-/// How many observations a [`ResourceCache`] keeps: past any of these, a
-/// miss is served from the disk and not recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CacheBounds {
-    /// Resolution entries, by name.
     pub resolutions: usize,
-    /// Content entries, by canonical path and kind.
     pub contents: usize,
-    /// Bitmap font text bytes.
     pub fnt_bytes: u64,
-    /// Outline font bytes.
     pub font_bytes: u64,
 }
 
 impl CacheBounds {
-    /// The bounds of design D13: [`MAX_FILES`] resolution and content
-    /// entries, and [`MAX_TOTAL_FONT_BYTES`] each of bitmap font text and
-    /// outline font bytes, the caps those reads have per import.
     pub const DEFAULT: Self = Self {
         resolutions: MAX_FILES,
         contents: MAX_FILES,
@@ -171,12 +136,10 @@ impl CacheBounds {
     };
 }
 
-/// A content observation, by canonical path.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum ContentKey {
     Header(PathBuf),
     FntText(PathBuf),
-    /// A page's validating decode, under the header admission read.
     Page(PathBuf),
     FontMagic(PathBuf),
     FontBytes(PathBuf),
@@ -186,9 +149,7 @@ enum ContentKey {
 enum Content {
     Header(Result<Probe, Failed>),
     FntText(Arc<[u8]>),
-    /// The page's dimensions and mode, and whether it decoded under them.
     Page([u32; 2], Mode, Result<(), Failed>),
-    /// The first four bytes, or `None` for a shorter file.
     FontMagic(Result<Option<[u8; 4]>, Failed>),
     FontBytes(Arc<[u8]>),
 }
@@ -201,8 +162,6 @@ struct Entries {
     font_bytes: u64,
 }
 
-/// One skin folder's file observations, shared by every import of that
-/// skin that reads through [`FileSource::cached`].
 pub struct ResourceCache {
     root: PathBuf,
     bounds: CacheBounds,
@@ -222,12 +181,9 @@ impl fmt::Debug for ResourceCache {
     }
 }
 
-/// What a [`ResourceCache`] holds, against its [`CacheBounds`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheUsage {
     pub resolutions: usize,
-    /// The bytes of the names its resolutions are kept by, each at most
-    /// [`MAX_PATH_BYTES`].
     pub name_bytes: u64,
     pub contents: usize,
     pub fnt_bytes: u64,
@@ -235,14 +191,11 @@ pub struct CacheUsage {
 }
 
 impl ResourceCache {
-    /// An empty cache of `root`'s files, within [`CacheBounds::DEFAULT`].
     #[must_use]
     pub fn new(root: &path::Root) -> Arc<Self> {
         Self::bounded(root, CacheBounds::DEFAULT)
     }
 
-    /// An empty cache of `root`'s files within `bounds`, for tests that
-    /// reach a bound.
     #[cfg(any(test, feature = "dev-tools"))]
     #[must_use]
     pub fn with_bounds(root: &path::Root, bounds: CacheBounds) -> Arc<Self> {
@@ -257,7 +210,6 @@ impl ResourceCache {
         })
     }
 
-    /// The entries and bytes held now.
     #[must_use]
     pub fn usage(&self) -> CacheUsage {
         let e = self.lock();
@@ -282,9 +234,6 @@ impl ResourceCache {
         self.lock().resolutions.get(name).cloned()
     }
 
-    /// Records `name`'s resolution unless the entries are full or the name
-    /// is past [`MAX_PATH_BYTES`] (refused by its form, never a file), so
-    /// the names kept hold at most that many bytes each.
     fn record_resolution(&self, name: &str, r: Result<(PathBuf, u64), Failed>) {
         let mut e = self.lock();
         if name.len() > MAX_PATH_BYTES
@@ -300,8 +249,6 @@ impl ResourceCache {
         self.lock().contents.get(key).cloned()
     }
 
-    /// Records `content` under `key` unless a bound is past: the entries,
-    /// or the bytes of its kind.
     fn record(&self, key: ContentKey, content: Content) {
         let mut e = self.lock();
         if e.contents.len() >= self.bounds.contents || e.contents.contains_key(&key) {
@@ -328,22 +275,16 @@ impl ResourceCache {
     }
 }
 
-/// The disk operations a [`FileSource`] made, by kind, and the decodes it
-/// ran: a cache hit counts nothing.
 #[cfg(any(test, feature = "dev-tools"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SourceCounts {
-    /// Names resolved and checked against the folder.
     pub resolutions: u32,
     pub headers: u32,
     pub fnt_texts: u32,
-    /// Bitmap font pages read and decoded to validate them.
     pub page_validations: u32,
     pub font_magics: u32,
     pub font_bytes: u32,
-    /// Encoded image reads, a page validation's included.
     pub encoded_reads: u32,
-    /// `decode_file` runs, a page validation's included.
     pub decodes: u32,
 }
 
@@ -351,9 +292,6 @@ pub struct SourceCounts {
 #[derive(Debug, Default)]
 struct Counters(Mutex<SourceCounts>);
 
-/// Where an import's image and font content comes from: the disk, or a
-/// [`ResourceCache`] in front of it. Clones share the cache and, under
-/// dev-tools, the counts.
 #[derive(Clone)]
 pub struct FileSource {
     cache: Option<Arc<ResourceCache>>,
@@ -377,7 +315,6 @@ impl Default for FileSource {
 }
 
 impl FileSource {
-    /// The disk, read on every request.
     #[must_use]
     pub fn disk() -> Self {
         Self {
@@ -387,7 +324,6 @@ impl FileSource {
         }
     }
 
-    /// `cache` in front of the disk.
     #[must_use]
     pub fn cached(cache: Arc<ResourceCache>) -> Self {
         Self {
@@ -397,7 +333,6 @@ impl FileSource {
         }
     }
 
-    /// The disk operations and decodes this source and its clones made.
     #[cfg(any(test, feature = "dev-tools"))]
     #[must_use]
     pub fn counts(&self) -> SourceCounts {
@@ -409,20 +344,16 @@ impl FileSource {
         f(&mut self.counts.0.lock().unwrap_or_else(PoisonError::into_inner));
     }
 
-    /// The cache, when it serves the folder `root`.
     fn cache_for(&self, root: &Path) -> Option<&ResourceCache> {
         self.cache.as_deref().filter(|c| c.root == root)
     }
 
-    /// The cache, when it serves the folder holding `canonical`.
     fn cache_holding(&self, canonical: &Path) -> Option<&ResourceCache> {
         self.cache
             .as_deref()
             .filter(|c| canonical.starts_with(&c.root))
     }
 
-    /// `name` resolved inside the canonical skin folder `root`, with its
-    /// length ([`path::resolve`]).
     pub(crate) fn resolve(&self, root: &Path, name: &str) -> Result<(PathBuf, u64), PathError> {
         let cache = self.cache_for(root);
         if let Some(r) = cache.and_then(|c| c.resolution(name)) {
@@ -444,8 +375,6 @@ impl FileSource {
         r
     }
 
-    /// The header of the file at `canonical` ([`decode::header`] on the
-    /// opened file, or [`cim::header`] for a `.cim` name).
     pub(crate) fn header(&self, canonical: &Path) -> Result<Probe, HeaderFail> {
         let cache = self.cache_holding(canonical);
         let key = cache.map(|_| ContentKey::Header(canonical.to_path_buf()));
@@ -476,8 +405,6 @@ impl FileSource {
         r
     }
 
-    /// A bitmap font's text: the file at `canonical` opened, its handle's
-    /// length given to `check`, then at most `max + 1` bytes read.
     pub(crate) fn fnt_text<E>(
         &self,
         canonical: &Path,
@@ -507,9 +434,6 @@ impl FileSource {
         Ok(bytes)
     }
 
-    /// Whether the bitmap font page at `canonical`, version `at`, decodes
-    /// completely under `header`: read ([`Self::encoded`]) and decoded
-    /// ([`Self::decode`]) unless the cache has the verdict.
     pub(crate) fn validate_page(
         &self,
         canonical: &Path,
@@ -524,8 +448,6 @@ impl FileSource {
             cache.zip(key.as_ref()).and_then(|(c, k)| c.content(k))
             && (dims, mode) == header
         {
-            // The disk read asks `cancel` before it reads the page; so does
-            // a verdict served in its place.
             if cancel() {
                 return Err(Stop::Cancelled);
             }
@@ -550,8 +472,6 @@ impl FileSource {
         r
     }
 
-    /// Whether the outline font at `canonical` starts with a font magic:
-    /// its first four bytes, `None` for a shorter file.
     pub(crate) fn font_magic(
         &self,
         font: usize,
@@ -602,9 +522,6 @@ impl FileSource {
         Ok(r)
     }
 
-    /// An outline font's bytes: the file at `canonical` opened, its
-    /// handle's length given to `check`, then read by `read` (which returns
-    /// the bytes taken from a budget with the outcome).
     pub(crate) fn font_bytes(
         &self,
         font: usize,
@@ -632,18 +549,12 @@ impl FileSource {
             return (0, Err(e));
         }
         let (taken, r) = read(file, len);
-        // Only a cache keeps a copy; the disk hands its bytes over as read.
         if let (Some(c), Some(key), Ok(b)) = (cache, key, &r) {
             c.record(key, Content::FontBytes(Arc::from(b.as_slice())));
         }
         (taken, r)
     }
 
-    /// The encoded bytes of the file at `canonical`, always from the disk,
-    /// closed before they are returned, `cancel` asked before each piece
-    /// read. A file over `limit` refuses as [`ImageError::FileTooLarge`] at
-    /// [`MAX_FILE_BYTES`], and as [`ImageError::TotalBytesTooLarge`] below
-    /// it, where the limit is what remains of a total.
     pub(crate) fn encoded(
         &self,
         canonical: &Path,
@@ -673,9 +584,6 @@ impl FileSource {
         Ok(bytes)
     }
 
-    /// Decodes `bytes`, version `at` of a file admitted with `dims` and
-    /// `mode`: a whole file into the image returned; a file decoded in
-    /// bands into `bands`, `cancel` asked as it goes. Counted.
     pub(crate) fn decode(
         &self,
         bytes: Vec<u8>,
@@ -705,7 +613,6 @@ impl FileSource {
     }
 }
 
-/// Bands that are only checked: a validating decode keeps no rows.
 pub(crate) struct Validate;
 
 impl Bands for Validate {

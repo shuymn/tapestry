@@ -1,16 +1,3 @@
-//! The reducer: edge timers sourced from the drained effects, in emission
-//! order (stage3.md R3).
-//!
-//! It reads only each event's kind and chart time, never the frame, so its
-//! state after a sequence of effects does not depend on how drains split
-//! the sequence. It keeps animations only: each note's state and the
-//! visual holds come from the play view's note facts, so a dropped or late
-//! effect never changes them. Feedback follows the play screen's rules: a
-//! press, an empty POOR included, gives a bomb when its grade is within
-//! the skin's bomb threshold, and a long note's completion, recognized
-//! from its own judgment and the chart, gives its judgment text but never
-//! a bomb, even when its head's `LnHeld` was dropped.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 #![deny(clippy::float_arithmetic, clippy::float_cmp)]
 
@@ -20,25 +7,18 @@ use rules::{GaugeValue, Judgment};
 
 use super::schema::{Grade, READOUT_MAX};
 
-/// A long note's head and end times.
 #[derive(Clone, Copy, Debug)]
 struct Long {
     head: TimeUs,
     end: TimeUs,
 }
 
-/// A note's time, and its end for a long note.
 #[derive(Clone, Copy, Debug)]
 struct Times {
     time: TimeUs,
     end: Option<TimeUs>,
 }
 
-/// The recent timing (stage3.md R3): the latest judgment the source's
-/// timing readout takes, its timing in the source's sign (note time
-/// minus press, so early is positive) in whole ms truncated toward 0
-/// (`play/JudgeManager.java:457`, `:690`), and whether it is worse than
-/// PERFECT. 0 and PERFECT before any (`:130-133`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Recent {
     pub(crate) ms: i32,
@@ -46,9 +26,6 @@ pub(crate) struct Recent {
 }
 
 impl Recent {
-    /// The readout of a judgment whose timing, in the source's sign, is
-    /// `source_us` µs, worse than PERFECT when `imperfect`: truncated
-    /// toward 0, then bounded to what a number shows.
     fn of(source_us: i64, imperfect: bool) -> Self {
         let ms = (source_us / 1_000).clamp(-i64::from(READOUT_MAX), i64::from(READOUT_MAX));
         Self {
@@ -58,12 +35,6 @@ impl Recent {
     }
 }
 
-/// A lane's visual state from the effects (stage3.md R3), the source's
-/// per-lane judge value (`play/JudgeManager.java:805-811`): its code, the
-/// time of the event that set it, `None` before any, and the presses of
-/// its lane at that µs before it (the event's `presses`). A later press
-/// clears it to 0 unless an effect at that press sets it again
-/// ([`LaneJudge::read`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LaneJudge {
     code: u8,
@@ -72,17 +43,8 @@ pub(crate) struct LaneJudge {
 }
 
 impl LaneJudge {
-    /// A normal long note held (`:266`, `:438`).
     const HELD: u8 = 8;
 
-    /// The code of a judgment other than a miss whose timing, in the
-    /// source's sign (note time minus press), is `source_us`:
-    /// `j == 0 ? 1 : 2j + (late ? 1 : 0)` for the source's index `j`, late
-    /// meaning a timing below 0 (`:671-672`), so a timing of 0 is early, the
-    /// side the counts take, where the source's lane code alone tests `> 0`
-    /// (design.md "Rendering and Skins", differences from the source). An
-    /// empty POOR is index 5. `None` for a miss, index 4, which leaves the
-    /// code (`:671`).
     fn code(grade: Grade, source_us: i64) -> Option<u8> {
         let j = match grade {
             Grade::Perfect => return Some(1),
@@ -95,12 +57,6 @@ impl LaneJudge {
         Some(2 * j + u8::from(source_us < 0))
     }
 
-    /// What lane input `input` reads with this state: 0 when a press
-    /// came after the event that set it, since the source clears a lane on
-    /// a press matching no note (`:460-462`) and a press that matches one
-    /// is set by its own effect at its time. A press came after it when
-    /// the lane's latest press is later, or in the same µs with more
-    /// presses at that µs than the event counted.
     pub(crate) fn read(self, input: eval::LaneInput) -> i32 {
         match (self.at, input.pressed) {
             (Some(at), Some(p)) if p > at || (p == at && input.presses > self.presses) => 0,
@@ -110,12 +66,9 @@ impl LaneJudge {
     }
 }
 
-/// The effect-sourced state of one attempt.
 #[derive(Clone, Debug)]
 pub(crate) struct Reducer {
-    /// Per lane and note: its time, and its end for a long note.
     notes: [Box<[Times]>; LANE_COUNT],
-    /// The LN mode the chart is judged in, which the notes are drawn by.
     pub(crate) ln_mode: LnMode,
     pub(crate) bomb: [Option<TimeUs>; LANE_COUNT],
     pub(crate) mine: [Option<TimeUs>; LANE_COUNT],
@@ -123,21 +76,13 @@ pub(crate) struct Reducer {
     pub(crate) recent: Recent,
     pub(crate) lanes: [LaneJudge; LANE_COUNT],
     pub(crate) combo_up: Option<TimeUs>,
-    /// The latest judgment that left the combo at 0, an empty POOR
-    /// included: the BGA's miss window starts there.
     pub(crate) miss: Option<TimeUs>,
     targets: u32,
-    /// The whole chart's judgments, whatever the section: the count the
-    /// full combo is judged against.
     whole: u32,
     pub(crate) full_combo: Option<TimeUs>,
-    /// Per gauge: when it reached its maximum, if it is there by the
-    /// effects delivered so far.
     pub(crate) gauge_max: Box<[Option<TimeUs>]>,
-    /// Per gauge: its maximum.
     pub(crate) gauge_top: Box<[GaugeValue]>,
     empty_poor_breaks_combo: bool,
-    /// The last grade that gives a bomb, `None` for none.
     bomb_up_to: Option<Grade>,
 }
 
@@ -158,17 +103,10 @@ pub(crate) const fn body_look(mode: LnMode, held: bool, passing: Option<bool>) -
     }
 }
 
-/// Whether a note from `time` to `end` is a target of the section from
-/// `start` to `end` (every note without one), as the evaluator decides it.
 pub(crate) fn is_target(section: Option<(TimeUs, TimeUs)>, time: TimeUs, end: TimeUs) -> bool {
     section.is_none_or(|(start, until)| start <= time && time < until && end < until)
 }
 
-/// The targets of `chart` within `section` (every tap and long note of
-/// the whole chart without one), a long note twice under CN and HCN: with
-/// the attempt's section, its target count, which its point is over;
-/// without one, the whole chart's note count, which its full combo is
-/// judged against.
 pub(crate) fn count_targets(chart: &Chart, section: Option<(TimeUs, TimeUs)>, mode: LnMode) -> u32 {
     let long = if chart.ln_mode_in_effect(mode) == LnMode::Ln {
         1
@@ -190,17 +128,11 @@ pub(crate) fn count_targets(chart: &Chart, section: Option<(TimeUs, TimeUs)>, mo
 }
 
 impl Reducer {
-    /// The bytes its buffers hold: every lane's note times, and each
-    /// gauge's maximum and when it reached it.
     pub(crate) fn heap_bytes(&self) -> usize {
         let notes: usize = self.notes.iter().map(|l| size_of_val(&**l)).sum();
         notes + size_of_val(&*self.gauge_max) + size_of_val(&*self.gauge_top)
     }
 
-    /// A clean reducer for one attempt: `initial` gives each gauge's
-    /// initial value and maximum, and a gauge whose initial value is at its
-    /// maximum reads on from `play_at`, the attempt's start after
-    /// READY.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         chart: &Chart,
@@ -255,19 +187,14 @@ impl Reducer {
         }
     }
 
-    /// The attempt's target count.
     pub(crate) fn targets(&self) -> u32 {
         self.targets
     }
 
-    /// The whole chart's judgment count, whatever the attempt's section.
     pub(crate) fn whole(&self) -> u32 {
         self.whole
     }
 
-    /// Applies one effect. Lanes come from [`bms_model::Lane`], so every
-    /// lane index is below [`LANE_COUNT`]; notes and gauges out of range
-    /// are ignored.
     pub(crate) fn apply(&mut self, ev: &JudgeEvent) {
         let t = ev.time;
         match ev.kind {
@@ -300,9 +227,6 @@ impl Reducer {
                     self.feedback(l, Grade::of(judgment), t);
                     return;
                 };
-                // A completion: finished by a release, or at its end after
-                // a head press before the end. Its press already gave the
-                // feedback, even if that press's `LnHeld` was dropped.
                 let completion = release.is_some()
                     || (t == end
                         && deviation.is_some_and(|d| {
@@ -378,30 +302,11 @@ impl Reducer {
         }
     }
 
-    /// Note `note` on lane `l` if it is a long note.
     fn long(&self, l: usize, note: usize) -> Option<Long> {
         let n = self.notes.get(l)?.get(note)?;
         n.end.map(|end| Long { head: n.time, end })
     }
 
-    /// The timing, in µs and the source's sign (note time minus press),
-    /// the source gives the judgment of note `note` on lane `l` decided at
-    /// `t`; `None` for a note out of range.
-    ///
-    /// - A press: its deviation, negated (`play/JudgeManager.java:457`).
-    /// - A miss: the note's time minus `t`, where the source takes the
-    ///   frame that passed its late BAD edge (`:594-598`); here the
-    ///   evaluator's deadline, or the press that passed the note.
-    /// - A long note finished by a release: of its head's and its
-    ///   release's, the one farther from its time, the release on a tie
-    ///   (`:533-537`). An early one that leaves the judgment BAD or worse
-    ///   is taken when the release margin has passed, from the release
-    ///   (`:538-540`, `:565-567`): the source from the frame that read
-    ///   the release (`:539`), here the release's own time.
-    /// - A long note held to its end, or decided at its head's press: its
-    ///   head's (`:572-573`). A BAD head is decided at its press here,
-    ///   where the source's long note waits for its release (`:428`), the
-    ///   preset's known difference.
     fn source_timing(
         &self,
         l: usize,
@@ -431,9 +336,6 @@ impl Reducer {
         })
     }
 
-    /// Lane `l`'s visual state set to `code` by an event at `at` that
-    /// counted `presses` before it at that µs; a miss's `None` leaves it,
-    /// its time and its count.
     fn set_lane(&mut self, l: usize, code: Option<u8>, at: TimeUs, presses: u32) {
         if let (Some(code), Some(lane)) = (code, self.lanes.get_mut(l)) {
             *lane = LaneJudge {
@@ -444,9 +346,6 @@ impl Reducer {
         }
     }
 
-    /// A press's bomb on lane `l` when `grade` is within the bomb
-    /// threshold: grades are ordered PERFECT first and empty POOR last
-    /// (`play/JudgeManager.java:673`).
     fn feedback(&mut self, l: usize, grade: Grade, at: TimeUs) {
         if self.bomb_up_to.is_some_and(|up| grade as u8 <= up as u8)
             && let Some(bomb) = self.bomb.get_mut(l)

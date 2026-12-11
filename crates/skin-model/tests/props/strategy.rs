@@ -1,17 +1,9 @@
-//! Generators: well-typed expression trees over the test schema, printed
-//! to source, and states to evaluate them in.
-//!
-//! A tree is built from a list of raw choices, so shrinking the list
-//! shrinks the tree and every case stays well typed. An exhausted list
-//! picks leaves.
-
 use std::fmt::Write as _;
 
 use skin_model::{MAX_ELAPSED_MS, MAX_SOURCE_BYTES, TIMER_OFF};
 
 use crate::common::{FIELDS, GRADES, KINDS, STYLES};
 
-/// Field slots of the test schema.
 pub const FULL: usize = 0;
 pub const SMALL: usize = 1;
 pub const MS: usize = 2;
@@ -42,22 +34,13 @@ pub enum Cmp {
     Ne,
 }
 
-/// A well-typed expression.
 #[derive(Clone, Debug)]
 pub enum E {
     Int(i32),
-    /// A duration in ms, printed in seconds when `secs`.
-    Dur {
-        ms: i32,
-        secs: bool,
-    },
+    Dur { ms: i32, secs: bool },
     Bool(bool),
     Field(usize),
-    /// Variant `index` of enum `e`, valid only as an operand of `==`/`!=`.
-    Variant {
-        e: usize,
-        index: usize,
-    },
+    Variant { e: usize, index: usize },
     Neg(Box<E>),
     Abs(Box<E>),
     Not(Box<E>),
@@ -73,7 +56,6 @@ pub enum E {
     Choice(usize),
 }
 
-/// The root type of a generated tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Root {
     Int,
@@ -81,33 +63,21 @@ pub enum Root {
     Enum(usize),
 }
 
-/// Raw choices: the root type, then the tree's choices.
 #[derive(Clone, Debug)]
 pub struct RawTree {
     pub root: u8,
     pub choices: Vec<u32>,
 }
 
-/// The deepest generated tree.
 const MAX_DEPTH: u32 = 8;
-/// The most nodes per tree.
 pub const MAX_NODES: u32 = 40;
-/// The most bytes one node prints besides its children:
-/// `option(style, classic)`.
 const MAX_NODE_BYTES: usize = 22;
-// Every generated tree's source fits.
 const _: () = assert!(MAX_NODES as usize * MAX_NODE_BYTES <= MAX_SOURCE_BYTES);
-/// In the bounded subset: integer leaves lie in `[-10, 10]` and at most
-/// three `+ - *` nest on any path, so every value is at most `10^8` in
-/// magnitude and every tree compiles.
 const BOUNDED_GROWTH: u32 = 3;
 
 struct Builder<'a> {
     choices: &'a [u32],
     pos: usize,
-    /// Nodes built or reserved for pending children: a node reserves its
-    /// (at most 3) children before building the first, so the tree never
-    /// passes `MAX_NODES`.
     reserved: u32,
     bounded: bool,
 }
@@ -119,8 +89,6 @@ impl Builder<'_> {
         v
     }
 
-    /// Whether this (already reserved) node must be a leaf; otherwise
-    /// reserves its children.
     fn leaf(&mut self, depth: u32) -> bool {
         let leaf =
             depth >= MAX_DEPTH || self.reserved + 3 > MAX_NODES || self.pos >= self.choices.len();
@@ -191,7 +159,6 @@ impl Builder<'_> {
                 secs: v.is_multiple_of(2),
             },
             3 => E::Field(SMALL),
-            // Literals near the corners, and anywhere.
             4 => {
                 E::Int([0, 1, -1, 2, -2, i32::MAX, i32::MIN, 1000][usize::try_from(v % 8).unwrap()])
             }
@@ -276,8 +243,6 @@ impl Builder<'_> {
     }
 }
 
-/// Builds a tree from raw choices; `bounded` selects the subset that always
-/// compiles.
 pub fn build(raw: &RawTree, bounded: bool) -> (E, Root) {
     let mut b = Builder {
         choices: &raw.choices,
@@ -296,7 +261,6 @@ pub fn build(raw: &RawTree, bounded: bool) -> (E, Root) {
     }
 }
 
-/// Prints `e` as source, parenthesizing every compound node.
 pub fn print(e: &E) -> String {
     let mut out = String::new();
     write(e, &mut out);
@@ -396,16 +360,12 @@ fn write(e: &E, out: &mut String) {
     }
 }
 
-/// Raw state values: per field, a selector and a payload. The selector
-/// picks the range ends and `{0, ±1}`, where interval extremes sit, or a
-/// value drawn uniformly over the range from the full 32-bit payload.
 #[derive(Clone, Debug)]
 pub struct RawState {
     pub fields: [(u8, u32); 7],
     pub timers: [u32; 2],
 }
 
-/// An in-range state: field values by slot and timer readings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InRange {
     pub fields: [i32; 7],
@@ -419,7 +379,6 @@ fn pick((selector, payload): (u8, u32), lo: i32, hi: i32) -> i32 {
         2 => 0,
         3 => 1,
         4 => -1,
-        // Uniform over the whole range: scale the payload into it.
         _ => {
             let size = i128::from(hi) - i128::from(lo) + 1;
             let offset = (i128::from(payload) * size) >> 32;
@@ -446,7 +405,6 @@ pub fn build_state(raw: &RawState) -> InRange {
     InRange { fields, timers }
 }
 
-/// The declared range of field `slot`'s encoding.
 pub fn range(slot: usize) -> (i32, i32) {
     match slot {
         FULL => (i32::MIN, i32::MAX),
@@ -459,9 +417,6 @@ pub fn range(slot: usize) -> (i32, i32) {
     }
 }
 
-/// The in-range state the evaluator must see for arbitrary slices: each
-/// field clamped into its range (the low end when missing), each timer off
-/// when negative or missing and at most `MAX_ELAPSED_MS`.
 pub fn clamp_state(fields: &[i32], timers: &[i32]) -> InRange {
     let mut out = InRange {
         fields: [0; 7],

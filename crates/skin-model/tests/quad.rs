@@ -1,7 +1,3 @@
-//! `QuadBatch`: draw order across blends, runs split on blend and clip,
-//! split on an inline clip rect, drops past either capacity, and a fixed
-//! allocation.
-
 use skin_model::{Blend, ClipId, ClipRect, Quad, QuadBatch, Run, RunKey};
 
 const ALPHA: RunKey = RunKey {
@@ -20,7 +16,6 @@ fn clipped(id: u16) -> RunKey {
     }
 }
 
-/// A quad told apart by its left edge.
 fn quad(x: f32) -> Quad {
     Quad {
         rect: [x, 0.0, 1.0, 1.0],
@@ -37,7 +32,6 @@ fn run(key: RunKey, start: u32, end: u32) -> Run {
     }
 }
 
-/// Runs cover the quads contiguously from 0, and neighbours differ.
 fn assert_runs_tile(batch: &QuadBatch) {
     let mut next = 0;
     for r in batch.runs() {
@@ -144,7 +138,6 @@ fn clear_resets_everything_but_capacity() {
 fn filling_to_capacity_does_not_reallocate() {
     let mut batch = QuadBatch::with_capacity(64, 64);
     let keys = [ALPHA, ADD, clipped(0), clipped(1)];
-    // The buffers allocated by `with_capacity`, kept across every frame.
     let quads = batch.quads().as_ptr();
     let runs = batch.runs().as_ptr();
     for frame in 0..3 {
@@ -183,8 +176,6 @@ fn a_clip_rect_is_finite_with_positive_area() {
     }
 }
 
-/// A run breaks where either its key or its clip rect changes, and merges
-/// only where both match; a plain push has no clip rect.
 #[test]
 fn a_clip_rect_change_splits_a_run() {
     let mut batch = QuadBatch::with_capacity(16, 16);
@@ -216,8 +207,6 @@ fn a_clip_rect_change_splits_a_run() {
     assert_runs_tile(&batch);
 }
 
-/// A clipped push that needs a new run past the run cap is dropped like
-/// any other.
 #[test]
 fn a_clipped_push_respects_both_capacities() {
     let mut batch = QuadBatch::with_capacity(2, 1);
@@ -234,7 +223,6 @@ const MULTIPLY: RunKey = RunKey {
     clip: None,
 };
 
-/// [`quad`] at alpha `a`.
 fn tinted(x: f32, a: f32) -> Quad {
     Quad {
         color: [1.0, 1.0, 1.0, a],
@@ -262,7 +250,6 @@ fn a_multiply_quad_of_alpha_zero_is_not_held() {
     assert!(batch.push(MULTIPLY, tinted(2.0, 0.0)));
     assert!(batch.push(ALPHA, tinted(3.0, 0.0)));
     assert_eq!(batch.runs(), [run(ALPHA, 0, 2)]);
-    // Full: a zero-alpha multiply push still succeeds, a visible one drops.
     assert!(batch.is_full());
     assert!(batch.push(MULTIPLY, tinted(4.0, 0.0)));
     assert!(batch.push_clipped(MULTIPLY, tinted(4.0, 0.0), rect(0.0)));
@@ -272,7 +259,6 @@ fn a_multiply_quad_of_alpha_zero_is_not_held() {
     assert_runs_tile(&batch);
 }
 
-/// Multiply splits runs like any other blend, in push order.
 #[test]
 fn a_multiply_quad_splits_runs_in_order() {
     let mut batch = QuadBatch::with_capacity(8, 8);
@@ -289,9 +275,6 @@ fn a_multiply_quad_splits_runs_in_order() {
     assert_runs_tile(&batch);
 }
 
-/// A skin that fills its own quads and runs leaves the reserve whole: the
-/// owner opens it and pushes after the skin, in a run of its own, into
-/// the buffers allocated up front, and a clear closes it again.
 #[test]
 fn the_reserve_follows_a_full_skin() {
     let mut batch = QuadBatch::with_reserve(2, 2, 3, 1);
@@ -320,7 +303,6 @@ fn the_reserve_follows_a_full_skin() {
         assert_eq!(batch.quads().as_ptr(), quads, "frame {frame}");
         assert_eq!(batch.runs().as_ptr(), runs, "frame {frame}");
         batch.clear();
-        // Closed again: the skin has its own capacities only.
         assert!(batch.push(ALPHA, quad(0.0)));
         assert!(batch.push(ADD, quad(1.0)));
         assert!(!batch.push(ADD, quad(2.0)));
@@ -328,8 +310,6 @@ fn the_reserve_follows_a_full_skin() {
     }
 }
 
-/// A clear closes the run reserve on its own: with quads to spare, a blend
-/// change past the skin's own runs is still refused.
 #[test]
 fn a_clear_closes_the_run_reserve() {
     let mut batch = QuadBatch::with_reserve(4, 1, 0, 1);

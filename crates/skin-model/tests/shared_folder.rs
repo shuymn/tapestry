@@ -1,8 +1,3 @@
-//! The folder of fixed files the test support modules share across test
-//! processes: placing it again never replaces a file, other contents take
-//! another folder, and while writer processes place the same files at once,
-//! as nextest runs them, a reader never finds one absent or unreadable.
-
 mod shared_folder_support;
 
 use std::io::{Read, Write};
@@ -17,30 +12,16 @@ use image::{Rgba, RgbaImage};
 use shared_folder_support::{Mark, create, folder_in, folder_in_marked, png};
 use skin_model::{AtlasError, AtlasLimits, FileDef, Filter, ImageDef, ImageError, Sheet, Variant};
 
-/// Names the base folder a writer process places the files under.
 const WRITER_BASE: &str = "SKIN_MODEL_SHARED_FOLDER_WRITER_BASE";
-/// Names the file whose creation lets a writer process begin placing.
 const WRITER_START: &str = "SKIN_MODEL_SHARED_FOLDER_WRITER_START";
-/// Names the file whose creation ends a writer process's placing.
 const WRITER_STOP: &str = "SKIN_MODEL_SHARED_FOLDER_WRITER_STOP";
-/// Set, a writer process fails at once.
 const WRITER_FAILS: &str = "SKIN_MODEL_SHARED_FOLDER_WRITER_FAILS";
-/// How many writer processes run at once.
 const WRITERS: usize = 4;
-/// How long the writers keep placing the files once the race lets the
-/// readers go: a first placement slowed by the machine shortens none of it.
 const WRITING: Duration = Duration::from_millis(3_000);
-/// Reader threads that open each file as the loader does (its canonical
-/// path, then the file, read whole), that load the sheet (each file's path
-/// and header), and that also build its atlas (each file again, and its
-/// pixels).
 const FILE_READERS: usize = 2;
 const SHEET_READERS: usize = 2;
 const ATLAS_READERS: usize = 1;
-/// Past this the writers are killed and the test fails.
 const LIMIT: Duration = Duration::from_secs(60);
-/// How long a failing race may take to end: well under [`LIMIT`], which a
-/// writer left waiting for its start file takes to end by itself.
 const ENDING: Duration = Duration::from_secs(20);
 const FILES: u32 = 16;
 const LIMITS: AtlasLimits = AtlasLimits {
@@ -49,7 +30,6 @@ const LIMITS: AtlasLimits = AtlasLimits {
     reserved_layers: 1,
 };
 
-/// The files: `FILES` PNG images of their own sizes.
 fn files() -> Vec<(String, Vec<u8>)> {
     (0..FILES)
         .map(|i| {
@@ -59,7 +39,6 @@ fn files() -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// A fresh base folder for one test's placements.
 fn base() -> tempfile::TempDir {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
     std::fs::create_dir_all(root).unwrap();
@@ -69,8 +48,6 @@ fn base() -> tempfile::TempDir {
         .unwrap()
 }
 
-/// Loads the folder as the tests do: the sheet, then, with `atlas`, its
-/// atlas.
 fn load(dir: &Path, atlas: bool) -> Result<(), AtlasError> {
     let sheet = Sheet::new(
         dir,
@@ -96,7 +73,6 @@ fn load(dir: &Path, atlas: bool) -> Result<(), AtlasError> {
     Ok(())
 }
 
-/// A modified time no placement now gives a file.
 fn aged() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
 }
@@ -110,7 +86,6 @@ fn age(path: &Path) {
         .unwrap();
 }
 
-/// `path` is still the aged file and holds `bytes`.
 fn assert_kept(path: &Path, bytes: &[u8]) {
     let modified = std::fs::metadata(path).unwrap().modified().unwrap();
     assert_eq!(modified, aged(), "{path:?} was replaced");
@@ -131,9 +106,6 @@ fn placing_again_keeps_each_file() {
     }
 }
 
-/// Placing a placed folder again writes nothing into it, not even a file
-/// set aside: the folder's own modified time, which a file created and
-/// removed there moves, stays.
 #[test]
 fn placing_a_placed_folder_writes_nothing() {
     let base = base();
@@ -144,13 +116,10 @@ fn placing_a_placed_folder_writes_nothing() {
     std::thread::sleep(Duration::from_millis(50));
     folder_in(base.path(), "shared", &files);
     assert_eq!(modified(), before, "the placement wrote into the folder");
-    // The control: a file created and removed there moves the time.
     drop(tempfile::NamedTempFile::new_in(&dir).unwrap());
     assert_ne!(modified(), before, "a file set aside left the time");
 }
 
-/// A placement that found the name free, and another process's file there
-/// once it moves its own, keeps that file.
 #[test]
 fn creating_over_a_file_keeps_it() {
     let base = base();
@@ -193,18 +162,6 @@ fn a_file_with_other_bytes_is_refused() {
     );
 }
 
-/// Microseconds since the Unix epoch: a time the writer processes and the
-/// race read alike.
-///
-/// The system clock can step, and a step back during the race reorders
-/// the times, within a process and across processes. That cannot pass a
-/// race that met a file being replaced: a file found absent or unreadable
-/// fails the test whatever the times say. The times decide only the control
-/// that the race ran (each reader loaded within the placings), so a step
-/// can at worst pass a race whose reads met no placement, as a race that
-/// missed the replacements' short windows already passes.
-/// Std has no monotonic clock that compares across processes, and ordering
-/// the reads by files the writers write would add I/O to every round.
 fn unix_us() -> u64 {
     let since = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -212,13 +169,6 @@ fn unix_us() -> u64 {
     u64::try_from(since.as_micros()).unwrap()
 }
 
-/// The writer process: waits for the start file it is given, then places
-/// the files under the base folder it is given, again and again until the
-/// stop file it is given exists. It prints, once it stopped, when it
-/// entered, how many times it placed the files, and for each placement when
-/// its first file system step was done and when its last one came next: a
-/// read between the two lies within the placement's I/O, wherever the
-/// writer is held up before or after it.
 #[test]
 #[ignore = "a writer process of a_reader_never_meets_a_file_being_placed"]
 fn writer() {
@@ -254,9 +204,6 @@ fn writer() {
     }
 }
 
-/// Spawns a writer process that writes its output, a line for each
-/// placement, into the file `out`: a pipe nobody reads until the writer
-/// ends would hold it up once full.
 fn spawn_writer(base: &Path, start: &Path, stop: &Path, fails: bool, out: &Path) -> Child {
     let mut command = Command::new(std::env::current_exe().unwrap());
     if fails {
@@ -274,11 +221,8 @@ fn spawn_writer(base: &Path, start: &Path, stop: &Path, fails: bool, out: &Path)
         .unwrap()
 }
 
-/// What one writer process reported, its times in [`unix_us`].
 struct Wrote {
     entered: u64,
-    /// For each placement, when its first step was done and when its last
-    /// came next.
     placed: Vec<(u64, u64)>,
 }
 
@@ -312,21 +256,16 @@ impl Wrote {
     }
 }
 
-/// What one reader thread saw, its times in [`unix_us`].
 #[derive(Default)]
 struct Seen {
     missing: u32,
     others: Vec<String>,
-    /// The longest round, whatever its outcome.
     longest: Duration,
-    /// When each round that loaded began and when it ended.
     loaded: Vec<(u64, u64)>,
-    /// When the reader was ready, and when it saw it was let go.
     ready: u64,
     went: u64,
 }
 
-/// What a reader does each round.
 #[derive(Clone, Copy)]
 enum Reading {
     Files,
@@ -334,8 +273,6 @@ enum Reading {
     Atlas,
 }
 
-/// Opens each file of `dir` by its canonical path and reads it whole: the
-/// loader's steps, without its checks between them.
 fn open_files(dir: &Path) -> std::io::Result<()> {
     for i in 0..FILES {
         let path = dir.join(format!("{i}.png")).canonicalize()?;
@@ -344,7 +281,6 @@ fn open_files(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `e` and its sources, joined by `: `.
 fn chain(e: &dyn std::error::Error) -> String {
     let mut text = e.to_string();
     let mut source = e.source();
@@ -355,19 +291,13 @@ fn chain(e: &dyn std::error::Error) -> String {
     text
 }
 
-/// The race's signals to its readers.
 struct Signals {
-    /// How many readers are ready; the writers start once all are.
     ready: AtomicUsize,
-    /// The folder, set once the race placed it; then the readers go.
     dir: OnceLock<PathBuf>,
     go: AtomicBool,
-    /// The writers ended.
     done: AtomicBool,
 }
 
-/// Counts itself ready, waits to be let go, then reads the folder round
-/// after round until the writers end, and at least once.
 fn read_until(reading: Reading, signals: &Signals) -> Seen {
     let mut seen = Seen {
         ready: unix_us(),
@@ -378,7 +308,6 @@ fn read_until(reading: Reading, signals: &Signals) -> Seen {
         std::thread::sleep(Duration::from_millis(1));
     }
     seen.went = unix_us();
-    // No folder: the race failed before placing it.
     let Some(dir) = signals.dir.get() else {
         return seen;
     };
@@ -409,9 +338,6 @@ fn read_until(reading: Reading, signals: &Signals) -> Seen {
     seen
 }
 
-/// Waits for every writer, each with the file it writes its output into,
-/// writing the stop file `stop` at `stop_at`, and fails past [`LIMIT`];
-/// takes each writer that ended from `writers` and returns its output.
 fn wait_writers(
     writers: &mut Vec<(Child, PathBuf)>,
     start: Instant,
@@ -443,9 +369,6 @@ fn wait_writers(
     outputs
 }
 
-/// One race: each writer's output, what each reader saw, and when the race
-/// spawned the writers, wrote their start file and let the readers go, in
-/// [`unix_us`].
 struct Raced {
     outputs: Vec<String>,
     seen: Vec<Seen>,
@@ -454,23 +377,13 @@ struct Raced {
     let_go: u64,
 }
 
-/// What a race is made to fail by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fault {
     None,
-    /// Every writer fails at once.
     Writers,
-    /// The reader of this index, counted from 0, does not spawn.
     Reader(usize),
 }
 
-/// Runs [`WRITERS`] writer processes against the reader threads until the
-/// writers end, made to fail by `fault`. The readers are ready before any
-/// writer places: the writers wait for a start file, written once every
-/// reader counted itself ready. The race then places the folder itself, its
-/// first placements racing the writers' to create the files, lets the
-/// readers go, and [`WRITING`] later writes the stop file that ends the
-/// writers' placing.
 fn race(base: &Path, fault: Fault) -> Raced {
     let start = Instant::now();
     let (start_file, stop_file) = (base.join("start"), base.join("stop"));
@@ -492,7 +405,6 @@ fn race(base: &Path, fault: Fault) -> Raced {
     let (spawned, mut started, mut let_go) = (unix_us(), 0, 0);
     let (outputs, seen, running) = std::thread::scope(|s| {
         let mut readers = Vec::new();
-        // Whatever fails, from the first spawn on, the cleanup below runs.
         let outputs = std::panic::catch_unwind(AssertUnwindSafe(|| {
             for i in 0..WRITERS {
                 let out = base.join(format!("writer-{i}.out"));
@@ -526,9 +438,6 @@ fn race(base: &Path, fault: Fault) -> Raced {
             let stop_at = Instant::now() + WRITING;
             wait_writers(&mut writers, start, &stop_file, stop_at)
         }));
-        // The cleanup: the writers left end, and the readers stop, or the
-        // scope would wait for them for good. Checked below: no writer is
-        // left running.
         let _ = std::fs::write(&stop_file, b"");
         for (writer, _) in &mut writers {
             let _ = writer.kill();
@@ -555,9 +464,6 @@ fn race(base: &Path, fault: Fault) -> Raced {
     }
 }
 
-/// Runs a race made to fail by `fault` on a thread of its own and returns
-/// the message it failed with, which must come within [`ENDING`]: the
-/// cleanup ends and waits for the writers and stops the readers.
 fn failed_race(fault: Fault) -> String {
     let base = base();
     let (sent, ended) = std::sync::mpsc::channel();
@@ -575,8 +481,6 @@ fn failed_race(fault: Fault) -> String {
     payload.unwrap_or_else(|| panic!("the race passed with {fault:?}"))
 }
 
-/// A writer that fails fails the race, and the readers stop: the race does
-/// not wait for them for good.
 #[test]
 fn a_failed_writer_ends_the_race() {
     let message = failed_race(Fault::Writers);
@@ -586,9 +490,6 @@ fn a_failed_writer_ends_the_race() {
     );
 }
 
-/// A reader that does not spawn fails the race, and what was spawned before
-/// it ends: the writers, still waiting for their start file, and the
-/// readers, waiting to be let go.
 #[test]
 fn a_reader_not_spawned_ends_the_race() {
     let last = FILE_READERS + SHEET_READERS + ATLAS_READERS - 1;
@@ -599,21 +500,12 @@ fn a_reader_not_spawned_ends_the_race() {
     );
 }
 
-/// On Windows a file being replaced is absent, or refuses to open, only in
-/// a short window of the replacement, so a placement that replaced files
-/// fails this in some runs, not every: [`placing_again_keeps_each_file`]
-/// checks in every run that a placement replaces nothing. Only reads while
-/// a writer places count: each reader must load the folder in a round that
-/// lies wholly within the writers' placements, some writer between the
-/// first and the last file system step of a placement at every moment from
-/// its start to its end.
 #[test]
 fn a_reader_never_meets_a_file_being_placed() {
     let base = base();
     let begun = Instant::now();
     let raced = race(base.path(), Fault::None);
     let wrote: Vec<Wrote> = raced.outputs.iter().map(|o| Wrote::parse(o)).collect();
-    // The placings: every writer's placements, those that meet merged.
     let mut placings: Vec<(u64, u64)> = wrote.iter().flat_map(|w| w.placed.clone()).collect();
     placings.sort_unstable();
     placings.dedup_by(|next, merged| {
@@ -630,7 +522,6 @@ fn a_reader_never_meets_a_file_being_placed() {
         i > 0 && e <= placings[i - 1].1
     };
     let seen = &raced.seen;
-    // Milliseconds from `from` to `to`, both in unix_us.
     let ms = |from: u64, to: u64| (i128::from(to) - i128::from(from)) / 1_000;
     let count = |keep: &dyn Fn(u64, u64) -> bool| {
         seen.iter()
@@ -638,9 +529,6 @@ fn a_reader_never_meets_a_file_being_placed() {
             .collect::<Vec<_>>()
     };
 
-    // A loading round's place: begun before the first placement, wholly
-    // within the placings, across a moment no writer placed between the
-    // first placement and the last, or ended after the last.
     let passes: Vec<usize> = wrote.iter().map(|w| w.placed.len()).collect();
     let before = count(&|b, _| b < first);
     let during = count(&|b, e| within(b, e));
@@ -683,8 +571,6 @@ fn a_reader_never_meets_a_file_being_placed() {
         "first other errors: {:?}",
         &others[..others.len().min(3)]
     );
-    // The controls: each writer placed the files, and each reader loaded
-    // them in a round wholly within the placings, so the race ran.
     assert!(passes.iter().all(|&p| p > 0), "passes {passes:?}");
     assert!(
         during.iter().all(|&d| d > 0),

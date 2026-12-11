@@ -1,17 +1,11 @@
-//! The lexer. Sources are ASCII; durations are converted to integer ms.
-
 use super::MAX_NAME_BYTES;
 use super::error::{CompileError, ErrorKind, Span};
 
-/// The magnitude of `i32::MIN`: the largest integer literal, valid only as
-/// the direct operand of unary `-`.
 pub(super) const MIN_MAGNITUDE: u32 = 0x8000_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tok {
-    /// An integer literal, at most [`MIN_MAGNITUDE`].
     Int(u32),
-    /// A duration, in ms.
     Duration(i32),
     Name,
     If,
@@ -45,7 +39,6 @@ pub(super) struct Token {
     pub(super) span: Span,
 }
 
-/// Lexes `src` into tokens ending with [`Tok::Eof`].
 pub(super) fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
     let b = src.as_bytes();
     let at = |i: usize| b.get(i).copied();
@@ -125,13 +118,10 @@ pub(super) fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
     Ok(out)
 }
 
-/// Whether `c` may continue a name segment: `[a-z0-9_]`.
 pub(crate) fn is_tail(c: u8) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'
 }
 
-/// The end of the name starting at `start`:
-/// `[a-z_][a-z0-9_]*(\.[a-z0-9_]+)*`.
 fn name_end(b: &[u8], start: usize) -> usize {
     let mut i = start + 1;
     loop {
@@ -146,9 +136,6 @@ fn name_end(b: &[u8], start: usize) -> usize {
     }
 }
 
-/// An integer or duration literal starting at `start`: digits, an optional
-/// `.digits`, then `ms` or `s` for a duration. Returns the token and its
-/// end.
 fn number(b: &[u8], start: usize) -> Result<(Tok, usize), CompileError> {
     let mut i = start;
     let mut value: Option<u64> = Some(0);

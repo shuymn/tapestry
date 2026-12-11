@@ -1,14 +1,3 @@
-//! The result's judge graph through the production path (`Skin::new_result`
-//! → `prepare_result` → `update_result` → `build_result`), its pixels
-//! rasterized as the renderer draws them (`graph_support::composite`):
-//! the chip grid's cells, level-0 sampling of a minified grid, the
-//! background, the scale, the stacks and the reveal (design.md
-//! "Rendering and Skins", result widgets).
-//!
-//! The canvas is the fixed 1920 × 1080 layout at scale 1, so canvas
-//! points are target pixels. Expected colours are worked out in each test
-//! over the compositor's grey backdrop (128).
-
 mod graph_support;
 
 use graph_support::{
@@ -22,13 +11,10 @@ use skin_model::{
 
 const PG: [f32; 3] = [0.0, 136.0, 255.0];
 
-/// A bin of `perfect` PERFECTs and nothing else.
 fn perfects(perfect: u32) -> [u32; 9] {
     [perfect, 0, 0, 0, 0, 0, 0, 0, 0]
 }
 
-/// Every texel under quad `q`'s uv at level 0, as `#` (painted) and `.`
-/// (transparent): one string per row, top row first.
 fn cells(fx: &GFx, q: &skin_model::Quad) -> Vec<String> {
     let side = fx.atlas.side() as f32;
     let [l, t, r, b] = q.uv.map(|v| (v * side).round() as u32);
@@ -46,8 +32,6 @@ fn cells(fx: &GFx, q: &skin_model::Quad) -> Vec<String> {
     (t..b).map(|y| (l..r).map(|x| at(x, y)).collect()).collect()
 }
 
-/// Three cells of a grid lit `x` columns from the left and `y` rows up
-/// from the bottom of each 5 × 5 cell, top row first.
 fn mask(x: usize, y: usize) -> Vec<String> {
     let lit = "#".repeat(x) + &".".repeat(5 - x);
     let cell = (0..5).map(|row| {
@@ -60,12 +44,6 @@ fn mask(x: usize, y: usize) -> Vec<String> {
     cell.clone().chain(cell.clone()).chain(cell).collect()
 }
 
-/// A run of three chips on each of the four grids reads the source's
-/// cells from the packed atlas, every texel of each: in each 5 × 5 cell,
-/// 4 or 5 rows lit up from the bottom and 4 or 5 columns from the left (5
-/// on the axis without a gap), the rest transparent; read from the bottom
-/// up, a column runs `####.####.####.` or `###############`. A grid
-/// painted solid white, or a cell lit in any other shape, fails.
 #[test]
 fn the_chip_grid_has_the_sources_cells() {
     let cases = [
@@ -92,14 +70,6 @@ fn the_chip_grid_has_the_sources_cells() {
     }
 }
 
-/// A 40-cell graph (35 chips) and a 100-cell graph (150 chips, cut at
-/// 100) in 82-pixel regions, A's height: the grid's 5 × 500 texels shrink
-/// by a level of detail of about 1.29 and 2.61, so a nearest mipmap
-/// filter would read levels 1 and 3, whose box filter blends the gap rows
-/// into translucent ones. Each chip quad is `NearestBase`, read at level
-/// 0: down a lit column every pixel is the chip colour or the backdrop
-/// (a gap), both present; the same quads read at the levels a nearest
-/// filter picks show translucent rows.
 #[test]
 fn a_minified_chip_grid_reads_level_zero() {
     let s = skin(
@@ -147,14 +117,6 @@ fn a_minified_chip_grid_reads_level_zero() {
     }
 }
 
-/// The background of a 70-bin graph whose largest bin is 25 (scale 30),
-/// in a 700 × 300 region (bins 10 wide, cells 10 tall), at alpha 255 and
-/// 200: below cell 10 the base `000000cc`, cells 10-19 `111100`, 20-29
-/// `232300`, each opaque; a line a fifth of a bin wide at bins 10 (and
-/// every 10th) `1f1f1f` and at bins 0 and 60 `3f3f3f`, over the full
-/// height. Each colour is composed once under the element's alpha, every
-/// sampled point covered by one quad. At screen time 0 with a 500 ms
-/// delay no chip draws and the background spans the region.
 #[test]
 fn the_background_is_the_sources_and_whole_during_the_reveal() {
     let s = skin(
@@ -172,18 +134,14 @@ fn the_background_is_the_sources_and_whole_during_the_reveal() {
     assert!(fx.chips().is_empty());
     for (top, alpha) in [(0.0, 1.0), (400.0, 200.0 / 255.0)] {
         let cases = [
-            // The base at cell 5, the bands at cells 15 and 25.
             (155.0, 245.0, [0.0; 3], 0.8),
             (155.0, 145.0, [17.0, 17.0, 0.0], 1.0),
             (155.0, 45.0, [35.0, 35.0, 0.0], 1.0),
-            // Lines at bins 10, 20 (over the bands), 0 and 60.
             (101.0, 245.0, [31.0; 3], 1.0),
             (201.0, 45.0, [31.0; 3], 1.0),
             (1.0, 145.0, [63.0; 3], 1.0),
             (601.0, 5.0, [63.0; 3], 1.0),
-            // Beside a line: the stripe.
             (102.5, 245.0, [0.0; 3], 0.8),
-            // The corners.
             (0.5, 299.5, [63.0; 3], 1.0),
             (699.5, 0.5, [35.0, 35.0, 0.0], 1.0),
         ];
@@ -192,21 +150,15 @@ fn the_background_is_the_sources_and_whole_during_the_reveal() {
             near(got, over_backdrop(rgb, a * alpha), 2.0);
             assert_eq!(covered, 1, "({x}, {y})");
         }
-        // Nothing outside the region.
         let (_, covered) = fx.pixel([700.5, top + 150.0]);
         assert_eq!(covered, 0);
     }
-    // Once revealed, bin 3's chips draw over the background.
     fx.frame(500);
     let (got, covered) = fx.pixel([31.0, 245.0]);
     near(got, PG, 2.0);
     assert_eq!(covered, 2);
 }
 
-/// The scale is the step of the largest bin count, whatever the bins'
-/// order: largest 20 → 20 cells, 21 → 30, 30 → 40, 95 → 100, 150 → 100;
-/// bins [21, 30] and [30, 21] both → 40. A run of `k` chips is `k` cells
-/// of `h / scale` from the bottom.
 #[test]
 fn the_scale_is_the_step_of_the_largest_bin() {
     let s = skin(
@@ -238,9 +190,6 @@ fn the_scale_is_the_step_of_the_largest_bin() {
     }
 }
 
-/// The runs of one bin in a region from y 0 to `h`, bottom up: each its
-/// colour (8-bit RGB) and cells. The runs must sit on one another from
-/// the region's bottom, each a whole number of cells.
 fn runs(fx: &GFx, scale: f32, h: f32) -> Vec<([u8; 3], u32)> {
     let mut chips = fx.chips();
     chips.sort_by(|a, b| b.rect[1].total_cmp(&a.rect[1]));
@@ -264,14 +213,6 @@ fn runs(fx: &GFx, scale: f32, h: f32) -> Vec<([u8; 3], u32)> {
         .collect()
 }
 
-/// A bin stacks its channels from the bottom in the source's order,
-/// reversed with `orderReverse`, cut at the scale: the type-1 bin of
-/// PERFECT 60, GREAT 30, GOOD 10, BAD 5 and POOR 8 (113, scale 100) shows
-/// PERFECT ×60, GREAT ×30, GOOD ×10, or reversed POOR ×8, BAD ×5, GOOD
-/// ×10, GREAT ×30, PERFECT ×47; a grade's early and late add up in the
-/// type-1 graph. The type-2 bin of PERFECT 2, GREAT early 1, POOR early
-/// 1, GREAT late 2, BAD late 1, POOR late 3, reversed, shows `442200` ×3,
-/// `884400` ×1, `ff8800` ×2, `002244` ×1, `0088ff` ×1, `44ff44` ×2.
 #[test]
 fn each_bin_stacks_as_the_source_and_cuts_at_the_scale() {
     let def = |kind, reverse| skin_model::JudgeGraphDef {
@@ -283,7 +224,6 @@ fn each_bin_stacks_as_the_source_and_cuts_at_the_scale() {
         vec![def(JudgeGraphKind::Judgment, false)],
     );
     let mut fx = GFx::new(s);
-    // GREAT, GOOD, BAD and POOR split between early and late.
     let bin = [60, 10, 4, 2, 3, 20, 6, 3, 5];
     fx.view(&view(vec![bin]));
     fx.frame(0);
@@ -327,13 +267,6 @@ fn each_bin_stacks_as_the_source_and_cuts_at_the_scale() {
     );
 }
 
-/// The chips reveal on the screen timer, not the element's: with the
-/// screen started at 3 s and the element's own timer (fade-out) at 5 s,
-/// at 5.25 s they span the width (the element's timer would show half).
-/// With the element's timer started with the screen, at screen time
-/// `delay / 2` (3.25 s) they reach half the width, cut with their uv, and
-/// at 3.5 s all of it; a view switch at 3.25 s continues the reveal. The
-/// background is whole throughout.
 #[test]
 fn the_chips_reveal_on_the_screen_timer() {
     let s = skin(
@@ -363,8 +296,6 @@ fn the_chips_reveal_on_the_screen_timer() {
     assert!((right(&fx) - 200.0).abs() < 1e-3);
     fx.frame(3_375);
     assert!((right(&fx) - 300.0).abs() < 1e-3);
-    // At 3.3 s the reveal is at 240, inside bin 2 (200..300): its chips
-    // are cut to 40 wide, their uv to the same 0.4 of bin 0's.
     fx.frame(3_300);
     let chips = fx.chips();
     let whole = chips.iter().find(|q| q.rect[0] == 0.0).unwrap();
@@ -378,7 +309,6 @@ fn the_chips_reveal_on_the_screen_timer() {
     );
     fx.frame(3_500);
     assert_eq!(right(&fx), 400.0);
-    // No positive delay: whole at once.
     let s = skin(
         vec![screen_element(0, [0, 0, 400, 100], 255)],
         vec![graph(JudgeGraphKind::Judgment, GRID, false, 0)],
@@ -389,9 +319,6 @@ fn the_chips_reveal_on_the_screen_timer() {
     assert_eq!(right(&fx), 400.0);
 }
 
-/// A judge graph draws only on a result skin, its graph and images
-/// exist, and each element is charged its worst quads: the background's
-/// 582 when on, then 512 bins × 6 channels (type 1) or 10 (type 2).
 #[test]
 fn a_judge_graph_is_checked_and_charged_at_load() {
     let base = skin(Vec::new(), Vec::new()).quad_capacity();
@@ -430,7 +357,6 @@ fn a_judge_graph_is_checked_and_charged_at_load() {
         ..ResultDefs::default()
     };
     let ok = graph(JudgeGraphKind::Judgment, GRID, true, 0);
-    // Not on a play skin.
     let play = ElementDef {
         timer: TimerRef::Builtin(0),
         ..el()
@@ -442,7 +368,6 @@ fn a_judge_graph_is_checked_and_charged_at_load() {
             kind: ScreenKind::Play
         })
     ));
-    // No graph 1.
     let missing = ElementDef {
         source: Source::JudgeGraph(1),
         ..el()
@@ -451,7 +376,6 @@ fn a_judge_graph_is_checked_and_charged_at_load() {
         Skin::new_result(def(vec![missing]), graphs(ok)),
         Err(LoadError::UnknownWidget { element: 0 })
     ));
-    // A missing image.
     for g in [
         skin_model::JudgeGraphDef { chips: 9, ..ok },
         skin_model::JudgeGraphDef { solid: 9, ..ok },
@@ -463,12 +387,6 @@ fn a_judge_graph_is_checked_and_charged_at_load() {
     }
 }
 
-/// A minification the horizontal derivative dominates: one bin a pixel
-/// wide over the grid's 5 texels (LOD about 2.32), three chips 150 pixels
-/// tall over 15 texels (magnified). A nearest mipmap filter would read
-/// level 2 from the horizontal step alone, blending; the `NearestBase`
-/// quad reads level 0, every pixel down its column the chip colour or the
-/// backdrop.
 #[test]
 fn a_horizontally_minified_chip_grid_reads_level_zero() {
     let s = skin(
@@ -504,7 +422,6 @@ fn a_horizontally_minified_chip_grid_reads_level_zero() {
     assert!(blended > 0);
 }
 
-/// A 20-bin graph with its background and five chips in bin 3.
 fn rotation_view() -> skin_model::ResultView {
     let mut bins = vec![[0; 9]; 20];
     bins[3] = perfects(5);
@@ -512,12 +429,6 @@ fn rotation_view() -> skin_model::ResultView {
     view(bins)
 }
 
-/// The track's angle turns the whole graph about the element's pivot in
-/// its region, as the source turns its finished textures: a graph over
-/// (400, 300, 200, 100) turned 90° clockwise about its centre (500, 350)
-/// draws at each point `c + R(p − c)` what the unturned graph draws at
-/// `p`, background, lines, chips and gaps alike. Every quad shares that
-/// pivot and angle; turning each run about its own pivot fails.
 #[test]
 fn the_angle_turns_the_whole_graph_about_its_pivot() {
     use skin_model::Anchor;
@@ -530,7 +441,6 @@ fn the_angle_turns_the_whole_graph_about_its_pivot() {
         fx
     };
     let (flat, turned) = (frame(0), frame(90));
-    // Two stripes in two pieces each, two lines, three runs.
     assert_eq!(turned.quads().len(), 2 * 2 + 2 + 3);
     for q in turned.quads() {
         assert_eq!(q.pivot, [500.0, 350.0]);
@@ -550,13 +460,6 @@ fn the_angle_turns_the_whole_graph_about_its_pivot() {
     assert_eq!(checked, 800);
 }
 
-/// Each fit sizes the whole graph as the source's stretch sizes an image,
-/// the texture 5 texels a bin and 5 a cell: 70 bins at scale 30 are 350 ×
-/// 150 texels (7 : 3). The background covers exactly the drawn region:
-/// a point half a pixel inside each edge is drawn, half a pixel outside
-/// is not. A trimmed fit draws the fitted graph cut to the element's
-/// rect, its content where the fitted graph puts it (the line at bin 10,
-/// 10 bins of the fitted width from its left).
 #[test]
 fn every_fit_sizes_the_whole_graph() {
     use skin_model::{Anchor, GraphFit};
@@ -653,26 +556,14 @@ fn every_fit_sizes_the_whole_graph() {
             assert_eq!(covered(x, y) > 0, inside, "{fit:?} at ({x}, {y})");
         }
     }
-    // Trimmed covering: the fitted graph is 700 × 300 from (400, 50), its
-    // line at bin 10 at x 500, its base (cells 0 to 9, 10 pixels each)
-    // from y 250 down to 350, of which 250 to 300 shows.
     let fx = frame(wide, GraphFit::Outer { trim: true });
     let at = |x: f32, y: f32| composite(fx.quads(), &fx.atlas, x, y, None).0;
     near(at(500.5, 200.0), [31.0; 3], 2.0);
     near(at(605.0, 275.0), over_backdrop([0.0; 3], 0.8), 2.0);
     near(at(605.0, 245.0), [17.0, 17.0, 0.0], 2.0);
-    // Bin 3's chips (x 430 to 440, cells from y 350 up) cut at the rect's
-    // top, their uv cut alike: cell 24 (y 100 to 110) shows its lit rows,
-    // 108.5 among them, at a lit column.
     near(at(435.5, 108.5), PG, 2.0);
 }
 
-/// A fitted graph turns about the element's pivot in the region it
-/// draws, not in the element's rect: under no resize the 350 × 150 graph
-/// sits at (175, 75) in a 700 × 300 rect, and turned 90° about its top
-/// left draws at `c + R(p − c)`, `c` = (175, 75), what the unturned graph
-/// draws at `p`. Trimmed, the drawn region's top left is the pivot:
-/// (400, 100), where the covering fit's region starts at y 50.
 #[test]
 fn a_fitted_graph_turns_about_its_drawn_regions_pivot() {
     use skin_model::{Anchor, GraphFit};
@@ -708,8 +599,6 @@ fn a_fitted_graph_turns_about_its_drawn_regions_pivot() {
     assert!(trimmed.quads().iter().all(|q| q.pivot == [400.0, 100.0]));
 }
 
-/// A judge graph element naming a native size is refused: its graph's
-/// fit sizes it.
 #[test]
 fn a_judge_graph_element_takes_no_native_size() {
     use skin_model::{Anchor, Native};
@@ -725,8 +614,6 @@ fn a_judge_graph_element_takes_no_native_size() {
     ));
 }
 
-/// Timelines of `width_s`-second bins with their own notes per bin and
-/// an uncovered mark.
 fn timelines_of(
     width_s: i64,
     bins: Vec<[u32; 9]>,
@@ -747,8 +634,6 @@ fn timelines_of(
     }
 }
 
-/// The runs of the bin whose column starts at `x`, bottom up: colour and
-/// cells, in a region from y `top` to `top + h` at `scale`.
 fn runs_at(fx: &GFx, x: f32, scale: f32, [top, h]: [f32; 2]) -> Vec<([u8; 3], u32)> {
     let mut chips: Vec<_> = fx
         .chips()
@@ -775,16 +660,6 @@ fn runs_at(fx: &GFx, x: f32, scale: f32, [top, h]: [f32; 2]) -> Vec<([u8; 3], u3
 
 const GREY: [u8; 3] = [0x55; 3];
 
-/// The widget's rule over aggregate timelines: each bin's notes less its
-/// counted judgments draw grey, covered bins or not, and count in the
-/// scale. Bin 0 (covered) holds 7 notes with 5 PERFECTs counted: 2 grey
-/// chips under the PERFECTs (above them reversed). Bins 1 and 2 are past
-/// the coverage: 4 and 25 notes, all grey; the 25 grey chips alone raise
-/// the scale from 20 to 30. Which notes the counts hold (an LN's head bin,
-/// a judgment finalized after the coverage, the conversion) is the data's
-/// claim, tested upstream: `game`'s `notes_count_in_their_final_bins` and
-/// `judgments_count_by_finalization_and_sit_in_their_notes_bins`, and
-/// `player`'s `the_graph_data_converts_value_for_value`.
 #[test]
 fn every_unjudged_note_draws_grey_and_counts_in_the_scale() {
     let blue = [0x00, 0x88, 0xff];
@@ -809,7 +684,6 @@ fn every_unjudged_note_draws_grey_and_counts_in_the_scale() {
         assert_eq!(runs_at(&fx, 10.0, 30.0, [0.0, 300.0]), [(GREY, 4)]);
         assert_eq!(runs_at(&fx, 20.0, 30.0, [0.0, 300.0]), [(GREY, 25)]);
     }
-    // Every note judged: no grey, and the scale stays 20.
     let v = timelines_of(1, vec![pg, [0; 9], [0; 9]], vec![5, 0, 0], Some(1));
     let mut fx = GFx::new(skin(
         vec![screen_element(0, [0, 0, 30, 300], 255)],
@@ -821,11 +695,6 @@ fn every_unjudged_note_draws_grey_and_counts_in_the_scale() {
     assert_eq!(fx.chips().len(), 1);
 }
 
-/// A dense widened timeline (512 bins of 2 s, every channel 9 and 19
-/// grey: 100 notes a bin, scale 100) under both graph types with their
-/// backgrounds, on a batch the skin's load-time charge sizes: every push
-/// is accepted, every bin draws all its runs (6 and 10), and each
-/// background is 10 stripes in 52 pieces and 52 lines.
 #[test]
 fn a_dense_widened_timeline_builds_with_no_dropped_quad() {
     let v = timelines_of(2, vec![[9; 9]; 512], vec![100; 512], None);
@@ -847,7 +716,6 @@ fn a_dense_widened_timeline_builds_with_no_dropped_quad() {
     let back = 10 * 52 + 52;
     assert_eq!(fx.back().len(), 2 * back);
     assert_eq!(fx.chips().len(), 512 * 6 + 512 * 10);
-    // Bin 0 of each graph: grey 19 at the bottom, then every channel.
     let one = runs_at(&fx, 0.0, 100.0, [0.0, 200.0]);
     assert_eq!(one.first(), Some(&(GREY, 19)));
     assert_eq!(
@@ -859,12 +727,6 @@ fn a_dense_widened_timeline_builds_with_no_dropped_quad() {
     assert_eq!(two.len(), 10);
 }
 
-/// A non-positive height or width draws nothing, as the gauge graph and
-/// the timing distribution: a rect `[0, 10, 520, -1]`, a negative width,
-/// and a track running through height 0 into negative heights; on the
-/// way, at a positive height, the graph draws. A trimmed fit, which would
-/// otherwise fit a graph into the negative rect and cut it there, draws
-/// nothing either.
 #[test]
 fn a_negative_size_draws_nothing() {
     let fixed = |r| moving_element(Source::JudgeGraph(0), &[(0, r, 0)]);

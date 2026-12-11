@@ -1,9 +1,3 @@
-//! The `gauge` widget: the lit count, the border, the looks from the
-//! presets, the motions and the flicker's tip, and its load errors.
-//!
-//! Unless stated: a gauge at x = 0, y = 100, 500 wide and 20 tall in 50
-//! segments (10 px each), the shown gauge's maximum full.
-
 mod lanes_support;
 mod play_support;
 mod widget_support;
@@ -30,8 +24,6 @@ fn skin_of(g: GaugeDef) -> Result<Skin, LoadError> {
     )
 }
 
-/// A harness over `g` with the descriptors `descs` (normal at 80 %, hard
-/// at 0 % by default).
 fn harness_with(g: GaugeDef, descs: &[GaugeDesc]) -> Harness {
     let descs: &'static [GaugeDesc] = Box::leak(descs.to_vec().into_boxed_slice());
     let ctx = PlayContext {
@@ -63,8 +55,6 @@ fn harness(g: GaugeDef) -> Harness {
     harness_with(g, &[desc(GaugeLook::Normal, 80), desc(GaugeLook::Hard, 0)])
 }
 
-/// A segment as drawn: its part (0 front, 1 back, 2 tip), whether it is
-/// below the border, the look set (0 or 1) and its quad.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Seg {
     part: u32,
@@ -90,7 +80,6 @@ fn segs(h: &Harness) -> Vec<Seg> {
         .collect()
 }
 
-/// The parts of every segment, as a string: `f` front, `b` back, `t` tip.
 fn parts(h: &Harness) -> String {
     segs(h)
         .iter()
@@ -98,7 +87,6 @@ fn parts(h: &Harness) -> String {
         .collect()
 }
 
-/// The lit segments: fronts and tips.
 fn lit(h: &Harness) -> usize {
     segs(h).iter().filter(|s| s.part != 1).count()
 }
@@ -117,13 +105,10 @@ fn any_value_above_0_lights_a_segment() {
         (lit(&h), parts(&h))
     };
     assert_eq!(at(GaugeValue(0)).0, 0);
-    // One unit lights one: the `max(1, ·)`.
     assert_eq!(at(GaugeValue(1)), (1, format!("t{}", "b".repeat(49))));
-    // Each segment is 2 %: just below 4 % lights 1, 4 % lights 2.
     assert_eq!(at(GaugeValue(pct(4).0 - 1)).0, 1);
     assert_eq!(at(pct(4)), (2, format!("ft{}", "b".repeat(48))));
     assert_eq!(at(GaugeValue::FULL), (50, format!("{}t", "f".repeat(49))));
-    // A failed survival gauge reads 0.
     h.gauge = 1;
     h.gauges[1].value = GaugeValue(0);
     h.gauges[1].failed_at = Some(TimeUs(0));
@@ -137,11 +122,9 @@ fn segments_below_the_border_use_the_below_images() {
     h.gauges[0].value = GaugeValue::FULL;
     h.frame(0, &[]);
     let s = segs(&h);
-    // Border 80 % of 50: segment i is below when i·100 < 80·50.
     assert!(s[38].below, "segment 39");
     assert!(!s[39].below, "segment 40");
     assert_eq!(s.iter().filter(|s| s.below).count(), 39);
-    // Segment i is [10·(i − 1), 100, 10, 20].
     assert_eq!(s[38].rect, [380.0, 100.0, 10.0, 20.0]);
 }
 
@@ -172,7 +155,6 @@ fn looks_and_borders_come_from_the_preset_gauges() {
     };
     check(rules::beatoraja_style(), GaugeValue::EMPTY);
     check(rules::lr2_style(), pct(2));
-    // Another id: by its kind.
     let preset = rules::beatoraja_style();
     let mut end = preset.gauges[0].clone();
     end.id = "groove".to_owned();
@@ -192,13 +174,10 @@ fn the_shown_gauge_picks_its_look_each_frame() {
     h.gauge = 1;
     h.frame(16, &[]);
     assert!(segs(&h).iter().all(|s| s.set == 1));
-    // Hard's border is 0: nothing is below it.
     assert!(segs(&h).iter().all(|s| !s.below));
     h.gauge = 0;
     h.frame(32, &[]);
     assert!(segs(&h).iter().all(|s| s.set == 0));
-    // A shown index past the snapshot, or past the descriptors, draws
-    // nothing.
     h.gauge = 2;
     h.frame(48, &[]);
     assert!(h.batch.quads().is_empty());
@@ -211,8 +190,6 @@ fn the_shown_gauge_picks_its_look_each_frame() {
     assert_eq!(one.batch.quads().len(), 50);
 }
 
-/// The offset `a` a still-shaped motion shows at `t_us` with 10 lit: the
-/// fronts below the tip are `9 − a`.
 fn offset(h: &mut Harness, t_us: i64) -> usize {
     h.frame_us(t_us, &[]);
     let p = parts(h);
@@ -222,7 +199,6 @@ fn offset(h: &mut Harness, t_us: i64) -> usize {
 
 fn motion(m: Motion) -> Harness {
     let mut h = harness(gauge(50, m));
-    // 20 % lights 10.
     h.gauges[0].value = pct(20);
     h
 }
@@ -237,7 +213,6 @@ fn rise_and_fall_step_the_gap() {
     });
     let a: Vec<_> = (0..5).map(|k| offset(&mut h, k * 100 * MS)).collect();
     assert_eq!(a, [0, 3, 2, 1, 0]);
-    // The step boundary.
     assert_eq!(offset(&mut h, 99_999), 0);
     assert_eq!(offset(&mut h, 100_000), 3);
     assert_eq!(parts(&h)[..10], *"ffffffbbbt");
@@ -291,7 +266,6 @@ fn flicker_overlays_the_tip_with_a_triangle_alpha() {
         assert_eq!(s.len(), 51);
         assert!(h.batch.is_full());
         assert_eq!(h.batch.dropped(), 0);
-        // Segment 10 is front, and the tip lies over it.
         assert_eq!(s[9].part, 0);
         assert_eq!((s[10].part, s[10].rect), (2, s[9].rect));
         assert_eq!(s[10].alpha, alpha, "{ms} ms");
@@ -305,9 +279,6 @@ fn flicker_overlays_the_tip_with_a_triangle_alpha() {
 
 #[test]
 fn the_most_segments_draw_with_the_flicker_tip() {
-    // One segment fewer than the most leaves the tip its quad: the whole
-    // widget budget, the tip pushed at alpha 0 at the period's start, right
-    // after the last lit segment.
     let p = MAX_SEGMENTS - 1;
     let flicker = gauge(p, Motion::Flicker { period: TimeUs(MS) });
     let mut h = harness(flicker);
@@ -318,13 +289,10 @@ fn the_most_segments_draw_with_the_flicker_tip() {
     assert!(h.batch.is_full());
     assert_eq!(h.batch.dropped(), 0);
     let s = segs(&h);
-    // 50 % of 32 767 lights 16 383.
     assert_eq!((s[16_382].part, s[16_383].part), (0, 2));
     assert_eq!(s[16_383].rect, s[16_382].rect);
     assert_eq!(s[16_383].alpha, 0.0);
     assert_eq!(s[16_384].part, 1);
-    // At 0 every segment is back and the tip is not drawn; the capacity
-    // keeps its quad.
     h.gauges[0].value = GaugeValue(0);
     h.frame(16, &[]);
     assert_eq!(segs(&h).len(), usize::from(p));
@@ -334,8 +302,6 @@ fn the_most_segments_draw_with_the_flicker_tip() {
 
 #[test]
 fn the_most_segments_fit_without_a_flicker() {
-    // The parameter allows 32 768 segments under every motion; the widget
-    // budget refuses the flicker's tip one past it.
     assert_eq!(u32::from(MAX_SEGMENTS), MAX_WIDGET_QUADS);
     let mut h = harness(gauge(MAX_SEGMENTS, Motion::Still));
     h.gauges[0].value = GaugeValue::FULL;
@@ -353,7 +319,6 @@ fn the_most_segments_fit_without_a_flicker() {
     ));
 }
 
-/// A descriptor of the raw maximum `max` and border `border`.
 fn raw(max: i64, border: i64) -> GaugeDesc {
     GaugeDesc {
         start: GaugeValue(0),
@@ -365,8 +330,6 @@ fn raw(max: i64, border: i64) -> GaugeDesc {
 
 #[test]
 fn many_segments_read_the_raw_value() {
-    // 32 768 segments of a maximum of 10 000 000: 5 000 000 and 5 000 306
-    // share 500 ‰ but light 16 384 and 16 385; 5 000 305 still 16 384.
     let mut h = harness_with(gauge(MAX_SEGMENTS, Motion::Still), &[raw(10_000_000, 0)]);
     for (value, n) in [
         (5_000_000, 16_384),
@@ -382,7 +345,6 @@ fn many_segments_read_the_raw_value() {
         h.frame(0, &[]);
         assert_eq!(lit(&h), n, "{value}");
     }
-    // The extremes of the raw maximum: one below it lights all but one.
     let mut h = harness_with(gauge(MAX_SEGMENTS, Motion::Still), &[raw(i64::MAX, 0)]);
     h.gauges[0].value = GaugeValue(i64::MAX - 1);
     h.frame(0, &[]);
@@ -391,9 +353,6 @@ fn many_segments_read_the_raw_value() {
 
 #[test]
 fn many_segments_meet_the_border_exactly() {
-    // A maximum of 32 768 and a border of 16 384: segment 16 384 is exactly
-    // on it, so at or above; 16 383 below. A maximum of 3 (not dividing
-    // 32 768) and a border of 1: `i·3 < 32 768` below up to 10 922.
     let below = |max: i64, border: i64| {
         let mut h = harness_with(gauge(MAX_SEGMENTS, Motion::Still), &[raw(max, border)]);
         h.gauges[0].value = GaugeValue(max);
@@ -406,8 +365,6 @@ fn many_segments_meet_the_border_exactly() {
 
 #[test]
 fn a_full_range_motion_wraps_over_every_segment() {
-    // Fall over every segment, a step of 1 µs, all lit: the fronts below
-    // the tip are `32 767 − a`, `a = k mod 32 769`.
     let fall = Motion::Fall {
         range: MAX_SEGMENTS,
         step: TimeUs(1),
@@ -428,8 +385,6 @@ fn a_full_range_motion_wraps_over_every_segment() {
 
 #[test]
 fn narrow_and_degenerate_gauges_keep_their_cells() {
-    // 500 px in 32 768 cells: each 500 / 32 768 wide, the last from
-    // 500 · 32 767 / 32 768; a zero width gives finite empty cells.
     let mut h = harness(gauge(MAX_SEGMENTS, Motion::Still));
     h.gauges[0].value = GaugeValue::FULL;
     h.frame(0, &[]);
@@ -482,8 +437,6 @@ fn narrow_and_degenerate_gauges_keep_their_cells() {
 
 #[test]
 fn a_short_batch_keeps_the_first_segments_in_order() {
-    // A batch of 100 quads keeps segments 1 to 100 as a full one draws
-    // them, and drops the rest.
     let mut h = harness(gauge(MAX_SEGMENTS, Motion::Still));
     h.gauges[0].value = GaugeValue::FULL;
     h.frame(0, &[]);
@@ -492,7 +445,6 @@ fn a_short_batch_keeps_the_first_segments_in_order() {
     h.frame(16, &[]);
     let short: Vec<[f32; 4]> = h.batch.quads().iter().map(|q| q.rect).collect();
     assert_eq!(short, full[..100]);
-    // The first refused push stops the gauge.
     assert_eq!(h.batch.dropped(), 1);
 }
 
@@ -544,7 +496,6 @@ fn gauges_are_checked_at_their_limits() {
     );
 }
 
-/// The family conditions an importer writes for the shown gauge's kind.
 const GROOVE: &str =
     "gauge.valid && (gauge.kind == assist_easy || gauge.kind == easy || gauge.kind == normal)";
 const HARD: &str =
@@ -552,8 +503,6 @@ const HARD: &str =
 const EX: &str = "gauge.valid && (gauge.kind == assist_easy || gauge.kind == easy \
                   || gauge.kind == ex_hard || gauge.kind == hazard)";
 
-/// `gauge.kind`, `gauge.valid` and the three family conditions with their
-/// negations, as of the last build.
 fn kind(h: &Harness) -> (i32, i32, [bool; 6]) {
     use skin_model::{PLAY, Scope, Ty, compile, field};
     let state = h.play.state();
@@ -582,7 +531,6 @@ fn the_gauge_kind_follows_the_shown_gauge() {
     let descs: Vec<_> = GaugeLook::ALL.iter().map(|&l| desc(l, 80)).collect();
     let mut h = harness_with(still(), &descs);
     h.gauges = vec![play_support::state(pct(50)); GaugeLook::COUNT];
-    // (groove, hard, ex) per look, in look order.
     let families = [
         [true, false, true],
         [true, false, true],
@@ -591,8 +539,6 @@ fn the_gauge_kind_follows_the_shown_gauge() {
         [false, true, true],
         [false, true, true],
     ];
-    // Every look, switched with no gauge effect: the enum, the conditions
-    // and the widget's look set agree in the same build.
     for (i, (look, want)) in GaugeLook::ALL.iter().zip(families).enumerate() {
         h.gauge = i;
         h.frame(i64::try_from(i).unwrap() * 16, &[]);
@@ -604,14 +550,11 @@ fn the_gauge_kind_follows_the_shown_gauge() {
         let set = u32::from(*look == GaugeLook::Hard);
         assert!(segs(&h).iter().all(|s| s.set == set), "{look:?}");
     }
-    // A shown index past the snapshot: invalid, `normal`, every family
-    // false and every negation true; the widget draws nothing.
     h.gauges.truncate(2);
     h.gauge = 3;
     h.frame(200, &[]);
     assert_eq!(kind(&h), (2, 0, [false, false, false, true, true, true]));
     assert!(h.batch.quads().is_empty());
-    // Past the descriptors, with a snapshot.
     let mut one = harness_with(still(), &[desc(GaugeLook::Hard, 0)]);
     one.gauge = 1;
     one.frame(0, &[]);

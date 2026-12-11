@@ -1,12 +1,5 @@
-//! Closed integer intervals over `i64`.
-//!
-//! Every operand interval has been checked to lie in `i32`, so each
-//! function below computes in `i64` without overflow: a product of two
-//! `i32` values, and any sum or difference of two, fits.
-
 use super::arith::floor_div_wide;
 
-/// The values `[lo, hi]` an integer node can take, `lo <= hi`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Iv {
     pub(super) lo: i64,
@@ -37,7 +30,6 @@ impl Iv {
         self.lo <= v && v <= self.hi
     }
 
-    /// The hull of `f` over every pair of ends.
     fn corners(self, o: Self, f: impl Fn(i64, i64) -> i64) -> Self {
         let vs = [
             f(self.lo, o.lo),
@@ -66,16 +58,12 @@ impl Iv {
         self.corners(o, |a, b| a * b)
     }
 
-    /// The divisor's negative and positive parts.
     fn sign_parts(self) -> [Option<Self>; 2] {
         let neg = (self.lo <= -1).then(|| Self::new(self.lo, self.hi.min(-1)));
         let pos = (self.hi >= 1).then(|| Self::new(self.lo.max(1), self.hi));
         [neg, pos]
     }
 
-    /// Floor division. Over one sign part of the divisor, `floor(a / b)` is
-    /// monotone in `a` and in `b`, so its extremes lie at the corners; a
-    /// zero divisor adds 0.
     pub(super) fn div(self, o: Self) -> Self {
         let zero = o.contains(0).then(|| Self::point(0));
         o.sign_parts()
@@ -87,9 +75,6 @@ impl Iv {
             .unwrap_or(Self::point(0))
     }
 
-    /// Floor modulo, which takes the divisor's sign: a positive part
-    /// `[p, q]` gives `[0, q - 1]` (at most `a` when `a >= 0`), a negative
-    /// one `[p + 1, 0]` (at least `a` when `a <= 0`); a zero divisor adds 0.
     pub(super) fn rem(self, o: Self) -> Self {
         let [neg, pos] = o.sign_parts();
         let neg = neg.map(|p| {
@@ -143,7 +128,6 @@ mod tests {
         Iv::new(lo, hi)
     }
 
-    /// Every value `f` takes over the two (small) intervals.
     fn brute(a: Iv, b: Iv, f: impl Fn(i64, i64) -> i64) -> Iv {
         let mut out: Option<Iv> = None;
         for x in a.lo..=a.hi {

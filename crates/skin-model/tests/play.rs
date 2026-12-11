@@ -1,7 +1,3 @@
-//! A play through `Skin`: retries, READY states, practice rounds, the beat
-//! timer, `when` timers shared by elements, the targets against the
-//! evaluator's, time extremes, and load errors.
-
 mod play_support;
 
 use bms_model::{BEAT, Chart, ChartBuilder, ScrollMap, TimeUs};
@@ -121,8 +117,6 @@ fn a_mid_chart_ready_state() {
     assert_eq!(h.field(field::NOTES), 1);
 }
 
-/// An untimed element moving from x = 0 at 0 to x = 2 000 at 2 000 ms on
-/// the screen timer.
 fn screen_mover() -> ElementDef {
     let key = |at_ms: i64, x: i32| {
         let mut props = [None; 9];
@@ -138,19 +132,11 @@ fn screen_mover() -> ElementDef {
     }
 }
 
-/// In a play the screen timer, which untimed elements run on, runs from
-/// the play state's screen origin (`SkinFrame::screen_us`) through READY
-/// into the play, never restarted at READY or at play's start (design.md
-/// "Timers"): after 1 234 ms of loading and a 1 000 ms lead-in it reads
-/// 1 234 ms at READY and 2 734 ms 1 500 ms later, and an untimed track
-/// samples its key at the screen's time. `loading` stays off and
-/// `load.percent` reads 100.
 #[test]
 fn the_screen_runs_on_from_the_loading_origin_into_the_play() {
     let chart = taps(&[1_000, 31_000]);
     let skin = load(Vec::new(), vec![screen_mover()]).unwrap();
     let mut h = Harness::new(skin, &chart, &full(1_000));
-    // The loading lifetime began 1 234 ms before READY (chart -1 000 ms).
     h.screen_from = (-1_000 - 1_234) * MS;
     h.frame(-1_000, &[]);
     assert_eq!(h.elapsed(timer::READY), 0);
@@ -166,13 +152,6 @@ fn the_screen_runs_on_from_the_loading_origin_into_the_play() {
     assert_eq!(h.field(field::LOAD_PERCENT), 100);
 }
 
-/// Key-on and key-off from the view's lane input, mutually exclusive, in
-/// µs on the frame's clock: a lane held since the opening runs key-on from
-/// the READY start with key-off off; a release runs key-off and stops
-/// key-on, a press the reverse; a reversal's release and press at one µs
-/// leave key-on from that µs; a lane never released has key-off off. The
-/// display offset moves neither, and neither stops in READY or once the
-/// play is no longer playing.
 #[test]
 fn key_on_and_key_off_follow_the_lane_input() {
     use skin_model::{LaneTimer, lane_timer};
@@ -180,8 +159,6 @@ fn key_on_and_key_off_follow_the_lane_input() {
     let mut h = Harness::empty(&chart, &full(2_000));
     let on = |l: u8| lane_timer(LaneTimer::Press, lane(l));
     let off = |l: u8| lane_timer(LaneTimer::Release, lane(l));
-    // Key 3 held at the opening, from the evaluator's own opening facts;
-    // the scratch untouched.
     let device = eval::DeviceProfile {
         sources: vec![eval::SourceProfile {
             input_offset: TimeUs(0),
@@ -216,18 +193,15 @@ fn key_on_and_key_off_follow_the_lane_input() {
     assert_eq!((h.start(on(3)), h.start(off(3))), (ready_at, None));
     assert_eq!(h.elapsed(on(3)), 500);
     assert_eq!((h.start(on(0)), h.start(off(0))), (None, None));
-    // Released at −1 s: key-off from there, key-on off.
     h.input.release(lane(3), TimeUs(-1_000 * MS));
     h.frame(-900, &[]);
     assert_eq!((h.start(on(3)), h.start(off(3))), (None, Some(-1_000 * MS)));
     assert_eq!(h.elapsed(off(3)), 100);
-    // Pressed again at 0.5 s, playing.
     h.playing = true;
     h.input.press(lane(3), TimeUs(500 * MS));
     h.frame(700, &[]);
     assert_eq!((h.start(on(3)), h.start(off(3))), (Some(500 * MS), None));
     assert_eq!(h.elapsed(on(3)), 200);
-    // A reversal: released and pressed again at one µs.
     h.input.release(lane(3), TimeUs(800 * MS + 1));
     h.input.press(lane(3), TimeUs(800 * MS + 1));
     h.frame(900, &[]);
@@ -235,7 +209,6 @@ fn key_on_and_key_off_follow_the_lane_input() {
         (h.start(on(3)), h.start(off(3))),
         (Some(800 * MS + 1), None)
     );
-    // Stopped: still running.
     h.playing = false;
     h.input.release(lane(3), TimeUs(1_000 * MS));
     h.frame(5_000, &[]);
@@ -243,9 +216,6 @@ fn key_on_and_key_off_follow_the_lane_input() {
     assert_eq!(h.elapsed(off(3)), 4_000);
 }
 
-/// The smallest µs whose display position reaches `k` beats, from the
-/// map's segments: before 0 at the initial rate, then per segment from its
-/// anchor at its slope.
 fn crossing(map: &ScrollMap, k: i128) -> i64 {
     let target = k * BEAT;
     let ceil_div = |a: i128, b: i128| -((-a).div_euclid(b));
@@ -274,26 +244,19 @@ fn beat_follows_the_display_clock() {
     let chart = taps(&[1_000]);
     let map = chart.scroll.clone();
     let mut h = Harness::empty(&chart, &full(1_000));
-    // Before `ready`: off.
     h.frame(-1_500, &[]);
     assert_eq!(h.start(timer::BEAT), None);
-    // Before chart time 0: −500 ms is beat −1.25, crossed at beat −2.
     h.frame(-500, &[]);
     assert_eq!(h.start(timer::BEAT), Some(crossing(&map, -2)));
-    // 150 BPM: a beat every 400 ms; 1 s is beat 2.5.
     h.frame(1_000, &[]);
     let c2 = crossing(&map, 2);
     assert!((800 * MS..=800 * MS + 1).contains(&c2));
     assert_eq!(h.start(timer::BEAT), Some(c2));
-    // With a 50 ms display offset, 1.2 s shows 1.25 s, in beat 3: the start
-    // is the crossing moved back to the frame's clock.
     h.offset = TimeUs(50 * MS);
     h.frame(1_200, &[]);
     let c3 = crossing(&map, 3);
     assert_eq!(h.start(timer::BEAT), Some(c3 - 50 * MS));
     assert_eq!(i64::from(h.elapsed(timer::BEAT)), (1_250 * MS - c3) / MS);
-    // The offset changes within the beat: elapsed is display time minus
-    // the crossing.
     h.offset = TimeUs(30 * MS);
     h.frame(1_250, &[]);
     assert_eq!(h.start(timer::BEAT), Some(c3 - 30 * MS));
@@ -302,9 +265,6 @@ fn beat_follows_the_display_clock() {
 
 #[test]
 fn beat_inside_a_stop_keeps_the_latest_crossing() {
-    // 120 BPM: a beat every 500 ms. A STOP at 250 ms (off the beat) for
-    // 300 ms: beat 0 started at 0 and keeps running through the STOP; beat
-    // 1 comes 250 ms after it ends.
     let chart = ChartBuilder::new(120_000)
         .stop(TimeUs(250 * MS), TimeUs(300 * MS))
         .tap(lane(1), TimeUs(2_000 * MS))
@@ -321,7 +281,6 @@ fn beat_inside_a_stop_keeps_the_latest_crossing() {
     assert!((800 * MS..=800 * MS + 1).contains(&c1));
     assert_eq!(h.start(timer::BEAT), Some(c1));
 
-    // A STOP on the beat (at 500 ms): the crossing is the STOP's start.
     let aligned = ChartBuilder::new(120_000)
         .stop(TimeUs(500 * MS), TimeUs(300 * MS))
         .tap(lane(1), TimeUs(2_000 * MS))
@@ -335,10 +294,6 @@ fn beat_inside_a_stop_keeps_the_latest_crossing() {
 
 #[test]
 fn the_beat_follows_the_exact_playhead_at_a_fractional_boundary() {
-    // 9,375,000 BPM: a beat every 6.4 µs. A tap on beat 1 sounds at
-    // 6.4 µs, floored to 6: the exact playhead reaches beat 1 at 6 µs, as
-    // the tap reaches the line, where the sampled scroll map reaches it
-    // only at 7 µs.
     let dir = tempfile::tempdir().unwrap();
     let text = "#BPM 9375000\n#WAV01 a.wav\n#00011:00010000\n";
     let chart = bms_parser::load_bms(text.as_bytes(), dir.path(), &Default::default())
@@ -354,8 +309,6 @@ fn the_beat_follows_the_exact_playhead_at_a_fractional_boundary() {
     assert_eq!(h.play.display_position(), chart.lanes[1][0].pos);
 }
 
-/// A track on a timer that started at the earliest time, sampled at the
-/// latest: its age saturates and it shows its last key.
 #[test]
 fn an_element_ages_without_overflow() {
     let chart = taps(&[1_000]);
@@ -405,17 +358,13 @@ fn an_element_ages_without_overflow() {
 #[test]
 fn time_extremes_neither_panic_nor_wrap() {
     let chart = taps(&[1_000]);
-    // Far outside the scroll map's domain: the beat is the clamped one.
     let mut h = Harness::empty(&chart, &full(1_000));
     h.frame_us(i64::MAX, &[]);
-    // The reading saturates; a program clamps it to `MAX_ELAPSED_MS`.
     assert_eq!(h.elapsed(timer::PLAY), i32::MAX);
     let b = h.start(timer::BEAT).unwrap();
     assert!(b <= bms_model::DOMAIN);
     h.frame_us(i64::MAX - 1, &[]);
     assert_eq!(h.start(timer::BEAT), Some(b));
-    // The longest lead-in, the earliest frame and an offset whose crossing
-    // leaves the time range: `beat` is off, the rest reads.
     let mut h = Harness::empty(
         &chart,
         &PlayContext {
@@ -431,7 +380,6 @@ fn time_extremes_neither_panic_nor_wrap() {
     assert_eq!(h.start(timer::READY), Some(i64::MIN + 1));
     assert_eq!(h.elapsed(timer::READY), 0);
     assert_eq!(h.start(timer::BEAT), None);
-    // A display time before the domain: the crossing is searched inside it.
     h.offset = TimeUs(-1);
     h.frame_us(i64::MIN + 1, &[]);
     let b = h.start(timer::BEAT).unwrap();
@@ -439,7 +387,6 @@ fn time_extremes_neither_panic_nor_wrap() {
         (-bms_model::DOMAIN + 1..=bms_model::DOMAIN + 1).contains(&b),
         "{b}"
     );
-    // A READY state that would start before the time range is refused.
     let skin = load(Vec::new(), Vec::new()).unwrap();
     let early = Section {
         start: TimeUs(i64::MIN),
@@ -482,13 +429,9 @@ fn time_extremes_neither_panic_nor_wrap() {
             got: 1
         })
     );
-    // An empty section is accepted.
     assert!(skin.prepare(&chart, &in_section(&section(5, 5, 0))).is_ok());
 }
 
-/// Taps at 5, 10, 15, 20 and 25 s, long notes 16-19 s and 18-21 s, and a
-/// mine at 12 s: the section [10 s, 20 s) holds the taps at 10 and 15 s and
-/// the first long note.
 fn practice_chart() -> Chart {
     ChartBuilder::new(BPM_150)
         .tap(lane(1), TimeUs(5_000 * MS))
@@ -513,7 +456,6 @@ fn a_practice_round() {
         assert_eq!(h.start(timer::READY), None, "round {round}");
         h.frame(8_000, &[]);
         assert_eq!(h.field(field::NOTES), 3);
-        // The whole chart's five taps and two long notes, not the mine.
         assert_eq!(h.field(field::CHART_NOTES), 7);
         assert_eq!(h.start(timer::READY), Some(8_000 * MS));
         assert_eq!(h.start(timer::PLAY), None);
@@ -539,18 +481,11 @@ fn a_practice_round() {
                 ev(19_000, judged(2, 0, Judgment::Perfect, Some(0), None, 3)),
             ],
         );
-        // The round's combo reached its 3 targets, not the chart's 7.
         assert_eq!(h.start(timer::FULL_COMBO), None);
     }
 }
 
-/// Judges `practice_chart`'s notes in time order from its `from`th (the
-/// taps at 5, 10, 15, 20 and 25 s and the long notes ending at 19 and
-/// 21 s), giving the combos of `combos` (a 0 is a POOR), one frame per
-/// moment, each long note held from its head unless it is a POOR; 48 is
-/// checked off before each frame.
 fn judge_in_order(h: &mut Harness, from: usize, combos: &[u32]) {
-    // (end ms, lane, note in its lane, head ms of a long note)
     let notes: [(i64, u8, usize, Option<i64>); 7] = [
         (5_000, 1, 0, None),
         (10_000, 1, 1, None),
@@ -582,15 +517,10 @@ fn judge_in_order(h: &mut Harness, from: usize, combos: &[u32]) {
     }
 }
 
-/// The full-combo timer (48) starts when the combo reaches the whole
-/// chart's note count: a practice round over fewer notes, a mid-chart
-/// start after the first note included, never starts it, and a round
-/// over every note starts it as a full attempt does.
 // Source: SF-019
 #[test]
 fn the_full_combo_needs_the_whole_charts_count() {
     let chart = practice_chart();
-    // A partial round: its 3 targets judged without a break.
     let s = section(10_000, 20_000, 2_000);
     let mut h = Harness::empty(&chart, &in_section(&s));
     h.frame(8_000, &[]);
@@ -600,21 +530,17 @@ fn the_full_combo_needs_the_whole_charts_count() {
         h.frame(ms, &[]);
         assert_eq!(h.start(timer::FULL_COMBO), None, "partial at {ms} ms");
     }
-    // A round over every note, without a break: lit at the 7th judgment.
     let s = section(4_000, 30_000, 2_000);
     let mut h = Harness::empty(&chart, &in_section(&s));
     h.frame(2_000, &[]);
     assert_eq!(h.field(field::NOTES), 7);
     judge_in_order(&mut h, 0, &[1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(h.start(timer::FULL_COMBO), Some(25_000 * MS));
-    // The same round with a POOR at the 4th note: off to the end.
     let mut h = Harness::empty(&chart, &in_section(&s));
     h.frame(2_000, &[]);
     judge_in_order(&mut h, 0, &[1, 2, 3, 0, 1, 2, 3]);
     h.frame(30_000, &[]);
     assert_eq!(h.start(timer::FULL_COMBO), None);
-    // A mid-chart start after the first note, to past the chart's end:
-    // its 6 targets judged without a break.
     let s = section(7_000, 30_000, 2_000);
     let mut h = Harness::empty(&chart, &in_section(&s));
     h.frame(5_000, &[]);
@@ -622,7 +548,6 @@ fn the_full_combo_needs_the_whole_charts_count() {
     judge_in_order(&mut h, 1, &[1, 2, 3, 4, 5, 6]);
     h.frame(30_000, &[]);
     assert_eq!(h.start(timer::FULL_COMBO), None);
-    // Control: a full attempt without a break lights it at the 7th.
     let mut h = Harness::empty(&chart, &full(0));
     h.frame(0, &[]);
     judge_in_order(&mut h, 0, &[1, 2, 3, 4, 5, 6, 7]);
@@ -753,12 +678,8 @@ fn two_elements_share_one_when_timer() {
 
 #[test]
 fn no_when_reads_a_when() {
-    // The play scope names no `when` timer.
     let err = compile("on(w0)", &Scope::new(&PLAY), Ty::Bool).unwrap_err();
     assert!(matches!(err.kind, ErrorKind::UnknownTimer { .. }));
-    // A condition compiled against a wider schema, which names `when` 0 at
-    // slot 55, still reads it as off: conditions see the built-in slots
-    // only. Elements see every slot.
     let mut timers = PLAY.timers.to_vec();
     timers.push(TimerDef {
         name: "w0",
@@ -816,7 +737,6 @@ fn elements_draw_in_order_with_their_keys_and_visibility() {
     assert_eq!(quads.len(), 2);
     assert_eq!(quads[0].rect[0], 1.0);
     assert_eq!(quads[1].rect[0], 2.0);
-    // The white texel at (8, 8) of a 256-texel page, on layer 1.
     let texel = [8.0 / 256.0, 8.0 / 256.0, 9.0 / 256.0, 9.0 / 256.0];
     assert_eq!(quads[1].uv, texel);
     assert_eq!(quads[1].layer, 1);
@@ -825,7 +745,6 @@ fn elements_draw_in_order_with_their_keys_and_visibility() {
     h.tally = tally(1);
     h.frame(10, &[]);
     assert_eq!(h.batch.quads().len(), 3);
-    // A play from a skin with other timer slots draws nothing.
     let other = load(vec![bool_program("true")], Vec::new()).unwrap();
     h.play = other.prepare(&chart, &full(0)).unwrap();
     h.frame(20, &[]);
@@ -836,10 +755,7 @@ fn int_program(src: &str) -> skin_model::Program {
     compile(src, &Scope::new(&PLAY), Ty::Int).unwrap()
 }
 
-/// A bool program of exactly `ops` operations, at least 3.
 fn sized_program(ops: usize) -> skin_model::Program {
-    // A balanced sum of n loads (n − 1 adds), which does not fold; `>= 0`
-    // adds a constant and a compare (2n + 1), and `!` one more (2n + 2).
     fn sum(n: usize) -> String {
         if n == 1 {
             "bp".to_owned()
@@ -909,17 +825,14 @@ fn load_errors() {
 
 #[test]
 fn operations_are_charged_once_per_program() {
-    // 256 whens of 256 operations fill the skin's budget exactly.
     let whens = vec![sized_program(MAX_OPS); 256];
     assert_eq!(256 * MAX_OPS, skin_model::MAX_SKIN_OPS);
-    // Elements sharing `when` 0 charge it once.
     let shared = load(
         whens.clone(),
         vec![element(TimerRef::When(0), 0), element(TimerRef::When(0), 0)],
     )
     .unwrap();
     assert_eq!(shared.ops().total(), skin_model::MAX_SKIN_OPS);
-    // One more operation passes it.
     let one = ElementDef {
         visible: Some(bool_program("true")),
         ..element(TimerRef::When(0), 0)
@@ -937,8 +850,6 @@ fn operations_are_charged_once_per_program() {
     );
 }
 
-/// A snapshot with the counts `[PERFECT, GREAT, GOOD, BAD, POOR]`, `empty`
-/// empty POORs and the EX score `ex`.
 fn scored(counts: [u32; 5], empty: u32, ex: u32) -> eval::Tally {
     let [perfect, great, good, bad, poor] = counts;
     eval::Tally {
@@ -955,7 +866,6 @@ fn scored(counts: [u32; 5], empty: u32, ex: u32) -> eval::Tally {
     }
 }
 
-/// The two rates as of the last build, in basis points.
 fn rates(h: &Harness) -> (i32, i32) {
     (
         h.field(field::RATE_CURRENT_BP),
@@ -963,8 +873,6 @@ fn rates(h: &Harness) -> (i32, i32) {
     )
 }
 
-/// The whole-percent and fraction portions an importer maps the rate
-/// `field` to, as of the last build.
 fn portions(h: &Harness, field: &str) -> (i32, i32) {
     let int = |src: String| {
         compile(&src, &Scope::new(&PLAY), Ty::Int)
@@ -978,18 +886,15 @@ fn portions(h: &Harness, field: &str) -> (i32, i32) {
 fn rates_divide_the_ex_score_by_twice_the_targets() {
     let chart = taps(&[1_000, 2_000, 3_000, 4_000]);
     let mut h = Harness::empty(&chart, &full(0));
-    // Before any judgment: the current rate's denominator is empty.
     h.frame(0, &[]);
     assert_eq!(rates(&h), (10_000, 0));
     assert_eq!(portions(&h, "rate.current_bp"), (100, 0));
     assert_eq!(portions(&h, "rate.whole_bp"), (0, 0));
-    // EX 3 over 2 judged of 4 targets.
     h.tally = scored([1, 1, 0, 0, 0], 0, 3);
     h.frame(2_000, &[]);
     assert_eq!(rates(&h), (7_500, 3_750));
     assert_eq!(portions(&h, "rate.current_bp"), (75, 0));
     assert_eq!(portions(&h, "rate.whole_bp"), (37, 50));
-    // BP, combo and the empty POORs alone judge no target.
     h.tally = eval::Tally {
         bp: 7,
         combo: 5,
@@ -998,7 +903,6 @@ fn rates_divide_the_ex_score_by_twice_the_targets() {
     };
     h.frame(2_100, &[]);
     assert_eq!(rates(&h), (10_000, 0));
-    // No target at all: both denominators are empty.
     let none = ChartBuilder::new(BPM_150)
         .mine(lane(4), TimeUs(1_000 * MS), 10)
         .build()
@@ -1010,7 +914,6 @@ fn rates_divide_the_ex_score_by_twice_the_targets() {
 
 #[test]
 fn a_rate_floors_one_basis_point_value() {
-    // 100 taps.
     let times: Vec<i64> = (1..=100).map(|i| i * 100).collect();
     let mut h = Harness::empty(&taps(&times), &full(0));
     h.tally = scored([39, 0, 0, 0, 61], 0, 39);
@@ -1018,18 +921,12 @@ fn a_rate_floors_one_basis_point_value() {
     assert_eq!(rates(&h), (1_950, 1_950));
     assert_eq!(portions(&h, "rate.current_bp"), (19, 50));
     assert_eq!(portions(&h, "rate.whole_bp"), (19, 50));
-    // The source rounds each portion from its own float product
-    // (`ScoreDataProperty.java:94-99`) and shows 19.49 here; the model's
-    // portions come from the one floored value.
     let source = 39.0_f32 / 200.0;
     #[expect(clippy::cast_possible_truncation, reason = "the source's casts")]
     let source = ((source * 100.0) as i32, ((source * 10_000.0) as i32) % 100);
     assert_eq!(source, (19, 49));
 }
 
-/// The point as of the last build, after a frame with `PERFECT`, `GREAT`
-/// and `GOOD` counts `pg`, `gr`, `gd` and the maximum combo `max` over
-/// `h`'s chart.
 fn point_after(h: &mut Harness, [pg, gr, gd]: [u32; 3], max: u32) -> i32 {
     h.tally = eval::Tally {
         max_combo: max,
@@ -1039,15 +936,11 @@ fn point_after(h: &mut Harness, [pg, gr, gd]: [u32; 3], max: u32) -> i32 {
     h.field(field::POINT)
 }
 
-/// The 7-key point, `⌊(150 000·PG + 100 000·GR + 20 000·GD) / N⌋ +
-/// ⌊50 000·M / N⌋`, computed exactly and saturated at `i32::MAX`.
 #[test]
 fn the_point_is_exact_and_saturates() {
     let chart = |n: i64| taps(&(1..=n).map(|i| i * 10).collect::<Vec<_>>());
     let mut four = Harness::empty(&chart(4), &full(0));
-    // Every target PERFECT, the maximum combo all of them.
     assert_eq!(point_after(&mut four, [4, 0, 0], 4), 200_000);
-    // A broken current combo with a kept maximum: the maximum counts.
     four.tally = eval::Tally {
         combo: 1,
         max_combo: 3,
@@ -1056,20 +949,14 @@ fn the_point_is_exact_and_saturates() {
     four.frame(0, &[]);
     assert_eq!(four.field(field::POINT), 187_500);
     let mut seven = Harness::empty(&chart(7), &full(0));
-    // 270 000 / 7 = 38 571, 50 000 / 7 = 7 142.
     assert_eq!(point_after(&mut seven, [1, 1, 1], 1), 45_713);
-    // 22 000 GREATs: 100 000 · 22 000 / 22 000 + 50 000.
     let mut many = Harness::empty(&chart(22_000), &full(0));
     assert_eq!(point_after(&mut many, [0, 22_000, 0], 22_000), 150_000);
-    // 107 375 GOODs: ⌊2 147 500 000 / 22 000⌋.
     assert_eq!(point_after(&mut many, [0, 0, 107_375], 0), 97_613);
     let mut one = Harness::empty(&chart(1), &full(0));
-    // 2 147 400 000 + 50 000, just within `i32`.
     assert_eq!(point_after(&mut one, [14_316, 0, 0], 1), 2_147_450_000);
-    // 2 147 400 000 + 100 000 is past `i32::MAX`.
     assert_eq!(point_after(&mut one, [14_316, 0, 0], 2), i32::MAX);
     assert_eq!(point_after(&mut one, [0, 0, 0], 50_000), i32::MAX);
-    // No target: 0, whatever the counts.
     let none = ChartBuilder::new(BPM_150)
         .mine(lane(4), TimeUs(1_000 * MS), 10)
         .build()
@@ -1078,12 +965,8 @@ fn the_point_is_exact_and_saturates() {
     assert_eq!(point_after(&mut none, [3, 2, 1], 3), 0);
 }
 
-/// During section practice the point is over the section's targets, as
-/// the source's practice counts only its section's notes
-/// (`pattern/PracticeModifier.java:30-40`, `play/JudgeManager.java:135`).
 #[test]
 fn a_sections_point_is_over_its_targets() {
-    // Four taps, two of them in the section.
     let chart = taps(&[1_000, 31_000, 32_000, 61_000]);
     let s = section(30_000, 60_000, 1_000);
     let mut h = Harness::empty(&chart, &in_section(&s));
@@ -1094,17 +977,14 @@ fn a_sections_point_is_over_its_targets() {
 
 #[test]
 fn a_rate_is_not_capped_and_never_overflows() {
-    // A custom EX weighting: 3 for one target.
     let mut h = Harness::empty(&taps(&[1_000]), &full(0));
     h.tally = scored([1, 0, 0, 0, 0], 0, 3);
     h.frame(0, &[]);
     assert_eq!(rates(&h), (15_000, 15_000));
     assert_eq!(portions(&h, "rate.current_bp"), (150, 0));
-    // The largest counts: 10 000 · ex / (2 · 5 · (2^32 − 1)).
     h.tally = scored([u32::MAX; 5], 0, u32::MAX);
     h.frame(16, &[]);
     assert_eq!(rates(&h), (1_000, i32::MAX));
-    // One judged target and the largest EX: the field's bound.
     h.tally = scored([1, 0, 0, 0, 0], 0, u32::MAX);
     h.frame(32, &[]);
     assert_eq!(rates(&h), (i32::MAX, i32::MAX));
@@ -1113,8 +993,6 @@ fn a_rate_is_not_capped_and_never_overflows() {
 
 #[test]
 fn the_empty_poor_policy_leaves_the_judged_targets_alone() {
-    // A PERFECT at 1 s, an empty press at 1.6 s and a missed tap at 2 s,
-    // evaluated with empty POORs counted and not.
     let chart = taps(&[1_000, 2_000]);
     let device = eval::DeviceProfile {
         sources: vec![eval::SourceProfile {
@@ -1177,7 +1055,6 @@ fn the_rates_read_the_snapshot_in_the_same_frame() {
     )
     .unwrap();
     let mut h = Harness::new(skin, &chart, &full(0));
-    // The snapshot is ahead of the drain: no effect carries the judgment.
     h.tally = scored([0, 1, 0, 0, 0], 0, 1);
     h.frame(1_000, &[]);
     assert_eq!(rates(&h), (5_000, 2_500));
@@ -1191,12 +1068,8 @@ fn the_attempt_targets_are_prepared_per_attempt() {
     let mut h = Harness::empty(&chart, &full(0));
     h.tally = scored([1, 0, 0, 0, 0], 0, 2);
     h.frame(0, &[]);
-    // Five taps and two long notes; the mine is no target.
     assert_eq!(rates(&h), (10_000, 1_428));
     assert_eq!(h.field(field::CHART_NOTES), 7);
-    // A round from 10 s to 20 s: the taps at 10 s and 15 s and the long
-    // note from 16 s; the tap at its end and the long note spanning its
-    // start are not targets.
     let s = section(10_000, 20_000, 2_000);
     h.play = h.skin.prepare(&chart, &in_section(&s)).unwrap();
     h.frame(0, &[]);
@@ -1205,9 +1078,6 @@ fn the_attempt_targets_are_prepared_per_attempt() {
     assert_eq!(rates(&h), (10_000, 3_333));
 }
 
-/// The note count an attempt's facts take is the play's `chart.notes`:
-/// the whole chart's taps and long notes, no mine, for a full attempt and
-/// for a section with 3 targets alike.
 #[test]
 fn the_note_count_fact_is_the_plays_field() {
     let chart = practice_chart();
@@ -1287,10 +1157,8 @@ fn an_inconsistent_snapshot_poisons_the_play() {
             lanes: h.view,
             readouts: play_support::readouts_for(h.view),
         };
-        // Not cleared: a refused build appends nothing.
         h.skin.build(&mut h.play, &f, &h.uvs, &mut h.batch)
     };
-    // One more empty POOR counted than POORs: refused before the effects.
     h.tally = scored([0, 1, 0, 0, 1], 2, 2);
     let ended = [ev(1_100, play_support::hold_ended(2, 0))];
     assert_eq!(
@@ -1299,8 +1167,6 @@ fn an_inconsistent_snapshot_poisons_the_play() {
     );
     assert_eq!(state(&h), before);
     assert_eq!(h.batch.quads(), &quads[..]);
-    // A valid snapshot after it is refused too: the end it carries is not
-    // applied, so the hold would otherwise survive it.
     h.tally = scored([0, 1, 0, 0, 2], 2, 2);
     assert_eq!(
         frame(&mut h, 1_150, &ended),
@@ -1309,7 +1175,6 @@ fn an_inconsistent_snapshot_poisons_the_play() {
     assert_eq!(state(&h), before);
     assert_eq!(h.start(hold), Some(1_000 * MS));
     assert_eq!(h.batch.quads(), &quads[..]);
-    // As many empty POORs as POORs is consistent; a fresh prepare draws.
     h.play = h.skin.prepare(&chart, &ctx).unwrap();
     h.tally = scored([0, 1, 0, 0, 2], 2, 2);
     h.batch.clear();
@@ -1318,9 +1183,6 @@ fn an_inconsistent_snapshot_poisons_the_play() {
     assert_eq!(rates(&h), (10_000, 10_000));
 }
 
-// ---- Play readouts (stage3.md R3, R4, R6) ----
-
-/// Every cover off at 0.
 const COVERS_OFF: CoverSettings = CoverSettings {
     cover: 0,
     lift: 0,
@@ -1331,7 +1193,6 @@ const COVERS_OFF: CoverSettings = CoverSettings {
     adjusting: false,
 };
 
-/// Nothing known, every cover off at 0.
 const UNKNOWN: FrameReadouts = FrameReadouts {
     covers: COVERS_OFF,
     ..FrameReadouts::UNAVAILABLE
@@ -1344,15 +1205,11 @@ fn ratio(numerator: u128, denominator: u128) -> Option<DurationRatio> {
     })
 }
 
-/// The readout fields, `bpm.current_x100` to `duration.valid`.
 fn readout_fields(h: &Harness) -> &[i32] {
     let fields = h.play.state().fields;
     &fields[usize::from(field::BPM_CURRENT_X100)..=usize::from(field::DURATION_VALID)]
 }
 
-/// `time.remaining_s` and `time.elapsed_s`.
-/// A whole-chart attempt after a READY of `lead_in_ms`, finishing at
-/// `finish_ms` (design.md "Play Lifecycle", Audio tail).
 fn finishing(lead_in_ms: i64, finish_ms: i64) -> PlayContext<'static> {
     PlayContext {
         attempt: Attempt::Full {
@@ -1370,9 +1227,6 @@ fn clocks(h: &Harness) -> (i32, i32) {
     )
 }
 
-/// C2: `settings.fix_hispeed` is the frame's hi-speed fix, 0 Classic and
-/// 1 to 4 Floating from the start, maximum, main and minimum tempos; a fix
-/// above 4 is a malformed frame.
 #[test]
 fn the_hispeed_fix_reads_the_frame() {
     let chart = ChartBuilder::new(BPM_150)
@@ -1398,10 +1252,6 @@ fn the_hispeed_fix_reads_the_frame() {
     );
 }
 
-/// C3: `display_offset.ms` is the frame's display offset in whole ms
-/// truncated toward zero, as the selection screen shows it (−15 600 µs is
-/// −15 where a floor gives −16, 1 500 µs is 1 where rounding gives 2), and
-/// follows the offset live: one play's next frame reads the new offset.
 #[test]
 fn the_display_offset_reads_whole_ms_truncated_and_live() {
     let chart = ChartBuilder::new(BPM_150)
@@ -1427,8 +1277,6 @@ fn the_display_offset_reads_whole_ms_truncated_and_live() {
     }
 }
 
-/// A chart of 10 notes at 120 BPM from 1 s, then 11 at 180 BPM from 6 s,
-/// with its tempo range up to 200 BPM after them.
 fn two_tempos() -> Chart {
     let b = (0..10).fold(ChartBuilder::new(120_000), |b, i| {
         b.tap(lane(1), TimeUs((1_000 + 100 * i) * MS))
@@ -1442,12 +1290,6 @@ fn two_tempos() -> Chart {
         .unwrap()
 }
 
-/// C6: `chart.main_bpm` is the attempt's whole-chart MAIN tempo in whole
-/// BPM, truncated (150.7 is 150, where rounding gives 151), whatever the
-/// chart's initial, current or highest tempo; the same in a practice
-/// section over the 120 BPM notes alone at k = 10 (50 %), whose own MAIN
-/// would be 120; 0 and invalid without a MAIN tempo or past the readout
-/// maximum, so a number guarded by it draws nothing.
 #[test]
 fn the_main_bpm_reads_the_whole_charts_main_truncated() {
     let chart = two_tempos();
@@ -1486,7 +1328,6 @@ fn the_main_bpm_reads_the_whole_charts_main_truncated() {
     assert_eq!(read(&with_main(bpm(180_700), full(0))), (180, 1));
     assert_eq!(read(&with_main(bpm(150_700), full(0))), (150, 1));
     assert_eq!(read(&with_main(bpm(150_000), full(0))), (150, 1));
-    // A practice round over the 120 BPM notes alone, at k = 10.
     let s = section(500, 3_000, 0);
     let in_round = PlayContext {
         score: skin_model::PlayScore {
@@ -1505,7 +1346,6 @@ fn the_main_bpm_reads_the_whole_charts_main_truncated() {
         ),
         (180, 1)
     );
-    // Unknown: none, or past the readout maximum.
     assert_eq!(read(&with_main(None, full(0))), (0, 0));
     let past = bms_model::Tempo::from_units(
         (u128::from(READOUT_MAX.unsigned_abs()) + 1) * bms_model::Tempo::UNITS_PER_BPM,
@@ -1517,10 +1357,6 @@ fn the_main_bpm_reads_the_whole_charts_main_truncated() {
     assert_eq!(read(&with_main(last, full(0))), (READOUT_MAX, 1));
 }
 
-/// The remaining time counts to the play's finish point, not to the last
-/// object: a tap at 17 s and a background sound at 19 s, finishing at
-/// 22 s; READY holds the attempt's length; completion changes nothing; a
-/// long note's end or a mine past the finish does not move it.
 #[test]
 fn the_clocks_count_to_the_finish() {
     let chart = ChartBuilder::new(BPM_150)
@@ -1547,7 +1383,6 @@ fn the_clocks_count_to_the_finish() {
     assert_eq!(clocks(&h), (1, 21));
     h.frame(22_000, &[]);
     assert_eq!(clocks(&h), (0, 22));
-    // Past the finish: none remains, and the elapsed time goes on.
     h.frame(30_000, &[]);
     assert_eq!(clocks(&h), (0, 30));
     for chart in [
@@ -1570,8 +1405,6 @@ fn the_clocks_count_to_the_finish() {
     }
 }
 
-/// Whole remaining seconds round up, elapsed ones down; at the end none
-/// remains.
 #[test]
 fn the_clocks_round_at_whole_seconds() {
     let chart = taps(&[17_000]);
@@ -1587,9 +1420,6 @@ fn the_clocks_round_at_whole_seconds() {
     }
 }
 
-/// READY freezes both clocks at the attempt's start, the display
-/// offset never moves them, and a section counts its own real-time length
-/// from its mapped start to its mapped end, reset per round.
 #[test]
 fn the_clocks_follow_the_attempt_not_the_display() {
     let chart = practice_chart();
@@ -1599,7 +1429,6 @@ fn the_clocks_follow_the_attempt_not_the_display() {
     h.offset = TimeUs(-400 * MS);
     h.frame(2_000, &[]);
     assert_eq!(clocks(&h), (28, 2));
-    // [10 s, 20 s) at 50 % is [20 s, 40 s) in real time.
     let s = section(20_000, 40_000, 2_000);
     for _round in 0..2 {
         h.play = h.skin.prepare(&chart, &in_section(&s)).unwrap();
@@ -1614,7 +1443,6 @@ fn the_clocks_follow_the_attempt_not_the_display() {
         h.frame(45_000, &[]);
         assert_eq!(clocks(&h), (0, 25));
     }
-    // An empty section, its end at its start, has nothing left.
     let empty = section(5_000, 5_000, 0);
     h.play = h.skin.prepare(&chart, &in_section(&empty)).unwrap();
     h.frame(5_000, &[]);
@@ -1660,10 +1488,6 @@ fn the_progress_runs_to_the_finish() {
     assert_eq!(progress(&h), 500_000);
 }
 
-/// A section's progress runs over its real-time span, so a practice speed
-/// scales the time it takes, not the share: [10 s, 20 s) at 50 % is
-/// [20 s, 40 s), halfway at 30 s. READY reads 0, each round starts over,
-/// and an empty section is whole from its start.
 #[test]
 fn a_sections_progress_runs_over_its_real_time() {
     let chart = practice_chart();
@@ -1692,8 +1516,6 @@ fn a_sections_progress_runs_over_its_real_time() {
     assert_eq!(progress(&h), 1_000_000);
 }
 
-/// A section ending before its start, or a BPM range out of order or
-/// past the readout maximum, is refused after the existing checks.
 #[test]
 fn prepare_refuses_inverted_ranges() {
     let chart = taps(&[1_000]);
@@ -1703,7 +1525,6 @@ fn prepare_refuses_inverted_ranges() {
         skin.prepare(&chart, &in_section(&inverted)).err(),
         Some(PrepareError::InvalidSectionRange)
     );
-    // The lead-in check comes first.
     let both = section(5_000, 4_999, -1);
     assert_eq!(
         skin.prepare(&chart, &in_section(&both)).err(),
@@ -1725,7 +1546,6 @@ fn prepare_refuses_inverted_ranges() {
         let want = (!ok).then_some(PrepareError::InvalidBpmRange);
         assert_eq!(got, want, "{min}..{max}");
     }
-    // The section's order is checked before the range's.
     let ctx = PlayContext {
         bpm_range: Some(BpmRange {
             min_x100: 2,
@@ -1739,9 +1559,6 @@ fn prepare_refuses_inverted_ranges() {
     );
 }
 
-/// Supplied values show as given from the first frame, missing ones read
-/// 0 and invalid, a present 0 stays valid, and they change without any
-/// effect, a STOP included.
 #[test]
 fn readouts_show_what_the_frame_supplies() {
     let chart = ChartBuilder::new(BPM_150)
@@ -1754,11 +1571,9 @@ fn readouts_show_what_the_frame_supplies() {
             min_x100: 7_500,
             max_x100: 30_000,
         }),
-        // The tap at 1 s plus 5 s: 6 s remain at the start.
         ..finishing(0, 6_000)
     };
     let mut h = Harness::empty(&chart, &ctx);
-    // The 600 ms visible duration at the initial tempo: green 360.
     h.readouts = Some(FrameReadouts {
         bpm_current_x100: Some(15_000),
         hispeed_x100: Some(105),
@@ -1772,8 +1587,6 @@ fn readouts_show_what_the_frame_supplies() {
         readout_fields(&h),
         [15_000, 7_500, 30_000, 1, 1, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 105, 1, 600, 360, 1]
     );
-    // Within the STOP the tempo and duration stay as supplied; a change
-    // within it shows at once.
     h.readouts = Some(FrameReadouts {
         bpm_current_x100: Some(0),
         hispeed_x100: Some(0),
@@ -1786,7 +1599,6 @@ fn readouts_show_what_the_frame_supplies() {
     assert_eq!(h.field(field::BPM_CURRENT_VALID), 1);
     assert_eq!(h.field(field::HISPEED_VALID), 1);
     assert_eq!(h.field(field::DURATION_VALID), 1);
-    // A duration without a hi-speed: the hi-speed is invalid.
     h.readouts = Some(FrameReadouts {
         hispeed_x100: None,
         duration: ratio(6_675, 10),
@@ -1804,8 +1616,6 @@ fn readouts_show_what_the_frame_supplies() {
         ),
         (668, 400, 1)
     );
-    // Without a range, both bounds read 0 and invalid; the helper's
-    // covers are on at 0.
     let mut h = Harness::empty(&chart, &finishing(0, 6_000));
     h.frame(0, &[]);
     #[rustfmt::skip]
@@ -1815,8 +1625,6 @@ fn readouts_show_what_the_frame_supplies() {
     );
 }
 
-/// The duration rounds half up exactly before the green number takes
-/// three fifths of it; the largest rounded duration is accepted.
 #[test]
 fn the_duration_rounds_half_up_before_the_green_number() {
     let chart = taps(&[1_000]);
@@ -1847,10 +1655,6 @@ fn the_duration_rounds_half_up_before_the_green_number() {
     }
 }
 
-/// Configured amounts show as stored whatever their switches; the cover
-/// over the lane is the configured lane cover over the lane above the lift
-/// the lanes draw, the value the native SUDDEN+ white number computes,
-/// under every switch; a switch on at 0 reads on.
 #[test]
 fn covers_show_as_stored_and_the_cover_over_the_lane() {
     let chart = taps(&[1_000]);
@@ -1873,9 +1677,6 @@ fn covers_show_as_stored_and_the_cover_over_the_lane() {
         ]
         .map(|f| h.field(f))
     };
-    // 500 and 250 stored under each pair of SUDDEN+'s and LIFT's
-    // switches, the lanes drawing what is on: the cover over the lane is
-    // scaled by the lift only while LIFT is on.
     for (ms, sudden, lift, over) in [
         (0, false, false, 500),
         (4, true, false, 500),
@@ -1910,7 +1711,6 @@ fn covers_show_as_stored_and_the_cover_over_the_lane() {
         lift: 0,
         ..h.view
     };
-    // On at 0, and the adjustment mode.
     h.readouts = Some(FrameReadouts {
         covers: CoverSettings {
             hidden_enabled: true,
@@ -1921,7 +1721,6 @@ fn covers_show_as_stored_and_the_cover_over_the_lane() {
     });
     h.frame(16, &[]);
     assert_eq!(covers(&h), [0, 0, 0, 0, 0, 0, 1, 1]);
-    // Everything full: the absolute cover is 0 under a full lift.
     h.view = LaneView {
         cover: 1_000,
         lift: 1_000,
@@ -1931,7 +1730,6 @@ fn covers_show_as_stored_and_the_cover_over_the_lane() {
     h.readouts = None;
     h.frame(32, &[]);
     assert_eq!(covers(&h), [1_000, 1_000, 1_000, 0, 1, 1, 1, 0]);
-    // A lanes amount past 1 000 draws as 1 000, so it matches.
     h.view = LaneView {
         cover: 1_500,
         lift: 0,
@@ -1950,8 +1748,6 @@ fn covers_show_as_stored_and_the_cover_over_the_lane() {
     assert_eq!(covers(&h), [1_000, 0, 0, 1_000, 1, 0, 0, 0]);
 }
 
-/// Each invalid readout, and each stored setting that is not what the
-/// lanes draw.
 fn invalid_readouts() -> Vec<(FrameReadouts, LaneView)> {
     let top = READOUT_MAX.unsigned_abs();
     let on = |cover, lift, hidden| CoverSettings {
@@ -2022,13 +1818,9 @@ fn invalid_readouts() -> Vec<(FrameReadouts, LaneView)> {
         (with(stored(0, 0, 300)), view(0, 0, 300)),
         (with(stored(300, 0, 0)), view(300, 0, 0)),
         (with(stored(0, 300, 0)), view(0, 300, 0)),
-        // A variant: a zero denominator, then ms past the maximum
-        // (`2·top + 1` halves round to `top + 1`) and far past it.
         (variant(7, ratio(1, 0)), none),
         (variant(0, ratio(u128::from(top) * 2 + 1, 2)), none),
         (variant(3, ratio(u128::MAX, 1)), none),
-        // The native block: a zero denominator, its rounding past the
-        // maximum, a target outside 1 to 6 000 or outside Floating.
         (native(ratio(1, 0), None, false), none),
         (native(ratio(u128::from(top) * 2 + 1, 2), None, false), none),
         (native(None, Some(0), true), none),
@@ -2037,14 +1829,12 @@ fn invalid_readouts() -> Vec<(FrameReadouts, LaneView)> {
     ]
 }
 
-/// [`UNKNOWN`] with variant `i` set to `d`.
 fn variant(i: usize, d: Option<DurationRatio>) -> FrameReadouts {
     let mut r = UNKNOWN;
     r.duration_variants[i] = d;
     r
 }
 
-/// [`UNKNOWN`] with the native block's inputs.
 fn native(
     duration: Option<DurationRatio>,
     target_green: Option<u32>,
@@ -2060,8 +1850,6 @@ fn native(
     }
 }
 
-/// The fields of the eight variants, slots 51 to 74, and the native
-/// block, 75 to 85.
 fn appended_fields(h: &Harness) -> (&[i32], &[i32]) {
     let fields = h.play.state().fields;
     let first = usize::from(field::DURATION_VARIANTS);
@@ -2070,20 +1858,12 @@ fn appended_fields(h: &Harness) -> (&[i32], &[i32]) {
     (&fields[first..native], &fields[native..end])
 }
 
-/// Each variant rounds its ms half up and its green number half up from
-/// the exact ratio × 3/5, beside its own validity; the native block
-/// rounds `H` from the gain, `T` and `3T/5` the same way, and gives the
-/// whites from the stored covers over the effective lift. 502.5 ms is 503
-/// in every order, its green 301.5 → 302 here and ⌊3 · 503 / 5⌋ = 301 in
-/// slot 35 (design.md "Play readouts").
 #[test]
 fn variants_round_half_up_from_the_exact_ratio() {
     let chart = taps(&[1_000]);
     let mut h = Harness::new(load(Vec::new(), Vec::new()).unwrap(), &chart, &full(0));
     let half = ratio(1_005, 2);
     let mut variants = [None; 8];
-    // 502.5 ms (green 301.5), 937.5 ms (562.5), 1/3 ms (1/5), 0, two
-    // unknown, 2 000 000 ms exactly (1 200 000), 5/6 ms (1/2).
     for (v, d) in variants.iter_mut().zip([
         half,
         ratio(1_875, 2),
@@ -2137,16 +1917,11 @@ fn variants_round_half_up_from_the_exact_ratio() {
             1, 1, 1,
         ]
     );
-    // H 3.20; 503 and 302; target 300; whites ⌊700 · 200 / 1 000⌋ = 140,
-    // the configured 300, ⌊700 · 500 / 1 000⌋ = 350; Floating.
     assert_eq!(native, [320, 1, 503, 302, 1, 300, 1, 140, 300, 350, 1]);
-    // Slots 34 and 35 keep the source's order: 503, then ⌊1509 / 5⌋.
     assert_eq!(
         (h.field(field::DURATION_MS), h.field(field::DURATION_GREEN)),
         (503, 301)
     );
-    // No gain, no native duration, Classic: those read 0 and invalid,
-    // the whites stay.
     h.view.gain = None;
     h.readouts = Some(FrameReadouts {
         covers: CoverSettings {
@@ -2166,8 +1941,6 @@ fn variants_round_half_up_from_the_exact_ratio() {
     assert_eq!(native, [0, 0, 0, 0, 0, 0, 0, 140, 300, 350, 0]);
 }
 
-/// An invalid readout refuses the frame before its effects, after the
-/// tally's check, and poisons the play with that error until a prepare.
 #[test]
 fn invalid_readouts_poison_the_play() {
     use skin_model::{BuildError, LaneTimer, lane_timer};
@@ -2190,7 +1963,6 @@ fn invalid_readouts_poison_the_play() {
         (s.fields.to_vec(), s.timers.to_vec())
     };
     for (i, (bad, bad_view)) in invalid_readouts().into_iter().enumerate() {
-        // An inconsistent tally is reported first.
         let mut first = Harness::new(skin.clone(), &chart, &ctx);
         first.tally = scored([0, 0, 0, 0, 0], 1, 0);
         first.readouts = Some(bad);
@@ -2217,8 +1989,6 @@ fn invalid_readouts_poison_the_play() {
         );
         assert_eq!(state(&h), before, "case {i}");
         assert_eq!(h.start(hold), Some(1_000 * MS));
-        // Valid readouts after it are refused with the same error, and a
-        // fresh prepare builds.
         h.readouts = None;
         h.view = play_support::VIEW;
         assert_eq!(
@@ -2231,8 +2001,6 @@ fn invalid_readouts_poison_the_play() {
     }
 }
 
-/// The clips a skin draws under: one past the highest clip an element
-/// names, and none without one.
 #[test]
 fn a_skin_counts_the_clips_its_elements_name() {
     let clipped = |id: Option<u16>| ElementDef {
@@ -2249,8 +2017,6 @@ fn a_skin_counts_the_clips_its_elements_name() {
     assert_eq!(skin.clip_count(), 3);
 }
 
-/// An attempt's state counts what it copies of the chart: the notes per
-/// lane and the timers, past the bare state of an empty chart.
 #[test]
 fn an_attempts_state_counts_its_buffers() {
     let empty = ChartBuilder::new(BPM_150).build().unwrap();
@@ -2264,12 +2030,9 @@ fn an_attempts_state_counts_its_buffers() {
         .play
         .resident_bytes();
     assert!(base >= size_of::<skin_model::Play>() as u64, "{base}");
-    // 100 notes of at least 16 bytes each, copied for the attempt.
     assert!(notes >= base + 100 * 16, "{base} {notes}");
 }
 
-/// Each gauge adds its descriptor and the reducer's record of its maximum
-/// and when it reached it, no more and no less.
 #[test]
 fn an_attempts_state_counts_each_gauge() {
     let chart = ChartBuilder::new(BPM_150).build().unwrap();
@@ -2286,14 +2049,10 @@ fn an_attempts_state_counts_each_gauge() {
     assert_eq!(three - one, 2 * each as u64);
 }
 
-/// The application fields of the last frame `h` built: `app.fps`, the six
-/// `clock.*` fields and the three uptime fields.
 fn app_fields(h: &Harness) -> [i32; 10] {
     std::array::from_fn(|k| h.field(field::APP_FPS + u16::try_from(k).unwrap()))
 }
 
-/// Readouts at 59 fps, the local time 2026-11-11 23:59:58 and `uptime_ms`
-/// since launch.
 fn app_at(uptime_ms: i64) -> skin_model::AppReadouts {
     skin_model::AppReadouts {
         fps: 59,
@@ -2309,9 +2068,6 @@ fn app_at(uptime_ms: i64) -> skin_model::AppReadouts {
     }
 }
 
-/// C7, C8: `app.fps` and `clock.*` are the frame's: the presents of the
-/// last second, the local year, month 1-12, day, 24-hour hour, minute and
-/// second, whatever the attempt's state (READY, playing, Closing).
 #[test]
 fn the_application_fields_read_the_frame() {
     let chart = ChartBuilder::new(BPM_150)
@@ -2335,7 +2091,6 @@ fn the_application_fields_read_the_frame() {
             "{t}"
         );
     }
-    // The ring's cap, the largest year and a fresh second.
     h.app.fps = 1_024;
     h.app.local.year = 30_827;
     h.app.local.second = 0;
@@ -2343,10 +2098,6 @@ fn the_application_fields_read_the_frame() {
     assert_eq!(app_fields(&h)[..7], [1_024, 30_827, 11, 11, 23, 59, 0]);
 }
 
-/// C9: the uptime fields are ⌊u/3 600 000⌋ unwrapped, ⌊u/60 000⌋ % 60 and
-/// ⌊u/1 000⌋ % 60 of the uptime u in ms, taken from the µs uptime before
-/// any field is stored: past 24 h the hours go on, and past `i32::MAX` ms
-/// (about 24.855 days) nothing saturates or wraps.
 #[test]
 fn the_uptime_fields_split_the_launch_clock() {
     let chart = ChartBuilder::new(BPM_150)
@@ -2370,8 +2121,6 @@ fn the_uptime_fields_split_the_launch_clock() {
     }
 }
 
-/// Application readouts outside their fields' ranges are a malformed
-/// frame, refused as the other readouts are.
 #[test]
 fn malformed_application_readouts_are_refused() {
     let chart = ChartBuilder::new(BPM_150)
@@ -2406,9 +2155,6 @@ fn malformed_application_readouts_are_refused() {
     }
 }
 
-/// The worked chart of the rhythm clock: 120 BPM with bar lines at 0 and
-/// 2 000 000 µs, 180 BPM from 3 000 000, a 500 000 µs STOP from 3 333 333
-/// (to 3 833 333), and a bar line at 4 166 666.
 fn rhythm_chart() -> Chart {
     ChartBuilder::new(120_000)
         .bar(TimeUs(0))
@@ -2420,8 +2166,6 @@ fn rhythm_chart() -> Chart {
         .unwrap()
 }
 
-/// `chart` at the practice speed `k`/20: every row's time stretched to
-/// playback µs, as the loader maps them.
 fn at_speed(mut chart: Chart, k: u32) -> Chart {
     let speed = bms_model::Speed::from_twentieths(k).unwrap();
     let times: Vec<TimeUs> = chart
@@ -2434,17 +2178,11 @@ fn at_speed(mut chart: Chart, k: u32) -> Chart {
     chart
 }
 
-/// The frame at `now_us` and the rhythm clock's value there in µs: `now`
-/// less its start, `None` while it is off.
 fn rhythm_at(h: &mut Harness, now_us: i64) -> Option<i64> {
     h.frame_us(now_us, &[]);
     h.start(timer::RHYTHM).map(|s| now_us - s)
 }
 
-/// While playing, the rhythm clock is the time since the latest bar line
-/// at 1 000 ms per chart beat: continuous across the change to 180 BPM,
-/// running through the STOP at the tempo it holds, 0 at each bar line;
-/// frame by frame and from a fresh play at each instant alike.
 #[test]
 fn the_rhythm_clock_runs_through_a_stop_and_restarts_at_bars() {
     let chart = rhythm_chart();
@@ -2467,25 +2205,18 @@ fn the_rhythm_clock_runs_through_a_stop_and_restarts_at_bars() {
         let mut fresh = Harness::empty(&chart, &full(0));
         assert_eq!(rhythm_at(&mut fresh, now), Some(value), "fresh at {now}");
     }
-    // The reading is whole ms.
     h.frame_us(3_583_333, &[]);
     assert_eq!(h.elapsed(timer::RHYTHM), 3_749);
 }
 
-/// At a practice speed the rows' playback times carry the speed, which
-/// the clock applies once: one chart beat is 1 000 ms however long it
-/// plays.
 #[test]
 fn the_rhythm_clock_applies_the_speed_once() {
-    // k = 10 at 120 BPM: 1 000 000 playback µs is half a second of chart
-    // time, one beat.
     let chart = at_speed(
         ChartBuilder::new(120_000).bar(TimeUs(0)).build().unwrap(),
         10,
     );
     let mut h = Harness::empty(&chart, &full(0));
     assert_eq!(rhythm_at(&mut h, 1_000_000), Some(1_000_000));
-    // k = 26 at 150 BPM: 1 000 000 · 150 · 26 / 1 200.
     let chart = at_speed(
         ChartBuilder::new(150_000).bar(TimeUs(0)).build().unwrap(),
         26,
@@ -2494,7 +2225,6 @@ fn the_rhythm_clock_applies_the_speed_once() {
     assert_eq!(rhythm_at(&mut h, 1_000_000), Some(3_250_000));
 }
 
-/// Off while loading and in READY; on from `play`'s start.
 #[test]
 fn the_rhythm_clock_is_off_before_play() {
     assert_eq!(
@@ -2507,9 +2237,6 @@ fn the_rhythm_clock_is_off_before_play() {
     assert_eq!(rhythm_at(&mut h, -1), None);
     assert_eq!(rhythm_at(&mut h, 0), Some(0));
     assert_eq!(rhythm_at(&mut h, 250_000), Some(500_000));
-    // A round's lead-in is READY on chart time past 0: off until its
-    // section starts at 3 000 000, 1 000 000 µs after a bar line at 120
-    // BPM.
     let s = section(3_000, 6_000, 1_000);
     let mut h = Harness::empty(&chart, &in_section(&s));
     assert_eq!(rhythm_at(&mut h, 2_500_000), None);
@@ -2517,11 +2244,6 @@ fn the_rhythm_clock_is_off_before_play() {
     assert_eq!(rhythm_at(&mut h, 3_000_000), Some(2_000_000));
 }
 
-/// After completion, outside Closing, the clock keeps the tempo and its
-/// bar restarts until the play's finish point, here 13 500 000 µs; from
-/// then its start holds, so it runs 1:1. The chart is at 150 BPM, its last
-/// object a tap at 10 000 000 µs, with bar lines at 0, 8 000 000 and
-/// 10 500 000 (after the end).
 #[test]
 fn the_rhythm_clock_runs_the_tail_then_holds() {
     let chart = ChartBuilder::new(150_000)
@@ -2532,23 +2254,15 @@ fn the_rhythm_clock_runs_the_tail_then_holds() {
         .build()
         .unwrap();
     let mut h = Harness::empty(&chart, &finishing(0, 13_500));
-    // The last playing frame, at the end: 2 000 000 µs at 150 BPM.
     assert_eq!(rhythm_at(&mut h, 10_000_000), Some(5_000_000));
     h.playing = false;
     h.complete = true;
-    // Completion + 1 s: 500 000 µs since the bar line after the end.
     assert_eq!(rhythm_at(&mut h, 11_000_000), Some(1_250_000));
-    // The last frame before the finish still keeps the tempo, then the
-    // start holds from it.
     assert_eq!(rhythm_at(&mut h, 13_499_000), Some(7_497_500));
     assert_eq!(rhythm_at(&mut h, 13_500_000), Some(7_498_500));
     assert_eq!(rhythm_at(&mut h, 14_000_000), Some(7_998_500));
 }
 
-/// A practice round's completed frames keep the tempo through its whole
-/// ring-out, past its section's end + 5 s: at 150 BPM with a bar line every
-/// 1 600 000 µs, the section [3 s, 6 s) still restarts at the bar line at
-/// 11 200 000 when its ring-out reaches 11 500 000.
 #[test]
 fn a_rounds_ring_out_keeps_the_rhythm() {
     let chart = (0..=10)
@@ -2560,22 +2274,14 @@ fn a_rounds_ring_out_keeps_the_rhythm() {
         .unwrap();
     let s = section(3_000, 6_000, 1_000);
     let mut h = Harness::empty(&chart, &in_section(&s));
-    // Playing: 200 000 µs since the bar line at 4 800 000.
     assert_eq!(rhythm_at(&mut h, 5_000_000), Some(500_000));
     h.playing = false;
     h.complete = true;
-    // The ring-out: 100 000 µs since the bar line at 6 400 000.
     assert_eq!(rhythm_at(&mut h, 6_500_000), Some(250_000));
-    // Before and past the section's end + 5 s, still at the tempo.
     assert_eq!(rhythm_at(&mut h, 10_900_000), Some(3_250_000));
     assert_eq!(rhythm_at(&mut h, 11_500_000), Some(750_000));
 }
 
-/// In Closing, and on a terminal frame that admits none (an autoplay
-/// quit: neither playing nor complete), the start holds from the last
-/// playing frame: 1:1 where integrating at 150 BPM would reach 2 484 000.
-/// The chart's last bar line, at 9 506 400 µs, puts the clock at
-/// 1 234 000 at 10 000 000.
 #[test]
 fn the_rhythm_clock_holds_after_a_stop() {
     let chart = ChartBuilder::new(150_000)
@@ -2584,27 +2290,22 @@ fn the_rhythm_clock_holds_after_a_stop() {
         .tap(lane(1), TimeUs(20_000_000))
         .build()
         .unwrap();
-    // Closing at 10 000 000.
     let mut h = Harness::empty(&chart, &full(0));
     assert_eq!(rhythm_at(&mut h, 10_000_000), Some(1_234_000));
     assert_eq!(h.start(timer::RHYTHM), Some(8_766_000));
     h.closing = Some(TimeUs(10_000_000));
     h.playing = false;
     assert_eq!(rhythm_at(&mut h, 10_500_000), Some(1_734_000));
-    // Closing's first frame holds even while it is still playing.
     let mut h = Harness::empty(&chart, &full(0));
     assert_eq!(rhythm_at(&mut h, 10_000_000), Some(1_234_000));
     h.closing = Some(TimeUs(10_100_000));
     assert_eq!(rhythm_at(&mut h, 10_200_000), Some(1_434_000));
-    // An autoplay quit at 10 000 000.
     let mut h = Harness::empty(&chart, &full(0));
     assert_eq!(rhythm_at(&mut h, 10_000_000), Some(1_234_000));
     h.playing = false;
     assert_eq!(rhythm_at(&mut h, 10_500_000), Some(1_734_000));
 }
 
-/// A frame whose `now` goes back below the cursor's row reads the clock
-/// afresh from the latest bar line at or before it.
 #[test]
 fn the_rhythm_clock_rebuilds_when_now_goes_back() {
     let chart = rhythm_chart();
@@ -2613,12 +2314,8 @@ fn the_rhythm_clock_rebuilds_when_now_goes_back() {
     assert_eq!(rhythm_at(&mut h, 2_500_000), Some(1_000_000));
 }
 
-/// A practice round starts its clock from the rhythm since the latest bar
-/// line at or before its start: at k = 10 and 120 BPM, a round starting
-/// 1 000 000 playback µs after a bar line reads 1 000 000 at its start.
 #[test]
 fn a_practice_round_starts_the_rhythm_clock_mid_bar() {
-    // Bar lines at 0 and 2 000 000 chart µs: 0 and 4 000 000 at k = 10.
     let chart = at_speed(
         ChartBuilder::new(120_000)
             .bar(TimeUs(0))
@@ -2633,8 +2330,6 @@ fn a_practice_round_starts_the_rhythm_clock_mid_bar() {
     assert_eq!(rhythm_at(&mut h, 5_000_000), Some(1_000_000));
 }
 
-/// A product past `u128` turns the clock off for that frame, without a
-/// panic: a row at the fastest tempo, 10¹⁰ µs on.
 #[test]
 fn an_overflowing_rhythm_is_off() {
     let mut chart = ChartBuilder::new(120_000).bar(TimeUs(0)).build().unwrap();
@@ -2651,16 +2346,10 @@ fn an_overflowing_rhythm_is_off() {
     )
     .unwrap();
     let mut h = Harness::empty(&chart, &full(0));
-    // 100 µs: 100 · (10³⁰ − 1 tempo units) · 20 / (1 200 · 10¹⁸), floored.
     assert_eq!(rhythm_at(&mut h, 100), Some(1_666_666_666_666));
     assert_eq!(rhythm_at(&mut h, 10_000_000_000), None);
 }
 
-/// C15: `chart.length_ms` is the chart's 1× length (`ChartMeta::length`)
-/// in whole ms, rounded down: 125 400 ms from 125 400 999 µs, the same in
-/// READY, during the play, after its end and in a practice round at
-/// k = 10, whatever the chart's own playback times; capped at `i32::MAX`
-/// and 0 for a chart built in code.
 #[test]
 fn the_length_field_is_the_1x_charts_length() {
     let mut chart = two_tempos();

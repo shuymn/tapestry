@@ -1,19 +1,3 @@
-//! The `.cim` skin image reader: a file named with the `.cim` extension
-//! is one zlib stream whose content is a big-endian header (width, height
-//! and a pixel format code, each 32 bits) and then the rows of pixels, top
-//! row first, tightly packed.
-//!
-//! It is one more format on the skin images' one path: admission's header
-//! read ([`header`]) and the atlas's decode ([`decode`]) inflate the
-//! header through the same function ([`Inflater::header`]), from at most
-//! the file's first [`HEADER_BYTES`], and check it before any pixel
-//! memory. The pixels are inflated into a buffer of
-//! exactly the length the header implies and the stream is stopped there:
-//! a stream that ends short, runs past it, or carries bytes after its end
-//! refuses the image for its reason ([`CimError`]). The working memory is
-//! the inflater's fixed state (its 32 KiB window included), the one pixel
-//! buffer and its RGBA8 copy, each charged before it is allocated.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::fs::File;
@@ -25,38 +9,24 @@ use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
 use super::decode::{self, DecodeError, Halt, Mode, Probe, Site};
 use super::{HEADER_BYTES, MAX_IMAGE_TEXELS, MAX_SIDE, Unbanded};
 
-/// The header's bytes: width, height and format code.
 const HEADER_LEN: usize = 12;
 
 const INFLATE_STEP: usize = 1 << 20;
 
-/// The most decoded bytes one image holds at once: the native pixels and
-/// their RGBA8 copy at [`MAX_IMAGE_TEXELS`], 4 bytes a texel each at most.
 pub(crate) const DECODED_BYTES: u64 = 8 * MAX_IMAGE_TEXELS;
 
-/// Whether `name` is read by this reader: it ends with `.cim`, in any
-/// ASCII case.
 pub(crate) fn names(name: &std::path::Path) -> bool {
     name.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("cim"))
 }
 
-/// A pixel format, by its code in the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CimFormat {
-    /// 1: one byte a texel, its alpha: zero RGB with that alpha.
     Alpha,
-    /// 2: luminance, then alpha.
     LuminanceAlpha,
-    /// 3: red, green, blue.
     Rgb888,
-    /// 4: red, green, blue, alpha.
     Rgba8888,
-    /// 5: a little-endian 16-bit texel, red in its top 5 bits, green in
-    /// the next 6, blue in the low 5.
     Rgb565,
-    /// 6: a little-endian 16-bit texel, red, green, blue and alpha 4 bits
-    /// each from its top.
     Rgba4444,
 }
 
@@ -73,7 +43,6 @@ impl CimFormat {
         })
     }
 
-    /// The bytes of one texel.
     const fn bytes(self) -> usize {
         match self {
             Self::Alpha => 1,
@@ -83,8 +52,6 @@ impl CimFormat {
         }
     }
 
-    /// Texel `src` (of [`Self::bytes`] bytes) in RGBA8: a 5-, 6- or 4-bit
-    /// field `v` widened to the nearest of `v · 255 / max`.
     fn rgba(self, src: &[u8]) -> [u8; 4] {
         let at = |i: usize| src.get(i).copied().unwrap_or(0);
         let wide = || u16::from_le_bytes([at(0), at(1)]);
@@ -110,57 +77,42 @@ impl CimFormat {
     }
 }
 
-/// The low `bits` of `v` widened to 8 bits, to the nearest.
 fn widen(v: u16, bits: u32) -> u8 {
     let max = (1_u32 << bits) - 1;
     let v = u32::from(v) & max;
     u8::try_from((v * 255 + max / 2) / max).unwrap_or(u8::MAX)
 }
 
-/// A header's dimensions and pixel format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CimHeader {
     pub dims: [u32; 2],
     pub format: CimFormat,
 }
 
-/// Why a `.cim` file's stream was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CimError {
-    /// Not a zlib stream, corrupt, or its checksum does not match.
     #[error("its zlib stream is corrupt")]
     Zlib,
-    /// The stream ends before its header and pixels, or the file ends
-    /// before the stream does.
     #[error("its stream ends short of its pixels")]
     Short,
-    /// The stream holds more than its header and pixels.
     #[error("its stream runs past its pixels")]
     Overrun,
-    /// Bytes follow the stream's end.
     #[error("bytes follow its stream's end")]
     Trailing,
-    /// The pixel format code is not one of 1 to 6.
     #[error("its pixel format code {0} is unknown")]
     Format(u32),
 }
 
-/// How far an inflation into a buffer went.
 enum Fill {
     Full,
-    /// The stream ended first.
     Ended,
-    /// The input ran out first.
     Starved,
 }
 
-/// One stream's inflation over its encoded bytes.
 struct Inflater<'a> {
     state: Box<InflateState>,
     input: &'a [u8],
     used: usize,
-    /// Where the input the inflater may read ends: the header's prefix
-    /// while the header is read, then the whole input.
     end: usize,
     ended: bool,
 }
@@ -176,14 +128,11 @@ impl<'a> Inflater<'a> {
         }
     }
 
-    /// The next input of at most [`INFLATE_STEP`] bytes, up to `end`.
     fn next_input(&self, end: usize) -> &'a [u8] {
         let stop = end.min(self.used.saturating_add(INFLATE_STEP));
         self.input.get(self.used..stop).unwrap_or_default()
     }
 
-    /// Inflates into `out` until it is full, the stream ends or the input
-    /// runs out, calling `ask` before each inflate call.
     fn fill<E: From<CimError>>(
         &mut self,
         out: &mut [u8],
@@ -213,11 +162,6 @@ impl<'a> Inflater<'a> {
         Ok(Fill::Full)
     }
 
-    /// The header, inflated into a fixed buffer from at most the first
-    /// [`HEADER_BYTES`] of the input, and its format code checked. With
-    /// `more`, the input is itself a prefix of the file. A header that
-    /// needs more than that prefix is [`DecodeError::HeaderTooLarge`],
-    /// whether admission or the atlas's reload reads it.
     fn header(&mut self, more: bool) -> Result<CimHeader, DecodeError> {
         let prefix = self
             .input
@@ -243,9 +187,6 @@ impl<'a> Inflater<'a> {
         })
     }
 
-    /// Checks that the stream ends where its content did and that nothing
-    /// follows it: one more byte inflated is an overrun. `ask` is called
-    /// before each inflate call.
     fn finish(&mut self, ask: &mut dyn FnMut() -> Result<(), Halt>) -> Result<(), Halt> {
         let mut probe = [0_u8; 1];
         while !self.ended {
@@ -283,8 +224,6 @@ impl From<CimError> for Halt {
     }
 }
 
-/// How a header of `dims` decodes: whole, or past [`MAX_IMAGE_TEXELS`]
-/// not at all.
 fn probe(header: CimHeader) -> Probe {
     let [w, h] = header.dims;
     let whole = u64::from(w) * u64::from(h) <= MAX_IMAGE_TEXELS;
@@ -298,33 +237,12 @@ fn probe(header: CimHeader) -> Probe {
     }
 }
 
-/// The header of `file` (`len` bytes long), inflated from at most its
-/// first [`HEADER_BYTES`], and how it decodes. The caller checks its
-/// dimensions against the side and texel caps
-/// ([`checked_header`](super::checked_header)) before any pixel memory.
 pub(crate) fn header(file: &mut File, len: u64) -> Result<Probe, DecodeError> {
     let (bytes, more) =
         decode::read_capped(file, len, HEADER_BYTES, &|| false).map_err(decode::io_error)?;
     Inflater::new(&bytes).header(more).map(probe)
 }
 
-/// Decodes `bytes`, a `.cim` admitted with `expect`, into RGBA8 with
-/// straight alpha: the header inflated and checked again, the pixels
-/// inflated into a buffer of exactly their length and the stream checked
-/// to end there with nothing after it, the encoded bytes freed, then the
-/// pixels converted and their buffer freed. The pixel buffer and its RGBA8
-/// copy are charged to [`DECODED_BYTES`] before each is allocated. Pixels
-/// are zeroed up to one [`INFLATE_STEP`] ahead of those inflated; `cancel`
-/// is asked before each inflate call, of at most that much input and
-/// output, and before the conversion.
-///
-/// # Errors
-///
-/// [`Halt::Cancelled`] once `cancel` answers yes. [`DecodeError::Changed`]
-/// for other dimensions and [`DecodeError::HeaderChanged`] for another
-/// format, before any pixel memory; [`DecodeError::Refused`] for a charge
-/// past the bound or a buffer the allocator refused; [`DecodeError::Cim`]
-/// for the stream.
 pub(crate) fn decode(
     bytes: Vec<u8>,
     expect: CimHeader,
@@ -333,7 +251,6 @@ pub(crate) fn decode(
     decode_within(bytes, expect, DECODED_BYTES, cancel)
 }
 
-/// [`decode`] with the decoded bytes bounded at `limit`.
 fn decode_within(
     bytes: Vec<u8>,
     expect: CimHeader,

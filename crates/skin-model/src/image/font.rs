@@ -1,8 +1,3 @@
-//! A skin's font files, checked at load: their count, their paths inside
-//! the skin folder, their sizes and their first bytes; then read again for
-//! installation by a [`FontReader`], against one budget. They are not
-//! parsed here.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::io::{self, Read as _};
@@ -12,34 +7,23 @@ use super::path::PathError;
 use super::source::FileSource;
 use super::{Sheet, Total};
 
-/// The most font files one skin may name.
 pub const MAX_FONTS: usize = 16;
-/// The largest font file, in bytes: a cap of its own, below the image
-/// files' [`MAX_FILE_BYTES`](super::MAX_FILE_BYTES), since the font
-/// libraries' working memory is not bounded (design.md "Threat Model").
 pub const MAX_FONT_BYTES: u64 = 32 << 20;
-/// The most bytes across one skin's font files.
 pub const MAX_TOTAL_FONT_BYTES: u64 = 64 << 20;
 
-/// The first four bytes of a TrueType, OpenType or collection file.
 const MAGICS: [[u8; 4]; 4] = [[0, 1, 0, 0], *b"OTTO", *b"true", *b"ttcf"];
 
-/// A font file of the skin: a name relative to the skin folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontDef {
     pub path: String,
 }
 
-/// Why [`Sheet::with_fonts`] refused the fonts; `font` is an index.
 #[derive(Debug, thiserror::Error)]
 pub enum FontError {
     #[error("the skin names {n} fonts, more than {MAX_FONTS}")]
     TooManyFonts { n: usize },
     #[error("the sheet has no skin folder")]
     NoFolder,
-    /// Fonts given to a sheet holding bitmap fonts, which share the font
-    /// slots and bytes: such a sheet takes its fonts through
-    /// [`SheetBuilder::admit_font`](super::builder::SheetBuilder::admit_font).
     #[error("the sheet holds bitmap fonts; its fonts are admitted with them")]
     BitmapFonts,
     #[error("font {font}'s name may leave the skin folder")]
@@ -81,8 +65,6 @@ impl FontError {
     }
 }
 
-/// Font `font`'s name resolved inside the canonical skin folder `root`,
-/// with its length: a regular file of at most [`MAX_FONT_BYTES`].
 pub(crate) fn resolve(
     src: &FileSource,
     root: &Path,
@@ -98,15 +80,12 @@ pub(crate) fn resolve(
     Ok((p, len))
 }
 
-/// Whether `bytes` start with a TrueType, OpenType or collection magic.
 fn has_magic(bytes: &[u8]) -> bool {
     bytes
         .first_chunk::<4>()
         .is_some_and(|magic| MAGICS.contains(magic))
 }
 
-/// Whether the resolved font file starts with a TrueType, OpenType or
-/// collection magic.
 pub(crate) fn check_magic(src: &FileSource, font: usize, p: &Path) -> Result<(), FontError> {
     match src.font_magic(font, p)? {
         Some(magic) if has_magic(&magic) => Ok(()),
@@ -115,19 +94,6 @@ pub(crate) fn check_magic(src: &FileSource, font: usize, p: &Path) -> Result<(),
 }
 
 impl Sheet {
-    /// This sheet with `fonts`, checked against its skin folder.
-    ///
-    /// Checks, in order: the count; a sheet holding bitmap fonts takes
-    /// none ([`FontError::BitmapFonts`]); then each font's name, its path
-    /// inside the folder, a regular file of at most [`MAX_FONT_BYTES`],
-    /// and the running total of at most [`MAX_TOTAL_FONT_BYTES`]; then
-    /// each file's first four bytes: `00 01 00 00`, `OTTO`, `true` or
-    /// `ttcf`. A sheet without a folder ([`Sheet::empty`]) takes no
-    /// fonts.
-    ///
-    /// # Errors
-    ///
-    /// The first check that fails.
     pub fn with_fonts(mut self, fonts: Vec<FontDef>) -> Result<Self, FontError> {
         if fonts.len() > MAX_FONTS {
             return Err(FontError::TooManyFonts { n: fonts.len() });
@@ -157,22 +123,12 @@ impl Sheet {
         Ok(self)
     }
 
-    /// The font files [`with_fonts`](Self::with_fonts) took.
     #[must_use]
     pub fn font_count(&self) -> usize {
         self.fonts.len()
     }
 }
 
-/// Reads a sheet's font files for installation, against one budget of
-/// [`MAX_TOTAL_FONT_BYTES`] bytes actually read, through the sheet's
-/// source. Each name is resolved again inside the skin folder (or answered
-/// by the source's cache); a file read from the disk must be, on its opened
-/// handle, a regular file of at most [`MAX_FONT_BYTES`] and of the budget
-/// left, and at most that handle's length plus one byte is read; bytes the
-/// cache holds are checked by their length alike; and the magic is checked
-/// on the bytes. What a read takes from the budget stays taken, a failed
-/// read's included.
 #[derive(Debug)]
 pub struct FontReader<'a> {
     sheet: &'a Sheet,
@@ -180,7 +136,6 @@ pub struct FontReader<'a> {
 }
 
 impl<'a> FontReader<'a> {
-    /// A reader of `sheet`'s fonts with the whole budget.
     #[must_use]
     pub fn new(sheet: &'a Sheet) -> Self {
         Self {
@@ -189,22 +144,11 @@ impl<'a> FontReader<'a> {
         }
     }
 
-    /// The budget's bytes not yet read.
     #[must_use]
     pub fn remaining(&self) -> u64 {
         self.remaining
     }
 
-    /// Font `font`'s bytes, read whole.
-    ///
-    /// # Errors
-    ///
-    /// [`FontError::Unknown`] for an index past the sheet's fonts; the
-    /// path checks' errors; [`FontError::TooLarge`] past
-    /// [`MAX_FONT_BYTES`] and [`FontError::TotalTooLarge`] past the budget
-    /// left, both by the opened handle's length; [`FontError::Changed`]
-    /// when another number of bytes than that length was read; and
-    /// [`FontError::Unsupported`] for bytes without a font magic.
     pub fn read(&mut self, font: u32) -> Result<Vec<u8>, FontError> {
         let index = usize::try_from(font).unwrap_or(usize::MAX);
         let name = self
@@ -238,9 +182,6 @@ impl<'a> FontReader<'a> {
     }
 }
 
-/// At most `len + 1` bytes of `reader`, into a buffer reserved for `len`,
-/// with the bytes read: `len` bytes exactly, or [`FontError::Changed`]
-/// when the source holds another number.
 fn read_limited(reader: impl io::Read, len: u64, font: usize) -> (u64, Result<Vec<u8>, FontError>) {
     let mut bytes = Vec::new();
     let reserved = usize::try_from(len)

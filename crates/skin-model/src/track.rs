@@ -1,25 +1,13 @@
-//! Keyframe tracks: an element's geometry, color and angle over its timer's
-//! local time.
-//!
-//! Key times are integer µs and key values integers; [`Track::sample`]
-//! interpolates in `i128` and converts to `f32` only for the fraction left
-//! after the exact integer part, so a value at a key is bit-exact.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use bms_model::TimeUs;
 
 use crate::MAX_ELAPSED_MS;
 
-/// The most keys one track may hold.
 pub const MAX_TRACK_KEYS: usize = 256;
-/// The latest key time, in µs: the longest a timer reads (4 h).
 pub const MAX_KEY_US: i64 = MAX_ELAPSED_MS as i64 * 1000;
-/// The largest magnitude of a key's x, y, w, h or angle: every integer up
-/// to it is exact in `f32`.
 pub const MAX_GEOMETRY: i32 = 1 << 24;
 
-/// The props one key sets, in the index order of [`KeyDef::props`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Prop {
     X,
@@ -30,12 +18,10 @@ pub enum Prop {
     R,
     G,
     B,
-    /// Degrees, clockwise.
     Angle,
 }
 
 impl Prop {
-    /// Every prop, in index order.
     pub const ALL: [Self; 9] = [
         Self::X,
         Self::Y,
@@ -48,7 +34,6 @@ impl Prop {
         Self::Angle,
     ];
 
-    /// The values a key may give the prop.
     const fn range(self) -> (i32, i32) {
         match self {
             Self::Alpha | Self::R | Self::G | Self::B => (0, 255),
@@ -56,8 +41,6 @@ impl Prop {
         }
     }
 
-    /// The value key 0 takes when it leaves the prop out: geometry and
-    /// angle 0, color and alpha 255.
     const fn default(self) -> i32 {
         match self {
             Self::Alpha | Self::R | Self::G | Self::B => 255,
@@ -66,44 +49,28 @@ impl Prop {
     }
 }
 
-/// One key as authored: its time and the props it sets. A prop left out
-/// keeps the previous key's value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyDef {
     pub at: TimeUs,
     pub props: [Option<i32>; 9],
 }
 
-/// How a track moves between keys. `In` and `Out` are quadratic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ease {
     Linear,
     In,
     Out,
-    /// Each key's values hold until the next key.
     Step,
 }
 
-/// What a track shows after its last key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
-    /// The last key's values.
     Hold,
-    /// Nothing: drawn while `t ≤ kn`.
     Hide,
-    /// Loops back to `from` (`−MAX_KEY_US ≤ from < kn`): for `t > from`,
-    /// the track shows `from + (t − from) mod (kn − from)`, so `kn` already
-    /// shows `from`. A loop point before the first key, a negative one
-    /// included, leaves a gap each period where nothing draws, as before
-    /// the first key.
     Loop { from: TimeUs },
 }
 
 impl End {
-    /// Whether a track ending so, its last key at `last` µs, shows past
-    /// [`MAX_KEY_US`] what it shows there: held, or hidden before it, never
-    /// a loop. A program timer's elapsed time is capped there, so only such
-    /// a track draws on one as on the true elapsed time.
     #[must_use]
     pub fn settles_by_cap(self, last: i64) -> bool {
         match self {
@@ -114,10 +81,6 @@ impl End {
     }
 }
 
-/// A validated track: key times non-decreasing from `k0 ≥ 0`, values
-/// densified (every key holds all nine props). Of keys sharing a time, the
-/// last draws at it and the track before it moves toward the first
-/// (`SkinObject.java:240-255, 545-575` at `0.8.9`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Track {
     at: Box<[i64]>,
@@ -126,18 +89,13 @@ pub struct Track {
     end: End,
 }
 
-/// One sample of a track.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
-    /// Left, top, width, height.
     pub rect: [f32; 4],
-    /// RGBA, each in `[0, 1]`.
     pub color: [f32; 4],
-    /// Degrees, clockwise.
     pub angle: f32,
 }
 
-/// Why [`Track::new`] refused a track; `index` is a key's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TrackError {
     #[error("the track has no keys")]
@@ -157,15 +115,6 @@ pub enum TrackError {
 }
 
 impl Track {
-    /// Validates and densifies `keys` (stage3.md R2): 1 to
-    /// [`MAX_TRACK_KEYS`] keys, checked before anything is allocated, at
-    /// non-decreasing times from 0 to [`MAX_KEY_US`]; a loop point in
-    /// `[−MAX_KEY_US, kn)`; color and alpha in `0..=255`, geometry and
-    /// angle within ±[`MAX_GEOMETRY`].
-    ///
-    /// # Errors
-    ///
-    /// The first rule broken, in that order.
     pub fn new(keys: &[KeyDef], ease: Ease, end: End) -> Result<Self, TrackError> {
         let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
             return Err(TrackError::NoKeys);
@@ -222,33 +171,24 @@ impl Track {
         })
     }
 
-    /// The number of keys.
     #[must_use]
     pub fn key_count(&self) -> usize {
         self.at.len()
     }
 
-    /// Whether it draws the same past [`MAX_KEY_US`] as there
-    /// ([`End::settles_by_cap`]).
     pub(crate) fn settles_by_cap(&self) -> bool {
         self.end
             .settles_by_cap(self.at.last().copied().unwrap_or(0))
     }
 
-    /// Whether `other` has the same key times, ease and end, so both are
-    /// drawn at the same local times and move between the same keys.
-    /// Allocates nothing.
     pub(crate) fn same_timing(&self, other: &Self) -> bool {
         self.at == other.at && self.ease == other.ease && self.end == other.end
     }
 
-    /// Each key's rect `[x, y, w, h]`.
     pub(crate) fn rects(&self) -> impl Iterator<Item = [i32; 4]> + '_ {
         self.v.iter().map(|&[x, y, w, h, ..]| [x, y, w, h])
     }
 
-    /// The union of every key's rect, each with a negative size flipped,
-    /// as `[x0, y0, x1, y1]`; rotation is ignored.
     pub(crate) fn bounds(&self) -> Option<[i64; 4]> {
         self.rects().fold(None, |acc, [x, y, w, h]| {
             let (x, y, w, h) = (i64::from(x), i64::from(y), i64::from(w), i64::from(h));
@@ -257,8 +197,6 @@ impl Track {
         })
     }
 
-    /// Whether every key leaves the geometry and the angle at 0, so the
-    /// track gives only color and alpha.
     pub(crate) fn is_still(&self) -> bool {
         self.v
             .iter()
@@ -285,9 +223,6 @@ impl Track {
             End::Loop { from } if t_us > from.0 => wrap(t_us, from.0, kn)?,
             End::Loop { .. } => t_us,
         };
-        // A loop point before the first key wraps into the gap before it:
-        // no key is at or before such a `t`, so it draws nothing. Of keys
-        // sharing a time, `i` is the last, so the next key is later.
         let i = self.at.partition_point(|&k| k <= t).checked_sub(1)?;
         let a = self.v.get(i)?;
         let (Some(&at_a), Some(&at_b), Some(b)) =
@@ -312,7 +247,6 @@ impl Track {
         Some(Self::from_values(out))
     }
 
-    /// A key's values, exactly.
     fn exact(v: &[i32; 9]) -> Sample {
         // Every value is within ±2^24, so exact in `f32`.
         Self::from_values(v.map(|x| x as f32))
@@ -327,9 +261,6 @@ impl Track {
     }
 }
 
-/// `from + (t − from) mod (kn − from)`, in `i128`, since `t − from` may
-/// pass `i64` for a negative `from`. The result lies in `[from, kn)`, so it
-/// fits `i64`; `None` only for `kn ≤ from`, which [`Track::new`] refuses.
 fn wrap(t: i64, from: i64, kn: i64) -> Option<i64> {
     let (t, from, kn) = (i128::from(t), i128::from(from), i128::from(kn));
     let period = kn - from;
@@ -339,11 +270,6 @@ fn wrap(t: i64, from: i64, kn: i64) -> Option<i64> {
     i64::try_from(from + (t - from).rem_euclid(period)).ok()
 }
 
-/// `a + (b − a) · num / den`, for `0 ≤ num < den`.
-///
-/// `|b − a| ≤ 2^25` and `num < 2^68`, so `|δ| < 2^93` fits `i128`. The
-/// integer part `a + q` lies between `a` and `b`, so it is exact in `f32`;
-/// only the fraction `r / den` is rounded.
 fn lerp(a: i32, b: i32, num: i128, den: i128) -> f32 {
     if a == b {
         // Most props hold between keys; `a` is within ±2^24, exact in

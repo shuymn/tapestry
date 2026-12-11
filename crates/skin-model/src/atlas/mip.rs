@@ -1,13 +1,9 @@
-//! Writing cells into a page with their edges extruded, and the page's
-//! box-filtered mip levels.
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use image::RgbaImage;
 
 use super::GUTTER;
 
-/// `c` premultiplied by alpha `a`, rounded to nearest.
 pub(crate) fn premultiply(c: u8, a: u8) -> u8 {
     u8::try_from((u16::from(c) * u16::from(a) + 127) / 255).unwrap_or(u8::MAX)
 }
@@ -16,11 +12,6 @@ fn to_usize(n: u32) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
-/// Writes the `src_rect` (left, top, width, height) of `src` premultiplied
-/// into the allocation `alloc` of a page `side` texels wide, its content
-/// `GUTTER` texels in. Every texel of the allocation outside the content
-/// repeats the nearest content texel, so the whole allocation is filled:
-/// the whole image as one band ([`scatter`]), then [`complete`].
 pub(crate) fn blit(
     page: &mut [u8],
     side: u32,
@@ -36,12 +27,6 @@ pub(crate) fn blit(
     complete(page, side, h, alloc);
 }
 
-/// Writes the rows of `src_rect` (left, top, width, height) that `band`,
-/// whose first row is `band_top`, holds, premultiplied, into the
-/// allocation `alloc` of a page `side` texels wide, as [`blit`] writes
-/// them, each row's texels outside the content repeating the nearest
-/// content texel; the rows above and below the content are left to
-/// [`complete`].
 pub(crate) fn scatter(
     page: &mut [u8],
     side: u32,
@@ -79,10 +64,6 @@ pub(crate) fn scatter(
     }
 }
 
-/// Completes the allocation `alloc` of a page `side` texels wide whose
-/// `h` content rows [`scatter`] wrote: each row above them repeats the
-/// first, each row below them the last, so the allocation holds what
-/// [`blit`] writes.
 pub(crate) fn complete(page: &mut [u8], side: u32, h: u32, alloc: [u32; 4]) {
     let [ax, ay, aw, ah] = alloc;
     if h == 0 {
@@ -101,9 +82,6 @@ pub(crate) fn complete(page: &mut [u8], side: u32, h: u32, alloc: [u32; 4]) {
     }
 }
 
-/// Fills the allocation `alloc` of a page `side` texels wide, gutter
-/// included, with straight colour `[r, g, b, a]` premultiplied: a
-/// generated cell's every texel, with no source image.
 pub(crate) fn blit_solid(page: &mut [u8], side: u32, [r, g, b, a]: [u8; 4], alloc: [u32; 4]) {
     let [ax, ay, aw, ah] = alloc;
     let texel = [premultiply(r, a), premultiply(g, a), premultiply(b, a), a];
@@ -118,13 +96,6 @@ pub(crate) fn blit_solid(page: &mut [u8], side: u32, [r, g, b, a]: [u8; 4], allo
     }
 }
 
-/// Fills the allocation `alloc` of a page `side` texels wide, gutter
-/// included, with a generated grid of `size` texels
-/// ([`SolidImageDef::grid`](crate::SolidImageDef)): in each
-/// [`GRID_CELL`](crate::image::GRID_CELL)-texel cell, the `lit[0]` columns
-/// from its left and the `lit[1]` rows up from its bottom are straight
-/// colour `[r, g, b, a]` premultiplied, the rest transparent. Each gutter
-/// texel repeats the nearest content texel, as [`blit`] extrudes a file's.
 pub(crate) fn blit_grid(
     page: &mut [u8],
     side: u32,
@@ -137,7 +108,6 @@ pub(crate) fn blit_grid(
     let texel = [premultiply(r, a), premultiply(g, a), premultiply(b, a), a];
     let cell = u32::from(crate::image::GRID_CELL);
     let [lit_x, lit_y] = lit.map(u32::from);
-    // The content column or row an allocation offset `d` shows, of `n`.
     let content = |d: u32, n: u32| d.saturating_sub(GUTTER).min(n.saturating_sub(1));
     for dy in 0..ah {
         let start = (to_usize(ay + dy) * to_usize(side) + to_usize(ax)) * 4;
@@ -152,17 +122,11 @@ pub(crate) fn blit_grid(
     }
 }
 
-/// The 2×2 average of four texels' channel, rounded to nearest.
 fn mean(a: u8, b: u8, c: u8, d: u8) -> u8 {
     let sum = u16::from(a) + u16::from(b) + u16::from(c) + u16::from(d);
     u8::try_from((sum + 2) / 4).unwrap_or(u8::MAX)
 }
 
-/// Fills `dst`, half of `src` per axis, with the 2×2 box average of `src`
-/// per channel, as a page's mip levels are made: `src` is RGBA8 rows of
-/// `width` texels, both sides even, and `dst` rows of `width / 2`. A
-/// rectangle aligned to `2^k` texels of a page gets the same level `k` as
-/// the page has over it. Allocates nothing.
 pub fn downsample_rgba(src: &[u8], width: u32, dst: &mut [u8]) {
     let row = to_usize(width) * 4;
     let half_row = row / 2;

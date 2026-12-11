@@ -1,8 +1,3 @@
-//! What a frame's draw evaluated of each element and the display list a
-//! capture reads from it (dev-tools): each way an element stops, the values
-//! it reached, its quads' attribution and sources, and the quads an owner
-//! pushes after the skin's elements.
-
 #![cfg(feature = "dev-tools")]
 
 mod lanes_support;
@@ -22,7 +17,6 @@ use widget_support::{TEN, TEN_CYCLED, boolean, digits, element, harness, int, lo
 
 const KEY: [i32; 4] = [100, 100, 40, 40];
 
-/// The observation of element `element` after `h`'s last frame.
 fn observed(h: &Harness, element: u32) -> skin_model::ElementObservation {
     *h.batch
         .observations()
@@ -31,7 +25,6 @@ fn observed(h: &Harness, element: u32) -> skin_model::ElementObservation {
         .unwrap()
 }
 
-/// An image choice of `choices` selecting by `value`.
 fn choice(value: &str, choices: Vec<Option<ImageChoicePart>>) -> ImageChoiceDef {
     ImageChoiceDef {
         value: int(value),
@@ -40,7 +33,6 @@ fn choice(value: &str, choices: Vec<Option<ImageChoicePart>>) -> ImageChoiceDef 
     }
 }
 
-/// An entry of `image`'s first frame.
 fn entry(image: u32) -> ImageChoicePart {
     ImageChoicePart {
         span: ImageSpan {
@@ -54,14 +46,10 @@ fn entry(image: u32) -> ImageChoicePart {
     }
 }
 
-/// An image element of [`widget_support`]'s sheet.
 fn image(i: u32) -> ElementDef {
     element(Source::Image(i), KEY, Place::SCREEN)
 }
 
-/// A skin of each outcome the plain widgets reach, in order: drawn, its
-/// visibility false, its timer off, a number, a selected choice, a hole in
-/// a choice, a cycle whose timer is off, and a hidden region's.
 fn outcomes() -> Skin {
     let hidden = ElementDef {
         visible: Some(boolean("false")),
@@ -105,8 +93,6 @@ fn outcomes() -> Skin {
     .unwrap()
 }
 
-/// Each way an element stops is said at its element, with what it had
-/// evaluated by then: the sampled time, a number's value, a chosen entry.
 #[test]
 fn an_observation_says_where_each_element_stopped() {
     let mut h = harness(outcomes());
@@ -124,12 +110,10 @@ fn an_observation_says_where_each_element_stopped() {
     h.frame(250, &[]);
     assert_eq!(h.batch.observations().len(), 8);
     assert_eq!(observed(&h, 0).outcome, Outcome::Sampled);
-    // On `ready`, from the play's lead-in.
     assert!(observed(&h, 0).t.is_some_and(|t| t > TimeUs(0)));
     assert_eq!(observed(&h, 0).age, observed(&h, 0).t);
     assert_eq!(observed(&h, 1).outcome, Outcome::NotSampled);
     assert_eq!(observed(&h, 1).t, None);
-    // Its timer's age, recorded before its track gave no sample.
     assert_eq!(observed(&h, 1).age, observed(&h, 0).t);
     assert_eq!(observed(&h, 2).outcome, Outcome::NotSampled);
     assert_eq!(observed(&h, 2).age, None, "its timer is off");
@@ -146,8 +130,6 @@ fn an_observation_says_where_each_element_stopped() {
     assert_eq!(observed(&h, 7).outcome, Outcome::RegionHidden);
 }
 
-/// A cover paint's own stops: HIDDEN+'s while it is off, a gate without a
-/// sample, and a trim line above the paint.
 #[test]
 fn an_observation_says_where_a_cover_paint_stopped() {
     let late = Track::new(
@@ -202,10 +184,6 @@ fn an_observation_says_where_a_cover_paint_stopped() {
     assert_eq!(observed(&h, 3).outcome, Outcome::TrimSuppressed);
 }
 
-/// A list attributes each quad to its element by the observations' spans,
-/// says the file and rectangle it shows, and leaves what an owner pushes
-/// after the skin's elements to no element; a text element's string is its
-/// chart label's.
 #[test]
 fn a_display_list_attributes_quads_and_their_sources() {
     let mut h = harness(outcomes());
@@ -222,7 +200,6 @@ fn a_display_list_attributes_quads_and_their_sources() {
     assert_eq!(list.element_count, 8);
     assert_eq!(list.observations_dropped, 0);
     assert_eq!(list.quads.len(), skin_quads + 1);
-    // The first image element's first quad, then the number's digits.
     let first = list.quads.first().unwrap();
     assert_eq!(first.element, Some(0));
     assert_eq!(first.blend, Blend::Alpha);
@@ -232,14 +209,11 @@ fn a_display_list_attributes_quads_and_their_sources() {
     assert_eq!(name, &format!("{TEN}.png"));
     assert_eq!(rect[2..], [2.0, 3.0]);
     assert!(list.quads.iter().any(|q| q.element == Some(3)));
-    // The quad pushed after the elements is nobody's.
     let last = list.quads.last().unwrap();
     assert_eq!(last.element, None);
     assert_eq!(last.blend, Blend::Add);
 }
 
-/// A quad sampling part of a frame, as a crop or a glyph does, is listed
-/// with that part, and one sampling it mirrored says so.
 #[test]
 fn a_listed_source_is_the_part_sampled_and_its_mirroring() {
     let mut h = harness(outcomes());
@@ -251,7 +225,6 @@ fn a_listed_source_is_the_part_sampled_and_its_mirroring() {
         clip: None,
     };
     h.batch.open_reserve();
-    // The right half, then the whole frame mirrored across.
     let crop = Quad {
         uv: [f32::midpoint(l, r), t, r, b],
         ..first
@@ -289,8 +262,6 @@ fn a_listed_source_is_the_part_sampled_and_its_mirroring() {
     assert_eq!(flip, [true, false]);
 }
 
-/// A part sampled a fraction of a thousandth of a texel further in is
-/// listed apart: the source keeps the uv's full precision.
 #[test]
 fn a_listed_source_keeps_sub_texel_differences() {
     let mut h = harness(outcomes());
@@ -306,7 +277,6 @@ fn a_listed_source_keeps_sub_texel_differences() {
     else {
         panic!();
     };
-    // 0.0004 of a texel in from the left edge.
     let nudge = (r - l) / whole[2] * 0.0004;
     let key = RunKey {
         blend: Blend::Alpha,
@@ -330,8 +300,6 @@ fn a_listed_source_keeps_sub_texel_differences() {
     assert!(rect[2] < whole[2], "{rect:?} {whole:?}");
 }
 
-/// A quad's fixed clip is listed with the rectangle the installation that
-/// drew it gives that clip: one clip id, two tables, one of them empty.
 #[test]
 fn a_listed_clip_has_its_installations_rectangle() {
     let clipped = ElementDef {
@@ -350,8 +318,6 @@ fn a_listed_clip_has_its_installations_rectangle() {
     }
 }
 
-/// A batch of too few places counts what it could not observe, and what it
-/// could stays right; a new frame starts over.
 #[test]
 fn clearing_a_batch_starts_its_observations_over() {
     let mut h = harness(outcomes());

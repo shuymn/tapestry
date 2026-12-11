@@ -1,15 +1,3 @@
-//! The result's timing distribution through the production path
-//! (`Skin::new_result` → `prepare_result` → `update_result` →
-//! `build_result`), its pixels rasterized as the renderer draws them
-//! (`graph_support::composite`): columns by ms, the judge areas, the
-//! ticks, the mean and ±σ lines, the bars and their scale (design.md
-//! "Rendering and Skins", result widgets).
-//!
-//! The canvas is the fixed 1920 × 1080 layout at scale 1, so canvas
-//! points are target pixels. Expected colours are the source's layers
-//! composed by straight-alpha over, then the element's alpha, over the
-//! compositor's grey backdrop.
-
 mod graph_support;
 
 use graph_support::{
@@ -20,9 +8,6 @@ use skin_model::{
     TimingStats, Unavailable, result_timer,
 };
 
-/// The surveyed skins' colours: bars `f5f5f5`, white lines, the default
-/// opaque areas PERFECT `000088`, GREAT `008800`, GOOD `888800`, BAD
-/// `880000`, POOR `000000`.
 const COLORS: [Rgba8; 8] = [
     Rgba8::rgb(0xf5_f5f5, 0xff),
     Rgba8::rgb(0xff_ffff, 0xff),
@@ -39,11 +24,8 @@ const GD: [f32; 3] = [136.0, 136.0, 0.0];
 const BAR: [f32; 3] = [245.0; 3];
 const WHITE: [f32; 3] = [255.0; 3];
 
-/// 7-key windows: PERFECT ±20 ms, GREAT ±60, GOOD ±160, BAD ±220, the
-/// empty POOR range −500 to +150.
 const AREAS: [[i16; 2]; 5] = [[-20, 20], [-60, 60], [-160, 160], [-220, 220], [-500, 150]];
 
-/// A distribution of `gx` columns.
 fn graph(gx: u16) -> TimingGraphDef {
     TimingGraphDef {
         gx,
@@ -55,8 +37,6 @@ fn graph(gx: u16) -> TimingGraphDef {
     }
 }
 
-/// A skin of `graphs`, each element `(graph, rect)` at alpha 140 on the
-/// screen timer.
 fn fixture(graphs: Vec<TimingGraphDef>, elements: &[(u32, [i32; 4])]) -> GFx {
     let elements = elements
         .iter()
@@ -71,8 +51,6 @@ fn fixture(graphs: Vec<TimingGraphDef>, elements: &[(u32, [i32; 4])]) -> GFx {
     ))
 }
 
-/// A ready view with `slots` (ms, count) and the timing statistics
-/// `mean_x100` and `sd_x100`, or none.
 fn view(slots: &[(i32, u32)], stats: Option<(i32, u32)>) -> ResultView {
     let mut d = [0_u32; DEVIATION_SLOTS];
     for &(ms, n) in slots {
@@ -90,19 +68,10 @@ fn view(slots: &[(i32, u32)], stats: Option<(i32, u32)>) -> ResultView {
     }
 }
 
-/// `rgb` under the element's alpha 140.
 fn shown(rgb: [f32; 3]) -> [f32; 3] {
     over_backdrop(rgb, 140.0 / 255.0)
 }
 
-/// A 301-column graph over 301 × 100 at alpha 140 (a column a pixel, a
-/// row 10 pixels at scale 10): the areas by column (GOOD to 89, GREAT 90
-/// to 129, PERFECT 130 to 170, GREAT 171 to 210, GOOD from 211), each
-/// sampled point covered once; ticks in rows 0 and 1 of every 10th
-/// column, black at a quarter over GOOD 0.4460, 0.4460, 0.2264 and over
-/// PERFECT 0.2264, 0.2264, 0.4460; the average at column 151 and the ±σ
-/// lines at 154 and 148 for a mean of 1.40 ms and σ 2.60 ms; bars at ±149
-/// and at the ±150 ms endpoint columns.
 #[test]
 fn the_distribution_places_and_layers_as_the_source() {
     let mut fx = fixture(vec![graph(301)], &[(0, [0, 0, 301, 100])]);
@@ -143,7 +112,6 @@ fn the_distribution_places_and_layers_as_the_source() {
     for column in [147, 149, 150, 152, 153, 155] {
         near(fx.pixel([column as f32 + 0.5, 45.0]).0, shown(PG), 2.0);
     }
-    // Bars of 5 at scale 10: the bottom half of their columns.
     for column in [0, 1, 299, 300] {
         let x = column as f32 + 0.5;
         near(fx.pixel([x, 50.5]).0, shown(BAR), 2.0);
@@ -153,11 +121,6 @@ fn the_distribution_places_and_layers_as_the_source() {
     assert_eq!(fx.pixel([301.5, 50.0]).1, 0);
 }
 
-/// The scale is 10 rows, or the next step of 10 above the largest slot:
-/// 10 → 10, 11 → 20, 250 → 260, read from the bar's top. It depends on
-/// the largest slot alone: 21 at −1 ms and 30 at 0 ms, or 30 at −1 ms
-/// and 21 at 0 ms, both scale 40, the bar of 30 three quarters of the
-/// height.
 #[test]
 fn the_scale_is_the_step_of_the_largest_slot() {
     let mut fx = fixture(vec![graph(301)], &[(0, [0, 0, 301, 100])]);
@@ -173,7 +136,6 @@ fn the_scale_is_the_step_of_the_largest_slot() {
     for slots in [[(-1, 21), (0, 30)], [(-1, 30), (0, 21)]] {
         fx.view(&view(&slots, None));
         fx.frame(0);
-        // Without timing statistics no bar draws; with them, scale 40.
         near(fx.pixel([150.5, 99.5]).0, shown(PG), 2.0);
         fx.view(&view(&slots, Some((20_000, 0))));
         fx.frame(0);
@@ -183,12 +145,6 @@ fn the_scale_is_the_step_of_the_largest_slot() {
     }
 }
 
-/// The scale comes from every slot, whatever range the graph shows: a
-/// 101-column graph (±50 ms) with 25 at +100 ms, which it does not show,
-/// and 3 at 0 has scale 30, its bar at 0 a tenth of the height. With two
-/// texels a column (301 wide, 150 columns), the graph shows ±75 ms, each
-/// column one ms: the centre at column 75, +74 ms at the last column,
-/// −75 ms at the first.
 #[test]
 fn the_range_shown_follows_the_columns() {
     let mut fx = fixture(
@@ -212,8 +168,6 @@ fn the_range_shown_follows_the_columns() {
     near(fx.pixel([x(1.0), 299.5]).0, shown(GD), 2.0);
 }
 
-/// Without a sample the distribution draws its areas and ticks only: no
-/// average or ±σ line and no bar. An unavailable view draws nothing.
 #[test]
 fn without_a_sample_only_areas_and_ticks_draw() {
     let mut fx = fixture(vec![graph(301)], &[(0, [0, 0, 301, 100])]);
@@ -236,10 +190,6 @@ fn without_a_sample_only_areas_and_ticks_draw() {
     assert!(fx.quads().is_empty());
 }
 
-/// The worst frames stay within the graph's load-time charge of `5K + 11`
-/// quads (`K = min(gx, 304 + ⌈gx/10⌉)`), every push accepted: every slot
-/// holding a bar of its own height, both lines inside the areas, at 301
-/// columns (charge 1 516) and at the 4 096-column limit (charge 3 581).
 #[test]
 fn the_worst_frames_fit_the_charge() {
     let mut fx = fixture(
@@ -259,11 +209,6 @@ fn the_worst_frames_fit_the_charge() {
     assert!(n301 > 2 * 301, "{n301}");
 }
 
-/// The bars draw over the statistic lines, as the source paints them
-/// last: 5 samples at 0 ms with a mean and σ of 0 put the bar, the average
-/// and both ±σ lines in column 150; at alpha 140 its bottom is the bar's
-/// `f5f5f5`, 245 × 140/255 + 128 × 115/255 = 192.235, where the lines
-/// over the bar would show white, 197.725; above the bar, the line.
 #[test]
 fn the_bars_draw_over_the_lines() {
     let mut fx = fixture(vec![graph(301)], &[(0, [0, 0, 301, 100])]);
@@ -273,10 +218,6 @@ fn the_bars_draw_over_the_lines() {
     near(fx.pixel([150.5, 45.0]).0, [197.725; 3], 0.5);
 }
 
-/// A non-positive height or width draws nothing: a rect `[0, 10, 301,
-/// -1]`, a negative width, and a track running through height 0 into
-/// negative heights; at the positive heights on the way, every quad is
-/// non-empty and inside the rect.
 #[test]
 fn a_negative_size_draws_nothing() {
     let fixed = |r| moving_element(Source::TimingGraph(0), &[(0, r, 0)]);
@@ -342,14 +283,6 @@ fn an_untrimmed_fit_at_a_negative_size_draws_nothing() {
     }
 }
 
-/// The distribution fits by its `GraphFit` against its texture of `gx` ×
-/// scale texels, as the source's stretch fits it (D8): 301 columns at
-/// scale 10 with no sample. No resize centres 301 × 10 in a 602 × 200
-/// rect from (100, 100), at (250.5, 195), and turns about that region;
-/// the trimmed covering fit scales it to 3 010 × 100 (a column 10 pixels
-/// wide, from x −1 104) and cuts it to the 602 × 100 rect, its PERFECT
-/// column of ms 0 at x 396 to 406, GREAT at ms −30 (x 96 to 106 cut at
-/// 100), and turns about the region drawn.
 #[test]
 fn the_distribution_fits_as_the_source_stretches_it() {
     use skin_model::GraphFit;
@@ -373,9 +306,6 @@ fn the_distribution_fits_as_the_source_stretches_it() {
     assert!(fx.quads().iter().all(|q| q.pivot == [100.0, 100.0]));
 }
 
-/// A gauge graph or distribution element naming a native size is
-/// refused: a distribution fits by its `GraphFit`, and a gauge graph's
-/// texture is its rect, which no stretch changes.
 #[test]
 fn a_graph_element_takes_no_native_size() {
     use skin_model::{GaugeGraphColors, GaugeGraphDef, GaugeLook, LoadError, Native};

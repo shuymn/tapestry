@@ -43,15 +43,12 @@ thread_local! {
     static INVOCATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many callbacks this thread's programs have invoked, a skipped one
-/// not counted (dev-tools): what a test reads to see the schedule.
 #[cfg(feature = "dev-tools")]
 #[must_use]
 pub fn invocations() -> u64 {
     INVOCATIONS.with(std::cell::Cell::get)
 }
 
-/// Read `r` on `state`: unavailable while its guard is false.
 fn read(r: &ReadDef, state: &State<'_>) -> Result<Val, Fail> {
     if let Some(g) = &r.guard
         && !g.eval_bool(state)
@@ -66,21 +63,15 @@ fn read(r: &ReadDef, state: &State<'_>) -> Result<Val, Fail> {
     })
 }
 
-/// What one frame's run reads and writes besides the fields.
 pub struct Io<'a, 'b> {
     pub state: &'a State<'b>,
     pub clock: Clock,
     pub bank: &'a mut Bank,
-    /// Callback `k`'s converted result at `2k`, whether it gave one at
-    /// `2k + 1`.
     pub outs: &'a mut [i32],
-    /// The timer callbacks' starts, in order, `None` while off.
     pub timers: &'a mut [Option<TimeUs>],
 }
 
 impl Present {
-    /// The number of timer callbacks: the timer outputs it gives. Read each
-    /// frame, when the play's timers are checked against the skin's.
     #[must_use]
     pub fn timers(&self) -> usize {
         self.def
@@ -90,11 +81,6 @@ impl Present {
             .count()
     }
 
-    /// Runs every callback in order over `io`: its state, clock and slots,
-    /// writing callback `k`'s converted result to `outs[2k]` and whether it
-    /// gave one to `outs[2k + 1]`, and each timer callback's start to its
-    /// timer. Allocates nothing and never panics; a slot `outs` or
-    /// `timers` lacks is not written.
     pub fn run(&self, io: &mut Io<'_, '_>) {
         let mut timer = 0_usize;
         for (k, cb) in self.def.callbacks.iter().enumerate() {
@@ -152,9 +138,6 @@ impl Present {
         }
     }
 
-    /// Timer callback `cb`'s one invocation: `None` when it gave off, a
-    /// Lua error or no value; otherwise `Some` of its start against the
-    /// frame, `None` within while that start is after the state clock.
     fn timer(
         &self,
         cb: &CallbackDef,
@@ -185,9 +168,6 @@ impl Present {
         start.map(|_| installed)
     }
 
-    /// Why `cb` does not run this frame, if it does not: the callback it
-    /// follows does not allow it (a number's value given, a draw true, a
-    /// timer on), or its gate does not hold.
     fn held(&self, cb: &CallbackDef, state: &State<'_>, outs: &[i32]) -> Option<Held> {
         if let Some(a) = cb.after {
             let at = usize::from(a).saturating_mul(2);
@@ -196,7 +176,6 @@ impl Present {
             let allows = match self.def.callbacks.get(usize::from(a)).map(|c| c.conv) {
                 Some(Conv::Int) => ok,
                 Some(Conv::Truthy | Conv::Timer) => ok && value,
-                // Never an `after` target (V4).
                 Some(Conv::Float) | None => false,
             };
             if !allows {
@@ -214,7 +193,6 @@ impl Present {
         (!open).then_some(Held::Gate)
     }
 
-    /// One invocation of `cb`: its result or why it gave none.
     fn invoke(
         &self,
         cb: &CallbackDef,
@@ -292,7 +270,6 @@ impl Present {
     }
 }
 
-/// Why a callback does not run this frame.
 #[derive(Clone, Copy)]
 enum Held {
     After,
@@ -320,7 +297,6 @@ fn start_of(r: Result<Val, Fail>) -> Option<i64> {
     }
 }
 
-/// The bits of `f`, as an output slot holds a float.
 #[expect(
     clippy::cast_possible_wrap,
     reason = "the slot holds the bits, read back by `f32::from_bits`"
@@ -329,8 +305,6 @@ fn f32_bits(f: f32) -> i32 {
     f.to_bits() as i32
 }
 
-/// Result `r` as conversion `conv` gives it, and whether it gave a value:
-/// a float as its bits, a Lua error the source's caught `0f` (+0's bits).
 fn convert(conv: Conv, r: Result<Val, Fail>) -> (i32, bool) {
     match (conv, r) {
         (_, Err(Fail::Unavailable)) => (0, false),
@@ -341,7 +315,6 @@ fn convert(conv: Conv, r: Result<Val, Fail>) -> (i32, bool) {
             (n, n != i32::MIN && n != i32::MAX)
         }
         (Conv::Float, Ok(v)) => (f32_bits(num::to_float(v)), true),
-        // Run through [`Present::timer`] instead.
         (Conv::Timer, Ok(_)) => (0, false),
     }
 }

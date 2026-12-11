@@ -1,27 +1,3 @@
-//! A skin's per-frame build allocates nothing: effects through the
-//! reducer, the snapshot into the fields, every timer, the `when` timers,
-//! each image's frame and its place in the atlas, the canvas and the
-//! regions' placement as the target, the layout and the scratch side
-//! change, the lanes, number, gauge, judge and text widgets, and the
-//! elements into the batch, image quads at their native size where they
-//! keep one; the score rates and the gauge kind under both empty-POOR
-//! policies as the shown gauge switches, a refused inconsistent snapshot,
-//! and the readouts per round: known and unknown metrics, READY,
-//! a STOP, control changes, an invalid frame and the poisoned play; the
-//! rhythm clock across bar lines, a tempo change, a STOP, the tail past
-//! its end, a fresh attempt and Closing; and
-//! the presentation program's callbacks on every path: the first frame and
-//! later ones, a float result, a caught error, a false gate, a false
-//! guard, a sentinel suppressing the draws after it, and a poisoned play;
-//! and its numerics past ±2^53: integer arithmetic promoted to the
-//! double, a division of it, a float's floor kept a float, negation and
-//! `abs` at ±2^53, and the state clock read past 2^53 µs and negative.
-//!
-//! A counting global allocator counts allocations made on threads that opt
-//! in (a thread-local flag), so the test harness's own threads do not
-//! disturb the count. This file holds a single test for the same reason.
-//! Profiles and the positive control: design.md "Scope of No Allocation".
-
 mod image_support;
 mod lanes_support;
 mod play_support;
@@ -91,9 +67,7 @@ static GLOBAL: Counting = Counting;
 
 const MS: i64 = 1_000;
 const NOTES: i64 = 2_000;
-/// The most effects one frame drains; the rest wait for the next frame.
 const DRAIN: usize = 64;
-/// Every way an element or a grade follows the covers, cycled through.
 const FOLLOWS: [Follow; 8] = [
     Follow::NONE,
     Follow::LIFT,
@@ -119,9 +93,6 @@ fn lane(n: i64) -> Lane {
     Lane::new(u8::try_from(n.rem_euclid(8)).unwrap()).unwrap()
 }
 
-/// Notes every 50 ms over the 8 lanes (400 ms apart in a lane), every 5th
-/// a 200 ms long note (on every lane in turn), and a mine 25 ms after every
-/// 5th, four lanes over.
 fn chart() -> Chart {
     let mut b = ChartBuilder::new(150_000).sound("a.wav");
     for i in 0..NOTES {
@@ -147,8 +118,6 @@ fn ev(time: i64, kind: JudgeEventKind) -> JudgeEvent {
     }
 }
 
-/// An event caused by an input at `time`: a press, which it counts as
-/// the one press of its lane in its µs, or a release, after none.
 fn by_input(time: i64, mut kind: JudgeEventKind) -> JudgeEvent {
     match &mut kind {
         JudgeEventKind::Judged {
@@ -165,14 +134,6 @@ fn by_input(time: i64, mut kind: JudgeEventKind) -> JudgeEvent {
     }
 }
 
-/// Every kind of effect for every target of `section` (every note without
-/// one) and every mine inside it, with both gauges reported after each
-/// judgment, sorted by time, ending with `SongEnd`. A `clean` play judges
-/// every target GOOD or better, so its combo reaches the target count;
-/// otherwise BADs, POORs, BAD heads and empty POORs break it. The combos
-/// are counted in time order, an empty POOR breaking the combo. Events a
-/// press or a release causes carry it as their origin; a tap's press is
-/// 2 ms early or late in turn.
 fn effects(chart: &Chart, section: Option<&Section>, clean: bool) -> Vec<JudgeEvent> {
     let grades = Judgment::ALL;
     let inside = |t: TimeUs| section.is_none_or(|s| s.start <= t && t < s.end);
@@ -249,14 +210,6 @@ fn effects(chart: &Chart, section: Option<&Section>, clean: bool) -> Vec<JudgeEv
                                 presses: 0,
                             },
                         ));
-                        // With breaks, the recent timing's long-note arms:
-                        // a head 40 ms early farther than a release 30 ms
-                        // early (+40), and a release 130 ms early leaving
-                        // the note BAD (+130, not the head's +140); each
-                        // 30 ms clear of the next judgment, so a frame
-                        // reads it (`Witness::recent`).
-                        // The first two are released, the last held to its
-                        // end and judged by the deadline.
                         let (at, done) = match (t / (200 * MS)) % 3 {
                             1 if !clean => (
                                 end.0 - 30 * MS,
@@ -285,7 +238,6 @@ fn effects(chart: &Chart, section: Option<&Section>, clean: bool) -> Vec<JudgeEv
                     }
                 }
             }
-            // The gauges climb to the maximum and fall back.
             gauge = if gauge >= 100 { 60 } else { gauge + 4 };
             for g in 0..2 {
                 let value = GaugeValue(gauge.min(100) * GaugeValue::PERCENT);
@@ -323,8 +275,6 @@ fn effects(chart: &Chart, section: Option<&Section>, clean: bool) -> Vec<JudgeEv
     out
 }
 
-/// A track of three keys at x near `i`, growing wider and flatter; every
-/// 5th turns, and every 4th jumps at 100 ms with a fourth key there.
 fn track(i: u16, ease: Ease, end: End) -> Track {
     let turns = i.is_multiple_of(5);
     let key = |at: i64, x: i32, alpha: i32| {
@@ -353,24 +303,13 @@ fn track(i: u16, ease: Ease, end: End) -> Track {
     Track::new(&keys, ease, end).unwrap()
 }
 
-/// Images drawn by the elements on `when` timers, after one image per
-/// built-in timer.
 const WHEN_IMAGES: u16 = 5;
-/// The first lane part's image, after the elements' images.
 const PARTS: u16 = timer::BUILTIN + WHEN_IMAGES;
-/// The lane parts' images from [`PARTS`] on: the note (a cycle of 4 frames
-/// on `ready`), head, tail, active and inactive body, mine, bar line,
-/// judgment line, SUDDEN+ (also HIDDEN+) and lift; then the scratch
-/// beam's.
 const NOTE: u16 = PARTS;
 const BODY_ON: u16 = PARTS + 3;
 const SUDDEN: u16 = PARTS + 8;
 const LIFT: u16 = PARTS + 9;
 const BEAM: u16 = PARTS + 10;
-/// The widgets' images after the beam: the numbers' glyphs (two sets of
-/// ten and of twenty-four, cycled; eleven), the combos' (ten, eleven,
-/// twenty-four), a grade per judge slot, the gauges' two look sets of
-/// six, and the flicker gauge's six.
 const DIGITS_10: u16 = BEAM + 1;
 const DIGITS_11: u16 = BEAM + 2;
 const DIGITS_24: u16 = BEAM + 3;
@@ -380,17 +319,11 @@ const COMBO_24: u16 = BEAM + 6;
 const GRADES: u16 = BEAM + 7;
 const LOOKS: u16 = GRADES + 7;
 const FLICKER: u16 = LOOKS + 12;
-/// The image choices' own images: 12, 20 and 24 frames, each with a sheet
-/// cycle the choices do not use.
 const CHOICES: u16 = FLICKER + 6;
-/// The progress slider's image.
 const PROGRESS: u16 = CHOICES + 3;
 const IMAGES: u16 = PROGRESS + 1;
-/// The reserved layers of the atlas.
 const RESERVED: u16 = 1;
 
-/// The canvases a stretch cycles through: 16:9 at two sizes, 21:9, 4:3
-/// and one past the 4:1 cap.
 const TARGETS: [[u32; 2]; 5] = [
     [1_920, 1_080],
     [3_840, 2_160],
@@ -399,18 +332,14 @@ const TARGETS: [[u32; 2]; 5] = [
     [4_321, 1_080],
 ];
 
-/// A frame as a map key: its uv rectangle and its layer.
 fn uv_key(uv: [f32; 4], layer: u16) -> ([u32; 4], u16) {
     (uv.map(f32::to_bits), layer)
 }
 
-/// A lane part's key whatever its crop: the uv's horizontal extent and the
-/// layer.
 fn part_key(uv: [f32; 4], layer: u16) -> ([u32; 2], u16) {
     ([uv[0].to_bits(), uv[2].to_bits()], layer)
 }
 
-/// A skin, its atlas's uv table and, per uv, the image and frame it shows.
 struct Loaded {
     skin: Skin,
     uvs: UvTable,
@@ -418,7 +347,6 @@ struct Loaded {
     parts: HashMap<([u32; 2], u16), u16>,
 }
 
-/// The frames of image `k`.
 fn frames_of(k: u16) -> u16 {
     if k == NOTE {
         4
@@ -443,11 +371,6 @@ fn frames_of(k: u16) -> u16 {
     }
 }
 
-/// One image per built-in timer, then [`WHEN_IMAGES`] more: each a file of
-/// its own, every third a cycle of 4 to 8 frames on its own built-in timer
-/// or on a `when` timer, the filters alternating; then the lane parts and
-/// the beam, each its own width. Built in a folder that lives until the
-/// atlas is built.
 fn images() -> (tempfile::TempDir, Sheet) {
     let d = dir();
     let mut files = Vec::new();
@@ -493,8 +416,6 @@ fn images() -> (tempfile::TempDir, Sheet) {
     (d, sheet)
 }
 
-/// The regions: anchors spread over the nine, `top` and `bottom` optional,
-/// the playfield centred.
 fn regions() -> [RegionDef; Region::COUNT] {
     let mut out = [RegionDef {
         anchor: Anchor::TopLeft,
@@ -510,7 +431,6 @@ fn regions() -> [RegionDef; Region::COUNT] {
     out
 }
 
-/// The simple lanes over the part images.
 fn lanes() -> skin_model::LanesDef {
     let part = |j: u16| u32::from(PARTS + j);
     skin_model::LanesDef {
@@ -534,7 +454,6 @@ fn lanes() -> skin_model::LanesDef {
     }
 }
 
-/// An element showing `image` over the whole screen with `fill`.
 fn background(image: u16, fill: Fill) -> ElementDef {
     let place = Place {
         fill,
@@ -543,7 +462,6 @@ fn background(image: u16, fill: Fill) -> ElementDef {
     lanes_support::image(u32::from(image), [0, 0, 1_920, 1_080], place)
 }
 
-/// An element on `timer` drawing `source` over `track` in `place`.
 fn widget(source: Source, track: Track, timer: TimerRef, place: Place) -> ElementDef {
     ElementDef {
         source,
@@ -556,13 +474,6 @@ fn widget(source: Source, track: Track, timer: TimerRef, place: Place) -> Elemen
     }
 }
 
-/// The widgets, their elements appended to `elements`:
-/// - numbers in the three glyph layouts, every alignment and padding,
-///   the cycled sets, bound to the span and a lane or not, turning, with
-///   values going negative, overflowing and reaching `i32::MIN`;
-/// - a gauge in each motion, the flicker's with its own images;
-/// - two judges with every slot and a combo of each layout, one shifting
-///   the grade and one not, their parts animated, additive or hidden.
 fn widgets(elements: &mut Vec<ElementDef>) -> skin_model::WidgetDefs {
     let int = |src: &str| {
         skin_model::compile(
@@ -572,8 +483,6 @@ fn widgets(elements: &mut Vec<ElementDef>) -> skin_model::WidgetDefs {
         )
         .unwrap()
     };
-    // Digit offsets on the first `n` cells, signed, some growing and some
-    // shrinking past zero.
     let moves = |n: i32| {
         (0..n)
             .map(|j| DigitOffset {
@@ -762,8 +671,6 @@ fn widgets(elements: &mut Vec<ElementDef>) -> skin_model::WidgetDefs {
                 visible: (k == 3).then(|| bool_program("bp < 100000")),
                 native: (k % 2 == 1).then_some(Native::Exact([2, 3])),
                 follow: FOLLOWS[usize::from(k) % FOLLOWS.len()],
-                // Slots 0, 3 and 6 attach their combos to a wider rect
-                // timed as the paint, slot 3's native.
                 attachment: (k % 3 == 0).then(|| {
                     let raw = |at: i64, y: i32| {
                         let mut key = grade_key(at, y);
@@ -807,8 +714,6 @@ fn widgets(elements: &mut Vec<ElementDef>) -> skin_model::WidgetDefs {
             },
         ));
     }
-    // The title, centred and squeezed while its box is narrower than the
-    // line, and a literal, right-aligned and spilling.
     let grow = |at: i64, w: i32| {
         let mut props = [None; 9];
         props[..4].copy_from_slice(&[Some(700), Some(20), Some(w), Some(TEXT_H)]);
@@ -859,7 +764,6 @@ fn widgets(elements: &mut Vec<ElementDef>) -> skin_model::WidgetDefs {
     }
 }
 
-/// The gauges: one in each motion, the flicker's with its own images.
 fn gauges() -> Vec<GaugeDef> {
     let look = |first: u16| {
         let at = |k: u16| [u32::from(first + 2 * k), u32::from(first + 2 * k + 1)];
@@ -906,7 +810,6 @@ fn gauges() -> Vec<GaugeDef> {
     ]
 }
 
-/// The image choice tables [`image_choices`] draws.
 fn image_choice_tables(
     int: impl Fn(&str) -> skin_model::Program,
 ) -> Vec<skin_model::ImageChoiceDef> {
@@ -971,20 +874,11 @@ fn image_choice_tables(
     vec![combo, looks, tempo]
 }
 
-/// The selector of the shown gauge's look, invalid hiding.
 const GAUGE_LOOK: &str = "if gauge.valid then (if gauge.kind == assist_easy then 0 \
     else if gauge.kind == easy then 1 else if gauge.kind == normal then 2 \
     else if gauge.kind == hard then 3 else if gauge.kind == ex_hard then 4 \
     else if gauge.kind == hazard then 5 else -1) else -1";
 
-/// The image choice tables, their elements appended to `elements`:
-/// - by `elapsed(ready) / 40 % 7 − 2`: hidden, each entry (a hole among them) and past
-///   the table, the entries on their own clocks (`ready`, `judge`), one
-///   with its own track and one with its own native size, following each
-///   way in turn;
-/// - by the gauge's look, one entry per look with its own track, shared
-///   by two elements;
-/// - by the current tempo, while it is known.
 fn image_choices(
     elements: &mut Vec<ElementDef>,
     int: impl Fn(&str) -> skin_model::Program,
@@ -1030,28 +924,16 @@ fn image_choices(
     tables
 }
 
-/// The text elements' key height.
 const TEXT_H: i32 = 40;
-/// Where the text lines lie: outside every page's 0..1, so no image frame
-/// shares them.
 const TITLE_UV: [f32; 4] = [2.0, 2.0, 3.0, 3.0];
 const LITERAL_UV: [f32; 4] = [4.0, 4.0, 5.0, 5.0];
-/// The lines' ink, in em: 2.5 wide and 1.25 tall, so the title (100 at an
-/// em of 40) is squeezed in boxes narrower than 100.
 const TEXT_INK: [f32; 4] = [0.0, 0.125, 2.5, 1.25];
 
-/// The table every attempt attaches, untracked, after its prepare.
 fn text_table() -> TextTable {
     let line = |uv| TextImage::new(FrameUv { uv, layer: 0 }, TEXT_INK, 2.5);
     TextTable::new(vec![line(TITLE_UV), line(LITERAL_UV)])
 }
 
-/// 2 000 elements, 30 on every built-in timer and 350 over 32 `when`s,
-/// with every ease and end, both blends, clips and visibility programs,
-/// spread over the 7 regions with the 9 pivots, turning and resizing, the
-/// playfield's bound to lanes or the span; a background on `ready`, cover
-/// and stretch backgrounds, the lanes and a beam bound to the scratch;
-/// each element shows its timer's image.
 fn skin() -> Loaded {
     let conditions = [
         "combo >= 1",
@@ -1077,7 +959,6 @@ fn skin() -> Loaded {
     let builtin = 30 * timer::BUILTIN;
     let mut elements = Vec::new();
     for i in 0_u16..2_000 {
-        // A built-in timer's elements show its image.
         let (timer, image) = if i < builtin {
             let slot = i % timer::BUILTIN;
             (TimerRef::Builtin(slot), slot)
@@ -1087,7 +968,6 @@ fn skin() -> Loaded {
         let end = match i % 3 {
             0 => End::Hold,
             1 => End::Hide,
-            // Half the loops start before 0, the time wrapped in `i128`.
             _ if i % 2 == 0 => End::Loop {
                 from: TimeUs(-50 * MS),
             },
@@ -1106,8 +986,6 @@ fn skin() -> Loaded {
             track: track(i, eases[usize::from(i % 4)], end),
             timer,
             visible: (i % 7 == 0).then(|| visible[usize::from(i % 3)].clone()),
-            // Every third group multiplies; its tracks start at alpha 0,
-            // which a multiply quad skips.
             blend: match (i / 3) % 3 {
                 0 => Blend::Alpha,
                 1 => Blend::Add,
@@ -1129,7 +1007,6 @@ fn skin() -> Loaded {
             },
         });
     }
-    // A background on `ready`, drawn on every frame after it.
     elements.push(ElementDef {
         source: Source::Image(u32::from(timer::READY)),
         track: track(0, Ease::Linear, End::Hold),
@@ -1141,16 +1018,10 @@ fn skin() -> Loaded {
     });
     elements.push(background(timer::READY, Fill::Cover));
     elements.push(background(timer::READY, Fill::Stretch));
-    // The lanes hide on some frames; their followers still move.
     elements.push(ElementDef {
         visible: Some(bool_program("combo % 5 != 1")),
         ..lanes_support::lanes_element()
     });
-    // HIDDEN+ (drawn while its amount is above 0, trimmed at the line as
-    // it rises), then SUDDEN+ painted apart: following the cover on
-    // `judge`, an additive image between, a slider hidden on some frames
-    // and a choice of table 0 following both with a slider; then LIFT,
-    // trimmed at the lanes' bottom by its own gate track.
     elements.push(ElementDef {
         visible: Some(bool_program("hidden.permille > 0")),
         ..lanes_support::paint(3, [160, 880, 544, 800], Follow::COVER)
@@ -1184,9 +1055,6 @@ fn skin() -> Loaded {
     load(whens, elements, widgets)
 }
 
-/// The cover paints: SUDDEN+, LIFT with a slider, a choice of table 0,
-/// HIDDEN+ trimmed at the line, LIFT trimmed at the lanes' bottom by its
-/// own gate track.
 fn cover_paints() -> Vec<CoverPaintDef> {
     vec![
         lanes_support::moving(u32::from(SUDDEN), CoverMotion::None, CoverTrim::None),
@@ -1218,8 +1086,6 @@ fn cover_paints() -> Vec<CoverPaintDef> {
     ]
 }
 
-/// A skin over [`images`] with the regions, the lanes, `whens`, `elements`
-/// and `widgets`, its atlas built, and every frame's image.
 fn load(
     whens: Vec<skin_model::Program>,
     elements: Vec<ElementDef>,
@@ -1240,17 +1106,14 @@ fn load(
         present: None,
     })
     .unwrap();
-    // A page of 256 holds only some of the frames.
     let limits = AtlasLimits {
         max_side: 256,
         max_layers: 16,
         reserved_layers: u32::from(RESERVED),
     };
-    // The sheet's pages alone: a text layer would need a side of 2048.
     let atlas = skin.sheet().atlas(Variant::Lo, limits, &|| false).unwrap();
     assert!(atlas.pages().len() >= 2, "{} pages", atlas.pages().len());
     let (_, uvs) = atlas.into_parts();
-    // Frames run image by image: image k's frames follow image k - 1's.
     let mut shows = HashMap::new();
     let mut parts = HashMap::new();
     let mut next = 0;
@@ -1264,7 +1127,6 @@ fn load(
             );
             if (PARTS..=BEAM).contains(&k) {
                 let old = parts.insert(part_key(frame.uv, frame.layer), k);
-                // A cycle's frames may share a column.
                 assert!(old.is_none_or(|o| o == k), "{k} and {old:?}");
             }
             next += 1;
@@ -1279,18 +1141,7 @@ fn load(
     }
 }
 
-/// A skin for the loading runtime: its structural widgets untimed, on
-/// `screen`, under conditions loading can read. A background and an image
-/// on `loading`; the lanes while the cover is short of the whole lane; the
-/// gauges in every motion, two of them only with a descriptor; every
-/// cover paint, HIDDEN+'s while its amount is above 0; the gauge look's
-/// image choice; and images on `when` timers on the progress, the
-/// descriptor and the covers. The play fixture's other widgets are defined
-/// but not drawn.
 fn loading_skin() -> Loaded {
-    // 32, as the sheet's cycles name: on the progress, the descriptor,
-    // the covers, the chosen chart's difficulty and its BGA flag in turn
-    // (the last two read while the frame gives them).
     let conditions = [
         "load.percent >= 50",
         "gauge.valid && gauge.kind == hard",
@@ -1385,23 +1236,14 @@ fn loading_skin() -> Loaded {
     load(whens, elements, widgets)
 }
 
-/// What a stretch saw.
-/// What a lane's visual state read, a [`Witness::lane_states`] entry.
 #[derive(Clone, Copy)]
 enum LaneArm {
-    /// A code, set by a press-caused effect at the lane's latest press.
     KeptAtPress,
-    /// A judgment's or an empty POOR's code, early and late.
     Early,
     Late,
-    /// A held long note's.
     Held,
-    /// An empty POOR's.
     EmptyPoor,
-    /// 0, after a press later than the effect that set it.
     LaterPress,
-    /// 0, after a press in the µs of the effect that set it, past the
-    /// presses it counted (a reversal's press after its release).
     PressLaterInItsUs,
 }
 
@@ -1409,9 +1251,6 @@ impl LaneArm {
     const COUNT: usize = 7;
 }
 
-/// One lane's input and effects as the frames feed them: when its press
-/// is released, and the time of the effect that last set its visual
-/// state, with the presses before it in its µs.
 struct LaneTrack {
     lane: Lane,
     release_at: Option<i64>,
@@ -1422,60 +1261,30 @@ struct Witness {
     split_drains: u32,
     small_drops: u32,
     other_drops: u32,
-    /// Per built-in slot: whether it was on at a frame.
     on: [bool; timer::BUILTIN as usize],
-    /// Per built-in slot: whether an element on it reached the batch.
     drawn: [bool; timer::BUILTIN as usize],
     when_started: bool,
-    /// Whether the current rate differed from the whole rate and from its
-    /// empty value, and each gauge kind read.
     rates_apart: bool,
     kinds: [bool; GaugeLook::COUNT],
-    /// The frames whose recent timing read +40 (a long note's head
-    /// farther than its release) and +130 (an early release leaving it
-    /// BAD).
     recent: [u32; 2],
-    /// The frames where a lane's visual state read, by
-    /// [`LaneArm`]: a code kept at the press that set it, an early and a
-    /// late code, a held long note's, an empty POOR's, 0 after a later
-    /// press, and 0 after a press in the µs of the release that set it.
     lane_states: [u32; LaneArm::COUNT],
     empty_frames_after_ready: u32,
-    /// Whether a quad showed a frame other than an image's first.
     later_frame: bool,
-    /// Whether a quad lay on a layer after the first skin page.
     later_layer: bool,
-    /// Whether the lanes drew a note, and an active body.
     notes: bool,
     active_body: bool,
-    /// Whether a quad turned.
     turned: bool,
-    /// The beam's x per target, at the author's layout.
     beam: [Option<f32>; TARGETS.len()],
-    /// The literal's y at the first target and the author's layout,
-    /// and whether the covers moved it there.
     literal: Option<f32>,
     literal_moved: bool,
-    /// Per image choice image: whether a quad showed it, and whether it
-    /// showed a frame past its entry's first.
     choices: [bool; 3],
     choice_later: bool,
-    /// SUDDEN+'s paint drew while HIDDEN+, which shares its image, was
-    /// off; the slider paint's y at the first target and the author's
-    /// layout while LIFT, which shares its image, was off, and whether it
-    /// moved there.
     paint: bool,
     slider: Option<f32>,
     slider_moved: bool,
-    /// The progress slider's x at the first target and the author's
-    /// layout, whether it moved there, and whether the progress read 0,
-    /// a share between and the whole.
     progress: Option<f32>,
     progress_moved: bool,
     progress_reads: [bool; 3],
-    /// The widgets': a combo drew and the shifting judge's grade lay apart
-    /// from the other's; the full-gauge PERFECT showed; a sign glyph drew;
-    /// the flicker's tip was pushed; each shown gauge drew its own look.
     widgets: Widgets,
 }
 
@@ -1487,7 +1296,6 @@ struct Widgets {
     sign: bool,
     overlay: bool,
     looks: [bool; 2],
-    /// The text quads drawn, and whether the title drew squeezed.
     text_quads: u32,
     text_squeezed: bool,
 }
@@ -1506,7 +1314,6 @@ impl Widgets {
         self.text_squeezed |= o.text_squeezed;
     }
 
-    /// What one frame's quads show, `shown` the gauge index it showed.
     fn see(&mut self, loaded: &Loaded, quads: &[skin_model::Quad], shown: usize) {
         let mut grades = [None; 2];
         let mut n_grades = 0;
@@ -1515,7 +1322,6 @@ impl Widgets {
         for q in quads {
             if q.uv == TITLE_UV || q.uv == LITERAL_UV {
                 self.text_quads += 1;
-                // Squeezed: narrower for its height than the ink.
                 let [.., iw, ih] = TEXT_INK;
                 self.text_squeezed |= q.uv == TITLE_UV && q.rect[2] * ih < q.rect[3] * iw * 0.99;
             }
@@ -1588,17 +1394,12 @@ impl Witness {
     }
 }
 
-/// What a stretch's frames cycle through besides the target.
 struct Views {
     layouts: Vec<SkinLayout>,
     lanes: [LaneView; 6],
 }
 
 impl Views {
-    /// The author's layout first, then a moved and scaled playfield, a
-    /// hidden judge, a lane width, an inset and a HUD pushed off the
-    /// canvas; no covers, a cover, a lift, both, all three covers, and
-    /// all three past 1 000 ‰.
     fn new() -> Self {
         let adjust = |x, y, scale| Adjust {
             x,
@@ -1650,8 +1451,6 @@ impl Views {
     }
 }
 
-/// An HCN body for each lane's hold, gaining while held and losing from a
-/// release before its end until it.
 fn hcn_follows_the_holds(notes: &mut NoteFacts, now: i64) {
     for lane in Lane::all() {
         let cur = notes.hcn(lane);
@@ -1675,11 +1474,6 @@ fn hcn_follows_the_holds(notes: &mut NoteFacts, now: i64) {
     }
 }
 
-/// One attempt's frames, every 16 ms from `from` to `to`, each draining at
-/// most [`DRAIN`] effects; a 1 s stall halfway backs the queue up, fails
-/// gauge 1, shows it and changes the display offset. The target changes
-/// every 5 frames, the lane view every 23 and the layout every 37; frames
-/// after the last effect are complete.
 #[allow(clippy::too_many_arguments)]
 fn stretch(
     loaded: &Loaded,
@@ -1726,7 +1520,6 @@ fn stretch(
         }
         let drain = &events[next..next + take];
         next += take;
-        // The snapshot follows the drain, its note facts too.
         for e in drain {
             play_support::follow(notes, chart, e);
             match e.kind {
@@ -1767,17 +1560,10 @@ fn stretch(
         if hcn {
             hcn_follows_the_holds(notes, now);
         }
-        // After the stall the shown gauge is mostly gauge 1, every 4th
-        // frame gauge 0.
         let shown = usize::from(stalled && !frame_no.is_multiple_of(4));
         let target_no = (frame_no / 5) % TARGETS.len();
         let layout_no = (frame_no / 37) % views.layouts.len();
         let view = views.lanes[(frame_no / 23) % views.lanes.len()];
-        // Lane input following the drained effects, so key-on and key-off
-        // both run: each press its effects carry, released 5 ms later; a
-        // long note held to its release, every other one reversed there (a
-        // release, then a press in its µs); and every 11th frame a press
-        // that judges nothing on a lane not held.
         for l in lanes.iter_mut() {
             if l.release_at.is_some_and(|r| r <= now) {
                 input.release(l.lane, TimeUs(l.release_at.take().unwrap_or(now)));
@@ -1842,8 +1628,6 @@ fn stretch(
             judgments: None,
             app: skin_model::AppReadouts::LAUNCH,
             state_us: 0,
-            // The screen clock runs on from an origin 2 345 ms before chart
-            // time 0, as after a loading lifetime.
             screen_us: now + 2_345 * MS,
             now: TimeUs(now),
             display_offset: offset,
@@ -1861,11 +1645,7 @@ fn stretch(
             lanes: view,
             readouts: stretch_readouts(frame_no, view),
             playing: true,
-            // A Closing that starts with the shown survival gauge's
-            // failure, drawn while that gauge shows.
             closing: gauges[1].failed_at.filter(|_| shown == 1),
-            // A completed play's fade-out from the notes' end, while the
-            // shown gauge never closed the play.
             fading: (now > last && shown == 0).then_some(TimeUs(last)),
         };
         let use_small = frame_no % 100 == 99;
@@ -1915,7 +1695,6 @@ fn stretch(
                     .and_then(|c| w.choices.get_mut(usize::from(c)))
                 {
                     *c = true;
-                    // The entries start at frames 5, 10 and multiples of 4.
                     w.choice_later |= !matches!(frame, 5 | 10) && !frame.is_multiple_of(4);
                 }
                 w.later_frame |= frame > 0;
@@ -1972,7 +1751,6 @@ fn stretch(
         {
             *seen = true;
         }
-        // The progress's arms: before the start, between, at the end.
         match read(field::TIME_PROGRESS_PPM) {
             Some(0) => w.progress_reads[0] = true,
             Some(skin_model::PROGRESS_FULL) => w.progress_reads[2] = true,
@@ -2007,8 +1785,6 @@ fn build_does_not_allocate() {
     let mut batch = QuadBatch::with_capacity(skin.quad_capacity(), skin.run_capacity());
     let mut small = QuadBatch::with_capacity(8, 4);
     let lead_in = 1_000 * MS;
-    // The whole chart's finish point: its last note's end, the long note
-    // ending at 100 s, plus 5 s.
     let finish = TimeUs(105_000 * MS);
     let full = PlayContext {
         meta: skin_model::ChartMetadata::UNKNOWN,
@@ -2043,11 +1819,6 @@ fn build_does_not_allocate() {
         end: TimeUs(20_000 * MS),
         ..round.clone()
     };
-    // (name, context, effects, first frame): the whole chart with breaks,
-    // a practice round with breaks after a retry with the scratch on the
-    // right, a round over part of the chart without a break on the left
-    // again, its empty POORs counted, which starts no full combo, and the
-    // whole chart again by autoplay, which does.
     let attempts = [
         ("play", full, effects(&chart, None, false), -lead_in),
         (
@@ -2098,7 +1869,6 @@ fn build_does_not_allocate() {
     let mut seen = Witness::new();
     let mut beams = Vec::new();
     for (name, ctx, events, from) in &attempts {
-        // Prepared untracked, as between plays, with the text attached.
         let mut play = skin.prepare(&chart, ctx).unwrap();
         skin.attach_text(&mut play, text_table()).unwrap();
         let mut tally = tally(0);
@@ -2107,8 +1877,6 @@ fn build_does_not_allocate() {
             Attempt::Section(s) => [s.initial_gauges[0], s.initial_gauges[1]],
         };
         let mut gauges = initial.map(state);
-        // A whole chart's frames run past its finish point, so its progress
-        // reads the whole too.
         let last = events.last().unwrap().time.0 + 1_000 * MS;
         let to = match ctx.attempt {
             Attempt::Full { finish, .. } => last.max(finish.0 + 1_000 * MS),
@@ -2119,8 +1887,6 @@ fn build_does_not_allocate() {
         let mut notes = NoteFacts::new(&chart);
 
         TRACK.with(|t| t.set(true));
-        // The count works: an allocation that escapes is counted in any
-        // profile.
         drop(std::hint::black_box(vec![1u8; 8]));
         assert_eq!(ALLOCS.swap(0, Ordering::Relaxed), 1, "{name}");
         stretch(
@@ -2170,7 +1936,6 @@ fn build_does_not_allocate() {
             w.kinds[GaugeLook::Normal.index()] && w.kinds[GaugeLook::Hard.index()],
             "{name}: the shown gauge's kind never switched"
         );
-        // The playfield is centred: 21:9 moves the beam 320 right of 16:9.
         let [Some(at_16_9), _, Some(at_21_9), ..] = w.beam else {
             panic!(
                 "{name}: the beam was not seen at 16:9 and 21:9: {:?}",
@@ -2209,7 +1974,6 @@ fn build_does_not_allocate() {
         }
         seen.widgets.merge(w.widgets);
     }
-    // The widgets' witnesses, seen inside the counted stretches.
     let ws = seen.widgets;
     assert_eq!(
         seen.progress_reads, [true; 3],
@@ -2223,13 +1987,7 @@ fn build_does_not_allocate() {
     assert_eq!(ws.looks, [true; 2], "a shown gauge never drew its look");
     assert!(ws.text_quads > 0, "no text drew");
     assert!(ws.text_squeezed, "the title never drew squeezed");
-    // The beam follows the scratch: authored at 152 on the left, 600 with
-    // the scratch on the right (tests/lanes.rs).
     assert_eq!(beams, [152.0, 600.0, 152.0, 152.0, 152.0]);
-    // Every built-in timer turned on, and an element on it was drawn, in
-    // some attempt: the lanes' key-on and key-off from the fed input.
-    // `loading` runs only in the loading runtime, which draws an element
-    // on it in `loading_does_not_allocate`.
     let slot = usize::from(timer::LOADING);
     assert!(!seen.on[slot] && !seen.drawn[slot], "`loading` in a play");
     seen.on[slot] = true;
@@ -2260,7 +2018,6 @@ fn build_does_not_allocate() {
     instructions_do_not_allocate(&chart, &full);
     slots_do_not_allocate(&chart, &full);
     app_readouts_do_not_allocate(&chart, &full, &views, &descs);
-    // The next attempt, prepared untracked after the stretches, builds.
     let mut play = skin.prepare(&chart, &full).unwrap();
     skin.attach_text(&mut play, text_table()).unwrap();
     let t = tally(0);
@@ -2295,8 +2052,6 @@ fn build_does_not_allocate() {
         .expect("the frame builds");
     assert!(!batch.quads().is_empty());
     assert_eq!(batch.dropped(), 0);
-    // An inconsistent snapshot is refused, and the poisoned play after
-    // it, without allocating.
     let counted = PlayContext {
         empty_poor_counted: true,
         ..full
@@ -2322,7 +2077,6 @@ fn build_does_not_allocate() {
     main_bpm_does_not_allocate(&descs);
     progress_and_length_do_not_allocate(&descs);
     loading_does_not_allocate(&loaded, &views, &descs);
-    // Both text elements ask for a line; the title is the chart's.
     let chart_text = ChartText {
         title: "Title",
         ..ChartText::default()
@@ -2331,8 +2085,6 @@ fn build_does_not_allocate() {
     let texts: Vec<_> = requests.iter().map(|r| (r.slot, r.text.as_str())).collect();
     assert_eq!(texts, [(0, "Title"), (1, "MAX")]);
 
-    // Bitmap text, laid out untracked, draws its glyphs every frame
-    // without allocating, squeezed or not, with a fallback glyph.
     let (_fonts, bitmap) = bitmap_skin();
     let uvs = bitmap
         .atlas(Variant::Lo, LIMITS_SMALL, &|| false)
@@ -2390,7 +2142,6 @@ fn build_does_not_allocate() {
     );
     assert!(glyphs > 0, "no glyph drew");
 
-    // Its loading state's bitmap lines, installed untracked, draw alike.
     let mut loading = bitmap.prepare_loading(Side::Left);
     bitmap.install_loading_bitmap_text(
         &mut loading,
@@ -2443,11 +2194,6 @@ fn build_does_not_allocate() {
     assert!(glyphs > 0, "no loading glyph drew");
 }
 
-/// The loading frame `no` of a lifetime begun at `since`: the clock, the
-/// progress, the target, the layout, the lanes and the covers moving, the
-/// descriptor of either gauge given on two frames of three, the chosen
-/// chart's play level on four of five, its difficulty on six of seven and
-/// its BGA flag on three of four, the play autoplay on every other.
 fn loading_frame<'a>(
     views: &'a Views,
     descs: &[GaugeDesc],
@@ -2482,11 +2228,6 @@ fn loading_frame<'a>(
     }
 }
 
-/// The builds of a loading state of `loaded`, tracked: 600 frames, then a
-/// refused build and one after it, then the state started afresh in place
-/// (`Loading::reset`, a new loading lifetime) and built again. `see` is
-/// given each frame's number and quads while tracking, up to the refused
-/// pair's, and must not allocate. The refused builds' errors.
 fn track_loading(
     loaded: &Loaded,
     loading: &mut skin_model::Loading,
@@ -2526,16 +2267,6 @@ fn track_loading(
     [first, after]
 }
 
-/// The loading runtime's builds allocate nothing: its first build after
-/// preparation and the installation of its lines, later builds as the
-/// clock, the progress, the target, the layout, the covers and the gauge
-/// descriptor change, with it given and taken away, and a refused build
-/// and one after it, which draw nothing. Over the play fixture the
-/// elements on `loading` and `screen` draw, none on `ready`; over
-/// the structural fixture its background, the lanes' line, the gauges'
-/// empty frames, the cover paints, the gauge look's choice, the `when`
-/// images and the play level's digits draw, in the first build and in later
-/// ones, the digits only on the frames that give a level.
 fn loading_does_not_allocate(loaded: &Loaded, views: &Views, descs: &[GaugeDesc]) {
     let mut loading = loaded.skin.prepare_loading(Side::Left);
     loaded
@@ -2543,7 +2274,6 @@ fn loading_does_not_allocate(loaded: &Loaded, views: &Views, descs: &[GaugeDesc]
         .install_loading_text(&mut loading, TextSlots::ALL, &text_table())
         .unwrap();
     let mut drawn = 0;
-    // Whether an element on `loading`, `screen` and `ready` drew.
     let mut timed = [false; 3];
     let refused = track_loading(loaded, &mut loading, views, descs, |no, quads| {
         if no < 600 {
@@ -2565,9 +2295,6 @@ fn loading_does_not_allocate(loaded: &Loaded, views: &Views, descs: &[GaugeDesc]
 
     let structural = loading_skin();
     let mut loading = structural.skin.prepare_loading(Side::Left);
-    // Per kind, whether it drew in the first build and in a later one:
-    // the background, the lanes' line, a gauge, a cover paint, the look
-    // choice, a `when` image and a play level's digit.
     let mut seen = [[false; 7]; 2];
     let refused = track_loading(&structural, &mut loading, views, descs, |no, quads| {
         if no == 600 {
@@ -2606,8 +2333,6 @@ const LIMITS_SMALL: AtlasLimits = AtlasLimits {
     reserved_layers: 1,
 };
 
-/// Two bitmap texts of the title: `A` from the primary file, `B` from its
-/// fallback; the second squeezed into its box.
 fn bitmap_skin() -> (tempfile::TempDir, Skin) {
     let (root, sheet) = image_support::ab_fonts();
     let text = |overflow| TextDef {
@@ -2645,12 +2370,6 @@ fn bitmap_skin() -> (tempfile::TempDir, Skin) {
     (root, skin)
 }
 
-/// The source player's lanes (`lanes_support::source`) on `chart` played
-/// as CN, so every long note shows its end cap, with HIDDEN+'s paint over
-/// the region, trimmed at its bottom as it rises, through frames every
-/// 16 ms under covers that leave scroll and covers that leave none, all
-/// three together among them: nothing allocated, and notes, end caps,
-/// bodies and HIDDEN+ drawn.
 fn source_lanes_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     let skin = lanes_support::skin_with_widgets(
         play_support::REGIONS,
@@ -2747,14 +2466,6 @@ fn source_lanes_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     );
 }
 
-/// The source player's lanes drawn wholly with generated fallback paint
-/// (`lanes_support::fallback_sheet`), as an importer draws parts whose
-/// ids name no image: LN then CN, each attempt prepared untracked, frames
-/// every 16 ms with the hold events drained as they come, under covers
-/// that leave scroll and none, at every target and into a batch of half
-/// the lanes' quads; then an invalid frame poisoning the play and builds
-/// refused on it. Nothing allocated; taps, end caps (CN only), bodies and
-/// mines drawn.
 fn fallback_lanes_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     let [tap, long, mine] = [0, 1, 2].map(|k| lanes_support::FALLBACK + k);
     let lanes = skin_model::LanesDef {
@@ -2796,7 +2507,6 @@ fn fallback_lanes_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     let events = effects(chart, None, false);
     let uv_of = |i: u32| uvs.get(i).unwrap().uv;
     let [tap_uv, long_uv, mine_uv] = [tap, long, mine].map(uv_of);
-    // The most long-note quads in one frame, LN then CN.
     let mut max = [0_usize; 2];
     for (slot, mode) in max
         .iter_mut()
@@ -2859,7 +2569,6 @@ fn fallback_lanes_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
             longs += l;
             max_longs = max_longs.max(l);
         }
-        // An invalid frame poisons the play; every later build refuses.
         let lanes = LaneView {
             gain: Gain::new(8, 3),
             cover: 0,
@@ -2911,22 +2620,10 @@ fn fallback_lanes_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
         0,
         "fallback lanes: allocations"
     );
-    // CN draws its end caps besides LN's body and head.
     let [ln, cn] = max;
     assert!(cn > ln, "LN {ln}, CN {cn}");
 }
 
-/// Timeline orders build without allocating: the simple lanes with every
-/// key coincident under a reversed order, and the source lanes with keys
-/// overlapping by half a lane under the source's, each lane's tap its own
-/// image; over notes on all eight lanes with long notes held as their
-/// effects drain and a STOP, the whole chart and a section from 2 s to 5 s
-/// (notes across both its edges, the STOP inside it),
-/// every attempt prepared untracked; frames every 16 ms under covers that
-/// leave scroll and none, at every target, into a full batch and a short
-/// one; then an invalid frame poisoning the play. In each style and each
-/// attempt every lane's taps drew, a held long note drew its active body
-/// (its own image) and the short batch dropped.
 fn timeline_lanes_do_not_allocate(full: &PlayContext<'_>) {
     use lanes_support::{
         BAR, BODY_OFF, BODY_ON, COVER, HEAD, HIDDEN, LIFT, LINE, MINE, NOTE, TAIL, WHITE,
@@ -2975,17 +2672,14 @@ fn timeline_lanes_do_not_allocate(full: &PlayContext<'_>) {
     let t = tally(0);
     let gauges = [state(GaugeValue::FULL), state(GaugeValue::FULL)];
     let layout = SkinLayout::AUTHOR;
-    // Per style and attempt: each lane's taps seen, active bodies, drops.
     let mut witnesses = Vec::new();
     for (style, mut def) in [("simple", simple), ("source", source)] {
         def.parts.note = taps;
         def.parts.body_on = [COVER; 8];
-        // The other long-note parts and the mines apart from every tap.
         def.parts.head = [LIFT; 8];
         def.parts.tail = [HIDDEN; 8];
         def.parts.body_off = [WHITE; 8];
         def.parts.mine = [WHITE; 8];
-        // Lane 7's tap image is the line's otherwise.
         def.parts.line = None;
         let skin = lanes_support::lanes_skin(def);
         let uvs = play_support::uvs(&skin);
@@ -3060,7 +2754,6 @@ fn timeline_lanes_do_not_allocate(full: &PlayContext<'_>) {
                     held += usize::from(key == held_key);
                 }
             }
-            // An invalid frame poisons the play; every later build refuses.
             let lanes = LaneView {
                 gain: Gain::new(8, 3),
                 cover: 0,
@@ -3117,12 +2810,6 @@ fn timeline_lanes_do_not_allocate(full: &PlayContext<'_>) {
     }
 }
 
-/// The trimmed cover paints of [`cover_trims_do_not_allocate`] over the
-/// simple lanes: HIDDEN+ turning as it moves, trimmed at the line as it
-/// rises; LIFT gated by its own track at the lanes' bottom, kept at a
-/// native size; a choice of LIFT or HIDDEN+ on its entries' tracks,
-/// trimmed at a fixed line; and a LIFT whose gate track ends, so it draws
-/// nothing past 2 s.
 fn trim_skin() -> Skin {
     use lanes_support::{HIDDEN, LIFT, moving, paint, rect};
     let turning = Track::new(
@@ -3268,12 +2955,6 @@ fn trim_skin() -> Skin {
     .unwrap()
 }
 
-/// Trimmed cover paints build without allocating, each play prepared
-/// untracked: the first build and later ones, the lift changing the
-/// linked trims, HIDDEN+ switched on and off, choices changing, rotation,
-/// every target, a full batch, a gate track that ends, and an invalid
-/// frame poisoning the play. Clipped, whole and suppressed paint all
-/// occur.
 fn cover_trims_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     let skin = trim_skin();
     let uvs = play_support::uvs(&skin);
@@ -3329,7 +3010,6 @@ fn cover_trims_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
         out.clear();
         skin.build(&mut play, &frame, &uvs, out)
             .expect("the frame builds");
-        // The paints' quads, each with its run's clip rect.
         let mut drawn = 0;
         for r in out.runs() {
             for q in out
@@ -3351,7 +3031,6 @@ fn cover_trims_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
         }
         suppressed += usize::from(drawn < 4);
     }
-    // An invalid frame poisons the play; every later build refuses.
     let lanes = LaneView {
         gain: Gain::new(8, 3),
         cover: 0,
@@ -3406,9 +3085,6 @@ fn cover_trims_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     );
 }
 
-/// Bar groups of every kind: following each cover, turned as they
-/// animate, kept at a native size, added, on `play`, hidden by a
-/// condition and fading on `ready`.
 fn bar_group_defs() -> Vec<skin_model::BarGroupDef> {
     let base = lanes_support::bar_group(879, 2);
     let keys = |angle: i32| {
@@ -3472,10 +3148,6 @@ fn bar_group_defs() -> Vec<skin_model::BarGroupDef> {
     out
 }
 
-/// Bar groups build without allocating: the first build and later ones,
-/// both lane styles, a STOP, the lead-in, every following, turned and
-/// native quads, every budget run out, a play of another group count and
-/// an invalid frame poisoning the play.
 fn bar_groups_do_not_allocate(ctx: &PlayContext<'_>) {
     let groups = bar_group_defs();
     let simple = skin_model::LanesDef {
@@ -3486,8 +3158,6 @@ fn bar_groups_do_not_allocate(ctx: &PlayContext<'_>) {
         bar_groups: groups,
         ..lanes_support::source()
     };
-    // Bars every 100 ms over a STOP, then a run of equal bars that spends
-    // every budget.
     let mut builder = ChartBuilder::new(150_000)
         .stop(TimeUs(2_000 * MS), TimeUs(1_000 * MS))
         .tap(lane(3), TimeUs(9_000 * MS));
@@ -3501,7 +3171,6 @@ fn bar_groups_do_not_allocate(ctx: &PlayContext<'_>) {
     let t = tally(0);
     let gauges = [state(GaugeValue::FULL), state(GaugeValue::FULL)];
     let layout = SkinLayout::AUTHOR;
-    // A frame at `now` µs, shown `offset` µs ahead, on the stack.
     let notes = NoteFacts::default();
     let frame_at = |now: i64, offset: i64, target, lanes, readouts| SkinFrame {
         judgments: None,
@@ -3564,7 +3233,6 @@ fn bar_groups_do_not_allocate(ctx: &PlayContext<'_>) {
                 .count();
             drops += batch.dropped();
         }
-        // An invalid frame poisons the play; every later build refuses.
         let lanes = LaneView {
             gain: Gain::new(8, 3),
             cover: 0,
@@ -3582,7 +3250,6 @@ fn bar_groups_do_not_allocate(ctx: &PlayContext<'_>) {
             );
         }
         TRACK.with(|t| t.set(false));
-        // A play of another group count draws nothing, allocating nothing.
         let other = lanes_support::lanes_skin(lanes_support::simple());
         let mut stranger = other.prepare(&chart, ctx).unwrap();
         TRACK.with(|t| t.set(true));
@@ -3604,9 +3271,6 @@ fn bar_groups_do_not_allocate(ctx: &PlayContext<'_>) {
     );
 }
 
-/// The lane assists build without allocating: the judge area's bands,
-/// judged taps marked with a processed image or dimmed, and the BPM and
-/// STOP guides, in both lane styles over tempo changes and STOPs.
 fn lane_assists_do_not_allocate(ctx: &PlayContext<'_>) {
     let ctx = PlayContext {
         lane_assist: lanes_support::ASSISTED,
@@ -3699,11 +3363,6 @@ fn lane_assists_do_not_allocate(ctx: &PlayContext<'_>) {
     assert!(drawn > 0, "no judge area drawn");
 }
 
-/// The attached grades of [`grade_attachments_do_not_allocate`]: `A`
-/// (shifting) has no full-gauge grade, so PERFECT's attached grade stands
-/// in beside the full-gauge combo; `B` has no full-gauge combo, so its
-/// attached full-gauge grade takes PERFECT's. Each attachment moves on
-/// `judge` with its paint; each combo moves on `ready`.
 fn attached_judges() -> (Vec<JudgeDef>, [Track; 2], Track) {
     let rects = |x: i32, y: i32, w: i32, h: i32, dy: i32| {
         let key = |at: i64, y: i32| {
@@ -3778,11 +3437,6 @@ fn attached_judges() -> (Vec<JudgeDef>, [Track; 2], Track) {
     (vec![a, b], [raw_a, raw_b], combo_track)
 }
 
-/// Attached grades build without allocating: both full-gauge fallbacks,
-/// each attachment on the grade's clock and each combo on its own, over
-/// every target. At the author's 1920×1080, each combo cell is drawn on
-/// its attachment's bottom edge at the combo's own sample, and the
-/// shifting judge's paint half a cell left.
 fn grade_attachments_do_not_allocate(ctx: &PlayContext<'_>) {
     let (judges, [raw_a, raw_b], combo_track) = attached_judges();
     let place = Place {
@@ -3791,7 +3445,6 @@ fn grade_attachments_do_not_allocate(ctx: &PlayContext<'_>) {
     };
     let still = lanes_support::still([None; 9]);
     let ready = TimerRef::Builtin(timer::READY);
-    // The fixture's lanes, never drawn.
     let elements = vec![
         ElementDef {
             visible: Some(bool_program("combo < 0")),
@@ -3800,7 +3453,6 @@ fn grade_attachments_do_not_allocate(ctx: &PlayContext<'_>) {
         widget(Source::Judge(0), still.clone(), ready, place),
         widget(Source::Judge(1), still, ready, place),
     ];
-    // The sheet's cycles name `when` timers; none of them is drawn here.
     let whens = (0..32).map(|_| bool_program("combo >= 1")).collect();
     let loaded = load(
         whens,
@@ -3895,8 +3547,6 @@ fn grade_attachments_do_not_allocate(ctx: &PlayContext<'_>) {
         if now < 1_008 * MS || target != TARGETS[0] {
             continue;
         }
-        // Judge A: its combo cell then PERFECT's grade; judge B: its
-        // combo cell then the full-gauge grade.
         let (Some(ready_at), Some(judge_at)) = (play.timer(timer::READY), play.timer(timer::JUDGE))
         else {
             continue;
@@ -3928,16 +3578,9 @@ fn grade_attachments_do_not_allocate(ctx: &PlayContext<'_>) {
         0,
         "grade attachments: allocations"
     );
-    // 1 008 to 2 992 ms at every fifth frame.
     assert_eq!(witnessed, 25, "attached frames witnessed");
 }
 
-/// Gauges at the widget budget build without allocating, in a play and
-/// while loading: 32 767 flickering segments and 32 768 falling over all
-/// of them each step of 1 µs, both following the covers, at zero, tiny,
-/// half and full values as the shown gauge switches, on every target and
-/// view, into a full batch and a short one. The skins are prepared before
-/// counting.
 fn large_gauges_do_not_allocate(ctx: &PlayContext<'_>, views: &Views, descs: &[GaugeDesc]) {
     let look = |first: u16| {
         let at = |k: u16| [u32::from(first + 2 * k), u32::from(first + 2 * k + 1)];
@@ -4067,19 +3710,11 @@ fn large_gauges_do_not_allocate(ctx: &PlayContext<'_>, views: &Views, descs: &[G
         0,
         "large gauges: allocations"
     );
-    // The flicker's tip beside its segments, and every segment of the
-    // other; the short batch dropped the rest; loading drew every segment
-    // at the descriptor's start, the flicker's tip with them.
     assert_eq!(most, [32_768, 32_768]);
     assert!(drops > 0);
     assert_eq!(loading_quads, [32_768, 32_768]);
 }
 
-/// The readouts a stretch's frame `frame_no` gives with `view`: nothing
-/// known, then tempo, hi-speed and an exact duration, then a duration
-/// without a hi-speed, changing every 7 frames; a cover the view draws at
-/// 0 is off with a stored amount, the adjustment mode toggles, and
-/// HIDDEN+ at 0 switches on and off.
 fn stretch_readouts(frame_no: usize, view: LaneView) -> FrameReadouts {
     let base = readouts_for(view);
     let off = |shown: u16, stored: u16| if shown == 0 { stored } else { shown };
@@ -4104,8 +3739,6 @@ fn stretch_readouts(frame_no: usize, view: LaneView) -> FrameReadouts {
                 denominator: u128::from(15_000 + k),
             }),
             covers,
-            // Every variant known, the last two of them exactly half way
-            // in ms and in green, and the native block in Floating.
             duration_variants: std::array::from_fn(|i| {
                 let i = u128::try_from(i).unwrap_or(0);
                 Some(DurationRatio {
@@ -4133,10 +3766,6 @@ fn stretch_readouts(frame_no: usize, view: LaneView) -> FrameReadouts {
     }
 }
 
-/// Readouts allocate nothing per round, each prepared untracked: the
-/// first build and later ones through READY, a STOP, tempo and
-/// control changes and past the end, then an invalid frame and a build
-/// on the poisoned play; and an invalid first build.
 fn readouts_do_not_allocate(loaded: &Loaded, descs: &[GaugeDesc]) {
     let skin = &loaded.skin;
     let chart = ChartBuilder::new(150_000)
@@ -4157,8 +3786,6 @@ fn readouts_do_not_allocate(loaded: &Loaded, descs: &[GaugeDesc]) {
         meta: skin_model::ChartMetadata::UNKNOWN,
         autoplay: false,
         gauges: descs,
-        // The last note at 4 s plus 5 s; the background sound at 6 s does
-        // not anchor a normal play.
         attempt: Attempt::Full {
             lead_in: TimeUs(1_000 * MS),
             finish: TimeUs(9_000 * MS),
@@ -4226,8 +3853,6 @@ fn readouts_do_not_allocate(loaded: &Loaded, descs: &[GaugeDesc]) {
         }),
         ..readouts_for(lanes)
     };
-    // Per round: the remaining seconds at the first and last frames, and
-    // whether a duration was seen known and unknown.
     let mut seen = Vec::new();
     for (name, ctx) in [("readouts", &full), ("readouts round", &round)] {
         for _round in 0..2 {
@@ -4277,7 +3902,6 @@ fn readouts_do_not_allocate(loaded: &Loaded, descs: &[GaugeDesc]) {
             );
             seen.push((first, last, known));
         }
-        // An invalid first build, and the poisoned play after it.
         let mut play = skin.prepare(&chart, ctx).unwrap();
         TRACK.with(|t| t.set(true));
         let first = skin.build(&mut play, &frame(0, invalid), &loaded.uvs, &mut batch);
@@ -4296,8 +3920,6 @@ fn readouts_do_not_allocate(loaded: &Loaded, descs: &[GaugeDesc]) {
         assert_eq!(first, Err(BuildError::InvalidReadouts));
         assert_eq!(after, Err(BuildError::InvalidReadouts));
     }
-    // The play's finish at 9 s, the round's end at 5 s from 1.5 s; past
-    // both nothing remains.
     assert_eq!(
         seen,
         [
@@ -4309,11 +3931,6 @@ fn readouts_do_not_allocate(loaded: &Loaded, descs: &[GaugeDesc]) {
     );
 }
 
-/// The rhythm clock (`rhythm`) read by an element and a `when` timer,
-/// frame by frame across bar lines, a tempo change, a STOP, the completed
-/// tail past the play's finish point, then a retry's fresh attempt
-/// (prepared untracked) into Closing and a terminal frame without it:
-/// nothing allocates; with a positive control.
 fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
     let chart = ChartBuilder::new(150_000)
         .bar(TimeUs(0))
@@ -4360,7 +3977,6 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
     let gauges = [descs[0].start, descs[1].start].map(state);
     let notes = NoteFacts::default();
     let lanes = LaneView::NONE;
-    // (now, playing, complete, closing)
     let frame = |now: i64, playing: bool, complete: bool, closing: Option<TimeUs>| SkinFrame {
         judgments: None,
         fading: None,
@@ -4387,7 +4003,6 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
     };
     let mut batch = QuadBatch::with_capacity(skin.quad_capacity(), skin.run_capacity());
     let mut play = skin.prepare(&chart, &ctx).unwrap();
-    // The readings seen: off, and every value bucket of 250 ms.
     let (mut off, mut on, mut drawn) = (0, [false; 4], 0);
     let mut read = |play: &Play, batch: &QuadBatch| {
         let ms = play.state().timers[usize::from(timer::RHYTHM)];
@@ -4400,7 +4015,6 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
     };
     let mut results = Ok(());
     TRACK.with(|t| t.set(true));
-    // READY, playing, then the completed tail to past the finish at 9 s.
     for now in (-1_000 * MS..=10_000 * MS).step_by(16 * MS as usize) {
         batch.clear();
         let playing = now < 4_100 * MS;
@@ -4408,8 +4022,6 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
         results = results.and(skin.build(&mut play, &f, &uvs, &mut batch));
         read(&play, &batch);
     }
-    // A retry's fresh attempt, prepared untracked: READY again, then play
-    // into Closing at 3 s, then a terminal frame without Closing.
     TRACK.with(|t| t.set(false));
     play = skin.prepare(&chart, &ctx).unwrap();
     TRACK.with(|t| t.set(true));
@@ -4435,7 +4047,6 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
         off > 0 && on == [true; 4] && drawn > 0,
         "{off} {on:?} {drawn}"
     );
-    // The positive control: an allocation on this thread is counted.
     TRACK.with(|t| t.set(true));
     std::hint::black_box(Vec::<u8>::with_capacity(16));
     TRACK.with(|t| t.set(false));
@@ -4443,10 +4054,6 @@ fn rhythm_does_not_allocate(descs: &[GaugeDesc]) {
     ALLOCS.store(0, Ordering::Relaxed);
 }
 
-/// The whole chart's MAIN tempo (`chart.main_bpm`, 150.7 BPM shown as 150)
-/// read by a `when` timer's program and its validity by an element, over a
-/// play's frames and a practice round at k = 10: nothing
-/// allocates; with a positive control.
 fn main_bpm_does_not_allocate(descs: &[GaugeDesc]) {
     let chart = ChartBuilder::new(120_000)
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -4560,7 +4167,6 @@ fn main_bpm_does_not_allocate(descs: &[GaugeDesc]) {
         "{read:?}"
     );
     assert!(drawn > 0, "{drawn}");
-    // The positive control: an allocation on this thread is counted.
     TRACK.with(|t| t.set(true));
     std::hint::black_box(Vec::<u8>::with_capacity(16));
     TRACK.with(|t| t.set(false));
@@ -4568,15 +4174,6 @@ fn main_bpm_does_not_allocate(descs: &[GaugeDesc]) {
     ALLOCS.store(0, Ordering::Relaxed);
 }
 
-/// The load's and the play's progress bars (graphs 102 and 101) and the
-/// chart's 1× length (`chart.length_ms`, read by a `when` timer's
-/// program), over a play's frames from READY past its finish point, a
-/// practice round at k = 10 and loading frames with and without a chosen
-/// length and a full play's remaining time: nothing allocates; each
-/// bar draws, the length reads 125 400 in every frame of each attempt, and
-/// `time.remaining_s` 131 in each loading frame that gives 130.4 s, each
-/// kept in its own store reserved before counting; with a positive
-/// control.
 fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
     let mut chart = ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -4661,7 +4258,6 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
         lane_assist: skin_model::LaneAssist::OFF,
         replay: false,
     };
-    // The tap at 2 s plus 5 s.
     let full = ctx(
         Attempt::Full {
             lead_in: TimeUs(500 * MS),
@@ -4733,8 +4329,6 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
     ];
     let mut loading = skin.prepare_loading(Side::Left);
     let span = (-500 * MS..=8_000 * MS).step_by(16 * MS as usize);
-    // Each attempt's readings, one a frame, reserved before counting
-    // starts.
     let frames = span.clone().count();
     let mut read = [Vec::with_capacity(frames), Vec::with_capacity(frames)];
     let mut loading_read = Vec::with_capacity(300);
@@ -4770,7 +4364,6 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
     let given: Vec<i32> = loading_read.iter().step_by(3).copied().collect();
     assert_eq!(given, [131; 100], "{loading_read:?}");
     assert!(drawn > 0 && loading_drawn > 0, "{drawn} {loading_drawn}");
-    // The positive control: an allocation on this thread is counted.
     TRACK.with(|t| t.set(true));
     std::hint::black_box(Vec::<u8>::with_capacity(16));
     TRACK.with(|t| t.set(false));
@@ -4778,17 +4371,11 @@ fn progress_and_length_do_not_allocate(descs: &[GaugeDesc]) {
     ALLOCS.store(0, Ordering::Relaxed);
 }
 
-/// A program on every path (design.md "Scope of No Allocation", the
-/// program's executor): a float value and the draw after it, a sentinel
-/// value and the draw it suppresses, a gate and a guard that turn false
-/// and true as the combo moves, a caught error, and a branch; its first
-/// frame and later ones, then a poisoned play; with a positive control.
 fn programs_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     use present_support::{Builder, Cb, read, slot};
     use skin_model::present::{Arith, Cmp, Conv, Insn, MathFn, Val};
     let combo = || read("combo", skin_model::Ty::Int, None);
     let mut b = Builder::default();
-    // combo / 4 * 100, a float, then its floor; and a draw after it.
     let v = b.push(Cb::code(
         vec![
             Insn::Read { dst: 0, read: 0 },
@@ -4818,10 +4405,8 @@ fn programs_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
         Conv::Int,
     ));
     b.push(Cb::ret(Val::Bool(true), Conv::Truthy).after(v));
-    // A sentinel and the draw it suppresses.
     let s = b.push(Cb::ret(Val::Int(i64::from(i32::MAX)), Conv::Int));
     b.push(Cb::ret(Val::Bool(true), Conv::Truthy).after(s));
-    // A gate, then a guard, false at a low combo.
     b.push(Cb::ret(Val::Bool(true), Conv::Truthy).gate(read(
         "combo > 3",
         skin_model::Ty::Bool,
@@ -4833,7 +4418,6 @@ fn programs_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
         vec![read("combo", skin_model::Ty::Int, Some("combo > 5"))],
         Conv::Int,
     ));
-    // A caught error: nil + 1.
     b.push(Cb::code(
         vec![
             Insn::Const { dst: 0, k: 0 },
@@ -4850,7 +4434,6 @@ fn programs_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
         vec![],
         Conv::Int,
     ));
-    // A branch: combo < 2 and 1, or the combo.
     b.push(Cb::code(
         vec![
             Insn::Read { dst: 0, read: 0 },
@@ -4873,10 +4456,6 @@ fn programs_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
         vec![combo()],
         Conv::Int,
     ));
-    // Slider values (`Conv::Float`), each read by a paint's slider: the
-    // combo times 1e10, a finite value drawn and, from a combo of 2, past
-    // the bound; the combo over 0, non-finite (at 0) or NaN; a caught
-    // error; and one unavailable at a low combo.
     let mul = |k: u16| Insn::Arith {
         op: Arith::Mul,
         dst: 0,
@@ -5020,7 +4599,6 @@ fn programs_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     let tallies: &'static [Tally] =
         Box::leak((0..10).map(tally).collect::<Vec<_>>().into_boxed_slice());
     let mut play = skin.prepare(chart, ctx).unwrap();
-    // Every ok bit seen 0 and 1 where a path makes it so.
     let mut seen = vec![[false; 2]; n];
     TRACK.with(|t| t.set(true));
     for (i, now) in (0..3_000 * MS).step_by(16 * MS as usize).enumerate() {
@@ -5057,7 +4635,6 @@ fn programs_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
         ],
         "the paths each callback took"
     );
-    // A poisoned play: refused, and refused again, without allocating.
     let counted = PlayContext {
         empty_poor_counted: true,
         ..*ctx
@@ -5078,7 +4655,6 @@ fn programs_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     );
     assert_eq!(first, Err(BuildError::InconsistentTally));
     assert_eq!(after, Err(BuildError::InconsistentTally));
-    // The positive control: an allocation on this thread is counted.
     TRACK.with(|t| t.set(true));
     std::hint::black_box(Vec::<u8>::with_capacity(16));
     TRACK.with(|t| t.set(false));
@@ -5086,15 +4662,6 @@ fn programs_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     ALLOCS.store(0, Ordering::Relaxed);
 }
 
-/// The program's numerics past ±2^53 (design.md "Scope of No
-/// Allocation", the program's executor; "beatoraja Lua Skins", numbers):
-/// reads at `i32::MAX` multiplied past ±2^53 and past `i64`, promoted to
-/// the double; that product divided; the floor of 2^60 kept a float;
-/// negation and `abs` of ±2^53; and the state clock read as the source's
-/// double, past 2^53 µs and negative, each converted by `to_int` (the
-/// results past `i32` saturating to its ends, the clock's brought back
-/// within it). Every frame's outputs are the numerics' own values, so each
-/// path ran; with a positive control.
 fn promoted_numerics_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     use present_support::{Builder, Cb, read, slot};
     use skin_model::present::num::{arith, clock, math, neg, to_int};
@@ -5105,7 +4672,6 @@ fn promoted_numerics_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     let two_53 = Val::Int(1 << 53);
     let mut b = Builder::default();
     let mut want: Vec<Box<dyn Fn(i64) -> i32>> = Vec::new();
-    // r * r * r: past ±2^53, then past `i64`.
     b.push(Cb::code(
         vec![
             Insn::Read { dst: 0, read: 0 },
@@ -5120,7 +4686,6 @@ fn promoted_numerics_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     ));
     let rrr = arith(Arith::Mul, arith(Arith::Mul, r, r).unwrap(), r).unwrap();
     want.push(Box::new(move |_| to_int(rrr)));
-    // r * r / 7.
     b.push(Cb::code(
         vec![
             Insn::Read { dst: 0, read: 0 },
@@ -5136,7 +4701,6 @@ fn promoted_numerics_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     ));
     let rr7 = arith(Arith::Div, arith(Arith::Mul, r, r).unwrap(), Val::Int(7)).unwrap();
     want.push(Box::new(move |_| to_int(rr7)));
-    // floor(2^60) * r.
     b.push(Cb::code(
         vec![
             Insn::Const { dst: 0, k: 0 },
@@ -5160,7 +4724,6 @@ fn promoted_numerics_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     )
     .unwrap();
     want.push(Box::new(move |_| to_int(fl)));
-    // -(2^53) - abs(-(2^53)) - r: past ±2^53 again.
     b.push(Cb::code(
         vec![
             Insn::Const { dst: 0, k: 0 },
@@ -5192,7 +4755,6 @@ fn promoted_numerics_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     )
     .unwrap();
     want.push(Box::new(move |_| to_int(na)));
-    // The state clock plus 3.
     b.push(Cb::code(
         vec![
             Insn::StateUs { dst: 0 },
@@ -5207,7 +4769,6 @@ fn promoted_numerics_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     want.push(Box::new(|us| {
         to_int(arith(Arith::Add, clock(us), Val::Int(3)).unwrap())
     }));
-    // The state clock plus 3, less 2^53: within `i32` again past 2^53 µs.
     b.push(Cb::code(
         vec![
             Insn::StateUs { dst: 0 },
@@ -5313,11 +4874,8 @@ fn promoted_numerics_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
             assert_eq!(outs[i * n + k], [v, ok], "callback {k} at {us} µs");
         }
     }
-    // The clock past 2^53 µs and negative ran: -1 + 3 is 2, and 2^53 + 1
-    // µs reads as 2^53, plus 3 rounding to 2^53 + 4, less 2^53 4.
     assert_eq!(outs[n - 2], [2, 1]);
     assert_eq!(outs[2 * n + n - 1], [4, 1]);
-    // The positive control: an allocation on this thread is counted.
     TRACK.with(|t| t.set(true));
     std::hint::black_box(Vec::<u8>::with_capacity(16));
     TRACK.with(|t| t.set(false));
@@ -5325,19 +4883,10 @@ fn promoted_numerics_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     ALLOCS.store(0, Ordering::Relaxed);
 }
 
-/// The program's instructions no other guard runs (design.md "Scope of No
-/// Allocation", the program's executor): `Move`, `Not`, `Extreme` both
-/// ways, `Jump` (to the span's end too, which returns nil), `IDiv` and
-/// `Mod` with negative and zero divisors (a zero integer divisor a caught
-/// error), `Ceil`, the `Le` and `Ne` comparisons, and a float output's
-/// conversion, over the state clock at 0, negative and positive. Every
-/// frame's outputs are the numeric API's own results as the executor
-/// converts them, so each path ran; with a positive control.
 fn instructions_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     use present_support::{Builder, Cb, slot};
     use skin_model::present::num::{arith, clock, compare, extreme, math, to_float, to_int};
     use skin_model::present::{Arith, Cmp, Conv, Fail, Insn, MathFn, Val};
-    // The executor's conversion of a value output, restated.
     let int_out = |r: Result<Val, Fail>| match r {
         Err(Fail::Unavailable) => [0, 0],
         Err(Fail::Error) => [0, 1],
@@ -5346,7 +4895,6 @@ fn instructions_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
             [n, i32::from(n != i32::MIN && n != i32::MAX)]
         }
     };
-    // The clock `op` constant 0.
     let by = |op| {
         Cb::code(
             vec![
@@ -5367,7 +4915,6 @@ fn instructions_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     };
     let mut b = Builder::default();
     let mut want: Vec<Box<dyn Fn(i64) -> [i32; 2]>> = Vec::new();
-    // clock // k and clock % k, k each of 3, -4, 0 and 2.5.
     for k in [Val::Int(3), Val::Int(-4), Val::Int(0), Val::Float(2.5)] {
         for op in [Arith::IDiv, Arith::Mod] {
             let mut cb = by(op);
@@ -5376,7 +4923,6 @@ fn instructions_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
             want.push(Box::new(move |us| int_out(arith(op, clock(us), k))));
         }
     }
-    // math.ceil(clock / 4), through a moved register.
     b.push(Cb::code(
         vec![
             Insn::StateUs { dst: 0 },
@@ -5402,7 +4948,6 @@ fn instructions_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     want.push(Box::new(move |us| {
         int_out(arith(Arith::Div, clock(us), Val::Int(4)).and_then(|v| math(MathFn::Ceil, v)))
     }));
-    // math.max(clock, 2) and math.min(clock, -1.5).
     for (max, k) in [(true, Val::Int(2)), (false, Val::Float(-1.5))] {
         b.push(Cb::code(
             vec![
@@ -5422,7 +4967,6 @@ fn instructions_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
         ));
         want.push(Box::new(move |us| int_out(extreme(max, clock(us), k))));
     }
-    // if not (clock <= 0) then 1 elseif clock ~= -3 then 2 else 3.
     b.push(Cb::code(
         vec![
             Insn::StateUs { dst: 0 },
@@ -5479,7 +5023,6 @@ fn instructions_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
         };
         [v, 1]
     }));
-    // A jump to the span's end past a return of true: nil, false.
     b.push(Cb::code(
         vec![
             Insn::Const { dst: 0, k: 0 },
@@ -5491,7 +5034,6 @@ fn instructions_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
         Conv::Truthy,
     ));
     want.push(Box::new(|_| [0, 1]));
-    // clock / 3 as a float output: its bits.
     b.push(Cb::code(
         vec![
             Insn::StateUs { dst: 0 },
@@ -5592,15 +5134,12 @@ fn instructions_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
             assert_eq!(outs[i * n + k], w(us), "callback {k} at {us} µs");
         }
     }
-    // The paths ran: -7 // 3 is -3 and -7 % -4 is -3; an integer zero
-    // divisor is a caught error; the branches give 2, 1, 2, 1, 3.
     assert_eq!(outs[2 * n], [-3, 1]);
     assert_eq!(outs[2 * n + 3], [-3, 1]);
     assert_eq!(outs[2 * n + 4], [0, 1]);
     let branch = n - 3;
     let taken: Vec<i32> = (0..clocks.len()).map(|i| outs[i * n + branch][0]).collect();
     assert_eq!(taken, [2, 1, 2, 1, 3]);
-    // The positive control: an allocation on this thread is counted.
     TRACK.with(|t| t.set(true));
     std::hint::black_box(Vec::<u8>::with_capacity(16));
     TRACK.with(|t| t.set(false));
@@ -5608,10 +5147,6 @@ fn instructions_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     ALLOCS.store(0, Ordering::Relaxed);
 }
 
-/// The application readouts of frame `no`: the presents per second up to
-/// the ring's 1 024, the local time through a day's end and a year's, and
-/// the uptime from 23 h 59 min 59 s on, past `i32::MAX` ms after 300
-/// frames.
 fn app_for(no: usize) -> skin_model::AppReadouts {
     let k = i64::try_from(no).unwrap();
     let base = if no < 300 {
@@ -5633,10 +5168,6 @@ fn app_for(no: usize) -> skin_model::AppReadouts {
     }
 }
 
-/// The application fields (design.md "Scope of No Allocation"): numbers on
-/// each of the ten and a `when` timer reading the clock, over play frames
-/// and loading frames whose readouts move every frame and cross the
-/// uptime's `i32::MAX` ms: nothing allocates; with a positive control.
 fn app_readouts_do_not_allocate(
     chart: &Chart,
     ctx: &PlayContext<'_>,
@@ -5696,7 +5227,6 @@ fn app_readouts_do_not_allocate(
     ));
     elements.push(lanes_support::lanes_element());
     let loaded = load(
-        // The sheet's cycles name 32 `when` timers.
         (0..32)
             .map(|_| bool_program("clock.hour == 23 && app.uptime_h >= 24 && app.fps > 0"))
             .collect(),
@@ -5737,7 +5267,6 @@ fn app_readouts_do_not_allocate(
     };
     let mut play = skin.prepare(chart, ctx).unwrap();
     let mut loading = skin.prepare_loading(Side::Left);
-    // Per frame kind, the most digits drawn and whether the timer drew.
     let (mut digits, mut timed) = ([0; 2], [false; 2]);
     let digit = |q: &skin_model::Quad| {
         loaded
@@ -5777,11 +5306,8 @@ fn app_readouts_do_not_allocate(
         0,
         "application readouts: allocations"
     );
-    // Every number drew: at least a digit each, the year four and the
-    // uptime's hours six once past `i32::MAX` ms (596 523).
     assert!(digits.iter().all(|&d| d >= 20), "{digits:?}");
     assert_eq!(timed, [true, true], "the clock's timer");
-    // The positive control: an allocation on this thread is counted.
     TRACK.with(|t| t.set(true));
     std::hint::black_box(Vec::<u8>::with_capacity(16));
     TRACK.with(|t| t.set(false));
@@ -5789,10 +5315,6 @@ fn app_readouts_do_not_allocate(
     ALLOCS.store(0, Ordering::Relaxed);
 }
 
-/// A latch on a slot, the timer of two objects of one closure, built
-/// frame after frame as its condition comes and goes: slots, timer
-/// callbacks' runs and their timers allocate nothing;
-/// with a positive control.
 fn slots_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     use present_support::{Builder, Cb, read};
     use skin_model::present::{Cmp, Conv, Domain, Insn, OFF, SlotDef};
@@ -5887,7 +5409,6 @@ fn slots_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     let tallies: &'static [Tally] =
         Box::leak((0..10).map(tally).collect::<Vec<_>>().into_boxed_slice());
     let mut play = skin.prepare(chart, ctx).unwrap();
-    // The timer seen off and on.
     let mut seen = [false; 2];
     TRACK.with(|t| t.set(true));
     for (i, now) in (0..3_000 * MS).step_by(16 * MS as usize).enumerate() {
@@ -5904,7 +5425,6 @@ fn slots_do_not_allocate(chart: &Chart, ctx: &PlayContext<'_>) {
     TRACK.with(|t| t.set(false));
     assert_eq!(ALLOCS.load(Ordering::Relaxed), 0, "slots: allocations");
     assert_eq!(seen, [true, true], "the timer off and on");
-    // The positive control: an allocation on this thread is counted.
     TRACK.with(|t| t.set(true));
     std::hint::black_box(Vec::<u8>::with_capacity(16));
     TRACK.with(|t| t.set(false));

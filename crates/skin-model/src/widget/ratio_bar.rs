@@ -1,9 +1,3 @@
-//! The `ratio bar` widget (docs/stage3.md R6, S10-09d): an image cut to an
-//! exact ratio of its axis, or moved along a slider's travel by it. A
-//! slider never changes state: a press on it gives the ratio under the
-//! pointer as a command for the screen to carry out
-//! ([`Skin::drag_at`](crate::Skin::drag_at), [`Skin::hit_at`](crate::Skin::hit_at)).
-
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use super::ImageRef;
@@ -11,43 +5,21 @@ use crate::atlas::uv::FrameUv;
 use crate::canvas::f32_of;
 use crate::selection::Ratio;
 
-/// What a ratio bar shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RatioSource {
-    /// The cursor among the list's selectable rows
-    /// ([`SelectionView::position`](crate::SelectionView::position)).
     ListPosition,
-    /// The selected chart's best EX score over the largest its summary
-    /// allows; none without both or with a largest of 0.
     ExRate,
-    /// The selected chart's best EX play's judgments of one kind,
-    /// PERFECT (0) to POOR (4), over its own notes; none without one.
     JudgeRate(u8),
-    /// The selected chart's best max combo over its summary's notes, a
-    /// chart that draws included; none without a summary.
     ComboRate,
-    /// The system volume that plays, exactly
-    /// ([`VolumeReading::ratio`](crate::VolumeReading::ratio)); none before
-    /// the settings.
     SystemVolume,
-    /// The key volume that plays, exactly; none before the settings.
     KeyVolume,
-    /// The background volume that plays, exactly; none before the
-    /// settings.
     BackgroundVolume,
-    /// A play's score rate: a play skin's source, and only a play skin's,
-    /// as the two below.
     Score(ScoreRate),
-    /// The load's progress, `load.percent / 100`: live while the play
-    /// screen loads, 1 in a play's frames.
     LoadProgress,
-    /// The attempt's progress, `time.progress_ppm / 10⁶`: 0 while loading
-    /// and in READY, 1 from the attempt's end.
     SongProgress,
 }
 
 impl RatioSource {
-    /// Whether it is a play's source, which only a play skin draws.
     #[must_use]
     pub const fn play(self) -> bool {
         matches!(
@@ -56,8 +28,6 @@ impl RatioSource {
         )
     }
 
-    /// The play field it reads and the field's full scale, for the two
-    /// progress sources; `None` for any other.
     #[must_use]
     pub fn field(self) -> Option<(u16, u64)> {
         use crate::play::schema::field;
@@ -79,32 +49,17 @@ impl RatioSource {
     }
 }
 
-/// A play's score rate, exact, with `ex` the EX score, `p` the judged
-/// targets, `n` the attempt's targets, B and T the play's best and target
-/// ([`ScoreBasis`](crate::ScoreBasis)). An empty denominator gives 0;
-/// a rate past 1 draws at 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScoreRate {
-    /// `ex / 2n`.
     Current,
-    /// `ex / 2p` once the attempt has a judgment (1 while `p` is 0), 0
-    /// before.
     Judged,
-    /// The best paced to the judged targets over `2n`: `ghost[p] / 2n` by
-    /// the best play's series ([`PlayScore::pace`](crate::PlayScore::pace))
-    /// while the attempt has one, else `⌊B · p / n⌋ / 2n`; none for a chart
-    /// that declares `#RANDOM`.
     PacedBest,
-    /// `B / 2n`; none for a chart that declares `#RANDOM`.
     Best,
-    /// The target paced alike, `⌊T · p / n⌋ / 2n`.
     PacedTarget,
-    /// `T / 2n`.
     Target,
 }
 
 impl ScoreRate {
-    /// Every rate, in index order.
     pub const ALL: [Self; 6] = [
         Self::Current,
         Self::Judged,
@@ -114,14 +69,12 @@ impl ScoreRate {
         Self::Target,
     ];
 
-    /// Its index in [`ALL`](Self::ALL).
     #[must_use]
     pub const fn index(self) -> usize {
         self as usize
     }
 }
 
-/// Which way a slider moves as its ratio grows, on the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SliderDirection {
     Up,
@@ -130,7 +83,6 @@ pub enum SliderDirection {
     Left,
 }
 
-/// How a ratio bar draws its ratio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RatioForm {
     /// The image cut to the ratio of its width from the left, or with
@@ -148,23 +100,19 @@ pub enum RatioForm {
     },
 }
 
-/// A ratio bar as a front end builds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RatioBarDef {
-    /// The sheet image.
     pub image: u32,
     pub form: RatioForm,
     pub source: RatioSource,
 }
 
-/// A loaded ratio bar: its definition and its image.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RatioBar {
     pub(crate) def: RatioBarDef,
     pub(crate) image: ImageRef,
 }
 
-/// Why a ratio bar was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RatioBarError {
     #[error("the ratio bar's image does not exist")]
@@ -176,15 +124,12 @@ pub enum RatioBarError {
     Range,
 }
 
-/// What a press on a slider asks for: its source set to `value`, in 0 to
-/// 1. The screen carries it out; the skin changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SliderCommand {
     pub source: RatioSource,
     pub value: Ratio,
 }
 
-/// The denominator of a slider command's value: a millionth of the travel.
 pub const SLIDER_STEPS: u64 = 1_000_000;
 
 /// `r` as a fraction, divided once and never clamped: the source's graph
@@ -199,11 +144,6 @@ pub(crate) fn fraction(r: Ratio) -> f32 {
     f32_of(f)
 }
 
-/// The rect and uv of a bar showing `f` of `[x, y, w, h]` with frame
-/// `frame`, `f` drawn at most 1: a ratio above 1 draws the whole box. The
-/// source extends its region past the image for one
-/// (`skin/SkinGraph.java:100-105`), which an atlas cannot give; valid data
-/// never gets there, since a best EX never passes the largest.
 pub(crate) fn cut(
     vertical: bool,
     [x, y, w, h]: [f32; 4],
@@ -223,9 +163,6 @@ pub(crate) fn cut(
     (rect, FrameUv { uv, ..frame })
 }
 
-/// A slider's rect `[x, y, w, h]` moved by `f` of `range`, a checked
-/// range: `f · n`, at most 24 + 28 significant bits, is exact in `f64`,
-/// then divided by `d` and rounded to `f32`.
 pub(crate) fn slide(
     direction: SliderDirection,
     range: Ratio,
@@ -251,19 +188,13 @@ pub(crate) fn slide(
 pub(crate) struct Hit {
     pub(crate) source: RatioSource,
     pub(crate) direction: SliderDirection,
-    /// The rect at ratio 0, placed: left, top, width, height.
     pub(crate) rect: [f32; 4],
-    /// The travel's length in target pixels.
     pub(crate) range: f32,
-    /// A target pixel per reference pixel: the ends snap within one
-    /// reference pixel.
     pub(crate) scale: f32,
-    /// The target size of that build.
     pub(crate) target: [u32; 2],
 }
 
 impl Hit {
-    /// The command a press at `[px, py]` gives, when it lies on the travel.
     pub(crate) fn at(&self, [px, py]: [f32; 2]) -> Option<SliderCommand> {
         let [x, y, w, h] = self.rect;
         let b = y + h;

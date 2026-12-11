@@ -1,9 +1,3 @@
-//! The result kind of the model (docs/stage3.md S10-09g): a result skin
-//! loads against the result schema and refuses what only play or
-//! selection draws; its state is filled from each result view and built
-//! into frames; a value is shown, hidden (read as `i32::MIN`, drawn as
-//! nothing) or unavailable (its validity false).
-
 mod result_support;
 mod selection_support;
 
@@ -27,9 +21,6 @@ fn text(value: TextValue) -> TextDef {
     }
 }
 
-/// A result skin draws images, image choices, numbers and chart text, and
-/// refuses the lanes, a gauge, a judge, a cover paint, the song list, a
-/// ratio bar and a selection string, each at its element.
 #[test]
 fn a_result_skin_refuses_what_only_play_or_selection_draws() {
     let widgets = || WidgetDefs {
@@ -70,7 +61,6 @@ fn a_result_skin_refuses_what_only_play_or_selection_draws() {
             "{refused:?}: {got:?}"
         );
     }
-    // A play timer past the result's two is not a result timer.
     let mut elements = ok;
     elements.push(ElementDef {
         timer: TimerRef::Builtin(result_timer::BUILTIN),
@@ -82,9 +72,6 @@ fn a_result_skin_refuses_what_only_play_or_selection_draws() {
     ));
 }
 
-/// The result entry points refuse a skin of another kind, or stay inert;
-/// a result skin's play and selection entry points refuse, and a state
-/// another result skin made draws nothing.
 #[test]
 fn result_entry_points_refuse_other_kinds() {
     let elements = || vec![relement(Source::Image(0), [0, 0, 10, 10], None)];
@@ -111,7 +98,6 @@ fn result_entry_points_refuse_other_kinds() {
         play.build_result(&mut inert, &frame, &fx.uvs, &mut fx.batch),
         Err(BuildError::Kind)
     );
-    // The result skin refuses a play, a play frame and selection.
     let chart = ChartBuilder::new(150_000).build().unwrap();
     let ctx = PlayContext {
         meta: ChartMetadata::UNKNOWN,
@@ -149,7 +135,6 @@ fn result_entry_points_refuse_other_kinds() {
             )
             .is_err()
     );
-    // A state of another result skin, or of a play skin, draws nothing.
     let other = rload(elements(), WidgetDefs::default()).unwrap();
     let mut foreign = other.prepare_result();
     assert_eq!(
@@ -169,14 +154,10 @@ fn result_entry_points_refuse_other_kinds() {
             .attach_result_text(&mut foreign, TextTable::default()),
         Err(TextTableError::Foreign)
     );
-    // Its own state draws.
     fx.frame(0);
     assert_eq!(fx.drawn().len(), 1);
 }
 
-/// `update_result` fills every field from the view: the chart's under
-/// every status, the result's, the timing's and the best's while ready, a
-/// hidden best value as `i32::MIN`.
 #[test]
 fn a_view_fills_the_result_fields() {
     let mut fx = RFx::new(rload(vec![], WidgetDefs::default()).unwrap());
@@ -193,9 +174,7 @@ fn a_view_fills_the_result_fields() {
         (field::COUNT_GREAT, 2),
         (field::COUNT_POOR, 5),
         (field::COUNT_EMPTY_POOR, 6),
-        // GREAT to POOR early, with the early empty POORs: 1 + 1 + 2 + 3 + 4.
         (field::COUNT_FAST, 11),
-        // 1 + 2 + 2 + 2 + 2.
         (field::COUNT_SLOW, 9),
         (field::COUNT_EARLY_PERFECT, 10),
         (field::COUNT_EARLY_PERFECT + 1, 390),
@@ -206,7 +185,6 @@ fn a_view_fills_the_result_fields() {
         (field::RATE_CURRENT_BP, 8_333),
         (field::RESULT_GRADE, 6),
         (field::RESULT_NEXT_RANK, 17),
-        // NORMAL's clear type.
         (field::RESULT_CLEAR, 5),
         (field::RESULT_CLEARED, 1),
         (field::TIMING_VALID, 1),
@@ -217,7 +195,6 @@ fn a_view_fills_the_result_fields() {
         (field::BEST_EX_DIFF, 100),
         (field::BEST_BP, 23),
         (field::BEST_BP_DIFF, -3),
-        // HARD's clear type.
         (field::BEST_CLEAR, 6),
         (field::BEST_EX_UPDATED, 1),
         (field::BEST_BP_UPDATED, 1),
@@ -243,7 +220,6 @@ fn a_view_fills_the_result_fields() {
     }
     assert_eq!(fx.res.timing().unwrap().samples, 500);
     assert_eq!(fx.res.timelines().unwrap().bins().len(), 4);
-    // Hidden: the BP and its difference read `i32::MIN`, the best known.
     fx.view(&ready(1_000, best(ResultNumber::Hidden), 4));
     let f = |slot: u16| fx.res.state().fields[usize::from(slot)];
     assert_eq!(f(field::BEST_KNOWN), 1);
@@ -251,7 +227,6 @@ fn a_view_fills_the_result_fields() {
     assert_eq!(f(field::BEST_BP_DIFF), i32::MIN);
     assert_eq!(f(field::BEST_MAX_COMBO), i32::MIN);
     assert_eq!(f(field::BEST_MAX_COMBO_DIFF), i32::MIN);
-    // Unavailable best: every best field is 0 and invalid.
     fx.view(&ready(1_000, BestView::Unavailable, 4));
     let f = |slot: u16| fx.res.state().fields[usize::from(slot)];
     for slot in (field::BEST_KNOWN..=field::BEST_RATE_UPDATED)
@@ -259,7 +234,6 @@ fn a_view_fills_the_result_fields() {
     {
         assert_eq!(f(slot), 0, "slot {slot}");
     }
-    // An unknown chart fact is invalid; a difficulty outside 1 to 5 is 0.
     let mut v = ready(1, BestView::Unavailable, 1);
     v.chart = skin_model::ResultChart {
         difficulty: Some(6),
@@ -273,9 +247,6 @@ fn a_view_fills_the_result_fields() {
     assert_eq!(f(field::CHART_NOTES), 0);
 }
 
-/// The chart's judgment class is the chart's under every status: a class
-/// of 1 or 3 reads it and valid, ready or unavailable; one above 4 and an
-/// unknown one read 0 and not valid, so 180 holds for neither.
 #[test]
 fn the_judgment_class_is_the_charts_under_every_status() {
     let mut fx = RFx::new(rload(vec![], WidgetDefs::default()).unwrap());
@@ -306,11 +277,6 @@ fn the_judgment_class_is_the_charts_under_every_status() {
     }
 }
 
-/// The play's target and its rate are filled under every status (design.md
-/// "Personal Bests", Target): T 1 234 over 900 notes reads 1 234 and
-/// `⌊12 340 000 / 1 800⌋` = 6 855 basis points, ready or unavailable; with
-/// the notes unknown the rate is 0, with no note it is 0, and a target
-/// past the bound reads at [`VALUE_MAX`](skin_model::RESULT_VALUE_MAX).
 #[test]
 fn the_target_and_its_rate_fill_under_every_status() {
     let fields = |status, target, notes| {
@@ -338,9 +304,6 @@ fn the_target_and_its_rate_fill_under_every_status() {
     assert_eq!(fields(unavailable, u32::MAX, Some(1)), [max, max]);
 }
 
-/// The fields a result state reads after a view are exactly
-/// [`ResultFields::of`] that view, the conversion an import reads at load:
-/// for shown, hidden and unavailable values and an unavailable view.
 #[test]
 fn the_state_reads_the_views_result_fields() {
     let mut fx = RFx::new(rload(vec![], WidgetDefs::default()).unwrap());
@@ -362,12 +325,6 @@ fn the_state_reads_the_views_result_fields() {
     assert_eq!(hidden.0[usize::from(field::BEST_BP_DIFF)], i32::MIN);
 }
 
-/// C12: a number on the BP difference and an element whose visibility
-/// reads it, under a shown, a hidden and an unavailable value. The number
-/// carries the best's validity as its guard, as a front end joins it. The
-/// number draws −3, nothing, nothing; the element draws, draws (a hidden
-/// value reads `i32::MIN`, which is not 0), and does not draw (its guard
-/// is false).
 #[test]
 fn a_hidden_value_reads_min_and_its_number_draws_nothing() {
     let skin = rload(
@@ -396,7 +353,6 @@ fn a_hidden_value_reads_min_and_its_number_draws_nothing() {
         fx.frame(0);
         (fx.at_y(100.0), fx.at_y(200.0), fx.at_y(300.0))
     };
-    // Shown −3: ten glyphs show the magnitude.
     assert_eq!(
         frame(best(ResultNumber::Shown(-3))),
         (vec![(DIGITS, 3)], vec![(5, 0)], vec![])
@@ -408,9 +364,6 @@ fn a_hidden_value_reads_min_and_its_number_draws_nothing() {
     assert_eq!(frame(BestView::Unavailable), (vec![], vec![], vec![]));
 }
 
-/// C14: a view that goes ready, unavailable, then ready shows the values,
-/// then the chart's fields alone, then the values again; each number
-/// carries its group's validity as its guard.
 #[test]
 fn an_unavailable_view_shows_the_chart_alone() {
     let skin = rload(
@@ -452,7 +405,6 @@ fn an_unavailable_view_shows_the_chart_alone() {
             .filter(|(_, q)| !q.is_empty())
             .collect()
     };
-    // B differs from A in its score, best, timing and timelines.
     let a = ready(1_234, best(ResultNumber::Shown(1)), 2);
     let b = result_support::other();
     let b_values = vec![
@@ -461,7 +413,6 @@ fn an_unavailable_view_shows_the_chart_alone() {
         (300.0, vec![d(4), d(3), d(2), d(1)]),
         (400.0, vec![d(4), d(4), d(4)]),
     ];
-    // What B alone gives a fresh state of the same skin.
     let mut fresh = RFx::new(fx.skin.clone());
     fresh.view(&b);
     fresh.frame(33);
@@ -483,8 +434,6 @@ fn an_unavailable_view_shows_the_chart_alone() {
         assert_eq!(shown(&fx), vec![(200.0, vec![d(1), d(2)])], "{why:?}");
         assert_eq!(fx.res.timing(), None);
         assert!(fx.res.timelines().is_none());
-        // Nothing of A survives B: every field, the timing, the timelines
-        // and the frame are B's alone.
         fx.view(&b);
         fx.frame(33);
         assert_eq!(shown(&fx), b_values, "{why:?}");
@@ -495,8 +444,6 @@ fn an_unavailable_view_shows_the_chart_alone() {
     }
 }
 
-/// The fade-out timer is off until its start, and a `when` timer runs over
-/// the result's fields.
 #[test]
 fn the_result_timers_follow_the_frame() {
     let mut def = selection_support::skin_def(
@@ -527,9 +474,6 @@ fn the_result_timers_follow_the_frame() {
     assert_eq!(fx.at_y(200.0), vec![]);
 }
 
-/// The text requests show the chart's strings of the last view, each cut
-/// to `MAX_TEXT_BYTES`; the state keeps at most twice that a string, and
-/// a table of another length is refused.
 #[test]
 fn result_text_is_the_charts_and_bounded() {
     let mut fx = RFx::new(
@@ -566,8 +510,6 @@ fn result_text_is_the_charts_and_bounded() {
         .update_result(&mut fx.res, &ready(1, BestView::Unavailable, 1), &big)
         .unwrap();
     assert!(fx.res.resident_bytes() <= bound);
-    // Strings growing view after view, from a fresh state, keep at most
-    // twice `MAX_TEXT_BYTES` each, however often they grow.
     let mut res = fx.skin.prepare_result();
     let bound = res.resident_bytes() + 6 * 2 * u64::try_from(MAX_TEXT_BYTES).unwrap();
     let mut no_bins = ready(1, BestView::Unavailable, 1);
@@ -617,9 +559,6 @@ fn result_text_is_the_charts_and_bounded() {
     assert_eq!(lines, 1);
 }
 
-/// The result's lines are play's for the same strings: control
-/// characters are dropped before a line is cut, so 511 tabs inside a
-/// 513-byte title leave both of its letters.
 #[test]
 fn result_text_drops_control_characters_before_cutting() {
     let mut fx = RFx::new(
@@ -665,7 +604,6 @@ fn result_text_drops_control_characters_before_cutting() {
     assert_eq!(result.first().map(String::as_str), Some("AB"));
 }
 
-/// An image choice selects by a result field: the clear type.
 #[test]
 fn an_image_choice_selects_by_a_result_field() {
     let choice = ImageChoiceDef {
@@ -700,7 +638,6 @@ fn an_image_choice_selects_by_a_result_field() {
     assert_eq!(v.chart, chart());
     fx.view(&v);
     fx.frame(0);
-    // NORMAL's clear type, 5.
     assert_eq!(fx.at_y(0.0), vec![(5, 0)]);
     for (clear, image) in [
         (skin_model::LampKey::Perfect, 9),
@@ -750,7 +687,6 @@ fn a_result_number_leaves_out_the_i32_extremes() {
     assert_eq!(fx.at_y(200.0), d("2147483646"));
     assert_eq!(fx.at_y(300.0), vec![]);
     assert_eq!(fx.at_y(400.0), d("2147483647"));
-    // The same numbers on selection.
     let numbers = srcs
         .iter()
         .map(|s| skin_model::NumberDef {
@@ -791,9 +727,6 @@ fn a_result_number_leaves_out_the_i32_extremes() {
     assert_eq!(at(400.0), d("2147483647"));
 }
 
-/// Bitmap text on result: laid out from the last view's chart strings by
-/// `attach_result_bitmap_text`, one glyph quad per character, nothing
-/// before it is called, and laid out again for a new view.
 #[test]
 fn result_bitmap_text_follows_the_view() {
     let (_dir, sheet) = selection_support::bitmap_sheet();
@@ -828,19 +761,12 @@ fn result_bitmap_text_follows_the_view() {
     fx.skin.attach_result_bitmap_text(&mut fx.res);
     fx.frame(0);
     assert_eq!(fx.batch.quads().len(), 2);
-    // A state of another skin is left as it is.
     let mut foreign = rload(vec![], WidgetDefs::default())
         .unwrap()
         .prepare_result();
     fx.skin.attach_result_bitmap_text(&mut foreign);
 }
 
-/// The build of a result frame the preparation filled keeps its timers: a
-/// `when` timer reading a runtime output stays as the preparation left it
-/// though the runtime writes that output between the two, and the next
-/// frame's preparation reads it (docs/stage3.md S7-07; design.md
-/// "beatoraja Lua Skins", the frame sequence). A selection skin refuses
-/// the result's preparation.
 #[test]
 fn a_prepared_result_frame_is_built_without_its_timers_filled_again() {
     let outs = [skin_model::output::OutTy::Bool];
@@ -877,7 +803,6 @@ fn a_prepared_result_frame_is_built_without_its_timers_filled_again() {
     prepare(&mut fx, 32);
     fx.frame(32);
     assert_eq!(fx.at_y(0.0), vec![(4, 0)], "the next preparation starts it");
-    // Unprepared, the build fills the timers itself.
     fx.res.outputs_mut()[0] = 0;
     fx.frame(48);
     assert_eq!(fx.at_y(0.0), vec![]);
@@ -889,8 +814,6 @@ fn a_prepared_result_frame_is_built_without_its_timers_filled_again() {
     );
 }
 
-/// Readouts whose every part is told apart: 1 024 presents (the most),
-/// 30 827-12-31 23:59:58 and 600 h of uptime exactly.
 const APP: skin_model::AppReadouts = skin_model::AppReadouts {
     fps: 1_024,
     uptime_us: 2_160_000_000_000,
@@ -904,7 +827,6 @@ const APP: skin_model::AppReadouts = skin_model::AppReadouts {
     },
 };
 
-/// A result skin drawing `value` as a six-cell number at y = 100.
 fn app_number(value: &str) -> RFx {
     RFx::new(
         rload(
@@ -918,7 +840,6 @@ fn app_number(value: &str) -> RFx {
     )
 }
 
-/// The digits drawn at y = 100.
 fn app_digits(fx: &RFx) -> Vec<u16> {
     fx.at_y(100.0)
         .into_iter()
@@ -954,8 +875,6 @@ fn numbers_20_to_29_read_the_result_frames_application_readouts() {
         fx.frame(0);
         assert_eq!(app_digits(&fx), want, "{value}");
     }
-    // 3 725 999 ms: 1 h, 2 min, 5 s, at the next frame with no view; a
-    // view between leaves the frame's readouts drawn.
     for (value, want) in [
         ("app.uptime_h", vec![1]),
         ("app.uptime_m", vec![2]),
@@ -972,15 +891,11 @@ fn numbers_20_to_29_read_the_result_frames_application_readouts() {
         fx.frame(32);
         assert_eq!(app_digits(&fx), want, "{value} after a view");
     }
-    // A view's fields hold none of them: they are the frame's.
     let fields = ResultFields::of(&ready(1, BestView::Unavailable, 1));
     let app = usize::from(field::APP_FPS)..=usize::from(field::APP_UPTIME_S);
     assert!(fields.0[app].iter().all(|&v| v == 0));
 }
 
-/// A readout outside its field's range refuses the result frame, at its
-/// preparation and at its build, and nothing is drawn; the next valid
-/// frame draws.
 #[test]
 fn an_invalid_readout_refuses_the_result_frame() {
     let mut fx = app_number("clock.month");
@@ -1017,8 +932,6 @@ fn an_invalid_readout_refuses_the_result_frame() {
     assert_eq!(app_digits(&fx), [1, 2]);
 }
 
-/// C14: a result's fields hold the player's totals under every status,
-/// an unavailable view's too, split from the full total as on selection.
 #[test]
 fn the_player_totals_fill_the_result_fields() {
     let totals = |play_us: u64| skin_model::PlayerTotals {
@@ -1043,14 +956,12 @@ fn the_player_totals_fill_the_result_fields() {
         ResultFields::of(&unavailable).0[usize::from(field::RESULT_VALID)],
         0
     );
-    // A state reads them after the view, as the fields give them.
     let mut fx = RFx::new(rload(vec![], WidgetDefs::default()).unwrap());
     fx.view(&unavailable);
     assert_eq!(
         fx.res.state().fields[usize::from(field::PLAYER_TIME_H)..=usize::from(field::PLAYER_NOTES)],
         full
     );
-    // The time's boundaries.
     unavailable.totals = totals(2_147_483_647 * 1_000_000);
     assert_eq!(player(&unavailable)[..3], [596_523, 14, 7]);
     unavailable.totals = totals(u64::MAX);

@@ -4640,7 +4640,6 @@ mod tests {
     fn angles_reduce_into_one_turn() {
         assert_eq!(radians(0.0), 0.0);
         assert_eq!(radians(360.0), 0.0);
-        // Just below a whole turn rounds to 2π in f32; it reads 0.
         assert_eq!(radians(-1e-6), 0.0);
         assert!(radians(359.0) < std::f32::consts::TAU);
     }

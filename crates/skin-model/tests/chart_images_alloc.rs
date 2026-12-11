@@ -1,14 +1,3 @@
-//! A play skin's frames drawing the chart's own images allocate nothing
-//! (S10-12 design §4.5): play frames with both images installed, with one
-//! absent and with none, under every stretch, the native-size ones
-//! included, and loading frames while the images are unavailable,
-//! published and absent, with the fields and the negated conditions that
-//! read them; setting the images between frames allocates nothing either.
-//!
-//! A counting global allocator counts allocations made on threads that opt
-//! in (a thread-local flag), so the test harness's own threads do not
-//! disturb the count. This file holds a single test for the same reason.
-
 mod lanes_support;
 mod play_support;
 mod widget_support;
@@ -64,7 +53,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// The allocations `f` makes on this thread.
 fn counted(f: impl FnOnce()) -> u64 {
     let before = ALLOCS.load(Ordering::Relaxed);
     TRACK.with(|t| t.set(true));
@@ -109,7 +97,6 @@ fn uv(native: [u32; 2]) -> ChartUv {
     }
 }
 
-/// The live key of the tests' frames.
 const KEY: ChartKey = ChartKey {
     renderer: 1,
     installation: 2,
@@ -119,7 +106,6 @@ const KEY: ChartKey = ChartKey {
 
 #[test]
 fn chart_image_frames_do_not_allocate() {
-    // The positive control: the counter sees an allocation on this thread.
     let n = counted(|| {
         std::hint::black_box(Vec::<u8>::with_capacity(64));
     });
@@ -145,11 +131,9 @@ fn chart_image_frames_do_not_allocate() {
         ChartTable::new(Some(uv([640, 480])), Some(uv([200, 600])), None).keyed(KEY),
         ChartTable::new(None, Some(uv([1, 1])), None).keyed(KEY),
         ChartTable::ABSENT.keyed(KEY),
-        // Another array's: unavailable while loading, absent in a play.
         ChartTable::new(Some(uv([640, 480])), None, None).keyed(other),
     ];
 
-    // Play frames, the images set between them.
     let mut h = Harness::new(skin.clone(), &chart(), &play_support::full(0));
     h.play.set_chart_live(Some(KEY));
     h.frame(0, &[]);
@@ -164,7 +148,6 @@ fn chart_image_frames_do_not_allocate() {
     }
     assert!(drawn > 0);
 
-    // Loading frames: unavailable, then each table, then unavailable.
     let uvs = uvs(&skin);
     let mut loading = skin.prepare_loading(skin_model::Side::Left);
     loading.set_chart_live(Some(KEY));

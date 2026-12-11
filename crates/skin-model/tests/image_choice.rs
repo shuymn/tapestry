@@ -1,11 +1,3 @@
-//! Expression-selected images: the selection rules, each entry's span,
-//! cycle, track and native size, the region box, the charges and the load
-//! errors.
-//!
-//! Unless stated: one element on `ready` at `(100, 100, 40, 40)` in
-//! `screen`, choosing by `combo - 1`, so a combo of `n` selects entry
-//! `n − 1` and a combo of 0 hides it.
-
 mod lanes_support;
 mod play_support;
 mod widget_support;
@@ -26,8 +18,6 @@ use widget_support::{
 
 const KEY: [i32; 4] = [100, 100, 40, 40];
 
-/// An entry of `frames` frames of `image` from `first`, without a cycle,
-/// track or native size.
 fn part(image: u32, first: u16, frames: u16) -> ImageChoicePart {
     ImageChoicePart {
         span: ImageSpan {
@@ -70,7 +60,6 @@ fn chooser(i: u32) -> skin_model::ElementDef {
     element(Source::ImageChoice(i), KEY, Place::SCREEN)
 }
 
-/// [`chooser`] of table 0 in `left`, a region with a box.
 fn left_chooser() -> skin_model::ElementDef {
     let place = Place {
         region: Region::Left,
@@ -79,7 +68,6 @@ fn left_chooser() -> skin_model::ElementDef {
     element(Source::ImageChoice(0), KEY, place)
 }
 
-/// The image and frame drawn at `ms` with `combo`, and the quad's rect.
 fn shown_at(h: &mut play_support::Harness, ms: i64, combo: u32) -> Vec<(u32, u16, [f32; 4])> {
     h.tally = tally(combo);
     h.frame(ms, &[]);
@@ -101,8 +89,6 @@ fn selection_hides_below_zero_and_past_the_table_as_told() {
             )
         };
         let mut h = harness(load(vec![chooser(0)], widgets(vec![t])).unwrap());
-        // −1 hides; 0 and the last select themselves; a hole is blank;
-        // the length, and anything past it, hides or selects entry 0.
         let past = match past_table {
             PastTable::Hide => vec![],
             PastTable::First => vec![(TEN, 2, rect)],
@@ -159,8 +145,6 @@ fn a_hole_at_entry_zero_hides_every_fallback() {
 
 #[test]
 fn a_span_animates_only_its_frames() {
-    // Frames 3–5 of ten over 300 ms on `ready`; the image's own cycle
-    // is not used.
     let t = table("0", vec![Some(cycled(part(TEN, 3, 3), 300, timer::READY))]);
     let mut h = harness(load(vec![chooser(0)], widgets(vec![t])).unwrap());
     h.frame(0, &[]);
@@ -176,8 +160,6 @@ fn a_span_animates_only_its_frames() {
 
 #[test]
 fn each_entry_keeps_its_own_clock() {
-    // Entry 0: frames 0–3 over 400 ms on `ready`; entry 1: frames 5–9 over
-    // 500 ms on `judge`.
     let t = table(
         "combo",
         vec![
@@ -191,15 +173,12 @@ fn each_entry_keeps_its_own_clock() {
     let frame = |h: &mut play_support::Harness, ms: i64, combo: u32| {
         shown_at(h, ready + ms, combo).first().map(|&(_, f, _)| f)
     };
-    // `judge` is off: entry 1 shows its first frame.
     assert_eq!(frame(&mut h, 150, 1), Some(5));
     assert_eq!(frame(&mut h, 150, 0), Some(1));
     h.tally = tally(1);
     h.frame(ready + 200, &[judgment(ready + 200, Judgment::Great, 1)]);
-    // 100 ms into `judge`'s 500: frame 6; `ready` runs on meanwhile.
     assert_eq!(frame(&mut h, 300, 1), Some(6));
     assert_eq!(frame(&mut h, 450, 0), Some(0));
-    // Back on entry 1, its clock did not restart.
     assert_eq!(frame(&mut h, 700, 1), Some(5));
     assert_eq!(frame(&mut h, 900, 1), Some(7));
 }
@@ -210,7 +189,6 @@ fn an_entry_samples_its_own_track_on_the_element_timer() {
     p1.track = Some(rect([300, 300, 80, 20]));
     let t = table("combo", vec![Some(part(TEN, 0, 1)), Some(p1)]);
     let skin = load(vec![left_chooser()], widgets(vec![t])).unwrap();
-    // The region's box holds both entries' tracks, whichever is shown.
     let p = skin.placement(
         &skin.canvas([1_920, 1_080]),
         &skin_model::Layout::AUTHOR,
@@ -248,8 +226,6 @@ fn every_entry_with_its_own_track_leaves_the_element_track_out_of_the_box() {
     );
 }
 
-/// The quad sizes of a 16×16 and a 64×32 entry kept at their native size
-/// over a 40×40 key, on a 16:9 target of `height` lines.
 fn native_sizes(native: fn([u32; 2]) -> Native, height: u32) -> Vec<[f32; 2]> {
     let mut a = part(TEN, 0, 1);
     a.native = Some(native([16, 16]));
@@ -269,13 +245,10 @@ fn native_sizes(native: fn([u32; 2]) -> Native, height: u32) -> Vec<[f32; 2]> {
 
 #[test]
 fn each_entry_keeps_its_own_native_size() {
-    // Stretch 9: the frame's size in target pixels, whatever the key.
     let exact = |h| native_sizes(Native::Exact, h);
     assert_eq!(exact(720), [[24.0, 24.0], [96.0, 48.0]]);
     assert_eq!(exact(1_080), [[16.0, 16.0], [64.0, 32.0]]);
     assert_eq!(exact(2_160), [[8.0, 8.0], [32.0, 16.0]]);
-    // Stretch 8: shrunk to fit the 40×40 key, never enlarged. The 64-wide
-    // entry fits from a scale of 1.6 up.
     let fit = |h| native_sizes(Native::NoLarger, h);
     assert_eq!(fit(720), [[24.0, 24.0], [40.0, 20.0]]);
     assert_eq!(fit(1_080), [[16.0, 16.0], [40.0, 20.0]]);
@@ -285,9 +258,6 @@ fn each_entry_keeps_its_own_native_size() {
 
 #[test]
 fn one_quad_per_element_and_ops_per_reference() {
-    // Table 0 (4 ops) referenced by every element, table 1 (6 ops) by the
-    // last one or by none: each reference charges its table's selector,
-    // an unreferenced table nothing.
     let shared = table("abs(combo - 1)", vec![Some(part(TEN, 0, 1)); 5]);
     let other = table("abs(combo - 1) + 1", vec![Some(part(TEN, 0, 1))]);
     assert_eq!((shared.value.op_count(), other.value.op_count()), (4, 6));
@@ -296,17 +266,14 @@ fn one_quad_per_element_and_ops_per_reference() {
     assert_eq!(skin.quad_capacity(), 2);
     assert_eq!(skin.ops().total(), 2 * 4);
     assert_eq!(skin.choice_ref_count(), 6);
-    // At the op cap: every element references table 0.
     assert_eq!(MAX_ELEMENTS * 4, MAX_SKIN_OPS);
     let skin = load(vec![chooser(0); MAX_ELEMENTS], tables()).unwrap();
     assert_eq!(skin.ops().total(), MAX_SKIN_OPS);
-    // Past it: the last references table 1 instead.
     let mut elements = vec![chooser(0); MAX_ELEMENTS - 1];
     elements.push(chooser(1));
     assert!(matches!(load(elements, tables()), Err(LoadError::Ops(_))));
 }
 
-/// A track of [`MAX_TRACK_KEYS`] keys, 1 ms apart.
 fn long_track() -> Track {
     let keys: Vec<_> = (0..i64::try_from(MAX_TRACK_KEYS).unwrap())
         .map(|i| KeyDef {
@@ -331,8 +298,6 @@ fn long_track() -> Track {
 fn override_tracks_count_their_keys_once_per_table() {
     let mut p = part(TEN, 0, 1);
     p.track = Some(long_track());
-    // 255 tables of one long track, each referenced by two elements, and
-    // the elements' own keys: exactly at the cap.
     let with = |tables: usize, refs: usize| {
         let elements = (0..tables)
             .flat_map(|i| std::iter::repeat_n(chooser(u32::try_from(i).unwrap()), refs))
@@ -345,7 +310,6 @@ fn override_tracks_count_their_keys_once_per_table() {
     assert_eq!(255 * MAX_TRACK_KEYS + 2 * 255 + 1, MAX_SKIN_KEYS + 255);
     assert_eq!(255 * MAX_TRACK_KEYS + 255, MAX_SKIN_KEYS - 1);
     assert!(with(255, 1).is_ok());
-    // A second reference adds its element's key only.
     assert!(matches!(
         with(255, 2),
         Err(LoadError::TooManyKeys { n }) if n == MAX_SKIN_KEYS - 1 + 255
@@ -389,7 +353,6 @@ fn tables_refuse_what_they_cannot_draw() {
             ImageChoiceError::Span { choice: 1 }
         ));
     }
-    // The last frame and a span of every frame are inside.
     assert!(load(vec![chooser(0)], widgets(vec![entry(part(TEN, 9, 1))])).is_ok());
     assert!(
         load(
@@ -491,7 +454,6 @@ fn a_follower_checks_every_entry_track() {
         follow: skin_model::Follow::COVER,
         ..Place::SCREEN
     };
-    // Without lanes the reach is 0: at the bound is inside.
     assert!(load(vec![e.clone()], widgets(vec![t.clone()])).is_ok());
     let lanes = Some(lanes_support::simple());
     let err = widget_support::load_fit(

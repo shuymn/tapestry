@@ -1,7 +1,3 @@
-//! The transition probe's `dev: probe-miss` (dev-tools): each refusal of an
-//! atlas's rebind is named by `PackedPages::not_held_why` as the check that
-//! made it (the pages' variant, kept layers or skin folder; a file not
-//! held; a cell not held), and it names none where the rebind succeeds.
 #![cfg(feature = "dev-tools")]
 
 mod image_support;
@@ -19,8 +15,6 @@ fn pattern(w: u32, h: u32, seed: u8) -> RgbaImage {
     RgbaImage::from_fn(w, h, |x, y| Rgba([x as u8 ^ seed, y as u8, seed, 200]))
 }
 
-/// A sheet of the files' rectangles (`None`: the whole file) and a colour
-/// cell of `solid`.
 fn sheet(root: &Path, cuts: &[(&str, Option<[u32; 4]>)], solid: Option<[u8; 4]>) -> Sheet {
     let mut b = SheetBuilder::new(&Root::new(root).unwrap());
     for &(name, rect) in cuts {
@@ -39,13 +33,11 @@ fn sheet(root: &Path, cuts: &[(&str, Option<[u32; 4]>)], solid: Option<[u8; 4]>)
     b.finish()
 }
 
-/// Room for a text layer.
 const LIMITS_TEXT: AtlasLimits = AtlasLimits {
     max_side: 2_048,
     ..LIMITS
 };
 
-/// `not_held_why` names a refusal exactly when the rebind refuses.
 fn why(atlas: &Atlas, sheet: &Sheet, variant: Variant, kept: KeptLayers) -> Option<NotHeldWhy> {
     let why = atlas.shared_pages().not_held_why(sheet, variant, kept);
     assert_eq!(
@@ -70,7 +62,6 @@ fn each_refusal_of_a_rebind_is_named() {
         .atlas_reserving(Variant::Lo, LIMITS_TEXT, false, &|| false)
         .unwrap();
     let none = KeptLayers::NONE;
-    // Held: no refusal.
     assert_eq!(why(&built, &base, Variant::Lo, none), None);
     assert!(
         built
@@ -78,7 +69,6 @@ fn each_refusal_of_a_rebind_is_named() {
             .root()
             .ends_with(d.path().file_name().unwrap())
     );
-    // The header: each of variant, kept layers and folder apart.
     assert_eq!(
         why(&built, &base, Variant::Hi, none),
         Some(NotHeldWhy::Header {
@@ -110,7 +100,6 @@ fn each_refusal_of_a_rebind_is_named() {
             root: true
         })
     );
-    // A file not held.
     assert_eq!(
         why(
             &built,
@@ -120,7 +109,6 @@ fn each_refusal_of_a_rebind_is_named() {
         ),
         Some(NotHeldWhy::File("b.png".to_owned()))
     );
-    // A cell not held: another rectangle of a held file, another colour.
     assert_eq!(
         why(
             &built,
@@ -139,7 +127,6 @@ fn each_refusal_of_a_rebind_is_named() {
         ),
         Some(NotHeldWhy::Cell(_, [0, 0, 4, 4]))
     ));
-    // A file rewritten at other dimensions: another identity, not held.
     save(d.path(), "a.png", &pattern(14, 10, 1));
     assert_eq!(
         why(

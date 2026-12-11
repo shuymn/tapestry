@@ -1,10 +1,3 @@
-//! A chart's BGA pictures before play (design.md "Rendering and Skins",
-//! BGA): each name resolved by the source's format priority inside the
-//! chart's folder (T08), each picture read through the production reader
-//! (every BMP variant a real library holds, the format from the content,
-//! GIF absent), a small picture centred at the top of its 256 canvas, and
-//! the packing ladder, which always ends within its budget.
-
 mod image_support;
 
 use std::fs::{self, File};
@@ -26,7 +19,6 @@ fn never() -> bool {
     false
 }
 
-/// The file `name` resolves to in `root`, by its file name.
 fn resolved(root: &Path, name: &str) -> Result<(String, bool), Unresolved> {
     let dir = ChartDir::new(root).unwrap();
     match resolve(&dir, name, &fixed) {
@@ -49,26 +41,21 @@ fn image_resolves_through_the_source_priority_order() {
     let root = d.path();
     touch(root, "scene.bmp");
     touch(root, "scene.jpg");
-    // An existing picture name is searched for again by priority.
     assert_eq!(resolved(root, "scene.bmp"), Ok(("scene.jpg".into(), false)));
     assert_eq!(resolved(root, "scene.jpg"), Ok(("scene.jpg".into(), false)));
-    // A missing name: videos first, then pictures.
     touch(root, "clip.png");
     touch(root, "clip.wmv");
     assert_eq!(resolved(root, "clip.mpg"), Ok(("clip.wmv".into(), true)));
     assert_eq!(resolved(root, "clip"), Ok(("clip.wmv".into(), true)));
     touch(root, "still.png");
     assert_eq!(resolved(root, "still.bmp"), Ok(("still.png".into(), false)));
-    // An existing name of another extension is used as written.
     touch(root, "odd.dat");
     touch(root, "odd.png");
     assert_eq!(resolved(root, "odd.dat"), Ok(("odd.dat".into(), false)));
-    // An existing video name is searched for in the video list.
     touch(root, "mv.avi");
     touch(root, "mv.mp4");
     assert_eq!(resolved(root, "mv.avi"), Ok(("mv.mp4".into(), true)));
     assert_eq!(resolved(root, "none.png"), Err(Unresolved::Missing));
-    // Names that leave the folder read nothing (T08).
     let outer = dir();
     touch(outer.path(), "secret.png");
     let inner = outer.path().join("chart");
@@ -81,7 +68,6 @@ fn image_resolves_through_the_source_priority_order() {
     );
 }
 
-/// The cell of `name` in `root` at its full-quality content.
 fn cell(root: &Path, name: &str) -> Result<CellPixels, Absent> {
     let dir = ChartDir::new(root).unwrap();
     let BgaBinding::Resolved { path, key, .. } = resolve(&dir, name, &fixed) else {
@@ -99,15 +85,11 @@ fn cell(root: &Path, name: &str) -> Result<CellPixels, Absent> {
     )
 }
 
-/// The cell's texel at content `(x, y)`.
 fn at(c: &CellPixels, x: u32, y: u32) -> [u8; 4] {
     let i = (((y + CELL_GUTTER) * c.padded[0] + x + CELL_GUTTER) * 4) as usize;
     c.texels[i..i + 4].try_into().unwrap()
 }
 
-/// A small picture with an alpha channel sits at the top centre of a
-/// transparent canvas, a PNG's transparency chunk and a BMP's alpha mask
-/// included; a larger one keeps its own size.
 // Source: SF-017
 #[test]
 fn small_picture_with_alpha_centres_on_a_transparent_canvas() {
@@ -116,20 +98,16 @@ fn small_picture_with_alpha_centres_on_a_transparent_canvas() {
     let c = cell(d.path(), "s.png").unwrap();
     assert_eq!(c.native, [100, 50]);
     assert_eq!(c.padded, [258, 258]);
-    // ⌊(256 − 100) / 2⌋ = 78: columns 78 to 177, rows 0 to 49.
     assert_eq!(at(&c, 78, 0), [255, 0, 0, 255]);
     assert_eq!(at(&c, 177, 49), [255, 0, 0, 255]);
     for (x, y) in [(77, 0), (178, 0), (78, 50), (0, 255), (255, 255)] {
         assert_eq!(at(&c, x, y), [0; 4], "({x}, {y}) is transparent");
     }
-    // A picture past 256 keeps its own size.
     save(d.path(), "l.png", &solid(300, 20, [0, 255, 0, 255]));
     let c = cell(d.path(), "l.png").unwrap();
     assert_eq!(c.padded, [302, 22]);
     assert_eq!(at(&c, 0, 0), [0, 255, 0, 255]);
-    // The gutter repeats the edge.
     assert_eq!(&c.texels[..4], &[0, 255, 0, 255]);
-    // An RGB PNG with a transparency chunk, and a BMP with an alpha mask.
     let mut png = Vec::new();
     {
         let mut e = ::png::Encoder::new(&mut png, 4, 2);
@@ -148,7 +126,6 @@ fn small_picture_with_alpha_centres_on_a_transparent_canvas() {
     }
 }
 
-/// 32-bit BMP rows of `PIXELS` with `a` in every texel's fourth byte.
 fn argb(a: u8) -> Vec<u8> {
     rows(|r| {
         r.iter()
@@ -160,11 +137,6 @@ fn argb(a: u8) -> Vec<u8> {
     })
 }
 
-/// A small picture with no alpha channel stays opaque, its margin included:
-/// its canvas is black (`play/bga/BGImageProcessor.java:50` at `0.8.9`
-/// shows it). An RGB PNG, a JPEG, a paletted BMP, a 32-bit BMP without an
-/// alpha mask (its fourth byte reserved, not read), and one with an alpha
-/// mask but alpha 0 everywhere, which has no alpha: drawn opaque.
 // Source: SF-017
 #[test]
 fn small_opaque_picture_centres_on_a_black_canvas() {
@@ -205,13 +177,9 @@ fn small_opaque_picture_centres_on_a_black_canvas() {
     }
 }
 
-/// The test picture's colours: red, green, blue and white.
 const PALETTE: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
-/// Its 4×2 indices, top row first.
 const PIXELS: [[u8; 4]; 2] = [[0, 1, 2, 3], [3, 2, 1, 0]];
 
-/// A BMP of `PIXELS` (bits per pixel `bpp`, compression `compression`,
-/// info header of `header` bytes) whose rows `rows` gives bottom-up.
 fn bmp(bpp: u16, compression: u32, header: u32, palette: &[[u8; 3]], data: &[u8]) -> Vec<u8> {
     let masks = header > 40;
     let offset = 14 + header + 4 * palette.len() as u32;
@@ -232,8 +200,6 @@ fn bmp(bpp: u16, compression: u32, header: u32, palette: &[[u8; 3]], data: &[u8]
     b.extend_from_slice(&(palette.len() as u32).to_le_bytes());
     b.extend_from_slice(&0_u32.to_le_bytes());
     if masks {
-        // Red, green, blue and alpha masks, then the rest of the V4 or V5
-        // header zeroed (colour space 0, `LCS_CALIBRATED_RGB`).
         for m in [0x00FF_0000_u32, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000] {
             b.extend_from_slice(&m.to_le_bytes());
         }
@@ -246,7 +212,6 @@ fn bmp(bpp: u16, compression: u32, header: u32, palette: &[[u8; 3]], data: &[u8]
     b
 }
 
-/// Rows bottom-up, each padded to 4 bytes, of `row(indices)`.
 fn rows(row: impl Fn(&[u8; 4]) -> Vec<u8>) -> Vec<u8> {
     let mut out = Vec::new();
     for r in PIXELS.iter().rev() {
@@ -261,11 +226,9 @@ fn rgb(i: u8) -> [u8; 3] {
     PALETTE[usize::from(i)]
 }
 
-/// Every BMP variant a surveyed library holds, built here.
 fn variants() -> Vec<(&'static str, Vec<u8>)> {
     let two = [PALETTE[0], PALETTE[2]];
     let one = |r: &[u8; 4]| {
-        // Red where the index is even, blue where odd.
         let bits = r.iter().fold(0_u8, |acc, &i| (acc << 1) | (i & 1));
         vec![bits << 4]
     };
@@ -295,8 +258,6 @@ fn variants() -> Vec<(&'static str, Vec<u8>)> {
             })
             .collect()
     };
-    // RLE: each pixel a run of one, an end of line after each row, an end
-    // of bitmap after the last.
     let rle = |nibbles: bool| {
         let mut out = Vec::new();
         for r in PIXELS.iter().rev() {
@@ -342,13 +303,11 @@ fn bmp_variants_decode_through_the_production_reader() {
             }
         }
     }
-    // The format is the content's: a PNG named `.bmp` decodes.
     save(d.path(), "png.bmp", &solid(3, 3, [9, 8, 7, 255]));
     assert_eq!(
         at(&cell(d.path(), "png.bmp").unwrap(), 126, 0),
         [9, 8, 7, 255]
     );
-    // A GIF, and a file of no known signature, are absent, not an error.
     let mut gif = Vec::new();
     RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))
         .write_to(&mut std::io::Cursor::new(&mut gif), ImageFormat::Gif)
@@ -362,7 +321,6 @@ fn bmp_variants_decode_through_the_production_reader() {
 #[test]
 fn a_refused_allocation_leaves_the_picture_absent() {
     let d = dir();
-    // A BMP, whose decoder's own bound (about 2 KiB) is far below the cell.
     solid(300, 300, [1, 2, 3, 255])
         .save_with_format(d.path().join("s.bmp"), ImageFormat::Bmp)
         .unwrap();
@@ -372,18 +330,12 @@ fn a_refused_allocation_leaves_the_picture_absent() {
     };
     let native = probe(&path, &key, &fixed).unwrap();
     let read = |limit| read_cell(&path, &key, native, [300, 300], &never, &fixed, Some(limit));
-    // The file's bytes, then the cell beside the picture it is made from
-    // (300² and 302² × 4 bytes), which holds the most of the read.
     let cell = 300 * 300 * 4 + 302 * 302 * 4;
     assert_eq!(read(0), Err(Absent::Refused));
     assert_eq!(read(cell - 1), Err(Absent::Refused));
     assert!(read(cell).is_ok());
 }
 
-/// A large picture fitted to a small cell, its file under the limit: the
-/// decoded picture is held to the limit too, refused from the header's
-/// size before it is allocated, so the picture is absent rather than the
-/// allocation past it made.
 #[test]
 fn a_large_picture_in_a_small_cell_is_refused_before_it_is_decoded() {
     let d = dir();
@@ -404,9 +356,6 @@ fn a_large_picture_in_a_small_cell_is_refused_before_it_is_decoded() {
     assert_eq!(cell.padded, [64 + 2 * CELL_GUTTER, 48 + 2 * CELL_GUTTER]);
 }
 
-/// A video one byte past a picture's 64 MiB file cap resolves as a video,
-/// under its own cap (`MAX_VIDEO_FILE_BYTES`): the game reads none of it.
-/// A picture of that size stays over the images' cap.
 #[test]
 fn a_video_past_the_picture_file_cap_resolves() {
     let d = dir();
@@ -422,7 +371,6 @@ fn sizes(n: usize, size: [u32; 2]) -> Vec<Option<[u32; 2]>> {
     vec![Some(stored_size(size)); n]
 }
 
-/// Every cell lies on its page, its gutter included, and no two overlap.
 fn check(p: &bga::Packing, budget: u32) {
     assert!(p.pages <= budget, "{} pages", p.pages);
     let cells: Vec<_> = p.cells.iter().flatten().collect();
@@ -447,15 +395,11 @@ fn check(p: &bga::Packing, budget: u32) {
 
 #[test]
 fn packing_ladder_steps_down_and_terminates() {
-    // A set that fits stays exact.
     let small = sizes(200, [256, 256]);
     let p = pack(&small, PAGE_BUDGET);
     assert_eq!(p.step, Step::Full);
     check(&p, PAGE_BUDGET);
     assert!(p.cells.iter().flatten().all(|c| c.content == [256, 256]));
-    // Over budget: steps down to the first cap that fits, the small ones
-    // exact. Thirteen 4 094×2 000 pictures take two to a page (seven
-    // pages); capped at 2 048 (2 048×1 000) they take four (four pages).
     let mut mixed = sizes(13, [4_094, 2_000]);
     mixed.extend(sizes(10, [100, 100]));
     mixed.push(None);
@@ -465,11 +409,9 @@ fn packing_ladder_steps_down_and_terminates() {
     assert_eq!(p.cells[0].unwrap().content, [2_048, 1_000]);
     assert_eq!(p.cells[13].unwrap().content, [256, 256]);
     assert_eq!(p.cells[23], None);
-    // Seven 4 094² pictures fit one to a page until capped at 1 024.
     let p = pack(&sizes(7, [4_094, 4_094]), PAGE_BUDGET);
     assert_eq!(p.step, Step::Cap(1_024));
     check(&p, PAGE_BUDGET);
-    // 1 296 canvases need 7 pages exact: the last step, two pages.
     let most = sizes(1_296, [256, 256]);
     let p = pack(&most, PAGE_BUDGET);
     assert_eq!(p.step, Step::Grid);
@@ -481,8 +423,6 @@ fn packing_ladder_steps_down_and_terminates() {
             .flatten()
             .all(|c| c.content == [GRID_SIDE, GRID_SIDE])
     );
-    // The last step keeps the aspect within 128; a wide set that fits
-    // before it stops at its cap.
     assert_eq!(Step::Grid.content([4_094, 1_000]), [128, 31]);
     let wide = pack(&[Some([4_094, 1_000]); 1_296], PAGE_BUDGET);
     assert_eq!(wide.step, Step::Cap(512));

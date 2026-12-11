@@ -1,9 +1,3 @@
-//! The selection skin (docs/stage3.md R6, S10-09d): the `song list` over
-//! the view's rows around the cursor, its parts at their placements'
-//! anchors, the `ratio bar`'s exact ratios and its slider's commands, the
-//! fields, strings and timers a view and a frame give, and the checks that
-//! keep each kind's widgets on its own screen.
-
 mod selection_support;
 
 use bms_model::{ChartBuilder, TimeUs};
@@ -20,7 +14,6 @@ use skin_model::{
     selection_timer,
 };
 
-/// A view of rows `a`, `b` and `c` with the cursor on `cursor`.
 fn three(cursor: usize) -> skin_model::SelectionView {
     view(vec![chart("a"), chart("b"), chart("c")], Some(cursor))
 }
@@ -46,9 +39,6 @@ fn list_skin(def: skin_model::SongListDef) -> Fx {
     )
 }
 
-/// Slot `i` shows row `cursor + i − center`, the selected placement at the
-/// center slot and the unselected elsewhere; a slot whose row the window
-/// lacks draws nothing (the player's window carries the list's ring).
 #[test]
 fn slots_show_the_rows_around_the_cursor_without_wrapping() {
     let mut fx = list_skin(list(7, 3));
@@ -62,7 +52,6 @@ fn slots_show_the_rows_around_the_cursor_without_wrapping() {
         fx.frame(0);
         assert_eq!(bars(&fx), want, "cursor {cursor}");
     }
-    // An empty list draws no slot.
     fx.view(&view(Vec::new(), None));
     fx.frame(0);
     assert!(fx.drawn().is_empty());
@@ -79,22 +68,14 @@ fn a_slot_without_its_placement_draws_no_part() {
     let mut fx = list_skin(def);
     fx.view(&three(1));
     fx.frame(0);
-    // Only the center slot: its bar and its lamp (unplayed).
     assert_eq!(fx.images(), [1, 2]);
 }
 
-/// Each part sits at its offset from its placement's sampled bottom-left
-/// corner, the placement's height read this frame: a part's top is
-/// `bar_h − part_y − part_h` of its y-up values below the bar's top.
 #[test]
 fn parts_hang_from_their_placements_bottom_left_corner() {
     let mut def = list(2, 0);
-    // The center slot grows from 50 to 150 tall over 100 ms; slot 1 is 80
-    // tall.
     def.placements[0][1].part.track = keys(&[(0, [10, 300, 200, 50]), (100, [10, 300, 200, 150])]);
     def.placements[1][0].part.track = rect([20, 500, 200, 80]);
-    // A lamp 30×10 at x 5, its bottom 10 above the bar's bottom (y-up
-    // y = 10): its keys hold `−(10 + 10)`.
     def.lamp = lamps([5, -20, 30, 10]);
     let mut fx = list_skin(def);
     fx.view(&view(vec![chart("a"), chart("b")], Some(0)));
@@ -117,8 +98,6 @@ fn parts_hang_from_their_placements_bottom_left_corner() {
     }
 }
 
-/// The passes draw every bar, then the row texts, the lamps, the levels and
-/// the labels, each over every slot.
 #[test]
 fn parts_draw_pass_by_pass() {
     let mut def = list(2, 0);
@@ -140,7 +119,6 @@ fn parts_draw_pass_by_pass() {
         .unwrap();
     fx.frame(0);
     let digits = selection_support::DIGITS;
-    // A text line is no sheet image: it shows as `TEXT`.
     const TEXT: u32 = u32::MAX;
     let order: Vec<u32> = fx
         .drawn()
@@ -165,7 +143,6 @@ fn parts_draw_pass_by_pass() {
     );
 }
 
-/// A rasterized line of one em.
 fn line() -> Option<TextImage> {
     TextImage::new(
         FrameUv {
@@ -177,8 +154,6 @@ fn line() -> Option<TextImage> {
     )
 }
 
-/// A slot whose placement's track has ended and hides draws nothing of its
-/// own.
 #[test]
 fn a_placement_past_its_hiding_end_draws_no_part() {
     let mut def = list(2, 0);
@@ -195,9 +170,6 @@ fn a_placement_past_its_hiding_end_draws_no_part() {
     assert_eq!(fx.images(), [1, 2]);
 }
 
-/// Placement visibilities on every slot and destination are charged once
-/// per arm, as each slot evaluates one placement once a frame; at the
-/// budget's edge the skin still loads and draws.
 #[test]
 fn placement_visibilities_are_charged_as_they_run() {
     let mut def = list(60, 0);
@@ -229,8 +201,6 @@ fn placement_visibilities_are_charged_as_they_run() {
     assert_eq!(fx.images().len(), 3 * n);
 }
 
-/// A frame evaluates each populated slot's placement visibility once,
-/// however many parts hang from it.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_frame_runs_each_slots_placement_once() {
@@ -249,7 +219,6 @@ fn a_frame_runs_each_slots_placement_once() {
     assert_eq!(skin_model::evaluations() - before, 3);
 }
 
-/// Several song list elements draw the same rows from one row text table.
 #[test]
 fn song_list_elements_share_one_row_text_table() {
     let mut def = list(2, 0);
@@ -280,13 +249,9 @@ fn song_list_elements_share_one_row_text_table() {
     assert_eq!(lines, 4);
 }
 
-/// Row text in a bitmap font is laid out per row slot from its row's string
-/// and drawn glyph by glyph; each slot charges a field's glyphs to the
-/// quad budget.
 #[test]
 fn bitmap_row_text_lays_out_each_row() {
     let (_dir, skin) = selection_support::bitmap_list(3, 0);
-    // Per slot: the bar, a field's 256 glyphs, a lamp and the labels.
     assert_eq!(skin.quad_capacity(), 3 * (2 + 256 + 3));
     assert!(!skin.has_outline_text());
     let mut fx = Fx::new(skin);
@@ -294,7 +259,6 @@ fn bitmap_row_text_lays_out_each_row() {
         vec![chart("A"), chart("AB"), folder("B", 1)],
         Some(0),
     ));
-    // A bitmap row asks for no raster line.
     let req = fx
         .skin
         .selection_text_requests(&fx.sel, fx.target, &fx.layout);
@@ -302,8 +266,6 @@ fn bitmap_row_text_lays_out_each_row() {
     fx.skin.attach_selection_bitmap_text(&mut fx.sel);
     fx.frame(0);
     let quads = fx.batch.quads();
-    // Three bars, then the glyphs of "A" and "AB"; the folder row has no
-    // style of its own, so it shows no text.
     assert_eq!(quads.len(), 3 + 1 + 2);
     let glyph_x: Vec<f32> = quads[3..].iter().map(|q| q.rect[0]).collect();
     assert_eq!(glyph_x, [10.0, 10.0, 15.0]);
@@ -311,15 +273,12 @@ fn bitmap_row_text_lays_out_each_row() {
     assert_eq!(glyph_y[0] + 100.0, glyph_y[1]);
 }
 
-/// Room for a text layer beside the sheet's pages.
 const TEXT_LIMITS: skin_model::AtlasLimits = skin_model::AtlasLimits {
     max_side: 2_048,
     max_layers: 4,
     reserved_layers: 1,
 };
 
-/// A skin whose only outline text is its song list's row text reserves the
-/// atlas's text layer and names its row text's font file.
 #[test]
 fn row_text_reserves_the_text_layer_and_names_its_font() {
     let mut def = list(1, 0);
@@ -358,9 +317,6 @@ fn row_text_reserves_the_text_layer_and_names_its_font() {
     assert!(atlas.text_layer().is_some());
 }
 
-/// A chart row draws its bar and text in the chart style, a folder row in
-/// the folder style, the "all charts" row in its own; the styles' images and
-/// text sit apart.
 #[test]
 fn each_row_kind_takes_its_style() {
     let mut def = list(3, 0);
@@ -401,8 +357,6 @@ fn each_row_kind_takes_its_style() {
     assert_eq!(rows, [(0, "a"), (1, "f"), (2, "ALL")]);
 }
 
-/// A row's lamp image follows its typed lamp, the gauge's look choosing
-/// a cleared one; a hazard clear shows the full combo's.
 #[test]
 fn lamps_follow_the_typed_lamp() {
     let best = |lamp| RowScore::Best {
@@ -452,7 +406,6 @@ fn lamps_follow_the_typed_lamp() {
             "{score:?}"
         );
     }
-    // A missing style draws nothing.
     let mut def = list(1, 0);
     def.lamp = lamps([0, -10, 10, 10]);
     def.lamp[LampKey::Failed.index()] = None;
@@ -464,8 +417,6 @@ fn lamps_follow_the_typed_lamp() {
     assert_eq!(fx.images(), [1]);
 }
 
-/// A chart row's level draws in its difficulty's style, the style without
-/// one taking a chart without `#DIFFICULTY`; a folder row has no level.
 #[test]
 fn levels_draw_in_their_difficultys_style() {
     let mut def = list(4, 0);
@@ -495,12 +446,9 @@ fn levels_draw_in_their_difficultys_style() {
             _ => None,
         })
         .collect();
-    // Each cell is 10 wide from the style's x, the slot's x 10 added.
     assert_eq!(glyphs, [(1, 10.0), (2, 20.0), (7, 1_010.0), (0, 5_010.0)]);
 }
 
-/// Labels draw long notes, mines and random in that order, each from its
-/// fact; without a summary only random can draw.
 #[test]
 fn labels_follow_the_row_features() {
     let mut def = list(4, 0);
@@ -590,9 +538,6 @@ fn bar(form: RatioForm, source: RatioSource) -> RatioBarDef {
     }
 }
 
-/// A bar cuts its image to exactly the ratio of its width from the left,
-/// or of its height from the bottom, the uv cut alike; a slider moves by
-/// the ratio of its range; with no ratio it draws nothing.
 #[test]
 fn ratio_bars_draw_the_exact_ratio() {
     let slider = |direction| RatioForm::Slider {
@@ -651,10 +596,6 @@ fn ratio_bars_draw_the_exact_ratio() {
     assert!(fx.batch.quads().is_empty());
 }
 
-/// A slider's range is exact: 401/2 at half moves it 100.25, and a press
-/// 100.25 along its travel gives half, where a floored 200 would draw at
-/// 100 and give 0.50125. A range past `MAX_COORD` or with a denominator
-/// outside 1 to `MAX_RANGE_DENOMINATOR` is refused.
 #[test]
 fn a_slider_range_is_exact() {
     let slider = |numerator, denominator| {
@@ -707,7 +648,6 @@ fn a_slider_range_is_exact() {
     };
     let max = u64::from(skin_model::MAX_COORD.unsigned_abs());
     let top = skin_model::MAX_RANGE_DENOMINATOR;
-    // 0/0 passes the value bound, so only the denominator's refuses it.
     assert!(refused(load_one(slider(0, 0))));
     assert!(refused(load_one(slider(1, 0))));
     assert!(refused(load_one(slider(1, top + 1))));
@@ -715,10 +655,6 @@ fn a_slider_range_is_exact() {
     assert!(load_one(slider(top * max, top)).is_ok());
 }
 
-/// A press on a changeable slider's travel, as last built, gives the exact
-/// ratio under it, snapped at the ends; off the travel, on a slider that did
-/// not draw, one that is not changeable, or after a resize not yet drawn, it
-/// gives nothing. The state does not change.
 #[test]
 fn a_slider_press_gives_a_command_and_changes_nothing() {
     let slider = |direction, changeable| RatioForm::Slider {
@@ -738,7 +674,6 @@ fn a_slider_press_gives_a_command_and_changes_nothing() {
     };
     let third = skin_model::SLIDER_STEPS / 3;
     for (direction, start, along) in [
-        // The rect at ratio 0 is [100, 100, 40, 20]; its bottom is 120.
         (SliderDirection::Up, [110.0, 120.0], [0.0, -1.0]),
         (SliderDirection::Down, [110.0, 120.0], [0.0, 1.0]),
         (SliderDirection::Right, [100.0, 110.0], [1.0, 0.0]),
@@ -772,9 +707,7 @@ fn a_slider_press_gives_a_command_and_changes_nothing() {
             "{direction:?}"
         );
         assert_eq!(format!("{:?}", fx.sel), before);
-        // A resize not yet drawn gives nothing; the next build does.
         assert_eq!(fx.skin.drag_at(&fx.sel, at(100.0), [1_280, 720]), None);
-        // With no ratio the slider does not draw, so it takes no press.
         fx.view(&view(Vec::new(), None));
         fx.frame(0);
         assert_eq!(fx.skin.drag_at(&fx.sel, at(100.0), fx.target), None);
@@ -785,7 +718,6 @@ fn a_slider_press_gives_a_command_and_changes_nothing() {
     fx.view(&v);
     fx.frame(0);
     assert_eq!(fx.skin.drag_at(&fx.sel, [150.0, 110.0], fx.target), None);
-    // A slider hidden by its visibility takes no press.
     let mut skin_fx = {
         let mut e = element(Source::RatioBar(0), [100, 100, 40, 20]);
         e.visible = Some(boolean("cursor.chart"));
@@ -811,7 +743,6 @@ fn a_slider_press_gives_a_command_and_changes_nothing() {
             .drag_at(&skin_fx.sel, [150.0, 110.0], skin_fx.target),
         None
     );
-    // A slider whose track moves is pressed where the last build put it.
     let mut e = element(Source::RatioBar(0), [100, 100, 40, 20]);
     e.track = keys(&[(0, [100, 100, 40, 20]), (100, [500, 100, 40, 20])]);
     let mut fx = Fx::new(
@@ -841,7 +772,6 @@ fn a_slider_press_gives_a_command_and_changes_nothing() {
     );
 }
 
-/// The number shows its field from the view.
 fn number_skin(value: &str, visible: &str) -> Fx {
     let mut e = element(Source::Number(0), [0, 0, 10, 10]);
     e.visible = Some(boolean(visible));
@@ -868,9 +798,6 @@ fn shown(fx: &Fx) -> Vec<u16> {
         .collect()
 }
 
-/// The rate, rank and next rank come from the best's EX and the largest
-/// the summary allows, in exact integers, and none of them, nor the EX-rate
-/// bar, draws without both or with a largest of 0.
 #[test]
 fn rates_and_ranks_need_a_positive_largest() {
     let best = |ex| RowScore::Best {
@@ -901,7 +828,6 @@ fn rates_and_ranks_need_a_positive_largest() {
         &mut fx_max,
         &mut fx_bar,
     ] {
-        // 27 × 12 = 6 × 54: rank 1 exactly; 11 is just below it.
         fx.view(&at(12, Some(54)));
         fx.frame(0);
     }
@@ -916,7 +842,6 @@ fn rates_and_ranks_need_a_positive_largest() {
     fx_next.view(&at(54, Some(54)));
     fx_next.frame(0);
     assert_eq!(shown(&fx_next), [0]);
-    // Below 1/9 to the next grade, 6/27: 12.
     fx_next.view(&at(0, Some(54)));
     fx_next.frame(0);
     assert_eq!(shown(&fx_next), [1, 2]);
@@ -927,14 +852,11 @@ fn rates_and_ranks_need_a_positive_largest() {
             assert!(fx.batch.quads().is_empty(), "{ex} / {max:?}");
         }
     }
-    // The largest itself still shows when it is 0.
     fx_max.view(&at(0, Some(0)));
     fx_max.frame(0);
     assert_eq!(shown(&fx_max), [0]);
 }
 
-/// The chart facts come from the summary and the labels: notes, tempos in
-/// whole BPM, whether they change, the length and the level.
 #[test]
 fn chart_facts_come_from_the_summary() {
     let mut v = three(0);
@@ -964,7 +886,6 @@ fn chart_facts_come_from_the_summary() {
     fx.view(&v);
     fx.frame(0);
     assert!(shown(&fx).is_empty());
-    // Without a summary nothing of it shows.
     v.selected.as_mut().unwrap().summary = None;
     let mut fx = number_skin("selected.notes", "selected.summary");
     fx.view(&v);
@@ -992,8 +913,6 @@ fn a_rate_above_the_largest_is_not_clamped() {
     )]);
     fx.view(&v);
     fx.frame(0);
-    // The bar draws its whole box once, the frame's whole uv: a deviation
-    // from the source, which extends its region past the image.
     let whole = fx.uvs.get(3).unwrap().uv;
     let quads: Vec<([f32; 4], [f32; 4])> =
         fx.batch.quads().iter().map(|q| (q.rect, q.uv)).collect();
@@ -1013,8 +932,6 @@ fn a_rate_above_the_largest_is_not_clamped() {
     assert_eq!(shown(&fx), [1, 5, 0]);
 }
 
-/// A rate past the field's range saturates at its largest, never wrapping
-/// or reading 0.
 #[test]
 fn a_huge_rate_saturates() {
     let rate = |ex: u32| {
@@ -1047,13 +964,10 @@ fn a_huge_rate_saturates() {
         fx.frame(0);
         shown(&fx)
     };
-    // 100 · 42 949 672 / 2 is 2 147 483 600, within the range.
     assert_eq!(rate(42_949_672), [2, 1, 4, 7, 4, 8, 3, 6, 0, 0]);
-    // 100 · 42 949 673 / 2 is past it: the largest, 2 147 483 646.
     assert_eq!(rate(42_949_673), [2, 1, 4, 7, 4, 8, 3, 6, 4, 6]);
 }
 
-/// Of overlapping sliders, the one drawn last takes the press.
 #[test]
 fn the_topmost_slider_takes_the_press() {
     let slider = RatioForm::Slider {
@@ -1084,9 +998,6 @@ fn the_topmost_slider_takes_the_press() {
     assert_eq!(got.source, RatioSource::ExRate);
 }
 
-/// A selection state belongs to the skin that made it: another skin with
-/// the same tables refuses it, draws nothing of it and reads none of its
-/// sliders; a clone of its skin is the same skin.
 #[test]
 fn a_state_belongs_to_its_skin() {
     let slider = RatioForm::Slider {
@@ -1132,12 +1043,10 @@ fn a_state_belongs_to_its_skin() {
         .build_selection(&mut a.sel, &frame, &b.uvs, &mut out)
         .unwrap();
     assert!(out.quads().is_empty());
-    // A clone keeps its skin's identity.
     let clone = a.skin.clone();
     assert!(clone.drag_at(&a.sel, [200.0, 110.0], a.target).is_some());
 }
 
-/// The cursor's row kind and a folder's count read as fields.
 #[test]
 fn the_cursor_row_reads_as_fields() {
     for (row, chart_on, folder_on, all_on, count) in [
@@ -1189,10 +1098,6 @@ fn text_skin(values: Vec<TextValue>) -> Fx {
     )
 }
 
-/// The text a selection skin shows: the chart's fields on a chart row, a
-/// folder's name or the "all charts" label as its title, the query, and the
-/// place's names each followed by `" > "`, from the player's labels and the
-/// view, with no string of its own.
 #[test]
 fn texts_show_the_view_and_the_players_labels() {
     use skin_model::TextField::{FullArtist, FullTitle, Genre, Subtitle, Title};
@@ -1235,12 +1140,10 @@ fn texts_show_the_view_and_the_players_labels() {
             s(6, "X > Y > "),
         ]
     );
-    // An empty subtitle: the full title is the title alone.
     let mut v2 = view(vec![chart("T")], Some(0));
     v2.place = SelectionPlace::Top;
     fx.view(&v2);
     assert_eq!(shown(&fx), [s(0, "T"), s(1, "T")]);
-    // A folder row: its name; the "all charts" row: the label.
     let mut v3 = view(vec![chart("T"), folder("F", 1), all(3)], Some(1));
     v3.place = SelectionPlace::All;
     fx.view(&v3);
@@ -1253,7 +1156,6 @@ fn texts_show_the_view_and_the_players_labels() {
         shown(&fx),
         [s(0, "ALL"), s(1, "ALL"), s(5, "q"), s(6, "FOUND > ")]
     );
-    // Other labels give other text: none is the skin's own.
     let other = skin_model::SelectionLabels {
         all_charts: "every".to_owned(),
         search_results: "hits".to_owned(),
@@ -1267,8 +1169,6 @@ fn texts_show_the_view_and_the_players_labels() {
     let _ = labels_of();
 }
 
-/// The built-in timers start from the frame's starts; a panel's option
-/// reads its timer: on while open, off while closed.
 #[test]
 fn timers_and_panels_come_from_the_frame() {
     let on_change = {
@@ -1375,7 +1275,6 @@ fn a_skin_draws_a_panel_with_an_element_on_its_timer_or_shown_while_it_is_open()
     );
 }
 
-/// The requests hold one line per text element and one per row slot.
 #[test]
 fn requests_hold_the_texts_and_one_line_per_row() {
     let mut def = list(60, 30);
@@ -1421,9 +1320,6 @@ fn plain_play_def(
     skin_def(elements, widgets)
 }
 
-/// A play skin draws no song list, selection text or ratio bar but one of
-/// a score rate; a selection skin no lanes, gauge, judge, cover paint or
-/// ratio bar of a score rate.
 #[test]
 fn each_kind_draws_its_own_widgets() {
     let kind = |r: Result<Skin, LoadError>, k| match r {
@@ -1445,8 +1341,6 @@ fn each_kind_draws_its_own_widgets() {
             ScreenKind::Play,
         );
     }
-    // A play skin's ratio bars show its score rates only, and only a play
-    // skin's do.
     kind(
         Skin::new_play(
             plain_play_def(
@@ -1509,8 +1403,6 @@ fn each_kind_draws_its_own_widgets() {
     }
 }
 
-/// Each entry point of the other kind is refused or inert and appends
-/// nothing; a play timer is not a selection timer.
 #[test]
 fn the_other_kinds_entry_points_draw_nothing() {
     let skin = load(
@@ -1589,10 +1481,8 @@ fn the_other_kinds_entry_points_draw_nothing() {
         Err(BuildError::Kind)
     );
     assert!(out.quads().is_empty());
-    // A selection skin's loading state is inert: no timer, no text slot.
     assert!(loading.state().timers.is_empty());
     assert!(loading.state().fields.iter().all(|&f| f == 0));
-    // A play skin's selection state is inert.
     let play = Skin::new(plain_play_def(
         vec![element(Source::Image(0), [0, 0, 10, 10])],
         WidgetDefs::default(),
@@ -1600,8 +1490,6 @@ fn the_other_kinds_entry_points_draw_nothing() {
     .unwrap();
     let inert = play.prepare_selection();
     assert!(inert.state().timers.is_empty());
-    // A play skin attaches nothing to a selection skin's state, nor lays
-    // out its bitmap text.
     let mut live = skin.prepare_selection();
     skin.update_selection(&mut live, &three(0), &labels_of())
         .unwrap();
@@ -1635,8 +1523,6 @@ fn the_other_kinds_entry_points_draw_nothing() {
         Err(BuildError::Kind)
     );
     assert!(out.quads().is_empty());
-    // A selection skin refuses the play screen's `ready` timer (slot 0 is
-    // `screen` there; past the five built-ins is no timer).
     let mut e = element(Source::Image(0), [0, 0, 10, 10]);
     e.timer = TimerRef::Builtin(selection_timer::BUILTIN);
     assert!(matches!(
@@ -1645,8 +1531,6 @@ fn the_other_kinds_entry_points_draw_nothing() {
     ));
 }
 
-/// The song list's bounds: 1 to 60 placements, the center among them, and
-/// its parts' keys and quads charged with the skin's.
 #[test]
 fn the_song_lists_bounds_are_checked() {
     let with = |def| {
@@ -1660,7 +1544,6 @@ fn the_song_lists_bounds_are_checked() {
         )
     };
     assert!(with(list(60, 59)).is_ok());
-    // The counts come first: before the kinds and the keys are read.
     assert!(matches!(
         load(
             vec![element(Source::Lanes, [0, 0, 1, 1])],
@@ -1705,7 +1588,6 @@ fn the_song_lists_bounds_are_checked() {
         with(bad),
         Err(LoadError::SongList(SongListError::UnknownImage))
     ));
-    // The ratio bar table is bounded as every widget table.
     let bars = |n| {
         load(
             Vec::new(),
@@ -1723,8 +1605,6 @@ fn the_song_lists_bounds_are_checked() {
         bars(skin_model::MAX_ELEMENTS + 1),
         Err(LoadError::TooManyWidgets { n }) if n == skin_model::MAX_ELEMENTS + 1
     ));
-    // Keys: 120 arms of 256 keys and image elements of 256 keys up to the
-    // skin's limit exactly; one key past it is refused.
     let many = |n: i32| {
         keys(
             &(0..n)
@@ -1756,7 +1636,6 @@ fn the_song_lists_bounds_are_checked() {
         song_list: Some(l),
         ..SelectionDefs::default()
     };
-    // 136 × 256 + 120 × 256 + 1 (the list element) = 65 537 with the list.
     assert!(load(images(false), WidgetDefs::default(), sel(big.clone())).is_err());
     let mut fewer = big.clone();
     fewer.placements[0][0].part.track = many(255);
@@ -1765,8 +1644,6 @@ fn the_song_lists_bounds_are_checked() {
         load(images(true), WidgetDefs::default(), sel(big)),
         Err(LoadError::TooManyKeys { n: 65_538 })
     ));
-    // Quads: each slot's bar, text, lamp, level cells and labels, per
-    // list element.
     let mut q = list(60, 0);
     q.text = [Some(row_text([0, -20, 10, 10])), None, None];
     q.level = levels([0, -10, 10, 10], 11);
@@ -1780,7 +1657,6 @@ fn the_song_lists_bounds_are_checked() {
     ));
 }
 
-/// Each song list element pays its styles' visibilities once per slot.
 #[test]
 fn a_song_list_pays_its_visibilities_per_slot() {
     let mut def = list(10, 0);
@@ -1808,11 +1684,6 @@ fn a_song_list_pays_its_visibilities_per_slot() {
     assert_eq!(ops(2), 20 * cost);
 }
 
-/// The build of a frame the preparation filled keeps its timers: a `when`
-/// timer reading a runtime output stays as the preparation left it though
-/// the runtime writes that output between the two, and the next frame's
-/// preparation reads it (docs/stage3.md S7-07; design.md "beatoraja Lua
-/// Skins", the frame sequence).
 #[test]
 fn a_prepared_frame_is_built_without_its_timers_filled_again() {
     let outs = [skin_model::output::OutTy::Bool];
@@ -1838,7 +1709,6 @@ fn a_prepared_frame_is_built_without_its_timers_filled_again() {
             .unwrap();
     };
     prepare(&mut fx, 16);
-    // The runtime's step: its callback now answers true.
     fx.sel.outputs_mut()[0] = 1;
     fx.frame(16);
     assert_eq!(fx.images(), Vec::<u32>::new(), "the timer as prepared: off");
@@ -1847,8 +1717,6 @@ fn a_prepared_frame_is_built_without_its_timers_filled_again() {
     assert_eq!(fx.images(), [4], "the next preparation starts it");
 }
 
-/// Readouts whose every part is told apart: 1 024 presents (the most),
-/// 30 827-12-31 23:59:58 and 600 h of uptime exactly.
 const APP: skin_model::AppReadouts = skin_model::AppReadouts {
     fps: 1_024,
     uptime_us: 2_160_000_000_000,
@@ -1888,7 +1756,6 @@ fn numbers_20_to_29_read_the_frames_application_readouts() {
         fx.frame(0);
         assert_eq!(shown(&fx), want, "{value}");
     }
-    // 3 725 999 ms: 1 h, 2 min, 5 s, at the next frame with no view.
     for (value, want) in [
         ("app.uptime_h", vec![1]),
         ("app.uptime_m", vec![2]),
@@ -1904,9 +1771,6 @@ fn numbers_20_to_29_read_the_frames_application_readouts() {
     }
 }
 
-/// A readout outside its field's range refuses the selection frame, at
-/// its preparation and at its build, and nothing is drawn; the next valid
-/// frame draws.
 #[test]
 fn an_invalid_readout_refuses_the_selection_frame() {
     let mut fx = number_skin("clock.month", "true");
@@ -1944,10 +1808,6 @@ fn an_invalid_readout_refuses_the_selection_frame() {
     assert_eq!(shown(&fx), [1, 2]);
 }
 
-/// The selected chart's judgment class reads as its fields, before the
-/// settings: a chart of class 2, a folder row and a chart with no class;
-/// a settings change leaves the class as it was and reads the settings
-/// at their own slots.
 #[test]
 fn the_selected_charts_class_reads_before_the_settings() {
     use skin_model::selection_field as field;
@@ -2000,10 +1860,6 @@ fn the_selected_charts_class_reads_before_the_settings() {
     );
 }
 
-/// A chart with a best whose play of 7 notes judged PERFECT 4 (1 early,
-/// 3 late), GREAT 2 (early), BAD 1 (late) and 2 empty POORs (1 early, 1
-/// late), its max combo 4, while the best max combo, another play's, is 9;
-/// 5 plays, 2 of them clears; a summary of `summary_notes`.
 fn breakdown_view(random: bool, summary_notes: u32) -> skin_model::SelectionView {
     let mut row = chart("a");
     row.random = random;
@@ -2047,11 +1903,6 @@ fn breakdown_view(random: bool, summary_notes: u32) -> skin_model::SelectionView
     v
 }
 
-/// Each number of the best play reads that one play, the clears and the
-/// best max combo the key's; the point score takes the play's own combo:
-/// `⌊(150 000 · 4 + 100 000 · 2) / 7⌋ + ⌊50 000 · 4 / 7⌋` = 114 285 +
-/// 28 571, where one floor would give 142 857 and the best max combo 9
-/// another value (design.md "Personal Bests").
 #[test]
 fn the_best_play_breakdown_fills_the_fields() {
     let v = breakdown_view(false, 7);
@@ -2075,7 +1926,6 @@ fn the_best_play_breakdown_fills_the_fields() {
         ("selected.count.bad_poor", "true", vec![1]),
         ("selected.count.poor_miss", "true", vec![2]),
         ("selected.count.bad_poor_miss", "true", vec![3]),
-        // ⌊400 / 7⌋, ⌊200 / 7⌋ and ⌊100 / 7⌋.
         (
             "selected.rate.perfect",
             "selected.play_notes_valid",
@@ -2093,8 +1943,6 @@ fn the_best_play_breakdown_fills_the_fields() {
         fx.frame(0);
         assert_eq!(shown(&fx), want, "{field}");
     }
-    // Without a best, the counts and the point read 0, and the rates'
-    // validity is false; unplayed, nothing of the key is known.
     let mut no_best = v.clone();
     let c = no_best.selected.as_mut().unwrap();
     c.best = None;
@@ -2123,10 +1971,6 @@ fn the_best_play_breakdown_fills_the_fields() {
     assert!(shown(&fx).is_empty());
 }
 
-/// The rate bars of the best play divide each count by the play's own
-/// notes, not the summary's (here 20, as a chart that draws may have),
-/// and the best max combo's by the summary's notes for every chart, as the
-/// source's (`FloatPropertyFactory.java:155-176`, `:308` at `0.8.9`).
 #[test]
 fn the_best_play_bars_divide_by_its_own_notes() {
     let mut fx = bar_skin(
@@ -2158,28 +2002,20 @@ fn the_best_play_bars_divide_by_its_own_notes() {
             assert!((g - w).abs() < 1e-3, "{got:?} {want:?}");
         }
     };
-    // PERFECT 4, GREAT 2, GOOD 0, BAD 1 and POOR 0 of 7, and the best
-    // max combo 9 of the summary's 20.
     let per = |n: f32| 40.0 * n / 7.0;
     close(
         widths(&mut fx, &breakdown_view(false, 20)),
         &[per(4.0), per(2.0), 0.0, per(1.0), 0.0, 40.0 * 9.0 / 20.0],
     );
-    // A chart that draws: the play's own notes still, and the best max
-    // combo 9 over the summary's 20 (0.45), as for any chart.
     close(
         widths(&mut fx, &breakdown_view(true, 20)),
         &[per(4.0), per(2.0), 0.0, per(1.0), 0.0, 40.0 * 0.45],
     );
-    // Without a best: no judgment bar, and the combo bar at 0.
     let mut v = breakdown_view(false, 20);
     v.selected.as_mut().unwrap().best = None;
     close(widths(&mut fx, &v), &[0.0]);
 }
 
-/// The player's totals over every counted play, as C8 and the result's
-/// fields read them: 7 plays, 3 clears, PERFECT to POOR 101 to 505, and
-/// 12 345.9 s of play time.
 fn totals(play_us: u64, plays: u64) -> skin_model::PlayerTotals {
     skin_model::PlayerTotals {
         plays,
@@ -2189,13 +2025,6 @@ fn totals(play_us: u64, plays: u64) -> skin_model::PlayerTotals {
     }
 }
 
-/// C8: selection's fields hold the player's totals on every row kind, a
-/// folder's too: 3 h 25 min 45 s, 7 plays, 3 clears, 4 fails, PERFECT to
-/// POOR, and 1 010 PERFECT to BAD. Each value is split from the full total
-/// and only then saturates: 2 147 483 647 s reads 596 523:14:07 (clamping
-/// the seconds first would give :06), `u64::MAX` µs reads the largest
-/// hours with its exact minutes and seconds (18 446 744 073 709 s: 1 and
-/// 49), and plays past `i32::MAX` read the largest value.
 #[test]
 fn the_player_totals_fill_the_fields() {
     use skin_model::{SELECTION_VALUE_MAX as MAX, selection_field as field};
@@ -2219,16 +2048,13 @@ fn the_player_totals_fill_the_fields() {
     on_folder.totals = totals(12_345_900_000, 7);
     assert!(on_folder.selected.is_none());
     assert_eq!(read(&on_folder), (full.to_vec(), vec![7]), "a folder");
-    // The time's boundaries.
     let mut v = three(0);
     v.totals = totals(2_147_483_647 * 1_000_000, 7);
     assert_eq!(read(&v).0[..3], [596_523, 14, 7]);
     v.totals = totals(u64::MAX, 7);
     assert_eq!(read(&v).0[..3], [MAX, 1, 49]);
-    // Plays past `i32::MAX` saturate, the fails with them.
     v.totals = totals(0, u64::MAX);
     assert_eq!(read(&v).0[3..6], [MAX, 3, MAX]);
-    // The notes sum saturates in `u64` before the field does.
     v.totals.counts = [u64::MAX, 1, 0, 0, 9];
     assert_eq!(read(&v).0[6..], [MAX, 1, 0, 0, 9, MAX]);
 }

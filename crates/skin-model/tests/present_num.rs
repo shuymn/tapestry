@@ -1,10 +1,3 @@
-//! The program's numerics past ±2^53 (design.md "beatoraja Lua Skins",
-//! numbers): every value is the double the source holds, an integer kept
-//! as one only within ±2^53, each `+ - *` of integers rounding its exact
-//! result once, and every function total. The source's values are pinned
-//! by `crates/skin-beatoraja/tests/luaj_numerics.txt`; these pin the
-//! representation, which no comparison by value sees.
-
 use skin_model::present::num::{arith, clock, extreme, math, neg};
 use skin_model::present::{Arith, Fail, MathFn, Val};
 
@@ -12,8 +5,6 @@ const TWO_53: i64 = 1 << 53;
 const TWO_53_F: f64 = 9_007_199_254_740_992.0;
 const TWO_63_F: f64 = 9_223_372_036_854_775_808.0;
 
-/// `v` as its tag and IEEE bits, so a float and an integer of the same
-/// value differ, and so do two floats one ulp apart.
 fn bits(v: Val) -> (char, u64) {
     match v {
         Val::Int(n) => ('i', n.cast_unsigned()),
@@ -28,12 +19,9 @@ fn assert_val(got: Result<Val, Fail>, want: Val, what: &str) {
     assert_eq!(bits(got), bits(want), "{what}: {got:?}, want {want:?}");
 }
 
-/// `+ - *` of two integers is the integer within ±2^53 and past it the
-/// double of the exact result, never an integer, past `i64` too.
 #[test]
 fn integer_arithmetic_past_2_53_is_the_rounded_double() {
     let cases = [
-        // Within: integers.
         (Arith::Add, TWO_53 - 1, 1, Val::Int(TWO_53)),
         (Arith::Sub, -TWO_53 + 1, 1, Val::Int(-TWO_53)),
         (
@@ -42,19 +30,15 @@ fn integer_arithmetic_past_2_53_is_the_rounded_double() {
             94_906_265,
             Val::Int(9_007_199_136_250_225),
         ),
-        // Just past: 2^53 + 1 rounds to even, 2^53.
         (Arith::Add, TWO_53, 1, Val::Float(TWO_53_F)),
         (Arith::Sub, -TWO_53, 1, Val::Float(-TWO_53_F)),
-        // 2^53 + 3 rounds to even, up.
         (Arith::Add, TWO_53, 3, Val::Float(TWO_53_F + 4.0)),
-        // The source's tie (2^53 + 2^31 - 1 times 2^22 + 1).
         (
             Arith::Mul,
             2_147_483_647,
             4_194_305,
             Val::Float(f64::from_bits(0x4340_0000_3fe0_0000)),
         ),
-        // Past `i64`: the exact product's double, not a wrapped one.
         (Arith::Mul, TWO_53, TWO_53, Val::Float(2.0_f64.powi(106))),
         (
             Arith::Mul,
@@ -79,13 +63,10 @@ fn integer_arithmetic_past_2_53_is_the_rounded_double() {
     }
 }
 
-/// The values the source shows for a chain, each operation rounded once
-/// (`Ex.out`): rounded only at the end they differ.
 #[test]
 fn a_chain_rounds_at_each_operation() {
     let p = arith(Arith::Mul, Val::Int(2_147_483_647), Val::Int(4_194_305)).unwrap();
     let a = arith(Arith::Mul, p, Val::Int(3)).unwrap();
-    // Rounded once at the end: 27 021 604 194 091 004.
     assert_eq!(bits(a), bits(Val::Float(27_021_604_194_091_008.0)));
     let n = Val::Int(TWO_53);
     let b = arith(
@@ -94,7 +75,6 @@ fn a_chain_rounds_at_each_operation() {
         Val::Int(1),
     )
     .unwrap();
-    // Rounded once at the end: 2^53 + 2.
     assert_eq!(bits(b), bits(Val::Float(TWO_53_F)));
     let c = arith(
         Arith::Add,
@@ -102,12 +82,9 @@ fn a_chain_rounds_at_each_operation() {
         Val::Int(2),
     )
     .unwrap();
-    // Rounded once at the end: 2^53 + 4.
     assert_eq!(bits(c), bits(Val::Float(TWO_53_F + 2.0)));
 }
 
-/// `floor` and `ceil` of a float give an integer only within ±2^53, the
-/// float past it, an infinity or NaN.
 #[test]
 fn floor_and_ceil_give_an_integer_only_within_2_53() {
     let cases = [
@@ -149,7 +126,6 @@ fn floor_and_ceil_give_an_integer_only_within_2_53() {
     }
 }
 
-/// Unary minus and `abs` of an integer within ±2^53 give an integer.
 #[test]
 fn neg_and_abs_of_an_integer_are_integers() {
     for n in [
@@ -169,9 +145,6 @@ fn neg_and_abs_of_an_integer_are_integers() {
     }
 }
 
-/// `i64::MIN`, which no integer within ±2^53 is (the verifier refuses
-/// such a constant), still gives a value: its negation, absolute value
-/// and quotient by -1 are the double 2^63, no failure.
 #[test]
 fn i64_min_falls_back_to_the_double() {
     let min = Val::Int(i64::MIN);
@@ -184,8 +157,6 @@ fn i64_min_falls_back_to_the_double() {
     );
 }
 
-/// The state clock as the source holds it: an integer within ±2^53, past
-/// it the double, negative values included.
 #[test]
 fn the_clock_is_the_source_s_double() {
     for (us, want) in [
@@ -202,8 +173,6 @@ fn the_clock_is_the_source_s_double() {
     }
 }
 
-/// The boundary grid: every operation over integers within ±2^53 and
-/// floats gives no integer outside ±2^53 and no failure but a Lua error.
 #[test]
 fn no_operation_leaves_2_53_as_an_integer_or_fails_otherwise() {
     let ints: Vec<i64> = [

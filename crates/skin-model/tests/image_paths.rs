@@ -1,7 +1,3 @@
-//! A skin's file names reach only regular files inside the skin folder:
-//! names that leave it, links out of it, non-regular files and files over
-//! the size cap are refused before their content is read.
-
 mod image_support;
 
 use std::fs::File;
@@ -16,7 +12,6 @@ fn names_that_leave_the_folder_are_rejected() {
     let outer = dir();
     let root = outer.path().join("skin");
     std::fs::create_dir_all(root.join("a")).unwrap();
-    // Every target exists, so only the name check can refuse them.
     save(outer.path(), "x.png", &solid(1, 1, [255; 4]));
     save(&root, "x.png", &solid(1, 1, [255; 4]));
     let long = format!("{}.png", "a".repeat(MAX_PATH_BYTES + 1 - 4));
@@ -40,7 +35,6 @@ fn names_that_leave_the_folder_are_rejected() {
             "{name}: {err:?}"
         );
     }
-    // The @2x name is checked the same way.
     let mut def = file("x.png");
     def.hi = Some("../x.png".into());
     let err = load(&root, vec![def], vec![whole(0)]).unwrap_err();
@@ -67,7 +61,6 @@ fn links_out_of_the_folder_escape_and_links_inside_load() {
         matches!(err, ImageError::PathEscapes { at: AT0 }),
         "{err:?}"
     );
-    // A link to a folder inside loads.
     link_dir(&root.join("inner"), &root);
     load_files(&root, &["inner/real.png"]).unwrap();
     #[cfg(unix)]
@@ -80,7 +73,6 @@ fn links_out_of_the_folder_escape_and_links_inside_load() {
         );
         std::os::unix::fs::symlink(root.join("real.png"), root.join("g.png")).unwrap();
         load_files(&root, &["g.png"]).unwrap();
-        // A device outside the folder is refused as an escape too.
         std::os::unix::fs::symlink("/dev/zero", root.join("z.png")).unwrap();
         let err = load_files(&root, &["z.png"]).unwrap_err();
         assert!(
@@ -105,8 +97,6 @@ fn only_regular_files_are_read() {
     }
 }
 
-/// Folder `path`, or the same folder relative to the working folder when
-/// that is shorter: a socket's path has a small length limit.
 #[cfg(unix)]
 fn short(path: &std::path::Path) -> std::path::PathBuf {
     let path = path.canonicalize().unwrap();
@@ -168,7 +158,6 @@ fn a_fifo_is_refused_without_opening_it() {
 fn files_over_the_size_cap_are_refused_before_reading() {
     assert_eq!(MAX_FILE_BYTES, 64 << 20);
     let d = dir();
-    // Sparse files: their length, not their blocks.
     File::create(d.path().join("big.png"))
         .unwrap()
         .set_len(MAX_FILE_BYTES + 1)
@@ -178,7 +167,6 @@ fn files_over_the_size_cap_are_refused_before_reading() {
         matches!(err, ImageError::FileTooLarge { at: AT0 }),
         "{err:?}"
     );
-    // At the cap the length passes; zeros are no image.
     File::create(d.path().join("cap.png"))
         .unwrap()
         .set_len(MAX_FILE_BYTES)

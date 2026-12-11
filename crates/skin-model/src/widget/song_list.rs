@@ -41,24 +41,18 @@ use crate::widget::gauge::GaugeLook;
 /// (`select/SkinBar.java:31`).
 pub const MAX_PLACEMENTS: usize = 60;
 
-/// The level styles: by `#DIFFICULTY` 1 to 5, and 0 without one.
 pub const LEVEL_STYLES: usize = 6;
 
-/// The kinds of row a song list draws, which choose a placement's image
-/// and a row's text style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowStyle {
     Chart,
     Folder,
-    /// The "all charts" row.
     All,
 }
 
 impl RowStyle {
     pub const COUNT: usize = 3;
 
-    /// The style of a row of `kind`; none for a heading, which a skin's
-    /// list never shows.
     #[must_use]
     pub const fn of(kind: RowKind) -> Option<Self> {
         match kind {
@@ -74,10 +68,6 @@ impl RowStyle {
     }
 }
 
-/// A row's own lamp, as a skin's lamp images are chosen: unplayed, failed,
-/// an assisted play's clear, a cleared gauge's look, a full combo, PERFECT
-/// or MAX. A hazard clear shows as a full combo, as the source's clear
-/// types do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LampKey {
     NoPlay,
@@ -95,7 +85,6 @@ pub enum LampKey {
 
 impl LampKey {
     pub const COUNT: usize = 11;
-    /// Every key, in index order.
     pub const ALL: [Self; Self::COUNT] = [
         Self::NoPlay,
         Self::Failed,
@@ -110,7 +99,6 @@ impl LampKey {
         Self::Max,
     ];
 
-    /// The lamp a row's score shows: `NoPlay` without a lamp.
     #[must_use]
     pub const fn of(score: RowScore) -> Self {
         match score {
@@ -136,7 +124,6 @@ impl LampKey {
         }
     }
 
-    /// The key's index, its place in [`ALL`](Self::ALL).
     #[must_use]
     pub const fn index(self) -> usize {
         self as usize
@@ -176,10 +163,7 @@ pub enum RowLabel {
 
 impl RowLabel {
     pub const COUNT: usize = 5;
-    /// The labels a row draws at most: one of the long-note labels, by the
-    /// mode in effect, then mines and random.
     pub const DRAWN: usize = Self::COUNT - 2;
-    /// Every label, in index order.
     pub const ALL: [Self; Self::COUNT] = [
         Self::LongNotes,
         Self::Cn,
@@ -189,9 +173,6 @@ impl RowLabel {
     ];
 }
 
-/// What a song list's part shares with an element: its track, its timer,
-/// its visibility (a bool over the selection schema), its blend and its
-/// pivot. Its keys are offsets from its placement's anchor.
 #[derive(Clone, Debug)]
 pub struct PartDef {
     pub track: Track,
@@ -201,16 +182,12 @@ pub struct PartDef {
     pub pivot: Anchor,
 }
 
-/// A slot's placement: the bar drawn behind its row, the sheet image for
-/// each row style, `None` drawing no bar for that style. Its keys are the
-/// slot's place, not an offset.
 #[derive(Clone, Debug)]
 pub struct PlacementDef {
     pub part: PartDef,
     pub images: [Option<u32>; RowStyle::COUNT],
 }
 
-/// A row text style: the row's text in a font.
 #[derive(Clone, Debug)]
 pub struct RowTextDef {
     pub part: PartDef,
@@ -219,34 +196,25 @@ pub struct RowTextDef {
     pub overflow: Overflow,
 }
 
-/// A level style: a chart row's level in a glyph strip.
 #[derive(Clone, Debug)]
 pub struct LevelDef {
     pub part: PartDef,
     pub digits: DigitsDef,
 }
 
-/// A lamp or label style: one sheet image.
 #[derive(Clone, Debug)]
 pub struct ImagePartDef {
     pub part: PartDef,
     pub image: u32,
 }
 
-/// A song list as a front end builds it.
 #[derive(Clone, Debug)]
 pub struct SongListDef {
-    /// Per slot, `[unselected, selected]`: 1 to [`MAX_PLACEMENTS`].
     pub placements: Vec<[PlacementDef; 2]>,
-    /// The cursor's slot, below the placements' count.
     pub center: u8,
-    /// By [`RowStyle`].
     pub text: [Option<RowTextDef>; RowStyle::COUNT],
-    /// By `#DIFFICULTY`, 0 without one.
     pub level: [Option<LevelDef>; LEVEL_STYLES],
-    /// By [`LampKey::index`].
     pub lamp: [Option<ImagePartDef>; LampKey::COUNT],
-    /// By [`RowLabel`].
     pub label: [Option<ImagePartDef>; RowLabel::COUNT],
     /// The slots a press may hit, in the order it tries them, each below
     /// the placements' count; a slot may repeat
@@ -255,7 +223,6 @@ pub struct SongListDef {
 }
 
 impl SongListDef {
-    /// Every part, placements first.
     pub(crate) fn parts(&self) -> impl Iterator<Item = &PartDef> {
         self.placements
             .iter()
@@ -266,7 +233,6 @@ impl SongListDef {
             .chain(self.label.iter().flatten().map(|l| &l.part))
     }
 
-    /// Every sheet image a part names.
     pub(crate) fn images(&self) -> impl Iterator<Item = u32> + '_ {
         self.placements
             .iter()
@@ -275,9 +241,6 @@ impl SongListDef {
             .chain(self.label.iter().flatten().map(|l| l.image))
     }
 
-    /// The quads one slot can push at worst: its bar, its text (one, or a
-    /// field's glyphs in a bitmap font), its lamp, its level's cells and
-    /// its labels.
     pub(crate) fn quads(&self) -> u32 {
         let text = self
             .text
@@ -306,7 +269,6 @@ impl SongListDef {
     }
 }
 
-/// Why a song list was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SongListError {
     #[error("the song list has no placement")]
@@ -333,7 +295,6 @@ pub enum SongListError {
     Level(#[source] super::digits::NumberError),
 }
 
-/// A part as a build draws it.
 #[derive(Clone, Debug)]
 pub(crate) struct Part<T> {
     pub(crate) track: Track,
@@ -357,42 +318,29 @@ impl<T> Part<T> {
     }
 }
 
-/// A loaded placement: its part, and its image by row style.
 pub(crate) type Placement = Part<[Option<ImageRef>; RowStyle::COUNT]>;
 
-/// A loaded song list.
 #[derive(Clone, Debug)]
 pub(crate) struct SongList {
-    /// Per slot, `[unselected, selected]`.
     pub(crate) placements: Box<[[Placement; 2]]>,
     pub(crate) center: usize,
-    /// Each style's layout and font.
     pub(crate) text: [Option<Part<(Text, FontRef)>>; RowStyle::COUNT],
     pub(crate) level: [Option<Part<Digits>>; LEVEL_STYLES],
     pub(crate) lamp: [Option<Part<ImageRef>>; LampKey::COUNT],
     pub(crate) label: [Option<Part<ImageRef>>; RowLabel::COUNT],
-    /// The slots a press tries, in order.
     pub(crate) clickable: Box<[u8]>,
 }
 
-/// What one slot shows: its row's style, lamp, level and labels, and the
-/// row a press on its bar names, set when the view changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RowBind {
     pub(crate) style: Option<RowStyle>,
     pub(crate) lamp: Option<LampKey>,
-    /// The level's value and its style's index.
     pub(crate) level: Option<(i32, usize)>,
-    /// By [`RowLabel::ALL`]'s order.
     pub(crate) labels: [bool; RowLabel::COUNT],
-    /// The row's identity in the list of revision `list_revision`; `None`
-    /// for a heading or a row the view does not number.
     pub(crate) row: Option<RowRef>,
 }
 
 impl RowBind {
-    /// What `row` of the list at `list_revision` shows; a heading shows
-    /// nothing.
     pub(crate) fn of(row: &RowView, list_revision: u64) -> Self {
         let Some(style) = RowStyle::of(row.kind) else {
             return Self::default();
@@ -432,11 +380,6 @@ impl RowBind {
     }
 }
 
-/// What a song list's frame reads: the timers, the state its visibilities
-/// read, the rows per slot, the row texts per slot, the uv table and a
-/// brush carrying the element's region, color and clip; and what it
-/// records: the rect of each slot whose bar drew, per slot, placed on the
-/// target from the canvas's origin at the brush's scale.
 pub(crate) struct ListDraw<'a> {
     pub(crate) starts: Starts<'a>,
     pub(crate) now: TimeUs,
@@ -446,17 +389,11 @@ pub(crate) struct ListDraw<'a> {
     pub(crate) bitmap: &'a [Option<GlyphLine>],
     pub(crate) uvs: &'a UvTable,
     pub(crate) brush: Brush,
-    /// Per slot: the row hit its bar records, cleared before the build.
     pub(crate) hits: &'a [Cell<Option<RowHit>>],
-    /// The canvas's origin on the target, in target pixels.
     pub(crate) origin: [f32; 2],
 }
 
 impl SongList {
-    /// Each slot's placement as this frame draws it, its brush and rect,
-    /// sampled once: its visibility runs once per slot, as
-    /// [`Skin::new_selection`](crate::Skin::new_selection) charges it. `None`
-    /// for a slot without a row or whose placement does not draw.
     fn placed(&self, d: &ListDraw<'_>) -> [Option<(Brush, [f32; 4])>; MAX_PLACEMENTS] {
         let mut out = [None; MAX_PLACEMENTS];
         for (i, (placed, p)) in out.iter_mut().zip(self.placements.iter()).enumerate() {
@@ -470,8 +407,6 @@ impl SongList {
         out
     }
 
-    /// Draws every slot's parts, pass by pass, recording the rect and row
-    /// of each slot whose bar drew. Allocates nothing.
     pub(crate) fn draw(&self, d: &ListDraw<'_>, out: &mut QuadBatch) {
         let placed = self.placed(d);
         let at = Frame {
@@ -479,7 +414,6 @@ impl SongList {
             now: d.now,
             uvs: d.uvs,
         };
-        // A slot's anchor: its placement's bottom-left corner.
         let slots = || {
             placed
                 .iter()
@@ -487,7 +421,6 @@ impl SongList {
                 .enumerate()
                 .filter_map(|(i, (p, r))| p.map(|(_, [x, y, _, h])| (i, [x, y + h], r)))
         };
-        // The bars.
         for (i, (p, row)) in placed.iter().zip(d.rows.iter()).enumerate() {
             let (Some((brush, rect)), Some(style)) = (p, row.style) else {
                 continue;
@@ -512,7 +445,6 @@ impl SongList {
                 }
             }
         }
-        // The row texts.
         for (i, anchor, row) in slots() {
             let Some(t) = row
                 .style
@@ -533,7 +465,6 @@ impl SongList {
                 t.content.0.draw(image, rect, &brush, out);
             }
         }
-        // The lamps.
         for (_, anchor, row) in slots() {
             let Some(l) = row
                 .lamp
@@ -544,7 +475,6 @@ impl SongList {
             };
             self.image(d, l, anchor, out);
         }
-        // The levels.
         for (_, anchor, row) in slots() {
             let Some((v, style)) = row.level else {
                 continue;
@@ -556,7 +486,6 @@ impl SongList {
                 l.content.draw(v, rect, &brush, &at, out);
             }
         }
-        // The labels.
         for (_, anchor, row) in slots() {
             for (shown, l) in row.labels.iter().zip(self.label.iter()) {
                 if let (true, Some(l)) = (*shown, l) {
@@ -566,7 +495,6 @@ impl SongList {
         }
     }
 
-    /// Draws image part `p` at `anchor`.
     fn image(&self, d: &ListDraw<'_>, p: &Part<ImageRef>, anchor: [f32; 2], out: &mut QuadBatch) {
         if let Some((brush, rect)) = self.place(d, p, Some(anchor))
             && let Some(f) = p.content.frame(d.starts, d.now, d.uvs)
@@ -575,8 +503,6 @@ impl SongList {
         }
     }
 
-    /// Part `p`'s brush and rect this frame, moved to `anchor` when it is
-    /// an offset; `None` while it does not draw.
     fn place<T>(
         &self,
         d: &ListDraw<'_>,

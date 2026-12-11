@@ -1,7 +1,3 @@
-//! Result skins for the result tests: elements over the selection tests'
-//! sheet, expressions over the result schema, and result views built in
-//! code.
-
 #![allow(dead_code)]
 
 use bms_model::TimeUs;
@@ -25,8 +21,6 @@ pub fn rint(src: &str) -> Program {
     compile(src, &Scope::new(&RESULT), Ty::Int).unwrap()
 }
 
-/// An element drawing `source` over `r` on `screen`, drawn while
-/// `visible` holds.
 pub fn relement(source: Source, r: [i32; 4], visible: Option<&str>) -> ElementDef {
     ElementDef {
         source,
@@ -39,7 +33,6 @@ pub fn relement(source: Source, r: [i32; 4], visible: Option<&str>) -> ElementDe
     }
 }
 
-/// A number of `cells` ten-glyph cells showing `value`.
 pub fn number(value: &str, cells: u8) -> NumberDef {
     NumberDef {
         digits: digits(cells),
@@ -47,12 +40,10 @@ pub fn number(value: &str, cells: u8) -> NumberDef {
     }
 }
 
-/// A result skin of `elements` with `widgets`.
 pub fn rload(elements: Vec<ElementDef>, widgets: WidgetDefs) -> Result<Skin, LoadError> {
     Skin::new_result(skin_def(elements, widgets), ResultDefs::default())
 }
 
-/// The chart's strings the tests pass.
 pub fn labels() -> ResultLabels {
     ResultLabels {
         title: "Song".to_owned(),
@@ -64,7 +55,6 @@ pub fn labels() -> ResultLabels {
     }
 }
 
-/// A tally of `ex` EX score, `bp` BP and `perfect` PERFECTs.
 pub fn tally(ex: u32, bp: u32, perfect: u32) -> Tally {
     Tally {
         counts: PerJudgment {
@@ -98,7 +88,6 @@ pub fn tally(ex: u32, bp: u32, perfect: u32) -> Tally {
     }
 }
 
-/// The chart's facts of the tests: every one known.
 pub fn chart() -> ResultChart {
     ResultChart {
         level: Some(12),
@@ -122,7 +111,6 @@ pub fn chart() -> ResultChart {
     }
 }
 
-/// A known best whose BP difference is `bp_diff`.
 pub fn best(bp_diff: ResultNumber) -> BestView {
     BestView::Known(BestFigures {
         ex: 900,
@@ -133,8 +121,6 @@ pub fn best(bp_diff: ResultNumber) -> BestView {
         },
         bp_diff,
         clear: LampKey::Hard,
-        // A best max combo of 100, this view's 120, with a BP; hidden
-        // with it.
         max_combo: match bp_diff {
             ResultNumber::Shown(_) => ResultNumber::Shown(100),
             ResultNumber::Hidden => ResultNumber::Hidden,
@@ -153,7 +139,6 @@ pub fn best(bp_diff: ResultNumber) -> BestView {
     })
 }
 
-/// A ready view of `ex` EX score with `best` and timelines of `bins`.
 pub fn ready(ex: u32, best: BestView, bins: usize) -> ResultView {
     ResultView {
         status: ResultStatus::Ready,
@@ -192,9 +177,6 @@ pub fn ready(ex: u32, best: BestView, bins: usize) -> ResultView {
     }
 }
 
-/// A ready view whose score, best, timing and timelines all differ from
-/// [`ready`]'s: EX 5 678, not cleared, a best of EX 444 and no BP, timing
-/// SD 4 321, three bins with the last uncovered.
 pub fn other() -> ResultView {
     ResultView {
         status: ResultStatus::Ready,
@@ -247,7 +229,6 @@ pub fn other() -> ResultView {
     }
 }
 
-/// A result skin with its state, uv table and batch.
 pub struct RFx {
     pub skin: Skin,
     pub res: ResultScreen,
@@ -256,7 +237,6 @@ pub struct RFx {
     pub target: [u32; 2],
     pub layout: Layout,
     pub timers: ResultTimers,
-    /// The application's readouts each frame is built with.
     pub app: skin_model::AppReadouts,
 }
 
@@ -285,7 +265,6 @@ impl RFx {
             .unwrap();
     }
 
-    /// Builds the frame at `ms`.
     pub fn frame(&mut self, ms: i64) {
         self.batch.clear();
         let frame = ResultFrame {
@@ -301,7 +280,6 @@ impl RFx {
             .unwrap();
     }
 
-    /// The quads drawn: image, frame and rect.
     pub fn drawn(&self) -> Vec<Drawn> {
         self.batch
             .quads()
@@ -310,9 +288,6 @@ impl RFx {
             .collect()
     }
 
-    /// The image and frame of each quad drawn whose top is at `y`, in draw
-    /// order: one element's quads, as the tests place each element at its
-    /// own `y`.
     pub fn at_y(&self, y: f32) -> Vec<(u32, u16)> {
         self.drawn()
             .into_iter()

@@ -1,14 +1,3 @@
-//! Memory stays bounded by the caps: headers are checked before any pixel
-//! memory, the atlas's caps before its pages, and one file's decoding
-//! within its stated bound.
-//!
-//! A global allocator tracks the peak of live bytes allocated while a
-//! thread opts in. Each allocation carries a header naming the measurement
-//! it was made in (0 for none), so only frees of the current measurement's
-//! allocations are subtracted, wherever and whenever they happen; a
-//! reallocation counts as a new allocation and a free. Measurements take a
-//! lock, so tests in this file do not disturb each other's counts.
-
 mod image_support;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -32,9 +21,6 @@ use skin_model::{
 
 struct Peak;
 
-/// The current measurement (0 before the first) in the bits from
-/// [`GEN_SHIFT`] up and its live bytes below, so that matching a free's
-/// measurement and subtracting it are one atomic step.
 static STATE: AtomicU64 = AtomicU64::new(0);
 static PEAK: AtomicI64 = AtomicI64::new(0);
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -43,7 +29,6 @@ thread_local! {
     static TRACK: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Room before each allocation for its tag, at least the alignment.
 const HEAD: usize = 16;
 
 fn tracking() -> bool {
@@ -61,12 +46,10 @@ fn live_of(state: u64) -> i64 {
     i64::try_from(state & LIVE_MASK).unwrap_or(i64::MAX)
 }
 
-/// The live bytes of the current measurement.
 fn live() -> i64 {
     live_of(STATE.load(Ordering::Relaxed))
 }
 
-/// Counts `n` bytes in the current measurement; returns that measurement.
 fn add(n: usize) -> u64 {
     let n = u64::try_from(n).unwrap_or(LIVE_MASK);
     let mut state = STATE.load(Ordering::Relaxed);
@@ -83,11 +66,9 @@ fn add(n: usize) -> u64 {
     }
 }
 
-/// Uncounts `n` bytes if `tag` is still the current measurement.
 fn sub(tag: u64, n: usize) {
     let n = u64::try_from(n).unwrap_or(LIVE_MASK);
     let mut state = STATE.load(Ordering::Relaxed);
-    // Another measurement has begun once the generation differs.
     while tag != 0 && generation(state) == tag {
         let next = (state & !LIVE_MASK) | (state & LIVE_MASK).saturating_sub(n);
         match STATE.compare_exchange_weak(state, next, Ordering::Relaxed, Ordering::Relaxed) {
@@ -138,7 +119,6 @@ unsafe impl GlobalAlloc for Peak {
 #[global_allocator]
 static GLOBAL: Peak = Peak;
 
-/// Stops tracking when dropped, also on unwinding.
 struct Tracking;
 
 impl Tracking {
@@ -154,14 +134,10 @@ impl Drop for Tracking {
     }
 }
 
-/// Runs `f` tracked as a new measurement; returns its result and the peak
-/// of live bytes. `check` runs on the result under the same lock, after
-/// tracking stops, so counter reads see only this measurement.
 fn measure_then<T>(f: impl FnOnce() -> T, check: impl FnOnce(&T)) -> (T, i64) {
     let _guard = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Only this thread, holding the lock, changes the measurement.
     let next = generation(STATE.load(Ordering::Relaxed)) + 1;
     STATE.store(next << GEN_SHIFT, Ordering::Relaxed);
     PEAK.store(0, Ordering::Relaxed);
@@ -173,7 +149,6 @@ fn measure_then<T>(f: impl FnOnce() -> T, check: impl FnOnce(&T)) -> (T, i64) {
     (out, PEAK.load(Ordering::Relaxed))
 }
 
-/// [`measure_then`] with no check.
 fn measure<T>(f: impl FnOnce() -> T) -> (T, i64) {
     measure_then(f, |_| {})
 }
@@ -193,8 +168,6 @@ fn the_count_works() {
         |()| assert_eq!(live(), 0),
     );
     assert_eq!(peak, 3 * MIB);
-    // A result that outlives its measurement is not charged to the next
-    // one when it is freed there.
     let (kept, _) = measure(|| std::hint::black_box(vec![1_u8; 2 << 20]));
     let ((), peak) = measure_then(
         || {
@@ -207,7 +180,6 @@ fn the_count_works() {
     assert_eq!(peak, MIB);
 }
 
-/// Loads `names` tracked; the peak must stay under 8 MiB.
 fn load_small(root: &std::path::Path, names: &[&str]) -> Result<Sheet, ImageError> {
     let (result, peak) = measure(|| load_files(root, names));
     assert!(peak < 8 * MIB, "{names:?}: peak {peak}");
@@ -228,9 +200,6 @@ fn headers_are_checked_before_pixels() {
             h: 1
         }
     ));
-    // 4 096 × 3 072 is the full-decode texel cap; a PNG one row past it
-    // is admitted to be decoded in bands, up to 8 192 × 8 192; one more
-    // row passes the banded cap.
     assert_eq!(4_096 * 3_072, MAX_IMAGE_TEXELS);
     assert_eq!(8_192 * 8_192, MAX_STREAMED_TEXELS);
     write(root, "cap.png", &png_header(4_096, 3_072));
@@ -251,8 +220,6 @@ fn headers_are_checked_before_pixels() {
         ),
         "{err:?}"
     );
-    // Past the full-decode cap, an interlaced or animated PNG, a JPEG and
-    // a BMP are refused, each with its reason; at the cap they are not.
     let actl = chunk(b"acTL", &[0, 0, 0, 1, 0, 0, 0, 0]);
     let cases: [(&str, Vec<u8>, Vec<u8>, Unbanded); 4] = [
         (
@@ -296,7 +263,6 @@ fn headers_are_checked_before_pixels() {
         write(root, name, &at_cap);
         load_small(root, &[name]).unwrap();
     }
-    // Eighteen at the cap fill the total; one texel more passes it.
     write(root, "one.png", &png_header(1, 1));
     assert_eq!(18 * MAX_IMAGE_TEXELS, MAX_TOTAL_TEXELS);
     let mut names = vec!["cap.png"; 18];
@@ -312,7 +278,6 @@ fn headers_are_checked_before_pixels() {
             }
         }
     ));
-    // BMP: huge declared sizes, refused by the decoder's own limit or ours.
     write(root, "huge.bmp", &bmp_header(100_000, 100_000));
     load_small(root, &["huge.bmp"]).unwrap_err();
     write(root, "wide.bmp", &bmp_header(20_000, 1));
@@ -325,21 +290,16 @@ fn headers_are_checked_before_pixels() {
     assert!(load_small(root, &["zero.png"]).is_err());
 }
 
-/// A PNG whose image data starts at about `at` bytes: private ancillary
-/// chunks between the header and the data.
 fn png_data_at(w: u32, h: u32, at: usize) -> Vec<u8> {
     let mut out = png_start(w, h);
     while out.len() + 12 < at {
         let n = (at - out.len() - 12).min(60_000);
         out.extend_from_slice(&chunk(b"prVt", &vec![7; n]));
     }
-    // The cut-short image data after the signature and header.
     out.extend_from_slice(&png_header(w, h)[png_start(w, h).len()..]);
     out
 }
 
-/// A JPEG with legal application segments before its frame header, which
-/// then starts at about `at` bytes.
 fn jpeg_frame_at(at: usize) -> Vec<u8> {
     let mut plain = Vec::new();
     RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9]))
@@ -356,14 +316,12 @@ fn jpeg_frame_at(at: usize) -> Vec<u8> {
     out
 }
 
-/// An 8×8 JPEG whose frame header declares `w`×`h`.
 fn jpeg_sized(w: u16, h: u16) -> Vec<u8> {
     let mut out = jpeg_frame_at(0);
     let sof = out
         .windows(2)
         .position(|m| m == [0xFF, 0xC0])
         .expect("a baseline frame header");
-    // Marker, length, precision, then height and width.
     out[sof + 5..sof + 7].copy_from_slice(&h.to_be_bytes());
     out[sof + 7..sof + 9].copy_from_slice(&w.to_be_bytes());
     out
@@ -397,8 +355,6 @@ fn a_header_must_lie_within_its_first_mebibyte() {
 fn atlas_caps_come_before_its_pages() {
     let d = dir();
     let root = d.path();
-    // One page of 256 holds four 112-texel frames (128 padded); five need
-    // two pages, and the limits leave one.
     save(root, "a.png", &solid(112 * 5, 112, [255; 4]));
     let five = ImageDef {
         grid: [5, 1],
@@ -426,7 +382,6 @@ fn atlas_caps_come_before_its_pages() {
             .len(),
         2
     );
-    // 250 texels pad to 272, past a 256 side.
     save(root, "b.png", &solid(250, 4, [255; 4]));
     let sheet = load_files(root, &["b.png"]).unwrap();
     let (err, peak) = measure(|| sheet.atlas(Variant::Lo, limits, &|| false).unwrap_err());
@@ -435,9 +390,6 @@ fn atlas_caps_come_before_its_pages() {
         "{err:?}"
     );
     assert!(peak < page, "peak {peak}");
-    // A cell fits the largest page at 8 176 texels: with both gutters
-    // exactly its side. At 8 177 alignment takes it to 8 200, which the
-    // build refuses as well, on either axis.
     for cell in [[8_176, 1], [1, 8_176], [8_176, 8_176]] {
         assert!(skin_model::cell_fits_page(cell), "{cell:?}");
     }
@@ -455,9 +407,7 @@ fn atlas_caps_come_before_its_pages() {
             "{err:?}"
         );
     }
-    // Far past any page, and where the padding itself overflows.
     assert!(!skin_model::cell_fits_page([u32::MAX, 1]));
-    // Limits that leave no layer, a side below 256, or a layer past u16.
     for bad in [
         AtlasLimits {
             reserved_layers: 2,
@@ -505,7 +455,6 @@ fn files_grown_since_load_are_charged_again() {
     let root = d.path();
     save(root, "a.png", &solid(4, 4, [255; 4]));
     let sheet = load_files(root, &["a.png"]).unwrap();
-    // Trailing bytes after the image's end do not change its header.
     let f = File::options()
         .write(true)
         .open(root.join("a.png"))
@@ -516,8 +465,6 @@ fn files_grown_since_load_are_charged_again() {
         matches!(err, AtlasError::Image(ImageError::FileTooLarge { at: AT0 })),
         "{err:?}"
     );
-    // Nine files grown to the per-file cap pass the build's total, which
-    // eight fill.
     let names: Vec<String> = (0..9).map(|i| format!("{i}.png")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     for n in &names {
@@ -543,16 +490,11 @@ fn files_grown_since_load_are_charged_again() {
 
 #[test]
 fn one_file_decodes_within_its_bound() {
-    // The widest format at the texel cap: 16-bit RGBA, 4 096 × 3 072,
-    // as encoded and padded after `IEND` to the per-file cap.
     for padded in [false, true] {
         one_file_decodes_within_its_bound_at(padded);
     }
 }
 
-/// [`one_file_decodes_within_its_bound`]'s file, its encoded bytes as
-/// written or, when `padded`, at [`MAX_FILE_BYTES`]: 64 MiB beside the
-/// 96 MiB native image, the whole-decode bound's `E + 8T` = 160 MiB.
 fn one_file_decodes_within_its_bound_at(padded: bool) {
     let d = dir();
     let (w, h) = (4_096_u32, 3_072_u32);
@@ -582,10 +524,6 @@ fn one_file_decodes_within_its_bound_at(padded: bool) {
     let sheet = load(d.path(), vec![file("deep.png")], vec![corner]).unwrap();
     let (atlas, peak) = measure(|| sheet.atlas(Variant::Lo, LIMITS, &|| false).unwrap());
     assert_eq!(atlas.side(), 256);
-    // One page of 256 with its mips, then the file: the larger of the
-    // encoded bytes beside the native image (8 B a texel) and the native
-    // image beside its RGBA8 copy (4 B a texel), plus 1 MiB for the
-    // decoder's own buffers and the tables.
     let pages = 256 * 256 * 4 + 128 * 128 * 4 + 64 * 64 * 4 + 32 * 32 * 4;
     let file = (encoded + 8 * texels).max(12 * texels);
     assert!(
@@ -593,8 +531,6 @@ fn one_file_decodes_within_its_bound_at(padded: bool) {
         "peak {peak}, bound {}",
         pages + file + MIB
     );
-    // The bound is reached: the conversion did run beside the native
-    // image, and a padded file's bytes were live beside it.
     assert!(peak >= 12 * texels, "peak {peak}");
     if padded {
         assert_eq!(file, 160 * MIB);
@@ -602,7 +538,6 @@ fn one_file_decodes_within_its_bound_at(padded: bool) {
     }
 }
 
-/// A `.cim` stream of a `w`×`h` image in format `code` with `pixels`.
 fn cim(w: u32, h: u32, code: u32, pixels: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity(12 + pixels.len());
     for v in [w, h, code] {
@@ -617,7 +552,6 @@ fn cim(w: u32, h: u32, code: u32, pixels: &[u8]) -> Vec<u8> {
 fn a_cim_header_is_checked_before_pixels() {
     let d = dir();
     let root = d.path();
-    // Headers alone, with no pixels behind them: admission reads none.
     write(root, "cap.cim", &cim(4_096, 3_072, 4, &[]));
     load_small(root, &["cap.cim"]).unwrap();
     write(root, "big.cim", &cim(4_096, 3_073, 4, &[]));
@@ -640,11 +574,6 @@ fn a_cim_header_is_checked_before_pixels() {
     );
 }
 
-/// A `.cim` at the texel cap in RGB888, the widest format with a copy:
-/// while it inflates, its encoded bytes beside its 3 B a texel pixels; then
-/// the pixels beside their RGBA8 copy, 7 B a texel, with the encoded
-/// bytes freed. The inflater's state (its window included) is within the
-/// 1 MiB margin.
 // Covers: T08
 #[test]
 fn a_cim_decodes_within_its_bound() {
@@ -671,14 +600,10 @@ fn a_cim_decodes_within_its_bound() {
         "peak {peak}, bound {}",
         pages + file + MIB
     );
-    // The conversion ran beside the pixels.
     assert!(peak >= 7 * texels, "peak {peak}");
     assert_eq!(texel(&atlas, 0, 0, 1, 1), [0x40, 0x40, 0x40, 255]);
 }
 
-/// Writes a `w`×`h` 8-bit RGBA PNG at `path`, row by row, texel `(x, y)`
-/// the colour `texel` gives; each row filtered against the one above, so
-/// rows that repeat compress to almost nothing.
 fn stream_png(path: &std::path::Path, w: u32, h: u32, texel: impl Fn(u32, u32) -> [u8; 4]) {
     let f = std::io::BufWriter::new(File::create(path).unwrap());
     let mut enc = png::Encoder::new(f, w, h);
@@ -697,26 +622,12 @@ fn stream_png(path: &std::path::Path, w: u32, h: u32, texel: impl Fn(u32, u32) -
     out.finish().unwrap();
 }
 
-/// The bytes of `pages` pages of `side` with their mips.
 fn page_bytes(pages: usize, side: u32) -> i64 {
     let side = i64::from(side);
     let one: i64 = (0..4).map(|k| (side >> k) * (side >> k) * 4).sum();
     i64::try_from(pages).unwrap() * one
 }
 
-/// The bound a file decoded in bands stays within beside the pages and
-/// the atlas's tables (a term of their own, at most
-/// [`ATLAS_TABLE_BYTES`]): `W_band = max(2E, E + 16 MiB)` for `E` encoded
-/// bytes, `2E` while a file that grew since its length was checked is
-/// read, plus the 1 MiB margin the whole-file bound keeps, which holds
-/// the canonical path of the file being read. The 16 MiB holds
-/// `png`'s own count (its metadata and output row, within its 1 MiB
-/// limit), its window of filtered rows (128 KiB at first, growing by rows
-/// of at most 128 KiB + 1 at 16 384 texels of 16-bit RGBA, with the old
-/// and new buffers live together while it grows), the inflater's tables
-/// (about 18 KiB), the 1 KiB palette table, one expanded row, one band
-/// native beside its RGBA8 copy (16 rows × 16 384 texels × (8 + 4) B =
-/// 3 MiB at the widest) and the routing index (at most 65 536 cells).
 fn banded_bound(encoded: i64) -> i64 {
     (2 * encoded).max(encoded + 16 * MIB) + MIB
 }
@@ -727,23 +638,12 @@ const LIMITS_8K: AtlasLimits = AtlasLimits {
     reserved_layers: 1,
 };
 
-/// The memory witness for a file decoded in bands: a 6400×7941 RGBA8
-/// sheet of 55 frames of 1280×720 (five a row, eleven rows, 21 rows
-/// below them unused), 48.5 Mi texels, more than 4 × the full-decode
-/// cap. Decoded whole it would hold its RGBA8 image, 194 MiB; in bands
-/// the build peaks at the pages beside
-/// `W_band = max(2E, E + 16 MiB) + 1 MiB` ([`banded_bound`]): with `E`
-/// about 0.1 MiB here, 16.1 MiB + 1 MiB. Each frame, padded to 1296×736,
-/// packs six a row and eleven rows deep in one page of 8 192, whose four
-/// levels hold 256 + 64 + 16 + 4 MiB.
 #[test]
 fn a_sheet_past_the_full_decode_cap_decodes_in_bands_within_its_bound() {
     let d = dir();
     let (w, h) = (6_400_u32, 7_941_u32);
     let (cw, ch) = (1_280_u32, 720_u32);
     assert!(u64::from(w) * u64::from(h) > 4 * MAX_IMAGE_TEXELS);
-    // Frame `(c, r)` is one colour, half transparent in odd frames; its
-    // first column marks its index.
     let colour = |c: u32, r: u32| {
         let i = u8::try_from(r * 5 + c).unwrap();
         [i * 4, 255 - i, 77, if i % 2 == 1 { 128 } else { 255 }]
@@ -766,9 +666,7 @@ fn a_sheet_past_the_full_decode_cap_decodes_in_bands_within_its_bound() {
         peak <= bound,
         "peak {peak}, bound {bound}, encoded {encoded}"
     );
-    // The encoded bytes were live beside the pages.
     assert!(peak >= pages + encoded, "peak {peak}");
-    // Every frame holds its colour, premultiplied, at its first texel.
     assert_eq!(sheet.frame_count(), 55);
     for i in 0..55 {
         let [r, g, b, a] = colour(i % 5, i / 5);
@@ -782,10 +680,6 @@ fn a_sheet_past_the_full_decode_cap_decodes_in_bands_within_its_bound() {
     }
 }
 
-/// Routing keeps a window of the cells a band crosses: 1,100 cells of
-/// 1×4000, each its own column of a 1100×12000 file decoded in bands, a
-/// third of them crossing every band, decode within the same bound, each
-/// cell its column's colour from its first row to its last.
 #[test]
 fn many_tall_thin_cells_route_within_the_bound() {
     let d = dir();
@@ -805,7 +699,6 @@ fn many_tall_thin_cells_route_within_the_bound() {
         })
         .collect();
     let sheet = load(d.path(), vec![file("thin.png")], images).unwrap();
-    // Two pages of 8 192 and no reserved layer: 128 Mi texels.
     let limits = AtlasLimits {
         max_side: 8_192,
         max_layers: 2,
@@ -830,7 +723,6 @@ fn many_tall_thin_cells_route_within_the_bound() {
     }
 }
 
-/// [`stream_png`] at 16 bits a sample.
 fn stream_png16(path: &std::path::Path, w: u32, h: u32, texel: impl Fn(u32, u32) -> [u16; 4]) {
     let f = std::io::BufWriter::new(File::create(path).unwrap());
     let mut enc = png::Encoder::new(f, w, h);
@@ -849,16 +741,6 @@ fn stream_png16(path: &std::path::Path, w: u32, h: u32, texel: impl Fn(u32, u32)
     out.finish().unwrap();
 }
 
-/// One file's routing is freed before the next file is read, and the
-/// widest band fits the bound. `many.png` (2049×16, decoded whole) has
-/// 32 769 cells of 1×1 in its first band; `deep.png` is 16 384 × 1 025
-/// RGBA16 (16.8 Mi texels, decoded in bands: each band 16 rows × 16 384
-/// texels, 2 MiB native beside 1 MiB RGBA8), padded after `IEND` to
-/// `E` = 64 MiB, so its bound is `max(2E, E + 16 MiB) + 1 MiB` =
-/// 128 MiB + 1 MiB beside the pages. Built with `many.png` read first, the
-/// peak past the pages is that of the build reading `deep.png` first:
-/// none of `many.png`'s routing (about 1.5 MiB for its cells) is live
-/// while `deep.png` is read and decoded.
 #[test]
 fn one_files_routing_is_freed_before_the_next_file_is_read() {
     let d = dir();
@@ -894,7 +776,6 @@ fn one_files_routing_is_freed_before_the_next_file_is_read() {
     let build = |files: [&str; 2], many: u32, deep: u32| {
         let sheet = load(d.path(), files.map(file).to_vec(), images(many, deep)).unwrap();
         assert_eq!(sheet.frame_count(), 32_770);
-        // Two pages of 8 192 and no reserved layer: 128 Mi texels.
         let limits = AtlasLimits {
             max_side: 8_192,
             max_layers: 2,
@@ -904,8 +785,6 @@ fn one_files_routing_is_freed_before_the_next_file_is_read() {
         let pages = page_bytes(atlas.pages().len(), atlas.side());
         let bound = pages + banded_bound(encoded);
         assert!(peak <= bound, "peak {peak}, bound {bound}");
-        // The deep cell's first texel, its 16-bit samples rounded as a
-        // whole decode rounds them.
         let ([x, y, ..], page) = content(&atlas, 32_769, 0);
         let want = colour.map(|v| u8::try_from((u32::from(v) + 128) / 257).unwrap());
         assert_eq!(texel(&atlas, page, 0, x, y), want);
@@ -919,20 +798,14 @@ fn one_files_routing_is_freed_before_the_next_file_is_read() {
     );
 }
 
-/// A 16 384 × 1 025 RGBA16 PNG at `path` of one colour, padded after
-/// `IEND` to 1 MiB: the length admission checks.
 fn growing_png(path: &std::path::Path) {
     stream_png16(path, 16_384, 1_025, |_, _| [0x8080, 0x4000, 0xFFFF, 0xFFFF]);
     let f = File::options().write(true).open(path).unwrap();
     f.set_len(1 << 20).unwrap();
 }
 
-/// The pages the growing file's tests build: the build asks its cancel
-/// once before each page's allocation, before any read.
 const GROW_PAGES: u32 = 4;
 
-/// The asks `sheet`'s atlas within `limits` makes before the build: the
-/// planning's, counted by planning it alone (it reads no file).
 fn planning_asks(sheet: &Sheet, limits: AtlasLimits) -> u32 {
     let asks = Cell::new(0_u32);
     let count = || {
@@ -947,10 +820,6 @@ fn planning_asks(sheet: &Sheet, limits: AtlasLimits) -> u32 {
     asks.get()
 }
 
-/// A cancel that asks nothing to stop: on its ask number `at`, the first
-/// after the planning's asks and the [`GROW_PAGES`] asks before the
-/// pages' allocation, the first piece of the first read, it grows the
-/// file at `path` to [`MAX_FILE_BYTES`]. `asks` counts its asks.
 fn grow_once(path: &std::path::Path, asks: &std::cell::Cell<u32>, at: u32) -> bool {
     asks.set(asks.get() + 1);
     if asks.get() == at {
@@ -960,17 +829,6 @@ fn grow_once(path: &std::path::Path, asks: &std::cell::Cell<u32>, at: u32) -> bo
     false
 }
 
-/// The atlas's tables are a term of their own beside a file's bound: at
-/// most [`ATLAS_TABLE_BYTES`] = 65 536 cells × [`CELL_TABLE_BYTES`] (16 B
-/// for a rectangle and 20 B for a place) + 4 096 files × 24 B =
-/// 2 457 600 B, live while every file is read. Here
-/// 65 536 cells of 1×1 (64 images of 1 024 frames) cut a 16 384 × 1 025
-/// RGBA16 file, 1 MiB when it is admitted, that grows to `E` = 64 MiB as
-/// it is read (the cancel's first ask, before the first piece, extends
-/// it): the read's last step holds the old 63 MiB beside the new 64 MiB.
-/// The peak stays within pages + tables + `max(2E, E + 16 MiB) + 1 MiB`
-/// = pages + 2 457 600 B + 129 MiB, and passes pages + 129 MiB, the bound
-/// without the tables.
 #[test]
 fn the_most_cells_and_a_file_grown_while_read_stay_within_the_bound() {
     let d = dir();
@@ -985,8 +843,6 @@ fn the_most_cells_and_a_file_grown_while_read_stay_within_the_bound() {
         .collect();
     let sheet = load(d.path(), vec![file("grow.png")], images).unwrap();
     assert_eq!(sheet.frame_count(), MAX_SKIN_FRAMES);
-    // Eight layers and none reserved: a page holds at most 32 767 cells,
-    // and the build makes `GROW_PAGES` pages.
     let limits = AtlasLimits {
         max_side: 8_192,
         max_layers: 8,
@@ -1012,18 +868,9 @@ fn the_most_cells_and_a_file_grown_while_read_stay_within_the_bound() {
     );
 }
 
-/// No file's canonical path is kept while another is read: 4 096 files
-/// with cells under a skin folder whose canonical path is past 1 024 B,
-/// the first a 16 384 × 1 025 RGBA16 file of 61 440 cells that grows from
-/// 1 MiB to `E` = 64 MiB as it is read, the others 1×1 files of one cell
-/// each (65 535 cells in all). The peak stays within pages +
-/// [`ATLAS_TABLE_BYTES`] + `max(2E, E + 16 MiB) + 1 MiB` = pages +
-/// 2 457 600 B + 129 MiB; the 4 095 other paths kept beside the read would
-/// add more than 4 MiB.
 #[test]
 fn no_files_path_is_kept_while_another_is_read() {
     let d = dir();
-    // Five levels of 230 bytes: a folder past 1 024 bytes.
     let mut root = d.path().to_path_buf();
     for c in ['a', 'b', 'c', 'd', 'e'] {
         root.push(std::iter::repeat_n(c, 230).collect::<String>());

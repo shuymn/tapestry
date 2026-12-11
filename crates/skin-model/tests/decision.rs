@@ -1,8 +1,3 @@
-//! The decision kind of the model (docs/stage3.md S10-09f): a decision
-//! skin loads against the decision schema, which has timers and no field,
-//! and draws images, constant image choices and the chosen chart's text;
-//! its fade-out (timer 2) starts at the declared scene time.
-
 mod result_support;
 mod selection_support;
 
@@ -22,7 +17,6 @@ fn dint(src: &str) -> Program {
     compile(src, &Scope::new(&DECISION), Ty::Int).unwrap()
 }
 
-/// An element drawing `source` over `r` on the screen timer.
 fn delement(source: Source, r: [i32; 4]) -> ElementDef {
     ElementDef {
         source,
@@ -44,7 +38,6 @@ fn text(value: TextValue) -> TextDef {
     }
 }
 
-/// An image choice of images 0 to 2 selected by `value`.
 fn choice(value: Program) -> ImageChoiceDef {
     ImageChoiceDef {
         value,
@@ -66,9 +59,6 @@ fn choice(value: Program) -> ImageChoiceDef {
     }
 }
 
-/// A decision skin of seven texts, one per chart field (title, subtitle,
-/// full title, genre, artist, subartist, full artist), slot `i` at y
-/// `30 i` in the default font.
 fn label_fields() -> SkinDef {
     let fields = [
         TextField::Title,
@@ -95,7 +85,6 @@ fn label_fields() -> SkinDef {
     skin_def(elements, widgets)
 }
 
-/// A decision skin with its state, uv table and batch.
 struct DFx {
     skin: Skin,
     dec: DecisionScreen,
@@ -138,7 +127,6 @@ impl DFx {
             .unwrap();
     }
 
-    /// The image, frame and alpha of each quad whose top is at `y`.
     fn at_y(&self, y: f32) -> Vec<(Option<(u32, u16)>, f32)> {
         self.batch
             .quads()
@@ -148,7 +136,6 @@ impl DFx {
             .collect()
     }
 
-    /// The text lines drawn: quads of no image.
     fn lines(&self) -> usize {
         self.batch
             .quads()
@@ -158,11 +145,6 @@ impl DFx {
     }
 }
 
-/// A decision skin draws images, constant image choices and chart text,
-/// and refuses the lanes, a number, a gauge, a judge, a cover paint, the
-/// song list, a ratio bar, each graph, a selection string and an image
-/// choice whose selector is not a constant, each at its element; and only
-/// its two built-in timers.
 #[test]
 fn a_decision_skin_refuses_what_other_screens_draw() {
     let widgets = || WidgetDefs {
@@ -181,7 +163,6 @@ fn a_decision_skin_refuses_what_other_screens_draw() {
     let skin =
         Skin::new_decision(skin_def(ok.clone(), widgets()), DecisionDefs::default()).unwrap();
     assert_eq!(skin.kind(), ScreenKind::Decision);
-    // The constant choice draws its entry 1: image 1's first frame.
     let mut fx = DFx::new(skin_def(ok.clone(), widgets()));
     fx.frame(0);
     assert_eq!(fx.at_y(20.0), [(Some((1, 0)), 1.0)]);
@@ -213,8 +194,6 @@ fn a_decision_skin_refuses_what_other_screens_draw() {
             "{refused:?}: {got:?}"
         );
     }
-    // A timer past the decision's two, which play has, is not a decision
-    // timer.
     let mut elements = ok;
     elements.push(ElementDef {
         timer: TimerRef::Builtin(decision_timer::BUILTIN),
@@ -226,9 +205,6 @@ fn a_decision_skin_refuses_what_other_screens_draw() {
     ));
 }
 
-/// The decision entry points refuse a skin of another kind, or stay
-/// inert; a decision skin's play, selection and result entry points
-/// refuse; and a state another decision skin made is refused.
 #[test]
 fn decision_entry_points_refuse_other_kinds() {
     let elements = || vec![delement(Source::Image(0), [0, 0, 10, 10])];
@@ -250,7 +226,6 @@ fn decision_entry_points_refuse_other_kinds() {
         play.build_decision(&mut inert, &frame, &fx.uvs, &mut fx.batch),
         Err(BuildError::Kind)
     );
-    // The decision skin refuses a play, selection and a result.
     let chart = ChartBuilder::new(150_000).build().unwrap();
     let ctx = PlayContext {
         meta: ChartMetadata::UNKNOWN,
@@ -302,7 +277,6 @@ fn decision_entry_points_refuse_other_kinds() {
             .build_result(&mut res, &result_frame, &fx.uvs, &mut fx.batch),
         Err(BuildError::Kind)
     );
-    // Another decision skin's state.
     let other = Skin::new_decision(
         skin_def(elements(), WidgetDefs::default()),
         DecisionDefs::default(),
@@ -326,8 +300,6 @@ fn decision_entry_points_refuse_other_kinds() {
     fx.skin.update_decision(&mut fx.dec, &labels()).unwrap();
     fx.frame(0);
     assert_eq!(fx.at_y(0.0), [(Some((0, 0)), 1.0)]);
-    // A build of another skin's state, or with another sheet's uv table,
-    // draws nothing.
     let frame = DecisionFrame {
         now: TimeUs(0),
         target: fx.target,
@@ -351,9 +323,6 @@ fn decision_entry_points_refuse_other_kinds() {
     assert!(fx.batch.quads().is_empty());
 }
 
-/// The text elements show the chosen chart's labels as play builds them,
-/// the full title and artist joined, an empty one giving no line; each
-/// attached line draws, and a table of another length is refused.
 #[test]
 fn decision_text_shows_the_labels() {
     let mut fx = DFx::new(label_fields());
@@ -361,7 +330,6 @@ fn decision_text_shows_the_labels() {
         subartist: "Other".to_owned(),
         ..labels()
     };
-    // Nothing before the labels.
     assert!(
         fx.skin
             .decision_text_requests(&fx.dec, fx.target, &fx.layout)
@@ -422,9 +390,6 @@ fn decision_text_shows_the_labels() {
     assert_eq!(fx.lines(), 6);
 }
 
-/// Bitmap text on the decision screen: laid out from the labels by
-/// `attach_decision_bitmap_text`, one glyph quad per character, nothing
-/// before it is called, and laid out again for new labels.
 #[test]
 fn decision_bitmap_text_follows_the_labels() {
     let (_dir, sheet) = selection_support::bitmap_sheet();
@@ -476,8 +441,6 @@ fn decision_bitmap_text_follows_the_labels() {
             },
         };
         skin.build_decision(dec, &frame, uvs, &mut batch).unwrap();
-        // Each line's glyphs sit above its box's bottom: the title's
-        // (box at y 0) above y 20, the genre's (box at y 40) below it.
         let first = batch.quads().iter().filter(|q| q.rect[1] < 20.0).count();
         [first, batch.quads().len() - first]
     };
@@ -495,14 +458,10 @@ fn decision_bitmap_text_follows_the_labels() {
         .unwrap();
     skin.attach_decision_bitmap_text(&mut dec);
     assert_eq!(glyphs_at(&mut dec), [2, 4]);
-    // Control characters are dropped before a line is cut, as play does:
-    // 511 tabs between two glyphs leave both.
     let tabs = format!("A{}B", "\t".repeat(511));
     skin.update_decision(&mut dec, &chosen(&tabs, "B")).unwrap();
     skin.attach_decision_bitmap_text(&mut dec);
     assert_eq!(glyphs_at(&mut dec), [2, 1]);
-    // A state of another skin of the same definition is left as it is:
-    // its own skin still draws no glyph for it.
     let other = Skin::new_decision(def, DecisionDefs::default()).unwrap();
     let other_uvs = atlas_uvs(&other);
     let mut foreign = other.prepare_decision();
@@ -515,9 +474,6 @@ fn decision_bitmap_text_follows_the_labels() {
     assert_eq!(glyphs_of(&other, &other_uvs, &mut foreign), [2, 1]);
 }
 
-/// The labels' lines are play's for the same strings: control characters
-/// dropped before a line is cut (511 tabs inside a 513-byte title), a field
-/// of control characters alone still joined as written, a long field cut.
 #[test]
 fn decision_text_matches_plays_lines() {
     let mut fx = DFx::new(label_fields());
@@ -552,11 +508,6 @@ fn decision_text_matches_plays_lines() {
     assert_eq!(decision.first().map(|r| r.text.as_str()), Some("AB"));
 }
 
-/// The fade-out follows the scene: an element on the fade-out timer, its
-/// alpha rising from 0 to 255 over 500 ms, draws nothing until the
-/// fade-out starts at the scene's end (2 500 ms here), then fades in to
-/// the screen's end at 3 000 ms; an element on the screen timer draws
-/// from the choice.
 #[test]
 fn the_fade_out_starts_at_the_scene() {
     let fade = {
@@ -605,16 +556,11 @@ fn the_fade_out_starts_at_the_scene() {
     for (ms, want) in [(2_500, 0.0), (2_750, 127.5), (2_999, 254.49)] {
         match alpha_at(ms) {
             Some(a) => assert!((a - want / 255.0).abs() < 0.005, "{ms} ms: {a}"),
-            // A fully transparent quad may be left out.
             None => assert_eq!(want, 0.0, "{ms} ms"),
         }
     }
 }
 
-/// Timer 1 is on from the choice plus `input`, started at that instant, as
-/// the fade-out's is from the choice plus `scene`: off 1 µs before, on at
-/// it; with `input` 0 it is on at the choice, and a start past `i64::MAX`
-/// saturates.
 #[test]
 fn the_input_timer_is_on_from_its_deadline() {
     let timing = |input: i64| DecisionTiming {
@@ -636,9 +582,6 @@ fn the_input_timer_is_on_from_its_deadline() {
     assert_eq!(input_at(&t, late, TimeUs(i64::MAX)), Some(TimeUs(i64::MAX)));
 }
 
-/// A decision skin's output slots start after the decision schema's
-/// fields, which are none: with no program, a visibility reading output 0
-/// is refused, where a base past play's fields would let it through.
 #[test]
 fn a_decision_output_read_starts_at_the_schema_s_end() {
     use skin_model::output::OutTy;

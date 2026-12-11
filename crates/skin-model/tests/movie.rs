@@ -1,11 +1,3 @@
-//! Skin movies in a skin (design.md "Rendering and Skins", skin movies):
-//! a movie element draws what the frame's table shows for its slot (its
-//! frame, sampled from the movies' planes by its matrix and range and met
-//! by its stretch against the movie's size; nothing; or opaque black over
-//! the destination whatever its blend and colour once lost), in play and
-//! loading frames alike, and only the play and selection skins may draw
-//! one.
-
 mod lanes_support;
 mod play_support;
 mod widget_support;
@@ -56,7 +48,6 @@ const FRAME: MovieShow = MovieShow::Frame {
     chroma: ChromaLocation::Left,
 };
 
-/// The filter [`FRAME`] draws with.
 const FRAME_FILTER: Filter = Filter::Movie {
     sampling: MovieSampling::new(false, true, ChromaLocation::Left),
 };
@@ -65,7 +56,6 @@ fn shows(first: MovieShow, second: MovieShow) -> MovieShows {
     [first, second, MovieShow::Nothing, MovieShow::Nothing]
 }
 
-/// The frame's quads after a build with `movies`.
 fn quads(h: &mut Harness, movies: MovieShows) -> Vec<Quad> {
     h.play.set_movies(movies);
     h.frame(0, &[]);
@@ -97,7 +87,6 @@ fn a_movie_keeps_its_stretch_against_its_own_size() {
     let inner = BgaStretch::Whole(ChartStretch::Inner);
     let mut h = harness(vec![movie_element(0, inner, Blend::Alpha)]);
     let q = quads(&mut h, shows(FRAME, MovieShow::Nothing));
-    // 1920×1080 inside 512×512: 512×288, centred.
     assert_eq!(q[0].rect, [100.0, 212.0, 512.0, 288.0]);
 }
 
@@ -105,18 +94,10 @@ fn a_movie_keeps_its_stretch_against_its_own_size() {
 fn a_movie_with_nothing_to_show_draws_nothing() {
     let mut h = harness(vec![movie_element(0, FILL, Blend::Alpha)]);
     assert!(quads(&mut h, shows(MovieShow::Nothing, FRAME)).is_empty());
-    // The other slot's frame is not this element's.
     let mut h = harness(vec![movie_element(1, FILL, Blend::Alpha)]);
     assert_eq!(quads(&mut h, shows(FRAME, MovieShow::Nothing)).len(), 0);
 }
 
-/// The batch marks the movie slots whose frame it holds a quad of
-/// (design.md "Rendering and Skins", skin movies: a movie's clock starts at
-/// the first presented frame that draws it), and nothing for a slot with
-/// nothing to show, a lost one's black or a skin with no element of it;
-/// each frame's build starts the marks afresh.
-// Revert: the movie quad pushed without its mark -> "slot 1's frame
-// drawn".
 #[test]
 fn a_batch_marks_the_movie_slots_whose_frame_it_drew() {
     let mut h = harness(vec![movie_element(1, FILL, Blend::Alpha)]);
@@ -196,7 +177,6 @@ fn only_play_and_selection_skins_draw_a_movie_of_a_slot_they_have() {
             "{kind:?}: {refused:?}"
         );
     }
-    // A slot the sheet has not.
     let none = Skin::new(def(
         Vec::new(),
         white_sheet(),
@@ -209,8 +189,6 @@ fn only_play_and_selection_skins_draw_a_movie_of_a_slot_they_have() {
     );
 }
 
-/// The loading frame's quads of a play skin with `elements`, its movies
-/// showing `movies`.
 fn loading_quads(elements: Vec<ElementDef>, movies: MovieShows) -> Vec<Quad> {
     use skin_model::{Layout, LoadState, LoadingFrame, QuadBatch};
     let skin = Skin::new(def(Vec::new(), sheet(), elements)).unwrap();
@@ -248,9 +226,6 @@ fn loading_quads(elements: Vec<ElementDef>, movies: MovieShows) -> Vec<Quad> {
     batch.quads().to_vec()
 }
 
-/// A loading frame draws the movies as a play frame does: a ready
-/// movie's frame, and opaque black for a lost one; nothing for one with
-/// nothing to show.
 #[test]
 fn a_loading_frame_draws_a_ready_movie_and_a_lost_one_black() {
     let elements = vec![

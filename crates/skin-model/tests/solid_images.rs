@@ -1,7 +1,3 @@
-//! Generated images of one colour: premultiplied into their whole
-//! allocation and every mip level, the same size in both variants, packed
-//! beside file, @2x and font-page cells without moving their frames.
-
 mod image_support;
 
 use std::fs;
@@ -26,8 +22,6 @@ fn solid_def(size: [u32; 2], color: [u8; 4]) -> SolidImageDef {
     }
 }
 
-/// Every texel of frame `frame`'s whole allocation (its content and
-/// gutter) at every level is `want`.
 #[track_caller]
 fn allocation_is(a: &Atlas, frame: u32, want: [u8; 4]) {
     let ([x, y, w, h], page) = content(a, frame, 1);
@@ -43,8 +37,6 @@ fn allocation_is(a: &Atlas, frame: u32, want: [u8; 4]) {
     }
 }
 
-/// A sheet of an @2x file, a plain file and a bitmap font page, with
-/// generated images added between them; the image indices in add order.
 fn mixed() -> (tempfile::TempDir, Sheet, [u32; 6]) {
     let d = dir();
     save(d.path(), "a.png", &solid(6, 4, RED));
@@ -96,9 +88,7 @@ fn mixed() -> (tempfile::TempDir, Sheet, [u32; 6]) {
         })
         .unwrap();
     b.admit_fnt("f.fnt", &mut |_| Ok(()), &|| false).unwrap();
-    // The same colour and size again: its own image, the same cell.
     let s2 = b.add_solid_image(solid_def([32, 8], half)).unwrap();
-    // The page is image 4.
     (d, b.finish(), [s0, i0, s1, i1, 4, s2])
 }
 
@@ -109,17 +99,12 @@ fn generated_images_keep_their_add_order_and_colours() {
     assert_eq!((sheet.image_count(), sheet.frame_count()), (6, 6));
     for variant in [Variant::Lo, Variant::Hi] {
         let a = sheet.atlas(variant, LIMITS, &|| false).unwrap();
-        // [255, 0, 0, 128] premultiplied; a colour with no alpha is all
-        // zeros; both through the gutter and every mip level.
         allocation_is(&a, 0, [128, 0, 0, 128]);
         allocation_is(&a, 2, [0; 4]);
         allocation_is(&a, 5, [128, 0, 0, 128]);
-        // One size in both variants.
         assert_eq!(content(&a, 0, 1).0[2..], [32, 8], "{variant:?}");
         assert_eq!(content(&a, 2, 1).0[2..], [3, 5], "{variant:?}");
-        // A repeated colour and size shares the cell.
         assert_eq!(a.uvs().get(0), a.uvs().get(5));
-        // The files' frames are where their images are.
         let (r, p) = content(&a, 1, 1);
         let (want, size) = match variant {
             Variant::Lo => (RED, [3, 4]),
@@ -138,7 +123,6 @@ fn generated_images_keep_their_add_order_and_colours() {
 
 #[test]
 fn a_sheet_of_generated_images_alone_reads_nothing() {
-    // The folder is gone by the time the atlas is built: nothing is read.
     let d = dir();
     let mut b = SheetBuilder::new(&Root::new(d.path()).unwrap());
     for c in [RED, [255, 255, 0, 255], WHITE] {

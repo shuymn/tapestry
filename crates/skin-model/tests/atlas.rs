@@ -1,9 +1,3 @@
-//! Atlas pages: no mip level mixes two frames, gutters repeat the edges
-//! through the whole allocation, cells past their file repeat its edge,
-//! the side is the cheapest counting the reserved layers, @2x files
-//! replace their 1x cells, shared rectangles share a frame's place, and
-//! the build is deterministic.
-
 mod image_support;
 
 use image::{Rgba, RgbaImage};
@@ -14,11 +8,8 @@ const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 const WHITE: [u8; 4] = [255; 4];
-/// Green with no alpha: premultiplied, it is all zeros.
 const CLEAR_GREEN: [u8; 4] = [0, 255, 0, 0];
 
-/// A bilinear sample of level `k` of `page` at (`u`, `v`), as a sampler
-/// with clamp-to-edge addressing reads it.
 fn bilinear(a: &skin_model::Atlas, page: usize, k: usize, u: f32, v: f32) -> [f32; 4] {
     let side = a.side() >> k;
     let (x, y) = (u * side as f32 - 0.5, v * side as f32 - 0.5);
@@ -45,7 +36,6 @@ fn bilinear(a: &skin_model::Atlas, page: usize, k: usize, u: f32, v: f32) -> [f3
 #[test]
 fn no_level_mixes_two_frames() {
     let d = dir();
-    // A 2×2 grid of 13×7 frames: red, blue / green, white.
     let mut grid = RgbaImage::new(26, 14);
     for (x, y, p) in grid.enumerate_pixels_mut() {
         *p = Rgba(match (x / 13, y / 7) {
@@ -56,7 +46,6 @@ fn no_level_mixes_two_frames() {
         });
     }
     save(d.path(), "grid.png", &grid);
-    // Red framed by transparent green.
     let mut framed = RgbaImage::from_pixel(5, 5, Rgba(CLEAR_GREEN));
     for y in 1..4 {
         for x in 1..4 {
@@ -81,12 +70,9 @@ fn no_level_mixes_two_frames() {
     for (frame, colour) in (0_u32..).zip(colours) {
         let ([x, y, w, h], page) = content(&a, frame, 1);
         assert_eq!([w, h], [13, 7]);
-        // The content plus its gutter of 8.
         let (x0, y0, x1, y1) = (x - 8, y - 8, x + w + 8, y + h + 8);
         assert!(x0 % 8 == 0 && y0 % 8 == 0, "frame {frame} at {x}, {y}");
         for k in 0..4 {
-            // Every level-k texel whose 2^k block touches the allocation
-            // shows exactly the frame's colour.
             for ty in (y0 >> k)..((y1 - 1) >> k) + 1 {
                 for tx in (x0 >> k)..((x1 - 1) >> k) + 1 {
                     assert_eq!(
@@ -96,7 +82,6 @@ fn no_level_mixes_two_frames() {
                     );
                 }
             }
-            // Bilinear samples at the uv corners.
             let uv = a.uvs().get(frame).unwrap().uv;
             for (u, v) in [
                 (uv[0], uv[1]),
@@ -114,7 +99,6 @@ fn no_level_mixes_two_frames() {
             }
         }
     }
-    // The framed image: no green anywhere near it at any level.
     let ([x, y, w, h], page) = content(&a, 4, 1);
     for k in 0..4 {
         for ty in ((y - 8) >> k)..((y + h + 7) >> k) + 1 {
@@ -128,7 +112,6 @@ fn no_level_mixes_two_frames() {
             assert_eq!(bilinear(&a, page, k, u, v)[1], 0.0);
         }
     }
-    // Level 0 of the framed image: clear edges, premultiplied red inside.
     assert_eq!(texel(&a, page, 0, x, y), [0; 4]);
     assert_eq!(texel(&a, page, 0, x + 2, y + 2), RED);
 }
@@ -136,14 +119,11 @@ fn no_level_mixes_two_frames() {
 #[test]
 fn gutters_repeat_the_nearest_edge_through_the_allocation() {
     let d = dir();
-    // Every texel of a 13×7 image distinct, half transparent.
     let img = RgbaImage::from_fn(13, 7, |x, y| Rgba([x as u8 * 19, y as u8 * 36, 7, 128]));
     save(d.path(), "a.png", &img);
     let sheet = load(d.path(), vec![file("a.png")], vec![whole(0)]).unwrap();
     let a = atlas(&sheet);
     let ([x, y, w, h], page) = content(&a, 0, 1);
-    // The allocation is at least the content and gutter rounded up to 8:
-    // 13 + 16 = 29 → 32 wide, 7 + 16 = 23 → 24 tall.
     for ty in y - 8..y - 8 + 24 {
         for tx in x - 8..x - 8 + 32 {
             let sx = tx.saturating_sub(x).min(w - 1);
@@ -159,16 +139,9 @@ fn gutters_repeat_the_nearest_edge_through_the_allocation() {
     }
 }
 
-/// Cells past their file's right or bottom edge, on each axis alone and
-/// at a corner, partly and wholly: every texel of each allocation is the
-/// file's texel at the nominal cell texel clamped to the file, as a
-/// texture clamped to its edge samples (`ImageDef::rect`), the same from a
-/// PNG and a BMP; a decode in bands is checked against a whole one in the
-/// crate's band tests.
 #[test]
 fn cells_past_the_file_repeat_its_edge_through_the_allocation() {
     let d = dir();
-    // Every texel of a 13×7 image distinct and opaque, so a BMP holds it.
     let img = image::RgbImage::from_fn(13, 7, |x, y| image::Rgb([x as u8 * 19, y as u8 * 36, 7]));
     img.save_with_format(d.path().join("a.png"), image::ImageFormat::Png)
         .unwrap();
@@ -179,9 +152,6 @@ fn cells_past_the_file_repeat_its_edge_through_the_allocation() {
         grid,
         ..whole(file)
     };
-    // (rect, grid): two columns, the second wholly right of the file; two
-    // rows, the second wholly below it; one frame past both edges; one
-    // frame past the right edge only, inside rows.
     let cases: [([u32; 4], [u16; 2]); 4] = [
         ([8, 0, 10, 7], [2, 1]),
         ([0, 4, 13, 6], [1, 2]),
@@ -221,7 +191,6 @@ fn cells_past_the_file_repeat_its_edge_through_the_allocation() {
 #[test]
 fn the_side_counts_the_reserved_layers() {
     let d = dir();
-    // Four frames of 240 (256 padded): four pages of 256 or one of 512.
     save(d.path(), "a.png", &solid(480, 480, WHITE));
     let sheet = load(
         d.path(),
@@ -237,28 +206,17 @@ fn the_side_counts_the_reserved_layers() {
         max_layers: 16,
         reserved_layers: reserved,
     };
-    // With a reserved layer: 5 × 256² < 2 × 512².
     let a = sheet.atlas(Variant::Lo, limits(1), &|| false).unwrap();
     assert_eq!((a.side(), a.pages().len()), (256, 4));
-    // With none, the two cost the same and fewer pages win.
     let a = sheet.atlas(Variant::Lo, limits(0), &|| false).unwrap();
     assert_eq!((a.side(), a.pages().len()), (512, 1));
 }
 
-/// The texel of [`a_side_between_powers_of_two_halves_at_every_level`]'s
-/// frame at `(x, y)`: every colour channel varies, so neighbouring texels
-/// differ; opaque, so the page holds them as they are.
 fn varied(x: u32, y: u32) -> [u8; 4] {
     let b = |v: u32| u8::try_from(v % 256).unwrap();
     [b(x * 5), b(y * 3), b(x * 7 + y * 13), 255]
 }
 
-/// A side between powers of two: a 300-texel frame with its gutter (316)
-/// is past 256, and 384 is the cheapest side, not 512. Every level halves
-/// it exactly (384, 192, 96, 48), and each texel is the rounded mean of
-/// the 2×2 texels above it, computed here per channel, over a frame whose
-/// texels all differ (a nearest-texel level would fail), and level 0
-/// holds the frame's texels.
 #[test]
 fn a_side_between_powers_of_two_halves_at_every_level() {
     let d = dir();
@@ -316,12 +274,10 @@ fn a_hi_atlas_reads_the_hi_files() {
     let (r, p) = content(&lo, 0, 1);
     assert_eq!(r[2..], [3, 4]);
     assert_eq!(texel(&lo, p, 0, r[0], r[1]), RED);
-    // The @2x file at twice the rectangle.
     let (r, p) = content(&hi, 0, 1);
     assert_eq!(r[2..], [6, 8]);
     assert_eq!(texel(&hi, p, 0, r[0], r[1]), BLUE);
     assert_eq!(texel(&hi, p, 0, r[0] + 5, r[1] + 7), BLUE);
-    // A file without one keeps its 1x texels.
     let (r, p) = content(&hi, 1, 1);
     assert_eq!(r[2..], [5, 3]);
     assert_eq!(texel(&hi, p, 0, r[0], r[1]), GREEN);
@@ -341,7 +297,6 @@ fn shared_rectangles_share_a_place_and_builds_repeat() {
         cut([0, 0, 20, 10]),
         cut([0, 0, 20, 11]),
     ];
-    // Enough frames for several pages of 256.
     images.push(ImageDef {
         grid: [3, 2],
         ..whole(1)
@@ -378,7 +333,6 @@ fn shared_rectangles_share_a_place_and_builds_repeat() {
 #[test]
 fn atlas_reserves_a_text_layer() {
     let d = dir();
-    // Four frames of 240 (256 padded), as above.
     save(d.path(), "a.png", &solid(480, 480, WHITE));
     let sheet = load(
         d.path(),
@@ -399,15 +353,12 @@ fn atlas_reserves_a_text_layer() {
         .unwrap();
     assert_eq!((plain.side(), plain.pages().len()), (256, 4));
     assert_eq!(plain.text_layer(), None);
-    // With the layer: one page of 2048, the layer after it, no CPU page.
     let text = sheet
         .atlas_reserving(Variant::Lo, limits(8_192, 16), true, &|| false)
         .unwrap();
     assert_eq!((text.side(), text.pages().len()), (2_048, 1));
     assert_eq!(text.text_layer(), Some(2));
     assert!(text.uvs().frames().iter().all(|f| f.layer == 1));
-    // A device whose layers leave none for the text, or whose side is
-    // below 2048, cannot hold it.
     let err = sheet
         .atlas_reserving(Variant::Lo, limits(8_192, 2), true, &|| false)
         .unwrap_err();
@@ -419,10 +370,6 @@ fn atlas_reserves_a_text_layer() {
         matches!(err, skin_model::AtlasError::TooManyPages),
         "{err:?}"
     );
-    // The texel cap counts the layer: a frame past 8064 wide with its
-    // gutter needs a page of 8192, which with two reserved layers and the
-    // text layer makes four layers, exactly the texel cap, and packs; a
-    // third reserved layer makes five, past it.
     let layer = 8_192 * 8_192;
     assert_eq!(4 * layer, skin_model::MAX_ATLAS_TEXELS);
     save(d.path(), "wide.png", &solid(8_100, 8, WHITE));
@@ -445,7 +392,6 @@ fn atlas_reserves_a_text_layer() {
         matches!(err, skin_model::AtlasError::AtlasTooLarge { texels } if texels == 5 * layer),
         "{err:?}"
     );
-    // A sheet without frames still gets the layer, on no page.
     let empty = load(d.path(), Vec::new(), Vec::new()).unwrap();
     let a = empty
         .atlas_reserving(Variant::Lo, limits(8_192, 16), true, &|| false)
@@ -459,7 +405,6 @@ fn atlas_reserves_a_text_layer() {
 #[test]
 fn the_rectangular_mip_helper_equals_the_page_mips() {
     let d = dir();
-    // A frame of distinct texels, so every average differs.
     let mut img = RgbaImage::new(40, 24);
     for (x, y, p) in img.enumerate_pixels_mut() {
         *p = Rgba([(x * 6) as u8, (y * 10) as u8, ((x + y) * 3) as u8, 255]);
@@ -467,8 +412,6 @@ fn the_rectangular_mip_helper_equals_the_page_mips() {
     save(d.path(), "a.png", &img);
     let sheet = load(d.path(), vec![file("a.png")], vec![whole(0)]).unwrap();
     let a = atlas(&sheet);
-    // The frame's allocation, aligned to 8: copied out of level 0, its
-    // levels by the helper match the page's over it.
     let (rect, page) = content(&a, 0, 1);
     let [x, y, w, h] = rect;
     let (ax, ay) = (x - skin_model::GUTTER, y - skin_model::GUTTER);

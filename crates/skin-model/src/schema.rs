@@ -1,21 +1,12 @@
-//! The static schema expressions are compiled against.
-//!
-//! A schema is const-constructible, so a screen's schema is a `static`. A
-//! field's or timer's slot is its index in its table, and an [`EnumId`] is
-//! an index into the enum table, so a slot cannot drift from its entry.
-
 #![deny(clippy::float_arithmetic, clippy::float_cmp)]
 
 use crate::expr::{MAX_NAME_BYTES, RESERVED, is_tail};
 
-/// The most entries one schema table may hold, so every slot fits a `u16`.
 const MAX_ENTRIES: usize = 65_535;
 
-/// An index into [`Schema::enums`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EnumId(pub u16);
 
-/// The type of an expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ty {
     Bool,
@@ -23,8 +14,6 @@ pub enum Ty {
     Enum(EnumId),
 }
 
-/// The declared type of a field. An integer field declares its range,
-/// which bounds every expression that reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldTy {
     Bool,
@@ -32,16 +21,12 @@ pub enum FieldTy {
     Enum(EnumId),
 }
 
-/// Whether a field or timer has a counterpart in the exported skin format.
-/// The exporter keeps the name-to-ID table; every `Exportable` entry must
-/// have one there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Export {
     Exportable,
     TapestryOnly,
 }
 
-/// A state field: a name, its declared type and whether it exports.
 #[derive(Clone, Copy, Debug)]
 pub struct Field {
     pub name: &'static str,
@@ -49,33 +34,25 @@ pub struct Field {
     pub export: Export,
 }
 
-/// A timer: read only through `on(name)` and `elapsed(name)`.
 #[derive(Clone, Copy, Debug)]
 pub struct TimerDef {
     pub name: &'static str,
     pub export: Export,
 }
 
-/// An enumeration. A value is its variant's index; expressions compare
-/// enums only for equality, since the export remaps the indices.
 #[derive(Clone, Copy, Debug)]
 pub struct EnumDef {
     pub name: &'static str,
     pub variants: &'static [&'static str],
 }
 
-/// The state one screen exposes to expressions.
 #[derive(Clone, Copy, Debug)]
 pub struct Schema {
-    /// Fields; a field's slot is its index.
     pub fields: &'static [Field],
-    /// Timers; a timer's slot is its index.
     pub timers: &'static [TimerDef],
-    /// Enumerations; an [`EnumId`] is an index.
     pub enums: &'static [EnumDef],
 }
 
-/// Why [`Schema::check`] refused a schema.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SchemaError {
     #[error("`{0}` is declared twice")]
@@ -91,12 +68,6 @@ pub enum SchemaError {
 }
 
 impl Schema {
-    /// Checks the schema: names are unique across fields and timers, match
-    /// `[a-z_][a-z0-9_]*(\.[a-z0-9_]+)*`, are at most [`MAX_NAME_BYTES`]
-    /// long and are not reserved; integer ranges are not empty; every
-    /// [`EnumId`] names an enum; enums are not empty and their variants are
-    /// unique single-segment names; no table holds more than 65535 entries.
-    /// Every static schema has a unit test calling this.
     pub fn check(&self) -> Result<(), SchemaError> {
         if self.fields.len() > MAX_ENTRIES
             || self.timers.len() > MAX_ENTRIES
@@ -152,7 +123,6 @@ impl Schema {
         Ok(())
     }
 
-    /// The field named `name` and its slot.
     #[must_use]
     pub fn field(&self, name: &str) -> Option<(u16, &Field)> {
         let (i, f) = self
@@ -163,7 +133,6 @@ impl Schema {
         Some((u16::try_from(i).ok()?, f))
     }
 
-    /// The timer named `name` and its slot.
     #[must_use]
     pub fn timer(&self, name: &str) -> Option<(u16, &TimerDef)> {
         let (i, t) = self
@@ -174,15 +143,11 @@ impl Schema {
         Some((u16::try_from(i).ok()?, t))
     }
 
-    /// The variants of enum `id`.
     pub(crate) fn variants(&self, id: EnumId) -> Option<&'static [&'static str]> {
         self.enums.get(usize::from(id.0)).map(|e| e.variants)
     }
 }
 
-/// Whether `s` is a free name: `[a-z_][a-z0-9_]*`, followed by
-/// `(\.[a-z0-9_]+)*` when `dotted`, at most [`MAX_NAME_BYTES`] long and not
-/// reserved.
 fn is_name(s: &str, dotted: bool) -> bool {
     let mut segments = s.split('.');
     let head_ok = segments.next().is_some_and(|head| {
