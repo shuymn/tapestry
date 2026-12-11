@@ -247,4 +247,58 @@ mod tests {
         players.opened(2, 5, C);
         assert_eq!(players.clear(true).0, BTreeSet::from([A, C]));
     }
+
+    /// A second close of a closing player keeps its first close, and the
+    /// second's rejection keeps it closing with its file held, in either
+    /// order against the first close's answer; a rejection of the open
+    /// itself frees the id and its file.
+    // Covers: T02
+    #[test]
+    fn a_second_close_and_its_rejection_keep_the_first_close() {
+        const A: u8 = 10;
+        let (open, first, second) = (1, 2, 3);
+        let closing = State::Closing {
+            open,
+            close: first,
+            file: Some(A),
+        };
+        let rejected = |id| Reply::Rejected {
+            id,
+            player: 1,
+            code: 0,
+        };
+        let closed = Reply::Closed {
+            id: first,
+            player: 1,
+        };
+        for probe in [false, true] {
+            let mut players = Players::default();
+            players.opened(1, open, A);
+            if probe {
+                players.take(&probed(open, 1));
+            }
+            players.closing(1, first);
+            players.closing(1, second);
+            assert_eq!(players.state(1), Some(closing), "{probe}");
+
+            let mut open_rejected = players.clone();
+            open_rejected.take(&rejected(open));
+            assert_eq!(open_rejected.state(1), None, "{probe}");
+            assert_eq!(open_rejected.clear(false).0, BTreeSet::new(), "{probe}");
+
+            let mut closed_first = players.clone();
+            closed_first.take(&closed);
+            assert_eq!(closed_first.state(1), None, "{probe}");
+            assert_eq!(closed_first.clone().clear(false).0, BTreeSet::new());
+            closed_first.take(&rejected(second));
+            assert_eq!(closed_first.state(1), None, "{probe}");
+
+            players.take(&rejected(second));
+            assert_eq!(players.state(1), Some(closing), "{probe}");
+            assert_eq!(players.clone().clear(false).0, BTreeSet::from([A]));
+            players.take(&closed);
+            assert_eq!(players.state(1), None, "{probe}");
+            assert_eq!(players.clear(false).0, BTreeSet::new(), "{probe}");
+        }
+    }
 }

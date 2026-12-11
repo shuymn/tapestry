@@ -3570,10 +3570,11 @@ fn a_refused_open_strikes_only_the_file_open() {
 fn a_second_close_keeps_the_player_closing() {
     use media_host::players::State;
 
-    // A second close of a player that is closing is rejected; its
-    // rejection answers that close, not the open, so the player stays
-    // closing with its file open in the worker until the first close's
-    // answer.
+    // A second close of a player that is closing is rejected, echoing that
+    // close, not the open; the first close is answered as closed. The
+    // worker's control loop and the player's thread send the two answers,
+    // so they may come in either order: a rejection that comes first
+    // leaves the player closing with its file open in the worker.
     let fixture = root().join("crates/player/tests/media/zlib/plain.mkv");
     let file = std::fs::File::open(&fixture).unwrap();
     let a = FileId::of(&file).unwrap();
@@ -3583,30 +3584,86 @@ fn a_second_close_keeps_the_player_closing() {
     let open = worker.open(1, &file, &strikes).unwrap();
     let first = worker.close(1).unwrap();
     let second = worker.close(1).unwrap();
-    let mut rejected = false;
-    loop {
+    let (mut rejected, mut closed) = (false, false);
+    while !(rejected && closed) {
         match worker.recv(REPLY).unwrap() {
-            Reply::Rejected { id, player: 1, .. } if id == second => {
+            Reply::Rejected { id, player: 1, .. } if id == second && !rejected => {
                 rejected = true;
-                assert_eq!(
-                    worker.player_state(1),
-                    Some(State::Closing {
-                        open,
-                        close: first,
-                        file: Some(a)
-                    })
-                );
+                if !closed {
+                    assert_eq!(
+                        worker.player_state(1),
+                        Some(State::Closing {
+                            open,
+                            close: first,
+                            file: Some(a)
+                        })
+                    );
+                }
             }
             Reply::Probed { id, player: 1, .. } if id == open => {}
-            Reply::Closed { id, player: 1 } if id == first => break,
+            Reply::Closed { id, player: 1 } if id == first && !closed => closed = true,
             reply => panic!("{reply:?}"),
         }
     }
-    assert!(
-        rejected,
-        "the second close's rejection came after the first's answer"
-    );
     assert_eq!(worker.player_state(1), None);
+}
+
+// Covers: T02
+#[cfg(feature = "dev-tools")]
+#[test]
+fn a_second_close_of_a_frozen_player_is_rejected_while_it_closes() {
+    use media_host::players::State;
+
+    // A player frozen before it answers its play never answers its close,
+    // so the second close's rejection comes while the first is in flight:
+    // the player stays closing with its file open in the worker, and a
+    // crash strikes that file.
+    let fixture = root().join("crates/player/tests/media/zlib/plain.mkv");
+    let file = std::fs::File::open(&fixture).unwrap();
+    let a = FileId::of(&file).unwrap();
+    let mut strikes = Strikes::default();
+    let stage = Stage::new();
+    let mut worker = stage
+        .launch(&recipe().args_of(&["--dev-serve", "freeze=1:play"]))
+        .unwrap();
+    let open = worker.open(1, &file, &strikes).unwrap();
+    let Reply::Probed { width, height, .. } = worker.recv(REPLY).unwrap() else {
+        panic!("{}", worker.log());
+    };
+    let ring = Ring::new(width, height);
+    let section = worker
+        .hand_in(HANDLE(ring.section.as_raw_handle()), Kind::Section)
+        .unwrap();
+    let event = worker
+        .hand_in(HANDLE(ring.event.as_raw_handle()), Kind::Event)
+        .unwrap();
+    worker
+        .send(&Order::Play {
+            player: 1,
+            section,
+            event,
+            looping: false,
+        })
+        .unwrap();
+    let fired = worker.recv(REPLY).unwrap();
+    assert!(matches!(fired, Reply::Fired { .. }), "{fired:?}");
+    let first = worker.close(1).unwrap();
+    let second = worker.close(1).unwrap();
+    let rejected = worker.recv(REPLY).unwrap();
+    assert!(
+        matches!(rejected, Reply::Rejected { id, player: 1, .. } if id == second),
+        "{rejected:?}"
+    );
+    assert_eq!(
+        worker.player_state(1),
+        Some(State::Closing {
+            open,
+            close: first,
+            file: Some(a)
+        })
+    );
+    assert_eq!(crash_and_reap(&mut worker, &mut strikes), [1]);
+    assert_eq!(strikes.of(a), 1);
 }
 
 // Covers: T02
