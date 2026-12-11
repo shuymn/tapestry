@@ -3766,13 +3766,20 @@ impl Renderer {
         let Pending {
             skin,
             pages,
-            res,
+            mut res,
             text,
             loading,
             pool,
             entry,
+            text_up,
             ..
         } = p;
+        if let Some(up) = text_up.and_then(|t| t.upload) {
+            match &mut res {
+                PendingRes::Own(r) => up.abort(&mut r.text_cache),
+                _ => up.abort(&mut self.text_cache),
+            }
+        }
         let pool = pool.and_then(|s| s.pool).map(|p| PoolPart {
             pool: p.retire(),
             bind: None,
@@ -6675,7 +6682,16 @@ impl Renderer {
         if self.loading_upload.is_none() {
             return;
         }
-        if let Err(e) = wait_for_gpu(&self.gpu) {
+        #[cfg(test)]
+        let waited = self
+            .text_hooks
+            .wait
+            .take()
+            .map_or_else(|| wait_for_gpu(&self.gpu), Err);
+        #[cfg(not(test))]
+        let waited = wait_for_gpu(&self.gpu);
+        if let Err(e) = waited {
+            self.text_cache.abandon();
             let t = self.loading_upload.take();
             self.loading_report = t.map(|t| crate::TextDone {
                 lifetime: t.lifetime,
@@ -10542,6 +10558,82 @@ mod tests {
             done.result
         );
         assert_eq!(r.loading_text_in_hand(), None);
+    }
+
+    #[test]
+    fn a_staged_text_upload_ended_by_a_loss_leaves_no_line_to_hit() {
+        use crate::test_common::{GAUGES, context};
+        let mut r = crate::test_common::offscreen(1_920, 1_080);
+        let (_dir, b, _) = sized_bundle(&r, 1);
+        crate::test_common::install(&mut r, &b, 1);
+        let (free, placed) = (r.text_cache.free(), r.text_cache.len());
+        let chart = bms_model::ChartBuilder::new(120_000).build().unwrap();
+        let ctx = context(&GAUGES, false);
+        let a = crate::AttemptInput {
+            chart: &chart,
+            context: &ctx,
+            text: &labels("T", "", ""),
+            target: r.target(),
+        };
+        assert_eq!(r.stage_stepped(&b, &a, 2).unwrap(), None);
+        let mut looks = 0;
+        let up = r.upload_boundary_within(
+            std::time::Duration::from_secs(60),
+            &mut || {
+                looks += 1;
+                looks > 2
+            },
+            None,
+        );
+        assert_eq!(up.staged, None);
+        assert!(r.text_cache.unpublished() > 0, "the upload placed its line");
+        lose(&r);
+        let up = r.upload_boundary_within(std::time::Duration::from_secs(1), &mut || false, None);
+        assert_eq!(up.staged, Some(crate::StagingEnd::Refused(2)));
+        assert_eq!(r.text_cache.unpublished(), 0);
+        assert_eq!((r.text_cache.free(), r.text_cache.len()), (free, placed));
+        let producer = std::sync::Arc::clone(b.text_producer().unwrap());
+        let requests =
+            b.skin()
+                .text_requests(&labels("T", "", ""), r.target(), &super::Layout::AUTHOR);
+        let later = super::text_upload::TextUpload::begin(
+            &mut r.text_cache,
+            &mut r.text_scratch,
+            producer.as_ref(),
+            b.text_scope(),
+            &[],
+            &requests,
+            b.skin().text_slots(),
+        );
+        assert_eq!(later.report().counts.hits, 0);
+        assert_eq!(later.report().counts.placements, 1);
+        later.abort(&mut r.text_cache);
+    }
+
+    #[test]
+    fn a_failed_wait_for_loading_text_closes_the_cache() {
+        let mut r = crate::test_common::offscreen(1_920, 1_080);
+        let (_dir, b, _) = sized_bundle(&r, 1);
+        crate::test_common::install(&mut r, &b, 1);
+        r.enter_loading(1);
+        r.prepare_loading_text(1, 1, skin_model::TextSlots::ALL, &labels("T", "", ""));
+        assert!(r.text_cache.unpublished() > 0);
+        r.text_hooks.wait = Some(RenderError::Poll(wgpu::PollError::Timeout));
+        let token = stage_labels(&mut r, &b, &labels("T", "", ""), 2).unwrap();
+        let done = r.loading_report.take().unwrap();
+        assert!(
+            matches!(
+                done.result,
+                Err(crate::TextFault::Prepare(RenderError::Poll(_)))
+            ),
+            "{:?}",
+            done.result
+        );
+        assert!(r.text_cache.closed());
+        assert_eq!(r.text_cache.unpublished(), 0);
+        assert_eq!(r.text_report().counts.hits, 0);
+        assert_eq!(r.text_report().notes, [(0, crate::TextNote::LayerFull)]);
+        r.commit(token).unwrap();
     }
 
     #[test]
