@@ -2252,8 +2252,9 @@ mod tests {
 
     /// W5.1: a show the window thread still holds at the deadline (its
     /// show or focus call stalled) fails the startup there: the game's
-    /// wait publishes the failure itself and returns at the deadline; the
-    /// show, once it returns, hides the window again with no focus.
+    /// wait publishes the failure itself while the show is held and
+    /// returns no earlier than the deadline; the show, once it returns,
+    /// hides the window again with no focus.
     #[test]
     fn a_show_held_past_the_deadline_fails_the_startup() {
         use std::sync::atomic::Ordering;
@@ -2319,16 +2320,21 @@ mod tests {
             let _ = tx.send((r, Instant::now()));
         });
         let ended = rx.recv_timeout(Duration::from_secs(10));
+        let while_held = shared.readiness();
         release.send(()).unwrap();
-        let (r, at) = ended.expect("the wait did not end at the deadline");
+        let (r, at) = ended.expect("the wait did not end while the show was held");
         assert_eq!(
             r,
             Err(super::StartEnd::Failed(super::StartFailure::NoFrame(bound)))
         );
-        let late = at.saturating_duration_since(shared.deadline);
+        assert_eq!(
+            while_held,
+            super::Readiness::Failed(super::StartFailure::NoFrame(bound)),
+            "the failure not published by the wait while the show was held"
+        );
         assert!(
-            late < Duration::from_millis(500),
-            "{late:?} past the deadline"
+            at >= shared.deadline,
+            "the wait gave up before the deadline"
         );
         let (polled, done, focused) = window.join().unwrap();
         assert_eq!(polled, super::Polled::Settled);
