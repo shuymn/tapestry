@@ -6799,14 +6799,16 @@ impl Renderer {
         let Some(up) = st.upload.take() else {
             return StagingTextStep::Waiting;
         };
-        let finished = up.finish(cache, &held).and_then(|(table, holder, report)| {
-            self.text_report = report;
-            let Some(skin) = p.skin.as_mut() else {
-                return Ok(holder);
-            };
-            skin.attach_text(table).map_err(RenderError::Skin)?;
-            Ok(holder)
-        });
+        let finished = up
+            .finish(&self.gpu, cache, &held)
+            .and_then(|(table, holder, report)| {
+                self.text_report = report;
+                let Some(skin) = p.skin.as_mut() else {
+                    return Ok(holder);
+                };
+                skin.attach_text(table).map_err(RenderError::Skin)?;
+                Ok(holder)
+            });
         p.text_up = None;
         match finished {
             Ok(holder) => {
@@ -7014,7 +7016,7 @@ impl Renderer {
                     Some(&self.installed_loading),
                 ];
                 let held: Vec<&Holder> = held.into_iter().flatten().collect();
-                up.finish(&mut self.text_cache, &held)
+                up.finish(&self.gpu, &mut self.text_cache, &held)
                     .map(|(table, holder, report)| (Some(table), holder, report))
                     .map(|(table, holder, report)| {
                         self.text_report = report;
@@ -7034,7 +7036,7 @@ impl Renderer {
                 else {
                     return done(Err(crate::TextFault::Install(LoadingTextError::Stale)));
                 };
-                match up.finish(&mut r.text_cache, &[&*text, &*loading]) {
+                match up.finish(&self.gpu, &mut r.text_cache, &[&*text, &*loading]) {
                     Ok((table, holder, report)) => {
                         self.text_report = report;
                         Ok((Some(table), holder))
@@ -7561,7 +7563,7 @@ impl Renderer {
         let Some(u) = up.upload.take() else {
             return ResultTextStep::Ended;
         };
-        let finished = u.finish(&mut resources.text_cache, &held);
+        let finished = u.finish(&self.gpu, &mut resources.text_cache, &held);
         drop(held);
         match finished {
             Err(e) => {
@@ -7992,7 +7994,7 @@ impl Renderer {
         let Some(u) = up.upload.take() else {
             return ResultTextStep::Ended;
         };
-        up.done = Some(match u.finish(cache, &held) {
+        up.done = Some(match u.finish(&self.gpu, cache, &held) {
             Ok((table, holder, report)) => {
                 self.text_report = report;
                 Ok(Some((table, holder)))
@@ -10370,6 +10372,69 @@ mod tests {
         assert_eq!(r.text_report().counts.placements, 0);
         assert_eq!(r.text_report().notes, [(0, crate::TextNote::LayerFull)]);
         r.commit(token).unwrap();
+    }
+
+    #[test]
+    fn a_device_lost_mid_upload_publishes_no_text() {
+        use super::text_upload::Step::{Abandoned, Published, WaitReturned};
+        let mut r = crate::test_common::offscreen(1_920, 1_080);
+        let (_dir, b, _) = sized_bundle(&r, 1);
+        crate::test_common::install(&mut r, &b, 1);
+        r.text_hooks.fault_after = Some((1, |gpu| gpu.device().destroy()));
+        r.text_hooks.steps.clear();
+        let e = stage_labels(&mut r, &b, &labels("T", "", ""), 2).unwrap_err();
+        assert!(r.gpu.lost());
+        assert!(matches!(e, RenderError::DeviceLost), "{e:?}");
+        assert_eq!(
+            r.text_hooks.steps.iter().rev().take(2).collect::<Vec<_>>(),
+            [&Abandoned, &WaitReturned]
+        );
+        assert!(!r.text_hooks.steps.contains(&Published));
+        assert!(r.text_cache.closed());
+        assert!(r.staged().is_none());
+    }
+
+    #[test]
+    fn a_device_lost_before_a_stepped_text_finish_publishes_nothing() {
+        let mut r = crate::test_common::offscreen(1_920, 1_080);
+        let (_dir, b, _) = sized_bundle(&r, 1);
+        crate::test_common::install(&mut r, &b, 1);
+        let (free, placed) = (r.text_cache.free(), r.text_cache.len());
+        let producer = std::sync::Arc::clone(b.text_producer().unwrap());
+        let requests =
+            b.skin()
+                .text_requests(&labels("T", "", ""), r.target(), &super::Layout::AUTHOR);
+        let held = [&r.installed_text, &r.installed_loading];
+        let mut up = super::text_upload::TextUpload::begin(
+            &mut r.text_cache,
+            &mut r.text_scratch,
+            producer.as_ref(),
+            b.text_scope(),
+            &held,
+            &requests,
+            b.skin().text_slots(),
+        );
+        let mut open = || false;
+        while !up.written() {
+            up.write_step(
+                &r.gpu,
+                &r.atlas,
+                &mut r.text_scratch,
+                producer.as_ref(),
+                &mut open,
+                crate::Payload::Staging,
+            )
+            .unwrap();
+        }
+        assert!(up.report().submission.is_some());
+        assert!(r.text_cache.unpublished() > 0);
+        r.gpu.device().destroy();
+        let _ = r.gpu.device().poll(wgpu::PollType::wait_indefinitely());
+        assert!(r.gpu.lost());
+        let e = up.finish(&r.gpu, &mut r.text_cache, &held).unwrap_err();
+        assert!(matches!(e, RenderError::DeviceLost), "{e:?}");
+        assert_eq!(r.text_cache.unpublished(), 0);
+        assert_eq!((r.text_cache.free(), r.text_cache.len()), (free, placed));
     }
 
     #[test]
