@@ -1138,6 +1138,205 @@ unsafe fn scale(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Nals {
+    StartCodes,
+    Lengths(usize),
+}
+
+fn sps_digest(unit: &[u8]) -> u64 {
+    unit.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn is_sps(unit: &[u8]) -> bool {
+    matches!(unit.first(), Some(h) if h & 0x1f == 7)
+}
+
+fn record_units(record: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = record.get(5..).unwrap_or(&[]);
+    let (mut groups, mut left, mut mask) = (2_u8, 0_u8, 0x1f);
+    std::iter::from_fn(move || {
+        while left == 0 {
+            groups = groups.checked_sub(1)?;
+            let (&count, tail) = rest.split_first()?;
+            (left, mask, rest) = (count & mask, 0xff, tail);
+        }
+        left -= 1;
+        let (&high, tail) = rest.split_first()?;
+        let (&low, tail) = tail.split_first()?;
+        let length = usize::from(u16::from_be_bytes([high, low]));
+        let unit = tail.get(..length)?;
+        rest = tail.get(length..)?;
+        Some(unit)
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Sequences {
+    configured: [u64; 32],
+    count: usize,
+    last: Option<u64>,
+    changed: bool,
+}
+
+impl Sequences {
+    fn of(extradata: &[u8]) -> Self {
+        let mut sequences = Self {
+            configured: [0; 32],
+            count: 0,
+            last: None,
+            changed: false,
+        };
+        for (slot, sps) in sequences
+            .configured
+            .iter_mut()
+            .zip(Nals::configured(extradata).filter(|u| is_sps(u)))
+        {
+            *slot = sps_digest(sps);
+            sequences.count += 1;
+        }
+        sequences.last = sequences.first_configured();
+        sequences
+    }
+
+    fn first_configured(&self) -> Option<u64> {
+        self.configured.get(..self.count)?.first().copied()
+    }
+
+    fn is_configured(&self, sps: u64) -> bool {
+        self.configured
+            .get(..self.count)
+            .is_some_and(|c| c.contains(&sps))
+    }
+
+    fn note(&mut self, sps: u64) {
+        let known = self.last.is_none_or(|last| last == sps) || self.is_configured(sps);
+        self.changed |= !known;
+        self.last = Some(sps);
+    }
+}
+
+impl Nals {
+    fn of(extradata: &[u8]) -> Self {
+        match extradata {
+            [1, _, _, _, size, ..] => Self::Lengths(usize::from(size & 3) + 1),
+            _ => Self::StartCodes,
+        }
+    }
+
+    fn configured(extradata: &[u8]) -> impl Iterator<Item = &[u8]> {
+        let record = matches!(extradata.first(), Some(1));
+        let (record, annex_b) = if record {
+            (extradata, &[][..])
+        } else {
+            (&[][..], extradata)
+        };
+        record_units(record).chain(Self::StartCodes.units(annex_b))
+    }
+
+    fn units(self, data: &[u8]) -> impl Iterator<Item = &[u8]> {
+        let mut rest = data;
+        std::iter::from_fn(move || match self {
+            Self::StartCodes => {
+                let start = rest.windows(3).position(|w| w == [0, 0, 1])? + 3;
+                let after = rest.get(start..)?;
+                let end = after.windows(3).position(|w| w == [0, 0, 1]);
+                let (unit, next) = end.map_or((after, &[][..]), |e| after.split_at(e));
+                rest = next;
+                let kept = unit.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+                unit.get(..kept)
+            }
+            Self::Lengths(size) => {
+                let length = rest.get(..size)?.iter().fold(0_usize, |n, &b| {
+                    n.saturating_mul(256).saturating_add(b.into())
+                });
+                let after = rest.get(size..)?;
+                let (unit, next) = after.split_at(length.min(after.len()));
+                rest = next;
+                Some(unit)
+            }
+        })
+    }
+
+    fn for_packet(self, data: &[u8]) -> Self {
+        if self == Self::Lengths(4)
+            && (data.starts_with(&[0, 0, 0, 1]) || data.starts_with(&[0, 0, 1]))
+        {
+            Self::StartCodes
+        } else {
+            self
+        }
+    }
+
+    fn fits(self, unit: &[u8]) -> bool {
+        match self {
+            Self::StartCodes => true,
+            Self::Lengths(size) => u32::try_from(size)
+                .ok()
+                .and_then(|size| 1_usize.checked_shl(size.saturating_mul(8)))
+                .is_none_or(|limit| unit.len() < limit),
+        }
+    }
+
+    fn framed_sets_len(self, extradata: &[u8]) -> Option<usize> {
+        Nals::configured(extradata).try_fold(0_usize, |n, u| {
+            self.fits(u).then(|| n.saturating_add(self.framed_len(u)))
+        })
+    }
+
+    fn leading_sps(self, data: &[u8]) -> Option<u64> {
+        self.units(data)
+            .find(|unit| matches!(unit.first(), Some(h) if matches!(h & 0x1f, 1..=5 | 7)))
+            .filter(|unit| is_sps(unit))
+            .map(sps_digest)
+    }
+
+    fn framed_len(self, unit: &[u8]) -> usize {
+        match self {
+            Self::StartCodes => 4,
+            Self::Lengths(size) => size,
+        }
+        .saturating_add(unit.len())
+    }
+
+    fn frame_into(self, unit: &[u8], out: &mut [u8]) -> usize {
+        let head = match self {
+            Self::StartCodes => 4,
+            Self::Lengths(size) => size,
+        };
+        let length = unit.len().to_be_bytes();
+        let prefix = match self {
+            Self::StartCodes => &[0, 0, 0, 1][..],
+            Self::Lengths(size) => length
+                .get(length.len().saturating_sub(size)..)
+                .unwrap_or(&[]),
+        };
+        for (o, b) in out.iter_mut().zip(prefix.iter().chain(unit)) {
+            *o = *b;
+        }
+        head.saturating_add(unit.len())
+    }
+}
+
+fn anchoring_step(
+    step: usize,
+    target: i64,
+    opened_at: Option<i64>,
+    opened_first: bool,
+) -> Option<usize> {
+    if opened_first {
+        return None;
+    }
+    BACK_OFF
+        .iter()
+        .enumerate()
+        .skip(step.saturating_add(1))
+        .find(|&(_, &off)| opened_at.is_none_or(|opened| target.saturating_sub(off) < opened))
+        .map(|(next, _)| next)
+}
+
 /// The chroma location FFmpeg's `loc` names, or `None` when it names none
 /// (unspecified, or a value past the six).
 pub fn location(loc: ff::AVChromaLocation) -> Option<ChromaLocation> {
@@ -1231,6 +1430,7 @@ struct Kept {
     stamp: i64,
     duration: i64,
     chroma: ChromaLocation,
+    anchored: bool,
 }
 
 /// A video file opened and probed, its decoder ready.
@@ -1277,6 +1477,14 @@ pub struct Input {
     height: c_int,
     /// The demuxer has given its last packet and the decoder is draining.
     drained: bool,
+    nals: Option<Nals>,
+    sequences: Sequences,
+    first_packet: Option<(i64, i64)>,
+    packets_sent: u64,
+    sets_sent_at: Option<u64>,
+    opened_at: Option<i64>,
+    opened_first: bool,
+    frame_anchored: bool,
     /// What this input's player records, on its thread and on FFmpeg's:
     /// the last field, given back after the drop has freed the contexts and
     /// stopped FFmpeg's threads.
@@ -1332,6 +1540,14 @@ impl Input {
             width: 0,
             height: 0,
             drained: false,
+            nals: None,
+            sequences: Sequences::of(&[]),
+            first_packet: None,
+            opened_first: false,
+            packets_sent: 0,
+            sets_sent_at: None,
+            opened_at: None,
+            frame_anchored: true,
             owner,
         };
         // SAFETY: each call gets the contexts this function allocated (or
@@ -1475,6 +1691,9 @@ impl Input {
             (*self.dec).thread_count = THREADS;
             (*self.dec).pkt_timebase = (*st).time_base;
             hooks::cap(self.dec);
+            if id == ff::AVCodecID::AV_CODEC_ID_H264 {
+                (*self.dec).flags |= ff::AV_CODEC_FLAG_COPY_OPAQUE as c_int;
+            }
             set_options(self.dec.cast(), codec_list()).map_err(|r| (Refusal::Decoder, r))?;
             let r = ff::avcodec_open2(self.dec, decoder, ptr::null_mut());
             if r < 0 {
@@ -1497,6 +1716,17 @@ impl Input {
             let r = ff::av_frame_get_buffer(self.scaled, 0);
             if r < 0 {
                 return Err((Refusal::Decoder, r));
+            }
+            if id == ff::AVCodecID::AV_CODEC_ID_H264 {
+                let (data, size) = ((*self.dec).extradata, (*self.dec).extradata_size);
+                let extradata = match usize::try_from(size) {
+                    // SAFETY: the decoder's extradata, `size` bytes, alive
+                    // while it is open.
+                    Ok(size) if !data.is_null() => std::slice::from_raw_parts(data, size),
+                    _ => &[],
+                };
+                self.nals = Some(Nals::of(extradata));
+                self.sequences = Sequences::of(extradata);
             }
             self.stream = s;
             self.time_base = (*st).time_base;
@@ -1718,9 +1948,11 @@ impl Input {
         stamped: i64,
         out: &mut [u8],
     ) -> Result<Option<Landed>, (Failure, c_int)> {
-        for (attempts, back) in (1..).zip(BACK_OFF) {
+        let (mut from_start, mut step, mut attempts) = (false, 0, 0_u8);
+        while let Some(&back) = BACK_OFF.get(step) {
+            attempts = attempts.saturating_add(1);
             self.drop_kept();
-            self.seek_back(target.saturating_sub(back))?;
+            self.seek_back(target.saturating_sub(back), from_start)?;
             let mut first = None;
             // The newest frame at or before the target, kept in `kept`; the
             // first after it, left in `frame`.
@@ -1762,6 +1994,14 @@ impl Input {
             // states no duration in a stream with no average rate).
             let exact = first.is_some_and(|f| f <= stamped) && !lone;
             if !(exact || back == MAX_BACK_OFF) {
+                (from_start, step) = (false, step + 1);
+                continue;
+            }
+            if exact
+                && landing.is_some_and(|l| !l.anchored)
+                && let Some(next) = self.anchoring_step(step, target)
+            {
+                (from_start, step) = (true, next);
                 continue;
             }
             return match (landing, after) {
@@ -1807,13 +2047,23 @@ impl Input {
     }
 
     /// Seeks the demuxer to the keyframe at or before `to` µs of the clip
-    /// and flushes the decoder.
-    fn seek_back(&mut self, to: i64) -> Result<(), (Failure, c_int)> {
+    /// (else to its start) and flushes the decoder.
+    fn seek_back(&mut self, to: i64, from_start: bool) -> Result<(), (Failure, c_int)> {
         // SAFETY: this input's contexts.
         let r = unsafe {
             let ts =
                 ff::av_rescale_q(to, ff::AV_TIME_BASE_Q, self.time_base).saturating_add(self.start);
-            let r = ff::avformat_seek_file(self.fc, self.stream, i64::MIN, ts, ts, 0);
+            let mut r = ff::avformat_seek_file(self.fc, self.stream, i64::MIN, ts, ts, 0);
+            if r < 0 && to < 0 && from_start {
+                r = ff::avformat_seek_file(
+                    self.fc,
+                    self.stream,
+                    i64::MIN,
+                    self.start,
+                    self.start,
+                    0,
+                );
+            }
             ff::avcodec_flush_buffers(self.dec);
             r
         };
@@ -1822,6 +2072,9 @@ impl Input {
             return Err((Failure::Seek, r));
         }
         self.drained = false;
+        self.sets_sent_at = None;
+        self.opened_at = None;
+        self.opened_first = false;
         self.clock.sever();
         Ok(())
     }
@@ -1856,8 +2109,10 @@ impl Input {
         stamped: i64,
         mut out: Option<&mut [u8]>,
     ) -> Result<Option<Landed>, (Failure, c_int)> {
-        for (attempts, back) in (1..).zip(BACK_OFF) {
-            self.seek_back(target.saturating_sub(back))?;
+        let (mut from_start, mut step, mut attempts) = (false, 0, 0_u8);
+        while let Some(&back) = BACK_OFF.get(step) {
+            attempts = attempts.saturating_add(1);
+            self.seek_back(target.saturating_sub(back), from_start)?;
             let mut first = None;
             let landed = loop {
                 if !self.decode()? {
@@ -1872,6 +2127,15 @@ impl Input {
                 }
             };
             let exact = first.is_some_and(|f| f <= stamped);
+            if exact
+                && landed.is_some()
+                && !self.frame_anchored
+                && let Some(next) = self.anchoring_step(step, target)
+            {
+                (from_start, step) = (true, next);
+                continue;
+            }
+            (from_start, step) = (false, step + 1);
             if exact || back == MAX_BACK_OFF || landed.is_none() {
                 return match landed {
                     Some(stamp) => {
@@ -1992,6 +2256,7 @@ impl Input {
                     ff::av_packet_unref(self.packet);
                     continue;
                 }
+                self.note_sets();
                 let r = ff::avcodec_send_packet(self.dec, self.packet);
                 ff::av_packet_unref(self.packet);
                 if r == averror(ff::ENOMEM) {
@@ -2002,6 +2267,100 @@ impl Input {
                 }
             }
         }
+    }
+
+    fn note_sets(&mut self) {
+        let Some(nals) = self.nals else {
+            return;
+        };
+        self.packets_sent = self.packets_sent.wrapping_add(1);
+        // SAFETY: this input's packet, read and not yet sent: `size` bytes
+        // at `data`, or none.
+        let (data, at, id) = unsafe {
+            let p = self.packet;
+            (*p).opaque = ptr::without_provenance_mut(
+                usize::try_from(self.packets_sent).unwrap_or(usize::MAX),
+            );
+            let at = if (*p).dts == ff::AV_NOPTS_VALUE {
+                (*p).pts
+            } else {
+                (*p).dts
+            };
+            let (data, size) = ((*p).data, (*p).size);
+            let data = match usize::try_from(size) {
+                Ok(size) if !data.is_null() => std::slice::from_raw_parts(data, size),
+                _ => &[],
+            };
+            (data, at, ((*p).dts, (*p).pos))
+        };
+        let nals = nals.for_packet(data);
+        let mut sps = nals.leading_sps(data);
+        if !self.sought {
+            self.first_packet.get_or_insert(id);
+        }
+        if self.opened_at.is_none() {
+            let tb = self.time_base;
+            let opened = if at == ff::AV_NOPTS_VALUE {
+                i64::MAX
+            } else {
+                rescale_us(at.saturating_sub(self.start), tb.num, tb.den)
+            };
+            self.opened_at = Some(opened);
+            self.opened_first = self.first_packet == Some(id);
+            if self.opened_first
+                && sps.is_none()
+                && self.sequences.changed
+                && self.prepend_configured(nals)
+            {
+                sps = self.sequences.first_configured();
+            }
+        }
+        if let Some(sps) = sps {
+            self.sequences.note(sps);
+            self.sets_sent_at.get_or_insert(self.packets_sent);
+        }
+    }
+
+    fn prepend_configured(&mut self, nals: Nals) -> bool {
+        // SAFETY: the decoder's extradata, alive while it is open, and this
+        // input's packet, grown to hold the sets before its own bytes.
+        unsafe {
+            let (data, size) = ((*self.dec).extradata, (*self.dec).extradata_size);
+            let extradata = match usize::try_from(size) {
+                Ok(size) if !data.is_null() => std::slice::from_raw_parts(data, size),
+                _ => return false,
+            };
+            let Some(sets) = nals.framed_sets_len(extradata) else {
+                return false;
+            };
+            let (Ok(grow), Ok(old)) = (c_int::try_from(sets), usize::try_from((*self.packet).size))
+            else {
+                return false;
+            };
+            if sets == 0 || ff::av_grow_packet(self.packet, grow) < 0 {
+                return false;
+            }
+            let bytes =
+                std::slice::from_raw_parts_mut((*self.packet).data, old.saturating_add(sets));
+            bytes.copy_within(..old, sets);
+            let mut at = 0;
+            for unit in Nals::configured(extradata) {
+                at += nals.frame_into(unit, bytes.get_mut(at..sets).unwrap_or(&mut []));
+            }
+            true
+        }
+    }
+
+    // FFmpeg's H.264 decoder keeps the parameter sets it read last across a
+    // flush, so an IDR picture without its own SPS takes a later sequence's.
+    fn anchored_now(&self) -> bool {
+        // SAFETY: this input's frame, its packet number copied by the decoder.
+        let packet = u64::try_from(unsafe { (*self.frame).opaque }.addr()).unwrap_or(0);
+        !self.sequences.changed || self.sets_sent_at.is_some_and(|sent| sent <= packet)
+    }
+
+    fn anchoring_step(&self, step: usize, target: i64) -> Option<usize> {
+        anchoring_step(step, target, self.opened_at, self.opened_first)
     }
 
     /// The decoded frame's stamp in µs from the play's start (the passes
@@ -2027,6 +2386,7 @@ impl Input {
         self.duration = self.clock.frame_us(ticks, duration, tb.num, tb.den);
         self.measured = self.clock.measures(duration);
         self.located = self.resolve_chroma();
+        self.frame_anchored = self.anchored_now();
         Some(rescale_us(ticks, tb.num, tb.den))
     }
 
@@ -2037,6 +2397,7 @@ impl Input {
             stamp,
             duration: self.duration,
             chroma: self.located,
+            anchored: self.frame_anchored,
         }
     }
 
@@ -2045,6 +2406,7 @@ impl Input {
     const fn made_current(&mut self, d: Kept) {
         self.duration = d.duration;
         self.located = d.chroma;
+        self.frame_anchored = d.anchored;
     }
 
     /// Swaps `frame` and `kept`, then drops the reference `kept` now holds.
@@ -2948,6 +3310,178 @@ mod tests {
                     assert!(got.abs_diff(want) <= 1, "{range:?} {yuv:?}: {frame:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_leading_sps_is_found_before_the_first_slice_and_the_sets_reframed() {
+        let sps = [0x67, 0x64, 0, 0x1f];
+        let other_sps = [0x67, 0x64, 0, 0x20];
+        let digest = Some(sps_digest(&sps));
+        assert_ne!(digest, Some(sps_digest(&other_sps)));
+        assert_eq!(Nals::of(&[]), Nals::StartCodes);
+        assert_eq!(Nals::of(&[0, 0, 0, 1, 0x67]), Nals::StartCodes);
+        assert_eq!(Nals::of(&[1, 0x64, 0, 0x1f, 0xff, 0xe1]), Nals::Lengths(4));
+        assert_eq!(Nals::of(&[1, 0x64, 0, 0x1f, 0xfd, 0xe1]), Nals::Lengths(2));
+        let annex_b = Nals::StartCodes;
+        for (data, want) in [
+            (
+                &[0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xee][..],
+                digest,
+            ),
+            (&[0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x67, 0x64, 0, 0x1f], digest),
+            (
+                &[
+                    0, 0, 1, 0x06, 0x05, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 1, 0x65,
+                ],
+                digest,
+            ),
+            (&[0, 0, 0, 1, 0x65, 0x88, 0, 0, 1, 0x67, 0x64], None),
+            (&[0, 0, 1, 0x41, 0x9a, 0, 0, 1, 0x67, 0x64], None),
+            (&[0x67, 0, 0, 1], None),
+            (&[], None),
+        ] {
+            assert_eq!(annex_b.leading_sps(data), want, "{data:?}");
+        }
+        let lengths = Nals::Lengths(4);
+        for (data, want) in [
+            (
+                &[0, 0, 0, 2, 0x09, 0xf0, 0, 0, 0, 4, 0x67, 0x64, 0, 0x1f][..],
+                digest,
+            ),
+            (&[0, 0, 0, 2, 0x65, 0x88, 0, 0, 0, 2, 0x67, 0x64], None),
+            (&[0, 0, 0, 2, 0x21, 0x88], None),
+            (&[0, 0, 0, 9, 0x06, 0x05], None),
+            (&[0xff, 0xff, 0xff, 0xff, 0x06, 0, 0, 0, 1, 0x67], None),
+            (&[0, 0, 0], None),
+        ] {
+            assert_eq!(lengths.leading_sps(data), want, "{data:?}");
+        }
+        let pps = [0x68, 0xee];
+        let record = [
+            &[1, 0x64, 0, 0x1f, 0xfd, 0xe1, 0, 4][..],
+            &sps,
+            &[1, 0, 2],
+            &pps,
+        ]
+        .concat();
+        let annex_b_sets = [&[0, 0, 0, 1][..], &sps, &[0, 0, 0, 1], &pps].concat();
+        for extradata in [&record[..], &annex_b_sets] {
+            let units: Vec<&[u8]> = Nals::configured(extradata).collect();
+            assert_eq!(units, [&sps[..], &pps[..]], "{extradata:?}");
+        }
+        assert_eq!(
+            Nals::configured(&[1, 0x64, 0, 0x1f, 0xff, 0xe0, 0]).count(),
+            0
+        );
+        assert_eq!(Nals::configured(&[]).count(), 0);
+        for (nals, want) in [
+            (Nals::StartCodes, &annex_b_sets[..]),
+            (
+                Nals::Lengths(2),
+                &[0, 4, 0x67, 0x64, 0, 0x1f, 0, 2, 0x68, 0xee][..],
+            ),
+        ] {
+            let mut out = vec![0; Nals::configured(&record).map(|u| nals.framed_len(u)).sum()];
+            let mut at = 0;
+            for unit in Nals::configured(&record) {
+                at += nals.frame_into(unit, &mut out[at..]);
+            }
+            assert_eq!((at, &out[..]), (want.len(), want), "{nals:?}");
+            assert_eq!(nals.leading_sps(&out), digest, "{nals:?}");
+        }
+    }
+
+    #[test]
+    fn annex_b_packets_under_a_four_byte_record_are_read_as_annex_b() {
+        let sps = [0x67, 0x64, 0, 0x1f];
+        let packet = [&[0, 0, 0, 1][..], &sps, &[0, 0, 0, 1, 0x65, 0x88]].concat();
+        let short = [&[0, 0, 1][..], &sps, &[0, 0, 1, 0x65, 0x88]].concat();
+        let four = Nals::Lengths(4);
+        for data in [&packet, &short] {
+            assert_eq!(four.for_packet(data), Nals::StartCodes);
+            assert_eq!(
+                four.for_packet(data).leading_sps(data),
+                Some(sps_digest(&sps))
+            );
+        }
+        let framed = [&[0, 0, 0, 4][..], &sps].concat();
+        assert_eq!(four.for_packet(&framed), four);
+        assert_eq!(Nals::Lengths(2).for_packet(&packet), Nals::Lengths(2));
+        assert_eq!(Nals::StartCodes.for_packet(&framed), Nals::StartCodes);
+    }
+
+    #[test]
+    fn every_configured_sps_is_known_until_the_sequence_changes() {
+        let (a, b, c) = (
+            [0x67, 0x64, 0, 0x1f],
+            [0x67, 0x64, 0, 0x20],
+            [0x67, 0x64, 0, 0x21],
+        );
+        let record = [
+            &[1, 0x64, 0, 0x1f, 0xff, 0xe2, 0, 4][..],
+            &a,
+            &[0, 4],
+            &b,
+            &[0],
+        ]
+        .concat();
+        let mut sequences = Sequences::of(&record);
+        assert_eq!(sequences.first_configured(), Some(sps_digest(&a)));
+        for sps in [b, a, b] {
+            sequences.note(sps_digest(&sps));
+            assert!(!sequences.changed, "{sps:?}");
+        }
+        sequences.note(sps_digest(&c));
+        assert!(sequences.changed);
+        let mut unconfigured = Sequences::of(&[]);
+        for sps in [a, a] {
+            unconfigured.note(sps_digest(&sps));
+            assert!(!unconfigured.changed);
+        }
+        unconfigured.note(sps_digest(&b));
+        assert!(unconfigured.changed);
+    }
+
+    #[test]
+    fn configured_sets_too_long_for_the_length_field_are_not_prepended() {
+        let long = [&[0x67, 0x64, 0, 0x1f][..], &[0x11; 300]].concat();
+        let length = u16::try_from(long.len()).unwrap().to_be_bytes();
+        let record = [&[1, 0x64, 0, 0x1f, 0xff, 0xe1][..], &length, &long, &[0]].concat();
+        assert_eq!(Nals::Lengths(1).framed_sets_len(&record), None);
+        assert_eq!(
+            Nals::Lengths(2).framed_sets_len(&record),
+            Some(2 + long.len())
+        );
+        assert_eq!(
+            Nals::StartCodes.framed_sets_len(&record),
+            Some(4 + long.len())
+        );
+        assert!(Nals::Lengths(1).fits(&[0; 255]));
+        assert!(!Nals::Lengths(1).fits(&[0; 256]));
+        assert!(Nals::Lengths(4).fits(&long));
+    }
+
+    #[test]
+    fn an_anchoring_back_off_skips_the_steps_that_reopen_its_keyframe() {
+        assert_eq!(
+            anchoring_step(0, 2_500_000, Some(1_000_000), false),
+            Some(2)
+        );
+        assert_eq!(anchoring_step(0, 4_000_000, Some(500_000), false), None);
+        assert_eq!(anchoring_step(0, 2_500_000, Some(1_000_000), true), None);
+        assert_eq!(anchoring_step(0, 2_500_000, None, false), Some(1));
+        for (step, opened, next) in [
+            (0, 3_200_000, Some(1)),
+            (1, 2_200_000, Some(2)),
+            (2, 1_200_000, Some(3)),
+            (3, 200_000, None),
+        ] {
+            assert_eq!(
+                anchoring_step(step, 3_500_000, Some(opened), false),
+                next,
+                "step {step}"
+            );
         }
     }
 

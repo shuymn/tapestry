@@ -5941,6 +5941,113 @@ fn a_first_payload_switched_from_is_owned_only_where_the_report_counts_it() {
     rig.link.exit();
 }
 
+#[cfg(feature = "dev-tools")]
+#[test]
+fn a_switch_whose_first_submission_loses_the_surface_drains_the_view_it_replaced() {
+    let (_x0d, x0) = fixed_skin();
+    let (_ad, a) = fixed_skin();
+    let (_bd, b) = fixed_skin();
+    let (_cd, c) = fixed_skin();
+    let rig = Rig::new();
+    let lifetime = installed(&rig, &x0);
+    let (a_id, b_id, c_id) = (a.atlas_id(), b.atlas_id(), c.atlas_id());
+    let weak_a = Arc::downgrade(&a);
+    let weak_pages = Arc::downgrade(a.atlas_pages());
+    show(
+        &rig.link,
+        lifetime,
+        1,
+        &payload(1, Some(&a), 1_000, &[]),
+        &Overlay::default(),
+    );
+    drop(a);
+    assert!(
+        wait_until(|| rig.link.result_status().shown == Some((1, true))),
+        "A never shown: {:?}",
+        rig.link.result_status()
+    );
+    assert!(rig.until(|d| skin_frame(d).is_some()));
+    let Some(Drawn::Skin(frame_a, _)) = rig.drawn().last().cloned() else {
+        panic!("{:?}", rig.drawn().last());
+    };
+    rig.faults.slow_prepare.store(1, Ordering::Release);
+    rig.faults.lose_after_prepare.store(true, Ordering::Release);
+    show(
+        &rig.link,
+        lifetime,
+        2,
+        &payload(2, Some(&b), 2_000, &[]),
+        &Overlay::default(),
+    );
+    assert!(wait_until(|| rig.link.failed()));
+    assert!(
+        wait_until(|| !rig.link.result_status().retained.contains(&a_id)),
+        "A's atlas still named: {:?}",
+        rig.link.result_status()
+    );
+    let held = rig.link.result_status();
+    assert!(
+        held.retained.contains(&b_id),
+        "B's atlas not kept: {held:?}"
+    );
+    assert!(
+        weak_a.upgrade().is_none(),
+        "A's bundle kept past the report: {:?}",
+        rig.link.result_status()
+    );
+    assert!(
+        weak_pages.upgrade().is_none(),
+        "A's pages kept past the report: {:?}",
+        rig.link.result_status()
+    );
+    rig.clear();
+    rig.link.prepare().unwrap();
+    assert!(
+        rig.until(|d| skin_frame(d).is_some()),
+        "no skin frame after the recovery: {:?}",
+        rig.drawn()
+    );
+    let recovered = rig
+        .drawn()
+        .into_iter()
+        .find_map(|d| match d {
+            Drawn::Skin(q, _) => Some(q),
+            Drawn::Page(_) => None,
+        })
+        .unwrap();
+    assert_ne!(
+        skin_quads(&recovered),
+        skin_quads(&frame_a),
+        "A drawn after the recovery"
+    );
+    let status = rig.link.result_status();
+    assert_eq!(status.shown, Some((2, true)), "{status:?}");
+    assert_eq!(status.installed, Some(b_id), "{status:?}");
+    assert_eq!(status.disabled, None, "{status:?}");
+    rig.link.hold_destruction(true);
+    show(
+        &rig.link,
+        lifetime,
+        3,
+        &payload(3, Some(&c), 3_000, &[]),
+        &Overlay::default(),
+    );
+    assert!(
+        wait_until(|| rig.link.result_status().shown == Some((3, true))),
+        "C never shown: {:?}",
+        rig.link.result_status()
+    );
+    let retained = rig.link.result_status().retained;
+    assert!(
+        retained.contains(&b_id)
+            && retained.contains(&c_id)
+            && retained.iter().all(|id| *id == b_id || *id == c_id),
+        "the report after C: {retained:?} (A {a_id:?}, B {b_id:?}, C {c_id:?})"
+    );
+    rig.link.hold_destruction(false);
+    rig.link.exit();
+}
+
 /// The lifetime's first view whose commit is refused falls back to its
 /// built-in page (design.md "beatoraja Lua Skins", the result skin): no
 /// built-in end page with nothing presented, the view's own page next, and

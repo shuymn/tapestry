@@ -12706,6 +12706,9 @@ impl Run {
     }
 
     fn drop_screen(&mut self) {
+        if let Some(side) = &mut self.result {
+            side.drain();
+        }
         self.reconcile_result();
         self.keep_page_font();
         self.prefetch = None;
