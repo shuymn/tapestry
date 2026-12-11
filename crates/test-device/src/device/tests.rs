@@ -189,15 +189,16 @@ impl World {
     }
 
     fn with_draw(rate: Rate, phase: u64, draw: Option<u64>) -> Self {
+        let mode = Mode {
+            rate,
+            reporting: Reporting::OnChange,
+        };
+        Self::booted(mode, phase, draw)
+    }
+
+    fn booted(mode: Mode, phase: u64, draw: Option<u64>) -> Self {
         let mut state = Box::new(State::new());
-        state.set_boot(
-            Mode {
-                rate,
-                reporting: Reporting::OnChange,
-            },
-            Cause::PowerOn,
-            0,
-        );
+        state.set_boot(mode, Cause::PowerOn, 0);
         state.set_draw(draw);
         let mut w = Self {
             hw: Sim::new(),
@@ -211,7 +212,7 @@ impl World {
             waiting: [Wait::Ask; 2],
             watchdog: None,
             phase,
-            interval: u64::from(rate.interval_us()),
+            interval: u64::from(mode.rate.interval_us()),
             expect: [false; 2],
             accepted: Vec::new(),
             discarded: 0,
@@ -1698,4 +1699,762 @@ fn a_trial_needs_its_mode_and_an_idle_lease() {
     );
     assert_eq!(w.send(&format!("revoke-test {id} p 1")), "ok");
     assert_eq!(w.send("item 0 b1+"), "err playing");
+}
+
+mod runs {
+    use proptest::prelude::*;
+    use proptest::sample::{select, subsequence};
+    use proptest::strategy::Union;
+    use proptest::test_runner::{Config, TestCaseError, TestRunner};
+
+    use super::*;
+    use crate::lease::MAX_MS;
+    use crate::protocol::BUTTONS;
+
+    const LEASE_MS: u32 = 100;
+    const LONGEST_LEASE_US: u64 = LEASE_MS as u64 * 1_000;
+    const SETTLE_US: u64 = 50_000;
+    const EPS: [Ep; 2] = [Ep::Keyboard, Ep::Pad];
+    const PLACEHOLDER: Token = Token { boot: 0, count: 0 };
+    const HELD: LeaseId = LeaseId {
+        token: PLACEHOLDER,
+        n: 0,
+    };
+    const KEYS: [Control; 4] = [
+        Control::Key(4),
+        Control::Key(5),
+        Control::Key(0x73),
+        Control::Key(0xE0),
+    ];
+    const PADS: [Control; 4] = [
+        Control::Button(1),
+        Control::Button(2),
+        Control::Button(BUTTONS),
+        Control::Axis,
+    ];
+    const MODES: [Mode; 4] = [
+        Mode {
+            rate: Rate::Hz1000,
+            reporting: Reporting::OnChange,
+        },
+        Mode {
+            rate: Rate::Hz1000,
+            reporting: Reporting::Continuous,
+        },
+        Mode {
+            rate: Rate::Hz125,
+            reporting: Reporting::OnChange,
+        },
+        Mode {
+            rate: Rate::Hz125,
+            reporting: Reporting::Continuous,
+        },
+    ];
+
+    macro_rules! every {
+        ($ty:ty { $($weight:literal => $pat:pat => $strategy:expr),+ $(,)? }) => {{
+            fn exhaustive(value: &$ty) {
+                match value {
+                    $($pat => {})+
+                }
+            }
+            let _ = exhaustive;
+            Union::new_weighted(vec![$((
+                $weight,
+                $strategy
+                    .prop_map(|value: $ty| {
+                        assert!(matches!(value, $pat), "{value:?} drawn for {}", stringify!($pat));
+                        value
+                    })
+                    .boxed(),
+            )),+])
+        }};
+    }
+
+    macro_rules! by_reason {
+        ($($reason:path => [$($strategy:expr),* $(,)?]),+ $(,)?) => {{
+            fn exhaustive(reason: Reason) {
+                match reason {
+                    $($reason => {})+
+                }
+            }
+            let _ = exhaustive;
+            vec![$(($reason, vec![$($strategy.boxed()),*])),+]
+        }};
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Send(Command),
+        Event(Event),
+        Malformed { overlong: bool },
+        LoseAck(Ep),
+        Run(u64),
+        Lapse,
+    }
+
+    #[derive(Clone, Debug)]
+    struct Grant {
+        lease: Command,
+        ops: Vec<Op>,
+        end: Op,
+    }
+
+    #[derive(Clone, Debug)]
+    struct Case {
+        mode: Mode,
+        phase: u64,
+        grants: Vec<Grant>,
+    }
+
+    fn ep() -> impl Strategy<Value = Ep> {
+        prop_oneof![Just(Ep::Keyboard), Just(Ep::Pad)]
+    }
+
+    fn id() -> impl Strategy<Value = LeaseId> {
+        prop_oneof![
+            4 => Just(HELD),
+            1 => (1_u32..4).prop_map(|n| LeaseId {
+                token: PLACEHOLDER,
+                n,
+            }),
+        ]
+    }
+
+    fn value(control: Control) -> BoxedStrategy<u8> {
+        match control {
+            Control::Key(_) | Control::Button(_) => prop_oneof![3 => Just(1), 1 => Just(0)].boxed(),
+            Control::Axis => any::<u8>().boxed(),
+        }
+    }
+
+    fn change() -> impl Strategy<Value = Change> {
+        select([KEYS, PADS].concat()).prop_flat_map(|control| {
+            value(control).prop_map(move |value| Change { control, value })
+        })
+    }
+
+    fn item() -> impl Strategy<Value = Item> {
+        let controls = ep().prop_flat_map(|ep| {
+            let pool = match ep {
+                Ep::Keyboard => KEYS,
+                Ep::Pad => PADS,
+            };
+            subsequence(pool.to_vec(), 1..=3)
+        });
+        let changes = controls.prop_flat_map(|controls| {
+            controls
+                .into_iter()
+                .map(|control| value(control).prop_map(move |value| Change { control, value }))
+                .collect::<Vec<_>>()
+        });
+        (0_u64..=40_000, changes).prop_map(|(at, changes)| {
+            Item::new(at, &changes).expect("distinct controls of one endpoint")
+        })
+    }
+
+    fn lease() -> impl Strategy<Value = Command> {
+        (1..=LEASE_MS)
+            .prop_flat_map(|ms| {
+                let longest = u64::from(ms) * 1_000;
+                let deadline = prop_oneof![
+                    3 => longest / 2..=longest,
+                    1 => 1..=longest,
+                ];
+                (Just(ms), deadline)
+            })
+            .prop_map(|(ms, deadline)| Command::Lease {
+                token: PLACEHOLDER,
+                ms,
+                deadline,
+            })
+    }
+
+    fn command() -> impl Strategy<Value = Command> {
+        every!(Command {
+            1 => Command::Hello => Just(Command::Hello),
+            1 => Command::Mode(_) => select(MODES.to_vec()).prop_map(Command::Mode),
+            1 => Command::Lease { .. } => lease(),
+            2 => Command::Renew { .. } => (id(), 1..=LONGEST_LEASE_US)
+                .prop_map(|(id, deadline)| Command::Renew { id, deadline }),
+            12 => Command::Set { .. } => (id(), change())
+                .prop_map(|(id, change)| Command::Set { id, change }),
+            1 => Command::Load => Just(Command::Load),
+            4 => Command::Item(_) => item().prop_map(Command::Item),
+            3 => Command::Arm { .. } => (id(), 0_u64..=20_000)
+                .prop_map(|(id, at)| Command::Arm { id, at }),
+            1 => Command::Ping(_) => any::<u32>().prop_map(Command::Ping),
+            1 => Command::Trace(_) => any::<bool>().prop_map(Command::Trace),
+            1 => Command::Flush => Just(Command::Flush),
+            1 => Command::Release => Just(Command::Release),
+            1 => Command::Bootsel => Just(Command::Bootsel),
+            1 => Command::Detach { .. } => (0_u32..=1_000).prop_map(|ms| Command::Detach { ms }),
+            1 => Command::Fault { .. } => (
+                select(vec![Fault::Hang, Fault::DropItem, Fault::Suspend]),
+                0_i64..=3,
+            )
+                .prop_map(|(fault, arg)| Command::Fault { fault, arg }),
+            2 => Command::RevokeTest { .. } => (id(), ep(), 0_u32..=3)
+                .prop_map(|(id, ep, trial)| Command::RevokeTest { id, ep, trial }),
+        })
+    }
+
+    fn event() -> impl Strategy<Value = Event> {
+        every!(Event {
+            2 => Event::Dtr(_) => any::<bool>().prop_map(Event::Dtr),
+            1 => Event::Baud(_) => select(vec![1_200, 115_200]).prop_map(Event::Baud),
+            1 => Event::Reset => Just(Event::Reset),
+            1 => Event::Lost => Just(Event::Lost),
+            1 => Event::Configure => Just(Event::Configure),
+            1 => Event::Unconfigure => Just(Event::Unconfigure),
+            1 => Event::SetInterface(_) => ep().prop_map(Event::SetInterface),
+            2 => Event::Suspend(_) => any::<bool>().prop_map(Event::Suspend),
+        })
+    }
+
+    fn endings() -> Vec<(Reason, Vec<BoxedStrategy<Op>>)> {
+        by_reason! {
+            Reason::None => [],
+            Reason::Expired => [Just(Op::Lapse)],
+            Reason::Closed => [Just(Op::Event(Event::Dtr(false))), Just(Op::Event(Event::Lost))],
+            Reason::Suspended => [Just(Op::Event(Event::Suspend(true)))],
+            Reason::Reset => [Just(Op::Event(Event::Reset))],
+            Reason::Unconfigured => [Just(Op::Event(Event::Unconfigure))],
+            Reason::Detached => [(0_u32..=1_000).prop_map(|ms| Op::Send(Command::Detach { ms }))],
+            Reason::Released => [Just(Op::Send(Command::Release))],
+            Reason::Protocol => [any::<bool>().prop_map(|overlong| Op::Malformed { overlong })],
+        }
+    }
+
+    fn ending() -> impl Strategy<Value = Op> {
+        Union::new(endings().into_iter().flat_map(|(_, endings)| endings))
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            8 => command().prop_map(Op::Send),
+            3 => event().prop_map(Op::Event),
+            1 => any::<bool>().prop_map(|overlong| Op::Malformed { overlong }),
+            1 => ep().prop_map(Op::LoseAck),
+            4 => (0_u64..=5_000).prop_map(Op::Run),
+            1 => Just(Op::Lapse),
+        ]
+    }
+
+    fn case() -> impl Strategy<Value = Case> {
+        let grant = (lease(), prop::collection::vec(op(), 0..12), ending())
+            .prop_map(|(lease, ops, end)| Grant { lease, ops, end });
+        (
+            select(MODES.to_vec()),
+            0_u64..160,
+            prop::collection::vec(grant, 1..5),
+        )
+            .prop_map(|(mode, phase, grants)| Case {
+                mode,
+                phase: phase * STEP % u64::from(mode.rate.interval_us()),
+                grants,
+            })
+    }
+
+    fn ends(op: Op) -> bool {
+        match op {
+            Op::Send(Command::Release | Command::Detach { .. })
+            | Op::Event(
+                Event::Dtr(false)
+                | Event::Lost
+                | Event::Reset
+                | Event::Unconfigure
+                | Event::Suspend(true),
+            )
+            | Op::Malformed { .. }
+            | Op::Lapse => true,
+            Op::Send(_) | Op::Event(_) | Op::LoseAck(_) | Op::Run(_) => false,
+        }
+    }
+
+    fn fit_id(w: &World, id: LeaseId) -> LeaseId {
+        let n = if id == HELD {
+            w.state.lease.held().unwrap_or(1)
+        } else {
+            id.n
+        };
+        LeaseId {
+            token: w.token(),
+            n,
+        }
+    }
+
+    fn fit(w: &World, cmd: Command) -> Command {
+        match cmd {
+            Command::Lease { ms, deadline, .. } => Command::Lease {
+                token: w.token(),
+                ms,
+                deadline: w.device_in(deadline),
+            },
+            Command::Renew { id, deadline } => Command::Renew {
+                id: fit_id(w, id),
+                deadline: w.device_in(deadline),
+            },
+            Command::Set { id, change } => Command::Set {
+                id: fit_id(w, id),
+                change,
+            },
+            Command::Arm { id, at } => Command::Arm {
+                id: fit_id(w, id),
+                at: w.device_in(at),
+            },
+            Command::RevokeTest { id, ep, trial } => Command::RevokeTest {
+                id: fit_id(w, id),
+                ep,
+                trial,
+            },
+            Command::Hello
+            | Command::Mode(_)
+            | Command::Load
+            | Command::Item(_)
+            | Command::Ping(_)
+            | Command::Trace(_)
+            | Command::Flush
+            | Command::Release
+            | Command::Bootsel
+            | Command::Detach { .. }
+            | Command::Fault { .. } => cmd,
+        }
+    }
+
+    fn held_in(ep: Ep, data: &[u8]) -> bool {
+        match ep {
+            Ep::Keyboard => data.iter().any(|&b| b != 0),
+            Ep::Pad => PadReport::decode(data).is_none_or(|r| r.buttons != 0),
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Release {
+        at: u64,
+        hand_by: Option<u64>,
+        dropped: u8,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Poll {
+        ep: Ep,
+        accepted: bool,
+        acknowledged: bool,
+        neutral: bool,
+    }
+
+    struct Probe {
+        w: World,
+        held: bool,
+        live_from: usize,
+        deadline: Option<u64>,
+        buffers: [SimBuffer; 2],
+        releases: [Option<Release>; 2],
+        reached: Vec<Reason>,
+        stepped: Option<u64>,
+    }
+
+    impl Probe {
+        fn new(case: &Case) -> Self {
+            let w = World::booted(case.mode, case.phase, Some(DRAW));
+            let buffers = w.hw.buffers.borrow().clone();
+            Self {
+                w,
+                held: false,
+                live_from: 0,
+                deadline: None,
+                buffers,
+                releases: [None; 2],
+                reached: Vec::new(),
+                stepped: None,
+            }
+        }
+
+        fn polled(&self, ep: Ep) -> bool {
+            !self.w.suspended && self.w.enabled[index(ep)]
+        }
+
+        fn pressed(&self, ep: Ep) -> bool {
+            self.w
+                .accepted
+                .iter()
+                .rev()
+                .find(|a| a.ep == ep)
+                .is_some_and(|a| held_in(ep, &a.data))
+        }
+
+        fn disarmed(
+            &mut self,
+            at: u64,
+            hand_by: u64,
+            reason: Option<Reason>,
+        ) -> Result<(), TestCaseError> {
+            if let Some(reason) = reason {
+                let primed = EPS.into_iter().any(|ep| {
+                    self.w
+                        .accepted
+                        .iter()
+                        .rposition(|a| a.ep == ep)
+                        .is_some_and(|i| {
+                            i >= self.live_from && held_in(ep, &self.w.accepted[i].data)
+                        })
+                });
+                if primed {
+                    self.reached.push(reason);
+                }
+            }
+            for ep in EPS {
+                let i = index(ep);
+                if self.w.state.ep_ref(ep).owed == 0 {
+                    prop_assert!(
+                        !self.pressed(ep),
+                        "{:?} owes nothing at {} while the host holds a press",
+                        ep,
+                        at
+                    );
+                    self.releases[i] = None;
+                } else {
+                    let gate = self.polled(ep) && !self.w.state.recovering();
+                    self.releases[i] = Some(Release {
+                        at,
+                        hand_by: gate.then_some(hand_by),
+                        dropped: 0,
+                    });
+                }
+            }
+            Ok(())
+        }
+
+        fn lease_changed(&mut self, at: u64, hand_by: u64) -> Result<(), TestCaseError> {
+            let held = self.w.state.lease.held().is_some();
+            if self.held && !held {
+                let reason = self.w.state.lease.reason();
+                prop_assert_eq!(reason, Reason::Expired);
+                let deadline = self.deadline.expect("a granted lease's deadline");
+                prop_assert!(
+                    at <= deadline + 500,
+                    "expired at {} past {} + 500",
+                    at,
+                    deadline
+                );
+                self.disarmed(at, hand_by, Some(reason))?;
+            } else if !self.held && held {
+                self.live_from = self.w.accepted.len();
+            }
+            self.held = held;
+            Ok(())
+        }
+
+        fn step(&mut self) -> Result<(), TestCaseError> {
+            let t = self.w.now();
+            let held = self.held;
+            let polls: Vec<Poll> = EPS
+                .into_iter()
+                .filter_map(|ep| {
+                    let i = index(ep);
+                    let b = &self.buffers[i];
+                    let due =
+                        t >= self.w.phase && (t - self.w.phase).is_multiple_of(self.w.interval);
+                    let taken =
+                        due && self.polled(ep) && !self.w.hw.abort.get()[i] && b.control.available;
+                    taken.then(|| Poll {
+                        ep,
+                        accepted: b.control.pid == self.w.expect[i],
+                        acknowledged: self.w.lose_ack[i] == 0,
+                        neutral: !held_in(ep, &b.data),
+                    })
+                })
+                .collect();
+            self.w.step();
+            for poll in polls {
+                self.count(poll)?;
+            }
+            let current = self.w.hw.buffers.borrow().clone();
+            let mut neutral = [false; 2];
+            for ep in EPS {
+                let i = index(ep);
+                let (before, after) = (&self.buffers[i], &current[i]);
+                let handed = after.control.available
+                    && (!before.control.available
+                        || before.control.pid != after.control.pid
+                        || before.data != after.data);
+                if !handed {
+                    continue;
+                }
+                if held_in(ep, &after.data) {
+                    prop_assert!(
+                        held && self.deadline.is_some_and(|d| t + COMMIT_MARGIN_US < d),
+                        "{:?} pressed report handed at {} past the cutoff",
+                        ep,
+                        t
+                    );
+                } else {
+                    neutral[i] = true;
+                }
+            }
+            self.buffers = current;
+            self.stepped = Some(t);
+            for ep in EPS {
+                if let (true, Some(release)) = (neutral[index(ep)], &mut self.releases[index(ep)]) {
+                    release.hand_by = None;
+                }
+            }
+            self.lease_changed(t, t + STEP)?;
+            for ep in EPS {
+                if let (true, Some(release)) = (neutral[index(ep)], &mut self.releases[index(ep)])
+                    && release.at == t
+                {
+                    release.hand_by = None;
+                }
+            }
+            self.check()
+        }
+
+        fn count(&mut self, poll: Poll) -> Result<(), TestCaseError> {
+            let i = index(poll.ep);
+            let Some(release) = &mut self.releases[i] else {
+                return Ok(());
+            };
+            prop_assert!(
+                poll.neutral,
+                "{:?} pressed report polled after the disarm at {}",
+                poll.ep,
+                release.at
+            );
+            if poll.accepted {
+                self.releases[i] = None;
+            } else if poll.acknowledged {
+                release.dropped += 1;
+                prop_assert!(
+                    release.dropped < 2,
+                    "{:?} two successful polls dropped after the disarm at {}",
+                    poll.ep,
+                    release.at
+                );
+            }
+            Ok(())
+        }
+
+        fn check(&self) -> Result<(), TestCaseError> {
+            let t = self.w.now();
+            for ep in EPS {
+                let Some(release) = self.releases[index(ep)] else {
+                    continue;
+                };
+                prop_assert!(
+                    release
+                        .hand_by
+                        .is_none_or(|by| self.stepped.is_none_or(|s| s < by)),
+                    "{:?} owed neutral report not handed by {:?} after the disarm at {}",
+                    ep,
+                    release.hand_by,
+                    release.at
+                );
+                let idle =
+                    self.w.state.ep_ref(ep).owed == 0 && !self.buffers[index(ep)].control.available;
+                prop_assert!(
+                    !(idle && self.polled(ep)),
+                    "{:?} owes nothing at {} before the host took the release after {}",
+                    ep,
+                    t,
+                    release.at
+                );
+            }
+            Ok(())
+        }
+
+        fn advance(&mut self, us: u64) -> Result<(), TestCaseError> {
+            let end = self.w.now() + us;
+            while self.w.now() < end {
+                self.step()?;
+            }
+            Ok(())
+        }
+
+        fn receive(&mut self, packet: &[u8]) -> Result<Vec<String>, TestCaseError> {
+            let mut answers = Vec::new();
+            let mut at = 0;
+            while let Some(outcome) =
+                self.w
+                    .link
+                    .next(&mut self.w.state, &self.w.hw, packet, &mut at)
+            {
+                match outcome {
+                    Outcome::Answer(a) => answers.push(a.to_string()),
+                    Outcome::Hello => {
+                        answers.push(Answer::Hello(self.w.state.hello("sim")).to_string());
+                    }
+                    Outcome::Flush => {
+                        let connection = self.w.link.connection();
+                        let deadline = self.w.now() + 2 * self.w.interval + 10_000;
+                        while !self.w.state.flush_poll(&self.w.hw)
+                            && self.w.now() < deadline
+                            && self.w.state.is_current(connection)
+                        {
+                            self.step()?;
+                        }
+                        self.w.state.flush_end(&self.w.hw, connection);
+                        self.w.drain();
+                    }
+                    Outcome::Hold => break,
+                    _ => {}
+                }
+            }
+            Ok(answers)
+        }
+
+        fn send(&mut self, cmd: Command) -> Result<(), TestCaseError> {
+            let line = format!("{}\n", fit(&self.w, cmd));
+            for answer in self.receive(line.as_bytes())? {
+                if let Some(Answer::Leased { deadline, .. }) = Answer::parse_canonical(&answer) {
+                    self.deadline = Some(self.w.state.inward(deadline));
+                }
+            }
+            Ok(())
+        }
+
+        fn apply(&mut self, op: Op) -> Result<(), TestCaseError> {
+            let was_held = self.held;
+            match op {
+                Op::Send(cmd) => self.send(cmd)?,
+                Op::Event(event) => self.w.event(event),
+                Op::Malformed { overlong } => {
+                    let line = if overlong {
+                        "x".repeat(MAX_LINE + 1)
+                    } else {
+                        "?".to_owned()
+                    };
+                    self.receive(format!("{line}\n").as_bytes())?;
+                }
+                Op::LoseAck(ep) => self.w.lose_ack[index(ep)] += 1,
+                Op::Run(us) => self.advance(us)?,
+                Op::Lapse => {
+                    let end = self.w.now() + LONGEST_LEASE_US + self.w.interval;
+                    while self.held && self.w.now() < end {
+                        self.step()?;
+                    }
+                }
+            }
+            let now = self.w.now();
+            self.buffers = self.w.hw.buffers.borrow().clone();
+            if let Op::Lapse = op {
+                prop_assert!(!self.held, "the lease outlived its longest length");
+            } else if ends(op) {
+                let held = self.w.state.lease.held().is_some();
+                prop_assert!(!(was_held && held), "{:?} left the lease held", op);
+                let reason = was_held.then(|| self.w.state.lease.reason());
+                self.held = held;
+                self.disarmed(now, now, reason)?;
+            } else {
+                self.lease_changed(now, now)?;
+            }
+            let reinitialised: &[Ep] = match op {
+                Op::Event(Event::Configure) => &EPS,
+                Op::Event(Event::SetInterface(ep)) => &[ep],
+                _ => &[],
+            };
+            for &ep in reinitialised {
+                let polled = self.polled(ep);
+                if let Some(release) = &mut self.releases[index(ep)] {
+                    release.dropped = 0;
+                    release.hand_by = polled.then_some(now);
+                }
+            }
+            self.check()
+        }
+
+        fn restore(&mut self) -> Result<(), TestCaseError> {
+            if self.w.suspended {
+                self.apply(Op::Event(Event::Suspend(false)))?;
+            }
+            if self.w.enabled != [true; 2] {
+                self.apply(Op::Event(Event::Configure))?;
+            }
+            Ok(())
+        }
+    }
+
+    fn run(case: &Case) -> Result<Vec<Reason>, TestCaseError> {
+        let mut p = Probe::new(case);
+        for grant in &case.grants {
+            p.restore()?;
+            p.apply(Op::Send(grant.lease))?;
+            for &op in &grant.ops {
+                p.apply(op)?;
+            }
+            p.apply(grant.end)?;
+        }
+        p.restore()?;
+        p.advance(SETTLE_US)?;
+        prop_assert!(p.releases.iter().all(Option::is_none), "{:?}", p.releases);
+        prop_assert!(!EPS.into_iter().any(|ep| p.pressed(ep)), "input pressed");
+        prop_assert!(p.w.state.quiet(), "the device is not quiet");
+        Ok(p.reached)
+    }
+
+    fn masked() -> Case {
+        let press = Change {
+            control: Control::Key(4),
+            value: 1,
+        };
+        Case {
+            mode: MODES[0],
+            phase: 0,
+            grants: vec![Grant {
+                lease: Command::Lease {
+                    token: PLACEHOLDER,
+                    ms: LEASE_MS,
+                    deadline: LONGEST_LEASE_US,
+                },
+                ops: vec![
+                    Op::Send(Command::Set {
+                        id: HELD,
+                        change: press,
+                    }),
+                    Op::Run(3_000),
+                    Op::Send(Command::Detach { ms: 0 }),
+                    Op::Run(5_000),
+                ],
+                end: Op::Send(Command::Release),
+            }],
+        }
+    }
+
+    fn runner() -> TestRunner {
+        TestRunner::new_with_rng(
+            Config {
+                cases: 2_048,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            TestRunner::deterministic().new_rng(),
+        )
+    }
+
+    #[test]
+    fn no_input_stays_pressed_after_a_run() {
+        const { assert!(LEASE_MS <= MAX_MS) };
+        match run(&masked()) {
+            Ok(reached) => assert_eq!(reached, [Reason::Detached]),
+            Err(e) => panic!("{e}"),
+        }
+        let reached = RefCell::new(Vec::new());
+        let result = runner().run(&case(), |case| {
+            reached.borrow_mut().extend(run(&case)?);
+            Ok(())
+        });
+        if let Err(e) = result {
+            panic!("{e}");
+        }
+        let reached = reached.into_inner();
+        for (reason, endings) in endings() {
+            let n = reached.iter().filter(|&&r| r == reason).count();
+            if endings.is_empty() {
+                assert_eq!(n, 0, "{reason:?} ended a press");
+            } else {
+                assert!(n >= 10, "{reason:?} ended a press {n} times");
+            }
+        }
+    }
 }
