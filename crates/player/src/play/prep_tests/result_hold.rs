@@ -1568,23 +1568,38 @@ fn next_screen_ends_the_interim_page(rig: &mut PlayerRig<'_>, frames: &Frames) {
 
 /// The frames from now until `count` more, read with none read back (a
 /// read back of the whole target is the test's own cost), asserted the
-/// pending presentation at the frames' pace: each pending, no held pass,
-/// no blocking GPU wait in a pass that presents or holds, and each wait
-/// between frames at most `HELD_PACE`.
+/// pending presentation at the frames' pace: each pending, one frame for
+/// each pass, no held pass, no blocking GPU wait in a pass that presents
+/// or holds, and each wait between frames at most `HELD_PACE`.
 fn paced_pending(rig: &mut PlayerRig<'_>, frames: &Frames, count: usize, what: &str) {
-    let passes = rig.render.held_passes();
     frames.blind(true);
-    render::probe::count_gpu_waits(Some(false));
+    frames.meet();
     let from = frames.len();
-    let seen = frames.until(rig, from, what, |f| f.len() >= count);
+    let passes = rig.render.passes();
+    let between = rig.render.between();
+    let held = rig.render.held_passes();
+    render::probe::count_gpu_waits(Some(false));
+    frames.part();
+    frames.until(rig, from, what, |f| f.len() >= count);
+    frames.meet();
+    let seen = frames.since(from);
+    let passed = rig.render.passes() - passes;
+    let between = u64::from(rig.render.between().wrapping_sub(between));
+    let held_after = rig.render.held_passes();
     let waits = gpu_waits();
     render::probe::count_gpu_waits(None);
+    frames.part();
     frames.blind(false);
     assert!(
         seen.iter().all(|f| f.pending()),
         "a frame other than the pending presentation {what}: {seen:?}"
     );
-    assert_eq!(rig.render.held_passes(), passes, "a held pass {what}");
+    assert_eq!(
+        passed,
+        seen.len() as u64 + between,
+        "a pass that presented no frame {what}"
+    );
+    assert_eq!(held_after, held, "a held pass {what}");
     assert_eq!(waits.held, Vec::new(), "a held pass's wait {what}");
     assert_eq!(
         waits.presenting,
