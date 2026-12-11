@@ -2694,8 +2694,7 @@ pub struct ScenarioFrames {
     /// The newest result seen, by its number, and when its first frame
     /// was presented: its captures' origin.
     result_origin: Option<(u64, TimeUs)>,
-    movie_takes: u64,
-    movie_origin: Option<(u64, u64, Option<TimeUs>)>,
+    movie_origin: Option<(u64, Option<TimeUs>)>,
     /// The run's transition record.
     recorder: Recorder,
     /// The clock of the presents, which times the read-backs.
@@ -2925,7 +2924,6 @@ impl ScenarioFrames {
             #[cfg(test)]
             write_delay: Duration::ZERO,
             result_origin: None,
-            movie_takes: 0,
             movie_origin: None,
             recorder: Recorder::new(transitions),
             clock,
@@ -3089,9 +3087,6 @@ impl FrameSink for ScenarioFrames {
     fn frame(&mut self, screen: &dyn Screen, drawn: &Drawn<'_>) {
         if !drawn.timing.presented() {
             self.recorder.unpresented();
-            if drawn.screen != ScreenKind::Selection {
-                self.movie_takes = skin_movie_takes();
-            }
             return;
         }
         let change = self.recorder.frame_stamped(
@@ -3118,23 +3113,21 @@ impl FrameSink for ScenarioFrames {
             self.result_origin = Some((id.seq, drawn.presented_at));
         }
         let result_origin = self.result_origin;
-        let takes = skin_movie_takes();
         if drawn.screen == ScreenKind::Selection
             && let Some((l, _)) = drawn.selection
         {
-            if self.movie_origin.is_none_or(|(of, _, _)| of != l) {
-                self.movie_origin = Some((l, self.movie_takes, None));
+            if self.movie_origin.is_none_or(|(of, _)| of != l) {
+                self.movie_origin = Some((l, None));
             }
-            if let Some((_, before, origin @ None)) = &mut self.movie_origin
-                && takes > *before
+            if let Some((_, origin @ None)) = &mut self.movie_origin
+                && skin_movie_shown(&drawn.timing.movies)
             {
                 *origin = Some(drawn.presented_at);
             }
         }
-        self.movie_takes = takes;
         let movie_origin = self
             .movie_origin
-            .and_then(|(l, _, origin)| origin.map(|o| (l, o)));
+            .and_then(|(l, origin)| origin.map(|o| (l, o)));
         let due: Vec<(usize, PathBuf, Axis, u64, Stamp)> = {
             let mut list = self.captures.lock();
             let mut due = Vec::new();
@@ -3261,14 +3254,11 @@ impl FrameSink for ScenarioFrames {
     }
 }
 
-fn skin_movie_takes() -> u64 {
-    let (takes, _, _) = crate::movie_frame::counts::now();
-    takes
+fn skin_movie_shown(movies: &[bool; skin_model::movie::SLOTS]) -> bool {
+    movies
         .iter()
         .enumerate()
-        .filter(|(i, _)| !skin_model::movie::CHART_SLOTS.contains(i))
-        .map(|(_, n)| n)
-        .sum()
+        .any(|(i, &shown)| shown && !skin_model::movie::CHART_SLOTS.contains(&i))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -6673,6 +6663,44 @@ pub(crate) mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_movie_origin_is_the_first_frame_that_showed_a_skin_movie() {
+        use super::FrameSink as _;
+        let dir = tempfile::tempdir().unwrap();
+        let c = screen_captures(
+            dir.path(),
+            &[
+                (super::Axis::SelectMovie(TimeUs(0)), true),
+                (super::Axis::SelectMovie(TimeUs(100_000)), true),
+            ],
+        );
+        c.arm_select(0, 1, 5);
+        c.arm_select(1, 1, 5);
+        let (mut sink, screen) = released(&c);
+        let shown = |at_ms: i64, movies: [bool; skin_model::movie::SLOTS]| {
+            let mut d = selection_frame(1, 5, at_ms);
+            d.timing.movies = movies;
+            d
+        };
+        let selecting = |i: usize| matches!(c.states()[i], CaptureState::Selecting { .. });
+        let mut chart = [false; skin_model::movie::SLOTS];
+        for i in skin_model::movie::CHART_SLOTS {
+            chart[i] = true;
+        }
+        sink.frame(&screen, &shown(100, [false; skin_model::movie::SLOTS]));
+        sink.frame(&screen, &shown(200, chart));
+        assert!(selecting(0) && selecting(1), "{:?}", c.states());
+        let mut skin = chart;
+        skin[0] = true;
+        sink.frame(&screen, &shown(300, skin));
+        assert!(!selecting(0) && selecting(1), "{:?}", c.states());
+        sink.frame(&screen, &shown(399, skin));
+        assert!(selecting(1), "{:?}", c.states());
+        sink.frame(&screen, &shown(400, [false; skin_model::movie::SLOTS]));
+        assert!(!selecting(1), "{:?}", c.states());
+        sink.finish();
     }
 
     #[test]
