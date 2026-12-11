@@ -1001,6 +1001,11 @@ impl Pad {
         Ok(target)
     }
 
+    #[must_use]
+    pub fn choice_waiting(&self) -> bool {
+        !self.lock().choice.is_empty()
+    }
+
     /// The changes waiting for a choice, due from now on.
     pub fn at_choice(&self) {
         let now = self.now();

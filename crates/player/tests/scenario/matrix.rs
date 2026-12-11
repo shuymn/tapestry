@@ -1160,6 +1160,35 @@ fn a_pad_choice_after_entering_a_folder_waits_for_the_decision_skin() {
     assert!(lines(&stdout, "play 1:").is_empty(), "{stdout}");
 }
 
+#[test]
+fn a_pad_step_after_its_choice_presses_went_waits_for_no_label() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(
+        &fx,
+        "a_pad_step_after_its_choice_presses_went_waits_for_no_label",
+    );
+    write_chart(&fx.library(), "a", "a");
+    write_chart(&fx.library(), "b", "b");
+    write_pad_device(&fx);
+    write_player(&fx, &decision_skin(&fx));
+    let mut command = fx.command(&scenario(&[
+        "cursor = { path = \"library/a/a.bms\" }",
+        "pad = { on = \"choice\", presses = [[\"key2\", 900, 950]] }",
+        "pad = { on = \"loading\", presses = [[\"start\", 100, 1500], [\"select\", 100, 1500]] }",
+        "pad = { presses = [[\"key1\", 0, 50]] }",
+        "cursor = { path = \"library/b/b.bms\" }",
+        "pad = { presses = [[\"scratch+\", 0, 50]] }",
+        "quit = {}",
+    ]));
+    command.env("TAPESTRY_DEV_DECISION_FAULTS", "allocrefuse1");
+    let (out, stdout, stderr) = fx.run_drained(&mut command, RUN_LIMIT);
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    let decisions = lines(&stdout, "dev: decision ");
+    assert_eq!(decisions.len(), 1, "{stdout}");
+    assert!(decisions[0].contains(": fallback:refused,"), "{stdout}");
+    assert!(lines(&stdout, "play 1:").is_empty(), "{stdout}");
+}
+
 /// Presses waiting for the chart of a practice choice are kept through
 /// the practice page, which is no entry into selection, and reach the
 /// round its Start plays: START held from 500 to 1 500 ms of the round's

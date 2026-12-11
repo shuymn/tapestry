@@ -1199,7 +1199,12 @@ impl Selection {
     }
 
     #[cfg(feature = "dev-tools")]
-    fn decision_ready_step(&mut self, render: &RenderLink, controls: &Controls) {
+    fn decision_ready_step(
+        &mut self,
+        render: &RenderLink,
+        controls: &Controls,
+        pad: Option<&crate::dev::scenario::Pad>,
+    ) {
         let Some(script) = &mut self.script else {
             return;
         };
@@ -1207,10 +1212,10 @@ impl Selection {
             return;
         }
         let selected = self.screen.selected();
-        if selected.is_none()
-            && script
-                .origin()
-                .is_some_and(|o| o.kind == crate::dev::scenario::StepKind::Pad)
+        if script
+            .origin()
+            .is_some_and(|o| o.kind == crate::dev::scenario::StepKind::Pad)
+            && (selected.is_none() || !pad.is_some_and(crate::dev::scenario::Pad::choice_waiting))
         {
             script.done();
             return;
@@ -2881,7 +2886,11 @@ impl PlayerRig<'_> {
         sel.panels(self.panels.as_ref(), self.clock.now());
         #[cfg(feature = "dev-tools")]
         if chosen.is_none() {
-            sel.decision_ready_step(&self.render, self.controls);
+            sel.decision_ready_step(
+                &self.render,
+                self.controls,
+                self.scenario.as_ref().map(|s| &*s.pad),
+            );
         }
         #[cfg(feature = "dev-tools")]
         if chosen.is_none()
