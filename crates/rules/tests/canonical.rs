@@ -1,11 +1,3 @@
-//! Property: every valid preset survives `canonical_bytes` then
-//! `from_canonical_bytes` unchanged.
-//!
-//! The presets are valid, since the decoder refuses the others, and reach
-//! every enum variant, both booleans, one-byte to ten-byte varints, strings
-//! and gauge lists whose length takes one or two varint bytes, and lamp
-//! ranks drawn as a permutation of the gauges, spread apart or contiguous.
-
 use bms_model::TimeUs;
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -25,12 +17,10 @@ fn u32s() -> impl Strategy<Value = u32> {
     prop_oneof![0_u32..128, any::<u32>(), Just(u32::MAX)]
 }
 
-/// Not negative: small, any, and the largest.
 fn non_negative() -> impl Strategy<Value = i64> {
     prop_oneof![0_i64..64, 0_i64..=i64::MAX, Just(i64::MAX)]
 }
 
-/// A non-empty string of one char, a few, or at least 128 bytes.
 fn text() -> impl Strategy<Value = String> {
     prop_oneof![
         vec(any::<char>(), 1),
@@ -40,13 +30,10 @@ fn text() -> impl Strategy<Value = String> {
     .prop_map(|c| c.into_iter().collect())
 }
 
-/// Edge steps: each window and LN-end edge stays below 2^31 µs, so a rank
-/// scale up to 200 % keeps it within `MAX_WINDOW_EDGE` (2^32 µs).
 fn step() -> BoxedStrategy<i64> {
     prop_oneof![1_i64..64, 1_i64..=1 << 28].boxed()
 }
 
-/// The best judgment's edge, which may be 0.
 fn first() -> BoxedStrategy<i64> {
     prop_oneof![0_i64..64, 0_i64..=1 << 28].boxed()
 }
@@ -89,8 +76,6 @@ fn windows_and_ln_end() -> impl Strategy<Value = (JudgeWindows, LnEndWindows)> {
                     late: l3,
                 },
             };
-            // Each LN-end edge is at least its window's early edge and the
-            // better one's; they may tie, by a zero step or all at one width.
             let perfect = e0.0 + ln[0];
             let great = perfect.max(e1.0) + ln[1];
             let good = great.max(e2.0) + ln[2];
@@ -121,7 +106,6 @@ fn windows_and_ln_end() -> impl Strategy<Value = (JudgeWindows, LnEndWindows)> {
         })
 }
 
-/// A scale up to 200 %.
 fn scale() -> impl Strategy<Value = i64> {
     prop_oneof![1_i64..64, 1_i64..=200_000]
 }
@@ -161,7 +145,6 @@ fn window_policy() -> impl Strategy<Value = WindowPolicy> {
     ]
 }
 
-/// A lane class's table.
 fn table() -> impl Strategy<Value = LaneTable> {
     (windows_and_ln_end(), non_negative(), non_negative()).prop_map(
         |((windows, ln_end), ahead, behind)| LaneTable {
@@ -198,7 +181,6 @@ fn delta() -> impl Strategy<Value = GaugeDelta> {
     ]
 }
 
-/// A gauge without its id, its values ordered as `validate` requires.
 fn gauge() -> impl Strategy<Value = GaugeRule> {
     let values = [0..=FULL, 0..=FULL, 0..=FULL, 0..=FULL];
     (
@@ -233,20 +215,16 @@ fn gauge() -> impl Strategy<Value = GaugeRule> {
                 } else {
                     (GaugeKind::EndThreshold { clear }, min, start, max)
                 };
-                // Strictly ascending bands within the bounds; equal ones
-                // collapse to one.
                 let mut low_damage: Vec<LowDamage> = low
                     .into_iter()
                     .map(|(below, den, num)| LowDamage {
                         below: GaugeValue(below.clamp(min.0, max.0)),
-                        // At most `den`, `den` included.
                         num: u32::try_from(u64::from(num) % (u64::from(den) + 1)).unwrap(),
                         den,
                     })
                     .collect();
                 low_damage.sort_unstable_by_key(|b| b.below);
                 low_damage.dedup_by_key(|b| b.below);
-                // A corrected gauge has fixed changes only.
                 let fixed = |d: GaugeDelta| match (correction, d) {
                     (TotalCorrection::None, d) | (_, d @ GaugeDelta::Fixed(_)) => d,
                     (_, GaugeDelta::TotalShare { num, .. }) => {
@@ -269,9 +247,6 @@ fn gauge() -> impl Strategy<Value = GaugeRule> {
         )
 }
 
-/// One, a few, or at least 128 gauges, with distinct ids, and lamp ranks
-/// a shuffled permutation of the list's positions: contiguous or spread by
-/// a stride, counted up from 0 or down from `u16::MAX`.
 fn gauges() -> impl Strategy<Value = Vec<GaugeRule>> {
     (
         text(),
@@ -289,7 +264,6 @@ fn gauges() -> impl Strategy<Value = Vec<GaugeRule>> {
         .prop_map(|((base, mut gauges), order, stride, down)| {
             for (i, (g, position)) in gauges.iter_mut().zip(order).enumerate() {
                 g.id = format!("{base}{i}");
-                // At most 130 × 500, within a u16.
                 let rank = position * stride;
                 g.lamp = if down { u16::MAX - rank } else { rank };
             }
@@ -377,7 +351,6 @@ fn preset() -> impl Strategy<Value = RulePreset> {
 }
 
 proptest! {
-    /// Decoding a valid preset's canonical bytes gives the preset back.
     #[test]
     fn canonical_bytes_round_trip(p in preset()) {
         prop_assert_eq!(p.validate(), Ok(()));
@@ -385,15 +358,11 @@ proptest! {
     }
 }
 
-/// Over a fixed number of deterministic samples, the generator reaches every
-/// variant of each enum with more than one, both values of every boolean,
-/// ten-byte varints, and each length class of the strings and gauge lists.
 #[test]
 fn generator_reaches_every_variant_and_length_class() {
     let mut runner = TestRunner::deterministic();
     let presets = preset();
     let mut counts = [0_usize; 34];
-    // Per boolean field, whether it was seen false and true.
     let mut bools_seen = [[false; 2]; 13];
     for _ in 0..256 {
         let p = presets.new_tree(&mut runner).unwrap().current();
@@ -451,8 +420,6 @@ fn generator_reaches_every_variant_and_length_class() {
             p.headers == HeaderPolicy::DefExRankFirst,
             p.assignment == Assignment::NearestTiesEarlier,
             p.assignment == Assignment::ComboPriority,
-            // Ranks out of list order, spread apart, and of two or three
-            // varint bytes.
             p.gauges.windows(2).any(|w| w[0].lamp > w[1].lamp),
             p.gauges.len() >= 2 && {
                 let mut ranks: Vec<u16> = p.gauges.iter().map(|g| g.lamp).collect();
@@ -497,9 +464,6 @@ fn generator_reaches_every_variant_and_length_class() {
     );
 }
 
-/// Each built-in, and one with a rank changed: encoding then decoding gives
-/// the preset back, and a changed rank changes the bytes and so the preset's
-/// hash, which is the SHA-256 of these bytes.
 #[test]
 fn canonical_round_trips_lamp_ranks() {
     for preset in [
@@ -523,8 +487,6 @@ fn canonical_round_trips_lamp_ranks() {
     }
 }
 
-/// Bytes whose two gauges share a rank: tapestry's encoding with the
-/// survival gauge's rank (the byte after its id) set to normal's, 0.
 #[test]
 fn canonical_decoder_refuses_duplicate_lamp_ranks() {
     let mut bytes = rules::tapestry().canonical_bytes();
