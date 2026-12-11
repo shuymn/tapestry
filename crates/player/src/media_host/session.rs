@@ -294,20 +294,57 @@ pub struct Launching {
 #[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    Launched { pid: u32 },
-    Lost { why: Loss },
-    Terminated { pid: u32, why: Loss },
-    Accepted { pid: u32 },
-    Reaped { pid: u32 },
-    Seek { run: u64, id: u32 },
-    Play { player: u8, id: u32 },
-    Sought { run: u64, landed: Option<i64> },
-    Ended { run: u64 },
+    Launched {
+        pid: u32,
+    },
+    Lost {
+        why: Loss,
+    },
+    Terminated {
+        pid: u32,
+        why: Loss,
+    },
+    Unbeaten {
+        pid: u32,
+        since: Duration,
+        beaten: bool,
+    },
+    Progressed {
+        player: u8,
+        progress: u64,
+        at: Duration,
+    },
+    Accepted {
+        pid: u32,
+    },
+    Reaped {
+        pid: u32,
+    },
+    Seek {
+        run: u64,
+        id: u32,
+    },
+    Play {
+        player: u8,
+        id: u32,
+    },
+    Sought {
+        run: u64,
+        landed: Option<i64>,
+    },
+    Ended {
+        run: u64,
+    },
     Opened,
     Closed,
-    Noted { why: Loss },
+    Noted {
+        why: Loss,
+    },
     QueuedBeat,
-    Stage { name: &'static str, load: u64 },
+    Stage {
+        name: &'static str,
+        load: u64,
+    },
 }
 
 struct Shared {
@@ -1093,9 +1130,20 @@ impl Supervisor {
             Some(_) => {}
             None => return Some(Loss::Transport),
         }
-        let beat_late = worker.since_beat() > self.deadlines.heartbeat;
+        let since_beat = worker.since_beat();
+        let beat_late = since_beat > self.deadlines.heartbeat;
+        #[cfg(test)]
+        let (pid, beaten) = (worker.pid(), worker.beaten_at_last_read());
         if pipe && let Some(why) = self.pipe_ended() {
             return Some(why);
+        }
+        #[cfg(test)]
+        if beat_late {
+            self.shared.event(Event::Unbeaten {
+                pid,
+                since: since_beat,
+                beaten,
+            });
         }
         beat_late.then_some(Loss::Heartbeat)
     }
@@ -1321,6 +1369,12 @@ impl Supervisor {
         let (stage, then) = super::movie::confirm(stage, &p.movie.cell, generation, then);
         if stage == Stage::Live && matches!(p.stage, Stage::Playing(_)) {
             p.progress = (0, Instant::now());
+            #[cfg(test)]
+            self.shared.event(Event::Progressed {
+                player: p.id,
+                progress: p.progress.0,
+                at: p.progress.1.saturating_duration_since(self.shared.origin),
+            });
         }
         if let (Stage::Seeking { run, .. }, Stage::Live) = (p.stage, stage) {
             p.sought = run;
@@ -1689,6 +1743,8 @@ impl Supervisor {
             if lost.iter().any(|(l, _)| *l == i) {
                 continue;
             }
+            #[cfg(test)]
+            let armed = p.progress.1;
             if matches!(p.stage, Stage::Live | Stage::Seeking { .. })
                 && p.movie.generation() == generation
                 && p.movie.status() != Status::Lost
@@ -1696,6 +1752,14 @@ impl Supervisor {
             {
                 lost.push((i, why));
                 continue;
+            }
+            #[cfg(test)]
+            if p.progress.1 != armed {
+                self.shared.event(Event::Progressed {
+                    player: p.id,
+                    progress: p.progress.0,
+                    at: p.progress.1.saturating_duration_since(self.shared.origin),
+                });
             }
             if super::movie::unwanted(p.stage, &p.movie.cell, generation) {
                 close.push(i);
