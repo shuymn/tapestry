@@ -5498,14 +5498,13 @@ fn round_seeks_video_to_lead_in_media_time() {
         &hits(&chart, |_| true),
         1,
     );
-    // READY opens 200 ms before the boundary: 100 ms into it is 100 ms
-    // before the boundary.
+    // READY opens 200 ms before the boundary: its first frame is before it.
     let ats = [6_000, 6_300, 7_000, 7_700];
     let mut steps = vec![
         "select = { path = \"library/t/t.bms\" }".to_owned(),
         "play = { input = \"auto\", until = \"end\" }".to_owned(),
         "result = \"back\"".to_owned(),
-        "capture = { ready_at = 100, file = \"r.png\" }".to_owned(),
+        "capture = { ready_at = 0, file = \"r.png\" }".to_owned(),
     ];
     steps.extend(
         ats.iter()
@@ -6383,5 +6382,7 @@ fn a_random_chart_s_retries_draw_anew_sharing_or_loading_their_sounds() {
 mod chroma;
 #[path = "scenario/faults.rs"]
 mod faults;
+#[path = "../src/media_host/handles.rs"]
+mod handles;
 #[path = "scenario/matrix.rs"]
 mod matrix;
