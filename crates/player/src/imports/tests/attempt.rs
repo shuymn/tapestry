@@ -185,11 +185,10 @@ fn a_kept_specialization_is_reused_after_its_files_change() {
 #[test]
 fn a_quit_waits_for_the_job_and_the_runs_end_bounds_it() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
 
     use skin_beatoraja::vm_hooks;
 
-    use super::{LATE, STOP_WAIT, executing, lua_skin};
+    use super::{executing, gives_up_at_the_bound, lua_skin, stop_clock, waits_past_the_bound};
     let serial = serial();
     let r = crate::render_common::offscreen(1_920, 1_080);
     let t = target(&r);
@@ -203,9 +202,10 @@ fn a_quit_waits_for_the_job_and_the_runs_end_bounds_it() {
         if held {
             vm_hooks::hold();
         }
+        let clock = held.then(stop_clock);
         // The attempt's thread counts its job into this test's tally.
         let tally = super::tally();
-        let (got, took) = std::thread::scope(|scope| {
+        let (got, by) = std::thread::scope(|scope| {
             let attempt = scope.spawn(|| {
                 super::adopt(tally);
                 let (got, _) = skin.attempt(
@@ -215,30 +215,22 @@ fn a_quit_waits_for_the_job_and_the_runs_end_bounds_it() {
                     || quit.load(Ordering::SeqCst),
                     || end.load(Ordering::SeqCst),
                 );
-                (got, Instant::now())
+                got
             });
             executing(base);
             quit.store(true, Ordering::SeqCst);
-            let ended = if held {
+            let by = clock.as_ref().map(|clock| {
                 assert!(super::wait_until(|| vm_hooks::waiting() == 1));
-                std::thread::sleep(STOP_WAIT + Duration::from_millis(500));
-                assert!(
-                    !attempt.is_finished(),
-                    "the quit returned before the job ended"
-                );
-                let ended = Instant::now();
+                waits_past_the_bound(clock, || !attempt.is_finished());
                 end.store(true, Ordering::SeqCst);
-                ended
-            } else {
-                Instant::now()
-            };
-            let (got, at) = attempt.join().unwrap();
-            (got, at.duration_since(ended))
+                gives_up_at_the_bound(clock, || !attempt.is_finished())
+            });
+            (attempt.join().unwrap(), by)
         });
         assert!(matches!(got, ForAttempt::Cancelled), "held {held}: {got:?}");
         let (s2, j2, live) = counters();
-        if held {
-            assert!(took >= STOP_WAIT && took < STOP_WAIT + LATE, "{took:?}");
+        if let Some(clock) = clock {
+            assert_eq!(clock.seen().gave_up, by);
             assert_eq!((s2 - s, j2 - j), (1, 0));
             assert_eq!(live, base + 1);
             vm_hooks::release();
