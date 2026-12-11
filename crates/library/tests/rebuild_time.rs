@@ -1,15 +1,3 @@
-//! How long each step of the bests phase takes on its worst inputs
-//! (design.md "Personal Bests"): a chart near the loader's 500,000-object
-//! limit with a record of few inputs, and a record as dense as admission
-//! allows. A pause is acknowledged once the step in hand finishes, so these
-//! bound a READY state's wait for the rebuild. The contribution's step
-//! collects the best's progress, the commit writes it, and the play's read
-//! of it with its best is timed after; `game`'s `best_series_time` times
-//! the series a play builds from it.
-//! Indicators, not gates; run in release:
-//!
-//! `cargo test --release -p library --test rebuild_time -- --ignored --nocapture`
-
 mod common;
 
 use std::fmt::Write as _;
@@ -20,7 +8,6 @@ use common::{Fixture, MS, key, record_of};
 use library::{Contribution, PlayId, Progress, ProgressQuery, REBUILD_MEMORY, Verified};
 use replay::{DecodeLimits, PlayRecord};
 
-/// 999 measures of 71 taps on each of the 7 keys: 496,503 objects.
 fn near_cap_chart() -> String {
     let mut text = String::from("#BPM 240\n");
     let slots = "01".repeat(71);
@@ -32,7 +19,6 @@ fn near_cap_chart() -> String {
     text
 }
 
-/// Times each step of counting `record` of the chart in `text`.
 fn time_steps(label: &str, text: &str, record: &PlayRecord) {
     let fx = Fixture::new();
     let chart_path = fx.chart("c.bms", text);
@@ -63,8 +49,6 @@ fn time_steps(label: &str, text: &str, record: &PlayRecord) {
     let t = Instant::now();
     let re = replay::verify::evaluate_record(&decoded, &chart, None).unwrap();
     step("evaluation", t);
-    // The contribution's values and its progress, one pass over the
-    // evaluation's events.
     let t = Instant::now();
     let c = Contribution::of(
         id,
@@ -109,7 +93,6 @@ fn time_steps(label: &str, text: &str, record: &PlayRecord) {
 #[ignore = "timing indicator; run in release"]
 fn rebuild_steps_on_a_near_cap_chart() {
     let text = near_cap_chart();
-    // A few presses at the start.
     let events = (0..50)
         .flat_map(|i| {
             [
@@ -130,7 +113,6 @@ fn rebuild_steps_on_a_dense_record() {
     let dir = tempfile::tempdir().unwrap();
     let chart = replay::verify::load_recorded_chart(&base, text.as_bytes(), dir.path()).unwrap();
     let preset = rules::tapestry();
-    // As many inputs as admission allows, within the decoder's limit.
     let with = |n: usize| {
         let mut r = base.clone();
         r.events = (0..n)

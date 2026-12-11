@@ -1,8 +1,3 @@
-//! CPU benchmarks of the library (design.md "Measurement"): reading the header
-//! of generated chart text, a full scan of generated chart files in a
-//! temporary folder into a new database, and searching and sorting an index
-//! of generated header-only charts.
-
 use std::fmt::Write as _;
 use std::fs;
 use std::hint::black_box;
@@ -13,16 +8,11 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use library::{Library, ScanOptions, Search, Sort};
 
 const MEASURES: usize = 400;
-/// Chart files in the scanned folder.
 const FILES: usize = 300;
-/// Charts in the searched index, in folders of `PER_FOLDER`.
 const INDEXED: usize = 50_000;
 const PER_FOLDER: usize = 100;
-/// Results a search returns, a screenful and more.
 const SHOWN: usize = 200;
 
-/// A header and `MEASURES` measures of dense channel lines, which the header
-/// reader skips.
 fn chart_text(title: &str) -> String {
     let mut text = format!(
         "#PLAYER 1\n#TITLE {title}\n#ARTIST Bench\n#GENRE Bench\n#BPM 150\n#PLAYLEVEL 12\n\
@@ -78,9 +68,6 @@ fn bench_scan(c: &mut Criterion) {
     group.finish();
 }
 
-/// The header of the searched chart `i`: a title of Latin, a number and
-/// hiragana, one of 50 artists, and a level of 1 to 12. It is already
-/// normalized, so the rows can be written without the crate's normalization.
 fn header(i: usize) -> (String, String, String) {
     const KANA: [&str; 5] = ["そんぐ", "めろでぃ", "りずむ", "ひかり", "そら"];
     (
@@ -90,9 +77,6 @@ fn header(i: usize) -> (String, String, String) {
     )
 }
 
-/// Writes the searched charts after the first straight into the database:
-/// writing and scanning 50,000 files takes minutes. The first is scanned,
-/// and its stored row must equal what is written for the others.
 fn index(db: &Path, root: &Path) {
     let folder = |i: usize| root.join(format!("{:03}", i / PER_FOLDER));
     let file = |i: usize| folder(i).join(format!("{i:05}.bms"));
@@ -182,7 +166,6 @@ fn bench_search(c: &mut Criterion) {
         })
         .expect("the search runs")
     };
-    // Each case finds what it is meant to.
     assert_eq!(run("chart 1234 ", Sort::Title, false).len(), 1);
     assert_eq!(run("メロディ", Sort::Title, false).len(), SHOWN);
     assert_eq!(run("ひ", Sort::Title, false).len(), SHOWN);
@@ -202,8 +185,6 @@ fn bench_search(c: &mut Criterion) {
     }
     let root = lib.top().expect("the roots").remove(0).key;
     let level = |sort| lib.level(&root, sort, SHOWN).expect("the level");
-    // Each folder of the index is a song folder, so the root's level names
-    // them all and shows the first charts.
     assert_eq!(level(Sort::Title).charts.len(), SHOWN);
     group.bench_function("level_of_song_folders", |b| {
         b.iter(|| level(black_box(Sort::Title)));

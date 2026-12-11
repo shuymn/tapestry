@@ -1,14 +1,5 @@
-//! A real HID game controller through Raw Input, on the development PC
-//! (`--ignored`): its buttons and its axis arrive as one source. Only that
-//! test uses Raw Input in this process, which has one registration per
-//! device type; the other checks the printed summary.
-//!
-//! Run it with the controller connected, then press a few buttons and turn
-//! the turntable during the 20 seconds it records. A small window takes the
-//! foreground, because input received in the background is never recorded
-//! (the focus gate); its focus loss sets the gate's latch, as the game's
-//! window does. It prints only usage numbers and counts, never what names
-//! the device.
+//! Only one test here uses Raw Input: a process has one Raw Input
+//! registration per device type.
 
 #![cfg(windows)]
 
@@ -44,7 +35,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
-/// A small window of this thread in the foreground, if the system lets it.
 fn foreground_window() -> HWND {
     let class = w!("tapestry-hid-round-trip");
     let wc = WNDCLASSW {
@@ -121,13 +111,9 @@ fn hid_controller_round_trip() {
         recorded.extend((1..=32).map(|b| in_collection(button_control(b), c)));
         recorded.extend((0x30..=0x38).map(|u| in_collection(axis_control(0x01, u), c)));
     }
-    // What opening gave, by source id: the readers, and each participant's
-    // device, kind and the axes the input thread uses for it.
     type Opened = (Vec<SourceReader>, Vec<(DeviceId, DeviceKind, Vec<AxisCap>)>);
     let (tx, rx) = mpsc::channel::<Opened>();
     let (tripped_tx, tripped_rx) = mpsc::channel::<()>();
-    // Each source's count of axis values outside their declared range,
-    // published by the hook at every wake.
     let out_of_range: Arc<Vec<AtomicU64>> = Arc::new((0..16).map(|_| AtomicU64::new(0)).collect());
     let counts = Arc::clone(&out_of_range);
     let mut opened = false;
@@ -166,9 +152,7 @@ fn hid_controller_round_trip() {
     .unwrap();
     let (mut readers, participants) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
     println!("press buttons and turn the turntable for 20 s");
-    // Per source: button presses by number, and reports per axis.
     let mut buttons: Vec<BTreeMap<u32, usize>> = vec![BTreeMap::new(); readers.len()];
-    // Per axis: reports, and the lowest and highest value seen.
     let mut axes: Vec<BTreeMap<u32, (usize, i32, i32)>> = vec![BTreeMap::new(); readers.len()];
     let end = Instant::now() + Duration::from_secs(20);
     while Instant::now() < end {
@@ -194,9 +178,6 @@ fn hid_controller_round_trip() {
     if tripped_rx.try_recv().is_ok() {
         println!("the focus gate tripped: input after the focus loss was not recorded");
     }
-    // One numbering: the play's source ids. Each controller source is
-    // labeled by its collections' usages, and each axis compared with the
-    // range the input thread declared for it.
     let mut complete = 0;
     let mut wrong = Vec::new();
     let mut blocks = Vec::new();
@@ -252,9 +233,6 @@ fn hid_controller_round_trip() {
             lines.push(format!(
                 "axis {a:#010x}: {n} reports, observed {min}..={max}"
             ));
-            // Observed against declared, for an absolute axis that moved
-            // enough: inside the declared range, or else counted by the
-            // input thread as a wrong descriptor and marked on the source.
             if let Some(cap) = cap.filter(|c| !c.relative)
                 && *n >= 20
             {
@@ -292,15 +270,12 @@ fn hid_controller_round_trip() {
     );
 }
 
-/// One source's part of the summary: its header and its lines.
 struct Block {
     source: usize,
     header: String,
     lines: Vec<String>,
 }
 
-/// The summary of every source, each once, in source order: its header,
-/// then its lines indented.
 fn summary(blocks: &[Block]) -> String {
     let mut sorted: Vec<&Block> = blocks.iter().collect();
     sorted.sort_by_key(|b| b.source);

@@ -16,7 +16,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 /// F24's scan code (set 1): a key no keyboard has and no program binds.
 const F24_SCAN: u16 = 0x76;
 
-/// Waits (at most 5 s) until `f` holds.
 fn until(f: impl Fn() -> bool) -> bool {
     let begun = Instant::now();
     while begun.elapsed() < Duration::from_secs(5) {
@@ -47,9 +46,6 @@ fn press_f24() {
     assert_eq!(sent, 2, "SendInput");
 }
 
-/// An idle Raw Input thread is woken by input and processes it with no
-/// timer: after its first wake, no heartbeat. A controller that reports
-/// on its own wakes it too; the press makes sure some input arrives.
 #[test]
 #[ignore = "injects an F24 key press: needs an interactive desktop"]
 fn raw_input_wakes_an_idle_thread_without_the_timer() {
@@ -75,8 +71,6 @@ fn raw_input_wakes_an_idle_thread_without_the_timer() {
         },
     );
     let thread = spawned.unwrap();
-    // The first wake (the heartbeat, or input) reports Idle: no timer from
-    // then on.
     assert!(until(|| wakes.load(Ordering::Acquire) >= 1));
     std::thread::sleep(Duration::from_millis(100));
     let before = wakes.load(Ordering::Acquire);

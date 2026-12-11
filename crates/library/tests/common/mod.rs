@@ -1,7 +1,3 @@
-//! Records of self-made charts for the bests tests, saved as the game saves
-//! them under `records\<chart sha256>\`, and the library over them. Shared
-//! by the integration tests and the scan's unit tests.
-
 #![allow(dead_code)]
 
 use std::fs;
@@ -21,23 +17,13 @@ use replay::{
 
 pub const MS: i64 = 1_000;
 
-/// Taps on key 1 at 2 s and 4 s (120 BPM, a measure is 2 s), and a long
-/// note on key 2 from 2 s to 3 s.
 pub const CHART: &str = "#BPM 120\n#LNTYPE 1\n#00111:01\n#00211:01\n#00152:0101\n";
 
-/// `CHART` with one tap at 2 s or two at 2 s and 2.5 s on key 3, by the
-/// `#RANDOM` draw.
 pub const RANDOM_CHART: &str = "#BPM 120\n#00111:01\n#00211:01\n#RANDOM 2\n#IF 1\n#00113:01\n\
      #ENDIF\n#IF 2\n#00113:0101\n#ENDIF\n";
 
-/// Taps on key 1 at 2 s, 2.5 s, 3 s and 3.5 s, and a final long note on
-/// key 2 from 4 s to 5.75 s (120 BPM, a measure is 2 s; the taps in 4 slots
-/// of 0.5 s, the long note in 8 of 0.25 s).
 pub const TOTALS_CHART: &str = "#BPM 120\n#LNTYPE 1\n#00111:01010101\n#00252:0100000000000001\n";
 
-/// The input of a play of `TOTALS_CHART`: each tap pressed at its offset in
-/// ms and released 50 ms later, or not pressed; the long note pressed at
-/// its offset and released at 5.76 s, or not pressed.
 pub fn totals_hits(taps: [Option<i64>; 4], long: Option<i64>) -> Vec<PhysicalInputEvent> {
     let mut events = Vec::new();
     for (at, offset) in [2_000, 2_500, 3_000, 3_500].into_iter().zip(taps) {
@@ -54,8 +40,6 @@ pub fn totals_hits(taps: [Option<i64>; 4], long: Option<i64>) -> Vec<PhysicalInp
     events
 }
 
-/// A data root: chart files under `charts`, records under `records` and the
-/// library database, in a temporary folder.
 pub struct Fixture {
     pub dir: tempfile::TempDir,
     pub charts: PathBuf,
@@ -83,8 +67,6 @@ impl Fixture {
         Library::open(&self.db()).unwrap().0
     }
 
-    /// Opens the library, waiting while a scan that ended is still letting
-    /// go of the lock.
     pub fn reopen(&self) -> Library {
         let begun = std::time::Instant::now();
         loop {
@@ -99,14 +81,12 @@ impl Fixture {
         }
     }
 
-    /// Writes chart `name` with `text` under the charts root.
     pub fn chart(&self, name: &str, text: &str) -> PathBuf {
         let path = self.charts.join(name);
         fs::write(&path, text).unwrap();
         path
     }
 
-    /// The options of a pass that runs the bests phase over the records.
     pub fn options(&self) -> ScanOptions {
         ScanOptions {
             records: Some(self.records.clone()),
@@ -114,7 +94,6 @@ impl Fixture {
         }
     }
 
-    /// One pass over the charts and the records, to its end.
     pub fn pass(&self, lib: &Library) -> ScanReport {
         self.pass_with(lib, self.options())
     }
@@ -126,8 +105,6 @@ impl Fixture {
             .unwrap()
     }
 
-    /// Saves `bytes` as record `name` of `record`'s chart; returns its path
-    /// relative to `records` and its file.
     pub fn save_bytes(&self, record: &PlayRecord, name: &str, bytes: &[u8]) -> (String, PathBuf) {
         let hex = hex(&record.chart.identity.sha256);
         let dir = self.records.join(&hex);
@@ -137,21 +114,16 @@ impl Fixture {
         (format!("{hex}/{name}"), path)
     }
 
-    /// Saves `record` encoded as the game does, as `name`.
     pub fn save(&self, record: &PlayRecord, name: &str) -> (String, PathBuf) {
         self.save_bytes(record, name, &replay::encode(record))
     }
 
-    /// Counts `record`, saved at `rel`, as the live path does: verified by
-    /// its as-played evaluation on the chart in `text`.
     pub fn live(&self, lib: &Library, rel: &str, text: &str, record: &PlayRecord) -> Ingested {
         let c = contribution(&self.records, rel, text, record);
         lib.best_writer().unwrap().ingest(&c).unwrap()
     }
 }
 
-/// The contribution of `record`, saved at `rel` under `records`, as the
-/// live path makes it from the chart in `text`.
 pub fn contribution(records: &Path, rel: &str, text: &str, record: &PlayRecord) -> Contribution {
     let dir = tempfile::tempdir().unwrap();
     let replay::verify::RecordedChart { chart, assisted } =
@@ -173,7 +145,6 @@ pub fn contribution(records: &Path, rel: &str, text: &str, record: &PlayRecord) 
     )
 }
 
-/// Size and modification time, as the library stores them.
 pub fn stamp(meta: &fs::Metadata) -> (i64, i64) {
     let mtime = meta
         .modified()
@@ -191,7 +162,6 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Key `n` (bound to lane `n`) set to `value` at `at` µs.
 pub fn key(n: u32, at: i64, value: i32) -> PhysicalInputEvent {
     PhysicalInputEvent {
         received: TimeUs(at),
@@ -203,8 +173,6 @@ pub fn key(n: u32, at: i64, value: i32) -> PhysicalInputEvent {
     }
 }
 
-/// A completed play of the chart in `text` loaded with `seed`, under the
-/// tapestry preset: `events` as its input, finalized at `finalized` µs.
 pub fn record_of(text: &str, seed: u64, events: Vec<PhysicalInputEvent>) -> PlayRecord {
     let dir = tempfile::tempdir().unwrap();
     let opts = LoadOptions {
@@ -272,7 +240,6 @@ pub fn record_of(text: &str, seed: u64, events: Vec<PhysicalInputEvent>) -> Play
     }
 }
 
-/// One keyboard binding keys 1-7 to lanes 1-7.
 pub fn profile() -> eval::DeviceProfile {
     eval::DeviceProfile {
         sources: vec![SourceProfile {
@@ -288,8 +255,6 @@ pub fn profile() -> eval::DeviceProfile {
     }
 }
 
-/// Every note of `CHART` hit `late_ms` late: both taps and the long note,
-/// held to its end.
 pub fn hits(late_ms: i64) -> Vec<PhysicalInputEvent> {
     let late = late_ms * MS;
     vec![
@@ -302,25 +267,19 @@ pub fn hits(late_ms: i64) -> Vec<PhysicalInputEvent> {
     ]
 }
 
-/// A completed play of `CHART` hitting every note `late_ms` late.
 pub fn played(late_ms: i64) -> PlayRecord {
     record_of(CHART, 0, hits(late_ms))
 }
 
-/// The score of `record`'s key.
 pub fn score_of(lib: &Library, record: &PlayRecord) -> Option<Score> {
     lib.bests(&record.preset.sha256, bms_model::LnMode::Ln)
         .unwrap()
         .remove(&record.chart.identity.sha256)
 }
 
-/// A row of `counted`: path and body hash.
 pub type CountedRow = (String, Vec<u8>);
-/// A row of `scores`: chart hash, plays and best EX.
 pub type ScoreRow = (Vec<u8>, i64, Option<i64>);
 
-/// The rows of `counted` and `scores`, as plain values, through a
-/// connection of its own.
 pub fn tables(db: &Path) -> (Vec<CountedRow>, Vec<ScoreRow>) {
     let conn = rusqlite::Connection::open(db).unwrap();
     let counted = conn
@@ -340,7 +299,6 @@ pub fn tables(db: &Path) -> (Vec<CountedRow>, Vec<ScoreRow>) {
     (counted, scores)
 }
 
-/// The paths in `refused`, through a connection of its own.
 pub fn refused(db: &Path) -> Vec<String> {
     let conn = rusqlite::Connection::open(db).unwrap();
     conn.prepare("SELECT path FROM refused ORDER BY path")
@@ -351,7 +309,6 @@ pub fn refused(db: &Path) -> Vec<String> {
         .unwrap()
 }
 
-/// Runs `sql` on the database through a connection of its own.
 pub fn sql(db: &Path, sql: &str) {
     let conn = rusqlite::Connection::open(db).unwrap();
     conn.busy_timeout(Duration::from_secs(5)).unwrap();

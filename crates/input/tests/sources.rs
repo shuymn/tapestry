@@ -1,5 +1,3 @@
-//! Source queues, the watermark protocol, recording and the focus gate.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::thread;
@@ -18,7 +16,6 @@ use input::{
 const A: ControlId = ControlId(0x1e);
 const B: ControlId = ControlId(0x1f);
 const C: ControlId = ControlId(0x20);
-/// Not bound: never recorded.
 const TEXT: ControlId = ControlId(0x30);
 
 fn config() -> SourceConfig {
@@ -52,13 +49,11 @@ fn drain(reader: &mut SourceReader) -> Vec<PhysicalInputEvent> {
     std::iter::from_fn(|| reader.pop()).collect()
 }
 
-/// Connects `device`, recording the bound keys A, B and C from it.
 fn plug(set: &mut SourceSet, device: DeviceId, kind: DeviceKind) {
     set.connect(device, kind);
     set.set_recorded(device, vec![A, B, C]);
 }
 
-/// A set with keyboards `0..n` connected, in that order.
 fn keyboards(n: u64) -> SourceSet {
     let mut set = SourceSet::new(config()).unwrap();
     set.begin_batch(TimeUs(0));
@@ -69,7 +64,6 @@ fn keyboards(n: u64) -> SourceSet {
     set
 }
 
-/// One batch received at `at` holding `packets`, published at `fresh`.
 fn batch(set: &mut SourceSet, at: i64, packets: &[Packet], fresh: i64) {
     assert!(set.begin_batch(TimeUs(at)));
     for p in packets {
@@ -82,12 +76,7 @@ fn batch(set: &mut SourceSet, at: i64, packets: &[Packet], fresh: i64) {
 fn events_published_before_watermark_are_visible() {
     const BATCHES: i64 = 32_000;
     const PER_BATCH: i64 = 4;
-    // A queue far smaller than the stream: the producer waits for room, so
-    // the two threads interleave throughout.
     const QUEUE: i64 = 64;
-    // How long either side may wait for the other's next step: it bounds
-    // one handoff, not the run, which takes as many handoffs as the
-    // machine's scheduling makes slow.
     const STALL: Duration = Duration::from_secs(30);
     let mut set = SourceSet::new(SourceConfig {
         queue_capacity: QUEUE as usize,
@@ -113,7 +102,6 @@ fn events_published_before_watermark_are_visible() {
                 for i in 0..PER_BATCH {
                     set.packet(&key(0, [A, B][(i % 2) as usize], (i % 2) as i32));
                 }
-                // The fresh read after the batch is `t + 1`.
                 set.end_batch(TimeUs(t + 1));
             }
             done.store(true, Ordering::Release);
@@ -122,7 +110,6 @@ fn events_published_before_watermark_are_visible() {
     };
     let total = BATCHES * PER_BATCH;
     let mut popped = 0;
-    // Checks that found a new prefix while the producer was still running.
     let mut intermediate = 0;
     let mut waiting = Instant::now();
     while popped < total {
@@ -148,9 +135,6 @@ fn events_published_before_watermark_are_visible() {
     }
     assert!(!producer.join().unwrap());
     assert_eq!(popped, total);
-    // The producer runs at most one queue ahead, so a check takes at most a
-    // queue's events, and the stream up to the last queue is taken while
-    // the producer still runs: it is checked prefix by prefix as it runs.
     assert!(intermediate >= (total - QUEUE) / QUEUE, "{intermediate}");
     assert!(!reader.overflowed());
 }
@@ -162,13 +146,10 @@ fn same_microsecond_batch_after_publication_is_not_finalized() {
     let mut readers = set.take_readers();
     batch(&mut set, 100, &[key(0, A, 1)], 150);
     assert_eq!(readers[0].published(), Published::open(TimeUs(149)));
-    // The next batch is received in the microsecond of the fresh read.
     batch(&mut set, 150, &[key(0, A, 0)], 150);
     let published = readers[0].published().received_up_to;
     let stream = drain(&mut readers[0]);
     assert_eq!(stream, [ev(100, 0, A, 1), ev(150, 0, A, 0)]);
-    // It keeps its true time, which is above the watermark: not finalized
-    // yet, so it is still evaluated.
     assert!(stream[1].received > published, "{published:?}");
     batch(&mut set, 160, &[], 161);
     assert_eq!(readers[0].published(), Published::open(TimeUs(160)));
@@ -180,7 +161,6 @@ fn snapshot_boundary_follows_stream_order() {
     batch(&mut set, 1_000, &[key(0, A, 1), key(0, TEXT, 1)], 1_000);
     let start = set.open_recording(TimeUs(1_000));
     let mut readers = set.take_readers();
-    // Same microsecond as `opened_at`, but after the boundary.
     batch(&mut set, 1_000, &[key(0, B, 1)], 1_001);
     assert_eq!(
         start,
@@ -196,14 +176,12 @@ fn snapshot_boundary_follows_stream_order() {
 fn held_state_survives_retry() {
     let mut set = keyboards(2);
     set.open_recording(TimeUs(0));
-    // C is released without having been pressed.
     batch(
         &mut set,
         10,
         &[key(1, B, 1), key(0, A, 1), key(0, A, 0), key(0, C, 0)],
         11,
     );
-    // Retry: B is still down.
     let start = set.open_recording(TimeUs(20));
     let mut readers = set.take_readers();
     assert_eq!(start.held, [(SourceId(1), B, 1)]);
@@ -214,10 +192,6 @@ fn held_state_survives_retry() {
     assert!(start.held.is_empty());
 }
 
-/// A sealed recording takes nothing more into its queues, a removal
-/// included, and keeps what the record holds as it was at the seal, a
-/// handoff after it changing nothing; its sources stay until it closes,
-/// and every device's held state goes on following its packets.
 #[test]
 fn a_sealed_recording_pushes_nothing_and_keeps_its_sources() {
     let mut set = SourceSet::new(SourceConfig {
@@ -236,8 +210,6 @@ fn a_sealed_recording_pushes_nothing_and_keeps_its_sources() {
     set.seal_recording();
     set.hand_off();
     assert!(set.is_recording() && set.is_sealed() && !set.is_handed_off());
-    // A released and B pressed on keyboard 0, past the queue's room; a
-    // device arrives, and keyboard 1 is removed.
     let presses: Vec<Packet> = [A, B, B, B, B, B]
         .iter()
         .enumerate()
@@ -323,17 +295,13 @@ fn arrival_stays_out_of_stream_and_watermark() {
         watermark(&published, &DeviceProfile::default()),
         Some(TimeUs(59))
     );
-    // It takes part from the next play.
     set.open_recording(TimeUs(70));
     assert_eq!(set.participants().count(), 2);
 }
 
-/// Each play's chart time 0 lies `origin` into the batch clock: every time
-/// the play sees is the batch time minus it, worked out by hand below.
 #[test]
 fn play_origin_moves_every_recorded_time_onto_the_play() {
     let mut set = keyboards(2);
-    // Held before the opening: in the snapshot, which carries no time.
     batch(&mut set, 3_100_000, &[key(1, C, 1)], 3_100_400);
     let start = set.open_play(TimeUs(4_000_000), TimeUs(5_000_000));
     assert_eq!(
@@ -346,7 +314,6 @@ fn play_origin_moves_every_recorded_time_onto_the_play() {
     let mut readers = set.take_readers();
     batch(&mut set, 4_200_000, &[key(0, B, 1)], 4_200_300);
     assert_eq!(drain(&mut readers[0]), [ev(-800_000, 0, B, 1)]);
-    // fresh − origin − 1.
     assert_eq!(readers[0].published(), Published::open(TimeUs(-799_701)));
     assert!(set.begin_batch(TimeUs(4_300_000)));
     plug(&mut set, DeviceId(6), DeviceKind::Controller);
@@ -369,8 +336,6 @@ fn play_origin_moves_every_recorded_time_onto_the_play() {
     );
     assert_eq!(readers[1].published(), Published::closed(TimeUs(-700_000)));
     assert_eq!(readers[0].published(), Published::open(TimeUs(-699_101)));
-    // The next opening without an origin is on the batch clock again; the
-    // controller that arrived is source 0, keyboard 0 source 1.
     let start = set.open_recording(TimeUs(4_400_000));
     let mut readers = set.take_readers();
     batch(&mut set, 4_500_000, &[key(0, A, 1)], 4_500_200);
@@ -390,8 +355,6 @@ fn full_arrivals_list_drops_and_counts() {
     assert_eq!(set.arrivals_dropped(), 1);
 }
 
-/// Three bound press/release pairs and an unbound key before focus loss,
-/// bound keys after it.
 fn focus_script() -> Vec<ScriptItem> {
     let item = |at: i64, action| ScriptItem {
         at: TimeUs(at),
@@ -405,7 +368,6 @@ fn focus_script() -> Vec<ScriptItem> {
     }
     items.push(item(3_500, Action::Packet(key(0, TEXT, 1))));
     items.push(item(4_000, Action::FocusLoss));
-    // Same time as the loss, then later.
     items.push(item(4_000, Action::Packet(key(0, A, 1))));
     items.push(item(4_500, Action::Packet(key(0, A, 0))));
     items.push(item(5_000, Action::Packet(key(0, B, 1))));
@@ -431,7 +393,6 @@ fn bound_keys_after_focus_loss_are_never_recorded() {
     let stream = drain(&mut readers[0]);
     assert_eq!(stream.len(), 6, "{stream:?}");
     assert!(stream.iter().all(|e| e.received < TimeUs(4_000)));
-    // Nothing is published after the trip.
     assert_eq!(Some(readers[0].published()), published_at_trip);
 }
 
@@ -440,7 +401,6 @@ fn focus_change_between_check_and_batch_is_rejected() {
     let mut set = keyboards(1);
     set.open_recording(TimeUs(0));
     let mut readers = set.take_readers();
-    // The latch check passes, then the batch holds a background packet.
     assert!(set.begin_batch(TimeUs(100)));
     assert_eq!(set.packet(&key(0, A, 1)), Admit::Record);
     let background = Packet {
@@ -457,7 +417,6 @@ fn focus_change_between_check_and_batch_is_rejected() {
 
 #[test]
 fn focus_loss_in_the_batch_of_a_disconnect() {
-    // The disconnect comes first: it is recorded and closes the source.
     let mut set = keyboards(2);
     set.open_recording(TimeUs(0));
     let mut readers = set.take_readers();
@@ -475,7 +434,6 @@ fn focus_loss_in_the_batch_of_a_disconnect() {
     assert_eq!(readers[1].published().state, SourceState::Open);
     assert!(drain(&mut readers[1]).is_empty());
 
-    // The background packet comes first: the disconnect is not recorded.
     let mut set = keyboards(2);
     set.open_recording(TimeUs(0));
     let mut readers = set.take_readers();
@@ -531,8 +489,6 @@ fn scripted_log_first_event_at_opened_at_is_recorded() {
     assert_eq!(stream, log);
 }
 
-/// A replayed controller declares the axes its record binds, so its axis
-/// events are recorded again; without them they would not be.
 #[test]
 fn scripted_controller_declares_its_recorded_axes() {
     let x = ControlId(0x1_0030);
@@ -634,7 +590,6 @@ fn each_connection_is_numbered_with_recording_open_or_closed() {
     set.end_batch(TimeUs(21));
     assert_eq!(set.connection(DeviceId(1)), None);
     set.close_recording();
-    // Removed and connected again in one batch: a new connection.
     set.begin_batch(TimeUs(30));
     set.disconnect(DeviceId(0));
     plug(&mut set, DeviceId(0), DeviceKind::Keyboard);
@@ -661,7 +616,6 @@ fn reconnecting_a_known_device_adds_no_source() {
 
 #[test]
 fn source_and_device_limits_mark_the_log_incomplete() {
-    // Three keyboards, two sources: the third does not take part.
     let mut set = SourceSet::new(SourceConfig {
         max_sources: 2,
         ..config()
@@ -675,7 +629,6 @@ fn source_and_device_limits_mark_the_log_incomplete() {
     assert!(set.source_limited());
     assert_eq!(set.participants().count(), 2);
 
-    // Three keyboards, a device table of two: the third is not tracked.
     let mut set = SourceSet::new(SourceConfig {
         max_devices: 2,
         ..config()
@@ -688,7 +641,6 @@ fn source_and_device_limits_mark_the_log_incomplete() {
     set.open_recording(TimeUs(1));
     assert!(set.source_limited());
     assert_eq!(set.participants().count(), 2);
-    // Once it is removed, every connected device takes part again.
     set.disconnect(DeviceId(6));
     set.open_recording(TimeUs(2));
     assert!(!set.source_limited());
@@ -696,8 +648,6 @@ fn source_and_device_limits_mark_the_log_incomplete() {
 
 #[test]
 fn a_device_that_takes_no_part_is_not_a_source() {
-    // A controller and three keyboards, three sources: the controller (8)
-    // takes no part, so the keyboards fit and the play is not limited.
     let mut set = SourceSet::new(SourceConfig {
         max_sources: 3,
         ..config()
@@ -717,14 +667,10 @@ fn a_device_that_takes_no_part_is_not_a_source() {
     assert!(!set.source_limited());
     let devices: Vec<_> = set.participants().map(|(d, _)| d.0).collect();
     assert_eq!(devices, [4, 5, 6]);
-    // Its held control is not in the snapshot, and its presses are not
-    // recorded.
     assert_eq!(start.held, [(SourceId(1), B, 1)]);
     batch(&mut set, 30, &[key(8, C, 1), key(6, C, 1)], 31);
     let recorded: Vec<_> = readers.iter_mut().map(drain).collect();
     assert_eq!(recorded, [vec![], vec![], vec![ev(30, 2, C, 1)]]);
-    // Reconnected, it takes part again, first as a controller, and the
-    // third keyboard is left out.
     set.disconnect(DeviceId(8));
     plug(&mut set, DeviceId(8), DeviceKind::Controller);
     set.open_recording(TimeUs(40));
@@ -735,8 +681,6 @@ fn a_device_that_takes_no_part_is_not_a_source() {
 
 #[test]
 fn controllers_take_part_before_keyboards_at_the_limit() {
-    // Three keyboard handles found before the controller, two sources: the
-    // controller is source 0, then the first keyboard found.
     let mut set = SourceSet::new(SourceConfig {
         max_sources: 2,
         ..config()
@@ -782,9 +726,6 @@ fn a_controller_keeps_its_product_until_it_is_removed() {
 
 #[test]
 fn devices_left_out_by_the_source_limit_are_counted() {
-    // Two controllers that take part, one that does not, and three
-    // keyboards; three sources: both controllers and the first keyboard
-    // take part, two keyboards are left out.
     let mut set = SourceSet::new(SourceConfig {
         max_sources: 3,
         ..config()
@@ -808,10 +749,6 @@ fn devices_left_out_by_the_source_limit_are_counted() {
     assert_eq!(set.left_out(), 0);
 }
 
-/// An axis is recorded in a play only if its device declared it when
-/// recording opened: an axis a collection connected later adds to the
-/// source, and an axis never declared, are not recorded, while a declared
-/// one and the buttons are.
 #[test]
 fn only_axes_declared_at_the_opening_are_recorded() {
     let x = ControlId(0x1_0030);
@@ -827,7 +764,6 @@ fn only_axes_declared_at_the_opening_are_recorded() {
     set.end_batch(TimeUs(0));
     set.open_recording(TimeUs(10));
     let mut readers = set.take_readers();
-    // A collection connected during the play declares y.
     set.begin_batch(TimeUs(20));
     set.add_axes(DeviceId(7), &[cap(y)]);
     for c in [x, y, z, button] {
@@ -838,7 +774,6 @@ fn only_axes_declared_at_the_opening_are_recorded() {
         drain(&mut readers[0]),
         [ev(20, 0, x, 5), ev(20, 0, button, 5)]
     );
-    // From the next opening y is declared, so it is recorded.
     set.open_recording(TimeUs(30));
     let mut readers = set.take_readers();
     batch(&mut set, 40, &[key(7, y, 6), key(7, z, 6)], 41);
@@ -859,11 +794,9 @@ fn full_held_state_marks_the_log_incomplete() {
     assert!(!set.overflowed());
     batch(&mut set, 20, &[key(3, C, 3)], 21);
     assert!(set.overflowed());
-    // The retry's snapshot lacks C, so its log is incomplete too.
     let start = set.open_recording(TimeUs(30));
     assert_eq!(start.held, [(SourceId(0), A, 1), (SourceId(0), B, 2)]);
     assert!(set.overflowed());
-    // A device that arrives and loses state does not take part: no flag.
     set.begin_batch(TimeUs(35));
     plug(&mut set, DeviceId(4), DeviceKind::Keyboard);
     batch(
@@ -872,8 +805,6 @@ fn full_held_state_marks_the_log_incomplete() {
         &[key(4, A, 4), key(4, B, 5), key(4, C, 6)],
         41,
     );
-    // Removing the first device clears its loss; the second, lost before
-    // this opening, still makes the play incomplete.
     set.begin_batch(TimeUs(50));
     set.disconnect(DeviceId(3));
     plug(&mut set, DeviceId(3), DeviceKind::Keyboard);
@@ -908,13 +839,11 @@ fn bindings_are_per_device() {
     const Y: ControlId = ControlId(0x102);
     let mut set = SourceSet::new(config()).unwrap();
     set.begin_batch(TimeUs(0));
-    // Two controllers of different models, each with its own binding.
     set.connect(DeviceId(5), DeviceKind::Controller);
     set.connect(DeviceId(6), DeviceKind::Controller);
     assert!(set.set_recorded(DeviceId(5), vec![X]));
     assert!(set.set_recorded(DeviceId(6), vec![Y]));
     assert!(!set.set_recorded(DeviceId(9), vec![X]));
-    // Each holds its own control and the other's.
     batch(
         &mut set,
         10,
@@ -932,7 +861,6 @@ fn bindings_are_per_device() {
     );
     assert_eq!(drain(&mut readers[0]), [ev(30, 0, X, 0)]);
     assert_eq!(drain(&mut readers[1]), [ev(30, 1, Y, 0)]);
-    // A change applies from the next opening.
     assert!(set.set_recorded(DeviceId(5), vec![Y]));
     batch(&mut set, 40, &[key(5, X, 5)], 41);
     assert_eq!(drain(&mut readers[0]), [ev(40, 0, X, 5)]);
@@ -989,7 +917,6 @@ fn background_press_is_held_without_a_press_edge() {
     assert_eq!(set.packet(&pressed), Admit::Reject);
     set.end_batch(TimeUs(11));
     assert!(drain(&mut readers[0]).is_empty());
-    // Focus comes back; the next play starts with B held.
     set.gate_mut().reset();
     let start = set.open_recording(TimeUs(20));
     let mut readers = set.take_readers();
@@ -1011,7 +938,6 @@ fn too_many_sources_are_refused_at_construction() {
     };
     let refused = SourceSet::new(over).err();
     assert_eq!(refused, Some(input::ConfigError::TooManySources(65_537)));
-    // A leaf: the message is the whole diagnostic.
     let e = refused.unwrap();
     assert_eq!(e.to_string(), "65537 sources exceed the limit of 65536");
     assert!(std::error::Error::source(&e).is_none());
@@ -1029,7 +955,6 @@ fn autoplay_refuses_times_outside_the_range() {
         bindings: vec![Binding { control: A, lane }],
         axes: Vec::new(),
     };
-    // The release is at 1_080_000: the largest offset that fits.
     let fits = i64::MAX - 1_080_000;
     assert_eq!(
         autoplay(&chart, &profile(fits))
@@ -1043,8 +968,6 @@ fn autoplay_refuses_times_outside_the_range() {
         autoplay(&chart, &profile(fits + 1)),
         Err(input::TimeOverflow)
     );
-    // The hold would end past the range, but the lane's next note comes
-    // first, so the release is representable.
     let late = ChartBuilder::new(120_000)
         .tap(lane, TimeUs(i64::MAX - 100))
         .mine(lane, TimeUs(i64::MAX - 50), 10)
@@ -1059,8 +982,6 @@ fn autoplay_refuses_times_outside_the_range() {
     );
 }
 
-/// A queue capacity set between plays sizes the queues of the next opening:
-/// a stream that overflows the old size fits the new one.
 #[test]
 fn a_set_queue_capacity_sizes_the_next_openings_queues() {
     let mut set = SourceSet::new(SourceConfig {
@@ -1084,9 +1005,6 @@ fn a_set_queue_capacity_sizes_the_next_openings_queues() {
     assert_eq!(drain(&mut readers[0]).len(), 4);
 }
 
-/// A reset between plays drops every device and applies the new queue
-/// size, and keeps the focus gate, the menu and the axis mode: a latch
-/// handle taken before it still trips the gate after it.
 #[test]
 fn reset_keeps_gate_menu_and_axis_mode() {
     use input::hid::{HidProduct, axis_cap, axis_control};
@@ -1118,7 +1036,6 @@ fn reset_keeps_gate_menu_and_axis_mode() {
     set.connect(DeviceId(20), DeviceKind::Controller);
     set.set_product(DeviceId(20), product);
     assert!(set.axis_relative(DeviceId(20), &axis_cap(x, true, 0, 255, 8).unwrap()));
-    // A queue of one event: the second press overflows it.
     set.begin_batch(TimeUs(0));
     plug(&mut set, DeviceId(0), DeviceKind::Keyboard);
     set.end_batch(TimeUs(0));
@@ -1127,7 +1044,6 @@ fn reset_keeps_gate_menu_and_axis_mode() {
     assert!(set.overflowed());
     latch.latch();
     assert!(!set.begin_batch(TimeUs(3)));
-    // A refused configuration leaves the set as it was.
     assert!(
         set.reset(SourceConfig {
             max_sources: input::SOURCE_LIMIT + 1,

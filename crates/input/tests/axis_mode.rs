@@ -1,7 +1,3 @@
-//! An axis whose mode `device.toml` sets apart from its declaration is
-//! filtered in that mode by the controller's report reader, so what is
-//! recorded and what the menu sees are the reports its conversion uses.
-
 use bms_model::TimeUs;
 use eval::{ControlId, InputKind};
 use input::hid::{AxisCap, HidDevice, HidLayout, HidProduct, HidReport, axis_cap, axis_control};
@@ -18,10 +14,6 @@ const PAD: HidProduct = HidProduct {
 const X: ControlId = axis_control(0x01, 0x30);
 const DEVICE: DeviceId = DeviceId(10);
 
-/// What the values `xs`, reported one by one through the reader of a
-/// controller declaring X as `cap`, give when `device.toml` sets X
-/// `relative` (or absolute): the menu's events at a step of 2 while
-/// recording is closed, then the values recorded in a play.
 fn run(cap: AxisCap, relative: bool, xs: &[i32]) -> (Vec<MenuEvent>, Vec<i32>) {
     let mut set = SourceSet::new(SourceConfig {
         max_devices: 2,
@@ -87,35 +79,26 @@ fn run(cap: AxisCap, relative: bool, xs: &[i32]) -> (Vec<MenuEvent>, Vec<i32>) {
     (events, recorded)
 }
 
-/// Declared absolute, set relative: two reports of the same movement are
-/// two movements, both recorded, and two steps for the menu.
 #[test]
 fn an_axis_set_relative_keeps_repeated_deltas() {
     let declared = axis_cap(X, true, 0, 255, 8).unwrap();
     let (events, recorded) = run(declared, true, &[2, 2]);
     assert_eq!(recorded, [2, 2]);
     assert_eq!(events, [MenuEvent::Down; 2]);
-    // As declared, the second is no change and is dropped.
     let (_, recorded) = run(declared, false, &[2, 2]);
     assert_eq!(recorded, [2]);
 }
 
-/// Declared relative, set absolute: a report at position 0 is a position,
-/// recorded and turned back from 2 to 0 and on to 2 again for the menu.
 #[test]
 fn an_axis_set_absolute_keeps_position_zero() {
     let declared = axis_cap(X, false, -127, 127, 8).unwrap();
     let (events, recorded) = run(declared, false, &[2, 0, 2]);
     assert_eq!(recorded, [2, 0, 2]);
     assert_eq!(events, [MenuEvent::Up, MenuEvent::Down]);
-    // As declared, 0 is no movement and is dropped.
     let (_, recorded) = run(declared, true, &[2, 0, 2]);
     assert_eq!(recorded, [2, 2]);
 }
 
-/// The start snapshot of a play after X reported 50 through the reader
-/// while recording was closed, with X declared as `cap` and converted as
-/// `relative` or absolute.
 fn snapshot(cap: AxisCap, relative: bool) -> Vec<(eval::SourceId, ControlId, i32)> {
     let mut set = SourceSet::new(SourceConfig {
         max_devices: 2,
@@ -148,10 +131,6 @@ fn snapshot(cap: AxisCap, relative: bool) -> Vec<(eval::SourceId, ControlId, i32
     set.open_recording(TimeUs(2)).held
 }
 
-/// The start snapshot holds the position of an axis converted as
-/// absolute, whatever it declares, so play's conversion starts from it
-/// and counts the first movement; an axis converted as relative has no
-/// position to hold.
 #[test]
 fn the_start_snapshot_follows_the_conversion_mode() {
     let source = eval::SourceId(0);

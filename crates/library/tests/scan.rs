@@ -1,6 +1,3 @@
-//! Scanning self-made chart files in a temporary folder into the library
-//! database, and reopening it.
-
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -11,8 +8,6 @@ use library::{
 };
 use tempfile::TempDir;
 
-/// A summary comes with its row: it follows the file, to none when the loader
-/// refuses seed 0's branch, and stays listed then, though another seed loads.
 #[test]
 fn the_scan_writes_each_charts_summary() {
     let fx = Fixture::new();
@@ -25,11 +20,9 @@ fn the_scan_writes_each_charts_summary() {
     let first = summary(&lib).unwrap();
     assert_eq!((first.taps, first.longs, first.mines), (2, 0, 0));
     assert!(!lib.charts().unwrap()[0].random);
-    // Another file, of another size.
     write("#BPM 120\n#00111:010101\n#00138:01\n");
     scan(&lib, std::slice::from_ref(&fx.root));
     assert_eq!(summary(&lib).unwrap().taps, 3);
-    // Seed 0 draws 2 from `#RANDOM 2`, whose branch the loader refuses.
     let branch = "#BPM 120\n#00111:01\n#00138:01\n#RANDOM 2\n#IF 2\n#LNTYPE 2\n#ENDIF\n";
     write(branch);
     scan(&lib, std::slice::from_ref(&fx.root));
@@ -75,7 +68,6 @@ fn titles(lib: &Library) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// Each chart's path and BGA flag, in path order.
 fn bga_flags(lib: &Library) -> Vec<(PathBuf, bool)> {
     lib.charts()
         .unwrap()
@@ -177,7 +169,6 @@ fn rescan_reads_only_changed_files() {
     let (lib, _) = fx.open();
     assert_eq!(scan(&lib, std::slice::from_ref(&fx.root)).read, 3);
 
-    // A new size, and a new time at the same size.
     fs::write(&resized, chart_text("New and longer")).unwrap();
     fs::write(&touched, chart_text("Edit size")).unwrap();
     let later = SystemTime::now() + Duration::from_secs(60);
@@ -246,15 +237,12 @@ fn removed_root_leaves_the_index_and_missing_root_stays() {
     let roots = [fx.root.clone(), other.clone()];
     assert_eq!(scan(&lib, &roots).read, 2);
 
-    // A configured root that cannot be listed, as an unplugged drive,
-    // keeps its rows.
     let away = fx.dir.path().join("away");
     fs::rename(&other, &away).unwrap();
     let report = scan(&lib, &roots);
     assert_eq!((report.found, report.removed), (1, 0));
     assert_eq!(titles(&lib).len(), 2);
 
-    // A root no longer configured loses its rows.
     fs::rename(&away, &other).unwrap();
     let report = scan(&lib, std::slice::from_ref(&fx.root));
     assert_eq!((report.found, report.removed), (1, 1));
@@ -264,7 +252,6 @@ fn removed_root_leaves_the_index_and_missing_root_stays() {
 #[test]
 fn long_header_values_are_cut_at_a_character_boundary() {
     let fx = Fixture::new();
-    // 3 bytes per character, so the cap falls inside one.
     let title = "あ".repeat(4 * HEADER_FIELD_BYTES);
     let artist = "a".repeat(2 * HEADER_FIELD_BYTES);
     let text = format!("#PLAYER 1\n#TITLE {title}\n#ARTIST {artist}\n#GENRE Short\n");
@@ -340,7 +327,6 @@ fn other_schema_version_is_rebuilt() {
     assert_eq!(titles(&lib), vec![(chart, "Alpha".to_owned())]);
     drop(lib);
 
-    // The rebuilt file has this build's version and opens as it is.
     let version: i64 = rusqlite::Connection::open(fx.db())
         .unwrap()
         .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -351,9 +337,6 @@ fn other_schema_version_is_rebuilt() {
     assert_eq!(titles(&lib).len(), 1);
 }
 
-/// A library of schema 4 holds titles as the loader then decoded them, a
-/// mostly ASCII Shift_JIS title as windows-1252; opening it under this
-/// version rebuilds it, so the next scan reads the unchanged chart again.
 #[test]
 fn schema_4_reads_shift_jis_titles_again() {
     let fx = Fixture::new();
@@ -388,9 +371,6 @@ fn schema_4_reads_shift_jis_titles_again() {
     );
 }
 
-/// A chart's BGA flag is its top-level `#BMPxx` definitions'. A library
-/// of schema 6 has no such column: opening it under this version rebuilds
-/// it, so the next scan reads every chart, its flag included, again.
 #[test]
 fn schema_6_reads_bga_flags_again() {
     let fx = Fixture::new();
@@ -418,14 +398,9 @@ fn schema_6_reads_bga_flags_again() {
     assert_eq!(bga_flags(&lib), want);
 }
 
-/// The level and the difficulty read as integer tokens: a signed level
-/// sorts by its value, and a fullwidth `#DIFFICULTY` keeps the one before
-/// it. A library of schema 10 read them by other rules: opening it under
-/// this version rebuilds it, so the next scan reads every chart again.
 #[test]
 fn schema_10_reads_levels_and_difficulties_again() {
     let fx = Fixture::new();
-    // An invisible key 6 object, so both list as 7-key charts.
     let minus = fx.write(
         "minus.bms",
         format!(
@@ -469,10 +444,6 @@ fn schema_10_reads_levels_and_difficulties_again() {
     assert_eq!(read(&lib), want);
 }
 
-/// A `#BMPxx` definition with no file name defines no BGA image. A library
-/// of schema 11 read the flag by the line's fixed positions: opening it
-/// under this version rebuilds it, so the next scan reads every chart's
-/// flag again.
 #[test]
 fn schema_11_reads_bga_flags_again() {
     let fx = Fixture::new();
@@ -502,11 +473,6 @@ fn schema_11_reads_bga_flags_again() {
     assert_eq!(bga_flags(&lib), want);
 }
 
-/// A measure written only by poor-BGA lines keeps its bar line in the stored
-/// preview's tempo rows: at 150 BPM, 200 BPM halfway into measure 1
-/// (2 400 ms), so measure 3 starts at 4 200 ms. A library of schema 12
-/// stored rows that stopped at the tempo change: opening it under this
-/// version rebuilds it, so the next scan stores every chart's profile again.
 #[test]
 fn schema_12_reads_preview_profiles_again() {
     let fx = Fixture::new();
@@ -537,14 +503,6 @@ fn schema_12_reads_preview_profiles_again() {
     assert_eq!(ms(&lib), want);
 }
 
-/// Each chart's exact MAIN tempo and its last note's end, which a loading
-/// frame reads (design.md "Loading and Song Selection", Summaries): MAIN
-/// 150.5 BPM exactly where the preview shows 150, the last note's end
-/// before a background sound that outlasts it, the initial tempo as MAIN
-/// for a chart of mines alone, and neither for a refused seed-0 branch;
-/// and its `#TEXT` and STOP facts, none for the refused branch. A library
-/// of schema 14, which had none of these, is refused with the line that
-/// says so and rebuilt by a full scan.
 #[test]
 fn schema_14_reads_main_tempos_and_note_ends_again() {
     let fx = Fixture::new();
@@ -552,7 +510,6 @@ fn schema_14_reads_main_tempos_and_note_ends_again() {
         "exact.bms",
         b"#WAV01 a.wav\n#BPM 150.5\n#00111:0101\n#00201:01\n",
     );
-    // A `#TEXT` shown and a one-beat STOP before the last note.
     let facts = fx.write(
         "facts.bms",
         b"#BPM 120\n#TEXT01 hi\n#STOP01 48\n#00109:01\n#00199:01\n#00111:01\n#00211:01\n",
@@ -563,10 +520,7 @@ fn schema_14_reads_main_tempos_and_note_ends_again() {
         b"#BPM 120\n#00111:01\n#RANDOM 2\n#IF 2\n#LNTYPE 2\n#ENDIF\n",
     );
     let tempo = |milli| bms_model::Tempo::from_milli(milli).unwrap();
-    // At 150.5 BPM a beat is 60 000 000 / 150.5 µs: the last note at
-    // beat 6, the background sound at beat 8.
     let beat = |n: i64| bms_model::TimeUs(n * 120_000_000 / 301);
-    // The mine at beat 4 of 133.25 BPM, floored.
     let mine = bms_model::TimeUs(1_801_125);
     let read = |lib: &Library| {
         lib.charts()
@@ -580,7 +534,6 @@ fn schema_14_reads_main_tempos_and_note_ends_again() {
             })
             .collect::<Vec<_>>()
     };
-    // At 120 BPM the last note at beat 8, half a second later for the STOP.
     let stopped = bms_model::TimeUs(4_500_000);
     let want = vec![
         (
@@ -637,8 +590,6 @@ fn schema_14_reads_main_tempos_and_note_ends_again() {
     assert_eq!(read(&lib), want);
 }
 
-/// A row an older loader version wrote, holding that version's reading of
-/// an unchanged file, is read again by the next scan, and only that row.
 #[test]
 fn a_row_of_an_older_loader_version_is_read_again() {
     let fx = Fixture::new();
@@ -665,7 +616,6 @@ fn a_row_of_an_older_loader_version_is_read_again() {
     let (lib, _) = fx.open();
     scan(&lib, std::slice::from_ref(&fx.root));
     assert_eq!(read(&lib), want);
-    // What version 9 wrote for the changed file, stamped with it.
     {
         let old = rusqlite::Connection::open(fx.db()).unwrap();
         let n = old
@@ -685,9 +635,6 @@ fn a_row_of_an_older_loader_version_is_read_again() {
     assert_eq!(read(&lib), want);
 }
 
-/// A loudness row is found by its whole key, and by nothing less: a change
-/// of any part misses. Storing a row of other versions removes every row of
-/// the old ones, and a row survives reopening and rescanning.
 #[test]
 fn loudness_round_trips_by_its_whole_key() {
     use library::{LoudnessKey, LoudnessRow};
@@ -739,8 +686,6 @@ fn loudness_round_trips_by_its_whole_key() {
     for other in &others {
         assert_eq!(lib.loudness(other).unwrap(), None, "{other:?}");
     }
-    // Silence (no integrated loudness) and an over-range row round-trip;
-    // a store replaces the row of its key.
     let silent = LoudnessRow {
         integrated: None,
         true_peak: 0.0,
@@ -759,13 +704,11 @@ fn loudness_round_trips_by_its_whole_key() {
     lib.store_loudness(&key, &silent).unwrap();
     assert_eq!(lib.loudness(&key).unwrap(), Some(silent));
     assert_eq!(lib.loudness(&over).unwrap(), Some(loud));
-    // Kept across a scan and a reopening.
     scan(&lib, std::slice::from_ref(&fx.root));
     drop(lib);
     let (mut lib, opened) = fx.open();
     assert_eq!(opened, Opened::Current);
     assert_eq!(lib.loudness(&key).unwrap(), Some(silent));
-    // Another mixer version's row prunes both of version 1.
     let newer = LoudnessKey {
         mixer_version: 2,
         ..key
@@ -844,10 +787,6 @@ fn thread_start_hook_runs_first_on_the_scan_thread() {
     assert_eq!(*seen.lock().unwrap(), [Some("library-scan".to_owned())]);
 }
 
-/// A scan whose thread is stuck (here at its start hook, as on a stalled
-/// file system) is stopped within the bound and left to end on its own:
-/// until it does, its lock keeps the database refused to another opening,
-/// even with the library dropped; once it ends, the database opens again.
 #[test]
 fn a_stuck_scan_stops_within_its_bound_and_keeps_the_lock() {
     use std::sync::{Arc, Condvar, Mutex};
@@ -894,16 +833,12 @@ fn a_stuck_scan_stops_within_its_bound_and_keeps_the_lock() {
     }
 }
 
-/// A scan whose work is done but whose thread does not exit (a start hook
-/// left a thread-local whose destructor blocks) is stopped within the
-/// bound: the stop waits for the work, never for the thread.
 #[test]
 fn a_stop_waits_for_the_work_not_the_thread() {
     use std::sync::{Arc, Condvar, Mutex};
 
     type Gate = Arc<(Mutex<bool>, Condvar)>;
 
-    /// Blocks its thread's exit until the gate opens.
     struct Blocks(Gate);
 
     impl Drop for Blocks {
@@ -938,15 +873,10 @@ fn a_stop_waits_for_the_work_not_the_thread() {
     let started = std::time::Instant::now();
     assert!(scan.stop_within(Duration::from_millis(100)));
     assert!(started.elapsed() < Duration::from_secs(5));
-    // The thread exits once its thread-local can go.
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
 }
 
-/// Each chart's rank as the beatoraja-style header policy reads its seed-0
-/// branch: a `#RANK` as written, a `#DEFEXRANK` in thousandths, no header
-/// a known "none", a refused branch unknown; a changed file's rank follows
-/// it, and a row of an unknown kind reads unknown.
 #[test]
 fn the_scan_stores_each_charts_rank() {
     use rules::JudgeRank::{DefExRankMilli, Rank};
@@ -975,7 +905,6 @@ fn the_scan_stores_each_charts_rank() {
             None,
         ]
     );
-    // A changed file (another size): its rank follows it.
     fx.write(
         "a-rank0.bms",
         format!("#RANK 3\n{body}#00112:01\n").as_bytes(),
@@ -993,8 +922,6 @@ fn the_scan_stores_each_charts_rank() {
     assert_eq!(ranks(&lib)[1], None, "an unknown kind");
 }
 
-/// A file of schema 7, the version before the ranks, is rebuilt: its
-/// charts are read again, with their ranks.
 #[test]
 fn schema_7_reads_ranks_again() {
     let fx = Fixture::new();
@@ -1035,9 +962,6 @@ fn images(lib: &Library) -> Vec<Option<ChartNames>> {
         .collect()
 }
 
-/// The scan stores the stage file and banner names of the seed-0 branch's
-/// labels, as written (trimmed): both, neither, a `#RANDOM` branch's, and
-/// none for a refused branch; a changed file's names follow it.
 #[test]
 fn the_scan_stores_each_charts_image_names() {
     let fx = Fixture::new();
@@ -1047,7 +971,6 @@ fn the_scan_stores_each_charts_image_names() {
         format!("#STAGEFILE  st\\age.png \n#BANNER ban.bmp\n{body}").as_bytes(),
     );
     fx.write("b-neither.bms", format!("#STAGEFILE \n{body}").as_bytes());
-    // Seed 0 draws 2 from `#RANDOM 2`.
     fx.write(
         "c-random.bms",
         format!(
@@ -1080,7 +1003,6 @@ fn the_scan_stores_each_charts_image_names() {
             None,
         ]
     );
-    // A changed file (another size): its names follow it.
     fx.write(
         "a-both.bms",
         format!("#BANNER other.jpg\n{body}#00112:01\n").as_bytes(),
@@ -1097,9 +1019,6 @@ fn the_scan_stores_each_charts_image_names() {
     );
 }
 
-/// An image name of `IMAGE_NAME_BYTES` is kept whole; one byte more is
-/// stored as overlong, never cut to the header cap, whose prefix would name
-/// another file; each name's overlength is its own.
 #[test]
 fn an_overlong_image_name_is_stored_overlong_never_shortened() {
     assert_eq!(IMAGE_NAME_BYTES, HEADER_FIELD_BYTES, "a cut would fit");
@@ -1134,8 +1053,6 @@ fn an_overlong_image_name_is_stored_overlong_never_shortened() {
     );
 }
 
-/// A file of schema 8, the version before the image names, is rebuilt: its
-/// charts are read again, with their names.
 #[test]
 fn schema_8_reads_image_names_again() {
     let fx = Fixture::new();
@@ -1206,8 +1123,6 @@ fn the_scan_stores_each_charts_preview_sound_name() {
     assert_eq!(previews(&lib)[0], Some(named("other.wav")));
 }
 
-/// Fixture A as a file: 240 BPM, so a measure is a second, holding 5, 13,
-/// 11 and 10 key taps, `#TOTAL 200`.
 const PREVIEWED: &str = "#BPM 240\n#TOTAL 200\n#00011:0101010101\n\
      #00111:01010101010101010101010101\n#00211:0101010101010101010101\n\
      #00311:01010101010101010101\n";
@@ -1218,8 +1133,6 @@ fn rows_in(db: &std::path::Path, table: &str) -> i64 {
         .unwrap()
 }
 
-/// The scan stores each chart's previewed values and its profile, the
-/// loader's, stamped with the file it was read from.
 #[test]
 fn the_scan_stores_each_charts_previews() {
     let fx = Fixture::new();
@@ -1260,7 +1173,6 @@ fn the_scan_stores_each_charts_previews() {
     let taps: Vec<_> = stored.bins.iter().map(|b| b[bms_model::KEY_TAP]).collect();
     assert_eq!(taps, [5, 13, 11, 10, 0]);
 
-    // Another file's stamp, or another loader's, is no profile.
     let mut other = entry.clone();
     other.sha256[0] ^= 1;
     assert_eq!(lib.profile(&other).unwrap(), None);
@@ -1271,7 +1183,6 @@ fn the_scan_stores_each_charts_previews() {
     }
     assert_eq!(lib.profile(&entry).unwrap(), None);
 
-    // A changed file is read again, its values and profile with it.
     fs::write(&path, "#BPM 240\n#00011:0101\n").unwrap();
     scan(&lib, std::slice::from_ref(&fx.root));
     let entry = lib.charts().unwrap().remove(0);
@@ -1281,8 +1192,6 @@ fn the_scan_stores_each_charts_previews() {
     assert_eq!(stored.bins.len(), 2);
 }
 
-/// A refused seed-0 branch keeps its chart row, listed, with no values and
-/// no profile row; only a removed file's row goes, its profile with it.
 #[test]
 fn a_refused_branch_keeps_its_row_without_previews() {
     let fx = Fixture::new();
@@ -1290,7 +1199,6 @@ fn a_refused_branch_keeps_its_row_without_previews() {
     let (lib, _) = fx.open();
     scan(&lib, std::slice::from_ref(&fx.root));
     assert_eq!(rows_in(&fx.db(), "profiles"), 1);
-    // Seed 0 draws 2 from `#RANDOM 2`, whose branch the loader refuses.
     let branch = "#BPM 120\n#00111:01\n#00138:01\n#RANDOM 2\n#IF 2\n#LNTYPE 2\n#ENDIF\n";
     fs::write(&path, branch).unwrap();
     scan(&lib, std::slice::from_ref(&fx.root));
@@ -1309,8 +1217,6 @@ fn a_refused_branch_keeps_its_row_without_previews() {
     assert_eq!(rows_in(&fx.db(), "profiles"), 0, "removed with its chart");
 }
 
-/// A file of schema 9, the version before the previews, is rebuilt: its
-/// charts are read again, with their values and profiles.
 #[test]
 fn schema_9_reads_previews_again() {
     let fx = Fixture::new();
@@ -1350,9 +1256,6 @@ fn schema_9_reads_previews_again() {
     assert!(lib.profile(&entry).unwrap().is_some());
 }
 
-/// Fixture C: the exact MAIN reaches the stored profile, a fractional one
-/// included, while number 92 shows it truncated; a chart of mines alone
-/// stores none weighted and shows 0.
 #[test]
 fn the_exact_main_tempo_is_stored() {
     let fx = Fixture::new();
@@ -1371,8 +1274,6 @@ fn the_exact_main_tempo_is_stored() {
     assert_eq!(main("m.bms"), (Some(0), Some(None)));
 }
 
-/// Fixtures H and SC through the scan: a hidden note lengthens the stored
-/// bins, and the stored rows carry the scroll factor.
 #[test]
 fn the_scan_stores_the_preview_profile() {
     let fx = Fixture::new();
@@ -1397,9 +1298,6 @@ fn the_scan_stores_the_preview_profile() {
     assert_eq!(rows.last().unwrap().ms, 4_200);
 }
 
-/// A chart of `notes` taps on key 1, sixteen a measure from measure 1, after
-/// `head`'s header lines, with `extra` channel lines in measure 0; an
-/// invisible key 6 object there lists it as 7-key.
 fn notes_chart(head: &str, notes: usize, extra: &str) -> String {
     let mut text = format!("#BPM 150\n{head}#00038:01\n{extra}");
     for (measure, start) in (0..notes).step_by(16).enumerate() {
@@ -1409,8 +1307,6 @@ fn notes_chart(head: &str, notes: usize, extra: &str) -> String {
     text
 }
 
-/// Scans `charts` (file stem, text) and returns each one's stored
-/// difficulty with its stem, in path order.
 fn difficulties(charts: &[(&str, String)]) -> Vec<(String, u8)> {
     let fx = Fixture::new();
     for (stem, text) in charts {
@@ -1428,8 +1324,6 @@ fn difficulties(charts: &[(&str, String)]) -> Vec<(String, u8)> {
         .collect()
 }
 
-/// Asserts that scanning `cases` (file stem, text, difficulty) stores each
-/// difficulty.
 fn assert_difficulties(cases: &[(&str, String, u8)]) {
     let charts: Vec<_> = cases.iter().map(|(s, t, _)| (*s, t.clone())).collect();
     let mut want: Vec<_> = cases
@@ -1440,10 +1334,6 @@ fn assert_difficulties(cases: &[(&str, String, u8)]) {
     assert_eq!(difficulties(&charts), want);
 }
 
-/// A `#DIFFICULTY` that reads as an integer other than 0 is kept whatever
-/// the subtitle, title or note count say: 1 to 5 as it is, any other as
-/// none (0). One that reads 0, and one that does not read, is inferred,
-/// here from the subtitle or the note count.
 #[test]
 fn a_declared_difficulty_is_kept() {
     let chart = |head: &str| notes_chart(head, 10, "");
@@ -1460,11 +1350,6 @@ fn a_declared_difficulty_is_kept() {
     ]);
 }
 
-/// Without `#DIFFICULTY`, the subtitle's first keyword step gives the
-/// difficulty, in any case; without one there, the title's; the steps go
-/// in their order whatever the text's, and a subtitle's keyword wins over
-/// a title's earlier one. The note count (2 000, else 10) would give
-/// another difficulty in each case.
 // Source: SF-021
 #[test]
 fn an_undeclared_difficulty_follows_the_subtitle_then_the_title() {
@@ -1490,16 +1375,10 @@ fn an_undeclared_difficulty_follows_the_subtitle_then_the_title() {
     ]);
 }
 
-/// Without `#DIFFICULTY` or a keyword, the note count of the seed-0
-/// summary gives the difficulty: below 250 1, below 600 2, below 1 000 3,
-/// below 2 000 4, else 5. A long note counts once and a mine not at all.
-/// A chart whose seed-0 branch the loader refuses has no count: its
-/// keyword still gives a difficulty, and without one it has none.
 // Source: SF-021
 #[test]
 fn an_undeclared_difficulty_follows_the_note_count() {
     let plain = |notes| notes_chart("#TITLE Song\n", notes, "");
-    // A long note on key 2 and a mine on key 3.
     let held = |notes| notes_chart("#TITLE Song\n", notes, "#00052:0101\n#000D3:01\n");
     let refused = "#BPM 120\n#00111:01\n#00138:01\n#RANDOM 2\n#IF 2\n#LNTYPE 2\n#ENDIF\n";
     assert_difficulties(&[
@@ -1518,8 +1397,6 @@ fn an_undeclared_difficulty_follows_the_note_count() {
     ]);
 }
 
-/// A library of schema 13 stored no difficulty: opening it under this
-/// version rebuilds it, so the next scan infers every undeclared one.
 #[test]
 fn schema_13_infers_difficulties_again() {
     let fx = Fixture::new();
