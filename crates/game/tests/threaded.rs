@@ -1,10 +1,3 @@
-//! The same scripted play through real input and logic threads, woken as
-//! in production (`unpark` after each publication, `park_timeout` on the
-//! logic side), ends with the stream of the threadless runner.
-//!
-//! Prints the input → judgment latency and the finalization delay as
-//! indicators: `cargo test -p game --test threaded -- --nocapture`.
-
 mod common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +11,6 @@ use game::{Logic, LogicConfig, RunOutcome, Runner};
 use input::{InputAdapter, SourceSet};
 use rules::Judgment;
 
-/// The wall clock on the judgment timeline, reading `base` at creation.
 struct Wall {
     origin: Instant,
     base: i64,
@@ -47,7 +39,6 @@ fn summary(name: &str, samples: &mut [i64]) {
 #[test]
 fn threaded_logic_matches_threadless() {
     const START: TimeUs = TimeUs(-200_000);
-    // 200 notes 11 ms apart, every 5th a 30 ms long note: about 2.4 s.
     let chart = chart(200, 11 * MS, 30 * MS);
     let rule = rules::tapestry();
     let dev = device(&[0]);
@@ -140,8 +131,6 @@ fn threaded_logic_matches_threadless() {
 
 #[test]
 fn publication_wakes_parked_logic() {
-    // The logic thread parks far longer than the test waits, so only the
-    // notification can wake it in time.
     const PARK: Duration = Duration::from_secs(20);
     const WAIT: Duration = Duration::from_secs(5);
     let chart = chart(1, 11 * MS, 30 * MS);
@@ -176,7 +165,6 @@ fn publication_wakes_parked_logic() {
             }
             None
         });
-        // The chart's one note is the scratch at 1 s.
         writer
             .push(common::press(1_000_000, 0, common::lane(0)))
             .unwrap();

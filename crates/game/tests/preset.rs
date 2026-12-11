@@ -1,5 +1,3 @@
-//! Preset files: TOML in, the same canonical bytes out.
-
 use game::{PresetError, load_preset_toml, preset_to_toml};
 use rules::{GaugeDelta, GaugeValue, RuleError};
 
@@ -13,7 +11,6 @@ fn user_preset_round_trips_to_same_hash() {
     let back = load_preset_toml("mine", &text).unwrap();
     assert_eq!(back, tapestry);
     assert_eq!(replay::preset_hash(&back), replay::preset_hash(&tapestry));
-    // Whitespace and comments do not split the hash.
     let commented = format!("# tuned by playing\n\n{}", text.replace(" = ", "   =   "));
     assert_eq!(
         replay::preset_hash(&load_preset_toml("mine", &commented).unwrap()),
@@ -23,8 +20,6 @@ fn user_preset_round_trips_to_same_hash() {
 
 #[test]
 fn edited_values_read_back_in_raw_units() {
-    // The GREAT window widened to 50 ms and the normal gauge's GOOD change
-    // made a fixed 0.5 %, written by hand in the file's units.
     let text = preset_to_toml(&rules::tapestry()).replacen(
         "[tables.keys.windows.great]\nearly_us = 45000\nlate_us = 45000",
         "[tables.keys.windows.great]\nearly_us = 50000\nlate_us = 50000",
@@ -65,8 +60,6 @@ fn malformed_unknown_and_invalid_presets_are_refused() {
     );
 }
 
-/// Before the first release an older preset file is refused, not converted:
-/// version 1's miss rule and a file without the empty POOR's `behind_us`.
 #[test]
 fn older_preset_files_are_refused() {
     let text = preset_to_toml(&rules::tapestry());
@@ -114,7 +107,6 @@ fn older_preset_files_are_refused() {
 #[test]
 fn ln_end_edges_and_the_implementation_version_read_back_and_validate() {
     let text = preset_to_toml(&rules::tapestry());
-    // The GOOD LN-end edge widened to 250 ms, by hand in µs.
     let good = "[tables.keys.ln_end.good]\nearly_us = 200000";
     let p = load_preset_toml(
         "mine",
@@ -122,7 +114,6 @@ fn ln_end_edges_and_the_implementation_version_read_back_and_validate() {
     )
     .unwrap();
     assert_eq!(p.tables.keys.ln_end.good.early.0, 250_000);
-    // Narrower than the PERFECT window's early edge (20 ms): invalid.
     assert_eq!(
         load_preset_toml(
             "mine",
@@ -137,7 +128,6 @@ fn ln_end_edges_and_the_implementation_version_read_back_and_validate() {
             judgment: rules::Judgment::Perfect
         }))
     );
-    // The standard evaluator's version 4 is refused.
     let v4 = text.replacen(
         "[implementation]\nkind = \"standard\"\nversion = 5",
         "[implementation]\nkind = \"standard\"\nversion = 4",

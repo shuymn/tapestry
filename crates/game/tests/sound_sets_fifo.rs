@@ -1,8 +1,3 @@
-//! A sound-set candidate that is a FIFO (design.md "Audio", system sounds;
-//! "Threat Model", T18). Its own test binary: making the FIFO runs
-//! `mkfifo`, and a process forked from a test binary shares that binary's
-//! open files until it executes, the sound-sets lock included, so a test
-//! in `sound_sets` that reopens the lock would find it held.
 #![cfg(unix)]
 
 use std::fs;
@@ -20,8 +15,6 @@ fn links(path: &Path) -> Option<u64> {
     fs::metadata(path).ok().map(|m| m.nlink())
 }
 
-/// ST5: a FIFO candidate is refused without being opened, named once, and
-/// the next location is tried.
 // Covers: T18
 #[test]
 fn a_fifo_is_refused_unopened() {
@@ -49,7 +42,6 @@ fn a_fifo_is_refused_unopened() {
         limits: BankLimits::default(),
         skipped: Vec::new(),
     };
-    // Resolution opens nothing, so the FIFO cannot block it.
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let _ = tx.send(resolve(&pick, links, &mut |_| false));

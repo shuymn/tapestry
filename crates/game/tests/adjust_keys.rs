@@ -1,7 +1,3 @@
-//! The adjustment bindings: the defaults in the default key configs,
-//! every role collision refused, the scratch's directions and reversal,
-//! and the tap's observations reaching the reducer through a plan.
-
 use bms_model::TimeUs;
 use eval::ControlId as Code;
 use game::adjustment::{
@@ -27,8 +23,6 @@ fn keys() -> KeyConfigs {
     KeyConfigs::from(&DeviceSettings::default())
 }
 
-/// A controller binding the scratch to its turntable axis and two
-/// buttons, and key 1 to a third.
 fn with_controller() -> KeyConfigs {
     let mut k = keys();
     k.controller.lanes = vec![
@@ -85,7 +79,6 @@ fn the_defaults_bind_e_w_up_down_and_the_scratch_key() {
     assert_eq!(role(0xE048), Some(Role::AuxNegative));
     assert_eq!(role(0xE050), Some(Role::AuxPositive));
     assert_eq!(role(0x2a), Some(Role::ScratchPositive));
-    // Z is key 1, S key 2; F1 and F2 step the speed.
     assert_eq!(role(0x2c), Some(Role::White));
     assert_eq!(role(0x1f), Some(Role::Black));
     assert_eq!(role(0x3b), Some(Role::Slower));
@@ -94,7 +87,6 @@ fn the_defaults_bind_e_w_up_down_and_the_scratch_key() {
         plan.bindings.latched,
         (1 << number(0x12).0) | (1 << number(0x11).0)
     );
-    // The panels tell START from SELECT.
     assert_eq!(
         plan.panel_roles(),
         [1 << number(0x12).0, 1 << number(0x11).0]
@@ -109,7 +101,6 @@ fn every_role_collision_is_refused() {
         let mut k = keys().keyboard;
         f(&mut k);
         let e = AdjustmentKeys::of(&k).check(DeviceKind::Keyboard).err();
-        // The key config's own check refuses the same.
         assert_eq!(
             k.check(DeviceKind::Keyboard).err(),
             e.map(KeyError::Adjustment)
@@ -123,7 +114,6 @@ fn every_role_collision_is_refused() {
             second: AdjustBinding::Adjustment(second),
         })
     };
-    // A lane key, retry, quit, and each other.
     assert_eq!(
         check(|k| k.start = Some(0x2c)),
         overlap(0x2c, AdjustBinding::Key(KeyRole::Lane(1)), Role::Start)
@@ -140,7 +130,6 @@ fn every_role_collision_is_refused() {
         check(|k| k.select = Some(0x12)),
         overlap(0x12, AdjustBinding::Adjustment(Role::Start), Role::Select)
     );
-    // The scratch's own key, which only its directions take.
     assert_eq!(
         check(|k| k.aux_negative = Some(0x2a)),
         overlap(
@@ -164,7 +153,6 @@ fn every_role_collision_is_refused() {
             role: Role::ScratchNegative,
         })
     );
-    // Reserved keys: F1 to F8, the overlay and the presets.
     for code in [0x3b, 0x3c, 0x42, 0x43, 0x58] {
         let mut k = keys().keyboard;
         k.start = Some(code);
@@ -176,7 +164,6 @@ fn every_role_collision_is_refused() {
             "{code:#x}"
         );
     }
-    // Two names of one key are one key.
     let mut k = keys().keyboard;
     k.start = Some(0x45);
     k.select = Some(0xE045);
@@ -245,8 +232,6 @@ fn the_scratch_axis_signs_its_movement_and_reversal_flips_it() {
                 },
             })
         };
-        // A wrapping axis steps by the revolution the packet was counted
-        // on, any other by the configured quantum.
         assert_eq!(plan.observation(&o), stepped(wrapping));
         let relative = TapObservation {
             event: TapEvent::Axis {
@@ -267,8 +252,6 @@ fn the_scratch_axis_signs_its_movement_and_reversal_flips_it() {
         };
         assert_eq!(plan.observation(&other), None);
     }
-    // Without a configured quantum a wrapping axis still steps; any other
-    // does not.
     let plan = AdjustmentConfig::default()
         .plan(&with_controller(), None, None)
         .unwrap();
@@ -287,8 +270,6 @@ fn the_scratch_axis_signs_its_movement_and_reversal_flips_it() {
     assert_eq!(plan.observation(&o(0)), None);
 }
 
-/// The driver's tap publishes START and SELECT for the select screen's
-/// panels by the plan's roles: SELECT (W) held is SELECT, not START.
 #[test]
 fn the_drivers_tap_tells_start_from_select() {
     let plan = AdjustmentConfig::default()
@@ -395,9 +376,6 @@ fn more_controls_than_the_tap_observes_are_refused() {
     );
 }
 
-/// A relative turntable axis without an adjustment quantum steps no cover,
-/// yet its movement reaches the turntable's analog press through the
-/// driver's drain (docs/stage3.md, offset 1), before the plan's filter.
 #[test]
 fn an_axis_without_a_quantum_still_turns_the_turntable() {
     use input::hid::AxisCap;

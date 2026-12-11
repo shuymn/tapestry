@@ -1,11 +1,3 @@
-//! The adjustment reducer and its publication allocate nothing once built
-//! (design.md "Scope of No Allocation"): the first and later inputs, every
-//! kind of request and solve, repeats, an axis, a READY phase change, a
-//! loss and its resynchronization, the acceptance closed and reopened,
-//! full covers, a new attempt, a solve within the context and each
-//! drain's snapshot. This file holds a single test, so the harness's other
-//! threads are not tracked.
-
 mod counting;
 
 use bms_model::{Speed, TimeUs};
@@ -18,7 +10,6 @@ use game::{Cover, Covers, HiSpeedSettings, PlayOptions, Ratio, References, Speed
 #[global_allocator]
 static GLOBAL: counting::Counting = counting::Counting;
 
-/// 150 BPM, 300 from 5 s, without a heap.
 struct Map;
 
 impl TempoMap for Map {
@@ -153,7 +144,6 @@ fn the_reducer_and_its_publication_allocate_nothing() {
     ];
     let mut b = Adjustment::new(classic, roles, TimeUs(-2_000_000), 0);
     let (mut wb, mut rb) = presentation_link(&b.snapshot());
-    // The first drain is counted too.
     counting::track(true);
     counting::self_check();
     let before = counting::calls();
@@ -161,11 +151,9 @@ fn the_reducer_and_its_publication_allocate_nothing() {
         a.drain(chunk.iter().copied(), &Map, &mut w);
         let _ = r.read();
     }
-    // The next attempt entered, the holds carried over.
     a.enter_attempt(Some(TimeUs(-2_000_000)), &Map);
     a.drain(script.iter().copied(), &Map, &mut w);
     let _ = r.read();
-    // Solved again within the context.
     let resolved = a.resolve(
         TimeUs(-1_000_000),
         Some(References::all(Ratio::integer(150))),
@@ -174,7 +162,6 @@ fn the_reducer_and_its_publication_allocate_nothing() {
     );
     a.publish(&mut w);
     let _ = r.read();
-    // Full covers, Classic: a cover operation at the end.
     b.drain(script.iter().copied(), &Map, &mut wb);
     let s = *rb.read();
     let calls = counting::calls() - before;

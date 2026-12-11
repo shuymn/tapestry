@@ -1,12 +1,3 @@
-//! The play's judgment bins through the logic step (design.md "Rendering
-//! and Skins", the note snapshot's judgment bins): each judged note counted
-//! once in its head row's bin of the play's 1× profile and in the result
-//! timelines' channel, whatever effects are lost; nothing else counts;
-//! every view buffer carries the counts of the step that wrote it; a
-//! chart whose rows are not the profile's leaves
-//! them unavailable; and the play's last counts agree with the result's
-//! timelines in their per-channel totals.
-
 mod common;
 
 use bms_model::{
@@ -22,14 +13,11 @@ use rules::{Judgment, RulePreset};
 
 type Channels = [u32; JUDGE_CHANNELS];
 
-/// `chart` with its 1× length recorded, as the loader records it.
 fn with_length(mut chart: Chart) -> Chart {
     chart.meta.length = ChartSummary::of(&chart).length;
     chart
 }
 
-/// One play: the logic step, its render side, the source's writer, the
-/// inputs not yet pushed and every event emitted so far.
 struct Play<'a> {
     logic: Logic<'a, SourceReader>,
     side: RenderSide,
@@ -74,8 +62,6 @@ impl<'a> Play<'a> {
         }
     }
 
-    /// Pushes the inputs received at or before `until`, publishes the source
-    /// through `until` and steps there.
     fn step(&mut self, until: i64) {
         let n = self
             .inputs
@@ -90,13 +76,11 @@ impl<'a> Play<'a> {
         self.stream.extend_from_slice(self.logic.events());
     }
 
-    /// The newest view's bins.
     fn bins(&mut self) -> JudgeBins {
         (*self.side.view().judge_bins).clone()
     }
 }
 
-/// Every bin's channels summed.
 fn totals(bins: &[Channels]) -> Channels {
     let mut t = [0; JUDGE_CHANNELS];
     for b in bins {
@@ -111,7 +95,6 @@ fn sum(c: &Channels) -> u32 {
     c.iter().sum()
 }
 
-// T2's fixture: times in ms at 1×.
 fn t2_chart() -> Chart {
     let mut b = ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_200 * MS))
@@ -130,8 +113,6 @@ fn t2_chart() -> Chart {
     )
 }
 
-/// T2's inputs at 1×, each time divided by `num / den` for a play at that
-/// speed.
 fn t2_inputs(num: i64, den: i64) -> Vec<PhysicalInputEvent> {
     let at = |ms: i64| ms * MS * den / num;
     let mut v = Vec::new();
@@ -167,11 +148,6 @@ fn ch(pairs: &[(usize, u32)]) -> Channels {
     c
 }
 
-/// T2: the logic step's own events, then the bins: one count per judged
-/// note in its second's bin and its channel (a miss late, an LN by the
-/// farther of head and release), none for the two empty POORs and the
-/// mine hit; at 3 500 ms the held LN and the pending tap count nothing
-/// yet; the end's sum is the tally's judged count.
 #[test]
 fn each_judged_note_counts_once_in_its_bin_and_channel() {
     let chart = t2_chart();
@@ -181,7 +157,6 @@ fn each_judged_note_counts_once_in_its_bin_and_channel() {
     let dev = device(&[0]);
     let mut p = Play::new(&chart, &rule, &dev, None, 1_024, t2_inputs(1, 1));
     assert!(p.logic.bin_judgments(&chart, &profile));
-    // READY: available and empty, before any step.
     let ready = p.bins();
     assert!(ready.available);
     assert_eq!(totals(&ready.bins), [0; JUDGE_CHANNELS]);
@@ -218,7 +193,6 @@ fn each_judged_note_counts_once_in_its_bin_and_channel() {
     assert_eq!(sum(&totals(&end.bins)), 28);
     assert_eq!(tally, 28);
 
-    // The events the counts came from.
     let mut got = judgments(&p.stream);
     got.sort_by_key(|&(l, n, ..)| (l, n));
     let expect_head = [
@@ -268,10 +242,6 @@ fn each_judged_note_counts_once_in_its_bin_and_channel() {
     assert_eq!(mines, 1);
 }
 
-/// T2b: the side is the tally's, in µs: under a preset whose PERFECT
-/// window is ±0.4 ms, a tap pressed 500 µs late is GREAT late (truncated
-/// to ms it would read 0, early); a BAD long-note head counts at its
-/// press, in its head's bin, while the note is still held.
 #[test]
 fn the_side_is_the_tallys_and_a_bad_head_counts_at_its_press() {
     let chart = with_length(
@@ -299,10 +269,8 @@ fn the_side_is_the_tallys_and_a_bad_head_counts_at_its_press() {
     }
     assert_eq!(judgments(&p.stream), [(1, 0, Judgment::Great, Some(500))]);
     assert_eq!(p.bins().bins[1], ch(&[(GR_L, 1)]));
-    // The head pressed 150 ms late: BAD, counted from the press's step on.
     p.step(2_200 * MS);
     assert_eq!(p.bins().bins[2], ch(&[(BD_L, 1)]));
-    // Still held 1.3 s later: the same count, nothing more.
     p.step(3_500 * MS);
     assert!(p.logic.view().input.lane(lane(2)).held);
     assert_eq!(p.bins().bins[2], ch(&[(BD_L, 1)]));
@@ -311,10 +279,6 @@ fn the_side_is_the_tallys_and_a_bad_head_counts_at_its_press() {
     assert_eq!(sum(&totals(&p.bins().bins)), 2);
 }
 
-/// T3: with the effect queue holding one effect, all 130 judgments count;
-/// each view buffer carries the counts of the step that wrote it, an idle
-/// step after a judging one bringing a stale buffer up to date; the
-/// terminal view equals the last publication.
 #[test]
 fn no_count_is_lost_and_every_buffer_is_current() {
     let (chart, all) = offset_taps(130);
@@ -325,8 +289,6 @@ fn no_count_is_lost_and_every_buffer_is_current() {
     let mut p = Play::new(&chart, &rule, &dev, None, 1, all);
     assert!(p.logic.bin_judgments(&chart, &profile));
 
-    // One judging step, then reads interleaved with idle steps: each idle
-    // publication goes to another buffer.
     p.step(tap_time(9) + 50 * MS);
     let first = p.bins();
     assert_eq!(sum(&totals(&first.bins)), 10);
@@ -341,15 +303,11 @@ fn no_count_is_lost_and_every_buffer_is_current() {
     assert!(p.side.dropped() > 0, "the effect queue never filled");
     let full = p.bins();
     assert_eq!(sum(&totals(&full.bins)), 130);
-    // 100 ms apart from 1 s on: ten notes a second, PERFECT but the
-    // 20.4 ms late one, GREAT.
     assert_eq!(full.bins[1], ch(&[(PG, 9), (GR_L, 1)]));
     assert_eq!(sum(&full.bins[13]), 10);
     assert_eq!(*p.logic.view().judge_bins, full);
 }
 
-/// A BMS text at 120 BPM, a measure 2 s long in 100 slots of 20 ms, with
-/// one tap per `(lane, ms)` and the tempo changes and STOPs given.
 fn bms(taps: &[(u8, i64)], extra: &str) -> String {
     let channel = |l: u8| match l {
         0 => "16",
@@ -383,7 +341,6 @@ fn load(text: &str, speed: Speed) -> bms_parser::Loaded {
     bms_parser::load_bms(text.as_bytes(), dir.path(), &opts).unwrap()
 }
 
-/// Presses every note of `chart` at its time, released 10 ms later.
 fn autoplay(chart: &Chart) -> Vec<PhysicalInputEvent> {
     let mut v = Vec::new();
     for l in Lane::all() {
@@ -397,8 +354,6 @@ fn autoplay(chart: &Chart) -> Vec<PhysicalInputEvent> {
     v
 }
 
-/// The bins of a play of `chart` pressing every note on time, mapped by
-/// `profile`.
 fn played_bins(chart: &Chart, profile: &ChartProfile, until: i64) -> JudgeBins {
     let rule = rules::tapestry();
     let dev = device(&[0]);
@@ -408,10 +363,6 @@ fn played_bins(chart: &Chart, profile: &ChartProfile, until: i64) -> JudgeBins {
     p.bins()
 }
 
-/// T4: a note's bin is its head row's 1× second, whatever the practice
-/// speed: at ×1.5 the note at 1× 1 000 000 µs plays at 666 666 µs and
-/// counts in bin 1; across a STOP's rows and a tempo change every note
-/// keeps the 1× bin it has at 1×.
 #[test]
 fn a_notes_bin_is_its_head_rows_1x_second_at_any_speed() {
     let text = bms(&[(1, 500), (2, 1_000), (3, 1_960)], "");
@@ -419,13 +370,9 @@ fn a_notes_bin_is_its_head_rows_1x_second_at_any_speed() {
     let n = fast.chart.lanes[2][0];
     assert_eq!(n.time, TimeUs(666_666));
     let bins = played_bins(&fast.chart, &fast.profile, 5_000 * MS);
-    // 1× 0.5 s in bin 0; 1× 1 s and 1.96 s in bin 1, though the first
-    // plays at 0.67 s.
     assert_eq!(bins.bins[0], ch(&[(PG, 1)]), "{:?}", &bins.bins[..4]);
     assert_eq!(bins.bins[1], ch(&[(PG, 2)]));
 
-    // A STOP of one beat at 1 s, where a note sits, then 240 BPM from the
-    // second measure.
     let extra = "#STOP01 48\n#00009:00000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000\n#00103:F0\n";
     let taps = [
         (1, 500),
@@ -445,8 +392,6 @@ fn a_notes_bin_is_its_head_rows_1x_second_at_any_speed() {
     for &s in &expected {
         want[s][PG] += 1;
     }
-    // The STOP and the tempo change spread the notes over more seconds
-    // than their positions.
     assert!(expected.iter().any(|&s| s >= 3), "{expected:?}");
     for speed in [
         Speed::NORMAL,
@@ -459,8 +404,6 @@ fn a_notes_bin_is_its_head_rows_1x_second_at_any_speed() {
     }
 }
 
-/// T4: from 511 s of length the bins widen to whole seconds that keep
-/// them within 512, and a widened bin sums the judgments of its seconds.
 #[test]
 fn widened_bins_hold_their_seconds_judgments_summed() {
     for (last, used, bin) in [(511, 257, 255), (512, 257, 256), (1_024, 342, 341)] {
@@ -489,8 +432,6 @@ fn widened_bins_hold_their_seconds_judgments_summed() {
     assert_eq!(bins.bins[255], ch(&[(PG, 2)]));
 }
 
-/// A chart of three lanes with different notes, its profile, and the
-/// chart with lanes 1 and 2 swapped, as a lane permutation leaves it.
 fn permuted() -> (Chart, ChartProfile, Chart) {
     let chart = with_length(
         ChartBuilder::new(150_000)
@@ -508,9 +449,6 @@ fn permuted() -> (Chart, ChartProfile, Chart) {
     (chart, profile, swapped)
 }
 
-/// T4: a lane permutation keeps each note in its own bin, by the
-/// attempt's identities, not the ingested chart's; a note moved onto
-/// another existing row takes that row's bin.
 #[test]
 fn a_permuted_or_moved_note_counts_in_its_own_rows_bin() {
     let (_, profile, swapped) = permuted();
@@ -518,7 +456,6 @@ fn a_permuted_or_moved_note_counts_in_its_own_rows_bin() {
     for (s, n) in [(1, 1), (2, 1), (3, 1), (4, 1)] {
         assert_eq!(bins.bins[s], ch(&[(PG, n)]), "second {s}");
     }
-    // Each note's own second, by lane: lane 1 now holds the 2.5 s note.
     let rule = rules::tapestry();
     let dev = device(&[0]);
     let mut p = Play::new(
@@ -535,10 +472,8 @@ fn a_permuted_or_moved_note_counts_in_its_own_rows_bin() {
     assert!(p.logic.bin_judgments(&swapped, &profile));
     p.step(2_600 * MS);
     assert_eq!(p.bins().bins[2], ch(&[(PG, 1)]));
-    // Lane 2's 1.2 s note, never pressed: a miss in its own bin.
     assert_eq!(p.bins().bins[1], ch(&[(PR_L, 1)]));
 
-    // Lane 3's 4.6 s note moved onto the 2.5 s note's row.
     let mut moved = swapped.clone();
     let target = moved.lanes[1][0];
     let note = &mut moved.lanes[3][0];
@@ -551,7 +486,6 @@ fn a_permuted_or_moved_note_counts_in_its_own_rows_bin() {
     assert_eq!(bins.bins[4], [0; JUDGE_CHANNELS]);
 }
 
-/// `chart` with its timeline rebuilt from `points`.
 fn retimed(chart: &Chart, points: Vec<TimelinePoint>) -> Chart {
     let t = &chart.timeline;
     let mut c = chart.clone();
@@ -565,14 +499,10 @@ fn retimed(chart: &Chart, points: Vec<TimelinePoint>) -> Chart {
     c
 }
 
-/// T4: a transform that rebuilds the rows, at the same count or not,
-/// leaves the bins unavailable: nothing counts, and the view says so.
 #[test]
 fn rebuilt_rows_leave_the_bins_unavailable() {
     let (chart, profile, _) = permuted();
     let points = chart.timeline.points().to_vec();
-    // The same count, one row's position moved and the note on it moved
-    // with it.
     let mut same = points.clone();
     let last = same.len() - 1;
     same[last].pos.0 += 1;
@@ -581,7 +511,6 @@ fn rebuilt_rows_leave_the_bins_unavailable() {
     assert_eq!(head.index(), last);
     same_count.lanes[3][0].pos.0 += 1;
     same_count.validate_presentation_links().unwrap();
-    // One row more, past the last.
     let mut more = points;
     let extra = TimelinePoint {
         at: TimeUs(more[last].at.0 + 1),
@@ -601,7 +530,6 @@ fn rebuilt_rows_leave_the_bins_unavailable() {
         assert_eq!(totals(&bins.bins), [0; JUDGE_CHANNELS]);
         assert_eq!(p.logic.view().tally.counts.perfect, 4);
     }
-    // A preview's profile maps nothing.
     let preview = ChartProfile::preview(&chart, &[], &bms_model::PreviewInputs::default());
     let rule = rules::tapestry();
     let dev = device(&[0]);
@@ -623,7 +551,6 @@ fn rebuilt_rows_leave_the_bins_unavailable() {
     assert!(!logic.bin_judgments(&chart, &preview));
 }
 
-/// The result's timelines of `stream` over `chart`, summed per channel.
 fn result_totals(
     stream: &[JudgeEvent],
     chart: &Chart,
@@ -636,15 +563,10 @@ fn result_totals(
     totals(tl.used())
 }
 
-/// T11: the play's last bins and the result's timelines agree in their
-/// per-channel totals, each over its own axis: T2's play, a practice round
-/// of seconds 2 to 3 and a play ended at 3 500 ms with the LN held (×1.5
-/// below).
 #[test]
 fn the_plays_last_bins_and_the_results_timelines_agree_in_totals() {
     let rule = rules::tapestry();
     let dev = device(&[0]);
-    // At 1×, from the logic step's chart and the loader's profile alike.
     let chart = t2_chart();
     let profile = ChartProfile::of(&chart, &[]);
     let mut p = Play::new(&chart, &rule, &dev, None, 1_024, t2_inputs(1, 1));
@@ -657,7 +579,6 @@ fn the_plays_last_bins_and_the_results_timelines_agree_in_totals() {
     );
     assert_eq!(play[GR_E], 2, "the LN's GREAT is early");
 
-    // Ended at 3 500 ms, the LN held.
     let mut p = Play::new(&chart, &rule, &dev, None, 1_024, t2_inputs(1, 1));
     assert!(p.logic.bin_judgments(&chart, &profile));
     p.step(3_500 * MS);
@@ -673,7 +594,6 @@ fn the_plays_last_bins_and_the_results_timelines_agree_in_totals() {
         )
     );
 
-    // A practice round of seconds 2 to 3.
     let section = eval::Section {
         start: TimeUs(2_000 * MS),
         end: TimeUs(3_000 * MS),
@@ -694,15 +614,9 @@ fn the_plays_last_bins_and_the_results_timelines_agree_in_totals() {
             Coverage::Recorded
         )
     );
-    // The notes outside the section are never judged.
     assert_eq!(p.logic.view().judge_bins.bins[1], [0; JUDGE_CHANNELS]);
 }
 
-/// T11 at ×1.5: T2's play, its long note included, loaded as the loader
-/// loads it at ×1.5, agrees with the result's timelines in its per-channel
-/// totals, and the long note counts on its release's side: released 120 ms
-/// early at play time, farther than its head's 26.7 ms late, its GREAT is
-/// early.
 #[test]
 fn at_1_5x_the_plays_last_bins_and_the_results_timelines_agree_in_totals() {
     let rule = rules::tapestry();
@@ -712,8 +626,6 @@ fn at_1_5x_the_plays_last_bins_and_the_results_timelines_agree_in_totals() {
         taps.push((u8::try_from(i % 7).unwrap() + 1, 2_000 + 40 * i));
     }
     taps.push((5, 3_500));
-    // The long note on lane 4 from 3.2 to 3.8 s: measure 1, slots 60 and
-    // 90 of 100.
     let mut ln = vec!["00"; 100];
     (ln[60], ln[90]) = ("01", "01");
     let extra = format!("#LNTYPE 1\n#00154:{}\n", ln.concat());
@@ -721,9 +633,6 @@ fn at_1_5x_the_plays_last_bins_and_the_results_timelines_agree_in_totals() {
     let longs = fast.chart.lanes.iter().flatten();
     let longs = longs.filter(|n| matches!(n.kind, NoteKind::Long { .. }));
     assert_eq!(longs.count(), 1);
-    // T2's inputs at ×1.5, but the long note's head pressed 40 ms late and
-    // released 180 ms early at 1× (26.7 and 120 ms at play time): a GREAT
-    // whose release lies farther.
     let at = |ms: i64| ms * MS * 2 / 3;
     let mut inputs: Vec<PhysicalInputEvent> = t2_inputs(3, 2)
         .into_iter()

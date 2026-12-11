@@ -1,10 +1,3 @@
-//! What the result screen draws under a view's summary (design.md "Play
-//! Lifecycle", "Gauges and Session Policy"): the listed gauges' histories
-//! condensed to [`GRAPH_COLUMNS`] columns over the play's time, and the
-//! distribution of press deviations. Fixed in size whatever the play, so
-//! a cached summary stays small; built from a batch evaluation, never
-//! during play.
-
 use bms_model::{Chart, TimeUs};
 use eval::{Evaluation, GaugeResult, JudgeEvent};
 use replay::verify::Coverage;
@@ -14,37 +7,25 @@ use crate::result_figures::{TIMING_RANGE_US, TimelineAxis, Timelines, timing_sam
 use crate::result_screen::SHOWN_GAUGES;
 use crate::results::press_deviations;
 
-/// The columns a gauge's history is condensed to.
 pub const GRAPH_COLUMNS: usize = 288;
 
-/// The width of a deviation bin: 2 ms.
 pub const TIMING_BIN_US: i64 = 2_000;
 
-/// The deviation bins, from −64 ms up to +64 ms.
 pub const TIMING_BINS: usize = 64;
 
-/// The slots of the timing statistics' samples by ms
-/// ([`ResultGraphs::deviations`]): −150 ms to +150 ms.
 pub const DEVIATION_SLOTS: usize = 301;
 
 const _: () = assert!(DEVIATION_SLOTS as i64 == 2 * (TIMING_RANGE_US / 1_000) + 1);
 
-/// The deviation the first bin starts at.
 const TIMING_LOW_US: i64 = -(TIMING_BIN_US * TIMING_BINS as i64 / 2);
 
-/// The time axis of one result screen: every view is condensed on it, so
-/// a time lands in the same column under every preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Axis {
-    /// The play's start: chart time 0, or a practice round's section start.
     pub origin: TimeUs,
-    /// The as-played final deadline.
     pub end: TimeUs,
 }
 
 impl Axis {
-    /// The column `t` falls in: before the origin the first, at or after
-    /// the end the last.
     #[must_use]
     pub fn column(self, t: TimeUs) -> u16 {
         let span = i128::from(self.end.0.saturating_sub(self.origin.0).max(0));
@@ -54,8 +35,6 @@ impl Axis {
         u16::try_from(c).unwrap_or(u16::MAX)
     }
 
-    /// The columns the evaluation covers, from the first: all of them, or,
-    /// for a play that ended midway at `w`, up to `w`'s column.
     #[must_use]
     pub fn reached(self, coverage: Coverage) -> u16 {
         match coverage {
@@ -66,15 +45,10 @@ impl Axis {
     }
 }
 
-/// One column of a gauge's graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GaugeColumn {
-    /// The lowest value in the column: of the value carried into it and
-    /// of every change in it.
     pub low: GaugeValue,
-    /// The highest such value.
     pub high: GaugeValue,
-    /// The value at the column's end, carried into the next.
     pub last: GaugeValue,
 }
 
@@ -86,16 +60,11 @@ impl GaugeColumn {
     };
 }
 
-/// One listed gauge's graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GaugeTrace {
-    /// The gauge's index in the viewed preset.
     pub gauge: u16,
-    /// Its history over the axis.
     pub columns: [GaugeColumn; GRAPH_COLUMNS],
-    /// How it decides a clear: its clear or failure line.
     pub mark: GaugeKind,
-    /// The column a survival gauge failed in, if it did.
     pub failed: Option<u16>,
 }
 
@@ -110,24 +79,15 @@ impl GaugeTrace {
     };
 }
 
-/// Press deviations in 2 ms bins (design.md "Play Lifecycle"): the
-/// presses the recommended offset reads. Each judgment's early and late
-/// counts are the evaluation's [`Tally`](eval::Tally), not these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timing {
-    /// Presses exactly on their note.
     pub exact: u32,
-    /// Every press by deviation: bin `i` holds
-    /// `[-64 ms + 2i ms, -64 ms + 2(i + 1) ms)`.
     pub bins: [u32; TIMING_BINS],
-    /// Presses earlier than the first bin.
     pub earlier: u32,
-    /// Presses at or later than the last bin's end.
     pub later: u32,
 }
 
 impl Timing {
-    /// No press.
     pub const NONE: Self = Self {
         exact: 0,
         bins: [0; TIMING_BINS],
@@ -135,7 +95,6 @@ impl Timing {
         later: 0,
     };
 
-    /// The presses of `events`.
     #[must_use]
     pub fn of(events: &[JudgeEvent]) -> Self {
         let mut t = Self::NONE;
@@ -153,7 +112,6 @@ impl Timing {
         t
     }
 
-    /// How many presses it counts.
     #[must_use]
     pub fn samples(&self) -> u64 {
         self.bins
@@ -164,34 +122,19 @@ impl Timing {
     }
 }
 
-/// What a view draws under its text: the listed gauges' graphs and the
-/// deviations. A fixed size whatever the play.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResultGraphs {
-    /// The listed gauges' graphs, in the list's order; as many as listed.
     pub traces: [Option<GaugeTrace>; SHOWN_GAUGES],
-    /// The slot of the emphasized gauge, drawn last.
     pub emphasized: Option<u8>,
-    /// The top of the value scale: the largest maximum among the listed
-    /// gauges, at least 100 %.
     pub top: GaugeValue,
-    /// The columns the evaluation covers; none from here on is drawn.
     pub reached: u16,
-    /// The column a what-if's recorded input ends in.
     pub no_input_from: Option<u16>,
-    /// The press deviations.
     pub timing: Timing,
-    /// The timing statistics' samples by ms, early positive, for a result
-    /// skin's distribution: slot `i` holds the samples whose ms value,
-    /// truncated toward 0, is `i − 150`. The built-in distribution is
-    /// [`timing`](Self::timing).
     pub deviations: [u32; DEVIATION_SLOTS],
-    /// The judgments over chart time.
     pub timelines: Timelines,
 }
 
 impl ResultGraphs {
-    /// Nothing listed, no press.
     pub const EMPTY: Self = Self {
         traces: [None; SHOWN_GAUGES],
         emphasized: None,
@@ -203,9 +146,6 @@ impl ResultGraphs {
         timelines: Timelines::EMPTY,
     };
 
-    /// The graphs of `e`, evaluated on `chart`, on `axis`, for the gauges
-    /// at `listed` (indices in `rules`, the preset `e` was evaluated under),
-    /// `emphasized` among them, and its timelines on `timeline`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one call site, each a view's part"
@@ -250,10 +190,6 @@ impl ResultGraphs {
     }
 }
 
-/// Counts the timing statistics' samples of `events` into `slots` by
-/// centred 1 ms bins ([`ResultGraphs::deviations`]): bin `k` holds the
-/// samples from `k` ms − 500 µs up to `k` ms + 500 µs, the upper bound
-/// excluded.
 fn deviations(events: &[JudgeEvent], slots: &mut [u32; DEVIATION_SLOTS]) {
     let low = TIMING_RANGE_US / 1_000;
     for s in events.iter().filter_map(timing_sample) {
@@ -266,9 +202,6 @@ fn deviations(events: &[JudgeEvent], slots: &mut [u32; DEVIATION_SLOTS]) {
     }
 }
 
-/// Condenses `g`'s history into `columns` on `axis`: each column holds the
-/// value carried into it, the lowest and highest of it and every change in
-/// it, and the value it leaves; the first is carried in from the start.
 pub fn condense(g: &GaugeResult, axis: Axis, columns: &mut [GaugeColumn; GRAPH_COLUMNS]) {
     let mut points = g.history.iter().peekable();
     let mut carried = g.start;
@@ -287,10 +220,6 @@ pub fn condense(g: &GaugeResult, axis: Axis, columns: &mut [GaugeColumn; GRAPH_C
     }
 }
 
-/// The gauges a view lists, by index in the preset of `count` gauges: all
-/// of them up to [`SHOWN_GAUGES`]; with more, the first five, and the
-/// emphasized one in the fifth slot when it is not among them. The rest
-/// are counted as "more".
 #[must_use]
 pub fn listed(count: usize, emphasized: Option<usize>) -> ([usize; SHOWN_GAUGES], usize) {
     let mut list: [usize; SHOWN_GAUGES] = std::array::from_fn(|i| i);

@@ -1,13 +1,3 @@
-//! After construction, a whole play allocates nothing: scripted input,
-//! publication, the logic step, the audio step and draining the render side,
-//! including a play whose output is mostly input-driven and an overflow over
-//! several sources, and the judgment offsets ring through 130 judgments.
-//!
-//! A counting global allocator counts allocations made on threads that opted
-//! in (a thread-local flag), so the test harness's own threads do not
-//! disturb the count. This file holds a single test for the same reason.
-//! Profiles and the positive control: design.md "Scope of No Allocation".
-
 mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -67,11 +57,6 @@ static GLOBAL: Counting = Counting;
 fn logic_does_not_allocate_during_play() {
     const START: TimeUs = TimeUs(-1_000_000);
     const MASH: i64 = 2_000;
-    // 100 taps 61 ms apart over the keys, and a sounded scratch note at
-    // 10 s. Before it, the scratch is pressed 2 000 times between 299 and
-    // 181 ms ahead, just outside its BAD window: each press is a sound, an
-    // empty POOR and two gauge events, so the output far exceeds what the
-    // notes alone can emit.
     let mut b = ChartBuilder::new(150_000).sound("k.wav");
     for i in 0..100 {
         let l = lane(u8::try_from(i % 7).unwrap() + 1);
@@ -85,7 +70,6 @@ fn logic_does_not_allocate_during_play() {
     let dev = device(&[2 * MS]);
     let mut events = autoplay(&chart, &dev.sources[0]).unwrap();
     for k in 0..MASH {
-        // Received times include the 2 ms offset.
         let t = 9_701_000 + 2 * MS + k * 59;
         events.push(press(t, 0, lane(0)));
         events.push(PhysicalInputEvent {
@@ -117,9 +101,6 @@ fn logic_does_not_allocate_during_play() {
     )
     .unwrap();
 
-    // Three sources each with two inputs inside the watermark, against a
-    // shared budget of four (one control event and three disconnect
-    // allowances); each source's own share (two) holds both of its.
     let taps = ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000 * MS))
         .build()
@@ -162,7 +143,6 @@ fn logic_does_not_allocate_during_play() {
     .unwrap();
 
     TRACK.with(|t| t.set(true));
-    // The count works: an allocation that escapes is counted in any profile.
     drop(std::hint::black_box(vec![1u8; 8]));
     assert_eq!(ALLOCS.swap(0, Ordering::Relaxed), 1);
     let outcome = runner.run_to_end(TimeUs(MS));
@@ -171,9 +151,6 @@ fn logic_does_not_allocate_during_play() {
 
     assert_eq!(outcome, RunOutcome::Complete);
     assert_eq!(runner.record().events.len(), 202 + 2 * 2_000);
-    // The published views carried the lane input through the tracked
-    // region: the scratch's last press and release, autoplay's, at their
-    // evaluation times.
     assert_eq!(
         runner.view().input.lane(lane(0)),
         eval::LaneInput {
@@ -193,9 +170,6 @@ fn logic_does_not_allocate_during_play() {
     assert_eq!(runner.effects().len(), stream.len());
     assert_eq!(overflow.aborted, Some(AbortCause::Overflow));
     assert_eq!(overflowing.record().events.len(), 4);
-    // The audio step ran inside the tracked region: every key sound became
-    // a start (the schedule log keeps none, so each start counts as
-    // dropped from it), and the device was fed through the whole play.
     let sounds = stream
         .iter()
         .filter(|e| matches!(e.kind, JudgeEventKind::PlaySound { .. }))
@@ -207,9 +181,6 @@ fn logic_does_not_allocate_during_play() {
     assert!(engine.written() >= 48 * 11_000, "{}", engine.written());
     assert_eq!(ALLOCS.load(Ordering::Relaxed), 0);
 
-    // The autoplay feeder (design.md "Autoplay"): starting a play over and
-    // feeding it whole, as the clocked input thread does, allocate nothing.
-    // Each stretch starts with the positive control.
     let counted = || {
         drop(std::hint::black_box(vec![1u8; 8]));
         assert_eq!(ALLOCS.swap(0, Ordering::Relaxed), 1);
@@ -246,11 +217,6 @@ fn logic_does_not_allocate_during_play() {
     assert_eq!(feeder.fed(), 0);
     assert_eq!(ALLOCS.load(Ordering::Relaxed), 0);
 
-    // The judgment offsets ring (design.md "Rendering and Skins"): 130
-    // judgments through the step and the publish, one step each, with the
-    // effect queue full from the first; the render side reads each view's
-    // ring. The judgment bins likewise: mapped before the play, each
-    // judgment counted and copied into the view.
     let (mut taps, inputs) = offset_taps(130);
     taps.meta.length = bms_model::ChartSummary::of(&taps).length;
     let profile = bms_model::ChartProfile::of(&taps, &[]);
@@ -297,7 +263,6 @@ fn logic_does_not_allocate_during_play() {
     TRACK.with(|t| t.set(false));
     assert_eq!(ALLOCS.load(Ordering::Relaxed), 0);
     assert!(side.dropped() > 0);
-    // Each step's view counted its own judgment: 1 + 2 + … + 130.
     assert_eq!(counts, 130 * 131 / 2);
     assert_eq!(binned, 130 * 131 / 2);
     assert_eq!(full.count(), 130);

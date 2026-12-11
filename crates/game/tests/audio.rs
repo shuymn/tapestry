@@ -1,9 +1,3 @@
-//! The runner's audio step: when key sounds and BGM reach the output, and
-//! what an abort or the end of evaluation does to them. Expected frames are
-//! worked out from the device's timing: it wakes every 10 ms (480 frames at
-//! 48 kHz) from START, wake j writes from frame (j + 1) × 480, and frame f
-//! plays at START + 10 ms + f / 48 kHz.
-
 mod common;
 
 use std::sync::Arc;
@@ -29,7 +23,6 @@ fn config() -> LogicConfig {
     }
 }
 
-/// Five sounded taps 300 ms apart from 1.047 s, sounds 0, 1, 2 in turn.
 fn spaced_chart() -> Chart {
     let mut b = ChartBuilder::new(150_000).sound("a").sound("b").sound("c");
     for i in 0..5 {
@@ -42,7 +35,6 @@ fn spaced_chart() -> Chart {
     chart
 }
 
-/// An engine with `chart`'s BGM playing into `out`, recording 6 s.
 fn audio_on<O: AudioOutput + Wakes>(
     chart: &Chart,
     bank: Arc<SoundBank>,
@@ -67,18 +59,12 @@ fn run_spaced(sim: SimConfig, step: i64) -> (Vec<f32>, SimDevice) {
     (samples, device)
 }
 
-/// When the press of tap i is emitted with 100 ms steps: it arrives at
-/// 1.050 s + 300 ms × i, between steps, and the first step after it judges
-/// it, 50 ms later.
 fn emitted(i: i64) -> i64 {
     1_100 * MS + i * 300 * MS
 }
 
 #[test]
 fn coarse_steps_hand_each_key_sound_to_the_wake_after_its_judgment() {
-    // Wakes fall on the 100 ms steps too; the one at the emitting step runs
-    // after the logic, so it takes the sound. The nine wakes overdue at that
-    // step came before the judgment and must not.
     let (samples, _) = run_spaced(SimConfig::steady(RATE, PERIOD, START), 100 * MS);
     let expected: Vec<usize> = (0..5)
         .map(|i| {
@@ -91,9 +77,6 @@ fn coarse_steps_hand_each_key_sound_to_the_wake_after_its_judgment() {
 
 #[test]
 fn jittered_wakes_never_take_a_key_sound_before_its_judgment() {
-    // Wakes up to 3 ms late: whichever wake takes a sound comes at or after
-    // its judgment, so the sound plays 2 to 3 periods after it (less the
-    // jitter of the wake that took it).
     let jitter = 3 * MS;
     let sim = SimConfig {
         jitter_us: jitter,
@@ -112,15 +95,11 @@ fn jittered_wakes_never_take_a_key_sound_before_its_judgment() {
     }
 }
 
-/// A simulated device that, for `empty_wakes` buffer events from
-/// `empty_from` on, hands the engine an empty buffer (a legal write that
-/// takes nothing), so nothing it renders reaches the device.
 struct Flaky {
     inner: SimDevice,
     empty_from: TimeUs,
     empty_wakes: u32,
     last: TimeUs,
-    /// Writes from wakes at or after this time fail.
     fail_from: TimeUs,
 }
 
@@ -167,13 +146,10 @@ impl Wakes for Flaky {
     }
 }
 
-/// One keyboard pressing lane 1 at each of `presses` (released 40 µs
-/// later), and losing focus at `focus`.
 fn key_script(presses: &[i64], focus: Option<i64>) -> ScriptedInput {
     key_script_with(presses, 40, focus)
 }
 
-/// As [`key_script`], each press held `hold` µs.
 fn key_script_with(presses: &[i64], hold: i64, focus: Option<i64>) -> ScriptedInput {
     let key = |value| {
         Action::Packet(Packet {
@@ -199,8 +175,6 @@ fn key_script_with(presses: &[i64], hold: i64, focus: Option<i64>) -> ScriptedIn
     ScriptedInput::new(items).with_recorded(DeviceId(0), vec![control(lane(1))])
 }
 
-/// One sounded tap at 1 s, pressed exactly on its late edge (1.180 s) with
-/// no offset: the press and the song end are emitted together at 1.181 s.
 fn late_edge(out: Flaky, step: i64) -> (RunOutcome, Vec<f32>) {
     let mut chart = ChartBuilder::new(150_000)
         .sound("a")
@@ -221,8 +195,6 @@ fn late_edge(out: Flaky, step: i64) -> (RunOutcome, Vec<f32>) {
 
 #[test]
 fn a_key_sound_judged_with_the_song_end_is_still_mixed() {
-    // The next wake, 1.190 s, comes after evaluation completed and must
-    // still take the sound: wake j = 219 writes from frame 220 × 480.
     let (outcome, samples) = late_edge(Flaky::new(START, 0), MS);
     assert_eq!(outcome, RunOutcome::Complete);
     assert_eq!(onsets(&samples), [220 * 480]);
@@ -230,9 +202,6 @@ fn a_key_sound_judged_with_the_song_end_is_still_mixed() {
 
 #[test]
 fn a_key_sound_taken_by_an_empty_write_is_rendered_by_the_next() {
-    // The 1.190 s wake takes the sound but writes nothing, so it waits as a
-    // pending start; the 1.200 s wake renders it, still from frame
-    // 220 × 480 (the first one not written).
     let (outcome, samples) = late_edge(Flaky::new(TimeUs(1_190 * MS), 1), MS);
     assert_eq!(outcome, RunOutcome::Complete);
     assert_eq!(onsets(&samples), [220 * 480]);
@@ -240,10 +209,6 @@ fn a_key_sound_taken_by_an_empty_write_is_rendered_by_the_next() {
 
 #[test]
 fn the_handoff_ends_at_the_wake_that_renders_the_last_sound() {
-    // Steps of 25 ms: the press at 1.180 s and the song end are emitted at
-    // the 1.200 s step, whose wake takes the sound but writes nothing. The
-    // 1.210 s wake renders it, from frame 221 × 480; the device fails from
-    // 1.220 s on, which the finished handoff must not reach.
     let out = Flaky {
         fail_from: TimeUs(1_220 * MS),
         ..Flaky::new(TimeUs(1_200 * MS), 1)
@@ -255,11 +220,6 @@ fn the_handoff_ends_at_the_wake_that_renders_the_last_sound() {
 
 #[test]
 fn a_healthy_backlog_of_sounds_completes() {
-    // 5000 key sounds pressed from 0.71 s, while the device misses every
-    // wake from 0.70 s to 1.20 s (passes 169 to 219), so all of them are
-    // still queued when evaluation completes at 1.181 s. Each wake after
-    // takes up to 1024, more than four wakes in all, and every one makes
-    // progress: the handoff completes.
     let mut chart = ChartBuilder::new(150_000)
         .sound("a")
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -300,9 +260,6 @@ fn a_healthy_backlog_of_sounds_completes() {
 
 #[test]
 fn a_stalled_output_ends_the_handoff_instead_of_waiting_forever() {
-    // An output that never takes a frame, and 1100 key sounds, more than the
-    // 1024 starts the mixer holds: they can never all be rendered, so the
-    // runner gives up after HANDOFF_WAKES wakes and says so.
     let mut chart = ChartBuilder::new(150_000)
         .sound("a")
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -329,9 +286,6 @@ fn a_stalled_output_ends_the_handoff_instead_of_waiting_forever() {
     assert_eq!(runner.audio().engine().mixer().pending(), 0);
 }
 
-/// A 2 s BGM sound playing from 0.5 s, a BGM click due at `click`, a
-/// sounded tap at 2 s whose key sound is pressed at each of `presses`, and
-/// focus lost at `focus`; returns the run's outcome and samples.
 fn abort_run(
     step: i64,
     focus: i64,
@@ -385,14 +339,6 @@ fn abort_run(
 
 #[test]
 fn an_abort_stops_the_sounds_and_the_bgm_to_come() {
-    // Focus is lost at 1 s, while the long sound plays. A click is due at
-    // 1.025 s, inside the block the 1 s wake would write. A key sound
-    // pressed at 0.985 s was taken by the 0.99 s wake, which wrote nothing,
-    // so it waits as a pending start; one pressed at 0.998 s is still
-    // queued. The abort comes before the 1 s wake: the click never sounds,
-    // and the long sound, the pending start (counted as sounding), the
-    // queued sound and the BGM
-    // to come all stop.
     let (outcome, samples, sounding, bgm_left, queued) = abort_run(
         MS,
         1_000 * MS,
@@ -401,8 +347,6 @@ fn an_abort_stops_the_sounds_and_the_bgm_to_come() {
         Flaky::new(TimeUs(990 * MS), 1),
     );
     assert_eq!(outcome, RunOutcome::Aborted(AbortCause::FocusLoss));
-    // The long sound was playing (0.25 of full scale, 0.125 after the
-    // mixer's headroom), nothing else.
     assert!(samples.contains(&0.125));
     assert!(samples.iter().all(|&x| x <= 0.125), "the click sounded");
     assert_eq!((sounding, bgm_left, queued), (0, 0, 0));
@@ -410,9 +354,6 @@ fn an_abort_stops_the_sounds_and_the_bgm_to_come() {
 
 #[test]
 fn a_failed_write_stops_the_sounds_and_the_bgm_to_come() {
-    // The device fails from its 1 s wake on, while the long sound plays and
-    // a key sound pressed at 0.998 s is queued: the run stops with the
-    // failure, and everything still to sound is cancelled.
     let out = Flaky {
         fail_from: TimeUs(1_000 * MS),
         ..Flaky::new(START, 0)
@@ -425,10 +366,6 @@ fn a_failed_write_stops_the_sounds_and_the_bgm_to_come() {
 
 #[test]
 fn a_focus_loss_between_coarse_steps_stops_audio_before_its_overdue_wakes() {
-    // Steps of 100 ms: focus lost at 1.050 s is seen at the 1.100 s step.
-    // The wakes from 1.060 s on are overdue then, but come after the loss;
-    // the 1.080 s one would write the block holding a click due at
-    // 1.105 s. The abort stops audio before any of them runs.
     let (outcome, samples, sounding, bgm_left, _) =
         abort_run(100 * MS, 1_050 * MS, 1_105 * MS, &[], Flaky::new(START, 0));
     assert_eq!(outcome, RunOutcome::Aborted(AbortCause::FocusLoss));
@@ -439,9 +376,6 @@ fn a_focus_loss_between_coarse_steps_stops_audio_before_its_overdue_wakes() {
 
 #[test]
 fn bgm_starts_at_its_chart_time_frames_across_the_lead_in() {
-    // BGM at chart times -0.5 s (in the lead-in), 0 and 0.25 s. Frame f
-    // plays at START + 10 ms + f / 48 kHz, so time t is frame
-    // (t + 990 ms) × 48: 23 520, 47 520 and 59 520.
     let mut chart = ChartBuilder::new(150_000)
         .sound("a")
         .sound("b")
@@ -472,8 +406,6 @@ fn bgm_starts_at_its_chart_time_frames_across_the_lead_in() {
     let samples = left(&runner);
     assert_eq!(onsets(&samples), [23_520, 47_520, 59_520]);
     for (k, f) in [23_520, 47_520, 59_520].into_iter().enumerate() {
-        // Sound k is the constant 1000 + 7 k (common::bank), halved by the
-        // mixer's headroom.
         let want = f32::from(1_000 + 7 * i16::try_from(k).unwrap()) / 65_536.0;
         assert_eq!(samples[f], want);
     }
@@ -481,7 +413,6 @@ fn bgm_starts_at_its_chart_time_frames_across_the_lead_in() {
 
 #[test]
 fn a_failed_output_stops_the_run() {
-    // The device's first wake is 20 ms into the run, and every write fails.
     let first = TimeUs(START.0 + 20 * MS);
     let chart = spaced_chart();
     let rule = rules::tapestry();
@@ -500,7 +431,5 @@ fn a_failed_output_stops_the_run() {
         runner.run_to_end(TimeUs(MS)),
         RunOutcome::OutputFailed(OutputError::DeviceLost)
     );
-    // It stopped at the step that woke the device, not before or after:
-    // that step published `first` - 1 us, less the 3 ms input offset.
     assert_eq!(runner.view().finalized, Some(TimeUs(first.0 - 1 - 3 * MS)));
 }

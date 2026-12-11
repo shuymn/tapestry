@@ -1,8 +1,3 @@
-//! Seeds per attempt (design.md "Seeds per Attempt") and the lane option
-//! chosen for a play ("Lane Options", choosing it): one seed per full play,
-//! the choice's then each retry's, the transform applied to the ingested
-//! chart with it, and every attempt's record verifying on its own.
-
 mod common;
 
 use std::fs;
@@ -25,22 +20,17 @@ use rules::Judgment;
 
 type Out = RecordingOutput<SimDevice>;
 
-/// One note on each key, in measure 1 (2 s to 4 s at 120 BPM), each at a
-/// time of its own, so every arrangement of the keys is another chart.
 const KEYS: &str = "#PLAYER 1\n#TITLE keys\n#BPM 120\n#WAV01 a.wav\n\
                     #00111:0100000000000000\n#00112:0001000000000000\n\
                     #00113:0000010000000000\n#00114:0000000100000000\n\
                     #00115:0000000001000000\n#00118:0000000000010000\n\
                     #00119:0000000000000100\n";
 
-/// [`KEYS`] with a `#RANDOM` choosing key 1's note or a note on key 2.
 const RANDOM: &str = "#PLAYER 1\n#TITLE random\n#BPM 120\n#WAV01 a.wav\n\
                       #00113:0100000000000000\n\
                       #RANDOM 2\n#IF 1\n#00111:0001000000000000\n#ENDIF\n\
                       #IF 2\n#00112:0000010000000000\n#ENDIF\n";
 
-/// [`KEYS`] with key 1's note in the branch a `#SETRANDOM` fixes, and
-/// another in the branch it leaves: the seed draws nothing.
 const FIXED: &str = "#PLAYER 1\n#TITLE fixed\n#BPM 120\n#WAV01 a.wav\n\
                      #SETRANDOM 2\n#IF 1\n#00111:0001000000000000\n#ENDIF\n\
                      #IF 2\n#00111:0100000000000000\n#ENDIF\n#ENDRANDOM\n\
@@ -49,9 +39,7 @@ const FIXED: &str = "#PLAYER 1\n#TITLE fixed\n#BPM 120\n#WAV01 a.wav\n\
                      #00115:0000000001000000\n#00118:0000000000010000\n\
                      #00119:0000000000000100\n";
 
-/// The seed of the choice ([`SessionConfig::seed`]).
 const CHOICE: u64 = 7;
-/// The first retry's seed; each later retry's is one more.
 const RETRY: u64 = 100;
 
 fn temp_root() -> (tempfile::TempDir, DataRoot) {
@@ -86,7 +74,6 @@ fn config() -> SessionConfig {
     }
 }
 
-/// Counts the seeds taken from it.
 struct Counted {
     inner: FixedSeeds,
     taken: Arc<AtomicUsize>,
@@ -99,7 +86,6 @@ impl SeedSource for Counted {
     }
 }
 
-/// Counts the ingestions.
 struct Ingests(Arc<AtomicUsize>);
 
 impl ChartIngest for Ingests {
@@ -123,14 +109,12 @@ impl ChartIngest for Ingests {
     }
 }
 
-/// What a load counted: the seeds taken and the ingestions.
 #[derive(Default)]
 struct Counts {
     taken: Arc<AtomicUsize>,
     ingests: Arc<AtomicUsize>,
 }
 
-/// `path` loaded with `option`, its retries' seeds from [`RETRY`] on.
 fn load(root: &DataRoot, path: &Path, option: LaneOptionSetting, counts: &Counts) -> Loaded {
     let mut settings = tapestry_settings(root);
     settings.player.lane_option = option;
@@ -145,8 +129,6 @@ fn load(root: &DataRoot, path: &Path, option: LaneOptionSetting, counts: &Counts
     Loaded::load(root.clone(), settings, path, config(), parts).unwrap()
 }
 
-/// The chart the loader reads from `text` with `seed`, arranged by
-/// `option` with it.
 fn expected(path: &Path, text: &str, option: LaneOption, seed: u64) -> Chart {
     let read = bms_parser::load_bms(
         text.as_bytes(),
@@ -160,15 +142,11 @@ fn expected(path: &Path, text: &str, option: LaneOption, seed: u64) -> Chart {
     option.apply(read.chart, seed)
 }
 
-/// A retry: the attempt before it is begun, then the retry's draw.
 fn retry(loaded: &mut Loaded) -> bool {
     drop(loaded.begin_play());
     loaded.arrange().unwrap()
 }
 
-/// Each retry takes the next seed once and arranges the ingested chart
-/// with it, never the previous arrangement; the first attempt's draw is the
-/// choice's, made at the load. Nothing is read again.
 #[test]
 fn each_retry_draws_a_new_seed_and_arrangement() {
     let (_dir, root) = temp_root();
@@ -176,7 +154,6 @@ fn each_retry_draws_a_new_seed_and_arrangement() {
     let counts = Counts::default();
     let mut loaded = load(&root, &path, LaneOptionSetting::Random, &counts);
     assert_eq!(counts.ingests.load(Ordering::Relaxed), 1);
-    // The first attempt's draw was made at the load: Arrange finds it.
     assert!(!loaded.arrange().unwrap());
     assert_eq!(loaded.seed(), CHOICE);
     let random = |seed| expected(&path, KEYS, LaneOption::Random, seed);
@@ -186,7 +163,6 @@ fn each_retry_draws_a_new_seed_and_arrangement() {
         assert!(retry(&mut loaded), "seed {seed}");
         assert_eq!(loaded.seed(), seed);
         assert_eq!(*loaded.chart(), random(seed), "seed {seed}");
-        // A second look at the same attempt takes nothing more.
         assert!(!loaded.arrange().unwrap());
         assert_eq!(counts.taken.load(Ordering::Relaxed), n + 1);
         assert!(
@@ -195,16 +171,12 @@ fn each_retry_draws_a_new_seed_and_arrangement() {
         );
         seen.push(loaded.chart().lanes.clone());
     }
-    // Nothing was read or ingested again.
     assert_eq!(counts.ingests.load(Ordering::Relaxed), 1);
-    // The preparation's key follows the draw.
     let before = loaded.prep_key();
     assert!(retry(&mut loaded));
     assert!(before.changes(&loaded.prep_key()).chart);
 }
 
-/// An attempt withdrawn before recording opened leaves its draw to the
-/// attempt that replaces it: no seed is taken again.
 #[test]
 fn a_withdrawn_attempt_keeps_its_draw() {
     let (_dir, root) = temp_root();
@@ -223,8 +195,6 @@ fn a_withdrawn_attempt_keeps_its_draw() {
     assert_eq!(counts.taken.load(Ordering::Relaxed), 1);
 }
 
-/// A practice page's rounds keep the seed its page was read with: no round
-/// takes one or arranges anew.
 #[test]
 fn practice_rounds_keep_their_seed() {
     let (_dir, root) = temp_root();
@@ -300,8 +270,6 @@ fn a_random_chart_draws_its_branches_anew_on_a_retry() {
     assert_eq!(seen, [vec![1], vec![2]]);
 }
 
-/// OFF and MIRROR take a seed per retry too, which is recorded, and leave
-/// the chart as it was: the screen's chart is not another.
 #[test]
 fn a_retry_under_a_seedless_option_keeps_the_chart() {
     for option in [LaneOptionSetting::Off, LaneOptionSetting::Mirror] {
@@ -334,7 +302,6 @@ fn steady_audio(chart: &Chart) -> RunnerAudio<Out> {
     RunnerAudio::new(engine, RecordingOutput::new(device, 0))
 }
 
-/// One keyboard pressing every note of `chart` on time.
 fn perfect_on(chart: &Chart) -> PlayScript {
     let profile = DeviceSettings::default().profile(&[DeviceKind::Keyboard], &[]);
     let events = input::autoplay(chart, &profile.sources[0]).unwrap();
@@ -344,9 +311,6 @@ fn perfect_on(chart: &Chart) -> PlayScript {
     }
 }
 
-/// The saved record of `report`, verified on its own: loaded from the
-/// chart file with its seed and transform, it is the chart played, on
-/// which its input evaluates as played.
 fn verifies(report: &PlayReport, path: &Path, played: &Chart) -> replay::PlayRecord {
     let saved = &report.saved.as_ref().unwrap().as_ref().unwrap().path;
     let record = replay::decode(&fs::read(saved).unwrap(), &DecodeLimits::STANDARD).unwrap();
@@ -360,9 +324,6 @@ fn verifies(report: &PlayReport, path: &Path, played: &Chart) -> replay::PlayRec
     record
 }
 
-/// A play under each lane option, and its retry, are played on their
-/// arrangement and record the option's id and version and the attempt's
-/// seed, so each record verifies through `replay::verify` on its own.
 #[test]
 fn each_options_plays_record_their_draw_and_verify() {
     for option in LaneOptionSetting::ALL {
@@ -389,9 +350,6 @@ fn each_options_plays_record_their_draw_and_verify() {
     }
 }
 
-/// A chart whose branches only `#SETRANDOM` fixes resolves alike whatever
-/// the seed, so each retry draws its arrangement anew, as a chart without
-/// branches does, and each attempt's record verifies on its own.
 #[test]
 fn a_fixed_branch_chart_draws_anew_on_each_retry() {
     let (_dir, root) = temp_root();

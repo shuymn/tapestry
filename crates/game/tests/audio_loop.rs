@@ -1,7 +1,3 @@
-//! The audio thread's loop and its control, stepped on one thread over a
-//! simulated device: silence until the first play, and the sealed play's
-//! audio reported done only once its sounds have ended.
-
 mod common;
 
 use audio::{AudioEngine, MAX_VOICES, RecordingOutput, SimConfig, SimDevice};
@@ -10,9 +6,6 @@ use common::{MS, PERIOD, RATE, bank, lane};
 use eval::{JudgeEvent, JudgeEventKind};
 use game::{AudioControl, AudioWorker, Channel, EventSink, audio_control, audio_link_at};
 
-/// Two sounds of 480 frames at 48 kHz (10 ms), sound 0 played as BGM at
-/// chart 0 and sound 1 as the key sound. The bank fills sound `i` with the
-/// constant `1000 + 7 i`.
 fn chart() -> Chart {
     ChartBuilder::new(150_000)
         .sound("bgm.wav")
@@ -49,8 +42,6 @@ fn key_sound(origin: i64) -> JudgeEvent {
 fn nothing_sounds_before_the_first_play() {
     let chart = chart();
     let (_control, mut worker, mut out) = rig(&chart);
-    // 20 periods (200 ms) without a play: chart time 0 would be at the
-    // output's time 0, where the BGM sound is.
     for _ in 0..20 {
         assert_eq!(worker.step(&mut out), Ok(true));
     }
@@ -65,8 +56,6 @@ fn a_sealed_play_is_done_once_its_sounds_have_ended() {
     for _ in 0..3 {
         worker.step(&mut out).unwrap();
     }
-    // Chart time 0 at 50 ms: the BGM sound starts there, and a key sound
-    // pressed at 60 ms is queued before the seal.
     let (mut sink, queue) = audio_link_at(4, TimeUs(50 * MS));
     control.play(TimeUs(50 * MS), queue).unwrap();
     sink.receive(&key_sound(10 * MS));
@@ -83,10 +72,6 @@ fn a_sealed_play_is_done_once_its_sounds_have_ended() {
         steps += 1;
         assert!(steps < 100, "never done");
     }
-    // Both 10 ms sounds (480 frames each) were heard before it was done,
-    // each at its own level (1000 and 1007 of i16::MAX + 1, halved by the
-    // mixer's headroom), the BGM sound first and the key sound right after
-    // it, nothing else.
     let left: Vec<f32> = out.samples().iter().step_by(2).copied().collect();
     let bgm = 1_000.0 / 65_536.0;
     let key = 1_007.0 / 65_536.0;
@@ -95,11 +80,8 @@ fn a_sealed_play_is_done_once_its_sounds_have_ended() {
     let (first, second) = heard.split_at(480);
     assert!(first.iter().all(|&f| left[f] == bgm), "BGM at {first:?}");
     assert!(second.iter().all(|&f| left[f] == key), "key at {second:?}");
-    // Each a contiguous 10 ms run.
     assert_eq!(first[479] - first[0], 479);
     assert_eq!(second[479] - second[0], 479);
-    // A play that is not sealed is never done, even when silent: this one
-    // is cancelled, which leaves no BGM to come.
     let (_sink, queue) = audio_link_at(4, TimeUs(1_000 * MS));
     control.play(TimeUs(1_000 * MS), queue).unwrap();
     control.cancel();
@@ -109,15 +91,10 @@ fn a_sealed_play_is_done_once_its_sounds_have_ended() {
     assert!(!control.done());
 }
 
-/// A practice round's ring-out on the audio thread (design.md "Mid-Chart
-/// Start and Section Repeat"): the BGM plays on, fades to silence at the
-/// ring-out's end, where every sound stops and a later BGM event never
-/// starts, and the play is done once the output has reached that end.
 #[test]
 fn a_rung_out_play_is_done_at_its_end() {
     use std::sync::Arc;
 
-    // A 2 s sound at 0, and another at 1 s, past the ring-out's end.
     let bank = Arc::new(audio::SoundBank::from_sounds(
         RATE,
         vec![audio::Sound::mono(vec![4_000; 2 * RATE as usize])],
@@ -132,11 +109,9 @@ fn a_rung_out_play_is_done_at_its_end() {
         SimDevice::new(SimConfig::steady(RATE, PERIOD, TimeUs(0))),
         2 * RATE as usize,
     );
-    // Chart time 0 at 50 ms: a ring-out fading from 300 ms to 500 ms.
     let (_sink, queue) = audio_link_at(4, TimeUs(50 * MS));
     control.play(TimeUs(50 * MS), queue).unwrap();
     control.ring_out(TimeUs(300 * MS), TimeUs(500 * MS));
-    // Frame `n` plays at `(n + 480) / RATE`: the end is frame 25 920.
     let end = (550 - 10) * 48;
     let mut steps = 0;
     while !control.done() {
@@ -152,7 +127,6 @@ fn a_rung_out_play_is_done_at_its_end() {
     assert_eq!(left[fade - 1], full);
     assert!(left[fade + 1] < full && left[end - 1] > 0.0);
     assert!(left[end..].iter().all(|&x| x == 0.0));
-    // Nothing sounds afterwards: the event at 1 s never starts.
     for _ in 0..80 {
         worker.step(&mut out).unwrap();
     }
@@ -160,8 +134,6 @@ fn a_rung_out_play_is_done_at_its_end() {
     assert_eq!(worker.engine().bgm_left(), 0);
 }
 
-/// The audio thread is gone before it took a play's switch: waiting for
-/// it reports that at once, so the next play gets an error, not a hang.
 #[test]
 fn a_gone_worker_fails_the_next_play() {
     let chart = chart();
@@ -180,18 +152,12 @@ fn a_gone_worker_fails_the_next_play() {
     assert_eq!(control.failure(), Some(audio::OutputError::DeviceLost));
 }
 
-/// The key volume set from the game thread scales what the audio thread
-/// mixes of its channel from its next step on, during a play: the BGM
-/// sound at unity whatever the key volume, then key sounds at one half,
-/// at zero and at one quarter. A volume outside 0 to the mixer's largest
-/// is refused on every channel and changes nothing.
 #[test]
 fn volume_change_scales_mixed_samples() {
     let chart = chart();
     let (mut control, mut worker, mut out) = rig(&chart);
     let (mut sink, queue) = audio_link_at(8, TimeUs(50 * MS));
     control.play(TimeUs(50 * MS), queue).unwrap();
-    // The key volume does not reach the BGM sound.
     control.set_volume(Channel::Key, 0.2).unwrap();
     let steps = |worker: &mut AudioWorker, out: &mut RecordingOutput<SimDevice>| {
         for _ in 0..15 {
@@ -212,7 +178,6 @@ fn volume_change_scales_mixed_samples() {
             }
         }
         sink.receive(&key_sound(pressed * MS));
-        // The sound is playing, even at volume 0.
         worker.step(&mut out).unwrap();
         let mixer = worker.engine().mixer();
         assert!(mixer.pending() + mixer.sounding() > 0, "at volume {volume}");
@@ -220,8 +185,6 @@ fn volume_change_scales_mixed_samples() {
     }
     let left: Vec<f32> = out.samples().iter().step_by(2).copied().collect();
     let heard: Vec<f32> = left.iter().copied().filter(|&s| s != 0.0).collect();
-    // Exact: each level, each volume and the mixer's headroom (0.5) is a
-    // power-of-two fraction.
     let bgm = 1_000.0 / 65_536.0;
     let key = 1_007.0 / 65_536.0;
     let mut expected = vec![bgm; 480];
@@ -230,10 +193,6 @@ fn volume_change_scales_mixed_samples() {
     assert_eq!(heard, expected);
 }
 
-/// A play's gain travels with its start and holds for the whole play: a
-/// play at gain 1 mixes at twice the level of one at the 0.5 headroom,
-/// while the volume still changes mid-play. A gain out of range cannot be
-/// made, so no start carries one.
 #[test]
 fn a_plays_gain_applies_from_its_play() {
     for refused in [0.0, -0.5, f32::NAN, f32::INFINITY, audio::MAX_GAIN * 1.01] {
@@ -254,12 +213,10 @@ fn a_plays_gain_applies_from_its_play() {
         .unwrap();
     steps(&mut worker, &mut out);
     assert_eq!(worker.engine().mixer().gain(), 1.0);
-    // The key and background volumes halve mid-play; the gain stays.
     control.set_volume(Channel::Key, 0.5).unwrap();
     control.set_volume(Channel::Background, 0.5).unwrap();
     sink.receive(&key_sound(150 * MS));
     steps(&mut worker, &mut out);
-    // The next play, at the headroom: its BGM at a quarter (volume 0.5).
     let (_sink, queue) = audio_link_at(8, TimeUs(600 * MS));
     control.play(TimeUs(600 * MS), queue).unwrap();
     for _ in 0..4 {
@@ -273,7 +230,6 @@ fn a_plays_gain_applies_from_its_play() {
         .copied()
         .filter(|&s| s != 0.0)
         .collect();
-    // Exact: every level, volume and gain is a power-of-two fraction.
     let bgm = 1_000.0 / 32_768.0;
     let key = 1_007.0 / 32_768.0;
     let mut expected = vec![bgm; 480];
@@ -282,11 +238,6 @@ fn a_plays_gain_applies_from_its_play() {
     assert_eq!(heard, expected);
 }
 
-/// Each key sound's press → sound scheduled latency reaches the probe,
-/// tagged with its play: the time the device plays the sound's first
-/// frame (found in the recording and timed by the simulated device, not
-/// by the engine's mix clock) minus the press's receive time. The
-/// underrun count is readable from another thread's handle.
 #[test]
 fn the_probe_reports_each_key_sound_with_its_play() {
     let chart = ChartBuilder::new(150_000)
@@ -307,8 +258,6 @@ fn the_probe_reports_each_key_sound_with_its_play() {
     for _ in 0..3 {
         worker.step(&mut out).unwrap();
     }
-    // Chart time 0 at 30 ms; the press at chart time 3 ms, 33 ms on the
-    // output's timeline.
     let (mut sink, queue) = audio_link_at(4, TimeUs(30 * MS));
     control.play(TimeUs(30 * MS), queue).unwrap();
     assert_eq!(control.generation(), 1);
@@ -329,10 +278,6 @@ fn the_probe_reports_each_key_sound_with_its_play() {
     assert_eq!(counters.underruns(), 0);
 }
 
-/// Three missed buffer events leave the device without audio: the handle reads
-/// the engine's count of wakes that found the buffer empty (design.md "Latency
-/// Figures"), which sees the starved stretch at least once and at most as often
-/// as the simulated device counted short passes.
 #[test]
 fn underruns_are_counted_as_the_device_saw_them() {
     let chart = chart();
@@ -352,8 +297,6 @@ fn underruns_are_counted_as_the_device_saw_them() {
     assert_eq!(counters.underruns(), worker.engine().underruns());
 }
 
-/// Probe samples the full probe queue refuses are counted, not lost
-/// silently: three key sounds scheduled in one step into a queue of one.
 #[test]
 fn dropped_probe_samples_are_counted() {
     let chart = ChartBuilder::new(150_000)
@@ -386,9 +329,6 @@ fn dropped_probe_samples_are_counted() {
     assert_eq!(counters.probes_dropped(), 2);
 }
 
-/// The handle reads the engine's deferred wakes and stolen voices: 1,100
-/// BGM sounds at one time overflow the mixer's 1,024 pending starts, and
-/// two voices take them in turn.
 #[test]
 fn deferred_starts_and_stolen_voices_are_counted() {
     let mut builder = ChartBuilder::new(150_000).sound("key.wav");
@@ -416,11 +356,6 @@ fn deferred_starts_and_stolen_voices_are_counted() {
     assert_eq!(counters.steals(), worker.engine().mixer().steals());
 }
 
-/// Another chart's bank, taken between plays on the running audio thread:
-/// the next play sounds the new bank under the same sound ids, never the
-/// old one, and nothing sounds between the load and that play. A bank at
-/// another rate is refused before it is sent, and a gone worker refuses
-/// a load.
 #[test]
 fn a_loaded_bank_replaces_the_previous_charts_sounds() {
     use std::sync::Arc;
@@ -429,7 +364,6 @@ fn a_loaded_bank_replaces_the_previous_charts_sounds() {
     let engine = AudioEngine::new(bank(&chart), &chart.bgm, RATE, PERIOD, MAX_VOICES, 0).unwrap();
     let (mut control, mut worker) = audio_control(engine);
     let mut device = SimDevice::new(SimConfig::steady(RATE, PERIOD, TimeUs(0)));
-    // The old chart's BGM sound is the constant 1000; the new one's 5000.
     let new = Arc::new(audio::SoundBank::from_sounds(
         RATE,
         vec![audio::Sound::mono(vec![5_000; 480])],
@@ -438,9 +372,6 @@ fn a_loaded_bank_replaces_the_previous_charts_sounds() {
         time: TimeUs(0),
         sound: SoundId(0),
     })];
-    // The load waits for the audio thread, stepped here meanwhile. How many
-    // steps that takes depends on when the loading thread runs, so they go
-    // to the bare device: recorded, they could fill the recording.
     std::thread::scope(|s| {
         let load = s.spawn(|| control.load(Arc::clone(&new), audio::BgmSchedule::new(schedule)));
         while !load.is_finished() {
@@ -448,7 +379,6 @@ fn a_loaded_bank_replaces_the_previous_charts_sounds() {
         }
         load.join().unwrap().unwrap();
     });
-    // Recorded from here on: a few periods between the load and the play.
     let mut out = RecordingOutput::new(device, RATE as usize);
     for _ in 0..3 {
         worker.step(&mut out).unwrap();
@@ -464,8 +394,6 @@ fn a_loaded_bank_replaces_the_previous_charts_sounds() {
         })
     );
     assert!(out.samples().iter().all(|&s| s == 0.0));
-    // Chart time 0 50 ms after the next wake, wherever the load left the
-    // output's clock.
     let origin = TimeUs(out.inner().next_wake().0 + 50 * MS);
     let (_sink, queue) = audio_link_at(4, origin);
     control.play(origin, queue).unwrap();
@@ -490,11 +418,6 @@ fn a_loaded_bank_replaces_the_previous_charts_sounds() {
     );
 }
 
-/// A load that times out while the audio thread is stalled stays
-/// outstanding: every later load is refused at once and sends nothing, so
-/// the control queue never fills, until the stalled thread answers; that
-/// answer is freed on the game thread with what it replaced, and the next
-/// load goes through.
 #[test]
 fn a_timed_out_load_refuses_others_until_it_is_answered() {
     use std::sync::Arc;
@@ -502,7 +425,6 @@ fn a_timed_out_load_refuses_others_until_it_is_answered() {
     let chart = chart();
     let (mut control, mut worker, mut out) = rig(&chart);
     let first = Arc::new(audio::SoundBank::from_sounds(RATE, Vec::new()));
-    // The worker is stalled: nothing steps it.
     assert_eq!(
         control.load(Arc::clone(&first), audio::BgmSchedule::new(Vec::new())),
         Err(game::AudioLoadError::Wait(game::AudioWaitError::Timeout))
@@ -516,10 +438,8 @@ fn a_timed_out_load_refuses_others_until_it_is_answered() {
         );
     }
     assert!(started.elapsed() < std::time::Duration::from_millis(500));
-    // The thread recovers: it takes the timed-out load and answers it.
     worker.step(&mut out).unwrap();
     assert!(Arc::ptr_eq(worker.engine().bank(), &first));
-    // The next load frees that answer here, then goes through.
     let second = Arc::new(audio::SoundBank::from_sounds(RATE, Vec::new()));
     std::thread::scope(|s| {
         let load =
@@ -530,17 +450,9 @@ fn a_timed_out_load_refuses_others_until_it_is_answered() {
         load.join().unwrap().unwrap();
     });
     assert!(Arc::ptr_eq(worker.engine().bank(), &second));
-    // The first bank's answer and its replacement were freed on this
-    // thread: only the engine holds the first's successor now.
     assert_eq!(Arc::strong_count(&first), 1);
 }
 
-/// A practice round's restore on the audio thread (design.md "Mid-Chart
-/// Start and Section Repeat"): the round opens at chart time 7.8 s and its
-/// audio is restored at its lead-in's start, 8 s. Sound 0 lasts 4 s at the
-/// level `1 + its millisecond`, played as BGM at 5 s, so it is 3 s in at
-/// 8 s; sound 1 (10 ms at 2,000) is BGM at 8.05 s; sound 2 (10 ms at
-/// 3,000) is the key sound.
 mod restore {
     use std::sync::Arc;
 
@@ -558,7 +470,6 @@ mod restore {
 
     const OPENS_AT: i64 = 7_800 * MS;
     const RESTORE_AT: TimeUs = TimeUs(8_000 * MS);
-    /// Steps before the round opens.
     const WARM: usize = 3;
 
     fn bank() -> Arc<SoundBank> {
@@ -604,26 +515,18 @@ mod restore {
         (control, worker, output())
     }
 
-    /// The frame output time `us` falls in: frame `n` plays at
-    /// `(n + 480) / RATE`.
     fn frame(us: i64) -> usize {
         usize::try_from((us - 10 * MS) * 48 / 1_000).unwrap()
     }
 
-    /// The mono level of frame `f`, at `gain`.
     fn level(out: &RecordingOutput<SimDevice>, f: usize, gain: f32) -> f32 {
         out.samples()[2 * f] / gain * 32_768.0
     }
 
-    /// The origin of a round opening when output time `opened` is due: its
-    /// chart time 7.8 s there.
     fn origin(opened: i64) -> TimeUs {
         TimeUs(opened - OPENS_AT)
     }
 
-    /// What a reference engine plays when, after `before` steps, it starts
-    /// a play at `origin` and `gain` and seeks to `at` there, for `steps`
-    /// steps more; and its frame line after the restart.
     fn reference(
         before: usize,
         origin: TimeUs,
@@ -661,8 +564,6 @@ mod restore {
     fn play_restores_at_its_committed_origin() {
         let (mut control, mut worker, mut out) = rig();
         steps(&mut worker, &mut out, WARM);
-        // The opening at 30 ms fixes the origin; the restore is planned on
-        // its line for the lead-in's start, 200 ms later.
         let origin = origin(30 * MS);
         let line = control.counters().frame_line(origin);
         let restore = Restorer::new(control.seek_source(), schedule())
@@ -677,21 +578,15 @@ mod restore {
             control.counters().restored(control.generation()),
             Some(Restored::First)
         );
-        // The published line is the engine's after the restart, and the
-        // output is a reference engine's that restarted and sought there.
         let (want, want_line) = reference(WARM, origin, Gain::HEADROOM, Some(RESTORE_AT), 60);
         assert_eq!(line, want_line);
         assert_eq!(out.samples(), &want[..]);
-        // Silent until the lead-in's start at 230 ms, where the long voice
-        // enters 3 s in; the BGM event 50 ms into the lead-in sounds over it.
         let at = frame(230 * MS);
         assert!(out.samples()[..2 * at].iter().all(|&x| x == 0.0));
         assert_eq!(level(&out, at, audio::HEADROOM), 3_001.0);
         let bgm = frame(280 * MS);
         assert_eq!(level(&out, bgm - 1, audio::HEADROOM), 3_050.0);
         assert_eq!(level(&out, bgm, audio::HEADROOM), 3_051.0 + 2_000.0);
-        // A full play after it restores nothing, and the round's box has
-        // come back to this thread with its queue.
         let (_sink, queue) = audio_link_at(4, TimeUs(0));
         control.play(TimeUs(0), queue).unwrap();
         steps(&mut worker, &mut out, 1);
@@ -699,8 +594,6 @@ mod restore {
         control.ready().unwrap();
     }
 
-    /// Steps the worker until it has written past `us`'s frame: the
-    /// steps taken.
     fn past(worker: &mut AudioWorker, out: &mut RecordingOutput<SimDevice>, us: i64) -> usize {
         let mut n = 0;
         while worker.engine().written() <= frame(us) as u64 + u64::from(PERIOD) {
@@ -719,8 +612,6 @@ mod restore {
         let restore = Restorer::new(control.seek_source(), schedule())
             .plan(control.counters().frame_line(origin), RESTORE_AT)
             .unwrap();
-        // The game thread was slow: the output passed the lead-in's start
-        // before the start reached the audio thread.
         let late = WARM + past(&mut worker, &mut out, 230 * MS);
         let (_sink, queue) = audio_link_at(4, origin);
         control
@@ -734,7 +625,6 @@ mod restore {
         let fallback = TimeUs(RESTORE_AT.0 + RESTORE_RETRY.0);
         let (want, _) = reference(late, origin, Gain::HEADROOM, Some(fallback), 60);
         assert_eq!(out.samples(), &want[..]);
-        // Silent until 500 ms later, where the long voice enters 3.5 s in.
         let at = frame(730 * MS);
         assert!(out.samples()[..2 * at].iter().all(|&x| x == 0.0));
         assert_eq!(level(&out, at, audio::HEADROOM), 3_501.0);
@@ -748,13 +638,11 @@ mod restore {
         let restore = Restorer::new(control.seek_source(), schedule())
             .plan(control.counters().frame_line(origin), RESTORE_AT)
             .unwrap();
-        // Both plans are late.
         past(&mut worker, &mut out, 730 * MS);
         let (mut sink, queue) = audio_link_at(4, origin);
         control
             .play_at(origin, queue, Gain::HEADROOM, Some(restore))
             .unwrap();
-        // A key sound is still heard, and the ring-out still ends.
         let now = TimeUs(i64::try_from(worker.engine().written()).unwrap() * 1_000 / 48);
         sink.receive(&eval::JudgeEvent {
             seq: 0,
@@ -777,8 +665,6 @@ mod restore {
             control.counters().restored(control.generation()),
             Some(Restored::Refused(RestoreRefusal::Late))
         );
-        // No BGM started, not from chart time 0 nor later: only the key
-        // sound's 480 frames sounded.
         assert_eq!(worker.engine().bgm_left(), 0);
         let heard: Vec<f32> = out
             .samples()
@@ -795,8 +681,6 @@ mod restore {
         let (mut control, mut worker, mut out) = rig();
         steps(&mut worker, &mut out, WARM);
         let stale = control.seek_source();
-        // The same sounds and schedule loaded again: another chart for the
-        // engine, so the source taken before is out of date.
         std::thread::scope(|s| {
             let load = s.spawn(|| control.load(bank(), audio::BgmSchedule::new(schedule())));
             while !load.is_finished() {
@@ -829,9 +713,6 @@ mod restore {
 
     #[test]
     fn a_late_load_answer_carries_the_seek_source() {
-        // A load the audio thread takes only after it timed out: its answer
-        // is drained by the next load, which times out too, and the source
-        // is then the late load's, what the engine plays.
         let (mut control, mut worker, mut out) = rig();
         steps(&mut worker, &mut out, WARM);
         let late = vec![ScheduledSound::from(BgmEvent {
@@ -854,8 +735,6 @@ mod restore {
 
     #[test]
     fn restore_keeps_the_plays_gain_across_rounds() {
-        // Two rounds at gain 1 (not the headroom), the first rung out to
-        // its end: each restores its long voice at full level.
         let unity = Gain::new(1.0).unwrap();
         let (mut control, mut worker, mut out) = rig();
         steps(&mut worker, &mut out, WARM);
@@ -878,7 +757,6 @@ mod restore {
             let at = frame(opened + 200 * MS);
             assert_eq!(out.samples()[2 * at - 2], 0.0, "round {round}");
             assert_eq!(level(&out, at, 1.0), 3_001.0, "round {round}");
-            // Round 1 rings out 60 ms past its lead-in's start.
             control.ring_out(TimeUs(8_040 * MS), TimeUs(8_060 * MS));
             while !control.done() {
                 worker.step(&mut out).unwrap();
@@ -888,12 +766,6 @@ mod restore {
     }
 }
 
-/// A READY candidate's transport (design.md "Play Lifecycle", the start
-/// gate) through `AudioWorker::step`: committed by generation before the
-/// pass reaching chart time 0, where the BGM starts; a candidate cancelled
-/// first, as an attempt ending before its commit cancels it, or an
-/// authorization of another generation, starts nothing, its drop
-/// acknowledged.
 #[test]
 fn a_gated_transport_commits_only_its_own_armed_candidate() {
     use game::TransportGate;
@@ -907,7 +779,6 @@ fn a_gated_transport_commits_only_its_own_armed_candidate() {
     };
     let sounding = |out: &RecordingOutput<SimDevice>| out.samples().iter().any(|&s| s != 0.0);
 
-    // Committed: the BGM at chart time 0 plays.
     let (mut control, mut worker, mut out) = rig(&chart);
     let gate = StartGate::new();
     gate.arm(1);
@@ -928,8 +799,6 @@ fn a_gated_transport_commits_only_its_own_armed_candidate() {
     assert!(sounding(&out));
     assert!(!control.counters().dropped(1));
 
-    // Cancelled before the commit: nothing sounds, the drop is
-    // acknowledged.
     let (mut control, mut worker, mut out) = rig(&chart);
     let gate = StartGate::new();
     gate.arm(1);
@@ -954,7 +823,6 @@ fn a_gated_transport_commits_only_its_own_armed_candidate() {
     );
     assert!(control.counters().dropped(1));
 
-    // A stale authorization: the gate armed for 3, the play's for 2.
     let (mut control, mut worker, mut out) = rig(&chart);
     let gate = StartGate::new();
     gate.arm(3);
@@ -976,13 +844,6 @@ fn a_gated_transport_commits_only_its_own_armed_candidate() {
     assert!(control.counters().dropped(2));
 }
 
-/// The transport is arbitrated against the wake that writes it: a cold
-/// output's first pass writes two periods at once, and a pass after an
-/// underrun refills the queue, re-anchoring the clock; chart time 0
-/// inside either block is admitted only by that pass, so a candidate
-/// cancelled before it never sounds, and one armed commits there. Drives
-/// `AudioWorker::step`, whose engine holds the transport
-/// (`AudioEngine::step_admitting`).
 #[test]
 fn the_transport_is_admitted_by_the_pass_that_writes_it_cold_or_after_an_underrun() {
     use game::TransportGate;
@@ -990,7 +851,6 @@ fn the_transport_is_admitted_by_the_pass_that_writes_it_cold_or_after_an_underru
 
     let chart = chart();
     let sounding = |out: &RecordingOutput<SimDevice>| out.samples().iter().any(|&s| s != 0.0);
-    // (the device, chart time 0 on the output, steps before the play)
     let cold = SimConfig::steady(RATE, PERIOD, TimeUs(0));
     let mut underrun = SimConfig::steady(RATE, PERIOD, TimeUs(0));
     underrun.missed_wakes = vec![5];
@@ -1042,9 +902,6 @@ fn the_transport_is_admitted_by_the_pass_that_writes_it_cold_or_after_an_underru
     }
 }
 
-/// Candidate numbers are unique over the gate's life, so a drop the worker
-/// acknowledged for an earlier attempt never stands for this one: two
-/// attempts on one worker, the first's candidate dropped.
 #[test]
 fn a_drop_acknowledgement_belongs_to_its_own_attempt() {
     use game::TransportGate;
@@ -1071,7 +928,6 @@ fn a_drop_acknowledgement_belongs_to_its_own_attempt() {
             )
             .unwrap();
     };
-    // The first attempt's candidate is cancelled and dropped.
     play(&mut control, 1, 100 * MS);
     gate.cancel();
     for _ in 0..20 {
@@ -1079,8 +935,6 @@ fn a_drop_acknowledgement_belongs_to_its_own_attempt() {
     }
     assert!(control.counters().dropped(1));
     gate.disarm();
-    // The next attempt numbers after the gate's last: its candidate is
-    // not acknowledged as dropped by the first's drop.
     let next = gate.state().generation + 1;
     assert_eq!(next, 2);
     play(&mut control, next, 400 * MS);
@@ -1088,8 +942,6 @@ fn a_drop_acknowledgement_belongs_to_its_own_attempt() {
     assert!(!control.counters().dropped(next));
 }
 
-/// An engine on `chart`'s bank, the bank's `Arc` kept by the caller, and
-/// its control and worker over a recorded simulated device.
 fn rig_holding(
     chart: &Chart,
 ) -> (
@@ -1116,8 +968,6 @@ fn rig_holding(
     (held, control, worker, out)
 }
 
-/// Runs `call` on another thread while the worker is stepped here, until it
-/// returns: a load or an unload the audio thread answers.
 fn answered<T: Send>(
     worker: &mut AudioWorker,
     out: &mut RecordingOutput<SimDevice>,
@@ -1132,8 +982,6 @@ fn answered<T: Send>(
     })
 }
 
-/// U1: an unload swaps an empty bank in, and the installed bank, with the
-/// source the last load answered with, is freed by the unloading thread.
 #[test]
 fn an_unload_frees_the_installed_bank_on_the_game_thread() {
     let chart = chart();
@@ -1149,8 +997,6 @@ fn an_unload_frees_the_installed_bank_on_the_game_thread() {
     assert!(weak.upgrade().is_none(), "the installed bank was kept");
 }
 
-/// U2, U4: an unload the stalled audio thread does not answer times out
-/// and stays outstanding: the next is refused (`Busy`) and sends nothing.
 #[test]
 fn an_unload_timeout_leaves_it_outstanding() {
     let chart = chart();
@@ -1162,8 +1008,6 @@ fn an_unload_timeout_leaves_it_outstanding() {
     assert_eq!(control.unload(), Err(game::AudioLoadError::Busy));
 }
 
-/// U3: the answer to an unload that timed out comes back late, holding the
-/// bank it replaced; the next unload frees it first, then goes through.
 #[test]
 fn a_late_unload_answer_is_freed_by_the_next_unload() {
     let chart = chart();
@@ -1174,16 +1018,12 @@ fn a_late_unload_answer_is_freed_by_the_next_unload() {
         control.unload(),
         Err(game::AudioLoadError::Wait(game::AudioWaitError::Timeout))
     );
-    // The stalled thread recovers and answers, late.
     worker.step(&mut out).unwrap();
     assert!(weak.upgrade().is_some(), "the late answer holds it");
     answered(&mut worker, &mut out, || control.unload()).unwrap();
     assert!(weak.upgrade().is_none(), "the late answer was kept");
 }
 
-/// B11: an install that timed out takes effect late; the next unload frees
-/// that late answer, the bank it replaced and the source of the one it
-/// installed with it, then takes the installed one away too.
 #[test]
 fn an_install_timeout_is_freed_by_the_next_unload() {
     let chart = chart();
@@ -1206,7 +1046,6 @@ fn an_install_timeout_is_freed_by_the_next_unload() {
     assert!(installed.upgrade().is_none(), "the bank installed late");
 }
 
-/// U5: once the audio thread is gone, an unload is refused as gone.
 #[test]
 fn an_unload_after_the_worker_is_gone_is_gone() {
     let chart = chart();
@@ -1218,10 +1057,6 @@ fn an_unload_after_the_worker_is_gone_is_gone() {
     );
 }
 
-/// V1, through the control: the decision tone started before an unload
-/// sounds on in the step that takes it. The unload is sent while the
-/// worker is not stepped (it times out, still queued), so the tone has
-/// sounded one step when the unload lands, whatever the scheduling.
 #[test]
 fn the_decision_tone_survives_an_unload() {
     let chart = chart();
@@ -1240,9 +1075,6 @@ fn the_decision_tone_survives_an_unload() {
     assert!(out.samples()[from..].iter().any(|&x| x != 0.0));
 }
 
-/// V5: with a load pending (sent, timed out, still in the control queue),
-/// the decision tone asked for starts in the very step that takes the load:
-/// it does not wait behind the queue.
 #[test]
 fn the_decision_tone_starts_with_a_load_pending() {
     let chart = chart();
@@ -1259,11 +1091,6 @@ fn the_decision_tone_starts_with_a_load_pending() {
     assert!(out.samples()[from..].iter().any(|&x| x != 0.0));
 }
 
-/// C1: a switch sent and left unanswered (the worker held) leaves its load
-/// outstanding; once the worker answers it, late, the next switch takes
-/// that answer first, so it is not `Busy`, then goes through: the engine
-/// and the seek source hold the second bank, and the first switch's bank
-/// is freed on this thread.
 #[test]
 fn a_left_switch_is_drained_and_replaced() {
     use std::sync::Arc;
@@ -1277,7 +1104,6 @@ fn a_left_switch_is_drained_and_replaced() {
         .unwrap();
     assert_eq!(control.poll_switch(&mut switch), game::SwitchPoll::Pending);
     assert!(switch.sent());
-    // Left: its caller goes, the load still queued.
     drop(switch);
     worker.step(&mut out).unwrap();
     assert!(left.upgrade().is_some(), "taken late: the engine holds it");
@@ -1308,11 +1134,6 @@ fn a_left_switch_is_drained_and_replaced() {
     assert!(left.upgrade().is_none(), "the late answer was kept");
 }
 
-/// C4: a switch whose push finds the control queue full keeps its bank and
-/// schedule, unsent, with nothing outstanding; once there is room the
-/// original bank and schedule are installed. Kept full to its bound, it
-/// ends in `Timeout` with nothing outstanding, and the next load goes
-/// through.
 #[test]
 fn a_full_control_queue_keeps_the_switch_unsent() {
     use std::sync::Arc;
@@ -1320,7 +1141,6 @@ fn a_full_control_queue_keeps_the_switch_unsent() {
     let chart = chart();
     let (_held, mut control, mut worker, mut out) = rig_holding(&chart);
     let fill = |control: &mut AudioControl| {
-        // The queue's capacity, from the game crate's control queue.
         for _ in 0..16 {
             control.cancel();
         }
@@ -1337,7 +1157,6 @@ fn a_full_control_queue_keeps_the_switch_unsent() {
         assert_eq!(control.poll_switch(&mut switch), game::SwitchPoll::Pending);
         assert!(!switch.sent(), "full: nothing sent");
     }
-    // Room: the worker drains the queue.
     worker.step(&mut out).unwrap();
     let done = loop {
         if let game::SwitchPoll::Done(done) = control.poll_switch(&mut switch) {
@@ -1356,7 +1175,6 @@ fn a_full_control_queue_keeps_the_switch_unsent() {
             .seek_source()
             .matches(&chart.bgm.iter().map(|&e| e.into()).collect::<Vec<_>>())
     );
-    // Kept full to the bound.
     fill(&mut control);
     let mut kept = control
         .switch(bank(&chart), audio::BgmSchedule::new(Vec::new()))
@@ -1374,7 +1192,6 @@ fn a_full_control_queue_keeps_the_switch_unsent() {
     );
     assert!(!kept.sent());
     drop(kept);
-    // Nothing outstanding: the next load is not refused as busy.
     let next = bank(&chart);
     answered(&mut worker, &mut out, || {
         control.load(Arc::clone(&next), audio::BgmSchedule::new(Vec::new()))
@@ -1383,10 +1200,6 @@ fn a_full_control_queue_keeps_the_switch_unsent() {
     assert!(Arc::ptr_eq(worker.engine().bank(), &next));
 }
 
-/// The system sounds' requests (design.md "Audio", system sounds): starts,
-/// stops and installs from the game thread, numbered from one sequence,
-/// taken by the audio thread's control step through the cutoff the game
-/// thread publishes, and generations handed back through the return ring.
 mod system_sounds {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -1400,8 +1213,6 @@ mod system_sounds {
 
     use super::common::{PERIOD, RATE};
 
-    /// A silent chart's engine, its control and worker over a recorded
-    /// simulated device.
     fn rig() -> (AudioControl, AudioWorker, RecordingOutput<SimDevice>) {
         let bank = Arc::new(SoundBank::from_sounds(RATE, Vec::new()));
         let engine = AudioEngine::new(bank, &[], RATE, PERIOD, MAX_VOICES, 0).unwrap();
@@ -1413,12 +1224,10 @@ mod system_sounds {
         (control, worker, out)
     }
 
-    /// `frames` frames of the constant `level`.
     fn constant(level: i16, frames: usize) -> Arc<Sound> {
         Arc::new(Sound::mono(vec![level; frames]))
     }
 
-    /// A generation under an id drawn now, holding `kinds`.
     fn pick(control: &AudioControl, kinds: &[(SystemKind, Arc<Sound>)]) -> SystemGeneration {
         let id = GenId(control.system_seq().unwrap());
         kinds
@@ -1428,7 +1237,6 @@ mod system_sounds {
             })
     }
 
-    /// Installs `generation` and returns its id.
     fn install(control: &mut AudioControl, generation: SystemGeneration) -> GenId {
         let id = generation.id();
         control.install_system(generation).unwrap();
@@ -1441,7 +1249,6 @@ mod system_sounds {
         }
     }
 
-    /// The ids of the generations handed back so far, taken.
     fn returned(control: &mut AudioControl) -> Vec<GenId> {
         std::iter::from_fn(|| control.take_system_return().map(|g| g.id())).collect()
     }
@@ -1450,11 +1257,6 @@ mod system_sounds {
         worker.engine().system().sounding()
     }
 
-    /// S6: the empty install sends the current and the retired generation
-    /// back in the step that takes it, each still holding a voice; and in
-    /// an install held behind the taken retired slot the return ring takes
-    /// all three it is sized for, which wait through 1 000 steps undrained
-    /// without loss.
     #[test]
     fn the_return_ring_holds_the_latch() {
         let (mut control, mut worker, mut out) = rig();
@@ -1485,9 +1287,6 @@ mod system_sounds {
         back.sort();
         assert_eq!(back, [r, c]);
 
-        // R retired with a voice, A current, B's install held behind R:
-        // the stops raised to the empty install below it end R's voice, R
-        // goes back at the sweep, and the next step sends A and B back.
         let (mut control, mut worker, mut out) = rig();
         let r = pick(&control, &[(SystemKind::Select, Arc::clone(&long))]);
         let r = install(&mut control, r);
@@ -1517,10 +1316,6 @@ mod system_sounds {
         assert_eq!(returned(&mut control), [r, a, b]);
     }
 
-    /// S6: a voice of a generation replaced while it sounds plays on from
-    /// the retired generation exactly as if nothing were installed, and
-    /// the generation goes back in the step its last voice ends, not
-    /// before.
     #[test]
     fn a_retired_generation_plays_out_and_returns() {
         let voice = Arc::new(Sound::mono(
@@ -1562,8 +1357,6 @@ mod system_sounds {
         let (alone, never, _) = run(false);
         let (replaced, back_at, ended_at) = run(true);
         assert_eq!(never, None);
-        // 0.5 s is 50 periods: it ends some 45 steps after the install,
-        // and goes back in that step.
         assert!(ended_at.is_some_and(|k| k > 40), "{ended_at:?}");
         assert_eq!(back_at, ended_at);
         assert!(
@@ -1575,12 +1368,6 @@ mod system_sounds {
         );
     }
 
-    /// S7: a stop is a word of its own, never queued behind starts: with
-    /// the start ring full (one-shots up to the reserved kinds' headroom,
-    /// reserved starts in the rest), a stop still ends its kind's loop in
-    /// the retired generation at the next step, which then goes back; the
-    /// start the full ring refused is counted, and a start after the stop
-    /// plays.
     #[test]
     fn a_stop_behind_a_full_ring_wins() {
         let (mut control, mut worker, mut out) = rig();
@@ -1621,13 +1408,6 @@ mod system_sounds {
         assert_eq!(control.counters().system_refused(), 1);
     }
 
-    /// R1 (design.md "Audio", Mixing): one-shot starts never take the
-    /// start ring's last four places. With the audio thread not stepped,
-    /// 70 scroll starts queue 60 and refuse 10, counted; the four reserved
-    /// kinds still queue, a fifth reserved start finds the ring full, and
-    /// once a step has taken the ring a scroll start queues again. The step
-    /// starts each reserved kind in its own voice, and the 60 scroll starts
-    /// all go to the scroll's one voice, none dropped.
     #[test]
     fn one_shots_leave_room_for_the_reserved_kinds() {
         let (mut control, mut worker, mut out) = rig();
@@ -1685,10 +1465,6 @@ mod system_sounds {
         );
     }
 
-    /// S5, S11, S13: the empty install alone, with no stop raised, is the
-    /// latch: every set voice ends in both generations, a waiting loop and
-    /// an older queued start are discarded, both generations go back, and
-    /// the tone plays on; a decision sound after it is the tone.
     #[test]
     fn the_empty_install_is_the_latch() {
         let (mut control, mut worker, mut out) = rig();
@@ -1747,10 +1523,6 @@ mod system_sounds {
         assert_eq!(sounding(&worker), 0);
     }
 
-    /// S7, S9: a loop bound to a generation plays only from it: it waits
-    /// for a later one and starts at its install, is discarded by a stop
-    /// above it while it waits, by an install later than its own, and when
-    /// its generation is already earlier than the current.
     #[test]
     fn a_loop_binds_to_its_generation() {
         let long = constant(1_000, 10 * RATE as usize);
@@ -1759,7 +1531,6 @@ mod system_sounds {
         let a = pick(&control, &kinds);
         let a = install(&mut control, a);
         steps(&mut worker, &mut out, 1);
-        // Waits for B, then starts at B's install.
         let b = pick(&control, &kinds);
         control
             .system_start(SystemKind::Select, true, Some(b.id()))
@@ -1771,7 +1542,6 @@ mod system_sounds {
         steps(&mut worker, &mut out, 1);
         assert_eq!(sounding(&worker), 1);
         assert_eq!(worker.engine().system().pending(), None);
-        // A loop for an earlier generation: discarded.
         control
             .system_start(SystemKind::Select, true, Some(a))
             .unwrap();
@@ -1781,7 +1551,6 @@ mod system_sounds {
         control.system_stop(SystemKind::Select);
         steps(&mut worker, &mut out, 1);
         assert_eq!(sounding(&worker), 0);
-        // A loop for C with a stop above it: nothing starts at C's install.
         let c = pick(&control, &kinds);
         control
             .system_start(SystemKind::Select, true, Some(c.id()))
@@ -1792,7 +1561,6 @@ mod system_sounds {
         steps(&mut worker, &mut out, 1);
         assert_eq!(sounding(&worker), 0);
         assert_eq!(worker.engine().system().pending(), None);
-        // A loop for D when E, later than D, installs: discarded there.
         let d = GenId(control.system_seq().unwrap());
         control
             .system_start(SystemKind::Select, true, Some(d))
@@ -1806,7 +1574,6 @@ mod system_sounds {
                 .and_then(|p| p.generation),
             Some(d)
         );
-        // A and B are back; taken, they make room for E (the fourth).
         assert_eq!(returned(&mut control), [a, b]);
         let e = pick(&control, &kinds);
         install(&mut control, e);
@@ -1815,7 +1582,6 @@ mod system_sounds {
         assert_eq!(worker.engine().system().pending(), None);
     }
 
-    /// An output that fails every write once told to.
     struct Failing {
         inner: RecordingOutput<SimDevice>,
         fail: Arc<std::sync::atomic::AtomicBool>,
@@ -1842,7 +1608,6 @@ mod system_sounds {
         }
     }
 
-    /// Waits up to 5 s for `done`.
     fn until(what: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() {
@@ -1851,12 +1616,6 @@ mod system_sounds {
         }
     }
 
-    /// S6, S14: at an output failure every system voice and the tone end;
-    /// the control-only steps after it discard a waiting loop and every
-    /// start, counted, but still apply installs and send a silent retired
-    /// generation back; at the exit, the current generation and one still
-    /// in the install ring drop on the audio thread after its loop has
-    /// returned, outside any step.
     #[test]
     fn output_failure_and_shutdown() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1919,7 +1678,6 @@ mod system_sounds {
         });
         let counters = control.counters();
         until("the failure", || control.failure().is_some());
-        // The waiting loop was discarded at the failure, counted.
         until("A's return", || {
             control.take_system_return().map(|g| g.id()) == Some(a)
         });
@@ -1941,8 +1699,6 @@ mod system_sounds {
         control.exit();
         let (sounding, tone) = ran_rx.recv().unwrap();
         assert_eq!((sounding, tone), (0, false));
-        // The exit was taken: D stays in the install ring, and the control
-        // goes, so the ring's last owner is the worker.
         install(&mut control, d);
         drop(control);
         drop_tx.send(()).unwrap();
@@ -1952,24 +1708,19 @@ mod system_sounds {
         assert_ne!(thread, std::thread::current().id());
     }
 
-    /// A decision sound of `level`.
     #[cfg(feature = "dev-tools")]
     fn decide(level: i16) -> Vec<(SystemKind, Arc<Sound>)> {
         vec![(SystemKind::Decide, constant(level, RATE as usize))]
     }
 
-    /// The decision sound of `level` when `has`, else none.
     #[cfg(feature = "dev-tools")]
     fn decide_if(has: bool, level: i16) -> Vec<(SystemKind, Arc<Sound>)> {
         if has { decide(level) } else { Vec::new() }
     }
 
-    /// The control shared with a snapshot hook.
     #[cfg(feature = "dev-tools")]
     type Shared = Arc<std::sync::Mutex<AudioControl>>;
 
-    /// A hook that runs `at` once, at the first `point` reached, the game
-    /// side's pushes made from a thread of their own.
     #[cfg(feature = "dev-tools")]
     fn once_at(
         worker: &mut AudioWorker,
@@ -1991,14 +1742,6 @@ mod system_sounds {
         });
     }
 
-    /// S7: each step takes what its snapshot saw, and no more: starts and
-    /// a stop published after it wait for the next step, which discards
-    /// the starts older than the stop; a start taken a step after a stop
-    /// numbered above it is discarded, a newer one plays. The sequence is
-    /// checked and sticky: it issues numbers up to 2^63 - 1, refuses every
-    /// draw from there without moving, and never wraps; a stop drawn then
-    /// raises its kind's word to the terminal number, which ends its voices
-    /// in every generation, and a start is refused and counted.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn the_snapshot_orders_and_bounds_each_step() {
@@ -2036,8 +1779,6 @@ mod system_sounds {
         steps(&mut worker, &mut out, 1);
         assert_eq!(sounding(&worker), 0, "the stop, and the twenty below it");
 
-        // A fail stop with nothing sounding, then an older fail start taken
-        // at the next step: discarded; a newer one plays.
         once_at(&mut worker, &control, SnapshotPoint::AfterCutoff, |c| {
             c.system_start(SystemKind::Fail, false, None).unwrap();
             c.system_stop(SystemKind::Fail);
@@ -2054,7 +1795,6 @@ mod system_sounds {
         steps(&mut worker, &mut out, 1);
         assert_eq!(sounding(&worker), 1, "a newer one plays");
 
-        // Exhaustion.
         let c = control.lock().unwrap();
         c.seed_system_seq(SEQ_LIMIT - 1);
         assert_eq!(c.system_seq(), Some(SEQ_LIMIT - 1));
@@ -2068,9 +1808,6 @@ mod system_sounds {
         assert_eq!(c.system_seq_word(), u64::MAX - 1);
         drop(c);
 
-        // An `f-open` loop in the retired and in the current generation (one
-        // kind sounding twice takes the one-shot voices), then an `f-open`
-        // stop with the sequence exhausted.
         let (mut c, mut worker, mut out) = rig();
         let r = pick(&c, &kinds);
         let r = install(&mut c, r);
@@ -2095,7 +1832,6 @@ mod system_sounds {
             Err(SystemStartError::Exhausted)
         );
         assert_eq!(c.counters().system_refused(), 1);
-        // A decision sound's refusal is its caller's to turn into the tone.
         assert_eq!(
             c.system_start(SystemKind::Decide, false, None),
             Err(SystemStartError::Exhausted)
@@ -2103,23 +1839,11 @@ mod system_sounds {
         assert_eq!(c.counters().system_refused(), 1);
     }
 
-    /// S7, S13: the cutoff orders the game thread's starts and installs
-    /// across threads, whichever ring a push lands in between the
-    /// snapshot's reads: nothing published after the cutoff is taken in
-    /// that step, and the next applies it in number order, so a decision
-    /// sound plays from the generation current at its number; the latch's
-    /// stops and empty install discard a decision sound below them, and
-    /// the tone asked for with them starts in the step that applies the
-    /// empty install and not in the step before it. The order inside that
-    /// step, the install and then the tone, is `SystemVoices::apply`'s,
-    /// which no snapshot hook reaches; the audio crate's apply test checks
-    /// that a tone behind a blocked install waits for it.
     #[cfg(feature = "dev-tools")]
     #[test]
     fn the_cutoff_orders_starts_and_installs_across_threads() {
         use game::SnapshotPoint;
 
-        // A current, holding a decision sound when `a_has`.
         let setup = |a_has: bool| {
             let (control, mut worker, mut out) = rig();
             let control: Shared = Arc::new(std::sync::Mutex::new(control));
@@ -2134,9 +1858,6 @@ mod system_sounds {
 
         for a_has in [true, false] {
             let b_has = !a_has;
-            // (a) install B then a decision sound, at the hook between the
-            // ring reads, and (c) both at the hook after the cutoff: neither
-            // taken; the next step installs B, then plays B's or the tone.
             for point in [SnapshotPoint::BetweenRings, SnapshotPoint::AfterCutoff] {
                 let (control, mut worker, mut out, a) = setup(a_has);
                 once_at(&mut worker, &control, point, move |c| {
@@ -2156,8 +1877,6 @@ mod system_sounds {
                 assert_eq!(worker.engine().tone_sounding(), !b_has, "{point:?}");
             }
 
-            // (b) a decision sound then install B, between the ring reads:
-            // at the next step, A's or the tone.
             let (control, mut worker, mut out, a) = setup(a_has);
             once_at(
                 &mut worker,
@@ -2180,8 +1899,6 @@ mod system_sounds {
             }
         }
 
-        // (d) the latch: B and a decision sound after the cutoff, then the
-        // stops, the empty install and the tone between the ring reads.
         let (control, mut worker, mut out, a) = setup(true);
         let shared = Arc::clone(&control);
         let ids = Arc::new(std::sync::Mutex::new(None));

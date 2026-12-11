@@ -1,13 +1,3 @@
-//! The adjustments' driver allocates nothing once its attempt is attached
-//! (design.md "Scope of No Allocation"): drains of a real tap's presses,
-//! releases, repeats and ticks with the attempt's tempo provider, an
-//! opening's and a cancellation's markers, a loss and its recovery, the
-//! window's speed keys, a provisional close with its decision either way,
-//! a display offset cut into the stream, and a cover switched between
-//! attempts. This
-//! file holds a single test, so the harness's other threads are not
-//! tracked.
-
 mod counting;
 
 use bms_model::{ChartBuilder, TimeUs};
@@ -104,7 +94,6 @@ fn the_driver_drains_without_allocating() {
             &mut Pump(&mut set, TimeUs(3)),
         )
         .unwrap();
-    // The opening's storage is made before the count.
     set.begin_batch(TimeUs(10));
     assert!(
         set.open_candidate(TimeUs(10), TimeUs(2_000_010), 1)
@@ -118,8 +107,6 @@ fn the_driver_drains_without_allocating() {
     let before = counting::calls();
     let mut at = 1_000;
     for round in 0..20_i64 {
-        // SELECT and the lane keys, START's double press, F1 and F2 on
-        // the keyboard and from the window, the scratch held, ticks.
         batch(&mut set, at, &[(0x11, 1), (0x2c, 1), (0x2c, 0)]);
         batch(&mut set, at + 10_000, &[(0x11, 0), (0x10, 1), (0x10, 0)]);
         batch(
@@ -139,8 +126,6 @@ fn the_driver_drains_without_allocating() {
             focus.set(true);
         }
         set.tick_presentation(TimeUs(at + 210_000));
-        // The revalidation's provisional close, F2 waiting behind its
-        // fence, then the decision: reversed, or kept and reopened.
         driver
             .close_provisionally(&mut Pump(&mut set, TimeUs(at + 220_000)))
             .unwrap();
@@ -163,7 +148,6 @@ fn the_driver_drains_without_allocating() {
         let _ = reader.read();
         at += 300_000;
     }
-    // Between attempts: a cover switched from the select screen's skin.
     driver.invalidate();
     for on in [true, false] {
         driver.set_cover_on(game::CoverKind::Lift, on).unwrap();

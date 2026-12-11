@@ -1,6 +1,3 @@
-//! Whole sessions, headless: load → READY → play → tail → save →
-//! result, with retries and aborts.
-
 mod common;
 
 use std::cell::RefCell;
@@ -31,7 +28,6 @@ use rules::Judgment;
 
 type Out = RecordingOutput<SimDevice>;
 
-/// A data root in the build's temporary directory, never the real one.
 fn temp_root() -> (tempfile::TempDir, DataRoot) {
     let dir = tempfile::Builder::new()
         .prefix("session")
@@ -41,13 +37,11 @@ fn temp_root() -> (tempfile::TempDir, DataRoot) {
     (dir, root)
 }
 
-/// The scan code the default key config binds to lane `n`.
 fn code(n: u8) -> ControlId {
     let keys = DeviceSettings::default().keyboard;
     ControlId(keys.lanes.iter().find(|k| k.lane == n).unwrap().control)
 }
 
-/// Taps at `(lane, ms)`.
 fn taps(notes: &[(u8, i64)]) -> Chart {
     let mut b = ChartBuilder::new(150_000);
     for &(l, t) in notes {
@@ -56,7 +50,6 @@ fn taps(notes: &[(u8, i64)]) -> Chart {
     b.build().unwrap()
 }
 
-/// Reads any `.chart` file as the chart it was built with.
 struct Built(Chart);
 
 impl ChartIngest for Built {
@@ -111,7 +104,6 @@ impl ChartIngest for Drew {
     }
 }
 
-/// Collects session events.
 #[derive(Clone, Default)]
 struct Events(Rc<RefCell<Vec<SessionEvent>>>);
 
@@ -175,7 +167,6 @@ fn item(at: i64, action: Action) -> ScriptItem {
     }
 }
 
-/// Keyboard `d` sets lane `n`'s key to `value`.
 fn key(at: i64, d: u64, n: u8, value: i32) -> ScriptItem {
     item(
         at,
@@ -192,7 +183,6 @@ fn connect(d: u64) -> ScriptItem {
     item(i64::MIN, Action::Connect(DeviceId(d), DeviceKind::Keyboard))
 }
 
-/// Keyboard 0 pressing each `(lane, ms)` and releasing 40 ms later.
 fn presses(notes: &[(u8, i64)]) -> Vec<ScriptItem> {
     notes
         .iter()
@@ -217,7 +207,6 @@ fn status(report: &PlayReport) -> (EndStatus, TimeUs) {
     (s.end, s.finalized)
 }
 
-/// The number of the saved record's file, `<n>-<id>.tprl`.
 fn number(report: &PlayReport) -> u64 {
     let saved = report.saved.as_ref().unwrap().as_ref().unwrap();
     let name = saved.path.file_name().unwrap().to_str().unwrap();
@@ -246,15 +235,12 @@ fn retry_resets_judgment_and_starts_a_new_log() {
     let mut s = session(&root, &chart, &events);
     let mut first = vec![connect(0)];
     first.extend(presses(&NOTES));
-    // Retry at 1.5 s: the notes at 1.0, 1.2 and 1.4 s are judged.
     let one = s
         .play(script(first, &[(1_500 * MS, Command::Retry)]))
         .unwrap();
     let two = s.play(script(presses(&NOTES), &[])).unwrap();
 
     assert_eq!(one.end, PlayEnd::Aborted(AbortCause::Retry));
-    // The retry is seen at the step at 1.5 s, before it advances: the last
-    // step, at 1.499 s, published 1 498 999.
     assert_eq!(status(&one), (EndStatus::EndedMidway, TimeUs(1_498_999)));
     assert_eq!(count_judged(&one.live, Judgment::Perfect), 3);
     assert_eq!(one.tally.counts.perfect, 3);
@@ -263,7 +249,6 @@ fn retry_resets_judgment_and_starts_a_new_log() {
     assert_eq!(count_judged(&two.live, Judgment::Perfect), 6);
     assert_eq!(two.tally.counts.perfect, 6);
     assert_eq!(two.live[0].seq, 0);
-    // Two logs, numbered in order, each decoding to its record.
     assert_eq!((number(&one), number(&two)), (1, 2));
     for r in [&one, &two] {
         let path = &r.saved.as_ref().unwrap().as_ref().unwrap().path;
@@ -289,9 +274,6 @@ fn retry_resets_judgment_and_starts_a_new_log() {
     );
 }
 
-/// `Session::play` is one attempt (plan §2.4.1, the path table): a retry
-/// during it ends that play, saved once, and returns its report without a
-/// result or a second play; the next attempt is the next call's.
 #[test]
 fn session_play_keeps_its_one_attempt_wrapper() {
     let (_dir, root) = temp_root();
@@ -330,12 +312,10 @@ fn held_control_across_retry_then_released() {
     let chart = taps(&[(3, 1_000), (3, 2_000)]);
     let events = Events::default();
     let mut s = session(&root, &chart, &events);
-    // Lane 3's key goes down at 0.5 s and stays down through the retry.
     let first = vec![connect(0), key(500 * MS, 0, 3, 1)];
     let one = s
         .play(script(first, &[(600 * MS, Command::Retry)]))
         .unwrap();
-    // In the second play it is released, then pressed for each note.
     let mut second = vec![key(300 * MS, 0, 3, 0)];
     second.extend(presses(&[(3, 1_000), (3, 2_000)]));
     let two = s.play(script(second, &[])).unwrap();
@@ -351,7 +331,6 @@ fn held_control_across_retry_then_released() {
             value: 0
         }
     );
-    // The release judged nothing; each press judged its note.
     assert_eq!(
         judgments(&two.live),
         vec![
@@ -371,8 +350,6 @@ fn aborted_play_reevaluates_over_prefix() {
     let events = Events::default();
     let mut s = session(&root, &chart, &events);
     let mut items = vec![connect(0)];
-    // The press on the 1 s note arrives in the same step as the retry: it is
-    // recorded, beyond the finalized watermark, and never evaluated.
     items.extend(presses(&[(2, 500), (1, 1_000)]));
     let one = s
         .play(script(items, &[(1_000 * MS, Command::Retry)]))
@@ -407,8 +384,6 @@ fn last_device_removal_aborts() {
     let one = s.play(script(items, &[])).unwrap();
 
     assert_eq!(one.end, PlayEnd::Aborted(AbortCause::LastSourceRemoved));
-    // The device's final watermark would have finalized 1.3 s; the play
-    // ends at the step before, which published 1 298 999.
     assert_eq!(status(&one), (EndStatus::EndedMidway, TimeUs(1_298_999)));
     assert_eq!(count_judged(&one.live, Judgment::Perfect), 2);
     let rec = one.record.as_ref().unwrap();
@@ -436,8 +411,6 @@ fn suspend_abort_is_ended_midway_and_incomplete() {
     assert_eq!(count_judged(&one.live, Judgment::Perfect), 2);
 }
 
-/// The tapestry preset with PERFECT widened to 30 ms each side, named
-/// `wide`, as `presets/wide.toml` loads it.
 fn wide_perfect() -> rules::RulePreset {
     let mut p = named("wide", rules::tapestry());
     for t in p.tables.each_mut() {
@@ -446,7 +419,6 @@ fn wide_perfect() -> rules::RulePreset {
     p
 }
 
-/// `preset` named `name`, as a user preset file of it loads.
 fn named(name: &str, preset: rules::RulePreset) -> rules::RulePreset {
     rules::RulePreset {
         id: name.to_owned(),
@@ -454,12 +426,10 @@ fn named(name: &str, preset: rules::RulePreset) -> rules::RulePreset {
     }
 }
 
-/// `presets/<name>.toml` in `root`.
 fn user_preset_path(root: &DataRoot, name: &str) -> PathBuf {
     root.presets().join(format!("{name}.toml"))
 }
 
-/// Writes `preset` to `presets/<name>.toml` in `root`.
 fn write_user_preset(root: &DataRoot, name: &str, preset: &rules::RulePreset) -> PathBuf {
     fs::create_dir_all(root.presets()).unwrap();
     let path = user_preset_path(root, name);
@@ -467,7 +437,6 @@ fn write_user_preset(root: &DataRoot, name: &str, preset: &rules::RulePreset) ->
     path
 }
 
-/// A session whose `player.toml` names `preset`.
 fn session_named(root: &DataRoot, chart: &Chart, events: &Events, preset: &str) -> Session<Out> {
     let mut settings = tapestry_settings(root);
     settings.player.preset = preset.to_owned();
@@ -477,7 +446,6 @@ fn session_named(root: &DataRoot, chart: &Chart, events: &Events, preset: &str) 
     loaded.start(audio, SourceSet::new(common::sources()).unwrap())
 }
 
-/// [`Loaded::load`] with `player.toml` naming `preset`.
 fn load_named(root: &DataRoot, preset: &str) -> Result<Loaded, SessionError> {
     let chart = taps(&[(1, 1_000)]);
     let mut settings = tapestry_settings(root);
@@ -486,8 +454,6 @@ fn load_named(root: &DataRoot, preset: &str) -> Result<Loaded, SessionError> {
     Loaded::load(root.clone(), settings, &chart_file(root), config(), parts)
 }
 
-/// Every file under `root`'s presets folder, by name; empty when the folder
-/// does not exist.
 fn presets_folder(root: &DataRoot) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(root.presets())
         .map(|d| {
@@ -499,8 +465,6 @@ fn presets_folder(root: &DataRoot) -> Vec<String> {
     names
 }
 
-/// A preset file changed between two plays is used from the next one on,
-/// never by the play already played.
 #[test]
 fn changed_preset_file_applies_from_next_play_only() {
     let (_dir, root) = temp_root();
@@ -508,8 +472,6 @@ fn changed_preset_file_applies_from_next_play_only() {
     let events = Events::default();
     let path = write_user_preset(&root, "wide", &rules::tapestry());
     let mut s = session_named(&root, &chart, &events, "wide");
-    // A press 25 ms late: GREAT under the tapestry preset, PERFECT under the
-    // changed one.
     let late = |items: Vec<ScriptItem>| {
         let mut v = items;
         v.push(key(1_025 * MS, 0, 1, 1));
@@ -576,9 +538,6 @@ fn malformed_preset_at_retry_keeps_the_old_one() {
     assert_eq!(three.end, PlayEnd::Completed);
 }
 
-/// One play of a tap at 1 s pressed 17 ms late, with the settings in
-/// `root`: PERFECT under the tapestry preset (±20 ms), GREAT under
-/// beatoraja-style (±15 ms at a chart's default rank).
 fn play_17_ms_late(root: &DataRoot) -> PlayReport {
     let chart = taps(&[(1, 1_000)]);
     let settings = Settings::load(root).unwrap();
@@ -594,7 +553,6 @@ fn play_17_ms_late(root: &DataRoot) -> PlayReport {
     s.play(script(items, &[])).unwrap()
 }
 
-/// The judgment of the one tap, and the hash of the preset recorded.
 fn played_under(report: &PlayReport) -> (Judgment, [u8; 32]) {
     let judged = judgments(&report.live);
     assert_eq!(judged.len(), 1, "{judged:?}");
@@ -615,9 +573,6 @@ fn default_preset_is_beatoraja_style() {
     );
 }
 
-/// No `player.toml` and an empty presets folder: the first play is
-/// evaluated and recorded under the built-in beatoraja-style, and nothing
-/// is written to the folder.
 #[test]
 fn built_ins_are_never_written() {
     let (_dir, root) = temp_root();
@@ -635,9 +590,6 @@ fn built_ins_are_never_written() {
     assert!(presets_folder(&root).is_empty());
 }
 
-/// Each built-in is chosen by its name, without reading the presets
-/// folder: files there named like the built-ins, or not presets at all,
-/// change nothing. The shelf lists the three, and saving keeps the name.
 #[test]
 fn built_ins_are_chosen_by_name() {
     let (_dir, root) = temp_root();
@@ -673,13 +625,10 @@ fn built_ins_are_chosen_by_name() {
         let saved = fs::read_to_string(root.player_settings()).unwrap();
         assert!(saved.contains(&format!("preset = \"{name}\"")), "{saved}");
     }
-    // The files were never replaced.
     for name in rules::BUILT_IN_PRESETS {
         let text = fs::read_to_string(user_preset_path(&root, name)).unwrap();
         assert_eq!(text, "not a preset");
     }
-    // A file named like the chosen built-in changing or going away changes
-    // nothing for it.
     let mut shelf = game::Shelf::open(root.presets(), "tapestry").unwrap();
     let path = user_preset_path(&root, "tapestry");
     rewrite(&path, &preset_to_toml(&rules::lr2_style()));
@@ -689,16 +638,12 @@ fn built_ins_are_chosen_by_name() {
     assert_eq!(shelf.chosen(), &rules::tapestry());
 }
 
-/// The chosen entry's name and whether it is a built-in.
 fn chosen_entry(shelf: &game::Shelf) -> (String, bool) {
     let entries = shelf.entries();
     let e = entries.iter().find(|e| e.chosen).unwrap();
     (e.name.to_owned(), e.built_in)
 }
 
-/// Steps go through the shelf's list, the built-ins in their order and
-/// then the user files by name, wrapping at both ends; each change bumps
-/// the revision, and the chosen preset is the entry's.
 #[test]
 fn step_cycles_built_ins_then_user_files_and_wraps() {
     let (_dir, root) = temp_root();
@@ -732,11 +677,6 @@ fn step_cycles_built_ins_then_user_files_and_wraps() {
     assert_eq!(shelf.chosen(), &named("a", rules::tapestry()));
 }
 
-/// A step passes over every entry that does not load now: a malformed
-/// file, a file named like a built-in, a stem that is not a name, and a
-/// file that broke after it loaded. A chosen file that breaks stays chosen
-/// with its last good version and its error until a step leaves it; gone,
-/// it is dropped at the first check after.
 #[test]
 fn step_passes_over_presets_that_do_not_load() {
     let (_dir, root) = temp_root();
@@ -746,7 +686,6 @@ fn step_passes_over_presets_that_do_not_load() {
     write_user_preset(&root, "Bad Name", &rules::tapestry());
     fs::write(user_preset_path(&root, "mal"), "not a preset").unwrap();
     let mut shelf = game::Shelf::open(root.presets(), "lr2-style").unwrap();
-    // `a` breaks after it loaded: the step's check sees it.
     rewrite(&user_preset_path(&root, "a"), "not a preset");
     assert!(shelf.step(game::PresetStep::Next));
     assert_eq!(chosen_entry(&shelf), ("c".to_owned(), false));
@@ -754,14 +693,12 @@ fn step_passes_over_presets_that_do_not_load() {
     assert_eq!(chosen_entry(&shelf), ("tapestry".to_owned(), true));
     assert_eq!(shelf.chosen(), &rules::tapestry());
 
-    // The chosen `c` breaks: it keeps its last good version and its error.
     let mut shelf = game::Shelf::open(root.presets(), "c").unwrap();
     let c = user_preset_path(&root, "c");
     rewrite(&c, "not a preset");
     let _ = shelf.check();
     assert!(shelf.chosen_error().is_some());
     assert_eq!(shelf.chosen(), &named("c", rules::lr2_style()));
-    // Gone, it is still chosen, until a step leaves it.
     fs::remove_file(&c).unwrap();
     let _ = shelf.check();
     assert_eq!(chosen_entry(&shelf), ("c".to_owned(), false));
@@ -771,14 +708,10 @@ fn step_passes_over_presets_that_do_not_load() {
     assert!(shelf.entries().iter().any(|e| e.name == "c"));
     let _ = shelf.check();
     assert!(!shelf.entries().iter().any(|e| e.name == "c"));
-    // Back the other way, only lr2-style loads before it.
     assert!(shelf.step(game::PresetStep::Prev));
     assert_eq!(chosen_entry(&shelf), ("lr2-style".to_owned(), true));
 }
 
-/// While the presets folder cannot be listed, a step chooses only among
-/// the built-ins: a user file could not be opened again at the next
-/// launch. The chosen user preset keeps its last good version until left.
 #[test]
 fn a_step_while_the_folder_cannot_be_listed_chooses_built_ins() {
     let (_dir, root) = temp_root();
@@ -787,25 +720,20 @@ fn a_step_while_the_folder_cannot_be_listed_chooses_built_ins() {
     let mut shelf = game::Shelf::open(root.presets(), "a").unwrap();
     let kept = root.presets().with_extension("kept");
     fs::rename(root.presets(), &kept).unwrap();
-    // A file where the folder was: listing it fails.
     fs::write(root.presets(), b"").unwrap();
     let _ = shelf.check();
     assert!(shelf.listing_error().is_some());
     assert_eq!(shelf.chosen(), &named("a", rules::tapestry()));
-    // `b` is passed over: the step wraps to the first built-in.
     assert!(shelf.step(game::PresetStep::Next));
     assert_eq!(chosen_entry(&shelf), ("tapestry".to_owned(), true));
     assert!(shelf.step(game::PresetStep::Prev));
     assert_eq!(chosen_entry(&shelf), ("lr2-style".to_owned(), true));
-    // Listed again, the user files are choices again.
     fs::remove_file(root.presets()).unwrap();
     fs::rename(&kept, root.presets()).unwrap();
     assert!(shelf.step(game::PresetStep::Next));
     assert_eq!(chosen_entry(&shelf), ("a".to_owned(), false));
 }
 
-/// A user preset is `presets/<name>.toml`, its stem its preset ID; the
-/// shelf lists it beside the built-ins.
 #[test]
 fn user_preset_is_named_by_its_stem() {
     let (_dir, root) = temp_root();
@@ -841,8 +769,6 @@ fn user_preset_is_named_by_its_stem() {
     );
 }
 
-/// A stem that is not a name cannot be chosen or loaded: reading it is
-/// refused with an error naming the file, and the shelf lists it with it.
 #[test]
 fn user_preset_stem_must_be_a_name() {
     let (_dir, root) = temp_root();
@@ -867,7 +793,6 @@ fn user_preset_stem_must_be_a_name() {
         let entry = entries.iter().find(|e| e.name == stem).unwrap();
         assert_eq!(entry.error, Some(&e));
         assert_eq!(entry.preset, None);
-        // Not a name either in `player.toml`.
         assert!(matches!(
             load_named(&root, stem),
             Err(SessionError::Preset(ShelfError::Unknown(_)))
@@ -875,9 +800,6 @@ fn user_preset_stem_must_be_a_name() {
     }
 }
 
-/// A file whose stem is a built-in's cannot pass for it: the shelf lists it
-/// with an error naming the file and the built-in, and reading it is
-/// refused the same way.
 #[test]
 fn user_preset_named_like_a_built_in_is_refused() {
     let (_dir, root) = temp_root();
@@ -902,9 +824,6 @@ fn user_preset_named_like_a_built_in_is_refused() {
     assert_eq!(refused, [("tapestry", Some(e))]);
 }
 
-/// A value that names neither a built-in nor an existing user preset is
-/// refused naming it and the built-ins, an older file name included even
-/// beside a file it would name, and nothing is written.
 #[test]
 fn unknown_preset_name_is_refused() {
     let (_dir, root) = temp_root();
@@ -925,7 +844,6 @@ fn unknown_preset_name_is_refused() {
             )
         );
     }
-    // `player.toml` refuses a value that cannot be a name as it is read.
     let text = "version = 2\npreset = \"custom.toml\"\n";
     fs::write(root.player_settings(), text).unwrap();
     let e = Settings::load(&root).unwrap_err();
@@ -958,7 +876,6 @@ fn missing_preset_key_takes_the_new_default() {
 #[test]
 fn reevaluation_matches_live_summary() {
     let (_dir, root) = temp_root();
-    // 40 notes 150 ms apart over lanes 1-7, pressed 4 ms late each.
     let notes: Vec<(u8, i64)> = (0..40)
         .map(|i| ((i % 7) as u8 + 1, 1_000 + i * 150))
         .collect();
@@ -987,10 +904,6 @@ fn reevaluation_matches_live_summary() {
     assert_eq!(one.displayed_gauge, GaugeIndex(0));
 }
 
-/// START and SELECT held together over notes (design.md "Controller Play
-/// Loop", hold to quit): the holds are recorded physical input with no
-/// lane binding, so the live result is the one without them, and the
-/// record holding them re-evaluates to it.
 #[test]
 fn start_and_select_holds_change_no_result() {
     let (_dir, root) = temp_root();
@@ -1021,9 +934,6 @@ fn start_and_select_holds_change_no_result() {
         plain.push(key(t * MS + 44 * MS, 0, n, 0));
     }
     let mut held = plain.clone();
-    // Two holds of both, each well past the default quit hold time, the
-    // first released before the second starts; lane presses go on under
-    // them.
     for (from, to) in [(1_100, 2_300), (2_400, 3_900)] {
         held.push(role(from * MS, start, 1));
         held.push(role(from * MS + 30 * MS, select, 1));
@@ -1050,17 +960,9 @@ fn start_and_select_holds_change_no_result() {
     assert_eq!(result.evaluation.as_ref().unwrap().tally, without.tally);
 }
 
-/// FAST and SLOW through the whole path: a live play with presses on both
-/// sides of their notes, its saved file decoded and re-evaluated as
-/// played, gives the live stream, totals and final gauges; a preset with
-/// a wider PERFECT counts its own; and a re-evaluation whose totals
-/// differ from the live ones is flagged though the streams agree.
 #[test]
 fn fast_and_slow_survive_the_record_and_its_reevaluation() {
     let (_dir, root) = temp_root();
-    // Pressed 25 ms early (GREAT, FAST), 25 ms late (GREAT, SLOW), 60 ms
-    // late (GOOD, SLOW), 150 ms early (BAD, FAST), on time, and not at all
-    // (POOR), in turn.
     let offsets = [Some(-25), Some(25), Some(60), Some(-150), Some(0), None];
     let notes: Vec<(u8, i64)> = (0..12)
         .map(|i| ((i % 7) as u8 + 1, 1_000 + i * 400))
@@ -1076,9 +978,6 @@ fn fast_and_slow_survive_the_record_and_its_reevaluation() {
     }
     let one = s.play(script(items, &[])).unwrap();
     assert_eq!(one.end, PlayEnd::Completed);
-    // FAST: the GREAT and BAD presses before their notes; SLOW: the GREAT
-    // and GOOD presses after theirs and the misses. The presses on time
-    // are early PERFECTs.
     assert_eq!((one.tally.fast(), one.tally.slow()), (4, 6));
     assert_eq!((one.tally.early.perfect, one.tally.late.poor), (2, 2));
     assert_eq!(one.tally.counts.poor, 2);
@@ -1097,7 +996,6 @@ fn fast_and_slow_survive_the_record_and_its_reevaluation() {
     let again = ReEvaluate::under(&ctx, &preset).unwrap().evaluation;
     assert_eq!(again.events, one.live);
     assert_eq!(again.tally, one.tally);
-    // Each gauge's final value is its last report in the live stream.
     for (i, g) in again.gauges.iter().enumerate() {
         let live = one.live.iter().rev().find_map(|e| match e.kind {
             eval::JudgeEventKind::Gauge {
@@ -1111,7 +1009,6 @@ fn fast_and_slow_survive_the_record_and_its_reevaluation() {
     }
     assert!(game::ResultExtension::on_play_end(&mut ReEvaluate, &ctx).matches_live);
 
-    // PERFECT at ±30 ms takes in the 25 ms presses.
     let wide = ReEvaluate::under(&ctx, &wide_perfect()).unwrap().evaluation;
     assert_eq!((wide.tally.fast(), wide.tally.slow()), (2, 4));
 
@@ -1128,8 +1025,6 @@ fn fast_and_slow_survive_the_record_and_its_reevaluation() {
     assert!(!summary.matches_live);
 }
 
-/// A chart with two taps on lane 1 at 1.0 and 1.1 s and a BGM sound at
-/// 1.0 s that lasts 3 s, and a bank where sound 0 is that long sound.
 fn tail_chart() -> (Chart, Arc<SoundBank>) {
     let chart = ChartBuilder::new(150_000)
         .sound("long.wav")
@@ -1157,8 +1052,6 @@ fn tail_session(root: &DataRoot, events: &Events) -> Session<Out> {
     )
 }
 
-/// The two notes pressed, and lane 7 (no notes) tapped every 20 ms from
-/// READY to 5 s: a source that reports continuously.
 fn busy_items() -> Vec<ScriptItem> {
     let mut items = vec![connect(0)];
     items.extend(presses(&[(1, 1_000), (1, 1_100)]));
@@ -1178,24 +1071,12 @@ fn session_waits_for_audio_tail_after_completion() {
     let one = s.play(script(busy_items(), &[])).unwrap();
 
     assert_eq!((one.end, one.tail_cut), (PlayEnd::Completed, None));
-    // Evaluation completes when the watermark passes the last miss
-    // deadline, 1.28 s: at the step at 1.281 s (watermark 1 280 999).
-    // Recording closes at that step, so the record holds nothing received
-    // after it; the press received at 1.281 s is in it, unevaluated.
     assert_eq!(status(&one), (EndStatus::PlayedToEnd, TimeUs(1_280_999)));
     let rec = one.record.as_ref().unwrap();
     assert!(rec.events.iter().all(|e| e.received.0 <= 1_281_000));
-    // Lane 7 from -0.999 s to 1.281 s: 115 presses (k = 0..=114, 20 ms
-    // apart) and the 114 releases 5 ms after the first 114; plus the four
-    // note inputs.
     assert_eq!(rec.events.len(), 4 + 115 + 114);
-    // The session waited for the 3 s BGM sound started at chart 1.0 s
-    // (session time 2.0 s), which plays until 5.0 s, and for the full
-    // play's hold, 5 s past its last note's end at chart 1.1 s, which ends
-    // later: at session time 7.1 s.
     assert_eq!(s.now(), TimeUs(7_100 * MS));
 
-    // Retry during the next play's tail: it still restarts.
     let two = s
         .play(script(busy_items(), &[(2_500 * MS, Command::Retry)]))
         .unwrap();
@@ -1219,11 +1100,9 @@ fn retry_in_ready() {
     let chart = taps(&NOTES);
     let events = Events::default();
     let mut s = session(&root, &chart, &events);
-    // At the first step nothing was finalized yet: no record.
     let one = s
         .play(script(vec![connect(0)], &[(-999 * MS, Command::Retry)]))
         .unwrap();
-    // Later in READY it ends midway with nothing judged.
     let two = s
         .play(script(Vec::new(), &[(-500 * MS, Command::Retry)]))
         .unwrap();
@@ -1243,7 +1122,6 @@ fn retry_in_the_step_of_song_end_ends_midway() {
     let mut s = session(&root, &chart, &events);
     let mut items = vec![connect(0)];
     items.extend(presses(&[(1, 1_000), (1, 1_100)]));
-    // The song would end at the step at 1.281 s; the retry comes first.
     let one = s
         .play(script(items, &[(1_281 * MS, Command::Retry)]))
         .unwrap();
@@ -1256,7 +1134,6 @@ fn retry_in_the_step_of_song_end_ends_midway() {
 #[test]
 fn unwritable_records_still_complete_and_report() {
     let (_dir, root) = temp_root();
-    // `records` is a file, so no directory can be made under it.
     fs::create_dir_all(root.path()).unwrap();
     fs::write(root.records(), b"not a directory").unwrap();
     let chart = taps(&[(1, 1_000)]);
@@ -1271,7 +1148,6 @@ fn unwritable_records_still_complete_and_report() {
     assert!(one.result.as_ref().unwrap().matches_live);
 }
 
-/// A policy that ends the play when a survival gauge fails.
 struct Strict;
 
 impl SessionPolicy for Strict {
@@ -1295,9 +1171,6 @@ impl SessionPolicy for Strict {
 
 #[test]
 fn policy_decides_what_a_survival_failure_does() {
-    // Sixteen unpressed notes 100 ms apart. The survival gauge loses 9 % per
-    // miss, halved below 30 %: 100, 91, ... 37, 28 after eight misses, then
-    // 23.5, 19, 14.5, 10, 5.5, 1 and 0 at the fifteenth, at 2.58 s.
     let notes: Vec<(u8, i64)> = (0..16).map(|i| (1, 1_000 + i * 100)).collect();
     let chart = taps(&notes);
     let (_dir, root) = temp_root();
@@ -1313,7 +1186,6 @@ fn policy_decides_what_a_survival_failure_does() {
     assert_eq!(one.displayed_gauge, GaugeIndex(1));
     assert_eq!(one.record.as_ref().unwrap().session_policy, "strict");
 
-    // The default policy keeps playing to the end.
     let (_dir2, root2) = temp_root();
     let mut s = session(&root2, &chart, &events);
     let two = s.play(script(vec![connect(0)], &[])).unwrap();
@@ -1323,9 +1195,6 @@ fn policy_decides_what_a_survival_failure_does() {
 
 #[test]
 fn a_failure_in_the_completing_advance_leaves_the_play_complete() {
-    // Fifteen unpressed notes: the fifteenth miss, at 2.58 s, fails the
-    // survival gauge and is the chart's last deadline, so SongEnd comes in
-    // the same advance. Completion wins over the policy's end.
     let notes: Vec<(u8, i64)> = (0..15).map(|i| (1, 1_000 + i * 100)).collect();
     let chart = taps(&notes);
     let (_dir, root) = temp_root();
@@ -1543,8 +1412,6 @@ fn load_refuses_what_it_cannot_use() {
             ..
         })
     ));
-    // A user preset file that does not load, or a larger file than any
-    // preset, read no further than one byte past the limit.
     let path = write_user_preset(&root, "mine", &rules::tapestry());
     fs::write(&path, "id = 3").unwrap();
     let refused = |cause: PresetFileCause| {
@@ -1576,8 +1443,6 @@ fn load_refuses_what_it_cannot_use() {
         load_named(&root, "mine").map(|_| ()),
         refused(PresetFileCause::NotUtf8)
     );
-    // A folder where the presets folder should be: a chosen user preset
-    // is refused, a built-in still loads.
     fs::remove_dir_all(root.presets()).unwrap();
     fs::write(root.presets(), "not a folder").unwrap();
     assert!(matches!(
@@ -1592,8 +1457,6 @@ fn bad_key_config_refuses_to_play_and_closes_recording() {
     let (_dir, root) = temp_root();
     let chart = taps(&[(1, 1_000)]);
     let mut settings = tapestry_settings(&root);
-    // Lanes 1 and 2 on one key: loading the file refuses it, and a
-    // session given it all the same refuses to play.
     settings.device.keyboard.lanes[2].control = settings.device.keyboard.lanes[1].control;
     settings.save(&root).unwrap();
     assert!(matches!(
@@ -1628,7 +1491,6 @@ fn passthrough_transform_is_recorded() {
     let settings = tapestry_settings(&root);
     let parts = Parts::standard(&root, &settings.player);
     let loaded = Loaded::load(root.clone(), settings, &path, config(), parts).unwrap();
-    // The chart is the loader's, unchanged.
     let direct = bms_parser::load_bms(
         &bytes,
         path.parent().unwrap(),
@@ -1669,8 +1531,6 @@ fn passthrough_transform_is_recorded() {
     assert_eq!(rec.chart.identity.sha256, sha);
 }
 
-/// A steady simulated device whose writes fail from the wake at `fail_from`
-/// on.
 struct Failing {
     inner: SimDevice,
     last: TimeUs,
@@ -1703,8 +1563,6 @@ impl game::Wakes for Failing {
     }
 }
 
-/// A session over `chart` and `bank` whose output fails from `fail_from`
-/// (session time), stepping `step`.
 fn failing_session(
     root: &DataRoot,
     chart: &Chart,
@@ -1735,11 +1593,6 @@ fn failing_session(
 fn audio_failure_ends_the_play_where_it_is_seen() {
     let chart = taps(&NOTES);
     let bank = common::bank(&chart);
-    // Steps of 3 ms and wakes every 10 ms; play 1's chart time 0 is at
-    // session time 1 s. The wake at 1.51 s falls between the steps at
-    // 1.509 and 1.512 s, so the step at 1.512 s runs it before advancing:
-    // the play ends at the watermark of the step at 1.509 s,
-    // 1 509 000 − 1 000 000 − 1.
     let (_dir, root) = temp_root();
     let mut s = failing_session(&root, &chart, bank.clone(), 1_510 * MS, 3 * MS);
     let one = s.play(script(vec![connect(0)], &[])).unwrap();
@@ -1748,8 +1601,6 @@ fn audio_failure_ends_the_play_where_it_is_seen() {
     assert_eq!(status(&one), (EndStatus::EndedMidway, TimeUs(508_999)));
     assert_eq!(s.now(), TimeUs(1_512 * MS));
 
-    // The wake at 1.5 s falls on a step: it runs after that step advanced,
-    // and the play ends in that same step.
     let (_dir, root) = temp_root();
     let mut s = failing_session(&root, &chart, bank, 1_500 * MS, 3 * MS);
     let two = s.play(script(vec![connect(0)], &[])).unwrap();
@@ -1760,13 +1611,6 @@ fn audio_failure_ends_the_play_where_it_is_seen() {
 
 #[test]
 fn a_play_aborted_while_a_long_note_is_held_reevaluates_to_live() {
-    // The output fails at session 1.5 s, stepping 1 ms: the play ends at
-    // watermark 499 999. A long note on key 1 from 300 ms is pressed on
-    // time and released at 700 ms, after the abort. Ending at 500 000, it
-    // is still held at the watermark (its end − 1): not judged or counted.
-    // Ending at 499 999, its end deadline judges it PERFECT at the
-    // watermark. A tap at 2 s keeps the play going. The re-evaluation of
-    // the record matches live either way.
     for (end, judged) in [(500_000, 0), (499_999, 1)] {
         let chart = ChartBuilder::new(150_000)
             .long(lane(1), TimeUs(300 * MS), TimeUs(end))
@@ -1806,7 +1650,6 @@ fn a_play_aborted_while_a_long_note_is_held_reevaluates_to_live() {
 fn audio_failure_in_the_tail_keeps_the_play_complete() {
     let (chart, bank) = tail_chart();
     let (_dir, root) = temp_root();
-    // The BGM plays until 5.0 s; the device fails at 3.0 s.
     let mut s = failing_session(&root, &chart, bank, 3_000 * MS, MS);
     let mut items = vec![connect(0)];
     items.extend(presses(&[(1, 1_000), (1, 1_100)]));
@@ -1854,7 +1697,6 @@ fn reevaluation_refuses_a_record_of_another_evaluator_version() {
     let one = s.play(script(items, &[])).unwrap();
     let preset = rules::tapestry();
     let record = one.record.as_ref().unwrap();
-    // The session records the version the preset runs on, and its preset.
     assert_eq!(record.versions.evaluator, 5);
     assert_eq!(record.preset.sha256, replay::preset_hash(&preset));
     let reevaluate = |record: &replay::PlayRecord| {
@@ -1870,8 +1712,6 @@ fn reevaluation_refuses_a_record_of_another_evaluator_version() {
         )
     };
     assert!(reevaluate(record).matches_live);
-    // The same record under another evaluator version, its preset hash
-    // still matching: refused before the hash is compared.
     for version in [4, 6] {
         let mut other = record.clone();
         other.versions.evaluator = version;
@@ -1881,16 +1721,12 @@ fn reevaluation_refuses_a_record_of_another_evaluator_version() {
             Err(game::ReEvaluationError::UnsupportedEvaluator(version))
         );
         assert!(!summary.matches_live);
-        // With its preset hash not matching either, the version is still
-        // what is reported: it is checked first.
         other.preset.sha256[0] ^= 1;
         assert_eq!(
             reevaluate(&other).evaluation,
             Err(game::ReEvaluationError::UnsupportedEvaluator(version))
         );
     }
-    // A supported version with a hash that does not match is the preset
-    // mismatch.
     let mut other = record.clone();
     other.preset.sha256[0] ^= 1;
     assert_eq!(
@@ -1899,8 +1735,6 @@ fn reevaluation_refuses_a_record_of_another_evaluator_version() {
     );
 }
 
-/// Accepts any `.chart` file up to `max` bytes and records how many bytes
-/// it was handed.
 struct Capped {
     chart: Chart,
     max: usize,
@@ -1954,7 +1788,6 @@ fn chart_is_read_one_byte_past_the_adapter_limit_at_most() {
         Loaded::load(root.clone(), settings, &path, config(), parts).unwrap();
         assert_eq!(*seen.lock().unwrap(), Some(expected), "limit {max}");
     }
-    // The BMS adapter refuses the cut file as too large.
     let big = root.path().join("big.bms");
     let limit = game::BmsIngest.max_bytes();
     fs::write(&big, vec![b'*'; limit + 5]).unwrap();
@@ -2007,8 +1840,6 @@ fn a_step_that_does_not_move_the_clock_is_refused() {
 
 #[test]
 fn audio_failure_at_the_completing_step_keeps_the_play_complete() {
-    // The last miss deadline is 0.999 + 0.18 s: evaluation completes at the
-    // step at 1.18 s of play time, session time 2.18 s, where a wake falls.
     let chart = taps(&[(1, 999)]);
     let (_dir, root) = temp_root();
     let mut s = failing_session(&root, &chart, common::bank(&chart), 2_180 * MS, MS);
@@ -2036,38 +1867,31 @@ fn focus_loss_and_device_removal_cut_the_tail() {
     for (actions, cause) in [
         (vec![Action::FocusLoss], AbortCause::FocusLoss),
         (vec![gone], AbortCause::LastSourceRemoved),
-        // Removed and back in one poll: still a removal.
         (vec![gone, back], AbortCause::LastSourceRemoved),
     ] {
         let (_dir, root) = temp_root();
         let mut s = tail_session(&root, &Events::default());
         let mut items = busy_items();
-        // At 2.0 s of play time, inside the BGM tail (it plays to 4.0 s).
         items.extend(actions.into_iter().map(|a| item(2_000 * MS, a)));
         let one = s.play(script(items, &[])).unwrap();
         assert_eq!(one.end, PlayEnd::Completed);
         assert_eq!(one.tail_cut, Some(cause));
         assert_eq!(status(&one), (EndStatus::PlayedToEnd, TimeUs(1_280_999)));
-        // Play time 2.0 s is session time 3.0 s, and the audio stops there.
         assert_eq!(s.now(), TimeUs(3_000 * MS));
         assert_eq!(s.audio().engine().mixer().sounding(), 0);
     }
 }
 
-/// The quit key in the tail skips it to the result: the engine's voices
-/// stop in that step, and the play stays complete.
 #[test]
 fn quit_in_the_tail_skips_it_and_stops_the_audio() {
     let (_dir, root) = temp_root();
     let mut s = tail_session(&root, &Events::default());
-    // At 2.0 s of play time, inside the BGM tail (it plays to 4.0 s).
     let one = s
         .play(script(busy_items(), &[(2_000 * MS, Command::Quit)]))
         .unwrap();
     assert_eq!((one.end, one.tail_cut), (PlayEnd::Completed, None));
     assert!(one.tail_skipped);
     assert_eq!(status(&one), (EndStatus::PlayedToEnd, TimeUs(1_280_999)));
-    // Play time 2.0 s is session time 3.0 s, and the audio stops there.
     assert_eq!(s.now(), TimeUs(3_000 * MS));
     assert_eq!(s.audio().engine().mixer().sounding(), 0);
 }
@@ -2078,25 +1902,18 @@ fn a_reconnect_during_play_does_not_hide_a_removal_in_the_tail() {
     let mut s = tail_session(&root, &Events::default());
     let mut items = busy_items();
     items.push(connect(1));
-    // Keyboard 0 is removed and connected again during play: from then on
-    // it is a new connection, not the one that took part.
     items.push(item(500 * MS, Action::Disconnect(DeviceId(0))));
     items.push(item(
         500 * MS,
         Action::Connect(DeviceId(0), DeviceKind::Keyboard),
     ));
-    // Keyboard 1, the last participant still connected, goes in the tail.
     items.push(item(2_000 * MS, Action::Disconnect(DeviceId(1))));
     let one = s.play(script(items, &[])).unwrap();
     assert_eq!(one.end, PlayEnd::Completed);
     assert_eq!(one.tail_cut, Some(AbortCause::LastSourceRemoved));
-    // Play time 2.0 s is session time 3.0 s, and the audio stops there.
     assert_eq!(s.now(), TimeUs(3_000 * MS));
 }
 
-/// Moves every note 500 ms later, its display positions with it, and
-/// links its endpoints to new timeline rows at their new times and
-/// positions.
 struct Later;
 
 impl game::ChartTransform for Later {
@@ -2110,9 +1927,6 @@ impl game::ChartTransform for Later {
     fn apply(&self, mut chart: Chart, _seed: u64) -> Chart {
         let later = |t: TimeUs| TimeUs(t.0 + 500 * MS);
         let timeline = &chart.timeline;
-        // The old rows stay, for the bar lines; each moved endpoint gets a
-        // row of its own after them. All are then numbered in time order,
-        // the order they were added in among equals.
         let mut rows: Vec<TimelinePoint> = timeline.points().to_vec();
         let mut row = |at: TimeUs| {
             rows.push(TimelinePoint {
@@ -2156,8 +1970,6 @@ impl game::ChartTransform for Later {
     }
 }
 
-/// Moves every note 500 ms later, display positions included, but leaves
-/// its anchors on the rows of its old time: the links go stale.
 struct LaterUnlinked;
 
 impl game::ChartTransform for LaterUnlinked {
@@ -2177,8 +1989,6 @@ impl game::ChartTransform for LaterUnlinked {
     }
 }
 
-/// Moves the first note of lane 1 past the second's display position but
-/// keeps its time: the lane's positions run backwards.
 struct Backwards;
 
 impl game::ChartTransform for Backwards {
@@ -2216,8 +2026,6 @@ fn a_transformed_chart_that_breaks_an_invariant_is_refused() {
             index: 1
         }))
     );
-    // The same chart moved whole, times, positions and rows together,
-    // loads; moved without its rows, its links are stale.
     assert_eq!(load(Box::new(Later)), None);
     assert_eq!(
         load(Box::new(LaterUnlinked)),
@@ -2265,9 +2073,6 @@ fn the_transformed_chart_is_played_and_recorded() {
 #[test]
 fn key_sounds_and_bgm_follow_each_play_across_a_retry() {
     let (_dir, root) = temp_root();
-    // A sounded tap at 1.0 s, an unsounded one at 2.0 s that keeps play 1
-    // going past its retry, and a BGM event at 1.2 s, with a 3 ms input
-    // offset and a 5 ms audio offset.
     let mut chart = ChartBuilder::new(150_000)
         .sound("k.wav")
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -2287,8 +2092,6 @@ fn key_sounds_and_bgm_follow_each_play_across_a_retry() {
         v.push(key(1_043 * MS, 0, 1, 0));
         v
     };
-    // Play 1's time 0 is session time 1.0 s. The retry at 1.5 s of play
-    // time (session 2.5 s) starts play 2, whose time 0 is session 3.5 s.
     let one = s
         .play(script(
             press(vec![connect(0)]),
@@ -2313,8 +2116,6 @@ fn key_sounds_and_bgm_follow_each_play_across_a_retry() {
                 audio::ScheduledKind::Bgm { .. } => None,
             })
             .collect();
-        // The press, received 1.003 s into the play, on the session clock;
-        // its sound starts two to three 10 ms periods later.
         assert_eq!(keys.len(), 1);
         let (key_origin, key_at) = keys[0];
         assert_eq!(key_origin, TimeUs(origin + 1_003 * MS));
@@ -2323,8 +2124,6 @@ fn key_sounds_and_bgm_follow_each_play_across_a_retry() {
             (20 * MS..=30 * MS).contains(&delay),
             "key sound {delay} us late"
         );
-        // The BGM at 1.2 s, 5 ms early for the output latency, within a
-        // frame (1/48 000 s).
         let bgm: Vec<_> = scheduled
             .iter()
             .filter(|x| matches!(x.kind, audio::ScheduledKind::Bgm { .. }))
@@ -2343,8 +2142,6 @@ fn key_sounds_and_bgm_follow_each_play_across_a_retry() {
 #[test]
 fn plan_sizes_axes_at_1khz_and_buttons_per_source() {
     let (_dir, root) = temp_root();
-    // The final deadline is 1180 ms; with the 1 s lead-in the window is
-    // 2.18 s, 3 whole seconds.
     let chart = taps(&[(1, 1_000)]);
     let mut settings = tapestry_settings(&root);
     settings.device.controller.lanes = vec![
@@ -2362,20 +2159,14 @@ fn plan_sizes_axes_at_1khz_and_buttons_per_source() {
         ..Parts::standard(&root, &settings.player)
     };
     let loaded = Loaded::load(root.clone(), settings, &chart_file(&root), config(), parts).unwrap();
-    // The keyboard records its 8 lanes, capped at 240 edges a second
-    // together, and retry and quit, a press and a release each in all. The
-    // controller records a button (60) and the axis it declares (1000
-    // reports a second). Over 3 s.
     let kinds = [DeviceKind::Keyboard, DeviceKind::Controller];
     let plan = loaded.plan(&kinds, &[vec![], vec![x_axis()]]).unwrap();
     assert_eq!(plan.device.sources[1].axes.len(), 1);
     assert_eq!(plan.logic.inputs, 3 * (240 + 60 + 1000) + 2 * 2);
-    // An axis the controller does not declare is never read: no room.
     let plan = loaded.plan(&kinds, &[]).unwrap();
     assert_eq!(plan.logic.inputs, 3 * (240 + 60) + 2 * 2);
 }
 
-/// The X axis, declared absolute 0..=255 in 8 bits.
 fn x_axis() -> input::hid::AxisCap {
     input::hid::axis_cap(ControlId(0x1_0030), true, 0, 255, 8).unwrap()
 }
@@ -2383,10 +2174,6 @@ fn x_axis() -> input::hid::AxisCap {
 #[test]
 fn keyboards_bound_only_to_retry_and_quit_add_no_rate() {
     let (_dir, root) = temp_root();
-    // The controller plays: 7 buttons (min(7 × 60, 240) = 240 edges a
-    // second) and the axis (1000 reports a second). Keyboards bind only
-    // retry and quit: a press and a release each per keyboard, whatever
-    // the window's length.
     let window = |chart: Chart, keyboards: usize| {
         let mut settings = tapestry_settings(&root);
         settings.device.keyboard.lanes = Vec::new();
@@ -2412,15 +2199,12 @@ fn keyboards_bound_only_to_retry_and_quit_add_no_rate() {
         axes.extend(vec![vec![]; keyboards]);
         loaded.plan(&kinds, &axes).unwrap().logic.inputs
     };
-    // Final deadline 1.18 s, 3 whole seconds with the lead-in; 100.18 s,
-    // 102 whole seconds.
     assert_eq!(window(taps(&[(1, 1_000)]), 1), 3 * 1240 + 4);
     assert_eq!(window(taps(&[(1, 1_000)]), 14), 3 * 1240 + 14 * 4);
     assert_eq!(window(taps(&[(1, 100_000)]), 1), 102 * 1240 + 4);
     assert_eq!(window(taps(&[(1, 100_000)]), 14), 102 * 1240 + 14 * 4);
 }
 
-/// A loaded session of `chart` whose controller binds `axes` axes.
 fn loaded_with_axes(root: &DataRoot, chart: Chart, axes: u32) -> Loaded {
     let mut settings = tapestry_settings(root);
     settings.device.controller.lanes = (0..axes)
@@ -2439,9 +2223,6 @@ fn loaded_with_axes(root: &DataRoot, chart: Chart, axes: u32) -> Loaded {
 #[test]
 fn a_play_too_long_to_record_is_refused_before_it_starts() {
     let (_dir, root) = temp_root();
-    // A 15-minute chart: final deadline 900.18 s, with the lead-in 902
-    // whole seconds. The keyboard's 10 keys get 240 edges a second, the
-    // controller's axis 1000 reports.
     let loaded = loaded_with_axes(&root, taps(&[(1, 900_000)]), 1);
     let both = [DeviceKind::Keyboard, DeviceKind::Controller];
     let axes = [vec![], vec![x_axis()]];
@@ -2468,16 +2249,12 @@ fn a_play_too_long_to_record_is_refused_before_it_starts() {
             section: false,
         }
     );
-    // The keyboard alone fits: its 902 × 240 + 4 inputs are reserved
-    // whole.
     let plan = loaded.plan(&[DeviceKind::Keyboard], &[]).unwrap();
     assert_eq!(plan.logic.inputs, 902 * 240 + 4);
 }
 
 #[test]
 fn recording_policy_fits_the_standard_decoder() {
-    // For any number of sources the most a play may record, with each
-    // source's disconnect, decodes under the standard limits.
     let chart = taps(&[(1, 1_000)]);
     let decodable = replay::max_record_events(&replay::DecodeLimits::STANDARD);
     for n in 1..=8 {
@@ -2494,8 +2271,6 @@ fn recording_policy_fits_the_standard_decoder() {
         assert!(r.bytes(r.capacity()) <= game::RECORDING_MEMORY);
         assert!(r.bytes(r.capacity() + 1) > game::RECORDING_MEMORY);
     }
-    // Indicator: how long a play one keyboard, and one keyboard with a
-    // controller's axis, can record.
     let one = DeviceSettings::default().profile(&[DeviceKind::Keyboard], &[]);
     let r = game::Reservation::of(
         &chart,
@@ -2525,8 +2300,6 @@ fn fixed_costs_alone_can_refuse_a_play() {
     assert!(r.fits(0));
     assert!(r.fits(2));
     assert!(!r.fits(3));
-    // A chart whose fixed part alone is beyond the budget fits nothing,
-    // not even a play that records no input.
     let r = game::Reservation {
         fixed: game::RECORDING_MEMORY + 1,
         per_input: 5,
@@ -2540,8 +2313,6 @@ fn fixed_costs_alone_can_refuse_a_play() {
 #[test]
 fn a_chart_too_large_to_reserve_is_refused_without_inputs() {
     let (_dir, root) = temp_root();
-    // 600 thousand notes: their share of the output alone is beyond the
-    // budget. No control is recorded, so the window needs no input.
     let mut b = ChartBuilder::new(150_000);
     for i in 0..600_000_i64 {
         b = b.tap(
@@ -2575,14 +2346,12 @@ fn a_chart_too_large_to_reserve_is_refused_without_inputs() {
 #[test]
 fn bms_ingest_leaves_missing_sounds_to_the_sound_table() {
     let dir = tempfile::tempdir().unwrap();
-    // The loader only resolves the path; the bytes need not be audio.
     fs::write(dir.path().join("kick.wav"), b"RIFF").unwrap();
     let text =
         "#BPM 120\n#WAV01 kick.wav\n#WAV02 snare.wav\n#WAV03 hat.wav\n#FOO 1\n#00111:010203\n";
     let ingested = game::BmsIngest
         .ingest(text.as_bytes(), dir.path(), 0, bms_model::Speed::NORMAL)
         .unwrap();
-    // One warning, the unknown header; none per missing file.
     assert_eq!(ingested.warnings.len(), 1);
     assert!(ingested.warnings[0].contains("UnknownHeader"));
     let missing: Vec<&str> = ingested
@@ -2595,8 +2364,6 @@ fn bms_ingest_leaves_missing_sounds_to_the_sound_table() {
     assert_eq!(missing, ["snare.wav", "hat.wav"]);
 }
 
-/// The tapestry preset with the BAD window `ms` each side: its final deadline
-/// is the last note plus `ms`.
 fn bad_edge(ms: i64) -> rules::RulePreset {
     let mut p = rules::tapestry();
     p.id = format!("bad-{ms}");
@@ -2606,7 +2373,6 @@ fn bad_edge(ms: i64) -> rules::RulePreset {
     p
 }
 
-/// Re-evaluates `report`'s record of `chart` under `preset`.
 fn under(
     report: &PlayReport,
     chart: &Chart,
@@ -2623,7 +2389,6 @@ fn under(
     ReEvaluate::under(&ctx, preset).unwrap()
 }
 
-/// When `events` reach the final deadline.
 fn song_end(events: &[eval::JudgeEvent]) -> Option<TimeUs> {
     events
         .iter()
@@ -2639,7 +2404,6 @@ fn all_cleared(e: &eval::Evaluation) -> bool {
 fn as_played_matches_live() {
     use replay::verify::Coverage;
     let chart = taps(&NOTES);
-    // Played to the end, and retried at 1.5 s.
     for retry in [None, Some(1_500 * MS)] {
         let (_dir, root) = temp_root();
         let mut s = session(&root, &chart, &Events::default());
@@ -2664,8 +2428,6 @@ fn as_played_matches_live() {
     }
 }
 
-/// A play of taps at 1 s and 60 s, both hit on time, under the tapestry
-/// preset, played to the end.
 fn sixty_seconds() -> (Chart, PlayReport) {
     let notes = [(1, 1_000), (2, 60_000)];
     let chart = taps(&notes);
@@ -2675,8 +2437,6 @@ fn sixty_seconds() -> (Chart, PlayReport) {
     items.extend(presses(&notes));
     let one = s.play(script(items, &[])).unwrap();
     assert_eq!(one.end, PlayEnd::Completed);
-    // The tapestry preset's late BAD edge, 180 ms, puts the final deadline
-    // at 60.180 s, and the recording ends there, within a step.
     assert_eq!(song_end(&one.live), Some(TimeUs(60_180 * MS)));
     let (_, watermark) = status(&one);
     assert!(
@@ -2691,7 +2451,6 @@ fn what_if_with_a_later_final_deadline_completes_and_clears() {
     use replay::verify::Coverage;
     let (chart, one) = sixty_seconds();
     let (_, watermark) = status(&one);
-    // A 220 ms edge: the final deadline is 60.220 s, after the recording.
     let r = under(&one, &chart, &bad_edge(220));
     assert!(!r.as_played);
     assert!(r.evaluation.completed);
@@ -2705,7 +2464,6 @@ fn what_if_with_a_later_final_deadline_completes_and_clears() {
 fn what_if_with_an_equal_or_earlier_final_deadline_is_covered_by_the_recording() {
     use replay::verify::Coverage;
     let (chart, one) = sixty_seconds();
-    // Another preset with the same 180 ms edge, and one with 150 ms.
     let mut equal = bad_edge(180);
     for t in equal.tables.each_mut() {
         t.windows.great = rules::Window::symmetric(50 * MS);
@@ -2722,8 +2480,6 @@ fn what_if_with_an_equal_or_earlier_final_deadline_is_covered_by_the_recording()
 #[test]
 fn what_if_of_an_aborted_play_stops_at_the_watermark() {
     use replay::verify::Coverage;
-    // Taps at 1 s and 2 s hit on time; retried at 2.170 s, before the
-    // tapestry preset's final deadline at 2.180 s.
     let notes = [(1, 1_000), (2, 2_000)];
     let chart = taps(&notes);
     let (_dir, root) = temp_root();
@@ -2739,9 +2495,6 @@ fn what_if_of_an_aborted_play_stops_at_the_watermark() {
         (TimeUs(2_150 * MS)..TimeUs(2_170 * MS)).contains(&watermark),
         "{watermark:?}"
     );
-    // Under 220 ms the final deadline (2.220 s) is beyond the watermark:
-    // not complete. Under 150 ms it (2.150 s) is before it: complete, but
-    // an aborted play still clears nothing.
     for (ms, completed) in [(220, false), (150, true)] {
         let r = under(&one, &chart, &bad_edge(ms));
         assert!(!r.as_played);
@@ -2777,8 +2530,6 @@ fn under_checks_the_evaluator_version_first() {
             Err(game::ReEvaluationError::UnsupportedEvaluator(6))
         );
     }
-    // A capture cancelled before playback is refused before that: it has
-    // no played attempt, and the result extension gives it no score.
     record.status.end = replay::EndStatus::CancelledBeforePlayback(replay::CancelReason::Quit);
     record.status.finalized = TimeUs(0);
     let ctx = game::ResultContext {
@@ -2800,8 +2551,6 @@ fn under_checks_the_evaluator_version_first() {
     );
 }
 
-/// The chosen preset fails to load and is then restored to the same rules:
-/// the restore is reported, so the failure shown can be cleared.
 #[test]
 fn a_restored_preset_is_reported_after_a_failure() {
     let (_dir, root) = temp_root();
@@ -2819,11 +2568,6 @@ fn a_restored_preset_is_reported_after_a_failure() {
     assert_eq!(shelf.check(), None);
 }
 
-/// A user preset that is a symbolic link is refused naming the file, both
-/// as the chosen preset and in the shelf's list, so no preset is read from
-/// outside the folder. On Windows, making the link needs the right to make
-/// symbolic links (Developer Mode); without that right alone the test says
-/// so and checks nothing, and any other failure to make it fails the test.
 #[test]
 fn user_preset_links_are_refused() {
     let (_dir, root) = temp_root();
@@ -2869,7 +2613,6 @@ fn user_preset_links_are_refused() {
     assert_eq!(entry.preset, None);
 }
 
-/// What a sink heard after a play's result.
 #[derive(Clone, Debug, PartialEq)]
 struct Heard {
     saved: Option<PathBuf>,
@@ -2878,8 +2621,6 @@ struct Heard {
     summary: game::ResultSummary,
 }
 
-/// Saves through local records and remembers each play it hears about,
-/// answering with its count.
 struct Listening {
     records: game::LocalRecords,
     heard: Rc<RefCell<Vec<Heard>>>,
@@ -2920,15 +2661,11 @@ fn listening(
     (session_with(root, parts), heard)
 }
 
-/// Each recorded play reaches the sink once after its result, with its
-/// saved path, the chart just played and the play's summary, and the
-/// sink's answer is the report's; a play that recorded nothing does not.
 #[test]
 fn finish_play_hands_each_recorded_play_to_the_sink() {
     let (_dir, root) = temp_root();
     let chart = taps(&NOTES);
     let (mut s, heard) = listening(&root, &chart, root.records());
-    // Retried at the first step: nothing recorded.
     let none = s
         .play(script(vec![connect(0)], &[(-999 * MS, Command::Retry)]))
         .unwrap();
@@ -2958,8 +2695,6 @@ fn finish_play_hands_each_recorded_play_to_the_sink() {
     }
 }
 
-/// A play whose record could not be saved still reaches the sink, with
-/// why, and its summary.
 #[test]
 fn failed_save_reaches_the_sink_unsaved() {
     let (_dir, root) = temp_root();
@@ -2985,10 +2720,6 @@ fn failed_save_reaches_the_sink_unsaved() {
 
 #[test]
 fn a_session_round_restores_at_its_lead_in_start() {
-    // A 60 s BGM sound at 5 s whose level counts its 10 ms blocks, and
-    // targets at 10 and 12 s. The round of [10 s, 13 s) opens at 7.8 s and
-    // its audio is restored at 8 s: the first frame that sounds is the
-    // sound's 3.00 s block, and the BGM goes on from there.
     let (_dir, root) = temp_root();
     let chart = ChartBuilder::new(120_000)
         .sound("long.wav")
@@ -3048,10 +2779,6 @@ fn a_session_round_restores_at_its_lead_in_start() {
 
 #[test]
 fn a_practice_set_before_the_session_starts_is_checked_against_its_engine() {
-    // The practice is set on the loaded chart, and the session started
-    // with an engine playing the chart's BGM alone, not the round's
-    // schedule, which also holds the key sound of the tap at 2 s outside
-    // the section: the round is refused before recording opens.
     let (_dir, root) = temp_root();
     let mut chart = ChartBuilder::new(120_000)
         .sound("key.wav")
@@ -3085,8 +2812,6 @@ fn a_practice_set_before_the_session_starts_is_checked_against_its_engine() {
             .map(|&e| e.into())
             .collect::<Vec<audio::ScheduledSound>>()
     );
-    // A round's key sounds outside its section play at the background
-    // volume, as its BGM does.
     assert!(
         loaded
             .audio_schedule()
@@ -3110,8 +2835,6 @@ fn a_practice_set_before_the_session_starts_is_checked_against_its_engine() {
             .any(|e| matches!(e, SessionEvent::Start { .. }))
     );
     assert!(!root.path().join("records").exists());
-    // Set through the session, the engine takes the round's schedule and
-    // the round plays.
     session.set_practice(Some(practice)).unwrap();
     let report = session
         .play(script(vec![connect(0)], &[(12_000 * MS, Command::Quit)]))
@@ -3119,8 +2842,6 @@ fn a_practice_set_before_the_session_starts_is_checked_against_its_engine() {
     assert!(report.record.is_some());
 }
 
-/// A record sink that saves locally and answers every best read with
-/// `answer`, noting each key it is asked.
 struct Lookup {
     local: game::LocalRecords,
     answer: game::BestLookup,
@@ -3138,7 +2859,6 @@ impl game::RecordSink for Lookup {
     }
 }
 
-/// `n` taps on key 1, 100 ms apart from 1 s, the file's SHA-256 all 7s.
 fn taps_n(n: i64) -> Chart {
     let mut b = ChartBuilder::new(150_000);
     for i in 0..n {
@@ -3149,12 +2869,8 @@ fn taps_n(n: i64) -> Chart {
     chart
 }
 
-/// The keys a [`Lookup`] was asked.
 type Asked = Arc<std::sync::Mutex<Vec<game::BestKey>>>;
 
-/// `chart` loaded with the player's `target`, its best reads answered with
-/// `answer` (no record sink for `None`), an autoplay session when
-/// `autoplay`; and the keys asked.
 fn scored(
     root: &DataRoot,
     ingest: Box<dyn ChartIngest>,
@@ -3184,14 +2900,6 @@ fn scored(
     (loaded, asked)
 }
 
-/// C11 (stage 3, S10-10): a play reads its best once as it begins, under
-/// the result's key (the chart file's and the play preset's SHA-256): a
-/// known best gives its EX, a known-empty one 0, both known; a failed read
-/// or no library gives 0, not known, the target still from the setting;
-/// an autoplay reads as a play does; a chart a `#RANDOM` drew has
-/// `"next"` at the maximum, its ranks over the drawn chart's notes, and a
-/// chart whose values all come from `#SETRANDOM` reads as one without
-/// `#RANDOM`. 27 notes: a maximum of 54, rank `k` at `2k`.
 #[test]
 fn a_play_begins_with_its_best_and_target_by_case() {
     use game::{BestLookup, ScoreBasis, ScoreTarget};
@@ -3222,7 +2930,6 @@ fn a_play_begins_with_its_best_and_target_by_case() {
     let random = || Box::new(Drew(fixed())) as Box<dyn ChartIngest>;
     let next = ScoreTarget::Next;
     let cases = [
-        // `"next"` above 40: rank 21, 42.
         (
             "known",
             built(taps_n(27)),
@@ -3232,7 +2939,6 @@ fn a_play_begins_with_its_best_and_target_by_case() {
             basis(40, true, 42),
             1,
         ),
-        // `"next"` above 0: rank 15, 30.
         (
             "known empty",
             built(taps_n(27)),
@@ -3306,8 +3012,6 @@ fn a_play_begins_with_its_best_and_target_by_case() {
             "{name}: before"
         );
         loaded.begin_play();
-        // The play's choice is captured with its target, an autoplay's
-        // too.
         let expected = ScoreBasis {
             setting: Some(target),
             ..expected
@@ -3363,8 +3067,6 @@ fn a_practice_round_keeps_whether_a_random_drew() {
     }
 }
 
-/// C11: a practice round reads nothing and has neither a best nor a
-/// target; the full play after it reads again.
 #[test]
 fn a_practice_round_reads_no_best() {
     use game::{BestLookup, ScoreBasis, ScoreTarget};
@@ -3409,10 +3111,6 @@ fn a_practice_round_reads_no_best() {
     assert_eq!(asked.lock().unwrap().len(), 1);
 }
 
-/// A record sink that saves locally and answers each read of a play's
-/// best and progress with the next of `answers` (the last one again once
-/// they run out), noting each query; its `best_before` is never the
-/// play's read, and counts its calls.
 struct Paced {
     local: game::LocalRecords,
     answers: Vec<game::PlayBest>,
@@ -3444,13 +3142,11 @@ impl game::RecordSink for Paced {
     }
 }
 
-/// The queries a [`Paced`] sink was asked, and its `best_before` calls.
 type PacedAsked = (
     Arc<std::sync::Mutex<Vec<Option<game::ProgressQuery>>>>,
     Arc<std::sync::atomic::AtomicUsize>,
 );
 
-/// `chart` loaded with its play reads answered by `answers` in turn.
 fn paced(
     root: &DataRoot,
     ingest: Box<dyn ChartIngest>,
@@ -3472,7 +3168,6 @@ fn paced(
     (loaded, asked)
 }
 
-/// A known best of EX `ex`.
 fn known_best(ex: u32) -> game::BestLookup {
     game::BestLookup::Known(game::BestScore {
         plays: 3,
@@ -3483,12 +3178,8 @@ fn known_best(ex: u32) -> game::BestLookup {
     })
 }
 
-/// 27 judgments of EX 40 under the tapestry preset: `greats` GREATs first,
-/// then PERFECTs and GREATs alternating while both remain, so the series
-/// is not the line.
 fn progress_40(greats_first: usize) -> Box<[rules::Judgment]> {
     use rules::Judgment::{Great, Perfect};
-    // 13 PERFECTs and 14 GREATs: 26 + 14 = 40.
     let mut out = vec![Great; greats_first];
     let (mut p, mut g) = (13, 14 - greats_first);
     while p + g > 0 {
@@ -3504,8 +3195,6 @@ fn progress_40(greats_first: usize) -> Box<[rules::Judgment]> {
     out.into_boxed_slice()
 }
 
-/// The cumulative EX of `judgments` under the tapestry weights, worked
-/// from them one by one.
 fn cumulative(judgments: &[rules::Judgment]) -> Vec<u32> {
     let mut out = vec![0];
     for j in judgments {
@@ -3519,20 +3208,12 @@ fn cumulative(judgments: &[rules::Judgment]) -> Vec<u32> {
     out
 }
 
-/// A play reads its best and its progress in one read when it begins: a
-/// known best with a known progress gives the attempt the progress's
-/// series under the play preset; a chart a `#RANDOM` drew asks for no
-/// progress, and one whose values all come from `#SETRANDOM` asks as one
-/// without `#RANDOM`; a known-empty or unavailable best, a missing or refused
-/// progress, or one that does not end at the best give none, the best
-/// still read. A practice round reads nothing.
 #[test]
 fn the_play_reads_its_progress_with_its_best() {
     use game::{BestLookup, PlayBest, ProgressLookup, ProgressQuery};
     let progress = progress_40(6);
     let series = cumulative(&progress);
     assert_eq!((series.len(), series[27]), (28, 40));
-    // Not the line: the GREATs first put the series below it at p = 6.
     assert!(series[6] < 40 * 6 / 27);
     let query = Some(ProgressQuery {
         targets: 27,
@@ -3626,7 +3307,6 @@ fn the_play_reads_its_progress_with_its_best() {
             "{name}"
         );
     }
-    // A practice round reads nothing; the full play after it does.
     let (_dir, root) = temp_root();
     let (mut loaded, (asked, _)) = paced(
         &root,
@@ -3650,10 +3330,6 @@ fn the_play_reads_its_progress_with_its_best() {
     assert_eq!(*asked.lock().unwrap(), vec![query]);
 }
 
-/// The best and its progress come from one read: a sink whose state
-/// changes from play A to play B (equal EX, another progress) after each
-/// read gives the attempt A's best and A's series, never B's, and is read
-/// once.
 #[test]
 fn the_best_and_its_pace_come_from_one_read() {
     use game::{PlayBest, ProgressLookup};
@@ -3681,8 +3357,6 @@ fn the_best_and_its_pace_come_from_one_read() {
     assert_eq!(before.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
-/// C12: START held and released in READY cancels nothing and reads no
-/// best again: the play's one read stands.
 #[test]
 fn a_hold_in_ready_reads_no_best_again() {
     const START: ControlId = ControlId(0x12);
@@ -3726,8 +3400,6 @@ fn a_hold_in_ready_reads_no_best_again() {
     )
     .unwrap();
     s.with_start_gate(&plan, options).unwrap();
-    // START held at −300 ms, released at −100 ms: READY goes on, its
-    // chart time 0 where it was.
     let mut items = vec![connect(0), start(-300, 1), start(-100, 0)];
     for &(n, t) in &NOTES[..3] {
         items.push(key(t * MS, 0, n, 1));
@@ -3738,15 +3410,6 @@ fn a_hold_in_ready_reads_no_best_again() {
     assert_eq!(asked.lock().unwrap().len(), 1);
 }
 
-/// C13: the parser's 1× profile reaches the attempt unchanged through the
-/// production ingestion at ×1.5. The chart starts at 240 BPM with one note
-/// at 0, changes to 120 BPM at 1 s with notes at exactly 1 000 000 µs,
-/// 1.5 s, 2 s and 2.5 s, then has a 0.5 s STOP and a note at 3 s. The
-/// profile keeps the notes in their 1× seconds (the remapped chart has the
-/// first 120 BPM note at 666 666 µs, second 0) and the STOP's stopped row,
-/// which the parser's own STOP lengths give. MAIN is the whole chart's,
-/// 120, neither the initial tempo nor a practice section's (240 over the
-/// first note alone). A speed change keeps the load's profile and MAIN.
 #[test]
 fn the_parsers_1x_profile_reaches_the_attempt_at_another_speed() {
     let (_dir, root) = temp_root();
@@ -3786,15 +3449,11 @@ fn the_parsers_1x_profile_reaches_the_attempt_at_another_speed() {
     assert_eq!(*profile, parser);
     assert_eq!(loaded.chart().timeline.meta().initial, bpm(240));
     assert_eq!(loaded.attempt().main, Some(bpm(120)));
-    // The attempt carries the speed its chart is loaded at, which places a
-    // play skin's cursors at 1× times, and the preset's judge areas.
     assert_eq!(loaded.attempt().speed, speed);
     assert_eq!(
         loaded.attempt().areas,
         game::judge_areas(loaded.chart(), &rules::tapestry())
     );
-    // A practice round over the first note alone: its own MAIN is 240,
-    // the attempt's stays the whole chart's.
     let practice = game::Practice {
         start: TimeUs(0),
         end: TimeUs(500 * MS),
@@ -3820,11 +3479,6 @@ fn the_parsers_1x_profile_reaches_the_attempt_at_another_speed() {
     assert_eq!(again.main, Some(bpm(120)));
 }
 
-/// The whole chart's MAIN tempo a play skin's main BPM reads, through the
-/// production ingestion: 10 notes at 120 BPM in measure 1 and 11 at 180 BPM
-/// in measure 2 give 180, neither the initial tempo nor the first notes'.
-/// A practice round over measure 1 alone, whose own MAIN is 120, keeps 180,
-/// and so does a load at k = 10 (50 %) and its rounds.
 #[test]
 fn the_attempts_main_is_the_whole_charts_in_a_section_and_at_any_speed() {
     let (_dir, root) = temp_root();
@@ -3848,7 +3502,6 @@ fn the_attempts_main_is_the_whole_charts_in_a_section_and_at_any_speed() {
         assert_eq!(loaded.chart().timeline.meta().initial, bpm(120));
         loaded.begin_play();
         assert_eq!(loaded.attempt().main, Some(bpm(180)), "{twentieths}");
-        // Measure 1, 2 s to 4 s in the chart's 1× time.
         let practice = game::Practice {
             start: TimeUs(1_900 * MS),
             end: TimeUs(3_950 * MS),
@@ -3872,7 +3525,6 @@ fn the_attempts_main_is_the_whole_charts_in_a_section_and_at_any_speed() {
     }
 }
 
-/// A chart whose MAIN is 120 BPM.
 fn chart_at_120() -> bms_model::Chart {
     bms_model::ChartBuilder::new(120_000)
         .tap(bms_model::Lane::new(1).unwrap(), TimeUs(1_000 * MS))

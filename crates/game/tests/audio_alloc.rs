@@ -1,11 +1,3 @@
-//! The audio thread neither allocates nor frees across retries, loads,
-//! practice rounds' restores and the decision tone: each play's command
-//! queue and restore, and each bank a load replaces, go back to the game
-//! thread to be dropped
-//! there, and the control messages travel through a preallocated queue. Only the audio loop's steps are counted
-//! (see `counting`); this file holds a single test. Profiles and the
-//! positive control: design.md "Scope of No Allocation".
-
 mod common;
 mod counting;
 
@@ -41,14 +33,9 @@ fn audio_loop_neither_allocates_nor_frees_across_retries() {
         counting::track(false);
     };
     steps(&mut worker, 5);
-    // The first play and 3 retries, each with key sounds; the second is
-    // cancelled and the last sealed.
     for play in 0..4_i64 {
         let origin = TimeUs((100 + play * 400) * MS);
-        // Between plays the queue deepens to three periods and back.
         control.request_queued_periods(if play % 2 == 0 { 3 } else { 2 });
-        // Each play a volume change on every channel, which the counted
-        // steps take.
         for (channel, volume) in [
             (game::Channel::System, 0.45),
             (game::Channel::Key, 0.2),
@@ -56,12 +43,7 @@ fn audio_loop_neither_allocates_nor_frees_across_retries() {
         ] {
             control.set_volume(channel, volume).unwrap();
         }
-        // Before the third play another chart.s sounds are loaded: the
-        // audio thread swaps them in and hands the old ones back.
         if play == 2 {
-            // First one that times out while the audio thread stalls: the
-            // thread takes it late, in a counted step, and its answer is
-            // freed by the next load, on the game thread.
             assert_eq!(
                 control.load(
                     bank(&chart),
@@ -81,7 +63,6 @@ fn audio_loop_neither_allocates_nor_frees_across_retries() {
             });
         }
         let (mut sink, queue) = audio_link_at(64, origin);
-        // Each play carries its own gain, applied on the audio thread.
         let gain = audio::Gain::new(if play % 2 == 0 { 1.0 } else { 0.5 }).unwrap();
         control.play_at(origin, queue, gain, None).unwrap();
         for k in 0..3 {
@@ -105,22 +86,16 @@ fn audio_loop_neither_allocates_nor_frees_across_retries() {
     assert!(control.done());
     assert_eq!(control.queued_periods(), Some(Some(2)));
     assert_eq!(counting::calls(), 0);
-    // Three practice rounds whose restores are placed, fall back and are
-    // refused, the last rung out to its end: the plans are made and freed
-    // here, and travel with the starts.
     let restorer = game::Restorer::new(
         control.seek_source(),
         chart.bgm.iter().map(|&e| e.into()).collect(),
     );
     for (round, late) in [(0, 0), (1, 25), (2, 75)] {
-        // Chart time 1 s is 200 ms after the opening.
         let written = i64::try_from(worker.engine().written()).unwrap();
         let origin = TimeUs(written * 1_000 / 48 + 10 * MS - 800 * MS);
         let restore = restorer
             .plan(control.counters().frame_line(origin), TimeUs(1_000 * MS))
             .unwrap();
-        // A slow game thread: the output passes the first plan's frame, or
-        // both plans' frames.
         steps(&mut worker, late);
         let (mut sink, queue) = audio_link_at(64, origin);
         control
@@ -157,9 +132,6 @@ fn audio_loop_neither_allocates_nor_frees_across_retries() {
         assert!(n < 200, "never done");
     }
     assert_eq!(counting::calls(), 0);
-    // The decision tone: its first start, a start again while it sounds,
-    // and the steps it sounds through, each start taken in the worker's
-    // control step: nothing allocated or freed.
     control.play_tone();
     steps(&mut worker, 5);
     assert!(worker.engine().tone_sounding());
@@ -167,12 +139,6 @@ fn audio_loop_neither_allocates_nor_frees_across_retries() {
     steps(&mut worker, 80);
     assert!(!worker.engine().tone_sounding());
     assert_eq!(counting::calls(), 0);
-    // The system sounds (design.md "Audio", system sounds): the game
-    // thread's draws, starts, stops and tone requests in play, and audio
-    // steps that install a generation over one still sounding, send the
-    // silent one back and leave it in the return ring, and take the empty
-    // install, which sends the other back too. The generations are built
-    // before, and the returns dropped after, what is counted.
     {
         use audio::{GenId, SystemGeneration, SystemKind};
 
@@ -227,12 +193,6 @@ fn audio_loop_neither_allocates_nor_frees_across_retries() {
         let back: Vec<_> = std::iter::from_fn(|| control.take_system_return()).collect();
         assert_eq!(back.len(), 2, "both left in the return ring");
     }
-    // The return ring's room bounds the installs: with the generations not
-    // taken back at three, a pick's install is refused, and the empty
-    // install, admitted as the fourth, fills the ring; then both are
-    // refused until the game thread takes the returns, and each one taken
-    // frees one place. The audio steps neither allocate nor free, and
-    // every generation handed over comes back.
     {
         use audio::{GenId, SystemGeneration, SystemKind};
         use game::SystemInstallError;
@@ -308,9 +268,6 @@ fn audio_loop_neither_allocates_nor_frees_across_retries() {
         returned.sort();
         assert_eq!(returned, handed, "every generation handed over came back");
     }
-    // Three gated practice attempts, each cancelled before its commit: its
-    // cancellation is taken and acknowledged, its restore goes back with
-    // the next play, and so is the exit.
     let gate = input::StartGate::new();
     let transport = |generation| game::TransportGate {
         gate: gate.clone(),

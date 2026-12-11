@@ -1,31 +1,3 @@
-//! The audio tail's feedback and a full play's ending through the play
-//! lifecycle up to its result (design.md "Play Lifecycle", the audio
-//! tail), on a rig with the real audio thread's loop (`AudioControl` and
-//! `AudioWorker` on a simulated output, stepped as its buffer events fall
-//! due) and the real source set, on a virtual clock, run by
-//! [`game::live::run_chart`] so each play's result is shown: while the BGM
-//! keeps the tail going, fresh presses sound and light their lanes without
-//! changing the record, the live stream or the totals; a full play holds
-//! until its audio is done and its play time has reached its finish
-//! anchor plus 5 s and the skin's finish margin, then fades out for the
-//! skin's fadeout, converting nothing, before its result; every way out of
-//! the hold or the fade-out ends the feedback first, so a press after it
-//! neither sounds nor lights; the audio thread's report that the audio
-//! ended counts only when it names every key sound the queue accepted; and
-//! a practice round's ring-out keeps its limits, with no hold and no
-//! fade-out.
-//!
-//! State × event table (each cell pinned by the test named):
-//!
-//! | State \ event | fresh press | release / scratch | staged, input offset | audio done | stale done |
-//! |---|---|---|---|---|---|
-//! | Playing | judged (existing) | judged (existing) | merged by the watermark (existing) | — | — |
-//! | Completion step | ≤ watermark judged; beyond it staged | as press | staged kept, record holds it (`tail_feedback`) | — | — |
-//! | Audio tail | sounds, lights, unjudged (`tail_presses_sound_and_light`) | lane off, deadline at its time (`tail_feedback`) | converted first, evaluation time (`tail_feedback`) | ends the tail (`tail_presses_sound_and_light`) | ignored until consumed (`a_stale_audio_report_does_not_end_the_tail`) |
-//! | Fade-out | not converted, silent (`the_fade_out_converts_no_press`) | not converted | not converted | — | — |
-//! | Exit: ran out, retry, skip, close, suspend, focus loss, device loss, input, audio or screen failure, in the hold or the fade-out | not converted, silent (`every_ending_exit_ends_the_feedback_first`) | not converted | dropped with the sources | — | — |
-//! | Exit: practice ring-out | before its end: faded; after: silent (`a_rounds_ring_out_keeps_its_limits`) | — | — | with the play time at its end | as above | — |
-
 mod common;
 
 use std::path::Path;
@@ -46,9 +18,7 @@ use input::{
 };
 use replay::{BuildProvenance, ReceiveMethod};
 
-/// Where the rig's clock starts.
 const CLOCK_START: i64 = 7_300_000;
-/// The input offset every play is evaluated with.
 const OFFSET: i64 = 3_000;
 const KEYBOARD: DeviceId = DeviceId(4);
 
@@ -80,11 +50,6 @@ impl ChartIngest for Built {
     }
 }
 
-/// Key 1's taps at 1.0 s (sound 1) and 1.1 s (sound 2), key 2's tap at
-/// 1.05 s without a sound, and a BGM sound at 1.0 s (sound 0), [`BGM`]
-/// long by default: the play completes at 1.28 s, its last note ends at
-/// [`T`], and its hold lasts to its audio's end at about 7 s, past the
-/// 6.1 s its finish anchor gives.
 fn chart() -> Chart {
     let mut chart = ChartBuilder::new(150_000)
         .sound("bgm.wav")
@@ -101,12 +66,9 @@ fn chart() -> Chart {
     chart
 }
 
-/// The chart's last note's end, its finish anchor: chart time 1.1 s.
 const T: i64 = 1_100 * MS;
-/// The BGM's default length (ms).
 const BGM: i64 = 6_000;
 
-/// The BGM `bgm_ms` long, each key sound 10 ms.
 fn bank(bgm_ms: i64) -> std::sync::Arc<SoundBank> {
     let key = || Sound::mono(vec![500; 480]);
     let bgm = usize::try_from(bgm_ms).unwrap() * RATE as usize / 1_000;
@@ -120,23 +82,18 @@ fn loaded(dir: &Path) -> Loaded {
     loaded_with(dir, chart(), None)
 }
 
-/// A session of `chart`, autoplayed with `autoplay`.
 fn loaded_with(dir: &Path, chart: Chart, autoplay: Option<game::AutoKeySounds>) -> Loaded {
     loaded_on(dir, chart, autoplay, None)
 }
 
-/// A session of [`chart`] whose records go to [`NotingSink`], noting in
-/// `order`.
 fn loaded_noting(dir: &Path, order: &Order) -> Loaded {
     loaded_sinking(dir, NotingSink::new(dir, order))
 }
 
-/// A session of [`chart`] whose records go to `sink`.
 fn loaded_sinking(dir: &Path, sink: NotingSink) -> Loaded {
     loaded_on(dir, chart(), None, Some(Box::new(sink)))
 }
 
-/// [`loaded_with`], its records going to `records` when given.
 fn loaded_on(
     dir: &Path,
     chart: Chart,
@@ -148,7 +105,6 @@ fn loaded_on(
     settings.device.input_offset_us = OFFSET;
     let chart_path = dir.join("play.chart");
     std::fs::write(&chart_path, b"built in code").unwrap();
-    // An autoplay session saves nothing, as the player makes it.
     let base = if autoplay.is_some() {
         Parts::unsaved(&settings.player)
     } else {
@@ -174,14 +130,8 @@ fn loaded_on(
     Loaded::load(root, settings, &chart_path, config, parts).unwrap()
 }
 
-/// Where a rig and its record sink note the lifecycle's steps, in order.
 type Order = std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>;
 
-/// A record sink that saves locally, noting in `order` when it saves, when
-/// it counts a play and when it is asked for the totals. Its save takes
-/// `save_for` on `clock`, if given, and fails when `save_fails`; it counts
-/// each play into its totals' plays and answers `count` for it, and the
-/// totals unless `no_totals`.
 struct NotingSink {
     local: game::LocalRecords,
     order: Order,
@@ -194,8 +144,6 @@ struct NotingSink {
 }
 
 impl NotingSink {
-    /// A sink saving under `dir`, noting in `order`, that saves at once,
-    /// counts each play as its first and answers the totals.
     fn new(dir: &Path, order: &Order) -> Self {
         Self {
             local: game::LocalRecords::new(DataRoot::new(dir.to_owned()).records()),
@@ -242,13 +190,11 @@ impl game::RecordSink for NotingSink {
     }
 }
 
-/// The control the default key config binds to lane `n`.
 fn code(n: u8) -> ControlId {
     let keys = DeviceSettings::default().keyboard;
     ControlId(keys.lanes.iter().find(|k| k.lane == n).unwrap().control)
 }
 
-/// Lane `n`'s key set to `value` at play time `ms`.
 fn key(ms: i64, n: u8, value: i32) -> ScriptItem {
     item(
         ms * MS,
@@ -268,22 +214,17 @@ fn item(at: i64, action: Action) -> ScriptItem {
     }
 }
 
-/// Lane `n` tapped at play time `ms`, released 20 ms later.
 fn tap(ms: i64, n: u8) -> [ScriptItem; 2] {
     [key(ms, n, 1), key(ms + 20, n, 0)]
 }
 
-/// Both of key 1's notes hit.
 fn hits() -> Vec<ScriptItem> {
     [tap(1_000, 1), tap(1_100, 1)].concat()
 }
 
-/// What one step's view showed.
 #[derive(Clone, Debug)]
 struct Seen {
-    /// The play it belongs to, from 1.
     play: usize,
-    /// The play time of the step.
     at: i64,
     complete: bool,
     fading: Option<TimeUs>,
@@ -291,88 +232,50 @@ struct Seen {
     tally: Tally,
     finalized: Option<TimeUs>,
     events: u64,
-    /// The judgment bins' bin 1 (the chart's second 1, all its notes)
-    /// and whether they are available.
     bins: ([u32; game::JUDGE_CHANNELS], bool),
 }
 
-/// The game's threads on a virtual clock: each wait moves it 1 ms, feeds
-/// the script's batches up to the play's time, and runs the audio
-/// thread's steps that fall due.
 struct Tail {
     clock: std::sync::Arc<VirtualClock>,
     sources: SourceSet,
     script: ScriptedInput,
-    /// Commands at play times.
     commands: Vec<(i64, Command)>,
-    /// The window closes at this play time.
     quit_at: i64,
     origin: Option<TimeUs>,
     participants: Vec<(DeviceId, Option<u64>)>,
     control: AudioControl,
     worker: AudioWorker,
     out: Failing,
-    /// The input thread is gone from this play time on.
     input_fails_at: i64,
-    /// The screen fails from this play time on.
     screen_fails_at: i64,
     probes: rtrb::Consumer<AudioProbe>,
-    /// Key sounds the engine scheduled.
     key_starts: usize,
     side: Option<RenderSide>,
     seen: Vec<Seen>,
-    /// The play time of the step that sealed or rang out the audio.
     completed_at: Option<i64>,
-    /// Each play's report.
     reports: Vec<PlayReport>,
     handoffs: usize,
     feedback_ends: usize,
     cancels: usize,
-    /// The play skin's declared ending and Closing.
     ending: PlayEnding,
     close: Option<TimeUs>,
-    /// Plays opened.
     plays: usize,
-    /// Each end screen shown: its play time, the report and the summary.
-    /// One made ready in a fade phase shows at the phase's end.
     shown: Vec<(i64, PlayReport, Option<ViewSummary>)>,
-    /// A fade phase is on ([`Rig::fade_phase`] to [`Rig::fade_ended`]).
     in_fade: bool,
-    /// The end screen made ready in the fade phase, shown at its end.
     held_show: Option<(PlayReport, Option<ViewSummary>)>,
-    /// How each play's fade phase ended ([`Rig::fade_ended`]), by play.
     fade_ends: Vec<(usize, FadeEnd)>,
-    /// The fade phase's, the play's and the result's steps, in order.
     order: Order,
-    /// The play times each fade phase's deadline moved to.
     skipped: Vec<i64>,
-    /// The play time of each fade phase's end ([`Rig::fade_ended`]).
     fade_ended_at: Vec<i64>,
-    /// The play time each fade phase's result took the input over from.
     takeovers: Vec<i64>,
-    /// How far past its deadline a fade phase's wait wakes, in µs (a
-    /// descheduled game thread); zero: the next millisecond.
     wake_late: i64,
-    /// A fade phase's waits hold the game thread to this play time (a
-    /// game thread descheduled while commands queue); zero: no hold.
     look_after: i64,
-    /// How long the turntable's pause after a save holds the game thread,
-    /// in µs (a descheduled game thread before the flow goes on).
     pause_after_save: i64,
-    /// The totals each result's own view read, as its layout is asked for.
     totals: Vec<Option<Option<game::PlayerTotals>>>,
-    /// An autoplay session's input side, polled on the play's timeline in
-    /// place of the script, with the controls it records.
     feeder: Option<(AutoplayInput, Vec<ControlId>)>,
-    /// The play time of the first wait after the seal at which the audio
-    /// thread reported the audio done.
     audio_done_at: Option<i64>,
-    /// READY states opened ([`Rig::ready_began`]) and plays admitted to
-    /// Closing ([`Rig::closing_began`]).
     readies: u32,
     closings: u32,
-    /// The full play's fade-out as [`Rig::fade_began`] gave it: its start
-    /// and its end on the clock (development builds).
     #[cfg(feature = "dev-tools")]
     fade_began: Option<(TimeUs, TimeUs)>,
 }
@@ -382,7 +285,6 @@ impl Tail {
         Self::with_bgm(items, commands, quit_at, BGM)
     }
 
-    /// [`Tail::new`] with the BGM `bgm_ms` long.
     fn with_bgm(
         items: Vec<ScriptItem>,
         commands: &[(i64, Command)],
@@ -402,9 +304,6 @@ impl Tail {
         Self::on(script, commands, quit_at, engine, common::sources())
     }
 
-    /// An autoplay session of `loaded` with the BGM `bgm_ms` long: its
-    /// generated input fed on the play's timeline, its merged schedule (the
-    /// BGM and autoplay's key sounds) in the audio engine.
     fn autoplay(loaded: &Loaded, bgm_ms: i64) -> Self {
         let made = loaded.autoplay().unwrap();
         let queue_capacity = made.queue_capacity();
@@ -426,8 +325,6 @@ impl Tail {
         rig
     }
 
-    /// A rig whose input comes from `script`, on `engine` and a source set
-    /// of `sources`.
     fn on(
         script: ScriptedInput,
         commands: &[(i64, Command)],
@@ -502,7 +399,6 @@ impl Tail {
         }
     }
 
-    /// The play's view as the screen reads it now, kept.
     fn sample(&mut self) {
         let at = self.play_time().unwrap();
         if let Some(side) = &mut self.side {
@@ -521,12 +417,10 @@ impl Tail {
         }
     }
 
-    /// The first play's tail views, from the completion on.
     fn tail(&self) -> impl Iterator<Item = &Seen> {
         self.seen.iter().filter(|s| s.play == 1 && s.complete)
     }
 
-    /// Where the first play's views first published a fade-out, if any.
     fn fading(&self) -> Option<TimeUs> {
         self.seen
             .iter()
@@ -534,7 +428,6 @@ impl Tail {
             .find_map(|s| s.fading)
     }
 
-    /// How the first play's fade phase ended, if it had one.
     fn fade_end(&self) -> Option<FadeEnd> {
         self.fade_ends
             .iter()
@@ -542,7 +435,6 @@ impl Tail {
             .map(|&(_, how)| how)
     }
 
-    /// The play time the first play's result showed at, if it did.
     fn shown_at(&self) -> Option<i64> {
         self.shown
             .iter()
@@ -572,8 +464,6 @@ impl Rig for Tail {
                 None => self.script.poll(TimeUs(now), &mut self.sources),
             }
         }
-        // A failed output takes no more steps here; the failure is
-        // published to the control side.
         while !self.out.failed && self.out.inner.next_wake() <= self.clock.now() {
             self.out.failed = self.worker.step(&mut self.out).is_err();
         }
@@ -592,8 +482,6 @@ impl Rig for Tail {
         Some(self.commands.remove(i).1)
     }
 
-    /// A command keeps its receipt, its scripted time, however late it is
-    /// taken; one received after `until` stays.
     fn take_received(&mut self, until: TimeUs) -> Option<(Command, TimeUs)> {
         let (origin, now) = (self.origin?, self.play_time()?);
         let i = self
@@ -604,9 +492,6 @@ impl Rig for Tail {
         Some((c, TimeUs(origin.0 + at)))
     }
 
-    /// The next millisecond, or, in a fade phase that wakes late, at once
-    /// `wake_late` past `deadline`; in a fade phase, never before
-    /// `look_after`.
     fn idle_wait(&mut self, deadline: TimeUs) {
         self.wait();
         while self.in_fade && self.wake_late > 0 && self.clock.now().0 < deadline.0 + self.wake_late
@@ -635,8 +520,6 @@ impl Rig for Tail {
         self.totals.push(screen.totals());
     }
 
-    /// The window closes at `quit_at`, or once a result has shown: the
-    /// run ends there.
     fn quitting(&self) -> bool {
         !self.shown.is_empty() || self.play_time().is_some_and(|t| t >= self.quit_at)
     }
@@ -786,16 +669,12 @@ impl Rig for Tail {
             .push((self.play_time().unwrap(), report.clone(), summary));
     }
 
-    /// The fade-out's view, published as the phase begins, is what the
-    /// screen draws from here: no step follows it.
     fn fade_phase(&mut self, _start: TimeUs, _deadline: TimeUs) {
         self.order.lock().unwrap().push("fade phase");
         self.in_fade = true;
         self.sample();
     }
 
-    /// The result made ready in the phase shows at its end, unless a
-    /// retry or a close withdrew it.
     fn fade_ended(&mut self, how: FadeEnd, takeover: TimeUs) {
         self.order.lock().unwrap().push("fade ended");
         self.fade_ended_at.push(self.play_time().unwrap());
@@ -813,13 +692,10 @@ impl Rig for Tail {
     }
 }
 
-/// A steady simulated device whose writes fail from the wake at
-/// `fail_from` on (the rig's clock).
 struct Failing {
     inner: SimDevice,
     last: TimeUs,
     fail_from: TimeUs,
-    /// A write failed: the audio thread takes no more steps.
     failed: bool,
 }
 
@@ -843,13 +719,10 @@ impl audio::AudioOutput for Failing {
     }
 }
 
-/// One play of `items` with `commands`, the window closing at `quit_at`
-/// or once its result has shown.
 fn played(items: Vec<ScriptItem>, commands: &[(i64, Command)], quit_at: i64) -> (Tail, PlayReport) {
     played_with(items, commands, quit_at, |_| {})
 }
 
-/// [`played`] on a rig `setup` changes first.
 fn played_with(
     items: Vec<ScriptItem>,
     commands: &[(i64, Command)],
@@ -859,15 +732,11 @@ fn played_with(
     played_on(Tail::new(items, commands, quit_at), setup)
 }
 
-/// The chart played on `rig`, which `setup` changes first, until the window
-/// closes: the rig and the first play's report.
 fn played_on(mut rig: Tail, setup: impl FnOnce(&mut Tail)) -> (Tail, PlayReport) {
     let dir = tempfile::tempdir().unwrap();
     let mut loaded = loaded(dir.path());
     setup(&mut rig);
     let run = game::live::run_chart(&mut loaded, &mut rig);
-    // An input thread gone ends the run with its error, once the play is
-    // over.
     if rig.input_fails_at == i64::MAX {
         run.unwrap();
     } else {
@@ -877,15 +746,12 @@ fn played_on(mut rig: Tail, setup: impl FnOnce(&mut Tail)) -> (Tail, PlayReport)
     (rig, report)
 }
 
-/// One play of `items` with the BGM `bgm_ms` long and the skin declaring
-/// `ending`, until its result shows.
 fn ending(items: Vec<ScriptItem>, bgm_ms: i64, ending: PlayEnding) -> (Tail, PlayReport) {
     played_on(Tail::with_bgm(items, &[], i64::MAX, bgm_ms), |rig| {
         rig.ending = ending;
     })
 }
 
-/// A declared ending of `finish_margin_ms` and `fadeout_ms`.
 const fn declared(finish_margin_ms: i64, fadeout_ms: i64) -> PlayEnding {
     PlayEnding {
         finish_margin: TimeUs(finish_margin_ms * MS),
@@ -893,7 +759,6 @@ const fn declared(finish_margin_ms: i64, fadeout_ms: i64) -> PlayEnding {
     }
 }
 
-/// Every note hit, key 2's included: a full combo.
 fn all_hits() -> Vec<ScriptItem> {
     let mut items = hits();
     items.extend(tap(1_050, 2));
@@ -909,12 +774,6 @@ fn input(held: bool, pressed: Option<i64>, released: Option<i64>) -> LaneInput {
     }
 }
 
-/// While the BGM keeps the tail going, key 1 tapped twice sounds twice
-/// (its latest note's sound), key 2's soundless note and key 3's empty
-/// lane stay silent, and each lights its lane at its evaluation time;
-/// the record, the live stream, the totals and the finalized watermark
-/// equal those of the same play with no tail presses, and the tail ends
-/// once the audio has ended, the presses' sounds included.
 #[test]
 fn tail_presses_sound_and_light_without_changing_the_play() {
     let (quiet, quiet_report) = played(hits(), &[], i64::MAX);
@@ -931,7 +790,6 @@ fn tail_presses_sound_and_light_without_changing_the_play() {
     assert_eq!(report.live, quiet_report.live);
     assert_eq!(report.tally, quiet_report.tally);
     assert_eq!((rig.handoffs, rig.feedback_ends), (1, 1));
-    // The two hits' sounds, then the two tail taps'.
     assert_eq!(quiet.key_starts, 2);
     assert_eq!(rig.key_starts, 4);
     let frozen = rig.tail().next().unwrap().clone();
@@ -941,9 +799,6 @@ fn tail_presses_sound_and_light_without_changing_the_play() {
             (s.tally, s.finalized, s.events),
             (frozen.tally, frozen.finalized, frozen.events)
         );
-        // The judgment bins likewise (design.md "Rendering and Skins"):
-        // the three hits counted on the production route, the tail's
-        // presses and its idle steps counting nothing.
         assert_eq!(s.bins, frozen.bins);
     }
     let counted: u32 = frozen.bins.0.iter().sum();
@@ -961,29 +816,16 @@ fn tail_presses_sound_and_light_without_changing_the_play() {
     assert_eq!(last.lane(lane(1)), input(false, Some(2_500), Some(2_520)));
     assert_eq!(last.lane(lane(2)), input(false, Some(2_600), Some(2_620)));
     assert_eq!(last.lane(lane(3)), input(true, Some(2_700), None));
-    // Lit while held: the step after the press shows it.
     let at = |ms: i64| rig.tail().find(|s| s.at >= ms * MS).unwrap().input;
     assert_eq!(
         at(2_001).lane(lane(1)),
         input(true, Some(2_000), Some(1_120))
     );
-    // The tail outlasted the BGM (6 s from 1.0 s), which outlasts the
-    // hold's deadline (6.1 s), by no more than a few periods.
     let end = rig.tail().last().unwrap().at;
     assert!((6_900 * MS..7_100 * MS).contains(&end), "{end}");
     assert_eq!(rig.cancels, 0);
 }
 
-/// Every way out of a full play's hold or fade-out ends the feedback
-/// before anything else: a press received with the exit, in the step that
-/// takes it, is never converted and never sounds, the sources close once,
-/// and a cut stops the audio. The skin declares a 3 s finish margin and a
-/// 1 s fadeout, so the hold lasts to `T + 8 s` and the fade-out to
-/// `T + 9 s`; each exit is taken once in the hold (`T + 2.2 s`) and once in
-/// the fade-out (`T + 8.5 s`). Each changes nothing the play scored: its
-/// record, finalized watermark, live stream, totals, displayed gauge,
-/// result and shown summary equal those of the same input run out
-/// naturally; only its own diagnostics differ.
 #[test]
 fn every_ending_exit_ends_the_feedback_first() {
     let gone = Action::Disconnect(KEYBOARD);
@@ -1016,14 +858,10 @@ fn every_ending_exit_ends_the_feedback_first() {
             ("audio", (Vec::new(), Vec::new(), i64::MAX)),
             ("screen", (Vec::new(), Vec::new(), i64::MAX)),
         ];
-        // The play's chart time 0 on the rig's clock: its 1 s READY from
-        // the clock's start.
         let origin = CLOCK_START + 1_000 * MS;
         let base = || {
             let mut items = hits();
             items.extend(tap(2_000, 1));
-            // Received half a millisecond before the step that takes the
-            // exit, which its wait feeds with it.
             items.push(item(
                 at - 500,
                 Action::Packet(Packet {
@@ -1035,7 +873,6 @@ fn every_ending_exit_ends_the_feedback_first() {
             ));
             items
         };
-        // The same input, run out naturally.
         let (reference, natural) = played_with(base(), &[], i64::MAX, |rig| {
             rig.ending = ending_of;
         });
@@ -1062,7 +899,6 @@ fn every_ending_exit_ends_the_feedback_first() {
                 rig.ending = ending_of;
                 match name {
                     "input" => rig.input_fails_at = at,
-                    // A wake falls there, every 10 ms from the clock's start.
                     "audio" => rig.out.fail_from = TimeUs(origin + at),
                     "screen" => rig.screen_fails_at = at,
                     _ => {}
@@ -1070,11 +906,8 @@ fn every_ending_exit_ends_the_feedback_first() {
             });
             let what = format!("{phase}, {name}");
             assert_eq!(report.end, PlayEnd::Completed, "{what}");
-            // In the fade-out, it was published before the exit.
             let fading = (phase == "fade-out").then_some(TimeUs(T + 8_000 * MS));
             assert_eq!(rig.fading(), fading, "{what}");
-            // Nothing the play scored changed.
-            // The record whole: its packets, closing and flags.
             assert_eq!(report.record, natural.record, "{what}");
             assert_eq!(report.live, natural.live, "{what}");
             assert_eq!(report.tally, natural.tally, "{what}");
@@ -1082,8 +915,6 @@ fn every_ending_exit_ends_the_feedback_first() {
             assert_eq!(report.result, natural.result, "{what}");
             let finalized = |r: &Tail| r.tail().last().map(|s| s.finalized);
             assert_eq!(finalized(&rig), finalized(&reference), "{what}");
-            // Its own diagnostics: the hold's in the report; the fade
-            // phase's at its end, the play saved before it.
             let cut = match name {
                 "retry" => Some(AbortCause::Retry),
                 "close" => Some(AbortCause::Quit),
@@ -1116,8 +947,6 @@ fn every_ending_exit_ends_the_feedback_first() {
                 "{what}"
             );
             assert_eq!(report.closing, None, "{what}");
-            // Its result shows at the exit, the same as the natural one's,
-            // but for a retry, which plays again, and a close.
             let shown: Vec<_> = rig
                 .shown
                 .iter()
@@ -1130,13 +959,11 @@ fn every_ending_exit_ends_the_feedback_first() {
                 assert_eq!(shown[0].0, at, "{what}");
                 assert_eq!(shown[0].2, natural_shown, "{what}");
             }
-            // A retry's next play starts with no fade-out.
             if name == "retry" {
                 let next = rig.seen.iter().find(|s| s.play == 2).unwrap();
                 assert_eq!(next.fading, None, "{what}");
                 assert!(!next.complete, "{what}");
             }
-            // The view the screen keeps once the tail is over.
             if name != "retry" {
                 let kept = rig.side.as_mut().unwrap().view().input;
                 assert_eq!(
@@ -1145,7 +972,6 @@ fn every_ending_exit_ends_the_feedback_first() {
                     "{what}"
                 );
             }
-            // The hits and the tap at 2.0 s; never the press at the exit.
             assert_eq!(rig.key_starts, 3, "{what}");
             let last = rig.tail().last().unwrap();
             assert!(last.at < at, "{what}: {last:?}");
@@ -1162,10 +988,6 @@ fn every_ending_exit_ends_the_feedback_first() {
     }
 }
 
-/// A full play with a full combo and its audio done at `T + 0.4 s` holds
-/// to its finish anchor plus 5 s and the skin's 3 s finish margin, then
-/// publishes its fade-out there and shows its result after the skin's 1 s
-/// fadeout.
 #[test]
 fn the_result_waits_for_the_finish_margin_and_the_fade_out() {
     let (rig, report) = ending(all_hits(), 500, declared(3_000, 1_000));
@@ -1177,7 +999,6 @@ fn the_result_waits_for_the_finish_margin_and_the_fade_out() {
             .filter(|s| s.at < T + 8_000 * MS)
             .all(|s| s.fading.is_none())
     );
-    // From its start, every view publishes it.
     assert!(
         rig.tail()
             .filter(|s| s.at > T + 8_000 * MS)
@@ -1189,10 +1010,6 @@ fn the_result_waits_for_the_finish_margin_and_the_fade_out() {
     assert_eq!(rig.cancels, 0);
 }
 
-/// A full play's fade phase saves and counts the play and reads its
-/// result's totals at the phase's start, before its own view's layout is
-/// asked for; the play is over and reported at the phase's end, after the
-/// save (design.md "State Model", ResultPreparing).
 #[test]
 fn the_fade_phase_saves_at_its_start_and_ends_the_play_at_its_end() {
     let dir = tempfile::tempdir().unwrap();
@@ -1219,9 +1036,6 @@ fn the_fade_phase_saves_at_its_start_and_ends_the_play_at_its_end() {
     assert_eq!(rig.shown_at(), Some(T + 9_000 * MS));
 }
 
-/// The fade-out's start and its end, the start plus the skin's fadeout,
-/// reach the rig on its clock when the fade-out begins (development
-/// builds: a run record's mark).
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_fade_out_s_span_reaches_the_rig() {
@@ -1234,12 +1048,8 @@ fn the_fade_out_s_span_reaches_the_rig() {
     );
 }
 
-/// Audio still sounding at the hold's deadline delays the fade-out until
-/// it is done; the result follows the fadeout after that.
 #[test]
 fn a_long_audio_delays_the_fade_out() {
-    // The BGM from 1.0 s to `T + 9.5 s`: the audio side reports it done
-    // within a few periods of that, as it mixes ahead.
     let (rig, report) = ending(all_hits(), 9_600, declared(3_000, 1_000));
     let held = rig.fading().unwrap().0;
     assert!((T + 9_450 * MS..T + 9_550 * MS).contains(&held), "{held}");
@@ -1247,8 +1057,6 @@ fn a_long_audio_delays_the_fade_out() {
     assert_eq!(report.tail_cut, None);
 }
 
-/// The fade-out converts no input: a press in the hold sounds and lights
-/// its lane, one in the fade-out does neither.
 #[test]
 fn the_fade_out_converts_no_press() {
     let mut items = all_hits();
@@ -1268,34 +1076,25 @@ fn the_fade_out_converts_no_press() {
     assert_eq!(rig.shown_at(), Some(T + 9_000 * MS));
 }
 
-/// With no declaration a full play holds 5 s past its last note, not a
-/// round's 1.5 s nor until its audio's end, and shows no fade-out.
 #[test]
 fn a_full_play_without_a_declaration_holds_five_seconds() {
     let (mut rig, _) = ending(all_hits(), 500, PlayEnding::NONE);
     assert!(rig.seen.iter().all(|s| s.fading.is_none()));
-    // Nor the view kept after the tail: no fade-out was ever published.
     assert_eq!(rig.side.as_mut().unwrap().view().fading, None);
     assert_eq!(rig.shown_at(), Some(T + 5_000 * MS));
 }
 
-/// A negative fadeout is read as 0, and a fadeout of 0 has no fade-out:
-/// the play holds its finish margin and shows the result at the hold's
-/// end, with no fade phase.
 #[test]
 fn a_negative_fadeout_keeps_the_finish_margin() {
     for fadeout in [-1, 0] {
         let (mut rig, _) = ending(all_hits(), 500, declared(3_000, fadeout));
         assert!(rig.seen.iter().all(|s| s.fading.is_none()), "{fadeout}");
-        // Nor the view kept after the tail: no fade-out was ever published.
         assert_eq!(rig.side.as_mut().unwrap().view().fading, None, "{fadeout}");
         assert_eq!(rig.shown_at(), Some(T + 8_000 * MS), "{fadeout}");
         assert_eq!(rig.fade_end(), None, "{fadeout}");
     }
 }
 
-/// A negative finish margin is read as 0: the fade-out starts 5 s past
-/// the anchor and the result follows the fadeout after it.
 #[test]
 fn a_negative_finish_margin_holds_as_none() {
     let (rig, _) = ending(all_hits(), 500, declared(-3_000, 1_000));
@@ -1303,8 +1102,6 @@ fn a_negative_finish_margin_holds_as_none() {
     assert_eq!(rig.shown_at(), Some(T + 6_000 * MS));
 }
 
-/// A declaration past 10 s is honoured whole, and the quit key still shows
-/// the result at once within it.
 #[test]
 fn a_long_declaration_is_honoured() {
     let long = declared(12_000, 11_000);
@@ -1321,8 +1118,6 @@ fn a_long_declaration_is_honoured() {
     assert_eq!(rig.shown_at(), Some(quit));
 }
 
-/// The quit key in the hold shows the result at once, stopping the audio,
-/// with no fade-out.
 #[test]
 fn a_quit_in_the_hold_shows_the_result_at_once() {
     let quit = T + 2_000 * MS;
@@ -1334,12 +1129,9 @@ fn a_quit_in_the_hold_shows_the_result_at_once() {
     assert!(report.tail_skipped);
     assert_eq!(rig.cancels, 1);
     assert!(rig.seen.iter().all(|s| s.fading.is_none()));
-    // C26-2: the hold is no Closing.
     assert_eq!((rig.readies, rig.closings), (1, 0));
 }
 
-/// The quit key during the fade-out shows the result at once, without
-/// playing the rest of it.
 #[test]
 fn a_quit_during_the_fade_out_shows_the_result_at_once() {
     let quit = T + 8_500 * MS;
@@ -1349,19 +1141,12 @@ fn a_quit_during_the_fade_out_shows_the_result_at_once() {
     );
     assert_eq!(rig.fading(), Some(TimeUs(T + 8_000 * MS)));
     assert_eq!(rig.shown_at(), Some(quit));
-    // Skipped in the fade phase, the play saved before it.
     assert_eq!(rig.fade_end(), Some(FadeEnd::Skipped));
     assert!(!report.tail_skipped);
     assert_eq!(rig.cancels, 1);
-    // C26-2: nor is the fade-out.
     assert_eq!((rig.readies, rig.closings), (1, 0));
 }
 
-/// A quit and a retry received in the fade phase after the save, both
-/// pending when the game looks: the quit skips to the result, its receipt
-/// the takeover, and the phase takes no retry (design.md "State Model",
-/// ResultPreparing). The result shows, and the play is saved and counted
-/// once.
 #[test]
 fn a_retry_pending_with_a_skip_retries_nothing() {
     let quit = T + 8_200 * MS;
@@ -1380,10 +1165,6 @@ fn a_retry_pending_with_a_skip_retries_nothing() {
     assert!(!report.tail_skipped);
 }
 
-/// The chart played with every note hit, the skin declaring `ending`, with
-/// `commands`, its records going to a [`NotingSink`] on the rig's clock
-/// that `setup` changes first, until the window closes: the rig and the
-/// steps noted.
 fn sunk(
     ending: PlayEnding,
     commands: &[(i64, Command)],
@@ -1402,12 +1183,6 @@ fn sunk(
     (rig, order)
 }
 
-/// A save that outlasts its fade phase (design.md "State Model",
-/// ResultPreparing): a quit received before the fade's deadline and one
-/// received after it, both while the play is saved, belong to the ending
-/// play. Each skips to the result, shown once the save has ended, never
-/// leaving it; the first moves the deadline to its receipt. The result
-/// takes the input over at the save's end, the later of the two ends.
 #[test]
 fn a_save_past_the_fade_takes_its_commands_as_the_plays() {
     let save_end = T + 8_600 * MS;
@@ -1432,11 +1207,6 @@ fn a_save_past_the_fade_takes_its_commands_as_the_plays() {
     }
 }
 
-/// A quit received after the fade phase's deadline, the save ended before
-/// it, is the result's however late the game looks (design.md "State
-/// Model", ResultPreparing): the phase runs out at its deadline, where the
-/// result takes the input over, and the quit stays pending for the
-/// result. One received before the deadline is the phase's skip.
 #[test]
 fn a_quit_past_the_fade_deadline_is_the_results_however_late_the_look() {
     let deadline = T + 8_500 * MS;
@@ -1469,11 +1239,6 @@ fn a_quit_past_the_fade_deadline_is_the_results_however_late_the_look() {
     }
 }
 
-/// The result takes the input over from the save's end, read as the
-/// save returned: a game thread held after it, before the flow goes on,
-/// moves the takeover no later, so a quit received in that delay is the
-/// result's back, which withdraws its preparation, not the phase's skip
-/// (design.md "State Model", ResultPreparing).
 #[test]
 fn a_delay_after_the_save_moves_no_takeover() {
     let save_end = T + 8_600 * MS;
@@ -1497,14 +1262,10 @@ fn a_delay_after_the_save_moves_no_takeover() {
     );
     assert_eq!(rig.fade_end(), Some(FadeEnd::RanOut));
     assert!(rig.skipped.is_empty(), "{:?}", rig.skipped);
-    // The result's back, taken in its preparation: it withdraws it.
     assert!(rig.commands.is_empty(), "{:?}", rig.commands);
     assert_eq!(rig.shown_at(), None, "the quit withdrew the result");
 }
 
-/// A retry received while a save outlasts its fade phase retries once the
-/// save has ended, the play saved and counted once, without showing its
-/// result (design.md "State Model", ResultPreparing).
 #[test]
 fn a_retry_during_a_save_past_the_fade_retries_without_the_result() {
     let (rig, order) = sunk(
@@ -1535,12 +1296,6 @@ fn a_retry_during_a_save_past_the_fade_retries_without_the_result() {
     );
 }
 
-/// The result a fade phase activates shows the facts its play's save
-/// gave, as a result without a fade phase does (design.md "State Model",
-/// ResultPreparing): a failed save, a failed count, a previous best another
-/// writer changed, unavailable totals, and a retry in the fade phase (its
-/// next play's result counting the play once), each the same with the fade
-/// and without it.
 #[test]
 fn a_fade_phases_result_shows_its_saves_facts() {
     let previous = game::BestScore {
@@ -1557,8 +1312,6 @@ fn a_fade_phases_result_shows_its_saves_facts() {
         ineligible: None,
     };
     type Setup = Box<dyn Fn(&mut NotingSink)>;
-    // A case: its name, its sink's setup, and its retry's time in the fade
-    // and in the hold, if it retries.
     type Case = (&'static str, Setup, Option<(i64, i64)>);
     let cases: [Case; 5] = [
         ("save fails", Box::new(|s| s.save_fails = true), None),
@@ -1569,7 +1322,6 @@ fn a_fade_phases_result_shows_its_saves_facts() {
             None,
         ),
         ("no totals", Box::new(|s| s.no_totals = true), None),
-        // A retry in the fade, and its counterpart in the hold.
         (
             "retry",
             Box::new(|_| {}),
@@ -1577,8 +1329,6 @@ fn a_fade_phases_result_shows_its_saves_facts() {
         ),
     ];
     for (case, setup, retry) in cases {
-        // The last result's attempt, save, count and best, and totals, and
-        // how its play's fade phase ended.
         let facts = |fadeout: i64, retry: Option<i64>| {
             let commands: Vec<_> = retry.map(|at| (at, Command::Retry)).into_iter().collect();
             let (rig, _) = sunk(declared(3_000, fadeout), &commands, &setup);
@@ -1596,7 +1346,6 @@ fn a_fade_phases_result_shows_its_saves_facts() {
         let (held, none) = facts(0, retry.map(|r| r.1));
         assert!(end.is_some() && none.is_none(), "{case}: {end:?} {none:?}");
         assert_eq!(faded, held, "{case}");
-        // Each case's own fact.
         let (attempt, saved, best, _, totals) = &faded;
         match case {
             "save fails" => assert_eq!(*saved, Some(false)),
@@ -1614,9 +1363,6 @@ fn a_fade_phases_result_shows_its_saves_facts() {
     }
 }
 
-/// A retry received at the fade phase's deadline withdraws the result,
-/// which never shows, and plays again: the phase's command, read before
-/// its end (design.md "State Model", ResultPreparing).
 #[test]
 fn a_retry_at_the_fade_deadline_never_shows_the_result() {
     let deadline = T + 9_000 * MS;
@@ -1629,11 +1375,6 @@ fn a_retry_at_the_fade_deadline_never_shows_the_result() {
     assert_eq!(rig.plays, 2);
 }
 
-/// A quit once every note is judged but before the final deadline (the
-/// last note's late miss window) enters Closing, as a quit with notes
-/// left does: Closing is published, a fade-out never is, whatever the skin
-/// declares, its record ends midway below the final deadline, and Closing
-/// lasts the skin's declared 2 s.
 #[test]
 fn a_quit_after_the_last_judgment_before_the_final_deadline_closes() {
     let quit = T + 50 * MS;
@@ -1647,16 +1388,12 @@ fn a_quit_after_the_last_judgment_before_the_final_deadline_closes() {
     assert_eq!(report.end, PlayEnd::Aborted(AbortCause::Quit));
     let closing = report.closing.unwrap();
     assert_eq!(closing.ended_at.0 - closing.started_at.0, 2_000 * MS);
-    // Closing was published, and the view kept after it never faded.
     let kept = rig.side.as_mut().unwrap().view();
     assert_eq!(kept.closing, Some(closing.started_at));
     assert_eq!(kept.fading, None);
-    // Closing keeps the judgment bins the play counted: its three hits.
     assert!(kept.judge_bins.available);
     assert_eq!(kept.judge_bins.bins[1].iter().sum::<u32>(), 3);
     assert!(rig.seen.iter().all(|s| s.fading.is_none()));
-    // Every note was judged before the quit, and the play completes at
-    // 1.28 s: its record ends midway, before that.
     assert_eq!(report.tally.combo, 3);
     let finalized = rig.seen.iter().filter_map(|s| s.finalized).max().unwrap();
     assert!(finalized < TimeUs(1_280 * MS), "{finalized:?}");
@@ -1664,8 +1401,6 @@ fn a_quit_after_the_last_judgment_before_the_final_deadline_closes() {
     assert_eq!((rig.readies, rig.closings), (1, 1));
 }
 
-/// A full play's finish anchor is its last note's end; an autoplayed one's
-/// is its last object, a background sound after the last note included.
 #[test]
 fn the_finish_anchor_is_the_last_note_or_the_last_object() {
     let mut late = chart();
@@ -1681,8 +1416,6 @@ fn the_finish_anchor_is_the_last_note_or_the_last_object() {
     assert_eq!(auto.finish_anchor(), TimeUs(3_100 * MS));
 }
 
-/// The chart with a second BGM event of sound 0 at `T + 2 s`, after the
-/// last note: with the BGM 500 ms long the audio ends at `T + 2.5 s`.
 fn late_bgm() -> Chart {
     let mut late = chart();
     late.bgm.push(bms_model::BgmEvent {
@@ -1692,8 +1425,6 @@ fn late_bgm() -> Chart {
     late
 }
 
-/// An autoplay session of [`late_bgm`], the skin declaring `ending`, run
-/// with its real audio until its result shows.
 fn autoplayed(ending: PlayEnding) -> (Tail, PlayReport) {
     let dir = tempfile::tempdir().unwrap();
     let mut loaded = loaded_with(dir.path(), late_bgm(), Some(game::AutoKeySounds::Scheduled));
@@ -1704,27 +1435,19 @@ fn autoplayed(ending: PlayEnding) -> (Tail, PlayReport) {
     (rig, report)
 }
 
-/// Autoplay's audio ends with its late background sound, at `T + 2.5 s`;
-/// its hold runs 5 s from that sound's start, its last object, not from
-/// the last note, and with no declaration it shows its result there, with
-/// no fade-out and nothing saved.
 #[test]
 fn autoplay_finishes_after_its_last_background_sound() {
     let (mut rig, report) = autoplayed(PlayEnding::NONE);
     assert_eq!(report.end, PlayEnd::Completed);
-    // Every note judged by autoplay.
     assert_eq!(report.tally.combo, 3);
     let done = rig.audio_done_at.unwrap();
     assert!((T + 2_450 * MS..T + 2_550 * MS).contains(&done), "{done}");
     assert!(rig.seen.iter().all(|s| s.fading.is_none()));
     assert_eq!(rig.side.as_mut().unwrap().view().fading, None);
-    // The played anchor would give `T + 5 s`.
     assert_eq!(rig.shown_at(), Some(T + 7_000 * MS));
     assert!(report.saved.is_none());
 }
 
-/// Autoplay's fade-out starts at its hold's end, 5 s after its last
-/// background sound, and its result follows after the skin's fadeout.
 #[test]
 fn autoplays_fade_out_follows_its_last_background_sound() {
     let (rig, report) = autoplayed(declared(0, 1_000));
@@ -1735,17 +1458,10 @@ fn autoplays_fade_out_follows_its_last_background_sound() {
     assert!(report.saved.is_none());
 }
 
-/// The audio thread reports the sealed audio ended at the step where the
-/// BGM's last block is mixed; a press converted right after it, in the
-/// same tail step, makes that report stale: the tail goes on until the
-/// press's sound was taken and has played, instead of ending with it
-/// accepted and never heard.
 #[test]
 fn a_stale_audio_report_does_not_end_the_tail() {
     let (quiet, _) = played(hits(), &[], i64::MAX);
     let ended = quiet.tail().last().unwrap().at;
-    // Key 1 pressed half a millisecond before that step: its wait feeds
-    // the press after the report, and the step converts it.
     let mut items = hits();
     items.push(item(
         ended - 500,
@@ -1776,12 +1492,10 @@ fn a_stale_audio_report_does_not_end_the_tail() {
     assert!(end > ended, "{end} {ended}");
 }
 
-/// One practice round of key 1's section with `items`.
 fn round(items: Vec<ScriptItem>) -> (Tail, PlayReport) {
     round_declaring(items, PlayEnding::NONE)
 }
 
-/// [`round`] with the skin declaring `ending`, run to its result.
 fn round_declaring(items: Vec<ScriptItem>, ending: PlayEnding) -> (Tail, PlayReport) {
     let dir = tempfile::tempdir().unwrap();
     let mut loaded = loaded(dir.path());
@@ -1802,10 +1516,6 @@ fn round_declaring(items: Vec<ScriptItem>, ending: PlayEnding) -> (Tail, PlayRep
     (rig, report)
 }
 
-/// A practice round's tail rings out: a press during the ring-out sounds
-/// under its fade, one just before its end, whose sound would start past
-/// the end on the output, is converted but silent, and the round ends
-/// once the play's time has reached the end and the audio is done.
 #[test]
 fn a_rounds_ring_out_keeps_its_limits() {
     let (quiet, _) = round(hits());
@@ -1818,7 +1528,6 @@ fn a_rounds_ring_out_keeps_its_limits() {
     assert_eq!(report.end, PlayEnd::Completed);
     assert_eq!(report.tail_cut, None);
     assert_eq!(rig.completed_at, quiet.completed_at);
-    // The hits and the press at 1.5 s; the late one is past the end.
     assert_eq!(rig.key_starts, quiet.key_starts + 1);
     let last = rig.tail().last().unwrap();
     assert_eq!(
@@ -1832,10 +1541,6 @@ fn a_rounds_ring_out_keeps_its_limits() {
     assert!(rig.seen.iter().all(|s| s.fading.is_none()));
 }
 
-/// A practice round that does not repeat keeps its ring-out whatever the
-/// skin declares: it ends at the first wake at or past its completion
-/// plus 1.5 s with the audio done, with no fade-out, and its result shows
-/// before a full play's hold could end.
 #[test]
 fn a_non_repeating_round_ignores_the_declared_ending() {
     let (rig, report) = round_declaring(hits(), declared(3_000, 1_000));

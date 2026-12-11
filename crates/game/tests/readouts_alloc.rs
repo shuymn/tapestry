@@ -1,8 +1,3 @@
-//! The readout projections allocate nothing (design.md "Scope of No
-//! Allocation"): every projection and variant, full covers, an unknown
-//! hi-speed and unavailable references. This file holds a single test, so
-//! the harness's other threads are not tracked.
-
 mod counting;
 
 use bms_model::Speed;

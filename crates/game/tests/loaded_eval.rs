@@ -1,7 +1,3 @@
-//! Evaluation of loaded charts under one frozen input stream: the event
-//! stream depends on the chart's judgment times, kinds and sounds only, so
-//! display geometry never changes it (design.md "Chart Model").
-
 mod common;
 
 use std::fs;
@@ -13,7 +9,6 @@ use common::{MS, device, lane, press};
 use eval::{EvalInput, Evaluation, InputKind, PhysicalInputEvent, evaluate};
 use sha2::{Digest, Sha256};
 
-/// Few BPMs, STOPs at changes, measure lengths, long notes, BGM.
 const MIXED: &str = "\
 #BPM 137.5
 #BPM01 211.25
@@ -37,8 +32,6 @@ const MIXED: &str = "\
 #00513:01
 ";
 
-/// Sixty measures cycling three 6-digit BPMs, notes at sevenths, ninths and
-/// elevenths, STOPs (one shorter than a microsecond) and short measures.
 fn cycling() -> String {
     let mut text = String::from(
         "#BPM 147.123456\n#BPM01 333.333333\n#BPM02 98.765432\n#BPM03 222.222\n\
@@ -77,9 +70,6 @@ fn fixture(name: &str) -> Vec<u8> {
     fs::read(path).unwrap()
 }
 
-/// The frozen input: one keyboard pressing the lanes in turn every
-/// 29.017 ms from 0.3 s and releasing each 41.003 ms later, never derived
-/// from the chart it is played on.
 fn frozen_input() -> EvalInput {
     let mut events = Vec::new();
     for i in 0..1_200_i64 {
@@ -100,10 +90,6 @@ fn frozen_input() -> EvalInput {
     }
 }
 
-/// The evaluation as printed, less what only presentation reads (design.md
-/// "Policies, Combinations and Versions"): an empty POOR's deviation and
-/// each event's presses before it in its µs, so a change of results changes
-/// the digest and a presentation value does not.
 fn results(evaluation: &Evaluation) -> String {
     let full = format!("{evaluation:?}").replace(", end: false", "");
     let mut printed = String::with_capacity(full.len());
@@ -141,9 +127,6 @@ fn digest(evaluation: &Evaluation) -> String {
         .collect()
 }
 
-/// The digests pin the results of standard evaluator version 4, its
-/// events as printed less presentation-only values ([`results`]); display
-/// geometry takes no part in it.
 #[test]
 fn loaded_charts_evaluate_as_before() {
     let charts = [
@@ -188,7 +171,6 @@ fn loaded_charts_evaluate_as_before() {
     ];
     let got: Vec<(&str, &str)> = got.iter().map(|(n, d)| (*n, d.as_str())).collect();
     assert_eq!(got, expected);
-    // The input reaches notes: every chart has judgments made by a press.
     for (name, evaluation) in &evaluations {
         let pressed = evaluation.events.iter().filter(|e| {
             matches!(

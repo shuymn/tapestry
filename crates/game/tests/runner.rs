@@ -1,5 +1,3 @@
-//! The headless runner over whole plays.
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, TimeUs};
@@ -15,12 +13,9 @@ use input::{
 };
 use rules::{Judgment, RulePreset};
 
-/// Recording opens 1 s before chart time 0.
 const START: TimeUs = TimeUs(-1_000_000);
 const NOTES: i64 = 500;
 
-/// 500 notes 97 ms apart (every 5th a 60 ms long note) and one keyboard
-/// with a 3 ms input offset.
 fn play() -> (Chart, RulePreset, DeviceProfile) {
     (
         chart(NOTES, 97 * MS, 60 * MS),
@@ -63,12 +58,6 @@ fn autoplay_runner<'a>(
 
 #[test]
 fn autoplay_key_sounds_land_at_their_frames() {
-    // 40 taps 50 ms apart from 1.002 s, sounds 0, 1, 2 in turn; presses
-    // arrive 3 ms after their notes. The device wakes every 10 ms from
-    // START (-1 s), so a press at r lies 5 ms after a wake. It is judged
-    // within 2 ms (the next publication covers it), so the wake at r + 5 ms
-    // takes it; wake j writes from frame (j + 1) × 480, where the sound must
-    // start with its first sample.
     const N: i64 = 40;
     let mut b = ChartBuilder::new(150_000).sound("a").sound("b").sound("c");
     for i in 0..N {
@@ -111,8 +100,6 @@ fn autoplay_key_sounds_land_at_their_frames() {
         .collect();
     assert_eq!(common::onsets(&left), expected);
     for (i, &f) in expected.iter().enumerate() {
-        // Sound k is the constant 1000 + 7 k (common::bank), halved by
-        // the mixer's headroom.
         let first = f32::from(1_000 + 7 * i16::try_from(i % 3).unwrap()) / 65_536.0;
         assert_eq!(left[f], first, "note {i}");
     }
@@ -141,7 +128,6 @@ fn live_events_equal_batch_evaluation() {
     assert_eq!(judgments(runner.stream()).len(), 500);
 
     let record = runner.record();
-    // One press and one release per note.
     assert_eq!(record.events.len(), 1_000);
     assert_eq!(record.events, events);
     let batch = eval::evaluate(&chart, &record.eval_input().unwrap(), &rule).unwrap();
@@ -167,8 +153,6 @@ fn render_side_receives_every_effect_once() {
 #[test]
 fn full_effect_queue_drops_and_counts() {
     let (chart, rule, dev) = play();
-    // A judgment brings three events (the judgment and two gauges), so a
-    // queue of two overflows at each one.
     let (_, mut runner) = autoplay_runner(&chart, &rule, &dev, 2);
     assert_eq!(runner.run_to_end(TimeUs(MS)), RunOutcome::Complete);
 
@@ -176,18 +160,15 @@ fn full_effect_queue_drops_and_counts() {
     let dropped = usize::try_from(runner.dropped_effects()).unwrap();
     assert!(dropped > 0);
     assert_eq!(runner.effects().len() + dropped, n);
-    // What arrives is the stream's own events, in order.
     for e in runner.effects() {
         assert_eq!(runner.stream()[usize::try_from(e.seq).unwrap()], *e);
     }
     assert!(runner.effects().windows(2).all(|w| w[0].seq < w[1].seq));
-    // The view still carries every judgment.
     assert_eq!(runner.view().tally.counts.perfect, 500);
 }
 
 #[test]
 fn aborted_play_records_its_tail_unevaluated() {
-    // Taps on lanes 1, 2 and 3 at 1.0, 1.5 and 2.0 s.
     let chart = ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000 * MS))
         .tap(lane(2), TimeUs(1_500 * MS))
@@ -195,7 +176,6 @@ fn aborted_play_records_its_tail_unevaluated() {
         .build()
         .unwrap();
     let rule = rules::tapestry();
-    // Keyboard 1 lags 40 ms, so the global watermark trails keyboard 0's.
     let dev = device(&[0, 40 * MS]);
     let at = |t: i64, action| ScriptItem {
         at: TimeUs(t),
@@ -216,10 +196,7 @@ fn aborted_play_records_its_tail_unevaluated() {
         at(1_050_000, key(0, 1, 0)),
         at(1_540_000, key(1, 2, 1)),
         at(1_590_000, key(1, 2, 0)),
-        // Staged at the abort: popped, but beyond the global watermark.
         at(2_000_000, key(0, 3, 1)),
-        // Queued at the abort: pushed in the batch before the focus loss,
-        // which publishes nothing.
         at(2_019_500, key(0, 3, 0)),
         at(2_020_000, Action::FocusLoss),
     ]);
@@ -250,8 +227,6 @@ fn aborted_play_records_its_tail_unevaluated() {
         RunOutcome::Aborted(AbortCause::FocusLoss)
     );
 
-    // The last step before the abort ran at 2 019 000: both keyboards
-    // published 2 018 999, and keyboard 1's offset gives 1 978 999.
     let record = runner.record();
     assert_eq!(record.finalized, Some(TimeUs(1_978_999)));
     let ev = |t: i64, s: u16, l: u8, value: i32| PhysicalInputEvent {
@@ -275,8 +250,6 @@ fn aborted_play_records_its_tail_unevaluated() {
             ev(1_590_000, 1, 2, 0),
         ]
     );
-    // Only the two notes before the finalized watermark are judged; the
-    // tail's press is not.
     assert_eq!(
         judgments(runner.stream()),
         vec![
@@ -328,8 +301,6 @@ fn removing_the_last_device_aborts_at_the_finalized_watermark() {
         at(i64::MIN, Action::Connect(DeviceId(0), DeviceKind::Keyboard)),
         at(1_000_000, key(1)),
         at(1_050_000, key(0)),
-        // After lane 2's miss deadline (1 180 000): the device's final
-        // watermark would finalize the miss and the song end.
         at(1_200_000, Action::Disconnect(DeviceId(0))),
     ])
     .with_recorded(DeviceId(0), vec![control(lane(1)), control(lane(2))]);
@@ -351,7 +322,6 @@ fn removing_the_last_device_aborts_at_the_finalized_watermark() {
         common::audio(&chart, START),
     )
     .unwrap();
-    // Steps of 100 ms: the last one before the removal publishes 1 099 999.
     assert_eq!(
         runner.run_to_end(TimeUs(100 * MS)),
         RunOutcome::Aborted(AbortCause::LastSourceRemoved)
@@ -388,8 +358,6 @@ fn event_at_the_opening_belongs_to_the_play() {
             value,
         },
     };
-    // Lane 3 is held from before the opening; lane 1 is pressed in the
-    // first batch after it, in the same microsecond.
     let start = InputStart {
         opened_at: TimeUs(opened_at),
         held: vec![(SourceId(0), control(lane(3)), 1)],
@@ -469,7 +437,6 @@ fn device_beyond_the_source_limit_marks_the_record_incomplete() {
     let rule = rules::tapestry();
     let dev = device(&[0]);
     let events = input::autoplay(&chart, &dev.sources[0]).unwrap();
-    // Two keyboards, room for one source.
     let script = ScriptedInput::from_log(
         &InputStart::default(),
         &events,

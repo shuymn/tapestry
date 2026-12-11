@@ -1,10 +1,3 @@
-//! The loading state's opener (`game::opening`, plan S10 9.4a §2.1-§2.5),
-//! on a rig that stands in for the player: a virtual clock, the render
-//! side's first-frame acknowledgements, a tuning model with the window
-//! side's revision, held set, focus and acceptance, the input side's
-//! START and SELECT, and a preparation whose answers the test schedules.
-//! The window, input and render threads' own parts are the player's.
-
 mod common;
 
 use std::path::Path;
@@ -23,23 +16,14 @@ use input::{
 };
 use replay::{BuildProvenance, ReceiveMethod};
 
-/// Where the rig's clock starts: the chart's load is ready here.
 const T0: i64 = 7_300_000;
-/// The input offset every play is evaluated with.
 const OFFSET: i64 = 3_000;
-/// The display offset the settings start with.
 const DISPLAY: i64 = 2_000;
-/// The display offset's up key, a window-side tuning control.
 const DISPLAY_UP: u32 = 0x40;
-/// Another tuning control the window side holds (a lane cover key).
 const COVER: u32 = 0x70;
-/// One second: the `loadend` the rig's play skin declares unless a test
-/// sets another, and the quiet wait.
 const SECOND: i64 = 1_000_000;
-/// The pending preparation's poll slice, µs (production's 10 ms).
 const PREP_SLICE_US: i64 = 10_000;
 
-/// Lane 1 at 1.0 s and 1.5 s.
 fn chart() -> Chart {
     ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -63,8 +47,6 @@ fn config() -> SessionConfig {
     }
 }
 
-/// The chart loaded under the tapestry preset, or under the user preset
-/// `mine` when `preset` is given, with `policy` when given.
 fn loaded_with(
     dir: &Path,
     preset: Option<&rules::RulePreset>,
@@ -101,8 +83,6 @@ fn loaded(dir: &Path) -> Loaded {
     loaded_with(dir, None, None)
 }
 
-/// A record sink that saves nothing and answers every best read with
-/// `answer`, counting the reads.
 struct Lookups {
     answer: game::BestLookup,
     reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -121,9 +101,6 @@ impl game::RecordSink for Lookups {
     }
 }
 
-/// `chart` loaded under the tapestry preset with the player's `target`,
-/// its best reads answered with `answer` (no record sink for `None`); and
-/// the reads.
 fn scored(
     dir: &Path,
     chart: Chart,
@@ -152,7 +129,6 @@ fn scored(
     (loaded, reads)
 }
 
-/// A known best of `ex`.
 fn known(ex: u32) -> game::BestLookup {
     game::BestLookup::Known(game::BestScore {
         plays: 1,
@@ -163,12 +139,10 @@ fn known(ex: u32) -> game::BestLookup {
     })
 }
 
-/// The reads a [`Lookups`] counted.
 fn reads(n: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> usize {
     n.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// [`loaded`], practising the whole chart in repeated rounds.
 fn practising(dir: &Path) -> Loaded {
     let mut loaded = loaded(dir);
     let initial_gauges = loaded.preset().gauges.iter().map(|g| g.start).collect();
@@ -184,34 +158,22 @@ fn practising(dir: &Path) -> Loaded {
     loaded
 }
 
-/// The screen double's failure.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the surface is lost")]
 struct SurfaceLost;
 
-/// Something the tuning model takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ev {
-    /// A window-side tuning control pressed.
     Press(u32),
-    /// Released.
     Release(u32),
-    /// Pressed and released at once.
     Tap(u32),
-    /// The window loses focus.
     FocusLost,
-    /// Focus returns.
     FocusBack,
-    /// A press does not fit the held set.
     Overflow,
-    /// A read of the record finds it mid-write (`true`) until the write
-    /// ends (`false`), which wakes nothing.
     Unstable(bool),
-    /// A START play adjustment (the input side and the reducer).
     StartAdjust,
 }
 
-/// The tuning as the window side, the input side and the reducer keep it.
 #[derive(Clone, Debug)]
 struct Model {
     values: Tuning,
@@ -222,15 +184,11 @@ struct Model {
     overflow: bool,
     unstable: bool,
     focused: bool,
-    /// Focus was lost while acceptance was closed, since it last closed:
-    /// the input side defers an opening for focus.
     gap_lost: bool,
-    /// Focus was lost since acceptance last reopened.
     lost_since_reopen: bool,
     focus_losses: u64,
     last: Option<i64>,
     accepting: bool,
-    /// Presses that acted, and presses discarded while closed.
     acted: usize,
     discarded: usize,
 }
@@ -340,7 +298,6 @@ impl Model {
     }
 }
 
-/// What happens at a time or at a step.
 #[derive(Clone, Copy, Debug)]
 enum Happen {
     Ev(Ev),
@@ -349,28 +306,17 @@ enum Happen {
     InputFails,
     AudioFails,
     ScreenFails,
-    /// START is held from now for this long.
     Hold(i64),
-    /// The session policy shows this gauge from now on.
     Gauge(usize),
 }
 
-/// How a scripted cutoff ends ([`CutoffScript`]).
 #[derive(Clone, Copy, Debug)]
 enum CutoffEnd {
-    /// The render thread acknowledges it.
     CutOff,
-    /// A renderer dropped under it: the phase lost, with the screen's
-    /// failure latched as the drop latches it.
     Lost,
-    /// Never acknowledged.
     Waits,
 }
 
-/// The render side's cutoff, scripted ([`Rig::cutoff`]): every ask is
-/// logged as `cutoff` and answers `Waiting` until its `slices`-th park,
-/// where it ends as `end` and `with` happens; each park moves the clock a
-/// production slice (10 ms).
 #[derive(Clone, Copy, Debug)]
 struct CutoffScript {
     slices: usize,
@@ -390,104 +336,61 @@ impl CutoffScript {
     }
 }
 
-/// A rig on a virtual clock whose every wait (and every poll of the
-/// preparation) moves it 1 ms, but for the loading state's: those move it
-/// as production's do ([`LoadingRig::loading_wait`],
-/// [`LoadingRig::loading_poll`]).
 struct Loader {
     clock: VirtualClock,
     sources: SourceSet,
     script: ScriptedInput,
     commands: Vec<(i64, Command)>,
     closing: bool,
-    /// Every handshake, with its clock time.
     log: Vec<(i64, &'static str)>,
     failed: Option<InputWaitError>,
     output_failed: bool,
     screen_failed: bool,
-    /// Screen preparations from this one on fail (1-based).
     screen_fails_from: usize,
-    /// From this time on, the next look at the commands (`take`) also
-    /// loses the screen: a loss between two looks at it.
     screen_fails_at_take: Option<i64>,
     prepares: usize,
     screen: ScreenKey,
-    /// Final readinesses answering `Stale` with these screens, in order.
     stale: Vec<ScreenKey>,
     lifetime: u64,
-    /// The acknowledgements (visible from, lifetime, presented at).
     acks: Vec<(i64, u64, i64)>,
-    /// The declared loadend from a clock time on.
     loadends: Vec<(i64, Option<TimeUs>)>,
-    /// The loadend a specialization committed in the lifetime declares,
-    /// from the commit's answer on.
     commit_loadend: Option<Option<TimeUs>>,
     begun: Vec<game::PrepKey>,
-    /// The best and target of the attempt each preparation was begun
-    /// with: the last is the committed one's.
     scores: Vec<game::ScoreBasis>,
-    /// Each preparation's answer and the clock time it comes; then ready
-    /// at once.
     answers: Vec<(i64, Preparation)>,
     polls: Vec<(i64, u64)>,
     poll_fails: bool,
     readied: Vec<(u32, u64)>,
     model: Model,
-    /// Things that happen once the clock reaches their time.
     events: Vec<(i64, Happen)>,
-    /// Things that happen at a step's first handshake from now on.
     at_step: Vec<(&'static str, Happen)>,
-    /// START held over these clock intervals.
     holds: Vec<(i64, i64)>,
     gated: bool,
     generation: u32,
-    /// The opening names so many keyboards that the logic step refuses
-    /// the play.
     too_many_sources: bool,
     deferred_for_focus: bool,
     refresh_refuses: bool,
     restore_refuses: bool,
     audio_fails: bool,
-    /// Audio's readiness answers `Cancelled`, this happening as it does.
     audio_cancels: Option<Happen>,
     commit_waits: usize,
     commit_fails: bool,
     end_loading_waits: usize,
     end_loading_fails: bool,
-    /// The render side's cutoff: unscripted, cut off at once, logging
-    /// nothing.
     cutoff: Option<CutoffScript>,
-    /// The generations asked to close acceptance, by step.
     closes: Vec<(&'static str, u32)>,
     applied: Vec<TuningSnapshot>,
     origins: Vec<i64>,
     sounds: Option<AudioQueue>,
     sealed: bool,
     reports: Vec<PlayReport>,
-    /// A quit is pressed as the n-th recording opens (from 1): that play
-    /// is left in READY.
     quit_on_open: usize,
-    /// The final readiness finds the staging lost with nothing
-    /// structural changed.
     lost_staging: bool,
     opens: usize,
-    /// The loading state's waits and polls: the clock time each began
-    /// at and the `until` it was given.
     requests: Vec<(i64, Option<i64>)>,
-    /// The pending preparation's polls go through production's
-    /// [`game::poll_until`], each moving the clock 1 ms; their slices on the
-    /// monotonic clock, with the clock time each began at.
-    /// Each production poll's rig time and its slice's bounds: the
-    /// deadline measured from just after the poll began (at most the slice
-    /// `poll_until` asked for) and from the clock read before it (at least
-    /// that slice), so no assertion depends on how long the thread ran.
     production_poll: Option<Vec<(i64, std::time::Duration, std::time::Duration)>>,
-    /// When the rig's clock was last read (the production poll's bound).
     read_at: std::cell::Cell<Option<std::time::Instant>>,
-    /// The gauge [`Shown`] shows.
     shown: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    /// Taken right after the first snapshot at or after its time that is
-    /// quiet: an event between a quiet look and the copy that follows it.
     after_quiet: Option<(i64, Ev)>,
 }
 
@@ -566,8 +469,6 @@ impl Loader {
         self.happen_at(what, self.clock.now().0);
     }
 
-    /// What happens, at its own time `at` (an event keeps the time it was
-    /// received at, whenever the game thread looks).
     fn happen_at(&mut self, what: Happen, now: i64) {
         match what {
             Happen::Ev(ev) => self.model.take(ev, now),
@@ -581,7 +482,6 @@ impl Loader {
         }
     }
 
-    /// Logs `name` and runs what waits on it.
     fn step(&mut self, name: &'static str) {
         self.log.push((self.clock.now().0, name));
         while let Some(i) = self.at_step.iter().position(|(n, _)| *n == name) {
@@ -590,7 +490,6 @@ impl Loader {
         }
     }
 
-    /// The clock times `name` was logged at.
     fn times(&self, name: &str) -> Vec<i64> {
         self.log
             .iter()
@@ -599,12 +498,10 @@ impl Loader {
             .collect()
     }
 
-    /// The steps logged, in order.
     fn steps(&self) -> Vec<&'static str> {
         self.log.iter().map(|&(_, n)| n).collect()
     }
 
-    /// When recording opened: the one opening.
     fn opened_at(&self) -> i64 {
         let [at] = self.times("open")[..] else {
             panic!("{:?}", self.log);
@@ -616,8 +513,6 @@ impl Loader {
         self.times(name).len()
     }
 
-    /// What a wait serves once the clock moved: the input script, the
-    /// audio's commands and the happenings due.
     fn serve(&mut self) {
         let now = self.clock.now().0;
         assert!(
@@ -637,7 +532,6 @@ impl Loader {
         }
     }
 
-    /// A poll's answer for the clock now.
     fn answer(
         &mut self,
         handle: &mut game::PrepHandle,
@@ -660,10 +554,6 @@ impl Loader {
         Ok(game::PrepPoll::Done(answer))
     }
 
-    /// Takes a loading request from now, never for an instant already
-    /// reached (the wait would spin on it), and moves the clock to the
-    /// first of `ends` (now at the earliest) and `until`, where the look
-    /// runs.
     fn request(&mut self, until: Option<TimeUs>, ends: [Option<i64>; 3]) {
         let now = self.clock.now().0;
         assert!(
@@ -687,9 +577,6 @@ impl Loader {
         self.clock.advance(TimeUs(end - now));
     }
 
-    /// The next scripted happening that wakes production's parked wait:
-    /// an input event (the window unparks it), a command or a close; not
-    /// a record's write ending, a failure or the rest.
     fn next_wake(&self, now: i64) -> Option<i64> {
         self.events
             .iter()
@@ -698,14 +585,11 @@ impl Loader {
                     || matches!(what, Happen::Quit | Happen::Close)
             })
             .map(|&(at, _)| at)
-            // A held START's release changes the panels' level, which
-            // wakes it too.
             .chain(self.holds.iter().map(|&(_, to)| to))
             .filter(|&at| at > now)
             .min()
     }
 
-    /// The `until` the loading request beginning at `at` was given.
     fn until_at(&self, at: i64) -> Option<i64> {
         let [(_, until)] = self
             .requests
@@ -756,7 +640,6 @@ impl Rig for Loader {
             return Err(SurfaceLost);
         }
         if self.screen_failed {
-            // Built again: another device.
             self.screen_failed = false;
             self.screen.device += 1;
         }
@@ -790,8 +673,6 @@ impl Rig for Loader {
         self.answer(handle)
     }
 
-    /// `Stale` while the screen is not the one staged on, or with the next
-    /// of [`Self::stale`]; else ready.
     fn ready_attempt(
         &mut self,
         number: u32,
@@ -855,8 +736,6 @@ impl Rig for Loader {
         }
     }
 
-    /// A production slice; the script ends at its last. The wait is
-    /// bounded: a second of slices without leaving fails.
     fn cutoff_park(&mut self) {
         let asked = self.times("cutoff").first().copied().unwrap_or(i64::MAX);
         assert!(
@@ -922,7 +801,6 @@ impl Rig for Loader {
         if let Some(e) = self.failed {
             return Err(e);
         }
-        // Recording opened: acceptance with it.
         self.model.accepting = true;
         let now = self.clock.now();
         self.opens += 1;
@@ -983,7 +861,6 @@ impl Rig for Loader {
         self.holds.iter().any(|&(from, to)| from <= now && now < to)
     }
 
-    /// The transport commits as soon as it is asked.
     fn candidate(&self) -> input::GateState {
         input::GateState {
             generation: self.generation,
@@ -1054,8 +931,6 @@ impl Rig for Loader {
 }
 
 impl LoadingRig for Loader {
-    /// Parks the idle wake (250 ms) at most, as production does, ending
-    /// at `until` and at the next happening that wakes production.
     fn loading_wait(&mut self, until: Option<TimeUs>) {
         let now = self.clock.now().0;
         let wake = self.next_wake(now);
@@ -1063,9 +938,6 @@ impl LoadingRig for Loader {
         self.serve();
     }
 
-    /// Polls the pending preparation for 10 ms at most, as production
-    /// does, ending at `until` and when its answer comes; nothing else
-    /// ends a poll.
     fn loading_poll(
         &mut self,
         handle: &mut game::PrepHandle,
@@ -1081,13 +953,10 @@ impl LoadingRig for Loader {
             .map_or(i64::MIN, |&(at, _)| at);
         self.step("poll");
         self.polls.push((now, handle.ticket()));
-        // A poll until now, an entry's, waits for nothing and is not a
-        // wait's request.
         if until == Some(TimeUs(now)) {
             self.serve();
             return self.answer(handle);
         }
-        // An answer already in ends the poll at once.
         self.request(until, [Some(now + PREP_SLICE_US), Some(answer), None]);
         self.serve();
         self.answer(handle)
@@ -1201,8 +1070,6 @@ impl LoadingRig for Loader {
     }
 }
 
-/// The steps of one opening out of the loading state once its wait ends,
-/// with the preparation ready: from the starting settings to the opening.
 const OPENING: [&str; 9] = [
     "apply",
     "screen",
@@ -1215,7 +1082,6 @@ const OPENING: [&str; 9] = [
     "open",
 ];
 
-/// The steps of the loading state's opening from its wait on.
 fn opening_steps(rig: &Loader) -> Vec<&'static str> {
     let steps = rig.steps();
     let from = steps
@@ -1225,8 +1091,6 @@ fn opening_steps(rig: &Loader) -> Vec<&'static str> {
     steps[from..].to_vec()
 }
 
-/// A session policy that shows the gauge a test sets: the resolved gauge
-/// moves at the play's number with no preset or settings change.
 struct Shown(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
 impl game::SessionPolicy for Shown {
@@ -1250,7 +1114,6 @@ impl game::SessionPolicy for Shown {
     }
 }
 
-/// [`loaded`] with [`Shown`], and its rig sharing the gauge shown.
 fn showing(dir: &Path) -> (Loaded, Loader) {
     let shown = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let loaded = loaded_with(
@@ -1266,29 +1129,23 @@ fn showing(dir: &Path) -> (Loaded, Loader) {
 type Ran = Result<Leave, LiveError<SurfaceLost>>;
 
 fn run(loaded: &mut Loaded, rig: &mut Loader) -> Ran {
-    // What happens at the start has happened before the first look.
     rig.serve();
     game::load_and_open(loaded, rig)
 }
 
-/// The clock time of each `apply` (the opening's first step).
 fn applied_at(rig: &Loader) -> Vec<i64> {
     rig.times("apply")
 }
 
-/// The display offset the opening's snapshot `i` gave the attempt.
 fn display_of(rig: &Loader, i: usize) -> i64 {
     rig.applied[i].values.unwrap().display_offset_us
 }
 
-/// The last `n` steps logged.
 fn last_steps(rig: &Loader, n: usize) -> Vec<&'static str> {
     let steps = rig.steps();
     steps[steps.len().saturating_sub(n)..].to_vec()
 }
 
-/// An exit that does not end the run left tuning acceptance open on both
-/// sides: a tap of the display offset key acts.
 fn assert_tuning_open(rig: &mut Loader) {
     assert!(rig.model.accepting, "{:?}", rig.log);
     if !rig.model.focused {
@@ -1299,8 +1156,6 @@ fn assert_tuning_open(rig: &mut Loader) {
     assert_eq!(rig.model.acted, acted + 1);
 }
 
-/// A run that left before any opening step took no number, discarded the
-/// preparation begun at load-ready, and kept acceptance open.
 fn assert_abandoned_in_the_wait(loaded: &Loaded, rig: &mut Loader) {
     assert!(rig.times("apply").is_empty(), "{:?}", rig.log);
     assert_eq!(rig.count("discard"), 1, "{:?}", rig.log);
@@ -1325,8 +1180,6 @@ fn fails(input: bool) -> Happen {
     }
 }
 
-/// The run ended with the input thread's failure (`input`) or the audio
-/// output's.
 fn assert_failed(ran: &Ran, input: bool, name: &str) {
     if input {
         assert!(
@@ -1343,10 +1196,6 @@ fn assert_failed(ran: &Ran, input: bool, name: &str) {
 
 type Set = Box<dyn Fn(&mut Loader)>;
 
-// ---------------------------------------------------------------- §2.1 W
-
-/// L1: the minimum ends one second after this lifetime's first presented
-/// frame; a later acknowledgement of the same lifetime changes nothing.
 #[test]
 fn the_minimum_counts_from_this_lifetimes_first_presented_frame() {
     let dir = tempfile::tempdir().unwrap();
@@ -1362,8 +1211,6 @@ fn the_minimum_counts_from_this_lifetimes_first_presented_frame() {
     assert_eq!(rig.opened_at(), T0 + 1_150_000);
 }
 
-/// L2: an acknowledgement of an earlier lifetime, presented after this one
-/// began, does not start the minimum.
 #[test]
 fn an_older_lifetimes_frame_does_not_start_the_minimum() {
     let dir = tempfile::tempdir().unwrap();
@@ -1377,7 +1224,6 @@ fn an_older_lifetimes_frame_does_not_start_the_minimum() {
     assert_eq!(applied_at(&rig), [T0 + 1_400_000]);
 }
 
-/// L3: a first frame presented late moves the minimum with it.
 #[test]
 fn a_delayed_first_frame_moves_the_minimum() {
     let dir = tempfile::tempdir().unwrap();
@@ -1388,9 +1234,6 @@ fn a_delayed_first_frame_moves_the_minimum() {
     assert_eq!(applied_at(&rig), [T0 + 3_000_000]);
 }
 
-/// How long a loading wait may last (design.md "Play Lifecycle", the
-/// loading state's wait): its bound at most, never past its `until`, and
-/// nothing for an `until` reached.
 #[test]
 fn a_wait_slice_ends_at_its_until() {
     use std::time::Duration;
@@ -1409,11 +1252,6 @@ fn a_wait_slice_ends_at_its_until() {
     assert_eq!(slice(Some(4_000_000), idle), Duration::ZERO);
 }
 
-/// The loading state's wait (design.md "Play Lifecycle"): parking the
-/// idle wake (250 ms) at most as production does, it asks to wake at the
-/// minimum's end and looks there, not at the next idle wake past it. The
-/// first frame's acknowledgement, seen at 250 ms (it wakes nothing), puts
-/// the minimum's end at 1 150 ms, between idle wakes (1 000, 1 250).
 #[test]
 fn the_loading_wait_wakes_at_the_minimum_s_end() {
     let dir = tempfile::tempdir().unwrap();
@@ -1426,9 +1264,6 @@ fn the_loading_wait_wakes_at_the_minimum_s_end() {
     assert_eq!(rig.opened_at(), T0 + 1_150_000);
 }
 
-/// The wait wakes at the tuning's quiet deadline: a tap at 620 ms makes
-/// the tuning quiet at 1 620 ms, past the minimum (1 000 ms), whose look
-/// asks for it; the idle wakes from there are 1 250 and 1 500, 1 750.
 #[test]
 fn the_loading_wait_wakes_at_the_quiet_deadline() {
     let dir = tempfile::tempdir().unwrap();
@@ -1442,9 +1277,6 @@ fn the_loading_wait_wakes_at_the_quiet_deadline() {
     assert_eq!(applied_at(&rig), [T0 + 1_620_000]);
 }
 
-/// The wait reopened after the commit wakes at the minimum the commit
-/// lengthened: a specialization declaring 2 900 ms ends it at 2 900 ms,
-/// between the idle wakes after the commit (2 750, 3 000).
 #[test]
 fn the_reopened_wait_wakes_at_the_lengthened_minimum() {
     let dir = tempfile::tempdir().unwrap();
@@ -1458,10 +1290,6 @@ fn the_reopened_wait_wakes_at_the_lengthened_minimum() {
     assert_eq!(rig.opened_at(), T0 + 2_900_000);
 }
 
-/// While the preparation is pending the wait polls it in 10 ms slices,
-/// the last ending at the next wake: the minimum's end at 1 003 ms, off
-/// the slices' grid, is looked at there, and the opening's steps begin
-/// there while the preparation stays pending.
 #[test]
 fn a_pending_poll_ends_at_the_next_wake() {
     let dir = tempfile::tempdir().unwrap();
@@ -1472,7 +1300,6 @@ fn a_pending_poll_ends_at_the_next_wake() {
     run(&mut loaded, &mut rig).unwrap();
     assert_eq!(rig.until_at(T0 + SECOND), Some(T0 + 1_003_000));
     assert_eq!(applied_at(&rig)[0], T0 + 1_003_000);
-    // Every slice before it was a whole 10 ms.
     let early: Vec<_> = rig
         .requests
         .iter()
@@ -1484,16 +1311,8 @@ fn a_pending_poll_ends_at_the_next_wake() {
     );
 }
 
-/// A condition that changes only on an event adds no timed wake: while
-/// it alone holds the wait (focus lost, a held control, an overflow, a
-/// record read mid-write), each look asks for none and parks the idle
-/// wake, never for an instant already reached (no spin); the look after
-/// the event that ends it (at once for one that wakes production, else
-/// at the next idle wake) asks for the quiet deadline.
 #[test]
 fn an_event_condition_parks_until_its_event() {
-    // The events, the look whose `until` is none, the look after the
-    // last event, the opening's time.
     type Case = (&'static str, Vec<(i64, Ev)>, i64, i64, i64);
     let cases: [Case; 4] = [
         (
@@ -1549,8 +1368,6 @@ fn an_event_condition_parks_until_its_event() {
         assert_eq!(rig.until_at(T0 + none_at), None, "{name}");
         assert_eq!(rig.until_at(T0 + ask_at), Some(T0 + opens), "{name}");
         assert_eq!(applied_at(&rig), [T0 + opens], "{name}");
-        // Between the look asking for none and the one asking again, the
-        // idle wake apart or at an event: no zero-length parks.
         let parks: Vec<_> = rig
             .requests
             .iter()
@@ -1569,9 +1386,6 @@ fn an_event_condition_parks_until_its_event() {
     }
 }
 
-/// The wait reopened after the commit looks before it waits: a
-/// specialization declaring 1 100 ms commits at 1 000 ms, so the minimum
-/// ends 100 ms on, sooner than an idle wake; it is looked at there.
 #[test]
 fn a_committed_minimum_sooner_than_the_idle_wake_is_not_waited_past() {
     let dir = tempfile::tempdir().unwrap();
@@ -1584,10 +1398,6 @@ fn a_committed_minimum_sooner_than_the_idle_wake_is_not_waited_past() {
     assert_eq!(rig.times("close"), [T0 + 1_100_000]);
 }
 
-/// A wait entered with its conditions already met (the first frame
-/// presented 2 s ago, the tuning quiet) opens at once, waiting nothing:
-/// its preparation, ready or still pending (until 3 s), is polled once
-/// without waiting.
 #[test]
 fn a_wait_entered_with_its_conditions_met_waits_nothing() {
     for pending in [false, true] {
@@ -1604,9 +1414,6 @@ fn a_wait_entered_with_its_conditions_met_waits_nothing() {
     }
 }
 
-/// A tap during a pending poll keeps the time it was received at, off
-/// the polls' 10 ms grid: tapped at 625 ms, the tuning is quiet at
-/// 1 625 ms, and the wait looks there while the preparation is pending.
 #[test]
 fn a_tap_during_a_pending_poll_keeps_its_time() {
     let dir = tempfile::tempdir().unwrap();
@@ -1620,10 +1427,6 @@ fn a_tap_during_a_pending_poll_keeps_its_time() {
     assert_eq!(applied_at(&rig)[0], T0 + 1_625_000);
 }
 
-/// Deferred by a held START and then for focus, the deferral's waits are
-/// the loading state's: the hold's release at 1 300 ms wakes it, and its
-/// look asks for the quiet deadline a second after focus came back
-/// (1 234 ms), where the opening closes.
 #[test]
 fn a_focus_deferral_waits_for_its_quiet_deadline() {
     let dir = tempfile::tempdir().unwrap();
@@ -1639,11 +1442,6 @@ fn a_focus_deferral_waits_for_its_quiet_deadline() {
     assert_eq!(rig.times("close"), [T0 + 2_234_000]);
 }
 
-/// Production's poll ([`game::poll_until`], the default of
-/// [`LoadingRig::loading_poll`]) asks the preparation for at most 10 ms
-/// on the monotonic clock, and no further than the next wake is on the
-/// rig's: at 500 ms (the minimum's end 503 ms away) a whole slice, at
-/// 1 000 ms (3 ms away) 3 ms at most.
 #[test]
 fn production_s_poll_ends_at_the_next_wake() {
     use std::time::Duration;
@@ -1655,7 +1453,6 @@ fn production_s_poll_ends_at_the_next_wake() {
     rig.production_poll = Some(Vec::new());
     run(&mut loaded, &mut rig).unwrap();
     let slices = rig.production_poll.take().unwrap();
-    // Each poll's (least, most): the slice asked for lies between them.
     let at = |t: i64| {
         let [(_, least, most)] = slices
             .iter()
@@ -1675,10 +1472,6 @@ fn production_s_poll_ends_at_the_next_wake() {
     assert_eq!(applied_at(&rig)[0], T0 + 1_003_000);
 }
 
-/// A deadline already passed is never asked for: the quiet deadline
-/// (1 100 ms) passes while the minimum still runs (to 2 500 ms), and the
-/// minimum's end passes while focus is lost; every look after either asks
-/// for the one still ahead, or for none.
 #[test]
 fn a_passed_deadline_is_not_asked_for() {
     let dir = tempfile::tempdir().unwrap();
@@ -1689,8 +1482,6 @@ fn a_passed_deadline_is_not_asked_for() {
     rig.at(T0 + 2_400_000, Happen::Ev(Ev::FocusLost));
     rig.at(T0 + 2_600_000, Happen::Ev(Ev::FocusBack));
     run(&mut loaded, &mut rig).unwrap();
-    // The fixture refuses a request for an instant reached; these are the
-    // looks between.
     assert_eq!(rig.until_at(T0 + 1_350_000), None);
     assert_eq!(rig.until_at(T0 + 1_600_000), Some(T0 + 2_500_000));
     assert_eq!(rig.until_at(T0 + 2_500_000), None);
@@ -1698,12 +1489,8 @@ fn a_passed_deadline_is_not_asked_for() {
     assert_eq!(applied_at(&rig), [T0 + 3_600_000]);
 }
 
-/// L4: the declared loadend is the minimum, with no floor, and 0 for a
-/// skin declaring none; the wait with a skin declaring 1.5 s, and with
-/// one declaring none, which opens at the first frame.
 #[test]
 fn loadend_converts_to_the_minimum() {
-    // The import gives a negative declaration as 0.
     for (loadend, minimum) in [
         (None, 0),
         (Some(0), 0),
@@ -1730,7 +1517,6 @@ fn loadend_converts_to_the_minimum() {
     assert_eq!(applied_at(&rig), [T0]);
 }
 
-/// L4: an acknowledgement near the clock's end saturates the deadline.
 #[test]
 fn a_minimum_near_the_clocks_end_saturates() {
     let ack = TimeUs(i64::MAX - 10);
@@ -1749,14 +1535,10 @@ fn a_minimum_near_the_clocks_end_saturates() {
     );
 }
 
-/// L5: the rig declares a pending skin's base loadend until its
-/// specialization commits; the wait reads the declaration at each look.
 #[test]
 fn a_pending_skin_uses_its_base_loadend_until_committed() {
     for (loadends, end) in [
-        // Never committed within the lifetime: the base's 2 s.
         (vec![(T0, Some(TimeUs(2_000_000)))], T0 + 2_000_000),
-        // Committed at 1.5 s, declaring 3 s: from then on, 3 s.
         (
             vec![
                 (T0, Some(TimeUs(2_000_000))),
@@ -1774,11 +1556,6 @@ fn a_pending_skin_uses_its_base_loadend_until_committed() {
     }
 }
 
-/// L5b, O12a: a pending skin's specialization committed at the opening
-/// declares 3 s, while the wait passed on the base skin's second. The end of
-/// loading waits for the 3 s from the same first frame with tuning
-/// acceptance reopened, then closes it again on a fresh copy, applied as
-/// the starting settings; the commit is taken once.
 #[test]
 fn a_committed_specializations_minimum_holds_the_end_of_loading() {
     let dir = tempfile::tempdir().unwrap();
@@ -1813,9 +1590,6 @@ fn a_committed_specializations_minimum_holds_the_end_of_loading() {
     assert_eq!(rig.reports[0].attempt, 1);
 }
 
-/// L5b, O12a: a tap while the committed minimum runs acts (acceptance is
-/// open), and the end of loading waits a quiet second from it; the copy
-/// closed then has the tap.
 #[test]
 fn a_tap_while_a_committed_minimum_runs_acts_and_restarts_the_quiet_wait() {
     let dir = tempfile::tempdir().unwrap();
@@ -1832,9 +1606,6 @@ fn a_tap_while_a_committed_minimum_runs_acts_and_restarts_the_quiet_wait() {
     assert_eq!(rig.count("commit"), 1);
 }
 
-/// L5b, O12a: a tap right after the committed minimum's quiet look lands
-/// in the copy the close takes: that copy is not quiet, so acceptance
-/// reopens and the wait goes on a quiet second from the tap.
 #[test]
 fn a_tap_between_the_committed_minimums_quiet_look_and_its_close_waits_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -1852,9 +1623,6 @@ fn a_tap_between_the_committed_minimums_quiet_look_and_its_close_waits_again() {
     assert_eq!(rig.count("commit"), 1);
 }
 
-/// L5b, O-17b: a quit while the committed minimum runs leaves with the
-/// installation committed (nothing discarded), the number given back, and
-/// acceptance open; loading is not ended and nothing opens.
 #[test]
 fn a_quit_while_a_committed_minimum_runs_keeps_the_installation() {
     let dir = tempfile::tempdir().unwrap();
@@ -1875,11 +1643,6 @@ fn a_quit_while_a_committed_minimum_runs_keeps_the_installation() {
     assert_tuning_open(&mut rig);
 }
 
-/// L5b, O12a, I8: the screen lost while the committed minimum runs ends
-/// the run as a lost screen, alone or with a quit in the same slice (the
-/// run's end goes before the quit): it is not built again (the
-/// replacement would hold no prepared attempt), the commit is not taken
-/// again, loading is not ended and recording never opens.
 #[test]
 fn a_screen_lost_while_a_committed_minimum_runs_ends_the_run() {
     for with_quit in [false, true] {
@@ -1902,7 +1665,6 @@ fn a_screen_lost_while_a_committed_minimum_runs_ends_the_run() {
             ["commit", "reopen", "end presentation"],
             "quit {with_quit}"
         );
-        // O2's preparation only: no recovery after the commit.
         assert_eq!(rig.count("screen"), 1, "quit {with_quit}");
         assert_eq!(rig.count("commit"), 1, "quit {with_quit}");
         assert_eq!(rig.count("discard"), 0, "quit {with_quit}");
@@ -1913,8 +1675,6 @@ fn a_screen_lost_while_a_committed_minimum_runs_ends_the_run() {
     }
 }
 
-/// I8: the screen lost after the commit's wait looked at it, while it
-/// looks for a quit, is never built again: the next look ends the run.
 #[test]
 fn a_screen_lost_between_two_looks_after_the_commit_ends_the_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -1925,7 +1685,6 @@ fn a_screen_lost_between_two_looks_after_the_commit_ends_the_run() {
     let ran = run(&mut loaded, &mut rig);
     assert!(matches!(ran, Err(LiveError::ScreenLost)), "{ran:?}");
     assert!(rig.screen_fails_at_take.is_none(), "the loss came");
-    // O2's preparation only: no recovery after the commit.
     assert_eq!(rig.count("screen"), 1);
     assert_eq!(rig.count("commit"), 1);
     assert_eq!(rig.count("end loading"), 0);
@@ -1934,10 +1693,6 @@ fn a_screen_lost_between_two_looks_after_the_commit_ends_the_run() {
     assert_eq!(loaded.attempt().number, 0);
 }
 
-/// The waits of L10 to L12, each holding the wait from its first slice to
-/// past 500 ms: no
-/// acknowledgement (the preparation pending); the minimum only, the
-/// preparation ready; a held control; activity; no focus.
 fn each_wait() -> Vec<(&'static str, Set)> {
     vec![
         (
@@ -1972,8 +1727,6 @@ fn each_wait() -> Vec<(&'static str, Set)> {
     ]
 }
 
-/// L10, O-1: a quit in each wait returns at once, to where the chart was
-/// chosen, the preparation discarded.
 #[test]
 fn a_quit_returns_at_once_from_each_wait() {
     for (name, set) in each_wait() {
@@ -1988,7 +1741,6 @@ fn a_quit_returns_at_once_from_each_wait() {
     }
 }
 
-/// L11, O-1: closing the window in each wait ends the run.
 #[test]
 fn a_close_ends_the_run_from_each_wait() {
     for (name, set) in each_wait() {
@@ -2004,8 +1756,6 @@ fn a_close_ends_the_run_from_each_wait() {
     }
 }
 
-/// L12, O-1: the input or the audio thread failing in each wait ends the
-/// run with that cause.
 #[test]
 fn a_thread_failure_ends_the_run_from_each_wait() {
     for (name, set) in each_wait() {
@@ -2024,9 +1774,6 @@ fn a_thread_failure_ends_the_run_from_each_wait() {
     }
 }
 
-/// O-1 and H4 (finding 8): a quit in the wait, then a failure or a close
-/// while the discard settles the preparation (a blocking cleanup): the
-/// run ends with that cause, not on the page.
 #[test]
 fn a_failure_during_the_abandonments_cleanup_ends_the_run() {
     for input in [true, false] {
@@ -2048,8 +1795,6 @@ fn a_failure_during_the_abandonments_cleanup_ends_the_run() {
     assert_eq!(run(&mut loaded, &mut rig).unwrap(), Leave::Quit);
 }
 
-/// L12b: a refusal latched in the slice a thread failed in gives way to
-/// the failure.
 #[test]
 fn a_failure_beats_a_refusal_in_the_same_slice() {
     for input in [true, false] {
@@ -2064,8 +1809,6 @@ fn a_failure_beats_a_refusal_in_the_same_slice() {
     }
 }
 
-/// L13, Q4: a refusal latched while the minimum still runs acts in that
-/// slice, with its reason.
 #[test]
 fn a_preparation_refusal_acts_before_the_minimum_ends() {
     let dir = tempfile::tempdir().unwrap();
@@ -2078,15 +1821,10 @@ fn a_preparation_refusal_acts_before_the_minimum_ends() {
     };
     assert_eq!(why, refusal());
     assert_eq!(rig.clock.now().0, T0 + 300_000);
-    // The 10 ms poll the answer ends.
     assert_eq!(rig.polls.last(), Some(&(T0 + 290_000, 1)));
     assert_abandoned_in_the_wait(&loaded, &mut rig);
 }
 
-/// L14: a screen built again in the wait keeps the loading lifetime: an
-/// acknowledgement taken stays; without one, the lifetime's first frame
-/// after the rebuild starts the minimum. The new device moves the
-/// preparation's key at the final readiness.
 #[test]
 fn a_screen_rebuilt_while_waiting_keeps_its_lifetime_and_minimum() {
     for acked in [true, false] {
@@ -2098,22 +1836,16 @@ fn a_screen_rebuilt_while_waiting_keeps_its_lifetime_and_minimum() {
         }
         rig.at(T0 + 200_000, Happen::ScreenFails);
         run(&mut loaded, &mut rig).unwrap();
-        // The loss wakes nothing: seen at the next idle wake.
         assert_eq!(rig.times("screen")[0], T0 + 250_000, "{acked}");
         let end = if acked { T0 + SECOND } else { T0 + 1_500_000 };
         assert_eq!(applied_at(&rig), [end], "{acked}");
-        // Staged on device 0, readied on device 1: begun again once.
         assert_eq!(rig.begun.len(), 2);
         assert_eq!(rig.readied, [(1, 1), (1, 2)]);
         assert_eq!(rig.count("revalidate"), 1);
-        // The new preparation's one poll.
         assert_eq!(rig.opened_at(), end + MS);
     }
 }
 
-/// L15: each condition alone holds the wait until it holds. The load is
-/// done before the loading opener begins, so the tuning's two conditions
-/// (nothing held, quiet) are separate cases.
 #[test]
 fn each_condition_alone_holds_the_wait() {
     let cases: [(&str, Set, i64); 5] = [
@@ -2143,8 +1875,6 @@ fn each_condition_alone_holds_the_wait() {
             }),
             T0 + 2_300_000,
         ),
-        // An overflow alone, nothing held: it holds the wait until a focus
-        // loss clears it, past the quiet second its own press began.
         (
             "overflow",
             Box::new(|r| {
@@ -2166,8 +1896,6 @@ fn each_condition_alone_holds_the_wait() {
     }
 }
 
-/// L15: with every condition turning true at another time, the wait ends
-/// when the last does, and the opening reads the tuning again.
 #[test]
 fn the_wait_ends_when_all_four_hold() {
     let dir = tempfile::tempdir().unwrap();
@@ -2187,9 +1915,6 @@ fn the_wait_ends_when_all_four_hold() {
     assert_eq!(rig.applied[0].last_activity, Some(TimeUs(T0 + 1_900_000)));
 }
 
-// ------------------------------------------------------------ §2.2 latch
-
-/// Q1: ready before the first acknowledgement: polled once, never again.
 #[test]
 fn a_preparation_ready_before_the_first_ack_is_not_polled_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -2202,9 +1927,6 @@ fn a_preparation_ready_before_the_first_ack_is_not_polled_again() {
     assert_eq!(rig.readied, [(1, 1)]);
 }
 
-/// Q2: ready with 900 ms of the minimum left: polled once without
-/// waiting as the wait is entered, then in 10 ms slices until then; the
-/// rest of the wait and the key check poll nothing.
 #[test]
 fn a_preparation_ready_before_the_minimum_ends_is_not_polled_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -2218,9 +1940,6 @@ fn a_preparation_ready_before_the_minimum_ends_is_not_polled_again() {
     assert_eq!(opening_steps(&rig), OPENING);
 }
 
-/// Q3, O-14: a local retry with the key unchanged keeps the ready
-/// preparation: the next key check polls nothing and the final readiness
-/// runs on it.
 #[test]
 fn a_ready_preparation_survives_a_same_key_local_retry() {
     let dir = tempfile::tempdir().unwrap();
@@ -2229,9 +1948,6 @@ fn a_ready_preparation_survives_a_same_key_local_retry() {
     let mut rig = Loader::new(&loaded);
     rig.at_step.push(("audio", Happen::Ev(Ev::Tap(DISPLAY_UP))));
     run(&mut loaded, &mut rig).unwrap();
-    // The play's best is read once, before the preparation at load-ready,
-    // and the retried begin of the same play reads no more (stage 3,
-    // S10-10): two notes, `"next"` above 1 is rank 15, 3.
     let basis = game::ScoreBasis {
         best: 1,
         best_known: true,
@@ -2251,7 +1967,6 @@ fn a_ready_preparation_survives_a_same_key_local_retry() {
     assert_eq!(rig.closes, [("revalidate", 1)]);
 }
 
-/// Q5: a cancelled preparation looks at the threads first, then the quit.
 #[test]
 fn a_cancelled_preparation_defers_to_the_thread_look() {
     for failed in [true, false] {
@@ -2279,7 +1994,6 @@ fn a_cancelled_preparation_defers_to_the_thread_look() {
     }
 }
 
-/// Q8: a screen error from a poll ends the run.
 #[test]
 fn a_screen_error_from_the_poll_ends_the_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -2295,10 +2009,6 @@ fn a_screen_error_from_the_poll_ends_the_run() {
     assert_eq!(rig.count("discard"), 1);
 }
 
-// ---------------------------------------------------------- §2.4 exits
-
-/// O-2: the screen failing at the opening's screen step disposes of the
-/// preparation begun before the wait; no number was given.
 #[test]
 fn a_screen_error_at_o2_disposes_of_the_early_handle() {
     let dir = tempfile::tempdir().unwrap();
@@ -2314,9 +2024,6 @@ fn a_screen_error_at_o2_disposes_of_the_early_handle() {
     assert_eq!(loaded.attempt().number, 0);
 }
 
-/// [`practising`] under the user preset `mine`, with gauge 0's initial
-/// value set away from its start; the preset file then drops that gauge,
-/// so the first round's refit refuses it.
 fn unfit(dir: &Path) -> Loaded {
     let mut preset = rules::tapestry();
     preset.id = "mine".to_owned();
@@ -2343,8 +2050,6 @@ fn unfit(dir: &Path) -> Loaded {
     loaded
 }
 
-/// O-3: a round refused by its refit disposes of the preparation, gives
-/// its number back and ends the presentation; the page shows the reason.
 #[test]
 fn opening_o4_refit_refusal_disposes_and_returns_to_the_page() {
     let dir = tempfile::tempdir().unwrap();
@@ -2364,8 +2069,6 @@ fn opening_o4_refit_refusal_disposes_and_returns_to_the_page() {
     assert_tuning_open(&mut rig);
 }
 
-/// O-4: a presentation refused at its refresh, or a fence the input
-/// thread does not answer there, disposes of the preparation.
 #[test]
 fn opening_o5_refusal_disposes_of_the_handle() {
     for input in [false, true] {
@@ -2391,8 +2094,6 @@ fn opening_o5_refusal_disposes_of_the_handle() {
     }
 }
 
-/// O-5: audio that cannot play disposes of the preparation and ends the
-/// run.
 #[test]
 fn opening_o6_audio_error_disposes_of_the_handle() {
     let dir = tempfile::tempdir().unwrap();
@@ -2411,11 +2112,6 @@ fn opening_o6_audio_error_disposes_of_the_handle() {
     assert_eq!(loaded.attempt().number, 0);
 }
 
-/// ST15b: audio's readiness answering `Cancelled` (the quit key, a close
-/// or a thread failure during the system sounds' settlement) leaves the
-/// loading state as a cancelled preparation does: the preparation begun at
-/// load-ready is not begun again, a quit is taken, and a thread's failure
-/// ends the run with its own cause, never as an audio error.
 #[test]
 fn cancelled_audio_readiness_begins_no_preparation() {
     for (case, what) in [
@@ -2441,8 +2137,6 @@ fn cancelled_audio_readiness_begins_no_preparation() {
             1,
             "{case}: {steps:?}"
         );
-        // Nothing of the attempt's preparation after audio's wait: no
-        // begin, poll, final readiness or commit.
         assert!(
             !steps[audio..]
                 .iter()
@@ -2456,9 +2150,6 @@ fn cancelled_audio_readiness_begins_no_preparation() {
     }
 }
 
-/// O-6 to O-8 (the flow's part; each stage's settle is the player's): a
-/// key moved while the preparation is still pending begins it again at
-/// the key check, the new one polled to its answer.
 #[test]
 fn a_moved_key_replaces_a_pending_preparation() {
     let dir = tempfile::tempdir().unwrap();
@@ -2476,7 +2167,6 @@ fn a_moved_key_replaces_a_pending_preparation() {
             ..game::Changes::default()
         }
     );
-    // The first was polled through the wait, the second once.
     assert!(
         rig.polls
             .iter()
@@ -2488,9 +2178,6 @@ fn a_moved_key_replaces_a_pending_preparation() {
     assert_eq!(rig.opened_at(), T0 + SECOND + MS);
 }
 
-/// O-8b: the displayed gauge resolved anew at the play's number, with no
-/// tuning activity, begins the preparation again once, with no local
-/// retry.
 #[test]
 fn an_o3_gauge_change_replaces_the_preparation_without_a_retry() {
     let dir = tempfile::tempdir().unwrap();
@@ -2508,8 +2195,6 @@ fn an_o3_gauge_change_replaces_the_preparation_without_a_retry() {
     assert_eq!(loaded.displayed(), game::GaugeIndex(1));
 }
 
-/// O-9: a structural `Stale` begins the preparation again with the new
-/// key and goes on.
 #[test]
 fn a_structural_stale_begins_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -2527,8 +2212,6 @@ fn a_structural_stale_begins_again() {
     assert_eq!(rig.count("open"), 1);
 }
 
-/// O-9: the screen's inputs found at the first staging are discovery: the
-/// key check does not begin the preparation again for them.
 #[test]
 fn a_first_staging_is_not_a_change() {
     let dir = tempfile::tempdir().unwrap();
@@ -2545,7 +2228,6 @@ fn a_first_staging_is_not_a_change() {
     assert_eq!(rig.readied, [(1, 1)]);
 }
 
-/// O-9b: a `Stale` with a quit abandons without beginning again.
 #[test]
 fn a_stale_with_a_quit_abandons_without_replacing() {
     let dir = tempfile::tempdir().unwrap();
@@ -2566,8 +2248,6 @@ fn a_stale_with_a_quit_abandons_without_replacing() {
     assert_tuning_open(&mut rig);
 }
 
-/// O-9b: a `Stale` with an input or audio failure ends the run with it,
-/// beginning nothing again.
 #[test]
 fn a_stale_with_a_failure_ends_the_run() {
     for input in [true, false] {
@@ -2586,8 +2266,6 @@ fn a_stale_with_a_failure_ends_the_run() {
     }
 }
 
-/// O-10: staging lost with nothing structural changed ends the run with
-/// the screen's error, untried.
 #[test]
 fn a_stale_readiness_with_an_unchanged_key_ends_the_run_untried() {
     let dir = tempfile::tempdir().unwrap();
@@ -2604,8 +2282,6 @@ fn a_stale_readiness_with_an_unchanged_key_ends_the_run_untried() {
     assert_eq!(rig.count("discard"), 1);
 }
 
-/// O-11: tuning activity together with a structural `Stale` goes back to
-/// the wait first, then begins the preparation again with the new key.
 #[test]
 fn a_mixed_tuning_and_structural_stale_retries_through_the_wait() {
     let dir = tempfile::tempdir().unwrap();
@@ -2624,8 +2300,6 @@ fn a_mixed_tuning_and_structural_stale_retries_through_the_wait() {
     assert_eq!(rig.readied, [(1, 1), (1, 2)]);
     assert_eq!(rig.count("revalidate"), 1);
     assert_eq!(display_of(&rig, 1), DISPLAY + 1_000);
-    // One read for the play, the begin again after the wait and the
-    // preparation begun again included; both preparations carry it.
     let basis = game::ScoreBasis {
         best: 1,
         best_known: true,
@@ -2637,11 +2311,6 @@ fn a_mixed_tuning_and_structural_stale_retries_through_the_wait() {
     assert_eq!(rig.scores, [basis, basis]);
 }
 
-/// The chart's first attempt is prepared at load-ready, before its play
-/// begins: the preparation the skin commits carries the play's best and
-/// target, read once, the preset and the screen unchanged so it is never
-/// begun again (stage 3, S10-10). 27 notes: a known best of 40 under
-/// `"next"` gives rank 21, 42; no library under `"max"` gives 54.
 #[test]
 fn the_preparation_at_load_ready_carries_the_plays_best_and_target() {
     let notes = || {
@@ -2674,8 +2343,6 @@ fn the_preparation_at_load_ready_carries_the_plays_best_and_target() {
     }
 }
 
-/// O-12: a round whose audio cannot be restored disposes of the
-/// preparation and returns to the page.
 #[test]
 fn opening_o9_restore_refusal_disposes_and_returns_to_the_page() {
     let dir = tempfile::tempdir().unwrap();
@@ -2695,8 +2362,6 @@ fn opening_o9_restore_refusal_disposes_and_returns_to_the_page() {
     assert_tuning_open(&mut rig);
 }
 
-/// O-13: a quit or a close at the look after the readiness disposes of the
-/// preparation.
 #[test]
 fn a_quit_at_o10_disposes() {
     for (what, left) in [(Happen::Quit, Leave::Back), (Happen::Close, Leave::Quit)] {
@@ -2714,8 +2379,6 @@ fn a_quit_at_o10_disposes() {
     }
 }
 
-/// O-14: activity, a hold, an overflow or a focus loss after the opening's
-/// snapshot goes back to the wait, which counts the quiet from it.
 #[test]
 fn opening_o11_activity_goes_back_to_the_wait() {
     let cases: [(&str, Set, i64); 4] = [
@@ -2764,8 +2427,6 @@ fn opening_o11_activity_goes_back_to_the_wait() {
     }
 }
 
-/// A15, O-15: a commit whose reply is held and then fails ends the run;
-/// nothing is discarded and acceptance is not reopened.
 #[test]
 fn a_delayed_then_failed_commit_ends_the_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -2784,8 +2445,6 @@ fn a_delayed_then_failed_commit_ends_the_run() {
     assert_eq!(rig.count("discard"), 0);
 }
 
-/// A15, O-16: an end of loading whose acknowledgement is held and then
-/// fails ends the run, the commit standing.
 #[test]
 fn a_failed_end_loading_acknowledgement_ends_the_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -2808,11 +2467,6 @@ fn a_failed_end_loading_acknowledgement_ends_the_run() {
     assert_eq!(loaded.attempt().number, 0);
 }
 
-// ------------------------------------------------------- §2.3 acceptance
-
-/// A11: a local retry reverses the close at once: acceptance stays open,
-/// so during the next wait a START adjustment and a settings key both
-/// act, and both reach the starting settings.
 #[test]
 fn a_local_retry_keeps_holds_selection_and_acceptance() {
     let dir = tempfile::tempdir().unwrap();
@@ -2831,9 +2485,6 @@ fn a_local_retry_keeps_holds_selection_and_acceptance() {
     assert_eq!(rig.closes, [("revalidate", 1)]);
 }
 
-/// A12: the revalidation with nothing changed closes acceptance on both
-/// sides until recording opens: presses at the commit and the end of
-/// loading are discarded.
 #[test]
 fn the_revalidation_closes_both_sides() {
     let dir = tempfile::tempdir().unwrap();
@@ -2851,8 +2502,6 @@ fn the_revalidation_closes_both_sides() {
     assert_eq!(loaded.settings().device.display_offset_us, DISPLAY);
 }
 
-/// A14, O-17: a quit at the last look leaves with the installation
-/// committed and reopens acceptance on both sides.
 #[test]
 fn a_quit_at_the_last_look_reopens_tuning_on_the_page() {
     let dir = tempfile::tempdir().unwrap();
@@ -2870,30 +2519,18 @@ fn a_quit_at_the_last_look_reopens_tuning_on_the_page() {
     assert_tuning_open(&mut rig);
 }
 
-/// The steps from the first end of loading on.
 fn after_end_loading(rig: &Loader) -> Vec<&'static str> {
     let steps = rig.steps();
     let from = steps.iter().position(|&s| s == "end loading").unwrap();
     steps[from..].to_vec()
 }
 
-/// The end of loading's time in these runs: the minimum's end.
 const ENDED: i64 = T0 + SECOND;
 
-/// The cutoff's asks of a wait of `slices` slices, from the end of
-/// loading: one before the first park, then one after each.
 fn cutoff_asks(slices: i64) -> Vec<i64> {
     (0..=slices).map(|i| ENDED + i * PREP_SLICE_US).collect()
 }
 
-// Revert: the cutoff asked before the end of loading -> the end of
-// loading comes after the wait's slices, its time assertion fails.
-// Revert: the last look before the cutoff's wait -> the quit that comes
-// with the cutoff is not looked at and recording opens, fails.
-/// A loading opening waits after the end of loading for the render side's
-/// cutoff, in production slices, and opens once it is cut off, after the
-/// last look: a quit that came with the cutoff leaves there, the
-/// installation committed, tuning reopened.
 #[test]
 fn a_loading_opening_waits_for_the_cutoff_then_looks_last() {
     for quit in [false, true] {
@@ -2925,12 +2562,6 @@ fn a_loading_opening_waits_for_the_cutoff_then_looks_last() {
     }
 }
 
-// Revert: the wait parked until a zero count's wake, with no slice looks
-// -> neither case leaves while the cutoff waits on, and the rig's second
-// of slices fails.
-/// A quit key or a close while the cutoff is waited for leaves the
-/// opening at the next slice's look, before recording opens: the
-/// installation committed, nothing discarded, as at the last look.
 #[test]
 fn a_quit_or_close_while_the_cutoff_waits_leaves_the_opening() {
     for (case, what, left) in [
@@ -2954,14 +2585,6 @@ fn a_quit_or_close_while_the_cutoff_waits_leaves_the_opening() {
     }
 }
 
-// Revert: the wait parked until a zero count's wake, with no slice looks
-// -> the failed screen never ends the wait, and the rig's second of
-// slices fails. Revert: the slice's looks before the cutoff's answer ->
-// the lost cutoff ends the run as `ScreenLost`, fails.
-/// A screen lost under the asked cutoff ends the run with the screen's
-/// error, though the drop also latched the screen's failure; a screen
-/// failed while the cutoff waits on ends it as lost at the next slice's
-/// look. Recording never opens, and nothing reopens.
 #[test]
 fn a_lost_or_failed_screen_while_the_cutoff_waits_ends_the_run() {
     for (case, end, with) in [
@@ -2993,9 +2616,6 @@ fn a_lost_or_failed_screen_while_the_cutoff_waits_ends_the_run() {
     }
 }
 
-/// A18, O-18: an opening deferred by a held START reopens tuning, resumes
-/// the loading presentation and is asked again at the release alone,
-/// with the same generation.
 #[test]
 fn a_deferred_opening_reopens_tuning() {
     let dir = tempfile::tempdir().unwrap();
@@ -3017,7 +2637,6 @@ fn a_deferred_opening_reopens_tuning() {
             "open"
         ]
     );
-    // Released at 1.3 s: no quiet second from the tap at 1.1 s.
     assert_eq!(rig.times("close"), [T0 + 1_300_000]);
     assert_eq!(rig.opened_at(), T0 + 1_300_000);
     assert_eq!(rig.model.acted, 1);
@@ -3025,8 +2644,6 @@ fn a_deferred_opening_reopens_tuning() {
     assert_eq!(rig.generation, 1);
 }
 
-/// A18f: focus lost during the held commit reply: the opening is deferred
-/// for focus and asked again a quiet second after focus returns.
 #[test]
 fn focus_lost_during_the_commit_reply_waits_a_quiet_second_after_return() {
     let dir = tempfile::tempdir().unwrap();
@@ -3045,9 +2662,6 @@ fn focus_lost_during_the_commit_reply_waits_a_quiet_second_after_return() {
     assert_eq!(rig.reports[0].attempt, 1);
 }
 
-/// A18f: focus lost and back during the held end-of-loading
-/// acknowledgement: deferred for focus, asked again a quiet second after
-/// the return.
 #[test]
 fn focus_lost_during_the_end_loading_acknowledgement_waits_a_quiet_second_after_return() {
     let dir = tempfile::tempdir().unwrap();
@@ -3057,16 +2671,12 @@ fn focus_lost_during_the_end_loading_acknowledgement_waits_a_quiet_second_after_
     rig.at(T0 + 1_020_000, Happen::Ev(Ev::FocusLost));
     rig.at(T0 + 1_080_000, Happen::Ev(Ev::FocusBack));
     run(&mut loaded, &mut rig).unwrap();
-    // Focused again at the request, but lost since: deferred for focus.
     assert_eq!(rig.times("deferred"), [T0 + 1_100_000]);
     assert_eq!(rig.times("close"), [T0 + 2_080_000]);
-    // The second end of loading takes its 100 ms too.
     assert_eq!(rig.opened_at(), T0 + 2_180_000);
     assert_eq!(rig.closes, [("revalidate", 1), ("close", 1)]);
 }
 
-/// A18f: focus lost while an opening is deferred by a hold: the release
-/// is not enough, the quiet second from the return is waited.
 #[test]
 fn focus_lost_while_deferred_waits_a_quiet_second_after_return() {
     let dir = tempfile::tempdir().unwrap();
@@ -3082,10 +2692,6 @@ fn focus_lost_while_deferred_waits_a_quiet_second_after_return() {
     assert_eq!(rig.closes, [("revalidate", 1), ("close", 1)]);
 }
 
-/// §2.10 R26: deferred for focus, a tap right after the wait's quiet look
-/// lands in the copy the close takes: that copy is not quiet, so
-/// acceptance reopens and the wait goes on, a quiet second from the tap;
-/// the copy then closed has the tap.
 #[test]
 fn a_tap_between_the_deferrals_quiet_look_and_its_close_waits_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -3105,10 +2711,6 @@ fn a_tap_between_the_deferrals_quiet_look_and_its_close_waits_again() {
     assert_eq!(rig.closes, [("revalidate", 1), ("close", 1), ("close", 1)]);
 }
 
-/// §2.10 R24 (finding 6): the wait's last look is quiet, and a tap comes
-/// right after it, before the opening's own copy. That copy is not quiet
-/// at its time, so it is not applied: the wait goes on and the opening
-/// takes its copy a quiet second after the tap, with the tap in it.
 #[test]
 fn an_event_between_the_wait_and_o1_goes_back_to_the_wait() {
     let dir = tempfile::tempdir().unwrap();
@@ -3116,8 +2718,6 @@ fn an_event_between_the_wait_and_o1_goes_back_to_the_wait() {
     let mut rig = Loader::new(&loaded);
     rig.after_quiet = Some((T0 + SECOND, Ev::Tap(DISPLAY_UP)));
     run(&mut loaded, &mut rig).unwrap();
-    // The minimum ends at T0 + 1 s, where the wait's look is quiet; the
-    // tap at that instant holds the opening another second.
     assert_eq!(applied_at(&rig), [T0 + 2 * SECOND]);
     assert_eq!(display_of(&rig, 0), DISPLAY + 1_000);
     assert_eq!(rig.applied[0].last_activity, Some(TimeUs(T0 + SECOND)));
@@ -3125,9 +2725,6 @@ fn an_event_between_the_wait_and_o1_goes_back_to_the_wait() {
     assert_eq!(rig.opened_at(), T0 + 2 * SECOND);
 }
 
-/// A20: the release takes a fresh snapshot as acceptance closes again and
-/// applies it to the starting settings, with no number taken and no quiet
-/// wait.
 #[test]
 fn the_release_snapshots_and_closes_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -3144,8 +2741,6 @@ fn the_release_snapshots_and_closes_again() {
     assert_eq!(rig.closes, [("revalidate", 1), ("close", 1)]);
 }
 
-/// A22: an opening deferred again after its release reopens and closes
-/// again each time, with no added delay and the same generation.
 #[test]
 fn repeated_deferrals_each_reopen_and_close() {
     let dir = tempfile::tempdir().unwrap();
@@ -3161,9 +2756,6 @@ fn repeated_deferrals_each_reopen_and_close() {
     assert_eq!(rig.opened_at(), T0 + 1_400_000);
 }
 
-/// A23: a played attempt after a deferral starts with the deferral's
-/// tuning (its record's display offset), commits under the generation
-/// asked first, and a retry then opens the standard way.
 #[test]
 fn a_deferred_opening_plays_with_its_starting_tuning_then_retries_standard() {
     let dir = tempfile::tempdir().unwrap();
@@ -3172,7 +2764,6 @@ fn a_deferred_opening_plays_with_its_starting_tuning_then_retries_standard() {
     rig.quit_on_open = 2;
     rig.at_step.push(("end loading", Happen::Hold(300_000)));
     rig.at(T0 + 1_100_000, Happen::Ev(Ev::Tap(DISPLAY_UP)));
-    // After the chart's start at 2.3 s: a played attempt.
     rig.commands.push((T0 + 2_500_000, Command::Retry));
     assert_eq!(run(&mut loaded, &mut rig).unwrap(), Leave::Back);
     let [one, two] = &rig.reports[..] else {
@@ -3181,11 +2772,9 @@ fn a_deferred_opening_plays_with_its_starting_tuning_then_retries_standard() {
     let display = |r: &PlayReport| r.record.as_ref().unwrap().devices.display_offset;
     assert_eq!(display(one), TimeUs(DISPLAY + 1_000));
     assert_eq!(one.end, game::PlayEnd::Aborted(game::AbortCause::Retry));
-    // The retry's settings are the starting settings the deferral left.
     assert_eq!(loaded.settings().device.display_offset_us, DISPLAY + 1_000);
     assert_eq!((one.attempt, two.attempt), (1, 2));
     assert_eq!(rig.times("open")[0], T0 + 1_300_000);
-    // The retry: the standard opening, with no loading state.
     let steps = rig.steps();
     let second = steps.iter().rposition(|&s| s == "before play").unwrap();
     assert_eq!(
@@ -3208,8 +2797,6 @@ fn a_deferred_opening_plays_with_its_starting_tuning_then_retries_standard() {
     assert_eq!(rig.generation, 2);
 }
 
-/// A24: a quit while deferred (S4), or after the release before recording
-/// opens (S5), abandons with tuning reopened.
 #[test]
 fn a_quit_during_a_deferral_reopens_tuning() {
     for released in [false, true] {
@@ -3236,7 +2823,6 @@ fn a_quit_during_a_deferral_reopens_tuning() {
     }
 }
 
-/// A25: a close or a thread's failure while deferred ends the run.
 #[test]
 fn a_failure_during_a_deferral_ends_the_run() {
     for what in [Happen::Close, Happen::InputFails, Happen::AudioFails] {
@@ -3251,9 +2837,6 @@ fn a_failure_during_a_deferral_ends_the_run() {
             Happen::InputFails => assert_failed(&ran, true, "deferred"),
             _ => assert_failed(&ran, false, "deferred"),
         }
-        // A close wakes the deferred wait; a thread's failure wakes
-        // nothing and is seen at its next look, the idle wake after the
-        // look at 1 001 ms (held START).
         let seen = if matches!(what, Happen::Close) {
             1_100_000
         } else {
@@ -3265,8 +2848,6 @@ fn a_failure_during_a_deferral_ends_the_run() {
     }
 }
 
-/// A26, O-22: a logic refusal after a loading opening closes recording,
-/// saves nothing and returns with the reason, tuning acceptance open.
 #[test]
 fn a_logic_refusal_after_a_loading_opening_returns_with_tuning() {
     let dir = tempfile::tempdir().unwrap();
@@ -3280,8 +2861,6 @@ fn a_logic_refusal_after_a_loading_opening_returns_with_tuning() {
     assert_tuning_open(&mut rig);
 }
 
-/// A27: every exit that does not end the run leaves tuning acceptance
-/// open, whichever side closed it.
 #[test]
 fn every_nonterminal_return_reopens_tuning() {
     let cases: Vec<(&str, Set)> = vec![
@@ -3329,7 +2908,6 @@ fn every_nonterminal_return_reopens_tuning() {
         }
         assert_tuning_open(&mut rig);
     }
-    // The page's refusals: a refit and a restore.
     for restore in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let mut loaded = if restore {
@@ -3348,9 +2926,6 @@ fn every_nonterminal_return_reopens_tuning() {
     }
 }
 
-/// A28: a chart run without the loading opener keeps today's rules: no
-/// wait, no snapshot, no closed gap, and a deferral that neither reopens
-/// nor closes tuning.
 #[test]
 fn standard_openings_keep_todays_tuning_rules() {
     let dir = tempfile::tempdir().unwrap();
@@ -3385,8 +2960,6 @@ fn standard_openings_keep_todays_tuning_rules() {
     assert_eq!(rig.model.discarded, 0);
 }
 
-/// §2.4.1: a practice Start's first round opens out of the loading state;
-/// the loop's next round opens the standard way.
 #[test]
 fn a_two_round_practice_loop_uses_loading_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -3411,9 +2984,6 @@ fn a_two_round_practice_loop_uses_loading_once() {
     assert_eq!(rig.closes, [("revalidate", 1)]);
 }
 
-/// O-20 (the flow's part): adjustments at the opening's steps before the
-/// revalidation go back to the wait once and reach the starting settings
-/// and the record.
 #[test]
 fn an_adjustment_at_each_opening_step_reaches_the_record() {
     let dir = tempfile::tempdir().unwrap();

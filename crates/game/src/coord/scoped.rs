@@ -1,20 +1,3 @@
-//! Foreground jobs on scoped threads (design.md "Play Lifecycle", who
-//! loads): the chosen chart's read, its bank and its loudness, each on a
-//! thread of its own that a game thread waits for in slices.
-//!
-//! A job's result comes back through its thread's join, never through
-//! [`Coordinator::take`], so it needs neither `Clone` nor a shared slot;
-//! the coordinator keeps only the outcome's kind. Waiting
-//! ([`ScopedJob::wait`]) asks the waiter each slice whether to stop. At the
-//! first yes it stops the job through its owner's stop, which its admission
-//! and every checkpoint read (a seen stop is terminal: the job ends
-//! cancelled), and then **settles**: it waits for the thread's end in
-//! parked slices, asking nothing more, joins it and decides from what the
-//! join returned. A panic stays fatal after a stop, and a result the job
-//! made after the stop is dropped. The choice's scope is not advanced: that
-//! would cancel the other subscribers of the choice too, the stop is this
-//! job's own.
-
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,27 +9,19 @@ use bms_model::Speed;
 
 use super::{Class, Coordinator, Ctx, Handle, JobKey, JobKind, JobPanic, Outcome, Scope};
 
-/// Why a foreground job ended the run.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the chart's {} {cause}", kind_name(*.job))]
 pub struct LoadFailure {
-    /// The job.
     pub job: JobKind,
-    /// What happened to it.
     pub cause: Failure,
 }
 
-/// What ended a foreground job.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Failure {
-    /// Its thread could not start.
     #[error("cannot start its thread: {0}")]
     ThreadStart(String),
-    /// A job of its key already runs: nothing was started, replaced or
-    /// joined.
     #[error("cannot start: the same job already runs")]
     AlreadyRuns,
-    /// It panicked.
     #[error("stopped unexpectedly: {0}")]
     Panicked(JobPanic),
 }
@@ -63,20 +38,15 @@ const fn kind_name(kind: JobKind) -> &'static str {
     }
 }
 
-/// Starts each foreground job's thread; tests name kinds whose threads are
-/// refused, as a system out of threads would refuse them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Spawner {
     refused: &'static [JobKind],
-    /// Kinds refused for owned jobs only.
     refused_owned: &'static [JobKind],
-    /// More kinds refused for owned jobs only ([`Self::also_refusing_owned`]).
     #[cfg(any(test, feature = "dev-tools"))]
     refused_owned_also: &'static [JobKind],
 }
 
 impl Spawner {
-    /// The system's threads.
     pub const SYSTEM: Self = Self {
         refused: &[],
         refused_owned: &[],
@@ -84,7 +54,6 @@ impl Spawner {
         refused_owned_also: &[],
     };
 
-    /// The system's threads, except for `refused`'s jobs (tests).
     #[doc(hidden)]
     #[must_use]
     pub const fn refusing(refused: &'static [JobKind]) -> Self {
@@ -96,8 +65,6 @@ impl Spawner {
         }
     }
 
-    /// The system's threads, except for owned jobs of `refused`'s kinds
-    /// (tests): a scoped job of the same kind still starts.
     #[doc(hidden)]
     #[must_use]
     pub const fn refusing_owned(refused: &'static [JobKind]) -> Self {
@@ -109,11 +76,6 @@ impl Spawner {
         }
     }
 
-    /// This spawner, also refusing owned jobs of `refused`'s kinds (tests):
-    /// a test keeps a job it does not watch from running beside the ones
-    /// it counts (tests and dev-tools builds only). It is given once per
-    /// spawner: a second call would drop the first's kinds, so it panics
-    /// instead.
     #[cfg(any(test, feature = "dev-tools"))]
     #[doc(hidden)]
     #[must_use]
@@ -142,8 +104,6 @@ impl Spawner {
             .spawn_scoped(scope, f)
     }
 
-    /// Starts an owned job's thread, named for its kind
-    /// ([`Coordinator::spawn_owned`]).
     pub(super) fn spawn_owned(
         self,
         kind: JobKind,
@@ -162,39 +122,22 @@ impl Spawner {
     }
 }
 
-/// A foreground job running on its own scoped thread.
 #[derive(Debug)]
 pub struct ScopedJob<'scope, R> {
     kind: JobKind,
-    /// Kept until the join: dropping the last handle would cancel it.
     handle: Handle<()>,
     stop: Arc<AtomicBool>,
     thread: ScopedJoinHandle<'scope, (Outcome<()>, Option<R>)>,
 }
 
-/// How a waited job ended for its waiter.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Joined<R> {
-    /// Its result.
     Done(R),
-    /// It stopped, or the waiter stopped it: no result. What its work
-    /// returned anyway, if it returned, says only how it stopped (a
-    /// decode's own cancel, a result made after the stop); it is never
-    /// installed.
     Cancelled(Option<R>),
-    /// It ends the run.
     Failed(LoadFailure),
 }
 
 impl Coordinator {
-    /// Begins the foreground job `kind` of `path` at `speed` for the
-    /// current choice and runs `work` on a scoped thread of `scope`, on a
-    /// foreground permit. `stop` is also asked while it waits for its
-    /// permit and at each checkpoint.
-    ///
-    /// # Errors
-    ///
-    /// The thread could not start: the job never ran and holds nothing.
     pub fn run_scoped<'scope, 'env, R: Send + 'scope>(
         &self,
         scope: &'scope ThreadScope<'scope, 'env>,
@@ -234,8 +177,6 @@ impl Coordinator {
 }
 
 impl<R> ScopedJob<'_, R> {
-    /// Waits for the job, asking `stop` each `slice` until it ends; at the
-    /// first yes the job is asked to stop and settled (module doc).
     pub fn wait(self, slice: Duration, mut stop: impl FnMut() -> bool) -> Joined<R> {
         let mut settling = false;
         while !self.thread.is_finished() {
@@ -262,7 +203,6 @@ impl<R> ScopedJob<'_, R> {
         }
     }
 
-    /// Whether the job's thread has ended.
     #[must_use]
     pub fn is_finished(&self) -> bool {
         self.thread.is_finished()
@@ -271,10 +211,6 @@ impl<R> ScopedJob<'_, R> {
 
 #[cfg(test)]
 mod tests {
-    //! A foreground job's waiter: its result, a refused thread, a stop
-    //! while it waits for its permit, while it works and after it worked,
-    //! and a panic after a stop. Threads meet at channels; a watchdog
-    //! (`TAPESTRY_TEST_WATCHDOG`, seconds) panics a wait that never ends.
 
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -322,8 +258,6 @@ mod tests {
         assert_eq!(coord.held(Class::Foreground), 0);
     }
 
-    /// A refused thread is a failure naming the job; the job never ran,
-    /// holds nothing and a later one of its key runs.
     #[test]
     fn a_refused_thread_fails_and_holds_nothing() {
         let coord = coord();
@@ -362,8 +296,6 @@ mod tests {
         assert_eq!(again, Joined::Done(7));
     }
 
-    /// A scoped job of a key that already runs is refused as such, not as
-    /// a thread that could not start; nothing ran.
     #[test]
     fn a_running_key_refuses_a_scoped_job() {
         let coord = coord();
@@ -394,9 +326,6 @@ mod tests {
         drop((first, runner));
     }
 
-    /// A stop asked while the work runs, with no checkpoint in it: the
-    /// waiter settles, asking nothing more, until the thread ends, and the
-    /// result the work still made is dropped.
     #[test]
     fn a_stop_during_the_work_settles_and_drops_its_result() {
         let coord = coord();
@@ -414,10 +343,6 @@ mod tests {
                 .unwrap();
             s.spawn(move || {
                 asked.recv_timeout(watchdog()).expect("the waiter stops it");
-                // The work is held for a hundred of the waiter's slices
-                // after the stop: a waiter that asked again while settling
-                // would be seen asking. The stretch only gives a repeated
-                // ask room to happen; nothing is timed.
                 thread::sleep(SLICE * 100);
                 go.send(()).unwrap();
             });
@@ -443,7 +368,6 @@ mod tests {
         assert_eq!(coord.held(Class::Foreground), 0);
     }
 
-    /// A panic after the stop is still the run's end.
     #[test]
     fn a_panic_after_a_stop_still_fails() {
         let coord = coord();
@@ -475,7 +399,6 @@ mod tests {
         assert_eq!(coord.held(Class::Foreground), 0);
     }
 
-    /// A stop seen at a checkpoint ends the work, cancelled.
     #[test]
     fn a_stop_seen_at_a_checkpoint_cancels_the_job() {
         let coord = coord();
@@ -502,8 +425,6 @@ mod tests {
         assert_eq!(coord.held(Class::Foreground), 0);
     }
 
-    /// A stop while the job waits for its foreground permit (every one held
-    /// elsewhere) ends it before it computes.
     #[test]
     fn a_stop_while_waiting_for_a_permit_runs_nothing() {
         let coord = coord();
@@ -514,9 +435,6 @@ mod tests {
         let expired = std::sync::atomic::AtomicBool::new(false);
         let (done, waited) = mpsc::channel::<()>();
         let joined = thread::scope(|s| {
-            // A hang guard: a stop never seen would wait for a permit
-            // forever, so the permits are given back at the watchdog and
-            // the test fails.
             let expired = &expired;
             s.spawn(move || {
                 if waited.recv_timeout(watchdog()).is_err() {

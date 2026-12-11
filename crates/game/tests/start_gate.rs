@@ -1,15 +1,3 @@
-//! The start gate in headless sessions (design.md "Play Lifecycle", the
-//! start gate, and ending without a played attempt): a hold of START or
-//! SELECT defers READY's opening, while one in READY cancels and restarts
-//! nothing; the candidate commits once; and whatever ends the attempt
-//! before the commit saves the capture cancelled before playback.
-//!
-//! Every test drives `Session::play_until`, the production lifecycle
-//! (`game::live::open_and_play`) through the scripted rig's input side
-//! (the source set and its adjustment tap) and audio side (the commit
-//! before the engine pass reaching the commit point). Script times are on
-//! the first attempted opening's timeline: its READY opens at −1 s.
-
 mod common;
 
 use std::cell::RefCell;
@@ -49,8 +37,6 @@ fn code(n: u8) -> ControlId {
     ControlId(keys.lanes.iter().find(|k| k.lane == n).unwrap().control)
 }
 
-/// Taps on lanes 1 to 3 at 1.0, 1.2 and 1.4 s, and a BGM sound at 0: the
-/// transport's start.
 fn chart() -> Chart {
     ChartBuilder::new(150_000)
         .sound("bgm.wav")
@@ -93,7 +79,6 @@ fn chart_file(root: &DataRoot) -> PathBuf {
     path
 }
 
-/// Classic at 1.00 with a 0.25 step: F1 and F2 need no tempo.
 fn options() -> PlayOptions {
     PlayOptions::new(
         HiSpeedSettings {
@@ -105,13 +90,10 @@ fn options() -> PlayOptions {
     .unwrap()
 }
 
-/// A session of `chart()` with the start gate on the default bindings:
-/// START on E, SELECT on W.
 fn session(root: &DataRoot, events: &Events) -> Session<Out> {
     session_with_sources(root, events, common::sources())
 }
 
-/// [`session`] with the source set's limits.
 fn session_with_sources(
     root: &DataRoot,
     events: &Events,
@@ -122,7 +104,6 @@ fn session_with_sources(
     session_of(root, events, &chart(), sources, out, true)
 }
 
-/// A session of `chart` on `out`, with the start gate when `gated`.
 fn session_of<O: audio::AudioOutput + game::Wakes>(
     root: &DataRoot,
     events: &Events,
@@ -177,7 +158,6 @@ fn item(at: i64, action: Action) -> ScriptItem {
     }
 }
 
-/// Keyboard `d` sets `control` to `value` at `at` ms.
 fn raw(at: i64, d: u64, control: ControlId, value: i32) -> ScriptItem {
     item(
         at * MS,
@@ -194,13 +174,10 @@ fn connect(d: u64) -> ScriptItem {
     item(i64::MIN, Action::Connect(DeviceId(d), DeviceKind::Keyboard))
 }
 
-/// Keyboard 0 pressing lane `n` at `at` ms and releasing it 40 ms later.
 fn tap(n: u8, at: i64) -> [ScriptItem; 2] {
     [raw(at, 0, code(n), 1), raw(at + 40, 0, code(n), 0)]
 }
 
-/// Every note pressed on time for READY whose chart time 0 is at `zero`
-/// ms of the script.
 fn notes_from(zero: i64) -> Vec<ScriptItem> {
     [(1, 1_000), (2, 1_200), (3, 1_400)]
         .into_iter()
@@ -227,21 +204,18 @@ fn record(report: &PlayReport) -> &PlayRecord {
     report.record.as_ref().unwrap()
 }
 
-/// The saved file decodes to the report's record.
 fn saved_decodes(report: &PlayReport) {
     let path = &report.saved.as_ref().unwrap().as_ref().unwrap().path;
     let decoded = replay::decode(&fs::read(path).unwrap(), &DecodeLimits::STANDARD).unwrap();
     assert_eq!(Some(&decoded), report.record.as_ref());
 }
 
-/// The BGM starts the engine scheduled: the transport's runs.
 fn bgm_starts<O: audio::AudioOutput + game::Wakes>(s: &mut Session<O>) -> usize {
     let mut n = 0;
     s.drain_scheduled(|e| n += usize::from(matches!(e.kind, audio::ScheduledKind::Bgm { .. })));
     n
 }
 
-/// Presses and releases of a list of events, as `(ms, control, value)`.
 fn lane_events(events: &[PhysicalInputEvent]) -> Vec<(i64, u32, i32)> {
     events
         .iter()
@@ -270,10 +244,6 @@ fn released_ready_commits_once_and_plays() {
     saved_decodes(&report);
 }
 
-/// START held in READY, pressed and released before chart time 0 with lane
-/// presses around it, cancels nothing: the play keeps its one opening, its
-/// READY generation and its timeline, every note judged on time, START's
-/// press and release in its input, and one transport.
 #[test]
 fn a_hold_in_ready_cancels_nothing_and_keeps_the_timeline() {
     let (_dir, root) = temp_root();
@@ -346,9 +316,6 @@ fn a_hold_across_the_commit_cancels_nothing() {
 fn a_hold_after_the_commit_is_an_ordinary_adjustment() {
     let (_dir, root) = temp_root();
     let mut s = session(&root, &Events::default());
-    // START held from just after chart time 0 through the notes, F1
-    // pressed under it: the play goes on, judged as usual, and the
-    // adjustment reaches the reducer.
     let mut items = vec![connect(0), raw(1, 0, E, 1)];
     items.extend(notes_from(0));
     items.push(raw(500, 0, F1, 1));
@@ -358,9 +325,6 @@ fn a_hold_after_the_commit_is_an_ordinary_adjustment() {
     let r = record(&report);
     assert_eq!(r.status.end, EndStatus::PlayedToEnd);
     assert_eq!(count_judged(&report.live, Judgment::Perfect), 3);
-    // Under START the white keys 1 and 3 step slower and the black key 2
-    // faster ("Play Adjustments", dispatch), and F1 slower: 1.00 − 0.25 +
-    // 0.25 − 0.25 − 0.25, while each press still judged its note.
     let snap = s.presentation().unwrap();
     assert_eq!(snap.hispeed, Some(Ratio::from_hundredths(50)));
     assert!(snap.adjusting, "START is still held");
@@ -370,7 +334,6 @@ fn a_hold_after_the_commit_is_an_ordinary_adjustment() {
 fn f1_and_f2_go_through_the_reducer() {
     let (_dir, root) = temp_root();
     let mut s = session(&root, &Events::default());
-    // F2 twice, F1 once, in READY: 1.00 + 0.25 + 0.25 − 0.25.
     let mut items = vec![connect(0)];
     for at in [-800, -700, -600] {
         let key = if at == -600 { F1 } else { ControlId(0x3C) };
@@ -384,16 +347,12 @@ fn f1_and_f2_go_through_the_reducer() {
     assert!(!snap.adjusting);
 }
 
-/// The capture of an attempt that ended before its commit: its one
-/// opening, at −1 s, with its reason; no watermark, no score.
 fn assert_cancelled(report: &PlayReport, reason: CancelReason) {
     let r = record(report);
     assert_eq!(r.status.end, EndStatus::CancelledBeforePlayback(reason));
     assert!(!report.played());
     assert_eq!(r.start.opened_at, TimeUs(-1_000 * MS));
     assert!(report.result.is_none() && report.best.is_none());
-    // No played attempt, so no starting tuning (design.md "Input Log
-    // Format").
     assert_eq!(r.start_tuning, None);
     saved_decodes(report);
 }
@@ -410,7 +369,6 @@ fn a_quit_before_the_commit_saves_the_capture_and_leaves_without_a_result() {
     assert_eq!(report.end, PlayEnd::Aborted(AbortCause::Quit));
     assert_cancelled(&report, CancelReason::Quit);
     let r = record(&report);
-    // The early press advanced the speculative evaluator, and is kept.
     let l4 = code(4).0;
     assert_eq!(lane_events(&r.events), vec![(-500, l4, 1), (-460, l4, 0)]);
     assert_eq!(bgm_starts(&mut s), 0, "no transport ran");
@@ -432,10 +390,8 @@ fn a_quit_with_start_held_in_ready_saves_its_opening_and_input() {
     let report = s.play(script(items, &[(-200, Command::Quit)])).unwrap();
 
     assert_eq!(report.end, PlayEnd::Aborted(AbortCause::Quit));
-    // The hold cancelled nothing: the quit ended the one opening.
     assert_cancelled(&report, CancelReason::Quit);
     let r = record(&report);
-    // START is recorded too.
     let l4 = code(4).0;
     assert_eq!(
         lane_events(&r.events),
@@ -485,7 +441,6 @@ fn focus_loss_before_the_commit_saves_the_capture() {
 fn a_failure_with_select_held_in_ready_saves_the_capture() {
     let (_dir, root) = temp_root();
     let mut s = session(&root, &Events::default());
-    // A suspend with SELECT held in READY, before the commit.
     let items = vec![connect(0), raw(-300, 0, W, 1)];
     let report = s.play(script(items, &[(-100, Command::Suspend)])).unwrap();
     assert_eq!(report.end, PlayEnd::Aborted(AbortCause::Suspend));
@@ -510,8 +465,6 @@ fn after_the_commit_every_end_is_ended_midway() {
 fn a_hold_before_the_opening_defers_it_to_its_release() {
     let (_dir, root) = temp_root();
     let mut s = session(&root, &Events::default());
-    // SELECT held before READY would open, released at −600 ms: READY
-    // opens there, chart time 0 at 400 ms of the script.
     let mut items = vec![connect(0), raw(-2_000, 0, W, 1), raw(-600, 0, W, 0)];
     items.extend(notes_from(400));
     let report = s.play(script(items, &[])).unwrap();
@@ -529,12 +482,6 @@ fn a_close_while_deferred_opens_nothing_and_saves_nothing() {
     assert!(report.is_none());
 }
 
-/// An ending and the commit observed in the same step are settled on the
-/// start gate: whichever of the quit's cancellation and the transport's
-/// commit won decides the capture, so a play whose transport started is
-/// never saved as cancelled before playback, and one saved so never
-/// started it. Quits around chart time 0, one per millisecond, go through
-/// `game::live::open_and_play` with the scripted audio side committing.
 #[test]
 fn an_ending_in_the_commits_step_is_settled_by_the_gate() {
     let (mut played, mut unplayed) = (0, 0);
@@ -555,10 +502,6 @@ fn an_ending_in_the_commits_step_is_settled_by_the_gate() {
     assert!(played > 0 && unplayed > 0, "the quits straddle the commit");
 }
 
-/// An output that renders a block and then reports a failure: the order
-/// an output may take, the samples written before the release fails.
-/// It fails on the first block that sounds, the BGM at chart time 0 that
-/// the transport's commit lets start.
 struct FailsAfterSounding {
     inner: audio::SimDevice,
     failed: bool,
@@ -597,11 +540,6 @@ impl game::Wakes for FailsAfterSounding {
     }
 }
 
-/// The audio pass after the step's look at the gate commits the transport,
-/// renders its block and then fails: the attempt was played, so it is
-/// saved ended midway, never as cancelled before playback. Every way out
-/// of `game::live::open_and_play` settles the gate before recording
-/// closes.
 #[test]
 fn a_failure_after_the_committing_block_leaves_a_played_attempt() {
     let (_dir, root) = temp_root();
@@ -624,9 +562,6 @@ fn a_failure_after_the_committing_block_leaves_a_played_attempt() {
     assert_eq!(record(&report).status.end, EndStatus::EndedMidway);
 }
 
-/// A quit queued with a retry at the release that ends a deferred opening
-/// belongs to Preparing: the attempt leaves without opening recording,
-/// whatever came first.
 #[test]
 fn a_quit_at_the_release_of_a_deferred_opening_leaves_before_it_opens() {
     let (_dir, root) = temp_root();
@@ -640,8 +575,6 @@ fn a_quit_at_the_release_of_a_deferred_opening_leaves_before_it_opens() {
     assert_eq!(bgm_starts(&mut s), 0);
 }
 
-/// A quit while a hold defers the opening is answered through the public
-/// method: nothing opened, nothing saved.
 #[test]
 fn a_quit_while_the_opening_is_deferred_plays_nothing() {
     let (_dir, root) = temp_root();
@@ -651,9 +584,6 @@ fn a_quit_while_the_opening_is_deferred_plays_nothing() {
     assert!(matches!(ran, Err(game::SessionPlayError::Left)), "{ran:?}");
 }
 
-/// Each attempt numbers its candidates after the last one's, through the
-/// lifecycle: an attempt cancelled before playback, then one that plays,
-/// whose candidate is the gate's second.
 #[test]
 fn a_second_attempt_numbers_its_candidate_after_the_first() {
     let (_dir, root) = temp_root();
@@ -668,9 +598,6 @@ fn a_second_attempt_numbers_its_candidate_after_the_first() {
     assert_eq!(s.presentation().unwrap().generation, 2);
 }
 
-/// The scheduled BGM before chart time 0 waits for the transport's commit
-/// in a gated play (design.md "Play Lifecycle", the start gate), where an
-/// ungated play starts it at its time.
 #[test]
 fn pre_zero_bgm_waits_for_the_commit_in_a_gated_play() {
     let chart = ChartBuilder::new(150_000)
@@ -703,8 +630,6 @@ fn pre_zero_bgm_waits_for_the_commit_in_a_gated_play() {
         });
         frames.push(frame.unwrap());
     }
-    // 300 ms is 14 400 frames at 48 kHz: the gated start is that much
-    // later, within a pass.
     let late = frames[1] - frames[0];
     assert!(
         (14_400 - u64::from(PERIOD)..=14_400 + u64::from(PERIOD)).contains(&late),
@@ -712,11 +637,6 @@ fn pre_zero_bgm_waits_for_the_commit_in_a_gated_play() {
     );
 }
 
-/// A practice round under the gate (design.md "Play Lifecycle", the start
-/// gate): its transport commits at the lead-in's start, where its audio is
-/// restored, not at chart time 0; a hold across that commit, or after it
-/// while the round stays in READY until its section starts, is an ordinary
-/// adjustment. Through `game::live::open_and_play` on a session with practice.
 #[test]
 fn a_practice_round_commits_at_its_lead_in_start() {
     let chart = ChartBuilder::new(150_000)
@@ -747,11 +667,8 @@ fn a_practice_round_commits_at_its_lead_in_start() {
         s.set_practice(Some(practice)).unwrap();
         s
     };
-    // READY opens at 7.8 s of the round's chart time; the lead-in, where
-    // the transport commits, starts at 8.0 s.
     let notes = |zero: i64| [tap(1, zero + 10_000), tap(1, zero + 12_000)].concat();
 
-    // Held after the commit, through the section's start: ordinary.
     let (_dir, root) = temp_root();
     let mut s = round(&root);
     let mut items = vec![connect(0), raw(8_050, 0, E, 1), raw(10_500, 0, E, 0)];
@@ -762,8 +679,6 @@ fn a_practice_round_commits_at_its_lead_in_start() {
     assert_eq!(r.status.end, EndStatus::PlayedToEnd);
     assert_eq!(count_judged(&report.live, Judgment::Perfect), 2);
 
-    // Held across the commit, 7.95 s to 8.2 s: nothing is cancelled and
-    // the round's chart stays where it was.
     let (_dir, root) = temp_root();
     let mut s = round(&root);
     let mut items = vec![connect(0), raw(7_950, 0, E, 1), raw(8_200, 0, E, 0)];
@@ -774,9 +689,6 @@ fn a_practice_round_commits_at_its_lead_in_start() {
     assert_eq!(count_judged(&report.live, Judgment::Perfect), 2);
 }
 
-/// A play withdrawn before recording opens (a quit while a hold defers its
-/// opening) leaves no attempt attached: the lifecycle's withdrawal hook
-/// invalidates its epoch, and the next play attaches as a new one.
 #[test]
 fn a_withdrawn_attempt_re_solves_with_a_new_epoch() {
     let (_dir, root) = temp_root();
@@ -787,7 +699,6 @@ fn a_withdrawn_attempt_re_solves_with_a_new_epoch() {
     let first = s.presentation().unwrap().epoch;
     let driver = s.adjustments().unwrap();
     assert_eq!((driver.active(), driver.has_pending()), (None, false));
-    // E released before the next opening.
     let mut items = vec![raw(-1_500, 0, E, 0)];
     items.extend(notes_from(0));
     let played = s.play(script(items, &[])).unwrap();
@@ -797,13 +708,11 @@ fn a_withdrawn_attempt_re_solves_with_a_new_epoch() {
     assert_eq!(s.adjustments().unwrap().active(), Some(second));
 }
 
-/// F2 (one Classic step up) pressed by keyboard 0 at `at` ms.
 fn f2(at: i64) -> [ScriptItem; 2] {
     let key = ControlId(0x3C);
     [raw(at, 0, key, 1), raw(at + 20, 0, key, 0)]
 }
 
-/// The multiplier `H` as the record keeps it.
 fn h(hundredths: u32) -> Option<replay::HiSpeedRatio> {
     let r = Ratio::from_hundredths(hundredths);
     Some(replay::HiSpeedRatio {
@@ -816,7 +725,6 @@ fn h(hundredths: u32) -> Option<replay::HiSpeedRatio> {
 fn the_record_starts_with_its_single_openings_tuning() {
     let (_dir, root) = temp_root();
     let mut s = session(&root, &Events::default());
-    // F2 once the chart plays: an in-play change, not the start.
     let mut items = vec![connect(0)];
     items.extend(f2(500));
     items.extend(notes_from(0));
@@ -837,9 +745,6 @@ fn the_record_starts_with_its_single_openings_tuning() {
 fn adjustments_under_start_in_ready_follow_the_opening() {
     let (_dir, root) = temp_root();
     let mut s = session(&root, &Events::default());
-    // START held at -300 ms; F2 at -250 and -150 ms under it; released at
-    // -50 ms; F2 at 500 ms in the play. Nothing is cancelled, so the
-    // record's start is the one opening's, at -1 s: before every step.
     let mut items = vec![connect(0), raw(-300, 0, E, 1)];
     items.extend(f2(-250));
     items.extend(f2(-150));
@@ -880,7 +785,6 @@ fn a_session_without_the_gate_starts_with_the_settings_options() {
     let options = tapestry_settings(&root).player.options().unwrap();
     let t = record(&report).start_tuning.unwrap();
     assert_eq!(t, options.start_tuning(None, None));
-    // No reducer solved a multiplier, and no cover is adjusted.
     assert_eq!((t.hispeed, t.target), (None, None));
     saved_decodes(&report);
 }

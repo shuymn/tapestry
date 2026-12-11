@@ -1,15 +1,3 @@
-//! A full play's ending allocates nothing (design.md "Scope of No
-//! Allocation", "Play Lifecycle", the audio tail): through the production
-//! lifecycle (`game::live::play`), from the end of the completing step's
-//! advance on, the completion and the source set's handoff, the tail
-//! stage's set-up (its finish anchor and the skin's declared ending read),
-//! every hold wake with its presses' conversion and key sounds, and the
-//! fade-out's publication (`Logic::enter_fade`), up to the feedback's end
-//! at the fade phase's start, where the result's preparation takes the
-//! fade over (design.md "State Model", ResultPreparing). The rig's own
-//! waits, standing in for the other threads, are not counted. This file
-//! holds a single test, so the harness's other threads are not tracked.
-
 mod common;
 mod counting;
 
@@ -30,28 +18,20 @@ static GLOBAL: counting::Counting = counting::Counting;
 
 const KEYBOARD: DeviceId = DeviceId(0);
 
-/// A rig on a 1 ms clock whose input side is a source set in the test's
-/// thread: each wait publishes a batch, with key 1 pressed or released at
-/// the clock times `presses` gives. Counting runs from the end of each
-/// advance (`measured`) to the next wait, and through the tail's wakes
-/// once the audio is sealed, until the final close.
 struct Counted {
     now: i64,
     sources: SourceSet,
     presses: Vec<(i64, i32)>,
     tail: bool,
     calls: u64,
-    /// The count once the positive control ran.
     base: u64,
     checked: bool,
     sounds: Option<AudioQueue>,
     screen: Option<RenderSide>,
-    /// Key sounds sent and the latest fade-out the view published.
     key_sounds: usize,
     fading: Option<TimeUs>,
 }
 
-/// The control the default key config binds to lane `n`.
 fn code(n: u8) -> ControlId {
     let keys = DeviceSettings::default().keyboard;
     ControlId(keys.lanes.iter().find(|k| k.lane == n).unwrap().control)
@@ -223,7 +203,6 @@ impl Rig for Counted {
 
     fn show_end(&mut self, _report: &PlayReport, _screen: &game::ResultScreen) {}
 
-    /// The fade-out's view, published as the fade phase begins.
     fn fade_phase(&mut self, _start: TimeUs, _deadline: TimeUs) {
         if let Some(screen) = &mut self.screen {
             self.fading = screen.view().fading;
@@ -257,9 +236,6 @@ fn loaded(dir: &Path, chart: Chart) -> Loaded {
 
 #[test]
 fn the_ending_allocates_nothing() {
-    // One sounded note on key 1 at 1 s of chart time (2 s on the clock,
-    // READY opening at 0): its hold lasts to 9 s of chart time and its
-    // fade-out to 10 s.
     let mut chart = ChartBuilder::new(150_000)
         .sound("key.wav")
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -272,10 +248,8 @@ fn the_ending_allocates_nothing() {
     let mut rig = Counted::new(vec![
         (on_clock(1_000), 1),
         (on_clock(1_050), 0),
-        // In the hold.
         (on_clock(4_000), 1),
         (on_clock(4_050), 0),
-        // In the fade-out.
         (on_clock(9_500), 1),
         (on_clock(9_550), 0),
     ]);
@@ -283,10 +257,7 @@ fn the_ending_allocates_nothing() {
     assert_eq!(report.end, PlayEnd::Completed);
     assert_eq!(report.tail_cut, None);
     assert!(rig.checked);
-    // The view published the fade-out at the hold's end.
     assert_eq!(rig.fading, Some(TimeUs(9_000 * MS)));
-    // The hit's sound and the hold's press; the fade-out's press comes
-    // after the play, in the fade phase.
     assert_eq!(rig.key_sounds, 2);
     assert_eq!(rig.calls, 0, "the ending allocated");
 }

@@ -1,18 +1,3 @@
-//! Closing allocates nothing (design.md "Scope of No Allocation", "Play
-//! Lifecycle", Closing): through the production lifecycle
-//! (`game::live::play`), from the end of each step's advance on, the
-//! failing step's decisions, the logic's abort, Closing's admission and
-//! publication (`Logic::enter_closing`), the input side's seal
-//! (`SourceSet::seal_recording`, as the input thread runs it for the
-//! abort close), the handshake's drain, the record's drain after the
-//! close, and every Closing wake's drain of commands, its failure polls
-//! and its exit, up to the final close. A quit admitted to Closing,
-//! repeated in it and ended by a retry, takes the same path, and so do
-//! gated plays (the start gate). The rig's
-//! own waits, standing in for the other threads, are not counted. This
-//! file holds a single test, so the harness's other threads are not
-//! tracked.
-
 mod common;
 mod counting;
 
@@ -30,11 +15,6 @@ use replay::{BuildProvenance, ReceiveMethod};
 #[global_allocator]
 static GLOBAL: counting::Counting = counting::Counting;
 
-/// A rig on a 1 ms clock whose input side is a source set in the test's
-/// thread: each wait publishes an empty batch. Counting runs from each
-/// step's commands (`take`) after the first step, and from each READY's and
-/// Closing's hook to the next wait, and through Closing's wakes, until the
-/// final close.
 struct Counted {
     now: i64,
     sources: SourceSet,
@@ -42,18 +22,13 @@ struct Counted {
     next: usize,
     closing: bool,
     calls: u64,
-    /// The count once the positive control ran.
     base: u64,
     sounds: Option<AudioQueue>,
     screen: Option<RenderSide>,
     checked: bool,
-    /// Whether the play runs the start gate.
     gated: bool,
-    /// The current candidate's generation.
     generation: u32,
-    /// Where the current candidate's chart time 0 lies.
     origin: TimeUs,
-    /// READY's and Closing's hooks, each called with counting on.
     readies: u32,
     closings: u32,
 }
@@ -87,7 +62,6 @@ impl Counted {
         }
     }
 
-    /// [`new`](Self::new) with the start gate.
     fn gated(commands: [(i64, Command); 4]) -> Self {
         Self {
             gated: true,
@@ -192,7 +166,6 @@ impl Rig for Counted {
         }))
     }
 
-    /// The candidate commits at its chart time 0.
     fn candidate(&self) -> input::GateState {
         input::GateState {
             generation: self.generation,
@@ -305,7 +278,6 @@ fn loaded_with(dir: &Path, chart: Chart, on_failure: FailureAction) -> Loaded {
 
 #[test]
 fn closing_allocates_nothing() {
-    // Sixteen unpressed notes: the survival gauge fails at 2.58 s.
     let sixteen = (0..16)
         .fold(ChartBuilder::new(150_000), |b, i| {
             b.tap(lane(1), TimeUs((1_000 + i * 100) * MS))
@@ -321,11 +293,8 @@ fn closing_allocates_nothing() {
     assert_eq!(report.closing.map(|c| c.end), Some(ClosingEnd::RanOut));
     assert!(rig.checked);
     assert_eq!(rig.calls, 0, "the failure's Closing allocated");
-    // C26-4: both hooks ran inside the counted stretch.
     assert_eq!((rig.readies, rig.closings), (1, 1));
 
-    // The quit key at 1.5 s of play time (READY opens at 0), again in
-    // Closing, then a retry beside a suspend.
     let dir = tempfile::tempdir().unwrap();
     let mut quit = loaded(dir.path(), sixteen.clone());
     let mut rig = Counted::new([
@@ -349,8 +318,6 @@ fn closing_allocates_nothing() {
     assert_eq!(report.closing.map(|c| c.end), Some(ClosingEnd::RanOut));
     assert_eq!(rig.calls, 0, "the shift or the quit's Closing allocated");
 
-    // Gated, committed at its chart time 0: for the failure and for the
-    // quit at 3 s, during play.
     {
         let dir = tempfile::tempdir().unwrap();
         let mut failed = loaded(dir.path(), sixteen.clone());

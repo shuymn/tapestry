@@ -1,9 +1,3 @@
-//! The judgment offsets ring through the logic step (design.md "Rendering
-//! and Skins"): each judgment the tally counts as PERFECT to BAD records
-//! note time minus press, truncated toward 0 to ms; a long note records
-//! once, by the side its judgment took; the play view carries the newest
-//! 100 with a count that never stops at 100, whatever effects are lost.
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, TimeUs};
@@ -13,8 +7,6 @@ use game::{Logic, LogicConfig, OFFSET_SLOTS, OffsetRing, RenderSide};
 use input::{SourceReader, SourceWriter, source_queue};
 use rules::{Judgment, RulePreset};
 
-/// A play of `chart` over one source: the logic step, its render side and
-/// the source's writer, holding `inputs` inputs and `effects` effects.
 fn play<'a>(
     chart: &'a Chart,
     rule: &'a RulePreset,
@@ -40,8 +32,6 @@ fn play<'a>(
     (logic, side, writer)
 }
 
-/// Pushes the inputs received before `until` (those after stay in
-/// `events`), publishes the source through `until` and steps there.
 fn feed(
     logic: &mut Logic<'_, SourceReader>,
     writer: &mut SourceWriter,
@@ -67,10 +57,6 @@ fn ms(values: impl IntoIterator<Item = i64>) -> Vec<i32> {
         .collect()
 }
 
-/// Presses judged PERFECT to BAD record note time minus press, early
-/// positive, truncated toward 0: 12 345 µs early gives 12, 999 µs late
-/// gives 0 (not −1), 50 500 µs late −50 and 150 900 µs early 150 (BAD). A miss
-/// and an empty POOR record nothing, each in the stream and the tally.
 #[test]
 fn counted_judgments_record_their_offsets_and_nothing_else_does() {
     let chart = ChartBuilder::new(150_000)
@@ -90,9 +76,6 @@ fn counted_judgments_record_their_offsets_and_nothing_else_does() {
         release(1_100 * MS, 0, lane(1)),
         press(2_000 * MS + 999, 0, lane(2)),
         release(2_100 * MS, 0, lane(2)),
-        // Lane 3 is never pressed: a miss.
-        // 300 ms ahead of lane 4's note, outside its BAD window: an empty
-        // POOR; the note itself is then missed.
         press(3_700 * MS, 0, lane(4)),
         release(3_750 * MS, 0, lane(4)),
         press(5_000 * MS + 50_500, 0, lane(5)),
@@ -131,16 +114,9 @@ fn counted_judgments_record_their_offsets_and_nothing_else_does() {
     assert_eq!(view.tally.empty_poor, 1);
     assert_eq!(recorded(&view.offsets), [12, 0, -50, 150]);
     assert_eq!(view.offsets.count(), 4);
-    // The render side's view carries the same ring.
     assert_eq!(side.view().offsets, view.offsets);
 }
 
-/// A long note records once, at its counted judgment: a release judged
-/// GREAT 120 ms before the end, farther than its head's 30 ms early press,
-/// records the release's side (120, early); one held through its end
-/// records its head's 7 ms late press; one whose release is judged too
-/// (20 ms early) but whose head is farther off (80 ms late) records the
-/// head's side (-80). Its `LnHeld` records nothing.
 #[test]
 fn a_long_note_records_once_by_its_judgments_side() {
     let chart = ChartBuilder::new(150_000)
@@ -195,11 +171,6 @@ fn a_long_note_records_once_by_its_judgments_side() {
     assert_eq!(view.offsets.count(), 3);
 }
 
-/// The ring through the play view: empty before any judgment; 37 offsets
-/// in order; with the effect queue full from the first step, 130
-/// judgments leave the newest 100 and a count of 130, and a reader that
-/// last read at 30 sees exactly 100 new ones (one whole revolution, the
-/// head back where it was).
 #[test]
 fn the_ring_keeps_the_newest_100_whatever_effects_are_lost() {
     let (chart, all) = offset_taps(130);
@@ -214,12 +185,9 @@ fn the_ring_keeps_the_newest_100_whatever_effects_are_lost() {
     assert_eq!(recorded(&empty), Vec::<i32>::new());
     assert_eq!(empty.since(0).count(), 0);
 
-    // Past the 30th note's press, before the 31st's: what a reader last
-    // read.
     feed(&mut logic, &mut writer, &mut events, tap_time(29) + 50 * MS);
     let read = side.view().offsets.count();
     assert_eq!(read, 30);
-    // Past the 37th's.
     feed(&mut logic, &mut writer, &mut events, tap_time(36) + 50 * MS);
     let partial = side.view().offsets;
     assert_eq!(partial.count(), 37);
@@ -239,14 +207,11 @@ fn the_ring_keeps_the_newest_100_whatever_effects_are_lost() {
     assert_eq!((counts.perfect + counts.great, counts.poor), (130, 0));
     assert_eq!(full.count(), 130);
     assert_eq!(recorded(&full), ms((30..130).map(tap_offset_ms)));
-    // The reader that last read 30: one whole revolution since.
     assert_eq!(full.head(), 30);
     assert_eq!(
         full.since(read).collect::<Vec<_>>(),
         ms((30..130).map(tap_offset_ms))
     );
-    // One that last read 37 sees the 93 after; one that read none, the
-    // newest 100.
     assert_eq!(
         full.since(partial.count()).collect::<Vec<_>>(),
         ms((37..130).map(tap_offset_ms))

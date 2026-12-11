@@ -1,7 +1,3 @@
-//! The key config screen's flow, driven by scripted input: packets offered
-//! to the capture slot the way the input thread offers them, one per wait
-//! of the screen.
-
 use std::collections::VecDeque;
 
 use eval::ControlId;
@@ -16,22 +12,13 @@ use game::{
 use input::hid::{HidProduct, axis_cap};
 use input::{Capture, DeviceId, DeviceKind, Packet};
 
-/// One step of the script: a packet offered (kind, control, pressed,
-/// recording open), or the window closing.
 #[derive(Clone, Copy)]
 enum Step {
     Offer(DeviceKind, u32, bool, bool),
-    /// The scratch axis turned far enough to be captured, toward higher
-    /// values.
     Turn,
-    /// The same, toward lower values.
     TurnBack,
-    /// [`TurnBack`](Step::TurnBack), then this long before the wait ends.
     TurnBackThenPause(Duration),
-    /// Nothing offered, this long before the wait ends.
     Pause(Duration),
-    /// A report of the scratch axis, as the input thread passes it to a
-    /// watch.
     Report(i32),
     Close,
 }
@@ -43,19 +30,16 @@ const AXIS: u32 = 0x1_0030;
 const KB: DeviceKind = DeviceKind::Keyboard;
 const PAD: DeviceKind = DeviceKind::Controller;
 
-/// The model of the controller the script presses.
 const MODEL_A: HidProduct = HidProduct {
     vendor_id: 0x1A2B,
     product_id: 0x3C4D,
     interface: Some(2),
 };
-/// Another model.
 const MODEL_B: HidProduct = HidProduct {
     vendor_id: 0x5E6F,
     product_id: 0x7081,
     interface: None,
 };
-/// The model the current key configs belong to.
 const MODEL_C: HidProduct = HidProduct {
     vendor_id: 0x92A3,
     product_id: 0xB4C5,
@@ -70,27 +54,16 @@ fn button(control: u32) -> Step {
     Offer(PAD, control, true, false)
 }
 
-/// A screen that offers the next scripted packet at each wait and keeps
-/// what it was shown.
 struct Scripted {
     capture: Capture,
     steps: VecDeque<Step>,
     closed: bool,
-    /// The role prompted for and the refusal at each show.
     shown: Vec<(Option<Role>, Option<Refusal>)>,
-    /// The scratch axis's last report.
     last: Option<i32>,
-    /// What the flow had learnt of the scratch axis's range at the end.
     learnt: Option<game::LearntRange>,
-    /// The shows that asked for the scratch axis's menu direction.
     asked: usize,
-    /// The revolution the capture counted the axis's turns in at the last
-    /// show that asked for it.
     revolution: Option<u32>,
-    /// How many times the capture had been armed at each show that asked
-    /// for it.
     armings: Vec<u64>,
-    /// The shows that asked for the scratch axis's adjustment direction.
     reversing: usize,
 }
 
@@ -153,8 +126,6 @@ impl KeyScreen for Scripted {
                 std::thread::sleep(pause);
             }
             Some(step @ (Turn | TurnBack)) => {
-                // Offered as the input thread offers a turn: its sign the
-                // direction.
                 let packet = Packet {
                     device: DeviceId(3),
                     control: ControlId(AXIS),
@@ -164,7 +135,6 @@ impl KeyScreen for Scripted {
                 self.capture.offer_controller(&packet, Some(MODEL_A), false);
             }
             Some(Report(value)) => {
-                // Declared -127..=127 in 8 bits.
                 let cap = axis_cap(ControlId(AXIS), true, -127, 127, 8).unwrap();
                 if self.capture.watched() == Some(cap.control) {
                     self.capture.observe(&cap, self.last, value);
@@ -172,7 +142,6 @@ impl KeyScreen for Scripted {
                 self.last = Some(value);
             }
             Some(Close) => self.closed = true,
-            // A script that runs out never ends the screen: fail instead.
             None => panic!("the script ran out"),
         }
     }
@@ -209,8 +178,6 @@ fn run(steps: &[Step]) -> (KeyConfigEnd, Scripted) {
     (end, screen)
 }
 
-/// A finished key config, written to `device.toml` as `tapestry keys`
-/// writes it, is one the player accepts.
 #[track_caller]
 fn saves(keys: &KeyConfigs) {
     let device = DeviceSettings {
@@ -222,26 +189,16 @@ fn saves(keys: &KeyConfigs) {
     assert_eq!(device.validate(), Ok(()), "{keys:?}");
 }
 
-/// Each prompt binds the next press, of a keyboard or a controller for a
-/// lane, of a keyboard only for retry and quit. Releases, presses while
-/// recording is open, a key bound already, a reserved key and a
-/// controller button at the retry prompt bind nothing, and the prompt
-/// stays where it was.
 #[test]
 fn key_config_capture_binds_next_press() {
     let steps = [
-        // Scratch: a release and a press while recording is open are not
-        // captured; then a controller button, one direction. Its other
-        // direction: the same button again is refused; another binds.
         Offer(KB, 0x10, false, false),
         Offer(KB, 0x11, true, true),
         button(30),
         button(30),
         button(29),
-        // Key 1: the same button again is refused; a keyboard key binds.
         button(30),
         key(0x1e),
-        // Key 2: F1 (hi-speed) and F8 (input offset) are reserved.
         key(0x3b),
         key(0x42),
         key(0x1f),
@@ -249,22 +206,16 @@ fn key_config_capture_binds_next_press() {
         key(0x21),
         key(0x22),
         key(0x23),
-        // Key 7: a controller button.
         button(31),
-        // Retry: a controller button is refused, then a key bound to key 3
-        // is refused; then Enter.
         button(32),
         key(0x20),
         key(0x1c),
-        // Quit: Enter again is refused; then Space.
         key(0x1c),
         key(0x39),
-        // START, SELECT and the auxiliary keys kept.
         key(0x58),
         key(0x58),
         key(0x58),
         key(0x58),
-        // The scratch's two buttons: the second pressed is positive.
         button(29),
     ];
     let (end, screen) = run(&steps);
@@ -306,7 +257,6 @@ fn key_config_capture_binds_next_press() {
             None
         )
     );
-    // What the screen showed after each wait: the prompt and the refusal.
     let overlap = |control, first, second| {
         Some(Refusal::Key(KeyError::Overlap {
             control,
@@ -356,27 +306,20 @@ fn key_config_capture_binds_next_press() {
     );
 }
 
-/// Escape cancels at any prompt, and closing the window ends the screen;
-/// either way nothing comes back to write.
 #[test]
 fn escape_and_closing_end_without_a_key_config() {
     let (end, screen) = run(&[key(0x2c), key(0x01)]);
     assert_eq!(end, KeyConfigEnd::Cancelled);
     assert_eq!(screen.shown.len(), 2);
-    // Escape from a controller is a button like any other.
     let (end, _) = run(&[button(1), Close]);
     assert_eq!(end, KeyConfigEnd::Closed);
 }
 
-/// F12 keeps the role's current bindings, keyboard and controller alike;
-/// for a lane with none it is refused, and for an unbound retry it keeps
-/// retry unbound.
 #[test]
 fn keep_keeps_the_current_bindings() {
     let mut flow = KeyConfigFlow::new(current());
     let kb = |control| Bound { kind: KB, control };
     let keep = kb(game::KEEP_KEY);
-    // The scratch: Left Shift and controller control 21.
     assert_eq!(
         flow.press(keep),
         Press::Bound(
@@ -397,7 +340,6 @@ fn keep_keeps_the_current_bindings() {
         );
     }
     assert_eq!(flow.press(keep), Press::Bound(Role::Retry, vec![kb(0x0e)]));
-    // Escape stays the quit key.
     assert_eq!(flow.press(keep), Press::Bound(Role::Quit, vec![kb(0x01)]));
     for (role, control) in [
         (Role::Start, 0x12),
@@ -406,7 +348,6 @@ fn keep_keeps_the_current_bindings() {
     ] {
         assert_eq!(flow.press(keep), Press::Bound(role, vec![kb(control)]));
     }
-    // Each kind's one scratch control is its positive direction: done.
     let Press::Done(keys) = flow.press(keep) else {
         panic!("not done");
     };
@@ -420,10 +361,8 @@ fn keep_keeps_the_current_bindings() {
         }
     );
     assert_eq!(keys.controller_device, Some(MODEL_C));
-    // Done stays done.
     assert_eq!(flow.press(kb(0x30)), Press::Done(keys));
 
-    // Nothing to keep for an unbound lane; an unbound retry stays unbound.
     let mut flow = KeyConfigFlow::new(KeyConfigs {
         keyboard: KeyConfig {
             lanes: Vec::new(),
@@ -453,8 +392,6 @@ fn keep_keeps_the_current_bindings() {
     }
     assert_eq!(flow.press(keep), Press::Bound(Role::Retry, Vec::new()));
 
-    // A hand-edited file with a controller's retry and quit: keep keeps
-    // the keyboard keys only, which `device.toml` accepts.
     let mut edited = current();
     edited.controller.retry = Some(8);
     edited.controller.quit = Some(9);
@@ -469,11 +406,6 @@ fn keep_keeps_the_current_bindings() {
     assert_eq!(keys.keyboard.quit, Some(0x01));
 }
 
-/// The controller key config belongs to one controller: once a control
-/// of one model is bound, a control of another model is refused, and so is
-/// keeping current controller bindings of another model; a keyboard key
-/// still binds. The result names the model; with no controller binding
-/// it names none.
 #[test]
 fn controller_bindings_belong_to_one_controller() {
     let pad = |control| Bound { kind: PAD, control };
@@ -492,10 +424,7 @@ fn controller_bindings_belong_to_one_controller() {
         flow.press_from(pad(6), None),
         Press::Refused(Refusal::UnknownController)
     );
-    // The scratch's other direction: keeping skips it.
     assert!(matches!(flow.press(keep), Press::Bound(..)));
-    // Key 1: keeping the current bindings is fine without a controller
-    // binding among them.
     assert!(matches!(flow.press(keep), Press::Bound(..)));
     assert_eq!(flow.refused(), None);
     for control in [0x1f, 0x2d, 0x20, 0x2e, 0x21] {
@@ -511,8 +440,6 @@ fn controller_bindings_belong_to_one_controller() {
     assert_eq!(keys.controller_device, Some(MODEL_A));
     assert_eq!(keys.controller.lanes.len(), 2);
 
-    // Current key configs binding key 1 to control 22 of model C: after
-    // a control of model A, keeping key 1 is refused.
     let mut flow = KeyConfigFlow::new(KeyConfigs {
         keyboard: current().keyboard,
         controller: KeyConfig {
@@ -533,18 +460,14 @@ fn controller_bindings_belong_to_one_controller() {
     assert_eq!(flow.press(keep), Press::Bound(Role::Lane(0), Vec::new()));
     assert_eq!(flow.press(keep), Press::Refused(Refusal::OtherController));
 
-    // Keyboard keys only: no model.
     let mut flow = KeyConfigFlow::new(current());
     for control in 0x10..=0x19 {
         assert!(matches!(flow.press(kb(control)), Press::Bound(..)));
     }
-    // Quit kept; START and SELECT kept would take E and W, a lane's and
-    // the scratch's.
     assert!(matches!(flow.press(keep), Press::Bound(..)));
     for control in [0x1e, 0x1f, 0x20, 0x22] {
         assert!(matches!(flow.press(kb(control)), Press::Bound(..)));
     }
-    // The scratch's two keys: W pressed is positive.
     assert_eq!(flow.choosing(), Some(KB));
     let Press::Done(keys) = flow.press(kb(0x11)) else {
         panic!("not done");
@@ -561,10 +484,6 @@ fn controller_bindings_belong_to_one_controller() {
     assert_eq!(keys.controller_device, None);
 }
 
-/// Current controller bindings that name no controller (a file written
-/// before, or by hand) cannot be kept: F12 on every role would otherwise
-/// write a `device.toml` the player refuses. Pressing the role's controls
-/// again finishes a key config the player accepts.
 #[test]
 fn controller_bindings_without_a_controller_are_not_kept() {
     let unnamed = KeyConfigs {
@@ -595,13 +514,10 @@ fn controller_bindings_without_a_controller_are_not_kept() {
     panic!("not done");
 }
 
-/// F12 for every role after the scratch: keep the current bindings, and
-/// then the scratch axis's current adjustment direction.
 fn keep_the_rest() -> Vec<Step> {
     vec![key(0x58); 14]
 }
 
-/// F12 until the flow is done: the new key configs.
 #[track_caller]
 fn keep_until_done(flow: &mut KeyConfigFlow) -> KeyConfigs {
     let keep = Bound {
@@ -618,20 +534,14 @@ fn keep_until_done(flow: &mut KeyConfigFlow) -> KeyConfigs {
     panic!("not done");
 }
 
-/// Runs `steps` with `limit` for the range learning, the menu direction
-/// taken at once.
 fn run_within(steps: &[Step], limit: Duration) -> (KeyConfigEnd, Scripted) {
     run_settled(steps, limit, Duration::ZERO)
 }
 
-/// Runs `steps` with `limit` for the range learning and `settle` before
-/// the menu direction is taken.
 fn run_settled(steps: &[Step], limit: Duration, settle: Duration) -> (KeyConfigEnd, Scripted) {
     run_from(steps, current(), None, limit, settle)
 }
 
-/// Runs `steps` over `current`, whose `device.toml` sets the revolution
-/// `wrap`.
 fn run_from(
     steps: &[Step],
     current: KeyConfigs,
@@ -652,13 +562,9 @@ const HOUR: Duration = Duration::from_secs(3_600);
 
 #[test]
 fn an_axis_covers_both_directions_and_learns_its_range() {
-    // Turned for the scratch: no second prompt. Then turned through its
-    // boundary forward, and only late backward; it reported -128 under
-    // its declared -127..=127, so it is played with 256 values.
     let mut steps = vec![Report(100), Turn];
     steps.extend([110, 127, -128, -120, -60, 0, 60].map(Report));
     steps.extend([-90, -127, -128, 127, 110].map(Report));
-    // Then turned toward lower values for menus to scroll down.
     steps.push(TurnBack);
     steps.extend(keep_the_rest());
     let (end, screen) = run_within(&steps, HOUR);
@@ -687,7 +593,6 @@ fn an_axis_covers_both_directions_and_learns_its_range() {
 
 #[test]
 fn a_genuine_255_position_axis_keeps_its_range() {
-    // Crossing 127 to -127 both ways, never beyond: nothing to save.
     let mut steps = vec![Report(0), Turn];
     steps.extend([100, 127, -127, -100, -127, 127].map(Report));
     steps.push(Turn);
@@ -705,8 +610,6 @@ fn a_genuine_255_position_axis_keeps_its_range() {
 
 #[test]
 fn learning_ends_on_f12_or_at_its_time_limit() {
-    // F12 while turning: decided from what it reported so far. F12 again
-    // keeps the menu direction.
     let mut steps = vec![Report(0), Turn, Report(-128), key(0x58), key(0x58)];
     steps.extend(keep_the_rest());
     let (end, screen) = run_within(&steps, HOUR);
@@ -715,7 +618,6 @@ fn learning_ends_on_f12_or_at_its_time_limit() {
         "{end:?}"
     );
     assert_eq!(screen.learnt.map(|l| l.observed), Some((-128, -128)));
-    // Out of time at once: decided after one wait, from nothing seen.
     let mut steps = vec![Report(0), Turn, Close];
     steps.extend(keep_the_rest());
     let (end, _) = run_within(&steps[..3], Duration::ZERO);
@@ -731,19 +633,12 @@ fn learning_ends_on_f12_or_at_its_time_limit() {
         screen.learnt.map(|l| (l.observed, l.wrap)),
         Some(((5, 5), 255))
     );
-    // Escape while turning cancels.
     let (end, _) = run_within(&[Report(0), Turn, key(0x01)], HOUR);
     assert_eq!(end, KeyConfigEnd::Cancelled);
 }
 
-/// After its range, the scratch axis is turned the way that scrolls menus
-/// down: a turn toward higher values keeps menus as they are, one toward
-/// lower values reverses them, and F12 keeps the current setting. Other
-/// controls are no answer and bind nothing; Escape cancels and closing the
-/// window ends the screen. A turn before the settle time is no answer.
 #[test]
 fn the_scratch_axis_is_turned_for_the_menu_direction() {
-    // Learning ends at once (limit 0) after its first report.
     let learnt = || vec![Report(0), Turn, Report(5)];
     let answered = |answer: &[Step]| {
         let mut steps = learnt();
@@ -766,7 +661,6 @@ fn the_scratch_axis_is_turned_for_the_menu_direction() {
     assert_eq!(answered(&[Turn]), Some(false));
     assert_eq!(answered(&[TurnBack]), Some(true));
     assert_eq!(answered(&[key(0x58)]), None);
-    // A button, a key and a report are not answers.
     assert_eq!(
         answered(&[button(5), key(0x2c), Report(9), TurnBack]),
         Some(true)
@@ -780,7 +674,6 @@ fn the_scratch_axis_is_turned_for_the_menu_direction() {
         let (end, _) = run_within(&steps, Duration::ZERO);
         assert_eq!(end, want);
     }
-    // Still turning as the prompt shows: not taken before the settle time.
     let mut steps = learnt();
     steps.extend([TurnBack, key(0x58)]);
     steps.extend(keep_the_rest());
@@ -791,8 +684,6 @@ fn the_scratch_axis_is_turned_for_the_menu_direction() {
     );
 }
 
-/// F12 keeping a scratch bound to the axis learns and asks about that
-/// axis, not about F12: its turns answer the prompt.
 #[test]
 fn keeping_the_scratch_axis_asks_about_that_axis() {
     let mut keyboard = DeviceSettings::default().keyboard;
@@ -810,8 +701,6 @@ fn keeping_the_scratch_axis_asks_about_that_axis() {
         },
         controller_device: Some(MODEL_A),
     };
-    // F12 for the scratch, the range learnt from its report, then a turn
-    // toward lower values.
     let mut steps = vec![key(0x58), Report(0), TurnBack];
     steps.extend(keep_the_rest());
     let (end, screen) = run_from(&steps, kept, None, Duration::ZERO, Duration::ZERO);
@@ -823,14 +712,8 @@ fn keeping_the_scratch_axis_asks_about_that_axis() {
     assert_eq!(screen.learnt.map(|l| l.observed), Some((0, 0)));
 }
 
-/// The direction is counted in the revolution menus count it in: the one
-/// just learnt beyond the declared range, else the one `device.toml` sets,
-/// else the declared one; afterwards the capture counts in the declared
-/// one again.
 #[test]
 fn the_menu_direction_is_counted_in_the_resolved_revolution() {
-    // Learnt: -128 under the declared -127..=127 widens it to 256, which
-    // wins over the file's 300.
     let mut steps = vec![Report(0), Turn, Report(-128), key(0x58), Turn];
     steps.extend(keep_the_rest());
     let (end, screen) = run_from(&steps, current(), Some(300), HOUR, Duration::ZERO);
@@ -839,7 +722,6 @@ fn the_menu_direction_is_counted_in_the_resolved_revolution() {
         "{end:?}"
     );
     assert_eq!(screen.revolution, Some(256));
-    // Not widened: the file's.
     let mut steps = vec![Report(0), Turn, Report(5), Turn];
     steps.extend(keep_the_rest());
     let (end, screen) = run_from(&steps, current(), Some(300), Duration::ZERO, Duration::ZERO);
@@ -849,15 +731,10 @@ fn the_menu_direction_is_counted_in_the_resolved_revolution() {
     );
     assert_eq!(screen.revolution, Some(300));
     assert_eq!(screen.capture.revolution(ControlId(AXIS)), None);
-    // Neither: the declared one.
     let (_, screen) = run_from(&steps, current(), None, Duration::ZERO, Duration::ZERO);
     assert_eq!(screen.revolution, None);
 }
 
-/// A turn captured before the settle time ends but taken after it is no
-/// answer: the capture starts over there, and the next turn answers. With
-/// nothing captured, the capture is armed again at the settle time all the
-/// same, so movement counted toward a turn before it is dropped.
 #[test]
 fn a_turn_across_the_settle_time_is_no_answer() {
     let settle = Duration::from_millis(50);
@@ -890,8 +767,6 @@ fn a_turn_across_the_settle_time_is_no_answer() {
 
 #[test]
 fn a_button_or_key_scratch_is_asked_for_both_directions() {
-    // Two buttons: both on lane 0, in binding order up and down for menus,
-    // so no menu direction is asked for.
     let mut steps = vec![button(40), button(41)];
     steps.extend(vec![key(0x58); 13]);
     steps.push(button(40));
@@ -902,7 +777,6 @@ fn a_button_or_key_scratch_is_asked_for_both_directions() {
     assert_eq!(screen.asked, 0);
     let lane = |control, lane| LaneKey { control, lane };
     assert_eq!(keys.controller.lanes, [lane(40, 0), lane(41, 0)]);
-    // A key, then F12 for none: one direction only.
     let mut steps = vec![key(0x36), key(0x58)];
     steps.extend(vec![key(0x58); 13]);
     let (end, _) = run(&steps);
@@ -913,7 +787,6 @@ fn a_button_or_key_scratch_is_asked_for_both_directions() {
         keys.keyboard.lanes.iter().filter(|k| k.lane == 0).count(),
         1
     );
-    // A duplicate in the second prompt is refused.
     let mut flow = KeyConfigFlow::new(current());
     let b = Bound {
         kind: PAD,
@@ -964,7 +837,6 @@ const fn pad(control: u32) -> Bound {
     Bound { kind: PAD, control }
 }
 
-/// F12 for the lanes, retry and quit: the current bindings.
 fn keep_to_start(flow: &mut KeyConfigFlow) {
     for _ in 0..10 {
         assert!(matches!(flow.press(kb(game::KEEP_KEY)), Press::Bound(..)));
@@ -972,10 +844,6 @@ fn keep_to_start(flow: &mut KeyConfigFlow) {
     assert_eq!(flow.role(), Some(Role::Start));
 }
 
-/// After quit come START, SELECT and the auxiliary negative and positive
-/// keys: a keyboard key or a button of the bound controller each, kept
-/// with F12; an axis, a reserved key and a control with another role are
-/// refused through the check `device.toml` gets at load.
 #[test]
 fn key_config_prompts_start_select_and_the_auxiliary_keys() {
     assert_eq!(
@@ -993,7 +861,6 @@ fn key_config_prompts_start_select_and_the_auxiliary_keys() {
         flow.press(kb(0x13)),
         Press::Bound(Role::Start, vec![kb(0x13)])
     );
-    // SELECT on a button of the bound controller.
     assert_eq!(
         flow.press_from(pad(22), Some(MODEL_C)),
         Press::Bound(Role::Select, vec![pad(22)])
@@ -1027,7 +894,6 @@ fn key_config_prompts_start_select_and_the_auxiliary_keys() {
             second: AdjustBinding::Adjustment(Adjust::AuxPositive),
         })
     );
-    // The last: each kind's one scratch control is its positive direction.
     let Press::Done(keys) = flow.press(kb(0x14)) else {
         panic!("not done");
     };
@@ -1044,8 +910,6 @@ fn key_config_prompts_start_select_and_the_auxiliary_keys() {
     assert_eq!(keys.controller_device, Some(MODEL_C));
 }
 
-/// START, SELECT and the auxiliary keys take no lane's control, the
-/// scratch's included, and no retry or quit key.
 #[test]
 fn a_start_on_a_lane_key_is_refused() {
     let mut flow = KeyConfigFlow::new(current());
@@ -1075,14 +939,9 @@ fn a_start_on_a_lane_key_is_refused() {
     assert_eq!(flow.refused(), None);
 }
 
-/// With the scratch on an axis, the last prompt asks for it to be turned
-/// the way that raises SUDDEN+ and speeds up: a turn toward lower values
-/// sets `adjust_reversed`, one toward higher values clears it, and F12
-/// keeps the current setting. A button is no answer.
 #[test]
 fn the_scratch_axis_direction_writes_adjust_reversed() {
     let answered = |answer: &[Step]| {
-        // The range learnt at once, menus turned forward, the rest kept.
         let mut steps = vec![Report(0), Turn, Report(5), Turn];
         steps.extend(vec![key(0x58); 13]);
         steps.extend_from_slice(answer);
@@ -1098,14 +957,12 @@ fn the_scratch_axis_direction_writes_adjust_reversed() {
     assert_eq!(answered(&[Turn]), Some(false));
     assert_eq!(answered(&[key(0x58)]), None);
     assert_eq!(answered(&[button(5), key(0x2c), TurnBack]), Some(true));
-    // Escape cancels there too.
     let mut steps = vec![Report(0), Turn, Report(5), Turn];
     steps.extend(vec![key(0x58); 13]);
     steps.push(key(0x01));
     let (end, _) = run_within(&steps, Duration::ZERO);
     assert_eq!(end, KeyConfigEnd::Cancelled);
 
-    // The flow alone: a press is no answer; the answer ends it.
     let mut flow = KeyConfigFlow::new(current());
     assert!(matches!(
         flow.press_from(pad(AXIS), Some(MODEL_A)),
@@ -1124,9 +981,6 @@ fn the_scratch_axis_direction_writes_adjust_reversed() {
     assert!(!flow.reversing());
 }
 
-/// With the scratch on two buttons, the one pressed at the prompt is its
-/// positive direction and the other its negative one. Another control is
-/// refused, and F12 keeps a current choice among them.
 #[test]
 fn two_scratch_buttons_take_positive_then_negative() {
     let mut flow = KeyConfigFlow::new(current());
@@ -1165,14 +1019,11 @@ fn two_scratch_buttons_take_positive_then_negative() {
         ),
         (Some(41), Some(40))
     );
-    // The keyboard has no scratch key now: no direction.
     assert_eq!(keys.keyboard.scratch_positive, None);
 
-    // F12 keeps the current choice.
     let mut flow = KeyConfigFlow::new(keys.clone());
     let kept = keep_until_done(&mut flow);
     assert_eq!(kept.controller, keys.controller);
-    // Two keys on the keyboard work alike.
     let mut flow = KeyConfigFlow::new(current());
     for b in [kb(0x36), kb(0x2a)] {
         assert!(matches!(flow.press(b), Press::Bound(..)));
@@ -1194,9 +1045,6 @@ fn two_scratch_buttons_take_positive_then_negative() {
     );
 }
 
-/// More than two scratch keys of one kind: the positive one is chosen,
-/// then a distinct negative one, and the others stay lane-only; F12 at the
-/// positive prompt keeps both current directions.
 #[test]
 fn three_scratch_keys_take_a_positive_then_a_distinct_negative() {
     let mut cur = current();
@@ -1242,7 +1090,6 @@ fn three_scratch_keys_take_a_positive_then_a_distinct_negative() {
         ),
         (Some(0x36), Some(0x1d))
     );
-    // F12 keeps both current directions, with no negative prompt.
     cur.keyboard.scratch_positive = Some(0x2a);
     cur.keyboard.scratch_negative = Some(0x1d);
     let mut flow = KeyConfigFlow::new(cur);
@@ -1259,8 +1106,6 @@ fn three_scratch_keys_take_a_positive_then_a_distinct_negative() {
     );
 }
 
-/// A controller's scratch direction is refused from a controller of
-/// unknown model or of another model than the one bound.
 #[test]
 fn a_scratch_direction_checks_the_controller() {
     let mut flow = KeyConfigFlow::new(current());

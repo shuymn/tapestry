@@ -1,6 +1,3 @@
-//! The play view's stopped fact (dev-tools): published once the play left
-//! its playing phase, by a stop and by Closing alike, and false before, so
-//! a view neither playing nor stopped is READY's.
 #![cfg(feature = "dev-tools")]
 
 mod common;
@@ -25,14 +22,11 @@ fn chart() -> Chart {
         .unwrap()
 }
 
-/// The published view's playing and stopped facts.
 fn published(side: &mut RenderSide) -> (bool, bool) {
     let v = side.view();
     (v.playing, v.stopped)
 }
 
-/// A stop and Closing each publish that the play stopped; a play's first
-/// view publishes that it has not.
 #[test]
 fn a_stop_publishes_stopped() {
     let chart = chart();

@@ -1,8 +1,3 @@
-//! The result screen's graphs (design.md "Play Lifecycle", "Gauges and
-//! Session Policy"): the time axis and its columns, the condensed gauge
-//! histories, the listed gauges and the press deviations, through
-//! `ReEvaluate` and `ResultScreen` on recorded plays.
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, TimeUs};
@@ -33,8 +28,6 @@ fn release(received: i64, l: bms_model::Lane) -> PhysicalInputEvent {
     }
 }
 
-/// A record of `events` on `chart` under `preset`, finalized at `finalized`
-/// with `end`.
 fn record(
     preset: &RulePreset,
     events: Vec<PhysicalInputEvent>,
@@ -97,7 +90,6 @@ fn deadline(chart: &Chart, preset: &RulePreset) -> TimeUs {
     .final_deadline()
 }
 
-/// `count` taps on lane 1 from 1 s, 500 ms apart.
 fn taps(count: i64) -> Chart {
     let mut b = ChartBuilder::new(150_000);
     for i in 0..count {
@@ -138,7 +130,6 @@ fn summary(
 
 #[test]
 fn columns_at_the_axis_boundaries() {
-    // 1 ms a column from 1 s.
     let a = Axis {
         origin: TimeUs(1_000_000),
         end: TimeUs(1_288_000),
@@ -147,16 +138,13 @@ fn columns_at_the_axis_boundaries() {
     assert_eq!(a.column(TimeUs(1_000_999)), 0);
     assert_eq!(a.column(TimeUs(1_001_000)), 1);
     assert_eq!(a.column(TimeUs(1_287_999)), 287);
-    // The end, and past it, in the last column.
     assert_eq!(a.column(TimeUs(1_288_000)), 287);
     assert_eq!(a.column(TimeUs(9_000_000)), 287);
     assert_eq!(a.reached(Coverage::Recorded), N);
     assert_eq!(a.reached(Coverage::NoInputAfter(TimeUs(1_100_000))), N);
     assert_eq!(a.reached(Coverage::EndedMidway(TimeUs(1_005_500))), 6);
-    // A practice round aborted before its section started.
     assert_eq!(a.reached(Coverage::EndedMidway(TimeUs(999_999))), 0);
     assert_eq!(a.reached(Coverage::EndedMidway(TimeUs(1_000_000))), 1);
-    // A span of 1 µs: its origin first, its end last.
     let one = Axis {
         origin: TimeUs(5),
         end: TimeUs(6),
@@ -165,7 +153,6 @@ fn columns_at_the_axis_boundaries() {
         [4, 5, 6, 7].map(|t| one.column(TimeUs(t))),
         [0, 0, 287, 287]
     );
-    // A span of 0, or an end before the origin: everything in the first.
     for end in [5, 4] {
         let zero = Axis {
             origin: TimeUs(5),
@@ -196,7 +183,6 @@ fn condensing_keeps_extremes_and_carries_values() {
         reference: GaugeValue(70),
         failed_at: None,
         cleared: false,
-        // Before the origin, two in column 2, one past the end.
         history: vec![p(-5, 40), p(2_100, 90), p(2_900, 10), p(400_000, 70)],
     };
     let mut cols = [GaugeColumn {
@@ -215,7 +201,6 @@ fn condensing_keeps_extremes_and_carries_values() {
     assert_eq!(cols[2], c(10, 90, 10));
     assert_eq!(cols[3], c(10, 10, 10));
     assert_eq!(cols[286], c(10, 10, 10));
-    // The point after the end is kept, in the last column.
     assert_eq!(cols[287], c(10, 70, 70));
 }
 
@@ -223,8 +208,6 @@ fn condensing_keeps_extremes_and_carries_values() {
 fn listing_keeps_the_emphasized_gauge() {
     assert_eq!(listed(2, Some(1)), ([0, 1, 2, 3, 4, 5], 2));
     assert_eq!(listed(6, Some(5)), ([0, 1, 2, 3, 4, 5], 6));
-    // Seven: five listed and two more; the emphasized sixth or seventh
-    // takes the fifth slot.
     assert_eq!(listed(7, Some(0)), ([0, 1, 2, 3, 4, 5], 5));
     assert_eq!(listed(7, Some(4)), ([0, 1, 2, 3, 4, 5], 5));
     assert_eq!(listed(7, Some(6)), ([0, 1, 2, 3, 6, 5], 5));
@@ -267,9 +250,6 @@ fn history() -> impl Strategy<Value = (Axis, GaugeResult)> {
 }
 
 proptest! {
-    /// G1: every point lies within its column's range, the first column
-    /// holds the start, each column's last value is the last point at or
-    /// before it (or the start), and the final one is the end value.
     #[test]
     fn condensed_columns_hold_every_point((axis, g) in history()) {
         let mut cols = [GaugeColumn { low: GaugeValue(0), high: GaugeValue(0), last: GaugeValue(0) }; GRAPH_COLUMNS];
@@ -292,9 +272,6 @@ proptest! {
     }
 }
 
-/// G2: twelve misses fail the survival gauge: its failure column is the
-/// one its failure time falls in, its value there is 0 and stays 0; the
-/// normal gauge's does not.
 #[test]
 fn survival_failure_is_marked_and_flat_after() {
     let chart = taps(20);
@@ -330,8 +307,6 @@ fn survival_failure_is_marked_and_flat_after() {
     assert_eq!(s.graphs.timing, Timing::NONE);
 }
 
-/// G3, G4: an aborted play draws up to its watermark's column; a what-if
-/// of a completed play past its recorded watermark marks that column.
 #[test]
 fn coverage_sets_reached_and_no_input() {
     let chart = taps(4);
@@ -349,8 +324,6 @@ fn coverage_sets_reached_and_no_input() {
     let expected = axis.column(w) + 1;
     assert_eq!(s.graphs.reached, expected);
     assert!(expected < N);
-    // Played to the end, the watermark recorded early: a what-if runs past
-    // it.
     let rec = record(&preset, Vec::new(), EndStatus::PlayedToEnd, w);
     let other = RulePreset {
         id: "other".to_owned(),
@@ -363,8 +336,6 @@ fn coverage_sets_reached_and_no_input() {
     assert_eq!(s.graphs.no_input_from, Some(expected - 1));
 }
 
-/// G5, units: the presses on time, the bins and both sides beyond them;
-/// a miss, an empty POOR and a held head's feedback count nothing.
 #[test]
 fn timing_counts_the_judged_presses() {
     use eval::{JudgeEvent, JudgeEventKind};
@@ -417,19 +388,15 @@ fn timing_counts_the_judged_presses() {
     assert_eq!(t.earlier, 1);
     assert_eq!(t.later, 2);
     let mut bins = [0; 64];
-    bins[0] = 1; // −64 ms
-    bins[31] = 1; // −1 µs
-    bins[32] = 2; // 0 and 1.999 ms
-    bins[63] = 1; // 63.999 ms
+    bins[0] = 1;
+    bins[31] = 1;
+    bins[32] = 2;
+    bins[63] = 1;
     assert_eq!(t.bins, bins);
     assert_eq!(t.samples(), 8);
     assert_eq!(game::press_deviations(&events).count(), 8);
 }
 
-/// G5 through a re-evaluation: a long note pressed 20 ms early and held
-/// through its end is one press in the distribution, and the tally counts
-/// it once, early, under its judgment at the end; a tap 5 ms late is a
-/// press and counts late; a missed tap is no press and counts late.
 #[test]
 fn timing_counts_a_long_note_once_by_its_head() {
     let chart = ChartBuilder::new(150_000)
@@ -465,16 +432,9 @@ fn timing_counts_a_long_note_once_by_its_head() {
     assert_eq!(t.bins[(64_000 + 5_000) / 2_000], 1);
 }
 
-/// A play of 40 taps, alternately 3 ms early and 4 ms late, under
-/// tapestry (normal, then survival) with its survival gauge displayed; its
-/// result screen over a shelf in `dir` that also holds `swapped` (the
-/// gauges in the other order), `renamed` (the second gauge's ID `other`)
-/// and `single` (the normal gauge alone). The chart, the report and the
-/// screen.
 fn emphasis_screen(dir: &std::path::Path) -> (Chart, game::PlayReport, ResultScreen) {
     let chart = taps(40);
     let preset = rules::tapestry();
-    // Alternately 3 ms early and 4 ms late.
     let mut events = Vec::new();
     for i in 0..40 {
         let t = 1_000 * MS + i * 500 * MS + if i % 2 == 0 { -3 * MS } else { 4 * MS };
@@ -512,8 +472,6 @@ fn emphasis_screen(dir: &std::path::Path) -> (Chart, game::PlayReport, ResultScr
         best: None,
         preset: preset.clone(),
     };
-    // A user preset with the gauges in the other order, one without the
-    // displayed gauge's ID, and one of the first gauge alone.
     let presets = dir.join("presets");
     std::fs::create_dir_all(&presets).unwrap();
     let mut swapped = preset.clone();
@@ -533,8 +491,6 @@ fn emphasis_screen(dir: &std::path::Path) -> (Chart, game::PlayReport, ResultScr
     (chart, report, screen)
 }
 
-/// G6, G8: the play's own result counts the presses the recommended offset
-/// reads, and emphasizes the gauge the play displayed, by ID.
 #[test]
 fn own_timing_matches_the_recommendation_and_emphasis_follows_the_display() {
     let dir = tempfile::tempdir().unwrap();
@@ -560,9 +516,6 @@ fn own_timing_matches_the_recommendation_and_emphasis_follows_the_display() {
     assert!(emphasized.contains(&("tapestry".to_owned(), Some(1))));
 }
 
-/// The emphasized slot of the view `name`, stepped to from where `screen`
-/// is, with the figures' gauge end value and whether it equals the
-/// emphasized gauge's own end value.
 fn emphasis_in(
     screen: &mut ResultScreen,
     report: &game::PlayReport,
@@ -579,8 +532,6 @@ fn emphasis_in(
     emphasis(screen)
 }
 
-/// The viewed summary's emphasized slot, and whether the figures' gauge
-/// end value is that gauge's.
 fn emphasis(screen: &ResultScreen) -> (Option<u8>, bool) {
     let ViewStatus::Ready(s) = screen.status() else {
         panic!("{:?}", screen.status());
@@ -592,11 +543,6 @@ fn emphasis(screen: &ResultScreen) -> (Option<u8>, bool) {
     (slot, s.figures.gauge_permille == permille)
 }
 
-/// Controller key 6's gauge step (design.md "Play Lifecycle", a view
-/// shows): it emphasizes the view's next listed gauge, the last followed
-/// by the first, the figures' gauge end value following it and the clear
-/// staying; the choice holds by gauge ID in every view that lists it, a
-/// view without it showing its default; a view of one gauge takes no step.
 #[test]
 fn a_gauge_step_emphasizes_the_next_listed_gauge_by_id() {
     let dir = tempfile::tempdir().unwrap();
@@ -606,14 +552,12 @@ fn a_gauge_step_emphasizes_the_next_listed_gauge_by_id() {
     };
     let cleared = own.figures.cleared;
     assert_eq!(emphasis(&screen), (Some(1), true), "the displayed survival");
-    // The last listed followed by the first: normal.
     assert!(screen.step_gauge());
     assert_eq!(emphasis(&screen), (Some(0), true));
     let ViewStatus::Ready(own) = screen.status() else {
         panic!("{:?}", screen.status());
     };
     assert_eq!(own.figures.cleared, cleared, "the clear stays the view's");
-    // Normal, by its ID, in the views listing it.
     assert_eq!(
         emphasis_in(&mut screen, &report, &chart, "swapped"),
         (Some(1), true)
@@ -627,9 +571,6 @@ fn a_gauge_step_emphasizes_the_next_listed_gauge_by_id() {
         (Some(0), true)
     );
     assert!(!screen.step_gauge(), "one gauge: no step");
-    // In `renamed`, the step after normal is `other`, which neither
-    // `swapped` nor the play's own lists: they show their defaults, the
-    // displayed survival.
     emphasis_in(&mut screen, &report, &chart, "renamed");
     assert!(screen.step_gauge());
     assert_eq!(emphasis(&screen), (Some(1), true));
@@ -648,16 +589,10 @@ fn a_gauge_step_emphasizes_the_next_listed_gauge_by_id() {
     );
 }
 
-/// The view's clear reads its lamp, not the emphasized gauge: the normal
-/// gauge cleared and the survival gauge failed, with the survival gauge
-/// displayed, give a cleared lamp and a cleared view (options 90 true and
-/// 91 false), while the emphasized gauge's own end shows it failed.
 #[test]
 fn the_views_clear_follows_its_lamp_not_the_emphasized_gauge() {
     let chart = taps(40);
     let preset = rules::tapestry();
-    // The first 16 taps missed, the rest pressed on time: the survival
-    // gauge fails, the normal gauge ends full.
     let mut events = Vec::new();
     for i in 16..40 {
         let t = 1_000 * MS + i * 500 * MS;
@@ -688,8 +623,6 @@ fn the_views_clear_follows_its_lamp_not_the_emphasized_gauge() {
     assert!(s.figures.cleared);
 }
 
-/// The tapestry preset named `id` with BAD's late edge at `late_ms`, so
-/// its final deadline moves with it.
 fn late_edge(id: &str, late_ms: i64) -> RulePreset {
     let mut p = rules::tapestry();
     p.id = id.to_owned();
@@ -699,9 +632,6 @@ fn late_edge(id: &str, late_ms: i64) -> RulePreset {
     p
 }
 
-/// Without an evaluation of its own (the record names another preset),
-/// the screen's axis is fixed by the first what-if, and a later what-if
-/// whose final deadline differs is condensed on that same axis.
 #[test]
 fn the_first_what_if_fixes_the_axis_without_an_own_evaluation() {
     let chart = taps(4);
@@ -759,7 +689,6 @@ fn the_first_what_if_fixes_the_axis_without_an_own_evaluation() {
         };
         (s.clone(), screen.axis().unwrap())
     };
-    // From tapestry back one: `late` first, then `early`.
     let (_, axis) = step_to("late");
     let late_end = deadline(&chart, &late_edge("late", 220));
     assert_eq!(
@@ -792,15 +721,10 @@ fn the_first_what_if_fixes_the_axis_without_an_own_evaluation() {
     assert_ne!(on_axis, on_own);
 }
 
-/// The timelines of `s`'s view: each bin's channels, bins in use only.
 fn bins(s: &ViewSummary) -> Vec<[u32; game::TIMELINE_CHANNELS]> {
     s.graphs.timelines.used().to_vec()
 }
 
-/// C10, through evaluation then reduction: a tap on a note at 2 s judged
-/// early at 1 999 999 µs, the play aborted at that watermark. The judgment
-/// counts, in its note's bin 2 though the watermark is in bin 1, and the
-/// bins from 3 on are uncovered.
 #[test]
 fn an_early_judgment_keeps_its_notes_bin_past_the_watermark() {
     let chart = ChartBuilder::new(150_000)
@@ -835,12 +759,6 @@ fn an_early_judgment_keeps_its_notes_bin_past_the_watermark() {
     assert_eq!(lines.uncovered_from, Some(3));
 }
 
-/// C10: a what-if whose input ends at `t` counts the judgments finalized
-/// at or before `t`, each in its note's bin: a press before `t`, a miss
-/// before `t`, a long note held to its end at `t` (in its head's bin), a
-/// press at `t`; not a long note ending after `t` nor a miss after it. The
-/// play as judged, its input recorded, counts them all and leaves no bin
-/// uncovered.
 #[test]
 fn judgments_count_by_finalization_and_sit_in_their_notes_bins() {
     let s_ = |ms: i64| TimeUs(ms * MS);
@@ -875,31 +793,23 @@ fn judgments_count_by_finalization_and_sit_in_their_notes_bins() {
     };
     let s = summary(&r, &chart, &other, axis);
     let mut want = vec![[0; 9]; 6];
-    want[1][0] = 1; // the press at 1 s
-    want[2][8] = 1; // the miss of the 2 s note, a late POOR
-    want[2][0] = 1; // the long note held to its end at `t`, at its head
-    want[3][0] = 1; // the press at `t`
+    want[1][0] = 1;
+    want[2][8] = 1;
+    want[2][0] = 1;
+    want[3][0] = 1;
     assert_eq!(bins(&s), want);
     assert_eq!(s.graphs.timelines.uncovered_from, Some(4));
-    // As judged, its input recorded through its watermark: every judgment
-    // of the evaluation counts, and every bin is covered.
     let r = re(&chart, &rec, &played);
     assert_eq!(r.coverage, Coverage::Recorded);
     let s = summary(&r, &chart, &played, axis);
     let lines = bins(&s);
     assert_eq!(lines, want);
     assert_eq!(s.graphs.timelines.uncovered_from, None);
-    // The channels add up to the evaluation's own totals.
     let total: u32 = lines.iter().flatten().sum();
     let c = r.evaluation.tally.counts;
     assert_eq!(total, c.perfect + c.great + c.good + c.bad + c.poor);
 }
 
-/// C10: every channel, from events on a built chart: PERFECT; each other
-/// judgment early (a deviation of 0 or less) and late (after its note, or
-/// missed); a long note by whichever of its head and release lies farther
-/// from its time. Mines and empty POORs are no notes of it, and a 600 s
-/// chart takes 301 bins of 2 s.
 #[test]
 fn every_channel_and_the_wide_bins() {
     use eval::{JudgeEvent, JudgeEventKind};
@@ -967,8 +877,6 @@ fn every_channel_and_the_wide_bins() {
             None,
         ));
     }
-    // Head 30 ms late, released 40 ms early: early. Head 30 ms late,
-    // released 30 ms early, a tie: the release, early.
     events.push(judged(
         lane(2),
         0,
@@ -1002,8 +910,8 @@ fn every_channel_and_the_wide_bins() {
     lines.fill(&events, &chart, basis.timeline, Coverage::Recorded);
     let mut want = vec![[0; 9]; 10];
     want[0][0] = 1;
-    want[0][2] = 1; // the long notes' GOOD, early
-    want[0][3] = 1; // and BAD, early
+    want[0][2] = 1;
+    want[0][3] = 1;
     for i in 0..4 {
         want[1 + 2 * i][1 + i] = 1;
         want[2 + 2 * i][5 + i] = 1;
@@ -1012,11 +920,6 @@ fn every_channel_and_the_wide_bins() {
     assert_eq!(lines.uncovered_from, None);
 }
 
-/// C27-1 (design.md "State Model", system sounds, Result): the play's own
-/// lamp, which the result's sound follows, per outcome and whichever view
-/// shows: a full combo clears, a play with no press fails, a play ended
-/// midway fails though every press it had was on time, and a play with no
-/// record has no lamp of its own.
 // Source: SF-015
 #[test]
 fn the_own_view_lamp_per_outcome() {
@@ -1098,7 +1001,6 @@ fn the_own_view_lamp_per_outcome() {
     for (case, report, own) in cases {
         let mut screen = ResultScreen::new(&report, &shelf, &chart, game::RECORDING_MEMORY);
         assert_eq!(screen.own_cleared(), own, "{case}");
-        // Every other view: the own lamp stays.
         for _ in 1..screen.entries().len() {
             screen.step(1, &report, &chart);
             assert_eq!(screen.own_cleared(), own, "{case}: another view");

@@ -1,21 +1,9 @@
-//! A counting global allocator for the audio allocation tests: it counts
-//! allocations and frees made on threads that opted in (a thread-local
-//! flag), so the harness's threads and the game-side work between steps
-//! are not counted. Each test binary installs it itself, and calls
-//! [`self_check`] on each thread it tracks:
-//!
-//! ```ignore
-//! #[global_allocator]
-//! static GLOBAL: counting::Counting = counting::Counting;
-//! ```
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Counts allocations and frees on tracked threads.
 pub struct Counting;
 
 static CALLS: AtomicU64 = AtomicU64::new(0);
@@ -32,27 +20,18 @@ fn note() {
     }
 }
 
-/// Allocations and frees counted so far on this thread alone, which no
-/// other thread can move.
 pub fn thread_calls() -> u64 {
     MINE.with(Cell::get)
 }
 
-/// Starts or stops counting on this thread.
 pub fn track(on: bool) {
     TRACK.with(|t| t.set(on));
 }
 
-/// Allocations and frees counted so far, on every tracked thread.
 pub fn calls() -> u64 {
     CALLS.load(Ordering::Relaxed)
 }
 
-/// The positive control, called while this thread is tracked and no other
-/// thread is: one allocation that escapes through `black_box`, so no
-/// profile elides it, and its free must both be counted. They are taken
-/// back out of the count, so a test's bound stays zero, and a build whose
-/// count never moves fails here instead of passing.
 pub fn self_check() {
     let before = calls();
     drop(std::hint::black_box(vec![1u8; 8]));
@@ -60,9 +39,6 @@ pub fn self_check() {
     CALLS.fetch_sub(2, Ordering::Relaxed);
 }
 
-/// The positive control of [`thread_calls`], called while this thread is
-/// tracked: other tracked threads may run meanwhile, and a test compares
-/// this thread's counts before and after what it checks.
 pub fn thread_self_check() {
     let mine = thread_calls();
     drop(std::hint::black_box(vec![1u8; 8]));

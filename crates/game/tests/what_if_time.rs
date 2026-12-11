@@ -1,9 +1,3 @@
-//! How long a what-if takes on the result screen (design.md "Extension
-//! Boundaries"): a chart near the loader's 500,000-object limit, its every
-//! note hit, evaluated under another preset. An indicator against the
-//! 250 ms target, not a gate; run it in release:
-//! `cargo test --release -p game --test what_if_time -- --ignored --nocapture`.
-
 mod common;
 
 use std::time::Instant;
@@ -20,8 +14,6 @@ use rules::Implementation;
 #[test]
 #[ignore = "an indicator: run in release with --ignored"]
 fn what_if_on_a_chart_near_the_object_limit() {
-    // 490,000 notes over the 7 keys and the scratch, 12 ms apart on each
-    // lane, every 10th a long note: about 12 minutes.
     let notes: i64 = 490_000;
     let mut b = ChartBuilder::new(150_000);
     for i in 0..notes {

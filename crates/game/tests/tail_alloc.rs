@@ -1,13 +1,3 @@
-//! A completed play's handoff and its audio tail's feedback allocate
-//! nothing and hold memory flat (design.md "Scope of No Allocation",
-//! "Play Lifecycle", the audio tail): the completing step, the source
-//! set's handoff, every tail batch of presses, releases and the scratch,
-//! each feedback step's pops, staging, merge, conversion and view, the
-//! key sounds' publication to the audio queue, the audio thread's steps
-//! that take them and report the audio done, the done check, and the
-//! screen's acquisition of each view. This file holds a single test, so
-//! the harness's other threads are not tracked.
-
 mod common;
 mod counting;
 
@@ -98,7 +88,6 @@ fn the_handoff_and_the_tails_feedback_allocate_nothing() {
         }
         set.end_batch(TimeUs(at + 1));
     };
-    // Key 3 held into the tail.
     batch(&mut set, 450 * MS, &[(lane(3), 1)]);
     logic.advance_to(TimeUs(450 * MS));
 
@@ -111,7 +100,6 @@ fn the_handoff_and_the_tails_feedback_allocate_nothing() {
     logic.stop_playing();
     set.hand_off();
     audio.seal();
-    // The view as the completion froze it, read off the tracked steps.
     let mut calls = counting::calls() - before;
     counting::track(false);
     let frozen = logic.view();
@@ -134,7 +122,6 @@ fn the_handoff_and_the_tails_feedback_allocate_nothing() {
         lit += usize::from(v.input.lane(lane(1)).held);
         assert!(v.input.lane(lane(3)).held);
     }
-    // Key 3 released at last.
     at += 2 * MS;
     batch(&mut set, at, &[(lane(3), 0)]);
     logic.feedback_to().unwrap();
@@ -142,8 +129,6 @@ fn the_handoff_and_the_tails_feedback_allocate_nothing() {
     counting::track(false);
     assert_eq!(calls, 0);
     assert_eq!(lit, 200);
-    // Every press edge of key 1 published its sound: the one at the
-    // completion, held through the first tail batch, and 199 more.
     assert_eq!(accepted.load(std::sync::atomic::Ordering::Acquire), 200);
     let view = logic.view();
     assert_eq!(
