@@ -1206,7 +1206,16 @@ impl Selection {
         if script.front() != Some(&SelectStep::DecisionReady) {
             return;
         }
-        let ready = self.screen.selected().is_some_and(|e| {
+        let selected = self.screen.selected();
+        if selected.is_none()
+            && script
+                .origin()
+                .is_some_and(|o| o.kind == crate::dev::scenario::StepKind::Pad)
+        {
+            script.done();
+            return;
+        }
+        let ready = selected.is_some_and(|e| {
             let l = decision_labels(&e.header);
             render.decision_ready(
                 &e.path,

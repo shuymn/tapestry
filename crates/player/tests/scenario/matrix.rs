@@ -1120,6 +1120,46 @@ fn a_pad_choice_waits_for_the_decision_skin_it_cancels() {
     assert!(lines(&stdout, "play 1:").is_empty(), "{stdout}");
 }
 
+#[test]
+fn a_pad_choice_after_entering_a_folder_waits_for_the_decision_skin() {
+    let fx = Fixture::new();
+    let _keep = KeepOnFailure::of(
+        &fx,
+        "a_pad_choice_after_entering_a_folder_waits_for_the_decision_skin",
+    );
+    write_chart(&fx.library(), "a", "a");
+    write_chart(&fx.library(), "b", "aa");
+    write_chart(&fx.library().join("bbbbb"), "x", "aaa");
+    write_chart(&fx.library().join("bbbbb"), "y", "aaaa");
+    write_pad_device(&fx);
+    write_player(&fx, &decision_skin(&fx));
+    let stdout = run_ok(
+        &fx,
+        &[
+            "cursor = { path = \"library/b/b.bms\" }",
+            "cursor = { path = \"library/bbbbb/x/x.bms\" }",
+            "cursor = { path = \"library/bbbbb/y/y.bms\" }",
+            "cursor = { path = \"library/a/a.bms\" }",
+            "pad = { presses = [[\"key2\", 0, 50], [\"scratch-\", 300, 350]] }",
+            "pad = { on = \"choice\", presses = [[\"key2\", 900, 950]] }",
+            "pad = { presses = [[\"key1\", 0, 50]] }",
+            "pad = { presses = [[\"key1\", 0, 50]] }",
+            "quit = {}",
+        ],
+    );
+    assert_eq!(lines(&stdout, "select: chose x.bms ").len(), 1, "{stdout}");
+    let decisions = lines(&stdout, "dev: decision ");
+    assert_eq!(decisions.len(), 1, "{stdout}");
+    assert!(decisions[0].contains(": skin,"), "{stdout}");
+    let spans = lines(&stdout, "dev: span decision ");
+    assert_eq!(spans.len(), 1, "{stdout}");
+    assert!(
+        figure(spans[0], "last") - figure(spans[0], "first") < 5_000_000,
+        "{stdout}"
+    );
+    assert!(lines(&stdout, "play 1:").is_empty(), "{stdout}");
+}
+
 /// Presses waiting for the chart of a practice choice are kept through
 /// the practice page, which is no entry into selection, and reach the
 /// round its Start plays: START held from 500 to 1 500 ms of the round's

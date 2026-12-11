@@ -1691,10 +1691,7 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                 let step = pad_step(p).map_err(at)?;
                 match step.on {
                     PadOn::Choice => choice_presses = true,
-                    PadOn::Now if choice_presses => {
-                        steps.push((SelectStep::DecisionReady, o));
-                        choice_presses = false;
-                    }
+                    PadOn::Now if choice_presses => steps.push((SelectStep::DecisionReady, o)),
                     PadOn::Now | PadOn::Loading | PadOn::Chart => {}
                 }
                 steps.push((SelectStep::Pad(step), o));
@@ -5640,13 +5637,14 @@ pub(crate) mod tests {
             .filter(|(_, (s, _))| *s == SelectStep::DecisionReady)
             .map(|(i, (_, o))| (i, *o))
             .collect();
-        let chosen = origin(3, StepKind::Pad);
-        assert_eq!(waits.len(), 1, "{got:?}");
-        assert_eq!(waits[0].1, chosen, "{got:?}");
-        assert!(
-            matches!(&got[waits[0].0 + 1], (SelectStep::Pad(p), o) if *o == chosen && p.on == PadOn::Now),
-            "{got:?}"
-        );
+        assert_eq!(waits.len(), 2, "{got:?}");
+        for ((at, o), index) in waits.into_iter().zip([3, 4]) {
+            assert_eq!(o, origin(index, StepKind::Pad), "{got:?}");
+            assert!(
+                matches!(&got[at + 1], (SelectStep::Pad(p), po) if *po == o && p.on == PadOn::Now),
+                "{got:?}"
+            );
+        }
         for steps in [
             &[choose, "quit = {}"][..],
             &[
