@@ -66,8 +66,10 @@
 //! configuration could not be judged, else 0 ([`compare`]). Neither mode
 //! prints a skin's names, paths or strings, nor its file arguments.
 
+mod catalogue;
 mod compare;
 mod label;
+mod panics;
 mod record;
 mod walk;
 #[cfg(test)]
@@ -88,6 +90,8 @@ use skin_model::{
     GaugeLook, LampKey, ResultChart, ResultFields, ResultNumber, ResultScore, ResultStatus,
     ResultView, ScreenKind, Timelines, TimingStats,
 };
+
+use crate::panics::quiet_panics;
 
 const USAGE: &str = "usage: lua_report [--autoplay on|off] [--bga on|autoplay|off] \
                      [--class veryhard|hard|normal|easy|veryeasy|none] \
@@ -531,7 +535,7 @@ fn escaped(s: &str) -> String {
 }
 
 /// The header catalogue of each `<root> <entry>` pair in `args`, as
-/// `--catalogue` prints it: the walk's rows ([`walk::rows`]) by name; a
+/// `--catalogue` prints it: the walk's rows ([`catalogue::rows`]) by name; a
 /// header refused prints its refusal's label.
 fn catalogue(args: &[String]) -> String {
     let mut s = String::new();
@@ -544,13 +548,13 @@ fn catalogue(args: &[String]) -> String {
             let _ = writeln!(s, "refused\t{refused}");
             continue;
         };
-        for row in walk::rows(header) {
+        for row in catalogue::rows(header) {
             let (kind, name, value) = match row {
-                walk::Row::Option { option, item } => {
+                catalogue::Row::Option { option, item } => {
                     let o = &header.options[option];
                     ("option", &o.name, &o.items[item].name)
                 }
-                walk::Row::File { file, candidate } => {
+                catalogue::Row::File { file, candidate } => {
                     let f = &header.files[file];
                     ("file", &f.name, &Some(f.candidates[candidate].clone()))
                 }
@@ -562,17 +566,6 @@ fn catalogue(args: &[String]) -> String {
         }
     }
     s
-}
-
-/// The panic hook of `--walk` and `--compare`: `panic` alone to `out`,
-/// neither the message nor the location (a skin's text may be in either).
-fn quiet_panics(out: impl std::io::Write + Send + Sync + 'static) {
-    let out = std::sync::Mutex::new(out);
-    std::panic::set_hook(Box::new(move |_| {
-        if let Ok(mut o) = out.lock() {
-            let _ = writeln!(o, "panic");
-        }
-    }));
 }
 
 /// What a mode printed and its exit code.

@@ -85,6 +85,10 @@ impl Report {
     /// The report as text; file names only under `local`.
     /// Every finding under `all`, else the first [`SHOWN`].
     pub fn text(&self, index: usize, local: bool, all: bool) -> String {
+        self.titled(&format!("skin {index}"), local, all)
+    }
+
+    pub fn titled(&self, title: &str, local: bool, all: bool) -> String {
         let site = |s: &(String, u32)| {
             if local {
                 format!("{}:{}", short(&s.0), s.1)
@@ -93,7 +97,7 @@ impl Report {
             }
         };
         let mut o = String::new();
-        let _ = writeln!(o, "skin {index}");
+        let _ = writeln!(o, "{title}");
         let _ = writeln!(o, "frames {}", self.frames);
         let _ = writeln!(o, "program callbacks {}", self.callbacks);
         for (k, key, s) in &self.compiled {
