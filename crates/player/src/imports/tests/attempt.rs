@@ -202,10 +202,10 @@ fn a_quit_waits_for_the_job_and_the_runs_end_bounds_it() {
         if held {
             vm_hooks::hold();
         }
-        let clock = held.then(stop_clock);
         // The attempt's thread counts its job into this test's tally.
         let tally = super::tally();
-        let (got, by) = std::thread::scope(|scope| {
+        let got = std::thread::scope(|scope| {
+            let clock = held.then(stop_clock);
             let attempt = scope.spawn(|| {
                 super::adopt(tally);
                 let (got, _) = skin.attempt(
@@ -225,12 +225,13 @@ fn a_quit_waits_for_the_job_and_the_runs_end_bounds_it() {
                 end.store(true, Ordering::SeqCst);
                 gives_up_at_the_bound(clock, || !attempt.is_finished())
             });
-            (attempt.join().unwrap(), by)
+            let got = attempt.join().unwrap();
+            assert_eq!(clock.map(|clock| clock.seen().gave_up), by.map(Some));
+            got
         });
         assert!(matches!(got, ForAttempt::Cancelled), "held {held}: {got:?}");
         let (s2, j2, live) = counters();
-        if let Some(clock) = clock {
-            assert_eq!(clock.seen().gave_up, by);
+        if held {
             assert_eq!((s2 - s, j2 - j), (1, 0));
             assert_eq!(live, base + 1);
             vm_hooks::release();

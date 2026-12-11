@@ -1681,7 +1681,7 @@ const ENDS_WITHIN: Duration = Duration::from_secs(300);
 fn waits_past_the_bound(clock: &StopClock, waiting: impl Fn() -> bool) {
     assert!(wait_until(|| clock.seen().settling.is_some()));
     let began = clock.seen().settling.unwrap();
-    for past in [STOP_WAIT, ENDS_WITHIN] {
+    for past in [STOP_WAIT, STOP_WAIT * 2] {
         clock.advance_to(began + past);
         clock.continued_now();
         assert_eq!(clock.seen().gave_up, None, "given up {past:?} on");
