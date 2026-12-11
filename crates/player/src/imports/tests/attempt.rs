@@ -189,6 +189,14 @@ fn a_quit_waits_for_the_job_and_the_runs_end_bounds_it() {
     use skin_beatoraja::vm_hooks;
 
     use super::{executing, gives_up_at_the_bound, lua_skin, stop_clock, waits_past_the_bound};
+
+    struct EndsRun<'a>(&'a AtomicBool);
+    impl Drop for EndsRun<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
     let serial = serial();
     let r = crate::render_common::offscreen(1_920, 1_080);
     let t = target(&r);
@@ -205,6 +213,7 @@ fn a_quit_waits_for_the_job_and_the_runs_end_bounds_it() {
         // The attempt's thread counts its job into this test's tally.
         let tally = super::tally();
         let got = std::thread::scope(|scope| {
+            let _ends = EndsRun(&end);
             let clock = held.then(stop_clock);
             let attempt = scope.spawn(|| {
                 super::adopt(tally);

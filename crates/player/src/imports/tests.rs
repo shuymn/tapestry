@@ -1673,8 +1673,6 @@ fn a_jobs_sent_callback_runs_once_before_its_thread_ends() {
     assert!(rx.try_recv().is_err(), "the callback ran once");
 }
 
-/// How late past its deadline a wait may return on a loaded machine: its
-/// slices and the scheduler.
 const LATE: Duration = Duration::from_millis(750);
 const ENDS_WITHIN: Duration = Duration::from_secs(300);
 
