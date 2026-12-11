@@ -588,12 +588,11 @@ impl Beats {
 
     /// How long since the last beat.
     fn since(&self) -> Duration {
+        let elapsed = self.origin.elapsed();
         let last = self.last.load(Ordering::Acquire);
         #[cfg(test)]
         self.read.store(last, Ordering::Release);
-        self.origin
-            .elapsed()
-            .saturating_sub(Duration::from_micros(last))
+        elapsed.saturating_sub(Duration::from_micros(last))
     }
 }
 
