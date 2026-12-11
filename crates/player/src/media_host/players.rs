@@ -248,10 +248,6 @@ mod tests {
         assert_eq!(players.clear(true).0, BTreeSet::from([A, C]));
     }
 
-    /// A second close of a closing player keeps its first close, and the
-    /// second's rejection keeps it closing with its file held, in either
-    /// order against the first close's answer; a rejection of the open
-    /// itself frees the id and its file.
     // Covers: T02
     #[test]
     fn a_second_close_and_its_rejection_keep_the_first_close() {
@@ -289,13 +285,21 @@ mod tests {
             let mut closed_first = players.clone();
             closed_first.take(&closed);
             assert_eq!(closed_first.state(1), None, "{probe}");
-            assert_eq!(closed_first.clone().clear(false).0, BTreeSet::new());
+            assert_eq!(
+                closed_first.clone().clear(false).0,
+                BTreeSet::new(),
+                "{probe}"
+            );
             closed_first.take(&rejected(second));
             assert_eq!(closed_first.state(1), None, "{probe}");
 
             players.take(&rejected(second));
             assert_eq!(players.state(1), Some(closing), "{probe}");
-            assert_eq!(players.clone().clear(false).0, BTreeSet::from([A]));
+            assert_eq!(
+                players.clone().clear(false).0,
+                BTreeSet::from([A]),
+                "{probe}"
+            );
             players.take(&closed);
             assert_eq!(players.state(1), None, "{probe}");
             assert_eq!(players.clear(false).0, BTreeSet::new(), "{probe}");

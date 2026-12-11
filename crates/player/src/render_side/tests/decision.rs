@@ -202,8 +202,6 @@ struct Seen {
     fail: AtomicBool,
     /// The next decision frame is refused by the renderer.
     refuse_frame: AtomicBool,
-    /// The first decision frame drawn at or past this time is refused by
-    /// the renderer.
     refuse_from: Mutex<Option<TimeUs>>,
     /// The next settling of the labels fails as a poll fails.
     fail_settle: AtomicBool,

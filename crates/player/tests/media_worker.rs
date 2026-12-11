@@ -3570,11 +3570,6 @@ fn a_refused_open_strikes_only_the_file_open() {
 fn a_second_close_keeps_the_player_closing() {
     use media_host::players::State;
 
-    // A second close of a player that is closing is rejected, echoing that
-    // close, not the open; the first close is answered as closed. The
-    // worker's control loop and the player's thread send the two answers,
-    // so they may come in either order: a rejection that comes first
-    // leaves the player closing with its file open in the worker.
     let fixture = root().join("crates/player/tests/media/zlib/plain.mkv");
     let file = std::fs::File::open(&fixture).unwrap();
     let a = FileId::of(&file).unwrap();
@@ -3614,10 +3609,6 @@ fn a_second_close_keeps_the_player_closing() {
 fn a_second_close_of_a_frozen_player_is_rejected_while_it_closes() {
     use media_host::players::State;
 
-    // A player frozen before it answers its play never answers its close,
-    // so the second close's rejection comes while the first is in flight:
-    // the player stays closing with its file open in the worker, and a
-    // crash strikes that file.
     let fixture = root().join("crates/player/tests/media/zlib/plain.mkv");
     let file = std::fs::File::open(&fixture).unwrap();
     let a = FileId::of(&file).unwrap();
