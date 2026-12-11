@@ -1,9 +1,3 @@
-//! Each lane event's presses before it in its µs (design.md "The Only
-//! Output Is the Judgment Event Stream"), and the lane facts' count of
-//! presses at the latest press's µs: counted edge by edge, a reversal's
-//! release before its press, and equal between a full log and the
-//! section opening equivalent to it.
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, Lane, TimeUs};
@@ -14,8 +8,6 @@ use eval::{
 };
 use rules::Judgment;
 
-/// Key 1's tap at 1 s; key 2's two taps at 2 s; key 3's long notes from
-/// 3 to 3.5 s and from 4 to 4.5 s.
 fn chart() -> Chart {
     ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -27,8 +19,6 @@ fn chart() -> Chart {
         .unwrap()
 }
 
-/// The lane events in order, as (lane, time in ms, judgment, presses):
-/// `None` for an empty POOR's or a held head's judgment.
 fn lane_events(out: &[JudgeEvent]) -> Vec<(u8, i64, Option<Judgment>, u32)> {
     out.iter()
         .filter_map(|e| {
@@ -51,13 +41,6 @@ fn lane_events(out: &[JudgeEvent]) -> Vec<(u8, i64, Option<Judgment>, u32)> {
         .collect()
 }
 
-/// Key 1 pressed, released and pressed in one µs: the BAD counts its
-/// press, the second press counts two in the facts. Key 2's two taps of
-/// one µs, each taken by a press of that µs: one and two. Key 3's long
-/// note released 100 ms early and pressed again in one µs: the release's
-/// judgment counts no press, the facts one after it; the next pressed and
-/// released in one µs: the release's judgment counts the press. A press
-/// at a later µs counts from 1.
 #[test]
 fn each_event_counts_the_presses_before_it_in_its_microsecond() {
     let chart = chart();
@@ -120,21 +103,15 @@ fn each_event_counts_the_presses_before_it_in_its_microsecond() {
     assert_eq!(ev.input().lane(lane(3)).presses, 1);
     out.clear();
     ev.advance_to(TimeUs(t4), &mut out).unwrap();
-    // Its head held at the press, then its release, BAD, both counting
-    // the press.
     assert_eq!(
         lane_events(&out),
         [(3, 4_000, None, 1), (3, 4_000, Some(Judgment::Bad), 1)]
     );
-    // A press at a later µs: counted from 1 again.
     ev.push_input(press(5_000 * MS, 0, 1)).unwrap();
     ev.advance_to(TimeUs(5_000 * MS), &mut out).unwrap();
     assert_eq!(ev.input().lane(lane(1)).presses, 1);
 }
 
-/// A section's events carry the same counts from a full log, whose input
-/// before the lead-in only converts, as from the opening equivalent to it,
-/// which starts with no input before the section.
 #[test]
 fn a_section_counts_alike_from_its_full_log_and_its_opening() {
     let chart = chart();
@@ -179,7 +156,6 @@ fn a_section_counts_alike_from_its_full_log_and_its_opening() {
     );
 }
 
-/// The scratch's axis, 256 positions a revolution.
 const AXIS: ControlId = ControlId(0x1_0030);
 
 fn report(received: i64, value: i32) -> PhysicalInputEvent {
@@ -193,9 +169,6 @@ fn report(received: i64, value: i32) -> PhysicalInputEvent {
     }
 }
 
-/// A scratch reversal, one input giving a release then a press: the
-/// release judges the held long note before the press reaches the lane
-/// input, so its judgment counts no press, and the facts one after it.
 #[test]
 fn a_reversal_judges_its_release_before_its_press() {
     let chart = ChartBuilder::new(150_000)
@@ -223,7 +196,6 @@ fn a_reversal_judges_its_release_before_its_press() {
         64,
     )
     .unwrap();
-    // At rest, +2 on the head, a step forward every 60 ms, then back by 2.
     let mut inputs = vec![report(900 * MS, 100), report(1_000 * MS, 102)];
     inputs.extend((0..6).map(|k| report((1_060 + 60 * k) * MS, 103 + i32::try_from(k).unwrap())));
     inputs.push(report(1_400 * MS, 106));

@@ -1,10 +1,3 @@
-//! The loudness analysis (design.md "Algorithms"): the normalization gain's
-//! formula and caps, the raw sum it measures (before the volume, the gain
-//! and the clipper), whole-chart integration in histogram mode, the
-//! over-range ceiling read on the meter's own gating grid, the end of an
-//! analysis, and the pins that force a version bump when what a
-//! measurement depends on changes.
-
 use std::sync::Arc;
 
 use audio::{
@@ -15,7 +8,6 @@ use audio::{
 use bms_model::{BgmEvent, SoundId, TimeUs};
 use ebur128::{EbuR128, Mode};
 
-/// Runs an analysis of `events` over `bank` to its end, counting its steps.
 fn analyze(bank: &Arc<SoundBank>, events: &[BgmEvent]) -> (Measurement, usize) {
     let mut analysis = Analysis::new(Arc::clone(bank)).unwrap();
     let mut events = events.iter().copied();
@@ -28,8 +20,6 @@ fn analyze(bank: &Arc<SoundBank>, events: &[BgmEvent]) -> (Measurement, usize) {
     }
 }
 
-/// `n` frames of a mono sine of `hz` at amplitude `amp` (of 32 767) at
-/// `rate`.
 fn sine(rate: u32, hz: f64, amp: f64, n: usize) -> Sound {
     Sound::mono(
         (0..n)
@@ -48,9 +38,6 @@ fn event(us: i64, id: u16) -> BgmEvent {
     }
 }
 
-/// What a mixer of its own makes of `events` (all triggered up front, in
-/// time order: the pending starts hold them all) over `frames` frames,
-/// from `mix_raw` in analysis-sized blocks.
 fn raw_mix(bank: &SoundBank, events: &[BgmEvent], frames: u64) -> Vec<f32> {
     let mut m = Mixer::new(MAX_VOICES, bank.rate());
     for e in events {
@@ -67,7 +54,6 @@ fn raw_mix(bank: &SoundBank, events: &[BgmEvent], frames: u64) -> Vec<f32> {
     out
 }
 
-/// A reference meter in `mode` over `samples`, fed in one call.
 fn meter(rate: u32, mode: Mode, samples: &[f32]) -> EbuR128 {
     let mut m = EbuR128::new(2, rate, mode).unwrap();
     m.add_frames_f32(samples).unwrap();
@@ -87,31 +73,20 @@ fn measured(integrated: Option<f64>, true_peak: f64) -> Measurement {
     }
 }
 
-/// The gain is the smallest of the loudness term, the +6 dB cap and the
-/// +2 dBTP peak term; a measurement without integrated loudness plays at
-/// the headroom; over the +30 LUFS ceiling the loudness is taken as the
-/// ceiling, so the gain does not jump there.
 #[test]
 fn gains_follow_the_formula_and_caps() {
     let close = |g: f32, want: f64| (f64::from(g) - want).abs() < 5e-4;
-    // The design's examples: the loudness term, then the cap.
     let g = normalization_gain(&measured(Some(-10.0), 1.0));
     assert!(close(g, 0.631), "{g}");
     let g = normalization_gain(&measured(Some(-30.0), 0.3));
     assert!(close(g, 1.995), "{g}");
     assert_eq!(g, MAX_GAIN);
-    // The peak term: −14 LUFS would take unity, a peak of 2 holds it to
-    // 10^(2/20) / 2.
     let g = normalization_gain(&measured(Some(-14.0), 2.0));
     assert!(close(g, 0.629_463), "{g}");
-    // Silence, or a program too short to gate.
     assert_eq!(normalization_gain(&measured(None, 0.4)), HEADROOM);
     assert_eq!(normalization_gain(&measured(None, 0.0)), HEADROOM);
-    // A peak of 0 leaves the other terms.
     let g = normalization_gain(&measured(Some(-24.0), 0.0));
     assert!(close(g, 1.995), "{g}");
-    // Just below the ceiling and over it: the gains differ by no more than
-    // the loudness does.
     let below = normalization_gain(&measured(Some(29.99), 0.01));
     let over = normalization_gain(&Measurement {
         over_range: true,
@@ -119,7 +94,6 @@ fn gains_follow_the_formula_and_caps() {
     });
     let db = 20.0 * (f64::from(below) / f64::from(over)).log10();
     assert!((0.0..=0.01 + 1e-4).contains(&db), "{db}");
-    // Over range, even with the integrated loudness missing.
     let over = normalization_gain(&Measurement {
         over_range: true,
         ..measured(None, 0.01)
@@ -127,9 +101,6 @@ fn gains_follow_the_formula_and_caps() {
     assert!(close(over, 10_f64.powf(-44.0 / 20.0)), "{over}");
 }
 
-/// Two full-scale sounds starting on the same frame sum to twice full
-/// scale, and the analysis measures that sum: before the headroom and the
-/// clipper the peak could not pass full scale.
 #[test]
 fn overlapping_full_scale_sounds_measure_above_full_scale() {
     const RATE: u32 = 48_000;
@@ -140,9 +111,6 @@ fn overlapping_full_scale_sounds_measure_above_full_scale() {
     assert!(m.integrated.is_some());
 }
 
-/// The volumes and the play's gain do not reach `mix_raw`: its samples
-/// are the same bits at any volumes and gain, and the analysis
-/// measures exactly what a meter in its mode makes of that raw sum.
 #[test]
 fn analysis_ignores_the_volumes() {
     const RATE: u32 = 8_000;
@@ -185,25 +153,18 @@ fn analysis_ignores_the_volumes() {
     let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&mixes[0]), bits(&mixes[1]));
     assert_eq!(bits(&mixes[0]), bits(&mixes[2]));
-    // The sum passes full scale: a mix after the gain and the clipper
-    // could not.
     assert!(mixes[0].iter().any(|x| x.abs() > 1.0));
 
     let (m, _) = analyze(&bank, &events);
     let mut raw = raw_mix(&bank, &events, m.frames);
     let reference = meter(RATE, Mode::I | Mode::TRUE_PEAK | Mode::HISTOGRAM, &raw);
     assert_eq!(m.integrated, Some(reference.loudness_global().unwrap()));
-    // The peak once the interpolator is flushed.
     raw.extend([0.0; 2 * 12]);
     let reference = meter(RATE, Mode::I | Mode::TRUE_PEAK | Mode::HISTOGRAM, &raw);
     assert_eq!(m.true_peak, peak(&reference));
     assert!(!m.over_range);
 }
 
-/// Five minutes loud, then five minutes 20 dB quieter: histogram mode
-/// integrates the whole chart as a meter keeping every gating block does
-/// (within its bin resolution), so the loud half dominates; a meter whose
-/// history were truncated to bound memory would measure the quiet tail.
 #[test]
 fn histogram_mode_keeps_whole_chart_loudness() {
     const RATE: u32 = 8_000;
@@ -229,9 +190,6 @@ fn histogram_mode_keeps_whole_chart_loudness() {
     assert!(l > quiet + 10.0, "{l} against the quiet half's {quiet}");
 }
 
-/// EBU Tech 3341 case 1: a stereo 1 kHz sine at −23 dBFS measures −23 LUFS
-/// within 0.1 LU. A change of the decoder, mixer or meter that moves it
-/// fails here and bumps `MIXER_VERSION` or `ANALYSIS_VERSION`.
 #[test]
 fn analysis_version_pins_the_reference_tone() {
     const RATE: u32 = 48_000;
@@ -278,9 +236,6 @@ fn shapes_measurement(name: &str) -> bool {
         || NAMES.contains(&name)
 }
 
-/// The resolved dependency of `name` as the manifests declare it: the
-/// workspace's entry and `audio`'s, each a full TOML table (any form, the
-/// dotted `name.features = [...]` included), written canonically.
 fn dependency_entries(workspace: &str, member: &str, name: &str) -> String {
     let workspace: toml::Table = workspace.parse().unwrap();
     let member: toml::Table = member.parse().unwrap();
@@ -303,7 +258,6 @@ fn dependency_entries(workspace: &str, member: &str, name: &str) -> String {
     )
 }
 
-/// A feature declared in the dotted form changes the entry hashed.
 #[test]
 fn dotted_dependency_features_are_pinned() {
     let workspace = "[workspace.dependencies]\nsymphonia = { version = \"0.6.1\" }\n";
@@ -317,12 +271,6 @@ fn dotted_dependency_features_are_pinned() {
     assert!(b.contains("aiff"), "{b}");
 }
 
-/// The resolved crates that shape a measurement ([`shapes_measurement`])
-/// in the closure of the decoder, the resampler and the meter in
-/// `Cargo.lock`, and their dependency entries with features in the
-/// workspace manifest and in `audio`'s, hashed: it must match the
-/// fingerprint kept beside the versions, so an update or a feature change
-/// that could change a measurement bumps a version first.
 #[test]
 fn analysis_dependencies_are_pinned() {
     use sha2::{Digest, Sha256};
@@ -333,7 +281,6 @@ fn analysis_dependencies_are_pinned() {
         std::fs::read_to_string(root.join("Cargo.toml")).unwrap(),
         std::fs::read_to_string(member.join("Cargo.toml")).unwrap(),
     ];
-    // Each package: name, version, checksum and dependencies.
     struct Package {
         name: String,
         version: String,
@@ -433,18 +380,11 @@ fn analysis_dependencies_are_pinned() {
     );
 }
 
-/// A loud burst exactly as long as a gating block, placed on the meter's
-/// gating grid between two analysis blocks' ends: the gating block that
-/// holds it reads at or above the +30 LUFS ceiling, while every window
-/// ending on an analysis block's end reads below it. The analysis, which
-/// reads where the meter completes each gating block, marks it over range.
 #[test]
 fn a_window_crossing_the_ceiling_between_blocks_is_over_range() {
     const RATE: u32 = 48_000;
     const HOP: usize = 4_800;
     const IDS: u16 = 64;
-    // The burst fills the gating block [4 800, 24 000); analysis blocks
-    // end at 20 480 and 24 576.
     let at_us = 100_000;
     let target = 30.06;
     let level = |amp: f64| {
@@ -471,8 +411,6 @@ fn a_window_crossing_the_ceiling_between_blocks_is_over_range() {
     assert!(f64::from(normalization_gain(&m)) <= 10_f64.powf(-44.0 / 20.0) * 1.000_1);
 }
 
-/// 64 coherent near-full-scale voices sum far past the histogram's
-/// ceiling: over range.
 #[test]
 fn coherent_voices_are_over_range() {
     const RATE: u32 = 8_000;
@@ -488,15 +426,11 @@ fn coherent_voices_are_over_range() {
     assert!(m.true_peak > 40.0, "{}", m.true_peak);
 }
 
-/// A sound whose last frames, the loudest, end exactly on an analysis
-/// block's end: the true peak is read once the interpolator's delay is
-/// flushed, so their inter-sample peak counts.
 #[test]
 fn a_sound_ending_on_a_block_boundary_reports_its_interpolated_peak() {
     const RATE: u32 = 48_000;
     let mut samples = vec![0_i16; 2 * BLOCK_FRAMES];
     let n = samples.len();
-    // A burst near the Nyquist rate overshoots between samples.
     for (i, s) in samples[n - 6..].iter_mut().enumerate() {
         *s = if i % 2 == 0 { 16_000 } else { -16_000 };
     }
@@ -516,9 +450,6 @@ fn a_sound_ending_on_a_block_boundary_reports_its_interpolated_peak() {
     );
 }
 
-/// A steady one-second tone: the program ends at its last sample, inside
-/// the twelfth block, and the integrated loudness is that of exactly its
-/// frames, the block's silence after it not metered.
 #[test]
 fn a_steady_tone_measures_its_own_frames() {
     const RATE: u32 = 48_000;
@@ -537,15 +468,8 @@ fn a_steady_tone_measures_its_own_frames() {
     assert_eq!(m.integrated, Some(reference));
 }
 
-/// Programs shorter than one 400 ms gating block complete none, whatever
-/// the block size against the rate: no integrated loudness, so the chart
-/// plays at the headroom; one just longer completes one. At 8 kHz a single
-/// 4,096-frame block is 512 ms, longer than the gating block, so metering
-/// a whole block would give a loudness to every short program.
 #[test]
 fn a_program_shorter_than_a_gating_block_has_no_integrated_loudness() {
-    // Frames: 100, 390 and 410 ms, and a sound ending exactly on a block's
-    // end (five blocks at 48 kHz, one at 8 kHz).
     for (rate, n, gated) in [
         (48_000, 4_800, false),
         (48_000, 18_720, false),
@@ -571,10 +495,6 @@ fn a_program_shorter_than_a_gating_block_has_no_integrated_loudness() {
     }
 }
 
-/// Exactly as many starts as can wait at once, all of a 100 ms sound: the
-/// admission fills the pending queue before it sees the schedule's end,
-/// yet the program still ends at its last sample and has no integrated
-/// loudness.
 #[test]
 fn a_full_pending_queue_still_ends_the_program_at_its_last_sample() {
     const RATE: u32 = 8_000;
@@ -590,9 +510,6 @@ fn a_full_pending_queue_still_ends_the_program_at_its_last_sample() {
     assert_eq!(steps, 1);
 }
 
-/// A bank with no sound stored is done at once, metering nothing however
-/// long the schedule; an empty schedule over sounds is done after its
-/// first step.
 #[test]
 fn nothing_to_sound_is_done_at_once() {
     let empty = Arc::new(SoundBank::from_sounds(48_000, Vec::new()));

@@ -1,7 +1,3 @@
-//! A requesting side for [`SystemVoices`] driven by hand: the three rings,
-//! the stop words and the tone word, each step's snapshot taken with an
-//! explicit cutoff.
-
 #![allow(dead_code)]
 
 use std::sync::Arc;
@@ -14,12 +10,10 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 pub const RATE: u32 = 48_000;
 
-/// A sound of `frames` mono frames, each `level`.
 pub fn constant(level: i16, frames: usize) -> Arc<Sound> {
     Arc::new(Sound::mono(vec![level; frames]))
 }
 
-/// The rings and words between a requesting thread and the voices.
 pub struct Rig {
     pub starts_tx: Producer<SystemStart>,
     pub starts_rx: Consumer<SystemStart>,
@@ -48,7 +42,6 @@ impl Rig {
         }
     }
 
-    /// A one-shot of `kind` numbered `seq`.
     pub fn start(&mut self, seq: u64, kind: SystemKind) {
         self.push(SystemStart {
             kind,
@@ -58,7 +51,6 @@ impl Rig {
         });
     }
 
-    /// A loop of `kind` numbered `seq`, bound to `generation`.
     pub fn looped(&mut self, seq: u64, kind: SystemKind, generation: GenId) {
         self.push(SystemStart {
             kind,
@@ -72,21 +64,17 @@ impl Rig {
         self.starts_tx.push(start).unwrap();
     }
 
-    /// `generation` installed at `seq`.
     pub fn install(&mut self, seq: u64, generation: SystemGeneration) {
         self.installs_tx
             .push(SystemInstall { generation, seq })
             .unwrap();
     }
 
-    /// Raises `kind`'s stop to `seq`.
     pub fn stop(&mut self, seq: u64, kind: SystemKind) {
         let word = &mut self.stops[kind.index()];
         *word = (*word).max(seq);
     }
 
-    /// The snapshot a step takes with cutoff `cutoff`; the tone word is
-    /// taken.
     pub fn snapshot(&mut self, cutoff: u64) -> SystemSnapshot {
         SystemSnapshot {
             tone: std::mem::take(&mut self.tone),
@@ -97,7 +85,6 @@ impl Rig {
         }
     }
 
-    /// One control step through `cutoff`.
     pub fn apply(&mut self, voices: &mut SystemVoices, cutoff: u64) -> ApplyReport {
         let snap = self.snapshot(cutoff);
         voices.apply(
@@ -112,7 +99,6 @@ impl Rig {
         voices.sweep(&mut self.returns_tx);
     }
 
-    /// The ids of the generations returned so far, taken.
     pub fn returned(&mut self) -> Vec<GenId> {
         let mut ids = Vec::new();
         while let Ok(g) = self.returns_rx.pop() {
@@ -122,7 +108,6 @@ impl Rig {
     }
 }
 
-/// `frames` frames of the voices over silence at `volume`.
 pub fn mix(voices: &mut SystemVoices, frames: usize, volume: f32) -> Vec<f32> {
     let mut buf = vec![0.0; 2 * frames];
     voices.mix_into(&mut buf, volume);

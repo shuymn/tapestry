@@ -1,7 +1,3 @@
-//! CPU benchmark of the loudness analysis (design.md "Algorithms"): one
-//! minute of a dense schedule, 64 voices sounding throughout, mixed and
-//! metered at 48 kHz. The sounds and the schedule are built here.
-
 use std::hint::black_box;
 use std::sync::Arc;
 
@@ -12,8 +8,6 @@ use criterion::{Criterion, criterion_group, criterion_main};
 const RATE: u32 = 48_000;
 const VOICES: u16 = 64;
 
-/// 64 two-second sounds of distinct pitches, at a level that keeps their
-/// sum finite and unclipped (the analysis measures the raw sum anyway).
 fn bank() -> Arc<SoundBank> {
     let sounds = (0..VOICES)
         .map(|k| {
@@ -31,8 +25,6 @@ fn bank() -> Arc<SoundBank> {
     Arc::new(SoundBank::from_sounds(RATE, sounds))
 }
 
-/// Every sound started again every second for a minute, each id staggered
-/// by 15 ms: 64 voices sound throughout.
 fn schedule() -> Vec<BgmEvent> {
     let mut events: Vec<BgmEvent> = (0..60_i64)
         .flat_map(|s| {

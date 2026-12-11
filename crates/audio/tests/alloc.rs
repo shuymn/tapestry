@@ -1,13 +1,3 @@
-//! Once built, the engine allocates nothing per step: draining commands,
-//! scheduling BGM, seeking, cutting a sound's earlier instance, stealing voices,
-//! mixing, soft clipping and writing; nor does
-//! the audio thread loop around it.
-//!
-//! The counting allocator counts only threads that opted in, so the test
-//! harness's own threads do not disturb the count. This file holds a single
-//! test for the same reason. Profiles and the positive control: design.md
-//! "Scope of No Allocation".
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -23,7 +13,6 @@ mod counting;
 #[global_allocator]
 static GLOBAL: counting::Counting = counting::Counting;
 
-/// Sets `stop` during its `left`th wait from now.
 struct StopAfter<'a, O> {
     inner: &'a mut O,
     left: u32,
@@ -56,7 +45,6 @@ impl<O: AudioOutput> AudioOutput for StopAfter<'_, O> {
 fn mixing_does_not_allocate() {
     const RATE: u32 = 48_000;
     const STEPS: u32 = 3_000;
-    // Key sounds 0 to 15 and BGM sound 16.
     const KEYS: u16 = 16;
     let mut sounds: Vec<Sound> = (0..KEYS)
         .map(|_| Sound::mono(vec![20_000; 9_000]))
@@ -65,7 +53,6 @@ fn mixing_does_not_allocate() {
         (0..4_000).map(|i| (i % 7_000) as i16 - 3_500).collect(),
     ));
     let bank = Arc::new(SoundBank::from_sounds(RATE, sounds));
-    // BGM every 20 ms over the 30 s run, each start cutting the last.
     let bgm: Vec<BgmEvent> = (0..1_500)
         .map(|k| BgmEvent {
             time: TimeUs(k * 20_000),
@@ -73,8 +60,6 @@ fn mixing_does_not_allocate() {
         })
         .collect();
     let mut e = AudioEngine::new(bank.clone(), &bgm, RATE, 480, 8, 64).unwrap();
-    // 40 stalls of three missed wakes, two underruns each: more than the
-    // simulator's shift history holds.
     let missed_wakes = (0..40u64)
         .flat_map(|k| [50 + 70 * k, 51 + 70 * k, 52 + 70 * k])
         .collect();
@@ -92,9 +77,6 @@ fn mixing_does_not_allocate() {
     let mut commands = 0u32;
     counting::track(true);
     counting::self_check();
-    // Three key commands a step on two sounds, the third repeating the
-    // second at its frame, which cuts it. Sixteen keys of 9000 frames
-    // started two a step outnumber the 8 voices, so voices are stolen.
     for step in 0..STEPS {
         for k in 0..3u16 {
             let key = (2 * step as u16 + k.min(1)) % KEYS;
@@ -104,7 +86,6 @@ fn mixing_does_not_allocate() {
             })
             .unwrap();
         }
-        // A volume change each step, on each channel in turn.
         let (channel, volume) = [
             (Channel::System, 0.45),
             (Channel::Key, 0.2),
@@ -117,11 +98,8 @@ fn mixing_does_not_allocate() {
         commands += r.commands;
         e.drain_scheduled(|_| {});
     }
-    // A seek to chart time 15 s, due 100 ms from now, into the middle of a
-    // BGM sound; the play goes on from there.
     let now = out.inner().next_wake();
     e.restart(TimeUs(now.0 - 15_000_000 + 100_000));
-    // The plan is made where the play is prepared, which may allocate.
     counting::track(false);
     let plan = SeekPlan::new(
         &e.seek_source(),
@@ -155,7 +133,6 @@ fn mixing_does_not_allocate() {
     assert!(e.mixer().steals() > 1_000, "{}", e.mixer().steals());
     assert!(e.mixer().cuts() >= u64::from(STEPS), "{}", e.mixer().cuts());
     assert!(e.mixer().saturated() > 0);
-    // The events before 15 s were passed over, and voices sounded after.
     assert_eq!(sought, 1_500 - 750);
     assert!(entered);
     assert_eq!(counting::allocations(), 0);

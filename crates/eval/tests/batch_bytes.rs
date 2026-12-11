@@ -1,12 +1,3 @@
-//! `Evaluator::batch_bytes` bounds what a batch evaluation holds at its
-//! peak (design.md "Recording Capacity"): measured over the record's copy
-//! and `evaluate`, on charts of taps, long notes and mines, with one gauge
-//! and with many, at the sizes where the gauge histories grow, and with
-//! several sources.
-//!
-//! A global allocator keeps the bytes live on threads that opted in and
-//! their peak; this file holds a single test for that reason.
-
 mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -65,7 +56,6 @@ unsafe impl GlobalAlloc for Peak {
 #[global_allocator]
 static GLOBAL: Peak = Peak;
 
-/// The peak bytes `f` holds beyond what was live when it started.
 fn peak_of(f: &mut dyn FnMut()) -> usize {
     LIVE.store(0, Ordering::Relaxed);
     PEAK.store(0, Ordering::Relaxed);
@@ -75,8 +65,6 @@ fn peak_of(f: &mut dyn FnMut()) -> usize {
     usize::try_from(PEAK.load(Ordering::Relaxed)).unwrap()
 }
 
-/// `notes` notes every 40 ms on lanes 1-6, every third a 100 ms long note,
-/// with a mine on lane 7 every fifth.
 fn chart(notes: i64) -> Chart {
     let mut b = ChartBuilder::new(150_000);
     for i in 0..notes {
@@ -94,8 +82,6 @@ fn chart(notes: i64) -> Chart {
     b.build().unwrap()
 }
 
-/// Each note pressed and released by `sources` in turn, with an empty
-/// POOR press before every fourth, and lane 7 held over each mine.
 fn inputs(chart: &Chart, sources: u16) -> Vec<PhysicalInputEvent> {
     let mut out = Vec::new();
     for (k, l) in chart.lanes.iter().enumerate() {
@@ -123,8 +109,6 @@ fn inputs(chart: &Chart, sources: u16) -> Vec<PhysicalInputEvent> {
     out
 }
 
-/// A preset of `gauges` gauges, copies of the tapestry preset's first,
-/// with distinct IDs and lamp ranks.
 fn preset(gauges: u16) -> RulePreset {
     let mut p = rules::tapestry();
     let first = p.gauges[0].clone();
@@ -139,8 +123,6 @@ fn preset(gauges: u16) -> RulePreset {
     p
 }
 
-/// The peak of copying `events` and evaluating them, against the
-/// estimate.
 fn check(
     chart: &Chart,
     preset: &RulePreset,
@@ -150,8 +132,6 @@ fn check(
     check_held(chart, preset, device, events, 0);
 }
 
-/// [`check`], with a held-input snapshot of `held` controls of source 0,
-/// none of them bound, in the record and copied with it.
 fn check_held(
     chart: &Chart,
     preset: &RulePreset,
@@ -202,28 +182,22 @@ fn check_held(
 
 #[test]
 fn batch_bytes_covers_evaluate() {
-    // The counter sees allocations: a positive control.
     let control = peak_of(&mut || drop(std::hint::black_box(Vec::<u8>::with_capacity(4_096))));
     assert!(control >= 4_096, "{control}");
     let one = device(&[0]);
-    // A mixed chart under one gauge, two, and many.
     let mixed = chart(300);
     let played = inputs(&mixed, 1);
     for gauges in [1, 2, 64] {
         check(&mixed, &preset(gauges), &one, &played);
     }
-    // Many gauges and one judgment: each history holds one point in a
-    // vector of the least capacity.
     let single = chart(1);
     check(&single, &preset(1_000), &one, &[]);
     check(&single, &preset(1_000), &one, &inputs(&single, 1));
-    // At and past the sizes where a history's vector doubles.
     for notes in [3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
         let c = chart(notes);
         check(&c, &preset(3), &one, &inputs(&c, 1));
         check(&c, &preset(3), &one, &[]);
     }
-    // Several sources, each with its own staging.
     for sources in [2_u16, 4, 16] {
         let offsets: Vec<i64> = (0..sources).map(|s| i64::from(s) * 1_000).collect();
         check(
@@ -233,8 +207,6 @@ fn batch_bytes_covers_evaluate() {
             &inputs(&mixed, sources),
         );
     }
-    // A held-input snapshot, one note and no input: the snapshot's copies
-    // are most of the peak.
     for held in [1, 1_000, 100_000] {
         check_held(&single, &preset(1), &one, &[], held);
     }

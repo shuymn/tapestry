@@ -1,6 +1,3 @@
-//! The portable errors are leaves: each message is the whole diagnostic,
-//! and none has a source.
-
 use std::error::Error;
 
 use audio::{BankError, Cap, EngineError, Found, InvalidVolume, MAX_RATE, MIN_RATE, OutputError};

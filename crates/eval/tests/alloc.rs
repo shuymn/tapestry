@@ -1,12 +1,3 @@
-//! After construction, the evaluator allocates nothing while inputs are
-//! pushed and the watermark advances.
-//!
-//! A counting global allocator counts allocations made on threads that opted
-//! in (a thread-local flag), so the test harness's own threads do not
-//! disturb the count. This file holds a single test for the same reason.
-//! Profiles and the positive control: design.md "Scope of No Allocation".
-//! It also prints the evaluator time per input, an indicator only.
-
 #![expect(
     clippy::disallowed_methods,
     clippy::disallowed_types,
@@ -71,13 +62,6 @@ const AXIS: ControlId = ControlId(0x1_0030);
 #[test]
 fn advance_does_not_allocate() {
     const NOTES: i64 = 2_000;
-    // Notes every 50 ms over lanes 1-7, so one lane's notes are 350 ms
-    // apart. Every 4th is a 200 ms LN, every 8th released 150 ms early (a
-    // GREAT), the others 80 ms early (PERFECT). Every 10th has a held mine
-    // on the scratch lane, held by its button, and every 10th after the
-    // 5th one held by the scratch axis, turned for 3 ms and released by its
-    // deadline 100 ms later. Some taps get an empty POOR press 250 ms
-    // early. Every note has a sound.
     let mut builder = ChartBuilder::new(150_000).sound("k.wav");
     let mut inputs = Vec::new();
     let mut expected_empty_poor = 0;
@@ -95,7 +79,6 @@ fn advance_does_not_allocate() {
             inputs.push(press(t, 0, n));
             inputs.push(release(t + 20 * MS, 0, n));
         }
-        // The previous note on this lane is a tap released long before.
         if i % 6 == 3 && i >= 7 && (i - 7) % 4 != 0 {
             inputs.push(press(t - 250 * MS, 0, n));
             inputs.push(release(t - 240 * MS, 0, n));
@@ -153,7 +136,6 @@ fn advance_does_not_allocate() {
     let bound = ev.max_events(inputs.len());
     let mut out = Vec::with_capacity(bound);
     let capacity = out.capacity();
-    // A second evaluator whose ring a burst fills to capacity.
     const BURST: usize = 4;
     let mut burst = Evaluator::new(
         &chart,
@@ -166,10 +148,6 @@ fn advance_does_not_allocate() {
     )
     .unwrap();
     let mut burst_out = Vec::with_capacity(burst.max_events(BURST + 1));
-    // A third evaluating the section [21 s, 51 s) with a 2 s lead-in, over
-    // the same inputs: they feed only conversion before 19 s, the lead-in
-    // press at 20.95 s is ignored (lane 1's first target is 350 ms later),
-    // and the long note from 50.8 s to 51 s is cut.
     let section = Section {
         start: TimeUs(21_000 * MS),
         end: TimeUs(51_000 * MS),
@@ -188,14 +166,9 @@ fn advance_does_not_allocate() {
     .unwrap();
     let mut sec_out = Vec::with_capacity(sec.max_events(inputs.len()));
     let sec_capacity = sec_out.capacity();
-    // A fourth under beatoraja-style's gauges (HARD's damage bands, the
-    // increase limit, the default #TOTAL from the note count) plus one that
-    // scales damage by #TOTAL and the note count and fails below 2 %, over
-    // the same inputs.
     let mut gauged = rules::beatoraja_style();
     let mut scaled = gauged.gauges[3].clone();
     scaled.id = "scaled".to_owned();
-    // Ranks are distinct; beatoraja-style's run 0 to 5.
     scaled.lamp = 6;
     scaled.kind = rules::GaugeKind::Survival {
         fails_below: rules::GaugeValue(2 * rules::GaugeValue::PERCENT),
@@ -214,10 +187,6 @@ fn advance_does_not_allocate() {
     .unwrap();
     let mut gauged_out = Vec::with_capacity(gev.max_events(inputs.len()));
     let gauged_capacity = gauged_out.capacity();
-    // A sixth under LR2-style (combo priority, the 1 s
-    // empty POOR range, tied LN-end edges, damage-corrected gauges failing
-    // below 2 %) at #RANK 0, whose windows are interpolated, over the same
-    // inputs.
     let lr2 = rules::lr2_style();
     let mut lr2_chart = chart.clone();
     lr2_chart.meta.judgment_headers = vec![bms_model::JudgmentHeader {
@@ -256,11 +225,6 @@ fn advance_does_not_allocate() {
     let mut cn_out = Vec::with_capacity(cn.max_events(inputs.len()));
     let mut hcn_out = Vec::with_capacity(hcn.max_events(inputs.len()));
     let charge_capacity = (cn_out.capacity(), hcn_out.capacity());
-    // A fifth under beatoraja-style's combo priority, on a dense lane:
-    // key 1 has a note every 100 ms, and every other note is pressed
-    // 170 ms late. At its absent rank (75 %: GOOD ±112.5 ms), the press is
-    // past that note's GOOD edge, so it takes the next one (70 ms late,
-    // GOOD) and the note it passes is POOR at the press.
     const DENSE: i64 = 200;
     let mut dense_builder = ChartBuilder::new(150_000);
     let mut dense_inputs = Vec::new();
@@ -289,14 +253,12 @@ fn advance_does_not_allocate() {
     let dense_capacity = dense_out.capacity();
 
     TRACK.with(|t| t.set(true));
-    // The count works: an allocation that escapes is counted in any profile.
     drop(std::hint::black_box(vec![1u8; 8]));
     assert_eq!(ALLOCS.swap(0, Ordering::Relaxed), 1);
     let started = Instant::now();
     let mut next = 0;
     let mut w = 0;
     while w <= end {
-        // What the merge would hand over at this watermark.
         while next < inputs.len() && inputs[next].received.0 <= w {
             ev.push_input(inputs[next]).unwrap();
             sec.push_input(inputs[next]).unwrap();
@@ -326,7 +288,6 @@ fn advance_does_not_allocate() {
         dense.advance_to(TimeUs(w), &mut dense_out).unwrap();
         w += MS;
     }
-    // Fill the ring to capacity: one more is refused, not allocated.
     for e in &inputs[..BURST] {
         burst.push_input(*e).unwrap();
     }
@@ -374,7 +335,6 @@ fn advance_does_not_allocate() {
     assert_eq!(refused, Err(PushError::Full));
     assert_eq!(after_drain, Ok(()));
     assert!(!burst_out.is_empty());
-    // Notes 400 to 999, without the cut long note 996.
     let sec_judged = sec_out
         .iter()
         .filter(|e| matches!(e.kind, JudgeEventKind::Judged { .. }))
@@ -382,8 +342,6 @@ fn advance_does_not_allocate() {
     assert_eq!(sec_judged, 599);
     assert!(sec.is_complete());
     assert_eq!(sec_out.capacity(), sec_capacity);
-    // The held mines failed every survival gauge; their references, which
-    // take every step, kept moving.
     assert!(gev.is_complete());
     assert_eq!(gauged_out.capacity(), gauged_capacity);
     assert!(lev.is_complete());
@@ -405,7 +363,6 @@ fn advance_does_not_allocate() {
     let gauges = gev.gauges();
     assert_eq!(gauges.len(), 7);
     assert!(gauges[3..].iter().all(|g| g.failed_at.is_some()));
-    // Every pressed note GOOD, every note it passed POOR at its press.
     let passed = dense_out
         .iter()
         .filter(|e| {

@@ -1,9 +1,3 @@
-//! The note facts the evaluator keeps for drawing (`Evaluator::notes`):
-//! taps judged, long-note heads taken, mines hit and each lane's visual
-//! long-note hold, by the chart's own note identities, following the
-//! judgments step by step. The tapestry preset: BAD ±180 ms, LN-end edges
-//! GOOD 200 ms before the end.
-
 mod common;
 
 use bms_model::{ChartBuilder, TimeUs};
@@ -12,9 +6,6 @@ use eval::{Evaluator, HcnBodyState, InputStart, JudgeEvent, NoteHold, PhysicalIn
 
 const BPM: i64 = 150_000;
 
-/// Advances `ev` to each watermark in turn after pushing the inputs
-/// before it, and returns the facts after each: whether key 1's notes 0
-/// to 2 are done, key 2's hold, and whether key 3's mine is hit.
 fn steps(
     ev: &mut Evaluator<'_>,
     inputs: &[PhysicalInputEvent],
@@ -42,8 +33,6 @@ fn steps(
         .collect()
 }
 
-/// Taps on key 1 at 1, 2 and 3 s; on key 2 a long note from 4 s to 5 s
-/// and one from 6 s to 7 s; a mine on key 3 at 8 s.
 fn chart() -> bms_model::Chart {
     ChartBuilder::new(BPM)
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -56,10 +45,6 @@ fn chart() -> bms_model::Chart {
         .unwrap()
 }
 
-/// A judged tap, a missed one, a held head ended by an early release, a
-/// BAD head held through its end, and a mine hit: each fact lands with
-/// the step that decides it; holding a lane on does not bring an ended
-/// hold back.
 #[test]
 fn facts_follow_the_judgments() {
     let chart = chart();
@@ -76,21 +61,15 @@ fn facts_follow_the_judgments() {
     )
     .unwrap();
     let inputs = [
-        // Tap 0 at +10 ms.
         press(1_010 * MS, 0, 1),
         release(1_050 * MS, 0, 1),
-        // Tap 1 is missed; tap 2 at −30 ms.
         press(2_970 * MS, 0, 1),
         release(3_010 * MS, 0, 1),
-        // The first long note held at +5 ms, released 400 ms early, held
-        // again before its end.
         press(4_005 * MS, 0, 2),
         release(4_600 * MS, 0, 2),
         press(4_700 * MS, 0, 2),
         release(4_800 * MS, 0, 2),
-        // The second taken BAD at +150 ms and held through its end.
         press(6_150 * MS, 0, 2),
-        // A mine passing while key 3 is held.
         press(7_900 * MS, 0, 3),
     ];
     let hold = |note, start: i64, end: i64| NoteHold {
@@ -111,25 +90,19 @@ fn facts_follow_the_judgments() {
     let want = [
         (none, None, false),
         ([true, false, false], None, false),
-        // Tap 1's miss lands at its late BAD edge.
         ([true, false, false], None, false),
         ([true, true, false], None, false),
         ([true, true, true], None, false),
         ([true, true, true], Some(hold(0, 4_005, 5_000)), false),
         ([true, true, true], Some(hold(0, 4_005, 5_000)), false),
-        // Released early: the hold ends.
         ([true, true, true], None, false),
-        // Pressed again on the same long note: no hold comes back.
         ([true, true, true], None, false),
-        // A BAD head: scored at the press, its hold shown.
         ([true, true, true], Some(hold(1, 6_150, 7_000)), false),
         ([true, true, true], Some(hold(1, 6_150, 7_000)), false),
-        // Its end passed while held.
         ([true, true, true], None, false),
         ([true, true, true], None, true),
     ];
     assert_eq!(got, want);
-    // Each long note's head is taken.
     assert!(ev.notes().is_done(lane(2), 0) && ev.notes().is_done(lane(2), 1));
 }
 

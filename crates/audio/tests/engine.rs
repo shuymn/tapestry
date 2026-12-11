@@ -1,7 +1,3 @@
-//! The engine against a simulated device: key sounds at the first unwritten
-//! frame, BGM on the QPC timeline under drift, jitter, underruns and resume;
-//! banks at every practice speed.
-
 mod common;
 
 use std::sync::Arc;
@@ -23,8 +19,6 @@ const CLICK: SoundId = SoundId(1);
 const KEY_FIRST: i16 = 12_345;
 const CLICK_FIRST: i16 = -23_456;
 
-/// A key sound (300 frames from 12 345 down by 17) and a BGM click (48
-/// frames from −23 456 up by 101).
 fn bank() -> Arc<SoundBank> {
     Arc::new(SoundBank::from_sounds(
         RATE,
@@ -35,7 +29,6 @@ fn bank() -> Arc<SoundBank> {
     ))
 }
 
-/// A chart's BGM-lane events as the engine schedules them.
 fn tagged(events: &[BgmEvent]) -> Vec<ScheduledSound> {
     events.iter().map(|&e| e.into()).collect()
 }
@@ -58,9 +51,6 @@ fn key_sound_starts_at_first_unwritten_frame_two_to_three_periods_after_receipt(
     let mut out = RecordingOutput::new(SimDevice::new(cfg), 48_000);
     let mut e = engine(&[]);
     let (mut tx, mut rx) = queue();
-    // Receipts at 0 %, 50 % and 99 % of a period after a wake; each is read
-    // at the next wake. By hand: that wake writes from frame (j + 1) P,
-    // played (j + 2) P after the start, so the latency is (3 − φ) periods.
     let cases = [(0, 30_000), (50, 25_000), (99, 20_100)];
     let mut last_wake = out.inner().next_wake();
     e.step(&mut out, &mut rx).unwrap();
@@ -88,12 +78,10 @@ fn key_sound_starts_at_first_unwritten_frame_two_to_three_periods_after_receipt(
         let truth = out.inner().true_time(s.frame);
         assert_eq!(truth.0 - origin.0, latency);
         assert!((2 * PERIOD_US..=3 * PERIOD_US).contains(&latency));
-        // The mix clock agrees with the device (no jitter, no drift).
         assert_eq!(s.at, Some(truth));
         seen += 1;
     }
     assert_eq!(seen, cases.len());
-    // The first sample of each sound is intact at its start frame.
     let left: Vec<f32> = out.samples().iter().step_by(2).copied().collect();
     let starts: Vec<usize> = left
         .windows(2)
@@ -107,8 +95,6 @@ fn key_sound_starts_at_first_unwritten_frame_two_to_three_periods_after_receipt(
     }
 }
 
-/// Runs `e` on `dev` until the device passes `until`, returning every
-/// scheduled start.
 fn run(e: &mut AudioEngine, dev: &mut SimDevice, until: TimeUs) -> Vec<Scheduled> {
     let (_tx, mut rx) = queue();
     let mut all = Vec::new();
@@ -128,8 +114,6 @@ fn bgm_every_half_second(from_s: i64, to_s: i64) -> Vec<BgmEvent> {
         .collect()
 }
 
-/// The largest |true start − intended time| over the BGM starts, after
-/// checking their count.
 fn worst_bgm_error(starts: &[Scheduled], dev: &SimDevice, offset: i64, count: usize) -> i64 {
     let bgm: Vec<_> = starts
         .iter()
@@ -147,8 +131,6 @@ fn worst_bgm_error(starts: &[Scheduled], dev: &SimDevice, offset: i64, count: us
 
 #[test]
 fn bgm_follows_qpc_under_100ppm_drift() {
-    // 180 s with BGM every 0.5 s from 1 s: 358 starts (by hand). Without
-    // re-anchoring, 100 ppm would move the late ones by 18 ms.
     for drift in [100, -100] {
         let bgm = bgm_every_half_second(1, 180);
         let mut dev = SimDevice::new(SimConfig {
@@ -176,18 +158,12 @@ fn bgm_is_scheduled_by_chart_time_minus_output_offset() {
     let mut e = engine(&bgm);
     e.set_output_offset(TimeUs(3_000));
     let starts = run(&mut e, &mut dev, TimeUs(6_000_000));
-    // A steady device: each start lies within one frame (20.8 µs) before
-    // its time minus the offset (the frame mapping floors).
     let worst = worst_bgm_error(&starts, &dev, 3_000, 8);
     assert!(worst <= 21, "{worst}");
 }
 
 #[test]
 fn underrun_resets_the_clock_and_keeps_starts_on_time() {
-    // Wakes for passes 600-603 never come: passes 602 and 603 and the
-    // first woken pass, 604, find the buffer empty, so later frames play
-    // 3 periods late. BGM right after the underrun, within the 8
-    // observations a late jump needs to rebase, must still be on time.
     let bgm: Vec<BgmEvent> = [5_500_000, 6_070_000, 6_100_000, 7_000_000]
         .into_iter()
         .map(|t| BgmEvent {
@@ -209,8 +185,6 @@ fn underrun_resets_the_clock_and_keeps_starts_on_time() {
 
 #[test]
 fn resume_discontinuity_rebases_the_clock() {
-    // From pass 300 every pass comes 50 ms later. The clock rebases after
-    // the run of late observations; BGM after that is on time again.
     let bgm: Vec<BgmEvent> = [2_000_000, 3_500_000, 4_000_000]
         .into_iter()
         .map(|t| BgmEvent {
@@ -237,12 +211,6 @@ fn resume_discontinuity_rebases_the_clock() {
 
 #[test]
 fn starts_beyond_the_pending_capacity_wait_for_the_next_step() {
-    // 1100 one-frame sounds within the first two-period fill at 96 kHz
-    // (frame 0 plays at 10 ms), once as BGM 10 µs apart from 10 ms and once
-    // as key commands in one step: more than the 1024 starts the mixer
-    // holds. Each is its own sound (a start of the same one would stop the
-    // last). None is dropped: every start is applied at its frame, where as
-    // many sound as the 128 voices hold.
     const N: usize = 1_100;
     const RATE96: u32 = 96_000;
     let bank = || {
@@ -288,8 +256,6 @@ fn starts_beyond_the_pending_capacity_wait_for_the_next_step() {
         assert_eq!(e.mixer().dropped_starts(), 0);
         assert_eq!(e.mixer().cuts(), 0);
         let left: Vec<f32> = out.samples().iter().step_by(2).copied().collect();
-        // A sample of 100, halved by the headroom; 128 of them, 0.2, stay
-        // below the clipper's knee, and every such sum is exact in f32.
         let one = 100.0 / 65_536.0;
         let mut per_frame = vec![0usize; left.len()];
         for s in &starts {
@@ -297,24 +263,15 @@ fn starts_beyond_the_pending_capacity_wait_for_the_next_step() {
         }
         let first = starts[0].frame as usize;
         if as_bgm {
-            // At most two share a frame, except the 76 that waited, which
-            // all start at the first frame of the next block: nothing is
-            // stolen.
             assert_eq!(per_frame[first + 1_920], 76);
             assert_eq!(e.mixer().steals(), 0);
         } else {
-            // Key sounds start at the first unwritten frame: 1024 in the
-            // first fill, of which the 128 voices sound 128 (each other
-            // start steals a voice that has not sounded: 896 steals), and
-            // the other 76 at the start of the next block.
             assert_eq!(per_frame[first], 1_024);
             assert_eq!(per_frame[first + 1_920], 76);
             assert_eq!(left[first], 128.0 * one);
             assert_eq!(left[first + 1_920], 76.0 * one);
             assert_eq!(e.mixer().steals(), 896);
         }
-        // Each frame holds one sample per start there, up to the 128 voices,
-        // and is silent elsewhere.
         for (f, (&x, &n)) in left.iter().zip(&per_frame).enumerate() {
             assert_eq!(x, n.min(128) as f32 * one, "bgm {as_bgm}, frame {f}");
         }
@@ -323,9 +280,6 @@ fn starts_beyond_the_pending_capacity_wait_for_the_next_step() {
 
 #[test]
 fn a_bgm_event_and_a_scheduled_key_sound_at_one_time_sound_once() {
-    // Autoplay merges its key sounds into the BGM schedule: a BGM event and
-    // a key entry on the same sound at 100 ms are two scheduled starts at
-    // one frame but a single instance, sample for sample.
     let event = BgmEvent {
         time: TimeUs(100_000),
         sound: KEY,
@@ -381,7 +335,6 @@ fn engine_refuses_zero_rate_or_period_and_a_bank_at_another_rate() {
 #[test]
 fn report_tracks_voices_bgm_and_a_full_schedule_log() {
     let bgm = bgm_every_half_second(1, 2);
-    // Sounds 0 and 2 outlast a block (2000 frames); sound 1 is the click.
     let long = || Sound::mono(vec![100; 2_000]);
     let bank = Arc::new(SoundBank::from_sounds(
         RATE,
@@ -392,8 +345,6 @@ fn report_tracks_voices_bgm_and_a_full_schedule_log() {
     let (mut tx, mut rx) = queue();
     let r = e.step(&mut dev, &mut rx).unwrap();
     assert_eq!((r.frames, r.bgm_left, r.active_voices), (960, 2, 0));
-    // Two key sounds and one the bank lacks: two voices, one log entry
-    // kept (capacity 1), one dropped, the unknown sound ignored.
     for sound in [KEY, SoundId(2), SoundId(9)] {
         tx.push(SoundCmd {
             sound,
@@ -404,14 +355,11 @@ fn report_tracks_voices_bgm_and_a_full_schedule_log() {
     let r = e.step(&mut dev, &mut rx).unwrap();
     assert_eq!((r.commands, r.frames, r.active_voices), (3, 480, 2));
     assert_eq!(e.scheduled_dropped(), 1);
-    // Through both BGM events and past every sound: the tail is over.
     let mut last = r;
     while dev.next_wake() <= TimeUs(2_000_000) {
         last = e.step(&mut dev, &mut rx).unwrap();
     }
     assert_eq!((last.bgm_left, last.active_voices), (0, 0));
-    // A retry with chart time 0 at 3 s rewinds the BGM: its events start
-    // at 4 s and 4.5 s on the device's timeline.
     drain(&mut e, &mut Vec::new());
     e.restart(TimeUs(3_000_000));
     let r = e.step(&mut dev, &mut rx).unwrap();
@@ -454,7 +402,6 @@ fn a_simulated_device_that_queues_nothing_is_refused() {
     let _ = SimDevice::new(SimConfig::steady(RATE, PERIOD, TimeUs(0)));
 }
 
-/// A simulated device whose first wake is marked priming.
 struct Priming {
     inner: SimDevice,
     primed: bool,
@@ -498,7 +445,6 @@ fn a_priming_wake_fills_silence_and_leaves_timing_to_the_first_timed_wake() {
     })
     .unwrap();
     let r = e.step(&mut out, &mut rx).unwrap();
-    // Two silent periods, no command taken, no BGM started, no clock.
     assert_eq!((r.frames, r.commands, r.bgm_started), (960, 0, 0));
     assert_eq!(e.clock().time_at(0), None);
     assert_eq!(e.written(), 960);
@@ -509,7 +455,6 @@ fn a_priming_wake_fills_silence_and_leaves_timing_to_the_first_timed_wake() {
     assert!(e.clock().time_at(0).is_some());
 }
 
-/// A bank holding one 10 ms 44.1 kHz click converted for `RATE` at `speed`.
 fn click_bank_at(speed: Speed) -> SoundBank {
     let dir = common::tmp();
     let path = common::put(
@@ -531,8 +476,6 @@ fn engine_accepts_a_bank_at_any_speed() {
     for speed in Speed::ladder() {
         let k = speed.twentieths();
         let bank = click_bank_at(speed);
-        // The bank stays at the device rate; only its sound lengths change:
-        // 480 device frames become floor(480 × 20/k).
         assert_eq!((bank.rate(), bank.speed()), (RATE, speed));
         let frames = bank.get(SoundId(0)).unwrap().frames();
         assert_eq!(frames, 480 * 20 / u64::from(k));
@@ -542,7 +485,6 @@ fn engine_accepts_a_bank_at_any_speed() {
         }];
         let mut e = AudioEngine::new(Arc::new(bank), &bgm, RATE, PERIOD, 4, 4).unwrap();
         let mut dev = SimDevice::new(SimConfig::steady(RATE, PERIOD, TimeUs(0)));
-        // The click starts and, 20 ms at most later, has played out.
         let starts = run(&mut e, &mut dev, TimeUs(100_000));
         assert_eq!(starts.len(), 1, "speed {k}");
         assert_eq!(e.mixer().sounding(), 0, "speed {k}");
@@ -551,10 +493,6 @@ fn engine_accepts_a_bank_at_any_speed() {
 
 #[test]
 fn starts_align_across_the_ladder() {
-    // Exact chart times mapped as the loader maps them, floor(t × 20/k),
-    // started after a retry's origin: each start frame lies within one
-    // frame of the exact t × rate / 1 000 000 after the origin's frame,
-    // compared without rounding (1.234567 s is 59 259.216 frames).
     let exact = [1_000_000i64, 1_234_567, 2_500_001, 7_777_777];
     let origin = TimeUs(500_000);
     for speed in Speed::ladder() {
@@ -585,11 +523,6 @@ fn starts_align_across_the_ladder() {
     }
 }
 
-/// Another chart's bank and BGM replace the engine's: the old ones come
-/// back to the caller, every voice stops, nothing of the new schedule
-/// starts before the next restart, and from it the new BGM plays the new
-/// bank's sound under the old id. A bank at another rate is handed back
-/// untouched.
 #[test]
 fn another_chart_replaces_the_bank_and_bgm() {
     let old_bgm = bgm_every_half_second(0, 1);
@@ -601,7 +534,6 @@ fn another_chart_replaces_the_bank_and_bgm() {
     for _ in 0..10 {
         e.step(&mut out, &mut rx).unwrap();
     }
-    // The old schedule still has an event to start.
     assert!(e.bgm_left() > 0);
     const NEW_FIRST: i16 = 7_777;
     let new_bank = Arc::new(SoundBank::from_sounds(
@@ -615,7 +547,6 @@ fn another_chart_replaces_the_bank_and_bgm() {
         time: TimeUs(300_000),
         sound: CLICK,
     }];
-    // A seek planned for the old chart's schedule.
     let stale = audio::SeekPlan::new(
         &e.seek_source(),
         e.schedule(),
@@ -636,7 +567,6 @@ fn another_chart_replaces_the_bank_and_bgm() {
     assert_eq!((e.mixer().sounding(), e.bgm_left()), (0, 0));
     let r = e.step(&mut out, &mut rx).unwrap();
     assert_eq!((r.bgm_started, r.active_voices), (0, 0));
-    // From the restart, the new BGM plays the new bank's click.
     let before = out.samples().len();
     e.restart(r.at.unwrap());
     assert_eq!(e.bgm_left(), 1);
@@ -649,8 +579,6 @@ fn another_chart_replaces_the_bank_and_bgm() {
         .iter()
         .position(|&x| x != 0.0)
         .expect("the click sounded");
-    // A mono sound is mixed at half its value to each channel; the old
-    // click would start negative.
     let expect = f32::from(NEW_FIRST) / 32_768.0 / 2.0;
     assert!(
         (left[first] - expect).abs() < 0.01,
@@ -658,7 +586,6 @@ fn another_chart_replaces_the_bank_and_bgm() {
         left[first]
     );
 
-    // A bank at another rate comes back as it was given.
     let other = Arc::new(SoundBank::from_sounds(44_100, Vec::new()));
     let (refused, refused_bgm) = e
         .replace(Arc::clone(&other), audio::BgmSchedule::new(Vec::new()))
@@ -668,11 +595,6 @@ fn another_chart_replaces_the_bank_and_bgm() {
     assert!(Arc::ptr_eq(e.bank(), &new_bank));
 }
 
-/// A seek planned before a bank replacement is refused after it even when
-/// the schedule is the same: the plan was made against the old bank (here
-/// one without the scheduled sound, so it would park nothing and play
-/// silence where the new bank has the sound's tail), and the new chart is
-/// planned again.
 #[test]
 fn a_seek_planned_before_a_bank_replacement_is_refused() {
     let schedule = vec![BgmEvent {
@@ -692,15 +614,11 @@ fn a_seek_planned_before_a_bank_replacement_is_refused() {
     assert_eq!(e.seek(&fresh), Ok(()));
 }
 
-/// An engine with nothing to play.
 fn silent_engine() -> AudioEngine {
     let empty = Arc::new(SoundBank::from_sounds(RATE, Vec::new()));
     AudioEngine::new(empty, &[], RATE, PERIOD, 64, 64).unwrap()
 }
 
-/// Steps `e` past its priming wakes, starts the decision tone and steps it
-/// `steps` more times, calling `before(e, k, at)` before step `k` with the
-/// last timed wake: the samples from the tone's first block on.
 fn with_tone(
     mut e: AudioEngine,
     steps: usize,
@@ -727,7 +645,6 @@ fn with_tone(
     (e, tail)
 }
 
-/// The decision tone alone over silence: it sounds, then ends.
 fn tone_alone() -> Vec<f32> {
     let (e, tone) = with_tone(silent_engine(), 70, |_, _, _| {});
     assert!(!e.tone_sounding());
@@ -740,9 +657,6 @@ fn tone_alone() -> Vec<f32> {
     tone
 }
 
-/// V1, V2: the decision tone goes on, sample for sample, through a bank's
-/// replacement and an unload (an empty bank), a stop, a restart and a
-/// seek's park: none of them touches it.
 #[test]
 fn the_decision_tone_survives_unload_load_stop_restart_and_seek() {
     let alone = tone_alone();
@@ -769,8 +683,6 @@ fn the_decision_tone_survives_unload_load_stop_restart_and_seek() {
     assert_eq!(through, alone);
 }
 
-/// V3: after a ring-out has ended (the mixer's output held at 0 until a
-/// restart), the decision tone still sounds whole.
 #[test]
 fn the_decision_tone_sounds_after_a_run_out_round() {
     let alone = tone_alone();
@@ -795,8 +707,6 @@ fn the_decision_tone_sounds_after_a_run_out_round() {
     assert_eq!(after, alone);
 }
 
-/// V4: the decision tone follows the system volume, never the key or
-/// background volume or the play's gain.
 #[test]
 fn the_decision_tone_follows_the_system_volume_not_the_gain() {
     let alone = tone_alone();
@@ -820,8 +730,6 @@ fn the_decision_tone_follows_the_system_volume_not_the_gain() {
     assert_eq!(quiet(1.0), scaled);
 }
 
-/// V6: an engine whose tone has ended plays its chart exactly as one that
-/// never played it: the BGM click after a restart, sample for sample.
 #[test]
 fn no_tone_leaves_the_output_unchanged() {
     let schedule = vec![BgmEvent {

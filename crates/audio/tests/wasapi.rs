@@ -1,10 +1,3 @@
-//! WASAPI output on the default render endpoint. Needs a device, so the
-//! test is ignored; run it with `--ignored --nocapture`. It plays a quiet
-//! tone for about 2 s.
-//!
-//! The counting allocator checks that the audio loop allocates nothing,
-//! from the priming wake on.
-
 #![cfg(windows)]
 
 use std::f64::consts::TAU;
@@ -23,7 +16,6 @@ mod counting;
 #[global_allocator]
 static GLOBAL: counting::Counting = counting::Counting;
 
-/// µs since the clock was made; copies share the origin.
 #[derive(Clone, Copy)]
 struct Elapsed(Instant);
 
@@ -33,11 +25,8 @@ impl TimeSource for Elapsed {
     }
 }
 
-/// Wakes traced one by one at startup.
 const TRACED: usize = 8;
 
-/// One startup wake: the output's trace (none for the priming wake) and
-/// what the step did.
 #[derive(Clone, Copy, Debug, Default)]
 struct Traced {
     wake: Option<WakeTrace>,
@@ -45,8 +34,6 @@ struct Traced {
     underrun: bool,
 }
 
-/// A 440 Hz sine at -20 dBFS (amplitude 0.1 of full scale, 3277 of 32767),
-/// with 10 ms linear fades so it starts and ends without a click.
 fn tone(rate: u32, len: usize) -> Vec<i16> {
     let fade = (rate / 100) as usize;
     (0..len)
@@ -88,7 +75,6 @@ fn wasapi_plays_a_scheduled_tone() {
         });
         counting::track(true);
         counting::self_check();
-        // The first wakes one by one, for the startup trace.
         for t in &mut trace {
             let step = engine.step(&mut out, &mut rx).unwrap();
             *t = Traced {
@@ -147,19 +133,14 @@ fn wasapi_plays_a_scheduled_tone() {
         engine.clock().rebases()
     );
 
-    // Every period of the run was written: the device took what the engine
-    // rendered, and that covers the 2 s (less the 5 % a late stop or start
-    // can take).
     let frames = traced_frames + report.frames;
     assert_eq!(frames, engine.written());
     assert_eq!(frames, stats.frames);
     let expected = u64::from(g.rate) * RUN.as_millis() as u64 / 1_000;
     assert!(frames >= expected * 95 / 100, "{report:?}");
-    // The priming wake is the only untimed one.
     assert_eq!(trace[0].wake, None);
     assert!(trace[1..].iter().all(|t| t.wake.is_some()));
     assert!(stats.wakes >= expected / u64::from(g.period) * 95 / 100);
-    // The tone was scheduled once, on the mix clock.
     let mut tones = 0;
     engine.drain_scheduled(|s| {
         tones += 1;

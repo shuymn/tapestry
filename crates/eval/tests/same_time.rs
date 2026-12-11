@@ -1,8 +1,3 @@
-//! Notes of one lane at one µs, a long note whose head and end share a µs,
-//! and a mine at a note's µs, under the existing rules (design.md "What is
-//! rounded", "Algorithms"): one assigned hit per press, nearest first and
-//! earlier on a tie, earlier notes passed at a judgment.
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, Lane, TimeUs};
@@ -16,7 +11,6 @@ use rules::{GaugeValue, Judgment, RulePreset};
 const BPM: i64 = 150_000;
 const T: i64 = 1_000 * MS;
 
-/// What happened to each note: (lane, note, judgment, deviation, time).
 type Judged = (usize, usize, Judgment, Option<i64>, i64);
 
 fn judged(events: &[JudgeEvent]) -> Vec<Judged> {
@@ -58,7 +52,6 @@ fn eval_with(chart: &Chart, preset: &RulePreset, inputs: Vec<PhysicalInputEvent>
         ..EvalInput::default()
     };
     let e = evaluate(chart, &input, preset).unwrap();
-    // Evaluation always runs past every remaining deadline.
     assert!(e.completed);
     e
 }
@@ -67,7 +60,6 @@ fn eval(chart: &Chart, inputs: Vec<PhysicalInputEvent>) -> Evaluation {
     eval_with(chart, &rules::tapestry(), inputs)
 }
 
-/// The final value of gauge `g` (0 normal, 1 survival).
 fn gauge(e: &Evaluation, g: usize) -> i64 {
     e.gauges[g].value.0
 }
@@ -118,14 +110,10 @@ fn presses_at_one_microsecond_take_its_notes_in_order() {
             (1, 1, Judgment::Perfect, Some(0), 100),
         ]
     );
-    // The third note is left to its miss deadline at the end of BAD, 180 ms
-    // late.
     assert_eq!(j[2], (1, 2, Judgment::Poor, None, 101 + 180 * MS));
     assert_eq!(j.len(), 3);
 }
 
-/// A long note whose head and end are both at `T`, on key 1.
-/// A long note whose head and end are both at `T`, on key 1.
 fn zero_length_ln() -> Chart {
     ChartBuilder::new(BPM)
         .long(lane(1), TimeUs(T), TimeUs(T))
@@ -133,7 +121,6 @@ fn zero_length_ln() -> Chart {
         .unwrap()
 }
 
-/// The long-note heads held: (note, judgment, deviation, time).
 fn held(events: &[JudgeEvent]) -> Vec<(usize, Judgment, i64, i64)> {
     events
         .iter()
@@ -149,7 +136,6 @@ fn held(events: &[JudgeEvent]) -> Vec<(usize, Judgment, i64, i64)> {
         .collect()
 }
 
-/// Each judgment's release distance from its end, and its origin.
 fn releases(events: &[JudgeEvent]) -> Vec<(Option<i64>, Option<i64>)> {
     events
         .iter()
@@ -164,34 +150,25 @@ fn releases(events: &[JudgeEvent]) -> Vec<(Option<i64>, Option<i64>)> {
 
 #[test]
 fn a_zero_length_ln_pressed_early_is_held_to_its_end() {
-    // Regression: an early head of a zero-length long note is held, and
-    // judged at its end (a deadline) or at the release that ends it.
     let chart = zero_length_ln();
-    // Held through the end: the head's judgment at the end deadline.
     for (h, judgment) in [(-20 * MS, Judgment::Perfect), (-45 * MS, Judgment::Great)] {
         let e = eval(&chart, vec![press(T + h, 0, 1)]);
         assert_eq!(held(&e.events), vec![(0, judgment, h, T + h)], "{h}");
         assert_eq!(judged(&e.events), vec![(1, 0, judgment, Some(h), T)], "{h}");
         assert_eq!(releases(&e.events), vec![(None, None)], "{h}");
     }
-    // Pressed 1 µs early, released at the end: judged at the release, which
-    // is exactly at the end.
     let e = eval(&chart, vec![press(T - 1, 0, 1), release(T, 0, 1)]);
     assert_eq!(
         judged(&e.events),
         vec![(1, 0, Judgment::Perfect, Some(-1), T)]
     );
     assert_eq!(releases(&e.events), vec![(Some(0), Some(T))]);
-    // Pressed and released 1 µs early: the release is 1 µs before the
-    // end, inside the PERFECT edge (100 ms).
     let e = eval(&chart, vec![press(T - 1, 0, 1), release(T - 1, 0, 1)]);
     assert_eq!(
         judged(&e.events),
         vec![(1, 0, Judgment::Perfect, Some(-1), T - 1)]
     );
     assert_eq!(releases(&e.events), vec![(Some(-1), Some(T - 1))]);
-    // A GOOD head (−100 ms) released 50 ms early (a PERFECT release): the
-    // worse, GOOD, at the release.
     let e = eval(
         &chart,
         vec![press(T - 100 * MS, 0, 1), release(T - 50 * MS, 0, 1)],
@@ -217,7 +194,6 @@ fn a_zero_length_ln_pressed_on_time_or_late_is_decided_at_the_press() {
             vec![(1, 0, judgment, Some(at - T), at)],
             "{at}"
         );
-        // Decided at the press, never held; the later release adds nothing.
         assert_eq!(held(&e.events), vec![], "{at}");
         assert_eq!(releases(&e.events), vec![(None, Some(at))], "{at}");
         assert_eq!(e.tally.bp, 0);
@@ -238,9 +214,6 @@ fn a_missed_zero_length_ln_is_one_poor() {
 
 #[test]
 fn a_head_at_the_microsecond_its_previous_ln_ends() {
-    // Regression for the judgment time: LN A from T to T + 200 ms and a tap
-    // B at its end. Held through the end, released and pressed again at
-    // that µs: A is judged by the release, exactly at its end, then B.
     let chart = ChartBuilder::new(BPM)
         .long(lane(1), TimeUs(T), TimeUs(T + 200 * MS))
         .tap(lane(1), TimeUs(T + 200 * MS))
@@ -268,8 +241,6 @@ fn a_head_at_the_microsecond_its_previous_ln_ends() {
     assert_eq!((e.tally.bp, e.tally.empty_poor, e.tally.combo), (0, 0, 2));
 }
 
-/// Source 0 with an absolute axis (256 a revolution, default thresholds) on
-/// the scratch instead of a button.
 const AXIS: ControlId = ControlId(0x1_0030);
 
 fn report(received: i64, value: i32) -> PhysicalInputEvent {
@@ -302,8 +273,6 @@ fn a_scratch_reversal_takes_the_second_note_of_its_microsecond() {
             ..ScratchSettings::DEFAULT
         },
     });
-    // Where the axis is, then +2 (a press) and -2 (a reversal: a release
-    // and a new press) in one µs.
     let input = EvalInput {
         events: vec![report(T - 100 * MS, 100), report(T, 102), report(T, 100)],
         device,
@@ -322,7 +291,6 @@ fn a_scratch_reversal_takes_the_second_note_of_its_microsecond() {
 
 #[test]
 fn a_mine_at_a_notes_microsecond_hits_only_while_held() {
-    // A tap and a mine of damage 10 at T on key 1, in either order.
     let tap_first = ChartBuilder::new(BPM)
         .tap(lane(1), TimeUs(T))
         .mine(lane(1), TimeUs(T), 10)
@@ -341,18 +309,14 @@ fn a_mine_at_a_notes_microsecond_hits_only_while_held() {
     let tapped = || vec![press(T, 0, 1), release(T, 0, 1)];
     let base = eval(&alone, held());
     for (chart, tap) in [(&tap_first, 0), (&mine_first, 1)] {
-        // Held through T: the tap is judged once and the mine hits at T.
         let e = eval(chart, held());
         assert_eq!(
             judged(&e.events),
             vec![(1, tap, Judgment::Perfect, Some(0), T)]
         );
         assert_eq!(mine_hits(&e.events), vec![(1 - tap, T)]);
-        // Half a percent per damage unit: 5 % off the normal gauge, and
-        // off the survival gauge's capped 100 %.
         assert_eq!(gauge(&base, 0) - gauge(&e, 0), pct(5));
         assert_eq!(gauge(&e, 1), pct(95));
-        // Released in the same µs: the tap is judged, the mine misses.
         let e = eval(chart, tapped());
         assert_eq!(
             judged(&e.events),

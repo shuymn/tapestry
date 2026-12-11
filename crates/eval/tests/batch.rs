@@ -1,5 +1,3 @@
-//! Completion, aborts, and live evaluation against batch evaluation.
-
 mod common;
 
 use std::collections::VecDeque;
@@ -12,11 +10,6 @@ use eval::{
 };
 use rules::RulePreset;
 
-/// Runs a play live, the way the logic thread does: at each step every open
-/// source has published everything received up to `now`; the consumer
-/// stages it, takes the watermark, merges up to it, and advances. A
-/// disconnect closes its source at its receive time; a closed source is
-/// retired once drained. Returns the events and the last watermark.
 fn live(
     chart: &Chart,
     rule: &RulePreset,
@@ -84,9 +77,6 @@ fn judged(events: &[JudgeEvent]) -> usize {
         .count()
 }
 
-/// A chart and a log across 3 sources with different offsets: same-time
-/// events from two sources, a control held at start, a long note, a mine,
-/// and a disconnect while a lane is held.
 fn scenario() -> (Chart, EvalInput) {
     let chart = ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(200 * MS))
@@ -99,27 +89,23 @@ fn scenario() -> (Chart, EvalInput) {
         .tap(lane(5), TimeUs(1_000 * MS))
         .build()
         .unwrap();
-    // Offsets: source 0 none, source 1 is 3 ms late, source 2 2 ms early.
     let dev = device(&[0, 3 * MS, -2 * MS]);
     let events = vec![
-        // Source 0 holds lane 3 at the start.
         release(100 * MS, 0, 3),
         press(200 * MS, 0, 1),
         release(210 * MS, 0, 1),
-        press(303 * MS, 1, 2), // evaluation 300 ms
-        press(403 * MS, 1, 1), // evaluation 400 ms
+        press(303 * MS, 1, 2),
+        press(403 * MS, 1, 1),
         release(413 * MS, 1, 1),
         press(500 * MS, 0, 3),
         release(520 * MS, 0, 3),
-        // Two sources at evaluation time 600 ms.
         press(598 * MS, 2, 4),
         press(600 * MS, 0, 1),
         release(610 * MS, 0, 1),
-        release(553 * MS, 1, 2), // evaluation 550 ms, 150 ms before the end: GREAT
-        disconnect(678 * MS, 2), // releases lane 4 after the mine at 650 ms
+        release(553 * MS, 1, 2),
+        disconnect(678 * MS, 2),
         press(800 * MS, 0, 5),
         release(810 * MS, 0, 5),
-        // Both press lane 5 at evaluation time 1000 ms; source 0 first.
         press(1_000 * MS, 0, 5),
         press(1_003 * MS, 1, 5),
         release(1_010 * MS, 0, 5),
@@ -142,7 +128,6 @@ fn scenario() -> (Chart, EvalInput) {
     )
 }
 
-/// SplitMix64, for seeded step sizes.
 fn split_mix(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *state;
@@ -158,8 +143,6 @@ fn incremental_matches_batch_for_every_watermark_step() {
     let (chart, input) = scenario();
     let rule = rules::tapestry();
     let batch = evaluate(&chart, &input, &rule).unwrap();
-    // Counted by hand: lane 1's three taps, the LN, lane 3's tap, and
-    // lane 5's two taps.
     assert_eq!(judged(&batch.events), 7);
     assert_eq!(batch.tally.counts.great, 1);
     assert!(
@@ -174,8 +157,6 @@ fn incremental_matches_batch_for_every_watermark_step() {
         ("1 us", (0..=END).collect()),
         ("1 ms", (0..=END).step_by(1_000).collect()),
         ("7 ms", (0..=END + 7 * MS).step_by(7_000).collect()),
-        // One jump to the end; the second wake at the same time follows
-        // the removed source's retirement.
         ("jump", vec![END, END]),
     ];
     for seed in [1_u64, 42, 2024] {
@@ -199,7 +180,6 @@ fn incremental_matches_batch_for_every_watermark_step() {
 fn aborted_prefix_matches_live() {
     let (chart, input) = scenario();
     let rule = rules::tapestry();
-    // Abort after the step at 650 ms; later events stay in the record.
     let (events, finalized) = live(&chart, &rule, &input, (0..=650 * MS).step_by(1_000));
     assert_eq!(finalized, TimeUs(647 * MS));
     assert_eq!(judged(&events), 5);
@@ -211,7 +191,6 @@ fn aborted_prefix_matches_live() {
     assert_eq!(prefix.events, events);
     assert!(!prefix.completed);
     assert!(prefix.gauges.iter().all(|g| !g.cleared));
-    // The whole chart goes on past the abort.
     let full = evaluate(&chart, &input, &rule).unwrap();
     assert_eq!(full.events[..events.len()], events[..]);
     assert_eq!(judged(&full.events) - judged(&events), 2);
@@ -219,8 +198,6 @@ fn aborted_prefix_matches_live() {
 
 #[test]
 fn completion_waits_for_watermark_past_final_deadline() {
-    // One tap at 1000 ms misses at 1180 ms, the final deadline. The only
-    // source is 5 ms late, so its receive time must reach 1185 ms.
     let chart = ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000 * MS))
         .build()
@@ -258,7 +235,6 @@ fn completion_waits_for_watermark_past_final_deadline() {
     assert_eq!(ends, [TimeUs(1_180 * MS)]);
     assert_eq!(out.last().map(|e| e.kind), Some(JudgeEventKind::SongEnd));
     assert!(ev.is_complete());
-    // Once only.
     let before = out.len();
     ev.advance_to(TimeUs(5_000 * MS), &mut out).unwrap();
     assert_eq!(out.len(), before);

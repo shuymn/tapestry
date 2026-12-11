@@ -1,12 +1,3 @@
-//! The conversion stages' workspace bound (design.md "Audio"): it is planned
-//! from the rates and channels alone, covers what each stage allocates at
-//! its peak, and is charged before the stage is built.
-//!
-//! The counting allocator keeps each tracked thread's live bytes and peak,
-//! and the largest allocation on any thread while watching. The tests that
-//! read it take `SERIAL`, so one's allocations never land in another's
-//! count.
-
 mod common;
 mod counting;
 
@@ -27,9 +18,6 @@ const MIB: u64 = 1 << 20;
 
 #[test]
 fn speed_stage_workspace_is_bounded() {
-    // The coprime pair 383 999 : 384 000 is the first stage's. The speed
-    // stage works at the reduced 29:20, so its workspace stays small
-    // whatever the source rate.
     let speed = Speed::from_twentieths(29).unwrap();
     let plan = plan_conversion(383_999, 384_000, speed, 2);
     let stage = plan.speed.unwrap();
@@ -42,7 +30,6 @@ fn speed_stage_workspace_is_bounded() {
         device.workspace_bound(),
         stage.workspace_bound()
     );
-    // Equal rates and 1× need no stage.
     let none = plan_conversion(48_000, 48_000, Speed::NORMAL, 2);
     assert_eq!(
         none,
@@ -51,7 +38,6 @@ fn speed_stage_workspace_is_bounded() {
             speed: None
         }
     );
-    // The ladder's stages, input to output, by hand.
     let rates: Vec<(u32, u32)> = Speed::ladder().map(Speed::ratio).collect();
     assert_eq!(rates[0], (1, 2));
     assert_eq!(rates[3], (13, 20));
@@ -60,10 +46,6 @@ fn speed_stage_workspace_is_bounded() {
     assert_eq!(rates[20], (3, 2));
 }
 
-/// The most bytes converting `samples` into `frames` frames allocated at
-/// once, the output included, and the output's size. With no frames out
-/// the output allocates nothing, so the peak is the stage's construction
-/// and chunk buffers alone.
 fn workspace_peak(stage: &Stage, samples: &[i16], frames: u64) -> (u64, u64) {
     counting::track(true);
     let base = counting::live_bytes();
@@ -75,8 +57,6 @@ fn workspace_peak(stage: &Stage, samples: &[i16], frames: u64) -> (u64, u64) {
     (peak, out.capacity() as u64 * 2)
 }
 
-/// Builds the stage alone, then converts 48 000 frames of a ramp: the
-/// bound, the build's peak, and the run's peak with the output's size.
 fn measure(stage: &Stage) -> (u64, u64, u64, u64) {
     let (from, to) = stage.rates();
     let ch = stage.channels();
@@ -92,7 +72,6 @@ fn measure(stage: &Stage) -> (u64, u64, u64, u64) {
 #[test]
 fn resampler_workspace_stays_within_its_bound() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    // The positive control, on this thread alone: the counter moves.
     counting::track(true);
     counting::self_check();
     counting::track(false);
@@ -102,7 +81,6 @@ fn resampler_workspace_stays_within_its_bound() {
         Stage::new(383_999, 384_000, 2),
     ];
     for speed in Speed::ladder().filter(|&s| s != Speed::NORMAL) {
-        // The stages a bank builds for 44.1 kHz stereo at 48 kHz.
         let plan = plan_conversion(44_100, 48_000, speed, 2);
         assert_eq!(plan.device, Some(Stage::new(44_100, 48_000, 2)));
         stages.push(plan.speed.unwrap());
@@ -116,8 +94,6 @@ fn resampler_workspace_stays_within_its_bound() {
             stage.channels(),
             bound as f64 / build as f64
         );
-        // Building alone stays within the bound; running, with the output
-        // allocated beside the workspace, within the bound plus the output.
         assert!(
             build <= bound,
             "{from} -> {to}: build {build} > bound {bound}"
@@ -132,9 +108,6 @@ fn resampler_workspace_stays_within_its_bound() {
 #[test]
 fn oversized_resampler_workspace_is_refused_before_construction() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    // 1000 mono frames at 383 999 Hz for a 384 000 Hz device: 2000 source
-    // bytes and 1001 frames (2002 bytes) out, far under a 1 MiB bank, but
-    // the stage's workspace bound W is not.
     let dir = tmp();
     let path = put(
         dir.path(),
@@ -166,24 +139,16 @@ fn oversized_resampler_workspace_is_refused_before_construction() {
             limit: MIB,
         }
     );
-    // The positive control: with room for it, the stage is built, and it
-    // allocates its transform buffers of 2 × 383 999 f32 (synchro.rs
-    // filter_t, input_buf).
     counting::watch_all(true);
     let bank = load_bank(&chart, 384_000, &BankLimits::default()).unwrap();
     let largest_accepted = counting::largest();
     counting::watch_all(false);
     assert_eq!(bank.get(SoundId(0)).unwrap().frames(), 1_001);
     assert!(largest_accepted >= 8 * 383_999, "{largest_accepted}");
-    // Refused, nothing of that size, nor of the cap's, was allocated.
     assert!(largest_refused < MIB, "{largest_refused}");
     println!("largest allocation: refused {largest_refused} B, accepted {largest_accepted} B");
 }
 
-/// Every transform length a stage can be given, 1 to 384 001 on either
-/// side, built as a mono stage: what the constructor allocates stays within
-/// the bound. Minutes in a release build:
-/// `cargo test --release -p audio --test workspace -- --ignored`.
 #[test]
 #[ignore = "sweeps every transform length; run in release"]
 fn every_transform_length_stays_within_the_bound() {
@@ -195,7 +160,6 @@ fn every_transform_length_stays_within_the_bound() {
         let workers: Vec<_> = (0..threads)
             .map(|_| {
                 s.spawn(|| {
-                    // The highest peak / bound and its rates.
                     let mut worst = (0.0f64, 0u32, 0u64, 0u64);
                     loop {
                         let n = next.fetch_add(1, Ordering::Relaxed);

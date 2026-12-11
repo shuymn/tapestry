@@ -1,5 +1,3 @@
-//! Helpers shared by the evaluator's integration tests.
-
 #![allow(dead_code)]
 
 use bms_model::{Chart, HeaderValue, JudgmentHeader, JudgmentHeaderName, Lane, TimeUs};
@@ -29,7 +27,6 @@ pub fn edges(edges: &[LaneEdge]) -> Vec<Edge> {
         .collect()
 }
 
-/// The declaration `#RANK n`, an integer token.
 pub fn rank(n: i64) -> JudgmentHeader {
     JudgmentHeader {
         name: JudgmentHeaderName::Rank,
@@ -37,7 +34,6 @@ pub fn rank(n: i64) -> JudgmentHeader {
     }
 }
 
-/// The declaration `#DEFEXRANK n`, an integer token.
 pub fn defexrank(n: i64) -> JudgmentHeader {
     JudgmentHeader {
         name: JudgmentHeaderName::DefExRank,
@@ -45,8 +41,6 @@ pub fn defexrank(n: i64) -> JudgmentHeader {
     }
 }
 
-/// The declaration `#DEFEXRANK` of `milli` thousandths, written as a
-/// decimal (`120.5`).
 pub fn defexrank_decimal(milli: i64) -> JudgmentHeader {
     JudgmentHeader {
         name: JudgmentHeaderName::DefExRank,
@@ -54,7 +48,6 @@ pub fn defexrank_decimal(milli: i64) -> JudgmentHeader {
     }
 }
 
-/// The declaration `#TOTAL` of `milli` thousandths, written as a decimal.
 pub fn total(milli: i64) -> JudgmentHeader {
     JudgmentHeader {
         name: JudgmentHeaderName::Total,
@@ -62,17 +55,14 @@ pub fn total(milli: i64) -> JudgmentHeader {
     }
 }
 
-/// Key lane `n` (1-7); 0 is the scratch.
 pub fn lane(n: u8) -> Lane {
     Lane::new(n).unwrap()
 }
 
-/// The control each source binds to lane `n`: control `n`.
 pub fn control(n: u8) -> ControlId {
     ControlId(u32::from(n))
 }
 
-/// One source per offset (µs), each binding control `n` to lane `n`.
 pub fn device(offsets: &[i64]) -> DeviceProfile {
     DeviceProfile {
         sources: offsets
@@ -118,8 +108,6 @@ pub fn disconnect(received: i64, source: u16) -> PhysicalInputEvent {
     }
 }
 
-/// Evaluates `inputs` (already in merge order) with the tapestry preset up to
-/// `watermark`, in one step.
 pub fn run(
     chart: &Chart,
     device: &DeviceProfile,
@@ -157,8 +145,6 @@ pub fn run_with(
     (out, *ev.tally())
 }
 
-/// The judgments in `events`: (lane index, note index, judgment, deviation
-/// in µs).
 pub fn judgments(events: &[JudgeEvent]) -> Vec<(usize, usize, Judgment, Option<i64>)> {
     events
         .iter()
@@ -182,7 +168,6 @@ pub fn empty_poors(events: &[JudgeEvent]) -> usize {
         .count()
 }
 
-/// Presses on the scratch and key 1 at `at`, each released 10 µs later.
 pub fn both_at(at: i64) -> Vec<PhysicalInputEvent> {
     vec![
         press(at, 0, 0),
@@ -192,7 +177,6 @@ pub fn both_at(at: i64) -> Vec<PhysicalInputEvent> {
     ]
 }
 
-/// The judgments on lane `l`, in order.
 pub fn judged_on(e: &Evaluation, l: usize) -> Vec<Judgment> {
     judgments(&e.events)
         .into_iter()

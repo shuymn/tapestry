@@ -1,7 +1,3 @@
-//! A seek against playing from the start (design.md "Audio"): from the seek's
-//! frame on, the output is the same sample for sample, over generated banks
-//! and schedules, banks at every practice speed, and the edges by hand.
-
 mod common;
 
 use std::sync::{Arc, OnceLock};
@@ -14,14 +10,10 @@ use bms_model::{BgmEvent, SoundId, TimeUs};
 use proptest::prelude::*;
 use rtrb::RingBuffer;
 
-/// A low rate keeps the generated cases cheap; nothing in a seek depends
-/// on the rate.
 const RATE: u32 = 8_000;
 const PERIOD: u32 = 80;
-/// Steps before the play starts, so the clock is anchored at the seek.
 const WARMUP: u32 = 3;
 
-/// A play and where to start it.
 #[derive(Clone, Debug)]
 struct Case {
     bank: Arc<SoundBank>,
@@ -32,15 +24,10 @@ struct Case {
     t: TimeUs,
 }
 
-/// The output of `case` from the start or, with `seek`, from its `t`, until
-/// every sound has ended; the output frame of `t`; and the first frame
-/// written after the restart.
 fn play(case: &Case, seek: bool) -> (Vec<f32>, u64, u64) {
     play_on(case, &tagged(&case.bgm), (1.0, 1.0), seek)
 }
 
-/// [`play`] of `schedule` in place of `case.bgm`, at the key and
-/// background volumes `key` and `background`.
 fn play_on(
     case: &Case,
     schedule: &[ScheduledSound],
@@ -92,7 +79,6 @@ fn play_on(
     )
 }
 
-/// The first frame from `from` on where `a` and `b` differ.
 fn first_difference(a: &[f32], b: &[f32], from: usize) -> Option<usize> {
     let n = a.len().min(b.len());
     (2 * from..n)
@@ -100,8 +86,6 @@ fn first_difference(a: &[f32], b: &[f32], from: usize) -> Option<usize> {
         .map(|i| i / 2)
 }
 
-/// Checks the seek against the play from the start; returns the output
-/// frame of `t` and the full play's output.
 fn check(case: &Case) -> Result<(u64, Vec<f32>), String> {
     let (full, at, _) = play(case, false);
     let (sought, at_seek, restarted) = play(case, true);
@@ -117,7 +101,6 @@ fn check(case: &Case) -> Result<(u64, Vec<f32>), String> {
             &sought[2 * f..2 * f + 2],
         ));
     }
-    // Before the play, the warmup played the schedule at origin 0.
     let silent = 2 * restarted as usize..2 * from;
     if let Some(i) = silent.into_iter().find(|&i| sought[i] != 0.0) {
         return Err(format!("frame {} sounds before t's frame {from}", i / 2));
@@ -135,7 +118,6 @@ fn sound(frames: usize, stereo: bool, first: i16, step: i16) -> Sound {
     }
 }
 
-/// A chart's BGM-lane events as the engine schedules them.
 fn tagged(events: &[BgmEvent]) -> Vec<ScheduledSound> {
     events.iter().map(|&e| e.into()).collect()
 }
@@ -150,8 +132,6 @@ fn events(times_ms: &[(i64, u16)]) -> Vec<BgmEvent> {
         .collect()
 }
 
-/// One bank per practice speed, loaded as a chart's sounds are: three
-/// sources at other rates converted to `RATE` and then to the speed.
 fn ladder_banks() -> &'static [Arc<SoundBank>] {
     static BANKS: OnceLock<Vec<Arc<SoundBank>>> = OnceLock::new();
     BANKS.get_or_init(|| {
@@ -177,7 +157,6 @@ fn ladder_banks() -> &'static [Arc<SoundBank>] {
     })
 }
 
-/// A generated bank of one to five sounds, up to 2 s long.
 fn generated_bank() -> impl Strategy<Value = Arc<SoundBank>> {
     prop::collection::vec(
         (1usize..16_000, any::<bool>(), any::<i16>(), -200i16..200),
@@ -192,8 +171,6 @@ fn generated_bank() -> impl Strategy<Value = Arc<SoundBank>> {
     })
 }
 
-/// Either a generated bank with exact times, or the bank at a ladder speed
-/// with times mapped as the loader maps them, `floor(t × 20/k)`.
 fn bank_and_speed() -> impl Strategy<Value = (Arc<SoundBank>, i64)> {
     prop_oneof![
         generated_bank().prop_map(|b| (b, 20)),
@@ -205,8 +182,6 @@ fn bank_and_speed() -> impl Strategy<Value = (Arc<SoundBank>, i64)> {
     ]
 }
 
-/// Up to 40 starts over 2 s, half of them on a 5 ms grid so that starts
-/// share frames; ids up to one past the bank (a sound it lacks).
 fn schedule() -> impl Strategy<Value = Vec<(i64, u16)>> {
     prop::collection::vec((0i64..2_000_000, any::<bool>(), 0u16..6), 0..40).prop_map(|events| {
         let mut events: Vec<(i64, u16)> = events
@@ -221,10 +196,6 @@ fn schedule() -> impl Strategy<Value = Vec<(i64, u16)>> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
-    /// From t's frame on, a seek's output is the output of playing from
-    /// chart time 0, sample for sample: over overlapping sounds, sounds
-    /// longer than the gap to t, t inside a sound, before the first start
-    /// and after the last, one to five voices, and every practice speed.
     #[test]
     fn seek_matches_mixing_from_the_start(
         (bank, k) in bank_and_speed(),
@@ -253,14 +224,10 @@ proptest! {
     }
 }
 
-/// The left channel of `out` at frame `f`.
 fn left(out: &[f32], f: u64) -> f32 {
     out[2 * f as usize]
 }
 
-/// Each voice a seek parks keeps the channel of its schedule entry: from
-/// the seek's frame, a schedule of key and background starts at key 0.2 and
-/// background 0.999 sounds as it does played from the start.
 #[test]
 fn a_seek_keeps_each_voices_channel() {
     let bank = Arc::new(SoundBank::from_sounds(
@@ -293,16 +260,12 @@ fn a_seek_keeps_each_voices_channel() {
     let from = at as usize;
     assert!(full[2 * from..].iter().any(|&x| x != 0.0));
     assert_eq!(first_difference(&full, &sought, from), None);
-    // Both channels sound at t, each at its own volume: the same schedule
-    // at unity differs there.
     let (unity, _, _) = play_on(&case, &schedule, (1.0, 1.0), false);
     assert_ne!(full[2 * from], unity[2 * from]);
 }
 
 #[test]
 fn a_long_voice_enters_partway_into_its_sound() {
-    // At 8 kHz: a 60 s BGM sound started at 5 s is 3 s
-    // (24 000 frames) in at a seek to 8 s.
     let samples: Vec<i16> = (0..60 * RATE as usize)
         .map(|i| (i % 20_000) as i16)
         .collect();
@@ -315,7 +278,6 @@ fn a_long_voice_enters_partway_into_its_sound() {
         t: TimeUs(8_000_000),
     };
     let (at, full) = check(&case).unwrap();
-    // Sample 24 000 is 4 000 (24 000 mod 20 000), halved by the headroom.
     assert_eq!(left(&full, at), 4_000.0 / 65_536.0);
     assert_eq!(left(&full, at + 1), 4_001.0 / 65_536.0);
 }
@@ -334,46 +296,34 @@ fn a_seek_restores_steals_fades_and_cuts_at_the_edges() {
         t: TimeUs(t_us),
     };
     let cases = [
-        // t before the chart and before the first start.
         base(bank(vec![long()]), events(&[(100, 0)]), 2, -300_000),
         base(bank(vec![long()]), events(&[(100, 0)]), 2, 50_000),
-        // t after every sound has ended.
         base(bank(vec![stereo()]), events(&[(0, 0)]), 2, 900_000),
-        // t on a start's frame: it starts as usual.
         base(
             bank(vec![long(), stereo()]),
             events(&[(0, 0), (200, 1)]),
             2,
             200_000,
         ),
-        // One voice: the first start is stolen at 10 ms and fades over 2 ms
-        // (16 frames); t lands 1 ms into the fade.
         base(
             bank(vec![long(), long()]),
             events(&[(0, 0), (10, 1)]),
             1,
             11_000,
         ),
-        // One voice and one release slot: three starts 1 ms apart, so a
-        // fading release is cut for the next; t inside the last fade.
         base(
             bank(vec![long(), long(), long(), long()]),
             events(&[(0, 0), (1, 1), (2, 2), (3, 3)]),
             1,
             3_500,
         ),
-        // A start of the same id cuts its earlier voice before t; one at
-        // the same frame as another sounds once.
         base(
             bank(vec![long(), stereo()]),
             events(&[(0, 0), (0, 0), (300, 0), (300, 1), (300, 1)]),
             2,
             400_000,
         ),
-        // A start of an id the bank lacks is ignored.
         base(bank(vec![long()]), events(&[(0, 1), (100, 0)]), 1, 500_000),
-        // Voice pressure: more long sounds than voices, steals before and
-        // after t.
         base(
             bank((0..6).map(|_| long()).collect()),
             events(&[
@@ -400,14 +350,6 @@ fn a_seek_restores_steals_fades_and_cuts_at_the_edges() {
 
 #[test]
 fn a_seek_admits_starts_per_pass_as_playing_does() {
-    // 1,025 starts of one long sound at one frame: a pass admits 1,024,
-    // and the last waits for the next pass's first frame, where it starts
-    // the sound over. 2,100 at one frame: two passes fill, and the last 52
-    // start at the third. 600 at 102 ms and 600 at 103 ms, with t between
-    // them in that pass: the play admits 424 of the second burst there and
-    // the seek's pass only as many. A seek restores the voice from where
-    // the last start put it, at t in the burst's pass, at the next pass's
-    // first frame and after it.
     let long = sound(16_000, false, 1_000, 1);
     let bank = Arc::new(SoundBank::from_sounds(RATE, vec![long]));
     let bursts: [&[(usize, i64)]; 3] = [
@@ -441,7 +383,6 @@ fn a_seek_admits_starts_per_pass_as_playing_does() {
     }
 }
 
-/// A play on a steady device after the warmup, and its frame line.
 fn started(bank: &Arc<SoundBank>, bgm: &[BgmEvent]) -> (AudioEngine, RecordingOutput<SimDevice>) {
     let dev = SimDevice::new(SimConfig::steady(RATE, PERIOD, TimeUs(0)));
     let mut out = RecordingOutput::new(dev, 4 * RATE as usize);
@@ -456,15 +397,6 @@ fn started(bank: &Arc<SoundBank>, bgm: &[BgmEvent]) -> (AudioEngine, RecordingOu
 
 #[test]
 fn a_start_the_plan_left_out_never_starts_before_the_seek() {
-    // The clock moves between planning and placing (as its window takes a
-    // less late wake): the plan's line is 60 µs later than the engine's.
-    // A long sound due 50 µs before t falls on t's frame on the plan's
-    // line, so the plan leaves it to the play, but one frame (125 µs)
-    // earlier on the engine's. It starts at t's frame instead, both when
-    // that frame is inside a pass and when it opens one, and the seek's
-    // voices do not replace it. This is the bounded result of a moved clock,
-    // not the full play's output: that would start the sound a frame
-    // earlier.
     let bank = Arc::new(SoundBank::from_sounds(
         RATE,
         vec![sound(16_000, false, 1_000, 1)],
@@ -474,8 +406,6 @@ fn a_start_the_plan_left_out_never_starts_before_the_seek() {
         let line = probe.frame_line();
         let period = i64::from(PERIOD);
         let grid = line.block_start as i64 % period;
-        // t's frame on the engine's line: a pass's first frame, plus
-        // `into_pass`, a second into the play.
         let frame = 1_000_000 * i64::from(RATE) / 1_000_000 / period * period + grid + into_pass;
         let t = TimeUs(frame * 125 - line.base_us);
         let bgm = [BgmEvent {
@@ -513,7 +443,6 @@ fn a_start_the_plan_left_out_never_starts_before_the_seek() {
     }
 }
 
-/// The output of `e` into `out` until it holds `frames` frames.
 fn run_to(e: &mut AudioEngine, out: &mut RecordingOutput<SimDevice>, frames: usize) -> Vec<f32> {
     let (_tx, mut rx) = RingBuffer::new(1);
     while out.samples().len() < 2 * frames {
@@ -524,9 +453,6 @@ fn run_to(e: &mut AudioEngine, out: &mut RecordingOutput<SimDevice>, frames: usi
 
 #[test]
 fn seek_source_matches_its_schedule() {
-    // The engine's own schedule matches; one with a start moved by 1 µs,
-    // one sound swapped, one start fewer, or the schedule a load replaced
-    // does not.
     let bank = Arc::new(SoundBank::from_sounds(
         RATE,
         vec![sound(80, false, 1, 1), sound(80, false, 1, 1)],
@@ -540,7 +466,6 @@ fn seek_source_matches_its_schedule() {
     assert!(!source.matches(&tagged(&moved)));
     assert!(!source.matches(&tagged(&events(&[(0, 1), (300, 1)]))));
     assert!(!source.matches(&tagged(&bgm[..1])));
-    // The same times and sounds on another channel are another schedule.
     let mut retagged = tagged(&bgm);
     retagged[1].channel = Channel::Key;
     assert!(!source.matches(&retagged));
@@ -554,11 +479,6 @@ fn seek_source_matches_its_schedule() {
 
 #[test]
 fn a_plan_for_another_play_or_an_expired_frame_is_refused() {
-    // A seek to 0.5 s is taken; then plans from an engine with another
-    // schedule of the same length, from one with another bank, on a line
-    // of another period, and to a frame already written are each refused,
-    // and the play sounds as with the first seek alone. Planning with a
-    // schedule other than the engine's is refused before any plan exists.
     let bank = Arc::new(SoundBank::from_sounds(
         RATE,
         vec![sound(8_000, false, 1_000, 1), sound(8_000, true, -900, 2)],
@@ -593,7 +513,6 @@ fn a_plan_for_another_play_or_an_expired_frame_is_refused() {
         period: 2 * PERIOD,
         ..line
     };
-    // The frame before the first not yet written.
     let written = line.block_start as i64;
     let expired = TimeUs((written - 1) * 125 - line.base_us);
     assert_eq!(line.frame(expired), written - 1);
@@ -640,7 +559,6 @@ fn a_plan_for_another_play_or_an_expired_frame_is_refused() {
             written: written as u64,
         }
     );
-    // A plan to the first frame not yet written is still on time.
     let on_time = TimeUs(written * 125 - line.base_us);
     let (mut fresh, _) = started(&bank, &bgm);
     let plan = SeekPlan::new(&fresh.seek_source(), &tagged(&bgm), line, on_time).unwrap();
@@ -648,7 +566,6 @@ fn a_plan_for_another_play_or_an_expired_frame_is_refused() {
     assert_eq!(run_to(&mut e, &mut out, frames), want);
 }
 
-/// The median and worst of `runs` timings of `f`.
 fn timed(runs: usize, mut f: impl FnMut()) -> (std::time::Duration, std::time::Duration) {
     let mut times: Vec<_> = (0..runs)
         .map(|_| {
@@ -661,13 +578,6 @@ fn timed(runs: usize, mut f: impl FnMut()) -> (std::time::Duration, std::time::D
     (times[runs / 2], times[runs - 1])
 }
 
-/// What a seek costs and where: planning on the thread that prepares the
-/// play, and taking the plan on the audio thread. At 48 kHz with 256
-/// voices, a 120 s BGM sound and starts over 64 sounds of 0.1 to 2 s: a
-/// dense 2-minute chart (50 starts a second, 6,000 starts) sought to 119 s,
-/// and the loader's 500,000 objects as starts over 10 minutes sought to
-/// 599 s. Run with
-/// `cargo test --release -p audio --test seek -- --ignored --nocapture`.
 #[test]
 #[ignore = "timing; run in release"]
 fn seek_cost_into_a_dense_chart() {

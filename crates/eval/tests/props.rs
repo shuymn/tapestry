@@ -1,16 +1,3 @@
-//! Properties of the evaluator over generated charts, presets, input logs
-//! and delivery schedules (design.md "Testing Strategy").
-//!
-//! Live and batch evaluation share `merge` and `Evaluator`, so these
-//! properties check what does not depend on how input was delivered; the
-//! hand-calculated examples in the other test files check the values
-//! themselves. Generated plays often evaluate a section, and
-//! `section_excerpt_matches_mid_chart_start` checks a section excerpted
-//! from a full log against a mid-chart start.
-//! `generators_reach_the_fragile_spots` checks that the generators still
-//! reach the cases the properties need, so a generator change cannot make
-//! a property vacuous.
-
 // A crate root's modules sit beside it, so the paths name the directory
 // that keeps them out of Cargo's test discovery.
 mod common;
@@ -43,7 +30,6 @@ use strategy::{
     raw_widening,
 };
 
-/// A generated play and 1 to 4 delivery schedules for it.
 fn play_with_deliveries() -> impl Strategy<Value = (Play, Vec<Delivery>)> {
     (raw_play(), vec(raw_delivery(), 1..=4)).prop_map(|(raw, deliveries)| {
         let play = build_play(&raw);
@@ -59,8 +45,6 @@ fn play() -> impl Strategy<Value = Play> {
     raw_play().prop_map(|raw| build_play(&raw))
 }
 
-/// The generator's own checks: a generator bug fails here instead of
-/// being skipped.
 fn check_play(play: &Play) -> Result<(), TestCaseError> {
     prop_assert_eq!(play.preset.validate(), Ok(()));
     prop_assert_eq!(play.chart.validate(), Ok(()));
@@ -75,8 +59,6 @@ fn eval_ok(play: &Play, input: &EvalInput) -> Result<Evaluation, TestCaseError> 
         .map_err(|e| TestCaseError::fail(format!("evaluate: {e:?}")))
 }
 
-/// P2 (d): every evaluation numbers its events from 0 without gaps, in
-/// time order.
 fn check_stream(e: &Evaluation) -> Result<(), TestCaseError> {
     for (i, ev) in e.events.iter().enumerate() {
         prop_assert_eq!(ev.seq, u64::try_from(i).unwrap());
@@ -85,10 +67,6 @@ fn check_stream(e: &Evaluation) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// Each judgment counts once on one side: for every kind, early plus
-/// late is the stream's judgments of that kind, and the empty POORs'
-/// early plus late is the stream's empty POORs and the tally's; FAST and
-/// SLOW are the sides GREAT to POOR plus the empty POORs'.
 fn check_early_late(e: &Evaluation) -> Result<(), TestCaseError> {
     use rules::Judgment::{Bad, Good, Great, Perfect, Poor};
     let t = &e.tally;
@@ -118,8 +96,6 @@ fn check_early_late(e: &Evaluation) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// An evaluation's final deadline is its evaluator's, whether it completed
-/// or stopped at a finalized watermark before it.
 fn check_final_deadline(play: &Play, e: &Evaluation) -> Result<(), TestCaseError> {
     let i = &play.input;
     let probe = Evaluator::new(
@@ -136,9 +112,6 @@ fn check_final_deadline(play: &Play, e: &Evaluation) -> Result<(), TestCaseError
     Ok(())
 }
 
-/// P1 for one schedule: the live run equals batch evaluation finalized at
-/// the terminal watermark, and, once that watermark is past every deadline
-/// and input, batch evaluation of the whole log.
 fn check_live(play: &Play, delivery: &Delivery) -> Result<Live, TestCaseError> {
     let run =
         live(&play.chart, &play.preset, &play.input, delivery).map_err(TestCaseError::fail)?;
@@ -169,11 +142,6 @@ fn check_live(play: &Play, delivery: &Delivery) -> Result<Live, TestCaseError> {
     Ok(run)
 }
 
-/// P3 and P4 on one evaluation, and each history against the stream: one
-/// point per gauge event of its gauge, with its time and values, in time
-/// order (input stays judgeable after the final deadline, so a point can
-/// come after it), one per judgment, empty POOR and mine hit, the last
-/// one the end value, or the start value without any.
 fn check_gauges(preset: &RulePreset, e: &Evaluation) -> Result<(), TestCaseError> {
     prop_assert_eq!(preset.gauges.len(), e.gauges.len());
     let changes = e
@@ -243,9 +211,7 @@ fn check_gauges(preset: &RulePreset, e: &Evaluation) -> Result<(), TestCaseError
                 let f = g.history.iter().position(|p| p.value == GaugeValue::EMPTY);
                 let (before, after) = g.history.split_at(f.unwrap_or(g.history.len()));
                 prop_assert!(before.iter().all(|p| p.value == p.reference));
-                // Alive means at or above the threshold.
                 prop_assert!(before.iter().all(|p| p.value >= fails_below));
-                // It fails where the reference first goes 0 or below it.
                 prop_assert!(
                     after.first().is_none_or(
                         |p| p.reference <= GaugeValue::EMPTY || p.reference < fails_below
@@ -263,14 +229,6 @@ fn check_gauges(preset: &RulePreset, e: &Evaluation) -> Result<(), TestCaseError
     Ok(())
 }
 
-/// The long-note rules on one completed evaluation: every judgeable note
-/// (of the section, if any) has exactly one judgment, and only a
-/// judgment, an empty POOR or a mine hit changes the gauges. A held head comes at most once per long note,
-/// before its judgment, with the judgment's deviation and never worse
-/// than it; while it is held, its lane sees no press. Every long note whose
-/// head a press took before its end (held, or a BAD) ends its visual hold
-/// exactly once, at or before its end and before a held one's judgment. A
-/// release distance is given only for a long note, and never positive.
 fn check_long_notes(play: &Play, e: &Evaluation) -> Result<(), TestCaseError> {
     use eval::JudgeEventKind as K;
     use std::collections::BTreeSet;
@@ -279,9 +237,7 @@ fn check_long_notes(play: &Play, e: &Evaluation) -> Result<(), TestCaseError> {
     let mut judged = BTreeSet::new();
     let mut held: BTreeMap<(usize, usize), (rules::Judgment, TimeUs)> = BTreeMap::new();
     let mut released = BTreeSet::new();
-    // Long notes whose head a press took before their end.
     let mut visual = BTreeSet::new();
-    // Per lane, the long note held and not yet judged.
     let mut holding: [Option<usize>; bms_model::LANE_COUNT] = [None; bms_model::LANE_COUNT];
     let mut scoring = false;
     for ev in &e.events {
@@ -379,8 +335,6 @@ fn check_long_notes(play: &Play, e: &Evaluation) -> Result<(), TestCaseError> {
 }
 
 proptest! {
-    /// Long notes: one judgment each, held heads and visual holds as the
-    /// rule says, no scoring outside a judgment, and no press while held.
     #[test]
     fn every_judgeable_note_is_judged_once(play in play()) {
         check_play(&play)?;
@@ -389,17 +343,12 @@ proptest! {
         check_early_late(&whole)?;
     }
 
-    /// A long note pressed inside its scaled BAD window and held at least
-    /// as long as it lasts gets exactly its head's judgment, under any
-    /// valid preset and rank scale: its release is at or after `h` from
-    /// its end, which the LN-end edges grade no worse than the head.
     #[test]
     fn holding_as_long_as_the_long_note_keeps_the_head_judgment(raw in raw_held_through()) {
         let p = build_held_through(&raw);
         prop_assert_eq!(p.preset.validate(), Ok(()));
         let e = evaluate(&p.chart, &p.input, &p.preset)
             .map_err(|e| TestCaseError::fail(format!("{e:?}")))?;
-        // The head's judgment by the windows at the chart's rank, by hand.
         let expected = p
             .windows
             .table()
@@ -420,15 +369,10 @@ proptest! {
 }
 
 proptest! {
-    /// P6: a section excerpted from a full log evaluates as a mid-chart
-    /// start whose snapshot leaves the same conversion state at the
-    /// lead-in start, with the same prefix and later input: input before
-    /// the lead-in judges nothing.
     #[test]
     fn section_excerpt_matches_mid_chart_start(raw in raw_excerpt()) {
         let x = build_excerpt(&raw);
         prop_assert_eq!(x.chart.validate(), Ok(()));
-        // The prefix before the lead-in start is never empty.
         let device = &x.full.device;
         prop_assert!(x.mid.events.iter().any(|e| evaluation_time(e, device) < x.lead_in_start));
         let run = |input: &EvalInput| {
@@ -442,8 +386,6 @@ proptest! {
 }
 
 proptest! {
-    /// P1: any legal delivery schedule ending in a common terminal
-    /// watermark gives the batch result.
     #[test]
     fn live_matches_batch_for_every_delivery((play, deliveries) in play_with_deliveries()) {
         check_play(&play)?;
@@ -452,8 +394,6 @@ proptest! {
         }
     }
 
-    /// P2 (a): the recording order across sources does not matter, only
-    /// each source's own order.
     #[test]
     fn recording_interleaving_does_not_matter(
         (play, other) in (play(), vec(any::<u8>(), 0..=80)),
@@ -469,9 +409,6 @@ proptest! {
         prop_assert_eq!(a, b);
     }
 
-    /// P2 (c): `merge` emits exactly the staged events at or before its
-    /// bound, ordered by (evaluation time, source, order within the
-    /// source), whatever the order of the staged slice, and keeps the rest.
     #[test]
     fn merge_orders_by_time_then_source(
         (play, order, bound) in (play(), any::<[u8; 3]>(), any::<(u16, u8)>()),
@@ -510,8 +447,6 @@ proptest! {
         }
     }
 
-    /// P3 and P4: gauges stay within their bounds, and a survival gauge
-    /// that reaches 0 stays failed from then on.
     #[test]
     fn gauges_stay_in_range_and_survival_failure_is_permanent(play in play()) {
         check_play(&play)?;
@@ -521,9 +456,6 @@ proptest! {
         check_gauges(&play.preset, &whole)?;
     }
 
-    /// P5: widening the judgment windows and the LN-end edges never
-    /// worsens a note's judgment when each lane holds one judgeable note
-    /// and gets at most one press.
     #[test]
     fn widening_the_windows_never_worsens_a_judgment(raw in raw_widening()) {
         let w = build_widening(&raw);
@@ -562,8 +494,6 @@ proptest! {
     }
 }
 
-/// Each judged note's lane and judgment, sorted by lane (one note per
-/// lane in the widening play).
 fn judgments(e: &Evaluation) -> Vec<(usize, rules::Judgment)> {
     let mut v: Vec<_> = e
         .events
@@ -577,7 +507,6 @@ fn judgments(e: &Evaluation) -> Vec<(usize, rules::Judgment)> {
     v
 }
 
-/// How many samples reached each fragile spot.
 #[derive(Debug, Default)]
 struct Coverage(BTreeMap<&'static str, usize>);
 
@@ -591,9 +520,6 @@ impl Coverage {
     }
 }
 
-/// The play's events evaluated with ties across sources taken higher
-/// source first: different from the real result only where the order of
-/// a tie shows.
 fn reversed_ties(play: &Play) -> Vec<eval::JudgeEvent> {
     let device = &play.input.device;
     let mut order: Vec<(TimeUs, Reverse<SourceId>, usize, PhysicalInputEvent)> = play
@@ -621,7 +547,6 @@ fn reversed_ties(play: &Play) -> Vec<eval::JudgeEvent> {
     out
 }
 
-/// The choices a preset makes, one per choice enum.
 fn choices(p: &RulePreset) -> impl PartialEq + use<> {
     let MineRule::WhileHeld { .. } = p.mine;
     (
@@ -634,9 +559,6 @@ fn choices(p: &RulePreset) -> impl PartialEq + use<> {
     )
 }
 
-/// Whether the generated preset draws what each standard preset uses: every
-/// choice it makes, asymmetric windows, and survival gauges with and
-/// without reduced damage.
 fn count_preset_shapes(p: &RulePreset, c: &mut Coverage) {
     c.hit(
         "choices_of_tapestry",
@@ -648,9 +570,6 @@ fn count_preset_shapes(p: &RulePreset, c: &mut Coverage) {
     );
     let lr2 = rules::lr2_style();
     c.hit("choices_of_lr2_style", choices(p) == choices(&lr2));
-    // LR2-style's whole combination: its choices, the interpolated windows,
-    // its header policy and default #TOTAL, and a damage-corrected gauge
-    // with a failure threshold.
     c.hit(
         "policies_of_lr2_style",
         choices(p) == choices(&lr2)
@@ -755,8 +674,6 @@ fn count_play(play: &Play, c: &mut Coverage) {
         "mine_hit",
         has(&|k| matches!(k, JudgeEventKind::MineHit { .. })),
     );
-    // A long note released before its end, judged by its LN-end edges
-    // worse than its head.
     c.hit(
         "ln_release_downgrades",
         whole.events.iter().any(|e| match e.kind {
@@ -773,7 +690,6 @@ fn count_play(play: &Play, c: &mut Coverage) {
             _ => false,
         }),
     );
-    // A long note held through its end, judged by its end deadline.
     c.hit(
         "ln_held_through",
         whole.events.iter().any(|e| {
@@ -786,8 +702,6 @@ fn count_play(play: &Play, c: &mut Coverage) {
         "ln_hold_ended",
         has(&|k| matches!(k, JudgeEventKind::LnHoldEnded { .. })),
     );
-    // Under combo priority, a press that passes an unjudged note: a POOR
-    // caused by an input.
     c.hit(
         "combo_priority_passes_a_note",
         play.preset.assignment == rules::Assignment::ComboPriority
@@ -810,7 +724,6 @@ fn count_play(play: &Play, c: &mut Coverage) {
         "play_sound",
         has(&|k| matches!(k, JudgeEventKind::PlaySound { .. })),
     );
-    // A scratch release deadline judging a long note before its end.
     c.hit(
         "scratch_release",
         whole.events.iter().any(|e| {
@@ -836,8 +749,6 @@ fn count_play(play: &Play, c: &mut Coverage) {
             "gauge_at_positive_min",
             rule.min > GaugeValue::EMPTY && g.history.iter().any(|p| p.value == rule.min),
         );
-        // A survival failure followed by a change that would have raised
-        // the gauge.
         let failed = g.history.iter().position(|p| p.value == GaugeValue::EMPTY);
         c.hit(
             "survival_failed_then_rose",
@@ -848,7 +759,6 @@ fn count_play(play: &Play, c: &mut Coverage) {
                         .any(|p| p.reference > GaugeValue::EMPTY)
                 }),
         );
-        // A failure above 0, below the threshold.
         c.hit(
             "survival_failed_below_threshold",
             matches!(rule.kind, GaugeKind::Survival { .. })
@@ -857,8 +767,6 @@ fn count_play(play: &Play, c: &mut Coverage) {
     }
 }
 
-/// The section spots of one play: a long note cut by an edge, and lead-in
-/// presses judged on the first target's early edge or ignored.
 fn count_section(play: &Play, s: &eval::Section, whole: &Evaluation, c: &mut Coverage) {
     let cut = play.chart.lanes.iter().flatten().any(|n| {
         matches!(n.kind, bms_model::NoteKind::Long { .. })
@@ -885,8 +793,6 @@ fn count_section(play: &Play, s: &eval::Section, whole: &Evaluation, c: &mut Cov
                     if d.0 == -ev.table(lane).windows.bad.early.0)
         }),
     );
-    // A lead-in press the section ignores and a whole-chart play judges or
-    // counts as an empty POOR.
     let open = evaluate(
         &play.chart,
         &EvalInput {
@@ -915,8 +821,6 @@ fn count_section(play: &Play, s: &eval::Section, whole: &Evaluation, c: &mut Cov
     );
 }
 
-/// The conversion spots of one excerpt at its lead-in start: a lane held
-/// and a scratch release pending there, and input before the prefix.
 fn count_excerpt(x: &Excerpt, c: &mut Coverage) {
     let device = &x.mid.device;
     let mut conv = ConversionState::init(device, &x.mid.start).unwrap();
@@ -951,8 +855,6 @@ fn count_excerpt(x: &Excerpt, c: &mut Coverage) {
     c.hit("excerpt_earlier_input", x.earlier > 0);
 }
 
-/// Counts the live spots of one delivery and returns whether it reached the
-/// joint watermark spot, which counts once per play.
 fn count_live(play: &Play, d: &Delivery, run: &Live, c: &mut Coverage) -> bool {
     let s = run.stats;
     c.hit("input_at_w", s.inputs_at_w > 0);
@@ -967,8 +869,6 @@ fn count_live(play: &Play, d: &Delivery, run: &Live, c: &mut Coverage) -> bool {
         "terminal_before_final_deadline",
         d.terminal < play.final_deadline,
     );
-    // An effective input whose evaluation time is a deadline and the W of
-    // a step that is not the last.
     let mut from = 0;
     run.watermarks.iter().zip(&run.step_ends).any(|(&w, &to)| {
         let events = &run.events[from..to];
@@ -979,14 +879,9 @@ fn count_live(play: &Play, d: &Delivery, run: &Live, c: &mut Coverage) -> bool {
     })
 }
 
-/// The fragile spots each property depends on, reached by the generators
-/// over a fixed number of deterministic samples.
 #[test]
 fn generators_reach_the_fragile_spots() {
     const SAMPLES: usize = 512;
-    // Joint spots count once per play. Random generation alone reaches each
-    // in about ten plays or fewer of these samples; its generator branch
-    // lifts it well past this bound, so losing the branch fails here.
     const JOINT: usize = 32;
     let mut runner = TestRunner::deterministic();
     let mut c = Coverage::default();

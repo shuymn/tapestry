@@ -1,11 +1,3 @@
-//! A ring-out allocates nothing on the audio thread: taking the request,
-//! placing it on the output, fading, stopping every voice at its end and
-//! refusing later starts (design.md "Mid-Chart Start and Section Repeat",
-//! "Scope of No Allocation").
-//!
-//! The counting allocator sums every thread that opted in, so this file
-//! holds a single test.
-
 use std::sync::Arc;
 
 use audio::{AudioEngine, RecordingOutput, SimConfig, SimDevice, Sound, SoundBank, SoundCmd};
@@ -27,7 +19,6 @@ fn ring_out_allocates_nothing() {
             Sound::mono(vec![4_000; 4_800]),
         ],
     ));
-    // A long voice, BGM every 50 ms across the fade and past the end.
     let mut bgm = vec![BgmEvent {
         time: TimeUs(0),
         sound: SoundId(0),
@@ -51,7 +42,6 @@ fn ring_out_allocates_nothing() {
             e.ring_out(TimeUs(1_800_000), TimeUs(2_300_000));
             rung = true;
         }
-        // A key sound every step, refused once the ring-out has ended.
         tx.push(SoundCmd {
             sound: SoundId(1),
             origin: out.inner().next_wake(),

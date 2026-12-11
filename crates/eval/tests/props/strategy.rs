@@ -1,12 +1,3 @@
-//! Generators for the property tests: charts, presets, input logs and
-//! delivery schedules, valid by construction.
-//!
-//! Each strategy draws independent raw values and maps them to a valid
-//! value (`% n`, cumulative gaps), so shrinking a raw value always gives a
-//! valid case and nothing is filtered out. Times sit on a 10 ms grid with
-//! occasional jitter, and offsets are often grid multiples, so equal times
-//! across sources and between inputs and deadlines are common.
-
 use bms_model::{
     Chart, ChartBuilder, HeaderValue, JudgmentHeader, JudgmentHeaderName, LANE_COUNT, Lane, LnMode,
     Note, NoteKind, SoundId, TimeUs,
@@ -29,34 +20,25 @@ use rules::{
 use super::live::{Delivery, Publish, SourceStep};
 
 const MS: i64 = 1_000;
-/// The time grid.
 const TICK: i64 = 10 * MS;
 const FULL: i64 = GaugeValue::FULL.0;
 const PERCENT: i64 = GaugeValue::PERCENT;
-/// The axis control a source may bind to the scratch.
 const AXIS: ControlId = ControlId(200);
-/// The extra button control a source may bind.
 const EXTRA: ControlId = ControlId(100);
-/// The control the joint cases bind and press.
 const JOINT: ControlId = ControlId(400);
-/// A control no source binds.
 const UNBOUND: ControlId = ControlId(300);
 
 fn lane(i: usize) -> Lane {
     Lane::new(u8::try_from(i).unwrap()).unwrap()
 }
 
-/// `raw` mapped onto `0..len` (`len` at least 1).
 fn pick(raw: impl Into<u64>, len: usize) -> usize {
     usize::try_from(raw.into() % u64::try_from(len.max(1)).unwrap()).unwrap()
 }
 
-/// `raw` mapped onto `0..n`.
 fn below(raw: impl Into<u64>, n: i64) -> i64 {
     i64::try_from(raw.into() % u64::try_from(n).unwrap()).unwrap()
 }
-
-// ---------------------------------------------------------------- chart
 
 #[derive(Clone, Debug)]
 struct RawNote {
@@ -113,7 +95,6 @@ fn raw_chart() -> impl Strategy<Value = RawChart> {
         })
 }
 
-/// 0, a few µs either way, or 20 ms either way.
 fn jitter(raw: u8) -> i64 {
     let k = i64::from(raw / 8 % 3) + 1;
     match raw % 8 {
@@ -125,11 +106,6 @@ fn jitter(raw: u8) -> i64 {
     }
 }
 
-/// The rank declarations: none, `#RANK -1` to `#RANK 5` (beatoraja-style
-/// reads 0-4, tapestry any, and the rank scale takes 0-3), a `#DEFEXRANK` up
-/// to 200 % as an integer token or a decimal, one that is not a number, or
-/// a `#RANK` followed by one of those, which the header policies may read
-/// differently.
 fn rank(raw: (u8, u32)) -> Vec<JudgmentHeader> {
     let declare = |name, value| JudgmentHeader { name, value };
     let r = declare(
@@ -150,9 +126,6 @@ fn rank(raw: (u8, u32)) -> Vec<JudgmentHeader> {
     }
 }
 
-/// The `#TOTAL` declarations: none, or one from -0.001 to 400 as a decimal,
-/// after a `#TOTAL 200` half the time, so a value not positive keeps the
-/// earlier one under beatoraja-style and the default under tapestry.
 fn total(raw: Option<u32>) -> Vec<JudgmentHeader> {
     let declare = |value| JudgmentHeader {
         name: JudgmentHeaderName::Total,
@@ -169,8 +142,6 @@ fn total(raw: Option<u32>) -> Vec<JudgmentHeader> {
     }
 }
 
-/// An `opened_at` before every receive time of `logs` (they can be
-/// negative), else 0.
 fn opened_before<'a>(logs: impl IntoIterator<Item = &'a PhysicalInputEvent>) -> TimeUs {
     TimeUs(
         logs.into_iter()
@@ -186,7 +157,6 @@ fn build_chart(raw: &RawChart) -> Chart {
     for i in 0..raw.sounds {
         b = b.sound(&format!("s{i}"));
     }
-    // The sound of each note in creation order, which is time order.
     let mut sounds: Vec<Vec<Option<u8>>> = vec![Vec::new(); LANE_COUNT];
     let mut last_end = [0_i64; LANE_COUNT];
     let mut judgeable = false;
@@ -224,12 +194,10 @@ fn build_chart(raw: &RawChart) -> Chart {
         }
     }
     if !judgeable {
-        // A fix-up, not a filter: every chart has a note to judge.
         b = b.tap(lane(1), TimeUs(last_end[1] + 500 * MS));
         sounds[1].push(None);
     }
     let mut chart = b.build().unwrap();
-    // The builder has no setters for note sounds or the meta.
     for (notes, sounds) in chart.lanes.iter_mut().zip(&sounds) {
         for (note, sound) in notes.iter_mut().zip(sounds) {
             if raw.sounds > 0
@@ -247,14 +215,11 @@ fn build_chart(raw: &RawChart) -> Chart {
     chart
 }
 
-// --------------------------------------------------------------- preset
-
 #[derive(Clone, Debug)]
 struct RawGauge {
     survival: bool,
     bounds: [u32; 4],
     deltas: [(u8, u32); 6],
-    /// The correction, and a survival gauge's failure threshold.
     policy: (u8, u32),
     low: Vec<(u8, u8, u32)>,
 }
@@ -276,7 +241,6 @@ fn raw_gauge() -> impl Strategy<Value = RawGauge> {
         })
 }
 
-/// One lane class's table, raw.
 #[derive(Clone, Debug)]
 struct RawTable {
     early: [u32; 4],
@@ -305,7 +269,6 @@ fn raw_table() -> impl Strategy<Value = RawTable> {
 #[derive(Clone, Debug)]
 struct RawPreset {
     keys: RawTable,
-    /// The scratch's own table, used when flag 16 is set; else the keys'.
     scratch: RawTable,
     flags: u32,
     rank: [u32; 6],
@@ -340,13 +303,8 @@ fn raw_preset() -> impl Strategy<Value = RawPreset> {
         )
 }
 
-/// The first bit of `RawPreset::flags` that holds lamp ranks rather than a
-/// policy flag.
 const LAMP_FLAG_SHIFT: u32 = 21;
 
-/// Lamp ranks for `n` gauges (at most 3): a permutation of `0..n`, chosen
-/// by `raw` (decoded as a factorial-base number), times a stride of 1 to 4,
-/// so ranks reach every order and need not be contiguous.
 fn lamp_ranks(n: usize, raw: u32) -> Vec<u16> {
     let mut pool: Vec<u16> = (0..u16::try_from(n).unwrap()).collect();
     let mut raw = raw;
@@ -359,8 +317,6 @@ fn lamp_ranks(n: usize, raw: u32) -> Vec<u16> {
     order.into_iter().map(|pos| pos * stride).collect()
 }
 
-/// A window edge increment: a grid multiple (so deadlines meet inputs),
-/// or any µs count; the first edge may be 0.
 fn edge_step(raw: u32, first: bool) -> i64 {
     let v = u64::from(raw / 4);
     match raw % 4 {
@@ -371,7 +327,6 @@ fn edge_step(raw: u32, first: bool) -> i64 {
     }
 }
 
-/// Four strictly ascending edges from cumulative positive steps.
 fn edges(raw: [u32; 4]) -> [i64; 4] {
     let mut e = [0; 4];
     let mut at = 0;
@@ -395,8 +350,6 @@ fn windows_of(early: [i64; 4], late: [i64; 4]) -> JudgeWindows {
     }
 }
 
-/// A gauge change: large fixed amounts (to reach the bounds), small fixed
-/// amounts, shares of the increment, or anything in range.
 fn delta(sel: u8, v: u32) -> GaugeDelta {
     let v64 = u64::from(v);
     match sel % 5 {
@@ -415,7 +368,6 @@ fn build_gauge(raw: &RawGauge, id: usize, lamp: u16) -> GaugeRule {
     let [a, b, c, d] = raw.bounds.map(u64::from);
     let (sel, v) = raw.policy;
     let (kind, min, start, max) = if raw.survival {
-        // Often a low start, so failures happen.
         let max = FULL - below(a, 2) * below(a / 2, FULL / 2);
         let start = if b % 2 == 0 {
             1 + below(b / 2, 5 * PERCENT)
@@ -423,8 +375,6 @@ fn build_gauge(raw: &RawGauge, id: usize, lamp: u16) -> GaugeRule {
             1 + below(b / 2, max)
         };
         let start = start.min(max);
-        // Failing at 0, below 2 % (the LR2-style threshold), or below any
-        // value up to the start.
         let fails_below = match (sel / 3) % 3 {
             0 => 0,
             1 => (2 * PERCENT).min(start),
@@ -457,8 +407,6 @@ fn build_gauge(raw: &RawGauge, id: usize, lamp: u16) -> GaugeRule {
         TotalCorrection::LimitIncrease,
         TotalCorrection::ScaleDamage,
     ][usize::from(sel % 3)];
-    // A corrected gauge has fixed changes only: a share becomes a small
-    // fixed increase.
     let fixed = |d: GaugeDelta| match (correction, d) {
         (TotalCorrection::None, d) | (_, d @ GaugeDelta::Fixed(_)) => d,
         (_, GaugeDelta::TotalShare { num, den }) => {
@@ -466,7 +414,6 @@ fn build_gauge(raw: &RawGauge, id: usize, lamp: u16) -> GaugeRule {
         }
     };
     let [p, g, gd, bd, pr, ep] = raw.deltas.map(|(s, v)| fixed(delta(s, v)));
-    // Bands in strictly ascending order; equal thresholds collapse to one.
     let mut low_damage: Vec<LowDamage> = raw
         .low
         .iter()
@@ -501,7 +448,6 @@ fn build_gauge(raw: &RawGauge, id: usize, lamp: u16) -> GaugeRule {
     }
 }
 
-/// An empty POOR distance: 0, a grid multiple, or any µs count.
 fn distance(raw: u32) -> TimeUs {
     let v = u64::from(raw / 3);
     TimeUs(match raw % 3 {
@@ -511,7 +457,6 @@ fn distance(raw: u32) -> TimeUs {
     })
 }
 
-/// A rank scale: the usual ones, or anything up to 200 %.
 fn scale(raw: u32) -> i64 {
     match raw % 3 {
         0 => [50_000, 75_000, 100_000, 125_000][pick(raw / 3, 4)],
@@ -520,7 +465,6 @@ fn scale(raw: u32) -> i64 {
     }
 }
 
-/// A whole-percent rank scale: the usual ones, or anything up to 200 %.
 fn percent(raw: u32) -> u32 {
     let p = match raw % 3 {
         0 => [25, 50, 75, 100, 125][pick(raw / 3, 5)],
@@ -530,8 +474,6 @@ fn percent(raw: u32) -> u32 {
     u32::try_from(p).unwrap()
 }
 
-/// The factor `p`'s window policy scales edges by for the rank its header
-/// policy reads from `headers`, as `(num, den)`, by hand.
 fn scale_of(p: &RulePreset, headers: &[JudgmentHeader]) -> (i64, i64) {
     let rank = p.headers.read(headers).rank;
     let percent = |s: ScaledRank| match rank {
@@ -547,9 +489,6 @@ fn scale_of(p: &RulePreset, headers: &[JudgmentHeader]) -> (i64, i64) {
     }
 }
 
-/// `edge` at the factor `num / den` by the LR2 rule, by hand, after the
-/// reference's `lr2JudgeScaling`: linear from 100 %; below, the row of
-/// the table the edge reaches, then the two columns around the percentage.
 fn lr2_edge(edge: i64, num: i128, den: i128) -> i128 {
     const TABLE: [[i128; 5]; 4] = [
         [0, 0, 0, 0, 0],
@@ -575,16 +514,9 @@ fn lr2_edge(edge: i64, num: i128, den: i128) -> i128 {
         let last = TABLE[s - 1];
         (last[4], base * last[column], base * last[column + 1])
     };
-    // The percentage `100 num / den` lies `(4 num − column den) / den` of
-    // the way to the next column.
     (x1 * den + (4 * num - i128::try_from(column).unwrap() * den) * (x2 - x1)) / (den * d)
 }
 
-/// `p`'s windows of a lane class whose table holds `windows` and
-/// `ln_end`, at the rank its header policy reads from `headers`, by hand:
-/// every edge scaled and floored, or under the interpolated policy
-/// PERFECT, GREAT and GOOD by [`lr2_edge`], each clamped to the next wider
-/// on its side, BAD as it is.
 pub fn windows_at(
     p: &RulePreset,
     headers: &[JudgmentHeader],
@@ -628,10 +560,6 @@ fn table_of(raw: &RawTable) -> LaneTable {
     }
 }
 
-/// Valid LN-end edges for the note windows' `early` edges: each at least
-/// its judgment's early edge and the better one, by 0, a grid multiple, or
-/// any µs count more; or, with the first's top bit set, all three at
-/// GOOD's (LR2-style's tie).
 fn ln_end_of(raw: [u32; 3], early: [i64; 4]) -> LnEndWindows {
     let mut e = [0; 3];
     let mut floor = 0;
@@ -671,8 +599,6 @@ fn build_preset(raw: &RawPreset) -> RulePreset {
     p.empty_poor.breaks_combo = flag(0);
     p.empty_poor.counts_bp = flag(1);
     p.empty_poor.counted = flag(2);
-    // Both assignment policies: nearest first (tapestry) and combo priority
-    // (beatoraja-style).
     p.assignment = if flag(18) {
         Assignment::ComboPriority
     } else {
@@ -683,8 +609,6 @@ fn build_preset(raw: &RawPreset) -> RulePreset {
     } else {
         HeaderPolicy::Decimals
     };
-    // The three window policies: thousandths (tapestry), scaled
-    // (beatoraja-style) and interpolated (LR2-style).
     p.window_policy = if flag(17) {
         let scaled = ScaledRank {
             rank_percent: [0, 1, 2, 3, 4].map(|k| percent(raw.rank[k])),
@@ -709,10 +633,6 @@ fn build_preset(raw: &RawPreset) -> RulePreset {
         2 => DefaultTotal::NotesCurve,
         _ => DefaultTotal::NotesLinear,
     };
-    // Lamp ranks from the flags' top bits, which no policy flag reads: a
-    // draw of their own would shift the deterministic samples that
-    // `generators_reach_the_fragile_spots` counts, and one rare spot would
-    // then go unreached (`lamp_bits_are_no_policy_flag`).
     let lamps = lamp_ranks(raw.gauges.len(), raw.flags >> LAMP_FLAG_SHIFT);
     p.gauges = raw
         .gauges
@@ -753,8 +673,6 @@ fn build_preset(raw: &RawPreset) -> RulePreset {
     };
     p
 }
-
-// ------------------------------------------------------------------ log
 
 #[derive(Clone, Debug)]
 struct RawEvent {
@@ -853,7 +771,6 @@ fn scratch(raw: (u8, u8, u8, u32)) -> ScratchSettings {
     }
 }
 
-/// The device, the snapshot and each source's log in receive order.
 fn build_log(raw: &RawLog) -> (DeviceProfile, InputStart, Vec<Vec<PhysicalInputEvent>>) {
     let mut device = DeviceProfile::default();
     let mut start = InputStart::default();
@@ -897,7 +814,6 @@ fn build_log(raw: &RawLog) -> (DeviceProfile, InputStart, Vec<Vec<PhysicalInputE
             .first()
             .is_some_and(|a| a.scratch.mode == AxisMode::Relative);
         if !axes.is_empty() {
-            // As likely as all buttons together.
             controls.extend([AXIS; 4]);
         }
         let mut log = Vec::new();
@@ -906,7 +822,6 @@ fn build_log(raw: &RawLog) -> (DeviceProfile, InputStart, Vec<Vec<PhysicalInputE
         for e in &s.events {
             grid += i64::from(e.gap) * TICK;
             let t = if e.gap == 0 && received != i64::MIN {
-                // One batch: the same receive time.
                 received
             } else {
                 (grid + off + small_jitter(e.jitter)).max(received)
@@ -932,7 +847,6 @@ fn build_log(raw: &RawLog) -> (DeviceProfile, InputStart, Vec<Vec<PhysicalInputE
                 kind: InputKind::Control { control, value },
             });
         }
-        // Source 0 stays: removing the last open source aborts the play.
         if i > 0
             && let Some(gap) = s.disconnect
         {
@@ -953,7 +867,6 @@ fn build_log(raw: &RawLog) -> (DeviceProfile, InputStart, Vec<Vec<PhysicalInputE
     (device, start, logs)
 }
 
-/// Mostly none; sometimes 1 to 3 µs late.
 fn small_jitter(raw: u8) -> i64 {
     if raw % 8 == 4 {
         i64::from(raw / 8 % 3) + 1
@@ -962,8 +875,6 @@ fn small_jitter(raw: u8) -> i64 {
     }
 }
 
-/// One recording order of `logs` that keeps each source's order: `choices`
-/// picks the source of each next event.
 pub fn interleave(logs: &[Vec<PhysicalInputEvent>], choices: &[u8]) -> Vec<PhysicalInputEvent> {
     let mut next = vec![0; logs.len()];
     let total: usize = logs.iter().map(Vec::len).sum();
@@ -978,8 +889,6 @@ pub fn interleave(logs: &[Vec<PhysicalInputEvent>], choices: &[u8]) -> Vec<Physi
     }
     out
 }
-
-// -------------------------------------------------------------- section
 
 #[derive(Clone, Debug)]
 pub struct RawSection {
@@ -1004,17 +913,10 @@ pub fn raw_section() -> impl Strategy<Value = RawSection> {
         })
 }
 
-/// Whether `n` is a target of `section` (design.md "Section Evaluation"),
-/// restated here: a tap or mine in `[start, end)`, a long note whose head
-/// is at or after the start and whose end is before the end.
 pub fn is_target(section: Option<&Section>, n: &Note) -> bool {
     section.is_none_or(|s| s.start <= n.time && n.time < s.end && n.end() < s.end)
 }
 
-/// A section whose edges sit on note times and long-note ends, 1 µs either
-/// side of them, or anywhere on the grid, with a lead-in of 0, grid
-/// multiples, any µs count or 2 s, and each gauge starting at its preset
-/// start, its limits or anywhere between.
 fn build_section(chart: &Chart, preset: &RulePreset, raw: &RawSection) -> Section {
     let mut edges: Vec<i64> = chart
         .lanes
@@ -1044,7 +946,6 @@ fn build_section(chart: &Chart, preset: &RulePreset, raw: &RawSection) -> Sectio
         .enumerate()
         .map(|(i, g)| {
             let (sel, v) = raw.gauges[i % 3];
-            // A survival gauge never starts at 0 or below its threshold.
             let low = match g.kind {
                 GaugeKind::Survival { fails_below } => fails_below.0.max(1),
                 GaugeKind::EndThreshold { .. } => g.min.0,
@@ -1065,34 +966,20 @@ fn build_section(chart: &Chart, preset: &RulePreset, raw: &RawSection) -> Sectio
     }
 }
 
-/// The section's earliest target: (lane, time).
 fn first_target(chart: &Chart, section: &Section) -> Option<(usize, TimeUs)> {
     judgeable(chart, Some(section)).first().copied()
 }
 
-// ----------------------------------------------------------------- play
-
-/// A generated play with what the properties and the coverage test need.
 #[derive(Clone, Debug)]
 pub struct Play {
     pub chart: Chart,
     pub preset: RulePreset,
     pub input: EvalInput,
-    /// Each source's events in receive order.
     pub logs: Vec<Vec<PhysicalInputEvent>>,
-    /// Each source's producer capacity: its largest group of equal
-    /// receive times, one more, and a generated extra.
     pub capacity: Vec<usize>,
-    /// The deadlines of the chart, or of the section, sorted: misses, LN
-    /// ends and mines.
     pub deadlines: Vec<TimeUs>,
     pub final_deadline: TimeUs,
-    /// Times a publication may aim at: input evaluation times, deadlines
-    /// and the final deadline (never empty, even for a section without
-    /// targets or input).
     pub times: Vec<TimeUs>,
-    /// A watermark the schedules step on deliberately (the joint case of an
-    /// input on a deadline at an intermediate W).
     pub sync_at: Option<TimeUs>,
 }
 
@@ -1122,8 +1009,6 @@ pub fn raw_play() -> impl Strategy<Value = RawPlay> {
         })
 }
 
-/// The judgeable notes of `section` (the whole chart for `None`): (lane,
-/// time), in time order.
 fn judgeable(chart: &Chart, section: Option<&Section>) -> Vec<(usize, TimeUs)> {
     let mut v: Vec<(usize, TimeUs)> = chart
         .lanes
@@ -1140,7 +1025,6 @@ fn judgeable(chart: &Chart, section: Option<&Section>) -> Vec<(usize, TimeUs)> {
     v
 }
 
-/// Each lane class's windows after the window policy.
 fn lane_windows(ev: &Evaluator<'_>) -> PerLaneClass<JudgeWindows> {
     PerLaneClass {
         keys: ev.table(lane(1)).windows,
@@ -1165,8 +1049,6 @@ fn deadlines(
     v
 }
 
-/// A note's deadlines: its miss at its lane's late BAD edge, a long note's
-/// end, a mine's time.
 fn deadline_of(note: &Note, windows: &JudgeWindows, v: &mut Vec<TimeUs>) {
     match note.kind {
         NoteKind::Tap => v.push(TimeUs(note.time.0 + windows.bad.late.0)),
@@ -1178,8 +1060,6 @@ fn deadline_of(note: &Note, windows: &JudgeWindows, v: &mut Vec<TimeUs>) {
     }
 }
 
-/// Inserts `e` into a source's log in receive order, before its
-/// disconnect, which moves later if needed.
 fn insert(log: &mut Vec<PhysicalInputEvent>, e: PhysicalInputEvent) {
     let disconnect = log
         .last()
@@ -1198,7 +1078,6 @@ fn insert(log: &mut Vec<PhysicalInputEvent>, e: PhysicalInputEvent) {
     }
 }
 
-/// A change of the button that plays lane `l`.
 fn button(received: i64, source: usize, l: usize, value: i32) -> PhysicalInputEvent {
     PhysicalInputEvent {
         received: TimeUs(received),
@@ -1210,8 +1089,6 @@ fn button(received: i64, source: usize, l: usize, value: i32) -> PhysicalInputEv
     }
 }
 
-/// A press (`value` 1) or release (0) of the joint cases' own control,
-/// which no random event touches.
 fn joint(received: i64, source: usize, value: i32) -> PhysicalInputEvent {
     PhysicalInputEvent {
         received: TimeUs(received),
@@ -1223,8 +1100,6 @@ fn joint(received: i64, source: usize, value: i32) -> PhysicalInputEvent {
     }
 }
 
-/// Binds the joint control of source `s` to lane `l`; returns the
-/// source's offset.
 fn bind(device: &mut DeviceProfile, s: usize, l: usize) -> i64 {
     let source = &mut device.sources[s];
     source.bindings.push(Binding {
@@ -1234,9 +1109,6 @@ fn bind(device: &mut DeviceProfile, s: usize, l: usize) -> i64 {
     source.input_offset.0
 }
 
-/// Releases every button of every source that plays lane `l`, except the
-/// joint control, at evaluation time `at`, so a joint press there is a
-/// press edge.
 fn clear_lane(logs: &mut [Vec<PhysicalInputEvent>], device: &DeviceProfile, l: usize, at: i64) {
     for (s, (log, source)) in logs.iter_mut().zip(&device.sources).enumerate() {
         for b in &source.bindings {
@@ -1252,8 +1124,6 @@ fn clear_lane(logs: &mut [Vec<PhysicalInputEvent>], device: &DeviceProfile, l: u
     }
 }
 
-/// A note the log misses, so that a joint press on it shows, else any
-/// judgeable note: (lane, time).
 fn target(
     chart: &Chart,
     preset: &RulePreset,
@@ -1319,17 +1189,11 @@ pub fn build_play(raw: &RawPlay) -> Play {
     let (sel, param) = raw.joint;
     let param = u64::from(param);
     let mut sync_at = None;
-    // Without a section, the section-only case 3 plays case 1, which only
-    // a whole-chart play reaches: a section takes input after its final
-    // deadline for conversion only.
     let case = match sel % 8 {
         3 if section.is_none() => 1,
         c => c,
     };
     match case {
-        // A press on a missed note's miss deadline, which the schedules make
-        // an intermediate W: inputs go first at equal times, across steps
-        // too, so the press judges the note.
         0 => {
             let (l, t) = target(
                 &chart,
@@ -1348,15 +1212,12 @@ pub fn build_play(raw: &RawPlay) -> Play {
             insert(&mut logs[s], joint(x + off + TICK, s, 0));
             sync_at = Some(TimeUs(x));
         }
-        // An effective input after the final deadline: an empty POOR on
-        // the lane of the last note, which batch evaluation must reach.
         1 => {
             let &(l, t) = judgeable(&chart, section.as_ref())
                 .last()
                 .or(judgeable(&chart, None).last())
                 .unwrap();
             let at = final_deadline.0 + if param % 2 == 0 { 1 } else { TICK };
-            // The range of the lane's class, never scaled.
             let [keys, scratch] = preset.tables.each_mut();
             let table = if lane(l) == Lane::SCRATCH {
                 scratch
@@ -1370,11 +1231,6 @@ pub fn build_play(raw: &RawPlay) -> Play {
             insert(&mut logs[0], joint(at + off, 0, 1));
             insert(&mut logs[0], joint(at + off + TICK, 0, 0));
         }
-        // Two sources at one evaluation time on one lane, in an order that
-        // shows: one releases the lane it held since before a missed note's
-        // window as the other presses it. Releasing first frees the lane,
-        // so the press judges the note; pressing first leaves the lane
-        // held, with no press edge.
         2 if n >= 2 => {
             let (l, t) = target(
                 &chart,
@@ -1396,9 +1252,6 @@ pub fn build_play(raw: &RawPlay) -> Play {
             insert(&mut logs[r], joint(t.0 + off_r, r, 1));
             insert(&mut logs[r], joint(t.0 + off_r + TICK, r, 0));
         }
-        // A press on the early BAD edge of the section's first target, or
-        // 1 µs before it, with the lead-in long enough to hold it: judged,
-        // or ignored with no empty POOR.
         3 if let Some(s) = section.as_mut()
             && let Some((l, t)) = first_target(&chart, s) =>
         {
@@ -1412,7 +1265,6 @@ pub fn build_play(raw: &RawPlay) -> Play {
         }
         _ => {}
     }
-    // Recording opened before every event, joint ones included.
     start.opened_at = opened_before(logs.iter().flatten());
     let capacity = logs
         .iter()
@@ -1451,7 +1303,6 @@ pub fn build_play(raw: &RawPlay) -> Play {
     }
 }
 
-/// The largest number of events of `log` with one receive time.
 fn max_group(log: &[PhysicalInputEvent]) -> usize {
     log.chunk_by(|a, b| a.received == b.received)
         .map(<[_]>::len)
@@ -1459,23 +1310,13 @@ fn max_group(log: &[PhysicalInputEvent]) -> usize {
         .unwrap_or(0)
 }
 
-// -------------------------------------------------------------- excerpt
-
-/// A section excerpted from a full log, and the mid-chart start it must
-/// match: the same section, device, prefix `C` and later input `R`, with
-/// the full log's earlier input `E` replaced by a snapshot of what it left
-/// held.
 #[derive(Clone, Debug)]
 pub struct Excerpt {
     pub chart: Chart,
     pub preset: RulePreset,
-    /// The full log: `E`, a quiet gap, `C`, then `R`.
     pub full: EvalInput,
-    /// The mid-chart start: the snapshot after `E`, then `C` and `R`.
     pub mid: EvalInput,
-    /// The section's lead-in start, `start − lead_in`.
     pub lead_in_start: TimeUs,
-    /// How many events `E` holds.
     pub earlier: usize,
 }
 
@@ -1502,12 +1343,8 @@ pub fn raw_excerpt() -> impl Strategy<Value = RawExcerpt> {
         })
 }
 
-/// The longest scratch release time [`scratch`] gives, µs.
 const MAX_RELEASE: i64 = 200_000;
 
-/// The snapshot a play's conversion has after `start` and each source's
-/// `earlier` events, once every scratch release is due and every axis has
-/// paused: the buttons pressed and each absolute axis's position.
 fn snapshot(start: &InputStart, earlier: &[Vec<PhysicalInputEvent>]) -> InputStart {
     let mut held: std::collections::BTreeMap<(SourceId, ControlId), i32> =
         start.held.iter().map(|&(s, c, v)| ((s, c), v)).collect();
@@ -1523,21 +1360,12 @@ fn snapshot(start: &InputStart, earlier: &[Vec<PhysicalInputEvent>]) -> InputSta
         opened_at: TimeUs(0),
         held: held
             .into_iter()
-            // An axis keeps its position; a button is held when not 0.
             .filter(|&((_, c), v)| c == AXIS || v != 0)
             .map(|((s, c), v)| (s, c, v))
             .collect(),
     }
 }
 
-/// A play with a section and an axis on source 0, its log split at the
-/// section's lead-in start `L` into `E` (before `L − c − G`) and `R` (from
-/// `L`), the events between dropped, and a prefix `C` on source 0 in
-/// `[L − c, L)`: a button pressed and held, and the axis pressed `c` before
-/// `L` and turned back 1 µs before it, so `L` sees a held control, a
-/// pending scratch release and, when one step back does not press,
-/// accumulated movement. `G` is longer than any release time, so every
-/// pending release of `E` is due and every axis has paused before `C`.
 pub fn build_excerpt(raw: &RawExcerpt) -> Excerpt {
     let mut rp = raw.play.clone();
     rp.section = Some(raw.section.clone());
@@ -1623,8 +1451,6 @@ pub fn build_excerpt(raw: &RawExcerpt) -> Excerpt {
     }
 }
 
-// ------------------------------------------------------------- delivery
-
 #[derive(Clone, Debug)]
 struct RawStep {
     push: u8,
@@ -1667,8 +1493,6 @@ pub fn raw_delivery() -> impl Strategy<Value = RawDelivery> {
         })
 }
 
-/// The latest time the play's evaluation needs: the final deadline or the
-/// last input, whichever is later.
 pub fn end_of(play: &Play) -> TimeUs {
     let last = play
         .input
@@ -1699,7 +1523,6 @@ pub fn build_delivery(play: &Play, raw: &RawDelivery) -> Delivery {
     let terminal = TimeUs(match sel % 4 {
         0 => end,
         1 => end + below(v, 50 * MS + 1),
-        // An aborted prefix.
         _ => fraction(first - 1, end, v),
     });
     let mut steps: Vec<Vec<SourceStep>> = raw
@@ -1746,10 +1569,6 @@ pub fn build_delivery(play: &Play, raw: &RawDelivery) -> Delivery {
     }
 }
 
-// ------------------------------------------------------------ widening
-
-/// A play for the widening property: each of `k` lanes holds one
-/// judgeable note and gets at most one press (and a release after it).
 #[derive(Clone, Debug)]
 pub struct Widening {
     pub chart: Chart,
@@ -1758,8 +1577,6 @@ pub struct Widening {
     pub input: EvalInput,
 }
 
-/// One widening note: lane, gap, kind, and its press, if any (how the
-/// deviation is chosen, a value, and how long it is held).
 type RawWideNote = (u8, u8, u8, Option<(u8, u32, u8)>);
 
 #[derive(Clone, Debug)]
@@ -1796,7 +1613,6 @@ pub fn raw_widening() -> impl Strategy<Value = RawWidening> {
         })
 }
 
-/// A non-negative widening step: often none.
 fn widen_step(raw: u32) -> i64 {
     match raw % 4 {
         0 => 0,
@@ -1809,7 +1625,6 @@ fn widen_step(raw: u32) -> i64 {
 pub fn build_widening(raw: &RawWidening) -> Widening {
     let narrow = build_preset(&raw.preset);
     let mut wide = narrow.clone();
-    // Cumulative non-negative increments keep every side ascending.
     let widen = |w: [i64; 4], steps: [u32; 4]| {
         let mut out = w;
         let mut add = 0;
@@ -1823,16 +1638,12 @@ pub fn build_widening(raw: &RawWidening) -> Widening {
         w.table()
             .map(|(_, w)| if early { w.early.0 } else { w.late.0 })
     };
-    // Each lane class's table widens by the same steps.
     for table in wide.tables.each_mut() {
         let narrow = *table;
         table.windows = windows_of(
             widen(side(&narrow.windows, true), raw.widen.0),
             widen(side(&narrow.windows, false), raw.widen.1),
         );
-        // The LN-end edges widen too, by their own steps, and at least as
-        // far as the widened early edges they must cover; each stays wider
-        // than the better one.
         let early = side(&table.windows, true);
         let mut floor = 0;
         let mut add = 0;
@@ -1849,7 +1660,6 @@ pub fn build_widening(raw: &RawWidening) -> Widening {
             bad: Window::symmetric(end[2].max(early[3])),
         };
     }
-    // Distinct lanes, one judgeable note each.
     let mut used = [false; LANE_COUNT];
     let mut b = ChartBuilder::new(150_000);
     let mut planned = Vec::new();
@@ -1896,8 +1706,6 @@ pub fn build_widening(raw: &RawWidening) -> Widening {
         let Some((sel, v, hold)) = press else {
             continue;
         };
-        // Uniform within ±300 ms, or on a window edge of either preset, or
-        // 1 µs either side of it.
         let deviation = if sel % 2 == 0 {
             below(v, 600_001) - 300_000
         } else {
@@ -1934,18 +1742,12 @@ pub fn build_widening(raw: &RawWidening) -> Widening {
     }
 }
 
-// -------------------------------------------------------- held through
-
-/// A play for the held-duration property: one long note on key 1, pressed
-/// inside the scaled BAD window and held at least as long as the long note.
 #[derive(Clone, Debug)]
 pub struct HeldThrough {
     pub chart: Chart,
     pub preset: RulePreset,
     pub input: EvalInput,
-    /// The press's deviation from the head.
     pub deviation: i64,
-    /// The key windows at the chart's rank, by hand.
     pub windows: JudgeWindows,
 }
 
@@ -1977,7 +1779,6 @@ pub fn raw_held_through() -> impl Strategy<Value = RawHeldThrough> {
 
 pub fn build_held_through(raw: &RawHeldThrough) -> HeldThrough {
     let preset = build_preset(&raw.preset);
-    // A zero-length, a 1 µs, a grid or any long note up to 2 s.
     let length = match raw.length % 4 {
         0 => 0,
         1 => 1,
@@ -1990,7 +1791,6 @@ pub fn build_held_through(raw: &RawHeldThrough) -> HeldThrough {
         .build()
         .unwrap();
     chart.meta.judgment_headers = rank(raw.rank);
-    // The BAD window at the chart's rank, by hand.
     let windows = windows_at(
         &preset,
         &chart.meta.judgment_headers,
@@ -1998,7 +1798,6 @@ pub fn build_held_through(raw: &RawHeldThrough) -> HeldThrough {
     );
     let (early, late) = (windows.bad.early.0, windows.bad.late.0);
     let deviation = below(raw.deviation, early + late + 1) - early;
-    // Held exactly as long as the long note, a little or much longer.
     let extra = match raw.extra % 3 {
         0 => 0,
         1 => below(raw.extra / 3, 3),
@@ -2028,9 +1827,6 @@ pub fn build_held_through(raw: &RawHeldThrough) -> HeldThrough {
     }
 }
 
-/// The flag bits that hold lamp ranks change nothing else: flipping all of
-/// them leaves every preset equal but for its ranks, and they do reach the
-/// ranks.
 #[test]
 fn lamp_bits_are_no_policy_flag() {
     use proptest::strategy::ValueTree;
