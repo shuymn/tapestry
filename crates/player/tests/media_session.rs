@@ -1174,12 +1174,12 @@ fn held_launch_expires_preparation_and_the_screen_commits() {
     // Another launch holds the launches' mutex.
     let held = Launches::hold().unwrap();
     rig.session.enter(1);
-    let start = Instant::now();
     let movies = [Movie::new(1), Movie::new(1)];
     for m in &movies {
         handed_off("an open", rig.open(m, true));
     }
     rig.launch_started();
+    let start = Instant::now();
     let committed = prepare(&movies, start);
     on_time("the commit", start, committed, PREPARATION);
     for m in &movies {
