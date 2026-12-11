@@ -2294,53 +2294,6 @@ fn the_runs_end_bounds_a_withdrawn_layouts_wait() {
     }
 }
 
-/// [`run`] that writes the file `signal.1` once the run prints a line
-/// starting with `signal.0`, for a `file=` step waiting on it; its
-/// stdout.
-fn run_signalled(fx: &Fixture, steps: &str, extra: &[&str], signal: (&str, &Path)) -> String {
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-    let mut child = select(fx, steps, extra)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let out = child.stdout.take().unwrap();
-    let err = child.stderr.take().unwrap();
-    let errors = std::thread::spawn(move || std::io::read_to_string(err).unwrap());
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(out).lines() {
-            let Ok(line) = line else { break };
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let deadline = Instant::now() + Duration::from_secs(600);
-    let mut stdout = String::new();
-    loop {
-        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(line) => {
-                if line.starts_with(signal.0) && !signal.1.exists() {
-                    fs::write(signal.1, b"").unwrap();
-                }
-                stdout.push_str(&line);
-                stdout.push('\n');
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let _ = child.kill();
-                panic!("the run did not end in time:\n{stdout}");
-            }
-        }
-    }
-    let status = child.wait().unwrap();
-    let stderr = errors.join().unwrap();
-    assert_eq!(status.code(), Some(0), "{stdout}\n{stderr}");
-    stdout
-}
-
 /// A Lua selection skin in `dir` drawing the chart list's rows and their
 /// titles in a bitmap font of the glyphs `a` and `b`.
 fn write_list_skin(dir: &Path) {
@@ -2389,15 +2342,15 @@ fn write_list_skin(dir: &Path) {
 /// A chart chosen once selection's first frame is drawn, its result shown
 /// by autoplay and back at once (no dwell on the result), with a selection
 /// skin and a result skin installed (issue #760): Startup prepared
-/// selection's first entry, which draws it as prepared (issue #776) unless
-/// the first pass's commit came before the entry's first take, then the result's
+/// selection's first entry, which draws it as prepared (issue #776), the
+/// library scanned beforehand and its roots then removed, then the result's
 /// show prepares the selection's next entry, and the entry draws it as
 /// prepared, whichever of its updates the render thread takes first. With
 /// a play skin whose play ends in a fade-out, the result shows while the
 /// fade still draws (ResultPreparing's fade phase): the preparation begins
 /// once the fade has ended, never on a play frame, and the entry still
-/// draws it. The library is the same after the choice: no scan pass runs
-/// after the first (a pass reads the list again under a new revision, a
+/// draws it. The library is the same throughout: no scan pass runs
+/// at all (a pass reads the list again under a new revision, a
 /// new generation the entry builds for, which the selection tests check),
 /// so the result's entry's generation moves only by its updates'
 /// revisions, however loaded the machine.
@@ -2451,21 +2404,20 @@ fn a_return_from_an_autoplay_result_draws_the_prepared_entry() {
         }
         let root = DataRoot::new(fx.appdata.join("tapestry"));
         fs::write(root.player_settings(), settings).unwrap();
-        // The first pass ends before the choice, so the list the result's
-        // preparation reads is the one the entry reads.
-        let scanned = fx.appdata.join("scanned");
-        let steps = format!(
-            "file={},drawn,pick=a.bms,enter,drawn,back,drawn,close",
-            scanned.display()
-        );
-        let stdout = run_signalled(
-            &fx,
-            &steps,
-            &["--dev-rescan-ms=600000"],
-            ("dev: scan: pass 1 ended", &scanned),
-        );
+        let (library, _) = library::Library::open(&root.path().join("library.db")).unwrap();
+        library
+            .scan(
+                std::slice::from_ref(&fx.library),
+                library::ScanOptions::default(),
+            )
+            .unwrap()
+            .finish()
+            .unwrap();
+        drop(library);
+        save_settings(&root.device_settings(), &DeviceSettings::default()).unwrap();
+        let (_, stdout) = run(&fx, "drawn,pick=a.bms,enter,drawn,back,drawn,close", &[]);
         assert!(
-            lines(&stdout, "dev: scan: pass 2 started").is_empty(),
+            lines(&stdout, "dev: scan: pass").is_empty(),
             "{fade}: {stdout}"
         );
         let skins = lines(&stdout, "skin:");
@@ -2476,34 +2428,19 @@ fn a_return_from_an_autoplay_result_draws_the_prepared_entry() {
             let installed = format!("skin: {kind}: installed");
             assert!(skins.contains(&installed.as_str()), "{fade}: {stdout}");
         }
-        // Startup's entry, then the result's. The first pass may commit
-        // between Startup's preparation and the render thread's first take
-        // of the entry, a new generation that lets the preparation go.
-        let taken: Vec<_> = stdout
+        // Startup's entry, then the result's.
+        let taken = stdout
             .lines()
-            .enumerate()
-            .filter(|(_, l)| {
+            .filter(|l| {
                 l.starts_with("dev: selection: entry 1 drawn as")
                     || l.starts_with("dev: selection: entry 1 built")
             })
-            .collect();
-        let [(at, first)] = taken[..] else {
-            panic!("{fade}: entry 1 taken {} times: {stdout}", taken.len());
-        };
-        if first != "dev: selection: entry 1 drawn as prepared (1)" {
-            assert_eq!(
-                first, "dev: selection: entry 1 built, its preparation 1 not used: not named",
-                "{fade}: {stdout}"
-            );
-            assert!(
-                stdout
-                    .lines()
-                    .take(at)
-                    .any(|l| l.starts_with("dev: selection: entry 1 revision ")
-                        && l.ends_with(" names no prepared entry (1's rows differ)")),
-                "{fade}: the preparation let go for a reason other than its rows: {stdout}"
-            );
-        }
+            .collect::<Vec<_>>();
+        assert_eq!(
+            taken,
+            ["dev: selection: entry 1 drawn as prepared (1)"],
+            "{fade}: {stdout}"
+        );
         assert_eq!(
             lines(&stdout, "dev: selection: entry 2 prepared for lifetime 2").len(),
             1,
