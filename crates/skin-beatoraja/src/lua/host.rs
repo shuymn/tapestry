@@ -1,6 +1,5 @@
-//! The host's modules: `main_state`, `timer_util` and `event_util`, with
-//! exactly the names the pinned source exports, at beatoraja's `0.8.9`
-//! tag under `src/bms/player/beatoraja/skin/lua/`:
+//! The host's modules, with exactly the names the pinned source exports, at
+//! beatoraja's `0.8.9` tag under `src/bms/player/beatoraja/skin/lua/`:
 //!
 //! - `main_state`: `MainStatePropertyLuaApiExporter.java:33-87` (its
 //!   `timer_off_value` a value, the rest functions),
@@ -12,25 +11,8 @@
 //! - `timer_util`: `TimerUtility.java:19-24`;
 //! - `event_util`: `EventUtility.java:18-22`.
 //!
-//! In the header pass they are empty tables, as the source loads them
-//! there (`SkinLuaAccessor.java:97-101`). In the configured pass a skin may
-//! require them and keep their functions, which its per-frame functions
-//! call; a call during import reads live play state, or acts on files,
-//! the network or audio, none of which an import may, and is refused
-//! rather than answered with an invented value; only `main_state.option`,
-//! `main_state.number` and `main_state.text` answer, from the import facts
-//! of the pass's snapshot and the scene's constants ([`super::facts`]),
-//! and `main_state.offset`, from the configuration ([`offset`]).
-//! These four return a status into Lua, never a Rust error, and are
-//! counted as host calls like every other.
-//! There each module is read-only: the skin gets an empty proxy whose `__index` is the
-//! module's table, out of the skin's reach, and whose `__newindex`
-//! refuses the write as a fault ([`LuaWhy::HostWrite`]), whatever local
-//! it is written through; its metatable is protected. So `main_state.f`
-//! is the host function by identity when a callback reads it. A name the source does
-//! not export is `nil`. `main_state.timer_off_value` is the source's off
-//! sentinel, the smallest integer, kept so that a skin can test a timer
-//! for off.
+//! In the header pass they are empty tables, as the source loads them there
+//! (`SkinLuaAccessor.java:97-101`).
 
 use std::sync::Arc;
 
@@ -39,8 +21,6 @@ use mlua::{Lua, MultiValue, Table, Value};
 use super::facts::{self, NumberRead, OptionRead, TextRead};
 use super::{LuaWhy, Pass, host};
 
-/// The host API functions, by module: what a report names, and what a
-/// [`CallableKind::Host`](crate::CallableKind::Host) indexes.
 pub const HOST_APIS: [(&str, &str); 65] = [
     ("main_state", "option"),
     ("main_state", "number"),
@@ -109,24 +89,16 @@ pub const HOST_APIS: [(&str, &str); 65] = [
     ("event_util", "event_min_interval"),
 ];
 
-/// `main_state.option`'s index in [`HOST_APIS`].
 const OPTION: u16 = 0;
-/// `main_state.number`'s index in [`HOST_APIS`].
 const NUMBER: u16 = 1;
-/// `main_state.text`'s index in [`HOST_APIS`].
 const TEXT: u16 = 3;
-/// `main_state.offset`'s index in [`HOST_APIS`].
 const OFFSET: u16 = 4;
-/// `timer_util.timer_observe_boolean`'s index in [`HOST_APIS`].
 pub(crate) const OBSERVE: u16 = 58;
 
 /// The source's last offset id (`MainController.java:124-125` at `0.8.9`,
 /// `OFFSET_MAX`): its array holds ids 0 to this.
 const OFFSET_MAX: i32 = 199;
 
-/// A host API's argument as an import fact's id: a Lua integer within
-/// `i32` (the integer subtype: `33.0` and `"33"` are not), or a refusal,
-/// fatal and located, labelled `<api> argument`.
 fn fact_id(lua: &Lua, pass: &Pass, args: &MultiValue, api: &str) -> mlua::Result<i32> {
     let n = match args.front() {
         Some(Value::Integer(n)) => i32::try_from(*n).ok(),
@@ -138,13 +110,6 @@ fn fact_id(lua: &Lua, pass: &Pass, args: &MultiValue, api: &str) -> mlua::Result
     })
 }
 
-/// `main_state.option(n)` during the configured pass: an import fact from
-/// the pass's snapshot ([`facts::option`]), recorded on its first read;
-/// an id the source does not know or a scene's constant, unrecorded; and
-/// a refusal, fatal and located, for an argument that is not an integer
-/// within `i32` (the integer subtype: `33.0` and `"33"` refuse), a fact
-/// the snapshot has unavailable and a built-in that is not a fact. A fact
-/// the snapshot has pending stops the pass by the same fatal path.
 fn option(lua: &Lua, pass: &Pass, args: MultiValue) -> mlua::Result<bool> {
     #[cfg(feature = "dev-tools")]
     if pass.in_runtime()
@@ -193,12 +158,6 @@ fn option(lua: &Lua, pass: &Pass, args: MultiValue) -> mlua::Result<bool> {
     }
 }
 
-/// `main_state.number(n)` during the configured pass: the play level, an
-/// import fact ([`facts::number`]), answered and recorded on its first
-/// read, or ending the pass pending, or refused when unavailable; every
-/// other id reads play state, refused. An argument that is not an
-/// integer within `i32` refuses ([`LuaWhy::FactArgument`]). Every refusal
-/// is fatal and located, as `option`'s.
 fn number(lua: &Lua, pass: &Pass, args: MultiValue) -> mlua::Result<Value> {
     #[cfg(feature = "dev-tools")]
     if pass.in_runtime()
@@ -236,14 +195,9 @@ fn number(lua: &Lua, pass: &Pass, args: MultiValue) -> mlua::Result<Value> {
     }
 }
 
-/// `main_state.text(n)` during the configured pass: a scene's constant
-/// ([`facts::text`]), a string made in the VM under its memory cap and
-/// recorded nowhere; every other id reads play state, refused. Its
-/// argument is checked as `number`'s.
 fn text(lua: &Lua, pass: &Pass, args: MultiValue) -> mlua::Result<mlua::LuaString> {
     let n = fact_id(lua, pass, &args, "text")?;
     if pass.in_runtime() {
-        // Texts are not bridged at runtime yet: the empty text, noted.
         super::runtime::note_absent(pass, "text", n, super::runtime::Gave::EmptyText);
         return lua.create_string("");
     }
@@ -262,19 +216,11 @@ fn text(lua: &Lua, pass: &Pass, args: MultiValue) -> mlua::Result<mlua::LuaStrin
     }
 }
 
-/// `main_state.offset(n)` during the configured pass: a fresh table of
-/// offset `n`'s `x`, `y`, `w`, `h`, `r` and `a` as Lua integers, its
-/// configured value when the header declares it, else zeros
-/// ([`super::config::Bridge::offset`]). The source answers from its
-/// process-wide offset array as an earlier load left it
-/// (`MainStatePropertyLuaApiExporter.java:191-204`, `MainState.java:116-148`
-/// at `0.8.9`); this import's configuration is that array's value once the
-/// skin has loaded with it (design.md "Differences from the source"). Its
-/// argument is checked as `number`'s, and an id past the source's array
-/// (0 to [`OFFSET_MAX`]) is refused as one, fatal and located: a `pcall`
-/// does not recover either, where the source coerces its argument and its
-/// protected call survives the index. On a screen's runtime it reads live
-/// state, refused.
+/// The source answers from its process-wide offset array as an earlier load
+/// left it (`MainStatePropertyLuaApiExporter.java:191-204`,
+/// `MainState.java:116-148` at `0.8.9`); this import's configuration is that
+/// array's value once the skin has loaded with it (design.md "Differences from
+/// the source").
 fn offset(lua: &Lua, pass: &Pass, args: MultiValue) -> mlua::Result<Value> {
     #[cfg(feature = "dev-tools")]
     if pass.in_runtime()
@@ -297,9 +243,6 @@ fn offset(lua: &Lua, pass: &Pass, args: MultiValue) -> mlua::Result<Value> {
     )?))
 }
 
-/// `main_state.number(n)` on a screen's runtime: the profile's bridge
-/// over the frame's fields; for an id it omits, the source's value in the
-/// feature's absence ([`super::runtime::absent`]), else 0, noted once.
 fn runtime_number(pass: &Pass, n: i32) -> i32 {
     let mut screen = pass.screen.borrow_mut();
     #[cfg(feature = "dev-tools")]
@@ -316,8 +259,6 @@ fn runtime_number(pass: &Pass, n: i32) -> i32 {
     value
 }
 
-/// `main_state.option(n)` on a screen's runtime: the profile's bridge, a
-/// negative id negated; false for an id it omits, noted once.
 fn runtime_option(pass: &Pass, n: i32) -> bool {
     let mut screen = pass.screen.borrow_mut();
     let Some(s) = screen.as_mut() else {
@@ -331,22 +272,12 @@ fn runtime_option(pass: &Pass, n: i32) -> bool {
     false
 }
 
-/// The host modules' names.
 pub(super) const MODULES: [&str; 3] = ["main_state", "timer_util", "event_util"];
 
-/// The registry name of host module `name`'s table in this VM.
 fn registry_name(name: &str) -> String {
     format!("tapestry.host.{name}")
 }
 
-/// `timer_util.timer_observe_boolean(f)` during the configured pass: a new
-/// function, recorded with its predicate `f` and where it was called
-/// ([`Pass::observe`]), which the import folds or refuses where a
-/// destination's `timer` holds it. An `f` that is not a function, or not
-/// a skin closure (a host, library or sandbox function), refuses at the
-/// call, fatal and located. At runtime it reads play state, as the
-/// function it returns does whenever it is called; a development build's
-/// reference host answers that function ([`super::replay::observed`]).
 fn observe(lua: &Lua, arc: &Arc<Pass>, pass: &Pass, args: &MultiValue) -> mlua::Result<Value> {
     if pass.in_runtime() {
         #[cfg(feature = "dev-tools")]
@@ -383,13 +314,10 @@ fn observe(lua: &Lua, arc: &Arc<Pass>, pass: &Pass, args: &MultiValue) -> mlua::
     Ok(Value::Function(face))
 }
 
-/// The registry name of host module `name`'s proxy metatable.
 fn metatable_name(name: &str) -> String {
     format!("tapestry.host_mt.{name}")
 }
 
-/// Builds the host modules of a fresh VM, kept in its registry for
-/// `require`.
 pub(super) fn install(lua: &Lua, pass: &Arc<Pass>) -> mlua::Result<()> {
     let configured = pass.bridge.is_some();
     let write = if configured {
@@ -401,7 +329,6 @@ pub(super) fn install(lua: &Lua, pass: &Arc<Pass>) -> mlua::Result<()> {
     };
     for module in MODULES {
         let t = lua.create_table()?;
-        // The header pass's modules are empty.
         for (index, &(m, api)) in (0_u16..).zip(&HOST_APIS) {
             if m != module || !configured {
                 continue;
@@ -420,8 +347,6 @@ pub(super) fn install(lua: &Lua, pass: &Arc<Pass>) -> mlua::Result<()> {
                     observe(lua, &arc, pass, &args)
                 })?
             } else {
-                // A reference's play host answers what it can (dev-tools),
-                // its one argument passed.
                 #[cfg(feature = "dev-tools")]
                 let arity = 1;
                 #[cfg(not(feature = "dev-tools"))]
@@ -465,9 +390,6 @@ pub(super) fn install(lua: &Lua, pass: &Arc<Pass>) -> mlua::Result<()> {
     Ok(())
 }
 
-/// The configured pass's host module proxies: each one's address, its
-/// [`MODULES`] index, and whether it is as the pass built it (no entry of
-/// its own, and the metatable it was given).
 pub(super) fn proxies(lua: &Lua) -> mlua::Result<Vec<(usize, u8, bool)>> {
     let mut out = Vec::with_capacity(MODULES.len());
     for (index, module) in (0_u8..).zip(MODULES) {
@@ -486,7 +408,6 @@ pub(super) fn proxies(lua: &Lua) -> mlua::Result<Vec<(usize, u8, bool)>> {
     Ok(out)
 }
 
-/// Host module `name`; `None` when `name` names none.
 pub(super) fn module(lua: &Lua, name: &[u8]) -> mlua::Result<Option<Table>> {
     let Some(&module) = MODULES.iter().find(|m| m.as_bytes() == name) else {
         return Ok(None);

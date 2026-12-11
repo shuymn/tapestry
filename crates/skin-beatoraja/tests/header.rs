@@ -1,7 +1,3 @@
-//! The header: the screen kind and size, typed fields as the source reads
-//! them, records read literally, file choices listed, and the header pass
-//! resolved with no option enabled.
-
 mod common;
 
 use std::collections::BTreeSet;
@@ -21,11 +17,9 @@ fn the_four_screen_types_are_accepted_as_their_kinds() {
         (r#"{"type": 7}"#, ScreenKind::Result),
         (r#"{"type": "0"}"#, ScreenKind::Play),
         (r#"{"type": "6"}"#, ScreenKind::Decision),
-        // A fraction truncates toward zero.
         (r#"{"type": 0.9}"#, ScreenKind::Play),
         (r#"{"type": -0.5}"#, ScreenKind::Play),
         (r#"{"type": 7.9}"#, ScreenKind::Result),
-        // The last of duplicates wins.
         (r#"{"type": 1, "type": 0}"#, ScreenKind::Play),
         (r#"{"type": 0, "type": 5}"#, ScreenKind::Selection),
     ] {
@@ -36,7 +30,6 @@ fn the_four_screen_types_are_accepted_as_their_kinds() {
 
 #[test]
 fn any_other_type_is_refused_where_it_is_written() {
-    // No type, or one in another case, which is another field.
     for text in ["{}", r#"{"Type": 0}"#] {
         let result = header(&skin(&[("s.json", text)]));
         assert!(
@@ -111,7 +104,6 @@ fn only_the_listed_sizes_are_accepted() {
             other => panic!("{w}x{h}: {other:?}"),
         }
     }
-    // An omitted height is 720.
     let text = play(r#""w": 1920"#);
     assert!(matches!(
         header(&skin(&[("s.json", &text)])),
@@ -137,7 +129,6 @@ fn integer_fields_truncate_and_stay_inside_i32() {
         ("2147483647", i32::MAX),
         ("-2147483648", i32::MIN),
         ("2147483647.9", i32::MAX),
-        // The token's exact value truncates: no digit rounds it first.
         ("1.99999999999999999", 1),
         ("-1.99999999999999999", -1),
         ("2147483647.99999999", i32::MAX),
@@ -271,7 +262,6 @@ fn records_that_are_not_objects_take_their_defaults() {
             a: false
         }]
     );
-    // A field holding a string or number in place of its array is empty.
     let text = play(r#""property": "x", "filepath": 3"#);
     let h = header(&skin(&[("s.json", &text)])).unwrap();
     assert!(h.options.is_empty() && h.files.is_empty());
@@ -321,8 +311,6 @@ fn offset_flags_read_true_or_a_true_string() {
 
 #[test]
 fn the_header_pass_resolves_with_no_option_enabled() {
-    // The option defaults to its first item, which enables 901, but the
-    // header pass enables nothing: it sees the branch for 901 off.
     let text = play(
         r#""property": [
             {"name": "mode", "item": [{"name": "on", "op": 901}, {"name": "off", "op": 902}], "def": "on"},
@@ -333,8 +321,6 @@ fn the_header_pass_resolves_with_no_option_enabled() {
     let d = skin(&[("s.json", &text)]);
     let (mut def, h) = read_header(d.path(), "s.json").unwrap();
     assert_eq!(names(&h), ["mode", "only when off"]);
-    // The kept definition resolves again for the picked options, and
-    // back.
     let on = resolve(&mut def, &BTreeSet::from([901]))
         .unwrap()
         .header()
@@ -389,12 +375,9 @@ fn file_choices_list_matching_entries_sorted() {
         candidates("bg/*.png"),
         ["C.PNG", "a.png", "b.png", "d.Png", "dir.png"]
     );
-    // Case is ignored in every letter of the pattern.
     assert_eq!(candidates("bg/*.pNg"), candidates("bg/*.png"));
     assert_eq!(candidates("bg/a*"), ["a.png"]);
-    // A folder choice.
     assert_eq!(candidates("custom/*"), ["f.json", "one", "two"]);
-    // A folder that does not exist, or is a file, offers nothing.
     assert!(candidates("none/*.png").is_empty());
     assert!(candidates("bg/x.txt/*").is_empty());
 }
@@ -421,8 +404,6 @@ fn file_choices_resolve_from_the_definition_folder() {
         files(d.path(), "play/s.json").unwrap()[0].candidates,
         ["x.ttf", "y.ttf"]
     );
-    // A file choice declared in an included fragment resolves from the
-    // entry file's folder, not the fragment's.
     let fragment = skin(&[
         ("play/z.ttf", ""),
         ("play/parts/w.ttf", ""),
@@ -459,7 +440,6 @@ fn file_choices_allow_wildcards_in_the_last_component_only() {
         "bg/a?.png",
         "bg/[ab].png",
         "bg/{a,b}",
-        // `|` in any form but one tag closing the name.
         "bg/*.png|x",
         "bg/*|.png",
         "bg/*.png|x|y|",
@@ -473,7 +453,6 @@ fn file_choices_allow_wildcards_in_the_last_component_only() {
         "bg|x|/*.png",
         "bg|/*.png|x|",
     ] {
-        // Refused at its own path value, the second choice's, on line 2.
         let text = play(&format!(
             "\"filepath\": [{{\"path\": \"bg/*.png\"}},\n  {{\"path\": \"{path}\"}}]"
         ));
@@ -488,7 +467,6 @@ fn file_choices_allow_wildcards_in_the_last_component_only() {
             other => panic!("{path}: {other:?}"),
         }
     }
-    // The whole name, tag included, is checked before the tag is split.
     let long_tag = format!("bg/*.png|{}|", "a".repeat(skin_model::MAX_PATH_BYTES));
     for path in [r"bg/*.png|a:b|", r"bg/*.png|a\u0000b|", long_tag.as_str()] {
         let text = play(&format!(r#""filepath": [{{"path": "{path}"}}]"#));
@@ -504,12 +482,10 @@ fn file_choices_allow_wildcards_in_the_last_component_only() {
 
 #[test]
 fn tagged_file_choices_list_their_pattern() {
-    // `candidates` also checks that the path keeps its tag.
     let untagged = candidates("bg/*.png");
     assert_eq!(candidates("bg/*.png|x|"), untagged);
     assert_eq!(candidates("bg/a*|lift|"), ["a.png"]);
     assert_eq!(candidates("custom/*|x|"), ["f.json", "one", "two"]);
-    // Inside a tag, the pattern's refused characters are plain text.
     assert_eq!(candidates("bg/*.png|[a]{b}?|"), untagged);
 }
 
@@ -522,7 +498,6 @@ fn file_choice_names_are_checked_whole_before_listing() {
         ("s.json", "c:bg/*.png"),
         ("s.json", "bg/x:*.png"),
         ("s.json", long_last.as_str()),
-        // Within the bound as written, over it joined to `play`.
         ("play/s.json", joined_long.as_str()),
     ] {
         let text = play(&format!(r#""filepath": [{{"path": "{path}"}}]"#));

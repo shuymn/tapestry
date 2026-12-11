@@ -1,10 +1,3 @@
-//! The captured object graph and the bindings it proves (design.md
-//! "beatoraja Lua Skins", how closures are found and captured): entries
-//! copied only along static access paths, the bare `_ENV` as the chunk's
-//! cell, and host module and helper bindings proven by their captured
-//! final binding while the candidate is closed. Each test imports through
-//! the candidate's two passes.
-
 use super::callback::Captured;
 use super::callback_tests::{gauge, image, import, skin};
 use super::root_tests::{analysis, configured, interferes, lowers, opened, script};
@@ -12,9 +5,6 @@ use super::{Disposition, LuaWhy, Unsupported};
 use crate::error::ImportError;
 use crate::import::callback::LOWERED;
 
-/// GT's shape: the host module a local of a function, not of the chunk,
-/// and a critical gauge `draw` built there reading timer 48 against the
-/// off value.
 const LOCAL_TO_A_FUNCTION: (&str, &str) = (
     "local function make()\n\
        local main_state = require(\"main_state\")\n\
@@ -24,8 +14,6 @@ const LOCAL_TO_A_FUNCTION: (&str, &str) = (
     "draw",
 );
 
-/// Rm's shape: the host module a global, and a helper that reads it, a
-/// local of a function, called by a critical gauge `draw`.
 const GLOBAL_AND_HELPER: (&str, &str) = (
     "main_state = require(\"main_state\")\n\
      local function main()\n\
@@ -36,13 +24,11 @@ const GLOBAL_AND_HELPER: (&str, &str) = (
     "draw",
 );
 
-/// The global host module read directly by a critical gauge `draw`.
 const GLOBAL: (&str, &str) = (
     "main_state = require(\"main_state\")",
     "function() return main_state.gauge_type() == 4 end",
 );
 
-/// The sources lowered importing `entry`, which must import.
 fn lowered(entry: &str) -> Vec<String> {
     LOWERED.with(|l| l.borrow_mut().clear());
     lowers(import(entry));
@@ -69,7 +55,6 @@ fn a_global_module_and_its_helpers_are_proven_by_their_captured_bindings() {
 
 #[test]
 fn a_bare_env_reads_the_chunk_s_globals() {
-    // `_ENV.main_state` is the global `main_state`.
     let entry = skin(
         "main_state = require(\"main_state\")",
         &gauge("function() return _ENV.main_state.gauge_type() == 4 end"),
@@ -104,8 +89,6 @@ fn a_frame_time_writer_of_the_global_module_voids_its_binding() {
 
 #[test]
 fn a_binding_the_graph_proves_holds_only_while_the_analysis_is_closed() {
-    // Each shape lowers above; with a script beside it, the critical
-    // reader refuses at the script.
     for (body, draw) in [LOCAL_TO_A_FUNCTION, GLOBAL_AND_HELPER, GLOBAL] {
         interferes(&opened(body, draw), script("draw"));
     }
@@ -113,15 +96,11 @@ fn a_binding_the_graph_proves_holds_only_while_the_analysis_is_closed() {
 
 #[test]
 fn a_binding_to_anything_but_the_module_folds_as_lua_reads_it() {
-    // The global replaced by a table of the skin's own functions folds
-    // through it: the gauge reads the skin's constant.
     let entry = skin(
         "main_state = { gauge_type = function() return 4 end }",
         &gauge(GLOBAL.1),
     );
     assert_eq!(import(&entry).unwrap().callbacks, [Disposition::Lowered]);
-    // A global `_ENV` with a metatable, whose reads the raw graph does
-    // not see: it opens the candidate, which voids the capture.
     let entry = skin(
         "main_state = require(\"main_state\")\nsetmetatable(_ENV, {})",
         &gauge(GLOBAL.1),
@@ -140,8 +119,6 @@ fn a_binding_to_anything_but_the_module_folds_as_lua_reads_it() {
 
 #[test]
 fn only_static_path_entries_are_copied() {
-    // An option table of 100 000 entries, one read by a constant key:
-    // that entry alone is copied, and the critical reader folds.
     let entry = skin(
         "for i = 1, 100000 do skin_config.option[\"k\" .. i] = i end",
         &gauge("function() return skin_config.option[\"k5\"] == 5 end"),
@@ -153,13 +130,11 @@ fn only_static_path_entries_are_copied() {
         .iter()
         .map(std::collections::HashMap::len)
         .sum();
-    // `skin_config` in `_ENV`, its `option`, and `k5`.
     assert_eq!(copied, 3);
 }
 
 #[test]
 fn a_dynamic_key_ends_the_path() {
-    // `t[k].x` copies nothing of `t`: not `t.x`, which the key skips.
     let entry = skin(
         "local t = { a = { x = 1 }, x = 2 }\nlocal k = \"a\"",
         &image("function() return t[k].x == 1 end"),
@@ -170,10 +145,6 @@ fn a_dynamic_key_ends_the_path() {
     assert_eq!(an.names.len(), 1, "only `k`'s value");
 }
 
-/// A skin whose configured pass returns a table with 523 distinct keys of
-/// 64 005 bytes, which the conversion keeps (33 474 615 bytes), and makes
-/// `count` closures, each capturing its own distinct string of 64 005
-/// bytes.
 fn strings(count: usize) -> String {
     skin(
         &format!(
@@ -192,7 +163,6 @@ fn strings(count: usize) -> String {
     )
 }
 
-/// The configured pass of `entry`, or its refusal.
 fn configure(entry: &str) -> Result<crate::resolve::Definition, ImportError> {
     let d = super::callback_tests::folder(entry);
     let cancel = super::Cancel::new();
@@ -208,9 +178,6 @@ fn configure(entry: &str) -> Result<crate::resolve::Definition, ImportError> {
 
 #[test]
 fn captured_strings_are_charged_against_the_retained_bytes() {
-    // Beside the kept keys, one captured string fits under the 32 MiB
-    // (33 554 432 bytes) of retained bytes; a second does not, refused
-    // before it is kept.
     let def = configure(&strings(1)).unwrap();
     assert_eq!(analysis(&def).names.len(), 1);
     match configure(&strings(2)) {
@@ -248,7 +215,6 @@ fn captures_keep_floats_strings_tables_and_library_functions() {
             .any(|x| matches!(x, Captured::Table { meta: true, .. })),
         "{c:?}"
     );
-    // The skin's own replacement is a closure, never the library's.
     assert_eq!(
         c.iter().filter(|x| matches!(x, Captured::Lib(_))).count(),
         1

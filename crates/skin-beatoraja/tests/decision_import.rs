@@ -1,9 +1,3 @@
-//! The decision importer (docs/stage3.md §3, Decision; S10-09f): a
-//! decision skin's ids through the decision profile, JSON and Lua alike,
-//! into `build_decision` frames: the chart's labels (C2), the option
-//! constants (C3), the declared timing and its clamp (C5), and what the
-//! decision does not show, dropped or ignored with a note (C6).
-
 mod common;
 
 use bms_model::TimeUs;
@@ -17,12 +11,10 @@ use skin_beatoraja::{
 use skin_model::{DecisionTimers, DecisionTiming, MAX_DECISION_PHASE, ScreenKind, Skin};
 use tempfile::TempDir;
 
-/// The top of a quad drawn at `y` with height `h`.
 fn top(y: i32, h: i32) -> f32 {
     (1_080 - y - h) as f32
 }
 
-/// The dropped and ignored notes of a report, by kind.
 fn notes(r: &Report) -> Vec<(Severity, NoteKind)> {
     let mut n: Vec<_> = r
         .notes
@@ -34,13 +26,10 @@ fn notes(r: &Report) -> Vec<(Severity, NoteKind)> {
     n
 }
 
-/// A JSON skin and a Lua skin of the same elements, both imported: their
-/// skins, reports and folders (kept while the skin's atlas reads them).
 fn both(json_body: &str, lua_body: &str) -> [(Skin, Report, TempDir); 2] {
     both_with(json_body, "", lua_body)
 }
 
-/// [`both`] with the Lua skin's `header` fields.
 fn both_with(json_body: &str, header: &str, lua_body: &str) -> [(Skin, Report, TempDir); 2] {
     let j = folder(json_body);
     let json = import_decision(j.path()).unwrap_or_else(|e| panic!("json: {e}"));
@@ -52,13 +41,8 @@ fn both_with(json_body: &str, header: &str, lua_body: &str) -> [(Skin, Report, T
     ]
 }
 
-/// The text ids of C2: the labels 10 to 16, then the table's line.
 const TEXT_IDS: [i32; 8] = [10, 11, 12, 13, 14, 15, 16, 1_003];
 
-/// C2: texts 10 to 16 show the chosen chart's labels as play builds them
-/// (12 and 16 joined), through the outline lines the skin requests and
-/// the bitmap font's layout, JSON by `ref` and Lua by a `main_state.text`
-/// read alike; 1003 drops with a note.
 #[test]
 fn decision_texts_show_the_chart_labels() {
     let mut texts = Vec::new();
@@ -73,8 +57,6 @@ fn decision_texts_show_the_chart_labels() {
         dsts.push(format!(
             r#"{{"id": "t{id}", "dst": [{{"x": 200, "y": {y}, "w": 300, "h": 8}}]}}"#
         ));
-        // Lua reads every label through a callback, the table's line by
-        // `ref`.
         let source = if *id < 1_000 {
             format!("value = function() return ms.text({id}) end")
         } else {
@@ -87,7 +69,6 @@ fn decision_texts_show_the_chart_labels() {
             "{{ id = \"t{id}\", dst = {{ {{ x = 200, y = {y}, w = 300, h = 8 }} }} }}"
         ));
     }
-    // The bitmap font's title.
     texts.push(r#"{"id": "bt", "font": "g", "size": 8, "ref": 10}"#.to_owned());
     dsts.push(r#"{"id": "bt", "dst": [{"x": 200, "y": 400, "w": 300, "h": 8}]}"#.to_owned());
     lua_texts.push("{ id = \"bt\", font = \"g\", size = 8, ref = 10 }".to_owned());
@@ -118,7 +99,6 @@ fn decision_texts_show_the_chart_labels() {
             .map(|(t, slot)| (slot, (*t).to_owned()))
             .collect();
         assert_eq!(d.requests(), want, "{path}");
-        // Nothing draws text before its lines are attached.
         assert!(d.frame(0).is_empty(), "{path}");
         d.attach_lines();
         assert_eq!(d.frame(0).len(), 7, "{path}: one quad per outline line");
@@ -128,13 +108,11 @@ fn decision_texts_show_the_chart_labels() {
     }
 }
 
-/// The options of C3 and whether an element under each draws.
 const OPTIONS: &[(i32, bool)] = &[
     (32, false),
     (-32, true),
     (33, false),
     (-33, true),
-    // The BGA setting, `on` by default: BGA shown.
     (40, false),
     (-40, true),
     (41, true),
@@ -160,23 +138,16 @@ const OPTIONS: &[(i32, bool)] = &[
     (-290, true),
     (1_008, false),
     (-1_008, true),
-    // The configured option, on by default.
     (901, true),
     (-901, false),
 ];
 
-/// The configured option of [`OPTIONS`], declared in JSON.
 const PROPERTY: &str =
     r#""property": [{"name": "mode", "item": [{"name": "on", "op": 901}], "def": "on"}],"#;
 
-/// The same option declared in Lua.
 const LUA_PROPERTY: &str =
     "property = { { name = \"mode\", item = { { name = \"on\", op = 901 } }, def = \"on\" } },";
 
-/// C3: options 32, 33, 51, 161-164, 280-283, 289, 290 and 1008 are false
-/// and 50 and 160 true on the decision screen, 40 false and 41 true under
-/// the default BGA setting, their negations the reverse, JSON by `op` and Lua by a `draw` callback's
-/// `main_state.option` read alike; a configured option keeps its value.
 #[test]
 fn decision_options_are_the_screen_s_constants() {
     let y = |i: usize| 100 + 10 * i32::try_from(i).unwrap();
@@ -194,8 +165,6 @@ fn decision_options_are_the_screen_s_constants() {
         .iter()
         .enumerate()
         .map(|(i, &(op, _))| {
-            // A callback's `main_state.option` reads the built-ins; the
-            // configured option is the skin's own `op`.
             let cond = match op {
                 901 | -901 => format!("op = {{ {op} }}"),
                 _ if op < 0 => format!("draw = function() return not ms.option({}) end", -op),
@@ -222,8 +191,6 @@ fn decision_options_are_the_screen_s_constants() {
             .zip(both_with(&json, LUA_PROPERTY, &lua))
     {
         assert_eq!(Dec::new(skin).tops(0), want, "{path}");
-        // Each condition known false is folded and noted as ignored, on
-        // both paths, and nothing else is noted.
         let off = OPTIONS.iter().filter(|(_, on)| !on).count();
         assert_eq!(
             notes(&report),
@@ -233,10 +200,6 @@ fn decision_options_are_the_screen_s_constants() {
     }
 }
 
-/// C3: a built-in option outside the decision profile is unsupported,
-/// never a constant: the judgment class (a load-time fact only) and the
-/// stage file, banner and back image (190-195, until S10-12); an element
-/// under one is dropped with a note, JSON and Lua alike.
 #[test]
 fn other_built_in_options_are_unsupported() {
     for id in [180, 184, 190, 195] {
@@ -264,10 +227,6 @@ fn other_built_in_options_are_unsupported() {
     }
 }
 
-/// C3: a Lua skin's reads while it loads go through the same profile:
-/// the constants answer at once and record nothing, the judgment class is
-/// pending in the base snapshot, and any other built-in is live state,
-/// which refuses the pass.
 #[test]
 fn a_lua_decision_skin_reads_the_constants_while_it_loads() {
     let pre = "local x = 0\n\
@@ -285,14 +244,12 @@ fn a_lua_decision_skin_reads_the_constants_while_it_loads() {
     let quads = dec.frame(0);
     assert_eq!(quads.len(), 1);
     assert_eq!(quads[0].rect[0], 300.0);
-    // The judgment class is known only at the choice.
     let d = lua_folder("local c = ms.option(180)", body);
     let base = ImportFacts::base(ScreenKind::Decision, Fact::Known(false));
     match lua_outcome(d.path(), &base) {
         Ok(LuaOutcome::Pending(p)) => assert_eq!(p.pending, FactId::JudgeClass),
         other => panic!("{other:?}"),
     }
-    // Known at the choice, the class reads as its option alone, recorded.
     let d = lua_folder(
         "local x = (ms.option(181) and not ms.option(180) and not ms.option(182) \
          and not ms.option(183) and not ms.option(184)) and 300 or 0",
@@ -311,15 +268,11 @@ fn a_lua_decision_skin_reads_the_constants_while_it_loads() {
         i.facts.reads
     );
     assert_eq!(Dec::new(i.imported.skin).frame(0)[0].rect[0], 300.0);
-    // A built-in outside the profile is live state.
     let d = lua_folder("local c = ms.option(190)", body);
     let r = lua_outcome(d.path(), &base);
     assert!(r.is_err(), "{:?}", r.map(|_| ()));
 }
 
-/// A decision skin's declared timing from the top-level fields `top`
-/// (`"name": value, ...`, ending with a comma) in JSON, and from `lua`'s
-/// statements in Lua: each timing and report.
 fn timing(top: &str, lua: &str) -> [(DecisionTiming, Report); 2] {
     let body = format!(r#"{top} "destination": [{{"id": "dot", "dst": [{{"w": 8, "h": 8}}]}}]"#);
     let lua_body = format!(
@@ -328,7 +281,6 @@ fn timing(top: &str, lua: &str) -> [(DecisionTiming, Report); 2] {
     both(&body, &lua_body).map(|(s, r, _)| (s.decision_timing(), r))
 }
 
-/// The clamp notes of `r`.
 fn clamps(r: &Report) -> Vec<(Severity, NoteKind)> {
     r.notes
         .iter()
@@ -337,10 +289,6 @@ fn clamps(r: &Report) -> Vec<(Severity, NoteKind)> {
         .collect()
 }
 
-/// C5: a decision skin's `scene`, `fadeout` and `input` are read in µs
-/// from JSON and Lua alike: absent 0, negative 0, and a `scene` or
-/// `fadeout` past 10 s clamped to it with a deviation note naming the
-/// field and the declaration; `input` is kept as declared.
 #[test]
 fn a_decision_skin_declares_its_timing_clamped() {
     let ms = |n: i64| TimeUs(n * 1_000);
@@ -403,7 +351,6 @@ fn a_decision_skin_declares_its_timing_clamped() {
         }
     }
     assert_eq!(MAX_DECISION_PHASE, ms(10_000));
-    // A field the integer reader refuses refuses the import.
     let d = folder(r#""scene": "abc", "destination": []"#);
     assert!(matches!(
         import_decision(d.path()),
@@ -411,11 +358,6 @@ fn a_decision_skin_declares_its_timing_clamped() {
     ));
 }
 
-/// C6 and the timers: a number, a graph and a slider are dropped with a
-/// note, an image's `act` is ignored with a note, an image set choosing by
-/// a known image index is dropped and one with no index shows its first
-/// image; timer 2 is the fade-out, timers 0 and 1 never start and play's
-/// timers are unsupported. JSON and Lua give the same notes and frames.
 #[test]
 fn what_the_decision_does_not_show_is_noted() {
     let json = r#""value": [{"id": "ex", "src": "s", "x": 0, "y": 32, "w": 40, "h": 8, "divx": 10, "digit": 4, "ref": 71}],
@@ -468,7 +410,6 @@ fn what_the_decision_does_not_show_is_noted() {
         dropped(Object::JudgeGraph),
         dropped(Object::Slider),
         (Severity::Ignored, NoteKind::Ignored { field: "act" }),
-        // Play's own objects are not looked up on the decision screen.
         (Severity::Ignored, NoteKind::UndefinedObject),
     ] {
         assert!(n.contains(&want), "{want:?} in {n:?}");
@@ -482,19 +423,13 @@ fn what_the_decision_does_not_show_is_noted() {
         frames.push((before, after));
     }
     let (before, after) = &frames[0];
-    // The set with no index shows its first image; the act's image draws.
     let b5 = ([20_u8, 4_u8], top(140, 8));
     let lab = ([36, 4], top(150, 8));
     let bar = ([44, 4], top(160, 8));
     assert_eq!(before, &vec![b5, lab]);
-    // The fade-out's timer, read by `timer` in JSON and by a callback's
-    // `main_state.timer(2)` in Lua.
     let dot = ([52, 4], top(200, 8));
     assert_eq!(after, &vec![b5, lab, bar, dot]);
     assert_eq!(frames[0], frames[1], "json and lua draw alike");
-    // The image index 370 is noted by each path's own reader: JSON's `ref`
-    // as the property, Lua's `event_index` read as its callback (the
-    // shared callback path names only numbers and options by property).
     let index = |r: &Report| {
         let (i, rest): (Vec<_>, Vec<_>) = notes(r).into_iter().partition(|(_, k)| {
             matches!(
@@ -516,9 +451,6 @@ fn what_the_decision_does_not_show_is_noted() {
     assert_eq!(json_rest, lua_rest);
 }
 
-/// C3: a built-in wins over a configured option of the same id, as the
-/// source's factory answers built-ins first: an item numbered 32, on by
-/// default, still reads false on the decision screen, JSON and Lua alike.
 #[test]
 fn a_built_in_wins_over_a_configured_option_of_its_id() {
     let json = r#""property": [{"name": "m", "item": [{"name": "on", "op": 32}], "def": "on"}],
@@ -538,12 +470,6 @@ fn a_built_in_wins_over_a_configured_option_of_its_id() {
     }
 }
 
-/// Timer 0 never starts on the decision screen, and timer 1 is the
-/// input timer: off 1 µs before the choice plus `input` and on from it,
-/// its start the choice plus `input`, whether named directly, by a custom
-/// timer's alias in JSON or
-/// read by a Lua callback; timer 2 is the fade-out. The choice is at
-/// 7,000 ms, `input` 700 ms.
 #[test]
 fn decision_timer_1_starts_at_input() {
     let choice = TimeUs(7_000_000);
@@ -553,8 +479,6 @@ fn decision_timer_1_starts_at_input() {
         input: TimeUs(700_000),
     };
     let at = |us: i64| TimeUs(choice.0 + us);
-    // Each element 8 high at its own y: b0 on timer 0, b1 on timer 1 (and
-    // its alias), bar on timer 2.
     let check = |mut d: Dec, what: &str| {
         for (us, want) in [
             (0, vec![]),
@@ -567,7 +491,6 @@ fn decision_timer_1_starts_at_input() {
             want.sort_by(f32::total_cmp);
             assert_eq!(d.tops_at(at(us)), want, "{what} at {us} µs");
         }
-        // Its start is the choice plus `input`, not the frame's time.
         d.timers = DecisionTimers::at(choice, &timing, at(700_000));
         assert_eq!(d.timers.input, Some(at(700_000)), "{what}");
     };
@@ -616,8 +539,6 @@ fn decision_timer_1_starts_at_input() {
     );
 }
 
-/// Off play a text's `..` keeps its refusal before its operands: no
-/// literal is folded (the play twin folds, `lua_callbacks.rs`).
 #[test]
 fn a_decision_concatenation_keeps_its_outcome() {
     let l = lua_folder_with(

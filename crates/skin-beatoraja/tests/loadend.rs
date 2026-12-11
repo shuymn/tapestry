@@ -1,26 +1,18 @@
-//! The top-level `loadend`: the play skin's declared least length of its
-//! loading presentation (design.md "Play Lifecycle", the loading state),
-//! read from JSON and Lua play skins next to `close`.
-
 mod common;
 
 use bms_model::TimeUs;
 use common::import_body;
 use skin_beatoraja::ImportError;
 
-/// An image drawn once: a body with no note destination.
 const DRAWN: &str = r#""image": [{"id": "i", "src": "a", "w": 64, "h": 64}],
     "destination": [{"id": "i", "dst": [{"w": 10, "h": 10}]}]"#;
 
-/// The declared `loadend` of a JSON skin with `field` before [`DRAWN`].
 fn json(field: &str) -> Result<Option<TimeUs>, ImportError> {
     import_body(&format!("{field} {DRAWN}"))
         .result
         .map(|i| i.skin.loadend())
 }
 
-/// The declared `loadend` of a Lua play skin whose configured pass runs
-/// `body` on the table it returns, drawing image `i` once.
 fn lua(body: &str) -> Result<Option<TimeUs>, ImportError> {
     let d = tempfile::tempdir().unwrap();
     let text = format!(
@@ -37,9 +29,6 @@ fn lua(body: &str) -> Result<Option<TimeUs>, ImportError> {
     common::lua_import(d.path()).map(|r| r.imported.skin.loadend())
 }
 
-/// `loadend` is its milliseconds in µs, widened before the product so
-/// `i32::MAX` ms fits, with no cap; a negative value is 0, and absent
-/// declares nothing.
 #[test]
 fn loadend_is_the_declared_least_length() {
     let ms = |v: i64| Some(TimeUs(v * 1_000));
@@ -59,7 +48,6 @@ fn loadend_is_the_declared_least_length() {
     }
 }
 
-/// `loadend` and `close` are read side by side, each into its own field.
 #[test]
 fn loadend_is_read_next_to_close() {
     let skin = import_body(&format!(r#""close": 700, "loadend": 2000, {DRAWN}"#))
@@ -70,11 +58,8 @@ fn loadend_is_read_next_to_close() {
     assert_eq!(skin.loadend(), Some(TimeUs(2_000_000)));
 }
 
-/// A malformed `loadend` is refused as `close` is: the wrong type or a
-/// value outside `i32`, naming the field.
 #[test]
 fn a_malformed_loadend_is_refused_as_close_is() {
-    /// The refusal's kind and field.
     fn why(e: ImportError) -> (&'static str, &'static str) {
         match e {
             ImportError::Type { field, .. } => ("type", field),

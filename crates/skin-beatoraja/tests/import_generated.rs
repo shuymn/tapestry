@@ -1,6 +1,3 @@
-//! Generated skins over the imported grammar: every imported skin
-//! prepares and builds, and every model refusal names a location.
-
 mod common;
 
 use common::play::Drawn;
@@ -56,7 +53,6 @@ fn destination() -> impl Strategy<Value = String> {
         })
 }
 
-/// The play objects: lanes, LIFT, HIDDEN+, a judge and a gauge.
 fn play_objects() -> String {
     let mut rects: Vec<String> = (0..7)
         .map(|i| format!(r#"{{"x": {}, "y": 140, "w": 30, "h": 400}}"#, 100 + 30 * i))
@@ -151,7 +147,6 @@ proptest! {
     }
 }
 
-/// The grammar's play objects import when placed exactly.
 #[test]
 fn the_play_objects_import() {
     let dsts = [

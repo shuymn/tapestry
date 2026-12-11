@@ -1,18 +1,8 @@
-//! Skin movies in an import (design.md "Rendering and Skins", skin
-//! movies): a play or selection skin image whose source is a movie, by
-//! its name after the file choice, becomes a movie destination of the
-//! screen's movie of that file, at most two files a screen; a pattern no
-//! file choice covers is refused.
-
 mod common;
 
 use skin_beatoraja::{Config, NoteKind, import, read_header};
 use skin_model::ScreenKind;
 
-/// A skin of `kind` (`type` `ty`) whose images `i0`… show `sources`
-/// (each a source path), each drawn once, with `extra` header fields,
-/// in a folder holding `files` (empty files: the import reads no
-/// movie).
 fn movies(
     ty: u32,
     kind: ScreenKind,
@@ -23,7 +13,6 @@ fn movies(
     movies_in(ty, kind, sources, extra, files, |_| {})
 }
 
-/// [`movies`] with `prepare` run on the folder before the import.
 fn movies_in(
     ty: u32,
     kind: ScreenKind,
@@ -103,7 +92,6 @@ fn a_movie_source_is_a_movie_of_its_file_on_selection() {
     assert_eq!(unsupported(&i), 0, "{:?}", i.report.notes);
 }
 
-/// The notes refusing a movie or its source.
 fn unsupported(i: &skin_beatoraja::Imported) -> usize {
     common::kinds(&i.report)
         .iter()
@@ -133,11 +121,9 @@ fn a_third_movie_file_on_a_screen_is_refused() {
 #[test]
 fn a_movie_pattern_resolves_through_its_file_choice_or_is_refused() {
     let files = ["mv/a.mp4", "mv/b.mp4", "mv/c.mp4"];
-    // Covered by a file choice: its default.
     let choice = r#", "filepath": [{"name": "mv", "path": "mv/*.mp4", "def": "b"}]"#;
     let (_d, i) = movies(0, ScreenKind::Play, &["mv/*.mp4"], choice, &files);
     assert_eq!(names(&i), ["mv/b.mp4"]);
-    // Covered by none: refused, never a random pick.
     let (_d, i) = movies(0, ScreenKind::Play, &["mv/*.mp4"], "", &files);
     assert!(names(&i).is_empty());
     assert!(
@@ -149,9 +135,6 @@ fn a_movie_pattern_resolves_through_its_file_choice_or_is_refused() {
     );
 }
 
-/// Two names of one file take one slot: an alias through a junction
-/// inside the folder shares the first name's slot, so the next file
-/// still plays.
 #[test]
 fn an_alias_of_a_movie_shares_its_slot() {
     let (_d, i) = movies_in(
@@ -172,8 +155,6 @@ fn an_alias_of_a_movie_shares_its_slot() {
     );
 }
 
-/// A movie file that cannot be opened takes no slot and is noted
-/// missing; the valid files after it keep theirs.
 #[test]
 fn a_missing_movie_takes_no_slot() {
     let (_d, i) = movies(

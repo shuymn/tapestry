@@ -1,9 +1,3 @@
-//! The result importer (docs/stage3.md §3, Result; S10-09g): a result
-//! skin's ids through the result profile, JSON and Lua alike, into
-//! `build_result` frames under shown, hidden and unavailable values (C15);
-//! its essential parts (C16); and the values a Lua skin reads while it
-//! loads (C17).
-
 mod common;
 
 use bms_model::TimeUs;
@@ -19,12 +13,10 @@ use skin_model::{
     BestView, MAX_RESULT_OUTRO, ResultFields, ResultNumber, ResultTiming, ResultView, ScreenKind,
 };
 
-/// The top of a quad drawn from a source rect at `y` of height `h`.
 fn top(y: f32, h: f32) -> f32 {
     1_080.0 - y - h
 }
 
-/// The digit rows' tops.
 const EX: f32 = 1_080.0 - 100.0 - 8.0;
 const EX3: f32 = 1_080.0 - 150.0 - 8.0;
 const BPD: f32 = 1_080.0 - 200.0 - 8.0;
@@ -32,13 +24,8 @@ const LV: f32 = 1_080.0 - 250.0 - 8.0;
 const NR: f32 = 1_080.0 - 260.0 - 8.0;
 const MN: f32 = 1_080.0 - 270.0 - 8.0;
 
-/// The image set of the clear type: entry `k` is the clear type `k`'s.
 const CLEAR_SET: &str = r#"["b0", "b1", "b5", "lamp", "lab", "bar"]"#;
 
-/// The JSON skin: numbers by id (71, 178, 96, 154) and by name (`score3`,
-/// 171), an image under option 90, one under `draw` by name
-/// (`update_score`, 330), an image set by image index 370 and one by 451,
-/// images on the fade-out and the IR timer, and a gauge graph.
 fn json_body() -> String {
     format!(
         r#""imageset": [{{"id": "clr", "ref": 370, "images": {CLEAR_SET}}},
@@ -67,8 +54,6 @@ fn json_body() -> String {
     )
 }
 
-/// A Lua result skin: `pre` statements after the images, then `values`,
-/// `sets` and `dsts` as the tables' entries.
 fn lua_skin(pre: &str, values: &str, sets: &str, dsts: &str) -> String {
     format!(
         "local skin = {{ type = 7, name = \"t\", w = 1920, h = 1080 }}\n\
@@ -87,7 +72,6 @@ fn lua_skin(pre: &str, values: &str, sets: &str, dsts: &str) -> String {
     )
 }
 
-/// A digit strip value of `digit` cells and `more` fields.
 fn lua_value(id: &str, digit: u32, more: &str) -> String {
     format!(
         "{{ id = \"{id}\", src = \"s\", x = 0, y = 32, w = 40, h = 8, divx = 10, \
@@ -95,14 +79,10 @@ fn lua_value(id: &str, digit: u32, more: &str) -> String {
     )
 }
 
-/// A destination of `id` at `y` with `more` fields.
 fn lua_dst(id: &str, y: i32, w: i32, more: &str) -> String {
     format!("{{ id = \"{id}\", {more} dst = {{ {{ x = 0, y = {y}, w = {w}, h = 8 }} }} }}")
 }
 
-/// The Lua skin of [`json_body`]'s elements, each id read through
-/// `main_state` where JSON reads it by id, by name where JSON does; and a
-/// `draw` `number(178) ~= 0` at y 600, which JSON cannot write.
 fn lua_entry() -> String {
     let values = [
         lua_value("ex", 4, "value = function() return ms.number(71) end"),
@@ -151,11 +131,8 @@ fn lua_entry() -> String {
     lua_skin("", &values, sets, &dsts)
 }
 
-/// The Lua-only element's top: [`lua_entry`]'s `draw` at y 600.
 const DIFF: f32 = 1_080.0 - 600.0 - 8.0;
 
-/// The views of C14 through the importer: ready, then the best's BP
-/// hidden, then the best unavailable, then no result, then ready again.
 fn views() -> Vec<ResultView> {
     let shown = ready(1_000, true, best(ResultNumber::Shown(-3)));
     vec![
@@ -167,7 +144,6 @@ fn views() -> Vec<ResultView> {
     ]
 }
 
-/// The dropped and ignored notes of a report, by kind.
 fn notes(r: &Report) -> Vec<(Severity, NoteKind)> {
     let mut n: Vec<_> = r
         .notes
@@ -179,13 +155,6 @@ fn notes(r: &Report) -> Vec<(Severity, NoteKind)> {
     n
 }
 
-/// C15: a JSON `ref` or name and a Lua read of the same id draw the same
-/// frame under every view state, and each value follows its state: shown,
-/// hidden (a number draws nothing, an expression reads `i32::MIN`) and
-/// unavailable (nothing drawn under its validity); the chart's fields stay
-/// with no result; the lane index is 0; the fade-out timer runs and the
-/// IR's never does; the gauge graph is kept on both paths, with no note,
-/// and draws a gauge history.
 #[test]
 fn json_and_lua_draw_the_same_result_frames() {
     let j = folder(&json_body());
@@ -207,8 +176,6 @@ fn json_and_lua_draw_the_same_result_frames() {
         let ours: Vec<_> = b.frame(0).into_iter().filter(lua_only).collect();
         assert_eq!(a.frame(0), ours, "view {i}");
     }
-    // The gauge graph is drawn on both paths: with a gauge history, its
-    // back above the border spans its 8-wide rect from the top (y 272).
     let mut with_gauge = views()[0].clone();
     let flat = skin_model::GaugeColumn {
         low: rules::GaugeValue(50 * rules::GaugeValue::PERCENT),
@@ -242,10 +209,6 @@ fn json_and_lua_draw_the_same_result_frames() {
         )
     };
     let [v1, v2, v3, v4, v5] = <[ResultView; 5]>::try_from(views()).unwrap();
-    // Ready: EX 1000 by id and name, BP difference −3, level 12, 17 to the
-    // next grade, the mean −1.49 ms in whole ms truncated toward 0 (its
-    // magnitude 1); cleared, the score updated, NORMAL's clear type (5)
-    // and lane index 0; `number(178) ~= 0` holds.
     let s = |d: &str| d.to_owned();
     let ready_frame = (
         [s("1000"), s("1000"), s("3"), s("12"), s("17"), s("1")],
@@ -253,8 +216,6 @@ fn json_and_lua_draw_the_same_result_frames() {
         true,
     );
     assert_eq!(frame(&v1), ready_frame);
-    // Hidden: the number draws nothing; the Lua `draw` reads `i32::MIN`,
-    // which is not 0, so it draws.
     assert_eq!(
         frame(&v2),
         (
@@ -263,8 +224,6 @@ fn json_and_lua_draw_the_same_result_frames() {
             true,
         )
     );
-    // The best unavailable: the BP difference, the update mark and the
-    // `draw` under its validity draw nothing; failed, FAILED's clear type.
     assert_eq!(
         frame(&v3),
         (
@@ -273,7 +232,6 @@ fn json_and_lua_draw_the_same_result_frames() {
             false,
         )
     );
-    // No result: the chart's level alone, and the constant lane index.
     assert_eq!(
         frame(&v4),
         (
@@ -283,7 +241,6 @@ fn json_and_lua_draw_the_same_result_frames() {
         )
     );
     assert_eq!(frame(&v5), ready_frame);
-    // The fade-out timer (2) runs its element; the IR's (173) never.
     assert!(a.at(0, top(700.0, 8.0)).is_empty());
     a.timers.fadeout = Some(bms_model::TimeUs(0));
     assert_eq!(a.at(0, top(700.0, 8.0)), [BAR]);
@@ -291,7 +248,6 @@ fn json_and_lua_draw_the_same_result_frames() {
     assert!(!a.drawn(0).iter().any(|(t, _)| *t == LAMP));
 }
 
-/// A result skin of `values`, `sets` and `dsts` (JSON members), imported.
 fn essential(values: &str, sets: &str, dsts: &str) -> Result<Report, ImportError> {
     let d = folder(&format!(
         r#""imageset": [{sets}], "value": [{values}], "destination": [{dsts}]"#
@@ -315,17 +271,12 @@ fn refused(r: Result<Report, ImportError>) -> (EssentialPart, Option<NoteKind>) 
     }
 }
 
-/// C16: a result skin needs a retained EX number (71 or 171) and a status
-/// element (option 90 or 91 in its visibility, or image index or number
-/// 370), judged after folding; an essential element that cannot be
-/// reproduced refuses, any other is dropped with a note.
 #[test]
 fn a_result_skin_needs_its_score_and_status() {
     let ex = value("ex", r#""ref": 71"#);
     let ex3 = value("ex3", r#""value": "score3""#);
     let clear = value("clear", r#""ref": 370"#);
     let set = format!(r#"{{"id": "clr", "ref": 370, "images": {CLEAR_SET}}}"#);
-    // Each way of showing each part imports.
     for (values, sets, dsts) in [
         (
             ex.clone(),
@@ -351,7 +302,6 @@ fn a_result_skin_needs_its_score_and_status() {
     ] {
         essential(&values, sets, &dsts).unwrap_or_else(|e| panic!("{dsts}: {e:?}"));
     }
-    // Missing, or folded away (160 is always true on a 7-key result).
     let status = dst("dot", r#""op": [90],"#);
     for (values, dsts, part) in [
         (ex.clone(), dst("ex", ""), EssentialPart::ResultStatus),
@@ -373,8 +323,6 @@ fn a_result_skin_needs_its_score_and_status() {
             "{dsts}"
         );
     }
-    // An essential element that cannot be reproduced (blend 9) refuses;
-    // another is dropped with a note.
     let blend = r#""blend": 9,"#;
     for (values, dsts, part) in [
         (
@@ -408,10 +356,6 @@ fn a_result_skin_needs_its_score_and_status() {
     );
 }
 
-/// C16: an image group (`len` above 1) by image index 370 is the clear
-/// status, the only one beside an EX number, JSON and Lua alike (the Lua as
-/// the source's bundled result skin writes it, a numeric id in
-/// `skin.image`).
 #[test]
 fn a_grouped_clear_image_is_the_status() {
     let group = r#"{"id": "grp", "src": "s", "x": 0, "y": 64, "w": 16, "h": 8, "divx": 2,
@@ -445,10 +389,6 @@ fn a_grouped_clear_image_is_the_status() {
         .unwrap_or_else(|e| panic!("{e:?}"));
 }
 
-/// D7: a negated result option holds only while its value is available,
-/// its validity joined outside the negation, JSON (`op` -90, -330, -300)
-/// and Lua (`not ms.option(..)` in a `draw` callback) alike: on a view
-/// without the result, or without the best, nothing under it draws.
 #[test]
 fn a_negated_result_option_needs_its_value() {
     let ex = value("ex", r#""ref": 71"#);
@@ -490,22 +430,14 @@ fn a_negated_result_option_needs_its_value() {
             r.view(v);
             [300.0, 400.0, 500.0, 600.0].map(|y| !r.at(0, top(y, 8.0)).is_empty())
         };
-        // Cleared, the score updated, AA (not AAA): 90 and !300 hold.
         let cleared = ready(1_000, true, best(ResultNumber::Shown(-3)));
         assert_eq!(shown(&cleared), [true, false, false, true]);
-        // Failed with no best: !90 and !300; !330 needs the best.
         let failed = ready(1_000, false, BestView::Unavailable);
         assert_eq!(shown(&failed), [false, true, false, true]);
-        // No result: nothing under a result option draws.
         assert_eq!(shown(&unavailable()), [false; 4]);
     }
 }
 
-/// The judgment class options on a result skin: JSON `op` 181, -181 and
-/// 180, and Lua `draw` callbacks the import lowers reading
-/// `ms.option(181)`, `not ms.option(181)` and `ms.option(180)`, keep their
-/// images, drawn by the attempt's chart's class as play's are, on a ready
-/// view and an unavailable one alike; 180 needs a known class.
 #[test]
 fn the_judgment_class_options_read_the_attempts_chart() {
     let ex = value("ex", r#""ref": 71"#);
@@ -558,9 +490,6 @@ fn the_judgment_class_options_read_the_attempts_chart() {
     }
 }
 
-/// C16: only a number shows the EX score; an image set choosing by 71 or
-/// 171, by `value` or a Lua callback, beside a status and no EX number, is
-/// refused for the missing score.
 #[test]
 fn an_image_set_is_not_the_score() {
     let status = dst("dot", r#""op": [90],"#);
@@ -589,9 +518,6 @@ fn an_image_set_is_not_the_score() {
     }
 }
 
-/// C16 and C15: a set whose `value` overrides `ref` 370 chooses by its
-/// value, so it is not the status, in JSON and in Lua alike: with an EX
-/// number and no other status, both refuse for the status.
 #[test]
 fn an_overridden_clear_ref_is_not_the_status() {
     let ex = value("ex", r#""ref": 71"#);
@@ -616,10 +542,6 @@ fn an_overridden_clear_ref_is_not_the_status() {
     }
 }
 
-/// C16: an element that only reads option 90 in its visibility is status
-/// when retained, but dropped with a note when it cannot be reproduced
-/// (blend 9): the import refuses only when no status remains. An element
-/// showing 370 that cannot be reproduced refuses.
 #[test]
 fn a_status_condition_alone_drops_when_not_reproduced() {
     let ex = value("ex", r#""ref": 71"#);
@@ -647,8 +569,6 @@ fn a_status_condition_alone_drops_when_not_reproduced() {
     );
 }
 
-/// C16 on the Lua path: an EX score read by a callback and a status read
-/// by a `draw` callback are the parts; without the score it refuses.
 #[test]
 fn a_lua_result_skin_needs_its_score_and_status() {
     let ex = lua_value("ex", 4, "value = function() return ms.number(71) end");
@@ -672,9 +592,6 @@ fn a_lua_result_skin_needs_its_score_and_status() {
     }
 }
 
-/// The Lua skin of C17: it reads options 50 and 51, number 154 and number
-/// 178 while it loads, placing its status image at x 10 when offline, then
-/// 100 further when the BP difference is 0 and 200 further otherwise.
 fn load_time() -> String {
     let pre = "local x = 0\n\
                if ms.option(50) and not ms.option(51) then x = 10 end\n\
@@ -686,7 +603,6 @@ fn load_time() -> String {
     lua_skin(pre, &ex, "", &dsts)
 }
 
-/// Where the status image is drawn for `view`: its left edge.
 fn status_x(i: skin_beatoraja::LuaImported, view: &ResultView) -> f32 {
     let mut r = Res::new(i.imported.skin);
     r.view(view);
@@ -699,9 +615,6 @@ fn status_x(i: skin_beatoraja::LuaImported, view: &ResultView) -> f32 {
     q[0].rect[0]
 }
 
-/// D12: the play level (96) a result skin reads while it loads is the
-/// one its frames read, the view's chart level, on a view with a result
-/// and on one without.
 #[test]
 fn the_load_time_level_is_the_frames() {
     let pre = "local lv = ms.number(96)";
@@ -796,10 +709,6 @@ fn the_note_count_is_the_charts() {
     assert_eq!(dot[0].rect[0], 6.0);
 }
 
-/// C17: while a skin loads, options 50 and 51 are the offline constants,
-/// and a result value follows its state: shown as itself, hidden as
-/// `i32::MIN` (imported, not refused), unavailable refused; each read is
-/// recorded with its value, and a base snapshot ends pending on the first.
 #[test]
 fn a_lua_skin_reads_result_values_while_it_loads() {
     let d = sheet();
@@ -808,19 +717,16 @@ fn a_lua_skin_reads_result_values_while_it_loads() {
         fact: FactId::ResultNumber(n),
         value: FactValue::Int(v),
     };
-    // A previous BP equal to this play's: 0, the moved position.
     let zero = ready(1_000, true, best(ResultNumber::Shown(0)));
     let i = lua_result(d.path(), &facts(Some(&zero))).unwrap();
     assert_eq!(i.facts.reads, [read(154, 17), read(178, 0)]);
     assert!(i.facts.holds(&facts(Some(&zero))));
     assert_eq!(status_x(i, &zero), 110.0);
-    // No previous BP: hidden, read as `i32::MIN`, the other position.
     let first = ready(1_000, true, best(ResultNumber::Hidden));
     let i = lua_result(d.path(), &facts(Some(&first))).unwrap();
     assert_eq!(i.facts.reads, [read(154, 17), read(178, i32::MIN)]);
     assert!(!i.facts.holds(&facts(Some(&zero))));
     assert_eq!(status_x(i, &first), 210.0);
-    // The best unavailable: the read of 178 refuses.
     let unknown = ready(1_000, true, BestView::Unavailable);
     match lua_outcome(d.path(), &facts(Some(&unknown))) {
         Err(ImportError::Lua {
@@ -829,7 +735,6 @@ fn a_lua_skin_reads_result_values_while_it_loads() {
         }) => assert_eq!(id, 178),
         other => panic!("{other:?}"),
     }
-    // No result: 154 refuses first.
     match lua_outcome(d.path(), &facts(Some(&unavailable()))) {
         Err(ImportError::Lua {
             why: LuaWhy::Unavailable { id, .. },
@@ -837,7 +742,6 @@ fn a_lua_skin_reads_result_values_while_it_loads() {
         }) => assert_eq!(id, 154),
         other => panic!("{other:?}"),
     }
-    // The base snapshot has the result pending: the pass ends there.
     let base = ImportFacts::base(ScreenKind::Result, Fact::Known(false));
     match lua_outcome(d.path(), &base) {
         Ok(LuaOutcome::Pending(p)) => assert_eq!(p.pending, FactId::ResultNumber(154)),
@@ -845,8 +749,6 @@ fn a_lua_skin_reads_result_values_while_it_loads() {
     }
 }
 
-/// A result skin whose configured pass runs `read` while it loads, with
-/// its essential parts.
 fn reading(read: &str) -> tempfile::TempDir {
     let d = sheet();
     let ex = lua_value("ex", 4, "ref = 71");
@@ -859,8 +761,6 @@ fn reading(read: &str) -> tempfile::TempDir {
     d
 }
 
-/// The snapshot of an attempt showing `view`: its result and attempt
-/// inputs known, the chart's judgment class among them.
 fn attempt(view: &ResultView) -> ImportFacts {
     ImportFacts {
         judge_class: Fact::Known(Some(JudgeClass::Normal)),
@@ -868,11 +768,6 @@ fn attempt(view: &ResultView) -> ImportFacts {
     }
 }
 
-/// The startup probe (design.md "beatoraja Lua Skins", the result skin's
-/// preload): a read whose expression or validity names an attempt input
-/// (the chart's level and notes, the play's target, the judgment class)
-/// ends the import pending on it, while an attempt's snapshot of the same
-/// fields reads each as before.
 #[test]
 fn the_startup_probe_stops_on_an_attempt_input() {
     let view = ready(1_000, true, best(ResultNumber::Shown(-3)));
@@ -880,9 +775,7 @@ fn the_startup_probe_stops_on_an_attempt_input() {
     for (read, fact) in [
         ("ms.number(96)", FactId::ResultNumber(96)),
         ("ms.number(74)", FactId::ResultNumber(74)),
-        // The play's target.
         ("ms.number(151)", FactId::ResultNumber(151)),
-        // The target's rate, valid with the chart's notes.
         ("ms.number(157)", FactId::ResultNumber(157)),
         ("ms.option(352)", FactId::ResultOption(352)),
         ("ms.option(353)", FactId::ResultOption(353)),
@@ -905,10 +798,6 @@ fn the_startup_probe_stops_on_an_attempt_input() {
     }
 }
 
-/// The startup probe reads a result value that names no attempt input
-/// (a count, the next rank, the best's BP difference) from its fields, as
-/// an attempt's snapshot of the same fields does: the import completes
-/// with the same reads, and holds for both.
 #[test]
 fn the_startup_probe_reads_the_result_s_own_values() {
     let view = ready(1_000, true, best(ResultNumber::Shown(-3)));
@@ -933,17 +822,12 @@ fn the_startup_probe_reads_the_result_s_own_values() {
     }
 }
 
-/// A result skin with its essential parts and the top-level fields `top`,
-/// written as JSON (`"name": value, ...`, ending with a comma) and
-/// imported; its timing and report.
 fn json_timing(top: &str) -> (ResultTiming, Report) {
     let d = minimal_json(top);
     let i = import_result(d.path()).unwrap_or_else(|e| panic!("{top}: {e:?}"));
     (i.skin.result_timing(), i.report)
 }
 
-/// [`json_timing`] as a Lua skin, `top` its statements setting the
-/// skin table's fields.
 fn lua_timing(top: &str) -> (ResultTiming, Report) {
     let d = minimal_lua(top);
     let i = lua_result(d.path(), &ImportFacts::unavailable(ScreenKind::Result))
@@ -951,9 +835,6 @@ fn lua_timing(top: &str) -> (ResultTiming, Report) {
     (i.imported.skin.result_timing(), i.imported.report)
 }
 
-/// A JSON result skin with only its essential parts (an EX score and a
-/// status image) and the top-level fields `top` (`"name": value, ...`,
-/// ending with a comma).
 fn minimal_json(top: &str) -> tempfile::TempDir {
     let values = value("ex", r#""ref": 71"#);
     let dsts = dst("ex", "") + "," + &dst("dot", r#""op": [90],"#);
@@ -962,8 +843,6 @@ fn minimal_json(top: &str) -> tempfile::TempDir {
     ))
 }
 
-/// [`minimal_json`] as a Lua skin, `pre` its statements run after the
-/// images.
 fn minimal_lua(pre: &str) -> tempfile::TempDir {
     let d = sheet();
     let values = lua_value("ex", 4, "ref = 71");
@@ -976,7 +855,6 @@ fn minimal_lua(pre: &str) -> tempfile::TempDir {
     d
 }
 
-/// The outro clamp notes of `r`.
 fn clamps(r: &Report) -> Vec<(Severity, NoteKind)> {
     r.notes
         .iter()
@@ -985,10 +863,6 @@ fn clamps(r: &Report) -> Vec<(Severity, NoteKind)> {
         .collect()
 }
 
-/// C1 (S10-09i): a result skin's `fadeout`, `input` and `scene` are read
-/// in µs from JSON and Lua alike: absent 0, negative 0, a `scene` of 0 or
-/// below none, and a `fadeout` past 10 s clamped to it with a deviation
-/// note naming the declaration.
 #[test]
 fn a_result_skin_declares_its_timing() {
     let ms = |n: i64| TimeUs(n * 1_000);
@@ -1073,8 +947,6 @@ fn number_152_is_the_best_difference() {
     assert_eq!(r.digits(1_000, top(200.0, 8.0)), "");
 }
 
-/// A [`minimal_lua`] skin that reads each of the result numbers `ids`
-/// through `main_state.number` while it loads, in order.
 fn reads(ids: &[i32]) -> tempfile::TempDir {
     let pre: String = ids
         .iter()
@@ -1083,7 +955,6 @@ fn reads(ids: &[i32]) -> tempfile::TempDir {
     minimal_lua(&pre)
 }
 
-/// The result numbers the fixture skin in `d` read under `view`, as (id, value) in read order.
 #[track_caller]
 fn read_values(d: &tempfile::TempDir, view: &ResultView) -> Vec<(i32, i32)> {
     let i = lua_result(d.path(), &facts(Some(view))).unwrap();
@@ -1097,7 +968,6 @@ fn read_values(d: &tempfile::TempDir, view: &ResultView) -> Vec<(i32, i32)> {
         .collect()
 }
 
-/// A ready view whose best's EX difference is `diff`.
 fn ex_diff(diff: i32) -> ResultView {
     let BestView::Known(mut b) = best(ResultNumber::Shown(-3)) else {
         unreachable!()
@@ -1106,9 +976,6 @@ fn ex_diff(diff: i32) -> ResultView {
     ready(1_000, true, BestView::Known(b))
 }
 
-/// S10-09i: number 152 reads the best's EX difference, signed, as 172
-/// does: positive, negative and zero; and an unavailable best refuses the
-/// read of either, its validity false.
 #[test]
 fn number_152_reads_the_signed_best_difference() {
     let d = reads(&[152, 172]);
@@ -1190,12 +1057,6 @@ fn numbers_372_and_373_are_the_mean_duration() {
     assert_eq!(r.digits(1_000, top(100.0, 8.0)), "");
 }
 
-/// S10-09i: a timing field the skin reader takes as no 32-bit integer
-/// refuses the import, as every other integer field of a skin does: in
-/// JSON, `null`, a string that is no number and a value past either end of
-/// `i32`; in Lua (which has no `null` field), a string that is no number
-/// and a value past `i32`. A numeric string reads as its number, as for
-/// the other fields.
 #[test]
 fn a_malformed_timing_field_refuses_the_import() {
     for field in ["fadeout", "input", "scene"] {
@@ -1214,9 +1075,6 @@ fn a_malformed_timing_field_refuses_the_import() {
     assert_eq!(t.outro, TimeUs(500_000));
 }
 
-/// D11: a refusal carries the facts its run read before it, so the image
-/// stage tells a refusal after a result fact (left to the layout stage)
-/// from one before any (the built-in result).
 #[test]
 fn a_refusal_carries_the_facts_read_before_it() {
     let d = sheet();
@@ -1244,12 +1102,6 @@ fn a_refusal_carries_the_facts_read_before_it() {
     );
 }
 
-/// Options 190, 191 and 195 read the attempt's resolved
-/// availability with no guard, and a negative id, a literal `not` and a
-/// JSON `op` read the same value, on a ready view and an unavailable one
-/// alike (the chart's facts hold under every status). A Lua skin reading
-/// 191 while it loads records a chart-only fact, which holds only for the
-/// same availability.
 #[test]
 fn the_image_options_read_the_attempts_availability_in_lua() {
     let ex = value("ex", r#""ref": 71"#);
@@ -1306,14 +1158,11 @@ fn the_image_options_read_the_attempts_availability_in_lua() {
             shown(&with(cleared, false, true)),
             [false, true, true, true]
         );
-        // The chart's facts hold whatever the view's status.
         assert_eq!(
             shown(&with(unavailable(), true, true)),
             [true, false, false, true]
         );
     }
-    // Read while loading: a chart-only fact, held only by the same
-    // availability.
     let d = sheet();
     common::write(
         d.path(),
@@ -1353,8 +1202,6 @@ fn the_image_options_read_the_attempts_availability_in_lua() {
     assert!(!i.facts.holds(&facts(Some(&without))));
 }
 
-/// Readouts whose every part is told apart: 1 024 presents, 30 827-12-31
-/// 23:59:58 and 600 h of uptime exactly.
 const APP: skin_model::AppReadouts = skin_model::AppReadouts {
     fps: 1_024,
     uptime_us: 2_160_000_000_000,
@@ -1368,7 +1215,6 @@ const APP: skin_model::AppReadouts = skin_model::AppReadouts {
     },
 };
 
-/// The top of the row number `id` of 20 to 29 draws at.
 fn app_top(id: i32) -> f32 {
     top(
         400.0 + 10.0 * f32::from(u8::try_from(id - 20).unwrap()),
@@ -1376,10 +1222,6 @@ fn app_top(id: i32) -> f32 {
     )
 }
 
-/// A JSON result skin's numbers 20 to 29 by `ref` read the frame's
-/// application readouts, as play and selection read them, with no note;
-/// the uptime's split follows a later frame's readouts
-/// (`skin/property/IntegerPropertyFactory.java:98-107`).
 #[test]
 fn a_json_result_skin_shows_numbers_20_to_29() {
     let mut values = vec![value("ex", r#""ref": 71"#)];
@@ -1427,16 +1269,12 @@ fn a_json_result_skin_shows_numbers_20_to_29() {
     ] {
         assert_eq!(r.digits(0, app_top(id)), want, "{id}");
     }
-    // 3 725 999 ms: 1 h, 2 min, 5 s.
     r.app.uptime_us = 3_725_999_000;
     for (id, want) in [(27, "1"), (28, "2"), (29, "5")] {
         assert_eq!(r.digits(16, app_top(id)), want, "{id}");
     }
 }
 
-/// A Lua result skin's callbacks reading 27 and 28 lower to the frame's
-/// uptime: the value shows its whole hours and the `draw` holds at 2 min,
-/// each following the next frame's readouts.
 #[test]
 fn a_lua_result_skin_lowers_its_uptime_reads() {
     let values = [
@@ -1480,10 +1318,6 @@ fn a_lua_result_skin_lowers_its_uptime_reads() {
     assert!(r.at(16, top(500.0, 8.0)).is_empty(), "0 min");
 }
 
-/// While a Lua result skin loads, a read of any of 20 to 29 is live state,
-/// as on selection: the frame fills them, never the view, so the pass
-/// refuses rather than answer the view's 0 (design.md "beatoraja Lua
-/// Skins", import facts).
 #[test]
 fn a_load_time_read_of_20_to_29_is_live_state() {
     let view = ready(1_000, true, BestView::Unavailable);
@@ -1499,9 +1333,6 @@ fn a_load_time_read_of_20_to_29_is_live_state() {
     }
 }
 
-/// Numbers 1163 and 1164 on the result screen are the chart's 1× length's
-/// whole minutes and seconds within the minute: 3 690 000 ms (an hour, a
-/// minute and a half) shows 61 and 30; 125 400 ms, 2 and 5.
 #[test]
 fn the_result_length_reads_whole_minutes() {
     let d = folder(&format!(
@@ -1530,11 +1361,8 @@ fn the_result_length_reads_whole_minutes() {
     }
 }
 
-/// The player's totals' numbers, by `ref` on row `i` from y 400.
 const PLAYER_NUMBERS: [i32; 12] = [17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 37, 333];
 
-/// [`ready`] and [`unavailable`] views carrying the player's totals: 7
-/// plays, 3 clears, PERFECT to POOR 101 to 505, 12 345.9 s.
 fn with_totals(mut v: ResultView) -> ResultView {
     v.totals = skin_model::PlayerTotals {
         plays: 7,
@@ -1545,9 +1373,6 @@ fn with_totals(mut v: ResultView) -> ResultView {
     v
 }
 
-/// C15: a JSON result skin reading numbers 17 to 19, 30 to 37 and 333
-/// draws the player's totals, none unsupported, in a view with a result
-/// and in one without (`IntegerPropertyFactory.java:94-120` at `0.8.9`).
 #[test]
 fn a_result_skin_draws_the_player_totals() {
     let mut values = vec![value("ex", r#""ref": 71"#)];
@@ -1594,15 +1419,10 @@ fn a_result_skin_draws_the_player_totals() {
     }
 }
 
-/// C15: a Lua result skin reading the player's totals while it loads gets
-/// the view's values, recorded as the result's facts, in a view without a
-/// result too: 7 plays and 45 s place its image at 7 · 10 + 45.
 #[test]
 fn a_lua_result_skin_reads_the_totals_while_it_loads() {
     let pre = "local x = ms.number(30) * 10 + ms.number(19)";
     let ex = lua_value("ex", 4, "ref = 71");
-    // The status image under op 90, and the image the reads place, drawn
-    // in a view without a result too.
     let dsts = lua_dst("ex", 100, 4, "")
         + ", { id = \"dot\", op = { 90 }, dst = { { x = 0, y = 500, w = 8, h = 8 } } }"
         + ", { id = \"dot\", dst = { { x = x, y = 300, w = 8, h = 8 } } }";
@@ -1627,17 +1447,12 @@ fn a_lua_result_skin_reads_the_totals_while_it_loads() {
     }
 }
 
-/// A view `v` with the play's target T 1 234 over 900 notes, whose rate
-/// is `⌊12 340 000 / 1 800⌋` = 6 855 basis points.
 fn with_target(mut v: ResultView) -> ResultView {
     v.chart.target = 1_234;
     v.chart.notes = Some(900);
     v
 }
 
-/// The signed digits drawn at `ms` whose top is `top`: each glyph of a
-/// 12 by 2 grid (the second row the negative one) as its digit, a
-/// leading `-` when any is from the negative row.
 fn signed_digits(r: &mut Res, ms: i64, top: f32) -> String {
     let texels = r.at(ms, top);
     let digit = |t: [u8; 2]| (t[0] >= 2 && t[0] < 40).then(|| char::from(b'0' + (t[0] - 2) / 4));
@@ -1705,17 +1520,12 @@ fn the_target_numbers_draw_the_plays_target() {
         assert_eq!(diffs(&mut r), [diff; 3], "{ex}");
         assert_eq!(lit(&mut r), win, "{ex}");
     }
-    // With no result: T and its rate still draw; the differences and the
-    // comparisons do not.
     r.view(&with_target(unavailable()));
     assert_eq!(shown(&mut r), ["1234", "68", "55"]);
     assert_eq!(diffs(&mut r), [""; 3]);
     assert_eq!(lit(&mut r), [false; 3]);
 }
 
-/// The play's target read while a Lua skin loads: 151, 157 and 158 under
-/// every status; 153, 108 and 128 signed, and options 352 to 354, only
-/// with a result, an unavailable view refusing the read.
 #[test]
 fn the_target_reads_while_a_lua_skin_loads() {
     let ids = [151, 157, 158, 153, 108, 128];
@@ -1745,7 +1555,6 @@ fn the_target_reads_while_a_lua_skin_loads() {
             other => panic!("{id}: {other:?}"),
         }
     }
-    // The comparisons, each read as 0 or 1.
     let pre: String = (352..=354)
         .map(|id| format!("local o{id} = ms.option({id})\n"))
         .collect();
@@ -1782,9 +1591,6 @@ fn the_target_reads_while_a_lua_skin_loads() {
     );
 }
 
-/// S10-44: text 3 on the result is the name of the play's target, the
-/// result's labels' own, read by a Lua function as by `ref`; a practice
-/// round's labels name none, so nothing is requested.
 #[test]
 fn result_text_3_is_the_plays_target_name() {
     let ex = lua_value("ex", 4, "value = function() return ms.number(71) end");
@@ -1827,9 +1633,6 @@ fn result_text_3_is_the_plays_target_name() {
     assert!(texts(&r).is_empty(), "{:?}", texts(&r));
 }
 
-/// A result skin's text reading the chart's gauge total and note count
-/// keeps the record it has with those facts unavailable: the chart facts
-/// are a play text's alone, and none is recorded.
 #[test]
 fn a_result_text_keeps_its_chart_reads() {
     let ex = lua_value("ex", 4, "value = function() return ms.number(71) end");
@@ -1870,14 +1673,10 @@ fn a_result_text_keeps_its_chart_reads() {
     assert_eq!(with.imported.report.notes, without.imported.report.notes);
 }
 
-/// Off play a text's `..` keeps its refusal before its operands, the
-/// chart's facts known or not: no literal is folded (the play twin
-/// folds, `lua_callbacks.rs`).
 #[test]
 fn a_result_concatenation_keeps_its_outcome() {
     let pre = "skin.text = { { id = \"c\", font = \"f\", size = 10,\n\
                  value = function() return \"x\" .. 50.5 end } }";
-    // The score and the clear the result needs, then the text.
     let ex = lua_value("ex", 4, "value = function() return ms.number(71) end");
     let dsts = lua_dst("ex", 100, 4, "")
         + ", "
@@ -1901,8 +1700,6 @@ fn a_result_concatenation_keeps_its_outcome() {
     ] {
         let i = lua_result(d.path(), &facts).unwrap();
         use skin_beatoraja::lua::{Disposition, Unsupported};
-        // The score's and the clear's callbacks lower; the text's alone
-        // does not.
         let not_lowered: Vec<_> = i
             .callbacks
             .iter()
@@ -1971,12 +1768,8 @@ fn result_450_to_457_show_each_key_s_source_key() {
     }
 }
 
-/// Image index 42 shows the lane option the play was arranged by, as its
-/// play skin read it (design.md "Lane Options"), under every status: the
-/// result's chart facts carry it.
 #[test]
 fn result_42_shows_the_play_s_lane_option() {
-    // With the essential EX number and status element.
     let d = folder(&format!(
         r#""imageset": [{{"id": "opt", "ref": 42, "images": ["b0", "b1", "b5", "lamp", "lab"]}}],
            "value": [{}],

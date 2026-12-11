@@ -1,10 +1,3 @@
-//! A result skin's judge graphs through the importer (docs/stage3.md §3,
-//! Result; S10-09h-2): JSON and Lua read the same fields into the same
-//! frames, type 0 and unknown types drop with a note (C22); a shared id
-//! resolves as the source's lookup resolves it (C23); a `filter` keeps
-//! the graph with a note (C26); and the destination's stretch fits the
-//! whole graph.
-
 mod common;
 
 use bms_model::TimeUs;
@@ -12,19 +5,14 @@ use common::result::{Res, folder, graph_json, graph_lua, import_result, lua_resu
 use skin_beatoraja::{ImportFacts, NoteKind, Object, Report, Severity};
 use skin_model::{BestView, Filter, Quad, ResultView, ScreenKind, Timelines};
 
-/// A JSON result skin with `graphs` as its judge graph records, `more`
-/// tables, and `dsts` after the essentials' destinations.
 fn json_skin(graphs: &str, more: &str, dsts: &str) -> String {
     graph_json(&format!(r#""judgegraph": [{graphs}], {more}"#), dsts)
 }
 
-/// The Lua skin of the same parts.
 fn lua_skin(graphs: &str, dsts: &str) -> String {
     graph_lua(&format!("skin.judgegraph = {{ {graphs} }}"), dsts)
 }
 
-/// A ready view whose timelines are 70 one-second bins, bin `i` holding
-/// `i % 7` of each channel and two notes more.
 fn view() -> ResultView {
     let bins: Vec<[u32; 9]> = (0..70).map(|i| [i % 7; 9]).collect();
     let notes = bins.iter().map(|b| b.iter().sum::<u32>() + 2).collect();
@@ -34,7 +22,6 @@ fn view() -> ResultView {
     }
 }
 
-/// The dropped and ignored notes of a report.
 fn notes(r: &Report) -> Vec<(Severity, NoteKind)> {
     let mut n: Vec<_> = r
         .notes
@@ -46,8 +33,6 @@ fn notes(r: &Report) -> Vec<(Severity, NoteKind)> {
     n
 }
 
-/// The quads of the frame at `ms` drawn on a chip grid and on the
-/// graphs' white image.
 fn graph_quads(r: &mut Res, ms: i64) -> (Vec<Quad>, Vec<Quad>) {
     let quads = r.frame(ms);
     let chips = quads
@@ -63,9 +48,6 @@ fn graph_quads(r: &mut Res, ms: i64) -> (Vec<Quad>, Vec<Quad>) {
     (chips, back)
 }
 
-/// The judge graph records the parity fixtures hold, as JSON and as Lua:
-/// type 1 with every field set, type 2 with the defaults, type 0 and type
-/// 3.
 const GRAPHS_JSON: &str = r#"{"id": "g1", "type": 1, "backTexOff": 0, "delay": 300, "orderReverse": 1, "noGap": 1, "noGapX": 0},
     {"id": "g2", "type": 2, "orderReverse": 2},
     {"id": "g0", "type": 0},
@@ -82,12 +64,6 @@ const DSTS_LUA: &str = "{ id = \"g1\", dst = { { x = 100, y = 200, w = 520, h = 
      { id = \"g0\", dst = { { x = 100, y = 600, w = 520, h = 82 } } },\n\
      { id = \"g3\", dst = { { x = 100, y = 700, w = 520, h = 82 } } }";
 
-/// C22: a JSON and a Lua skin declaring the same judge graphs draw the
-/// same frames at every reveal step, each graph its background and chips
-/// on a chip grid; type 0 and type 3 drop with a note on both paths.
-/// The defaults hold: the type-2 graph reveals over 500 ms, the type-1
-/// one over its own 300 ms; a flag is on only at 1, so the type-2 graph's
-/// `orderReverse` 2 stacks grey first, the type-1 graph's 1 last.
 #[test]
 fn json_and_lua_judge_graphs_draw_the_same_frames() {
     let j = folder(&json_skin(GRAPHS_JSON, "", DSTS_JSON));
@@ -120,8 +96,6 @@ fn json_and_lua_judge_graphs_draw_the_same_frames() {
     for ms in [0, 150, 300, 450, 600] {
         assert_eq!(a.frame(ms), b.frame(ms), "{ms} ms");
     }
-    // Two graphs' backgrounds; by 150 ms the type-1 graph reveals half its
-    // bins, the type-2 graph under a third; all of both by 500 ms.
     let top = |y: f32| 1_080.0 - y - 82.0;
     let right = |q: &[Quad], y: f32| {
         q.iter()
@@ -136,8 +110,6 @@ fn json_and_lua_judge_graphs_draw_the_same_frames() {
     let (chips, _) = graph_quads(&mut a, 500);
     assert_eq!(right(&chips, 200.0), 620.0);
     assert_eq!(right(&chips, 400.0), 620.0);
-    // Bin 1 (x 107.4 to 114.9): the type-2 graph's bottom chip grey, the
-    // type-1 graph's top chip grey.
     let bin1 = |y: f32| {
         let mut c: Vec<Quad> = chips
             .iter()
@@ -152,7 +124,6 @@ fn json_and_lua_judge_graphs_draw_the_same_frames() {
     };
     assert_eq!(bin1(400.0).first(), Some(&0x55));
     assert_eq!(bin1(200.0).last(), Some(&0x55));
-    // Its alpha 200 reaches the type-2 graph's quads.
     assert!(
         chips
             .iter()
@@ -161,10 +132,6 @@ fn json_and_lua_judge_graphs_draw_the_same_frames() {
     );
 }
 
-/// C23: a shared id is the first table's that holds it. An id in `image`
-/// and `judgegraph` is the image; one in `judgegraph` and any later table,
-/// `bpmgraph` and `timingdistributiongraph` or the `gauge`, is the judge
-/// graph, as is one in `judgegraph` alone.
 #[test]
 fn a_shared_id_is_the_first_table_s() {
     let dst = |id: &str| {
@@ -201,7 +168,6 @@ fn a_shared_id_is_the_first_table_s() {
         r.view(&view());
         let (chips, _) = graph_quads(&mut r, 1_000);
         match want {
-            // The image: drawn, no graph.
             None => {
                 assert!(chips.is_empty());
                 assert!(unsupported.is_empty(), "{unsupported:?}");
@@ -218,8 +184,6 @@ fn a_shared_id_is_the_first_table_s() {
     }
 }
 
-/// C26: a destination `filter` keeps the graph, drawn as without it, with
-/// a note.
 #[test]
 fn a_filter_keeps_the_graph_with_a_note() {
     let dst = |filter: i32| {
@@ -244,11 +208,6 @@ fn a_filter_keeps_the_graph_with_a_note() {
     assert!(filtered_notes.contains(&note));
 }
 
-/// The destination's stretch fits the whole graph against its texture of
-/// 5 texels a bin and 5 a cell (70 bins at scale 20: 350 × 100): no
-/// resize (9) centres it in a 520 × 300 rect, fit inside (1) keeps its
-/// aspect 7 : 2 at the rect's width (520 × 148.57), and the trimmed
-/// covering fit (3) cuts it to the rect.
 #[test]
 fn the_stretch_fits_the_whole_graph() {
     let bounds = |stretch: i32| {
@@ -259,7 +218,6 @@ fn the_stretch_fits_the_whole_graph() {
         let imported = import_result(d.path()).unwrap_or_else(|e| panic!("{e:?}"));
         let mut r = Res::new(imported.skin);
         let mut v = view();
-        // Every bin within 20 notes: scale 20.
         let bins = vec![[1; 9]; 70];
         v.timelines = Some(Timelines::new(TimeUs(1_000_000), bins, vec![9; 70], None).unwrap());
         r.view(&v);
@@ -278,15 +236,12 @@ fn the_stretch_fits_the_whole_graph() {
             "{got:?}, expected {want:?}"
         );
     };
-    // The rect: x 100 to 620, y 580 to 880 (y up from 200, 300 tall).
     near(bounds(0), [100.0, 580.0, 620.0, 880.0]);
     near(bounds(9), [185.0, 680.0, 535.0, 780.0]);
     near(bounds(1), [100.0, 655.714, 620.0, 804.286]);
     near(bounds(3), [100.0, 580.0, 620.0, 880.0]);
 }
 
-/// Every texel under quad `q`'s uv at level 0 of `r`'s atlas, `#`
-/// painted and `.` transparent, one string per row, top row first.
 fn mask(r: &Res, q: &Quad) -> Vec<String> {
     let side = r.atlas.side();
     let [l, t, rr, b] = q.uv.map(|v| (v * side as f32).round() as u32);
@@ -303,8 +258,6 @@ fn mask(r: &Res, q: &Quad) -> Vec<String> {
         .collect()
 }
 
-/// Three cells lit `x` columns from the left and `y` rows up from the
-/// bottom of each 5 × 5 cell, top row first.
 fn cells(x: usize, y: usize) -> Vec<String> {
     let lit = "#".repeat(x) + &".".repeat(5 - x);
     let cell: Vec<String> = (0..5)
@@ -319,10 +272,6 @@ fn cells(x: usize, y: usize) -> Vec<String> {
     cell.iter().chain(&cell).chain(&cell).cloned().collect()
 }
 
-/// D14: `noGap` and `noGapX` are read on their own, each on only at 1:
-/// `noGap` 1 alone fills a chip's height (its cells `####.` in every row),
-/// `noGapX` 1 alone its width (`#####` over 4 rows), and 2 for both keeps
-/// both gaps. Each graph's three chips are read from the imported atlas.
 #[test]
 fn the_gap_flags_are_read_on_their_own() {
     let graphs = r#"{"id": "a", "type": 1, "noGap": 1, "noGapX": 0},

@@ -1,9 +1,3 @@
-//! Self-made result skins and their frames, over the selection fixtures'
-//! sheet (every texel naming its own place), imported through the
-//! production path (`import` or the Lua header's import, then
-//! `prepare_result`, `update_result` and `build_result`), and result views
-//! built in code.
-
 #![allow(dead_code)]
 
 use std::path::Path;
@@ -27,15 +21,12 @@ use super::play::{LIMITS, quad_texel};
 use super::selection::{IMAGES, SHEET, digit_of};
 use super::{coord, font, png_with, write};
 
-/// A result skin folder holding `s.json` with `body` after the type, size,
-/// sources, fonts and the selection fixtures' images: `s.png` and `f.ttf`.
 pub fn folder(body: &str) -> TempDir {
     let d = sheet();
     write(d.path(), "s.json", json(body).as_bytes());
     d
 }
 
-/// A folder with only the sheet and the font.
 pub fn sheet() -> TempDir {
     let d = tempfile::tempdir().unwrap();
     png_with(d.path(), "s.png", SHEET, SHEET, coord);
@@ -43,7 +34,6 @@ pub fn sheet() -> TempDir {
     d
 }
 
-/// The definition [`folder`] writes.
 pub fn json(body: &str) -> String {
     format!(
         r#"{{"type": 7, "w": 1920, "h": 1080,
@@ -53,13 +43,11 @@ pub fn json(body: &str) -> String {
     )
 }
 
-/// `s.json` of `root` imported into the result slot with the defaults.
 pub fn import_result(root: &Path) -> Result<Imported, ImportError> {
     let (mut def, h) = read_header(root, "s.json")?;
     import(&mut def, &h, &Config::defaults(&h), ScreenKind::Result)
 }
 
-/// The facts of a result scene showing `view`, the chart's own known.
 pub fn facts(view: Option<&ResultView>) -> ImportFacts {
     ImportFacts {
         result: view.map_or(Fact::Unavailable, |v| Fact::Known(ResultFields::of(v))),
@@ -68,15 +56,12 @@ pub fn facts(view: Option<&ResultView>) -> ImportFacts {
     }
 }
 
-/// Both passes of the Lua result skin `s.luaskin` in `root` against
-/// `facts`.
 pub fn lua_outcome(root: &Path, facts: &ImportFacts) -> Result<LuaOutcome, ImportError> {
     let cancel = Cancel::new();
     let h = read_lua_header(root, "s.luaskin", &cancel)?;
     h.import(&Config::defaults(h.header()), facts, &cancel)
 }
 
-/// [`lua_outcome`], imported.
 #[track_caller]
 pub fn lua_result(root: &Path, facts: &ImportFacts) -> Result<LuaImported, ImportError> {
     match lua_outcome(root, facts)? {
@@ -85,7 +70,6 @@ pub fn lua_result(root: &Path, facts: &ImportFacts) -> Result<LuaImported, Impor
     }
 }
 
-/// The chart's strings the tests pass.
 pub fn labels() -> ResultLabels {
     ResultLabels {
         title: "Song".to_owned(),
@@ -97,7 +81,6 @@ pub fn labels() -> ResultLabels {
     }
 }
 
-/// A tally of `ex` EX score and `bp` BP.
 pub fn tally(ex: u32, bp: u32) -> Tally {
     let counts = PerJudgment {
         perfect: 400,
@@ -132,7 +115,6 @@ pub fn tally(ex: u32, bp: u32) -> Tally {
     }
 }
 
-/// The chart's facts: level 12, every other known.
 pub fn chart() -> ResultChart {
     ResultChart {
         level: Some(12),
@@ -153,7 +135,6 @@ pub fn chart() -> ResultChart {
     }
 }
 
-/// A known best whose BP difference is `bp_diff`.
 pub fn best(bp_diff: ResultNumber) -> BestView {
     BestView::Known(BestFigures {
         ex: 900,
@@ -164,8 +145,6 @@ pub fn best(bp_diff: ResultNumber) -> BestView {
         },
         bp_diff,
         clear: LampKey::Hard,
-        // A best max combo of 100, this view's 120, with a BP; hidden
-        // with it.
         max_combo: match bp_diff {
             ResultNumber::Shown(_) => ResultNumber::Shown(100),
             ResultNumber::Hidden => ResultNumber::Hidden,
@@ -184,7 +163,6 @@ pub fn best(bp_diff: ResultNumber) -> BestView {
     })
 }
 
-/// A ready view of `ex` EX score, cleared when `cleared`, with `best`.
 pub fn ready(ex: u32, cleared: bool, best: BestView) -> ResultView {
     ResultView {
         status: ResultStatus::Ready,
@@ -219,7 +197,6 @@ pub fn ready(ex: u32, cleared: bool, best: BestView) -> ResultView {
     }
 }
 
-/// A view with no result: the chart's facts alone.
 pub fn unavailable() -> ResultView {
     ResultView {
         status: ResultStatus::Unavailable(Unavailable::Failed),
@@ -227,7 +204,6 @@ pub fn unavailable() -> ResultView {
     }
 }
 
-/// An imported result skin drawn: its atlas, state and batch.
 pub struct Res {
     pub skin: Skin,
     pub atlas: Atlas,
@@ -235,7 +211,6 @@ pub struct Res {
     pub res: ResultScreen,
     pub batch: QuadBatch,
     pub timers: ResultTimers,
-    /// The application's readouts each frame is built with.
     pub app: skin_model::AppReadouts,
     pub replay_slots: [i32; 4],
 }
@@ -267,7 +242,6 @@ impl Res {
             .unwrap();
     }
 
-    /// The quads of the frame at `ms`.
     pub fn frame(&mut self, ms: i64) -> Vec<Quad> {
         self.batch.clear();
         let frame = ResultFrame {
@@ -284,7 +258,6 @@ impl Res {
         self.batch.quads().to_vec()
     }
 
-    /// The frame at `ms`: each quad's middle texel (its image) and its top.
     pub fn drawn(&mut self, ms: i64) -> Vec<([u8; 2], f32)> {
         let quads = self.frame(ms);
         quads
@@ -296,7 +269,6 @@ impl Res {
             .collect()
     }
 
-    /// The images drawn at `ms` whose top is `top`, digits as their glyph.
     pub fn at(&mut self, ms: i64, top: f32) -> Vec<[u8; 2]> {
         self.drawn(ms)
             .into_iter()
@@ -305,7 +277,6 @@ impl Res {
             .collect()
     }
 
-    /// The digits drawn at `ms` whose top is `top`.
     pub fn digits(&mut self, ms: i64, top: f32) -> String {
         self.at(ms, top)
             .into_iter()
@@ -315,14 +286,9 @@ impl Res {
     }
 }
 
-/// The destinations of the essential parts a graph fixture holds: the EX
-/// score and an image under the clear status.
 const GRAPH_ESSENTIALS: &str = r#"{"id": "ex", "dst": [{"x": 0, "y": 100, "w": 4, "h": 8}]},
     {"id": "dot", "op": [90], "dst": [{"x": 0, "y": 300, "w": 8, "h": 8}]}"#;
 
-/// A JSON result skin body for [`folder`]: the EX score's number, `tables`
-/// (the graph records, each a member ending in a comma), and the
-/// essentials' destinations then `dsts`.
 pub fn graph_json(tables: &str, dsts: &str) -> String {
     format!(
         r#""value": [{{"id": "ex", "src": "s", "x": 0, "y": 32, "w": 40, "h": 8, "divx": 10, "digit": 4, "ref": 71}}],
@@ -331,8 +297,6 @@ pub fn graph_json(tables: &str, dsts: &str) -> String {
     )
 }
 
-/// The Lua skin of the same parts: `tables` as Lua statements and `dsts`
-/// as destination entries.
 pub fn graph_lua(tables: &str, dsts: &str) -> String {
     format!(
         "local skin = {{ type = 7, name = \"t\", w = 1920, h = 1080 }}\n\

@@ -1,8 +1,3 @@
-//! The source's built-in system images (a destination id that is a
-//! negative number): −110 and −111 draw an opaque black and an opaque
-//! white 1×1 image as any image is drawn, decorative or SUDDEN+'s paint;
-//! the chart's images (−100 to −102) and undefined ids are dropped.
-
 mod common;
 
 use common::lanes::{cover, with};
@@ -19,10 +14,8 @@ const LIMITS: AtlasLimits = AtlasLimits {
     reserved_layers: 1,
 };
 
-/// A quad's rounded rect, colour, atlas texel and blend.
 type Painted = ([i32; 4], [f32; 4], [u8; 4], Blend);
 
-/// Each quad of `l` at `ms` over an empty chart.
 fn painted(l: &Loaded, ms: i64) -> Vec<Painted> {
     let skin = l.ok().skin.clone();
     let atlas = skin.atlas(Variant::Lo, LIMITS, &|| false).unwrap();
@@ -55,7 +48,6 @@ fn black_and_white_draw_at_their_destination_with_its_colour_and_blend() {
     );
     let r = l.report();
     assert!(r.notes.is_empty(), "{:?}", r.notes);
-    // Two generated images, shared by the white destinations; no file.
     let u = r.usage;
     assert_eq!((u.elements, u.images, u.frames), (3, 2, 2));
     assert_eq!((u.file_attempts, u.files), (0, 0));
@@ -63,7 +55,6 @@ fn black_and_white_draw_at_their_destination_with_its_colour_and_blend() {
     assert_eq!(
         quads,
         [
-            // y up: 1080 − 20 − 40.
             ([10, 1_020, 300, 40], [1.0; 4], BLACK, Blend::Alpha),
             (
                 [0, 0, 1_920, 1_080],
@@ -78,8 +69,6 @@ fn black_and_white_draw_at_their_destination_with_its_colour_and_blend() {
 
 #[test]
 fn a_system_image_stretches_as_a_one_texel_image() {
-    // Stretch 1 keeps the 1×1 frame's aspect inside the destination;
-    // stretch 9 its native size; a trimming stretch is dropped.
     let l = import_body(
         r#""destination": [
             {"id": "-110", "stretch": 1, "dst": [{"x": 0, "y": 0, "w": 100, "h": 50}]},
@@ -93,8 +82,6 @@ fn a_system_image_stretches_as_a_one_texel_image() {
 
 #[test]
 fn a_system_image_goes_through_the_destination_rules() {
-    // Conditions, timers and tracks apply as to any image: an undefined
-    // op hides it, an unsupported timer drops it, a looped track keys it.
     let l = import_body(
         r#""destination": [
             {"id": "-111", "op": [7777], "dst": [{"w": 1, "h": 1}]},
@@ -109,17 +96,14 @@ fn a_system_image_goes_through_the_destination_rules() {
         "{:?}",
         r.notes
     );
-    // Neither white one is drawn, so only black is charged.
     assert_eq!(r.usage.images, 1);
     let alpha = |ms| -> Vec<f32> { painted(&l, ms).iter().map(|q| q.1[3]).collect() };
     assert_eq!(alpha(50), [127.5 / 255.0]);
-    // Its loop point is 0: at 150 ms it is at 50 again.
     assert_eq!(alpha(150), [127.5 / 255.0]);
 }
 
 #[test]
 fn an_offset_four_system_image_paints_sudden_plus() {
-    // Black SUDDEN+ paint over the default lanes, moved by the cover.
     let lid = cover("").replace(r#""id": "cover""#, r#""id": "-110""#);
     let l = with("", &[&lid]);
     assert_eq!(l.report().usage.file_attempts, 1, "a.png alone");
@@ -133,8 +117,6 @@ fn an_offset_four_system_image_paints_sudden_plus() {
         .map(|q| (round(q.rect), quad_texel(&atlas, q)))
         .collect();
     assert_eq!(shown, [([20, -20, 430, 600], BLACK)]);
-    // Stretch 5 fits a 1×1 frame to the destination's width, or keeps
-    // the destination where that frame would be taller.
     for (h, shown) in [(600, [20, 65, 430, 430]), (300, [20, 280, 430, 300])] {
         let lid = lid
             .replace(r#""offset": 4"#, r#""offset": 4, "stretch": 5"#)
@@ -144,7 +126,6 @@ fn an_offset_four_system_image_paints_sudden_plus() {
         d.view.cover = 500;
         assert_eq!(d.shown(1_000), [shown], "{h}");
     }
-    // Play-critical: moving it untimed refuses the skin (D3).
     let moving = lid.replace(
         r#""dst": [{"x": 20, "y": 800, "w": 430, "h": 600}]"#,
         r#""dst": [{"time": 0, "x": 20, "y": 800, "w": 430, "h": 600},
@@ -161,8 +142,6 @@ fn an_offset_four_system_image_paints_sudden_plus() {
     }
 }
 
-/// A stretch-5 SUDDEN+ paint of black over `[x, y, w, h]` (source
-/// coordinates, y up): its quads' rects at cover 0.
 fn trimmed_paint(x: i32, y: i32, w: i32, h: i32) -> Vec<[i32; 4]> {
     let lid = format!(
         r#"{{"id": "-110", "offset": 4, "stretch": 5,
@@ -174,20 +153,14 @@ fn trimmed_paint(x: i32, y: i32, w: i32, h: i32) -> Vec<[i32; 4]> {
 
 #[test]
 fn stretch_five_takes_the_sources_branch_for_any_sign() {
-    // The source trims when `h < w · ih / iw` (`skin/StretchType.java:
-    // 65-68, 140-150`): keeping the destination, else fitting a frame
-    // `w` high about the destination's centre. A model rect's y is
-    // 1080 − y − h.
+    // The source trims when `h < w · ih / iw` (`skin/StretchType.java:65-68,
+    // 140-150`): keeping the destination, else fitting a frame `w` high about
+    // the destination's centre.
     let cases = [
-        // w −100 < h: fitted −100 high about y 825, the centre.
         ((300, 800, -100, 50), [300, 305, -100, -100]),
-        // w 0 < h: fitted 0 high.
         ((300, 800, 0, 50), [300, 255, 0, 0]),
-        // h −50 < w 100: trimmed, the destination kept.
         ((200, 800, 100, -50), [200, 330, 100, -50]),
-        // h −50 < w 0: trimmed.
         ((300, 800, 0, -50), [300, 330, 0, -50]),
-        // w 100 > h 50: trimmed; w 100 < h 300: fitted 100 high.
         ((200, 800, 100, 50), [200, 230, 100, 50]),
         ((200, 800, 100, 300), [200, 80, 100, 100]),
     ];
@@ -198,8 +171,6 @@ fn stretch_five_takes_the_sources_branch_for_any_sign() {
 
 #[test]
 fn an_untimed_critical_fade_is_kept_with_one_d3_note() {
-    // Only its alpha changes, so the critical paint may run on `screen`
-    // (D3): admitted, fading in over 500 ms, with one deviation note.
     let fade = r#"{"id": "-111", "offset": 4,
         "dst": [{"time": 0, "x": 20, "y": 800, "w": 430, "h": 600, "a": 0},
                 {"time": 500, "x": 20, "y": 800, "w": 430, "h": 600, "a": 255}]}"#;
@@ -232,8 +203,6 @@ fn each_filter_charges_one_image_per_colour() {
     assert_eq!(filters, [Nearest, Linear, Nearest, Linear, Linear]);
 }
 
-/// A play skin of 31 images of 1,024 frames and one of `last`, each
-/// drawn with both filters, then `extra` destinations.
 fn frames_skin(last: &str, extra: &str) -> common::Loaded {
     let mut images: Vec<String> = (0..31)
         .map(|i| {
@@ -256,8 +225,6 @@ fn frames_skin(last: &str, extra: &str) -> common::Loaded {
 
 #[test]
 fn system_images_charge_the_frame_limit() {
-    // 31 grids of 1,024 frames and one of 1,023 (31 × 33), each with two
-    // filters: two frames short of the limit, which black and white take.
     let last = r#""w": 62, "h": 33, "divx": 31, "divy": 33"#;
     let both = r#", {"id": "-110", "dst": [{"w": 1, "h": 1}]},
                    {"id": "-111", "dst": [{"w": 1, "h": 1}]}"#;
@@ -268,8 +235,6 @@ fn system_images_charge_the_frame_limit() {
         (66, u32::try_from(MAX_SKIN_FRAMES).unwrap())
     );
     assert_eq!(l.ok().skin.sheet().frame_count(), MAX_SKIN_FRAMES);
-    // Either colour again charges nothing; black with the other filter
-    // is one frame past it.
     let again = format!("{both}{both}");
     assert_eq!(frames_skin(last, &again).report().usage.images, 66);
     let linear = format!(r#"{both}, {{"id": "-110", "filter": 1, "dst": [{{"w": 1, "h": 1}}]}}"#);
@@ -282,8 +247,6 @@ fn system_images_charge_the_frame_limit() {
     }
 }
 
-/// Seventeen 4096×3072 files and a 4096×`last` one, each drawn, then
-/// `extra` destinations.
 fn texels_skin(last: i32, extra: &str) -> Result<skin_beatoraja::Imported, ImportError> {
     let sources = common::join((0..18).map(|i| format!(r#"{{"id": "{i}", "path": "{i}.bmp"}}"#)));
     let images =
@@ -303,16 +266,11 @@ fn texels_skin(last: i32, extra: &str) -> Result<skin_beatoraja::Imported, Impor
 
 #[test]
 fn system_images_charge_the_texel_totals() {
-    // 17 × 12 Mi + 4096 × 3071 texels leaves 4,096 of the 216 Mi a
-    // variant holds: a system image fits.
     let one = ",\n{\"id\": \"-110\", \"dst\": [{\"w\": 1, \"h\": 1}]}";
     let r = texels_skin(3_071, one).unwrap().report;
     assert_eq!((r.usage.images, r.usage.files), (19, 18), "{:?}", r.notes);
-    // The files alone fill exactly 216 Mi and are accepted.
     let r = texels_skin(3_072, "").unwrap().report;
     assert_eq!((r.usage.images, r.usage.files), (18, 18), "{:?}", r.notes);
-    // A system image after them does not fit: the limit is located at
-    // its destination, on the definition's second line.
     match texels_skin(3_072, one) {
         Err(ImportError::Limit {
             limit,
@@ -326,9 +284,6 @@ fn system_images_charge_the_texel_totals() {
     assert_eq!(MAX_TOTAL_TEXELS, 18 * (4_096 * 3_072));
 }
 
-/// The banner and any other negative id stay dropped; the chart's stage
-/// file and back image (100, 101) are chart images on play
-/// (`import_chart_images.rs`), and generate no image.
 #[test]
 fn other_negative_ids_stay_dropped() {
     let l = import_body(
@@ -364,8 +319,6 @@ fn a_lua_skin_draws_system_images() {
          return skin\n",
     )]);
     let imported = common::lua_import(d.path()).unwrap().imported;
-    // The stage file is a chart image: no note, no image, nothing drawn
-    // with no image published.
     assert!(common::kinds(&imported.report).is_empty());
     assert!(imported.skin.has_chart_images());
     assert_eq!(imported.report.usage.images, 2);

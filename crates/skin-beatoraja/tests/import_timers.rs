@@ -1,6 +1,3 @@
-//! Timers: the built-in namespace, custom aliases, the rank `when`
-//! conditions, and untimed critical numbers (D3).
-
 mod common;
 
 use common::play::{judged, tally};
@@ -12,8 +9,6 @@ fn timer(why: TimerWhy) -> NoteKind {
     NoteKind::Timer(why)
 }
 
-/// Images on destination `timer`s: each moves from x 0 to 100 over
-/// 100 ms, then holds.
 fn images(timers: &[&str], custom: &str) -> common::Loaded {
     let dsts: Vec<String> = timers
         .iter()
@@ -32,7 +27,6 @@ fn images(timers: &[&str], custom: &str) -> common::Loaded {
     ))
 }
 
-/// A two-frame image cycled every 100 ms on image timer `t`.
 fn cycled(t: &str) -> common::Loaded {
     import_body(&format!(
         r#""image": [{{"id": "i", "src": "a", "w": 64, "h": 32, "divx": 2, "cycle": 100 {t}}}],
@@ -40,9 +34,6 @@ fn cycled(t: &str) -> common::Loaded {
     ))
 }
 
-/// `judgetimer` decides which grades start a lane's bomb timer: a
-/// judgment at or below it, PERFECT 0 to empty POOR 5
-/// (`play/JudgeManager.java:673`); 1 when absent (`JsonSkin.java:20`).
 #[test]
 fn judgetimer_is_the_bomb_threshold() {
     use bms_model::{Lane, TimeUs};
@@ -54,7 +45,6 @@ fn judgetimer_is_the_bomb_threshold() {
         Judgment::Bad,
         Judgment::Poor,
     ];
-    // Grade `g`'s press at 100 ms on lane 1, 5 for an empty POOR.
     let press = |g: usize| JudgeEvent {
         seq: 0,
         time: TimeUs(100 * common::play::MS),
@@ -125,9 +115,6 @@ fn timer_446_is_the_judgment_timer() {
     }
 }
 
-/// Timers 46 and 446 start on every judgment whether or not the skin
-/// draws a judge: as destination timers, through an alias and as cycle
-/// timers.
 #[test]
 fn judge_timers_need_no_judge() {
     let alias = r#"{"id": 10000, "timer": 446}"#;
@@ -143,7 +130,6 @@ fn judge_timers_need_no_judge() {
         assert!(d.frame(0, &[]).is_empty(), "{t}");
         assert_eq!(d.frame(10, &perfect).len(), 1, "{t}");
     }
-    // A cycle on 46 runs from the judgment.
     let mut d = cycled(r#", "timer": 46"#).drawn();
     let first = d.frame(10, &perfect)[0].uv;
     assert_ne!(d.frame(160, &[])[0].uv, first);
@@ -159,17 +145,14 @@ fn known_unsupported_and_unset_timers() {
         assert!(has(loaded.report(), timer(TimerWhy::Unsupported(n))));
         assert_eq!(loaded.report().usage.images, 0);
     }
-    // Timer 0 is never set: never drawn as a destination timer ...
     let loaded = images(&[r#""timer": 0,"#], "");
     assert!(has(loaded.report(), timer(TimerWhy::Unset(0))));
     assert_eq!(loaded.report().usage.images, 0);
-    // ... and frame 0 forever as a cycle timer.
     let loaded = cycled(r#", "timer": 0"#);
     assert!(has(loaded.report(), timer(TimerWhy::Unset(0))));
     let mut d = loaded.drawn();
     let first = d.frame(0, &[])[0].uv;
     assert_eq!(d.frame(150, &[])[0].uv, first);
-    // On a running timer the frame changes.
     let mut d = cycled(r#", "timer": 41"#).drawn();
     let first = d.frame(0, &[])[0].uv;
     assert_ne!(d.frame(150, &[])[0].uv, first);
@@ -190,26 +173,15 @@ fn timer_140_is_the_rhythm_clock() {
             loaded.report()
         );
         let mut d = loaded.drawn();
-        // 20 ms of play at 150 BPM: 50 ms of the 100 ms move.
         assert_eq!(d.rects(20), [[50, 1_070, 10, 10]], "{t}");
         assert_eq!(d.rects(32), [[80, 1_070, 10, 10]], "{t}");
     }
-    // A two-frame cycle of 100 ms on 140 shows its second frame from 50
-    // ms of its time: 20 ms of play.
     let mut d = cycled(r#", "timer": 140"#).drawn();
     let first = d.frame(0, &[])[0].uv;
     assert_eq!(d.frame(19, &[])[0].uv, first);
     assert_ne!(d.frame(20, &[])[0].uv, first);
 }
 
-/// Timer 2, the fade-out, runs on play only from a full play's published
-/// fade-out (docs/stage3.md D30): a destination on it is not drawn and a
-/// cycle on it stays on its first frame through READY (a 2 s lead-in),
-/// Playing, the audio tail's hold and Closing, while the READY, play and
-/// failure timers run; from the fade-out's start both run. Neither is
-/// noted or dropped. Told apart by width: 10 on timer 2, 11 on READY (40), 12
-/// on play (41), 13 on failure (3), 14 untimed; the cycles are 15 on
-/// timer 2 and 16 on READY.
 #[test]
 fn the_fade_out_timer_runs_only_in_the_fade_out() {
     use bms_model::TimeUs;
@@ -241,7 +213,6 @@ fn the_fade_out_timer_runs_only_in_the_fade_out() {
         ..context()
     };
     d.play = skin.prepare(&d.chart, &lead_in).unwrap();
-    // Each frame's widths, and the uv of each cycled image.
     let shown = |d: &mut Drawn, ms: i64| {
         let q = d.frame(ms, &[]);
         let w = |q: &skin_model::Quad| q.rect[2].round() as i32;
@@ -285,11 +256,9 @@ fn the_fade_out_timer_runs_only_in_the_fade_out() {
 
 #[test]
 fn custom_timers_alias_supported_built_ins() {
-    // A declaration in the built-in range has no effect.
     let loaded = images(&[r#""timer": 2999,"#], r#"{"id": 2999, "timer": 41}"#);
     assert!(has(loaded.report(), timer(TimerWhy::CustomBuiltin(2_999))));
     assert!(has(loaded.report(), timer(TimerWhy::Unsupported(2_999))));
-    // An alias of `play`; the last of an id wins.
     let custom = r#"{"id": 10000, "timer": 2999}, {"id": 10000, "timer": 41},
                     {"id": 10001, "timer": 10000}, {"id": 10002},
                     {"id": 10003, "timer": "script()"}, {"id": 10004, "timer": 58}"#;
@@ -302,8 +271,6 @@ fn custom_timers_alias_supported_built_ins() {
     }
 }
 
-/// The round's judgments behind an EX score of `ex`: PERFECTs and at most
-/// one GREAT.
 fn judged_ex(ex: u32) -> eval::Tally {
     let mut t = tally(ex, 1);
     t.counts.perfect = ex / 2;
@@ -313,17 +280,14 @@ fn judged_ex(ex: u32) -> eval::Tally {
 
 #[test]
 fn rank_timers_open_at_their_thresholds() {
-    // ⌈2·i·100/27⌉ for i = 18, 21, 24.
     for (id, ex) in [(348, 134), (349, 156), (350, 178)] {
         let mut d = images(&[&format!(r#""timer": {id},"#)], "").drawn();
         d.tally = judged_ex(ex - 1);
         assert!(d.frame(10, &[]).is_empty(), "{id}");
         d.tally = judged_ex(ex);
         assert_eq!(d.frame(20, &[]).len(), 1, "{id}");
-        // The timer starts when the condition first holds.
         assert_eq!(d.rects(70), [[50, 1_070, 10, 10]]);
     }
-    // At 27 notes each threshold is a whole score, 2·i, and opens there.
     for (id, ex) in [(348, 36), (349, 42), (350, 48)] {
         let mut d = images(&[&format!(r#""timer": {id},"#)], "").drawn_over(27);
         d.tally = judged_ex(ex - 1);
@@ -331,11 +295,9 @@ fn rank_timers_open_at_their_thresholds() {
         d.tally = judged_ex(ex);
         assert_eq!(d.frame(20, &[]).len(), 1, "{id}");
     }
-    // No notes: never.
     let mut d = images(&[r#""timer": 348,"#], "").drawn_over(0);
     d.tally = judged_ex(1_000);
     assert!(d.frame(10, &[]).is_empty());
-    // Each rank compiles once per skin.
     let loaded = images(
         &[r#""timer": 348,"#, r#""timer": 348,"#, r#""timer": 350,"#],
         "",
@@ -343,7 +305,6 @@ fn rank_timers_open_at_their_thresholds() {
     assert_eq!(loaded.report().usage.whens, 2);
 }
 
-/// A critical EX score with no timer and the given image fields and keys.
 fn untimed(image: &str, dst: &str) -> common::Loaded {
     import_body(&format!(
         r#""value": [{{"id": "v", "src": "n", "w": 120, "h": 20, "divx": 10, "digit": 4,
@@ -354,7 +315,6 @@ fn untimed(image: &str, dst: &str) -> common::Loaded {
 
 #[test]
 fn untimed_critical_numbers_vary_only_their_presentation_phase() {
-    // Static from 0 and perpetual: admitted without a note.
     for dst in [
         r#""dst": [{"time": 0, "w": 12, "h": 20}]"#,
         r#""timer": -1, "dst": [{"time": 0, "w": 12, "h": 20}]"#,
@@ -364,12 +324,9 @@ fn untimed_critical_numbers_vary_only_their_presentation_phase() {
         assert!(loaded.report().notes.is_empty(), "{dst}");
         assert_eq!(loaded.quads(0).len(), 1);
     }
-    // A cycle on a supported timer keeps it independent of the start.
     let n20 = r#", "w": 120, "divx": 20, "cycle": 100, "timer": 41"#;
     let accepted = untimed(n20, r#""dst": [{"w": 12, "h": 20}]"#);
     assert!(accepted.report().notes.is_empty());
-    // Alpha, a delayed first key, an ending window and an untimed cycle
-    // run on `screen` from READY, each noted once.
     for (image, dst) in [
         (
             "",
@@ -412,7 +369,6 @@ fn untimed_critical_numbers_vary_only_their_presentation_phase() {
         .len()
     };
     assert_eq!((ending(100), ending(101)), (1, 0));
-    // The untimed cycle's frame by `screen` time: 50 ms a frame.
     let uv = |ms| {
         untimed(
             r#", "w": 120, "divx": 20, "cycle": 100"#,
@@ -423,8 +379,6 @@ fn untimed_critical_numbers_vary_only_their_presentation_phase() {
     };
     assert_ne!(uv(0), uv(50));
     assert_eq!(uv(0), uv(100));
-    // Moving, resizing, turning or changing a colour channel other than
-    // alpha refuses.
     for dst in [
         r#""dst": [{"time": 0, "w": 12, "h": 20}, {"time": 100, "x": 5}]"#,
         r#""dst": [{"time": 0, "w": 12, "h": 20}, {"time": 100, "w": 24}]"#,
@@ -443,11 +397,9 @@ fn untimed_critical_numbers_vary_only_their_presentation_phase() {
             ),
             "{dst}: {e:?}"
         );
-        // On a timer of its own it imports, without a note.
         let timed = untimed("", &format!(r#""timer": 41, {dst}"#));
         assert_eq!(d3_notes(&timed), 0, "{dst}");
     }
-    // An untimed decorative number animates freely, without a note.
     let l = import_body(
         r#""value": [{"id": "v", "src": "n", "w": 120, "h": 20, "divx": 10, "digit": 4,
                       "ref": 100, "cycle": 100}],
@@ -457,11 +409,6 @@ fn untimed_critical_numbers_vary_only_their_presentation_phase() {
     assert_eq!(d3_notes(&l), 0);
 }
 
-/// The key-on timers 100–107 and key-off timers 120–127 map through the
-/// import to the scratch's and keys 1–7's `press` and `release`, running
-/// from the frame's lane input, one excluding the other; 108, 109, 128 and
-/// 129, keys this 7-key mode does not have, are never set: never drawn,
-/// whatever the input, and never another lane's.
 #[test]
 fn key_on_and_key_off_timers_follow_the_lane_input() {
     use bms_model::{Lane, TimeUs};
@@ -481,15 +428,11 @@ fn key_on_and_key_off_timers_follow_the_lane_input() {
             loaded.report()
         );
         let mut d = loaded.drawn();
-        // Never pressed: neither runs.
         assert!(d.frame(10, &[]).is_empty(), "{n}");
-        // Held from 10 ms: key-on only, 40 ms along at 50 ms.
         d.input.press(lane, TimeUs(10 * common::play::MS));
         assert_eq!(d.rects(50), [[40, 1_070, 10, 10]], "{n}");
-        // Released at 60 ms: key-off only, 20 ms along at 80 ms.
         d.input.release(lane, TimeUs(60 * common::play::MS));
         assert_eq!(d.rects(80), [[20, 1_070, 10, 10]], "{n}");
-        // Another lane's input runs neither.
         let mut d = images(&[&format!(r#""timer": {on},"#)], "").drawn();
         let other = Lane::new((n + 1) % 8).unwrap();
         d.input.press(other, TimeUs(0));

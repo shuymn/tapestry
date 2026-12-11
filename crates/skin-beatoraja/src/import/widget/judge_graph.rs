@@ -1,18 +1,10 @@
 //! A `judgegraph` (`skin/json/JsonSkin.java:263-271`,
 //! `skin/json/JsonSkinObjectLoader.java:475-481`,
-//! `skin/SkinNoteDistributionGraph.java` at `0.8.9`), drawn on a generated
-//! chip grid and a white image: on a result skin, types 1 (by judgment)
-//! and 2 (early and late) become the model's judge graph; on a play skin,
-//! type 0 becomes its notes graph, the chart's notes by second, and types
-//! 1 and 2 the same judge graphs drawn from the play's judgments so far
-//! over the notes graph's bins. Any other type is dropped with a note:
-//! type 0 on a result and types 1 and 2 on selection are not drawn.
-//!
-//! Its destination keeps its track, timer, visibility, blend, colour,
-//! alpha and angle; its stretch fits the whole graph as the source fits
-//! its texture ([`fit`]). A `filter` is noted and ignored: the graph's
-//! quads are solid and its chips' gaps whole texels, so there is nothing
-//! to soften. A flag field is on only at 1, as the source reads it.
+//! `skin/SkinNoteDistributionGraph.java` at `0.8.9`), drawn on a generated chip
+//! grid and a white image: on a result skin, types 1 (by judgment) and 2 (early
+//! and late) become the model's judge graph; on a play skin, type 0 becomes its
+//! notes graph, the chart's notes by second, and types 1 and 2 the same judge
+//! graphs drawn from the play's judgments so far over the notes graph's bins.
 
 use bms_model::TimeUs;
 use skin_model::{Filter, GraphFit, JudgeGraphDef, JudgeGraphKind, ScreenKind, Source};
@@ -22,8 +14,6 @@ use super::super::report::{NoteKind, Span};
 use super::super::{Cx, Dst, Opts};
 use crate::error::ImportError;
 
-/// The model fit of stretch mode `mode` (`skin/StretchType.java`): the
-/// source's unknown modes and -1 stretch to the rect.
 pub(crate) fn fit(mode: i32) -> GraphFit {
     match mode {
         1 => GraphFit::Inner,
@@ -36,15 +26,10 @@ pub(crate) fn fit(mode: i32) -> GraphFit {
     }
 }
 
-/// The lit texels of each 5 × 5 chip cell across and down: 4, or 5 on an
-/// axis without a gap.
 fn lit(no_gap_x: bool, no_gap_y: bool) -> [u8; 2] {
     [4 + u8::from(no_gap_x), 4 + u8::from(no_gap_y)]
 }
 
-/// A graph's or visualizer's destination: on play it moves with LIFT,
-/// SUDDEN+ and HIDDEN+ (offsets 3 to 5), as every object the source draws
-/// does (`skin/SkinObject.java:404-428`).
 pub(super) fn follows() -> Opts<'static> {
     Opts {
         follow: true,
@@ -53,8 +38,6 @@ pub(super) fn follows() -> Opts<'static> {
 }
 
 impl Cx<'_> {
-    /// A graph's destination options: [`follows`] on play; elsewhere the
-    /// screen's own, as there are no lane covers to follow.
     pub(super) fn graph_opts(&self) -> Opts<'static> {
         if self.kind == ScreenKind::Play {
             follows()
@@ -63,7 +46,6 @@ impl Cx<'_> {
         }
     }
 
-    /// The judge graph record `rec` at `dst`.
     pub(in super::super) fn judge_graph(&mut self, dst: Dst, rec: u32) -> Result<(), ImportError> {
         let at = dst.span;
         let role = Role::Decorative.or_failure(dst.failure);
@@ -102,8 +84,6 @@ impl Cx<'_> {
             solid: 0,
             fit,
         };
-        // Its quads at worst, the play's cursors included, before its images
-        // are added; spent if it is later refused.
         let quads = if self.kind == ScreenKind::Play {
             def.play_quads()
         } else {
@@ -126,8 +106,6 @@ impl Cx<'_> {
         self.push(c, Source::JudgeGraph(index), t)
     }
 
-    /// The opaque white system image the graphs and visualizers tint, drawn
-    /// nearest, charged and added once; a limit is located at `at`.
     pub(super) fn graph_white(&mut self, at: Span) -> Result<u32, ImportError> {
         let white = [255; 4];
         if let Some(i) = self.assets.system(white, Filter::Nearest) {
@@ -139,7 +117,6 @@ impl Cx<'_> {
             .map_err(|l| self.limit(at, l))
     }
 
-    /// A graph or visualizer element's track: each key's rect, unbaked.
     pub(super) fn graph_track(
         &mut self,
         c: &super::super::Common,
@@ -159,8 +136,6 @@ mod tests {
 
     use super::{fit, lit};
 
-    /// Every stretch mode maps to its fit; -1, 0 and unknown modes
-    /// stretch.
     #[test]
     fn stretch_modes_map_to_fits() {
         let got: Vec<GraphFit> = (-1..=11).map(fit).collect();

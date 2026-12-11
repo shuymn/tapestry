@@ -1,71 +1,3 @@
-//! The Lua conversion report (docs/stage3.md §3, the conversion report),
-//! for the developer's PC:
-//! `lua_report [--autoplay on|off] [--bga on|autoplay|off]
-//! [--class veryhard|hard|normal|easy|veryeasy|none] [--level <n>|pending]
-//! [--total <n>] [--notes <n>] [--result dense] [--option <name> <item>]...
-//! [--file <name> <candidate>]... [--local] <root> <entry> [<root> <entry>]...`
-//! imports each Lua skin (or JSON skin, an `entry` ending in `.json`,
-//! which reports its outcome, kind, notes and frames alone), `entry`
-//! relative to its skin folder `root`,
-//! with its default configuration, but for what `--option` and `--file`
-//! name and the BGA setting `--bga` gives (`on` by default; `autoplay`
-//! reads `--autoplay`, off when not given), on the scene of the kind its header names, against import facts
-//! with autoplay, the chart's judgment class and its play level as given
-//! (`none` for a chart in no class, `pending` for a level the base
-//! snapshot has pending; each
-//! unavailable when not given), the chart's gauge total and its note
-//! count as `--total` and `--notes` give them (read by a play text's
-//! value only; unavailable when not given, so the text keeps its read) and, with `--result dense`, a result
-//! scene's view known: a ready result with a known best, its chart of
-//! the judgment class given, dense timelines (512 bins of 2 s, every
-//! channel 9 and 19 notes unjudged), a gauge
-//! history crossing its border in every column and a deviation in every
-//! ms slot, over which a result skin that imports is then drawn (its
-//! widget charge, quad capacity, the most quads a frame drew, the quads
-//! dropped and the chip quads), as a decision skin that imports is drawn
-//! over its declared scene and fade-out with placeholder labels; and
-//! prints its kind, what did not convert
-//! as allowlisted counts and outcomes, how many script and unread-entry
-//! roots its configured table holds, a record per callback consumer
-//! (where it is defined, its field, role, disposition and reason, why a
-//! callback classified but never consumed was left, and each inert
-//! function the source never reads), a selection or result runtime's one
-//! frame over a zero state (whether its notes are complete, its stops,
-//! and each note: the id it does not answer with what it gave, or the
-//! callback whose call failed, located), and the import facts it read and
-//! recorded, each skin by its index in the arguments and each file by its
-//! index among those it consulted, then the skins per kind (`none` for a
-//! header refused). It prints no source, name, path, string or Lua error,
-//! except under `--local`: each runtime note is then followed by its file,
-//! and each record by a `local` line with its file, the destination it was
-//! consumed for (its index, the kind its `id` names and that `id`) and,
-//! when it lowered, whether its generated expression is a constant, that
-//! expression and its guards, and the report adds the configuration as
-//! resolved and a `destination` line per destination with what the import
-//! made of it and its notes. That output stays on the developer's PC.
-//! Each imported gauge widget is listed with its segments and motion.
-//!
-//! `lua_report --catalogue <root> <entry> [<root> <entry>]...` prints, per
-//! skin, its header as the importer parses it, one tab-separated line per
-//! named option item (`option`, the option, the item) and per named file
-//! choice candidate (`file`, the choice, the candidate), its names'
-//! backslashes, tabs, CRs and LFs escaped: the rows the walk toggles, in
-//! its order (configuration n is a skin's n-th row). A JSON skin's header
-//! is read as the JSON import reads it. It names the skin's own options,
-//! so it too stays on the developer's PC.
-//!
-//! `lua_report --walk <records> <root> <entry> [<root> <entry>]...` walks
-//! each skin's default configuration and each catalogue row toggled alone
-//! under `--autoplay off --class normal --level 12` (and `--result dense`
-//! for a result skin), a refusal attempted once more, writes one
-//! record per skin and configuration to `<records>` and prints, per skin,
-//! the configurations walked and how many imported ([`walk`]).
-//!
-//! `lua_report --compare <kept> <new>` compares two walks' records and
-//! exits 1 on a new failure, 2 when a skin must be re-baselined or a
-//! configuration could not be judged, else 0 ([`compare`]). Neither mode
-//! prints a skin's names, paths or strings, nor its file arguments.
-
 mod catalogue;
 mod compare;
 mod label;
@@ -107,10 +39,6 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-/// The snapshot the flags at the front of `args` give, its scene each
-/// skin's own, the configuration they name, whether `--local` asks for the
-/// developer-local detail, and the arguments after them; `None` for a flag
-/// it does not read.
 fn facts(mut args: &[String]) -> Option<(ImportFacts, Choice, bool, &[String])> {
     let mut facts = ImportFacts::unavailable(ScreenKind::Play);
     let mut choice = Choice::default();
@@ -187,8 +115,6 @@ fn facts(mut args: &[String]) -> Option<(ImportFacts, Choice, bool, &[String])> 
             }
             [flag, ..] if flag.starts_with("--") => return None,
             _ => {
-                // A dense view shows the class `--class` gives, whatever
-                // the flags' order, as the attempt's chart carries it.
                 if let (Some(view), Fact::Known(class)) = (&mut choice.result, facts.judge_class) {
                     view.chart.judge_class = class.map(JudgeClass::index);
                     facts.result = Fact::Known(ResultFields::of(view));
@@ -199,12 +125,6 @@ fn facts(mut args: &[String]) -> Option<(ImportFacts, Choice, bool, &[String])> 
     }
 }
 
-/// The view `--result dense` gives: a ready result with every best value
-/// known, timing statistics, dense timelines (512 bins of 2 s, each
-/// channel 9 and 100 notes a bin, 19 of them unjudged), a gauge history
-/// whose every column crosses the border (an even column rising from 70 %
-/// to 90 %, an odd one falling back), and a deviation in every ms slot
-/// (up to 250) over 7-key judge areas.
 fn dense_view() -> ResultView {
     let pct = |p: i64| rules::GaugeValue(p * rules::GaugeValue::PERCENT);
     let column = |i: usize| {
@@ -261,8 +181,6 @@ fn dense_view() -> ResultView {
     }
 }
 
-/// A record's `local` line: its file, the destination it was consumed
-/// for, and what it lowered to.
 fn local_line(l: &Local) -> String {
     let mut s = format!("    local file {:?}", l.file);
     match &l.element {
@@ -285,7 +203,6 @@ fn local_line(l: &Local) -> String {
     s
 }
 
-/// A destination's `destination` line and its `note` lines.
 fn destination_lines(e: &DestinationEntry) -> String {
     let id =
         e.id.as_deref()
@@ -309,8 +226,6 @@ fn destination_lines(e: &DestinationEntry) -> String {
     s
 }
 
-/// Whether a runtime book's list holds every note it was given: complete,
-/// or incomplete with the occurrences counted past the cap.
 fn completeness(dropped: u64) -> String {
     if dropped == 0 {
         "complete".to_owned()
@@ -322,7 +237,6 @@ fn completeness(dropped: u64) -> String {
     }
 }
 
-/// A runtime note's line: what it is and where, by module index.
 fn runtime_note(n: &RuntimeNoteRecord) -> String {
     let what = label::runtime_what(n);
     let what = match (n.id, &n.gave) {
@@ -339,7 +253,6 @@ fn runtime_note(n: &RuntimeNoteRecord) -> String {
     format!("{what} at {at}")
 }
 
-/// Skin `index`'s report, its `local` lines included when they are there.
 fn report(index: usize, survey: &Survey) -> String {
     let mut s = String::new();
     let mut line = |l: &str| {
@@ -501,8 +414,6 @@ fn report(index: usize, survey: &Survey) -> String {
     s
 }
 
-/// The survey of `entry` in `root`: a JSON skin (an entry ending in
-/// `.json`) takes the JSON import, every other entry the Lua one.
 fn survey_entry(
     root: &str,
     entry: &str,
@@ -527,8 +438,6 @@ fn survey_entry(
     }
 }
 
-/// `s` with its backslashes, tabs, CRs and LFs escaped, so that it stays
-/// one field of a tab-separated row.
 fn escaped(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -543,9 +452,6 @@ fn escaped(s: &str) -> String {
     out
 }
 
-/// The header catalogue of each `<root> <entry>` pair in `args`, as
-/// `--catalogue` prints it: the walk's rows ([`catalogue::rows`]) by name; a
-/// header refused prints its refusal's label.
 fn catalogue(args: &[String]) -> String {
     let mut s = String::new();
     for pair in args.chunks(2) {
@@ -577,7 +483,6 @@ fn catalogue(args: &[String]) -> String {
     s
 }
 
-/// What a mode printed and its exit code.
 struct Done {
     code: i32,
     out: String,
@@ -596,12 +501,10 @@ impl Done {
     }
 }
 
-/// `--walk <records> <root> <entry>...` over `src`.
 fn walk_mode(records: &str, src: &mut dyn walk::Source, skins: &[walk::Skin], build: &str) -> Done {
     let (walked, summary) = walk::walk(src, skins, build);
     let text = match walked.to_text() {
         Ok(t) => t,
-        // The serializer failed: nothing is written, and no summary given.
         Err(e) => return Done::fail(e),
     };
     if let Err(e) = std::fs::write(records, text) {
@@ -620,7 +523,6 @@ fn walk_mode(records: &str, src: &mut dyn walk::Source, skins: &[walk::Skin], bu
     }
 }
 
-/// `--compare <kept> <new>`.
 fn compare_mode(kept: &str, new: &str) -> Done {
     let read = |path: &str, name: &str| {
         std::fs::read_to_string(path)
@@ -638,8 +540,6 @@ fn compare_mode(kept: &str, new: &str) -> Done {
     }
 }
 
-/// The walk's and the comparison's command lines; `None` for a usage
-/// error.
 fn new_mode(flag: &str, args: &[String]) -> Option<Done> {
     match (flag, args) {
         ("--walk", [records, pairs @ ..]) => {
@@ -670,7 +570,6 @@ fn new_mode(flag: &str, args: &[String]) -> Option<Done> {
     }
 }
 
-/// The running build's identity: the SHA-256 of its executable.
 fn build_identity() -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let bytes = std::env::current_exe()
@@ -679,8 +578,6 @@ fn build_identity() -> Result<String, String> {
     Ok(walk::hex(&Sha256::digest(&bytes)))
 }
 
-/// The command line's arguments; `None` when one is not valid Unicode
-/// (never printed: it may name a skin).
 fn arguments() -> Option<Vec<String>> {
     std::env::args_os()
         .skip(1)
@@ -794,8 +691,6 @@ mod tests {
         );
     }
 
-    /// A result skin's callback no expression represents is reported as
-    /// the runtime's, and one runtime frame over a zero state is printed.
     #[test]
     fn a_runtime_callback_is_reported_and_run_once() {
         let a = args("root s.luaskin");
@@ -848,13 +743,6 @@ mod tests {
         );
     }
 
-    /// The result skin the runtime-note tests import, entry
-    /// `result.luaskin` and module `parts.lua`: its EX score and its clear
-    /// status's image (the profile's essentials), and four runtime
-    /// callbacks in this order: a number's value reading number 300 on its
-    /// first call (78 after), a draw in `parts.lua` reading text 9001 and
-    /// raising, a draw reading option 901, and a draw in `parts.lua`
-    /// calling an import-only capability.
     const NOTES_ENTRY: &str = "local skin = { type = 7, name = \"t\", w = 1920, h = 1080 }
 if not skin_config then return skin end
 local ms = require(\"main_state\")
@@ -879,7 +767,6 @@ skin.destination = {
 return skin
 ";
 
-    /// [`NOTES_ENTRY`]'s module.
     const NOTES_PARTS: &str = "local ms = require(\"main_state\")
 local k = 0
 local M = {}
@@ -888,7 +775,6 @@ M.import_only = function() k = k + 1 return skin_config.get_path(\"a.png\") ~= n
 return M
 ";
 
-    /// A skin folder holding `files` and the 64-pixel sheet `a.png`.
     fn skin_folder(files: &[(&str, &str)]) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         image::RgbaImage::from_pixel(64, 64, image::Rgba([255; 4]))
@@ -900,9 +786,6 @@ return M
         d
     }
 
-    /// The survey of the result skin `entry` in `d`, its runtime frame's
-    /// time budget out of reach: what the callbacks give is not the
-    /// clock's to decide.
     fn result_survey(d: &tempfile::TempDir, entry: &str, local: bool) -> Survey {
         let a = args("root s.luaskin");
         let (f, choice, _, _) = facts(&a).unwrap();
@@ -921,8 +804,6 @@ return M
         )
     }
 
-    /// The line and column (characters, from 1) where `needle` starts in
-    /// `text`, found once.
     fn place(text: &str, needle: &str) -> (usize, usize) {
         assert_eq!(text.matches(needle).count(), 1, "{needle:?} once");
         let before = &text[..text.find(needle).unwrap()];
@@ -932,12 +813,6 @@ return M
         )
     }
 
-    /// The report's runtime frame names each runtime note: an unanswered
-    /// id with what the skin read in its place, a failed callback, an
-    /// import-only call and its error, each by module index, line and
-    /// column, in the order they came; it says the list is complete and
-    /// that nothing stopped. No file name or Lua error is printed, and
-    /// under `--local` each note's file follows it.
     #[test]
     fn a_runtime_frame_names_its_notes() {
         let d = skin_folder(&[("result.luaskin", NOTES_ENTRY), ("parts.lua", NOTES_PARTS)]);
@@ -974,11 +849,8 @@ return M
         for hidden in ["result.luaskin", "parts.lua", "s1032-marker"] {
             assert!(!printed.contains(hidden), "{hidden}: {printed}");
         }
-        // Under `--local`, each note is followed by its file.
         let s = result_survey(&d, "result.luaskin", true);
         let printed = report(0, &s);
-        // The notes' block: the summary, each note and its file, up to the
-        // consumer records (whose `local` lines follow them).
         let lines: Vec<&str> = printed
             .lines()
             .skip_while(|l| !l.starts_with("  runtime notes: "))
@@ -1001,9 +873,6 @@ return M
         assert!(!printed.contains("s1032-marker"), "{printed}");
     }
 
-    /// A result skin whose `count` draws each raise, one per line, then a
-    /// number whose value reads ids 100001 to 100010 in one call: `count`
-    /// + 10 notes in one frame.
     fn cap_skin(count: usize) -> String {
         let mut s = String::from(
             "local skin = { type = 7, name = \"t\", w = 1920, h = 1080 }
@@ -1034,11 +903,6 @@ skin.destination = {
         s
     }
 
-    /// The report lists a full book's notes and no more, says it is
-    /// incomplete with the occurrences past the cap, and keeps the first
-    /// that came: the 4 090 errors, then ids 100001 to 100006. The control,
-    /// five errors fewer, lists all 4 095 notes, every id, and is
-    /// complete.
     #[test]
     fn the_report_lists_up_to_the_cap_and_says_it_is_incomplete() {
         let cap = skin_beatoraja::limits::MAX_NOTES;
@@ -1089,9 +953,6 @@ skin.destination = {
         }
     }
 
-    /// `--result dense` makes a result scene's view known, and a result
-    /// skin that imports with it is drawn over it: its judge graph's chips,
-    /// every bin's grey and channels, are in the frame, nothing dropped.
     #[test]
     fn a_result_import_with_the_result_flag_draws_its_judge_graph() {
         let a = args("--result dense root s.luaskin");
@@ -1137,8 +998,6 @@ skin.destination = {
         assert!(frames.widget_quads >= 5_702);
         let printed = report(0, &s);
         assert!(printed.contains("  frames: widget charge "), "{printed}");
-        // Without the flag the best's BP difference is unavailable: the
-        // skin reading it while it loads stops the import.
         let plain_args = args("root s.luaskin");
         let plain = facts(&plain_args).unwrap();
         let s = survey_with(
@@ -1154,10 +1013,6 @@ skin.destination = {
         assert!(s.frames.is_none());
     }
 
-    /// A JSON result skin takes the JSON import, and with `--result dense`
-    /// its gauge graph and distribution draw over the dense view: the
-    /// gauge graph's back and every column's line, the distribution's
-    /// cut columns, nothing dropped.
     #[test]
     fn a_json_result_skin_draws_its_graphs_over_the_dense_view() {
         let a = args("--result dense root s.json");
@@ -1196,11 +1051,7 @@ skin.destination = {
         assert_eq!(s.kind, Some(ScreenKind::Result));
         let frames = s.frames.unwrap();
         assert_eq!(frames.dropped, 0);
-        // The two graphs and the four-digit number.
         assert_eq!(frames.widget_quads, 1_443 + 1_516 + 4);
-        // Both graphs drew: at least two pieces of each of the gauge graph's
-        // 288 line columns and of the distribution's 301 barred
-        // columns.
         assert!(frames.most > 288 * 2 + 301 * 2, "{}", frames.most);
         assert!(
             survey_json(d.path(), "s.json", &Choice::default())
@@ -1313,7 +1164,6 @@ skin.destination = {
         for name in ["a.png", "b.png"] {
             std::fs::write(d.path().join(name), []).unwrap();
         }
-        // The command line's own flags, as `main` passes them on.
         let run = |line: &str| {
             let a = args(line);
             let (_, choice, local, _) = facts(&a).unwrap();
@@ -1337,8 +1187,6 @@ skin.destination = {
         }
     }
 
-    /// A play skin's report prints its declared ending as read: the
-    /// margin and the fade-out in ms, a negative fade-out read as 0.
     #[test]
     fn a_play_skins_report_prints_its_ending() {
         let d = tempfile::tempdir().unwrap();
@@ -1368,9 +1216,6 @@ skin.destination = {
         );
     }
 
-    /// A play skin's report counts its elements per timer and gives its
-    /// atlas plan under the device's limits in each variant: timer 2, the
-    /// fade-out, counts under its schema name.
     #[test]
     fn a_play_skins_report_counts_its_timers_and_plans_its_atlas() {
         let d = tempfile::tempdir().unwrap();
@@ -1415,8 +1260,6 @@ skin.destination = {
         assert!(!out.contains("no chart layer"), "{out}");
     }
 
-    /// An element on a compiled timer callback counts under `program`,
-    /// apart from built-in and `when` timers, and the total counts it.
     #[test]
     fn a_compiled_timer_callback_counts_as_program() {
         let d = tempfile::tempdir().unwrap();

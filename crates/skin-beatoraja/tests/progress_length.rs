@@ -1,13 +1,12 @@
-//! The load's progress, the play's progress and the chart's length on a
-//! play skin (docs/stage3.md R3, "Play readouts"): number 165 reads
-//! `load.percent` (`skin/property/IntegerPropertyFactory.java:224-229`),
-//! graph 102 fills `load.percent / 100` and graph 101
-//! `time.progress_ppm / 10⁶` (`skin/property/FloatPropertyFactory.java:
-//! 128-137, 284-290`, `skin/SkinGraph.java:98-106`), and numbers 1163 and
-//! 1164 read the chart's 1× length's whole minutes and seconds within
-//! the minute (`IntegerPropertyFactory.java:473-478`), the same at
-//! every practice speed and while loading from the chosen chart's library
-//! length. JSON by id and name, and Lua.
+//! The load's progress, the play's progress and the chart's length on a play
+//! skin (docs/stage3.md R3, "Play readouts"): number 165 reads `load.percent`
+//! (`skin/property/IntegerPropertyFactory.java:224-229`), graph 102 fills
+//! `load.percent / 100` and graph 101 `time.progress_ppm / 10⁶`
+//! (`skin/property/FloatPropertyFactory.java:128-137, 284-290`,
+//! `skin/SkinGraph.java:98-106`), and numbers 1163 and 1164 read the chart's 1×
+//! length's whole minutes and seconds within the minute
+//! (`IntegerPropertyFactory.java:473-478`), the same at every practice speed
+//! and while loading from the chosen chart's library length.
 
 mod common;
 
@@ -20,11 +19,6 @@ use skin_beatoraja::lua::Disposition;
 use skin_beatoraja::{Cancel, Config, DeviationId, NoteKind, read_lua_header};
 use skin_model::{Attempt, PlayContext, Quad};
 
-/// The EX score (one cell at y 0, the lowest on the canvas, for the
-/// glyphs), number 165 (three cells at y 50), 1163 and 1164 (two cells at
-/// y 100 and 150), graph 102 across (200 × 20 at y 300) and up (20 × 200
-/// at x 500, y 400), and graph 101 across (200 × 20 at y 340); `refs`
-/// names the three numbers' properties.
 fn skin_with(refs: [&str; 3]) -> common::Loaded {
     let [load, min, sec] = refs;
     import_body(&format!(
@@ -55,24 +49,17 @@ const BY_NAME: [&str; 3] = [
     r#""value": "chartlength_second""#,
 ];
 
-/// The canvas rows (y down) of the three numbers and the bars.
 const ROW_LOAD: i32 = 1_010;
 const ROW_MIN: i32 = 960;
 const ROW_SEC: i32 = 910;
-/// Graph 102 across: `[100, 760, 200·f, 20]`; up: `[500, 480 + 200(1 − f),
-/// 20, 200·f]`; graph 101 across: `[100, 720, 200·f, 20]`.
 const TOP_LOAD_ACROSS: i32 = 760;
 const TOP_SONG_ACROSS: i32 = 720;
 
-/// What a frame shows.
 #[derive(Debug, PartialEq)]
 struct Shown {
     load: String,
     min: String,
     sec: String,
-    /// Graph 102 across, graph 102 up and graph 101 across: each one's
-    /// rect, rounded, and its uv's width or height over the image's
-    /// full one, in thousandths.
     bars: [Option<([i32; 4], i32)>; 3],
 }
 
@@ -86,7 +73,6 @@ fn digits(glyph: &HashMap<[u32; 4], char>, quads: &[Quad], row: i32) -> String {
     cells.into_iter().map(|(_, c)| c).collect()
 }
 
-/// The full uv of the bars' image: its width and height.
 #[derive(Clone, Copy)]
 struct Full([f32; 2]);
 
@@ -114,7 +100,6 @@ fn shown(glyph: &HashMap<[u32; 4], char>, full: Full, quads: &[Quad]) -> Shown {
     }
 }
 
-/// One tap at 2 s, the chart's last object, its 1× length `length`.
 fn chart(length: TimeUs) -> Chart {
     let mut c = ChartBuilder::new(150_000)
         .tap(Lane::new(1).unwrap(), TimeUs(2_000 * MS))
@@ -124,8 +109,6 @@ fn chart(length: TimeUs) -> Chart {
     c
 }
 
-/// The glyphs and the bars' full uv, read from a play frame at the end
-/// (both bars full).
 fn calibrate(skin: &skin_model::Skin) -> (HashMap<[u32; 4], char>, Full) {
     let mut d = Drawn::over(skin.clone(), &chart(TimeUs(0)));
     let glyph = d.ex_glyphs(3_000);
@@ -137,9 +120,6 @@ fn calibrate(skin: &skin_model::Skin) -> (HashMap<[u32; 4], char>, Full) {
     (glyph, Full([r.uv[2] - r.uv[0], r.uv[3] - r.uv[1]]))
 }
 
-/// C14, C15: each number and graph is kept with one D4 note (the load's
-/// curve, the progress's floored share and practice span, the length from notes and
-/// background sounds) and nothing else.
 #[test]
 fn the_readouts_and_graphs_import_with_a_d4_note() {
     for refs in [BY_ID, BY_NAME] {
@@ -149,10 +129,6 @@ fn the_readouts_and_graphs_import_with_a_d4_note() {
     }
 }
 
-/// C14: in a play, 165 reads 100 and graph 102 is full both ways; graph
-/// 101 fills `time.progress_ppm / 10⁶` across: 0 wide in READY, 250 000 ppm a
-/// quarter (50 of 200 px) at 1.75 s, 1 at and after the play's finish
-/// point at 7 s, the tap at 2 s plus 5 s.
 #[test]
 fn a_play_reads_the_load_full_and_the_progress() {
     for refs in [BY_ID, BY_NAME] {
@@ -187,9 +163,6 @@ fn a_play_reads_the_load_full_and_the_progress() {
     }
 }
 
-/// C14: while loading at 45 %, 165 reads 45, graph 102 fills 0.45 of its
-/// width (90 of 200 px, from the left) and of its height (90 px, from the
-/// bottom), each cutting its uv alike; graph 101 is 0 wide, as in READY.
 #[test]
 fn loading_reads_the_loads_percent() {
     for refs in [BY_ID, BY_NAME] {
@@ -215,11 +188,6 @@ fn loading_reads_the_loads_percent() {
     }
 }
 
-/// C15: 1163 and 1164 are `⌊L/60 000⌋` and `⌊L/1 000⌋ % 60` of the
-/// chart's 1× length L in ms: 125 400 → 2, 5; 3 690 000 (an hour, a
-/// minute and a half) → 61, 30; 0 → 0, 0.
-/// The same while loading from the frame's chosen length; nothing while
-/// it gives none.
 #[test]
 fn the_length_reads_whole_minutes_and_seconds() {
     for refs in [BY_ID, BY_NAME] {
@@ -257,15 +225,8 @@ fn the_length_reads_whole_minutes_and_seconds() {
     }
 }
 
-/// A chart of 1× length 125.4 s at 120 BPM: a tap in measure 1 and one
-/// at 0.7 of measure 62 (124 s + 1.4 s).
 const LENGTH_BMS: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#06211:00000000000000010000\n";
 
-/// C15, continuity: one chart of 1× length 125 400 ms, loaded at half
-/// speed (k = 10), reads 2, 5 on its loading frame (the length its
-/// library summary gives), on its READY frame and in two practice rounds,
-/// where the loaded chart's own summary, in real times at that speed,
-/// gives 250 800 ms: 4, 10.
 #[test]
 fn the_length_is_the_1x_charts_from_loading_through_practice() {
     let l = skin_with(BY_ID);
@@ -327,10 +288,6 @@ fn the_length_is_the_1x_charts_from_loading_through_practice() {
     }
 }
 
-/// A Lua play skin: graphs of type 102 and 101 by their `type`, number
-/// `ref` 165, 1163 and 1164, and callbacks reading `number(165)`,
-/// `number(1163)` and `number(1164)`, each image `w` its destination's
-/// width.
 fn lua_skin() -> (tempfile::TempDir, skin_beatoraja::LuaImported) {
     let d = tempfile::tempdir().unwrap();
     let lua = "local skin = { type = 0, name = \"t\", w = 1920, h = 1080 }\n\
@@ -356,10 +313,6 @@ fn lua_skin() -> (tempfile::TempDir, skin_beatoraja::LuaImported) {
     (d, i)
 }
 
-/// C14, C15 through Lua: graph 102 at 45 % while loading is 90 px wide,
-/// graph 101 a quarter of the way to the finish (1.75 s of 7 s) is 50 px;
-/// the callbacks read 45 while
-/// loading and 2, 5 for a length of 125 400 ms (never 4).
 #[test]
 fn a_lua_skin_reads_the_progresses_and_the_length() {
     let (_d, i) = lua_skin();
@@ -370,7 +323,6 @@ fn a_lua_skin_reads_the_progresses_and_the_length() {
     loader.length = Some(TimeUs(125_400 * MS));
     let mut widths: Vec<i32> = loader.rects(100).iter().map(|r| r[2]).collect();
     widths.sort_unstable();
-    // Graph 101 reads 0 while loading.
     assert!(widths.contains(&90), "{widths:?}");
     assert!(!widths.contains(&200), "{widths:?}");
     assert_eq!(
@@ -386,6 +338,5 @@ fn a_lua_skin_reads_the_progresses_and_the_length() {
     );
     let mut widths: Vec<i32> = d.rects(1_750).iter().map(|r| r[2]).collect();
     widths.sort_unstable();
-    // In a play: 102 full, 101 a quarter, 165 reads 100.
     assert_eq!(widths, [12, 13, 50, 200]);
 }

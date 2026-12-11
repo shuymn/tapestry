@@ -9,11 +9,8 @@ use common::play::round;
 use common::{has, import_body};
 use skin_beatoraja::{NoteKind, Severity, TrackWhy};
 
-/// A key: time in ms and the rect, y up.
 type Key = (i64, [i32; 4]);
 
-/// The source's draw at `t` ms after the timer: the rect drawn, or
-/// `None`. Float arithmetic as the source does it.
 #[expect(clippy::cast_precision_loss, reason = "the source samples in f32")]
 fn reference(keys: &[Key], acc: i32, l: i64, mut t: i64) -> Option<[f32; 4]> {
     let k0 = keys.first()?.0;
@@ -23,7 +20,6 @@ fn reference(keys: &[Key], acc: i32, l: i64, mut t: i64) -> Option<[f32; 4]> {
             t = -1;
         }
     } else if kn > 0 && t > l {
-        // Java's `%` keeps the dividend's sign, as Rust's does.
         t = if kn == l { l } else { (t - l) % (kn - l) + l };
     }
     if k0 > t {
@@ -58,7 +54,6 @@ fn reference(keys: &[Key], acc: i32, l: i64, mut t: i64) -> Option<[f32; 4]> {
     Some([0, 1, 2, 3].map(|i| r1[i] + (r2[i] - r1[i]) * rate))
 }
 
-/// The y-down rect of a y-up source rect.
 #[expect(clippy::cast_possible_truncation, reason = "test pixels are small")]
 fn reflect([x, y, w, h]: [f32; 4]) -> [i32; 4] {
     let top = 1_080.0 - (y + h);
@@ -87,8 +82,6 @@ fn body(keys: &[Key], acc: i32, l: i64) -> String {
     )
 }
 
-/// Imports the track and checks it against [`reference`] at every ms of
-/// `[0, 3·max(kn, |L|) + 10]`, within the rounding of D1.
 fn agrees(keys: &[Key], acc: i32, l: i64) {
     let loaded = import_body(&body(keys, acc, l));
     assert!(loaded.report().notes.is_empty(), "{:?}", loaded.report());
@@ -115,20 +108,16 @@ fn colour_is_clamped_per_key() {
     let body = r#""image": [{"id": "i", "src": "a", "w": 64, "h": 64}],
                "destination": [{"id": "i", "dst": [{"w": 1, "h": 1, "a": 300, "r": -5, "g": 128}]}]"#;
     let loaded = import_body(body);
-    // One line, a fallback located at the clamped key.
     let notes = &loaded.report().notes;
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].kind, NoteKind::ColourClamped);
     assert_eq!(notes[0].severity, Severity::Fallback);
     let at = notes[0].at.unwrap();
-    // The key's `{` on the destination's line.
     assert_eq!((at.line, at.col), (3, 52), "{at:?}");
     let q = loaded.quads(0);
-    // RGBA: r −5 → 0, g 128, b 255, a 300 → 255.
     let [r, g, b, a] = q[0].color;
     assert_eq!([r, b, a], [0.0, 1.0, 1.0]);
     assert!((g - 128.0 / 255.0).abs() < 1e-6);
-    // In range, no line.
     let fine = import_body(&body.replace("300", "255").replace("-5", "0"));
     assert!(fine.report().notes.is_empty());
 }
@@ -138,7 +127,6 @@ fn single_keys_follow_the_end_table() {
     for l in [-1, -5, 0, 5, 10, 20] {
         agrees(&[(0, R)], 0, l);
     }
-    // At 10: hidden after it, held, or never drawn (`Ignored`).
     agrees(&[(10, R)], 0, -1);
     agrees(&[(10, R)], 0, 10);
     agrees(&[(10, R)], 0, 20);
@@ -164,18 +152,10 @@ fn accepted_tracks_match_the_source() {
     for l in [-1, 10, 40, 100] {
         agrees(&late, 0, l);
     }
-    // Past the end with the first and last keys equal: held.
     let round_trip = [(0, R), (50, [110, 20, 60, 40]), (100, R)];
     agrees(&round_trip, 0, 150);
 }
 
-/// A loop point before the first key, as the source samples it
-/// (`SkinObject.java:358-374` at `0.8.9`): the time wraps first, then a
-/// wrapped time before the first key draws nothing, a gap each period.
-/// The bundled result skin's shape, keys at 5 and 10 s with the loop at
-/// 0, draws at 5 000 and 15 000 ms and hides at 10 000 and 20 000 ms;
-/// every ms agrees with the source's sampler for it and for loops at 0
-/// and 50 before keys at 100 and 200, under every acceleration.
 #[test]
 fn a_loop_before_the_first_key_leaves_a_gap_as_the_source() {
     let late = [(5_000, R), (10_000, [110, 20, 60, 40])];
@@ -200,15 +180,11 @@ fn a_loop_before_the_first_key_leaves_a_gap_as_the_source() {
     }
 }
 
-/// The same shape on a result skin's type-2 judge graph, turning as it
-/// moves: keys at 5 and 10 s, loop 0, angle 10° to 55°. At every ms of
-/// three periods the graph is drawn exactly when the source's sampler
-/// draws, its region at the source's rect within the rounding of D1. The
-/// angle is the source's interpolated value in fractional degrees, where
-/// the source truncates it to whole ones (`SkinObject.java:531`), the
-/// intended deviation of design.md "Custom Skin Format" (angles
-/// interpolate numerically like any value), so the drawn angle is within
-/// a degree above the source's whole degrees.
+/// The angle is the source's interpolated value in fractional degrees, where
+/// the source truncates it to whole ones (`SkinObject.java:531`), the intended
+/// deviation of design.md "Custom Skin Format" (angles interpolate numerically
+/// like any value), so the drawn angle is within a degree above the source's
+/// whole degrees.
 #[test]
 fn a_result_graph_loop_before_its_first_key_leaves_the_same_gap() {
     use bms_model::TimeUs;
@@ -253,7 +229,6 @@ fn a_result_graph_loop_before_its_first_key_leaves_the_same_gap() {
     let rects: Vec<Key> = keys.iter().map(|&(t, rect, _)| (t, rect)).collect();
     let angles: Vec<Key> = keys.iter().map(|&(t, _, a)| (t, [a, 0, 0, 0])).collect();
     for t in 0..=30_010 {
-        // The graph's background quads (the essentials lie left of x 50).
         let back: Vec<_> = r
             .frame(t)
             .into_iter()
@@ -283,8 +258,6 @@ fn a_result_graph_loop_before_its_first_key_leaves_the_same_gap() {
         );
         let source = reference(&angles, 0, 0, t).unwrap()[0];
         for q in &back {
-            // The quad turns clockwise on the y-down canvas, the source
-            // counterclockwise on its y-up one: the same turn on screen.
             let drawn = (360.0 - q.angle.to_degrees()) % 360.0;
             assert!((drawn - source).abs() < 1e-3, "{t} ms: {drawn} vs {source}");
             assert!((-1e-3..1.0).contains(&(drawn - source.trunc())), "{t} ms");
@@ -302,9 +275,7 @@ fn tracks_the_model_cannot_follow_are_dropped() {
             150,
             TrackWhy::FallbackToFirst,
         ),
-        // Every key at 0 with different values: the first shows after 0.
         (vec![(0, x(0)), (0, x(20))], 0, TrackWhy::FallbackToFirst),
-        // A loop point before the earliest the model loops from (4 h).
         (vec![(0, x(0)), (100, x(20))], -14_400_001, TrackWhy::Limits),
     ] {
         let loaded = import_body(&body(&keys, 0, l));
@@ -315,18 +286,11 @@ fn tracks_the_model_cannot_follow_are_dropped() {
         );
         assert!(loaded.quads(0).is_empty());
     }
-    // Equal-time keys of identical values keep one.
     agrees(&[(0, x(0)), (10, x(5))], 0, 0);
     let dup = body(&[(0, x(0)), (10, x(5)), (10, x(5))], 0, 0);
     assert!(import_body(&dup).report().notes.is_empty());
 }
 
-/// Keys sharing a time, as the source keeps and samples them
-/// (`SkinObject.java:240-255, 545-575` at `0.8.9`): the last of them
-/// draws at that time, the track before it moves toward the first, and
-/// the keys between never draw. Every ms under every acceleration agrees
-/// with the reference port, whose values a run of the source's sampler
-/// gave: 99 ms → x 49.5, 100 ms → x 200, 101 ms → x 201, 199 ms → x 299.
 #[test]
 fn keys_at_one_time_draw_as_the_source() {
     let x = |x| [x, 0, 10, 10];
@@ -350,7 +314,6 @@ fn keys_at_one_time_draw_as_the_source() {
             agrees(&at_zero, acc, l);
         }
     }
-    // The source's values, y up as authored.
     let loaded = import_body(&body(&jump, 0, 200));
     let mut drawn = loaded.drawn();
     for (t, want) in [(99, 49.5), (100, 200.0), (101, 201.0), (199, 299.0)] {
@@ -361,7 +324,6 @@ fn keys_at_one_time_draw_as_the_source() {
             q[0].rect
         );
     }
-    // Step and ease-in just before the shared time.
     for (acc, want) in [(3, 0.0), (1, 49.005)] {
         let loaded = import_body(&body(&jump, acc, 200));
         let mut drawn = loaded.drawn();
@@ -373,21 +335,15 @@ fn keys_at_one_time_draw_as_the_source() {
         );
         assert!((drawn.frame(100, &[])[0].rect[0] - 200.0).abs() < 1e-3);
     }
-    // The end group under hide: its last key at 200, nothing after.
     let loaded = import_body(&body(&end_group, 0, -1));
     let mut drawn = loaded.drawn();
     assert!((drawn.frame(200, &[])[0].rect[0] - 30.0).abs() < 1e-3);
     assert!(drawn.frame(201, &[]).is_empty());
-    // Two keys at 100 under loop 0: never drawn.
     let loaded = import_body(&body(&[(100, x(0)), (100, x(50))], 0, 0));
     assert!(has(loaded.report(), NoteKind::Track(TrackWhy::NeverDrawn)));
     assert_eq!(loaded.ok().report.usage.images, 0);
 }
 
-/// A loop point below −1 wraps into negative times, as the source
-/// (`SkinObject.java:358-374` at `0.8.9`): `t' = (t − L) mod (kn − L) + L`,
-/// nothing drawn where `t'` falls before the first key. Keys at 100 and
-/// 200 ms with the loop at −50 draw over [100, 200) and again from 350 ms.
 #[test]
 fn a_loop_below_minus_one_wraps_as_the_source() {
     let pair = [(100, R), (200, [110, 20, 60, 40])];
@@ -410,7 +366,6 @@ fn a_loop_below_minus_one_wraps_as_the_source() {
     ] {
         assert_eq!(!drawn.frame(t, &[]).is_empty(), shown, "{t} ms");
     }
-    // The earliest loop point the model keeps: 4 h before 0.
     let loaded = import_body(&body(&pair, 0, -14_400_000));
     assert!(loaded.report().notes.is_empty(), "{:?}", loaded.report());
     let mut drawn = loaded.drawn();

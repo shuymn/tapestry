@@ -1,8 +1,3 @@
-//! The expression-lowered consumers against their closures
-//! (s7-06e-3-design.md §3): L1–L11. Every fixture uses system images,
-//! plain images, image sets and numbers only, no judge outside L6's
-//! listed one, and no pruning.
-
 use crate::inputs::FrameInputs;
 use crate::isolation;
 use crate::observed::{Cause, Observed, Outcome, Point};
@@ -11,8 +6,6 @@ use crate::script::Script;
 use crate::tests::{dst, folder, options, run_with};
 use crate::{Options, Stop, replay};
 
-/// Both imports, the production frames and the reference over `o`: the
-/// report, what the reference observed and the frames' inputs.
 fn pieces(body: &str, o: &Options) -> (Report, Observed, Vec<FrameInputs>) {
     let d = folder(body);
     let cancel = skin_beatoraja::Cancel::new();
@@ -46,9 +39,6 @@ fn pieces(body: &str, o: &Options) -> (Report, Observed, Vec<FrameInputs>) {
     (report, obs, inputs)
 }
 
-/// `o` with a reviewed `writes` entry for every root `body` stops on
-/// loading or page frames: the fixtures' reads the outside hosts do not
-/// answer, each a pure return (e-2's O1).
 fn covered(body: &str, mut o: Options) -> Options {
     let r = run_with(body, &o);
     let entries: String = r
@@ -61,7 +51,6 @@ fn covered(body: &str, mut o: Options) -> Options {
     o
 }
 
-/// A number `id` over the source `a`, its value `value`, on a destination.
 fn number(id: &str, value: &str, x: i32) -> String {
     format!(
         "table.insert(skin.value, {{ id = \"{id}\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 2, value = {value} }})\n{}",
@@ -69,10 +58,8 @@ fn number(id: &str, value: &str, x: i32) -> String {
     )
 }
 
-/// The skin's `value` list, before any [`number`].
 const VALUES: &str = "skin.value = {}\n";
 
-/// Each round's frame indices: the runs of play frames.
 fn rounds_of(inputs: &[FrameInputs]) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = Vec::new();
     let mut open = false;
@@ -92,8 +79,6 @@ fn rounds_of(inputs: &[FrameInputs]) -> Vec<Vec<usize>> {
     out
 }
 
-/// The reference's converted value of every `value` invocation on frame
-/// `i`, in schedule order.
 fn values_on(obs: &Observed, i: usize) -> Vec<i32> {
     obs.frames[i]
         .points
@@ -116,10 +101,6 @@ fn lowered(r: &Report, field: &str) -> usize {
         .sum()
 }
 
-/// L1: one callable consumed as an `op` (a truthiness, `true`) and as a
-/// number's value (an integer, the PGREAT count) is two occurrences, each with
-/// its own expression: the `op` comes first, so an expression looked up by
-/// callable would give the value the `op`'s 1 where the count is 0.
 #[test]
 fn a_lowered_record_carries_its_expression() {
     let body = format!(
@@ -134,8 +115,6 @@ fn a_lowered_record_carries_its_expression() {
     assert!(!r.buckets.contains_key("lowered"));
 }
 
-/// L2: a lowered `draw`, an unguarded one and one whose guard is false on
-/// every frame (the difference from the best, which no replay has), agrees.
 #[test]
 fn a_lowered_draw_agrees() {
     let body = format!(
@@ -161,8 +140,6 @@ fn a_lowered_draw_agrees() {
     );
 }
 
-/// L2: two different lowered `op` entries of one element, each compared
-/// at its own index.
 #[test]
 fn a_lowered_op_keeps_its_index() {
     let body = dst(
@@ -175,7 +152,6 @@ fn a_lowered_op_keeps_its_index() {
     assert_eq!(lowered(&r, "op"), r.frames * 2, "{}", r.text(0, true, true));
 }
 
-/// L3: a value whose guard is false is unavailable on both sides.
 #[test]
 fn a_guarded_value_is_unavailable() {
     let body = format!(
@@ -187,8 +163,6 @@ fn a_guarded_value_is_unavailable() {
     assert_eq!(lowered(&r, "value"), r.frames, "{}", r.text(0, true, true));
 }
 
-/// L3: an ordinary value, `i32::MAX` and `i32::MIN` convert alike: 5
-/// (shown), MAX and MIN (hidden).
 #[test]
 fn lowered_values_convert_as_the_source() {
     let body = format!(
@@ -207,8 +181,6 @@ fn lowered_values_convert_as_the_source() {
     );
     let (r, obs, _) = pieces(&body, &options(Script::full()));
     assert!(r.passes(), "{}", r.text(0, true, true));
-    // `i32::MIN` is past the expressions' literals: that one is compiled
-    // into the program and compared there; the other two lower.
     assert_eq!(
         lowered(&r, "value"),
         r.frames * 2,
@@ -218,8 +190,6 @@ fn lowered_values_convert_as_the_source() {
     assert_eq!(values_on(&obs, 0), [5, i32::MAX, i32::MIN]);
 }
 
-/// L4: a lowered image-set selector agrees: the gauge's type, and a
-/// guarded read hidden (−1) while its guard is false.
 #[test]
 fn a_lowered_selector_agrees() {
     let body = "skin.imageset = {\n\
@@ -238,8 +208,6 @@ fn a_lowered_selector_agrees() {
     );
 }
 
-/// L5: a lowered consumer whose closure cannot complete on a play frame is
-/// a finding, which an isolation entry does not waive.
 #[test]
 fn an_inconclusive_lowered_consumer_is_found() {
     let body = dst(
@@ -264,7 +232,6 @@ fn an_inconclusive_lowered_consumer_is_found() {
     );
 }
 
-/// L6: a lowered consumer of an unmodelled kind stays listed and counted.
 #[test]
 fn unmodelled_lowered_stays_listed() {
     let body = "skin.judge = { { id = \"jd\", index = 0, images = {\n\
@@ -281,8 +248,6 @@ fn unmodelled_lowered_stays_listed() {
     assert!(r.lowered.is_empty());
 }
 
-/// L7: comparisons on the frame's own state over the rounds: a threshold
-/// crossing (the first PGREAT), READY and the quit's frame.
 #[test]
 fn lowered_consumers_follow_the_rounds() {
     let body = dst(
@@ -298,7 +263,6 @@ fn lowered_consumers_follow_the_rounds() {
             "{kind}"
         );
     }
-    // The quit is round 2's last frame, compared there.
     let quit = *rounds_of(&inputs)[1].last().unwrap();
     assert!(
         obs.frames[quit]
@@ -308,8 +272,6 @@ fn lowered_consumers_follow_the_rounds() {
     );
 }
 
-/// L7: FAILED and Closing frames, the latter in round 2, are compared
-/// too.
 #[test]
 fn lowered_consumers_follow_failed_and_closing() {
     let body = dst(
@@ -328,8 +290,6 @@ fn lowered_consumers_follow_failed_and_closing() {
     }
 }
 
-/// L8: on loading and page frames a lowered invocation is bucketed, not
-/// compared.
 #[test]
 fn outside_frames_leave_lowered_uncompared() {
     let body = dst(
@@ -348,8 +308,6 @@ fn outside_frames_leave_lowered_uncompared() {
     assert_eq!(r.buckets.get("outside (page)"), Some(&480));
 }
 
-/// L9: a perturbation that turns a lowered draw false (the point −1
-/// before the first judgment) is found there.
 #[test]
 fn a_perturbed_lowered_read_is_found() {
     let body = dst(
@@ -370,15 +328,8 @@ fn a_perturbed_lowered_read_is_found() {
     );
 }
 
-/// The three-way reading of the EX score: 1 without score data, 2 at 0,
-/// 3 above.
 const THREE_WAY: &str = "function() local n = ms.number(71) if n < 0 then return 1 elseif n == 0 then return 2 end return 3 end";
 
-/// L10: the score data starts afresh at each round: `MIN_VALUE` before
-/// the round's first judgment on the source's side, so a number whose
-/// `ref` is the EX score skips its conditions there in every round, and
-/// production's own value for no judgment is a finding there only (the
-/// known difference, "Score data before the first judgment").
 #[test]
 fn score_data_starts_at_each_round() {
     let body = format!(
@@ -429,10 +380,6 @@ fn score_data_starts_at_each_round() {
     assert!(r.buckets.keys().all(|b| !b.contains("score")));
 }
 
-/// L10: the eight score properties' exact answers through Lua reads:
-/// `MIN_VALUE` on each round's first READY frame, then the round's own
-/// values at its last frame (round 1 every note on time: EX 14; round 2
-/// quit after note 3: EX 6).
 #[test]
 fn score_ids_read_exact_values() {
     let ids = [71, 101, 102, 103, 115, 116, 155, 156];
@@ -462,9 +409,6 @@ fn score_ids_read_exact_values() {
     );
 }
 
-/// s7-06s S8: the score readings agree in every round (Rm's
-/// `getDummyNumber` shape): each round's score data is its own on both
-/// sides, so the run passes with nothing attributed.
 #[test]
 fn a_score_reading_agrees_across_rounds() {
     let dummy = |n: i32| {
@@ -484,8 +428,6 @@ fn a_score_reading_agrees_across_rounds() {
     );
 }
 
-/// A score input that disagrees with a judged frame's fields (a wrong
-/// model, injected: EX + 2) is refused, so the run never compares on it.
 #[test]
 fn a_mismatched_score_input_is_refused() {
     let body = format!(
@@ -503,10 +445,6 @@ fn a_mismatched_score_input_is_refused() {
     }
 }
 
-/// The replay refuses a run whose score input disagrees with a play
-/// frame's score fields (its self-check, s7-06s-design.md S7): reached
-/// only through a broken model or round, so this checks the replay's
-/// normal path, later rounds' READY included, stays accepted.
 #[test]
 fn the_score_input_matches_every_play_frame() {
     let body = format!(
@@ -523,10 +461,6 @@ fn the_score_input_matches_every_play_frame() {
     }
 }
 
-/// s10-10-design.md C28: `float_number(113)` read against 0 lowers, and
-/// the reference host answers it as the source's float rate, `(float) B /
-/// (n · 2)`: with a best of 11 the draw against 0 holds on both sides and
-/// with none it does not, compared on every frame it is reached.
 #[test]
 fn the_best_rate_agrees_with_the_source_s_float() {
     let body = format!(

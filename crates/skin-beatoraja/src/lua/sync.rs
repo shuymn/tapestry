@@ -1,18 +1,8 @@
-//! The interior mutability of a VM's host context, `Send` and `Sync` so a
-//! kept VM can move from the import's job thread to the screen's thread
-//! (mlua's `send` feature; docs/stage3.md S7-07).
-//!
-//! One thread owns a VM at a time, so these locks are never contended:
-//! they exist to make the context movable, not shared. The rules that keep
-//! them from deadlocking are those `RefCell` already imposed: no guard is
-//! held across a call into Lua or a re-entry from Lua into the host, and a
-//! field is never borrowed twice at once. A poisoned lock (a panic while a
-//! guard was held) is read through: the import or runtime that panicked is
-//! stopped by its own path, and nothing here panics again.
+//! No guard is held across a call into Lua or a re-entry from Lua into the
+//! host, and a field is never borrowed twice at once.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// A `Cell` for `Copy` values: get and set, behind a lock.
 #[derive(Debug, Default)]
 pub(crate) struct SyncCell<T: Copy>(Mutex<T>);
 
@@ -43,7 +33,6 @@ impl<T: Copy + Default> SyncCell<T> {
     }
 }
 
-/// A `RefCell`: one guard at a time, behind a lock.
 #[derive(Debug, Default)]
 pub(crate) struct SyncRefCell<T>(Mutex<T>);
 

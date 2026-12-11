@@ -1,17 +1,6 @@
-//! The bar line groups (`note.group`): each record an image drawn at every
-//! chart bar, lowered to a model bar group in order, repeats kept.
-//!
-//! The source makes one image per record from the first image of its id,
-//! with that image's whole grid, timer and cycle, and the record's
-//! destination (`JsonPlaySkinObjectLoader.java:94-113` at `0.8.9`), then
-//! draws every record at each bar line shifted by the line's distance
-//! from the lanes' bottom (`play/LaneRenderer.java:441-445`). The image's
-//! `len`, `ref` and actions are unused there and here. A record whose
-//! image is missing or fails is dropped with a note where the source
-//! would fail on it later (`LaneRenderer.java:443-444`); a record without
-//! keys, which the source fails on at once (`:97-98`), refuses. A record
-//! that is failure presentation (owner decision 16) refuses wherever
-//! another would be dropped.
+//! A record whose image is missing or fails is dropped with a note where the
+//! source would fail on it later (`LaneRenderer.java:443-444`); a record
+//! without keys, which the source fails on at once (`:97-98`), refuses.
 
 use skin_model::{BarGroupDef, Place};
 
@@ -21,17 +10,9 @@ use super::super::track::Stretch;
 use super::super::{Cx, Opts};
 use crate::error::ImportError;
 
-/// The groups the lanes keep, and each one's record.
 pub(crate) type Groups = (Vec<BarGroupDef>, Vec<Span>);
 
 impl Cx<'_> {
-    /// The groups of the lanes element at `at` from its `group` field, as
-    /// resolved: the count charged before anything is read, each record's
-    /// keys charged before they are read, each group moving with LIFT,
-    /// SUDDEN+ and HIDDEN+ by offsets 3, 4 and 5 and noted as D9
-    /// [`LaneApprox::BarLine`]. A group's own clip is ignored: the source
-    /// draws the image itself, outside any clip (`skin/SkinImage.java:
-    /// 169-174`).
     pub(super) fn bar_groups(
         &mut self,
         group: Option<u32>,
@@ -57,11 +38,6 @@ impl Cx<'_> {
         Ok((groups, spans))
     }
 
-    /// The BPM or STOP guide groups of list `field`: one per authored bar
-    /// line group (`groups`) from the list's records naming an image, as
-    /// the source makes them, drawn as `line`. Those past
-    /// [`skin_model::MAX_BAR_GROUPS`] are dropped, and refuse when they are
-    /// failure presentation.
     pub(super) fn guide_groups(
         &mut self,
         field: Option<u32>,
@@ -102,7 +78,6 @@ impl Cx<'_> {
         Ok(out)
     }
 
-    /// Group record `rec`: `None` when it is dropped.
     fn bar_group(&mut self, rec: u32) -> Result<Option<(BarGroupDef, Span)>, ImportError> {
         let at = self.arena_span(rec);
         let [dst] = self.def.fields(rec, ["dst"]);
@@ -117,7 +92,6 @@ impl Cx<'_> {
             });
         }
         let fits = self.budget.keys(keys).map_err(|l| self.limit(at, l))?;
-        // Its role, from its timer and conditions alone, before any exit.
         let role = Role::Decorative.or_failure(self.record_failure(rec)?);
         if !fits {
             self.drop_el(role, at, NoteKind::Track(TrackWhy::Limits))?;

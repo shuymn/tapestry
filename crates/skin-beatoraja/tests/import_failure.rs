@@ -1,8 +1,3 @@
-//! The failure presentation (owner decision 16): on play, a destination
-//! that can still draw once the configured options are folded and whose
-//! timer resolves to `failed` is reproduced, or the skin is refused at
-//! it. A part with its own role keeps it.
-
 mod common;
 
 use bms_model::TimeUs;
@@ -12,11 +7,6 @@ use skin_beatoraja::{
     Config, CriticalPart, ImportError, NoteKind, Object, PropertyKind, Severity, TimerWhy, TrackWhy,
 };
 
-/// The image records: `i` a whole 64×64 sheet; `cy` two frames cycling
-/// without a timer, `ct` on timer 41 and `c3` on timer 3; `one` a single
-/// frame and `still` two without a cycle; `gone` from a file missing for
-/// the source too; `bad` from a file only this importer refuses; `grp`
-/// a group selected by an unsupported image index.
 const IMAGES: &str = r#""image": [
     {"id": "i", "src": "a", "w": 64, "h": 64},
     {"id": "cy", "src": "a", "w": 64, "h": 32, "divx": 2, "cycle": 100},
@@ -28,32 +18,22 @@ const IMAGES: &str = r#""image": [
     {"id": "bad", "src": "x", "w": 8, "h": 8},
     {"id": "grp", "src": "a", "w": 64, "h": 16, "divx": 4, "len": 2, "ref": 43}]"#;
 
-/// Options 900 (selected by default) and 901.
 const HEADER: &str = r#""property": [
     {"name": "p", "item": [{"name": "x", "op": 900}, {"name": "y", "op": 901}], "def": "x"}]"#;
 
-/// The default destination rect: x 10, y 20, 100×50 (y up 1 010).
 const KEY: &str = r#"{"x": 10, "y": 20, "w": 100, "h": 50}"#;
 
-/// A mouse rectangle, which the play never draws.
 const MOUSE: &str = r#""mouseRect": {"x": 0, "y": 0, "w": 1, "h": 1}"#;
 
-/// A failure destination of `id` with `fields` and one key [`KEY`]; its
-/// own start, `{"id": "<id>", "timer": 3`, is where a refusal points.
 fn fail(id: &str, fields: &str) -> String {
     let sep = if fields.is_empty() { "" } else { ", " };
     format!(r#"{{"id": "{id}", "timer": 3{sep}{fields}, "dst": [{KEY}]}}"#)
 }
 
-/// The marker a refusal of [`fail`]`(id, ..)` points at.
 fn at(id: &str) -> String {
     format!(r#"{{"id": "{id}", "timer": 3"#)
 }
 
-/// An import of a 1920×1080 play skin of `body`, over sources `a` (a
-/// 64×64 `a.png`), `n` (a 120×20 `n.png`), `m` (missing), `x` (outside
-/// the folder) and `c` (`c.bmp`, written by the test needing it), and
-/// its text.
 struct Run {
     json: String,
     loaded: Loaded,
@@ -83,7 +63,6 @@ fn run(body: &str) -> Run {
     run_with(body, |_| {})
 }
 
-/// [`run`] of [`IMAGES`] and `objects` drawn by `dsts`.
 fn images(objects: &str, dsts: &[&str]) -> Run {
     let sep = if objects.is_empty() { "" } else { ", " };
     run(&format!(
@@ -92,7 +71,6 @@ fn images(objects: &str, dsts: &[&str]) -> Run {
     ))
 }
 
-/// The line and column of `marker`'s first occurrence in `json`.
 fn loc_of(json: &str, marker: &str) -> (u32, u32) {
     let i = json.find(marker).unwrap_or_else(|| panic!("{marker}"));
     assert_eq!(json.matches(marker).count(), 1, "{marker} is not unique");
@@ -102,8 +80,6 @@ fn loc_of(json: &str, marker: &str) -> (u32, u32) {
     (u32::try_from(line).unwrap(), u32::try_from(col).unwrap())
 }
 
-/// The part and reason of `r`'s critical refusal, checked to point at
-/// `marker`.
 #[track_caller]
 fn refused(r: Run, marker: &str) -> (CriticalPart, NoteKind) {
     let want = loc_of(&r.json, marker);
@@ -116,13 +92,11 @@ fn refused(r: Run, marker: &str) -> (CriticalPart, NoteKind) {
     }
 }
 
-/// `r`'s refusal as the failure presentation, at `marker`, for `why`.
 #[track_caller]
 fn refused_as_failure(r: Run, marker: &str, why: NoteKind) {
     assert_eq!(refused(r, marker), (CriticalPart::Failure, why));
 }
 
-/// `r`'s asset refusal, checked to point at `marker`.
 #[track_caller]
 fn asset_refused(r: Run, marker: &str) {
     let want = loc_of(&r.json, marker);
@@ -134,8 +108,6 @@ fn asset_refused(r: Run, marker: &str) {
     }
 }
 
-/// A fresh play of `l` over an empty chart, the shown gauge failed at
-/// `failed` ms when one, the play entering Closing there.
 fn drawn(l: &Loaded, failed: Option<i64>) -> common::play::Drawn {
     let mut d = common::play::Drawn::new(l.ok().skin.clone(), 0);
     let at = failed.map(|f| TimeUs(f * 1_000));
@@ -146,12 +118,10 @@ fn drawn(l: &Loaded, failed: Option<i64>) -> common::play::Drawn {
     d
 }
 
-/// The quads [`drawn`] gives at `ms`.
 fn quads(l: &Loaded, failed: Option<i64>, ms: i64) -> Vec<skin_model::Quad> {
     drawn(l, failed).frame(ms, &[])
 }
 
-/// The rounded rects [`drawn`] gives at `ms`.
 fn rects(l: &Loaded, failed: Option<i64>, ms: i64) -> Vec<[i32; 4]> {
     drawn(l, failed).rects(ms)
 }
@@ -164,7 +134,6 @@ fn prop(kind: PropertyKind, id: Option<i32>) -> NoteKind {
     NoteKind::UnsupportedProperty { kind, id }
 }
 
-/// Whether `l`'s report drops `kind`.
 fn dropped(l: &Loaded, kind: NoteKind) -> bool {
     l.report()
         .notes
@@ -177,7 +146,6 @@ fn a_failure_image_is_kept_and_drawn_once_the_gauge_fails() {
     let r = images("", &[&fail("i", "")]);
     let l = r.loaded;
     assert!(l.report().notes.is_empty(), "{:?}", l.report().notes);
-    // Nothing before the failure; the image after it, at its place.
     assert!(rects(&l, None, 2_000).is_empty());
     assert_eq!(rects(&l, Some(1_000), 1_200), [[10, 1_010, 100, 50]]);
 }
@@ -200,22 +168,16 @@ fn a_moving_recoloured_failure_track_is_kept() {
 
 #[test]
 fn an_untimed_cycle_on_failure_presentation_is_noted_once() {
-    // Its timed destination does not time the cycle: it runs on
-    // `screen`, so its phase depends on when the state started (D3).
     let l = images("", &[&fail("cy", "")]).loaded;
     assert_eq!(d3_notes(&l), 1);
-    // One note per retained destination.
     let l = images("", &[&fail("cy", ""), &fail("cy", r#""blend": 2"#)]).loaded;
     assert_eq!(d3_notes(&l), 2);
-    // An image set keeping two cycling entries is one destination.
     let set = r#""imageset": [{"id": "s", "images": ["cy", "cy"], "value": 110}]"#;
     let l = images(set, &[&fail("s", "")]).loaded;
     assert_eq!(d3_notes(&l), 1);
-    // None for a timed cycle, a single frame, no cycle, or a dropped one.
     for id in ["ct", "c3", "one", "still"] {
         let l = images("", &[&fail(id, "")]).loaded;
         assert!(l.report().notes.is_empty(), "{id}: {:?}", l.report().notes);
-        // Retained, and drawn once the gauge fails.
         assert_eq!(l.report().usage.elements, 1, "{id}");
         assert_eq!(
             rects(&l, Some(1_000), 1_250),
@@ -231,7 +193,6 @@ fn an_untimed_cycle_on_failure_presentation_is_noted_once() {
 
 #[test]
 fn a_negative_bitmap_font_size_refuses_failure_presentation() {
-    // The source draws a negative size mirrored; 0 it cannot draw.
     let fnt = concat!(
         "info face=\"t\" size=24 padding=0,0,0,0\n",
         "common lineHeight=24 base=20 scaleW=64 scaleH=32 pages=1\n",
@@ -257,13 +218,10 @@ fn a_negative_bitmap_font_size_refuses_failure_presentation() {
             json,
         }
     };
-    // The same font draws at a positive size.
     let l = skin(24, "").loaded;
     assert!(l.report().notes.is_empty(), "{:?}", l.report().notes);
     assert_eq!(l.report().usage.texts, 1);
     refused_as_failure(skin(-24, ""), &at("t"), unsupported_field("size"));
-    // Folded off, it is never drawn and imports; on another timer it is
-    // dropped; at 0 it is ignored, as the source fails.
     let l = skin(-24, r#""op": [901]"#).loaded;
     assert_eq!(
         common::kinds(l.report()),
@@ -315,10 +273,6 @@ fn an_unsupported_part_refuses_at_its_destination() {
     }
 }
 
-/// The judgment classes (180 to 184) are the source's datum, the class
-/// it computes from the chart's own rank: a critical destination reading
-/// one, by number, by name or negated, is kept with no note, as one
-/// reading the difficulty is.
 #[test]
 fn judgment_class_conditions_keep_failure_presentation() {
     for fields in [
@@ -341,12 +295,9 @@ fn judgment_class_conditions_keep_failure_presentation() {
 
 #[test]
 fn a_failure_image_refuses_a_file_it_cannot_load() {
-    // Missing for the source too, and refused by this importer alone:
-    // both after the common part, both refusals with the file's error.
     for id in ["gone", "bad"] {
         asset_refused(images("", &[&fail(id, "")]), &at(id));
     }
-    // A sheet past the full-decode texel cap.
     let json = json_of(&format!(
         r#""image": [{{"id": "i", "src": "c", "w": 1280, "h": 720}}],
            "destination": [{}]"#,
@@ -366,14 +317,11 @@ fn a_failure_image_refuses_a_file_it_cannot_load() {
 
 #[test]
 fn image_choices_refuse_but_keep_genuine_holes() {
-    // A group by an unsupported index, a set by an unsupported value.
     let r = images("", &[&fail("grp", "")]);
     refused_as_failure(r, &at("grp"), prop(PropertyKind::ImageIndex, Some(43)));
     let set = r#""imageset": [{"id": "s", "images": ["i"], "value": 154}]"#;
     let r = images(set, &[&fail("s", "")]);
     refused_as_failure(r, &at("s"), prop(PropertyKind::Integer, Some(154)));
-    // A set entry missing for the source too is a hole, as it is
-    // anywhere; one only this importer refuses is not.
     let set = r#""imageset": [{"id": "s", "images": ["i", "gone"], "value": 110}]"#;
     let l = images(set, &[&fail("s", "")]).loaded;
     assert_eq!(common::kinds(l.report()), [NoteKind::MissingAsset]);
@@ -443,7 +391,6 @@ fn content_parts_keep_their_own_roles() {
             "{id}"
         );
     }
-    // SUDDEN+'s paint, LIFT, the lanes.
     let lanes = |objects: &str, dsts: &[&str]| run(&body("", objects, dsts));
     let paint = cover(&format!(r#""timer": 3, {MOUSE}"#));
     let r = lanes(&note(""), &[NOTES, &paint]);
@@ -464,7 +411,6 @@ fn content_parts_keep_their_own_roles() {
         refused(r, r#"{"id": "notes", "timer": 3"#),
         (CriticalPart::Lanes, unsupported_field("mouseRect"))
     );
-    // The gauge and the judge.
     let gauge = r#""image": [{"id": "n0", "src": "a", "w": 8, "h": 8}],
         "gauge": {"id": "g", "nodes": ["n0", "n0", "n0", "n0"], "parts": 10}"#;
     let r = run(&format!(
@@ -496,7 +442,6 @@ fn hidden_plus_refuses_as_failure_presentation() {
     refused_as_failure(r, r#"{"id": "hid", "timer""#, NoteKind::Stretch(3));
 }
 
-/// A bar line group record of image `id` with `fields` and `keys`.
 fn group(id: &str, fields: &str, keys: &str) -> String {
     format!(r#"{{"id": "{id}", "timer": 3{fields}, "dst": [{keys}]}}"#)
 }
@@ -519,7 +464,6 @@ fn bar_groups_refuse_as_failure_presentation() {
         let marker = rec.split(", \"dst\"").next().unwrap().to_owned();
         refused_as_failure(r, &marker, why);
     }
-    // Folded off, it is dropped as before.
     let rec = group("bar", r#", "op": [901], "stretch": 3"#, key);
     let objects = note(&format!(r#""group": [{rec}]"#));
     let l = run(&format!("{HEADER}, {}", body("", &objects, &[NOTES]))).loaded;
@@ -535,8 +479,6 @@ fn guide_lists_refuse_failure_presentation_the_source_makes() {
         run(&format!("{HEADER}, {}", body("", &note(&extra), &[NOTES])))
     };
     let rec = format!(r#"{{"id": "bar", "timer": 3, "dst": [{key}]}}"#);
-    // The BPM and STOP guides are bar line groups: one that draws is
-    // kept, one that cannot refuses.
     for field in ["bpm", "stop"] {
         let l = guide(field, &bar, &rec).loaded;
         assert_eq!(l.report().usage.bar_groups, 2, "{field}");
@@ -551,8 +493,6 @@ fn guide_lists_refuse_failure_presentation_the_source_makes() {
         r#"{"id": "bar", "timer": 3"#,
         why,
     );
-    // Without a bar line group the source makes none; folded off or
-    // naming no image it is not failure presentation: dropped as before.
     for (groups, rec) in [
         (String::new(), rec.clone()),
         (
@@ -616,7 +556,6 @@ fn custom_timers_resolving_to_failed_are_failure_presentation() {
     let dst = |timer: i32, fields: &str| {
         format!(r#"{{"id": "i", "timer": {timer}, {fields}"dst": [{KEY}]}}"#)
     };
-    // An alias of 3 is critical, and drawn once the gauge fails.
     let l = images(timers, &[&dst(10_000, "")]).loaded;
     assert!(l.report().notes.is_empty(), "{:?}", l.report().notes);
     assert_eq!(rects(&l, Some(1_000), 1_200), [[10, 1_010, 100, 50]]);
@@ -627,7 +566,6 @@ fn custom_timers_resolving_to_failed_are_failure_presentation() {
         r#"{"id": "i", "timer": 10000"#,
         unsupported_field("mouseRect"),
     );
-    // A chain to 3 is failure presentation the model has no timer for.
     for id in [10_001, 10_002] {
         let r = images(timers, &[&dst(id, "")]);
         refused_as_failure(
@@ -636,15 +574,11 @@ fn custom_timers_resolving_to_failed_are_failure_presentation() {
             NoteKind::Timer(TimerWhy::Custom(id)),
         );
     }
-    // A script timer, a cycle, timer 0 and a negative timer are not:
-    // dropped.
     for timer in [10_003, 10_004, 0, -3] {
         let l = images(timers, &[&dst(timer, &m)]).loaded;
         let why = unsupported_field("mouseRect");
         assert!(dropped(&l, why), "{timer}: {:?}", l.report().notes);
     }
-    // Without the unsupported field, the script timer and the cycle
-    // drop it for its timer, timer 0 never draws it.
     for (timer, why) in [
         (10_003, NoteKind::Timer(TimerWhy::Custom(10_003))),
         (10_004, NoteKind::Timer(TimerWhy::Custom(10_004))),
@@ -663,8 +597,6 @@ fn custom_timers_resolving_to_failed_are_failure_presentation() {
 fn configured_options_fold_before_the_role() {
     let m = format!(r#""op": [OP], {MOUSE}"#);
     let with_op = |op: &str| m.replace("OP", op);
-    // Folded off, it is not failure presentation: today's notes, exactly
-    // those of the same destination on another timer.
     for op in ["901", "-900", "900, -900", "7777"] {
         let l = images("", &[&fail("i", &with_op(op))]).loaded;
         let timed = format!(
@@ -675,18 +607,14 @@ fn configured_options_fold_before_the_role() {
         assert_eq!(l.report().notes, other.report().notes, "{op}");
         assert!(!l.report().notes.is_empty(), "{op}");
     }
-    // Op 0, a selected item and its negation's opposite still draw.
     for op in ["0", "900", "-901", "0, 900"] {
         let r = images("", &[&fail("i", &with_op(op))]);
         refused_as_failure(r, &at("i"), unsupported_field("mouseRect"));
     }
-    // A built-in condition is not folded.
     let r = images("", &[&fail("i", &with_op("192"))]);
     refused_as_failure(r, &at("i"), unsupported_field("mouseRect"));
-    // `draw` never folds an option item: it has no effect there.
     let r = images("", &[&fail("i", &format!(r#""draw": 901, {MOUSE}"#))]);
     refused_as_failure(r, &at("i"), unsupported_field("mouseRect"));
-    // Configuring 901 makes its destination failure presentation.
     let body = format!(
         r#"{HEADER}, {IMAGES}, "destination": [{}]"#,
         fail("i", &with_op("901"))
@@ -735,7 +663,6 @@ fn a_lua_skin_folds_its_own_options() {
     assert_eq!(r.imported.report.usage.elements, 0);
     let d = folder(900);
     match common::lua_import(d.path()) {
-        // A converted tree is located by its node ordinal, line 0.
         Err(ImportError::Critical { part, why, at }) => assert_eq!(
             (part, why, at.file.as_str(), at.line),
             (
@@ -751,8 +678,6 @@ fn a_lua_skin_folds_its_own_options() {
 
 #[test]
 fn bitmap_font_fallbacks_lost_here_refuse_failure_presentation() {
-    // `f.fnt` lacks `scaleW`, which the source reads: only this importer
-    // refuses it.
     let fnt = |name: &str, scale: bool| {
         let scale = if scale { " scaleW=64" } else { "" };
         format!(
@@ -788,12 +713,9 @@ fn bitmap_font_fallbacks_lost_here_refuse_failure_presentation() {
         kind: skin_model::FntErrorKind::Metadata("scaleW"),
     });
     let decorative = format!(r#"{{"id": "t", "timer": 41, "dst": [{KEY}]}}"#);
-    // Decorative, the loss is dropped and the text kept.
     let l = skin(std::slice::from_ref(&decorative)).loaded;
     assert!(dropped(&l, why));
     assert_eq!(l.report().usage.texts, 1);
-    // Failure presentation using it first, or after a decorative text
-    // made the font, refuses.
     let failure = fail("t", "");
     refused_as_failure(skin(std::slice::from_ref(&failure)), &at("t"), why);
     refused_as_failure(skin(&[decorative, failure]), &at("t"), why);
@@ -814,8 +736,6 @@ fn the_refusal_names_the_failure_presentation() {
     assert_eq!(CriticalPart::Failure.to_string(), "failure presentation");
 }
 
-/// A Lua skin drawing, on `timer`, an image `i` with `draw` when one, or
-/// a number `v` of `value` when one.
 fn lua_callback_skin(timer: i32, draw: Option<&str>, value: Option<&str>) -> tempfile::TempDir {
     let (id, draw, value) = match (draw, value) {
         (Some(d), _) => (
@@ -848,7 +768,6 @@ fn lua_callback_skin(timer: i32, draw: Option<&str>, value: Option<&str>) -> tem
     d
 }
 
-/// How many callables were lowered, replaced and refused.
 fn dispositions(r: &skin_beatoraja::LuaImported) -> [usize; 3] {
     use skin_beatoraja::lua::Disposition;
     let n = |f: fn(&Disposition) -> bool| r.callbacks.iter().filter(|d| f(d)).count();
@@ -863,8 +782,6 @@ fn dispositions(r: &skin_beatoraja::LuaImported) -> [usize; 3] {
 fn lua_callbacks_on_failure_presentation_lower_or_refuse() {
     use skin_beatoraja::LuaWhy;
     use skin_beatoraja::lua::Unsupported;
-    // Supported: lowered, kept and drawn once the gauge fails. A judgment
-    // class (unknown here, so 184 does not hold) is the source's datum.
     for (draw, value) in [
         (Some("ms.option(273)"), None),
         (None, Some("ms.number(110)")),
@@ -890,10 +807,7 @@ fn lua_callbacks_on_failure_presentation_lower_or_refuse() {
             "{draw:?} {value:?}"
         );
     }
-    // Unsupported: on `failed` refused at the callback, elsewhere
-    // replaced and dropped with its reason.
     let unmapped = Unsupported::Unmapped { api: 1, id: 426 };
-    // Located at the callback: the destination's line, or the number's.
     for (field, draw, value, line) in [
         ("draw", Some("ms.number(426) > 0"), None, 7),
         ("value", None, Some("ms.number(110) + ms.number(426)"), 6),
@@ -931,10 +845,6 @@ fn lua_callbacks_on_failure_presentation_lower_or_refuse() {
     }
 }
 
-/// Failure presentation whose first object draws nothing (an undefined
-/// source, or a text naming no font) while a later table holds its id
-/// refuses, the source's lookup possibly going on to that table's object;
-/// with its id its own, or off the failure presentation, it is ignored.
 #[test]
 fn a_failure_destination_sharing_its_id_refuses_without_a_source() {
     let image = r#""image": [{"id": "u", "src": "none", "w": 8, "h": 8}]"#;
@@ -962,7 +872,6 @@ fn a_failure_destination_sharing_its_id_refuses_without_a_source() {
         let r = run(&format!(r#"{objects}, "destination": [{}]"#, fail("u", "")));
         refused_as_failure(r, &at("u"), NoteKind::UndefinedSource);
     }
-    // A custom timer aliasing `failed` is failure presentation too.
     let slider = objects(&[
         r#""customTimers": [{"id": 10000, "timer": 3}]"#,
         r#""slider": [{"id": "u", "src": "none", "w": 8, "h": 8}]"#,
@@ -973,7 +882,6 @@ fn a_failure_destination_sharing_its_id_refuses_without_a_source() {
         r#"{slider}, "destination": [{marker}, "dst": [{KEY}]}}]"#
     ));
     refused_as_failure(r, marker, NoteKind::UndefinedSource);
-    // A text whose font names no font record.
     let text = r#""text": [{"id": "u", "font": "none", "ref": 12}]"#;
     let r = run(&format!(
         r#"{}, "destination": [{}]"#,
@@ -981,8 +889,6 @@ fn a_failure_destination_sharing_its_id_refuses_without_a_source() {
         fail("u", "")
     ));
     refused_as_failure(r, &at("u"), NoteKind::Ignored { field: "font" });
-    // Its id its own, or off the failure presentation (no `failed` timer,
-    // or an option not selected): ignored.
     let ignored = |body: String, why: NoteKind| {
         let l = run(&body).loaded;
         let notes: Vec<(Severity, NoteKind)> = l
@@ -1025,10 +931,6 @@ fn a_failure_destination_sharing_its_id_refuses_without_a_source() {
     );
 }
 
-/// A failure text naming no font while a later table holds its id
-/// refuses whatever its string, even one that draws nothing (absent or
-/// empty), which would otherwise end its import first; with its id its
-/// own, or off the failure presentation, it stays ignored.
 #[test]
 fn a_shared_failure_text_without_a_font_refuses_whatever_its_string() {
     let bga = r#""bga": {"id": "u"}"#;

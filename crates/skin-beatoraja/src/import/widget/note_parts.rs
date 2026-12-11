@@ -1,20 +1,3 @@
-//! The note record's part arrays and note heights, checked before any
-//! part is resolved, admitted or generated.
-//!
-//! The lanes draw six parts per lane from the arrays the source selects
-//! (`JsonPlaySkinObjectLoader.java:46-77` at `0.8.9`): `note`,
-//! `lnstart`, `lnend`, the two selected bodies and `mine`. Each must be
-//! an array with an id for each of the eight lanes; a missing, `null`,
-//! short or malformed one, or a lane's `null` or non-id entry, refuses
-//! with its field and index before anything is loaded. The six HCN parts
-//! (`hcnstart`, `hcnend` and the four selected bodies) are checked alike
-//! where their array is non-empty, and drawn with the LN parts where it
-//! is not. Entries past the lanes and the arrays the lanes never draw are
-//! not checked, where the source throws on some of them. An entry that
-//! names no image is not refused: the source draws generated paint for it
-//! ([`super::lanes`]). Only the eight lanes' entries are kept, as node
-//! ids.
-
 use super::super::Cx;
 use super::super::geom::Q;
 use super::super::policy::CriticalPart;
@@ -22,7 +5,6 @@ use super::super::report::{NoteKind, PartWhy, Span};
 use crate::error::ImportError;
 use crate::tree::Scalar;
 
-/// The lanes the source draws.
 pub(super) const LANES: usize = 8;
 
 /// The part arrays, in the record's field order.
@@ -66,8 +48,6 @@ const MINE: usize = 15;
 const HIDDEN: usize = 16;
 const PROCESSED: usize = 17;
 
-/// One array as scanned: its node, its length and its first eight
-/// entries' nodes.
 #[derive(Clone, Copy, Default)]
 struct Scan {
     node: Option<u32>,
@@ -75,33 +55,19 @@ struct Scan {
     first: [u32; LANES],
 }
 
-/// The parts a lane draws: note, long-note start, end, active body,
-/// inactive body, mine, then HCN start, end, held, inactive, reactive and
-/// damage bodies.
 pub(super) const PARTS: usize = 12;
 
-/// The LN part an HCN part absent from the record is drawn with.
 pub(super) const HCN_FALLBACK: [usize; 6] = [1, 2, 3, 4, 3, 4];
 
-/// The eight lanes' part entries, in source lane order, each the node of
-/// the id the lane draws.
 pub(super) struct NotePartsPlan {
     pub(super) nodes: [[u32; PARTS]; LANES],
-    /// The field each part reads: the LN body pair follows
-    /// `lnbodyActive`, the HCN bodies `hcnbodyActive`.
     pub(super) fields: [&'static str; PARTS],
-    /// Whether the record gives each part: every LN part, and each HCN
-    /// part whose array is non-empty.
     pub(super) given: [bool; PARTS],
-    /// `hidden` is non-empty: the model does not draw it.
     pub(super) hidden: bool,
-    /// Each lane's `processed` entry, where the array gives one.
     pub(super) processed: [Option<u32>; LANES],
 }
 
 impl Cx<'_> {
-    /// A refusal of the lanes for note part `field`, at `node` or, when
-    /// the field is missing, at the record `at`.
     pub(super) fn part_error(
         &self,
         at: Span,
@@ -117,11 +83,6 @@ impl Cx<'_> {
         }
     }
 
-    /// Part array `i` of record `rec` scanned in place. One the lanes
-    /// draw (`drawn`) must be an array whose lanes' entries are ids; any
-    /// other is only counted, an array's entries or else none. `hidden`
-    /// and `processed` keep their own reading: a type error for anything
-    /// but an array of strings or `null`s.
     fn scan_part(
         &self,
         at: Span,
@@ -181,21 +142,12 @@ impl Cx<'_> {
         Ok(scan)
     }
 
-    /// Record `rec`'s part arrays checked, in field order: each array the
-    /// lanes draw well formed through the lanes, `hidden` and `processed`
-    /// as their reading says; then each drawn array present with eight
-    /// entries, exactly eight for `note`. The bodies are `lnbodyActive`
-    /// and `lnbody` when `lnbodyActive` is a non-empty array, else
-    /// `lnbody` and `lnactive`. A missing array is located at the record.
-    /// The HCN bodies are chosen by `hcnbodyActive` alike, the older
-    /// names' reactive and damage swapped, as the source reads them.
     pub(super) fn note_parts(&self, rec: u32) -> Result<NotePartsPlan, ImportError> {
         let at = self.arena_span(rec);
         let nodes = self.def.fields(rec, FIELDS);
         let node = |i: usize| nodes.get(i).copied().flatten();
         let field = |i: usize| FIELDS.get(i).copied().unwrap_or("note");
 
-        // The selected bodies (`JsonPlaySkinObjectLoader.java:46-77`).
         let ln_active = self
             .scan_part(at, LNBODY_ACTIVE, node(LNBODY_ACTIVE), false)?
             .len
@@ -270,11 +222,6 @@ impl Cx<'_> {
         Ok(plan)
     }
 
-    /// The note heights `size` gives, per source lane, exactly
-    /// ([`Q::decimal`]): the array streamed once, every entry a number
-    /// and only the first eight kept, so no more than eight are held
-    /// however long it is. An unused entry is checked as a number only;
-    /// a used one the rationals cannot hold is a range error.
     pub(super) fn note_sizes(&self, field: Option<u32>) -> Result<[Option<Q>; LANES], ImportError> {
         let mut out = [None; LANES];
         let Some(f) = field else {
@@ -285,7 +232,6 @@ impl Cx<'_> {
             return Err(self.def.type_error(f, "size", "an array"));
         }
         for (i, c) in arena.children(f).enumerate() {
-            // A Lua number is its exact value, never its text.
             let num = arena.scalar(c);
             match num {
                 Scalar::Long(_) | Scalar::Double(_) | Scalar::Int(_) | Scalar::Float(_) => {}

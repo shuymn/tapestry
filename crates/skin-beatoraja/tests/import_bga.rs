@@ -1,9 +1,3 @@
-//! The chart's BGA on a play skin (design.md "Rendering and Skins", BGA):
-//! a `bga` destination becomes a BGA element, its keys unbaked and its
-//! track, colour, blend and stretch kept, the cropping stretches
-//! included, its filter the BGA's own; selection, result and decision
-//! skins do not look the object up.
-
 mod common;
 
 use std::sync::Arc;
@@ -20,7 +14,6 @@ const KEY: BgaKey = BgaKey {
     array: 2,
 };
 
-/// A 512×256 picture on page 3.
 const CELL: BgaCell = BgaCell {
     uv: FrameUv {
         uv: [0.0, 0.0, 0.125, 0.0625],
@@ -29,8 +22,6 @@ const CELL: BgaCell = BgaCell {
     native: [512, 256],
 };
 
-/// The quads of `skin`'s frame at 100 ms over a chart whose base shows
-/// picture 0 from 0 ms.
 fn drawn(skin: skin_model::Skin) -> Vec<Quad> {
     let mut c = chart(0);
     c.bga = Some(
@@ -56,16 +47,12 @@ fn drawn(skin: skin_model::Skin) -> Vec<Quad> {
     d.frame(100, &[])
 }
 
-/// The model rect (y down, 1080 high) of a reference rect (y up).
 fn model([x, y, w, h]: [i32; 4]) -> [f32; 4] {
     [x as f32, (1_080 - y - h) as f32, w as f32, h as f32]
 }
 
 #[test]
 fn bga_destination_imports_with_track_blend_colour_stretch() {
-    // 300×300 at (100, 200): stretch 3 crops the 512×256 picture to its
-    // middle 256×256; stretch 1 keeps it inside, 300×150 centred;
-    // stretch 0 fills.
     let rect = model([100, 200, 300, 300]);
     let [x, y, w, _] = rect;
     for (mode, want, uv) in [
@@ -90,7 +77,6 @@ fn bga_destination_imports_with_track_blend_colour_stretch() {
         assert_eq!(round(q.rect), round(want), "mode {mode}");
         assert_eq!(q.uv, uv, "mode {mode}");
         assert_eq!(q.layer, 3);
-        // The base's own filter, whatever the destination's.
         assert_eq!(q.filter, Filter::Bga);
         assert_eq!(
             q.color,
@@ -107,12 +93,6 @@ fn bga_destination_imports_with_track_blend_colour_stretch() {
     assert_eq!(d.batch.runs()[0].key.blend, Blend::Add);
 }
 
-/// A destination without a stretch of its own, or with one no mode has,
-/// takes `[bga] expand` (`play/SkinBGA.java:24-31`,
-/// `skin/SkinObject.java:318-326`): `full` fills it, `keep-aspect` keeps
-/// the 512×256 picture's aspect inside it, enlarged to 1 024×512, and
-/// `off` keeps the aspect without enlarging it. A stretch of its own is
-/// kept whatever the expansion.
 #[test]
 fn a_bga_destination_without_a_stretch_takes_the_bga_expansion() {
     use skin_beatoraja::BgaExpand;
@@ -154,7 +134,6 @@ fn a_bga_destination_without_a_stretch_takes_the_bga_expansion() {
     }
 }
 
-/// The object is looked up on play only: elsewhere its id names nothing.
 #[test]
 fn the_bga_object_is_play_only() {
     let undefined = NoteKind::UndefinedObject;

@@ -1,8 +1,3 @@
-//! Lua skins through the public entries: every test runs
-//! [`read_lua_header`] (the header pass) and, where it imports,
-//! [`LuaHeader::import`] (the configured pass, the conversion and the
-//! common import). Every fixture is a small self-made skin.
-
 mod common;
 
 use skin_beatoraja::limits::{MAX_FILE_BYTES, MAX_INCLUDE_DEPTH, MAX_INCLUDE_PARSES, MAX_NODES};
@@ -15,15 +10,10 @@ use skin_beatoraja::{
 use skin_model::{RootError, ScreenKind};
 use tempfile::TempDir;
 
-/// A `rep` the fixtures build long strings with, by the VM's own
-/// concatenation (the library has no `string.rep`), on the entry's first
-/// line so that its line numbers stay.
 const REP: &str = "local function rep(s, n) local r, p = \"\", s \
     while n > 0 do if n % 2 == 1 then r = r .. p end n = n // 2 \
     if n > 0 then p = p .. p end end return r end ";
 
-/// A skin folder with `files` and a 64×64 `a.png`; the entry
-/// `s.luaskin` has [`REP`].
 fn folder(files: &[(&str, &str)]) -> TempDir {
     let d = tempfile::tempdir().unwrap();
     for &(name, text) in files {
@@ -37,19 +27,14 @@ fn folder(files: &[(&str, &str)]) -> TempDir {
     d
 }
 
-/// The header pass of `s.luaskin`.
 fn header(d: &TempDir) -> Result<LuaHeader, ImportError> {
     read_lua_header(d.path(), "s.luaskin", &Cancel::new())
 }
 
-/// Both passes of `s.luaskin` with the default configuration.
 fn import(d: &TempDir) -> Result<LuaImported, ImportError> {
     common::lua_import(d.path())
 }
 
-/// A play skin: the header's `fields`, then `body` run in the configured
-/// pass only, with `skin` the header table holding `a.png` as source `a`
-/// and its whole as image `i`.
 fn skin(fields: &str, body: &str) -> String {
     format!(
         "local skin = {{ type = 0, name = \"t\", w = 1920, h = 1080, {fields} }}\n\
@@ -61,7 +46,6 @@ fn skin(fields: &str, body: &str) -> String {
     )
 }
 
-/// [`skin`] drawing image `i` once with `fields` in its destination.
 fn drawn(fields: &str) -> String {
     skin(
         "",
@@ -71,8 +55,6 @@ fn drawn(fields: &str) -> String {
     )
 }
 
-/// A folder whose `s.luaskin` runs `body` in the configured pass of a
-/// skin drawing image `i`.
 fn configured(body: &str) -> TempDir {
     folder(&[("s.luaskin", &skin("", &format!("{body}\n{}", DRAW_I)))])
 }
@@ -80,7 +62,6 @@ fn configured(body: &str) -> TempDir {
 const DRAW_I: &str =
     "skin.destination = { { id = \"i\", dst = { { x = 0, y = 0, w = 64, h = 64 } } } }";
 
-/// The Lua refusal of `r`.
 #[track_caller]
 fn why<T: std::fmt::Debug>(r: Result<T, ImportError>) -> LuaWhy {
     match r {
@@ -89,7 +70,6 @@ fn why<T: std::fmt::Debug>(r: Result<T, ImportError>) -> LuaWhy {
     }
 }
 
-/// The Lua refusal of `r` and its location's file and line.
 #[track_caller]
 fn located<T: std::fmt::Debug>(r: Result<T, ImportError>) -> (LuaWhy, String, u32) {
     match r {
@@ -98,7 +78,6 @@ fn located<T: std::fmt::Debug>(r: Result<T, ImportError>) -> (LuaWhy, String, u3
     }
 }
 
-/// The input bound `r` stopped at.
 #[track_caller]
 fn input<T: std::fmt::Debug>(r: Result<T, ImportError>) -> InputLimit {
     match r {
@@ -107,7 +86,6 @@ fn input<T: std::fmt::Debug>(r: Result<T, ImportError>) -> InputLimit {
     }
 }
 
-/// The read refusal of `r`.
 #[track_caller]
 fn read<T: std::fmt::Debug>(r: Result<T, ImportError>) -> RootError {
     match r {
@@ -262,8 +240,6 @@ fn exhaustion_inside_a_protected_call_stays_fatal() {
 
 #[test]
 fn the_instruction_limit_counts_both_passes() {
-    // One instruction per iteration of a numeric `for`: under the cap the
-    // skin imports, over it the configured pass is refused.
     let under = configured("for i = 1, 9900000 do end");
     let r = import(&under).unwrap();
     assert!(
@@ -278,8 +254,6 @@ fn the_instruction_limit_counts_both_passes() {
     );
     let over = configured("for i = 1, 10000000 do end");
     assert_eq!(why(import(&over)), LuaWhy::Limit(LuaLimit::Instructions));
-    // Most of the cap in each pass is over it in all: the configured pass
-    // starts from what the header pass used.
     let halves = folder(&[(
         "s.luaskin",
         &format!(
@@ -301,15 +275,12 @@ fn the_instruction_limit_counts_both_passes() {
 
 #[test]
 fn memory_is_capped_before_it_is_allocated() {
-    // 24 MiB live, built by the VM's own concatenation, fit in the 64 MiB.
     let fits = configured("local s = \"x\"\nfor i = 1, 24 do s = s .. s end");
     import(&fits).unwrap();
     for body in [
         "local s = \"x\"\nfor i = 1, 40 do s = s .. s end",
         "local s = rep(\"x\", 1 << 20)\nlocal t = {}\nfor i = 1, 100 do t[i] = s .. i end",
         "pcall(function() local s = \"x\" for i = 1, 40 do s = s .. s end end)",
-        // Inside a primitive: the argument is built once, the copies made
-        // by `upper` itself.
         "local s = rep(\"x\", 1 << 19)\nlocal t = {}\n\
          pcall(function() for i = 1, 160 do t[i] = string.upper(s) end end)",
     ] {
@@ -325,7 +296,6 @@ fn recursion_ends_in_a_located_error() {
         "local function f(n) return 1 + f(n + 1) end\nf(0)\nreturn { type = 0 }",
     )]);
     assert_eq!(located(header(&d)), (LuaWhy::Error, "s.luaskin".into(), 1));
-    // A metamethod that recurses through C.
     let d = folder(&[(
         "s.luaskin",
         "local t = setmetatable({}, { __index = function(t, k) return t[k] end })\n\
@@ -336,7 +306,6 @@ fn recursion_ends_in_a_located_error() {
 
 #[test]
 fn host_calls_are_capped_across_protected_calls() {
-    // A protected call settles through a host function: one call each.
     let n = MAX_HOST_CALLS;
     let at = configured(&format!("for i = 1, {n} do pcall(type, i) end"));
     let r = import(&at).unwrap();
@@ -352,7 +321,6 @@ fn host_calls_are_capped_across_protected_calls() {
 
 #[test]
 fn the_library_runs_its_loops_as_metered_lua() {
-    // The forms the owner's skins use work as Lua's do.
     let fine = configured(
         "assert(string.find(\"a.png\", \"%.png$\") == 2)\n\
          assert(select(2, string.gsub(\"a/b/c\", \"[/\\\\]\", \"-\")) == 2)\n\
@@ -372,7 +340,6 @@ fn the_library_runs_its_loops_as_metered_lua() {
          assert((\"abc\"):upper() == \"ABC\" and (\"abc\"):sub(2) == \"bc\")",
     );
     import(&fine).unwrap();
-    // Backtracking and long copies are instructions: the cap ends them.
     for body in [
         "string.find(rep(\"a\", 3000), \"a*a*a*b\")",
         "pcall(string.gsub, rep(\"a\", 3000), \"(a-)(a-)(a-)b\", \"\")",
@@ -385,9 +352,6 @@ fn the_library_runs_its_loops_as_metered_lua() {
             "{body}"
         );
     }
-    // Native primitives: a result over the per-call cap is refused before
-    // the call; small results add up to the byte budget; an unsupported
-    // form is refused, never approximated.
     let cap = LuaWhy::Library {
         op: "result over the primitive cap",
     };
@@ -398,7 +362,6 @@ fn the_library_runs_its_loops_as_metered_lua() {
         op: "tonumber of a long numeral or another base",
     };
     let zero = LuaWhy::Library { op: "pattern %z" };
-    // Varargs of `n` copies of 65, for a call with that many arguments.
     let args = "local function many(k, ...) if k == 0 then return ... end return many(k - 1, 65, ...) end\n";
     for (body, want) in [
         (
@@ -422,8 +385,6 @@ fn the_library_runs_its_loops_as_metered_lua() {
             "local s = rep(\"a\", 1 << 19)\nfor i = 1, 300 do local t = s:upper() end".to_owned(),
             LuaWhy::Limit(LuaLimit::NativeWork),
         ),
-        // A metatable the table functions would consult is refused, so
-        // `__len` is never read twice.
         (
             "local k = 0\n\
              local t = setmetatable({}, { __len = function() k = k + 1 return k == 1 and 0 or 1 << 40 end })\n\
@@ -449,13 +410,9 @@ fn the_library_runs_its_loops_as_metered_lua() {
                 op: "pattern back reference",
             },
         ),
-        // `%z` is refused, not read as a literal `z`, in every API and
-        // inside a set.
         ("pcall(string.find, \"z\", \"%z\")".to_owned(), zero),
         ("pcall(string.match, \"z\", \"%Z\")".to_owned(), zero),
         ("pcall(string.gsub, \"z\", \"[%z]\", \"\")".to_owned(), zero),
-        // A conversion the library does not size is refused: `%q`, a
-        // width or precision of three digits, one that would wrap.
         ("pcall(string.format, \"%q\", \"\\127\")".to_owned(), format),
         ("pcall(string.format, \"%999d\", 1)".to_owned(), format),
         ("pcall(string.format, \"%.100f\", 1)".to_owned(), format),
@@ -466,7 +423,6 @@ fn the_library_runs_its_loops_as_metered_lua() {
             format,
         ),
         ("pcall(string.format, \"%x\", 1)".to_owned(), format),
-        // `tonumber` reads base 10 and short numerals only.
         ("pcall(tonumber, \"10\", 2)".to_owned(), tonumber),
         ("pcall(tonumber, \"10\", 10.0)".to_owned(), tonumber),
         (
@@ -477,8 +433,6 @@ fn the_library_runs_its_loops_as_metered_lua() {
         let d = configured(&body);
         assert_eq!(why(import(&d)), want, "{body}");
     }
-    // A replacement or a join that fails copies nothing: the result is
-    // built only once every piece is checked.
     for body in [
         "local big = rep(\"b\", 1 << 19)\n\
          for i = 1, 300 do assert(not pcall(string.gsub, \"ab\", \".\", { a = big, b = {} })) end",
@@ -488,8 +442,6 @@ fn the_library_runs_its_loops_as_metered_lua() {
         let r = import(&configured(body)).unwrap_or_else(|e| panic!("{body}: {e:?}"));
         assert!(r.usage.native_work < 1 << 20, "{body}: {:?}", r.usage);
     }
-    // The natives stay private: the strings' methods are the library's,
-    // and their metatable is out of reach.
     let d = configured(
         "assert((\"abc\").upper == string.upper, \"methods\")\n\
          assert(string.dump == nil and (\"\").dump == nil, \"dump\")\n\
@@ -503,10 +455,6 @@ fn the_library_runs_its_loops_as_metered_lua() {
 
 #[test]
 fn the_library_never_reads_a_string_as_a_number() {
-    // Each is an ordinary error the skin can catch: a string where a
-    // number belongs, a fraction where an integer belongs, a value out of
-    // range, string arithmetic. A number where a string belongs is its
-    // text (`a_number_passed_for_a_string_is_read_as_its_text`).
     for call in [
         "string.char(\"65\")",
         "string.char(65.5)",
@@ -542,7 +490,6 @@ fn the_library_never_reads_a_string_as_a_number() {
         ));
         import(&d).unwrap_or_else(|e| panic!("{call}: {e:?}"));
     }
-    // What they do take, they take as Lua does.
     let d = configured(
         "assert(string.char(72, 105) == \"Hi\" and string.char() == \"\")\n\
          assert(select(\"#\", string.byte(\"abc\", 1, -1)) == 3 and string.byte(\"abc\", 2.0) == 98)\n\
@@ -561,8 +508,6 @@ fn the_library_never_reads_a_string_as_a_number() {
     import(&d).unwrap();
 }
 
-/// Asserts that each of `cases` gives the same results in the sandbox as
-/// in an unrestricted VM, the oracle, each serialized the same way.
 #[track_caller]
 fn agrees_with_lua(cases: &[&str]) {
     const SER: &str = "local function ser(...)\n\
@@ -634,12 +579,9 @@ fn the_library_s_matcher_agrees_with_lua_s_own() {
         "string.gsub(\"x = 1\", \"%s*=%s*\", \"=\")",
         "string.gsub(\"abc\", \".-\", \"-\")",
         "string.gsub(\"abc\", \"x*\", \"-\")",
-        // A replacement function that matches too, then returns false or
-        // nil: the outer subject is kept.
         "string.gsub(\"ab\", \".\", function() string.match(\"XY\", \"(.)\") return false end)",
         "string.gsub(\"ab\", \".\", function() string.find(\"XY\", \"(.)\") return nil end)",
         "string.gsub(\"ab\", \"(.)\", function(c) return string.gsub(c, \".\", \"%0%0\") end)",
-        // 32 captures come back through Lua's own returns.
         "string.find(\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)\")",
     ]);
 }
@@ -678,8 +620,6 @@ fn tonumber_agrees_with_lua_s_own() {
     ]);
 }
 
-/// Imports `d` on another thread, failing the test if it takes over a
-/// minute (a loop the instruction cap does not see).
 #[track_caller]
 fn import_within_a_minute(d: TempDir) -> Result<LuaImported, ImportError> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -694,13 +634,7 @@ fn import_within_a_minute(d: TempDir) -> Result<LuaImported, ImportError> {
 fn a_candidate_is_refused_once_its_lua_runs_past_its_time() {
     use std::time::{Duration, Instant};
 
-    // How far past the cap the refusal may come: a check's interval, the
-    // test's own work and a loaded machine. The passes' carry-over is
-    // tested with a set clock (src/lua/tests.rs).
     const SLACK: Duration = Duration::from_secs(10);
-    // Each comparison or concatenation is one instruction over 16 MiB:
-    // the instruction cap would take hours to stop it, the time cap stops
-    // it within a step of its limit.
     for body in [
         "local s, t = rep(\"x\", 1 << 24), rep(\"x\", 1 << 24)\nlocal n = 0\n\
          while true do if s == t then n = n + 1 end end",
@@ -719,8 +653,6 @@ fn a_candidate_is_refused_once_its_lua_runs_past_its_time() {
 
 #[test]
 fn host_functions_take_a_fixed_number_of_arguments() {
-    // Extra arguments are dropped in Lua before a host function is
-    // called, so none is converted for it.
     let d = folder(&[
         (
             "s.luaskin",
@@ -741,8 +673,6 @@ fn host_functions_take_a_fixed_number_of_arguments() {
 
 #[test]
 fn no_skin_code_runs_once_a_fault_is_raised() {
-    // The instruction cap is raised from the hook, where Lua turns hooks
-    // off and runs the message handler: the skin's handler is skipped.
     for body in [
         "xpcall(function() while true do end end, function() while true do end end)",
         "xpcall(function() while true do end end, function(e) for i = 1, 1e12 do end return e end)",
@@ -751,21 +681,17 @@ fn no_skin_code_runs_once_a_fault_is_raised() {
         let r = import_within_a_minute(configured(body));
         assert_eq!(why(r), LuaWhy::Limit(LuaLimit::Instructions), "{body}");
     }
-    // An ordinary error still reaches the skin's handler.
     let d = configured(
         "local ok, e = xpcall(error, function(m) return \"handled \" .. m end, \"x\", 0)\n\
          assert(not ok and e == \"handled x\")",
     );
     import(&d).unwrap();
-    // Code run while an error unwinds is refused at its metatable.
     let d = configured("local t <close> = setmetatable({}, { __close = function() end })");
     assert_eq!(why(import(&d)), LuaWhy::Finalizer);
 }
 
 #[test]
 fn natives_never_read_a_skin_s_long_value() {
-    // ipairs's step takes an integer, never a numeral string it would
-    // parse natively.
     let d = configured(
         "local step, t = ipairs({ 5 })\n\
          local zeros = rep(\"0\", 1 << 23)\n\
@@ -777,8 +703,6 @@ fn natives_never_read_a_skin_s_long_value() {
     );
     let r = import(&d).unwrap();
     assert!(r.usage.native_work < 1 << 20, "{:?}", r.usage);
-    // A metatable's `__name` is copied into each tostring and type error:
-    // a long one is refused.
     let name = LuaWhy::Library {
         op: "metatable __name over 64 bytes",
     };
@@ -790,14 +714,10 @@ fn natives_never_read_a_skin_s_long_value() {
          assert(string.format(\"%.3s\", t) == \"nnn\")",
     );
     import(&d).unwrap();
-    // A format's `%s` reads the whole string even when its precision
-    // keeps none: the bytes read are charged.
     let d = configured(
         "local s = rep(\"a\", 1 << 23)\nfor i = 1, 20 do string.format(\"%.0s\", s) end",
     );
     assert_eq!(why(import(&d)), LuaWhy::Limit(LuaLimit::NativeWork));
-    // An error's message is charged once formatted, before a handler can
-    // replace it.
     let d = configured("local s = rep(\"a\", 1 << 23)\nfor i = 1, 20 do pcall(error, s) end");
     assert_eq!(why(import(&d)), LuaWhy::Limit(LuaLimit::NativeWork));
     let d = configured(
@@ -805,7 +725,6 @@ fn natives_never_read_a_skin_s_long_value() {
          for i = 1, 20 do xpcall(error, function() return false end, s) end",
     );
     assert_eq!(why(import(&d)), LuaWhy::Limit(LuaLimit::NativeWork));
-    // A format takes at most 32 conversions.
     let d = configured(
         "local function many(k, ...) if k == 0 then return ... end return many(k - 1, 1, ...) end\n\
          assert(string.format(rep(\"%d\", 32), many(32)) == rep(\"1\", 32))\n\
@@ -817,7 +736,6 @@ fn natives_never_read_a_skin_s_long_value() {
             op: "format conversion"
         }
     );
-    // Bridge and loader names are measured before they are copied.
     let d = configured("pcall(skin_config.get_path, rep(\"a\", 1025))");
     assert_eq!(
         why(import(&d)),
@@ -835,16 +753,12 @@ fn natives_never_read_a_skin_s_long_value() {
 
 #[test]
 fn a_deep_match_is_located_at_the_skin_s_call() {
-    // The matcher recurses once a capture: its error is raised many
-    // trusted frames below the skin's line.
     let d = configured("\nstring.match(\"\", rep(\"(\", 33))");
     assert_eq!(located(import(&d)), (LuaWhy::Error, "s.luaskin".into(), 6));
 }
 
 #[test]
 fn a_metatable_s_copy_is_metered() {
-    // Each attachment copies the skin's metatable entry by entry as
-    // instructions: copying a large one many times reaches the cap.
     let d = configured(
         "local mt = {}\nfor i = 1, 100000 do mt[i] = i end\n\
          for i = 1, 200 do setmetatable({}, mt) end",
@@ -854,8 +768,6 @@ fn a_metatable_s_copy_is_metered() {
 
 #[test]
 fn a_skin_s_own_metatable_protection_holds() {
-    // A `__metatable` the skin set is its own guard, even one naming the
-    // metatable itself: the library never lifts it.
     for mt in [
         "{ __metatable = \"locked\" }",
         "(function() local m = {} m.__metatable = m return m end)()",
@@ -872,9 +784,6 @@ fn a_skin_s_own_metatable_protection_holds() {
 
 #[test]
 fn protected_calls_and_loads_give_back_at_most_16_results() {
-    // The native xpcall pushes its status after the results without
-    // making room: results come back packed, and more than fit the free
-    // slots of a native call are refused.
     const MANY: &str = "local function many(k, ...) if k == 0 then return ... end return many(k - 1, k, ...) end\n";
     let d = configured(&format!(
         "{MANY}assert(select(\"#\", pcall(many, 16)) == 17 and select(\"#\", xpcall(many, error, 16)) == 17)\n\
@@ -931,7 +840,6 @@ fn finalizers_and_weak_tables_are_refused() {
             (LuaWhy::Finalizer, "s.luaskin".into(), 1)
         );
     }
-    // An ordinary metatable is fine.
     let d = folder(&[(
         "s.luaskin",
         "local t = setmetatable({}, { __index = function() return 0 end })\n\
@@ -942,7 +850,6 @@ fn finalizers_and_weak_tables_are_refused() {
 
 #[test]
 fn a_metatable_is_fixed_when_it_is_attached() {
-    // Garbage enough for the collector to run several cycles.
     let churn = "for i = 1, 400 do local s = rep(\"x\", 1 << 16) .. i end";
     for (attach, change) in [
         (
@@ -953,7 +860,6 @@ fn a_metatable_is_fixed_when_it_is_attached() {
             "local mt = {}\nlocal t = setmetatable({}, mt)",
             "getmetatable(t).__mode = \"v\"",
         ),
-        // A failed replacement leaves the guard in place.
         (
             "local mt = {}\nlocal t = setmetatable({}, mt)\n\
              assert(not pcall(setmetatable, t, 1))\n\
@@ -972,8 +878,6 @@ fn a_metatable_is_fixed_when_it_is_attached() {
         )]);
         header(&d).unwrap_or_else(|e| panic!("{change}: {e:?}"));
     }
-    // The skin replaces and removes its metatable; a protection of its
-    // own still holds.
     let d = folder(&[(
         "s.luaskin",
         "local t = setmetatable({}, { __index = function() return 1 end })\n\
@@ -1019,7 +923,6 @@ fn an_error_handler_that_does_not_complete_is_fatal() {
             "{handler}: {w:?}"
         );
     }
-    // A handler that completes returns its value as Lua does.
     let d = folder(&[(
         "s.luaskin",
         "local ok, v = xpcall(function() error(\"x\", 0) end, function(e) return e .. \"!\" end)\n\
@@ -1046,8 +949,6 @@ fn cancellation_refuses_both_passes() {
 
 #[test]
 fn cancellation_stops_a_running_pass() {
-    // An endless loop of host calls stops only for the cancellation,
-    // which another thread requests once the pass runs.
     let d = folder(&[(
         "s.luaskin",
         "local n = 0\nwhile true do n = n + 1 if n % 100 == 0 then setmetatable({}, nil) end end",
@@ -1059,8 +960,6 @@ fn cancellation_stops_a_running_pass() {
     std::thread::sleep(std::time::Duration::from_millis(5));
     remote.cancel();
     let r = worker.join().unwrap();
-    // The instruction cap could be reached first on a very fast machine;
-    // either is a refusal, and a cancellation is what this one sees.
     let w = why(r);
     assert!(
         w == LuaWhy::Cancelled || w == LuaWhy::Limit(LuaLimit::Instructions),
@@ -1073,7 +972,6 @@ fn results_and_errors_cross_threads() {
     fn send<T: Send + 'static>() {}
     fn sync<T: Sync>() {}
     send::<LuaHeader>();
-    // Shared by every specialization of a pending skin.
     sync::<LuaHeader>();
     send::<LuaImported>();
     send::<ImportError>();
@@ -1132,7 +1030,6 @@ fn loaders_refuse_names_outside_the_skin_folder() {
         &format!("dofile(\"{abs}\")\nreturn {{ type = 0 }}"),
     )]);
     assert!(matches!(read(header(&d)), RootError::Rejected));
-    // A loader's argument must be a name.
     let d = folder(&[("s.luaskin", "pcall(dofile, 1)\nreturn { type = 0 }")]);
     assert_eq!(why(header(&d)), LuaWhy::LoaderName);
 }
@@ -1249,7 +1146,6 @@ fn every_load_invocation_counts() {
     let r = import(&loads(n)).unwrap();
     assert_eq!(r.usage.loads, n);
     assert_eq!(input(import(&loads(n + 1))), InputLimit::IncludeParses);
-    // A cached `require` counts too.
     let d = folder(&[
         (
             "s.luaskin",
@@ -1274,7 +1170,6 @@ fn source_bytes_are_capped_per_file_and_in_all() {
         ("big.lua", &big),
     ]);
     assert_eq!(input(header(&d)), InputLimit::FileBytes);
-    // A 1 MiB part read again and again: each read counts.
     let part = format!("--{}\nreturn 1", "x".repeat((1 << 20) - 12));
     let reads = |n: u32| {
         folder(&[
@@ -1315,8 +1210,6 @@ fn the_passes_diverge_on_skin_config_and_share_nothing() {
     ]);
     let h = header(&d).unwrap();
     assert_eq!(h.header().options.len(), 1);
-    // The header pass ran without `skin_config`; the configured pass saw
-    // the default item, then the configured one.
     common::lua_play(&h, &Config::defaults(h.header()), &Cancel::new()).unwrap();
     let other = Config {
         options: vec![Some(900)],
@@ -1367,8 +1260,6 @@ fn skin_config_follows_the_header_and_its_writes_stay_in_the_pass() {
         },
     );
     let kept = config.clone();
-    // Each configured pass starts from the host's values again: the
-    // second would fail its first assertions after the first's writes.
     common::lua_play(&h, &config, &Cancel::new()).unwrap();
     common::lua_play(&h, &config, &Cancel::new()).unwrap();
     assert_eq!(config, kept);
@@ -1376,8 +1267,6 @@ fn skin_config_follows_the_header_and_its_writes_stay_in_the_pass() {
 
 #[test]
 fn a_skin_joins_a_choice_s_folder_and_its_file_path() {
-    // A file choice whose sidecar the skin finds by the chosen image's
-    // name, and a folder choice whose part it loads from inside.
     let d = folder(&[
         (
             "s.luaskin",
@@ -1429,8 +1318,6 @@ fn a_path_in_file_path_reaches_only_the_skin_folder() {
             ("custom/b.png", ""),
         ])
     };
-    // A configured path is no candidate: the choice keeps its first, by
-    // name, for both `file_path` and `get_path`.
     let picked = d(
         "assert(skin_config.file_path.Judge == \"a.png\", \"name\")\n\
          assert(skin_config.get_path(\"custom/judge/*.png\") == \"custom/judge/a.png\", \"path\")",
@@ -1441,7 +1328,6 @@ fn a_path_in_file_path_reaches_only_the_skin_folder() {
         config.files.insert("Judge".into(), path.into());
         common::lua_play(&h, &config, &Cancel::new()).unwrap();
     }
-    // A path the skin writes in is resolved and loaded in the folder.
     let written = d("skin_config.file_path.Judge = \"../../../x.lua\"\n\
          pcall(dofile, skin_config.get_path(\"custom/judge/\" .. skin_config.file_path.Judge))");
     assert!(matches!(read(import(&written)), RootError::Underflow));
@@ -1449,9 +1335,6 @@ fn a_path_in_file_path_reaches_only_the_skin_folder() {
 
 #[test]
 fn tagged_choices_in_a_lua_skin() {
-    // Three choices over one pattern, told apart by their tags: each
-    // tagged key takes its own pick, and `file_path` holds the entry's
-    // name, never the tag.
     let d = |picks: [&str; 3]| {
         let [cover, lift, hidden] = picks;
         folder(&[
@@ -1486,7 +1369,6 @@ fn tagged_choices_in_a_lua_skin() {
             .all(|f| f.candidates == ["a.png", "b.png", "c.png"])
     );
     common::lua_play(&h, &Config::defaults(h.header()), &Cancel::new()).unwrap();
-    // Configuring one tagged choice changes only it.
     let lifted = d(["a.png", "c.png", "c.png"]);
     let h = header(&lifted).unwrap();
     let mut config = Config::defaults(h.header());
@@ -1496,9 +1378,6 @@ fn tagged_choices_in_a_lua_skin() {
 
 #[test]
 fn get_path_substitutes_by_the_source_formula() {
-    // The first declared key that prefixes the path substitutes; the
-    // result is the path up to its last `*`, the pick, and the path after
-    // the key, returned as it is.
     let d = |choices: &str, body: &str| {
         folder(&[
             (
@@ -1538,8 +1417,6 @@ fn get_path_substitutes_by_the_source_formula() {
 
 #[test]
 fn a_directory_choice_loads_its_selected_part() {
-    // Folders are candidates beside files; the default's first match by
-    // name or stem is the folder `y`, sorted before the file `y.lua`.
     let d = folder(&[
         (
             "s.luaskin",
@@ -1568,7 +1445,6 @@ fn a_directory_choice_loads_its_selected_part() {
 
 #[test]
 fn host_modules_hold_the_pinned_names_and_refuse_calls() {
-    // The header pass's modules are empty, as the source loads them.
     let d = folder(&[(
         "s.luaskin",
         "if not skin_config then\n\
@@ -1585,11 +1461,6 @@ fn host_modules_hold_the_pinned_names_and_refuse_calls() {
          return { type = 0 }",
     )]);
     let h = header(&d).unwrap();
-    // Each pinned name is a function in its module, and calling it is
-    // refused as reading play state; `offset` answers from the
-    // configuration (`offset_answers_the_configuration`), and
-    // `timer_observe_boolean` checks its argument first
-    // (`lua_observers.rs`).
     for (index, &(module, api)) in HOST_APIS.iter().enumerate() {
         if api == "offset" || api == "timer_observe_boolean" {
             continue;
@@ -1623,8 +1494,6 @@ fn host_modules_hold_the_pinned_names_and_refuse_calls() {
 
 #[test]
 fn every_function_in_the_definition_is_classified_and_consumed_where_read() {
-    // A write-free condition converts, one with no result too, as the
-    // false its missing result is, wherever it is.
     let d = folder(&[("s.luaskin", &drawn("draw = function() return true end,"))]);
     import(&d).unwrap();
     for fields in ["draw = function() end,", "op = { function() end },"] {
@@ -1638,15 +1507,11 @@ fn every_function_in_the_definition_is_classified_and_consumed_where_read() {
             "{fields}"
         );
     }
-    // A function in a field that takes none, which the source never
-    // reads, is inert, and refused where the import reads it, at its
-    // definition.
     let d = folder(&[("s.luaskin", &drawn("blend = function() return 1 end,"))]);
     assert_eq!(
         located(import(&d)),
         (LuaWhy::Callable { field: "blend" }, "s.luaskin".into(), 5)
     );
-    // A gauge's condition and a number's value convert.
     let images: String = (0..4)
         .map(|k| {
             format!(
@@ -1679,29 +1544,21 @@ fn every_function_in_the_definition_is_classified_and_consumed_where_read() {
         ),
     )]);
     import(&d).unwrap();
-    // A root nothing consumes is classified too; a function the source
-    // never reads is inert.
     let d = configured("skin.customEvents = { { id = 1000, action = function() end } }");
     assert_eq!(import(&d).unwrap().callbacks, [Disposition::ClassifiedOnly]);
     let d = configured("skin.unread = { function() end }");
     assert_eq!(import(&d).unwrap().callbacks, [Disposition::Inert]);
-    // A module's function is consumed like the entry's.
     let d = folder(&[
         ("s.luaskin", &drawn("draw = require(\"f\"),")),
         ("f.lua", "local x = 1\nreturn function() end"),
     ]);
     assert_eq!(import(&d).unwrap().callbacks, [Disposition::Lowered]);
-    // A host function has no tree: it opens the analysis, and nothing
-    // consumes it.
     let d = configured(
         "skin.customEvents = { { id = 1000, action = require(\"timer_util\").now_timer } }",
     );
     assert_eq!(import(&d).unwrap().callbacks, [Disposition::ClassifiedOnly]);
 }
 
-/// A function as an item of `bpmgraph`, `hiddenCover`, `liftCover` or
-/// `pmchara`, or as a branch of a record choice there, is refused where
-/// the import reads it, as in every other object array.
 #[test]
 fn a_function_in_an_object_array_is_refused() {
     for name in ["bpmgraph", "hiddenCover", "liftCover", "pmchara"] {
@@ -1718,9 +1575,6 @@ fn a_function_in_an_object_array_is_refused() {
 
 #[test]
 fn the_header_pass_refuses_a_function_only_where_it_reads() {
-    // Where it does not: a field outside the header. The header pass
-    // reads past it; the configured pass classifies a root there, which
-    // nothing consumes.
     for fields in [
         "customEvents = { { id = 1000,\n action = function() end } }",
         "w = 1920, h = 1080, destination = { { id = \"i\",\n draw = function() end } }",
@@ -1731,9 +1585,6 @@ fn the_header_pass_refuses_a_function_only_where_it_reads() {
             .unwrap_or_else(|e| panic!("{fields}: {e:?}"));
         assert_eq!(i.callbacks, [Disposition::ClassifiedOnly], "{fields}");
     }
-    // A key of an option item that neither the header nor the source
-    // reads, or a field outside the source's skin: the header pass reads
-    // past it, and the configured pass leaves it inert.
     for fields in [
         "property = { { name = \"o\", item = { { name = \"a\", op = 900,\n is_selected = function() end } } } }",
         "w = 1920, h = 1080,\n helper = function() end",
@@ -1744,8 +1595,6 @@ fn the_header_pass_refuses_a_function_only_where_it_reads() {
             .unwrap_or_else(|e| panic!("{fields}: {e:?}"));
         assert_eq!(i.callbacks, [Disposition::Inert], "{fields}");
     }
-    // Where the header's reading meets it: a value, a record, a list or a
-    // condition, refused by the header pass at its definition.
     for (fields, field, line) in [
         (
             "property = { { name = \"o\",\n def = function() end } }",
@@ -1764,7 +1613,6 @@ fn the_header_pass_refuses_a_function_only_where_it_reads() {
             "if",
             2,
         ),
-        // Every operand a condition visits, and every choice branch.
         (
             "property = { { [\"if\"] = {\n function() end }, value = {} } }",
             "if",
@@ -1776,7 +1624,6 @@ fn the_header_pass_refuses_a_function_only_where_it_reads() {
             2,
         ),
         ("property = { {\n function() end } }", "other", 2),
-        // A function as an option's item list, or as one item.
         (
             "property = { { name = \"o\", item =\n function() end } }",
             "item",
@@ -1795,8 +1642,6 @@ fn the_header_pass_refuses_a_function_only_where_it_reads() {
             "{fields}"
         );
     }
-    // A condition stops at its first operand that fails, as it always
-    // has: the function after it is not visited.
     let d = folder(&[(
         "s.luaskin",
         "return { type = 0, property = { { [\"if\"] = { 901, function() end }, value = { name = \"o\" } } } }",
@@ -1806,7 +1651,6 @@ fn the_header_pass_refuses_a_function_only_where_it_reads() {
 
 #[test]
 fn json_included_by_a_lua_skin_is_charged_to_the_candidate() {
-    // The header's options come from a JSON file, read in both passes.
     let pad = |n: usize| format!("[{}{{\"name\": \"o\"}}]", " ".repeat(n));
     let header_json = pad(15 << 20);
     let entry = skin(
@@ -1830,7 +1674,6 @@ fn json_included_by_a_lua_skin_is_charged_to_the_candidate() {
         r.imported.report.sources,
         ["s.luaskin", "props.json", "images.json"]
     );
-    // 15 MiB in each pass and 3 MiB more pass the 32 MiB in all.
     let big = folder(&[
         ("s.luaskin", &entry),
         ("props.json", &header_json),
@@ -1850,8 +1693,6 @@ fn json_included_by_a_lua_skin_is_charged_to_the_candidate() {
 
 #[test]
 fn json_included_by_a_lua_skin_shares_the_load_allowance() {
-    // 600 includes in each pass: 1,200 in all, over the 1,024 the
-    // candidate's loads and includes share.
     let includes = "{ include = \"p.json\" },".repeat(600);
     let d = folder(&[
         (
@@ -1874,8 +1715,6 @@ fn json_included_by_a_lua_skin_shares_the_load_allowance() {
 
 #[test]
 fn json_included_by_a_lua_skin_is_read_once_for_both_passes() {
-    // The configured pass reads the header pass's snapshot: a file changed
-    // between the passes is not read again.
     let d = folder(&[
         (
             "s.luaskin",
@@ -1890,12 +1729,8 @@ fn json_included_by_a_lua_skin_is_read_once_for_both_passes() {
 
 #[test]
 fn numbers_keep_their_subtype_and_exact_value() {
-    // A whole float is an integer; a fraction is not one for exact
-    // geometry; an integer outside i32 is out of range, not wrapped; a
-    // NaN has no integer.
     let ok = folder(&[("s.luaskin", &drawn("blend = 2.0, filter = 1,"))]);
     import(&ok).unwrap();
-    // A digit offset is read exactly.
     let offsets = |x: &str| {
         skin(
             "",
@@ -1925,7 +1760,6 @@ fn numbers_keep_their_subtype_and_exact_value() {
             "{value}: {r:?}"
         );
     }
-    // An integer names a source by its digits; a float names none.
     let by_int = skin(
         "",
         "skin.source = { { id = 7, path = \"a.png\" } }\n\
@@ -1950,14 +1784,11 @@ fn numbers_keep_their_subtype_and_exact_value() {
 
 #[test]
 fn tables_are_read_raw_and_their_shape_is_checked() {
-    // Metamethods are never invoked.
     let guarded = configured(
         "setmetatable(skin, { __index = function() error(\"index\") end,\n\
            __pairs = function() error(\"pairs\") end, __len = function() error(\"len\") end })",
     );
     import(&guarded).unwrap();
-    // Without a string key, only `1..=n` is a shape: sparse integers, and
-    // keys that are neither strings nor integers, are refused.
     for (body, want) in [
         ("skin.extra = { 1, nil, 3 }", LuaWhy::Sparse),
         ("skin.extra = { [1] = 1, [3] = 2 }", LuaWhy::Sparse),
@@ -1970,16 +1801,11 @@ fn tables_are_read_raw_and_their_shape_is_checked() {
     ] {
         assert_eq!(why(import(&configured(body))), want, "{body}");
     }
-    // A string key beside them makes a mixed table, which an unread
-    // field holds with one note.
     let r = import(&configured("skin.extra = { 1, 2, x = 3 }")).unwrap();
     assert_eq!(r.imported.report.usage.elements, 1);
     assert_eq!(kinds(&r), [NON_STRING_KEYS]);
     let d = folder(&[("s.luaskin", "return 1")]);
     assert_eq!(why(header(&d)), LuaWhy::Returned);
-    // A table reached twice is converted twice; an empty one takes its
-    // place's kind: an empty `dst` is no keys, an empty `mouseRect` an
-    // object (the element is dropped).
     let shared = folder(&[(
         "s.luaskin",
         &skin(
@@ -1990,9 +1816,6 @@ fn tables_are_read_raw_and_their_shape_is_checked() {
     )]);
     let r = import(&shared).unwrap();
     assert_eq!(r.imported.report.usage.elements, 3);
-    // An empty condition is an empty list of conditions whatever the
-    // wrapper's case: it holds, as JSON's `[]` does, so every record is
-    // drawn.
     let conditions = folder(&[(
         "s.luaskin",
         &skin(
@@ -2028,8 +1851,6 @@ fn tables_are_read_raw_and_their_shape_is_checked() {
 
 #[test]
 fn the_converted_table_takes_the_definition_bounds() {
-    // A few lines that build 8^7 values: refused at the node bound before
-    // they are all kept.
     let d = configured(
         "local t = { 1, 2, 3, 4, 5, 6, 7, 8 }\n\
          for i = 1, 6 do t = { t, t, t, t, t, t, t, t } end\nskin.extra = t",
@@ -2062,8 +1883,6 @@ fn errors_are_located_in_their_module() {
 
 #[test]
 fn tagging_keeps_statement_boundaries() {
-    // A constructor that ends a statement still ends it once tagged: the
-    // `(` that starts the next statement calls nothing of it.
     for body in [
         "local function identity(f) changed = true return f end\n(function() return true end)()",
         "local g = function() changed = true end\n(function() return true end)()",
@@ -2097,25 +1916,16 @@ fn the_header_pass_gives_the_kind_the_type_names() {
     ));
 }
 
-/// A play skin whose configured pass sets `skin.type` to `ty`, then runs
-/// `body`.
 fn retyped(ty: i32, body: &str) -> TempDir {
     configured(&format!("skin.type = {ty}\n{body}"))
 }
 
-/// A function the callback admission refuses: its walk passes the depth
-/// cap.
 fn unsupported() -> String {
     let chain = vec!["1"; 300].join("+");
     format!("skin.customEvents = {{ {{ action = function() return {chain} end }} }}")
 }
 
-/// Checks `run`, an import into the play slot, on a play skin whose
-/// configured pass returns type 7, also with a callback the admission
-/// refuses: a refusal located at the configured table's `type`, where an
-/// unsupported type 3 is refused too.
 fn refuses_a_retype(run: impl Fn(&TempDir) -> Result<(), ImportError>) {
-    // The callback alone refuses the skin.
     assert!(matches!(
         run(&retyped(0, &unsupported())),
         Err(ImportError::Lua { .. })
@@ -2156,29 +1966,23 @@ fn a_timed_configured_pass_of_another_type_refuses_at_its_type() {
     });
 }
 
-/// The note a table with string keys and others gets.
 const NON_STRING_KEYS: NoteKind = NoteKind::Ignored {
     field: "non-string keys",
 };
 
-/// The kinds of `r`'s notes.
 fn kinds(r: &LuaImported) -> Vec<NoteKind> {
     common::kinds(&r.imported.report)
 }
 
-/// A destination's `dst` drawing image `i` once.
 const DST: &str = "dst = { { x = 0, y = 0, w = 64, h = 64 } }";
 
 #[test]
 fn a_mixed_table_is_a_record_of_its_string_keys() {
-    // Its other entries are never read, whatever their key: the image
-    // draws as without them, with one ignored note.
     let image = |extra: &str| {
         configured(&format!(
             "skin.image = {{ {{ id = \"i\", src = \"a\", x = 0, y = 0, w = 64, h = 64{extra} }} }}"
         ))
     };
-    // Each folder is kept until its atlas is built.
     let d = image("");
     let base = import(&d).unwrap();
     let usage = base.imported.report.usage;
@@ -2203,9 +2007,6 @@ fn a_mixed_table_is_a_record_of_its_string_keys() {
 
 #[test]
 fn a_mixed_table_has_no_wrapper_meaning() {
-    // An `include` beside a positional entry is a field like any other:
-    // the record is drawn as a failure-timed destination, and the absent
-    // `empty.json` is never read.
     let failure = |extra: &str| folder(&[("s.luaskin", &drawn(&format!("timer = 3{extra}, ")))]);
     let plain = import(&failure("")).unwrap();
     let r = import(&failure(", include = \"empty.json\", 41")).unwrap();
@@ -2221,9 +2022,6 @@ fn a_mixed_table_has_no_wrapper_meaning() {
     );
     assert_eq!(r.dependencies, plain.dependencies);
     assert_eq!(r.dependencies, ["s.luaskin"]);
-    // Nor are `if`, `value` and `values`: read as a choice, the condition
-    // on option 900 (not enabled) would drop the record; as fields, the
-    // record itself is drawn.
     let other = "{ id = \"i\", dst = { { x = 100, y = 0, w = 8, h = 8 } } }";
     for wrapper in [
         format!("[\"if\"] = {{ 900 }}, value = {other}"),
@@ -2239,9 +2037,6 @@ fn a_mixed_table_has_no_wrapper_meaning() {
 
 #[test]
 fn a_mixed_keyframe_is_a_record_with_defaults() {
-    // The first keyframe keeps its string field and defaults the rest
-    // (time 0, zero geometry): at 500 ms the image is halfway to its
-    // second keyframe, with and without the failure timer.
     for timer in ["", "timer = 3, "] {
         let d = folder(&[(
             "s.luaskin",
@@ -2259,7 +2054,6 @@ fn a_mixed_keyframe_is_a_record_with_defaults() {
         let want: &[[i32; 4]] = if timer.is_empty() {
             &[[1, 1048, 32, 32]]
         } else {
-            // The failure timer never starts in a plain play.
             &[]
         };
         let mut drawn = common::play::Drawn::new(r.imported.skin, 100);
@@ -2269,7 +2063,6 @@ fn a_mixed_keyframe_is_a_record_with_defaults() {
 
 #[test]
 fn a_mixed_table_s_other_values_are_never_converted() {
-    // A closure the admission refuses where it is read.
     let closure = "function() return ms.number(110) ^ 2 > 0 end";
     let body = |record: &str| {
         folder(&[(
@@ -2287,7 +2080,6 @@ fn a_mixed_table_s_other_values_are_never_converted() {
         "{{ id = \"i\", timer = 3, draw = {closure}, {DST} }}"
     )));
     assert!(read.is_err(), "{read:?}");
-    // Under a positional key it is never read: no callable is recorded.
     let r = import(&body(&format!(
         "{{ id = \"i\", timer = 3, {DST}, {closure} }}"
     )))
@@ -2313,27 +2105,22 @@ fn a_mixed_table_where_an_array_or_condition_is_read_is_refused() {
     let entry = |body: &str| skin("", body);
     let drawn_after = |body: &str| skin("", &format!("{body}\n{DRAW_I}"));
     for body in [
-        // An array field, and one with an `include` key.
         entry(&format!(
             "skin.destination = {{ {{ id = \"i\", {DST} }}, n = 1 }}"
         )),
         entry(&format!(
             "skin.destination = {{ {{ id = \"i\", {DST} }}, include = \"x.json\" }}"
         )),
-        // A destination's keys.
         entry(
             "skin.destination = { { id = \"i\", dst = { { x = 0, y = 0, w = 64, h = 64 }, foo = 1 } } }",
         ),
-        // A literal array.
         drawn_after(
             "skin.liftCover = { { id = \"l\", src = \"a\", x = 0, y = 0, w = 8, h = 8 }, n = 1 }",
         ),
-        // A value's offset rows.
         drawn_after(
             "skin.value = { { id = \"v\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10,\n\
                digit = 1, ref = 71, offset = { { x = 1 }, n = 1 } } }",
         ),
-        // A condition, a condition's item, and an item's alternative.
         entry(&format!(
             "skin.destination = {{ {{ [\"if\"] = {{ 900, x = 1 }}, value = {{ id = \"i\", {DST} }} }} }}"
         )),
@@ -2343,16 +2130,13 @@ fn a_mixed_table_where_an_array_or_condition_is_read_is_refused() {
         entry(&format!(
             "skin.destination = {{ {{ [\"if\"] = {{ {{ {{ 900, x = 1 }} }} }}, value = {{ id = \"i\", {DST} }} }} }}"
         )),
-        // A branch of a choice list, which would otherwise select nothing.
         entry(&format!(
             "skin.destination = {{ {{ {{ value = {{ id = \"i\", {DST} }}, 41 }} }} }}"
         )),
     ] {
-        // `x.json`, were it read, is no JSON.
         let d = folder(&[("s.luaskin", &body), ("x.json", "not json")]);
         assert_eq!(why(import(&d)), LuaWhy::Mixed, "{body}");
     }
-    // The header's options.
     let d = folder(&[(
         "s.luaskin",
         &skin(
@@ -2361,7 +2145,6 @@ fn a_mixed_table_where_an_array_or_condition_is_read_is_refused() {
         ),
     )]);
     assert_eq!(why(header(&d)), LuaWhy::Mixed);
-    // A reader of its own refuses with its type error.
     let d = folder(&[(
         "s.luaskin",
         &entry(&format!(
@@ -2377,8 +2160,6 @@ fn a_mixed_table_where_an_array_or_condition_is_read_is_refused() {
 
 #[test]
 fn a_lua_cell_no_atlas_page_holds_drops_its_element_alone() {
-    // A whole-file frame drawn 1×1 beside its sheet's fitting frames, as a
-    // JSON skin's is.
     let d = common::skin(&[(
         "s.luaskin",
         &skin(
@@ -2399,7 +2180,6 @@ fn a_lua_cell_no_atlas_page_holds_drops_its_element_alone() {
     assert_eq!(kinds(&r), [NoteKind::CellTooLarge { w: 8_177, h: 2 }]);
     assert_eq!(r.imported.report.notes[0].severity, Severity::Dropped);
     assert_eq!(r.imported.report.usage.files, 1);
-    // The fitting frames are what remains, drawn from a built atlas.
     let skin = r.imported.skin;
     let limits = common::play::LIMITS;
     assert!(
@@ -2409,8 +2189,6 @@ fn a_lua_cell_no_atlas_page_holds_drops_its_element_alone() {
     assert_eq!(common::play::Drawn::new(skin, 10).frame(0, &[]).len(), 1);
 }
 
-/// `json`, a JSON value of objects, arrays, strings and numbers, as a
-/// Lua table constructor.
 fn lua_table(json: &str) -> String {
     let json = json.replace('[', "{").replace(']', "}");
     let mut out = String::new();
@@ -2435,8 +2213,6 @@ fn lua_table(json: &str) -> String {
 
 #[test]
 fn a_mixed_note_part_array_is_refused() {
-    // Lanes with distinct active (`deco`) and inactive bodies; `LNBA`
-    // and `HID` stand for `lnbodyActive` and `hidden`.
     let json = format!(
         r#"{{"type": 0, "w": 1920, "h": 1080, "source": [{{"id": "a", "path": "a.png"}}], {}}}"#,
         common::lanes::body(
@@ -2450,30 +2226,22 @@ fn a_mixed_note_part_array_is_refused() {
     let lanes = |lnba: &str, hid: &str| {
         folder(&[("s.luaskin", &lua.replace("LNBA", lnba).replace("HID", hid))])
     };
-    // As arrays, they import.
     let r = import(&lanes(&format!("{{ {deco} }}"), "{}")).unwrap();
     assert!(!kinds(&r).contains(&NON_STRING_KEYS), "{:?}", kinds(&r));
-    // The body probe never reads it as empty, which would select the
-    // inactive bodies.
     let mixed = lanes(&format!("{{ {deco} n = 8 }}"), "{}");
     assert_eq!(why(import(&mixed)), LuaWhy::Mixed);
     let mixed = lanes(&format!("{{ {deco} }}"), "{ \"x\", n = 1 }");
     assert_eq!(why(import(&mixed)), LuaWhy::Mixed);
 }
 
-/// A header declaring offsets 71 (`G`), 72 (`H`) and 73 (no name).
 const OFFSETS: &str = "offset = { { name = \"G\", id = 71, x = true, y = true, w = true, h = true, r = true, a = true },\n\
     { name = \"H\", id = 72, w = true }, { id = 73, x = true } },";
 
-/// The configured pass's `main_state.offset(id)`, its six fields written
-/// out as `tostring` writes them (`3`, an integer; `3.0`, a float).
 const FIELDS: &str = "local ms = require(\"main_state\") \
     local function f(id) local t = ms.offset(id) \
     return tostring(t.x) .. \",\" .. tostring(t.y) .. \",\" .. tostring(t.w) .. \",\" \
     .. tostring(t.h) .. \",\" .. tostring(t.r) .. \",\" .. tostring(t.a) end";
 
-/// [`Config::defaults`] of `h` with offsets 71 = (1..6), 73 = (7..12) and
-/// 74 = 9s; 74 is not declared.
 fn offsets_configured(h: &LuaHeader) -> Config {
     let mut c = Config::defaults(h.header());
     let v = |a: [i32; 6]| OffsetValue {
@@ -2490,10 +2258,6 @@ fn offsets_configured(h: &LuaHeader) -> Config {
     c
 }
 
-/// s7-06f-design.md F1, F2: the configured pass's `main_state.offset(n)`
-/// is the configured offset of a declared id, named or not, as integers;
-/// zeros for an unconfigured declared id and for any undeclared id in 0 to
-/// 199, a configured one included.
 #[test]
 fn offset_answers_the_configuration() {
     let d = folder(&[(
@@ -2514,9 +2278,6 @@ fn offset_answers_the_configuration() {
     common::lua_play(&h, &offsets_configured(&h), &Cancel::new()).unwrap();
 }
 
-/// s7-06f-design.md F3: an id past the source's array, or an argument that
-/// is not a Lua integer, refuses the skin at its call, also inside
-/// `pcall`: the refusal is a recorded fault, not an error Lua recovers.
 #[test]
 fn offset_outside_its_range_or_not_an_integer_refuses_the_skin() {
     for arg in ["-1", "200", "71.5", "71.0", "\"71\"", "nil", "true"] {
@@ -2542,8 +2303,6 @@ fn offset_outside_its_range_or_not_an_integer_refuses_the_skin() {
     }
 }
 
-/// s7-06f-design.md F4: each call builds a new table; writing to one
-/// changes neither the next answer nor `skin_config.offset`.
 #[test]
 fn offset_tables_are_fresh() {
     let d = folder(&[(
@@ -2563,7 +2322,6 @@ fn offset_tables_are_fresh() {
     common::lua_play(&h, &offsets_configured(&h), &Cancel::new()).unwrap();
 }
 
-/// The x of each drawn quad of `r`'s skin at 0 ms, sorted.
 #[track_caller]
 fn drawn_xs(r: LuaImported) -> Vec<i32> {
     let mut xs: Vec<i32> = common::play::Drawn::new(r.imported.skin, 10)
@@ -2575,13 +2333,6 @@ fn drawn_xs(r: LuaImported) -> Vec<i32> {
     xs
 }
 
-/// A `dofile` whose name leads to no file inside the skin folder raises
-/// an ordinary Lua error, `cannot open <name>`, which a protected call
-/// catches, and the skin goes on without that part: a judge sidecar the
-/// chosen image does not have, a part under a folder choice whose
-/// chosen candidate is a file (the path runs through it), and a folder.
-/// The control configuration finds both parts; each import has its own
-/// counts.
 #[test]
 fn a_protected_probe_of_an_absent_part_goes_on_without_it() {
     let d = folder(&[
@@ -2634,11 +2385,6 @@ fn a_protected_probe_of_an_absent_part_goes_on_without_it() {
     assert_eq!(drawn_xs(control), [7, 300]);
 }
 
-/// An absent part's ordinary error reaches a protected call by any
-/// route: `xpcall`'s handler sees `cannot open <name>` and the call gives
-/// what the handler returns, a `pcall` of `pcall` gives the inner call's
-/// answer, and so does a protected function returning one. Each answer
-/// moves a drawn image, and each import counts its own absent loads.
 #[test]
 fn an_absent_part_is_caught_through_xpcall_and_a_nested_pcall() {
     let d = folder(&[(
@@ -2665,12 +2411,6 @@ fn an_absent_part_is_caught_through_xpcall_and_a_nested_pcall() {
     assert_eq!(drawn_xs(r), [34, 120, 219]);
 }
 
-/// An absent `dofile` that no protected call catches refuses the skin
-/// as the read it is, named and located at its call; inside a part, at
-/// the part's call, which the entry's protected call does not catch. A
-/// part that is found and then fails refuses too, its changes to the
-/// globals never left behind a protected call; an absent load's error
-/// raised again as another value is the skin's own error.
 // Covers: T09
 #[test]
 fn an_unprotected_absent_part_refuses_at_its_call() {
@@ -2724,13 +2464,6 @@ fn an_unprotected_absent_part_refuses_at_its_call() {
     assert_eq!(located(r), (LuaWhy::Error, "s.luaskin".to_owned(), 6));
 }
 
-/// A protected probe learns nothing outside the skin folder: under a
-/// link leading out, at the top or below two folders, every name refuses
-/// with the same located `Escapes` whatever lies outside (a way back
-/// in, an absent entry, a dangling child, a file); a link spelled inward
-/// whose own resolution crosses the outward one refuses too; an
-/// unresolved inward link and a target asking for a child under a file
-/// are `Dangling`; only names inside the folder are caught as absent.
 // Covers: T09
 #[test]
 fn a_protected_probe_learns_nothing_outside_the_folder() {
@@ -2806,7 +2539,6 @@ fn a_protected_probe_learns_nothing_outside_the_folder() {
             assert_eq!(r.unwrap().usage.missing_loads, 1, "{name}");
         }
         if back {
-            // A junction is removed as a folder, a Unix link as a file.
             for link in ["back", "gone"] {
                 #[cfg(windows)]
                 std::fs::remove_dir(ext.path().join(link)).unwrap();
@@ -2817,11 +2549,6 @@ fn a_protected_probe_learns_nothing_outside_the_folder() {
     }
 }
 
-/// A play skin whose configured pass computes the string `expr` gives at
-/// construction and draws it as quads, `i` at 1×1 pixels: the first at
-/// x = its length, then one per byte at x = that byte. `expr` names a
-/// value of any type; it is shown as `tostring` gives it unless it is a
-/// string, so a wrong type shows too.
 fn shown(pre: &str, expr: &str) -> TempDir {
     folder(&[(
         "s.luaskin",
@@ -2841,10 +2568,7 @@ fn shown(pre: &str, expr: &str) -> TempDir {
     )])
 }
 
-/// The string the skin [`shown`] makes for `expr` draws: its quads read
-/// back, length first.
 fn read_shown(expr: &str) -> String {
-    // The folder stays until the skin is drawn: its atlas reads the image.
     let d = shown("", expr);
     let i = import(&d).unwrap_or_else(|e| panic!("{expr}: {e:?}"));
     let xs: Vec<i32> = common::play::Drawn::new(i.imported.skin, 0)
@@ -2863,13 +2587,7 @@ fn read_shown(expr: &str) -> String {
 
 #[test]
 fn a_number_passed_for_a_string_is_read_as_its_text() {
-    // Lua's coercion of a number where a string is expected, as the
-    // source's interpreter reads it (design.md "beatoraja Lua Skins",
-    // number text): every string parameter, the converted string used
-    // for its length, index and native.
     for (expr, want) in [
-        // Banner's shape: a number id matched against a name, and a
-        // number pattern.
         ("string.match(-102, \"notesgraph\")", "nil:nil"),
         ("string.match(-102, \"%d+\")", "102"),
         ("string.match(1234, 23)", "23"),
@@ -2877,18 +2595,13 @@ fn a_number_passed_for_a_string_is_read_as_its_text() {
         ("string.len(-102)", "number:4"),
         ("string.sub(12345, 2, 3)", "23"),
         ("string.byte(-102, 1)", "number:45"),
-        // The native gets the text, so a whole float is `50`, not Lua
-        // 5.4's `50.0`.
         ("string.upper(50.0)", "50"),
         ("string.lower(100 / 2)", "50"),
-        // A number format string, and `%s` of numbers.
         ("string.format(5, 1)", "5"),
         (
             "string.format(\"%s|%s|%s\", 50.0, 0.5, -102)",
             "50|0.5|-102",
         ),
-        // Replacements: a number, a function's number, a table's number,
-        // and a subject that is a number.
         ("(string.gsub(\"abc\", \"b\", 50))", "a50c"),
         ("(string.gsub(\"abc\", \"b\", 2.5))", "a2.5c"),
         (
@@ -2898,8 +2611,6 @@ fn a_number_passed_for_a_string_is_read_as_its_text() {
         ("(string.gsub(\"abc\", \"(b)\", { b = 7.0 }))", "a7c"),
         ("(string.gsub(-102, \"1\", \"x\"))", "-x02"),
         ("string.match(1 / 3, \".*\")", "0.33333333333333"),
-        // The table library's string parameters and entries, and
-        // `tonumber`'s subject in base 10.
         ("table.concat({ 50.0, 0.5, -102 }, 0)", "5000.50-102"),
         ("tonumber(12.0, 10)", "number:12"),
     ] {
@@ -2909,8 +2620,6 @@ fn a_number_passed_for_a_string_is_read_as_its_text() {
 
 #[test]
 fn number_text_follows_one_rule() {
-    // Every row of the shared table, through two string functions: the
-    // text `string.sub` returns, and the length `string.len` measures.
     for row in include_str!("number_text.txt")
         .lines()
         .filter(|l| !l.starts_with('#'))
@@ -2933,9 +2642,6 @@ fn number_text_follows_one_rule() {
 
 #[test]
 fn a_string_is_never_read_as_a_number() {
-    // The reverse coercion stays refused, as does a value that is
-    // neither, and a numeric parameter takes a number only: each an
-    // ordinary error at its line.
     for expr in [
         "string.len({})",
         "string.sub(\"abc\", \"2\")",
@@ -2955,18 +2661,10 @@ fn a_string_is_never_read_as_a_number() {
 
 #[test]
 fn a_number_s_text_is_charged_before_it_is_made() {
-    // Two charges of native work: the conversion's, a fixed 24 bytes taken
-    // before the text is made, and the `upper` result's, the converted
-    // text's length.
     let work = |expr: &str| import(&shown("", expr)).unwrap().usage.native_work;
     let two = work("string.upper(\"50\")");
     let four = work("string.upper(\"50.0\")");
     let number = work("string.upper(50.0)");
-    // Positive control: the result's charge tells a 2-byte result from a
-    // 4-byte one.
     assert_eq!(four - two, 2);
-    // The number costs the conversion's 24 bytes and then the result's
-    // charge for `"50"`, 2 bytes, not Lua 5.4's `"50.0"`, 4 (that would be
-    // 26).
     assert_eq!(number - two, 24);
 }

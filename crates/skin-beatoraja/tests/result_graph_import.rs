@@ -1,11 +1,3 @@
-//! A result skin's gauge graph and timing distribution through the
-//! importer (docs/stage3.md §3, Result; S10-09h-1): JSON and Lua read the
-//! same fields into the same frames with the source's defaults, a colour
-//! is plain hex or draws red with a note, the graph kept (C24); a
-//! distribution past 4 096 columns drops with a note (C25); a `filter`
-//! keeps either graph with a note (C26); and a distribution's stretch
-//! fits the whole graph while a gauge graph's changes nothing.
-
 mod common;
 
 use common::result::{Res, folder, graph_json, graph_lua, import_result, lua_result, ready, sheet};
@@ -16,19 +8,15 @@ use skin_model::{
     ResultView, ScreenKind, Skin,
 };
 
-/// The gauge graph's region: x 100, y-up 600, 576 × 200 (top 280).
 const GAUGE_DST: &str = r#""dst": [{"x": 100, "y": 600, "w": 576, "h": 200}]"#;
-/// The distribution's region: x 100, y-up 200, 301 × 100 (top 780).
 const TIMING_DST: &str = r#""dst": [{"x": 100, "y": 200, "w": 301, "h": 100}]"#;
 
-/// An imported skin and its folder, which its atlas reads.
 struct Imported {
     _dir: tempfile::TempDir,
     skin: Skin,
     report: Report,
 }
 
-/// `json_skin` imported.
 fn json(tables: &str, dsts: &str) -> Imported {
     let d = folder(&graph_json(tables, dsts));
     let i = import_result(d.path()).unwrap_or_else(|e| panic!("{e:?}"));
@@ -39,7 +27,6 @@ fn json(tables: &str, dsts: &str) -> Imported {
     }
 }
 
-/// `lua_skin` imported.
 fn lua(tables: &str, dsts: &str) -> Imported {
     let d = sheet();
     common::write(d.path(), "s.luaskin", graph_lua(tables, dsts).as_bytes());
@@ -53,17 +40,12 @@ fn lua(tables: &str, dsts: &str) -> Imported {
     }
 }
 
-/// `p` percent of the gauge.
 fn pct(p: i64) -> GaugeValue {
     GaugeValue(p * GaugeValue::PERCENT)
 }
 
-/// 7-key windows: PERFECT ±20 ms, GREAT ±60, GOOD ±160, BAD ±220, the
-/// empty POOR range −500 to +150.
 const AREAS: [[i16; 2]; 5] = [[-20, 20], [-60, 60], [-160, 160], [-220, 220], [-500, 150]];
 
-/// A ready view with a flat 50 % gauge of `look` (border 80 %) and no
-/// deviation sample: the distribution draws its areas and ticks.
 fn view(look: GaugeLook) -> ResultView {
     let flat = GaugeColumn {
         low: pct(50),
@@ -86,15 +68,12 @@ fn view(look: GaugeLook) -> ResultView {
     }
 }
 
-/// The frame at `ms` over `view`.
 fn frame(imported: Imported, view: &ResultView, ms: i64) -> Vec<Quad> {
     let mut r = Res::new(imported.skin);
     r.view(view);
     r.frame(ms)
 }
 
-/// The colour (8-bit RGBA) of the quad covering canvas point `(x, y)`;
-/// `None` when no quad does or more than one does.
 fn colour_at(quads: &[Quad], x: f32, y: f32) -> Option<[u8; 4]> {
     let mut hit = quads.iter().filter(|q| {
         let [qx, qy, qw, qh] = q.rect;
@@ -106,17 +85,14 @@ fn colour_at(quads: &[Quad], x: f32, y: f32) -> Option<[u8; 4]> {
         .then(|| q.color.map(|c| (c * 255.0).round() as u8))
 }
 
-/// The gauge graph's back below the border, at its bottom left.
 fn gauge_back(quads: &[Quad]) -> Option<[u8; 4]> {
     colour_at(quads, 101.0, 470.0)
 }
 
-/// The distribution's PERFECT area at ms 5 (column 155, no tick).
 fn perfect(quads: &[Quad]) -> Option<[u8; 4]> {
     colour_at(quads, 255.5, 830.0)
 }
 
-/// The dropped, ignored and fallback notes of a report.
 fn notes(r: &Report) -> Vec<(Severity, NoteKind)> {
     let mut n: Vec<_> = r
         .notes
@@ -144,12 +120,6 @@ fn both_dsts_json() -> String {
 const BOTH_DSTS_LUA: &str = "{ id = \"gg\", dst = { { x = 100, y = 600, w = 576, h = 200 } } },\n\
      { id = \"td\", dst = { { x = 100, y = 200, w = 301, h = 100 } } }";
 
-/// C24: a JSON and a Lua skin declaring a gauge graph and a distribution
-/// with the defaults draw the same frames while the gauge line reveals,
-/// with no note about either graph; the defaults are the source's: the
-/// NORMAL look's back `004400` below the border, the distribution's 301
-/// columns (one a pixel) with PERFECT `000088` at ms 5 and GOOD `888800`
-/// at ms −130, and its ticks.
 #[test]
 fn json_and_lua_graphs_draw_the_same_frames_with_the_defaults() {
     let v = view(GaugeLook::Normal);
@@ -173,15 +143,9 @@ fn json_and_lua_graphs_draw_the_same_frames_with_the_defaults() {
     assert_eq!(gauge_back(&q), Some([0x00, 0x44, 0x00, 0xff]));
     assert_eq!(perfect(&q), Some([0x00, 0x00, 0x88, 0xff]));
     assert_eq!(colour_at(&q, 120.5, 830.0), Some([0x88, 0x88, 0x00, 0xff]));
-    // A tick, black at a quarter, over column 150's top rows.
     assert_eq!(colour_at(&q, 250.5, 781.0).map(|c| c[3]), Some(0xff));
 }
 
-/// C24: the gauge graph's colours. The named ones replace the defaults
-/// per look, the end-threshold looks sharing the border line and back;
-/// the 24-entry `color` array gives each look's border line, border
-/// back, line and back in turn, a missing entry the source's black, a bad
-/// one red with a note.
 #[test]
 fn the_gauge_graph_reads_its_colours() {
     let dst = format!(r#"{{"id": "gg", {GAUGE_DST}}}"#);
@@ -197,8 +161,6 @@ fn the_gauge_graph_reads_its_colours() {
     );
     let q = frame(named, &view(GaugeLook::ExHard), 2_000);
     assert_eq!(gauge_back(&q), Some([0xab, 0xcd, 0xef, 0x80]));
-    // 12 entries: the first three looks; entry 11 (the NORMAL look's
-    // back) does not parse.
     let entries = (0..12)
         .map(|i| {
             if i == 11 {
@@ -229,10 +191,6 @@ fn the_gauge_graph_reads_its_colours() {
     assert_eq!(gauge_back(&q), Some([0x00, 0x00, 0x00, 0xff]));
 }
 
-/// C24: a colour is an optional `#` and exactly 6 or 8 hex digits:
-/// `ff00ff` and `#ff00ff80` draw as written; `ff00`, `ff00ff8`, `+10000`,
-/// `zzzzzz` and `ff00ffaabb` draw opaque red with a note, the graph kept;
-/// JSON and Lua alike.
 #[test]
 fn a_colour_is_plain_hex_or_red_with_a_note() {
     let cases: [(&str, [u8; 4]); 7] = [
@@ -269,10 +227,6 @@ fn a_colour_is_plain_hex_or_red_with_a_note() {
     }
 }
 
-/// C25: a distribution of `width / lineWidth` columns imports up to 4 096
-/// and drops with a note past it (owner decision H4): width 4 096, and
-/// 8 192 at line width 2, are kept; 4 097, and 8 194 at line width 2, are
-/// dropped.
 #[test]
 fn a_distribution_past_4096_columns_drops_with_a_note() {
     let dst = format!(r#"{{"id": "td", {TIMING_DST}}}"#);
@@ -302,8 +256,6 @@ fn a_distribution_past_4096_columns_drops_with_a_note() {
     }
 }
 
-/// C26: a destination `filter` keeps a gauge graph and a distribution,
-/// drawn as without it, each with a note.
 #[test]
 fn a_filter_keeps_either_graph_with_a_note() {
     let dsts = |filter: i32| {
@@ -330,7 +282,6 @@ fn a_filter_keeps_either_graph_with_a_note() {
     assert!(gauge_back(&a).is_some() && perfect(&a).is_some());
 }
 
-/// The bounds of `quads` drawn in `[x0, x1] × [y0, y1]` canvas space.
 fn bounds(quads: &[Quad], [x0, y0, x1, y1]: [f32; 4]) -> [f32; 4] {
     quads
         .iter()
@@ -344,11 +295,6 @@ fn bounds(quads: &[Quad], [x0, y0, x1, y1]: [f32; 4]) -> [f32; 4] {
         )
 }
 
-/// A distribution's stretch fits the whole graph against its texture of
-/// `gx` × scale texels (301 × 10 with no sample): no resize (9) centres it
-/// in a 602 × 200 rect at (250.5, 775), the trimmed covering fit (3)
-/// fills the rect. A gauge graph's texture is its rect, so every stretch
-/// draws its stretch-0 frame.
 #[test]
 fn a_distributions_stretch_fits_it_and_a_gauge_graphs_changes_nothing() {
     let td = |stretch: i32| {
@@ -385,17 +331,14 @@ fn a_distributions_stretch_fits_it_and_a_gauge_graphs_changes_nothing() {
     }
 }
 
-/// An opaque colour whose three channels differ.
 fn opaque(r: u8, g: u8, b: u8) -> [u8; 4] {
     [r, g, b, 0xff]
 }
 
-/// `c` as the skin writes it, `rrggbbaa`.
 fn hex([r, g, b, a]: [u8; 4]) -> String {
     format!("{r:02x}{g:02x}{b:02x}{a:02x}")
 }
 
-/// Colour fields as a JSON record's members and as a Lua table's.
 fn fields(fields: &[(&str, [u8; 4])]) -> (String, String) {
     let join = |f: &dyn Fn(&str, String) -> String| {
         fields
@@ -412,8 +355,6 @@ fn fields(fields: &[(&str, [u8; 4])]) -> (String, String) {
 
 const GAUGE_LUA_DST: &str = "{ id = \"gg\", dst = { { x = 100, y = 600, w = 576, h = 200 } } }";
 
-/// The gauge graph's roles for `look` under the record members `json`
-/// and `lua`, its JSON and Lua frames equal.
 fn gauge_case(json_members: &str, lua_members: &str, look: GaugeLook) -> Roles {
     let dst = format!(r#"{{"id": "gg", {GAUGE_DST}}}"#);
     let j = json(
@@ -430,8 +371,6 @@ fn gauge_case(json_members: &str, lua_members: &str, look: GaugeLook) -> Roles {
     gauge_roles(&qj)
 }
 
-/// A ready view of `look` whose first 144 columns sit flat at 50 % (the
-/// line below the 80 % border) and the rest at 90 % (above it).
 fn split_view(look: GaugeLook) -> ResultView {
     let at = |p| GaugeColumn {
         low: pct(p),
@@ -448,13 +387,8 @@ fn split_view(look: GaugeLook) -> ResultView {
     v
 }
 
-/// A gauge graph's colours: the back below and above the border, then
-/// every line colour below and above it.
 type Roles = ([u8; 4], [u8; 4], Vec<[u8; 4]>, Vec<[u8; 4]>);
 
-/// The gauge graph's colours in a frame of the region (x 100, top 280,
-/// 576 × 200, border at y 321.6): the back below the border, the back
-/// above it, every line piece below the border, every one above it.
 fn gauge_roles(quads: &[Quad]) -> Roles {
     let rgb = |q: &Quad| q.color.map(|c| (c * 255.0).round() as u8);
     let inside = |q: &&Quad| q.rect[0] >= 99.0 && q.rect[1] >= 279.0 && q.rect[1] < 481.0;
@@ -489,13 +423,6 @@ fn gauge_roles(quads: &[Quad]) -> Roles {
     (rgb(low), rgb(high), below, above)
 }
 
-/// C24: every gauge graph colour role reaches its look, JSON and Lua
-/// alike. The 14 named fields, each a distinct opaque colour: the first
-/// three looks draw their own back below the border and line below it,
-/// and share `borderColor` (back above) and `borderlineColor` (line
-/// above); the last three draw their own back and line on both sides.
-/// The 24-entry array gives look `i` entries `4i` to `4i + 3`: border
-/// line, border back, line, back.
 #[test]
 fn every_gauge_graph_colour_reaches_its_role() {
     let named: Vec<(&str, [u8; 4])> = [
@@ -554,15 +481,8 @@ fn every_gauge_graph_colour_reaches_its_role() {
     }
 }
 
-/// Judge areas small enough that a 301-column graph shows all five:
-/// PERFECT ±10 ms, GREAT ±20, GOOD ±30, BAD ±40, the empty POOR range
-/// −60 to +60.
 const SMALL_AREAS: [[i16; 2]; 5] = [[-10, 10], [-20, 20], [-30, 30], [-40, 40], [-60, 60]];
 
-/// A ready view with the timing statistics of a −1.49 ms mean and a
-/// 12.34 ms σ (the average at ms −1, the ±σ lines at ms 11 and −13), five
-/// deviations at ms −70 (a bar half the height at scale 10), and
-/// [`SMALL_AREAS`].
 fn stats_view() -> ResultView {
     let mut d = [0; DEVIATION_SLOTS];
     d[80] = 5;
@@ -578,13 +498,10 @@ fn stats_view() -> ResultView {
     }
 }
 
-/// The distribution's colour at ms `ms`, `row` (from the top, 10 pixels
-/// each at scale 10) in the region of x 100, top 780, 301 × 100.
 fn at_ms(quads: &[Quad], ms: i32, row: f32) -> Option<[u8; 4]> {
     colour_at(quads, 250.5 + ms as f32, 780.0 + row * 10.0 + 5.0)
 }
 
-/// The eight distribution colour fields, each a distinct opaque colour.
 fn timing_fields() -> Vec<(&'static str, [u8; 4])> {
     [
         "graphColor",
@@ -602,7 +519,6 @@ fn timing_fields() -> Vec<(&'static str, [u8; 4])> {
     .collect()
 }
 
-/// A distribution's JSON and Lua records with `colours` and `more`.
 fn timing_records(
     colours: &[(&str, [u8; 4])],
     more_json: &str,
@@ -617,10 +533,6 @@ fn timing_records(
 
 const TIMING_LUA_DST: &str = "{ id = \"td\", dst = { { x = 100, y = 200, w = 301, h = 100 } } }";
 
-/// C24: every distribution colour reaches its role, JSON and Lua alike:
-/// the bar at ms −70, the average line at ms −1, the ±σ line at ms 11,
-/// and the areas PERFECT (ms 5), GREAT (15), GOOD (25), BAD (35) and POOR
-/// (55), each away from the ticks.
 #[test]
 fn every_distribution_colour_reaches_its_role() {
     let fields = timing_fields();
@@ -639,10 +551,6 @@ fn every_distribution_colour_reaches_its_role() {
     }
 }
 
-/// `drawAverage` and `drawDev` are each on only at 1, JSON and Lua alike:
-/// at −1, 0, 1 and 2 (the other flag 0), the average column at ms −1 and
-/// the σ column at ms 11 show their line only at 1, else the area under
-/// them (PERFECT, GREAT).
 #[test]
 fn the_line_flags_are_on_only_at_one() {
     let fields = timing_fields();
@@ -670,14 +578,6 @@ fn the_line_flags_are_on_only_at_one() {
     }
 }
 
-/// C25: the distribution's columns are `width / lineWidth`, `lineWidth`
-/// clamped to `1..=width`, and its charge follows them: width 301 at
-/// line width 2 makes 150 columns (centre 75, each 301/150 pixels), so
-/// PERFECT ends at ms 10 (column 85) and GREAT starts at ms 11 (column
-/// 86), charged 5·150 + 11; line widths 0 and −5 clamp to 1 (301
-/// columns, ms 10 PERFECT at x 260.5, ms 11 GREAT), charged 1 516; line
-/// width 1 000 clamps to 301, one column of ms 0 over the whole width,
-/// charged 5 + 11. The number of the essentials adds 4.
 #[test]
 fn the_columns_divide_and_clamp_as_the_source() {
     let fields = timing_fields();
@@ -708,8 +608,6 @@ fn the_columns_divide_and_clamp_as_the_source() {
     assert_eq!(colour_at(&q, 400.0, 830.0), c(3));
 }
 
-/// A graph's destination keeps every key: a gauge graph and a
-/// distribution moving from x 100 to 300 over 1 s are at x 200 at 500 ms.
 #[test]
 fn a_graphs_keys_move_it() {
     let dsts = r#"{"id": "gg", "dst": [{"time": 0, "x": 100, "y": 600, "w": 576, "h": 200}, {"time": 1000, "x": 300, "y": 600, "w": 576, "h": 200}]},

@@ -1,10 +1,7 @@
-//! Draw conditions: numeric ops and boolean properties.
-//!
-//! A numeric op names a built-in boolean property or a declared option
-//! item (`SkinObject.java:282-299` at `0.8.9`): the built-in wins, a
-//! negative id negates it (`BooleanPropertyFactory.java:40-68`). Declared
-//! items fold to constants (`Skin.java:214-226`). An id that is neither
-//! is never drawn, for either sign.
+//! A numeric op names a built-in boolean property or a declared option item
+//! (`SkinObject.java:282-299` at `0.8.9`): the built-in wins, a negative id
+//! negates it (`BooleanPropertyFactory.java:40-68`). Declared items fold to
+//! constants (`Skin.java:214-226`).
 
 use std::collections::BTreeMap;
 
@@ -13,10 +10,9 @@ use skin_model::ScreenKind;
 use super::Bga;
 use super::selection::profile::{self, Class, SelOption};
 
-/// The ids `BooleanPropertyFactory.getBooleanProperty(int)` knows, with
-/// their names (`BooleanPropertyFactory.java:349-~720`, the `BooleanType`
-/// entries), sorted by id. The practice-item patterns
-/// ([`PRACTICE_ITEM`], [`PRACTICE_ITEM_SELECTED`]) are apart.
+/// The ids `BooleanPropertyFactory.getBooleanProperty(int)` knows, with their
+/// names (`BooleanPropertyFactory.java:349-~720`, the `BooleanType` entries),
+/// sorted by id.
 pub(crate) const KNOWN_BOOLEAN_IDS: &[(i32, &str)] = &[
     (1, "select_folderbar"),
     (2, "select_somgbar"),
@@ -238,15 +234,12 @@ pub(crate) const KNOWN_BOOLEAN_IDS: &[(i32, &str)] = &[
 
 /// `practice_item1`..`16` (`BooleanPropertyFactory.java:114-160`).
 pub(crate) const PRACTICE_ITEM: i32 = 3_000;
-/// `practice_item1_selected`..`16`.
 pub(crate) const PRACTICE_ITEM_SELECTED: i32 = 3_020;
 const PRACTICE_ITEMS: i32 = 16;
 
 /// The first of the eleven gauge-range conditions, `gauge_1p_0_10`; the
 /// last, 240, is a full gauge (`BooleanPropertyFactory.java:300-321`).
 const GAUGE_RANGE: i32 = 230;
-/// `judge_1p_perfect`: the latest judgment was a PERFECT
-/// (`BooleanPropertyFactory.java:234-247`).
 const JUDGE_PERFECT: i32 = 241;
 /// `judge_1p_early` and `judge_1p_late` (`BooleanPropertyFactory.java:
 /// 234-247`, `:543-544`): the latest judgment the recent timing takes is
@@ -254,11 +247,6 @@ const JUDGE_PERFECT: i32 = 241;
 /// or below 0; a timing of 0 holds neither.
 const JUDGE_EARLY: i32 = 1_242;
 const JUDGE_LATE: i32 = 1_243;
-/// The shown gauge's families (`BooleanPropertyFactory.java:394-414,
-/// 693-704`): `gauge_groove`, the source's gauge types up to 2;
-/// `gauge_hard`, from 3; `gauge_ex`, types 0, 1, 4, 5, 7 and 8. The model
-/// reads the shown gauge's look (D4): its six looks stand for the source's
-/// types 0-5, and a preset's other gauges show as normal or hard.
 const GAUGE_GROOVE: i32 = 42;
 const GAUGE_HARD: i32 = 43;
 const GAUGE_EX: i32 = 1_046;
@@ -267,16 +255,9 @@ const GAUGE_EX: i32 = 1_046;
 /// as the adjustments' snapshot reads them; `lanecover1_on`, `lift1_on`
 /// and `hidden1_on`, the stored switches.
 const COVER_CHANGING: i32 = 270;
-/// `autoplay_off` and `autoplay_on` (`BooleanPropertyFactory.java:413-416`):
-/// whether the play mode is autoplay, the attempt's.
 const AUTOPLAY_OFF: i32 = 32;
 const AUTOPLAY_ON: i32 = 33;
-/// `mode_course` (`BooleanPropertyFactory.java:523-524`): a scene
-/// constant, false, as there are no courses.
 pub(crate) const COURSE_MODE: i32 = 290;
-/// `judge_great_exist` to `judge_poor_exist`
-/// (`BooleanPropertyFactory.java:554-561`): whether the count is above 0,
-/// the POOR's the scored POORs', without empty POORs.
 const GREAT_EXIST: i32 = 2_242;
 const GOOD_EXIST: i32 = 2_243;
 const BAD_EXIST: i32 = 2_244;
@@ -284,11 +265,6 @@ const POOR_EXIST: i32 = 2_245;
 const COVER_ON: i32 = 271;
 const LIFT_ON: i32 = 272;
 const HIDDEN_ON: i32 = 273;
-/// The chart's BPM-change conditions (`BooleanPropertyFactory.java:439-440`):
-/// `chart_no_bpmchange` and `chart_bpmchange`, whether the chart's whole
-/// lowest and highest BPMs (`song/SongData.java:176-177`) are equal or
-/// differ, evaluated once per chart (`skin/Skin.java:199-212`). The model
-/// reads the play context's exact BPM-change fact (D4).
 const CHART_NO_BPM_CHANGE: i32 = 176;
 const CHART_BPM_CHANGE: i32 = 177;
 /// `chart_difficulty_0` to `chart_difficulty_5`
@@ -296,20 +272,9 @@ const CHART_BPM_CHANGE: i32 = 177;
 /// for any outside 1 to 5 (`d <= 0 || d > 5`), as `chart.difficulty`
 /// holds it; with no song data, none holds (`:262-263`).
 const CHART_DIFFICULTY: i32 = 150;
-/// `song_no_bga` (`BooleanPropertyFactory.java:435`): the song data has no
-/// BGA, a chart with no `#BMPxx` image (`song/SongData.java:216`).
 const SONG_NO_BGA: i32 = 170;
-/// `song_bga` (`BooleanPropertyFactory.java:436`): it has one.
 const SONG_BGA: i32 = 171;
-/// `chart_judge_veryhard` to `chart_judge_veryeasy`
-/// (`BooleanPropertyFactory.java:448-452`): the song data's judgment class,
-/// which `chart.judge_class` holds, computed from the chart's own rank
-/// (`lua::facts::JudgeClass::of_headers`), whatever rank the play preset
-/// judges with; a chart in no class holds none.
 const CHART_JUDGE: i32 = 180;
-/// The conditions of 180 to 184 by id less 180, on the play and the
-/// result screens alike: 180 under the class's validity, since an unknown
-/// class reads 0.
 pub(crate) const JUDGE_CLASSES: [&str; 5] = [
     "chart.judge_class_valid && chart.judge_class == 0",
     "chart.judge_class == 1",
@@ -317,16 +282,8 @@ pub(crate) const JUDGE_CLASSES: [&str; 5] = [
     "chart.judge_class == 3",
     "chart.judge_class == 4",
 ];
-/// `now_loading` and `loaded` (`BooleanPropertyFactory.java:426-429`), the
-/// source's preload state and its complement: entering READY flips them
-/// (`play/BMSPlayer.java:514`), a load's progress reaching 100 does not.
-/// The loading timer runs in loading frames only.
 const NOW_LOADING: i32 = 80;
 const LOADED: i32 = 81;
-/// `table_song` (`BooleanPropertyFactory.java:351-352`), whether the chart
-/// came from a difficulty table: a scene constant, false, as there are no
-/// difficulty tables and outside one the source's table name is empty
-/// (`PlayerResource.java:128-129`).
 pub(crate) const TABLE_SONG: i32 = 1_008;
 /// `replay_off` and `replay_playing` (`BooleanPropertyFactory.java:
 /// 422-423`): whether the attempt plays a replay slot back.
@@ -340,16 +297,9 @@ const COURSE_STAGES: [i32; 5] = [280, 281, 282, 283, 289];
 /// configuration's constant mode, false, as tapestry has none.
 const CONSTANT: i32 = 400;
 
-/// `bgaoff` and `bgaon` (`BooleanPropertyFactory.java:392-393`): the BGA
-/// setting ([`Bga::shown`]), a constant of the import on every screen but
-/// selection, which reads it live (`settings.bga_shown`). Static outside
-/// selection (`:219`), so on play a part under the one that does not hold
-/// is removed at installation.
 pub(crate) const BGA_OFF: i32 = 40;
 pub(crate) const BGA_ON: i32 = 41;
 
-/// The BGA setting `bga`'s answer to built-in `id` (positive): 41 holds
-/// when the BGA is shown and 40 when it is not; `None` for any other id.
 pub(crate) const fn bga_setting(id: i32, bga: Bga) -> Option<bool> {
     match id {
         BGA_OFF => Some(!bga.shown()),
@@ -358,27 +308,18 @@ pub(crate) const fn bga_setting(id: i32, bga: Bga) -> Option<bool> {
     }
 }
 
-/// Whether play's built-in `id` (positive) is a constant false: a feature
-/// tapestry does not have, shown in its empty state (stage3.md §1).
 pub(crate) fn play_constant_false(id: i32) -> bool {
     matches!(id, TABLE_SONG | COURSE_MODE | CONSTANT) || COURSE_STAGES.contains(&id)
 }
 
-/// A condition as the importer reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Cond {
-    /// A model expression (a `bool`), and whether what it tests differs
-    /// from the source's in an owner-decided way (D4).
     Expr {
         src: String,
         display_deviation: bool,
     },
-    /// A built-in the model has no value for.
     Unsupported(i32),
-    /// A declared option item or a scene constant, folded: whether it
-    /// holds.
     Fold(bool),
-    /// Neither built in nor declared: never drawn.
     Undefined(i32),
 }
 
@@ -396,10 +337,6 @@ const RANK_CURRENT: [&str; 8] = [
     "rank.current.7",
 ];
 
-/// The ranks the whole-chart rate reached, 220 (AAA) to 227 (F)
-/// (`rank_aaa`..`rank_f`, `qualifyRank`; `BooleanPropertyFactory.java:
-/// 619-626`). Exact where the source compares in `f32`, as the rank timers
-/// are ([`super::timer::rank_source`]).
 const RANK_WHOLE: [&str; 8] = [
     "rank.whole.0",
     "rank.whole.1",
@@ -411,18 +348,14 @@ const RANK_WHOLE: [&str; 8] = [
     "rank.whole.7",
 ];
 
-/// A built-in's model expression, described without building it.
 #[derive(Clone, Copy)]
 enum Body {
-    /// The gauge's whole tens of percent `k`.
     Range(i32),
     Text(&'static str),
-    /// The shown gauge's kind is one of these, while it has one.
     Kinds(&'static [&'static str]),
 }
 
 impl Body {
-    /// Writes the expression to `out`.
     fn write(self, out: &mut String) {
         match self {
             Self::Range(k) => {
@@ -447,8 +380,6 @@ impl Body {
     }
 }
 
-/// The model expression of supported built-in `id` (positive), and
-/// whether it is D4.
 fn builtin(id: i32) -> Option<(Body, bool)> {
     Some(match id {
         GAUGE_RANGE..=240 => (Body::Range(id - GAUGE_RANGE), false),
@@ -498,8 +429,6 @@ fn builtin(id: i32) -> Option<(Body, bool)> {
             Body::Text(JUDGE_CLASSES.get(usize::try_from(id - CHART_JUDGE).ok()?)?),
             false,
         ),
-        // The chart's own images: drawable in this installation (S10-12
-        // design §5.3); unavailable while loading until they settle.
         190 => (Body::Text("!chart.stagefile"), false),
         191 => (Body::Text("chart.stagefile"), false),
         194 => (Body::Text("!chart.backbmp"), false),
@@ -516,7 +445,6 @@ fn builtin(id: i32) -> Option<(Body, bool)> {
     })
 }
 
-/// Whether `id` (positive) is a built-in boolean property.
 pub(crate) fn is_builtin(id: i32) -> bool {
     KNOWN_BOOLEAN_IDS
         .binary_search_by_key(&id, |&(i, _)| i)
@@ -525,10 +453,9 @@ pub(crate) fn is_builtin(id: i32) -> bool {
         || (PRACTICE_ITEM_SELECTED..PRACTICE_ITEM_SELECTED + PRACTICE_ITEMS).contains(&id)
 }
 
-/// A built-in, negated for `negative`, built in one allocation of
-/// [`MAX_COND_BYTES`]. The latest judgment's PERFECT reads the judgment
-/// state whichever widget draws it, where the source reads it from a
-/// judge region its judge widget makes (`JudgeManager.java:129, 686`).
+/// The latest judgment's PERFECT reads the judgment state whichever widget
+/// draws it, where the source reads it from a judge region its judge widget
+/// makes (`JudgeManager.java:129, 686`).
 fn built_in_cond(id: i32, negative: bool, bga: Bga) -> Cond {
     if play_constant_false(id) {
         return Cond::Fold(negative);
@@ -555,14 +482,8 @@ fn built_in_cond(id: i32, negative: bool, bga: Bga) -> Cond {
     }
 }
 
-/// The bytes a built-in's condition ([`numeric`]) is built in, its
-/// negation included, in one allocation: what a caller charges before it
-/// is built.
 pub(crate) const MAX_COND_BYTES: usize = 128;
 
-/// Numeric op `op` (non-zero): built-ins first, the BGA setting's from
-/// `bga`, then the declared items `items`, each folded to whether it is
-/// selected.
 pub(crate) fn numeric(op: i32, items: &BTreeMap<i32, bool>, bga: Bga) -> Cond {
     let Ok(id) = i32::try_from(op.unsigned_abs()) else {
         return Cond::Undefined(op);
@@ -576,9 +497,6 @@ pub(crate) fn numeric(op: i32, items: &BTreeMap<i32, bool>, bga: Bga) -> Cond {
     Cond::Undefined(op)
 }
 
-/// Numeric op `op` (non-zero) on a `kind` screen: play's [`numeric`], or
-/// the selection, decision or result profile's built-ins before the
-/// declared items, a built-in outside the profile unsupported.
 pub(crate) fn numeric_in(kind: ScreenKind, op: i32, items: &BTreeMap<i32, bool>, bga: Bga) -> Cond {
     if kind == ScreenKind::Play {
         return numeric(op, items, bga);
@@ -595,18 +513,6 @@ pub(crate) fn numeric_in(kind: ScreenKind, op: i32, items: &BTreeMap<i32, bool>,
     Cond::Undefined(op)
 }
 
-/// Built-in `id` of a `kind` screen's profile (selection's
-/// [`profile::option`], the decision's
-/// [`super::decision::profile::option`] or the result's
-/// [`super::result::profile::option`]), negated for `negative`: its
-/// bridge, built in one allocation of [`MAX_COND_BYTES`], or its constant
-/// folded. A result option's validity
-/// ([`super::result::profile::option_guard`]) is joined outside the
-/// negation, so neither the option nor its negation holds on a view
-/// without the value. The decision's judgment class is a load-time
-/// fact; the decision schema has no field for it, so a frame condition on
-/// it is unsupported. The BGA setting is `bga`'s on every screen but
-/// selection, whose profile reads it live.
 fn profile_cond(kind: ScreenKind, id: i32, negative: bool, bga: Bga) -> Cond {
     use super::result::profile::{self as result, ResOption};
     if kind != ScreenKind::Selection
@@ -653,8 +559,6 @@ fn profile_cond(kind: ScreenKind, id: i32, negative: bool, bga: Bga) -> Cond {
     }
 }
 
-/// A boolean property named `name` on a `kind` screen ([`named`] through
-/// [`numeric_in`]'s built-ins).
 pub(crate) fn named_in(kind: ScreenKind, name: &str, bga: Bga) -> Option<Cond> {
     if kind == ScreenKind::Play {
         return named(name, bga);
@@ -663,7 +567,6 @@ pub(crate) fn named_in(kind: ScreenKind, name: &str, bga: Bga) -> Option<Cond> {
     Some(profile_cond(kind, id, negative, bga))
 }
 
-/// The id of boolean property `name`, without `!` prefixes.
 pub(crate) fn named_id(name: &str) -> Option<i32> {
     if let Some(&(id, _)) = KNOWN_BOOLEAN_IDS.iter().find(|(_, n)| *n == name) {
         return Some(id);
@@ -702,31 +605,24 @@ pub(crate) fn named(name: &str, bga: Bga) -> Option<Cond> {
 mod tests {
     use super::*;
 
-    /// [`super::numeric`] under the default BGA setting (on).
     fn numeric(op: i32, items: &BTreeMap<i32, bool>) -> Cond {
         super::numeric(op, items, Bga::default())
     }
 
-    /// [`super::numeric_in`] under the default BGA setting.
     fn numeric_in(kind: ScreenKind, op: i32, items: &BTreeMap<i32, bool>) -> Cond {
         super::numeric_in(kind, op, items, Bga::default())
     }
 
-    /// [`super::named`] under the default BGA setting.
     fn named(name: &str) -> Option<Cond> {
         super::named(name, Bga::default())
     }
 
-    /// [`super::named_in`] under the default BGA setting.
     fn named_in(kind: ScreenKind, name: &str) -> Option<Cond> {
         super::named_in(kind, name, Bga::default())
     }
 
     #[test]
     fn every_built_in_condition_is_built_once_within_its_bound() {
-        // The whole registry, both signs: each condition is made in one
-        // allocation of the bound its caller charges, never grown, so the
-        // bytes materialized are the bound's.
         let none = BTreeMap::new();
         let ids = KNOWN_BOOLEAN_IDS
             .iter()
@@ -746,9 +642,6 @@ mod tests {
         assert!(built > 0);
     }
 
-    /// Every id of the factory's `BooleanType` entries at `0.8.9`, the
-    /// `SkinProperty` constants resolved, written out apart from the
-    /// table so an omission fails.
     const UPSTREAM_IDS: [i32; 216] = [
         1, 2, 3, 5, 21, 22, 23, 32, 33, 40, 41, 42, 43, 50, 51, 60, 61, 62, 80, 81, 82, 84, 90, 91,
         100, 101, 102, 103, 104, 105, 118, 119, 121, 125, 126, 127, 128, 129, 130, 131, 150, 151,
@@ -781,12 +674,6 @@ mod tests {
         assert!(!is_builtin(3_016) && !is_builtin(3_036));
     }
 
-    /// The largest condition lists the surveyed skins write fit one source:
-    /// six built-in ops and a `draw` of its own, each the longest signed
-    /// built-in, joined with a number's longest availability guard. A
-    /// mapping long enough to break that fails here; every supported
-    /// condition together need not fit, and refuses at its destination
-    /// (`tests/import_ops.rs`, `every_condition_together_passes_the_source_limit`).
     #[test]
     fn the_largest_surveyed_condition_lists_fit_one_source() {
         let mut longest = 0;
@@ -806,7 +693,6 @@ mod tests {
             }
         }
         assert!(supported > 0);
-        // The importer's own guards, over every integer property id.
         let guard = (0..=2_000)
             .filter_map(|id| match super::super::property::int_by_id(id) {
                 super::super::property::IntProp::Shown(v) => v.availability(),
@@ -816,7 +702,6 @@ mod tests {
             .max()
             .unwrap_or(0);
         assert_eq!(guard, 38);
-        // Each condition parenthesized and joined by ` && `.
         let terms = 6 + 1;
         let joined = terms * (longest + 2) + (terms - 1) * 4 + guard;
         assert!(joined <= skin_model::MAX_SOURCE_BYTES, "{joined}");
@@ -847,11 +732,9 @@ mod tests {
         );
         assert_eq!(named("!!gauge_ex"), Some(expr(ex, true)));
         assert_eq!(numeric(-1_046, &none), expr(&format!("!({ex})"), true));
-        // The built-ins win over items declared with their numbers.
         let items = BTreeMap::from([(42, false), (1_046, true)]);
         assert_eq!(numeric(42, &items), expr(groove, true));
         assert_eq!(numeric(-1_046, &items), expr(&format!("!({ex})"), true));
-        // Every one compiles against the play schema.
         for op in [42, -42, 43, -43, 1_046, -1_046] {
             let Cond::Expr { src, .. } = numeric(op, &none) else {
                 panic!("{op}");
@@ -859,7 +742,6 @@ mod tests {
             let scope = skin_model::Scope::new(&skin_model::PLAY);
             assert!(skin_model::compile(&src, &scope, skin_model::Ty::Bool).is_ok());
         }
-        // The ranks' neighbours stay unsupported.
         for id in [300, 320, 340, 347] {
             assert_eq!(numeric(id, &none), Cond::Unsupported(id));
         }
@@ -875,8 +757,6 @@ mod tests {
         }
     }
 
-    /// Every supported condition, each sign, joined as one destination's
-    /// visibility: past the compiler's source limit.
     #[test]
     fn the_whole_union_passes_the_source_limit() {
         let mut exprs = Vec::new();
@@ -893,9 +773,6 @@ mod tests {
         assert!(joined > skin_model::MAX_SOURCE_BYTES, "{joined}");
     }
 
-    /// The chart's metadata conditions read the `chart.*` fields, each by
-    /// name too, none of them D4, and the conditions an unknown value's 0
-    /// would hold are guarded by its validity, 171 (`song_bga`) among them.
     #[test]
     fn chart_metadata_conditions_map() {
         let none = BTreeMap::new();
@@ -946,8 +823,6 @@ mod tests {
             let scope = skin_model::Scope::new(&skin_model::PLAY);
             assert!(skin_model::compile(&src, &scope, skin_model::Ty::Bool).is_ok());
         }
-        // The chart's own images (S10-12), 192 and 193 (the banner)
-        // still unsupported.
         for (id, name, src) in [
             (190, "no_stagefile", "!chart.stagefile"),
             (191, "stagefile", "chart.stagefile"),
@@ -968,11 +843,6 @@ mod tests {
         assert_eq!(numeric(-193, &none), Cond::Unsupported(-193));
     }
 
-    /// The judgment class options on the result screen are play's
-    /// expressions over the result schema's `chart.judge_class`, by id
-    /// and by name, a negation wrapping the whole (180's validity
-    /// included), and no group guard: the class is the chart's under
-    /// every status. The decision screen's stay unsupported.
     #[test]
     fn judge_class_conditions_map_on_the_result_screen() {
         let none = BTreeMap::new();
@@ -1050,7 +920,6 @@ mod tests {
                 named(&format!("!{name}")),
                 Some(expr(&format!("!({src})"), d4))
             );
-            // The built-ins win over items declared with their numbers.
             let items = BTreeMap::from([(id, false)]);
             assert_eq!(numeric(id, &items), expr(src, d4));
         }
@@ -1080,13 +949,6 @@ mod tests {
         assert_eq!(numeric(300, &items), Cond::Unsupported(300));
     }
 
-    /// The BGA setting folds options 40 and 41 on every screen but
-    /// selection, by number, sign and name, from the setting alone: shown
-    /// with `on`, with `autoplay` in an autoplay session; hidden with `off`,
-    /// autoplay or not, and with `autoplay` otherwise. It wins over items
-    /// declared with its numbers and the opposite values. Selection reads
-    /// the setting as the option panels leave it, each frame
-    /// (`settings.bga_shown`), whatever the import's.
     #[test]
     fn the_bga_setting_folds_options_40_and_41() {
         use super::super::BgaMode::{Autoplay, Off, On};
@@ -1150,8 +1012,6 @@ mod tests {
         }
     }
 
-    /// `table_song` is a scene constant, false, by number and by name, and
-    /// wins over an item declared with its number.
     #[test]
     fn the_table_song_condition_is_a_constant_false() {
         let items = BTreeMap::from([(TABLE_SONG, true)]);

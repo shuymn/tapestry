@@ -1,15 +1,9 @@
-//! An imported skin through the whole model path: atlas, uv table,
-//! prepare, text requests, a text table, and frames built at several
-//! play states.
-
 mod common;
 
 use common::play::{Drawn, judged, round, tally};
 use common::{font, hd, import_dir, png, skin};
 use rules::Judgment;
 
-/// A 1920×1080 skin: a judge-cycled image, a critical EX score, a
-/// count, an image on the A rank timer, and two texts.
 fn json() -> String {
     hd(r#"
         "source": [
@@ -61,8 +55,6 @@ fn an_imported_skin_draws_through_the_model() {
     assert_eq!(r.usage.texts, 2);
     assert_eq!(r.usage.whens, 1);
     assert_eq!(r.usage.widget_quads, 4 + 3 + 2);
-    // Retained: five images, 1 + 2 + 1 + 10 + 10 frames, every element's
-    // quads.
     let sheet = imported.skin.sheet();
     assert_eq!(sheet.image_count(), 5);
     assert_eq!(sheet.frame_count(), 24);
@@ -71,23 +63,15 @@ fn an_imported_skin_draws_through_the_model() {
 
     let mut drawn = Drawn::new(imported.skin, 100);
     drawn.attach_lines(1.0, 1.0);
-    // Playing from 0 (no lead-in): the untimed image, each number's one
-    // glyph "0", and the texts; the judge-timed image and the rank image
-    // wait.
     let playing = drawn.frame(0, &[]);
     assert_eq!(playing.len(), 1 + 1 + 1 + 2, "{playing:?}");
     assert_eq!(round(playing[0].rect), [10, 1080 - 84, 64, 64]);
-    // The EX score's last cell: x + 3 cells of 10 px.
     assert_eq!(round(playing[1].rect), [230, 1080 - 520, 10, 20]);
 
-    // A judgment starts the cycled image; the A rank shows once the EX
-    // score reaches 18/27 of the maximum (100 notes: 2 × 100 × 18/27 ≥
-    // 134, so 134 is the first), from the judgments the EX score counts.
     drawn.tally = tally(133, 1);
     drawn.tally.counts.perfect = 66;
     drawn.tally.counts.great = 1;
     let below = drawn.frame(1_100, &[judged(1_100, Judgment::Perfect, 1)]);
-    // The PERFECT count now reads two digits (66, then 67).
     assert_eq!(below.len(), 1 + 1 + 3 + 2 + 2, "{below:?}");
     drawn.tally = tally(134, 2);
     drawn.tally.counts.perfect = 67;
@@ -97,8 +81,6 @@ fn an_imported_skin_draws_through_the_model() {
     assert_eq!(round(rank.rect), [300, 1080 - 52, 64, 32]);
 }
 
-/// The play objects together: lanes with SUDDEN+ and LIFT, a judge of
-/// one grade and a 2-digit combo, and a 10-part gauge.
 #[test]
 fn the_play_objects_draw_together() {
     use bms_model::{ChartBuilder, Lane, TimeUs};
@@ -151,8 +133,6 @@ fn the_play_objects_draw_together() {
         .iter()
         .map(|q| round(q.rect))
         .collect();
-    // The lift raises the line by 60 to 810; SUDDEN+'s paint lowers by
-    // 54 px, drawn whole; LIFT's rises 60, clipped at the lanes' bottom.
     assert!(
         r.contains(&[150, 800, 50, 20]),
         "the held head on the line: {r:?}"
@@ -167,7 +147,5 @@ fn the_play_objects_draw_together() {
         .collect();
     assert_eq!(clips, [[20, 820, 430, 60]]);
     assert!(r.contains(&[600, 560, 80, 20]), "the grade: {r:?}");
-    // Ten gauge segments, the grade, two digits, the held long note's
-    // head, body and tail, the covers; the judged tap is gone.
     assert_eq!(r.len(), 10 + 1 + 2 + 3 + 2, "{r:?}");
 }

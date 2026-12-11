@@ -1,7 +1,3 @@
-//! The play frames' tempo readouts: the BPM range, the main BPM and the
-//! current BPM come from the script's chart as the player prepares them,
-//! and the reference answers the reads of them with the frame's values.
-
 use skin_model::field;
 use skin_model::present::Val;
 use skin_model::present::trace::Event;
@@ -12,12 +8,8 @@ use crate::observed::{Outcome, Point, Raw};
 use crate::script::Script;
 use crate::tests::{dst, pieces_over};
 
-/// The tempo changes: 180 BPM from 1.6 s, 120 from 2.4 s, so of the
-/// seven notes (1.0 s to 3.4 s, 0.4 s apart) two are at the initial 150,
-/// two at 180 and three at 120.
 const CHANGES: [(i64, i64); 2] = [(1_600_000, 180_000), (2_400_000, 120_000)];
 
-/// The current tempo in hundredths of a BPM at chart time `now`.
 fn current_x100(now: i64) -> i32 {
     match now {
         ..1_600_000 => 15_000,
@@ -26,9 +18,6 @@ fn current_x100(now: i64) -> i32 {
     }
 }
 
-/// A number of ids `0` to `4` showing `number(90)`, `number(91)`,
-/// `number(92)`, `number(160)`, and a rate whose branches read them under
-/// the hi-speed fixes MAX and MAIN and return nothing otherwise.
 fn body() -> String {
     let num = |id: &str, read: &str| {
         format!(
@@ -57,7 +46,6 @@ fn body() -> String {
     body
 }
 
-/// A number's raw value as an integer.
 fn int(r: Raw) -> Option<i64> {
     match r {
         Raw::Int(n) => Some(n),
@@ -67,12 +55,6 @@ fn int(r: Raw) -> Option<i64> {
     }
 }
 
-/// Every play frame carries the chart's BPM range (120 to 180), its MAIN
-/// (120, the tempo of three of the seven notes) and its current tempo;
-/// the reference's `number(90)`, `(91)`, `(92)` and `(160)` answer those
-/// values; and the rate, which takes no branch under Classic, is the
-/// reference's `nil` against production's 0, drawn as 0 on both sides,
-/// and agrees.
 #[test]
 fn play_frames_carry_the_charts_tempo_readouts() {
     let mut script = Script::full();

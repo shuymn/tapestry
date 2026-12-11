@@ -1,12 +1,3 @@
-//! The chart's own images on a play skin (S10-12): a destination of
-//! system image 100 or 101 becomes a chart image, its keys unbaked and its
-//! stretch, colour, blend and filter kept for placement; the trimmed
-//! stretches are dropped; on the selection screen the back image is
-//! dropped (its stage file and banner are `selection_chart_images`), and
-//! on the decision screen both (the result's are `result_chart_images`).
-//! Conditions 190, 191, 194 and 195 read the images' presence, and while
-//! loading none of them is evaluated until the images settle.
-
 mod common;
 
 use common::play::{Drawn, Loader, round};
@@ -22,7 +13,6 @@ const KEY: ChartKey = ChartKey {
     generation: 4,
 };
 
-/// A 64×32 stage file and a 40×80 back image in layer 9.
 const STAGE: ChartUv = ChartUv {
     uv: FrameUv {
         uv: [0.0, 0.0, 0.25, 0.125],
@@ -42,7 +32,6 @@ fn table(stage: bool, back: bool) -> ChartTable {
     ChartTable::new(stage.then_some(STAGE), back.then_some(BACK), None).keyed(KEY)
 }
 
-/// The quads of `l`'s first frame with `table` published.
 fn drawn(skin: skin_model::Skin, table: ChartTable) -> Vec<skin_model::Quad> {
     let mut d = Drawn::new(skin, 0);
     d.play.set_chart_live(Some(KEY));
@@ -50,16 +39,10 @@ fn drawn(skin: skin_model::Skin, table: ChartTable) -> Vec<skin_model::Quad> {
     d.frame(0, &[])
 }
 
-/// The model rect (y down, 1080 high) of a reference rect (y up).
 fn model([x, y, w, h]: [i32; 4]) -> [f32; 4] {
     [x as f32, (1_080 - y - h) as f32, w as f32, h as f32]
 }
 
-/// Each kept stretch mode becomes its placement stretch: a destination of
-/// the back image at (100, 200) 300×120 with a 40×80 image draws where
-/// that stretch places it; the colour (64, 128, 192, 200), the additive
-/// blend and the filter are kept. Modes 0, −1 and 11 are the destination
-/// as given.
 #[test]
 fn a_chart_image_keeps_its_stretch_colour_blend_and_filter() {
     let rect = [100, 200, 300, 120];
@@ -86,7 +69,6 @@ fn a_chart_image_keeps_its_stretch_colour_blend_and_filter() {
             let [q] = quads.as_slice() else {
                 panic!("{mode}: {quads:?}");
             };
-            // 8 and 9 keep the native 40×80, centred in the destination.
             let want = match stretch {
                 ChartStretch::NoExpanding | ChartStretch::NoResize => [230.0, 780.0, 40.0, 80.0],
                 _ => stretch.place(model(rect), BACK.native).0,
@@ -104,7 +86,6 @@ fn a_chart_image_keeps_its_stretch_colour_blend_and_filter() {
     }
 }
 
-/// The blend of a chart image is its destination's: 2 additive.
 #[test]
 fn a_chart_image_keeps_its_blend() {
     let l = import_body(
@@ -119,8 +100,6 @@ fn a_chart_image_keeps_its_blend() {
     assert_eq!(blends, [Blend::Add, Blend::Alpha]);
 }
 
-/// A chart image's keys are not baked: between two keys its destination
-/// moves, and its stretch is applied to the interpolated destination.
 #[test]
 fn a_chart_image_is_stretched_at_each_sample() {
     let l = import_body(
@@ -137,8 +116,6 @@ fn a_chart_image_is_stretched_at_each_sample() {
     assert_eq!(round(q[0].rect), round(want));
 }
 
-/// The trimmed stretches (3, 5, 7, 10) are dropped with a note, as a
-/// system image's are; the banner (102) stays unsupported.
 #[test]
 fn trimmed_stretches_and_the_banner_are_dropped() {
     for mode in [3, 5, 7, 10] {
@@ -165,9 +142,6 @@ fn trimmed_stretches_and_the_banner_are_dropped() {
     );
 }
 
-/// On the selection screen 100 lowers and 101 is dropped as an
-/// unsupported system object; on the decision screen both are: the skins
-/// are admitted.
 #[test]
 fn chart_images_on_selection_and_decision() {
     let dsts = r#""destination": [{"id": "-100", "dst": [{"x": 0, "y": 0, "w": 10, "h": 10}]},
@@ -198,8 +172,6 @@ fn chart_images_on_selection_and_decision() {
     );
 }
 
-/// Conditions on the images' presence: 191 and 195 while present, 190 and
-/// 194 while absent, the negated ops the reverse, 192 still unsupported.
 #[test]
 fn the_image_conditions_read_the_published_table() {
     let mark = |op: &str, x: i32| {
@@ -235,9 +207,6 @@ fn the_image_conditions_read_the_published_table() {
     assert!(!l.report().notes.is_empty(), "192 stays unsupported");
 }
 
-/// While loading, conditions on the images are not evaluated until they
-/// settle: the plain, the negated and the Lua `not` forms alike stay
-/// hidden while unavailable, then follow the table.
 #[test]
 fn image_conditions_wait_for_the_images_while_loading() {
     let d = common::skin(&[(
@@ -275,10 +244,6 @@ fn image_conditions_wait_for_the_images_while_loading() {
     );
 }
 
-/// A skin whose title card, a text in a two-page bitmap font, draws while
-/// the chart has no back image (194), beside fifteen 4096×3072 files and a
-/// file choice `Close` over a 64×64 default and a 4096×3072 `big.bmp`,
-/// each drawn, with `close` configured.
 fn title_card_skin(close: Option<&str>) -> common::Loaded {
     let base = 15;
     let sources = common::join((0..base).map(|i| format!(r#"{{"id": "{i}", "path": "{i}.bmp"}}"#)));
@@ -326,13 +291,6 @@ fn title_card_skin(close: Option<&str>) -> common::Loaded {
     common::Loaded { dir, result }
 }
 
-/// The title card's bitmap font is charged once its condition (194, no
-/// back image) is a chart fact, as every drawable element's files are:
-/// with the large closing sheet chosen, the variant reads fifteen and one
-/// 4096×3072 files and two 1024×1024 pages, 194 Mi, past the former
-/// 192 Mi and within the limit, and imports. The default sheet fits
-/// either way. (The files are headers only, so nothing is drawn: 194's
-/// reading is `the_image_conditions_read_the_published_table`.)
 #[test]
 fn a_title_card_font_beside_a_large_chosen_sheet_fits_the_texel_total() {
     const FILE: u64 = 4_096 * 3_072;
@@ -353,7 +311,6 @@ fn a_title_card_font_beside_a_large_chosen_sheet_fits_the_texel_total() {
             ambiguous: false,
         }],
     );
-    // The fifteen files, the chosen sheet and the font's two pages.
     assert_eq!(
         (i.report.usage.fonts, i.report.usage.files),
         (1, 18),

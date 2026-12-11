@@ -1,8 +1,3 @@
-//! Selection skins through the production path: `import` into the
-//! selection slot, then `prepare_selection`, `update_selection` and
-//! `build_selection`, each frame's quads asserted exactly (docs/stage3.md
-//! S10-09d).
-
 mod common;
 
 use std::collections::BTreeMap;
@@ -15,13 +10,10 @@ use common::selection::{
 };
 use skin_model::{OwnLamp, RowScore, SelectionLabels, SelectionPlace};
 
-/// Placement `dst` keys at `x`, `y` (source y up), `w`, `h`.
 fn at(x: i32, y: i32, w: i32, h: i32) -> String {
     format!(r#"{{"x": {x}, "y": {y}, "w": {w}, "h": {h}}}"#)
 }
 
-/// A skin with `list` (a `"songlist"` member), the image set, the title
-/// text, the list drawn once, and `more` members.
 fn with_list(list: &str, more: &str) -> String {
     let more = if more.is_empty() {
         String::new()
@@ -34,14 +26,8 @@ fn with_list(list: &str, more: &str) -> String {
     )
 }
 
-/// C4: each part draws at its sampled offset rect moved by its
-/// placement's sampled bottom-left corner, `bar_h − part_y − part_h`
-/// below the bar's top, at three times of a moving placement.
 #[test]
 fn parts_anchor_at_their_placement_s_bottom_left() {
-    // Slot 0, the center, moves from y 500 (h 40) to y 600 (h 80) over a
-    // second; slot 1 stands at y 400, h 60. The lamp sits 5 right and 3 up
-    // from the bar's bottom-left, 8×16.
     let on0 = format!(
         "{}, {{\"time\": 1000, \"x\": 100, \"y\": 600, \"w\": 300, \"h\": 80}}",
         r#"{"time": 0, "x": 100, "y": 500, "w": 300, "h": 40}"#
@@ -59,7 +45,6 @@ fn parts_anchor_at_their_placement_s_bottom_left() {
     let mut s = Sel::of(d.path());
     s.view(&view(vec![chart("a"), chart("b")], Some(0), None, None));
     for (ms, y, h) in [(0, 500, 40), (250, 525, 50), (500, 550, 60)] {
-        // The bar's top, y down, is 1080 − (y + h); its bottom 1080 − y.
         let bar0 = rect([100, 1080 - (y + h), 300, h]);
         let lamp0 = rect([105, 1080 - y - (3 + 16), 8, 16]);
         let bar1 = rect([120, 1080 - 460, 300, 60]);
@@ -72,7 +57,6 @@ fn parts_anchor_at_their_placement_s_bottom_left() {
     }
 }
 
-/// The row styles of `text`, by height: style `k` is `10 + k` high.
 fn styles(indices: &[usize]) -> (String, String) {
     let mut entries = Vec::new();
     let mut texts = Vec::new();
@@ -93,9 +77,6 @@ fn styles(indices: &[usize]) -> (String, String) {
     )
 }
 
-/// C5: a chart row takes text style 2, else 0; a folder row 4, else 0;
-/// the "all charts" row 9, else 4, else 0, and bar image 5; a bar image
-/// past the set's end is image 0, as the source's (`SkinImage.java:133-135`).
 #[test]
 fn row_kinds_take_their_style_chains() {
     let rows = || vec![chart("c"), folder_row("f", 3), all_row(9)];
@@ -123,12 +104,8 @@ fn row_kinds_take_their_style_chains() {
         let (_, rows_drawn) = s.requests();
         let ems: Vec<f32> = rows_drawn.iter().map(|r| r.2).collect();
         assert_eq!(ems, want, "{indices:?}");
-        // The bars: the chart's image 0, the folder's 1, the "all
-        // charts" row's 5.
         assert_eq!(s.images(0), [B0, B1, B5], "{indices:?}");
     }
-    // Image sets of 2 and of 1 image: the "all charts" row falls back to
-    // image 0, and a folder in a set of 1.
     for (set, want) in [
         (r#"["b0", "b1"]"#, [B0, B1, B0]),
         (r#"["b0"]"#, [B0, B0, B0]),
@@ -151,9 +128,6 @@ fn row_kinds_take_their_style_chains() {
     }
 }
 
-/// C13 (importer half): the row text and text 10–16, 30 and 1000 are the
-/// view's strings and the given labels', with no literal of the
-/// importer's own; a non-empty subtitle joins with one space.
 #[test]
 fn texts_show_the_view_and_the_labels() {
     let texts: Vec<String> = [10, 11, 12, 13, 16, 30, 1000]
@@ -200,8 +174,6 @@ fn texts_show_the_view_and_the_labels() {
     assert_eq!(strings, ["T", "S", "T S", "G", "A B", "Q", "X > Y > "]);
     let rows: Vec<&str> = rows.iter().map(|(_, t, _)| t.as_str()).collect();
     assert_eq!(rows, ["T S", "F"]);
-    // A folder under the cursor, the "all charts" row, each place, two
-    // label sets.
     for (labels, all, found) in [
         (labels(), "ALL", "FOUND"),
         (
@@ -235,11 +207,6 @@ fn texts_show_the_view_and_the_labels() {
     assert!(texts.iter().all(|(_, t)| t != " > "));
 }
 
-/// S10-44: texts 3 and 200 to 219 show the target names the labels give
-/// (`labels`: the chosen `C`, `P1` to `P10` before it, `N1` to `N10` after),
-/// by `ref` and by name (`targetnamep<v>` the `v`th before, `targetnamen<v>`
-/// the `v`th after: `StringPropertyFactory.java:86-88` at `0.8.9`), on a
-/// chart row, a folder row and an empty list alike.
 #[test]
 fn target_texts_show_the_labels_names_on_every_row() {
     let props = [
@@ -290,7 +257,6 @@ fn target_texts_show_the_labels_names_on_every_row() {
         let strings: Vec<&str> = texts.iter().map(|(_, t)| t.as_str()).collect();
         assert_eq!(strings, want, "{:?}", v.cursor);
     }
-    // Empty names draw nothing.
     let unnamed = SelectionLabels {
         targets: skin_model::TargetNames::default(),
         ..labels()
@@ -300,22 +266,16 @@ fn target_texts_show_the_labels_names_on_every_row() {
     assert!(s.requests().0.is_empty());
 }
 
-/// The numbers of the C24 fixture, by the id each shows: one element a
-/// row, `y` its row.
 const NUMBERS: [i32; 20] = [
     71, 72, 74, 76, 77, 90, 91, 96, 102, 103, 150, 154, 300, 1163, 1164, 350, 351, 352, 353, 354,
 ];
 
-/// The options of the C24 fixture, each drawing `dot` on its own row.
 const OPTIONS: [i32; 58] = [
     1, 2, 5, 21, 22, 23, 100, 101, 102, 103, 104, 105, 1100, 1101, 1102, 1103, 1104, 160, 161, 162,
     163, 164, 176, 177, 200, 201, 202, 203, 204, 205, 206, 207, 300, 301, 302, 303, 304, 305, 306,
     307, 1160, 1161, 50, 624, 51, 625, 3, 60, 197, 1177, 1002, 1205, -2, -1, -50, -624, -51, -625,
 ];
 
-/// The C24 fixture: a number per id of [`NUMBERS`] on row `i` (y up
-/// `10 · i`), an option image per id of [`OPTIONS`] at x `10 · i`, and the
-/// clear type group (370) at x 1000.
 fn profile_skin() -> String {
     let values: Vec<String> = NUMBERS
         .iter()
@@ -352,15 +312,12 @@ fn profile_skin() -> String {
     )
 }
 
-/// What a C24 frame shows: each number's digits by its id, the options
-/// whose image draws, and the clear type group's frame.
 fn profile_frame(s: &mut Sel) -> (BTreeMap<i32, String>, Vec<i32>, Option<u8>) {
     let mut numbers: BTreeMap<i32, String> = BTreeMap::new();
     let mut options = Vec::new();
     let mut clear = None;
     for (t, r) in s.drawn(0) {
         if let Some(d) = digit_of(t) {
-            // Row `i` lies at y down 1080 − (10 i + 8).
             let i = ((1072.0 - r[1]) / 10.0) as usize;
             numbers
                 .entry(NUMBERS[i])
@@ -375,16 +332,11 @@ fn profile_frame(s: &mut Sel) -> (BTreeMap<i32, String>, Vec<i32>, Option<u8>) {
     (numbers, options, clear)
 }
 
-/// C24: each needed id draws its value from the view, each decorative
-/// constant its truthful constant, and each omitted id nothing.
 #[test]
 fn the_profile_draws_the_view_through_the_production_path() {
     let d = folder(&profile_skin());
     let i = import_selection(d.path()).unwrap();
     let mut s = Sel::new(i.skin);
-    // A chart with a best of EX 100 of 150, 5 BP and 7 plays, cleared on a
-    // normal gauge; 60 taps and 15 long notes over 125 s at 120 to 180
-    // BPM; level 12.
     let mut row = chart("a");
     row.score = best(100, 5, 7);
     row.level_value = 12;
@@ -400,13 +352,10 @@ fn the_profile_draws_the_view_through_the_production_path() {
         (90, "180"),
         (91, "120"),
         (96, "12"),
-        // ⌊100 · 100 / 150⌋ and ⌊10 000 · 100 / 150⌋ mod 100.
         (102, "66"),
         (103, "66"),
         (150, "100"),
-        // ⌈21 · 150 / 27⌉ − 100.
         (154, "17"),
-        // 125 s: 2 min 5 s.
         (1163, "2"),
         (1164, "5"),
     ]
@@ -414,16 +363,11 @@ fn the_profile_draws_the_view_through_the_production_path() {
     .map(|(k, v)| (k, v.to_owned()))
     .collect();
     assert_eq!(numbers, want);
-    // 27 · 100 ≥ 18 · 150: rank A (202 and 302); the normal clear (103);
-    // a 7-key chart whose tempo changes; offline and no rival.
     assert_eq!(
         options,
         [2, 5, 103, 160, 177, 202, 302, 50, 624, -1, -51, -625]
     );
-    // The normal gauge's clear: the source's clear type 5.
     assert_eq!(clear, Some(5));
-    // A folder row: its charts, and no chart, score or lamp; the largest
-    // EX score draws the source's 0 with no score data.
     s.view(&view(vec![folder_row("f", 9)], Some(0), None, None));
     let (numbers, options, clear) = profile_frame(&mut s);
     assert_eq!(
@@ -432,7 +376,6 @@ fn the_profile_draws_the_view_through_the_production_path() {
     );
     assert_eq!(options, [1, 50, 624, -2, -51, -625]);
     assert_eq!(clear, None);
-    // An unplayed chart: no clear type; a no-play lamp.
     s.view(&view(vec![chart("u")], Some(0), None, None));
     let (_, options, clear) = profile_frame(&mut s);
     assert_eq!(clear, None);
@@ -465,8 +408,6 @@ fn full_combo_perfect_and_max_draw_their_options_and_clear_types() {
     }
 }
 
-/// 154 counts to the next grade: a best of EX 10 of 150, below 1/9, is
-/// `⌈6 · 150 / 27⌉ − 10` from grade E.
 #[test]
 fn the_next_rank_below_one_ninth_counts_to_the_next_grade() {
     let d = folder(&profile_skin());
@@ -478,7 +419,6 @@ fn the_next_rank_below_one_ninth_counts_to_the_next_grade() {
     assert_eq!(numbers.get(&154).map(String::as_str), Some("24"));
 }
 
-/// C11: with `max_ex` 0 no rate, rank or next rank draws; 72 draws 0.
 #[test]
 fn a_zero_maximum_draws_no_rate() {
     let d = folder(&profile_skin());
@@ -505,8 +445,6 @@ fn a_zero_maximum_draws_no_rate() {
     );
 }
 
-/// C22: timers 11 and 21–23 start from the frame; option N holds while
-/// panel N is open and −N while it is closed.
 #[test]
 fn panels_and_the_change_timer_follow_the_frame() {
     let dsts: Vec<String> = [21, -21, 22, -22, 23, -23]
@@ -521,7 +459,6 @@ fn panels_and_the_change_timer_follow_the_frame() {
         .chain([
             r#"{"id": "lab", "timer": 11, "dst": [{"time": 0, "x": 0, "y": 0, "w": 8, "h": 8}]}"#
                 .to_owned(),
-            // Drawn from 100 ms after the change.
             r#"{"id": "lamp", "timer": 11, "loop": 100,
                 "dst": [{"time": 100, "x": 0, "y": 0, "w": 8, "h": 8}]}"#
                 .to_owned(),
@@ -548,23 +485,15 @@ fn panels_and_the_change_timer_follow_the_frame() {
         want[n] = 21 + n as i32;
         assert_eq!(shown(&mut s, 0), want, "panel {}", n + 1);
     }
-    // The change-timed label: off before its start, then drawn at its
-    // start plus its key.
     let label = |s: &mut Sel, ms| s.images(ms).contains(&LABEL);
     let late = |s: &mut Sel, ms| s.images(ms).contains(&LAMP);
     assert!(!label(&mut s, 500) && !late(&mut s, 500));
-    // A change at 200 ms: before it, the timer reads as just started (a
-    // start after `now` ages to 0), so the label at key 0 draws and the
-    // one at key 100 does not; from its start plus 100 ms it does.
     s.timers.change = Some(TimeUs(200_000));
     assert!(label(&mut s, 150) && !late(&mut s, 150));
     assert!(label(&mut s, 200) && !late(&mut s, 299));
     assert!(late(&mut s, 300));
 }
 
-/// C1 (importer half): a play timer and a LIFT offset on a selection skin
-/// are undefined there: the timer's element draws nothing with its note,
-/// the offset is ignored with its note.
 #[test]
 fn play_timers_and_offsets_are_undefined_on_selection() {
     let d = folder(&minimal(
@@ -583,8 +512,6 @@ fn play_timers_and_offsets_are_undefined_on_selection() {
     assert_eq!(s.images(0), [B0, LABEL]);
 }
 
-/// The lamp of each score: the model's lamp, through the source's lamp
-/// index (D7), drawn from the typed own lamp.
 #[test]
 fn lamps_follow_the_typed_own_lamp() {
     let lamps: Vec<String> = (0..11)
@@ -673,8 +600,6 @@ fn lamps_follow_the_typed_own_lamp() {
     }
 }
 
-/// C8: the labels draw long notes, random and mines from the row, nothing
-/// for an unknown fact.
 #[test]
 fn labels_follow_the_row_s_features() {
     let labels: Vec<String> = (0..3)
@@ -793,9 +718,6 @@ fn selection_308_follows_the_ln_mode() {
     }
 }
 
-/// A level's strip follows the selection loader
-/// (`JsonSelectSkinObjectLoader.java:181-196`): a ten-glyph strip pads
-/// with blanks whatever its `padding`, and its digit offsets are unread.
 // Source: SF-004
 #[test]
 fn level_strips_follow_the_selection_loader() {
@@ -822,8 +744,6 @@ fn level_strips_follow_the_selection_loader() {
     row.level_value = 7;
     s.view(&view(vec![row.clone()], Some(0), None, None));
     assert_eq!(s.digits(0), "7");
-    // A stretch that keeps the glyph's box and an offset that would change
-    // its rows: the offsets unread, the level still draws.
     let level = |value: &str, dst: &str| {
         let list = song_list(
             &[&at(0, 500, 300, 40)],
@@ -840,8 +760,6 @@ fn level_strips_follow_the_selection_loader() {
     let mut s = Sel::of(d.path());
     s.view(&view(vec![row.clone()], Some(0), None, None));
     assert_eq!(s.digits(0), "7");
-    // An eleven-glyph strip pads with its eleventh glyph, whatever its
-    // `zeropadding`.
     let d = level(
         r#"{"id": "lv", "src": "s", "x": 0, "y": 32, "w": 44, "h": 8, "divx": 11, "digit": 2,
             "zeropadding": 0, "ref": 96}"#,
@@ -853,8 +771,6 @@ fn level_strips_follow_the_selection_loader() {
     assert_eq!(glyphs, [[42, 36], [30, 36]]);
 }
 
-/// C7: a chart row draws its level in its difficulty's style; the
-/// seventh source style is dropped with a note.
 #[test]
 fn levels_draw_in_their_difficulty_s_style() {
     let levels: Vec<String> = (0..7)
@@ -889,12 +805,10 @@ fn levels_draw_in_their_difficulty_s_style() {
         let first = digits.first().map_or(-1.0, |d| (d.0 / 100.0).floor());
         assert_eq!(first, style as f32, "{value}");
     }
-    // A folder row draws no level.
     s.view(&view(vec![folder_row("f", 1)], Some(0), None, None));
     assert!(s.images(0).iter().all(|t| digit_of(*t).is_none()));
 }
 
-/// C21: placements past 60 are ignored with a note.
 #[test]
 fn placements_past_sixty_are_ignored() {
     let place: Vec<String> = (0..61).map(|i| at(0, 10 * i, 300, 8)).collect();
@@ -914,10 +828,6 @@ fn placements_past_sixty_are_ignored() {
     let _ = json;
 }
 
-/// A negative display offset draws number 12 negative, through the
-/// production path: with a strip of 24 glyphs (4×8 from row 40, glyph `k`
-/// at column `4k`), the negative half's digits after its sign, as play's
-/// signed numbers do.
 #[test]
 fn a_negative_display_offset_draws_number_12_negative() {
     let d = folder(&minimal(
@@ -934,8 +844,6 @@ fn a_negative_display_offset_draws_number_12_negative() {
             .map(|t| (t[0] - 2) / 4)
             .collect()
     };
-    // The negative half is glyphs 12 to 23, its sign the last; a positive
-    // value takes the first half's "+" (11).
     for (ms, want) in [(-37, vec![23, 15, 19]), (37, vec![11, 3, 7])] {
         let set = settings(
             ms,
@@ -950,20 +858,13 @@ fn a_negative_display_offset_draws_number_12_negative() {
     }
 }
 
-/// The settings' numbers of the settings fixture, one a row.
 const SETTING_NUMBERS: [i32; 4] = [12, 57, 312, 313];
 
-/// The image indices of the settings fixture, each on its own column.
 const SETTING_INDICES: [i32; 38] = [
     11, 12, 15, 16, 19, 40, 42, 43, 54, 55, 72, 75, 77, 78, 301, 302, 303, 304, 305, 306, 307, 308,
     315, 316, 317, 318, 330, 331, 332, 340, 341, 342, 1, 1, 1, 1, 1, 1,
 ];
 
-/// The settings fixture: a number per id of [`SETTING_NUMBERS`] on row
-/// `i` (y up `10 · i`), an image of eleven entries per id of
-/// [`SETTING_INDICES`] at x `10 · i` (its first 32), the system volume's
-/// slider (range 100 to the right, at y 600) and graph (100 wide, at
-/// y 500).
 fn settings_skin() -> String {
     let values: Vec<String> = SETTING_NUMBERS
         .iter()
@@ -1015,9 +916,6 @@ fn settings_skin() -> String {
     )
 }
 
-/// What a settings frame shows: each number's digits by its id, each
-/// image index's entry by its id, and the volume slider's and graph's
-/// rects.
 struct SettingsFrame {
     numbers: BTreeMap<i32, String>,
     indices: BTreeMap<i32, u8>,
@@ -1043,7 +941,6 @@ fn settings_frame(s: &mut Sel) -> SettingsFrame {
             let id = SETTING_INDICES[(r[0] / 10.0) as usize];
             assert!(f.indices.insert(id, (t[0] - 4) / 8).is_none(), "{id}");
         } else if t[1] < 8 && (40..48).contains(&t[0]) {
-            // y down: the slider's top at 1080 − 610, the graph's at 570.
             if r[1] == 470.0 {
                 f.slider = Some(r);
             } else if r[1] == 570.0 {
@@ -1054,13 +951,8 @@ fn settings_frame(s: &mut Sel) -> SettingsFrame {
     f
 }
 
-/// The image indices the settings set: the order, the gauge, the fixed
-/// hi-speed, the three covers' switches, the gauge auto shift, the judge
-/// algorithm and the hi-speed auto adjustment.
 const SETTABLE: [i32; 10] = [12, 40, 55, 330, 331, 332, 78, 340, 342, 341];
 
-/// Settings of `display_offset_ms`, `gain`, `speed`, `order`, `gauge` and
-/// `covers_on`, a failed play closing and no preset's assignment.
 fn settings(
     display_offset_ms: i32,
     gain: f32,
@@ -1087,20 +979,11 @@ fn settings(
     }
 }
 
-/// C13: through the production path (`import`, `prepare_selection`,
-/// `update_selection` and `update_selection_settings`, `build_selection`)
-/// each bridged settings id draws the player's value, each constant its
-/// constant and each unavailable id nothing, at two values of each
-/// setting; 312, 313 and 55 in Classic and Floating, the duration
-/// truncated; the volume's number,
-/// slider and graph at the gains 0, 0.45 and 1; and a later view leaves
-/// the settings as they were.
 #[test]
 fn the_settings_draw_the_players_values_through_the_production_path() {
     use skin_model::{GaugeLook, SelectionOrder, SpeedReference, SpeedView};
     let d = folder(&settings_skin());
     let i = import_selection(d.path()).unwrap();
-    // Every settings id has a bridge or a constant: none is unavailable.
     let unavailable: Vec<i32> = common::kinds(&i.report)
         .into_iter()
         .filter_map(|k| match k {
@@ -1111,7 +994,6 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
     assert_eq!(unavailable, Vec::<i32>::new());
     let mut s = Sel::new(i.skin);
     s.view(&view(vec![chart("a")], Some(0), None, None));
-    // Before any settings: no volume ratio, so neither bar draws.
     let f = settings_frame(&mut s);
     assert_eq!((f.slider, f.graph), (None, None));
     let constants = |f: &SettingsFrame| -> BTreeMap<i32, u8> {
@@ -1121,8 +1003,6 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
             .map(|(&id, &k)| (id, k))
             .collect()
     };
-    // The truthful constants: 7-key (2), every other 0; and the BGA
-    // setting (72), `on` in these settings.
     let mut want_constants: BTreeMap<i32, u8> = [
         11, 15, 16, 19, 42, 43, 54, 72, 75, 77, 301, 302, 303, 304, 305, 306, 307, 308, 315, 316,
         317, 318,
@@ -1149,8 +1029,6 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
     );
     assert_eq!(constants(&f), want_constants);
     let settable = |f: &SettingsFrame| SETTABLE.map(|id| f.indices.get(&id).copied());
-    // On a chart row with no preset (340 draws nothing) and a failed play
-    // closing (78 is 0).
     assert_eq!(
         settable(&f),
         [
@@ -1166,7 +1044,6 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
             Some(2)
         ]
     );
-    // 0.45 as the f32 gain: 7 549 747 / 2^24 of the travel and width.
     let x = (100.0 * f64::from(7_549_747_u32) / f64::from(1_u32 << 24)) as f32;
     assert!((f.slider.unwrap()[0] - x).abs() < 1e-3, "{:?}", f.slider);
     assert!((f.graph.unwrap()[2] - x).abs() < 1e-3, "{:?}", f.graph);
@@ -1184,7 +1061,6 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
     );
     s.skin.update_selection_settings(&mut s.sel, &b).unwrap();
     let f = settings_frame(&mut s);
-    // ⌊5 · 1200 / 3⌋ ms and the green number.
     assert_eq!(
         f.numbers,
         BTreeMap::from([
@@ -1212,15 +1088,12 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
     );
     assert_eq!(f.slider.unwrap()[0], 100.0);
     assert_eq!(f.graph.unwrap()[2], 100.0);
-    // A view keeps the settings.
     s.view(&view(vec![chart("b")], Some(0), None, None));
     assert_eq!(
         settings_frame(&mut s).numbers.get(&57).map(String::as_str),
         Some("100")
     );
 
-    // Floating from the start tempo, the modification order (no sorter:
-    // nothing), no gauge (nothing), a silent gain.
     let c = settings(
         0,
         0.0,
@@ -1260,7 +1133,6 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
     );
     assert_eq!(f.slider.unwrap()[0], 0.0);
 
-    // The duration truncates: 5 · 301 / 3 is 501.67, drawn 501.
     let d = settings(
         0,
         0.0,
@@ -1280,10 +1152,6 @@ fn the_settings_draw_the_players_values_through_the_production_path() {
     );
 }
 
-/// The judgment class options on selection, in the shapes real skins use
-/// (`op` 5 or 2 with one of 180 to 184) and bare: drawn only on a chart row
-/// of their class; 180 not on a chart whose class is unknown, nor on a
-/// folder row; a negated -181 on every row but a class-1 chart.
 #[test]
 fn the_judgment_class_options_read_the_selected_charts_class() {
     let ops = ["5, 180", "2, 181", "180", "-181"];
@@ -1328,11 +1196,6 @@ fn the_judgment_class_options_read_the_selected_charts_class() {
     assert_eq!(shown(&mut s), [3], "a folder row");
 }
 
-/// The `#TEXT` and STOP options on selection (design.md "Rendering and
-/// Skins", chart metadata): 175 and 1177 drawn on a chart row whose
-/// library facts hold them, 174 on a chart with a summary and no `#TEXT`;
-/// none on a chart whose seed-0 draw was refused (no summary) nor on a
-/// folder row, where the negated -175 draws.
 #[test]
 fn the_text_and_stop_options_read_the_selected_charts_facts() {
     let ops = ["174", "175", "1177", "-175"];
@@ -1413,9 +1276,6 @@ fn the_settings_indices_follow_the_players_settings() {
         Some(GaugeLook::Hard),
         [true; 3],
     );
-    // A hard gauge (2 if the look were clamped to 0-2), Floating and
-    // play-to-end: 78 play-to-end (1), 341 the normal floor (2), 342 on
-    // (1); the same on a folder row.
     let shift = skin_model::SelectionSettings {
         gauge_shift: skin_model::GaugeShift::PlayToEnd,
         gauge_shift_floor: skin_model::ShiftFloor::Normal,
@@ -1433,7 +1293,6 @@ fn the_settings_indices_follow_the_players_settings() {
     ];
     assert_eq!(at(&mut s, &chart_row, &shift), all_on);
     assert_eq!(at(&mut s, &folder_row, &shift), all_on);
-    // Close: 78 none (0). Classic: 342 off (0). On both rows.
     let close = skin_model::SelectionSettings {
         gauge_shift: skin_model::GaugeShift::Close,
         gauge_shift_floor: skin_model::ShiftFloor::Normal,
@@ -1470,8 +1329,6 @@ fn the_settings_indices_follow_the_players_settings() {
             assert_eq!(at(&mut s, row, &a)[5], Some(want), "{gauge_shift_floor:?}");
         }
     }
-    // 340 by preset: combo (0) for the two source-style presets,
-    // duration (1) for tapestry's, nothing without one, on both rows.
     for (assignment, want) in [
         (Some(rules::lr2_style().assignment), Some(0)),
         (Some(rules::beatoraja_style().assignment), Some(0)),
@@ -1485,7 +1342,6 @@ fn the_settings_indices_follow_the_players_settings() {
         assert_eq!(at(&mut s, &chart_row, &a)[4], want, "{assignment:?}");
         assert_eq!(at(&mut s, &folder_row, &a)[4], want, "{assignment:?}");
     }
-    // Each cover's switch alone, off then on.
     for (k, id) in [330, 331, 332].into_iter().enumerate() {
         let mut covers_on = [false; 3];
         let off = skin_model::SelectionSettings { covers_on, ..shift };
@@ -1500,19 +1356,15 @@ fn the_settings_indices_follow_the_players_settings() {
     }
 }
 
-/// The ids of the best play's breakdown, the best max combo and the clear
-/// counts, each a number on its own row.
 const BEST_NUMBERS: [i32; 40] = [
     75, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 100, 105, 110, 111, 112, 113, 114, 174,
     410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427,
 ];
 
-/// A skin with a 6-digit number per id of [`BEST_NUMBERS`] on row `i`.
 fn best_numbers_skin() -> String {
     numbers_skin(&BEST_NUMBERS)
 }
 
-/// A skin with a 6-digit number per id of `ids`, the `i`th on row `i`.
 fn numbers_skin(ids: &[i32]) -> String {
     let values: Vec<String> = ids
         .iter()
@@ -1539,12 +1391,10 @@ fn numbers_skin(ids: &[i32]) -> String {
     )
 }
 
-/// Each drawn number of [`best_numbers_skin`] by its id.
 fn best_numbers(s: &mut Sel) -> BTreeMap<i32, String> {
     numbers(s, &BEST_NUMBERS)
 }
 
-/// Each drawn number of [`numbers_skin`] of `ids` by its id.
 fn numbers(s: &mut Sel, ids: &[i32]) -> BTreeMap<i32, String> {
     let mut numbers: BTreeMap<i32, String> = BTreeMap::new();
     for (t, r) in s.drawn(0) {
@@ -1559,10 +1409,6 @@ fn numbers(s: &mut Sel, ids: &[i32]) -> BTreeMap<i32, String> {
     numbers
 }
 
-/// A view of one chart played 5 times, 2 of them clears; with a best, its
-/// play of 7 notes judged PERFECT 4 (1 early), GREAT 2 (early), BAD 1
-/// (late) and 2 empty POORs (1 early, 1 late), max combo 4, while the best
-/// max combo, another play's, is 9.
 fn best_view(with_best: bool) -> skin_model::SelectionView {
     let mut row = chart("a");
     row.score = if with_best {
@@ -1669,13 +1515,6 @@ fn the_best_play_breakdown_draws() {
     assert_eq!(best_numbers(&mut s), want);
 }
 
-/// Without a best play the source's empty values draw: with a score row
-/// (plays, no best) the max combo, clears and the score's counts read 0
-/// and the fails the plays, the rates nothing; unplayed, those draw
-/// nothing; the point score and the judge counts read 0 either way
-/// (`ScoreDataProperty.java:90-91`, `MainState.java:141-144`). A best play
-/// of no notes draws its counts and no rate, as the source's hidden rate
-/// with no notes (`IntegerPropertyFactory.java:505-511`).
 #[test]
 fn a_chart_without_a_best_play_shows_the_sources_empty_values() {
     let d = folder(&best_numbers_skin());
@@ -1704,8 +1543,6 @@ fn a_chart_without_a_best_play_shows_the_sources_empty_values() {
     assert_eq!(best_numbers(&mut s), want);
     s.view(&view(vec![chart("u")], Some(0), None, None));
     assert_eq!(best_numbers(&mut s), zero_counts.collect());
-    // A best play of no notes: its point score 0, its counts drawn, no
-    // rate.
     let mut v = best_view(true);
     if let Some(b) = v.selected.as_mut().and_then(|c| c.best.as_mut()) {
         b.play.notes = 0;
@@ -1717,13 +1554,10 @@ fn a_chart_without_a_best_play_shows_the_sources_empty_values() {
     assert!((85..=89).all(|id| !drawn.contains_key(&id)), "{drawn:?}");
 }
 
-/// The scan's preview numbers, each on its own row: the MAIN tempo, the
-/// counts by kind and the mines, the densities and the TOTAL.
 const PREVIEW_NUMBERS: [i32; 13] = [
     92, 350, 351, 352, 353, 354, 360, 361, 362, 363, 364, 365, 368,
 ];
 
-/// A chart row's view with preview numbers `info`.
 fn preview_view(info: Option<skin_model::SelectedInfo>) -> skin_model::SelectionView {
     let mut v = view(vec![chart("a"), folder_row("f", 3)], Some(0), None, None);
     if let Some(c) = v.selected.as_mut() {
@@ -1732,14 +1566,12 @@ fn preview_view(info: Option<skin_model::SelectedInfo>) -> skin_model::Selection
     v
 }
 
-/// The scan's preview numbers draw on a chart row as the source draws its
-/// song information (`skin/property/IntegerPropertyFactory.java:167-173,
-/// 319-395` at `0.8.9`): the counts by kind (key taps 350, key long notes
-/// 351, scratch taps 352, scratch long notes 353), the peak density 360
-/// with hundredths 0, the end 362/363 and average 364/365 densities, the
-/// TOTAL 368 and the MAIN tempo 92; 354 never draws. A MAIN of 0 draws 0;
-/// an unknown MAIN draws nothing, and the rest still draw. A chart without
-/// them, and a folder row, draw none.
+/// The scan's preview numbers draw on a chart row as the source draws its song
+/// information (`skin/property/IntegerPropertyFactory.java:167-173, 319-395` at
+/// `0.8.9`): the counts by kind (key taps 350, key long notes 351, scratch taps
+/// 352, scratch long notes 353), the peak density 360 with hundredths 0, the
+/// end 362/363 and average 364/365 densities, the TOTAL 368 and the MAIN tempo
+/// 92; 354 never draws.
 #[test]
 fn the_preview_numbers_draw_on_a_chart_row() {
     let d = folder(&numbers_skin(&PREVIEW_NUMBERS));
@@ -1797,10 +1629,6 @@ fn the_preview_numbers_draw_on_a_chart_row() {
     assert_eq!(numbers(&mut s, &PREVIEW_NUMBERS), BTreeMap::new());
 }
 
-/// The volumes fixture: numbers 57, 58 and 59 on rows 0 to 2 (y up
-/// `10 · i`), and per channel 17, 18 and 19 a slider (range 100 to the
-/// right, at y 600, 620 and 640) and a graph (100 wide, at y 500, 520 and
-/// 540).
 fn volumes_skin() -> String {
     const IDS: [i32; 3] = [17, 18, 19];
     let values: Vec<String> = [57, 58, 59]
@@ -1859,10 +1687,6 @@ fn volumes_skin() -> String {
     )
 }
 
-/// What the volumes fixture draws: numbers 57 to 59's digits, and each
-/// channel's slider thumb x and graph width, by channel 17 to 19.
-/// Numbers 57 to 59's digits, then the sliders' thumb x and the graphs'
-/// widths, by channel.
 type VolumesFrame = (BTreeMap<i32, String>, [Option<f32>; 3], [Option<f32>; 3]);
 
 fn volumes_frame(s: &mut Sel) -> VolumesFrame {
@@ -1876,8 +1700,6 @@ fn volumes_frame(s: &mut Sel) -> VolumesFrame {
                 .or_insert_with(String::new)
                 .push(char::from(b'0' + d));
         } else if t[1] < 8 && (40..48).contains(&t[0]) {
-            // y down: a slider's top at 1080 − 610 − 20 · i, a graph's at
-            // 1080 − 510 − 20 · i.
             for i in 0..3 {
                 if r[1] == 470.0 - 20.0 * i as f32 {
                     sliders[i] = Some(r[0]);
@@ -1890,10 +1712,6 @@ fn volumes_frame(s: &mut Sel) -> VolumesFrame {
     (numbers, sliders, graphs)
 }
 
-/// Numbers 57, 58 and 59 show the system, key and background volume's
-/// whole percent, rounded half up (0.53 shows 53, 0.994 shows 99), and sliders and graphs 17, 18 and 19
-/// each that channel's exact ratio, through the production path; a change
-/// of one channel moves only its own number, slider and graph.
 #[test]
 fn each_volume_draws_on_its_own_number_slider_and_graph() {
     let d = folder(&volumes_skin());
@@ -1921,7 +1739,6 @@ fn each_volume_draws_on_its_own_number_slider_and_graph() {
             [false; 3],
         )
     };
-    // A gain's exact ratio as the bars draw it: 100 of travel or width.
     let x = |gain: f32| (100.0 * f64::from(gain)) as f32;
     let close = |got: [Option<f32>; 3], want: [f32; 3]| {
         got.iter()
@@ -1944,7 +1761,6 @@ fn each_volume_draws_on_its_own_number_slider_and_graph() {
     assert!(close(sliders, want), "{sliders:?} {want:?}");
     assert!(close(graphs, want), "{graphs:?} {want:?}");
 
-    // The key volume alone at unity.
     s.skin
         .update_selection_settings(&mut s.sel, &volumes(0.53, 1.0, 0.994))
         .unwrap();
@@ -1962,15 +1778,8 @@ fn each_volume_draws_on_its_own_number_slider_and_graph() {
     assert!(close(graphs, want), "{graphs:?} {want:?}");
 }
 
-/// The player's totals' numbers: the play time's hours, minutes and
-/// seconds, the plays, clears and fails, PERFECT to POOR, and PERFECT to
-/// BAD.
 const PLAYER_NUMBERS: [i32; 12] = [17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 37, 333];
 
-/// C10: a JSON selection skin reading numbers 17 to 19, 30 to 37 and 333
-/// draws the player's totals (`IntegerPropertyFactory.java:94-120` at
-/// `0.8.9`), none of them unsupported, with the cursor on a chart and on
-/// a folder alike.
 #[test]
 fn the_player_totals_draw() {
     let d = folder(&numbers_skin(&PLAYER_NUMBERS));
@@ -2020,11 +1829,8 @@ fn the_player_totals_draw() {
     }
 }
 
-/// The options of the BGA test, each a `dot` at x `10 · i`.
 const BGA_OPS: [i32; 8] = [40, -40, 41, -41, 170, -170, 171, -171];
 
-/// The BGA fixture: a `dot` under each of [`BGA_OPS`] and image index 72
-/// (an image of eleven entries) at x 1000.
 fn bga_skin() -> String {
     let mut dsts: Vec<String> = BGA_OPS
         .iter()
@@ -2050,13 +1856,6 @@ fn bga_skin() -> String {
     )
 }
 
-/// Through the production path, image index 72 shows the BGA setting (0
-/// `on`, 1 `autoplay`, 2 `off`) and options 40 and 41 follow it, autoplay
-/// or not, on every row, as the settings give it each frame whatever the
-/// import's setting: the option panels change it while selection shows
-/// (design.md "Rendering and Skins", BGA setting). 171 holds on a chart
-/// row whose chart has a BGA and 170 on one without, and neither on a
-/// folder row, whatever the setting.
 #[test]
 fn selection_72_170_171_follow_setting_and_chart() {
     use skin_beatoraja::{Bga, BgaMode};
@@ -2119,10 +1918,6 @@ fn selection_72_170_171_follow_setting_and_chart() {
     }
 }
 
-/// Through the production path, image index 42 shows the lane option as
-/// the settings give it each frame (0 OFF to 4 S-RANDOM), on a chart row
-/// and a folder row alike: the option panels change it while selection
-/// shows (design.md "Input", option panels; "Lane Options").
 #[test]
 fn selection_42_follows_the_lane_option() {
     let list = song_list(&[&at(0, 900, 300, 40)], &[&at(0, 900, 300, 40)], 0, TITLE);

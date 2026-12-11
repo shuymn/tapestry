@@ -1,9 +1,3 @@
-//! Lua callbacks through the public entries (design.md "beatoraja Lua
-//! Skins", per-frame closures): the four callback shapes the surveyed
-//! skins use, each written here from scratch, the gauge's look bridge
-//! through the real import and play, and the refusals that need no
-//! private witness. Every fixture is a small self-made skin.
-
 mod common;
 
 use common::play::Drawn;
@@ -15,7 +9,6 @@ use skin_beatoraja::{
 use skin_model::{ChartText, GaugeLook, Layout, MAX_TEXT_BYTES};
 use tempfile::TempDir;
 
-/// A skin folder whose `s.luaskin` is `entry`, with a 64×64 `a.png`.
 fn folder(entry: &str) -> TempDir {
     let d = tempfile::tempdir().unwrap();
     common::write(d.path(), "s.luaskin", entry.as_bytes());
@@ -23,10 +16,6 @@ fn folder(entry: &str) -> TempDir {
     d
 }
 
-/// A play skin with an option `fc` (items 905 and 906, 905 the default)
-/// whose configured pass runs `body` with `ms` the host module, the
-/// helper `en()` (whether `fc` is 906), source `a`, image `i` and gauge
-/// node images `n0`..`n3`.
 fn skin(body: &str) -> String {
     format!(
         "local skin = {{ type = 0, name = \"t\", w = 1920, h = 1080,\n\
@@ -44,7 +33,6 @@ fn skin(body: &str) -> String {
     )
 }
 
-/// Imports `s.luaskin` with the option `fc` set to `fc`.
 fn import(d: &TempDir, fc: i32) -> Result<LuaImported, ImportError> {
     let cancel = Cancel::new();
     let h = read_lua_header(d.path(), "s.luaskin", &cancel)?;
@@ -55,8 +43,6 @@ fn import(d: &TempDir, fc: i32) -> Result<LuaImported, ImportError> {
     common::lua_play(&h, &config, &cancel)
 }
 
-/// How many callables ended each way: lowered, replaced, refused,
-/// classified only.
 fn counts(i: &LuaImported) -> [usize; 4] {
     let n = |f: fn(&Disposition) -> bool| i.callbacks.iter().filter(|d| f(d)).count();
     [
@@ -67,15 +53,12 @@ fn counts(i: &LuaImported) -> [usize; 4] {
     ]
 }
 
-/// An image `i` drawn at `x` with `fields`.
 fn image_at(x: i32, fields: &str) -> String {
     format!(
         "table.insert(skin.destination, {{ id = \"i\", {fields} dst = {{ {{ x = {x}, y = 0, w = 64, h = 64 }} }} }})"
     )
 }
 
-/// Shape A: a judge-count indicator, on under option 906, whose
-/// condition reads three counts after the option helper.
 const SHAPE_A: &str = "op = { 906 }, draw = function()\n\
       local total = ms.number(110)\n\
       local early = ms.number(410)\n\
@@ -86,11 +69,8 @@ const SHAPE_A: &str = "op = { 906 }, draw = function()\n\
 #[test]
 fn shape_a_folds_its_option_and_converts_when_it_is_on() {
     let d = folder(&skin(&image_at(0, SHAPE_A)));
-    // Off by default: the op drops the element before its condition is
-    // read, so the callback is classified only.
     let i = import(&d, 905).unwrap();
     assert_eq!(counts(&i), [0, 0, 0, 1]);
-    // On: it converts, the option folded true.
     let i = import(&d, 906).unwrap();
     assert_eq!(counts(&i), [1, 0, 0, 0]);
     assert!(
@@ -119,8 +99,6 @@ fn shape_b_converts_a_number_s_arithmetic() {
     assert_eq!(counts(&i), [1, 0, 0, 0]);
 }
 
-/// Shape C: an additive pulse on the gauge shown at the fifth and sixth
-/// gauge types.
 const SHAPE_C: &str = "skin.gauge = { id = \"g\", nodes = { \"n0\", \"n1\", \"n2\", \"n3\" }, parts = 10 }\n\
     table.insert(skin.destination, { id = \"g\", dst = { { x = 100, y = 500, w = 100, h = 10 } } })\n\
     table.insert(skin.destination, { id = \"g\", blend = 2, draw = function()\n\
@@ -133,9 +111,6 @@ fn shape_c_shows_the_pulse_at_the_ex_hard_and_hazard_gauges() {
     let d = folder(&skin(SHAPE_C));
     let i = import(&d, 905).unwrap();
     assert_eq!(counts(&i), [1, 0, 0, 0]);
-    // The witness: the real import, played at each look and over gauge
-    // values. The pulse (drawn from x 500) shows at ex_hard and hazard
-    // only; the fill (from x 100) follows the value.
     for look in GaugeLook::ALL {
         let skin = import(&d, 905).unwrap().imported.skin;
         let mut play = Drawn::with_look(skin, 10, look);
@@ -174,13 +149,11 @@ fn shape_d_s_unmapped_read_is_a_reported_false() {
         &i.imported.report,
         NoteKind::Callback { field: "draw", why }
     ));
-    // Nothing is drawn: the element is dropped, never shown with a 0.
     assert!(Drawn::new(i.imported.skin, 0).frame(1_000, &[]).is_empty());
 }
 
 #[test]
 fn a_critical_callback_that_does_not_convert_refuses() {
-    // The gauge's condition reads an unmapped id.
     let d = folder(&skin(
         "skin.gauge = { id = \"g\", nodes = { \"n0\", \"n1\", \"n2\", \"n3\" }, parts = 10 }\n\
          table.insert(skin.destination, { id = \"g\",\n draw = function() return ms.number(426) > 0 end,\n\
@@ -197,8 +170,6 @@ fn a_critical_callback_that_does_not_convert_refuses() {
         }) => assert_eq!(at.line, 13),
         other => panic!("{other:?}"),
     }
-    // An EX score read makes a number critical: one that does not convert
-    // refuses, though the rest of it reads decorative counts.
     let d = folder(&skin(
         "skin.value = { { id = \"v\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 8,\n\
            value = function() return ms.number(101) + ms.number(426) end } }\n\
@@ -211,7 +182,6 @@ fn a_critical_callback_that_does_not_convert_refuses() {
             ..
         })
     ));
-    // The same unsupported read in a decorative number is replaced.
     let d = folder(&skin(
         "skin.value = { { id = \"v\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 8,\n\
            value = function() return ms.number(110) + ms.number(426) end } }\n\
@@ -221,8 +191,6 @@ fn a_critical_callback_that_does_not_convert_refuses() {
     assert_eq!(counts(&i), [0, 1, 0, 0]);
 }
 
-/// A skin with one text in a font file, `ref` 10 beside its `value`, drawn
-/// with `timer`.
 fn text_folder(value: &str, timer: &str) -> TempDir {
     let d = folder(&skin(&format!(
         "skin.font = {{ {{ id = \"f\", path = \"f.ttf\" }} }}\n\
@@ -233,7 +201,6 @@ fn text_folder(value: &str, timer: &str) -> TempDir {
     d
 }
 
-/// The lines a text of `value` asks for over `chart`, once imported.
 fn text_lines(value: &str, chart: &ChartText<'_>) -> Vec<String> {
     let i = import(&text_folder(value, ""), 905).unwrap();
     assert_eq!(counts(&i), [1, 0, 0, 0], "{value}");
@@ -260,7 +227,6 @@ const NO_TEXT: ChartText<'static> = ChartText {
     genre: "",
 };
 
-/// `main_state.text(n)` as a whole value is that field, not its `ref`.
 #[test]
 fn a_direct_text_value_is_its_field() {
     for (id, want) in [
@@ -278,8 +244,6 @@ fn a_direct_text_value_is_its_field() {
     }
 }
 
-/// Both written forms of a field's string for when it is empty, a full
-/// field's emptiness after its join, a string captured or literal.
 #[test]
 fn a_text_fallback_shows_for_an_empty_field() {
     for value in [
@@ -296,7 +260,6 @@ fn a_text_fallback_shows_for_an_empty_field() {
         };
         assert_eq!(text_lines(value, &subtitle), [" S"], "{value}");
     }
-    // A string captured from the chunk, cleaned as a literal is.
     let d = folder(&skin(
         "local none = \"no\\7ne\"\n\
          skin.font = { { id = \"f\", path = \"f.ttf\" } }\n\
@@ -313,16 +276,12 @@ fn a_text_fallback_shows_for_an_empty_field() {
         .skin
         .text_requests(&NO_TEXT, [1_920, 1_080], &Layout::AUTHOR);
     assert_eq!(lines[0].text, "none");
-    // An empty string for the empty field is the field alone.
     let value = "function() local tx = ms.text(10)\n\
        if tx == \"\" then return \"\" else return tx end end";
     assert_eq!(text_lines(value, &FULL), ["T"]);
     assert_eq!(text_lines(value, &NO_TEXT), [] as [&str; 0]);
 }
 
-/// The scene's constants fold in a text's value and record no read: a
-/// table line written as the source's table skins write it folds to its
-/// last string, its concatenation and course arms never evaluated.
 #[test]
 fn a_table_line_folds_to_its_literal() {
     let value = "function()\n\
@@ -339,8 +298,6 @@ fn a_table_line_folds_to_its_literal() {
     assert_eq!(text_lines(negated, &NO_TEXT), ["x"]);
 }
 
-/// A field's string for when it is empty is charged as the field in a
-/// bitmap font: a quad per byte of its cap.
 #[test]
 fn a_text_fallback_is_charged_as_its_field() {
     let d = folder(&skin(
@@ -366,7 +323,6 @@ fn a_text_fallback_is_charged_as_its_field() {
     );
 }
 
-/// An empty result draws nothing, as an empty constant.
 #[test]
 fn an_empty_text_value_is_ignored() {
     for value in [
@@ -387,9 +343,6 @@ fn an_empty_text_value_is_ignored() {
     }
 }
 
-/// `value`'s expected disposition `why`: a decorative text is replaced
-/// with that reason in its note, never its `ref`, and failure presentation
-/// refuses with it.
 #[track_caller]
 fn text_follows_its_role(value: &str, why: Unsupported) {
     let i = import(&text_folder(value, ""), 905).unwrap();
@@ -416,7 +369,6 @@ fn text_follows_its_role(value: &str, why: Unsupported) {
     }
 }
 
-/// A result with no shape a text takes has no consumer.
 #[test]
 fn other_text_shapes_follow_the_role() {
     let consumer = Unsupported::Consumer("text value");
@@ -437,8 +389,6 @@ fn other_text_shapes_follow_the_role() {
     }
 }
 
-/// A value whose reads show a critical part is critical, whatever else it
-/// is: it refuses, by the reason it did not fold for, never its `ref`.
 #[test]
 fn a_text_value_reading_a_critical_part_refuses() {
     let consumer = Unsupported::Consumer("text value");
@@ -470,7 +420,6 @@ fn a_text_value_reading_a_critical_part_refuses() {
     }
 }
 
-/// Under failure presentation a value that folds is drawn, as anywhere.
 #[test]
 fn a_failure_presentation_text_folds() {
     let value = "function() local tx = ms.text(10)\n\
@@ -484,7 +433,6 @@ fn a_failure_presentation_text_folds() {
     assert_eq!(lines[0].text, "none");
 }
 
-/// An evaluation that stopped gives its own reason.
 #[test]
 fn a_stopped_text_value_keeps_its_reason() {
     for (value, why) in [
@@ -506,8 +454,6 @@ fn a_stopped_text_value_keeps_its_reason() {
     }
 }
 
-/// A decorative text of GenericTheme's TOTAL shape: a local assigned again
-/// with `string`'s value when it is given, else a number.
 fn total_text(string: Option<&str>) -> String {
     format!(
         "function()\n\
@@ -524,12 +470,6 @@ fn total_text(string: Option<&str>) -> String {
     )
 }
 
-/// A local assigned again keeps the join of its values' kinds: only
-/// numbers, so the candidate stays closed, the reads resolve and the
-/// composed string is replaced for its own construct; one string among its
-/// values opens the candidate at the arithmetic, and the import refuses
-/// at the value, whose reads no scan resolves, as GenericTheme's TOTAL text
-/// did before the kinds were joined.
 #[test]
 fn a_composed_text_over_a_reassigned_number_is_replaced_for_its_concat() {
     text_follows_its_role(&total_text(None), Unsupported::Construct(".."));
@@ -546,8 +486,6 @@ fn a_composed_text_over_a_reassigned_number_is_replaced_for_its_concat() {
     }
 }
 
-/// Reading a text in another consumer keeps its result: the comparison
-/// and the scene's constants are the text's alone.
 #[test]
 fn other_consumers_keep_their_text_reads() {
     for draw in [
@@ -571,10 +509,6 @@ fn other_consumers_keep_their_text_reads() {
     assert_eq!(i.callbacks, [Disposition::Replaced(Unsupported::Type)]);
 }
 
-/// A play skin whose gauge flash, drawn from x 500, is a `draw` in a part
-/// the entry loads with `dofile`, `main_state` a local of the part's
-/// chunk: shown at the fifth and sixth gauge types while the option
-/// `flash` is 930 (931 the other item).
 fn gauge_flash() -> TempDir {
     let d = folder(
         "local skin = { type = 0, name = \"t\", w = 1920, h = 1080,\n\
@@ -605,12 +539,8 @@ fn gauge_flash() -> TempDir {
 fn a_critical_callback_folds_configuration() {
     let d = gauge_flash();
     for flash in [930, 931] {
-        // The critical gauge `draw` is consumed and lowered, the option
-        // folded.
         let i = import(&d, flash).unwrap();
         assert_eq!(i.callbacks, [Disposition::Lowered], "{flash}");
-        // Over the six gauge kinds, the flash shows at the fifth and
-        // sixth only under 930, and never under 931.
         for look in GaugeLook::ALL {
             let skin = import(&d, flash).unwrap().imported.skin;
             let quads = Drawn::with_look(skin, 10, look).frame(1_000, &[]);
@@ -623,9 +553,6 @@ fn a_critical_callback_folds_configuration() {
 
 #[test]
 fn intermediates_out_of_range_do_not_convert() {
-    // In range at the end, out of range on the way: past `i32`, which the
-    // expressions hold, so the program takes it, within ±2^53 as integers
-    // and past it as the source's doubles.
     for (factor, body) in [
         ("1000", "return big * 1000 - big * 1000 + 1 > 0"),
         (
@@ -667,8 +594,6 @@ fn timers_compare_with_the_off_value() {
     )));
     let i = import(&d, 905).unwrap();
     assert_eq!(counts(&i), [3, 0, 0, 0]);
-    // A timer's value as a number is not converted: the decorative
-    // image is replaced.
     let d = folder(&skin(&image_at(
         0,
         "draw = function() return ms.timer(41) > 0 end,",
@@ -677,8 +602,6 @@ fn timers_compare_with_the_off_value() {
     assert_eq!(i.callbacks, [Disposition::Replaced(Unsupported::Type)]);
 }
 
-/// `main_state.timer(140)`, the rhythm clock, lowers to the play's
-/// `rhythm` timer: off before play starts, on from it.
 #[test]
 fn the_rhythm_timer_reads_in_lua() {
     let d = folder(&skin(&image_at(
@@ -692,11 +615,6 @@ fn the_rhythm_timer_reads_in_lua() {
     assert_eq!(play.frame(10, &[]).len(), 1);
 }
 
-/// A draw callback reads timer 2, the fade-out, as off in READY (a 2 s
-/// lead-in), Playing, the audio tail's hold and Closing, and as on from a
-/// full play's published fade-out (docs/stage3.md D30). The image at x 0
-/// is drawn while it is off, the one at 100 while it is on; the one at
-/// 200 while the play timer is on, so the frames reach the play.
 #[test]
 fn a_draw_callback_reads_the_fade_out_timer() {
     use bms_model::TimeUs;
@@ -752,8 +670,6 @@ fn a_draw_callback_reads_the_fade_out_timer() {
     assert_eq!(xs(&mut p, 4_000), [0, 200], "Closing");
 }
 
-/// A draw callback reading the chart's BPM-change condition lowers, with
-/// one D4 note, and follows the play context's fact.
 #[test]
 fn a_bpm_change_callback_reads_the_charts_fact() {
     let d = folder(&skin(&image_at(
@@ -774,9 +690,6 @@ fn a_bpm_change_callback_reads_the_charts_fact() {
 
 #[test]
 fn a_configured_offset_folds_into_a_draw() {
-    // The offset's entries are plain tables the pass builds, read along a
-    // static path from an upvalue: the draw folds to the configured
-    // alpha's sign.
     let d = folder(
         "local skin = { type = 0, name = \"t\", w = 1920, h = 1080,\n\
            offset = { { name = \"bga\", id = 40, a = true } } }\n\
@@ -806,7 +719,6 @@ fn a_configured_offset_folds_into_a_draw() {
     }
 }
 
-/// A number `v` whose value callback is `value`, drawn at y 100.
 fn value_skin(value: &str) -> String {
     skin(&format!(
         "skin.value = {{ {{ id = \"v\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 8,\n\
@@ -815,14 +727,6 @@ fn value_skin(value: &str) -> String {
     ))
 }
 
-/// Folding equals evaluation past 2^53, the executed half: the operations
-/// `residual_tests` `folding_past_2_53_equals_evaluation` folds from
-/// literals, compiled into the program over reads, give the values the
-/// fold gives. The reads are the duration and the current BPM, whose
-/// ranges reach past `i32::MAX / 2` (a read is an `i32`): A's 2 147 483 647
-/// is the duration 2 147 483 646 plus 1, and B's `n = 2^53` is
-/// `2^30 · 2^23`. Each checks the value and its availability, so a
-/// defaulted path cannot pass with 0.
 #[test]
 fn folding_past_2_53_equals_the_compiled_program() {
     let d = folder(&skin(
@@ -854,15 +758,10 @@ fn folding_past_2_53_equals_the_compiled_program() {
         let f = p.play.state().fields;
         f[skin_model::field::COUNT..skin_model::field::COUNT + 6].to_vec()
     };
-    // A: the product's tie rounds, then the product by 3 again.
     assert_eq!(frame(2_147_483_646, 4_194_305)[..2], [2_134_900_736, 1]);
-    // B and its control: 2^53 + 1 rounds to 2^53, + 1 again 0; + 2 exact.
     assert_eq!(frame(1 << 30, 1 << 23)[2..], [0, 1, 2, 1]);
 }
 
-/// The remaining-note ratios: the remaining notes over the total, a float
-/// division, times 100 and 10 000. Both compile into the program, and the
-/// numbers show the source's conversion of the float as the counts move.
 #[test]
 fn remaining_note_ratios_compile_into_the_program() {
     let remain = "local function remain()\n\
@@ -881,9 +780,7 @@ fn remaining_note_ratios_compile_into_the_program() {
     )));
     let i = import(&d, 905).unwrap();
     assert_eq!(i.callbacks, [Disposition::Compiled, Disposition::Compiled]);
-    // The digits each number draws, by its row.
     let rows = |q: &[skin_model::Quad]| {
-        // The source's y is up: rows 100 and 200 of a 1080-high canvas.
         let n = |y: f32| q.iter().filter(|q| (q.rect[1] - y).abs() < 1.0).count();
         (n(974.0), n(874.0))
     };
@@ -894,29 +791,19 @@ fn remaining_note_ratios_compile_into_the_program() {
     };
     let mut p = Drawn::new(i.imported.skin.clone(), 8);
     let q = p.frame(1_000, &[]);
-    // Nothing judged: 8 / 8 * 100.
     assert_eq!(out(&p), [100, 1, 10_000, 1]);
     assert_eq!(rows(&q), (3, 5));
-    // Three of eight judged: 62.5 and 6 250, the float truncated.
     p.tally.counts.perfect = 2;
     p.tally.counts.bad = 1;
     let q = p.frame(1_016, &[]);
     assert_eq!(out(&p), [62, 1, 6_250, 1]);
     assert_eq!(rows(&q), (2, 4));
-    // No notes: 0 / 0 is NaN, which the source's conversion makes 0.
     let mut p = Drawn::new(i.imported.skin, 0);
     let q = p.frame(1_000, &[]);
     assert_eq!(out(&p), [0, 1, 0, 1]);
     assert_eq!(rows(&q), (1, 1));
 }
 
-/// Integer arithmetic whose bound passes ±2^53 is the source's doubles,
-/// accepted whether or not its result is used (Lua runs it all the same),
-/// and so is a number's value converting a `math.floor` of a float. A
-/// root that reaches the large arithmetic compiles; one that discards it
-/// lowers, since the expressions emit only what the root reaches. The
-/// source's `%` by 0 is NaN, which the program keeps (no `//`: it is not
-/// in the source's grammar and opens the candidate).
 #[test]
 fn the_program_takes_arithmetic_past_2_53() {
     for (value, want) in [
@@ -936,8 +823,6 @@ fn the_program_takes_arithmetic_past_2_53() {
             "function() local n = ms.number(110) return n * n * 1.0 end",
             Disposition::Compiled,
         ),
-        // Discarded, the result an integer or a folded truthiness: the
-        // expressions take it, emitting only the root.
         (
             "function() local n = ms.number(110) local unused = n * n * n * n return 1 end",
             Disposition::Lowered,
@@ -946,8 +831,6 @@ fn the_program_takes_arithmetic_past_2_53() {
             "function() local n = ms.number(110) local u = n * n * n * n return u ~= nil end",
             Disposition::Lowered,
         ),
-        // The source's `%` rounds once its dividend nears 2^53: its
-        // remainder is then of no known bound within ±2^53.
         (
             "function() return ((ms.number(110) - 9007199254740991) % 5) * 2251799813685247 end",
             Disposition::Compiled,
@@ -956,8 +839,6 @@ fn the_program_takes_arithmetic_past_2_53() {
             "function() return math.floor(ms.number(110) / 3) end",
             Disposition::Compiled,
         ),
-        // Bounds clamped at every node: a product of six `i32` reads, and
-        // a sum of two of them, would pass `i128`.
         (
             "function() local n = ms.number(110) return n * n * n * n * n * n end",
             Disposition::Compiled,
@@ -970,15 +851,11 @@ fn the_program_takes_arithmetic_past_2_53() {
         let i = import(&folder(&value_skin(value)), 905).unwrap();
         assert_eq!(i.callbacks, [want], "{value}");
     }
-    // A draw only compares the floor.
     let draw = "draw = function() return math.floor(ms.number(110) / 3) > 1 end,";
     let i = import(&folder(&skin(&image_at(0, draw))), 905).unwrap();
     assert_eq!(i.callbacks, [Disposition::Compiled]);
 }
 
-/// The numbers are the source's doubles: `(n + 0.5) % 0.1` is exactly 0
-/// there for every count, where Lua 5.4's `fmod` gives about 0.1, so the
-/// value shows 0 and the draw is false.
 #[test]
 fn a_float_modulo_shows_what_the_source_shows() {
     let d = folder(&skin(&format!(
@@ -1003,9 +880,6 @@ fn a_float_modulo_shows_what_the_source_shows() {
     }
 }
 
-/// The import charges each program callback's per-frame cost as the
-/// skin counts it (V5): its instructions, its reads at each use and its
-/// gate. Nothing is dropped, so the operations charged are the ones kept.
 #[test]
 fn a_program_callback_is_charged_as_the_skin_counts_it() {
     let d = folder(&skin(
@@ -1021,7 +895,6 @@ fn a_program_callback_is_charged_as_the_skin_counts_it() {
     let i = import(&d, 905).unwrap();
     let mut got = i.callbacks.clone();
     got.sort_by_key(|d| format!("{d:?}"));
-    // The draw is gated by the expression value's sentinel.
     assert_eq!(
         got,
         [
@@ -1037,9 +910,6 @@ fn a_program_callback_is_charged_as_the_skin_counts_it() {
     );
 }
 
-/// The program's per-frame cost counts against the skin's operation cap
-/// at import: as many program draws as fit import, every operation kept
-/// charged, and one more is refused there as the operation limit.
 #[test]
 fn a_program_past_the_operation_cap_is_refused_at_import() {
     let body = |n: usize| {
@@ -1075,9 +945,6 @@ fn a_program_past_the_operation_cap_is_refused_at_import() {
     );
 }
 
-/// A read whose value is discarded still keeps its availability: with
-/// the play level unavailable the number draws nothing, as the source's
-/// `number(96)` would have no value.
 #[test]
 fn a_discarded_read_keeps_its_availability() {
     let d = folder(&value_skin(
@@ -1093,9 +960,6 @@ fn a_discarded_read_keeps_its_availability() {
     }
 }
 
-/// A number whose expression value is `i32::MAX` draws nothing and skips
-/// the program draw after it (`SkinNumber.java:135-146`); any other value
-/// runs it.
 #[test]
 fn an_expression_sentinel_skips_a_program_draw() {
     for (value, drawn) in [("2147483647", false), ("5", true)] {
@@ -1106,7 +970,6 @@ fn an_expression_sentinel_skips_a_program_draw() {
                dst = {{ {{ x = 0, y = 100, w = 6, h = 6 }} }} }})"
         )));
         let i = import(&d, 905).unwrap();
-        // Dispositions are by callable; the value lowers, the draw compiles.
         let mut got = i.callbacks.clone();
         got.sort_by_key(|d| format!("{d:?}"));
         assert_eq!(
@@ -1121,8 +984,6 @@ fn an_expression_sentinel_skips_a_program_draw() {
     }
 }
 
-/// The program has no gating of one draw callback by another: a second
-/// program draw on one element is refused by role.
 #[test]
 fn a_second_program_draw_follows_its_role() {
     let i = import(
@@ -1134,7 +995,6 @@ fn a_second_program_draw_follows_its_role() {
         905,
     )
     .unwrap();
-    // Dispositions are by callable: the first consumed compiles.
     let mut got = i.callbacks.clone();
     got.sort_by_key(|d| format!("{d:?}"));
     assert_eq!(
@@ -1143,9 +1003,7 @@ fn a_second_program_draw_follows_its_role() {
             Disposition::Compiled,
             Disposition::Replaced(Unsupported::Construct("a draw after a program draw"))
         ]
-    ); // The image is dropped after its `op` callback was compiled and
-    // charged: the callback stays in the program, and every operation
-    // the skin keeps was charged.
+    );
     assert!(
         i.imported
             .report
@@ -1159,8 +1017,6 @@ fn a_second_program_draw_follows_its_role() {
     assert_eq!(i.imported.report.usage.ops as usize, kept);
 }
 
-/// A latch: a closure whose frame-time body writes its own upvalue
-/// `state` (a located write), drawn by a decorative image.
 const LATCH: &str = "local latch = (function()\n\
       local state = ms.timer_off_value\n\
       return function()\n\
@@ -1173,8 +1029,6 @@ const LATCH: &str = "local latch = (function()\n\
     table.insert(skin.destination, { id = \"i\", draw = function() return latch() ~= 0 end,\n\
       dst = { { x = 0, y = 0, w = 64, h = 64 } } })";
 
-/// How many callables lowered, compiled or were replaced for a write or
-/// an interference.
 fn tally(i: &LuaImported) -> (usize, usize, usize) {
     let n = |f: fn(&Disposition) -> bool| i.callbacks.iter().filter(|d| f(d)).count();
     (
@@ -1184,10 +1038,6 @@ fn tally(i: &LuaImported) -> (usize, usize, usize) {
     )
 }
 
-/// A frame-time write to an upvalue voids only the proofs through that
-/// cell: the critical gauge pulse beside a latch writing its own `state`
-/// still reads the host module through its upvalue and lowers, and shows
-/// as it does alone; the latch's root writes and is replaced.
 #[test]
 fn a_write_to_another_cell_leaves_a_proof_whole() {
     let d = folder(&skin(&format!("{LATCH}\n{SHAPE_C}")));
@@ -1202,18 +1052,11 @@ fn a_write_to_another_cell_leaves_a_proof_whole() {
     assert!(pulse > 0);
 }
 
-/// A write that may reach a proof's path voids it: through a table entry
-/// (not located, so the candidate opens at the write) and to the cell the
-/// reader's binding lives in (located): the rebound `ms` is of an unknown
-/// value wherever a root reads it, so its index in the pulse opens the
-/// candidate there, and the critical pulse refuses at that read.
 #[test]
 fn a_write_on_a_proofs_path_voids_it() {
-    // The host module held in a table, its entry written at frame time.
     let entry = "local holder = { m = ms }\n\
         table.insert(skin.destination, { id = \"i\", draw = function() holder.m = nil return true end,\n\
           dst = { { x = 0, y = 0, w = 64, h = 64 } } })";
-    // The reader's own upvalue `ms`, rebound at frame time.
     let cell = "table.insert(skin.destination, { id = \"i\", draw = function() ms = nil return true end,\n\
           dst = { { x = 0, y = 0, w = 64, h = 64 } } })";
     for (writer, line) in [(entry, 12), (cell, 16)] {
@@ -1232,10 +1075,6 @@ fn a_write_on_a_proofs_path_voids_it() {
     }
 }
 
-/// State one callback writes and another reads (a value storing the id it
-/// shows in a chunk local, a draw reading it): the writer and the reader
-/// follow their role, decorative constants here, and an unrelated
-/// critical callback lowers.
 #[test]
 fn a_callback_reading_a_written_cell_follows_its_role() {
     let d = folder(&skin(&format!(
@@ -1251,9 +1090,6 @@ fn a_callback_reading_a_written_cell_follows_its_role() {
     assert_eq!(tally(&i), (1, 1, 1));
 }
 
-/// An open reason that is not a located write keeps the whole candidate
-/// open: beside the latch, a method call opens it, and the critical pulse
-/// refuses at the method call.
 #[test]
 fn an_unlocated_opener_still_opens_the_candidate() {
     let opener = "table.insert(skin.destination, { id = \"i\", draw = function() return (\"x\"):len() > 0 end,\n\
@@ -1272,12 +1108,6 @@ fn an_unlocated_opener_still_opens_the_candidate() {
     }
 }
 
-/// An id read from a cell frame time writes resolves to its captured value
-/// and the integer numerals written to it (the Rm shape: a value choosing
-/// 152 or 153 and showing it): decorative ids leave the writer a decorative
-/// constant; a critical one among them refuses; a cell written anything
-/// else resolves nothing, which refuses as an unknown id does (the
-/// writer's reason, `Writes`, named).
 #[test]
 fn an_id_through_a_written_cell_resolves_to_what_is_written() {
     let shape = |assign: &str| {
@@ -1305,8 +1135,6 @@ fn an_id_through_a_written_cell_resolves_to_what_is_written() {
     }
 }
 
-/// The source's `%` of small integers is exact and below its divisor, so a
-/// product of it compiles and shows the source's value.
 #[test]
 fn a_small_modulo_composes() {
     let d = folder(&value_skin(
@@ -1325,16 +1153,8 @@ fn a_small_modulo_composes() {
     }
 }
 
-/// A written cell is never read as its captured value, wherever the
-/// analysis reads one. The effect walk: a decorative root rebinding a
-/// helper to one that writes the configuration, then calling it: the call
-/// is of an unknown function, which opens the candidate, so the critical
-/// configuration reader refuses. The role scan's join: a setter rebound to
-/// one writing a critical id is unknown too.
 #[test]
 fn a_rebound_callee_is_never_its_captured_value() {
-    // A helper `f`, its replacement `poison` writing the configuration,
-    // the decorative `callers`, and the critical configuration reader.
     let rebound = |callers: &str| {
         format!(
             "local cfg = skin_config\n\
@@ -1361,8 +1181,6 @@ fn a_rebound_callee_is_never_its_captured_value() {
         }) => {}
         other => panic!("{other:?}"),
     }
-    // The rebinding met after the call: the walk repeats until no new cell
-    // is written, so the earlier root's call is of an unknown function too.
     let later = rebound(
         "table.insert(skin.destination, { id = \"i\", draw = function() return f() end,\n\
            dst = { { x = 0, y = 0, w = 64, h = 64 } } })\n\
@@ -1382,8 +1200,6 @@ fn a_rebound_callee_is_never_its_captured_value() {
         ),
         "the call before its rebinding"
     );
-    // The integer join: `id` gets 153 directly and 101 through a setter
-    // the root rebinds; the critical 101 is never missed.
     let setter = "local id = 152\n\
         local f = function() return true end\n\
         local setid = function() id = 101 return true end\n\
@@ -1393,10 +1209,6 @@ fn a_rebound_callee_is_never_its_captured_value() {
     assert!(import(&folder(&skin(setter)), 905).is_err());
 }
 
-/// A critical callback's refusal is located at the write that voided its
-/// own proof, whatever the role scan reads afterwards: with `x` written on
-/// line 12 and `y` on line 14, a reader of `x` that reads `y` only in a
-/// branch never taken refuses at line 12.
 #[test]
 fn an_interference_is_located_at_the_proofs_write() {
     let body = "local x, y = 1, 1\n\
@@ -1422,20 +1234,10 @@ fn an_interference_is_located_at_the_proofs_write() {
     }
 }
 
-/// The integer sources a play skin's callback can reach have a range,
-/// and arithmetic over it that passes ±2^53 is the source's doubles,
-/// discarded or not; a source with no mapped range (a timer's start or
-/// off value) is of no known bound, and the gauge's type is a Java `int`.
-/// Rows by source, each with a control that stays within the range (a
-/// timer's control compares it with the off value). A timer's raw value
-/// is still no value the program reads. Not covered here: `event_index`,
-/// mapped off play only (the selection and result profiles, `-1` to
-/// `10`), and `//`, which no closed candidate holds.
 #[test]
 fn every_integer_source_is_bounded() {
     let (compiled, lowered) = (Disposition::Compiled, Disposition::Lowered);
     for (source, value, want) in [
-        // A literal: its own value.
         (
             "literal",
             "function() return ms.number(110) * 4503599627 * 1.0 end",
@@ -1446,14 +1248,12 @@ fn every_integer_source_is_bounded() {
             "function() return ms.number(110) * 2 * 1.0 end",
             compiled,
         ),
-        // A captured integer: its value.
         (
             "captured",
             "function() return ms.number(110) * K * 1.0 end",
             compiled,
         ),
         ("captured", "function() return (K + 1) * 1.0 end", compiled),
-        // A mapped number read: its field's range.
         (
             "number",
             "function() local n = ms.number(110) local u = n * n * n * n return 1 end",
@@ -1464,7 +1264,6 @@ fn every_integer_source_is_bounded() {
             "function() local n = ms.number(110) local u = n * n return 1 end",
             lowered,
         ),
-        // A judgment count: its count's range.
         (
             "judge",
             "function() local j = ms.judge(1) local u = j * j * j * j return 1 end",
@@ -1475,15 +1274,11 @@ fn every_integer_source_is_bounded() {
             "function() local j = ms.judge(1) local u = j * j return 1 end",
             lowered,
         ),
-        // A timer read: of no known bound (its start or the off value),
-        // within ±2^53 or the source's double past it.
         (
             "timer",
             "function() local t = ms.timer(0) local unused = t * t return 1 end",
             lowered,
         ),
-        // Its bound is ±2^53 like any other's, so a product of three
-        // stays within `i128` while it is bounded.
         (
             "timer",
             "function() local t = ms.timer(0) local unused = t * t * t return 1 end",
@@ -1509,7 +1304,6 @@ fn every_integer_source_is_bounded() {
             "function() local t = ms.timer(0) local u = t == ms.timer_off_value return 1 end",
             lowered,
         ),
-        // The gauge's type: a Java `int`.
         (
             "gauge_type",
             "function() local g = ms.gauge_type() local u = g * g * g return 1 end",
@@ -1520,10 +1314,6 @@ fn every_integer_source_is_bounded() {
             "function() local g = ms.gauge_type() local u = g + 1 return 1 end",
             lowered,
         ),
-        // Operators: each result's range from its operands'; a select's
-        // the hull of its arms (here converted as a number's value; the
-        // effect walk admits no arithmetic on a select of integers, its
-        // arms' kinds unknown).
         (
             "math.abs",
             "function() local t = ms.timer(0) local u = math.abs(t) return 1 end",
@@ -1567,8 +1357,6 @@ fn every_integer_source_is_bounded() {
     }
 }
 
-/// A timer closure made by a factory whose state is `locals`, running
-/// `body`, the timer of `n` images (`i` at x 0, 100, ...).
 fn timer_skin(locals: &str, body: &str, n: usize) -> TempDir {
     let dsts: String = (0..n)
         .map(|k| {
@@ -1590,31 +1378,21 @@ fn timer_skin(locals: &str, body: &str, n: usize) -> TempDir {
     )))
 }
 
-/// The latch's state.
 const STATE: &str = "local state = ms.timer_off_value";
 
-/// The latch's body: the state clock stored once the point reaches
-/// 200 000 (a full score), its start the timer.
 const LATCH_BODY: &str = "if state == ms.timer_off_value and ms.number(100) == 200000 then state = ms.time() end\n\
      return state";
 
-/// The slots' values.
 fn bank(p: &Drawn) -> Vec<skin_model::present::Val> {
     p.play.bank().values().to_vec()
 }
 
-/// A full score over `notes` notes: every note a PERFECT, the max combo
-/// all of them.
 fn full_score(p: &mut Drawn, notes: u32) {
     p.tally.counts.perfect = notes;
     p.tally.max_combo = notes;
     p.tally.combo = notes;
 }
 
-/// The latch shape, the MAX line's timer on two destinations: compiled
-/// into the program; dark until the point reaches 200 000, then lit from
-/// the state clock of that frame and kept, whatever the score after it;
-/// fresh at a retry.
 #[test]
 fn the_latch_starts_once_and_keeps_its_start() {
     use skin_model::present::{OFF, Val};
@@ -1629,22 +1407,15 @@ fn the_latch_starts_once_and_keeps_its_start() {
     p.state_us = 2_000_000;
     assert_eq!(p.frame(1_016, &[]).len(), 2);
     assert_eq!(bank(&p), [Val::Int(2_000_000)]);
-    // The score drops (as no play's does): the start stays.
     p.tally = common::play::tally(0, 0);
     p.state_us = 3_500_000;
     assert_eq!(p.frame(1_032, &[]).len(), 2);
     assert_eq!(bank(&p), [Val::Int(2_000_000)]);
-    // A retry prepares the play again: dark until reached again.
     p.retry(4);
     assert_eq!(bank(&p), [OFF]);
     assert!(p.frame(1_000, &[]).is_empty());
 }
 
-/// Every slot's value is computed before any is stored: a run returning
-/// the value its slot had as it began gives off on the run that sets it,
-/// so the timer is on from the next frame; and a store on a returning
-/// path, or in a callback whose result is the off value or false, is
-/// kept.
 #[test]
 fn stores_are_parallel_and_kept_on_every_path() {
     use skin_model::present::Val;
@@ -1661,7 +1432,6 @@ fn stores_are_parallel_and_kept_on_every_path() {
     let mut p = Drawn::new(i.imported.skin, 4);
     full_score(&mut p, 4);
     p.state_us = 7_000;
-    // The run that sets the slot gives what it held, off: not drawn.
     assert!(p.frame(1_000, &[]).is_empty());
     assert_eq!(bank(&p), [Val::Int(7_000)]);
     p.state_us = 9_000;
@@ -1669,14 +1439,12 @@ fn stores_are_parallel_and_kept_on_every_path() {
     assert_eq!(bank(&p), [Val::Int(7_000)]);
 
     for (body, drawn) in [
-        // A store on the arm that returns.
         (
             format!(
                 "if state == {off} and {full} then state = ms.time() return 0 end\nreturn state"
             ),
             true,
         ),
-        // A store in a run giving the off value, or false.
         (
             format!("if state == {off} and {full} then state = ms.time() end\nreturn {off}"),
             false,
@@ -1697,15 +1465,6 @@ fn stores_are_parallel_and_kept_on_every_path() {
     }
 }
 
-/// A slot is taken only for a proven cell, domain and writer; otherwise
-/// the timer follows its role (a decorative constant here): a cell two
-/// instances of a factory capture, a counter, a write a dropped
-/// destination's timer would make, a consumer with a condition, a write
-/// that can happen before play (no tally guard), a write repeated once
-/// set or of the off value, a cell only a helper captures, one a helper
-/// shared by two roots writes (each helper reading a written cell:
-/// `Interference`), a guard reading another slot or the clock, a writer
-/// that raises, and one a root reads through a helper.
 #[test]
 fn a_slot_is_taken_only_when_proven() {
     let off = "ms.timer_off_value";
@@ -1724,7 +1483,6 @@ fn a_slot_is_taken_only_when_proven() {
     let latch = |locals: &str, body: &str| {
         format!("local latch = (function()\n{locals}\nreturn function()\n{body}\nend\nend)()\n")
     };
-    // Two instances of one factory.
     let two = format!(
         "local function mk() local s = {off}\n\
            return function() if s == {off} and {full} then s = ms.time() end return s end end\n\
@@ -1745,29 +1503,21 @@ fn a_slot_is_taken_only_when_proven() {
         i.callbacks
     );
     for (body, why) in [
-        // A counter: the walk reads the written cell as unknown, so its
-        // arithmetic opens the candidate (and the residual refuses
-        // arithmetic on a slot as `Range`).
         (
             latch("local n = 0", "n = n + 1 return 0") + &dst("latch", ""),
             construct("a slot in a candidate that is not closed"),
         ),
-        // A destination whose timer it is, dropped before its timer for
-        // what only the import refuses (the source draws it): the latch
-        // would not run on every frame the source runs it.
         (
             latch(STATE, LATCH_BODY)
                 + &dst("latch", "")
                 + &dst("latch", "mouseRect = { x = 0, y = 0, w = 1, h = 1 },"),
             construct("a slot writer a dropped destination calls"),
         ),
-        // A consumer with a condition.
         (
             latch(STATE, LATCH_BODY)
                 + &dst("latch", "draw = function() return ms.number(110) > 2 end,"),
             construct("a slot writer the program does not run on every play frame"),
         ),
-        // Written while loading: no tally in its guard.
         (
             latch(
                 STATE,
@@ -1775,7 +1525,6 @@ fn a_slot_is_taken_only_when_proven() {
             ) + &dst("latch", ""),
             construct("a slot write that can happen outside play frames"),
         ),
-        // Set again once set: no off test.
         (
             latch(
                 STATE,
@@ -1790,8 +1539,6 @@ fn a_slot_is_taken_only_when_proven() {
             ) + &dst("latch", ""),
             construct("a slot written the off value"),
         ),
-        // A cell only a helper captures and writes: the helper reads it,
-        // a written cell, first.
         (
             format!(
                 "local s = {off}\n\
@@ -1801,7 +1548,6 @@ fn a_slot_is_taken_only_when_proven() {
             ),
             Disposition::Replaced(Unsupported::Interference),
         ),
-        // A helper two roots share writes it.
         (
             format!(
                 "local s = {off}\n\
@@ -1813,10 +1559,6 @@ fn a_slot_is_taken_only_when_proven() {
             ),
             Disposition::Replaced(Unsupported::Interference),
         ),
-        // A guard reading another slot: set by the source while loading
-        // (`b` starts set) where the program sets it at the first play
-        // frame, or enabled the run after the other slot changes, after
-        // the last play frame.
         (
             latch(
                 &format!("local a = {off}\nlocal b = 1"),
@@ -1840,8 +1582,6 @@ fn a_slot_is_taken_only_when_proven() {
             ) + &dst("latch", ""),
             construct("a slot write guarded by another slot"),
         ),
-        // A guard reading the clock, which runs on outside play (the
-        // practice page).
         (
             latch(
                 STATE,
@@ -1852,9 +1592,6 @@ fn a_slot_is_taken_only_when_proven() {
             ) + &dst("latch", ""),
             construct("a slot write guarded by state that changes outside play"),
         ),
-        // A guard reading the EX score, which the source reads as
-        // `Integer.MIN_VALUE` before the first judgment (so this latch is
-        // set while loading there): off the guard allowlist.
         (
             latch(
                 STATE,
@@ -1865,18 +1602,12 @@ fn a_slot_is_taken_only_when_proven() {
             ) + &dst("latch", ""),
             construct("a slot write guarded by a read off its allowlist"),
         ),
-        // The latch also a custom timer, which the source runs before
-        // every object: a consumer the program does not run.
         (
             latch(STATE, LATCH_BODY)
                 + "skin.customTimers = { { id = 3001, timer = latch } }
 " + &dst("latch", ""),
             construct("a slot writer referenced beside its destinations' timers"),
         ),
-        // A writer with a definite Lua error on a reached path: outside
-        // the admission walk's subset, it opens the candidate, which
-        // grants no slot (and the residual refuses it as a Lua error), so
-        // no slot writer the program keeps raises.
         (
             latch(
                 STATE,
@@ -1888,7 +1619,6 @@ fn a_slot_is_taken_only_when_proven() {
             ) + &dst("latch", ""),
             construct("a slot in a candidate that is not closed"),
         ),
-        // The root reads its cell through a helper.
         (
             format!(
                 "local s = {off}\n\
@@ -1910,11 +1640,6 @@ fn a_slot_is_taken_only_when_proven() {
     }
 }
 
-/// A slot-owning timer callback is charged as the skin counts it (V5:
-/// its one run a frame and the slot it touches): nothing is dropped, so
-/// the operations charged are the ones kept. The latch's run, its code
-/// with its point read and slot, is 35 operations, the skin's only work;
-/// two destinations are two callbacks, each charged once.
 #[test]
 fn a_timer_callback_is_charged_as_the_skin_counts_it() {
     for (n, ops) in [(1, 35), (2, 70)] {
@@ -1929,9 +1654,6 @@ fn a_timer_callback_is_charged_as_the_skin_counts_it() {
     }
 }
 
-/// The loading proof reads a slot at its initial value: an integer start
-/// fails the latch's own off test before play, so a guard of that test
-/// alone is no write while loading, and the timer shows the start.
 #[test]
 fn an_integer_initialized_slot_is_judged_at_its_initial_value() {
     use skin_model::present::Val;
@@ -1952,11 +1674,6 @@ return state"
     assert_eq!(bank(&p), [Val::Int(5_000)]);
 }
 
-/// Slots are granted only in a closed candidate: a closure the analysis
-/// never captures (one held under a numeric key, one a metatable's
-/// `__index` gives, one published at run time into a table or a global)
-/// can write the slot or call the root, so each opens the candidate and
-/// the root follows its role.
 #[test]
 fn a_slot_needs_a_closed_candidate() {
     let root = "local state = 5000000\n\
@@ -2013,14 +1730,10 @@ fn a_slot_needs_a_closed_candidate() {
             i.callbacks
         );
     }
-    // The control: the same root alone compiles.
     let d = folder(&skin(&format!("{root}{dst}")));
     assert_eq!(import(&d, 905).unwrap().callbacks, [Disposition::Compiled]);
 }
 
-/// Two destinations of one latch returning the value its slot had as the
-/// run began: on the setting frame the first is off (it set the slot) and
-/// the second on (it saw it set); both on after.
 #[test]
 fn a_return_old_latch_lights_its_second_destination_first() {
     let off = "ms.timer_off_value";
@@ -2036,14 +1749,11 @@ fn a_return_old_latch_lights_its_second_destination_first() {
     full_score(&mut p, 4);
     p.state_us = 7_000;
     let q = p.frame(1_000, &[]);
-    // Only the second destination, at x 100 of 1920 (the canvas's left
-    // edge is 0): the first is off.
     assert_eq!(q.len(), 1);
     assert!(q[0].rect[0] > 50.0, "{:?}", q[0].rect);
     assert_eq!(p.frame(1_016, &[]).len(), 2);
 }
 
-/// A practice round's section, 60 s from the chart's start.
 fn round() -> eval::Section {
     eval::Section {
         start: bms_model::TimeUs(0),
@@ -2053,15 +1763,11 @@ fn round() -> eval::Section {
     }
 }
 
-/// The program timer's start as of the last build, the last timer slot.
 fn program_start(p: &Drawn) -> Option<bms_model::TimeUs> {
     let last = p.play.state().timers.len() - 1;
     p.play.timer(u16::try_from(last).unwrap())
 }
 
-/// A section attempt (a practice round) runs its slot program from the
-/// initial slots, the point 0 before its first judgment:
-/// the latch lights at a full score.
 #[test]
 fn a_fresh_section_attempt_runs_its_slots() {
     use skin_model::present::{OFF, Val};
@@ -2077,8 +1783,6 @@ fn a_fresh_section_attempt_runs_its_slots() {
     assert_eq!(bank(&p), [Val::Int(2_000_000)]);
 }
 
-/// The frame's score data as the play fields hold it: the point, the EX
-/// score and the current and whole score rates.
 fn scores(p: &Drawn) -> [i32; 4] {
     use skin_model::field;
     let fields = p.play.state().fields;
@@ -2091,7 +1795,6 @@ fn scores(p: &Drawn) -> [i32; 4] {
     .map(|slot| fields[usize::from(slot)])
 }
 
-/// A GREAT as the round's first judgment: EX 1 of 2.
 fn great(p: &mut Drawn) {
     p.tally.counts.great = 1;
     p.tally.ex_score = 1;
@@ -2099,12 +1802,6 @@ fn great(p: &mut Drawn) {
     p.tally.max_combo = 1;
 }
 
-/// Two rounds of one practice session, each prepared fresh (design.md
-/// "beatoraja Lua Skins", differences from the source, program state and
-/// score data across rounds): the MAX line round 1 lit at its full score
-/// is off at round 2's READY, its slot at the initial value and its score
-/// data its own for no judgment, the point 0; round 2's own GREAT gives
-/// its own point, and its own full score lights the line again.
 #[test]
 fn a_second_round_starts_fresh() {
     use skin_model::present::{OFF, Val};
@@ -2133,10 +1830,6 @@ fn a_second_round_starts_fresh() {
     assert_eq!(bank(&r2), [Val::Int(9_500_000)]);
 }
 
-/// A slotted callback reading another field or a timer beside the point
-/// runs in every round as in the first: round 2, prepared after round 1's
-/// full score, starts dark at its initial slot and runs its slot program
-/// at its own full score, as round 1 did.
 #[test]
 fn a_program_reading_other_fields_runs_fresh_in_round_2() {
     use skin_model::present::{OFF, Val};
@@ -2167,9 +1860,6 @@ fn a_program_reading_other_fields_runs_fresh_in_round_2() {
     }
 }
 
-/// A round reads its own score data for no judgment before its first:
-/// the current rate 100 %, the whole rate 0 over targets and 100 % over
-/// none (design.md "Score rate and gauge kind").
 #[test]
 fn a_fresh_round_reads_its_own_score() {
     let d = timer_skin(STATE, LATCH_BODY, 1);
@@ -2181,8 +1871,6 @@ fn a_fresh_round_reads_its_own_score() {
     }
 }
 
-/// The `n` rows' digits as drawn at `ms`, below the EX score's row, read
-/// through the EX score's glyph for each digit; a blank cell is not drawn.
 fn digit_rows(d: &mut Drawn, ms: i64, n: usize) -> Vec<String> {
     let glyph = d.ex_glyphs(ms);
     let q = d.frame(ms, &[]);
@@ -2200,10 +1888,6 @@ fn digit_rows(d: &mut Drawn, ms: i64, n: usize) -> Vec<String> {
     rows
 }
 
-/// A play skin's numbers 74 and 106, by `ref`, by name and through
-/// `main_state.number` in a callback, show the whole chart's note count
-/// in a practice round too (3 of `chart(7)`'s notes), with no D4 note;
-/// the score rate (102) beside them keeps its D4 note.
 // Source: SF-018
 #[test]
 fn numbers_74_and_106_are_the_whole_charts_note_count() {
@@ -2240,7 +1924,6 @@ fn numbers_74_and_106_are_the_whole_charts_note_count() {
     )));
     let i = import(&d, 905).unwrap();
     assert_eq!(i.callbacks, [Disposition::Lowered; 2]);
-    // One D4 note, the score rate's.
     let d4 = i
         .imported
         .report
@@ -2279,16 +1962,12 @@ fn numbers_74_and_106_are_the_whole_charts_note_count() {
     let mut expected = vec!["7"; rows.len()];
     expected.push("100");
     assert_eq!(digit_rows(&mut p, 1_025, rows.len() + 1), expected);
-    // The round's own targets are 3.
     assert_eq!(
         p.play.state().fields[usize::from(skin_model::field::NOTES)],
         3
     );
 }
 
-/// An attempt's facts on play, as the player makes them: autoplay off, a
-/// normal chart of level 12, its gauge total `total` and its whole note
-/// count `notes`.
 fn chart_facts(
     total: skin_beatoraja::Fact<i32>,
     notes: skin_beatoraja::Fact<i32>,
@@ -2304,14 +1983,11 @@ fn chart_facts(
     }
 }
 
-/// [`chart_facts`] with both chart facts known.
 fn known_chart(total: i32, notes: i32) -> skin_beatoraja::ImportFacts {
     use skin_beatoraja::Fact;
     chart_facts(Fact::Known(total), Fact::Known(notes))
 }
 
-/// A play skin running `pre`, with a text in a font file for each value
-/// of `values`, each drawn with `timer`, from y 0 down by 20.
 fn facts_folder(pre: &str, values: &[&str], timer: &str) -> TempDir {
     let texts: Vec<String> = values
         .iter()
@@ -2337,7 +2013,6 @@ fn facts_folder(pre: &str, values: &[&str], timer: &str) -> TempDir {
     d
 }
 
-/// Both passes of `d`'s skin, its defaults, against `facts`.
 fn import_facts(
     d: &TempDir,
     facts: &skin_beatoraja::ImportFacts,
@@ -2347,7 +2022,6 @@ fn import_facts(
     h.import(&Config::defaults(h.header()), facts, &cancel)
 }
 
-/// [`import_facts`], imported.
 #[track_caller]
 fn imported_with(d: &TempDir, facts: &skin_beatoraja::ImportFacts) -> LuaImported {
     match import_facts(d, facts) {
@@ -2356,7 +2030,6 @@ fn imported_with(d: &TempDir, facts: &skin_beatoraja::ImportFacts) -> LuaImporte
     }
 }
 
-/// The lines `i`'s texts ask for.
 fn requested(i: &LuaImported) -> Vec<String> {
     i.imported
         .skin
@@ -2366,7 +2039,6 @@ fn requested(i: &LuaImported) -> Vec<String> {
         .collect()
 }
 
-/// A chart fact read with its value.
 fn chart_read(fact: skin_beatoraja::FactId, v: i32) -> skin_beatoraja::FactRead {
     skin_beatoraja::FactRead {
         fact,
@@ -2374,13 +2046,8 @@ fn chart_read(fact: skin_beatoraja::FactId, v: i32) -> skin_beatoraja::FactRead 
     }
 }
 
-/// A play text's value over the gauge total.
 const OVER_TOTAL: &str = "function() return ms.number(368) >= 300 and \"high\" or \"low\" end";
 
-/// In a play text's value, numbers 368, 74 and 106 are the attempt's
-/// gauge total and whole note count: the selects over them fold to
-/// literals, and each fact is recorded once, after the configured pass's
-/// reads.
 #[test]
 fn a_play_texts_chart_reads_fold_to_the_facts() {
     use skin_beatoraja::FactId::{ChartNotes, ChartTotal};
@@ -2401,8 +2068,6 @@ fn a_play_texts_chart_reads_fold_to_the_facts() {
             assert_eq!(i.facts.reads, [chart_read(ChartNotes, notes)], "{id}");
         }
     }
-    // Every reader in one skin: each fact once, after the configured
-    // pass's autoplay read.
     let i = imported_with(
         &facts_folder(
             "local auto = ms.option(33)",
@@ -2433,9 +2098,6 @@ fn a_play_texts_chart_reads_fold_to_the_facts() {
     assert!(!i.facts.holds(&known_chart(321, 1_233)));
 }
 
-/// Outside a play text's value the chart's numbers keep their lowering
-/// to `chart.notes` and `chart.total`, whatever the facts, and record no
-/// fact.
 #[test]
 fn chart_reads_elsewhere_keep_their_lowering() {
     let body = "skin.value = { { id = \"v\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 8,\n\
@@ -2484,10 +2146,6 @@ fn chart_reads_elsewhere_keep_their_lowering() {
     }
 }
 
-/// A base import whose play text reads a chart fact ends pending on it,
-/// not as an error, through the import and the timed import alike, with
-/// the facts read before it; a text that cannot fold once the fact is
-/// known ends pending too, and is then dropped as unconsumed.
 #[test]
 fn a_base_import_reading_a_chart_fact_ends_pending() {
     use skin_beatoraja::{Fact, FactId, ImportFacts, LuaOutcome};
@@ -2512,8 +2170,6 @@ fn a_base_import_reading_a_chart_fact_ends_pending() {
             Ok(skin_beatoraja::lua::LuaTimed::Pending(p)) => {
                 assert_eq!(p.pending, FactId::ChartTotal);
                 assert_eq!(p.facts.reads, []);
-                // The common import's dependencies and counts, as the
-                // import reports them.
                 assert_eq!(p.dependencies, ["s.luaskin"]);
                 assert_eq!(p.usage.input_bytes, imported.usage.input_bytes);
                 assert_eq!(p.usage.loads, imported.usage.loads);
@@ -2526,7 +2182,6 @@ fn a_base_import_reading_a_chart_fact_ends_pending() {
             Ok(skin_beatoraja::lua::LuaTimed::Imported(_))
         ));
     }
-    // The facts read before it are kept: autoplay, then the pending one.
     let d = facts_folder(
         "local auto = ms.option(33)",
         &[
@@ -2548,13 +2203,11 @@ fn a_base_import_reading_a_chart_fact_ends_pending() {
         }
         other => panic!("{other:?}"),
     }
-    // Control: the skin without the read imports on the base facts.
     let i = imported_with(
         &facts_folder("", &["function() return \"x\" end"], ""),
         &base,
     );
     assert_eq!(requested(&i), ["x"]);
-    // A known number is no text's string: pending first, then dropped.
     let d = facts_folder("", &["function() return ms.number(74) end"], "");
     match import_facts(&d, &base) {
         Ok(LuaOutcome::Pending(p)) => assert_eq!(p.pending, FactId::ChartNotes),
@@ -2569,9 +2222,6 @@ fn a_base_import_reading_a_chart_fact_ends_pending() {
     assert_eq!(i.facts.reads, [chart_read(FactId::ChartNotes, 1_234)]);
 }
 
-/// With the chart's facts unavailable (the report's default) a play
-/// text's read stays the read it is: the text keeps the record it has
-/// with no snapshot, and no fact is recorded.
 #[test]
 fn unavailable_chart_facts_keep_todays_record() {
     use skin_beatoraja::Fact;
@@ -2589,10 +2239,6 @@ fn unavailable_chart_facts_keep_todays_record() {
     }
 }
 
-/// A known gauge total past what the number widget shows is recorded,
-/// then refused: a decorative text is dropped with its note, failure
-/// presentation refuses at the value, and a total within the range folds
-/// at both ends.
 #[test]
 fn a_total_past_its_range_follows_the_texts_role() {
     use skin_beatoraja::FactId;
@@ -2614,7 +2260,6 @@ fn a_total_past_its_range_follows_the_texts_role() {
         assert_eq!(requested(&i), [] as [&str; 0], "{total}");
         assert_eq!(i.imported.report.usage.texts, 0, "{total}");
         assert_eq!(i.facts.reads, [chart_read(FactId::ChartTotal, total)]);
-        // The refusal keeps the read it was made from.
         let d = facts_folder("", &[OVER_TOTAL], "timer = 3,");
         let cancel = Cancel::new();
         let h = read_lua_header(d.path(), "s.luaskin", &cancel).unwrap();
@@ -2654,22 +2299,16 @@ fn a_total_past_its_range_follows_the_texts_role() {
     }
 }
 
-/// GenericTheme's TOTAL readout, written fresh: the gauge total over the
-/// default total for the whole chart's note count, its percentage rounded
-/// up to hundredths, joined with `..`.
 const READOUT: &str = "function() local t = ms.number(368) local n = ms.number(74) \
      local b = math.max(260.0, 7.605 * n / (0.01 * n + 6.5)) \
      local p = t / b * 100 p = math.ceil(p * 100) / 100 \
      return t .. \" (\" .. p .. \"%)\" end";
 
-/// [`READOUT`] joined left-nested.
 const READOUT_LEFT: &str = "function() local t = ms.number(368) local n = ms.number(74) \
      local b = math.max(260.0, 7.605 * n / (0.01 * n + 6.5)) \
      local p = t / b * 100 p = math.ceil(p * 100) / 100 \
      return ((t .. \" (\") .. p) .. \"%)\" end";
 
-/// Text value `value` on play under `facts`: lowered to the literal
-/// `want`, the text asked for with no callback note.
 #[track_caller]
 fn folds_to(value: &str, facts: &skin_beatoraja::ImportFacts, want: &str) {
     let i = imported_with(&facts_folder("", &[value], ""), facts);
@@ -2686,9 +2325,6 @@ fn folds_to(value: &str, facts: &skin_beatoraja::ImportFacts, want: &str) {
     );
 }
 
-/// Text value `value` on play under `facts` refused for `why`: a
-/// decorative text dropped with its note, and the same value as failure
-/// presentation (timer 3) refusing the import at the value.
 #[track_caller]
 fn follows_role(value: &str, facts: &skin_beatoraja::ImportFacts, why: Unsupported) {
     let i = imported_with(&facts_folder("", &[value], ""), facts);
@@ -2716,10 +2352,6 @@ fn follows_role(value: &str, facts: &skin_beatoraja::ImportFacts, why: Unsupport
     }
 }
 
-/// GenericTheme's TOTAL readout folds over the attempt's facts to the
-/// string the source writes, numbers by the number text rule, whichever
-/// way its `..` nests; a total past what the number widget shows is
-/// recorded and dropped with its note.
 #[test]
 fn a_total_readout_folds_to_its_string() {
     for (total, notes, want) in [
@@ -2753,9 +2385,6 @@ fn a_total_readout_folds_to_its_string() {
     );
 }
 
-/// Known strings and numbers join in a play text's value: a skin's own
-/// literal kept as it is written, a whole float written without `.0`,
-/// and the chart's facts as integers.
 #[test]
 fn known_operands_join() {
     let facts = known_chart(321, 1_234);
@@ -2766,13 +2395,11 @@ fn known_operands_join() {
     );
     folds_to("function() return \"x\" .. 50.5 end", &facts, "x50.5");
     folds_to("function() return \"v1.0/\" .. 50.0 end", &facts, "v1.0/50");
-    // A practice section's facts are the whole chart's.
     folds_to(
         "function() return ms.number(106) .. \"/\" .. ms.number(74) end",
         &facts,
         "1234/1234",
     );
-    // A captured string, by its bytes.
     let i = imported_with(
         &facts_folder(
             "local unit = \"pt\"",
@@ -2784,9 +2411,6 @@ fn known_operands_join() {
     assert_eq!(requested(&i), ["7pt"]);
 }
 
-/// `..` over an operand not known at import keeps the refusal, and over
-/// a known nil or boolean it is a Lua error: each follows the text's
-/// role.
 #[test]
 fn an_unknown_operand_keeps_the_refusal() {
     let facts = known_chart(321, 1_234);
@@ -2795,8 +2419,6 @@ fn an_unknown_operand_keeps_the_refusal() {
         "function() return ms.number(110) .. \"\" end",
         "function() return ms.text(12) .. \"x\" end",
         "function() return ms.time() .. \"\" end",
-        // A select of numbers, its kinds closed: an `and`/`or` over a
-        // comparison would join a boolean and open the candidate.
         "function() local v = 1 if ms.number(110) > 0 then v = 2 end return v .. \"\" end",
     ] {
         follows_role(value, &facts, dots);
@@ -2807,7 +2429,6 @@ fn an_unknown_operand_keeps_the_refusal() {
     ] {
         follows_role(value, &facts, Unsupported::Construct("a Lua error"));
     }
-    // With the chart's facts unavailable the readout's reads stay reads.
     follows_role(
         READOUT,
         &skin_beatoraja::ImportFacts::unavailable(skin_model::ScreenKind::Play),
@@ -2815,9 +2436,6 @@ fn an_unknown_operand_keeps_the_refusal() {
     );
 }
 
-/// Outside a text's value `..` is refused before its operands, as it
-/// was: a `draw` and a number's `value` over known operands stay
-/// `Construct ..`.
 #[test]
 fn concatenation_outside_a_text_keeps_its_refusal() {
     let body = "skin.value = { { id = \"v\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 8,\n\
@@ -2836,9 +2454,6 @@ fn concatenation_outside_a_text_keeps_its_refusal() {
     }
 }
 
-/// A play text's concatenation folds; this value's off-play twins keep
-/// their refusal (`selection_lua.rs`, `decision_import.rs`,
-/// `result_import.rs`).
 #[test]
 fn a_concatenation_off_play_keeps_its_outcome() {
     folds_to(
@@ -2848,9 +2463,6 @@ fn a_concatenation_off_play_keeps_its_outcome() {
     );
 }
 
-/// A folded string past 1 024 bytes is refused by the text's role before
-/// it is built; one of 1 024 folds, and the widget then cuts it to the
-/// text's cap with its deviation note.
 #[test]
 fn a_folded_string_is_capped() {
     let facts = known_chart(321, 1_234);
@@ -2875,9 +2487,6 @@ fn a_folded_string_is_capped() {
     );
 }
 
-/// A folded string compares and tests empty by its bytes wherever a known
-/// string does, two built strings included; as a table key it is
-/// refused.
 #[test]
 fn a_folded_string_reads_as_its_bytes() {
     let facts = known_chart(321, 1_234);
@@ -2905,8 +2514,6 @@ fn a_folded_string_reads_as_its_bytes() {
     ] {
         folds_to(value, &facts, want);
     }
-    // A field tested against an empty folded string, and a folded string
-    // as its fallback; a nonempty one is no empty test.
     for value in [
         "function() local tx = ms.text(12)\n\
            if tx == (\"\" .. \"\") then return \"none\" else return tx end end",

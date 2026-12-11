@@ -1,57 +1,3 @@
-//! The program backend (design.md "beatoraja Lua Skins", the program):
-//! a callback's residual ([`super::residual`]) the expressions refuse,
-//! compiled into one callback of `skin_model::present`'s register code.
-//!
-//! Each node is emitted into a destination register, its operands into the
-//! registers above it, so a callback uses as many registers as its
-//! residual is deep; a node shared by two parents is emitted at each, every
-//! instruction counted against [`MAX_CALLBACK_OPS`]. A select becomes a
-//! test and a jump, so only the arm taken runs, as in Lua. A host read
-//! becomes one read of its mapped expression with its availability guard
-//! (the lowering's [`Leaves`], which also takes a gauge or timer
-//! comparison whole).
-//!
-//! Every node the evaluation reached is checked before anything is
-//! emitted, whether or not its value reaches the result, since Lua runs it
-//! all the same: every integer is bounded from the ranges of what it reads,
-//! each bound clamped to ±2^53, the program's integers. A node whose bounds
-//! would leave ±2^53 may hold the source's double instead (the program's
-//! integer arithmetic gives it there), and so may every node that uses
-//! it, so a `math.floor` or `ceil` of it is bounded as of a float: of no
-//! known bound within ±2^53. An integer `//` whose divisor can be 0 is
-//! refused, since Lua 5.4 raises there (the source has no `//`; its `%`
-//! by 0 is NaN, which the program keeps). And every read a reached path
-//! performs keeps its availability:
-//! the guards of reads whose values are discarded are read first, so an
-//! unavailable one gives no value, as a lowered expression's joined guards
-//! do. Each refusal is [`Unsupported`] and follows the callback's role.
-//!
-//! A timer root's slots ([`slots`]) are checked before it compiles,
-//! design.md "beatoraja Lua Skins", the program's state:
-//!
-//! - **Domain**: each slot's every write is a constant, a mapped integer
-//!   read, the state clock or the off value, never a value computed from
-//!   state, so its domain is their join with its initial value.
-//! - **One way**: no write is off, and each is reached only under the
-//!   slot's own off test, so once set no guard holds again.
-//! - **Frozen guard**: every condition selecting a write reads only
-//!   constants, the slot itself and the fields of an allowlist
-//!   ([`GUARD_FIELDS`]: the point), each its source read's, fixed by the
-//!   tally and so unchanged outside play frames; a guard reading another
-//!   slot, the clock or any other field is refused. So a guard false on
-//!   the last play frame stays false.
-//! - **Loading**: every condition selecting a write is false before the
-//!   first play frame, evaluated with the slot at its initial value and
-//!   each allowed field at the value the source reads then (established by
-//!   running the source), so the program, which runs in play frames only,
-//!   omits no write the source makes while loading.
-//!
-//! No operation it keeps can raise: the residual keeps arithmetic, `math`
-//! and order only of numbers, and the intervals refuse an integer `//` by
-//! a possible 0, so its stores are kept whatever it returns. Its stores
-//! are emitted together after its result: every value into its own
-//! register, then each [`Insn::StoreSlot`] with its domain.
-
 use skin_model::Ty;
 use skin_model::present::{self, Cmp, Domain, Insn, MAX_CALLBACK_OPS, MAX_REGISTERS, MathFn};
 
@@ -60,8 +6,6 @@ use super::callback::Analysis;
 use super::residual::{self, Conv, FLT, INT, LIMITS, MathOp, Node, R, Residual, Stop, Val, charge};
 use super::syntax::{Bin, EXACT};
 
-/// A read the program evaluates: its expression's source over the play
-/// schema, its type and its availability guards.
 #[derive(Debug)]
 pub(crate) struct Leaf {
     pub(crate) src: String,
@@ -69,19 +13,12 @@ pub(crate) struct Leaf {
     pub(crate) guards: Vec<&'static str>,
 }
 
-/// How residual nodes map to reads: a host read, or a comparison the
-/// mapping takes whole (a gauge's look, a timer against the off value).
 pub(crate) trait Leaves {
-    /// Node `r` of `res` as a read, `None` when it is not one.
     fn leaf(&mut self, res: &Residual, r: u32) -> R<Option<Leaf>>;
-    /// Read node `r`'s integer range, when it is an integer read.
     fn range(&self, r: u32) -> Option<(i64, i64)>;
-    /// The availability guards of every read `res` recorded, each set
-    /// once, empty sets left out.
     fn guards(&self, res: &Residual) -> Vec<Vec<&'static str>>;
 }
 
-/// A compiled callback, its constant and read indices its own from 0.
 #[derive(Debug)]
 pub(crate) struct Compiled {
     pub(crate) code: Vec<Insn>,
@@ -89,14 +26,10 @@ pub(crate) struct Compiled {
     pub(crate) reads: Vec<Leaf>,
     pub(crate) regs: u8,
     pub(crate) conv: present::Conv,
-    /// Its stores' domains, which its [`Insn::StoreSlot`]s index from 0.
     pub(crate) domains: Vec<Domain>,
-    /// The slots it loads and stores, proven ([`slots`]).
     pub(crate) slots: Vec<Slot>,
 }
 
-/// A slot of the root being compiled: its index, its initial value and
-/// its domain, which [`slots`] proves.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Slot {
     pub(crate) slot: u16,
@@ -104,11 +37,6 @@ pub(crate) struct Slot {
     pub(crate) domain: Domain,
 }
 
-/// The fields a slot write's guard may read, each with the value the
-/// source reads before the first play frame (an allowlist: any other read
-/// in a guard refuses the slot). Each entry is established by running the
-/// source's read at `0.8.9`, not modelled:
-///
 /// - `point`, `main_state.number(100)` (`IntegerPropertyFactory.java:174`:
 ///   `ScoreDataProperty.getNowScore()`): 0 before the first judgment, the
 ///   play state not yet having called `ScoreDataProperty.update`
@@ -121,8 +49,6 @@ pub(crate) struct Slot {
 /// yet), where tapestry's field reads 0; every other field, unverified.
 const GUARD_FIELDS: [(&str, i64); 1] = [("point", 0)];
 
-/// The value guard field `src` (a mapped read's source) has before the
-/// first play frame, when it is one of [`GUARD_FIELDS`].
 fn guard_field(src: &str) -> Option<i64> {
     let name = src
         .strip_prefix('(')
@@ -134,18 +60,12 @@ fn guard_field(src: &str) -> Option<i64> {
         .map(|&(_, v)| v)
 }
 
-/// The state clock's integer bound, ±2^53 µs: past it the program reads
-/// the clock as the double the source holds, a float.
 const CLOCK: i64 = 1 << 53;
 
 fn refusal<T>(what: &'static str) -> R<T> {
     Err(Stop::Unsupported(super::Unsupported::Construct(what)))
 }
 
-/// The domain of `v` as a value slot `k` (whose domain so far is `own`)
-/// takes: a constant, a mapped integer read, the state clock, the off
-/// value, the slot itself, or a select of those; anything else is a
-/// value computed from state, which a slot does not take.
 fn value_domain<L: Leaves>(
     an: &Analysis,
     leaves: &L,
@@ -173,8 +93,6 @@ fn value_domain<L: Leaves>(
             off: true,
             ints: None,
         },
-        // The clock's integers; past ±2^53 µs (285 years of state time) it
-        // is a float this domain does not hold (design.md, the state clock).
         Node::StateUs => ints(-CLOCK, CLOCK),
         Node::Read { .. } => match leaves.range(v) {
             Some((lo, hi)) if res.kind(v) == INT => ints(lo, hi),
@@ -192,7 +110,6 @@ fn value_domain<L: Leaves>(
     })
 }
 
-/// A value known under the start assumption, or unknown.
 #[derive(Clone, Copy, PartialEq)]
 enum At0 {
     Off,
@@ -200,9 +117,6 @@ enum At0 {
     Bool(bool),
 }
 
-/// Node `v` as it is before the first play frame, as far as that is known:
-/// slot `k` at its initial value `init`, every field of [`GUARD_FIELDS`]
-/// at the source's value then.
 fn at_start<L: Leaves>(
     an: &Analysis,
     leaves: &mut L,
@@ -255,10 +169,6 @@ fn at_start<L: Leaves>(
     })
 }
 
-/// Refuses a condition `c` selecting slot `k`'s write that reads anything
-/// but constants, slot `k` and the fields of [`GUARD_FIELDS`]: another
-/// slot, whose change can enable it after the last play frame; the clock;
-/// any other field.
 fn frozen<L: Leaves>(an: &Analysis, leaves: &mut L, res: &Residual, c: u32, k: u16) -> R<()> {
     charge(an, "compile:slot", 1)?.start();
     match res.node(c) {
@@ -283,7 +193,6 @@ fn frozen<L: Leaves>(an: &Analysis, leaves: &mut L, res: &Residual, c: u32, k: u
     }
 }
 
-/// Whether `c` having truthiness `pol` implies slot `k` is off.
 fn implies_off(an: &Analysis, res: &Residual, c: u32, pol: bool, k: u16) -> R<bool> {
     charge(an, "compile:slot", 1)?.start();
     let off_test = |x: u32, y: u32| {
@@ -299,7 +208,6 @@ fn implies_off(an: &Analysis, res: &Residual, c: u32, pol: bool, k: u16) -> R<bo
             let when = implies_off(an, res, cond, true, k)? || implies_off(an, res, then, pol, k)?;
             let unless = implies_off(an, res, cond, false, k)?
                 || if other == cond {
-                    // There the value is the condition's: false.
                     pol
                 } else {
                     implies_off(an, res, other, pol, k)?
@@ -310,9 +218,6 @@ fn implies_off(an: &Analysis, res: &Residual, c: u32, pol: bool, k: u16) -> R<bo
     })
 }
 
-/// The writes in `v`, slot `k`'s final value, each checked under the
-/// conditions `path` that select it: not off, under the slot's off test,
-/// and under a condition false before the first play frame.
 fn check_writes<L: Leaves>(
     an: &Analysis,
     leaves: &mut L,
@@ -361,9 +266,6 @@ fn check_writes<L: Leaves>(
     }
 }
 
-/// The root's slots `slots`, at their initial values and domains so far,
-/// proven for `res` ([`Residual::stores`]): each slot's domain joined with
-/// its writes', each write checked against the rules above.
 pub(crate) fn slots<L: Leaves>(
     an: &Analysis,
     leaves: &mut L,
@@ -381,17 +283,13 @@ pub(crate) fn slots<L: Leaves>(
     Ok(())
 }
 
-/// An integer part's bounds, `None` for a node that is never an integer.
 pub(crate) type Iv = Option<(i128, i128)>;
 
-/// An integer of no known bound: any the program holds, within ±2^53.
 fn full() -> Iv {
     let e = i128::from(EXACT);
     Some((-e, e))
 }
 
-/// `iv` clamped to ±2^53, and whether it left them: there the node may
-/// hold the source's double rather than an integer.
 fn clamp(iv: Iv) -> (Iv, bool) {
     let e = i128::from(EXACT);
     match iv {
@@ -407,7 +305,6 @@ fn hull(a: Iv, b: Iv) -> Iv {
     }
 }
 
-/// Floor division (`//` of integers), the divisor not 0.
 fn floor_div(a: i128, b: i128) -> i128 {
     let q = a / b;
     if a % b != 0 && ((a < 0) != (b < 0)) {
@@ -417,19 +314,6 @@ fn floor_div(a: i128, b: i128) -> i128 {
     }
 }
 
-/// Every node of `res` checked, operands before the nodes that use them,
-/// each node that may be an integer given bounds (±2^53 when nothing
-/// narrower is known), each that never is none, before either backend is
-/// chosen (a lowered expression too runs every reached operation in the
-/// source): its integer part's bounds, clamped to ±2^53, and each integer
-/// `//`'s divisor proven nonzero.
-///
-/// Every integer a node holds at run time lies within its bounds. Bounds
-/// that would leave ±2^53 mark the node: there the program's integer
-/// arithmetic gives the source's double, which later operations may bring
-/// back anywhere within ±2^53, so every node using a marked one is marked
-/// too, and a `math.floor` or `ceil` of a marked node, like one of a
-/// float, is of no known bound.
 pub(crate) fn intervals<L: Leaves>(an: &Analysis, leaves: &L, res: &Residual) -> R<Vec<Iv>> {
     let n = res.len();
     let mut ivs: Vec<Iv> = Vec::with_capacity(n as usize);
@@ -446,8 +330,6 @@ pub(crate) fn intervals<L: Leaves>(an: &Analysis, leaves: &L, res: &Residual) ->
                 .map(|(lo, hi)| (i128::from(lo), i128::from(hi))),
             Node::StateUs => Some((-i128::from(CLOCK), i128::from(CLOCK))),
             Node::Neg(x) => get(x).map(|(lo, hi)| (-hi, -lo)),
-            // Both operands bounded: both may be integers (bounds are
-            // given exactly to the nodes that may be).
             Node::Arith(op, a, b) => match (get(a), get(b)) {
                 (Some((al, ah)), Some((bl, bh))) => {
                     let corners = |f: &dyn Fn(i128, i128) -> i128| {
@@ -505,7 +387,6 @@ pub(crate) fn intervals<L: Leaves>(an: &Analysis, leaves: &L, res: &Residual) ->
             Node::Select { then, other, .. } => hull(get(then), get(other)),
             _ => None,
         };
-        // A node using a marked one may hold a double too.
         let uses = match res.node(r) {
             Node::Neg(x) => marked(x),
             Node::Arith(_, a, b) | Node::Math(_, a, b) => marked(a) || marked(b),
@@ -513,9 +394,6 @@ pub(crate) fn intervals<L: Leaves>(an: &Analysis, leaves: &L, res: &Residual) ->
             _ => false,
         };
         let (iv, left) = clamp(iv);
-        // "Of no known bound" is not "never an integer": a node that may
-        // be an integer and that no rule above bounds (a timer read, whose
-        // start or off value is any `long`) gets the whole of ±2^53.
         let iv = if ints(r) { iv.or_else(full) } else { None };
         ivs.push(iv);
         marks.push(left || uses);
@@ -530,11 +408,6 @@ struct C<'a, L> {
     top: u8,
 }
 
-/// `res`, converted by `conv` (a `draw`, a number's value or a timer),
-/// compiled into one callback, its slots `slots` proven ([`slots`]).
-///
-/// [`intervals`] ran before the backend was chosen; each node is charged
-/// again here, as the walk it replaces was.
 pub(crate) fn compile<L: Leaves>(
     an: &Analysis,
     leaves: &mut L,
@@ -567,7 +440,6 @@ pub(crate) fn compile<L: Leaves>(
         },
         top: 0,
     };
-    // Every read's availability first, its value aside.
     for guards in guards {
         c.read(
             Leaf {
@@ -614,7 +486,6 @@ impl<L: Leaves> C<'_, L> {
         Ok(self.out.code.len() - 1)
     }
 
-    /// The current instruction count as a jump target.
     fn here(&self) -> R<u16> {
         u16::try_from(self.out.code.len()).map_err(|_| Stop::Unsupported(LIMITS))
     }
@@ -646,7 +517,6 @@ impl<L: Leaves> C<'_, L> {
         Ok(k)
     }
 
-    /// Read `leaf` into register `dst`.
     fn read(&mut self, leaf: Leaf, dst: u8) -> R<()> {
         let dst = self.reg(dst)?;
         let read = u16::try_from(self.out.reads.len()).map_err(|_| Stop::Unsupported(LIMITS))?;
@@ -655,8 +525,6 @@ impl<L: Leaves> C<'_, L> {
         Ok(())
     }
 
-    /// Node `r` emitted into register `dst`, its operands into the ones
-    /// above it.
     fn emit(&mut self, res: &Residual, r: u32, dst: u8) -> R<()> {
         charge(self.an, "compile:node", 1)?.start();
         let dst = self.reg(dst)?;
@@ -666,8 +534,6 @@ impl<L: Leaves> C<'_, L> {
         }
         let ty = || Err(Stop::Unsupported(Unsupported::Type));
         match res.node(r) {
-            // The off value is a value only for a timer, its result or
-            // its slots'.
             Node::Known(Val::OffValue) if self.out.conv == present::Conv::Timer => {
                 let k = self.constant(present::OFF)?;
                 self.push(Insn::Const { dst, k })?;
@@ -687,8 +553,6 @@ impl<L: Leaves> C<'_, L> {
                 let k = self.constant(present::Val::Nil)?;
                 self.push(Insn::Const { dst, k })?;
             }
-            // A read the mapping does not take as a value (a gauge or a
-            // timer outside its comparison).
             Node::Read { .. } => return ty(),
             Node::Not(x) => {
                 self.emit(res, x, dst)?;

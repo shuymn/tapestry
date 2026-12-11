@@ -1,59 +1,34 @@
-//! Where the source reads a Lua skin's returned table (design.md
-//! "beatoraja Lua Skins", per-frame closures): the classes of its skin
-//! definition (`JsonSkin.java` at `0.8.9`) as far as they lead to a
-//! property field, an `op` list or a font's fallbacks.
-//!
 //! The source deserializes the table by reflection
 //! (`LuaSkinLoader.java:171-210`): at a class, each key equal to a field's
-//! name, byte for byte, takes that field's type, and any other key is
-//! never read; at an array, every entry under any key is an element. A
-//! property field's value goes to its serializer
-//! (`LuaSkinLoader.java:120-168`): a function becomes a callable the source
-//! runs, and a string its name loader does not resolve a script it
-//! compiles and runs. A function anywhere else is never read by the
-//! source: it is inert.
+//! name, byte for byte, takes that field's type, and any other key is never
+//! read; at an array, every entry under any key is an element. A property
+//! field's value goes to its serializer (`LuaSkinLoader.java:120-168`): a
+//! function becomes a callable the source runs, and a string its name loader
+//! does not resolve a script it compiles and runs.
 
 use Serializer as S;
 
 use crate::import::{int_by_name, ops, str_by_name};
 
-/// The serializer of a property field: what a string there is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Serializer {
-    /// `BooleanProperty`: `draw`, `condition`.
     Boolean,
-    /// A `DestinationOption`, an `op` entry: a number is an option id,
-    /// a string a `BooleanProperty`.
     Op,
-    /// `IntegerProperty`: a value's or an image set's `value`.
     Integer,
-    /// `FloatProperty`: a float value's, slider's or graph's `value`.
     Float,
-    /// `StringProperty`: a text's `value`.
     String,
-    /// `TimerProperty`: every `timer`.
     Timer,
-    /// `Event`: `act`, `action`.
     Event,
-    /// `FloatWriter`: a slider's `event`.
     FloatWriter,
-    /// `StringWriter`: a text's `event`.
     StringWriter,
 }
 
 impl Serializer {
-    /// Whether the source's name loader for this field resolves `name`
-    /// without compiling it, by a recognizer that accepts the source's
-    /// names exactly or a subset of them: any other string is a script.
     pub(crate) fn resolves(self, name: &str) -> bool {
         match self {
-            // `BooleanPropertyFactory.getBooleanProperty(String)`.
             Self::Boolean | Self::Op => ops::named(name, crate::import::Bga::default()).is_some(),
-            // `IntegerPropertyFactory.getIntegerProperty(String)`.
             Self::Integer => int_by_name(name).is_some(),
-            // `StringPropertyFactory.getStringProperty(String)`.
             Self::String => str_by_name(name).is_some(),
-            // No name loader, or one tapestry does not model: a script.
             Self::Float | Self::Timer | Self::Event | Self::FloatWriter | Self::StringWriter => {
                 false
             }
@@ -61,31 +36,18 @@ impl Serializer {
     }
 }
 
-/// A position in the returned table, as the source's deserializer reads
-/// it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Pos {
-    /// An instance of a class.
     Class(&'static Class),
-    /// An array of a class's instances.
     Array(&'static Class),
-    /// A destination's `op` list.
     OpArray,
-    /// A property field.
     Prop(Serializer),
-    /// A font's `fallback` list.
     FontFallbackArray,
-    /// One of a font's fallbacks: read with `get("path")` and
-    /// `get("type")`, which run a metatable's `__index` for a key it lacks
-    /// (`LuaSkinLoader.java:108-118`).
     FontFallback,
-    /// Anything else: the source reads no function or script here.
     Other,
 }
 
 impl Pos {
-    /// The position of each entry of a table at this position, under any
-    /// key.
     pub(crate) fn element(self) -> Self {
         match self {
             Self::Array(c) => Self::Class(c),
@@ -95,7 +57,6 @@ impl Pos {
         }
     }
 
-    /// Whether the source reads every entry of a table here.
     pub(crate) fn lists(self) -> bool {
         matches!(
             self,
@@ -104,11 +65,8 @@ impl Pos {
     }
 }
 
-/// A class's fields that lead to a property field, sorted by their bytes;
-/// any other field is [`Pos::Other`].
 #[derive(Debug)]
 pub(crate) struct Class {
-    /// The source's class name, which the schema is checked against.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "read by the schema's test and Debug")
@@ -118,7 +76,6 @@ pub(crate) struct Class {
 }
 
 impl Class {
-    /// The position of field `key`: one binary search.
     pub(crate) fn field(&self, key: &[u8]) -> Pos {
         self.fields
             .binary_search_by(|(name, _)| name.as_bytes().cmp(key))
@@ -333,9 +290,6 @@ mod tests {
         assert!(matches!(ROOT_SCHEMA.field(b"property"), Pos::Other));
     }
 
-    /// Every field of `JsonSkin.java` at `0.8.9` that leads to a property
-    /// field, an `op` list or a font's fallbacks, by class, written out
-    /// from the source apart from the schema.
     const SOURCE: &[(&str, &str, &str)] = &[
         ("CustomEvent", "action", "Prop(Event)"),
         ("CustomEvent", "condition", "Prop(Boolean)"),
@@ -399,7 +353,6 @@ mod tests {
 
     #[test]
     fn the_schema_is_the_source_s() {
-        // Every class reachable from the returned table, each once.
         let mut seen: Vec<&str> = Vec::new();
         let mut pending = vec![&ROOT_SCHEMA];
         let mut got: Vec<(&str, &str, String)> = Vec::new();

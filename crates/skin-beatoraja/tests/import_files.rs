@@ -1,15 +1,8 @@
-//! File choices (owner decision 2) and source files: the chosen
-//! candidate substituted into source paths, reported; uncovered globs and
-//! names of the wrong form.
-
 mod common;
 
 use common::{Loaded, has, hd, import_with, join, png, skin, skin_with};
 use skin_beatoraja::{Config, FileChoice, ImportError, ImportLimit, NoteKind, Rule};
 
-/// A skin whose file choice `bg/*.png` has `def`, over `bg/` holding
-/// `files` (name, side), with one image of `bg/*.png` drawn at its
-/// native size.
 fn choice(def: &str, files: &[(&str, u32)], edit: impl FnOnce(&mut Config)) -> Loaded {
     let json = hd(&format!(
         r#""filepath": [{{"name": "Background", "path": "bg/*.png" {def}}}],
@@ -38,7 +31,6 @@ fn chosen(candidate: Option<u16>, rule: Rule, ambiguous: bool) -> FileChoice {
     }
 }
 
-/// The native side of the drawn image.
 fn side(l: Loaded) -> i32 {
     l.rects(0)[0][2]
 }
@@ -82,7 +74,6 @@ fn a_configured_candidate_wins() {
     assert_eq!(files(&l), [chosen(Some(1), Rule::Configured, false)]);
     assert!(l.report().notes.is_empty());
     assert_eq!(side(l), 16);
-    // "Random" and other non-candidates fall back to the default.
     for v in ["Random", "other.png"] {
         let l = choice(r#", "def": "light""#, &BG, set(v));
         assert_eq!(files(&l), [chosen(Some(1), Rule::Default, false)]);
@@ -120,7 +111,6 @@ fn an_uncovered_glob_is_unsupported() {
     ));
 }
 
-/// `n` destinations of one image whose file name has the wrong form.
 fn bad_names(n: usize) -> Loaded {
     let dsts = vec![r#"{"id": "i", "dst": [{"w": 1, "h": 1}]}"#; n].join(",");
     let json = hd(&format!(
@@ -151,10 +141,6 @@ fn names_of_the_wrong_form_count_every_attempt() {
     );
 }
 
-/// A skin whose file choices `choices` (name, path, def) are listed over
-/// `parts/` holding `a.png` (8×8), `b.png` (16×16) and `c.png` (24×24),
-/// and whose sources `sources` are each drawn at its native size at
-/// `x` = 200 × its index.
 fn tagged(choices: &[(&str, &str, &str)], sources: &[&str]) -> Loaded {
     let choices = join(
         choices
@@ -191,8 +177,6 @@ fn tagged(choices: &[(&str, &str, &str)], sources: &[&str]) -> Loaded {
     Loaded { dir, result }
 }
 
-/// The native side drawn in each of `n` sources' 100-wide places, in
-/// order; `None` where nothing is drawn.
 fn sides(l: Loaded, n: i32) -> Vec<Option<i32>> {
     let rects = l.rects(0);
     (0..n)
@@ -223,8 +207,6 @@ fn tagged_choices_substitute_independently() {
 #[test]
 fn the_first_declared_prefix_substitutes_and_a_kept_tag_reads_nothing() {
     let sources = ["parts/*.png|lift|", "parts/*.png"];
-    // A tagged key declared first takes its own source; the untagged one
-    // takes the rest.
     let l = tagged(
         &[
             ("Lift", "parts/*.png|lift|", "b"),
@@ -233,9 +215,6 @@ fn the_first_declared_prefix_substitutes_and_a_kept_tag_reads_nothing() {
         &sources,
     );
     assert_eq!(sides(l, 2), [Some(16), Some(8)]);
-    // An untagged key declared first also prefixes the tagged source,
-    // which keeps its tag: `parts/a.png|lift|`, read in the skin folder
-    // like any other name, is no file there and draws nothing.
     let l = tagged(
         &[
             ("All", "parts/*.png", "a"),
@@ -253,9 +232,6 @@ fn tagged_patterns_fold_case_as_untagged_ones_do() {
         &[("Lift", "parts/*.PNG|t|", "B")],
         &["parts/*.PNG|t|", "parts/*.PNG|T|"],
     );
-    // The pattern lists `b.png`, and the default differing in case picks
-    // it; the tag and the key compare exactly, so `|T|` is a glob no
-    // choice covers.
     assert_eq!(files(&l), [chosen(Some(1), Rule::Default, false)]);
     assert!(has(
         l.report(),

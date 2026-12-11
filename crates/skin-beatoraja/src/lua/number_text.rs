@@ -1,29 +1,13 @@
-//! Number text (design.md "beatoraja Lua Skins", number text) at import:
-//! the one rule that writes a number as text, here for a number a play
-//! text's `..` joins ([`super::residual`]), as the library's
-//! `number_text` writes it for Lua's own coercion (`library.lua`), whose
-//! VM is gone when the residual runs. An integer is its exact decimal
-//! digits; a float whose value is an integer `x` with `-2^63 <= x < 2^63`
-//! is that integer's digits (negative zero `0`); NaN is `nan` whatever its
-//! sign, the infinities `inf` and `-inf`; any other float is `%.14g`: 14
-//! significant digits, fixed for a decimal exponent from −4 to 13 and
-//! otherwise `d.ddde±XX`, trailing zeros dropped. Run at import only.
-
 use std::fmt::Write as _;
 
 use skin_model::present::Val;
 
 use super::residual::{Paid, Text};
 
-/// The longest text [`number_text`] writes, in bytes.
 pub(crate) const NUMBER_TEXT_MAX: usize = 24;
 
-/// Significant digits of `%.14g`.
 const PRECISION: usize = 14;
 
-/// `v` written by the number text rule, at most [`NUMBER_TEXT_MAX`]
-/// bytes; `None` for nil and a boolean, which no number text writes
-/// (Lua's `..` raises on them).
 pub(crate) fn number_text(paid: Paid, v: Val) -> Option<String> {
     if matches!(v, Val::Nil | Val::Bool(_)) {
         return None;
@@ -50,7 +34,6 @@ pub(crate) fn number_text(paid: Paid, v: Val) -> Option<String> {
     .ok()
 }
 
-/// `f`'s integer when it holds one in `-2^63 <= x < 2^63`.
 fn whole(f: f64) -> Option<i64> {
     // Both bounds are powers of two, so exact as doubles.
     const LOW: f64 = -9_223_372_036_854_775_808.0;
@@ -64,9 +47,6 @@ fn whole(f: f64) -> Option<i64> {
     })
 }
 
-/// `%.14g` of a finite `f`: its 14 significant digits rounded exactly
-/// (Rust's float formatting is exact, so the same on every platform),
-/// laid out by the decimal exponent.
 fn general(f: f64, out: &mut Text) -> Option<()> {
     let sci = format!("{:.*e}", PRECISION - 1, f);
     let (mantissa, exp) = sci.split_once('e')?;
@@ -76,7 +56,6 @@ fn general(f: f64, out: &mut Text) -> Option<()> {
         None => (false, mantissa),
     };
     let digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
-    // Trailing zeros dropped, as `%g` drops them.
     let used = digits.iter().rposition(|&d| d != b'0').map_or(1, |i| i + 1);
     let digits = digits.get(..used)?;
     if negative {
@@ -128,7 +107,6 @@ mod tests {
         super::number_text(paid, v)
     }
 
-    /// A row's Rust value: `int:<decimal>` or `f64:<IEEE 754 bits in hex>`.
     fn value(s: &str) -> Val {
         if let Some(n) = s.strip_prefix("int:") {
             Val::Int(n.parse().expect("a decimal integer"))

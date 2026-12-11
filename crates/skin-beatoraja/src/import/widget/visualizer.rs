@@ -4,28 +4,6 @@
 //! `skin/SkinTimingVisualizer.java:56-74`,
 //! `skin/SkinHitErrorVisualizer.java:56-82` at `0.8.9`), as the model's
 //! visualizers drawn on a white system image.
-//!
-//! As the source reads them: `lineWidth` clamped to 1 to 4, `windowLength`
-//! to 1 to 100; a flag on only at 1; `emaMode` 1 a line, 2 a triangle, 3
-//! both and anything else none (the source keeps an average it never
-//! draws). A `judgeWidthMillis` outside 1 to
-//! [`MAX_JUDGE_WIDTH`], a `width` outside 1 to [`MAX_COORD`] (the timing
-//! visualizer's) or 1 to [`MAX_HIT_ERROR_WIDTH`] texels (the hit-error
-//! visualizer's pixmap) drops the visualizer with a note; the source takes
-//! them, drawing every line at the centre or its edges at 0 ms or below,
-//! and failing on a pixmap it cannot make. An `alpha` that is not finite
-//! becomes the finite weight that steps the average alike ([`finite`]).
-//!
-//! Every colour, the empty POOR band's included, is read as the result
-//! graphs read theirs ([`colour`]): an optional `#`, then exactly 6 or 8
-//! hex digits; anything else, or a JSON `null`, is opaque red with a note
-//! (design.md "Differences from the source", imported skins). The POOR
-//! band is clear with `transparent` 1, its colour then unread.
-//!
-//! Its destination keeps its track, timer, visibility, blend, colour,
-//! alpha and angle. A stretch other than the default and a `filter` are
-//! noted and ignored: the model places the band, lines and pixmap in the
-//! destination's rect and draws them solid.
 
 use skin_model::{
     EmaMode, HitErrorDef, MAX_COORD, MAX_HIT_ERROR_WIDTH, MAX_HIT_ERROR_WINDOW, MAX_JUDGE_WIDTH,
@@ -38,9 +16,7 @@ use super::super::{Cx, Dst};
 use super::result_graphs::colour;
 use crate::error::ImportError;
 
-/// The error colour: opaque red.
 const RED: Rgba8 = Rgba8([0xff, 0, 0, 0xff]);
-/// `Color.CLEAR`.
 const CLEAR: Rgba8 = Rgba8([0; 4]);
 
 /// The timing visualizer's colours (`JsonSkin.java:312-318`): the line, the centre, then PERFECT to BAD.
@@ -52,7 +28,6 @@ const TIMING_NAMES: [(&str, &str); 6] = [
     ("GDColor", "888800FF"),
     ("BDColor", "880000FF"),
 ];
-/// The timing visualizer's POOR colour.
 const TIMING_POOR: &str = "000000FF";
 
 /// The hit-error visualizer's colours (`JsonSkin.java:293-300`): the line, the centre, the average, then PERFECT to BAD.
@@ -65,7 +40,6 @@ const HIT_NAMES: [(&str, &str); 7] = [
     ("GDColor", "14CC8f80"),
     ("BDColor", "FF1AB380"),
 ];
-/// The hit-error visualizer's POOR colour.
 const HIT_POOR: &str = "CC292980";
 
 /// The EMA mode of `emaMode` (`SkinHitErrorVisualizer.java:165-187`).
@@ -78,9 +52,6 @@ fn ema_mode(mode: i32) -> EmaMode {
     }
 }
 
-/// A finite weight the model takes for `alpha`: NaN steps 0, as 0 does;
-/// an infinity is the largest finite weight of its sign, whose every
-/// non-zero step holds the average at its bound.
 fn finite(alpha: f32) -> f32 {
     if alpha.is_nan() {
         0.0
@@ -89,14 +60,11 @@ fn finite(alpha: f32) -> f32 {
     }
 }
 
-/// `v` as a count within `range`, `None` outside it.
 fn within(v: i32, range: std::ops::RangeInclusive<u32>) -> Option<u32> {
     u32::try_from(v).ok().filter(|v| range.contains(v))
 }
 
 impl Cx<'_> {
-    /// The colours of `fields` named and defaulted by `names`; a colour
-    /// that does not read is red with a note.
     fn colours<const N: usize>(
         &mut self,
         at: Span,
@@ -105,7 +73,6 @@ impl Cx<'_> {
     ) -> Result<[Rgba8; N], ImportError> {
         let mut out = [RED; N];
         for ((slot, field), (name, default)) in out.iter_mut().zip(fields).zip(names) {
-            // An explicit JSON `null` is red, as an invalid colour.
             let s = match (field, self.opt_string(field, name)?) {
                 (Some(_), None) => None,
                 (_, s) => Some(s.unwrap_or_else(|| default.to_owned())),
@@ -115,8 +82,6 @@ impl Cx<'_> {
         Ok(out)
     }
 
-    /// The POOR band's colour: clear with `transparent` 1, else `field`'s
-    /// (`default` when absent), read as every other colour.
     fn poor_colour(
         &mut self,
         at: Span,
@@ -131,7 +96,6 @@ impl Cx<'_> {
         Ok(c)
     }
 
-    /// `c`, or red with a note on `name`.
     fn colour_or_red(&mut self, at: Span, c: Option<Rgba8>, name: &'static str) -> Rgba8 {
         c.unwrap_or_else(|| {
             self.note(
@@ -143,8 +107,6 @@ impl Cx<'_> {
         })
     }
 
-    /// Notes a stretch other than the default and a filter, which a
-    /// visualizer ignores.
     fn visualizer_ignores(&mut self, dst: &Dst) {
         if !matches!(dst.stretch, -1 | 0) {
             self.ignored(dst.span, NoteKind::Ignored { field: "stretch" });
@@ -154,7 +116,6 @@ impl Cx<'_> {
         }
     }
 
-    /// The timing visualizer record `rec` at `dst`.
     pub(in super::super) fn timing_visualizer(
         &mut self,
         dst: Dst,
@@ -217,7 +178,6 @@ impl Cx<'_> {
         self.push(c, Source::TimingVisualizer(index), t)
     }
 
-    /// The hit-error visualizer record `rec` at `dst`.
     pub(in super::super) fn hit_error(&mut self, dst: Dst, rec: u32) -> Result<(), ImportError> {
         let at = dst.span;
         let role = Role::Decorative.or_failure(dst.failure);
@@ -315,8 +275,6 @@ mod tests {
 
     use super::{ema_mode, finite};
 
-    /// A weight that is not finite becomes one the model takes and that
-    /// steps alike; a finite one is kept.
     #[test]
     fn a_weight_that_is_not_finite_steps_alike() {
         assert_eq!(finite(0.25).to_bits(), 0.25_f32.to_bits());

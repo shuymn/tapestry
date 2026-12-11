@@ -1,6 +1,3 @@
-//! Drawing an imported skin: its atlas, a play of an empty chart, and
-//! frames built at chosen times and play states.
-
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -16,13 +13,8 @@ use skin_model::{
 
 pub const MS: i64 = 1_000;
 
-/// A notes' end past every frame the tests build: timer 143 stays off.
 pub const NO_END: TimeUs = TimeUs(3_600_000 * MS);
 
-/// A full play's finish point past every frame these tests build, so the
-/// remaining time and the progress never reach their end and the rhythm
-/// clock keeps the tempo through a completed tail, unless a test sets its
-/// own.
 pub const NO_FINISH: TimeUs = TimeUs(3_600_000 * MS);
 
 #[allow(dead_code, reason = "not every test binary reads them")]
@@ -37,7 +29,6 @@ const fn desc(look: GaugeLook) -> GaugeDesc {
     }
 }
 
-/// One gauge of each look, in [`GaugeLook::ALL`]'s order.
 const LOOKS: [GaugeDesc; GaugeLook::COUNT] = [
     desc(GaugeLook::AssistEasy),
     desc(GaugeLook::Easy),
@@ -53,9 +44,6 @@ pub const LIMITS: AtlasLimits = AtlasLimits {
     reserved_layers: 1,
 };
 
-/// The readouts of a frame showing `view`: no tempo, hi-speed or duration,
-/// and every cover chosen on, stored at the amount `view` draws (capped
-/// at 1 000).
 pub fn readouts_for(view: LaneView) -> FrameReadouts {
     FrameReadouts {
         covers: CoverSettings {
@@ -89,7 +77,6 @@ pub fn tally(ex_score: u32, combo: u32) -> Tally {
     }
 }
 
-/// A judgment on lane 1 at `ms` with the event combo `combo`.
 pub fn judged(ms: i64, judgment: Judgment, combo: u32) -> JudgeEvent {
     JudgeEvent {
         seq: 0,
@@ -108,69 +95,33 @@ pub fn judged(ms: i64, judgment: Judgment, combo: u32) -> JudgeEvent {
     }
 }
 
-/// An imported skin being played over a chart of `notes` notes.
 pub struct Drawn {
     pub skin: Skin,
     pub uvs: UvTable,
     pub play: skin_model::Play,
     pub tally: Tally,
     pub gauges: Vec<GaugeState>,
-    /// Whether the play is still playing, for every frame
-    /// ([`SkinFrame::playing`]): off in its audio tail.
     pub playing: bool,
-    /// Where the play entered Closing, for every frame
-    /// ([`SkinFrame::closing`]).
     pub closing: Option<TimeUs>,
-    /// Where a full play's fade-out started, for every frame
-    /// ([`SkinFrame::fading`]).
     pub fading: Option<TimeUs>,
     pub batch: QuadBatch,
-    /// The hi-speed and covers each frame shows.
     pub view: LaneView,
-    /// The render target's size each frame draws at.
     pub target: [u32; 2],
-    /// The readouts each frame gives; `None` gives [`readouts_for`] the
-    /// view.
     pub readouts: Option<FrameReadouts>,
-    /// The chart played, which [`follow`] reads.
     pub chart: Chart,
-    /// The note facts each frame gives, following its effects
-    /// ([`follow`]).
     pub notes: NoteFacts,
-    /// The lane input each frame gives.
     pub input: eval::InputFacts,
-    /// The turntable angle each frame gives: by default 0.
     pub turntable: i32,
-    /// The state clock each frame gives (`SkinFrame::state_us`): by
-    /// default 0.
     pub state_us: i64,
-    /// The chart time in µs the screen clock starts at: each frame's
-    /// `screen_us` is its `now` less this (`SkinFrame::screen_us`). By
-    /// default READY's start, so an untimed element runs from READY.
     pub screen_from: i64,
-    /// Whether evaluation is complete, for every frame
-    /// ([`SkinFrame::complete`]): by default not.
     pub complete: bool,
-    /// The judgment offsets' ring each frame gives, and its count: by
-    /// default empty.
     pub ring: [i32; skin_model::OFFSET_SLOTS],
     pub ring_count: u32,
-    /// The display offset each frame gives ([`SkinFrame::display_offset`]):
-    /// by default 0.
     pub display_offset: TimeUs,
-    /// The application's readouts each frame gives ([`SkinFrame::app`]):
-    /// by default [`AppReadouts::LAUNCH`](skin_model::AppReadouts::LAUNCH).
     pub app: skin_model::AppReadouts,
-    /// The judgment bins each frame gives ([`SkinFrame::judgments`]): by
-    /// default none, unavailable.
     pub judgments: Option<Vec<[u32; skin_model::TIMELINE_CHANNELS]>>,
 }
 
-/// What the evaluator's note facts become after `ev`, for tests that
-/// drive frames with effects: a judged tap or a hit mine is done, a long
-/// note's head press before its end (held, or a BAD head) takes it and
-/// starts the lane's hold, and its hold's end or its completion ends it. Drops are modelled
-/// by changing the facts without effects.
 pub fn follow(notes: &mut NoteFacts, chart: &Chart, ev: &JudgeEvent) {
     let end_of = |lane: Lane, note: usize| match chart.lanes[lane.index()].get(note)?.kind {
         NoteKind::Long { end, .. } => Some(end),
@@ -198,7 +149,6 @@ pub fn follow(notes: &mut NoteFacts, chart: &Chart, ev: &JudgeEvent) {
                     }),
                 );
             } else if notes.hold(lane).is_some_and(|h| h.note == note) {
-                // Its completion ends its hold.
                 notes.set_hold(lane, None);
             }
         }
@@ -229,13 +179,10 @@ pub fn follow(notes: &mut NoteFacts, chart: &Chart, ev: &JudgeEvent) {
     }
 }
 
-/// The attempt every drawn import plays: the whole chart, no lead-in.
 pub fn context() -> PlayContext<'static> {
     context_with(None, None)
 }
 
-/// Where READY starts in chart µs for the attempt `ctx` describes: its lead-in
-/// before chart time 0 or before its section's start.
 pub fn ready_start(ctx: &PlayContext<'_>) -> i64 {
     match ctx.attempt {
         skin_model::Attempt::Full { lead_in, .. } => -lead_in.0,
@@ -243,8 +190,6 @@ pub fn ready_start(ctx: &PlayContext<'_>) -> i64 {
     }
 }
 
-/// [`context`] with the chart's BPM range `bpm_range` and BPM-change fact
-/// `bpm_whole_change`.
 pub fn context_with(
     bpm_range: Option<BpmRange>,
     bpm_whole_change: Option<bool>,
@@ -273,8 +218,6 @@ pub fn context_with(
     }
 }
 
-/// [`context_with`]'s whole-chart attempt finishing at `finish`, the
-/// chart's BPM range `bpm_range`.
 #[allow(dead_code, reason = "not every test binary reads the readouts' end")]
 pub fn finishing(finish: TimeUs, bpm_range: Option<BpmRange>) -> PlayContext<'static> {
     PlayContext {
@@ -286,15 +229,12 @@ pub fn finishing(finish: TimeUs, bpm_range: Option<BpmRange>) -> PlayContext<'st
     }
 }
 
-/// What a play of `skin` over `chart` keeps besides the atlas: its
-/// prepared state and its batch.
 pub fn prepared(skin: &Skin, chart: &bms_model::Chart) -> (skin_model::Play, QuadBatch) {
     let play = skin.prepare(chart, &context()).unwrap();
     let batch = QuadBatch::with_capacity(skin.quad_capacity(), skin.run_capacity());
     (play, batch)
 }
 
-/// A chart with `notes` notes on lane 1, one every 10 ms from 1 s.
 #[allow(dead_code, reason = "not every test binary builds one")]
 pub fn chart(notes: u32) -> bms_model::Chart {
     (0..notes)
@@ -313,8 +253,6 @@ impl Drawn {
         Self::over(skin, &chart(notes))
     }
 
-    /// A fresh attempt over a chart of `notes` notes, as a retry prepares
-    /// it.
     #[allow(dead_code, reason = "not every test binary retries")]
     pub fn retry(&mut self, notes: u32) {
         self.chart = chart(notes);
@@ -322,8 +260,6 @@ impl Drawn {
         self.play = self.skin.prepare(&self.chart, &context()).unwrap();
     }
 
-    /// `skin` played over a chart of `notes` notes with one gauge of
-    /// look `look`.
     pub fn with_look(skin: Skin, notes: u32, look: GaugeLook) -> Self {
         let mut d = Self::new(skin, notes);
         let gauges = LOOKS
@@ -339,7 +275,6 @@ impl Drawn {
         d
     }
 
-    /// `skin` played over `chart`, its notes' end at `last_note_end`.
     #[allow(dead_code, reason = "not every test binary ends its notes")]
     pub fn over_ending(skin: Skin, chart: &bms_model::Chart, last_note_end: TimeUs) -> Self {
         Self::over_context(
@@ -352,8 +287,6 @@ impl Drawn {
         )
     }
 
-    /// `skin` played over a chart of `notes` notes by an attempt that is
-    /// autoplay when `autoplay`.
     #[allow(dead_code, reason = "not every test binary autoplays")]
     pub fn with_autoplay(skin: Skin, notes: u32, autoplay: bool) -> Self {
         let mut d = Self::new(skin, notes);
@@ -365,12 +298,10 @@ impl Drawn {
         d
     }
 
-    /// `skin` played over `chart`.
     pub fn over(skin: Skin, chart: &bms_model::Chart) -> Self {
         Self::over_with(skin, chart, None, None)
     }
 
-    /// `skin` played over `chart` whose play level is `play_level`.
     pub fn over_level(skin: Skin, chart: &bms_model::Chart, play_level: Option<i32>) -> Self {
         Self::over_context(
             skin,
@@ -382,7 +313,6 @@ impl Drawn {
         )
     }
 
-    /// `skin` played over `chart` whose metadata is `meta`.
     pub fn over_meta(
         skin: Skin,
         chart: &bms_model::Chart,
@@ -398,8 +328,6 @@ impl Drawn {
         )
     }
 
-    /// `skin` played over `chart` whose BPM range is `bpm_range` and
-    /// BPM-change fact `bpm_whole_change`.
     pub fn over_with(
         skin: Skin,
         chart: &bms_model::Chart,
@@ -409,8 +337,6 @@ impl Drawn {
         Self::over_context(skin, chart, &context_with(bpm_range, bpm_whole_change))
     }
 
-    /// `skin` played over `chart` whose whole MAIN tempo is `main` and BPM
-    /// range `bpm_range`.
     #[allow(dead_code, reason = "not every test binary reads the main BPM")]
     pub fn over_main(
         skin: Skin,
@@ -431,9 +357,6 @@ impl Drawn {
         )
     }
 
-    /// `skin` played over `chart` whose BPM range is `bpm_range`, BPM-change
-    /// fact `bpm_whole_change` and whole MAIN tempo `main`: the tempos a
-    /// speed policy's fix reads.
     #[allow(dead_code, reason = "not every test binary reads the fix's tempos")]
     pub fn over_tempos(
         skin: Skin,
@@ -455,8 +378,6 @@ impl Drawn {
         )
     }
 
-    /// `skin` played over a chart of `notes` notes as a section attempt
-    /// (a practice round) over `section`.
     pub fn over_section(skin: Skin, notes: u32, section: &eval::Section) -> Self {
         Self::over_context(
             skin,
@@ -468,7 +389,6 @@ impl Drawn {
         )
     }
 
-    /// `skin` played over `chart` with the score data `score`.
     #[allow(dead_code, reason = "not every test binary reads score data")]
     pub fn over_score(
         skin: Skin,
@@ -485,7 +405,6 @@ impl Drawn {
         )
     }
 
-    /// Records offset `ms` in the ring, as the play view's ring does.
     #[allow(dead_code, reason = "not every test binary records offsets")]
     pub fn record(&mut self, ms: i32) {
         let head = usize::try_from(self.ring_count).unwrap() % skin_model::OFFSET_SLOTS;
@@ -493,7 +412,6 @@ impl Drawn {
         self.ring_count += 1;
     }
 
-    /// `skin` played over `chart` with the context `ctx`.
     #[allow(dead_code, reason = "not every test binary gives its own context")]
     pub fn over_context(skin: Skin, chart: &bms_model::Chart, ctx: &PlayContext<'_>) -> Self {
         let uvs = skin
@@ -518,7 +436,6 @@ impl Drawn {
             closing: None,
             fading: None,
             batch,
-            // 600 ms of 150 BPM over the original lane.
             view: LaneView {
                 gain: Gain::new(8, 3),
                 ..LaneView::NONE
@@ -540,8 +457,6 @@ impl Drawn {
         }
     }
 
-    /// Attaches one line per text slot, each an ink box `w`×`h` ems
-    /// advancing `w`.
     pub fn attach_lines(&mut self, w: f32, h: f32) {
         let chart = ChartText {
             title: "Title",
@@ -566,7 +481,6 @@ impl Drawn {
             .unwrap();
     }
 
-    /// Lays out the bitmap lines for a chart titled `title`.
     pub fn attach_bitmap(&mut self, title: &str) {
         let chart = ChartText {
             title,
@@ -575,13 +489,11 @@ impl Drawn {
         self.skin.attach_bitmap_text(&mut self.play, &chart);
     }
 
-    /// The quads of the frame at `ms` with `effects`.
     pub fn frame(&mut self, ms: i64, effects: &[JudgeEvent]) -> Vec<Quad> {
         self.build_frame(ms, effects);
         self.batch.quads().to_vec()
     }
 
-    /// Builds the frame at `ms` with `effects` into the batch.
     fn build_frame(&mut self, ms: i64, effects: &[JudgeEvent]) {
         self.batch.clear();
         for ev in effects {
@@ -619,9 +531,6 @@ impl Drawn {
             .expect("the frame builds");
     }
 
-    /// Each digit by the uv of its glyph, read from the frames at `ms`
-    /// with the EX score at 0 to 9, its number the lowest on the canvas;
-    /// the tally is restored.
     pub fn ex_glyphs(&mut self, ms: i64) -> HashMap<[u32; 4], char> {
         let tally = self.tally;
         let mut glyph = HashMap::new();
@@ -641,14 +550,11 @@ impl Drawn {
         glyph
     }
 
-    /// The rects, rounded, of the frame at `ms`.
     pub fn rects(&mut self, ms: i64) -> Vec<[i32; 4]> {
         self.build_frame(ms, &[]);
         self.batch.quads().iter().map(|q| round(q.rect)).collect()
     }
 
-    /// The rects, rounded, of the frame at `ms`, each with its run's
-    /// inline clip rect, rounded, when one.
     pub fn clipped(&mut self, ms: i64) -> Vec<([i32; 4], Option<[i32; 4]>)> {
         self.build_frame(ms, &[]);
         let mut out = Vec::new();
@@ -661,8 +567,6 @@ impl Drawn {
         out
     }
 
-    /// The rects, rounded, of the frame at `ms`, each unturned quad cut
-    /// to its run's inline clip rect: what shows.
     pub fn shown(&mut self, ms: i64) -> Vec<[i32; 4]> {
         self.clipped(ms)
             .into_iter()
@@ -679,40 +583,24 @@ impl Drawn {
     }
 }
 
-/// An imported skin's loading state, its origin at 0, built at chosen
-/// times with the shown gauge's descriptor and the progress.
 pub struct Loader {
     pub skin: Skin,
     pub uvs: UvTable,
     pub loading: Loading,
     pub batch: QuadBatch,
-    /// The descriptor each frame gives: by default the drawn play's gauge.
     pub gauge: Option<LoadingGauge>,
-    /// The chosen chart's play level each frame gives: by default none.
     pub play_level: Option<i32>,
-    /// The chosen chart's difficulty and BGA flag each frame gives: by
-    /// default none.
     pub difficulty: Option<u8>,
     pub bga: Option<bool>,
-    /// The chosen chart's 1× length the frame gives.
     pub length: Option<TimeUs>,
-    /// A full play's length to its finish point the frame gives.
     pub remaining: Option<TimeUs>,
     pub percent: i32,
-    /// Whether the stored covers are being adjusted: START or SELECT held.
     pub adjusting: bool,
-    /// Whether the attempt being loaded is autoplay: by default not.
     pub autoplay: bool,
-    /// The lane option the chart is loaded with: by default OFF, 0.
     pub lane_option: u8,
-    /// The turntable angle each frame gives: by default 0.
     pub turntable: i32,
-    /// The display offset each frame gives: by default 0.
     pub display_offset: TimeUs,
-    /// The hi-speed fix each frame gives: by default Classic, 0.
     pub fix_hispeed: u8,
-    /// The application's readouts each frame gives: by default
-    /// [`AppReadouts::LAUNCH`](skin_model::AppReadouts::LAUNCH).
     pub app: skin_model::AppReadouts,
 }
 
@@ -747,7 +635,6 @@ impl Loader {
         }
     }
 
-    /// The quads of the loading frame at `ms`.
     pub fn frame(&mut self, ms: i64) -> Vec<Quad> {
         self.batch.clear();
         let view = LaneView::NONE;
@@ -784,13 +671,11 @@ impl Loader {
         self.batch.quads().to_vec()
     }
 
-    /// The rects, rounded, of the loading frame at `ms`.
     pub fn rects(&mut self, ms: i64) -> Vec<[i32; 4]> {
         self.frame(ms).iter().map(|q| round(q.rect)).collect()
     }
 }
 
-/// The atlas texel at the middle of `q`'s uv, from its first level.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -803,8 +688,6 @@ pub fn quad_texel(atlas: &Atlas, q: &Quad) -> [u8; 4] {
     texel(atlas, q, at(q.uv[0], q.uv[2]), at(q.uv[1], q.uv[3]))
 }
 
-/// The atlas texel at fraction `fu` across and `fv` down `q`'s uv, from
-/// its first level.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -817,15 +700,12 @@ pub fn texel_at(atlas: &Atlas, q: &Quad, fu: f32, fv: f32) -> [u8; 4] {
     texel(atlas, q, at(q.uv[0], q.uv[2], fu), at(q.uv[1], q.uv[3], fv))
 }
 
-/// The texel at column `x`, row `y` of `q`'s page, from its first level.
 fn texel(atlas: &Atlas, q: &Quad, x: u32, y: u32) -> [u8; 4] {
     let level = atlas.pages()[usize::from(q.layer) - 1].level(0).unwrap();
     let i = usize::try_from((y * atlas.side() + x) * 4).unwrap();
     level[i..i + 4].try_into().unwrap()
 }
 
-/// A long note on model lane 1 from 1 s to 1.3 s in `mode`, with a STOP
-/// of `stop` ms at its end.
 pub fn long_note(mode: Option<LnMode>, stop: i64) -> Chart {
     let mut b = ChartBuilder::new(150_000).long(
         Lane::new(1).unwrap(),
@@ -840,7 +720,6 @@ pub fn long_note(mode: Option<LnMode>, stop: i64) -> Chart {
     chart
 }
 
-/// A float rect as whole pixels.
 #[expect(clippy::cast_possible_truncation, reason = "test pixels are small")]
 pub fn round(r: [f32; 4]) -> [i32; 4] {
     r.map(|v| v.round() as i32)

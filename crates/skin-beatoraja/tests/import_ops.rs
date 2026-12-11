@@ -1,6 +1,3 @@
-//! Ops and draw conditions: built-ins first, declared options
-//! folded, undefined ids never drawn, names through the same table.
-
 mod common;
 
 use common::play::judged;
@@ -8,7 +5,6 @@ use common::{has, import_body};
 use rules::{GaugeValue, Judgment};
 use skin_beatoraja::{CriticalPart, ImportError, NoteKind, PropertyKind};
 
-/// Options 900 (selected by default) and 901, and option 241.
 const HEADER: &str = r#""property": [
     {"name": "p", "item": [{"name": "x", "op": 900}, {"name": "y", "op": 901}], "def": "x"},
     {"name": "q", "item": [{"name": "z", "op": 241}]}
@@ -21,7 +17,6 @@ fn image(fields: &str) -> common::Loaded {
     ))
 }
 
-/// A critical EX score with `fields`.
 fn critical(fields: &str) -> common::Loaded {
     import_body(&format!(
         r#""value": [{{"id": "v", "src": "n", "w": 120, "h": 20, "divx": 10, "digit": 4,
@@ -34,8 +29,6 @@ fn ignored(field: &'static str) -> NoteKind {
     NoteKind::Ignored { field }
 }
 
-/// Two options sharing item 900: the first selects it, the later one
-/// selects 902. A destination's op sees every selection, as `if` does.
 #[test]
 fn ops_see_every_selected_item() {
     let shared = r#""property": [
@@ -61,8 +54,6 @@ fn ops_see_every_selected_item() {
     assert_eq!(drawn(&format!(r#"{{"id": "i", "op": [901], {key}}}"#)), 0);
 }
 
-/// Two options that both declare and select 241: the op is still the
-/// built-in perfect, which follows the latest judgment.
 #[test]
 fn a_built_in_wins_over_options_sharing_it() {
     let loaded = import_body(
@@ -109,7 +100,6 @@ fn undefined_ids_are_never_drawn() {
 
 #[test]
 fn gauge_ranges_and_the_perfect_judgment() {
-    // 20 % shows 232 (200 ≤ g < 300) and not its neighbours.
     for (op, shown) in [(231, false), (232, true), (233, false), (-232, false)] {
         let mut d = image(&format!(r#""op": [{op}]"#)).drawn();
         assert_eq!(d.frame(0, &[]).len(), usize::from(shown), "{op}");
@@ -125,7 +115,6 @@ fn gauge_ranges_and_the_perfect_judgment() {
     let mut d = image(r#""op": [230]"#).drawn();
     d.gauges[0].value = GaugeValue(0);
     assert_eq!(d.frame(0, &[]).len(), 1);
-    // 241 is the last judgment's perfect, a built-in although declared.
     let loaded = image(r#""op": [241]"#);
     assert!(loaded.report().notes.is_empty());
     let mut d = loaded.drawn();
@@ -134,8 +123,6 @@ fn gauge_ranges_and_the_perfect_judgment() {
     assert!(d.frame(20, &[judged(20, Judgment::Great, 2)]).is_empty());
 }
 
-/// 241 reads the latest judgment whether or not the skin draws a judge,
-/// through every way of naming it and its negation.
 #[test]
 fn the_perfect_judgment_needs_no_judge() {
     let perfect = [judged(10, Judgment::Perfect, 1)];
@@ -185,7 +172,6 @@ fn known_unsupported_built_ins_drop() {
     );
     let e = critical(r#""op": [300]"#).err();
     assert!(matches!(e, ImportError::Critical { why: w, .. } if w == why));
-    // The chart conditions beside the BPM-change pair stay unsupported.
     for id in [172, 1_177] {
         let why = NoteKind::UnsupportedProperty {
             kind: PropertyKind::Boolean,
@@ -210,13 +196,10 @@ fn declared_options_fold() {
         );
         assert_eq!(loaded.quads(0).len(), usize::from(shown), "{op}");
     }
-    // The same signed id counts once; both signs never draw.
     assert_eq!(image(r#""op": [900, 900]"#).quads(0).len(), 1);
     assert!(image(r#""op": [900, -900]"#).quads(0).is_empty());
 }
 
-/// `table_song` is false: the group under its negation draws, the group
-/// under it never does, by number and by name, with nothing dropped.
 #[test]
 fn the_table_song_group_under_its_negation_draws() {
     for (op, name, drawn) in [(-1_008, "!table_song", 1), (1_008, "table_song", 0)] {
@@ -247,7 +230,6 @@ fn names_use_the_same_table() {
     };
     assert!(has(image(r#""op": ["a_script()"]"#).report(), script));
     assert!(has(image(r#""draw": "nothing""#).report(), script));
-    // A numeric `draw` that is not a built-in has no effect.
     let loaded = image(r#""draw": 900"#);
     assert!(has(loaded.report(), ignored("draw")));
     assert_eq!(loaded.quads(0).len(), 1);
@@ -255,8 +237,6 @@ fn names_use_the_same_table() {
 
 #[test]
 fn repeated_conditions_add_nothing() {
-    // 500 000 repeats of one name build one condition, not a source past
-    // the compiler's limit.
     let many = vec![r#""judge_1p_perfect""#; 500_000].join(",");
     let once = image(r#""op": ["judge_1p_perfect"]"#);
     let repeated = image(&format!(r#""op": [{many}], "draw": "judge_1p_perfect""#));
@@ -267,7 +247,6 @@ fn repeated_conditions_add_nothing() {
     let mut d = repeated.drawn();
     assert!(d.frame(10, &[]).is_empty());
     assert_eq!(d.frame(20, &[judged(20, Judgment::Perfect, 1)]).len(), 1);
-    // Every supported condition and its negation together fit.
     let all: Vec<String> = (0..=10)
         .map(|k| format!(r#""gauge_1p_{}""#, gauge_name(k)))
         .chain(std::iter::once(r#""judge_1p_perfect""#.to_owned()))
@@ -281,7 +260,6 @@ const D4: NoteKind = NoteKind::Deviation(skin_beatoraja::DeviationId::D4);
 
 #[test]
 fn gauge_families_read_the_shown_kind() {
-    // The drawn play shows one normal gauge: groove, neither hard nor ex.
     for (op, shown) in [
         ("42", true),
         ("-42", false),
@@ -294,13 +272,10 @@ fn gauge_families_read_the_shown_kind() {
         assert_eq!(common::kinds(loaded.report()), [D4], "{op}");
         let mut d = loaded.drawn();
         assert_eq!(d.frame(0, &[]).len(), usize::from(shown), "{op}");
-        // With no shown gauge every family is false and every negation
-        // true.
         d.gauges.clear();
         let negated = op.starts_with('-') || op.contains('!');
         assert_eq!(d.frame(16, &[]).len(), usize::from(negated), "{op}");
     }
-    // Through `draw` too, and repeated: one condition, one note.
     let once = image(r#""op": [42]"#);
     let repeated = image(r#""op": [42, "gauge_groove", 42], "draw": "gauge_groove""#);
     assert_eq!(common::kinds(repeated.report()), [D4]);
@@ -308,7 +283,6 @@ fn gauge_families_read_the_shown_kind() {
         repeated.ok().skin.ops().total(),
         once.ok().skin.ops().total()
     );
-    // A built-in past the ranks stays unsupported.
     let loaded = image(r#""op": [300]"#);
     let why = NoteKind::UnsupportedProperty {
         kind: PropertyKind::Boolean,
@@ -325,7 +299,6 @@ fn a_rate_number_under_a_kind_condition_has_one_deviation() {
            "destination": [{"id": "v", "op": [43], "dst": [{"w": 12, "h": 20}]}]"#,
     );
     assert_eq!(common::kinds(loaded.report()), [D4]);
-    // A critical EX score under one is kept, with its note.
     let loaded = critical(r#""op": [-43]"#);
     assert_eq!(common::kinds(loaded.report()), [D4]);
     assert_eq!(loaded.drawn().frame(0, &[]).len(), 1);
@@ -351,8 +324,6 @@ fn every_condition_together_passes_the_source_limit() {
     );
     assert!(at.line > 0, "{e:?}");
 
-    // One sign of every supported built-in, the longer negated one, on a
-    // number with an availability guard: refused at the destination too.
     let ops = (230..=241)
         .chain([
             42, 43, 1_046, 270, 271, 272, 273, 176, 177, 32, 33, 80, 81, 1_242, 1_243,
@@ -394,23 +365,17 @@ fn cover_switches_by_number_and_name_build_one_condition() {
         repeated.ok().skin.ops().total(),
         once.ok().skin.ops().total()
     );
-    // 270 reads the adjustments' snapshot as the source reads its
-    // controls: no deviation, however often it is listed.
     let changing = image(r#""op": [270, "lanecover1_changing"]"#);
     assert!(common::kinds(changing.report()).is_empty());
-    // The built-in wins over an item declared with its number.
     let declared = import_body(
         r#""property": [{"name": "p", "item": [{"name": "x", "op": 272}], "def": "x"}],
            "image": [{"id": "i", "src": "a", "w": 64, "h": 64}],
            "destination": [{"id": "i", "op": [-272], "dst": [{"w": 10, "h": 10}]}]"#,
     );
     let mut d = declared.drawn();
-    // The drawn play's covers are on: the negated switch hides it.
     assert!(d.frame(0, &[]).is_empty());
 }
 
-/// Both signs of one BPM-change condition fit one source and never draw,
-/// whatever the chart's fact.
 #[test]
 fn both_signs_of_a_bpm_change_condition_never_draw() {
     let loaded = image(r#""op": [176, -176]"#);
@@ -423,9 +388,6 @@ fn both_signs_of_a_bpm_change_condition_never_draw() {
     }
 }
 
-/// s10-10-design.md C28, through a JSON skin: option 201 holds §8's band,
-/// timer 351 waits for the best and graph 113 is the best's whole rate,
-/// in a play of 7 notes whose best is 11 and target 13.
 #[test]
 fn json_score_figures_read_the_play() {
     let loaded = import_body(
@@ -456,14 +418,12 @@ fn json_score_figures_read_the_play() {
     t.counts.great = 1;
     d.tally = t;
     let widths: Vec<f32> = d.frame(1_000, &[]).iter().map(|q| q.rect[2]).collect();
-    // The bar at 11/14 of 140 and the band's image; the timer's waits.
     assert_eq!(widths.len(), 2, "{widths:?}");
     assert!((widths[0] - 110.0).abs() < 1e-3, "{widths:?}");
     assert!((widths[1] - 11.0).abs() < 1e-3, "{widths:?}");
     let mut t = common::play::tally(12, 6);
     t.counts.perfect = 6;
     d.tally = t;
-    // Rank 201 off (AAA now), the timer's image on.
     let widths: Vec<f32> = d.frame(1_016, &[]).iter().map(|q| q.rect[2]).collect();
     assert_eq!(widths.len(), 2, "{widths:?}");
     assert!((widths[1] - 12.0).abs() < 1e-3, "{widths:?}");

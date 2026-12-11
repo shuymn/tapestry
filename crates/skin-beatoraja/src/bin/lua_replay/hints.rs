@@ -1,18 +1,9 @@
-//! The operators of a function's source where Lua 5.4 and LuaJ differ
-//! (s7-06e-design.md §3.6): `/`, `//`, `%` and a unary minus, read from
-//! its tokens, strings and comments skipped. A hint names a candidate
-//! cause; the developer settles a finding against the LuaJ table.
-
-/// The operators in Lua source `text`, in a fixed order, each once.
 pub fn operators(text: &str) -> Vec<&'static str> {
     let b = text.as_bytes();
     let mut i = 0;
     let mut found = [false; 4];
-    // Whether the last significant token ends an operand, so a `-` after
-    // it is binary.
     let mut operand = false;
     let long_bracket = |at: usize| -> Option<(usize, usize)> {
-        // `[`, `=`*, `[`: the level and the opening's end.
         if b.get(at) != Some(&b'[') {
             return None;
         }

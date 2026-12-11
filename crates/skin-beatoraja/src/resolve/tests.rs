@@ -1,9 +1,3 @@
-//! The bounds the input caps make unreachable at their standard values,
-//! at lowered values: every expanded record is a node of its own, since a
-//! repeated file is parsed again, and every decoded byte comes from a
-//! retained input byte, so the node and input caps fire first. Then the
-//! structure of the bar line groups, checked as they resolve.
-
 use std::collections::BTreeSet;
 
 use crate::error::{ImportError, InputLimit};
@@ -49,7 +43,6 @@ fn decoded_bytes_are_counted_before_they_are_allocated() {
         decoded_bytes: 6,
         ..Limits::STANDARD
     };
-    // Six bytes decoded: `é` is two.
     let at_cap = skin("{\"type\":0,\"name\":\"ab\\u00e9\",\"author\":\"cd\"}");
     header(&at_cap, limits).unwrap();
     let over = skin("{\"type\":0,\"name\":\"ab\\u00e9\",\"author\":\"cde\"}");
@@ -108,14 +101,10 @@ fn successful_resolution_builds_no_location() {
     assert_eq!(first.options.len(), 3);
     assert_eq!(configured.options.len(), 3);
     assert_eq!(first.files[0].candidates.len(), 5);
-    // The counter sees a location when one is built.
     let _ = def.loc(def.top);
     assert_eq!(RESCANS.with(std::cell::Cell::get), 1);
 }
 
-/// The `note` record's groups of a skin whose `group` field is `group`,
-/// beside the files `files`, with option 901 enabled: each group's
-/// record and its `dst` keys, or what resolution refuses as a type error.
 fn groups(group: &str, files: &[(&str, &str)]) -> Result<Vec<usize>, (&'static str, &'static str)> {
     let d = skin(&format!(r#"{{"type": 0, "note": {{"group": {group}}}}}"#));
     for (name, text) in files {
@@ -165,7 +154,6 @@ fn groups_resolve_through_their_wrappers() {
         ),
         Ok(vec![2])
     );
-    // A wrapper choosing nothing, or a null field, gives no group.
     assert_eq!(groups(r#"[{"if": -901, "value": 42}]"#, &[]), Ok(vec![]));
     assert_eq!(groups("null", &[]), Ok(vec![]));
     assert_eq!(groups(r#"[{"id": "bar", "dst": null}]"#, &[]), Ok(vec![0]));
@@ -182,7 +170,6 @@ fn malformed_groups_are_refused() {
         array
     );
     assert_eq!(groups(r#"[{"if": 901, "values": true}]"#, &[]), array);
-    // A single record where the array stands, written there or included.
     let bar = r#"{"id": "bar", "dst": [{"x": 0}]}"#;
     assert_eq!(groups(bar, &[]), array);
     assert_eq!(
@@ -218,9 +205,6 @@ fn malformed_groups_are_refused() {
     );
 }
 
-/// The `songlist` record of a selection skin `src` resolved with option
-/// 901 enabled under `limits`: each of its `liston` destinations' `dst`
-/// key counts.
 fn song_list(src: &str, limits: Limits) -> Result<Vec<usize>, ImportError> {
     let d = skin(src);
     let mut def = Definition::read_with(d.path(), "s.json", limits)?;
@@ -241,9 +225,6 @@ fn song_list(src: &str, limits: Limits) -> Result<Vec<usize>, ImportError> {
         .collect())
 }
 
-/// The song list resolves through a conditional wrapper at the record, at
-/// its `liston` field, at a placement and at a placement's `dst`, as the
-/// source's serializers read them (D11); a play skin leaves it unread.
 #[test]
 fn the_song_list_resolves_through_wrappers_at_each_level() {
     let src = r#"{"type": 5, "songlist": [{"if": 902}, {"if": 901, "value": {"id": "l",
@@ -262,8 +243,6 @@ fn the_song_list_resolves_through_wrappers_at_each_level() {
     assert_eq!(t.records[4], None);
 }
 
-/// The song list's records and keys count against the expanded values, at
-/// the cap and one past it.
 #[test]
 fn the_song_list_s_values_count_against_the_expanded_cap() {
     let src = |keys: &str| {
@@ -271,7 +250,6 @@ fn the_song_list_s_values_count_against_the_expanded_cap() {
             r#"{{"type": 5, "songlist": {{"id": "l", "liston": [{{"id": "p", "dst": [{keys}]}}]}}}}"#
         )
     };
-    // Its placement and two keys: three values.
     let limits = Limits {
         expanded: 3,
         ..Limits::STANDARD
@@ -286,10 +264,6 @@ fn the_song_list_s_values_count_against_the_expanded_cap() {
     }
 }
 
-/// Each of the song list's nine `Destination[]` fields, a destination's
-/// `dst` in it, and `customEvents` are read on a selection skin only: an
-/// include of a missing file there refuses a selection skin's tables and
-/// leaves a play skin's untouched.
 #[test]
 fn song_list_fields_and_custom_events_are_read_on_selection_only() {
     use crate::resolve::SONG_LIST_FIELDS;
@@ -320,11 +294,6 @@ fn song_list_fields_and_custom_events_are_read_on_selection_only() {
     }
 }
 
-/// A JSON string in a float field reads as the same text written as a
-/// number token does: its decimal numeral rounded to the nearest `f64`,
-/// then to the nearest `f32`. `1.0000000596046448` is the `f64` 1 + 2^-24,
-/// a tie that rounds to 1, where rounding the text straight to `f32` gives
-/// the next float up (`0x3f80_0001`).
 #[test]
 fn a_string_float_rounds_as_a_number_token() {
     for src in [
@@ -339,12 +308,8 @@ fn a_string_float_rounds_as_a_number_token() {
     }
 }
 
-/// The object arrays the source registers no serializer for.
 const OBJECT_ARRAYS: [&str; 4] = ["bpmgraph", "hiddenCover", "liftCover", "pmchara"];
 
-/// The `id` of each record of the top-level array `name` of a play skin
-/// whose `name` is `field`, beside `files`, with option 901 enabled under
-/// `limits`.
 fn object_ids(
     name: &str,
     field: &str,
@@ -377,12 +342,6 @@ fn ids(v: &[&str]) -> Vec<Option<String>> {
     v.iter().map(|s| Some((*s).to_owned())).collect()
 }
 
-/// `bpmgraph`, `hiddenCover`, `liftCover` and `pmchara` expand as every
-/// array field: a selected `value` and `values`, nested includes each
-/// relative to its own file, a record choice and a plain record, in
-/// order; an unselected branch adds nothing and its include is never
-/// read. At field level an include is the included array and an object
-/// one record.
 #[test]
 fn every_object_array_expands_its_wrappers() {
     let items = r#"[
@@ -414,8 +373,6 @@ fn every_object_array_expands_its_wrappers() {
     }
 }
 
-/// Their expanded records count against the expanded cap: a selected
-/// `values` of two fits a cap of two, one of three does not.
 #[test]
 fn object_arrays_count_against_the_expanded_cap() {
     let limits = Limits {
@@ -453,8 +410,6 @@ fn object_arrays_count_against_the_expanded_cap() {
     }
 }
 
-/// An include of a missing file there refuses, as an item or as the
-/// field.
 #[test]
 fn a_missing_object_array_include_refuses() {
     for name in OBJECT_ARRAYS {

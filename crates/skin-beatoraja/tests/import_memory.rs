@@ -1,11 +1,3 @@
-//! The import's memory, measured (design.md "Memory Budget"): a counting
-//! allocator keeps the live bytes and their peak, a reallocation counted
-//! as a new buffer, a copy and a free so both buffers are live at once.
-//! Each fixture reaches the caps it names, asserted through
-//! `Report::usage` and what the skin keeps, and its peak over
-//! `read_header` and `import`, with the `Header` and `Definition` kept,
-//! stays within the recorded bound.
-//!
 //! Only the thread that opts in is counted, and this binary runs its
 //! fixtures in one test, one after another.
 
@@ -36,8 +28,6 @@ use skin_model::{
     MAX_WIDGET_QUADS, Program, Skin,
 };
 
-/// The recorded bound: the largest measured peak over the fixtures plus
-/// 25 %.
 const BOUND: i64 = 153_286_620;
 
 struct Counting;
@@ -84,7 +74,6 @@ unsafe impl GlobalAlloc for Counting {
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if tracked() {
-            // The new buffer, then the old freed: both live at the peak.
             grow(new_size);
             shrink(layout.size());
         }
@@ -96,7 +85,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// `f`'s peak live bytes on this thread above where it started.
 fn peak<T>(f: impl FnOnce() -> T) -> (T, i64) {
     LIVE.store(0, Ordering::Relaxed);
     PEAK.store(0, Ordering::Relaxed);
@@ -106,17 +94,11 @@ fn peak<T>(f: impl FnOnce() -> T) -> (T, i64) {
     (out, PEAK.load(Ordering::Relaxed))
 }
 
-/// [`measure_prepared`] over an empty chart: every fixture's peak counts
-/// a prepared play and its batch, runs included.
 fn measure(root: &Path, check: impl FnOnce(&Header, Imported)) -> i64 {
     let chart = bms_model::ChartBuilder::new(150_000).build().unwrap();
     measure_prepared(root, &chart, check)
 }
 
-/// Reads and imports `s.json` of `root` and prepares a play of the import
-/// over `chart` within the window, the header, definition and import kept
-/// beside the play's state and batch, then checks them with `check`
-/// outside it.
 fn measure_prepared(
     root: &Path,
     chart: &bms_model::Chart,
@@ -140,7 +122,6 @@ fn measure_prepared(
     p
 }
 
-/// What importing `s.json` of `root` stops at.
 fn refused(root: &Path) -> ImportError {
     let (mut def, header) = read_header(root, "s.json").unwrap();
     import(
@@ -156,7 +137,6 @@ fn as_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap()
 }
 
-/// The ops one destination with `ops` costs.
 fn ops_of(ops: &str) -> u32 {
     let d = common::skin(&[(
         "s.json",
@@ -170,13 +150,7 @@ fn ops_of(ops: &str) -> u32 {
     common::import_dir(d.path()).unwrap().report.usage.ops
 }
 
-/// F1: 16,384 elements of 4 keys, each its own four-frame image of 16
-/// files, 65,536 ops, a note each, in 1,024 included files.
 fn f1(root: &Path) {
-    // Two condition lists around 4 ops: x elements of the cheaper and the
-    // rest of the dearer reach 65,536 exactly. Every supported condition
-    // but 241, the latest judgment's PERFECT, costs more than 4, and the
-    // lists leave 241 out, so the cheaper is none.
     let lists = [
         "",
         "232",
@@ -253,9 +227,6 @@ fn check_f1(_: &Header, i: Imported) {
     assert_eq!(i.skin.sheet().image_count(), MAX_ELEMENTS);
     assert_eq!(i.skin.sheet().frame_count(), MAX_SKIN_FRAMES);
     assert_eq!(i.skin.quad_capacity(), as_u32(MAX_ELEMENTS));
-    // Every element keeps its four keys: with the gauge at 25 % every
-    // condition holds, and each key's x shows at
-    // its time (x 0, 1, 3, 2: no key lies on its neighbours' line).
     let mut d = Drawn::new(i.skin, 100);
     d.gauges[0].value = GaugeValue(25 * GaugeValue::PERCENT);
     let effects = [judged(0, Judgment::Perfect, 1)];
@@ -266,16 +237,11 @@ fn check_f1(_: &Header, i: Imported) {
     }
 }
 
-/// The numbers F2 rotates through, all D4: the six rate aliases (3
-/// operations each), then the sixteen readouts, 42 operations with their
-/// availability guards; 60 a cycle.
 const ROTATION: [i32; 22] = [
     102, 103, 115, 116, 155, 156, 90, 91, 160, 161, 162, 163, 164, 14, 314, 315, 316, 10, 310, 311,
     312, 313,
 ];
 
-/// F2: 64 texts in 16 fonts, and rates, readouts and a count filling the
-/// widget quads.
 fn f2(root: &Path) {
     png(root, "n.png", 60, 6);
     for i in 0..MAX_FONTS {
@@ -329,15 +295,11 @@ fn check_f2(_: &Header, i: Imported) {
     assert_eq!(i.skin.text_slots(), MAX_TEXT_ELEMENTS);
     assert_eq!(i.skin.sheet().font_count(), MAX_FONTS);
     assert_eq!(i.skin.quad_capacity(), MAX_WIDGET_QUADS);
-    // 135 whole cycles of 60 operations, then three rates (9), and the
-    // count's 1.
     assert_eq!(2_973, 135 * ROTATION.len() + 3);
     assert_eq!(u.ops, 8_110);
     let d4 = skin_beatoraja::NoteKind::Deviation(skin_beatoraja::DeviationId::D4);
     let deviations = i.report.notes.iter().filter(|n| n.kind == d4).count();
     assert_eq!(deviations, 2_973);
-    // Drawn with every readout known: each number shows its digits and
-    // nothing is dropped.
     let chart = bms_model::ChartBuilder::new(150_000)
         .tap(
             bms_model::Lane::new(1).unwrap(),
@@ -356,7 +318,6 @@ fn check_f2(_: &Header, i: Imported) {
             numerator: 6_675,
             denominator: 10,
         }),
-        // All off, their amounts stored; the lanes draw none of them.
         covers: skin_model::CoverSettings {
             cover: 500,
             lift: 250,
@@ -368,9 +329,6 @@ fn check_f2(_: &Header, i: Imported) {
         },
         ..skin_model::FrameReadouts::UNAVAILABLE
     };
-    // In ROTATION's order at 0 ms, one note at 1 s: rates 100.00 and 0.00,
-    // BPMs 300, 75 and 150.75, 0 s played, 6 s left to the finish (the
-    // note + 5 s), the covers, hi-speed 1.05 and 667.5 ms.
     #[rustfmt::skip]
     let shown = [
         "100", "0", "0", "0", "0", "0", "300", "75", "150", "0", "0", "0", "6",
@@ -383,7 +341,6 @@ fn check_f2(_: &Header, i: Imported) {
     );
     d.readouts = Some(known);
     assert_eq!(f2_numbers(&mut d), f2_expected(&shown));
-    // Unknown, the tempo, hi-speed and duration numbers draw nothing.
     let mut d = Drawn::over_context(
         d.skin,
         &chart,
@@ -402,8 +359,6 @@ fn check_f2(_: &Header, i: Imported) {
     assert_eq!(f2_numbers(&mut d), f2_expected(&hidden));
 }
 
-/// What F2 shows when ROTATION's numbers show `shown` (empty when hidden):
-/// its 2 973 numbers in turn, then the count's 0.
 fn f2_expected(shown: &[&str; 22]) -> Vec<String> {
     (0..2_973)
         .map(|k| shown[k % shown.len()])
@@ -413,10 +368,6 @@ fn f2_expected(shown: &[&str; 22]) -> Vec<String> {
         .collect()
 }
 
-/// The numbers F2's frame at 0 ms draws, in draw order, with none of its
-/// quads dropped. Every image is a strip of ten digits, so a glyph's frame
-/// index modulo 10 is its digit; the cells of one number advance right,
-/// so a cell not right of the last starts the next number.
 fn f2_numbers(d: &mut Drawn) -> Vec<String> {
     let quads = d.frame(0, &[]);
     assert_eq!(d.batch.dropped(), 0);
@@ -447,8 +398,6 @@ fn f2_numbers(d: &mut Drawn) -> Vec<String> {
     numbers
 }
 
-/// F6: [`common::bitmap_fonts`] with each font also at the file size cap,
-/// so the fonts fill the total font bytes.
 fn f6(root: &Path) {
     common::bitmap_fonts(root, usize::try_from(MAX_FNT_BYTES).unwrap());
 }
@@ -469,9 +418,6 @@ fn check_f6(_: &Header, i: Imported) {
     assert_eq!(d.frame(0, &[]).len(), MAX_TEXT_ELEMENTS * 128);
 }
 
-/// F7: 16,384 destinations of one four-entry image set over two one-frame
-/// images, each repeated, chosen by the perfect count: each destination
-/// keeps its own table, filling the choice entries.
 fn f7(root: &Path) {
     png(root, "a.png", 2, 1);
     let dsts =
@@ -504,8 +450,6 @@ fn check_f7(_: &Header, i: Imported) {
     assert_eq!(i.skin.sheet().image_count(), 2);
 }
 
-/// F8a: 16,384 type-4 sliders over one one-frame image, without lanes:
-/// one quad each and nothing reserved.
 fn f8a(root: &Path) {
     png(root, "a.png", 1, 1);
     let dsts =
@@ -536,19 +480,14 @@ fn check_f8a(_: &Header, i: Imported) {
     d.view.cover = 500;
     let q = d.frame(1_000, &[]);
     assert_eq!(q.len(), MAX_ELEMENTS);
-    // 600 × 500 ‰ lowers each from 1 079 to 1 379.
     assert!(
         q.iter()
             .all(|q| common::play::round(q.rect) == [0, 1_379, 1, 1])
     );
 }
 
-/// F8b's paints: every element but the lanes, LIFT and HIDDEN+.
 const PAINTS: usize = MAX_ELEMENTS - 3;
 
-/// F8b: [`PAINTS`] SUDDEN+ paints over the lanes, each a four-entry image
-/// set over four one-frame images of one file chosen by the gauge's
-/// percent, after the lanes, LIFT's paint and HIDDEN+'s.
 fn f8b(root: &Path) {
     use common::lanes::{body, hidden, hidden_object, lift, lift_object, note};
     png(root, "a.png", 64, 64);
@@ -583,17 +522,14 @@ fn check_f8b(_: &Header, i: Imported) {
     assert_eq!(u.elements, as_u32(MAX_ELEMENTS));
     assert_eq!(u.choice_refs, as_u32(4 * PAINTS));
     assert_eq!(i.skin.choice_ref_count(), 65_524);
-    // The four choices share their file with the lanes' parts.
     assert_eq!(u.files, 1);
     assert_eq!(
         i.skin.quad_capacity(),
         as_u32(MAX_ELEMENTS) + skin_model::LANE_QUADS
     );
     assert_eq!(i.skin.quad_capacity(), 24_576);
-    // Each paint charges its own selector.
     let ops = i.skin.ops().total();
     assert_eq!(ops, PAINTS, "{ops}");
-    // Dense notes on every lane, LIFT's and HIDDEN+'s paint and every paint.
     let mut chart = bms_model::ChartBuilder::new(150_000);
     for t in 0..2_000 {
         for lane in 0..8 {
@@ -627,16 +563,10 @@ fn check_f8b(_: &Header, i: Imported) {
     assert!(q.len() > PAINTS + 2 + 1_000, "{}", q.len());
 }
 
-/// F5's judges: 5,127 with a 2-digit combo and one with a 1-digit combo.
 const JUDGES: usize = 5_128;
-/// Judges whose grade has 11 keys; the rest have 10.
 const ELEVEN_KEYS: usize = 3_978;
-/// The judge whose 11-key grade fits its square image inside its
-/// destination (stretch 1): it keeps 11 attachment keys for its combo.
 const FITTED: usize = 3;
-/// Judges whose grade has the 7-op predicate; the rest the 17-op one.
 const SEVEN_OPS: usize = 2_165;
-/// The grades' offsets in turn: none, LIFT, SUDDEN+, both repeated.
 const FOLLOWS: [&str; 4] = [
     "",
     r#""offset": 3, "#,
@@ -644,25 +574,11 @@ const FOLLOWS: [&str; 4] = [
     r#""offsets": [3, 4, 3], "offset": 4, "#,
 ];
 
-/// F5's bar line groups: grey under a full gauge on the ready timer; red,
-/// translucent and added on a PERFECT on the play timer; a smaller one
-/// otherwise; the latter two over images of two frames.
 const F5_GROUPS: &str = r#"
     {"id": "bar", "op": [240], "dst": [{"x": 21, "y": 200, "w": 428, "h": 2, "r": 128, "g": 128, "b": 128}]},
     {"id": "bar2", "timer": 41, "blend": 2, "op": [241], "dst": [{"x": 21, "y": 199, "w": 428, "h": 4, "a": 128, "r": 255, "g": 0, "b": 0}]},
     {"id": "bar3", "op": [-241], "dst": [{"x": 100, "y": 198, "w": 50, "h": 6}]}"#;
 
-/// F5: the play objects at the key, op and widget quad caps. Lanes of 48
-/// distinct part images with three bar line groups ([`F5_GROUPS`]),
-/// SUDDEN+'s paint, LIFT's and HIDDEN+'s on two keys each on their own
-/// timers, and a second LIFT of one key; a 36-node
-/// gauge of 17,384 flickering parts (17,385 quads); 5,128 judges, each one
-/// grade of 10 or 11 timed keys under a 7- or 17-op predicate and a combo
-/// of 2 digits (3 quads) moved by two digit offset rows, one of 1 digit
-/// (2 quads) by one: 10,255 offsets kept. One grade ([`FITTED`]) fits its
-/// image inside its destination and keeps its 11 keys before the stretch
-/// for its combo besides. Its first key lane reaches one pixel into the
-/// second ([`F5_LANES`]).
 fn f5(root: &Path) {
     png(root, "a.png", 256, 256);
     let cell = |id: &str, i: usize, w: usize, h: usize| {
@@ -672,7 +588,6 @@ fn f5(root: &Path) {
             20 * (i / 32)
         )
     };
-    // Parts p{u}_{k}: note, start, end, body, active body, mine.
     let mut images: Vec<String> = (0..48)
         .map(|i| cell(&format!("p{}_{}", i / 6, i % 6), i, 8, 20))
         .collect();
@@ -767,20 +682,14 @@ fn f5(root: &Path) {
     );
 }
 
-/// F5's note heights by source slot (keys 1 to 7, then the scratch):
-/// unequal, some fractional, the reference (slot 0) 19.5.
 const F5_SIZES: &str = "19.5, 20, 20.25, 21, 22, 23, 24, 7.75";
 
-/// F5's lanes: the source's keys 50 wide from 100, the first 51 wide
-/// over the second, and the scratch at 20, 79 wide; the span 20 to 450.
 const F5_LANES: &str = r#"{"x": 100, "y": 200, "w": 51, "h": 600},
     {"x": 150, "y": 200, "w": 50, "h": 600}, {"x": 200, "y": 200, "w": 50, "h": 600},
     {"x": 250, "y": 200, "w": 50, "h": 600}, {"x": 300, "y": 200, "w": 50, "h": 600},
     {"x": 350, "y": 200, "w": 50, "h": 600}, {"x": 400, "y": 200, "w": 50, "h": 600},
     {"x": 20, "y": 200, "w": 79, "h": 600}"#;
 
-/// F5's chart: a chord on every lane at 1 100 and 1 200 ms, bars at
-/// 1 000 and 1 050 ms.
 fn f5_chart() -> bms_model::Chart {
     let mut b = bms_model::ChartBuilder::new(150_000)
         .bar(bms_model::TimeUs(1_000_000))
@@ -806,16 +715,11 @@ fn check_f5(_: &Header, i: Imported) {
     assert_eq!(u.digit_offsets, as_u32(2 * (JUDGES - 1) + 1));
     assert_eq!(i.skin.digit_offset_count(), 10_255);
     assert!(i.scratch.is_some());
-    // Four image elements, the covers' paint: the widgets' worst cases,
-    // their quads and the lanes' budget with the judgment line.
     assert_eq!(skin_model::LANE_RESERVED, 1);
     assert_eq!(
         i.skin.quad_capacity(),
         MAX_WIDGET_QUADS + 4 + skin_model::LANE_QUADS + skin_model::LANE_RESERVED
     );
-    // The snapshot: a PERFECT with combo 12, the gauge full, SUDDEN+ at
-    // 300 ‰, LIFT at 100 ‰ and HIDDEN+ at 500 ‰, no note on screen, two
-    // bars.
     let mut d = Drawn::over(i.skin, &f5_chart());
     d.tally = common::play::tally(2, 12);
     d.gauges[0].value = GaugeValue::FULL;
@@ -834,11 +738,6 @@ fn check_f5(_: &Header, i: Imported) {
     };
     d.frame(900, &[full]);
     let q = d.frame(1_000, &[judged(1_000, Judgment::Perfect, 12)]);
-    // Each emission by its drawn size: every judge's 80×20 grade but the
-    // fitted one's 20×20, the 6×6 cells of "1" and "2" for each but the last, whose one-digit
-    // combo draws "2" alone; the four covers' paint over the 430 px
-    // lanes; the gauge's 17,384 one-pixel segments, and its tip while the
-    // flicker shows it.
     let mut by_size = std::collections::BTreeMap::<[i32; 2], usize>::new();
     for quad in &q {
         let [_, _, w, h] = common::play::round(quad.rect);
@@ -858,10 +757,6 @@ fn check_f5(_: &Header, i: Imported) {
         }
         xs
     };
-    // Every grade at 100, unshifted, the fitted one's paint at 130. Each
-    // combo, the fitted grade's on its destination's corner at 100,
-    // starts its 6 px cells half its baseline width left of 110: "12"
-    // from 104, moved 1 and 2; the last judge's "2" from 107, moved 3.
     assert_eq!(
         xs([80, 20]).into_iter().collect::<Vec<_>>(),
         [(100, JUDGES - 1)]
@@ -877,11 +772,6 @@ fn check_f5(_: &Header, i: Imported) {
         .map(|(_, n)| n)
         .sum();
     assert_eq!(covers, 4, "{by_size:?}");
-    // In destination order: SUDDEN+'s paint whole, 162 below its
-    // destination's −320, every row of its square 8×8 cell (the atlas
-    // pages are square); then LIFT's raised 60 and cut at 880, HIDDEN+'s
-    // raised 60 + 270 and cut at its line raised to 820, and the second
-    // LIFT's raised 60 and cut at its linked line, 980 raised to 920.
     let lane_wide: Vec<(&skin_model::Quad, [i32; 4])> = q
         .iter()
         .map(|quad| (quad, common::play::round(quad.rect)))
@@ -932,10 +822,6 @@ fn check_f5(_: &Header, i: Imported) {
         .map(|(_, n)| n)
         .sum();
     assert!((17_384..=17_385).contains(&gauge), "{by_size:?}");
-    // Each bar, the one at the line then the coming one 50 ms ahead, 50 px
-    // higher at the original lane's 600 ms over 600 px, draws the
-    // full-gauge group then the PERFECT one, before the notes; the third
-    // group is off.
     let bars = |q: &[skin_model::Quad]| -> Vec<([i32; 4], [f32; 4], [u32; 4])> {
         q.iter()
             .filter(|q| matches!(common::play::round(q.rect), [_, _, 428 | 50, 2 | 4 | 6]))
@@ -956,9 +842,6 @@ fn check_f5(_: &Header, i: Imported) {
         ]
     );
     assert_ne!(shown[0].2, shown[1].2);
-    // The two chords' taps, each at its lane's height (the bars are at
-    // most 6 tall), in the source's order: the earlier chord first, each
-    // keys 1 to 7 then the scratch.
     let taps: Vec<[i32; 4]> = q
         .iter()
         .map(|q| common::play::round(q.rect))
@@ -974,10 +857,6 @@ fn check_f5(_: &Header, i: Imported) {
         JUDGES + 2 * JUDGES - 1 + 4 + gauge + 4 + 16,
         "{by_size:?}"
     );
-    // Each follower moves once: LIFT at 100 ‰ of the 600 px lane lifts
-    // by 60, SUDDEN+ at 300 ‰ of the 540 px left lowers by 162. The
-    // grades cycle through none, LIFT, SUDDEN+ and both, each combo
-    // with its grade; the gauge follows LIFT.
     let rows = |size: [i32; 2]| {
         let mut rows = std::collections::BTreeMap::<i32, usize>::new();
         for quad in &q {
@@ -991,8 +870,6 @@ fn check_f5(_: &Header, i: Imported) {
     let each = JUDGES / FOLLOWS.len();
     let grade = [(500, each), (560, each), (662, each - 1), (722, each)];
     assert_eq!(rows([80, 20]).into_iter().collect::<Vec<_>>(), grade);
-    // The fitted grade, listing both offsets, moves as the others that do;
-    // its combo with it once, among theirs below.
     assert_eq!(rows([20, 20]).into_iter().collect::<Vec<_>>(), [(662, 1)]);
     let combo = rows([6, 6]);
     let tops: Vec<i32> = combo.keys().copied().collect();
@@ -1006,8 +883,6 @@ fn check_f5(_: &Header, i: Imported) {
         [910],
         "{gauge_rows:?}"
     );
-    // On a GREAT 50 ms later the second bar is at the line and the first
-    // gone: the full-gauge group, then the third in its own size.
     let q = d.frame(1_050, &[judged(1_050, Judgment::Great, 13)]);
     let shown = bars(&q);
     let looks: Vec<([i32; 4], [f32; 4])> = shown.iter().map(|&(r, c, _)| (r, c)).collect();
@@ -1016,10 +891,6 @@ fn check_f5(_: &Header, i: Imported) {
         [([21, 878, 428, 2], grey), ([100, 876, 50, 6], [1.0; 4])]
     );
     assert_ne!(shown[0].2, shown[1].2);
-    // At 1 100 ms the first chord is on the line raised by LIFT (820):
-    // each lane's note at its own height on one lower edge, painted by
-    // its head's timeline row then the source's lane order, keys 1 to 7
-    // then the scratch.
     let q = d.frame(1_100, &[]);
     let chord: Vec<(f32, f32, f32)> = q
         .iter()
@@ -1041,35 +912,20 @@ fn check_f5(_: &Header, i: Imported) {
     );
 }
 
-/// F10's LIFT destinations: every element but the lanes.
 const LIFTS: usize = MAX_ELEMENTS - 1;
 
-/// How F10 is varied past its caps.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum F10 {
-    /// At the caps.
     Caps,
-    /// One destination more.
     OneMore,
-    /// The last destination with two keys more, trimmed: its gate's two
-    /// more pass the key cap.
     GateKeys,
-    /// The same untrimmed: no gate, within the key cap.
     Untrimmed,
 }
 
-/// The `i`th F10 destination's y (skin pixels, y up): its 100 px
-/// destination's upper edge between 783 and 879 (y down), crossed by
-/// the line at 880 at every lift of 0.
 fn f10_y(i: usize) -> usize {
     101 + i % 97
 }
 
-/// F10: the lanes and [`LIFTS`] destinations of one LIFT record, each of
-/// two keys on the play timer fitting its 16×16 frame to 430 px wide
-/// (430 tall) over its 430×100 destination, trimmed at the lanes' bottom:
-/// two paint keys and two gate keys each, 65,533 keys in all, every clip
-/// its own.
 fn f10(root: &Path, variant: F10) {
     use common::lanes::{NOTES, body, note};
     png(root, "a.png", 64, 64);
@@ -1115,7 +971,6 @@ fn f10(root: &Path, variant: F10) {
     );
 }
 
-/// F10's chart: one note far ahead.
 fn f10_chart() -> bms_model::Chart {
     bms_model::ChartBuilder::new(150_000)
         .tap(
@@ -1130,18 +985,13 @@ fn check_f10(_: &Header, i: Imported) {
     let u = i.report.usage;
     assert_eq!(u.elements, as_u32(MAX_ELEMENTS));
     assert_eq!(u.keys, 65_533);
-    // One paint image and the judge area's white besides the lanes'
-    // parts.
     assert_eq!(u.images, 8);
-    // A quad for each paint and the lanes' budget with the judgment line:
-    // no cover reserves lane quads.
     assert_eq!(
         i.skin.quad_capacity(),
         as_u32(LIFTS) + skin_model::LANE_QUADS + skin_model::LANE_RESERVED
     );
     let mut d = Drawn::over(i.skin, &f10_chart());
     d.frame(0, &[]);
-    // Every paint 430 tall, each under its own clip, in destination order.
     let paints: Vec<([i32; 4], Option<[i32; 4]>)> = d
         .clipped(0)
         .into_iter()
@@ -1162,7 +1012,6 @@ fn check_f10(_: &Header, i: Imported) {
     assert_eq!(clipped_runs, LIFTS);
 }
 
-/// F10 past its caps: one destination more, or a gate's keys more.
 fn f10_refuses_past_its_caps() {
     for (variant, want) in [
         (F10::OneMore, Some(ImportLimit::Elements)),
@@ -1191,12 +1040,9 @@ fn f10_refuses_past_its_caps() {
     }
 }
 
-/// F9: the bar line groups at their cap, one key and the one-op
-/// condition `cover.enabled` each, over one image, and SUDDEN+.
 fn f9(root: &Path) {
     use common::lanes::{body, cover, note};
     png(root, "a.png", 64, 64);
-    // Each group's index in its colour, red the low byte, green the high.
     let groups = join((0..MAX_BAR_GROUPS).map(|g| {
         format!(
             r#"{{"id": "bar", "op": [271], "dst": [{{"x": 20, "y": 200, "w": 430, "h": 2, "r": {}, "g": {}}}]}}"#,
@@ -1218,7 +1064,6 @@ fn f9(root: &Path) {
     );
 }
 
-/// F9's chart: a note and a bar on the line at 1 s.
 fn f9_chart() -> bms_model::Chart {
     bms_model::ChartBuilder::new(150_000)
         .tap(
@@ -1238,13 +1083,10 @@ fn check_f9(_: &Header, i: Imported) {
     assert_eq!((u.elements, u.keys, u.ops), (2, n + 2, n));
     assert_eq!(i.skin.ops().total(), MAX_BAR_GROUPS);
     assert_eq!(u.images, 9);
-    // The groups add no quads of their own to the batch.
     assert_eq!(
         i.skin.quad_capacity(),
         1 + skin_model::LANE_QUADS + skin_model::LANE_RESERVED
     );
-    // The bar's groups spend the lanes' quads in group order, then one
-    // drop; the note on the line gets none; SUDDEN+ still draws.
     let mut d = Drawn::over(i.skin, &f9_chart());
     d.view.cover = 300;
     let q = d.frame(1_000, &[]);
@@ -1275,9 +1117,6 @@ fn check_f9(_: &Header, i: Imported) {
     assert_eq!(q.len(), skin_model::LANE_QUADS as usize + 1);
 }
 
-/// F11: lanes whose 96 mapped parts, the HCN ones naming the LN ones'
-/// ids, each name an id with no image, every required array well formed, explicit equal sizes, no
-/// image record and no file; `extra` more `size` entries past the eight.
 fn f11(root: &Path, extra: usize) {
     use common::lanes::{NOTES, indexed_ids as ids, lane_rects};
     let mut sizes = String::with_capacity(2 * extra + 64);
@@ -1305,9 +1144,6 @@ fn f11(root: &Path, extra: usize) {
     );
 }
 
-/// F11's chart: every lane dense with taps from 1 s, a long note on
-/// model lane 1 across it and mines between the taps, more notes than
-/// the lanes' quads.
 fn f11_chart() -> bms_model::Chart {
     use bms_model::{Lane, TimeUs};
     let mut b = bms_model::ChartBuilder::new(150_000).long(
@@ -1330,7 +1166,6 @@ fn f11_chart() -> bms_model::Chart {
 fn check_f11(i: Imported, chart: &bms_model::Chart) {
     let u = i.report.usage;
     assert_eq!(u.note_fallbacks, 96);
-    // The three generated paints and the judge area's white.
     assert_eq!((u.images, u.frames), (4, 4));
     assert_eq!((u.file_attempts, u.files), (0, 0));
     let fallbacks = i
@@ -1340,8 +1175,6 @@ fn check_f11(i: Imported, chart: &bms_model::Chart) {
         .filter(|n| n.severity == skin_beatoraja::Severity::Fallback)
         .count();
     assert_eq!(fallbacks, 96);
-    // The paint is in the atlas: a tap white, a mine red, the long note
-    // yellow; the lanes spend their quads and drop the rest.
     let limits = skin_model::AtlasLimits {
         max_side: 4_096,
         max_layers: 8,
@@ -1363,9 +1196,6 @@ fn check_f11(i: Imported, chart: &bms_model::Chart) {
     assert_eq!(seen.into_iter().collect::<Vec<_>>(), want);
 }
 
-/// F13a: one one-digit value whose `offset` table holds `rows` rows, the
-/// one cell reading the first, and an unknown `pad` array of `pad` more
-/// values.
 fn f13a(root: &Path, rows: usize, pad: usize) {
     png(root, "a.png", 120, 20);
     let mut table = String::with_capacity(9 * rows);
@@ -1403,7 +1233,6 @@ fn check_f13a(_: &Header, i: Imported) {
     assert_eq!(u.elements, 1);
 }
 
-/// The value records of F13c and F13d: `n` of `record`, unreferenced.
 fn offset_tables(root: &Path, n: usize, record: &str) {
     let mut values = String::with_capacity((record.len() + 1) * n);
     for k in 0..n {
@@ -1419,10 +1248,8 @@ fn offset_tables(root: &Path, n: usize, record: &str) {
     );
 }
 
-/// F13c's empty tables: two values each, as many as the node cap holds.
 const EMPTY_TABLES: usize = MAX_NODES / 2 - 1_000;
 
-/// definition read before the window: the import's own working storage.
 fn import_peak(root: &Path) -> i64 {
     let (mut def, header) = read_header(root, "s.json").unwrap();
     let config = Config::defaults(&header);
@@ -1432,8 +1259,6 @@ fn import_peak(root: &Path) -> i64 {
     p
 }
 
-/// A relative name of `len` bytes ending in `tail`, in folders of at most
-/// 200-byte names.
 fn long_name(len: usize, tail: &str) -> String {
     let mut s = String::new();
     while s.len() + tail.len() + 201 <= len {
@@ -1444,11 +1269,7 @@ fn long_name(len: usize, tail: &str) -> String {
     s + &"e".repeat(pad) + tail
 }
 
-/// F3: 4,096 file attempts with long valid names: 2,048 admitted (as
-/// long as the platform opens) and 2,048 missing (1,024 bytes).
 fn f3(root: &Path) -> usize {
-    // The absolute path must fit the platform's limit: 1,024 bytes on
-    // macOS, so the admitted names are shorter there; 4,096 on Linux.
     let ok_len = if cfg!(target_os = "macos") {
         (1_000 - root.as_os_str().len()).min(1_024)
     } else {
@@ -1497,9 +1318,6 @@ fn check_f3(_: &Header, i: Imported) {
     assert_eq!(i.skin.sheet().image_count(), MAX_FILES / 2);
 }
 
-/// F4: 32 MiB of input holding nodes within 1 % of the cap, every header
-/// record table at its cap, 4,096 candidates and about 1,000 elements;
-/// `more_nodes` and `more_bytes` added to the included file.
 fn f4(root: &Path, more_nodes: usize, more_bytes: usize) {
     png(root, "a.png", 1, 1);
     for i in 0..MAX_LIST_ENTRIES {
@@ -1526,14 +1344,10 @@ fn f4(root: &Path, more_nodes: usize, more_bytes: usize) {
            "image": [{{"id": "i", "src": "a", "w": 1, "h": 1}}],
            "destination": [{dsts}, {{"include": "p.json"}}]"#
     ));
-    // Pad the entry with spaces to 16 MiB; the included array holds the
-    // nodes and the rest of the input.
     let entry = 16 << 20;
     assert!(head.len() < entry);
     head.insert_str(1, &" ".repeat(entry - head.len()));
     write(root, "s.json", head.as_bytes());
-    // The rest of the skin is about 64,400 nodes (measured: a pad 2,032,760
-    // long reaches the cap), so this totals about 99.5 % of it.
     let used_nodes = 75_000;
     let nodes = MAX_NODES - used_nodes + more_nodes;
     let mut pad = String::with_capacity(16 << 20);
@@ -1564,9 +1378,6 @@ fn check_f4(h: &Header, i: Imported) {
     assert_eq!(h.files[0].candidates.len(), MAX_LIST_ENTRIES);
 }
 
-/// F4's input reaches the input bytes exactly, two files at the file
-/// cap, so a byte more is refused (by the file cap it meets first); its
-/// nodes are within 1 % of the cap, so 1 % more are refused.
 fn f4_reaches_its_input_caps(root: &Path) {
     let bytes: u64 = ["s.json", "p.json"]
         .iter()
@@ -1586,13 +1397,8 @@ fn f4_reaches_its_input_caps(root: &Path) {
     }
 }
 
-/// F14a's judges: each one fitted three-key grade with three attachment
-/// keys, a one-key three-digit combo and a one-key outer destination.
 const ANCHORED: usize = 8_192;
 
-/// F14a: [`ANCHORED`] judges at the key and widget quad caps, three
-/// eighths of the keys (24,576) attachment keys. With `extra`, the first
-/// combo has a second key, leaving the last attachment no room.
 fn f14a(root: &Path, extra: bool) {
     png(root, "a.png", 64, 64);
     let judges = join((0..ANCHORED).map(|i| {
@@ -1631,9 +1437,6 @@ fn check_f14a(_: &Header, i: Imported) {
     assert_eq!(u.widget_quads, MAX_WIDGET_QUADS);
     assert_eq!(u.elements, as_u32(ANCHORED));
     assert!(i.report.notes.is_empty(), "{:?}", i.report.notes);
-    // A PERFECT with combo 5 at the grades' first key: each paint the
-    // 20×20 square fitted at 130, each "5" in its 6 px cell at 10 − 3 of
-    // the destination at 100, on its bottom 580.
     let mut d = Drawn::new(i.skin, 100);
     d.tally = common::play::tally(0, 5);
     let q = d.frame(1_000, &[judged(1_000, Judgment::Perfect, 5)]);
@@ -1645,8 +1448,6 @@ fn check_f14a(_: &Header, i: Imported) {
         by_rect.into_iter().collect::<Vec<_>>(),
         [([107, 574, 6, 6], ANCHORED), ([130, 560, 20, 20], ANCHORED)]
     );
-    // Half way to the second key the destination is at 105, its paint at
-    // 135.
     let q = d.frame(1_025, &[]);
     let mut xs = std::collections::BTreeMap::<i32, usize>::new();
     for quad in &q {
@@ -1658,8 +1459,6 @@ fn check_f14a(_: &Header, i: Imported) {
     );
 }
 
-/// F14a with a key more: the last judge's attachment is refused at its
-/// grade before it is built.
 fn f14a_refuses_past_the_key_cap(root: &Path) {
     f14a(root, true);
     let text = std::fs::read_to_string(root.join("s.json")).unwrap();
@@ -1678,9 +1477,6 @@ fn f14a_refuses_past_the_key_cap(root: &Path) {
     }
 }
 
-/// F14b: [`MAX_ELEMENTS`] empty judge definitions no element draws, as
-/// defined and as loaded: the inline attachment slots cost their size
-/// with no attachment.
 fn f14b(root: &Path) -> i64 {
     use skin_model::{Anchor, Fit, JudgeDef, Region, RegionDef, Sheet, SkinDef, WidgetDefs};
     let ((), p) = peak(|| {
@@ -1715,8 +1511,6 @@ fn f14b(root: &Path) -> i64 {
     p
 }
 
-/// The F15 gauges: twelve nodes, each an 8×8 cell of `a`, of one gauge of
-/// `parts` parts and `fields`, drawn by `dsts`.
 fn f15(root: &Path, parts: usize, fields: &str, dsts: &[&str]) {
     png(root, "a.png", 64, 64);
     let images = join((0..12).map(|k| {
@@ -1743,13 +1537,10 @@ fn f15(root: &Path, parts: usize, fields: &str, dsts: &[&str]) {
 const F15_DST: &str = r#"{"id": "g", "dst": [{"x": 100, "y": 500, "w": 1000, "h": 10}]}"#;
 const FLICKER: &str = r#", "type": 3, "range": 1, "cycle": 330"#;
 
-/// F15a: one gauge of 32 767 flickering parts, the widget budget whole.
 fn f15a(root: &Path, parts: usize) {
     f15(root, parts, FLICKER, &[F15_DST]);
 }
 
-/// The node costs of every F15 gauge: twelve images of one frame from
-/// one file.
 fn check_nodes(i: &Imported) {
     let u = i.report.usage;
     assert_eq!((u.images, u.frames, u.files), (12, 12, 1));
@@ -1759,8 +1550,6 @@ fn check_f15a(_: &Header, i: Imported) {
     check_nodes(&i);
     assert_eq!(i.report.usage.widget_quads, MAX_WIDGET_QUADS);
     assert_eq!(i.skin.quad_capacity(), MAX_WIDGET_QUADS);
-    // At the start value, 20 %: 6 553 lit, the tip over the last of them
-    // right after it, then the rest.
     let mut d = Drawn::new(i.skin, 100);
     let q = d.frame(1_000, &[]);
     assert_eq!(q.len(), 32_768);
@@ -1769,7 +1558,6 @@ fn check_f15a(_: &Header, i: Imported) {
     assert!(q.windows(2).filter(|w| w[0].rect == w[1].rect).count() == 1);
 }
 
-/// F15b: one still gauge of 32 768 parts (a range of 0).
 fn f15b(root: &Path) {
     f15(root, 32_768, r#", "range": 0"#, &[F15_DST]);
 }
@@ -1777,9 +1565,6 @@ fn f15b(root: &Path) {
 fn check_f15b(_: &Header, i: Imported) {
     check_nodes(&i);
     assert_eq!(i.report.usage.widget_quads, MAX_WIDGET_QUADS);
-    // At half the full gauge 16 384 lit, the tip on the last; below the
-    // border of 80 % the first 26 214. By node: front below 16 383, the
-    // tip below 1, back below 9 830, back above 6 554.
     let mut d = Drawn::new(i.skin, 100);
     d.gauges[0].value = GaugeValue(GaugeValue::FULL.0 / 2);
     let q = d.frame(1_000, &[]);
@@ -1793,8 +1578,6 @@ fn check_f15b(_: &Header, i: Imported) {
     assert_eq!(counts, [1, 6_554, 9_830, 16_383]);
 }
 
-/// F15c: two destinations of one gauge of 16 383 flickering parts, one
-/// additive, the other on READY and lower; with `third`, a third.
 fn f15c(root: &Path, third: bool) {
     let mut dsts = vec![
         r#"{"id": "g", "blend": 2, "dst": [{"x": 100, "y": 500, "w": 1000, "h": 10}]}"#,
@@ -1810,7 +1593,6 @@ fn check_f15c(_: &Header, i: Imported) {
     check_nodes(&i);
     assert_eq!(i.report.usage.widget_quads, MAX_WIDGET_QUADS);
     assert_eq!(i.report.usage.elements, 2);
-    // The first destination's 16 384 quads, then the second's, lower.
     let mut d = Drawn::new(i.skin, 100);
     let q = d.frame(1_000, &[]);
     assert_eq!(q.len(), 32_768);
@@ -1823,8 +1605,6 @@ fn check_f15c(_: &Header, i: Imported) {
     );
 }
 
-/// F15 past the budget: the flicker of 32 768 parts and F15c's third
-/// destination are refused at their destination.
 fn f15_refuses_past_the_budget() {
     for variant in 0..2 {
         let d = tempfile::tempdir().unwrap();
@@ -1843,15 +1623,12 @@ fn f15_refuses_past_the_budget() {
     }
 }
 
-/// F16's lanes: the keys 60 wide every 40 from 100, each 20 into the
-/// next, the scratch at 20, 79 wide.
 const F16_LANES: &str = r#"{"x": 100, "y": 200, "w": 60, "h": 600},
     {"x": 140, "y": 200, "w": 60, "h": 600}, {"x": 180, "y": 200, "w": 60, "h": 600},
     {"x": 220, "y": 200, "w": 60, "h": 600}, {"x": 260, "y": 200, "w": 60, "h": 600},
     {"x": 300, "y": 200, "w": 60, "h": 600}, {"x": 340, "y": 200, "w": 60, "h": 600},
     {"x": 20, "y": 200, "w": 79, "h": 600}"#;
 
-/// F16: overlapping lanes of 48 distinct parts and three bar groups.
 fn f16(root: &Path) {
     png(root, "a.png", 256, 256);
     let cell = |id: &str, i: usize, h: usize| {
@@ -1906,8 +1683,6 @@ fn f16(root: &Path) {
     );
 }
 
-/// F16a's chart: 1 100 chords within 400 ms from 1 s, 8 800 taps in
-/// view, past the quad budget; bars at 1 000 and 1 050 ms.
 fn f16a_chart() -> bms_model::Chart {
     let mut b = bms_model::ChartBuilder::new(150_000)
         .bar(bms_model::TimeUs(1_000_000))
@@ -1929,9 +1704,6 @@ fn check_f16a(_: &Header, i: Imported) {
             .all(|n| !matches!(n.kind, skin_beatoraja::NoteKind::UnsupportedField { .. }))
     );
     assert_eq!(i.report.usage.images, 52);
-    // The two bars' three groups take six of the 8 192 quads, the taps
-    // the rest: 1 023 chords whole, keys 1 to 7 then the scratch, then
-    // keys 1 and 2 of the next; one drop.
     let mut d = Drawn::over(i.skin, &f16a_chart());
     let q = d.frame(900, &[]);
     let rects: Vec<[i32; 4]> = q.iter().map(|q| common::play::round(q.rect)).collect();
@@ -1945,8 +1717,6 @@ fn check_f16a(_: &Header, i: Imported) {
     assert_eq!(d.batch.dropped(), 1);
 }
 
-/// F16b's chart: `LANE_VISITS` long notes, 2 048 a lane, then with
-/// `tap` a tap on the scratch.
 fn f16b_chart(tap: bool) -> bms_model::Chart {
     let mut b = bms_model::ChartBuilder::new(150_000);
     let per_lane = i64::from(skin_model::LANE_VISITS) / 8;
@@ -1969,9 +1739,6 @@ fn f16b_chart(tap: bool) -> bms_model::Chart {
     b.build().unwrap()
 }
 
-/// F16b: with no scroll left nothing ahead is visited or drawn
-/// (stage3.md R6), so neither the long notes up to the visit budget nor
-/// a tap past them drops anything.
 fn check_f16b(_: &Header, i: Imported) {
     for (tap, dropped) in [(false, 0), (true, 0)] {
         let mut d = Drawn::over(i.skin.clone(), &f16b_chart(tap));
@@ -1985,7 +1752,6 @@ fn check_f16b(_: &Header, i: Imported) {
     }
 }
 
-/// Loads BMS `text` as a session does, at `speed`.
 fn loaded_at(text: &str, speed: bms_model::Speed) -> bms_model::Chart {
     let dir = tempfile::tempdir().unwrap();
     let opts = bms_parser::LoadOptions {
@@ -1997,9 +1763,6 @@ fn loaded_at(text: &str, speed: bms_model::Speed) -> bms_model::Chart {
         .chart
 }
 
-/// F17c's chart: 499 999 STOPs, 600 to a measure at 1 000 BPM, then one
-/// tap: 1 000 000 timeline rows, each at its own µs, so the playhead
-/// keeps a representative per row with no endpoint but the last.
 fn f17c_text() -> String {
     let mut text = String::from("#BPM 1000\n#WAV01 a.wav\n#STOP01 1\n");
     let (stops, per) = (499_999_usize, 600);
@@ -2012,10 +1775,6 @@ fn f17c_text() -> String {
     text
 }
 
-/// F17d's chart: 800 measures of 24 µs at 1 000 BPM, each with 600 BGM
-/// objects (25 rows to a µs) and a chord of taps on every lane at its
-/// start, whose position the bar line's and the BGM's µs take; the
-/// representatives are the stored µs, a few per measure.
 fn f17d_text() -> String {
     let mut text = String::from("#BPM 1000\n#WAV01 a.wav\n");
     let chord = ["16", "11", "12", "13", "14", "15", "18", "19"];
@@ -2028,8 +1787,6 @@ fn f17d_text() -> String {
     text
 }
 
-/// What a play prepared over `chart` holds of its own and how many
-/// representatives its playhead keeps, two prepared at once.
 fn prepared_witness(skin: &Skin, chart: &bms_model::Chart, name: &str) {
     let ctx = common::play::context();
     let (a, b) = (
@@ -2050,8 +1807,6 @@ fn prepared_witness(skin: &Skin, chart: &bms_model::Chart, name: &str) {
 
 #[test]
 fn import_memory_is_measured() {
-    // Positive control: a 4 MiB buffer grown to 8 MiB is 12 MiB live at
-    // its peak.
     let ((), control) = peak(|| {
         let mut v: Vec<u8> = Vec::with_capacity(4 << 20);
         v.push(1);
@@ -2116,8 +1871,6 @@ fn import_memory_is_measured() {
         size_of::<skin_model::ExactPlayhead>(),
         size_of::<skin_model::SourceLanes>(),
     );
-    // A group's work in a play: its frame record and its heap slot of 2 B,
-    // 32 768 B of heap at the cap.
     let scratch = Skin::bar_group_scratch_bytes();
     println!(
         "sizes: BarGroupDef {}, bar group scratch {scratch} (frame record {}), \
@@ -2148,8 +1901,6 @@ fn import_memory_is_measured() {
     drop(d);
     assert_eq!(ops_of("240"), 7);
     assert_eq!(ops_of("-230, -231"), 17);
-    // The groups' conditions: the full gauge (7), and with the judges'
-    // region a PERFECT (1) and its negation (2), as F5's total checks.
     assert_eq!(
         SEVEN_OPS * 7 + (JUDGES - SEVEN_OPS) * 17 + 7 + 1 + 2,
         MAX_SKIN_OPS
@@ -2205,9 +1956,6 @@ fn import_memory_is_measured() {
     ));
     let small = import_peak(d.path());
     drop(d);
-    // A `size` array near the node cap: the import peak with its input
-    // stays in the bound, and the size reader keeps no more than eight
-    // sizes, so the import's own working storage does not grow with it.
     let d = tempfile::tempdir().unwrap();
     let extra = MAX_NODES - 2_000;
     f11(d.path(), extra);
@@ -2224,8 +1972,6 @@ fn import_memory_is_measured() {
         large - small < 4_096,
         "the size reader grew with the array: {small} B to {large} B"
     );
-    // F13a: the resolution cap in one table, one row kept; a row more is
-    // refused before it is read.
     let rows = MAX_RESOLVED_DIGIT_OFFSETS;
     let d = tempfile::tempdir().unwrap();
     f13a(d.path(), rows, 0);
@@ -2241,15 +1987,11 @@ fn import_memory_is_measured() {
         other => panic!("{other:?}"),
     }
     drop(d);
-    // The same table with the input near the node cap: each row two
-    // values, the rest of the skin about a dozen.
     let d = tempfile::tempdir().unwrap();
     let pad = MAX_NODES - 2 * rows - 2_000;
     f13a(d.path(), rows, pad);
     peaks.push(("F13a near the node cap", measure(d.path(), check_f13a)));
     drop(d);
-    // F13c: empty tables cost their input alone, as much as the same
-    // records with an unknown field.
     let d = tempfile::tempdir().unwrap();
     offset_tables(d.path(), EMPTY_TABLES, r#"{"offset":[]}"#);
     let empty = measure(d.path(), |_, i| {
@@ -2267,7 +2009,6 @@ fn import_memory_is_measured() {
         (empty - unknown).abs() < 4_096,
         "empty tables cost {empty} B against {unknown} B"
     );
-    // F13d: the resolution cap in single-row tables, one range each.
     let d = tempfile::tempdir().unwrap();
     offset_tables(d.path(), rows, r#"{"offset":[{"x":1}]}"#);
     peaks.push((
@@ -2288,8 +2029,6 @@ fn import_memory_is_measured() {
         measure(d.path(), |_, _| {})
     );
     drop(d);
-    // F14a: the key cap reached with three eighths of it (24,576)
-    // attachment keys, and the last attachment refused with a key more.
     assert_eq!(ANCHORED * (3 + 3 + 1 + 1), MAX_SKIN_KEYS);
     assert_eq!(ANCHORED * (1 + 3), MAX_WIDGET_QUADS as usize);
     let d = tempfile::tempdir().unwrap();
@@ -2299,11 +2038,9 @@ fn import_memory_is_measured() {
     let d = tempfile::tempdir().unwrap();
     f14a_refuses_past_the_key_cap(d.path());
     drop(d);
-    // F14b: empty judge definitions at the widget table cap.
     let d = tempfile::tempdir().unwrap();
     peaks.push(("F14b empty judges", f14b(d.path())));
     drop(d);
-    // F15: gauges at the widget budget.
     println!(
         "sizes: GaugeDef {}, Motion {}, GaugeParts {}",
         size_of::<skin_model::GaugeDef>(),
@@ -2323,7 +2060,6 @@ fn import_memory_is_measured() {
     peaks.push(("F15c shared gauge", measure(d.path(), check_f15c)));
     drop(d);
     f15_refuses_past_the_budget();
-    // F16: overlapping lanes at the lanes' budgets.
     let d = tempfile::tempdir().unwrap();
     f16(d.path());
     peaks.push((
@@ -2334,9 +2070,6 @@ fn import_memory_is_measured() {
         "F16b lane visits",
         measure_prepared(d.path(), &f16b_chart(true), check_f16b),
     ));
-    // F17: the exact playhead prepared over parser-loaded charts at the
-    // timeline's extremes, on F16's lanes; the chart is loaded outside
-    // the window, the play's representatives counted in it.
     let f17c = loaded_at(&f17c_text(), bms_model::Speed::NORMAL);
     assert_eq!(f17c.timeline.points().len(), 1_000_000);
     peaks.push((
@@ -2347,10 +2080,6 @@ fn import_memory_is_measured() {
             let play = i.skin.prepare(&f17c, &ctx).unwrap();
             assert_eq!(play.playhead().representatives().len(), 1_000_000);
             drop(play);
-            // The chart and the play as a practice page holds them: the
-            // 1x chart retained, the 50 % chart loaded beside it, and a
-            // play prepared over each, all in one window, every shared
-            // allocation counted once.
             let text = f17c_text();
             let (live, p) = peak(|| {
                 let normal = loaded_at(&text, bms_model::Speed::NORMAL);
@@ -2373,7 +2102,6 @@ fn import_memory_is_measured() {
             let rows = f17d.timeline.points();
             let reps = play.playhead().representatives().len();
             assert!(reps * 10 < rows.len(), "{reps} of {}", rows.len());
-            // Each chord's µs takes the chord's position.
             for n in &f17d.lanes[1] {
                 assert_eq!(play.playhead().position_at(n.time), n.pos);
             }

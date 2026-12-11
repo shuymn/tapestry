@@ -1,9 +1,3 @@
-//! The recent timing a play skin reads (docs/stage3.md R3): number 525,
-//! the latest judgment's note time minus press in ms, and conditions 1242
-//! and 1243, that judgment worse than PERFECT and early or late. Scripted
-//! input goes through the evaluator to an imported JSON and Lua skin's
-//! drawn digits and images.
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, Lane, TimeUs};
@@ -20,7 +14,6 @@ fn lane(n: u8) -> Lane {
     Lane::new(n).unwrap()
 }
 
-/// One source binding control `n` to lane `n`.
 fn device() -> DeviceProfile {
     DeviceProfile {
         sources: vec![SourceProfile {
@@ -36,7 +29,6 @@ fn device() -> DeviceProfile {
     }
 }
 
-/// Control `n` set to `value` at `us`.
 fn set(us: i64, n: u8, value: i32) -> PhysicalInputEvent {
     PhysicalInputEvent {
         received: TimeUs(us),
@@ -48,8 +40,6 @@ fn set(us: i64, n: u8, value: i32) -> PhysicalInputEvent {
     }
 }
 
-/// Key 1's taps at 1, 2, 3 and 5.4 s, and key 2's long note from 6 to
-/// 6.5 s.
 fn chart() -> Chart {
     ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000 * MS))
@@ -61,11 +51,6 @@ fn chart() -> Chart {
         .unwrap()
 }
 
-/// The scripted play: the first tap 30 ms early (GREAT), the second on
-/// time (PERFECT), then a press 0.5 ms after the second (an empty POOR
-/// against it); the third missed; a press 300 ms before the fourth (an
-/// empty POOR against it), the fourth missed; the long note's head 10 ms
-/// early (held PERFECT), released 40 ms before its end (PERFECT).
 fn inputs() -> Vec<PhysicalInputEvent> {
     vec![
         set(970 * MS, 1, 1),
@@ -81,8 +66,6 @@ fn inputs() -> Vec<PhysicalInputEvent> {
     ]
 }
 
-/// The evaluator's events for the scripted play under the
-/// beatoraja-style preset.
 fn evaluated() -> Vec<JudgeEvent> {
     let input = EvalInput {
         events: inputs(),
@@ -94,8 +77,6 @@ fn evaluated() -> Vec<JudgeEvent> {
         .events
 }
 
-/// What a frame shows: number 525, `None` when undrawn, and whether the
-/// 1242 (early) and 1243 (late) images are drawn.
 #[derive(Debug, PartialEq, Eq)]
 struct Shown {
     ms: Option<i32>,
@@ -111,16 +92,11 @@ const fn shown(ms: i32, early: bool, late: bool) -> Shown {
     }
 }
 
-/// The number's 24-glyph strip: digits, padding and a sign per half,
-/// the second half for a negative value.
 struct Strip {
-    /// The uv-table index of the first half's 0.
     zero: usize,
 }
 
 impl Strip {
-    /// Reads `quads`: the number's cells are 12 wide, the early image 30
-    /// and the late 40.
     fn read(&self, d: &Drawn, quads: &[Quad]) -> Shown {
         let width = |q: &Quad| q.rect[2].round() as i32;
         let mut cells: Vec<&Quad> = quads.iter().filter(|q| width(q) == 12).collect();
@@ -154,21 +130,16 @@ impl Strip {
     }
 }
 
-/// A play of `skin` over the chart, its frames fed the events up to each
-/// frame's time.
 struct Play {
     d: Drawn,
     strip: Strip,
     events: Vec<JudgeEvent>,
-    /// The events already delivered.
     next: usize,
 }
 
 impl Play {
     fn new(skin: Skin) -> Self {
         let mut d = Drawn::over(skin, &chart());
-        // Before any judgment the number reads 0: its cells, a sign and
-        // the first half's 0, name the strip.
         let mut quads = d.frame(0, &[]);
         quads.retain(|q| q.rect[2].round() as i32 == 12);
         quads.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
@@ -190,7 +161,6 @@ impl Play {
         }
     }
 
-    /// The frame at `ms` with the events since the last frame.
     fn at(&mut self, ms: i64) -> Shown {
         let end = self.next
             + self.events[self.next..]
@@ -202,8 +172,6 @@ impl Play {
         self.strip.read(&self.d, &quads)
     }
 
-    /// A fresh attempt over the chart, as a retry prepares it, its events
-    /// delivered again from the start.
     fn retry(&mut self) {
         self.d.notes = NoteFacts::new(&self.d.chart);
         self.d.play = self.d.skin.prepare(&self.d.chart, &context()).unwrap();
@@ -211,25 +179,15 @@ impl Play {
     }
 }
 
-/// The scripted play's frames, each just after an event.
 fn walk(p: &mut Play) {
-    // Nothing judged yet: 0, neither image.
     assert_eq!(p.at(500), shown(0, false, false), "before any");
-    // 30 ms early, GREAT: +30, early.
     assert_eq!(p.at(980), shown(30, true, false), "early GREAT");
-    // On time, PERFECT: 0, neither, so nothing keeps the GREAT's.
     assert_eq!(p.at(2_000), shown(0, false, false), "PERFECT");
-    // An empty POOR 0.5 ms after its note: truncated toward 0, neither.
     assert_eq!(p.at(2_001), shown(0, false, false), "sub-millisecond");
-    // A miss at the late BAD edge, 210 ms past its note: late.
     assert_eq!(p.at(3_300), shown(-210, false, true), "miss");
-    // An empty POOR 300 ms before its note: early.
     assert_eq!(p.at(5_150), shown(300, true, false), "empty POOR");
     assert_eq!(p.at(5_700), shown(-210, false, true), "second miss");
-    // The long note's held head leaves the miss's timing.
     assert_eq!(p.at(6_000), shown(-210, false, true), "held head");
-    // Its release 40 ms before the end, farther than the head's 10 ms:
-    // +40, PERFECT, neither.
     assert_eq!(p.at(6_470), shown(40, false, false), "release");
 }
 
@@ -251,14 +209,12 @@ fn json_skin() -> common::Loaded {
     loaded
 }
 
-/// The JSON skin's digits and images follow the evaluated play.
 #[test]
 fn a_json_skin_shows_the_recent_timing() {
     let loaded = json_skin();
     walk(&mut Play::new(loaded.ok().skin.clone()));
 }
 
-/// A retry reads 0 and neither image, until the next judgment.
 #[test]
 fn a_retry_starts_at_zero() {
     let loaded = json_skin();
@@ -269,9 +225,6 @@ fn a_retry_starts_at_zero() {
     assert_eq!(p.at(980), shown(30, true, false), "after the retry");
 }
 
-/// While loading, the recent timing is unavailable: the number draws
-/// nothing and neither condition holds, while the unconditioned image, 50
-/// wide, draws.
 #[test]
 fn loading_draws_no_timing() {
     let mut l: Loader = json_skin().loading();
@@ -280,7 +233,6 @@ fn loading_draws_no_timing() {
     }
 }
 
-/// A Lua skin's number callback and draw callback read the same fields.
 #[test]
 fn a_lua_skin_shows_the_recent_timing() {
     let d = tempfile::tempdir().unwrap();

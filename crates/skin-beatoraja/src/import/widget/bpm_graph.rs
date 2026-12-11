@@ -3,23 +3,13 @@
 //! `skin/SkinBPMGraph.java:56-83` at `0.8.9`), as the model's BPM graph
 //! drawn on a white system image.
 //!
-//! As the source reads them: `delay` in ms, not positive showing the graph
-//! at once; `lineWidth` not positive is 2. A `lineWidth` past
-//! [`MAX_BPM_LINE_WIDTH`] is drawn at it with a deviation note, its
-//! strokes thinner than authored: the model bounds its preparation's
-//! storage by this width (T08). A colour keeps its hex
-//! digits, wherever they are, up to the first six, always opaque
-//! (`normalizeColorString`, `:230-233`); none left keeps the default. One
-//! to five left, or a JSON `null`, fails the source's skin; here the
-//! default is kept with a note.
+//! A colour keeps its hex digits, wherever they are, up to the first six,
+//! always opaque (`normalizeColorString`, `:230-233`); none left keeps the
+//! default.
 //!
-//! Its destination keeps its track, timer, visibility, blend, colour,
-//! alpha and angle. A stretch other than the default drops the graph with
-//! a note: the source draws its first frame's texture through the stretch
-//! with a negative height (`:105-107`), which the model does not
-//! reproduce. A `filter` is noted and ignored: the source draws a scaled
-//! graph through its bilinear shader, which blends adjoining strokes'
-//! colours at their edges, where the model draws them hard.
+//! A stretch other than the default drops the graph with a note: the source
+//! draws its first frame's texture through the stretch with a negative height
+//! (`:105-107`), which the model does not reproduce.
 
 use bms_model::TimeUs;
 use skin_model::{BpmColors, BpmGraphDef, MAX_BPM_LINE_WIDTH, Rgba8, Source, bpm_columns};
@@ -29,8 +19,6 @@ use super::super::report::{NoteKind, Severity};
 use super::super::{Cx, Dst};
 use crate::error::ImportError;
 
-/// The colour fields, in [`colors`]'s order: main, min, max, other, stop,
-/// transition.
 const NAMES: [&str; 6] = [
     "mainBPMColor",
     "minBPMColor",
@@ -40,8 +28,6 @@ const NAMES: [&str; 6] = [
     "transitionLineColor",
 ];
 
-/// What a BPM graph colour string gives: `Ok(None)` keeps the default (no
-/// hex digit), `Err(())` is the source's failure (one to five digits).
 pub(crate) fn colour(s: &str) -> Result<Option<Rgba8>, ()> {
     let hex: Vec<u8> = s
         .chars()
@@ -62,7 +48,6 @@ pub(crate) fn colour(s: &str) -> Result<Option<Rgba8>, ()> {
     }
 }
 
-/// The colours in `NAMES`' order as the model's.
 fn colors([main, min, max, other, stop, transition]: [Rgba8; 6]) -> BpmColors {
     BpmColors {
         main,
@@ -75,7 +60,6 @@ fn colors([main, min, max, other, stop, transition]: [Rgba8; 6]) -> BpmColors {
 }
 
 impl Cx<'_> {
-    /// The BPM graph record `rec` at `dst`.
     pub(in super::super) fn bpm_graph(&mut self, dst: Dst, rec: u32) -> Result<(), ImportError> {
         let at = dst.span;
         let role = Role::Decorative.or_failure(dst.failure);
@@ -104,7 +88,6 @@ impl Cx<'_> {
         let fields = self.def.fields(rec, NAMES);
         for ((slot, field), name) in c.iter_mut().zip(fields).zip(NAMES) {
             let Some(s) = self.opt_string(field, name)? else {
-                // An explicit JSON `null` fails the source's skin.
                 if field.is_some() {
                     self.note(
                         Some(at),
@@ -131,8 +114,6 @@ impl Cx<'_> {
             self.ignored(at, NoteKind::Ignored { field: "filter" });
         }
         let t = self.graph_track(&common)?;
-        // Its quads at worst: its first key's columns, as the model sizes
-        // its pixmap.
         let first = match common.track.keys.first() {
             Some(k) => self.key_rect(&common, k)?.model(),
             None => None,
@@ -159,9 +140,6 @@ mod tests {
 
     use super::colour;
 
-    /// Every hex digit counts wherever it is, up to the first six, always
-    /// opaque; none keeps the default; one to five is the source's
-    /// failure.
     #[test]
     fn a_colour_keeps_its_first_six_hex_digits() {
         let rgb = |v: u32| Ok(Some(Rgba8::rgb(v, 0xff)));

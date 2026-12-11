@@ -1,6 +1,3 @@
-//! Private-hook witnesses: the order of an import's charges, compiles and
-//! admissions, and the location pass's walk.
-
 use std::path::Path;
 
 use super::asset::ADMITS;
@@ -18,8 +15,6 @@ fn png(root: &Path, name: &str, w: u32, h: u32) {
         .unwrap();
 }
 
-/// Imports `json` as `s.json` beside a 64×64 `a.png`, with this thread's
-/// witnesses reset first.
 fn run(json: &str) -> (Result<Imported, ImportError>, Vec<Event>, u32) {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("s.json"), json).unwrap();
@@ -65,11 +60,7 @@ fn each_compile_follows_its_charges_and_each_admission_its_image_charge() {
     assert_eq!(
         trace,
         [
-            // The element, then the rank's `when` before it compiles,
-            // then the visibility, then the image before its file.
-            Charge, Charge, Compile, Compile, Charge, Admit,
-            // The second: the `when` and the image are shared.
-            Charge, Compile,
+            Charge, Charge, Compile, Compile, Charge, Admit, Charge, Compile,
         ]
     );
     assert_eq!(admits, 1);
@@ -94,9 +85,6 @@ fn a_source_with_no_path_refuses_failure_presentation_before_any_file() {
 #[test]
 fn failure_presentation_is_classified_without_work_of_its_own() {
     use Event::{Admit, Charge, Compile};
-    // The same destinations on `failed` and on READY: classifying them
-    // charges, compiles and admits nothing, and a refusal stops where a
-    // decorative element is dropped.
     let dsts = |timer: i32| {
         skin(
             A,
@@ -144,8 +132,6 @@ fn a_system_image_is_charged_once_and_admits_nothing() {
     );
     let (r, trace, admits) = run(&json);
     let imported = r.unwrap();
-    // Each filter's first: the element, then its image; a repeat shares
-    // the image; the dropped one charges its element alone.
     assert_eq!(
         trace,
         [Charge, Charge, Charge, Charge, Charge, Charge, Charge]
@@ -175,9 +161,6 @@ fn a_dropped_element_admits_nothing() {
     assert!(!trace.contains(&Event::Admit));
 }
 
-/// 1,000 references to one malformed PNG, through 500 images each drawn
-/// with both filters, admit it once; one admission reads its header once
-/// (`skin_model`'s builder witness), so the file's header is read once.
 #[test]
 fn repeated_bad_references_read_one_header() {
     let images: Vec<String> = (0..500)
@@ -207,8 +190,6 @@ fn repeated_bad_references_read_one_header() {
 
 #[test]
 fn the_location_pass_walks_each_file_once() {
-    // A large prefix, then 5,000 destinations naming no object, one per
-    // line: 4,096 notes kept, the rest only counted.
     let pad = " ".repeat(1 << 20);
     let mut dsts = String::new();
     for i in 0..5_000 {
@@ -226,15 +207,12 @@ fn the_location_pass_walks_each_file_once() {
     assert!(walked <= json.len() as u64, "{walked} > {}", json.len());
     assert_eq!(imported.report.notes.len(), crate::limits::MAX_NOTES);
     assert_eq!(imported.report.suppressed, 5_000 - 4_096);
-    // Destination k sits on line 3 + k, at column 1.
     for (k, n) in imported.report.notes.iter().enumerate() {
         let at = n.at.unwrap();
         assert_eq!((at.line, at.col), (3 + u32::try_from(k).unwrap(), 1));
     }
 }
 
-/// Lanes of image `p` (x 20..450, y 200, 600 tall) with `objects` and the
-/// destinations `dsts` after the notes; image `bad` reads `bad.png`.
 fn lanes(objects: &str, dsts: &str) -> String {
     let eight = format!("[{}]", [r#""p""#; 8].join(", "));
     let mut rects: Vec<String> = (0..7)
@@ -267,7 +245,6 @@ fn lanes(objects: &str, dsts: &str) -> String {
     )
 }
 
-/// A LIFT object of source `src` and its destination.
 fn lift(id: &str, src: &str) -> (String, String) {
     (
         format!(r#"{{"id": "{id}", "src": "{src}", "w": 8, "h": 8, "disapearLine": 200}}"#),
@@ -280,8 +257,6 @@ fn refused_and_dropped_covers_admit_nothing() {
     let (r, _, base) = run(&lanes("", ""));
     r.unwrap();
     assert_eq!(base, 1);
-    // HIDDEN+ of the malformed file trimmed over a destination of
-    // negative height: nothing read.
     let hidden = lanes(
         r#""hiddenCover": [{"id": "hid", "src": "b", "w": 8, "h": 8, "disapearLine": 0}]"#,
         r#", {"id": "hid", "dst": [{"x": 20, "y": 200, "w": 430, "h": -600}]}"#,
@@ -292,7 +267,6 @@ fn refused_and_dropped_covers_admit_nothing() {
     });
     assert!(dropped);
     assert_eq!(admits, base);
-    // LIFT of the malformed file, likewise.
     let (o, d) = lift("l", "b");
     let (r, _, admits) = run(&lanes(
         &format!(r#""liftCover": [{o}]"#),
@@ -306,7 +280,6 @@ fn refused_and_dropped_covers_admit_nothing() {
         })
     ));
     assert_eq!(admits, base);
-    // SUDDEN+'s paint of the malformed file in a stretch it refuses.
     let (r, _, admits) = run(&lanes(
         "",
         r#", {"id": "bad", "offset": 4, "stretch": 3, "dst": [{"x": 0, "y": 0, "w": 100, "h": 8}]}"#,
@@ -406,10 +379,6 @@ fn a_rejected_lane_approximation_refuses() {
     }
 }
 
-/// The memory fixture's judges at J = 4 (`tests/import_memory.rs` F5):
-/// every timed grade key is kept, and the outer and combo tracks keep one;
-/// the grade fitted inside its destination keeps an attachment key per
-/// grade key besides.
 #[test]
 fn judges_retain_every_grade_key() {
     use super::widget::judge::RETAINED;
@@ -461,9 +430,6 @@ fn judges_retain_every_grade_key() {
     );
 }
 
-/// A value's availability joins its conditions before the one visibility
-/// is compiled: a guarded number compiles its visibility once, with or
-/// without conditions of its own, never an earlier one replaced.
 #[test]
 fn a_guard_joins_the_one_visibility() {
     let number = |r: i32, op: &str| {
@@ -481,17 +447,14 @@ fn a_guard_joins_the_one_visibility() {
         let n = trace.iter().filter(|e| **e == Event::Compile).count();
         (n, ops)
     };
-    // EX score, unguarded: its value alone; with an op, one visibility.
     let (plain, plain_ops) = compiles(&number(71, ""));
     assert_eq!(plain, 1);
     assert_eq!(compiles(&number(71, r#""op": [271],"#)).0, 2);
-    // The duration, guarded: one visibility, with an op joined into it.
     let (guarded, guarded_ops) = compiles(&number(312, ""));
     assert_eq!(guarded, 2);
     let (joined, joined_ops) = compiles(&number(312, r#""op": [271],"#));
     assert_eq!(joined, 2);
     assert!(plain_ops < guarded_ops && guarded_ops < joined_ops);
-    // A value that is always known is not guarded.
     assert_eq!(compiles(&number(163, "")).0, 1);
 }
 
@@ -505,9 +468,6 @@ fn image_choices_charge_their_entries_before_their_tables_and_images() {
                 "destination": [{dsts}]}}"#
         )
     };
-    // An image set of two images, drawn twice: its entries, then its
-    // selector, its table, each image before its file; the second copy
-    // charges its entries and selector again but admits nothing.
     let set = json(
         r#""image": [{"id": "i", "src": "a", "w": 8, "h": 8},
                      {"id": "j", "src": "a", "x": 8, "w": 8, "h": 8}],
@@ -524,7 +484,6 @@ fn image_choices_charge_their_entries_before_their_tables_and_images() {
         ]
     );
     assert_eq!(admits, 1);
-    // A group: its entries, its selector, its image, then its table.
     let group = json(
         r#""image": [{"id": "g", "src": "a", "w": 16, "h": 8, "divx": 2, "len": 2, "ref": 40}]"#,
         r#"{"id": "g", "dst": [{"w": 1, "h": 1}]}"#,
@@ -534,9 +493,6 @@ fn image_choices_charge_their_entries_before_their_tables_and_images() {
     assert_eq!(trace, [Charge, Refs, Compile, Charge, Admit, Table]);
 }
 
-/// A skin of type `ty` whose configured resolution includes `trap.json`
-/// (option 901, on by default, which the header pass leaves off) and
-/// that draws a critical EX score number from a missing file.
 fn trapped(ty: i32) -> String {
     format!(
         r#"{{"type": {ty}, "w": 1920, "h": 1080,
@@ -551,8 +507,6 @@ fn trapped(ty: i32) -> String {
     )
 }
 
-/// Imports [`trapped`]`(ty)` into `slot`, `trap.json` present when
-/// `trap`: the result and the asset admissions made.
 fn into_slot(ty: i32, slot: ScreenKind, trap: bool) -> (Result<Imported, ImportError>, u32) {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("s.json"), trapped(ty)).unwrap();
@@ -574,7 +528,6 @@ fn a_skin_in_another_slot_refuses_before_anything_is_read() {
         (6, Play, Decision),
         (0, Decision, Play),
     ] {
-        // No trap file: a resolution would refuse on reading it.
         let (r, admits) = into_slot(ty, slot, false);
         match r {
             Err(ImportError::Slot {
@@ -586,8 +539,6 @@ fn a_skin_in_another_slot_refuses_before_anything_is_read() {
         }
         assert_eq!(admits, 0, "{ty}");
     }
-    // The control: in its own slot the same skin resolves past the trap
-    // and reaches its critical number's missing file.
     let (r, admits) = into_slot(0, Play, true);
     assert!(
         matches!(r, Err(ImportError::Asset { .. })),
@@ -597,9 +548,6 @@ fn a_skin_in_another_slot_refuses_before_anything_is_read() {
     assert!(admits >= 1);
 }
 
-/// C1: a decision skin passes the kind gate into its own slot and
-/// resolves past the trap; its number, which the decision does not show,
-/// is dropped with a note before its file is read.
 #[test]
 fn a_decision_skin_imports_into_its_own_slot() {
     let (r, admits) = into_slot(6, ScreenKind::Decision, true);
@@ -621,8 +569,6 @@ fn a_decision_skin_imports_into_its_own_slot() {
     assert_eq!(admits, 0);
 }
 
-/// Imports selection skin `body` (beside a 64×64 `a.png` and a font
-/// `f.ttf`) into the selection slot, with this thread's witnesses reset.
 fn run_selection(body: &str) -> (Result<Imported, ImportError>, Vec<Event>, u32) {
     let d = tempfile::tempdir().unwrap();
     let json = format!(
@@ -646,8 +592,6 @@ fn run_selection(body: &str) -> (Result<Imported, ImportError>, Vec<Event>, u32)
     )
 }
 
-/// A song list of one placement drawing image set `set` (whose `images`
-/// are `images`), titled by `t`, drawn `lists` times.
 fn listed(images: &str, lists: usize) -> String {
     let dsts = vec![r#"{"id": "list", "dst": [{"x": 0, "y": 0, "w": 0, "h": 0}]}"#; lists];
     format!(
@@ -661,20 +605,11 @@ fn listed(images: &str, lists: usize) -> String {
     )
 }
 
-/// Each song list charge comes before the work it bounds: the placements
-/// before any arm is read, an arm's image set entries before any is read
-/// or admitted, and each element's quads and visibilities before it is
-/// kept. A failing charge leaves its work undone.
 #[test]
 fn song_list_charges_come_before_their_work() {
     use Event::{Admit, Charge};
     let (r, trace, admits) = run_selection(&listed(r#""b""#, 1));
     r.unwrap();
-    // The destination, the placements, the selected arm's set, its
-    // entry's file (whether it loads, bounded by its own file attempt),
-    // its image, the unselected arm's set (its file and image shared),
-    // the title's keys again for the folder and "all charts" rows that
-    // share it, then the element.
     assert_eq!(
         trace
             .iter()
@@ -686,8 +621,6 @@ fn song_list_charges_come_before_their_work() {
         ]
     );
     assert_eq!(admits, 1);
-    // An image set past the entry cap: refused at its charge, nothing of
-    // it read or admitted, no text compiled.
     let names = vec![r#""b""#; skin_model::MAX_IMAGE_CHOICE_REFS + 1].join(",");
     let (r, trace, admits) = run_selection(&listed(&names, 1));
     assert!(matches!(
@@ -701,10 +634,6 @@ fn song_list_charges_come_before_their_work() {
     assert!(!trace.contains(&Admit));
 }
 
-/// Imports selection skin `body` beside 64×64 `a.png` and `c.png`
-/// (sources `a` and `c`, images `b` and `d` of them) into the selection
-/// slot, the definition observing `cancel` when given, which is cancelled
-/// once one whole decode has run: the result and the whole decodes run.
 fn run_validated(
     body: &str,
     cancel: Option<crate::lua::Cancel>,
@@ -734,8 +663,6 @@ fn run_validated(
     (r, VALIDATIONS.with(std::cell::Cell::get))
 }
 
-/// A song list of `slots` places, each arm of each drawing image set
-/// `set` of `images`, its titles, and the list drawn.
 fn slotted(slots: usize, images: &str) -> String {
     let arms: Vec<String> = (0..slots)
         .map(|k| {
@@ -752,22 +679,13 @@ fn slotted(slots: usize, images: &str) -> String {
     )
 }
 
-/// A song list's image set tells its holes by whole decodes (design.md
-/// "Threat Model" T08): each file once in the import, however many of a
-/// set's entries name it and however many placements draw the set, with no
-/// resource cache in front of the disk.
 #[test]
 fn a_song_list_decodes_each_file_once() {
-    // Three places, two arms each: six placements over six entries, two
-    // files.
     let (r, decodes) = run_validated(&slotted(3, r#""b", "b", "d", "b", "b", "d""#), None);
     r.unwrap();
     assert_eq!(decodes, 2);
 }
 
-/// A JSON song list observes the stop its caller gives between the whole
-/// decodes that tell its holes: requested once the first file is decoded,
-/// the import stops before the second.
 #[test]
 fn a_stop_between_a_song_list_s_decodes_ends_the_import() {
     let cancel = crate::lua::Cancel::new();

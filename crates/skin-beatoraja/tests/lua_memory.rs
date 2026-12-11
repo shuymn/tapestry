@@ -1,13 +1,5 @@
-//! A Lua skin's import memory, measured (docs/stage3.md §3, Lua
-//! evidence): a counting allocator keeps the live bytes and their peak on
-//! the thread that opts in, a reallocation counted as a new buffer, a copy
-//! and a free. The VM allocates through it (`mlua`'s allocator is Rust's
-//! global one), which the positive control proves. Each fixture runs
-//! through [`read_lua_header`] and [`LuaHeader::import`]: its peak covers
-//! the source snapshots, each VM, the conversion, the common import and
-//! the teardown, and every byte is freed again once the results are
-//! dropped. The process's peak resident memory is recorded too. The
-//! fixtures run in one test, one after another.
+//! Only the thread that opts in is counted, and the fixtures run in one
+//! test, one after another.
 
 mod common;
 
@@ -22,8 +14,6 @@ use skin_beatoraja::{
     Cancel, ImportError, InputLimit, LuaHeader, LuaImported, LuaLimit, LuaWhy, read_lua_header,
 };
 
-/// The recorded bound: the largest measured peak over the fixtures plus
-/// 25 %.
 const BOUND: i64 = 136_365_007;
 
 struct Counting;
@@ -70,7 +60,6 @@ unsafe impl GlobalAlloc for Counting {
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if tracked() {
-            // The new buffer, then the old freed: both live at the peak.
             grow(new_size);
             shrink(layout.size());
         }
@@ -82,8 +71,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// `f`'s peak live bytes above where it started, and the live bytes left
-/// once its result is dropped.
 fn measure<T>(f: impl FnOnce() -> T) -> (i64, i64) {
     LIVE.store(0, Ordering::Relaxed);
     PEAK.store(0, Ordering::Relaxed);
@@ -102,14 +89,12 @@ fn both(root: &Path) -> Result<LuaImported, ImportError> {
     common::lua_import(root)
 }
 
-/// A folder holding `entry` as `s.luaskin` and a 64×64 `a.png`.
 fn folder(entry: &str) -> tempfile::TempDir {
     let d = common::skin(&[("s.luaskin", entry)]);
     common::png(d.path(), "a.png", 64, 64);
     d
 }
 
-/// A skin whose configured pass runs `body` and draws `a.png`.
 fn configured(body: &str) -> String {
     format!(
         "local skin = {{ type = 0, w = 1920, h = 1080 }}\n\
@@ -122,7 +107,6 @@ fn configured(body: &str) -> String {
     )
 }
 
-/// [`configured`] running `after` once its destinations are set.
 fn drawing(body: &str, after: &str) -> String {
     configured(body).replace("\nreturn skin\n", &format!("\n{after}\nreturn skin\n"))
 }
@@ -137,12 +121,9 @@ fn lua_import_memory_is_bounded_and_freed() {
         peak
     };
 
-    // The smallest skin: one VM a pass, the arena and the import.
     let small = folder(&configured(""));
     let base = record("small", measure(|| both(small.path()).unwrap()));
 
-    // The positive control: a 32 MiB string the VM builds appears in the
-    // count.
     let control = folder(&configured(
         "local s = \"x\"\nfor i = 1, 25 do s = s .. s end",
     ));
@@ -152,9 +133,6 @@ fn lua_import_memory_is_bounded_and_freed() {
         "the counter misses VM allocation: {p}"
     );
 
-    // Caught errors keep their values in Lua: ten caught errors carrying
-    // an 8 MiB string hold that one string, not ten copies outside the VM
-    // (each message is charged as native work, so ten fit the budget).
     let errors = folder(&configured(
         "local big = \"x\"\nfor i = 1, 23 do big = big .. big end\n\
          local kept = {}\n\
@@ -164,9 +142,6 @@ fn lua_import_memory_is_bounded_and_freed() {
     let p = record("retained_errors", measure(|| both(errors.path()).unwrap()));
     assert!(p < 40 << 20, "caught errors grew memory: {p}");
 
-    // A bridge's error is a Lua string too, whatever the names a
-    // traceback would find: 20,000 kept errors with an 8 MiB name in
-    // every table the skin reaches.
     let bridge = folder(&configured(
         "local big = \"x\"\nfor i = 1, 23 do big = big .. big end\n\
          for _, t in ipairs({ _G, string, table, math, skin_config }) do t[big] = pcall end\n\
@@ -176,7 +151,6 @@ fn lua_import_memory_is_bounded_and_freed() {
     let p = record("bridge_errors", measure(|| both(bridge.path()).unwrap()));
     assert!(p < 48 << 20, "bridge errors grew memory: {p}");
 
-    // The VM at its cap: refused, everything freed.
     let vm_cap = folder(&configured(
         "local t = {}\nlocal s = \"x\"\nfor i = 1, 20 do s = s .. s end\nfor i = 1, 100 do t[i] = s .. i end",
     ));
@@ -199,8 +173,6 @@ fn lua_import_memory_is_bounded_and_freed() {
     let limit = i64::try_from(MAX_LUA_MEMORY).unwrap();
     assert!(p <= limit + (8 << 20), "the VM passed its cap: {p}");
 
-    // A few lines that claim the node cap: refused by the conversion
-    // before the table is kept whole.
     let nodes = folder(&configured(
         "local t = { 1, 2, 3, 4, 5, 6, 7, 8 }\n\
          for i = 1, 6 do t = { t, t, t, t, t, t, t, t } end\nskin.extra = t",
@@ -222,7 +194,6 @@ fn lua_import_memory_is_bounded_and_freed() {
         }),
     );
 
-    // The decoded bytes at their cap.
     let decoded = folder(&configured(
         "local s = \"x\"\nfor i = 1, 16 do s = s .. s end\nlocal t = {}\n\
          for i = 1, 520 do t[i] = s end\nskin.extra = t",
@@ -244,10 +215,6 @@ fn lua_import_memory_is_bounded_and_freed() {
         }),
     );
 
-    // A fault under nested handlers, at a call site named by a 4 MiB
-    // constant: the hook's one error carries a traceback naming it, and no
-    // handler fails again (each failure would add another, outside the
-    // VM's limit, while the handlers recurse).
     let name = "n".repeat(4 << 20);
     let long_names = folder(&format!(
         "local t = {{}}\n\
@@ -276,15 +243,12 @@ fn lua_import_memory_is_bounded_and_freed() {
     );
     assert!(p < 48 << 20, "the handlers' errors grew memory: {p}");
 
-    // The instruction cap, refused in the header pass.
     let looping = folder("while true do end");
     record(
         "instruction_cap",
         measure(|| header(looping.path()).unwrap_err()),
     );
 
-    // The callbacks' analysis near its caps: a module only the configured
-    // pass parses, one table short of the node cap; then one past it.
     let near = format!(
         "local t = {{ {} }}
 return t",
@@ -315,8 +279,6 @@ return t",
             );
         }),
     );
-    // 2 000 callbacks lowered through small helpers, then helpers that
-    // expand past the expansion cap.
     let mut helpers = String::from(
         "local ms = require(\"main_state\")\nlocal function p0() return ms.number(110) > 0 end\n",
     );
@@ -357,10 +319,6 @@ return t",
         }),
     );
 
-    // 600 keys of 50 004 bytes, shared by 20 nested tables through their
-    // first key `a`: the keys the conversion keeps are charged as they
-    // are copied, so it stops near the decoded-bytes cap instead of
-    // copying the shared keys once a table.
     let shared = folder(&configured(
         "local p = \"x\"\nwhile #p < 50000 do p = p .. p end\np = string.sub(p, 1, 50000)\n\
          local keys = {}\nfor i = 1, 600 do keys[i] = \"b\" .. p .. string.format(\"%03d\", i) end\n\
@@ -394,15 +352,11 @@ return t",
     let worst = peaks.iter().map(|(_, p)| *p).max().unwrap_or(0);
     println!("worst peak {worst} bytes; converted table at most {MAX_CONVERTED_BYTES} bytes");
     assert!(worst <= BOUND, "{peaks:?}");
-    // The process's own peak, which also holds the test harness: recorded
-    // beside the counted peaks, never compared with them.
     let process = process_peak().expect("the process's peak memory");
     println!("process peak {process} bytes");
     assert!(process > 0);
 }
 
-/// The process's peak resident memory in bytes: `VmHWM` on Linux, the
-/// peak working set on Windows.
 fn process_peak() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {

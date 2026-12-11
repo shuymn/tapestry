@@ -1,19 +1,9 @@
-//! The comparison of a walk with a kept one (docs/stage3.md §3, the
-//! conversion report): skins pair by index and compare only when their
-//! catalogue digest is equal; their configurations then pair by position.
-//! A new failure is a configuration that imported and no longer imports,
-//! or a refusal whose reason changed; a changed catalogue is re-baselined;
-//! an `inconclusive` or `unstable` configuration is not judged, nor is an
-//! outcome that differs between two runs of one build (the importer then
-//! decided differently on the same input: unstable).
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::label::Label;
 use super::record::{Record, Records};
 
-/// What a comparison found and its exit code.
 #[derive(Debug, Default)]
 pub struct Verdict {
     pub text: String,
@@ -25,7 +15,6 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    /// 1 on a new failure, else 2 when anything was not judged, else 0.
     pub fn code(&self) -> i32 {
         if self.failures > 0 {
             1
@@ -37,9 +26,6 @@ impl Verdict {
     }
 }
 
-/// Whether `outcome` is a refusal: an import that did not complete for a
-/// reason of the importer's (not `unselectable`, `inconclusive` or
-/// `unstable`).
 fn refusal(outcome: &Label) -> bool {
     !matches!(
         outcome.as_str(),
@@ -47,8 +33,6 @@ fn refusal(outcome: &Label) -> bool {
     )
 }
 
-/// A record's fields by name, as TOML values, for the field-by-field
-/// difference.
 fn fields(r: &Record) -> BTreeMap<String, toml::Value> {
     let v = toml::Value::try_from(r).unwrap_or(toml::Value::Table(toml::Table::new()));
     let mut out = BTreeMap::new();
@@ -82,11 +66,6 @@ fn show(v: Option<&toml::Value>) -> String {
     }
 }
 
-/// `kept` against `new`; `Err` when the two cannot be compared at all.
-///
-/// # Errors
-///
-/// Records under other facts or of another version.
 pub fn compare(kept: &Records, new: &Records) -> Result<Verdict, String> {
     if kept.facts != new.facts || kept.result_facts != new.result_facts {
         return Err("kept and new were walked under other import facts".to_owned());
@@ -148,7 +127,6 @@ pub fn compare(kept: &Records, new: &Records) -> Result<Verdict, String> {
     Ok(v)
 }
 
-/// One configuration's kept and new records, of one build or two.
 fn judge(v: &mut Verdict, k: &Record, n: &Record, one_build: bool) {
     let head = format!(
         "skin {} configuration {} ({})",

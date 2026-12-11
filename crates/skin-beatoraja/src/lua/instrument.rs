@@ -1,64 +1,18 @@
-//! A configured pass's chunks rewritten so that every closure is tagged
-//! as it is created (design.md "beatoraja Lua Skins", per-frame
-//! closures): each function constructor `F` of a file's tree
-//! ([`super::syntax`]) becomes `T(id, F, R)`, where `T` is the sandbox's
-//! tagger, `id` the constructor's identity and `R` its capture reader, a
-//! closure written in the same scope as `F` that returns the current
-//! values of the bindings `F` reads from outside itself
-//! (`function() return a, b, _ENV end`), or `nil` when it reads none.
-//! The tagger keeps `R` beside the closure, so the reader called after
-//! the pass observes the final bindings; no upvalue is inspected by
-//! privilege.
-//!
-//! `local function f` becomes `local f; f = T(...)` and `function a.b:c`
-//! becomes `a.b.c = T(id, function(self, ...)`, as the manual defines
-//! them. A constructor that ends a statement is followed by `;`: `T(...)`
-//! is a call, which a following `(` would otherwise extend, where the
-//! constructor itself ended the statement. The chunk is wrapped as
-//! `local T = ...; return function(...)` and `end`, on its first and past
-//! its last line, so that the tagger reaches it as a parameter no skin
-//! can name: `T` is `tapestry_tag<n>` with the least `n` the source does
-//! not use as a name. Every line keeps its number: text is only inserted
-//! within lines, and a rewritten function name keeps its line breaks. A
-//! chunk without a constructor is not rewritten.
-//!
-//! Each `local d = X.timer_off_value` with one name and one expression
-//! ([`super::syntax::Mark`]) becomes `local d = T(id, X, nil, true)
-//! .timer_off_value`, `id` the declaration's identity: called so, the
-//! tagger is the provenance marker. It records whether `X` is `rawequal`
-//! to the host module's proxy, the conjunction over every execution of
-//! that declaration, in a table only the sandbox holds, and returns `X`
-//! unchanged, so the index runs as before. The record is copied with the
-//! captures after the pass ([`super::callback::Analysis::marks`]).
-
 use super::syntax::{Ast, CHUNK_ENV, DeclKind, Form, TAG_PREFIX};
 
-/// The most bytes an instrumented chunk adds to its source's: past it the
-/// candidate is refused.
 pub(crate) const MAX_ADDED_BYTES: usize = 1 << 24;
 
-/// The most bytes the wrapper adds to a chunk: its prefix (with the
-/// tagger's name) and its `end`.
 const WRAPPER_BYTES: usize = 128;
 
-/// How many constructors are rewritten, or edits copied, between two
-/// looks at the cancellation request.
 const CHECK_EVERY: usize = 4_096;
-/// How many bytes are added between two looks at it.
 const CHECK_BYTES: usize = 1 << 16;
 
-/// Why a chunk was not instrumented.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stop {
-    /// It would grow past [`MAX_ADDED_BYTES`], or past what is left of
-    /// the pass's rewritten-source allowance
-    /// ([`MAX_REWRITTEN_BYTES`](super::limits::MAX_REWRITTEN_BYTES)).
     Generated,
     Cancelled,
 }
 
-/// The tagger's name: `tapestry_tag<n>` with the least `n` that is not
-/// among `used`, in time linear in `used`.
 fn tagger(used: &[u64]) -> String {
     let mut taken = vec![false; used.len() + 1];
     for &n in used {
@@ -70,16 +24,13 @@ fn tagger(used: &[u64]) -> String {
     format!("{}{n}", String::from_utf8_lossy(TAG_PREFIX))
 }
 
-/// One edit at a byte offset: text inserted, replacing `skip` bytes.
 struct Edit {
     at: usize,
-    /// Ends before starts at the same offset.
     order: u8,
     skip: usize,
     text: String,
 }
 
-/// The Lua line breaks in `b`.
 fn lines(b: &[u8]) -> usize {
     let mut n = 0;
     let mut i = 0;
@@ -101,8 +52,6 @@ fn text(src: &[u8], (s, e): (u32, u32)) -> &str {
         .unwrap_or("")
 }
 
-/// `src` instrumented with the tags of file `file`, looking at
-/// `cancelled` every [`CHECK_EVERY`] constructors.
 pub(crate) fn instrument(
     src: &[u8],
     ast: &Ast,
@@ -110,9 +59,6 @@ pub(crate) fn instrument(
     budget: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, Stop> {
-    // The bytes it may add: [`MAX_ADDED_BYTES`] a file, and what is left
-    // of the pass's rewritten-source allowance (`budget`) once the source
-    // itself and the wrapper are counted.
     let cap = MAX_ADDED_BYTES.min(
         budget
             .checked_sub(src.len() + WRAPPER_BYTES)
@@ -123,7 +69,6 @@ pub(crate) fn instrument(
     let mut added = 0_usize;
     let mut next_check = CHECK_BYTES;
     for (index, f) in ast.funcs.iter().enumerate().skip(1) {
-        // Seen every so many constructors and every so many bytes added.
         if (index % CHECK_EVERY == 0 || added >= next_check) && cancelled() {
             return Err(Stop::Cancelled);
         }
@@ -176,7 +121,6 @@ pub(crate) fn instrument(
                 head(h)
             }
         };
-        // A constructor that ended its statement still ends it.
         let ends = ast.stmt_ends.binary_search(&f.end).is_ok();
         let close = if ends { ");" } else { ")" };
         added = added.saturating_add(edit.text.len() + reader.len() + 3);
@@ -191,15 +135,12 @@ pub(crate) fn instrument(
             return Err(Stop::Generated);
         }
     }
-    // Each marked declaration's `X` passed through the tagger as a
-    // marker, its bytes charged before the edits are kept.
     for (index, m) in ast.marks.iter().enumerate() {
         if index % CHECK_EVERY == 0 && index > 0 && cancelled() {
             return Err(Stop::Cancelled);
         }
         let id = (u64::from(file) << 32) | u64::from(m.decl);
         let close = ",nil,true)";
-        // `T(id,` and the close, measured before either is built.
         let mut digits = 1;
         let mut rest = id;
         while rest >= 10 {
@@ -207,8 +148,6 @@ pub(crate) fn instrument(
             digits += 1;
         }
         let n = t.len() + 1 + digits + 1 + close.len();
-        // A test can spend the allowance first, so the real check
-        // refuses.
         #[cfg(test)]
         let before = {
             if super::tests::fail_at("mark bytes") {
@@ -261,7 +200,6 @@ pub(crate) fn instrument(
     Ok(out)
 }
 
-/// The name an upvalue is read by in a reader.
 fn up_name<'a>(src: &'a [u8], ast: &Ast, up: u32) -> Option<&'a str> {
     if up == CHUNK_ENV {
         return Some("_ENV");
@@ -274,9 +212,6 @@ fn up_name<'a>(src: &'a [u8], ast: &Ast, up: u32) -> Option<&'a str> {
     })
 }
 
-/// The capture reader of function `index`: `nil`, or a function
-/// returning its upvalues in their order; `None` when it would be longer
-/// than `room`, measured before it is built.
 fn reader(src: &[u8], ast: &Ast, index: usize, room: usize) -> Option<String> {
     let f = ast.funcs.get(index)?;
     let ups = ast.list(f.upvalues);
@@ -323,14 +258,11 @@ mod tests {
              local f = tapestry_tag0(4294967297,function() return a end,function() return a end);\n\
              return f\nend"
         );
-        // Globals are read through `_ENV`; a name the source uses is not
-        // the tagger's, but one only in a comment or a string is.
         let out = run("local tapestry_tag0 = 1 g = function() return x end");
         assert!(out.starts_with("local tapestry_tag1=...;"), "{out}");
         assert!(out.contains("function() return _ENV end);"), "{out}");
         let out = run("-- tapestry_tag0\ng = \"tapestry_tag0\" f = function() end");
         assert!(out.starts_with("local tapestry_tag0=...;"), "{out}");
-        // A constructor inside an expression is not followed by `;`.
         let out = run("f(function() end)\nreturn function() end");
         assert!(out.contains("end,nil))\n"), "{out}");
         assert!(
@@ -341,9 +273,6 @@ mod tests {
 
     #[test]
     fn the_tagger_s_name_is_found_in_linear_time() {
-        // Names the source uses push the tagger's past them; the same
-        // words in comments do not, and finding it does not rescan the
-        // source per candidate.
         let names: String = (0..20_000)
             .map(|i| format!("tapestry_tag{i} = 1\n"))
             .collect();

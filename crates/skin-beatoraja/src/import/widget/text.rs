@@ -1,7 +1,3 @@
-//! Text: the effective string, the font, the box and the
-//! deviations D5, D6, D12 and D13. Text is decorative unless it is
-//! failure presentation (owner decision 16).
-
 use skin_model::{
     Align, FontRef, MAX_FALLBACKS, MAX_TEXT_BYTES, Overflow, Source, TextDef, TextField, TextValue,
     Track,
@@ -18,8 +14,6 @@ use super::super::{Common, Cx, Dst, Opts, Prop};
 use crate::error::ImportError;
 use crate::tree::Scalar;
 
-/// A text record's style ([`Cx::text_style`]): its element's common
-/// part, its box track, font, alignment and overflow.
 pub(in super::super) struct TextStyle {
     pub(in super::super) c: Common,
     pub(in super::super) track: Track,
@@ -28,17 +22,11 @@ pub(in super::super) struct TextStyle {
     pub(in super::super) overflow: Overflow,
 }
 
-/// A text's font as the model draws it.
 enum TextFont {
-    /// A model font, the em the destination's height.
     Model(FontRef),
-    /// A font at the source's size, `size · r` reference pixels, with the
-    /// destination's top kept (`JsonSkinObjectLoader.java:652` at
-    /// `0.8.9`).
     Fixed(FontRef, Q),
 }
 
-/// The chart field of string property `id` 10–16.
 fn field(id: i32) -> Option<TextField> {
     Some(match id {
         10 => TextField::Title,
@@ -52,8 +40,6 @@ fn field(id: i32) -> Option<TextField> {
     })
 }
 
-/// `s` without control characters (C0, DEL, C1), cut at a character
-/// boundary to [`MAX_TEXT_BYTES`] (D6).
 fn clean(s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(MAX_TEXT_BYTES));
     for c in s.chars().filter(|c| !c.is_control()) {
@@ -66,8 +52,6 @@ fn clean(s: &str) -> String {
 }
 
 impl Cx<'_> {
-    /// `literal` cleaned for a text at `at`, a D6 note when that changed it;
-    /// `None` when nothing is left.
     fn cleaned(&mut self, at: Span, literal: &str) -> Option<String> {
         let cleaned = clean(literal);
         if cleaned.is_empty() {
@@ -83,7 +67,6 @@ impl Cx<'_> {
         Some(cleaned)
     }
 
-    /// What `fold` shows, for a text at `at`; `None` for nothing.
     fn folded_text(&mut self, at: Span, fold: TextFold) -> Option<TextValue> {
         match fold {
             TextFold::Literal(s) => self.cleaned(at, &s).map(TextValue::Literal),
@@ -102,7 +85,6 @@ impl Cx<'_> {
         }
     }
 
-    /// A text object.
     pub(in super::super) fn text(&mut self, dst: Dst, rec: u32) -> Result<(), ImportError> {
         let at = dst.span;
         let role = Role::Decorative.or_failure(dst.failure);
@@ -116,8 +98,7 @@ impl Cx<'_> {
             && event.is_none_or(|f| matches!(self.def.arena.scalar(f), crate::tree::Scalar::Null))
             && r.is_some_and(|f| self.def.int(f, "ref").is_ok_and(|r| r == 30));
         // The effective string (`JsonSkinObjectLoader.java:633-636`,
-        // `SkinText.java:102`). A function folds or follows the role, and
-        // it never falls back to `ref`.
+        // `SkinText.java:102`).
         let text = 'text: {
             let resolved = match self.callback_prop(value, "value")? {
                 Prop::Id(n) => property::str_in(self.kind, n),
@@ -196,7 +177,6 @@ impl Cx<'_> {
         else {
             return Ok(());
         };
-        // A bitmap line pushes a quad per character at most.
         let quads = match (font, &text) {
             (FontRef::Bitmap(_), TextValue::Literal(s)) => s.chars().count(),
             (
@@ -209,7 +189,6 @@ impl Cx<'_> {
         self.budget
             .text(u32::try_from(quads).unwrap_or(u32::MAX))
             .map_err(|l| self.limit(at, l))?;
-        // Only text showing the query takes the press as the search box.
         c.search = search && text == TextValue::Selection(skin_model::SelectionText::Query);
         let index = u32::try_from(self.widgets.texts.len()).unwrap_or(u32::MAX);
         self.widgets.texts.push(TextDef {
@@ -218,14 +197,11 @@ impl Cx<'_> {
             align,
             overflow,
         });
-        // D5: text always blends normally.
         c.blend = skin_model::Blend::Alpha;
         self.push(c, Source::Text(index), t)?;
         Ok(())
     }
 
-    /// The `font` record text record `rec` names, `None` when it names
-    /// none.
     pub(in super::super) fn font_rec(&mut self, rec: u32) -> Result<Option<u32>, ImportError> {
         let [font] = self.def.fields(rec, ["font"]);
         let name = self.opt_string(font, "font")?;
@@ -236,11 +212,6 @@ impl Cx<'_> {
         Ok(name.and_then(|n| self.fonts.as_ref().and_then(|m| m.get(&n)).copied()))
     }
 
-    /// Text record `rec`'s style for destination `dst` of `role`: its
-    /// alignment, overflow, font and box track, with the D6, D12 and D13
-    /// notes; `None` when the element was dropped or is never drawn. A
-    /// text's string is its caller's; a song list's row text style draws
-    /// the row's title whatever it names.
     pub(in super::super) fn text_style(
         &mut self,
         role: Role,
@@ -346,7 +317,6 @@ impl Cx<'_> {
                 .ok_or_else(|| self.range(at, "size"))?;
             let [kind] = self.def.fields(font_rec, ["type"]);
             if matches!(self.int_or(kind, "type", 0)?, 1 | 2) {
-                // D13: a distance-field font is drawn with the default font.
                 self.note(
                     Some(at),
                     Severity::Deviation,
@@ -357,7 +327,6 @@ impl Cx<'_> {
                 let Some(font) = self.bitmap_font(role, at, font_rec, &path)? else {
                     return Ok(None);
                 };
-                // D12: the size is rounded to a whole reference pixel.
                 if em.round().map(Q::int) != Some(em) {
                     self.note(
                         Some(at),
@@ -399,8 +368,6 @@ impl Cx<'_> {
                     .and_then(|[l, t, r, _]| coords([l, t, r.checked_sub(l)?, em.round()?])),
             }
             .ok_or_else(|| self.range(at, "dst"))?;
-            // A key the model cannot draw (`TextError::Size`) is its
-            // refusal, located at this element.
             rects.push(v);
         }
         let track = self.model_track(&c, &rects)?;
@@ -416,14 +383,6 @@ impl Cx<'_> {
         }))
     }
 
-    /// The bitmap font of `.fnt` font record `rec` with primary `path`:
-    /// made once per record, its files admitted once per name. A fallback
-    /// that fails is skipped with a note, ignored when the source also
-    /// fails to load it and dropped otherwise; such a loss, kept with the
-    /// font, refuses a critical text whether it made the font or uses it
-    /// later. A primary that fails ignores the element when the source
-    /// also draws nothing, and drops it otherwise. `None` when the element
-    /// went.
     fn bitmap_font(
         &mut self,
         role: Role,
@@ -433,8 +392,6 @@ impl Cx<'_> {
     ) -> Result<Option<u32>, ImportError> {
         let outcome = match self.assets.bitmap_font(rec) {
             Some((o, lost)) => {
-                // A fallback the source draws that this importer lost when
-                // the font was made refuses a critical text.
                 if let Some(failure) = lost.filter(|_| role.refuses()) {
                     self.drop_el(role, at, failure_note(failure))?;
                 }
@@ -460,11 +417,6 @@ impl Cx<'_> {
                         {
                             Ok(f) => fallbacks.push(f),
                             Err(failure) => {
-                                // Where the source draws the fallback, its
-                                // omission is ours: a critical text is
-                                // refused and any other dropped, and the
-                                // loss stays with the font for its later
-                                // users; otherwise it is ignored.
                                 let ours = match failure {
                                     FntFailure::Fnt(e) => !e.kind.upstream_fails(),
                                     FntFailure::Refused => true,
@@ -500,10 +452,9 @@ impl Cx<'_> {
         }
     }
 
-    /// The fallback files of font record `rec`, resolved from the
-    /// definition's folder ([`asset::resolve`]): the `path` of each
-    /// `fallback[]` entry that has one (`JsonSkinObjectLoader.java:
-    /// 637-649`). The count is checked before anything is kept.
+    /// The fallback files of font record `rec`, resolved from the definition's
+    /// folder ([`asset::resolve`]): the `path` of each `fallback[]` entry that
+    /// has one (`JsonSkinObjectLoader.java:637-649`).
     fn fallbacks(&mut self, rec: u32, at: Span) -> Result<Vec<String>, ImportError> {
         let [field] = self.def.fields(rec, ["fallback"]);
         let Some(f) = field else {
@@ -531,7 +482,6 @@ impl Cx<'_> {
     }
 }
 
-/// The note for a `.fnt` file that failed.
 fn failure_note(failure: FntFailure) -> NoteKind {
     match failure {
         FntFailure::Missing | FntFailure::Refused => NoteKind::MissingAsset,
