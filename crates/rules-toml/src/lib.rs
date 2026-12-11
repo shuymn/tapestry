@@ -1,20 +1,3 @@
-//! Rule presets as TOML files (design.md "Language and Crate Structure",
-//! "Settings Files"). `rules` stays free of dependencies, so the file's shape
-//! lives here as a separate set of types that convert to and from
-//! [`RulePreset`] field by field.
-//!
-//! Times are integer µs and gauge values raw units of 1/100000 %, so a file
-//! round-trips to the same canonical bytes and the same hash.
-//!
-//! A file holds a user preset (design.md "User Presets"): its name, which is
-//! also its preset ID, is the file's stem, and the file names nothing
-//! itself. A name is 1 to 64 characters of `a-z`, `0-9`, `-` and `_`, and
-//! never a built-in's ([`rules::BUILT_IN_PRESETS`]); every reader of a user
-//! preset checks it here.
-//!
-//! Before the first release the file's shape may change incompatibly. A file
-//! of an older shape is refused as unreadable, never converted.
-
 use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
@@ -30,51 +13,40 @@ use rules::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Why a preset's text could not be used.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PresetError {
-    /// The name is not a user preset's.
     #[error(transparent)]
     Name(NameError),
-    /// The text is not TOML of the preset's shape.
     #[error(
         "the preset file cannot be read (a file from an older version, one with an `id` \
          among them, is refused, not converted; `eval-cli preset export <built-in> <path>` \
          writes a built-in preset to a new file to edit)"
     )]
     Parse(#[source] toml::de::Error),
-    /// The preset failed its validation.
     #[error("the preset is invalid")]
     Invalid(#[source] RuleError),
 }
 
-/// Why a name cannot be a user preset's.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NameError {
-    /// Not 1 to 64 characters of `a-z`, `0-9`, `-` and `_`.
     #[error(
         "`{0}` is not a preset name: a name is 1 to {MAX_PRESET_NAME} characters of a-z, 0-9, \
          `-` and `_`"
     )]
     NotAName(String),
-    /// A built-in preset's name, which no file may take.
     #[error("`{0}` is the name of a built-in preset")]
     BuiltIn(String),
 }
 
-/// Why a preset file could not be used: the file, and the reason.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the preset file {} cannot be used", .path.display())]
 pub struct PresetFileError {
-    /// The file.
     pub path: PathBuf,
-    /// Why.
     #[source]
     pub cause: PresetFileCause,
 }
 
 impl PresetFileError {
-    /// The file system refused `path` with `kind`.
     #[must_use]
     pub const fn io(path: PathBuf, kind: io::ErrorKind) -> Self {
         Self {
@@ -84,37 +56,24 @@ impl PresetFileError {
     }
 }
 
-/// Why a preset file could not be used.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PresetFileCause {
-    /// The file could not be read.
     #[error("{0}")]
     Io(io::ErrorKind),
-    /// The file is larger than [`MAX_PRESET_FILE_BYTES`].
     #[error(
         "the file is larger than {MAX_PRESET_FILE_BYTES} bytes, the largest preset file accepted"
     )]
     TooLarge,
-    /// The path is a symbolic link, not a file.
     #[error("the path is a symbolic link; a preset file must be a file itself")]
     Link,
-    /// The file is not UTF-8 text.
     #[error("the file is not UTF-8 text")]
     NotUtf8,
-    /// The stem or the text is not a user preset's.
     #[error(transparent)]
     Preset(PresetError),
 }
 
-/// The longest preset name, in characters.
 pub const MAX_PRESET_NAME: usize = 64;
 
-/// Checks that `name` can name a user preset: 1 to [`MAX_PRESET_NAME`]
-/// characters of `a-z`, `0-9`, `-` and `_`, and not a built-in's name.
-///
-/// # Errors
-///
-/// [`NameError::NotAName`] or [`NameError::BuiltIn`].
 pub fn check_user_preset_name(name: &str) -> Result<(), NameError> {
     let valid = (1..=MAX_PRESET_NAME).contains(&name.len())
         && name
@@ -129,11 +88,6 @@ pub fn check_user_preset_name(name: &str) -> Result<(), NameError> {
     Ok(())
 }
 
-/// The user preset name a file at `path` takes: its stem, checked.
-///
-/// # Errors
-///
-/// The stem's [`NameError`]; a stem that is not Unicode is not a name.
 pub fn user_preset_name(path: &Path) -> Result<&str, NameError> {
     let stem = path.file_stem().unwrap_or_default();
     let name = stem
@@ -143,17 +97,6 @@ pub fn user_preset_name(path: &Path) -> Result<&str, NameError> {
     Ok(name)
 }
 
-/// Reads the user preset file at `path`, named by its stem, with its
-/// modification time. The name is checked before the file is opened; the
-/// file is read one byte past [`MAX_PRESET_FILE_BYTES`] at most, and its
-/// content and time come from one open file, so a save that replaces the
-/// file in between cannot pair old content with the new time.
-///
-/// # Errors
-///
-/// The file and why it cannot be used: its stem is not a user preset's
-/// name, the path is a symbolic link, it cannot be read, it is too large or
-/// not UTF-8, or its text is not a valid preset.
 pub fn read_preset_file(path: &Path) -> Result<(RulePreset, Option<SystemTime>), PresetFileError> {
     let error = |cause| PresetFileError {
         path: path.to_owned(),
@@ -162,9 +105,8 @@ pub fn read_preset_file(path: &Path) -> Result<(RulePreset, Option<SystemTime>),
     let name =
         user_preset_name(path).map_err(|e| error(PresetFileCause::Preset(PresetError::Name(e))))?;
     let io = |e: io::Error| error(PresetFileCause::Io(e.kind()));
-    // A link could read a file outside the folder, and its target's changes
-    // would not show in the link's own modification time: the path itself
-    // must be a file, before the open and still after it.
+    // A symbolic link may lead outside the folder, and its own modification
+    // time does not change with its target's.
     let not_link = || match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Err(error(PresetFileCause::Link)),
         Ok(_) => Ok(()),
@@ -187,24 +129,8 @@ pub fn read_preset_file(path: &Path) -> Result<(RulePreset, Option<SystemTime>),
     Ok((preset, modified))
 }
 
-/// The largest preset file a reader accepts, in bytes. A file is untrusted,
-/// so a reader reads one byte past this at most and refuses a longer file.
-/// The tapestry preset takes about 2 KiB, and the largest presets the
-/// canonical encoding's property tests generate (131 gauges, ids of 136
-/// characters TOML escapes) about 160 KiB; a test keeps them below half
-/// the limit.
 pub const MAX_PRESET_FILE_BYTES: usize = 1 << 20;
 
-/// Reads the user preset `name` from TOML and validates it; `name` is its
-/// preset ID.
-///
-/// # Errors
-///
-/// [`PresetError::Name`] for a name no user preset may take
-/// ([`check_user_preset_name`]); [`PresetError::Parse`] for text that is not
-/// a preset file, including an unknown key such as an older file's `id`;
-/// [`PresetError::Invalid`] for a preset that fails
-/// [`RulePreset::validate`].
 pub fn load_preset_toml(name: &str, text: &str) -> Result<RulePreset, PresetError> {
     check_user_preset_name(name).map_err(PresetError::Name)?;
     let file: PresetFile = toml::from_str(text).map_err(PresetError::Parse)?;
@@ -213,12 +139,6 @@ pub fn load_preset_toml(name: &str, text: &str) -> Result<RulePreset, PresetErro
     Ok(preset)
 }
 
-/// Writes a preset as TOML that [`load_preset_toml`] reads back, under any
-/// name, to an equal preset with that ID. The ID is not written.
-///
-/// # Panics
-///
-/// Never for a preset: every field has a TOML form.
 #[must_use]
 pub fn preset_to_toml(p: &RulePreset) -> String {
     toml::to_string(&PresetFile::from(p)).expect("every preset field has a TOML form")
@@ -563,7 +483,6 @@ const fn delta_file(d: GaugeDelta) -> DeltaFile {
 }
 
 impl PresetFile {
-    /// The preset the file holds, named `id`: the file itself names nothing.
     fn into_preset(self, id: String) -> RulePreset {
         let Self {
             version,
@@ -711,8 +630,6 @@ impl PresetFile {
 
 impl From<&RulePreset> for PresetFile {
     fn from(p: &RulePreset) -> Self {
-        // Destructured in full, so a new preset field fails to compile until
-        // the file writes it. The ID is the file's stem, never written.
         let RulePreset {
             id: _,
             version,
