@@ -1001,6 +1001,11 @@ impl Pad {
         Ok(target)
     }
 
+    #[must_use]
+    pub fn choice_waiting(&self) -> bool {
+        !self.lock().choice.is_empty()
+    }
+
     /// The changes waiting for a choice, due from now on.
     pub fn at_choice(&self) {
         let now = self.now();
@@ -1399,6 +1404,7 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
     let mut seq = Seq::Select;
     // The chosen chart's input and the step that set it.
     let mut chart_input: Option<(InputRef, Origin)> = None;
+    let mut choice_presses = false;
     let mut last: Option<Origin> = None;
     for (i, step) in file.step.iter().enumerate() {
         let index = u16::try_from(i + 1).map_err(|_| format!("more than {} steps", u16::MAX))?;
@@ -1414,6 +1420,7 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
         seq = match (seq, step) {
             (Seq::Select, Step::Select(s)) => {
                 deciding.clear();
+                choice_presses = false;
                 match (&s.path, &s.search) {
                     (Some(p), None) => {
                         let target = target(base, p, roots).map_err(at)?;
@@ -1648,6 +1655,7 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
             }
             (Seq::Select, Step::Practice(p)) => {
                 deciding.clear();
+                choice_presses = false;
                 if let Some((c, _)) = results.first() {
                     return Err(format!(
                         "{c}: a practice shows no result: step {} practices",
@@ -1685,7 +1693,13 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                 Seq::Select
             }
             (Seq::Select, Step::Pad(p)) => {
-                steps.push((SelectStep::Pad(pad_step(p).map_err(at)?), o));
+                let step = pad_step(p).map_err(at)?;
+                match step.on {
+                    PadOn::Choice => choice_presses = true,
+                    PadOn::Now if choice_presses => steps.push((SelectStep::DecisionReady, o)),
+                    PadOn::Now | PadOn::Loading | PadOn::Chart => {}
+                }
+                steps.push((SelectStep::Pad(step), o));
                 Seq::Select
             }
             (Seq::Select | Seq::Result, Step::Quit(Empty {})) => {
@@ -5600,6 +5614,63 @@ pub(crate) mod tests {
         )
         .expect_err("a cursor step makes no choice");
         assert!(e.contains("decision and returns belong on select"), "{e}");
+    }
+
+    #[test]
+    fn a_pad_choice_after_choice_presses_waits_for_the_decision_skin() {
+        let dir = folder();
+        let compiled = |steps: &[&str]| {
+            let mut script = parse(&file(None, steps), dir.path()).unwrap().script;
+            let mut got = Vec::new();
+            while let Some(step) = script.front().cloned() {
+                got.push((step, script.origin().unwrap()));
+                script.done();
+            }
+            got
+        };
+        let choose = "pad = { presses = [[\"key1\", 0, 50]] }";
+        let got = compiled(&[
+            "cursor = { path = \"library/a/a.bms\" }",
+            "pad = { on = \"choice\", presses = [[\"key2\", 900, 950]] }",
+            choose,
+            choose,
+            "quit = {}",
+        ]);
+        let waits: Vec<_> = got
+            .iter()
+            .enumerate()
+            .filter(|(_, (s, _))| *s == SelectStep::DecisionReady)
+            .map(|(i, (_, o))| (i, *o))
+            .collect();
+        assert_eq!(waits.len(), 2, "{got:?}");
+        for ((at, o), index) in waits.into_iter().zip([3, 4]) {
+            assert_eq!(o, origin(index, StepKind::Pad), "{got:?}");
+            assert!(
+                matches!(&got[at + 1], (SelectStep::Pad(p), po) if *po == o && p.on == PadOn::Now),
+                "{got:?}"
+            );
+        }
+        for steps in [
+            &[choose, "quit = {}"][..],
+            &[
+                "pad = { on = \"choice\", presses = [[\"key2\", 900, 950]] }",
+                "select = { path = \"library/a/a.bms\", returns = true }",
+                choose,
+                "quit = {}",
+            ],
+            &[
+                "pad = { on = \"choice\", presses = [[\"key2\", 900, 950]] }",
+                "pad = { on = \"chart\", presses = [[\"start\", 0, 50]] }",
+                "select = { path = \"library/a/a.bms\", returns = true }",
+                "quit = {}",
+            ],
+        ] {
+            let without = compiled(steps);
+            assert!(
+                !without.iter().any(|(s, _)| *s == SelectStep::DecisionReady),
+                "{without:?}"
+            );
+        }
     }
 
     /// A `practice` step picks its chart as `select` does, presses P, sets
