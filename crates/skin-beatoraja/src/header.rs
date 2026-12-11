@@ -1,6 +1,3 @@
-//! The header: what a player shows before the skin is built, the user's
-//! options, file choices and offsets among it.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -25,56 +22,38 @@ pub const SIZES: [[u32; 2]; 5] = [
     [3840, 2160],
 ];
 
-/// A definition's header, as resolved for one set of enabled options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
-    /// The screen the skin is made for, as its `type` names it.
     pub kind: ScreenKind,
     pub name: Option<String>,
     pub author: Option<String>,
-    /// Width and height, one of [`SIZES`].
     pub size: [u32; 2],
     pub options: Vec<OptionSpec>,
     pub files: Vec<FileSpec>,
     pub offsets: Vec<OffsetSpec>,
 }
 
-/// A user option (`property`): a choice among items, each enabling one
-/// option number.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OptionSpec {
     pub name: Option<String>,
     pub items: Vec<OptionItem>,
-    /// The default item's name.
     pub def: Option<String>,
 }
 
-/// An item of an option.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OptionItem {
     pub name: Option<String>,
-    /// The option number the item enables; 0 when omitted.
     pub op: i32,
 }
 
-/// A file choice (`filepath`): a path whose last component holds `*`
-/// wildcards and may end in a `|tag|`, and the folder entries that match
-/// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileSpec {
     pub name: Option<String>,
-    /// The path as written, relative to the definition's folder, tag
-    /// included: the key source paths are substituted by.
     pub path: Option<String>,
-    /// The default entry's name, or that name without its extension.
     pub def: Option<String>,
-    /// The matching files and folders, sorted by name. Empty when the
-    /// folder does not exist.
     pub candidates: Vec<String>,
 }
 
-/// A user offset (`offset`): which of a placement's parts the user may
-/// move.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -91,23 +70,12 @@ pub struct OffsetSpec {
     pub a: bool,
 }
 
-/// Reads definition `file` in skin folder `root` and its header with no
-/// option enabled, as the source's header pass does
-/// (JSONSkinLoader.java:91-113). The definition is returned unresolved
-/// so that [`resolve`] can run again with the options the user picked.
-///
-/// # Errors
-///
-/// What [`Definition::read`], [`resolve`] or [`Resolved::header`] refuse.
 pub fn read_header(root: &Path, file: &str) -> Result<(Definition, Header), ImportError> {
     let mut def = Definition::read(root, file)?;
     let header = resolve(&mut def, &BTreeSet::new())?.header()?;
     Ok((def, header))
 }
 
-/// Whether `name` matches `pattern`, already in ASCII lower case, where
-/// `*` stands for any run of bytes and every other byte matches itself
-/// ignoring ASCII case.
 fn wildcard(name: &[u8], pattern: &[u8]) -> bool {
     let (mut n, mut p) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
@@ -134,31 +102,11 @@ fn wildcard(name: &[u8], pattern: &[u8]) -> bool {
     pattern[p..].iter().all(|&c| c == b'*')
 }
 
-/// Whether a folder entry matches a file choice's pattern, `folded` to
-/// ASCII lower case once for the choice. Case is ignored: the source
-/// globs its `{lower,upper}` pattern (`SkinConfigurationView.java:374-389`
-/// at `0.8.9`) on the target's case-insensitive file system. Only ASCII
-/// letters fold, an intentional subset of that file system's folding.
 fn matches(name: &str, folded: &str) -> bool {
     wildcard(name.as_bytes(), folded.as_bytes())
 }
 
 impl Resolved<'_> {
-    /// The header's records decoded, each count checked before its record
-    /// is added, and each file choice's folder listed.
-    ///
-    /// Records are read literally: ordinary fields, case-sensitive, the
-    /// last of duplicates winning; a record that is no object has every
-    /// field at its default. An option's `item` must be an array of
-    /// objects, whose members, `include` included, are fields
-    /// (`JsonSkin.PropertyItem` has no serializer). `category` is not
-    /// read.
-    ///
-    /// # Errors
-    ///
-    /// A field of the wrong type or out of range, a file choice's path
-    /// that is not a folder and one wildcard name or that leaves the skin
-    /// folder, or a count over [`crate::limits`].
     pub fn header(&mut self) -> Result<Header, ImportError> {
         let d = &mut *self.def;
         let name = opt_string(d, self.name, "name")?;
@@ -179,8 +127,6 @@ impl Resolved<'_> {
                 if !d.arena.is_array(list) {
                     return Err(d.type_error(list, "item", "an array"));
                 }
-                // Sibling links, so nothing is collected before the item
-                // count is checked.
                 let mut next = d.arena.node(list).first_child;
                 while next != NONE {
                     let it = next;
@@ -286,14 +232,10 @@ fn opt_string(
     })
 }
 
-/// File choice `path` without its tag. A last component may end in
-/// `|tag|`, which only tells choices over one pattern apart: the source
-/// lists the text up to the first `|` and after the last
-/// (`SkinConfigurationView.java:374-381` at `0.8.9`) and keys the choice
-/// by the whole path. The form taken is exactly two `|`, the closing one
-/// last, and a tag that is not empty and holds no `/`, `\`, `*` or `|`,
-/// so that the tag follows every `*` and the path's last `*` stays the
-/// pattern's. `None` for any other `|`.
+/// A last component may end in `|tag|`, which only tells choices over one
+/// pattern apart: the source lists the text up to the first `|` and after the
+/// last (`SkinConfigurationView.java:374-381` at `0.8.9`) and keys the choice
+/// by the whole path.
 fn untagged(path: &str) -> Option<&str> {
     let Some((pattern, rest)) = path.split_once('|') else {
         return Some(path);
@@ -302,17 +244,8 @@ fn untagged(path: &str) -> Option<&str> {
     (!tag.is_empty() && !tag.contains(['/', '\\', '*', '|'])).then_some(pattern)
 }
 
-/// The entries matching file choice `path` (node `id`): its folder,
-/// joined to the definition's folder, listed through the skin folder's
-/// root with what remains of the entry allowance, and filtered by its
-/// last component without its tag ([`untagged`]). The whole name, tag
-/// included, as written and joined to the definition's folder, has the
-/// form [`Root::check_name`] requires before it is split. Only the last
-/// component may hold wildcards, and only `*` (`?`, `[`, `]`, `{` and `}`
-/// in the pattern, and any `|` but a tag's, are refused rather than given
-/// the source's meanings); all of this is checked before any folder is
-/// listed. A folder that does not exist has no entries, as the source
-/// skips it (SkinConfigurationView.java:383-386).
+/// A folder that does not exist has no entries, as the source skips it
+/// (SkinConfigurationView.java:383-386).
 fn candidates(d: &mut Definition, id: u32, path: &str) -> Result<Vec<String>, ImportError> {
     let entry_dir = d.entry_dir();
     let full = if entry_dir.is_empty() {
@@ -373,8 +306,6 @@ fn candidates(d: &mut Definition, id: u32, path: &str) -> Result<Vec<String>, Im
 
 #[cfg(test)]
 thread_local! {
-    /// This thread's file choice listings: the folders it asked the root
-    /// to list, and the listed entries the pattern examined.
     static LISTED: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0, 0]) };
 }
 
@@ -392,8 +323,6 @@ mod tests {
         std::fs::write(path, b"").unwrap();
     }
 
-    /// The header of `s.json` in `root` with file choices `paths`, and the
-    /// listings it asked for and the listed entries its patterns examined.
     fn observed(root: &Path, paths: &[&str]) -> (Result<Header, ImportError>, [usize; 2]) {
         let records: Vec<String> = paths
             .iter()
@@ -411,8 +340,6 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         write(d.path(), "bg/a.png");
         write(d.path(), "bg/b.txt");
-        // The positive control: a well-formed tag over the same folder
-        // lists it once and examines both entries.
         let (h, seen) = observed(d.path(), &["bg/*.png|x|"]);
         assert_eq!(h.unwrap().files[0].candidates, ["a.png"]);
         assert_eq!(seen, [1, 2]);
@@ -421,8 +348,6 @@ mod tests {
             assert!(matches!(h, Err(ImportError::Pattern { .. })), "{path}");
             assert_eq!(seen, [0, 0], "{path}");
         }
-        // A malformed tag after a well-formed choice stops before its own
-        // listing.
         let (h, seen) = observed(d.path(), &["bg/*.png|x|", "bg/*.png|y"]);
         assert!(matches!(h, Err(ImportError::Pattern { .. })));
         assert_eq!(seen, [1, 2]);
@@ -450,8 +375,6 @@ mod tests {
                 ..
             })
         ));
-        // Both listings were asked for; only the first one's entries were
-        // examined.
         assert_eq!(seen, [2, MAX_LIST_ENTRIES / 2 + 1]);
     }
 

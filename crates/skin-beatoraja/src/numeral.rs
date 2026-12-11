@@ -1,21 +1,7 @@
-//! A string read as a number (design.md "beatoraja Lua Skins", a slider's
-//! value and the runtime; "Play graphs and visualizers"): ASCII whitespace
-//! ignored at both ends (space, tab, line feed, vertical tab, form feed and
-//! carriage return, Lua's `isspace`), an optional `+` or `-`, then a
-//! decimal numeral, `(d+(.d*)?|.d+)([eE][+-]?d+)?`, the grammar a chart's
-//! decimals use (`bms-parser`'s `decimal`), or, for [`number`], `0x` or
-//! `0X` and hexadecimal digits whose value fits `u64`. The value is rounded
-//! once to the nearest `f64` (an exponent past its range gives an
-//! infinity); anything else, `inf`, `nan`, `1_0`, fullwidth digits or a
-//! sign after `0x` included, is no number.
-
-/// Whether `b` is one of the six ASCII whitespace bytes.
 const fn space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')
 }
 
-/// `s` without whitespace at either end, its sign split off: whether it
-/// is `-`, and the rest.
 fn signed(s: &[u8]) -> (bool, &[u8]) {
     let start = s.iter().position(|&b| !space(b)).unwrap_or(s.len());
     let end = s.iter().rposition(|&b| !space(b)).map_or(start, |i| i + 1);
@@ -26,13 +12,11 @@ fn signed(s: &[u8]) -> (bool, &[u8]) {
     }
 }
 
-/// `s` without its leading ASCII digits, and how many there were.
 fn digits(s: &[u8]) -> (usize, &[u8]) {
     let n = s.iter().take_while(|b| b.is_ascii_digit()).count();
     (n, s.get(n..).unwrap_or_default())
 }
 
-/// An unsigned decimal numeral's value.
 fn unsigned_decimal(s: &[u8]) -> Option<f64> {
     let (whole, rest) = digits(s);
     let (fraction, rest) = match rest {
@@ -57,7 +41,6 @@ fn unsigned_decimal(s: &[u8]) -> Option<f64> {
     std::str::from_utf8(s).ok()?.parse().ok()
 }
 
-/// Hexadecimal digits' value, `None` past `u64`.
 fn unsigned_hex(s: &[u8]) -> Option<f64> {
     if s.is_empty() {
         return None;
@@ -74,15 +57,12 @@ fn unsigned_hex(s: &[u8]) -> Option<f64> {
     Some(v as f64)
 }
 
-/// `s` as a decimal numeral; `None` when it is none.
 #[must_use]
 pub fn decimal(s: &[u8]) -> Option<f64> {
     let (neg, t) = signed(s);
     unsigned_decimal(t).map(|v| if neg { -v } else { v })
 }
 
-/// `s` as a decimal numeral or `0x` and hexadecimal digits; `None` when
-/// it is neither.
 #[must_use]
 pub fn number(s: &[u8]) -> Option<f64> {
     let (neg, t) = signed(s);
@@ -97,7 +77,6 @@ pub fn number(s: &[u8]) -> Option<f64> {
 mod tests {
     use super::{decimal, number};
 
-    /// The grammar, read directly: each row's `number` and `decimal`.
     #[test]
     fn the_grammar_is_read_directly() {
         let two_64 = 18_446_744_073_709_551_616.0;
@@ -154,8 +133,6 @@ mod tests {
         }
     }
 
-    /// Each of the six whitespace bytes is ignored at either end, alone or
-    /// together, and nowhere inside.
     #[test]
     fn whitespace_is_lua_s_six_bytes_at_either_end() {
         for w in [" ", "\t", "\n", "\u{b}", "\u{c}", "\r"] {
@@ -173,8 +150,6 @@ mod tests {
         );
     }
 
-    /// A long fraction is read whole, rounded once: 68 bytes, past any
-    /// 64-byte prefix, and a fraction whose last digit decides.
     #[test]
     fn a_long_numeral_is_read_whole() {
         let s = format!("0.{}1e80", "0".repeat(62));

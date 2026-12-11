@@ -1,11 +1,3 @@
-//! The cursor's chart's images on a selection skin (S10-12): a destination
-//! of system image 100 or 102 becomes a chart image, its stretch kept for
-//! placement; 101 is dropped as an unsupported system object, and the
-//! trimmed stretches are dropped as on play. Options 190 to 193 read the
-//! selection's image fields (`selected.stagefile`, `selected.banner`) with
-//! no guard, in a JSON `op` and a Lua `main_state.option` alike. The
-//! lowered destinations size the chart-image pool cells.
-
 mod common;
 
 use common::play::round;
@@ -23,7 +15,6 @@ const KEY: ChartKey = ChartKey {
     generation: 4,
 };
 
-/// A 640×480 stage file and a 300×80 banner in layer 9.
 const STAGE: ChartUv = ChartUv {
     uv: FrameUv {
         uv: [0.0, 0.0, 0.156_25, 0.117_187_5],
@@ -43,19 +34,14 @@ fn table(stage: bool, banner: bool) -> ChartTable {
     ChartTable::new(stage.then_some(STAGE), None, banner.then_some(BANNER)).keyed(KEY)
 }
 
-/// The model rect (y down, 1080 high) of a reference rect (y up).
 fn model([x, y, w, h]: [i32; 4]) -> [f32; 4] {
     [x as f32, (1_080 - y - h) as f32, w as f32, h as f32]
 }
 
-/// A mark of the fixture's dot under `op` at x `x`, y 500.
 fn mark(op: &str, x: i32) -> String {
     format!(r#"{{"id": "dot", "op": [{op}], "dst": [{{"x": {x}, "y": 500, "w": 8, "h": 8}}]}}"#)
 }
 
-/// `s` drawn on a chart row with `table` set, its fields written as the
-/// player writes them: the x of each mark at y 500, sorted, and the rects
-/// drawn from each image.
 fn frame(s: &mut Sel, table: Option<ChartTable>) -> (Vec<i32>, Vec<[i32; 4]>, Vec<[i32; 4]>) {
     s.view(&view(vec![chart("a")], Some(0), None, None));
     s.sel.set_chart_live(Some(KEY));
@@ -79,11 +65,6 @@ fn frame(s: &mut Sel, table: Option<ChartTable>) -> (Vec<i32>, Vec<[i32; 4]>, Ve
     (marks, of(STAGE), of(BANNER))
 }
 
-/// The shapes of real selection skins lower: a banner (−102) and stage
-/// files (−100) of stretch 1 and 4, and a stage file under 191 with the
-/// default stretch, each drawing from the table where it places it; −101
-/// is dropped with one system note and a trimmed stretch (3) with its
-/// note. 190 to 193 (and a negated 191) read the fields.
 #[test]
 fn selection_chart_images_lower_and_read_the_table() {
     let dsts = format!(
@@ -119,9 +100,6 @@ fn selection_chart_images_lower_and_read_the_table() {
         ]
     );
     assert!(i.skin.has_chart_images());
-    // The stage file's stretch 4 can draw past its destination, so its
-    // cell is the slot; the banner's is its destination, padded and
-    // aligned to 64.
     let cells = i.skin.chart_cells([1_920, 1_080], 2_048);
     assert_eq!(cells.stage.map(Slot::size), Some([1_024, 1_024]));
     assert_eq!(cells.banner.map(Slot::size), Some([640, 192]));
@@ -149,14 +127,11 @@ fn selection_chart_images_lower_and_read_the_table() {
     assert!(stage.is_empty());
     assert_eq!(banner.len(), 1);
 
-    // Not current: 190 and 192 hold, and nothing draws.
     let (marks, stage, banner) = frame(&mut s, None);
     assert_eq!(marks, [1_000, 1_020, 1_040]);
     assert!(stage.is_empty() && banner.is_empty());
 }
 
-/// The Lua skin's reads of 191 (`main_state.option(191)`, `option(-191)`
-/// and `not option(191)`) and 193 read the same fields as the JSON `op`s.
 #[test]
 fn the_image_options_read_the_selection_fields_in_lua() {
     let draw = |x: i32, cond: &str| {
@@ -211,9 +186,6 @@ fn the_image_options_read_the_selection_fields_in_lua() {
         lua.callbacks
     );
     assert!(lua.imported.skin.has_chart_images());
-    // The pool cells come from the lowered destinations: 640 × 400 and
-    // 600 × 160 at scale 1, padded and aligned to 64; `Inner` keeps each
-    // fit's aspect.
     let cell = |w, h| Some(Slot::new([w, h]).unwrap());
     assert_eq!(
         lua.imported.skin.chart_cells([1_920, 1_080], 2_048),

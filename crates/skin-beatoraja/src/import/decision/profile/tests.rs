@@ -2,8 +2,6 @@ use skin_model::decision_timer;
 
 use super::*;
 
-/// The decision options with a constant, by id range and value
-/// (docs/stage3.md §3, Decision).
 const CONSTANTS: &[(i32, i32, bool)] = &[
     (32, 33, false),
     (50, 50, true),
@@ -15,8 +13,6 @@ const CONSTANTS: &[(i32, i32, bool)] = &[
     (1_008, 1_008, false),
 ];
 
-/// Every id of each space has the table's class and no other id has
-/// one: the explicit tables are exactly docs/stage3.md §3's.
 #[test]
 fn every_profile_id_has_its_class() {
     for id in -10..=3_000 {
@@ -34,13 +30,10 @@ fn every_profile_id_has_its_class() {
             None => None,
         };
         assert_eq!(option(id), want, "option {id}");
-        // Each is a built-in the source's factory knows, so a numeric op
-        // reaches the profile before the declared items.
         if want.is_some() {
             assert!(crate::import::ops::is_builtin(id), "option {id}");
         }
     }
-    // The stage file, banner and back image wait for S10-12.
     for id in 190..=195 {
         assert_eq!(option(id), None, "option {id}");
     }

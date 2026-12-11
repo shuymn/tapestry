@@ -1,9 +1,3 @@
-//! The BGA setting (design.md "Differences from the source", the BGA
-//! setting): options 40 (`bgaoff`) and 41 (`bgaon`) answer from
-//! `player.toml`'s `[bga] mode` and the session's autoplay on every
-//! screen, by number, sign and name, JSON and Lua alike, with no note;
-//! option 171 (`song_bga`) reads the chart's BGA flag on play, beside 170.
-
 mod common;
 
 use bms_model::ChartBuilder;
@@ -15,9 +9,6 @@ use skin_beatoraja::{
 };
 use skin_model::{ChartMetadata, ScreenKind};
 
-/// Each setting the tests run under, and whether it shows the BGA: `on`
-/// does, `off` does not even under autoplay, and `autoplay` does only in
-/// an autoplay session.
 const SETTINGS: [(Bga, bool); 4] = [
     (
         Bga {
@@ -53,8 +44,6 @@ const SETTINGS: [(Bga, bool); 4] = [
     ),
 ];
 
-/// A 1920×1080 play skin with source `a` (64×64) and image `i`, and
-/// `rest` after them.
 fn play_json(rest: &str) -> String {
     format!(
         "{{\"type\": 0, \"w\": 1920, \"h\": 1080,\n\
@@ -64,14 +53,12 @@ fn play_json(rest: &str) -> String {
     )
 }
 
-/// `json` imported on play under `bga`, with the folder its atlas reads.
 fn imported_in(json: &str, bga: Bga) -> (tempfile::TempDir, Imported) {
     let d = skin_with(json, &[("a.png", 64, 64)]);
     let i = import_with(d.path(), |c| c.bga = bga).unwrap_or_else(|e| panic!("{e:?}"));
     (d, i)
 }
 
-/// The widths drawn at 0 ms over a chart whose BGA flag is `bga`.
 fn widths(skin: skin_model::Skin, bga: Option<bool>) -> Vec<i32> {
     let chart = ChartBuilder::new(150_000).build().unwrap();
     let meta = ChartMetadata {
@@ -84,13 +71,10 @@ fn widths(skin: skin_model::Skin, bga: Option<bool>) -> Vec<i32> {
     w
 }
 
-/// A destination of `i` under `op`, drawn `w` wide.
 fn under(op: &str, w: i32) -> String {
     format!("{{\"id\": \"i\", \"op\": [{op}], \"dst\": [{{\"w\": {w}, \"h\": 10}}]}}")
 }
 
-/// The play destinations of [`options_40_41_follow_mode`]: each option by
-/// number, sign or name, and its width.
 const PLAY_OPS: [(&str, i32); 10] = [
     ("41", 10),
     ("40", 11),
@@ -104,12 +88,6 @@ const PLAY_OPS: [(&str, i32); 10] = [
     ("-171", 19),
 ];
 
-/// Options 40 and 41 follow the setting alone on play, whatever the
-/// chart's BGA flag: with the BGA shown 41 holds and 40 does not, hidden
-/// the reverse. 171 holds only on a chart with a BGA and 170 only on a
-/// chart known without one, whatever the setting; on a chart whose flag is
-/// unknown neither does. The decision and result screens answer 40 and 41
-/// alike.
 #[test]
 fn options_40_41_follow_mode() {
     let dsts: Vec<String> = PLAY_OPS.iter().map(|&(op, w)| under(op, w)).collect();
@@ -136,8 +114,6 @@ fn options_40_41_follow_mode() {
     }
 }
 
-/// The decision and result fixtures' options: each a selection fixture
-/// image, drawn at its own row.
 const SCREEN_OPS: [(&str, &str, i32); 4] = [
     ("40", "lamp", 100),
     ("-40", "lab", 200),
@@ -145,7 +121,6 @@ const SCREEN_OPS: [(&str, &str, i32); 4] = [
     ("-41", "b0", 400),
 ];
 
-/// The tops a decision skin under `bga` draws [`SCREEN_OPS`] at.
 fn decision_tops(bga: Bga) -> Vec<f32> {
     let dsts: Vec<String> = SCREEN_OPS
         .iter()
@@ -168,7 +143,6 @@ fn decision_tops(bga: Bga) -> Vec<f32> {
     tops
 }
 
-/// The tops of [`SCREEN_OPS`] whose option holds with the BGA `shown`.
 fn decision_want(shown: bool) -> Vec<f32> {
     let mut want: Vec<f32> = SCREEN_OPS
         .iter()
@@ -179,7 +153,6 @@ fn decision_want(shown: bool) -> Vec<f32> {
     want
 }
 
-/// The images of [`SCREEN_OPS`] a result skin under `bga` draws.
 fn result_drawn(bga: Bga) -> Vec<[u8; 2]> {
     use common::result::{Res, best, folder, graph_json, ready};
     let dsts: Vec<String> = SCREEN_OPS
@@ -211,13 +184,10 @@ fn result_drawn(bga: Bga) -> Vec<[u8; 2]> {
     drawn
 }
 
-/// The images of [`SCREEN_OPS`] whose option holds with the BGA `shown`.
 fn result_want(shown: bool) -> Vec<[u8; 2]> {
     result_images(&[!shown, shown])
 }
 
-/// The images under 40 and −41 when `which[0]`, those under −40 and 41
-/// when `which[1]`, sorted.
 fn result_images(which: &[bool; 2]) -> Vec<[u8; 2]> {
     use common::selection::{B0, BAR, LABEL, LAMP};
     let mut v = Vec::new();
@@ -231,10 +201,6 @@ fn result_images(which: &[bool; 2]) -> Vec<[u8; 2]> {
     v
 }
 
-/// No note names the setting: a play skin whose parts read 40 and 41 by
-/// number, sign and name, in `op` and `draw`, imports under every setting
-/// with no note but the one any condition known false gives its part,
-/// `Ignored` at `op`, one for each part whose option does not hold.
 #[test]
 fn no_note_names_the_setting() {
     let json = play_json(
@@ -255,8 +221,6 @@ fn no_note_names_the_setting() {
     }
 }
 
-/// A Lua play skin with source `a` and image `i`, `prelude` after `ms`,
-/// and `dsts` as its destinations.
 fn lua_play_text(prelude: &str, dsts: &str) -> String {
     format!(
         "local skin = {{ type = 0, name = \"t\", w = 1920, h = 1080 }}\n\
@@ -272,7 +236,6 @@ fn lua_play_text(prelude: &str, dsts: &str) -> String {
     )
 }
 
-/// `text` imported as a Lua play skin under `bga`, with its folder.
 fn lua_play(text: &str, bga: Bga) -> (tempfile::TempDir, skin_beatoraja::LuaImported) {
     let d = common::skin(&[("s.luaskin", text)]);
     common::png(d.path(), "a.png", 64, 64);
@@ -286,11 +249,6 @@ fn lua_play(text: &str, bga: Bga) -> (tempfile::TempDir, skin_beatoraja::LuaImpo
     (d, i)
 }
 
-/// A Lua play skin reads the setting in its configured pass, while it
-/// builds its tables, and in a `draw` callback the import lowers (the id a
-/// numeral, a helper's parameter or a folded sum), with no note: with the
-/// BGA shown the parts reading 41 draw and those reading 40 do not,
-/// hidden the reverse.
 #[test]
 fn a_lua_play_skin_reads_the_setting() {
     let dsts = "{ id = \"i\", dst = { { w = w, h = 10 } } },\n\

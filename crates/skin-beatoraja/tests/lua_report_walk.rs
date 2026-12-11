@@ -1,13 +1,8 @@
-//! The conversion report's walk and comparison as a developer runs them
-//! (docs/stage3.md §3, the conversion report): the process's exit codes,
-//! and no skin name in what it prints.
-
 use std::path::Path;
 use std::process::{Command, Output};
 
 const EXE: &str = env!("CARGO_BIN_EXE_lua_report");
 
-/// A play skin whose option item `QZXon` loads the module `QZXpart.lua`.
 const ENTRY: &str = "local skin = { type = 0, name = \"QZXname\", w = 1920, h = 1080,\n\
   property = { { name = \"QZXopt\", item = { { name = \"QZXoff\", op = 905 }, { name = \"QZXon\", op = 906 } } } } }\n\
 if not skin_config then return skin end\n\
@@ -61,13 +56,10 @@ fn the_walk_and_the_comparison_exit_by_what_they_found() {
     let (code, out, err) = walk("b");
     assert_eq!(code, 0, "{err}");
     printed.push(out + &err);
-    // Two walks of one build compare unchanged.
     let (code, out, err) = run(&["--compare", path(&records("a")), path(&records("b"))]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains(" 0 new failures, "), "{out}");
     printed.push(out + &err);
-    // A dependency of configuration 2 damaged. Under one build the
-    // importer decided differently on the same input: not judged.
     std::fs::write(root.join("QZXpart.lua"), "not lua (").unwrap();
     let (code, _, err) = walk("c");
     assert_eq!(code, 0, "{err}");
@@ -81,7 +73,6 @@ fn the_walk_and_the_comparison_exit_by_what_they_found() {
         "{out}"
     );
     printed.push(out + &err);
-    // The kept run as another build's: a new failure.
     let kept = std::fs::read_to_string(records("a")).unwrap();
     let other: String = kept
         .lines()
@@ -104,7 +95,6 @@ fn the_walk_and_the_comparison_exit_by_what_they_found() {
         "{out}"
     );
     printed.push(out + &err);
-    // The header changed: the skin is re-baselined.
     std::fs::write(
         root.join("QZXentry.luaskin"),
         ENTRY
@@ -122,7 +112,6 @@ fn the_walk_and_the_comparison_exit_by_what_they_found() {
         "{out}"
     );
     printed.push(out + &err);
-    // A truncated kept run cannot be judged.
     let text = std::fs::read_to_string(records("a")).unwrap();
     let cut = text.rfind("[[record]]").unwrap();
     std::fs::write(records("cut"), &text[..cut]).unwrap();
@@ -130,7 +119,6 @@ fn the_walk_and_the_comparison_exit_by_what_they_found() {
     assert_eq!(code, 2, "{out}{err}");
     assert_eq!(err.trim_end(), "kept: declares 3 records and holds 2");
     printed.push(out + &err);
-    // Fact flags and `--local` are not the walk's.
     for flags in [
         &[
             "--walk",
@@ -158,8 +146,6 @@ fn the_walk_and_the_comparison_exit_by_what_they_found() {
     }
 }
 
-/// An argument that is not valid Unicode: a fixed diagnostic and exit 2,
-/// before anything could print it.
 #[test]
 fn an_argument_that_is_not_unicode_exits_2() {
     #[cfg(windows)]

@@ -1,11 +1,3 @@
-//! The frames a replay plays: a self-made chart, stepped by the evaluator
-//! with a scripted input log, each frame built as the player's view gives
-//! it (`game::render`'s fields: tally, gauges, note facts, input,
-//! completion).
-//!
-//! A script is a play state: its phases (loading, the practice page and
-//! rounds) share one chart and one state clock (s7-06e-2-design.md §3).
-
 use bms_model::{
     Chart, ChartBuilder, HeaderValue, JudgmentHeader, JudgmentHeaderName, Lane, TimeUs,
 };
@@ -14,114 +6,64 @@ use eval::{
     PhysicalInputEvent, Section, SourceId, SourceProfile, Tally,
 };
 
-/// One script: the chart's note count, the state clock at its first
-/// phase, and its phases.
 #[derive(Clone, Debug)]
 pub struct Script {
     pub name: &'static str,
     pub notes: usize,
-    /// The state clock (µs) when the first phase begins.
     pub origin: i64,
     pub phases: Vec<Phase>,
-    /// The speed policy's hi-speed fix every frame gives (image index 55,
-    /// `settings.fix_hispeed`): 0 Classic, Floating 1 to 4.
     pub fix_hispeed: u8,
-    /// The chart's tempo changes after its initial [`BPM`]: each at a
-    /// chart time (µs), in thousandths of a BPM.
     pub tempo: Vec<(i64, i64)>,
-    /// The chart's `#TOTAL`, when it declares one.
     pub total: Option<i64>,
 }
 
-/// One phase of a play state.
 #[derive(Clone, Debug)]
 pub enum Phase {
-    /// The play screen loading: production builds loading frames only.
-    Loading {
-        len_us: i64,
-    },
-    /// The practice page: production builds no frame of the play skin.
-    Page {
-        len_us: i64,
-    },
+    Loading { len_us: i64 },
+    Page { len_us: i64 },
     Round(Round),
 }
 
-/// How a round's frames end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
-    /// Through the last note and the audio tail: a practice round's
-    /// ring-out, or a full play's hold and fade-out.
     Tail,
-    /// The last frame at this chart time.
     Quit(i64),
-    /// Closing from this chart time, then the end.
     QuitClosing(i64),
-    /// The shown gauge's failure starts Closing.
     Fail,
-    /// No frame from this chart time on; the evaluator runs to its end.
     Unbuilt(i64),
 }
 
-/// One round: an attempt of the whole chart or of a section, with its
-/// inputs and how it ends.
 #[derive(Clone, Debug)]
 pub struct Round {
-    /// A section attempt (a practice round), else the whole chart (a full
-    /// play, whose tail holds and fades out as the play skin declares).
     pub section: bool,
-    /// Per note, the offset of its press from the note (µs), `None` for
-    /// no press.
     pub presses: Vec<Option<i64>>,
-    /// Presses with no note near (empty POORs).
     pub ghosts: Vec<i64>,
-    /// Further frame times (chart µs).
     pub extra: Vec<i64>,
     pub end: End,
-    /// The frames show the survival gauge, started at 1 %.
     pub survival: bool,
 }
 
-/// What one frame of a round gives.
 pub struct Step<'e, 'a> {
-    /// The frame's chart time.
     pub now: TimeUs,
-    /// The state clock (µs) since the round began.
     pub rel_us: i64,
     pub effects: &'e [JudgeEvent],
     pub ev: &'e Evaluator<'a>,
-    /// Where Closing began, on the play clock.
     pub closing: Option<TimeUs>,
-    /// Where a full play's fade-out began, on the play clock.
     pub fading: Option<TimeUs>,
 }
 
-/// The chart's initial tempo, in thousandths of a BPM.
 const BPM: i64 = 150_000;
-/// The first note's time and the gap between notes.
 const FIRST: i64 = 1_000_000;
 const GAP: i64 = 400_000;
-/// Frames start this far before chart time 0 (READY) and, in a practice
-/// round, run this long past the last note (the ring-out).
 pub const LEAD: i64 = 1_000_000;
 const TAIL: i64 = 2_000_000;
-/// Closing's length on the play clock.
 const CLOSING: i64 = 500_000;
-/// The most a full play's replayed ending runs past its last note: the
-/// replay builds and keeps every frame, so a longer declared hold or
-/// fade-out, which the player honours whole, is cut here, and the round's
-/// report says so.
 pub const ENDING_SPAN: i64 = 30_000_000;
-/// The state clock at chart time 0 in a whole-chart script: the play
-/// state began this long before (its loading).
 pub const STATE_AT_ZERO: i64 = 1_500_000;
-/// The frame step: 240 Hz.
 pub const STEP: i64 = 4_167;
-/// An outside phase's length.
 const OUTSIDE: i64 = 500_000;
 
 impl Round {
-    /// Every note pressed on time, through the tail.
     pub fn on_time(notes: usize, section: bool) -> Self {
         Self {
             section,
@@ -147,12 +89,10 @@ impl Script {
         }
     }
 
-    /// `full`: 7 notes, every one pressed on time.
     pub fn full() -> Self {
         Self::whole("full", Round::on_time(7, false))
     }
 
-    /// `mixed`: 13 notes, every judgment, misses and empty POORs.
     pub fn mixed() -> Self {
         let mut r = Round::on_time(13, false);
         r.presses = vec![
@@ -174,10 +114,6 @@ impl Script {
         Self::whole("mixed", r)
     }
 
-    /// A practice play state of 7 notes: loading, the page, then `rounds`
-    /// each followed by the page. The last page is compared like every
-    /// outside frame, but no later play frame observes a write made there
-    /// (s7-06e-2-design.md §6.3).
     pub fn practice(name: &'static str, rounds: Vec<Round>) -> Self {
         let mut phases = vec![
             Phase::Loading { len_us: OUTSIDE },
@@ -198,8 +134,6 @@ impl Script {
         }
     }
 
-    /// `rounds`: R1 every note on time; R2 quit after note 3; R3 every
-    /// note on time.
     pub fn rounds() -> Self {
         let r1 = Round::on_time(7, true);
         let mut r2 = Round::on_time(7, true);
@@ -208,8 +142,6 @@ impl Script {
         Self::practice("rounds", vec![r1, r2, r3])
     }
 
-    /// `closing`: R1 shows the survival gauge at 1 % and misses note 1,
-    /// failing into Closing; R2 quits into Closing after note 2.
     pub fn closing() -> Self {
         let mut r1 = Round::on_time(7, true);
         r1.survival = true;
@@ -220,7 +152,6 @@ impl Script {
         Self::practice("closing", vec![r1, r2])
     }
 
-    /// The script named `name`.
     pub fn named(name: &str) -> Option<Self> {
         match name {
             "full" => Some(Self::full()),
@@ -231,7 +162,6 @@ impl Script {
         }
     }
 
-    /// Round `i` (0-based), to change.
     pub fn round_mut(&mut self, i: usize) -> Option<&mut Round> {
         self.phases
             .iter_mut()
@@ -246,8 +176,6 @@ impl Script {
         FIRST + GAP * i64::try_from(i).unwrap_or(i64::MAX / GAP)
     }
 
-    /// The chart: `notes` notes on key 1, at [`BPM`] and its tempo
-    /// changes, with its `#TOTAL`.
     pub fn chart(&self) -> Chart {
         let b = self
             .tempo
@@ -270,13 +198,10 @@ impl Script {
         chart
     }
 
-    /// The last note's time.
     pub fn last_note(&self) -> TimeUs {
         TimeUs(Self::note_time(self.notes.saturating_sub(1)))
     }
 
-    /// A section over the whole chart, its lead-in READY's, each gauge
-    /// starting at `starts`.
     pub fn section(&self, starts: Vec<rules::GaugeValue>) -> Section {
         Section {
             start: TimeUs(0),
@@ -288,7 +213,6 @@ impl Script {
 }
 
 impl Round {
-    /// The input log, in time order: a press and its release 50 ms later.
     fn inputs(&self) -> Vec<PhysicalInputEvent> {
         let mut at: Vec<i64> = self
             .presses
@@ -307,13 +231,6 @@ impl Round {
         out
     }
 
-    /// The chart time the round's frames run to, where its fade-out
-    /// starts, and whether its ending was cut: a practice round runs
-    /// [`TAIL`] past the last note with no fade-out, whatever the skin
-    /// declares; a full play, anchored at its last note, runs to its hold's
-    /// end ([`game::hold_until`]) and then, when it has one, through its
-    /// fade-out ([`game::fade_deadline`]), but at most [`ENDING_SPAN`] past
-    /// the last note, with a fade-out only if it starts by then.
     fn last_time(&self, last_note: i64, ending: game::PlayEnding) -> (i64, Option<TimeUs>, bool) {
         if self.section {
             return (last_note + TAIL, None, false);
@@ -331,8 +248,6 @@ impl Round {
         }
     }
 
-    /// The frame times of one segment: every step from READY through
-    /// `until`, each input's time and the extra times.
     fn times(&self, until: i64) -> Vec<i64> {
         let mut t: Vec<i64> = (0..)
             .map(|k: i64| -LEAD + k * STEP)
@@ -346,13 +261,6 @@ impl Round {
         t
     }
 
-    /// Plays the round over `chart`, calling `frame` once per built frame;
-    /// returns the tally the round settles with, the state time it took,
-    /// and whether its ending was cut at [`ENDING_SPAN`].
-    ///
-    /// # Errors
-    ///
-    /// The evaluator refusing, or `frame`'s error.
     pub fn play(
         &self,
         chart: &Chart,
@@ -390,10 +298,7 @@ impl Round {
             End::Tail | End::Fail => end,
         };
         let mut failed: Option<TimeUs> = None;
-        // A quit is an instant of its own: its frame is built and the
-        // round settles with the tally there, a judgment due at it included.
         let mut times = self.times(cut);
-        // The fade-out's first frame is the wake that ended the hold.
         if let Some(f) = fade.filter(|f| f.0 <= cut) {
             times.push(f.0);
             times.sort_unstable();
@@ -455,8 +360,6 @@ impl Round {
             out.clear();
             ev.advance_to(TimeUs(end), &mut out)
                 .map_err(|e| format!("advance: {e:?}"))?;
-            // The source updates its score data at every judgment, built
-            // frame or not (s7-06e-3-design.md §2a).
             judged(ev.tally());
             last_rel = end + LEAD;
         }
@@ -464,7 +367,6 @@ impl Round {
     }
 }
 
-/// The length of an outside phase.
 impl Phase {
     pub fn outside_len(&self) -> Option<i64> {
         match self {
@@ -489,7 +391,6 @@ fn set(at: i64, value: i32) -> PhysicalInputEvent {
     }
 }
 
-/// One source binding control `n` to lane `n`, with no offset.
 fn device() -> DeviceProfile {
     DeviceProfile {
         sources: vec![SourceProfile {

@@ -1,9 +1,3 @@
-//! The play's settings bridges and empty states (S10-13b): image index
-//! 55, the speed policy's hi-speed fix, and number 12, the display
-//! offset, from the frame's live presentation, while loading too; image
-//! index 75 off; options 84, 280-283, 289 and 400 false; text 1003
-//! empty. JSON and Lua alike.
-
 mod common;
 
 use bms_model::TimeUs;
@@ -13,7 +7,6 @@ use skin_beatoraja::lua::Disposition;
 use skin_beatoraja::{Cancel, Config, DeviationId, LuaImported, NoteKind, read_lua_header};
 use skin_model::{FrameReadouts, LaneView};
 
-/// The readouts of a frame showing no lanes, with hi-speed fix `fix`.
 fn fixed(fix: u8) -> FrameReadouts {
     FrameReadouts {
         fix_hispeed: fix,
@@ -21,7 +14,6 @@ fn fixed(fix: u8) -> FrameReadouts {
     }
 }
 
-/// Each quad's frame: its index in the uv table.
 fn frames(uvs: &skin_model::UvTable, quads: &[skin_model::Quad]) -> Vec<usize> {
     quads
         .iter()
@@ -34,8 +26,6 @@ fn frames(uvs: &skin_model::UvTable, quads: &[skin_model::Quad]) -> Vec<usize> {
         .collect()
 }
 
-/// A group of ten 10×10 frames of `a.png` in five runs of two, selected
-/// by image index `index`, untimed.
 fn group(index: i32) -> common::Loaded {
     import_body(&format!(
         r#""image": [{{"id": "g", "src": "a", "w": 50, "h": 20, "divx": 5, "divy": 2,
@@ -44,7 +34,6 @@ fn group(index: i32) -> common::Loaded {
     ))
 }
 
-/// Whether `l` dropped anything as unsupported.
 fn dropped(l: &common::Loaded) -> bool {
     l.report()
         .notes
@@ -52,10 +41,6 @@ fn dropped(l: &common::Loaded) -> bool {
         .any(|n| matches!(n.kind, NoteKind::UnsupportedProperty { .. }))
 }
 
-/// C2: image index 55 selects run `fix` of the frame's hi-speed fix, 0
-/// Classic and Floating 1 to 4, on play frames and on loading frames; it
-/// is kept, read from the live presentation where the source reads the
-/// stored configuration (D4).
 #[test]
 fn index_55_selects_the_frames_hispeed_fix() {
     let l = group(55);
@@ -77,8 +62,6 @@ fn index_55_selects_the_frames_hispeed_fix() {
     }
 }
 
-/// C4: image index 75, the auto-adjust setting, selects run 0 (off),
-/// whatever the frame, with nothing dropped and no deviation.
 #[test]
 fn index_75_selects_off() {
     let l = group(75);
@@ -91,8 +74,6 @@ fn index_75_selects_off() {
     }
 }
 
-/// An EX score of one cell at y = 0, then number `prop` of four cells at
-/// y = 50.
 fn offset_number(prop: &str) -> common::Loaded {
     import_body(&format!(
         r#""value": [
@@ -104,8 +85,6 @@ fn offset_number(prop: &str) -> common::Loaded {
     ))
 }
 
-/// The digits of the number at y = 50 (1 010 on the canvas, which counts
-/// from the top) among `quads`, read through `glyph`.
 fn digits_of(
     glyph: &std::collections::HashMap<[u32; 4], char>,
     quads: &[skin_model::Quad],
@@ -119,10 +98,6 @@ fn digits_of(
     cells.into_iter().map(|(_, c)| c).collect()
 }
 
-/// C3: number 12 is the display offset in whole ms, truncated toward
-/// zero as the selection screen shows it, live after an offset key (the
-/// next frame of the same play reads the new offset), on loading frames
-/// too; it is kept with no note, as the source shows its stored offset.
 #[test]
 fn number_12_shows_the_display_offset() {
     for prop in [r#""ref": 12"#, r#""value": "notesdisplaytiming""#] {
@@ -144,7 +119,6 @@ fn number_12_shows_the_display_offset() {
     }
 }
 
-/// An image drawn `w` wide under each op of `ops`.
 fn drawn_under(ops: &[(String, i32)]) -> common::Loaded {
     let dsts: Vec<String> = ops
         .iter()
@@ -163,8 +137,6 @@ fn widths(rects: &[[i32; 4]]) -> Vec<i32> {
     w
 }
 
-/// Options 280-283 and 289 (the course's stage) and 400 (constant mode),
-/// by id and by name.
 const CONSTANTS: [(i32, &str); 6] = [
     (280, "course_stage1"),
     (281, "course_stage2"),
@@ -174,8 +146,6 @@ const CONSTANTS: [(i32, &str); 6] = [
     (400, "constant"),
 ];
 
-/// C4: each constant option is false and its negation true, by id and by
-/// name, with nothing dropped; while loading too.
 #[test]
 fn play_constants_fold_false() {
     for (id, name) in CONSTANTS {
@@ -193,8 +163,6 @@ fn play_constants_fold_false() {
     }
 }
 
-/// C4: text 1003, the table's level and name, is empty on play: nothing
-/// draws and nothing is dropped, where 1002 stays unsupported.
 #[test]
 fn text_1003_is_empty() {
     let text = |r: i32| {
@@ -218,8 +186,6 @@ fn text_1003_is_empty() {
     )));
 }
 
-/// A Lua play skin of image `i` under each `draw` callback body of
-/// `draws`, destination `k` drawn `10 + k` wide.
 fn lua_skin(draws: &[String]) -> (tempfile::TempDir, skin_beatoraja::LuaHeader) {
     let d = tempfile::tempdir().unwrap();
     let dsts: Vec<String> = draws
@@ -252,8 +218,6 @@ fn lua_import(h: &skin_beatoraja::LuaHeader) -> LuaImported {
     common::lua_play(h, &Config::default(), &Cancel::new()).unwrap()
 }
 
-/// C5: a Lua play callback's `event_index(55)` lowers and reads C2's value
-/// over the five policies.
 #[test]
 fn a_lua_callback_reads_index_55() {
     let draws: Vec<String> = (0..5)
@@ -269,9 +233,6 @@ fn a_lua_callback_reads_index_55() {
     }
 }
 
-/// C3, C4: a Lua play callback's `number(12)` reads the offset truncated
-/// toward zero (−15 600 µs is −15, not a floor's −16) and live; the
-/// constant options fold false and their negations true.
 #[test]
 fn lua_callbacks_read_the_offset_and_the_constants() {
     let draws = [
@@ -312,8 +273,6 @@ fn lua_callbacks_read_the_offset_and_the_constants() {
     assert_eq!(widths(&p.rects(1_000)), want);
 }
 
-/// C4: the configured pass reads the constant options as false on play,
-/// as their callbacks do, so a skin choosing its parts by them imports.
 #[test]
 fn the_configured_pass_reads_the_constants_false() {
     let d = tempfile::tempdir().unwrap();

@@ -1,6 +1,3 @@
-//! C19: a Lua host read and a JSON field of the same selection id get the
-//! same treatment and draw the same frame (docs/stage3.md S10-09d, D12).
-
 mod common;
 
 use common::selection::{DIGITS, IMAGES, SET, Sel, TEXT_T, best, chart, folder_row, view};
@@ -10,8 +7,6 @@ use skin_beatoraja::{
 };
 use skin_model::ScreenKind;
 
-/// The JSON skin: number 71 by `ref`, number 354, an image under op 2 and
-/// one under `draw` 625.
 fn json_body() -> String {
     format!(
         r#""imageset": [{SET}], "text": [{TEXT_T}],
@@ -29,7 +24,6 @@ fn json_body() -> String {
     )
 }
 
-/// The Lua skin of the same elements, each read through `main_state`.
 fn lua_entry() -> String {
     let images: String = [
         ("b0", 0),
@@ -91,15 +85,12 @@ fn lua_reads_and_json_fields_draw_the_same_frames() {
         LuaOutcome::Imported(i) => i,
         LuaOutcome::Pending(p) => panic!("{p:?}"),
     };
-    // 71, option 2 and option 625 lower; 354 (a density metric, omitted on
-    // selection) does not, and is dropped as the JSON `ref` is.
     let lowered = lua
         .callbacks
         .iter()
         .filter(|d| **d == Disposition::Lowered)
         .count();
     assert_eq!(lowered, 3, "{:?}", lua.callbacks);
-    // The same note on both paths, at the same severity.
     let dropped = |r: &skin_beatoraja::Report| -> Vec<_> {
         r.notes
             .iter()
@@ -123,20 +114,15 @@ fn lua_reads_and_json_fields_draw_the_same_frames() {
     ] {
         a.view(&v);
         b.view(&v);
-        // Every quad whole (rect, uv, layer, colour, rotation) and every
-        // run (blend, clip).
         assert_eq!(a.frame(0), b.frame(0));
         assert_eq!(a.batch.runs(), b.batch.runs());
     }
-    // The chart shows its EX score and the op-2 image; the folder neither.
     let mut row = chart("a");
     row.score = best(321, 0, 1);
     a.view(&view(vec![row], Some(0), Some(500), None));
     assert_eq!(a.digits(0), "321");
 }
 
-/// The configured pass of Lua selection skin `entry` in `l` (beside the
-/// selection fixtures' sheet and font), on a selection scene.
 fn import_lua_in(
     l: &tempfile::TempDir,
     entry: &str,
@@ -151,13 +137,10 @@ fn import_lua_in(
     }
 }
 
-/// [`import_lua_in`] a folder of its own, dropped after.
 fn import_lua(entry: &str) -> Result<skin_beatoraja::LuaImported, skin_beatoraja::ImportError> {
     import_lua_in(&common::selection::folder(""), entry)
 }
 
-/// A Lua selection skin: one placement whose `liston` holds `on` besides
-/// its keys, the title, and `more` statements before it returns.
 fn lua_skin(on: &str, more: &str) -> String {
     format!(
         "local skin = {{ type = 5, name = \"t\", w = 1920, h = 1080 }}\n\
@@ -179,8 +162,6 @@ fn lua_skin(on: &str, more: &str) -> String {
     )
 }
 
-/// A Lua `draw` that lowers to a constant false folds as the JSON
-/// condition of the same id does: on the selected row it refuses.
 #[test]
 fn a_lua_draw_known_false_folds_as_json_does() {
     let entry = lua_skin("draw = function() return ms.option(625) end,", "");
@@ -191,10 +172,7 @@ fn a_lua_draw_known_false_folds_as_json_does() {
         }) => {}
         other => panic!("{:?}", other.map(|i| i.callbacks)),
     }
-    // One reading a live option is kept.
     import_lua(&lua_skin("draw = function() return ms.option(2) end,", "")).unwrap();
-    // A composed one that folds false (`not` of a constant true), on the
-    // selected row, the title and the list element alike.
     let composed = "function() return not ms.option(50) end";
     for (on, more, part) in [
         (
@@ -220,8 +198,6 @@ fn a_lua_draw_known_false_folds_as_json_does() {
     }
 }
 
-/// A Lua timer read takes the selection profile's timers: 11 is the
-/// change timer, drawn while it is on.
 #[test]
 fn lua_timer_reads_take_the_selection_timers() {
     let more = "table.insert(skin.destination, { id = \"b1\",\n\
@@ -246,10 +222,6 @@ fn lua_timer_reads_take_the_selection_timers() {
     assert!(drawn(&mut s));
 }
 
-/// Lua text and image index reads take the selection bridges as their
-/// JSON `ref`s do: text 30 (the query), 1000 (the place) and 205 (the
-/// fifth target before the chosen one) and image index 370 (the selected
-/// row's clear type).
 #[test]
 fn lua_reads_take_the_selection_text_and_index_bridges() {
     let more = "table.insert(skin.text, { id = \"q\", font = \"f\", size = 10,\n\
@@ -287,7 +259,6 @@ fn lua_reads_take_the_selection_text_and_index_bridges() {
     assert!(texts.iter().any(|(_, t)| t == "Q"), "{texts:?}");
     assert!(texts.iter().any(|(_, t)| t == "X > "), "{texts:?}");
     assert!(texts.iter().any(|(_, t)| t == "P5"), "{texts:?}");
-    // A normal clear: the source's clear type 5, image 5 of the set.
     let at_700: Vec<[u8; 2]> = s
         .drawn(0)
         .into_iter()
@@ -295,13 +266,10 @@ fn lua_reads_take_the_selection_text_and_index_bridges() {
         .map(|(t, _)| t)
         .collect();
     assert_eq!(at_700, [common::selection::B1]);
-    // An unplayed chart: no clear type, nothing drawn.
     s.view(&view(vec![chart("u")], Some(0), None, None));
     assert!(s.drawn(0).iter().all(|(_, r)| r[0] != 700.0));
 }
 
-/// Readouts at 3 725 999 ms of uptime (1 h, 2 min, 5 s), 59 presents and
-/// 2026-10-12 21:47:58.
 const APP: skin_model::AppReadouts = skin_model::AppReadouts {
     fps: 59,
     uptime_us: 3_725_999_000,
@@ -315,9 +283,6 @@ const APP: skin_model::AppReadouts = skin_model::AppReadouts {
     },
 };
 
-/// Numbers 20 to 29 on selection read the frame's application readouts
-/// by `ref` and by name (docs/stage3.md S10-09e;
-/// `skin/property/IntegerPropertyFactory.java:98-107`), with no note.
 #[test]
 fn json_numbers_20_to_29_read_the_application_readouts() {
     for (prop, want) in [
@@ -352,9 +317,6 @@ fn json_numbers_20_to_29_read_the_application_readouts() {
     }
 }
 
-/// A Lua selection callback's `number(27)` lowers and reads the frame's
-/// uptime hours: drawn at 1 h, not at 2 h; number 354 stays omitted, noted
-/// as its JSON `ref` is.
 #[test]
 fn a_lua_number_27_lowers_to_the_uptime_hours() {
     let more = "table.insert(skin.destination, { id = \"b1\",\n\
@@ -392,11 +354,6 @@ fn a_lua_number_27_lowers_to_the_uptime_hours() {
     assert!(!drawn(&mut s));
 }
 
-/// A Lua image's or image set's `act` and `click` become its action as a
-/// JSON one's do, and `mouseRect` its hover rect; a Lua `act` function
-/// calling `main_state.event_exec(15)` is never run and has no target,
-/// ignored with its note, and a `draw` calling it gives none either
-/// (design.md T09).
 #[test]
 fn lua_actions_take_the_json_import() {
     use skin_model::{Button, PointerHit};
@@ -430,16 +387,13 @@ fn lua_actions_take_the_json_import() {
     s.frame(0);
     let hit = |s: &Sel, at| s.skin.hit_at(&s.sel, at, [1_920, 1_080], Button::Left).hit;
     let action = |event, arg| Some(PointerHit::Action { event, arg });
-    // Type 2 by halves, type 3 by top and bottom, type 1 negated.
     assert_eq!(hit(&s, [10.0, 1_030.0]), action(15, -1));
     assert_eq!(hit(&s, [90.0, 1_030.0]), action(15, 1));
     assert_eq!(hit(&s, [250.0, 990.0]), action(12, 1));
     assert_eq!(hit(&s, [250.0, 1_070.0]), action(12, -1));
     assert_eq!(hit(&s, [650.0, 1_030.0]), action(315, -1));
-    // The function: no target, and neither has the `draw` calling it.
     assert_eq!(hit(&s, [450.0, 1_030.0]), None);
     assert_eq!(hit(&s, [1_050.0, 1_030.0]), None);
-    // The hover rect: the region's bottom half.
     let b1_at_800 = |s: &mut Sel, at| {
         s.pointer = Some(at);
         s.drawn(0).iter().any(|(_, r)| r[0] == 800.0)
@@ -448,10 +402,6 @@ fn lua_actions_take_the_json_import() {
     assert!(!b1_at_800(&mut s, [850.0, 1_000.0]));
 }
 
-/// A Lua skin's song list image whose file is missing takes the JSON
-/// rule: on a non-center slot the slot draws nothing and the skin
-/// imports with the hole noted; on the center slot it refuses as the
-/// selected row.
 #[test]
 fn a_lua_missing_bar_image_takes_the_json_rule() {
     let missing = "table.insert(skin.source, { id = \"m\", path = \"m.png\" })\n\
@@ -471,10 +421,8 @@ fn a_lua_missing_bar_image_takes_the_json_rule() {
     assert_eq!(holes, 2, "{:?}", i.imported.report);
     let mut s = Sel::new(i.imported.skin);
     s.view(&view(vec![chart("a"), chart("b")], Some(0), None, None));
-    // The center's bar alone, at y 900.
     let bars: Vec<f32> = s.drawn(0).into_iter().map(|(_, r)| r[1]).collect();
     assert_eq!(bars, [140.0]);
-    // The center's set with the missing image 0.
     let center = format!("{missing}skin.imageset[1].images = {{ \"x0\" }}");
     match import_lua(&lua_skin("", &center)) {
         Err(skin_beatoraja::ImportError::Essential {
@@ -486,8 +434,6 @@ fn a_lua_missing_bar_image_takes_the_json_rule() {
     }
 }
 
-/// Off play a text's `..` keeps its refusal before its operands: no
-/// literal is folded (the play twin folds, `lua_callbacks.rs`).
 #[test]
 fn a_selection_concatenation_keeps_its_outcome() {
     let more = "table.insert(skin.text, { id = \"c\", font = \"f\", size = 10,\n\

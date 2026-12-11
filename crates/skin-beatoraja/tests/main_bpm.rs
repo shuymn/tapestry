@@ -1,8 +1,7 @@
 //! Number 92, the main BPM, on play (docs/stage3.md "Play readouts"): the
-//! attempt's whole-chart MAIN tempo in whole BPM, truncated as the
-//! source's `(int)` cast (`skin/property/IntegerPropertyFactory.java:167-173`),
-//! drawn while it is known and never while loading. JSON by id and name,
-//! and Lua's `number(92)`.
+//! attempt's whole-chart MAIN tempo in whole BPM, truncated as the source's
+//! `(int)` cast (`skin/property/IntegerPropertyFactory.java:167-173`), drawn
+//! while it is known and never while loading.
 
 mod common;
 
@@ -15,7 +14,6 @@ use skin_model::BpmRange;
 
 const MS: i64 = 1_000;
 
-/// A chart of 10 notes at 120 BPM, then 11 at 180 BPM.
 fn chart() -> bms_model::Chart {
     let b = (0..10).fold(ChartBuilder::new(120_000), |b, i| {
         b.tap(Lane::new(1).unwrap(), TimeUs((1_000 + 100 * i) * MS))
@@ -28,8 +26,6 @@ fn chart() -> bms_model::Chart {
         .unwrap()
 }
 
-/// The chart's range, 120 to 200 BPM: its maximum is neither MAIN nor the
-/// current tempo.
 const RANGE: BpmRange = BpmRange {
     min_x100: 12_000,
     max_x100: 20_000,
@@ -39,8 +35,6 @@ fn tempo(milli: i64) -> Option<Tempo> {
     Tempo::from_milli(milli)
 }
 
-/// An EX score of one cell at y = 0, then number `prop` of four cells at
-/// y = 50.
 fn main_number(prop: &str) -> common::Loaded {
     import_body(&format!(
         r#""value": [
@@ -52,8 +46,6 @@ fn main_number(prop: &str) -> common::Loaded {
     ))
 }
 
-/// The digits of the number at y = 50 (1 010 on the canvas, which counts
-/// from the top) among `quads`, read through `glyph`.
 fn digits_of(
     glyph: &std::collections::HashMap<[u32; 4], char>,
     quads: &[skin_model::Quad],
@@ -67,11 +59,6 @@ fn digits_of(
     cells.into_iter().map(|(_, c)| c).collect()
 }
 
-/// C6: number 92 shows the whole chart's MAIN in whole BPM, truncated
-/// (150.7 shows 150, where rounding shows 151), not the chart's maximum or
-/// its current tempo; nothing without a MAIN tempo; nothing while loading.
-/// It is a play readout, noted D4 (G5: MAIN is tapestry's deterministic
-/// one).
 #[test]
 fn number_92_shows_the_whole_charts_main_truncated() {
     for prop in [r#""ref": 92"#, r#""value": "mainbpm""#] {
@@ -84,7 +71,6 @@ fn number_92_shows_the_whole_charts_main_truncated() {
             "{prop}: {notes:?}"
         );
         assert_eq!(notes.len(), 1, "{prop}: {notes:?}");
-        // The skin's files stay with `l` while its plays build atlases.
         let skin = l.ok().skin.clone();
         let glyph = Drawn::new(skin.clone(), 100).ex_glyphs(1_000);
         for (main, want) in [
@@ -103,14 +89,11 @@ fn number_92_shows_the_whole_charts_main_truncated() {
                 );
             }
         }
-        // Unavailable while loading: no library main tempo yet.
         let mut loader: Loader = main_number(prop).loading();
         assert!(digits_of(&glyph, &loader.frame(100)).is_empty(), "{prop}");
     }
 }
 
-/// A Lua play skin of image `i` under each `draw` callback body of
-/// `draws`, destination `k` drawn `10 + k` wide.
 fn lua_skin(draws: &[&str]) -> (tempfile::TempDir, LuaImported) {
     let d = tempfile::tempdir().unwrap();
     let dsts: Vec<String> = draws
@@ -146,10 +129,6 @@ fn widths(rects: &[[i32; 4]]) -> Vec<i32> {
     w
 }
 
-/// C6: a Lua play callback's `number(92)` lowers and reads the truncated
-/// main BPM: 150 for a 150.7 MAIN, never 151, the maximum 200 or the
-/// current 120; under no MAIN tempo the read is unavailable and nothing
-/// that reads it draws.
 #[test]
 fn a_lua_callback_reads_number_92() {
     let (_d, i) = lua_skin(&[

@@ -1,40 +1,3 @@
-//! The offline replay harness (design.md "beatoraja Lua Skins", the
-//! reference executor; docs/stage3.md S7-06e), for the developer's PC:
-//! `lua_replay [--autoplay on|off] [--class veryhard|hard|normal|easy|veryeasy|none]
-//! [--level <n>] [--option <name> <item>]... [--file <name> <candidate>]...
-//! [--script full|mixed|rounds|closing] [--total <n>|unavailable] [--notes <n>|unavailable]
-//! [--perturb <id>=<delta>]... [--isolation <file>] [--local] [--all] [--walk] <root> <entry> [<root> <entry>]...`
-//!
-//! The import's chart facts are the script chart's gauge total and note
-//! count, as an attempt's are; `--total` and `--notes` replace them, and
-//! `unavailable` leaves a play text's read of them unfolded.
-//!
-//! Each play skin is imported twice. The production import's frames are
-//! built over a self-made chart that the evaluator plays by the script,
-//! the program's trace recorded ([`production`]); the reference import
-//! keeps its configured pass's VM, where each installed object of a
-//! modelled kind is prepared every frame by the source's own path, the
-//! host answering from the recorded frame inputs ([`reference`]). The
-//! comparator matches every source invocation with an agreeing production
-//! invocation or the record production made of that occurrence, and every
-//! production invocation with a source invocation ([`production::compare`]).
-//!
-//! It prints, per skin, the counts, what was attributed and listed, the
-//! roots the reference could not run to their end, and every finding,
-//! located by destination index, field and line; file names only under
-//! `--local`. The exit status is 1 when any skin disagrees, 2 on a usage
-//! error or when the two imports differ.
-//!
-//! `--walk` replays each skin's configurations as `lua_report --walk`
-//! numbers them, the default and each catalogue row toggled alone
-//! ([`catalogue`]), each printed under its index, then lists per skin the
-//! indices that disagreed, were unselectable or did not compare;
-//! `lua_report --catalogue` names a row. It takes no `--option` or `--file`.
-//! A header not read is configuration 0, not compared, and a panic is
-//! printed as `panic` alone, its configuration not compared. Its exit
-//! status is 2 when any configuration was unselectable or not compared,
-//! whether or not another disagrees, else 1 when one disagrees.
-
 #[path = "../lua_report/catalogue.rs"]
 mod catalogue;
 mod hints;
@@ -78,14 +41,10 @@ const USAGE: &str = "usage: lua_replay [--autoplay on|off] \
      [--option <name> <item>]... [--file <name> <candidate>]... [--script full|mixed|rounds|closing] \
      [--total <n>|unavailable] [--notes <n>|unavailable] [--perturb <id>=<delta>]... [--isolation <file>] [--local] [--all] [--walk] <root> <entry> [<root> <entry>]...";
 
-/// What the flags ask for.
 #[derive(Debug)]
 pub struct Options {
-    /// The facts the flags give; the chart's are [`Self::import_facts`]'s.
     pub facts: ImportFacts,
-    /// `--total`'s gauge total, else the script chart's.
     pub total: Option<Fact<i32>>,
-    /// `--notes`'s note count, else the script chart's.
     pub notes: Option<Fact<i32>>,
     pub options: Vec<(String, String)>,
     pub files: Vec<(String, String)>,
@@ -93,22 +52,16 @@ pub struct Options {
     pub perturb: Vec<(i32, i32)>,
     pub isolation: Vec<isolation::Entry>,
     pub local: bool,
-    /// Every finding printed, not only the first [`report::SHOWN`].
     pub all: bool,
     pub walk: bool,
-    /// A test's override of one practice page's point (its ordinal, the
-    /// point).
     #[cfg(test)]
     pub page_point: Option<(usize, i32)>,
-    /// `number` ids a test makes unanswered on every frame.
     #[cfg(test)]
     pub deny: Vec<i32>,
     #[cfg(test)]
     pub panic_at: Option<usize>,
 }
 
-/// The options the flags at the front of `args` give, and the arguments
-/// after them; `None` for a flag it does not read.
 fn parse(mut args: &[String]) -> Option<(Options, &[String])> {
     let mut o = Options {
         facts: ImportFacts::unavailable(ScreenKind::Play),
@@ -204,7 +157,6 @@ fn parse(mut args: &[String]) -> Option<(Options, &[String])> {
     }
 }
 
-/// A chart fact's flag value: a number, or `unavailable`.
 fn chart_fact(v: &str) -> Option<Fact<i32>> {
     if v == "unavailable" {
         Some(Fact::Unavailable)
@@ -214,10 +166,6 @@ fn chart_fact(v: &str) -> Option<Fact<i32>> {
 }
 
 impl Options {
-    /// The import's facts: the flags', with the chart's gauge total and
-    /// note count the script chart's as the player's attempt makes them
-    /// (`game::song_total`, [`skin_model::chart_notes`]), unless a flag
-    /// gives them.
     pub fn import_facts(&self) -> ImportFacts {
         let chart = self.script.chart();
         ImportFacts {
@@ -238,20 +186,12 @@ impl Options {
     }
 }
 
-/// Why a replay did not compare.
 #[derive(Debug)]
 pub enum Stop {
-    /// The skin did not import, or its frames did not build.
     Failed(String),
-    /// The reference import differs from production's.
     Differs,
 }
 
-/// Replays the play skin at `entry` under `root` with `o`.
-///
-/// # Errors
-///
-/// [`Stop`].
 pub fn replay(root: &Path, entry: &str, o: &Options) -> Result<Report, Stop> {
     let h = header(root, entry)?;
     replay_named(root, &h, &o.options, &o.files, o)
@@ -289,8 +229,6 @@ pub fn replay_named(
     let (prod, inputs) = production::record(&skin, recorded, &o.script, level).map_err(fail)?;
     let mut checked = false;
     let mut differs = false;
-    // Each round's reference: a fresh import, checked against production's
-    // once.
     let fresh = || -> Result<reference::Fresh, String> {
         let (out, rec, vm) = h.import_reference(&config, &facts, &cancel);
         let structure = match out.map_err(|e| format!("reference import: {e}"))? {

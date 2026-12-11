@@ -1,6 +1,3 @@
-//! The walk, its records and the comparison (docs/stage3.md §3, the
-//! conversion report).
-
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 
@@ -14,7 +11,6 @@ use super::label::Label;
 use super::record::{Record, Records, SkinEntry, VERSION};
 use super::walk::{self, Disk, Skin, Source};
 
-/// A 64-pixel white PNG.
 fn png() -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_pixel(64, 64, image::Rgba([255; 4]))
@@ -23,7 +19,6 @@ fn png() -> Vec<u8> {
     out.into_inner()
 }
 
-/// A folder holding `files` (paths with `/`, folders made).
 fn folder(files: &[(&str, &[u8])]) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     write(d.path(), files);
@@ -38,10 +33,8 @@ fn write(root: &Path, files: &[(&str, &[u8])]) {
     }
 }
 
-/// The build the tests' walks are marked as.
 const BUILD: &str = "test build";
 
-/// A skin named by its folder and entry.
 fn skin(folder: &str, entry: &str) -> Skin {
     Skin {
         folder: folder.to_owned(),
@@ -49,7 +42,6 @@ fn skin(folder: &str, entry: &str) -> Skin {
     }
 }
 
-/// The walk of `skins` (folder, entry) from disk.
 fn walk_of(skins: &[(&Path, &str)]) -> (Records, String) {
     let list: Vec<(String, String)> = skins
         .iter()
@@ -57,7 +49,6 @@ fn walk_of(skins: &[(&Path, &str)]) -> (Records, String) {
         .collect();
     let named: Vec<Skin> = list.iter().map(|(r, e)| Skin::at(r, e)).collect();
     let (r, summary) = walk::walk(&mut Disk(list), &named, BUILD);
-    // Every record a walk writes passes its own check.
     r.to_text().unwrap();
     (r, summary)
 }
@@ -66,10 +57,6 @@ fn outcomes(r: &Records) -> Vec<&str> {
     r.record.iter().map(|r| r.outcome.as_str()).collect()
 }
 
-/// The play skin of the walk's first test: options `fc` (two items) and
-/// `g` (three named items and one unnamed), an unnamed option, and the
-/// file choice `part`, whose candidates `parts/bad.lua` (not Lua) and
-/// `parts/good.lua` the configured pass runs.
 const W1: &str = "local skin = { type = 0, name = \"t\", w = 1920, h = 1080,\n\
   property = {\n\
     { name = \"fc\", item = { { name = \"off\", op = 905 }, { name = \"on\", op = 906 } }, def = \"off\" },\n\
@@ -138,8 +125,6 @@ fn the_walk_covers_the_default_and_each_catalogued_row() {
     );
 }
 
-/// A JSON result skin: option `fc` and the file choice `num`, whose
-/// candidate `z.png` is not an image and holds the EX score's digits.
 fn json_skin() -> tempfile::TempDir {
     let def = br#"{"type": 7, "w": 1920, "h": 1080,
         "property": [{"name": "fc", "item": [{"name": "off", "op": 905}, {"name": "on", "op": 906}]}],
@@ -197,7 +182,6 @@ fn the_walk_walks_a_json_skins_rows() {
         ],
         "{summary}"
     );
-    // Drawn over the dense view: a result skin's frames are recorded.
     assert!(r.record[0].frames.is_some());
 }
 
@@ -214,7 +198,6 @@ fn a_refused_header_is_one_record() {
         summary.starts_with("skin 0: none, configurations 1, imported 0,"),
         "{summary}"
     );
-    // A stable header refusal compares equal.
     let (again, _) = walk_of(&[(d.path(), "s.luaskin")]);
     let v = compare(&r, &again).unwrap();
     assert_eq!((v.code(), v.unchanged), (0, 1), "{}", v.text);
@@ -222,7 +205,6 @@ fn a_refused_header_is_one_record() {
 
 #[test]
 fn a_library_refusal_is_written() {
-    // `string.format` with a conversion the library refuses.
     let d = folder(&[(
         "s.luaskin",
         b"local skin = { type = 0, name = \"t\", w = 1920, h = 1080 }\n\
@@ -239,9 +221,6 @@ fn a_library_refusal_is_written() {
 
 #[test]
 fn the_walk_imports_under_the_decided_facts() {
-    // Autoplay (option 32), the judge class (option 182) and the play
-    // level (number 96) read while the skin loads: each unavailable
-    // without its fact, which stops the import.
     let play = folder(&[(
         "s.luaskin",
         b"local skin = { type = 0, name = \"t\", w = 1920, h = 1080 }\n\
@@ -261,8 +240,6 @@ fn the_walk_imports_under_the_decided_facts() {
             "PlayLevel = Level(12)"
         ]
     );
-    // A result skin reading the best's BP difference while it loads
-    // imports over the dense view; the plain facts stop it.
     let text = "local skin = { type = 7, name = \"t\", w = 1920, h = 1080 }\n\
                 if not skin_config then return skin end\n\
                 local ms = require(\"main_state\")\n\
@@ -290,8 +267,6 @@ fn the_walk_imports_under_the_decided_facts() {
     assert_ne!(plain.outcome, "imported");
 }
 
-/// A result skin with two runtime callbacks: a number's value and a
-/// draw.
 const RUNTIME: &str = "local skin = { type = 7, name = \"t\", w = 1920, h = 1080 }\n\
     if not skin_config then return skin end\n\
     local ms = require(\"main_state\")\n\
@@ -311,7 +286,6 @@ const RUNTIME: &str = "local skin = { type = 7, name = \"t\", w = 1920, h = 1080
 #[test]
 fn the_walk_record_is_not_the_clocks() {
     let d = folder(&[("s.luaskin", RUNTIME.as_bytes()), ("a.png", &png())]);
-    // The control: with no frame time, the frame's calls run out of it.
     let facts = ImportFacts::unavailable(ScreenKind::Result);
     let s = super::survey_entry(
         d.path().to_str().unwrap(),
@@ -324,14 +298,12 @@ fn the_walk_record_is_not_the_clocks() {
     );
     let status = &s.runtime.unwrap().status;
     assert!(status.contains_key("budget"), "{status:?}");
-    // The walk takes the clock out of the frame.
     let (r, _) = walk_of(&[(d.path(), "s.luaskin")]);
     let rt = r.record[0].runtime.as_ref().unwrap();
     assert_eq!(rt.outputs, 2);
     assert_eq!(rt.status, BTreeMap::from([(Label::fixed("ok"), 2)]));
 }
 
-/// Options and file choices whose names repeat.
 const REPEATS: &str = "local skin = { type = 0, name = \"t\", w = 1920, h = 1080,\n\
   property = {\n\
     { name = \"fc\", item = { { name = \"off\", op = 905 }, { name = \"on\", op = 906 }, { name = \"on\", op = 906 }, { name = \"on\", op = 907 } } },\n\
@@ -355,10 +327,6 @@ fn repeats() -> tempfile::TempDir {
 fn unselectable_rows_are_recorded_not_imported() {
     let d = repeats();
     let (r, summary) = walk_of(&[(d.path(), "s.luaskin")]);
-    // Rows: fc's off, on, on (same op), on (another op); the second fc's
-    // z; p's x.lua, y.lua; the second p's w.lua (not among the first p's
-    // candidates, so the selector cannot name it) and x.lua (which sets
-    // both p).
     assert_eq!(
         outcomes(&r),
         [
@@ -400,13 +368,10 @@ fn a_shared_file_selection_sets_every_choice_of_its_name() {
         s.resolved.unwrap().files
     };
     let p = |c: &str| (Some("p".to_owned()), Some(c.to_owned()));
-    // In both lists: both choices take it.
     assert_eq!(picks("x.lua"), [p("x.lua"), p("x.lua")]);
-    // In the first list only: the second falls back to its default.
     assert_eq!(picks("y.lua"), [p("y.lua"), p("x.lua")]);
 }
 
-/// A change to a header, by what it changes.
 type Change = (&'static str, Box<dyn Fn(&mut Header)>);
 
 fn header() -> Header {
@@ -460,7 +425,6 @@ fn the_digest_covers_the_whole_header_and_the_entry() {
     let base = walk::digest(&header(), &skin("f", "s.luaskin"));
     assert_eq!(base, walk::digest(&header(), &skin("f", "s.luaskin")));
     assert_ne!(base, walk::digest(&header(), &skin("f", "t.luaskin")));
-    // The folder's name, and the boundary between it and the entry.
     assert_ne!(base, walk::digest(&header(), &skin("g", "s.luaskin")));
     assert_ne!(
         walk::digest(&header(), &skin("fs", ".luaskin")),
@@ -500,9 +464,6 @@ fn the_digest_covers_the_whole_header_and_the_entry() {
         ("offset name", Box::new(|h| h.offsets[0].name = None)),
         ("offset id", Box::new(|h| h.offsets[0].id = 2)),
         ("offset flag", Box::new(|h| h.offsets[0].a = true)),
-        // Encoding boundaries: a string moved across two fields, an
-        // empty name against none, an item moved to the next list, and
-        // two candidates whose concatenation is the same.
         (
             "candidate boundary",
             Box::new(|h| {
@@ -535,17 +496,12 @@ fn the_digest_covers_the_whole_header_and_the_entry() {
     }
 }
 
-/// What a scripted header read gives.
 enum Read {
-    /// The skin's own header, from disk.
     Disk,
-    /// Another folder's header (the skin read differently).
     Other(String),
-    /// A refusal's survey.
     Refused(Box<Survey>),
 }
 
-/// A source whose reads and surveys follow a script, then the disk's.
 struct Script {
     disk: Disk,
     reads: VecDeque<Read>,
@@ -603,7 +559,6 @@ fn refused(label: &str) -> Survey {
     }
 }
 
-/// A play skin with no rows.
 fn plain() -> tempfile::TempDir {
     folder(&[(
         "s.luaskin",
@@ -662,19 +617,16 @@ fn two_timeouts_are_inconclusive() {
 #[test]
 fn attempts_that_disagree_are_unstable() {
     let d = plain();
-    // A refusal, then an import.
     let mut s = Script::new(d.path(), vec![], vec![refused("lua Error")]);
     let r = scripted(&mut s);
     assert_eq!(outcomes(&r), ["unstable"]);
     assert_eq!(r.record[0].attempts, ["lua Error", "imported"]);
-    // Two refusals with other labels.
     let mut s = Script::new(
         d.path(),
         vec![],
         vec![refused("lua Error"), refused("lua Syntax")],
     );
     assert_eq!(outcomes(&scripted(&mut s)), ["unstable"]);
-    // The same label over another header.
     let other = w1();
     let mut s = Script::new(
         d.path(),
@@ -691,7 +643,6 @@ fn attempts_that_disagree_are_unstable() {
 fn a_timeout_over_another_header_is_unstable() {
     let d = plain();
     let other = w1();
-    // A refusal over the skin's header, then a timeout over another one.
     let mut s = Script::new(
         d.path(),
         vec![
@@ -730,10 +681,6 @@ fn two_probe_timeouts_are_an_inconclusive_skin() {
     assert_eq!(s.probes, 2);
 }
 
-/// Every label a record takes from its survey is one the default report
-/// prints for that survey: imported and refused configurations, a play
-/// skin with timers and a gauge, a result skin with a runtime frame, and
-/// a library refusal.
 #[test]
 fn record_labels_are_the_default_reports() {
     let w = w1();
@@ -825,8 +772,6 @@ fn record_labels_are_the_default_reports() {
             skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         ),
     ];
-    // The fixtures reach the channels a walk has seen most: timers, a
-    // gauge and a runtime frame's statuses.
     let records: Vec<Record> = surveys
         .iter()
         .map(|s| Record::of(0, 0, ("default", None), s, Vec::new()))
@@ -847,12 +792,9 @@ fn record_labels_are_the_default_reports() {
             seen += 1;
         }
     }
-    // The fixtures give more than their outcomes and kinds.
     assert!(seen > 2 * surveys.len() + 4, "{seen}");
 }
 
-/// A record of skin `skin`, configuration `k`, with `outcome`: a play
-/// survey's, through the record's own path.
 fn rec(skin: usize, k: usize, outcome: &str) -> Record {
     let s = Survey {
         outcome: outcome.to_owned(),
@@ -867,7 +809,6 @@ fn rec(skin: usize, k: usize, outcome: &str) -> Record {
     Record::of(skin, k, toggle, &s, Vec::new())
 }
 
-/// Records of skins, each a digest and its records' outcomes.
 fn run(skins: &[(&str, &[&str])]) -> Records {
     let mut r = Records::new(walk::FACTS, walk::RESULT_FACTS, BUILD);
     for (i, (digest, list)) in skins.iter().enumerate() {
@@ -885,7 +826,6 @@ fn run(skins: &[(&str, &[&str])]) -> Records {
     r
 }
 
-/// `kept` against `new` as a run of another build.
 fn verdict(kept: &Records, new: &Records) -> Verdict {
     let mut new = new.clone();
     new.build = "another build".to_owned();
@@ -938,7 +878,6 @@ fn a_truncated_records_file_is_refused() {
     let text = run(&[("d", &["imported", "imported", "imported"])])
         .to_text()
         .unwrap();
-    // Cut after the second complete record.
     let third = text.match_indices("[[record]]").nth(2).unwrap().0;
     let e = Records::read("kept", &text[..third]).unwrap_err();
     assert_eq!(e, "kept: declares 3 records and holds 2");
@@ -983,7 +922,6 @@ fn a_configuration_that_stops_importing_fails() {
         "{}",
         v.text
     );
-    // A panic is a refusal too.
     let new = run(&[("d", &["imported", "panic"])]);
     assert_eq!(verdict(&kept, &new).code(), 1);
 }
@@ -1052,8 +990,6 @@ fn counts_and_stops_are_reported_not_failed() {
 #[test]
 fn a_changed_catalogue_is_rebaselined() {
     let kept = run(&[("d", &["imported", "imported"]), ("e", &["imported"])]);
-    // The first skin's catalogue changed, and its configuration 1 went
-    // from imported to refused: not compared.
     let new = run(&[("D", &["imported", "lua Error"]), ("e", &["imported"])]);
     let v = verdict(&kept, &new);
     assert_eq!(
@@ -1068,8 +1004,6 @@ fn a_changed_catalogue_is_rebaselined() {
         "{}",
         v.text
     );
-    // A real catalogue change: the digest of a header whose candidate or
-    // path changed differs (`the_digest_covers_the_whole_header_and_the_entry`).
 }
 
 #[test]
@@ -1099,7 +1033,6 @@ fn reordered_skins_are_rebaselined() {
     assert_eq!((v.code(), v.rebaseline), (2, 2), "{}", v.text);
 }
 
-/// Two folders holding one skin, the second's module broken.
 fn twins() -> tempfile::TempDir {
     let entry = b"local skin = { type = 0, name = \"t\", w = 1920, h = 1080 }\n\
         if not skin_config then return skin end\n\
@@ -1137,8 +1070,6 @@ fn swapped_folders_with_one_catalogue_are_rebaselined() {
     );
 }
 
-/// Two packs holding one skin under one folder name, the second's module
-/// broken.
 fn same_named_twins() -> tempfile::TempDir {
     let d = twins();
     for pack in ["a", "b"] {
@@ -1173,7 +1104,6 @@ fn two_walks_of_one_build_that_disagree_are_unstable() {
     let d = twins();
     let one = d.path().join("one");
     let (kept, _) = walk_of(&[(one.as_path(), "s.luaskin")]);
-    // The module changed beneath one build: no verdict on the importer.
     write(&one, &[("part.lua", b"not lua (")]);
     let (new, _) = walk_of(&[(one.as_path(), "s.luaskin")]);
     assert_eq!(kept.build, new.build);
@@ -1187,7 +1117,6 @@ fn two_walks_of_one_build_that_disagree_are_unstable() {
         "{}",
         v.text
     );
-    // The same runs as two builds' give the failure.
     assert_eq!(verdict(&kept, &new).code(), 1);
 }
 
@@ -1270,7 +1199,6 @@ fn catalogue_names_are_escaped() {
     assert_eq!(out.lines().nth(1), Some("option\to\\tp\ti\\nt"));
 }
 
-/// A writer the tests read back.
 #[derive(Clone, Default)]
 struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -1284,7 +1212,6 @@ impl std::io::Write for Shared {
     }
 }
 
-/// The disk's skins, the first survey panicking with a marker.
 struct Panicking {
     disk: Disk,
     panicked: bool,
@@ -1304,10 +1231,6 @@ impl Source for Panicking {
     }
 }
 
-/// The privacy fixture's entry: every name it gives, its strings, an
-/// unknown field, an `id` and a Lua error carry the marker `QZX`. Its
-/// option item `QZXother` makes its module raise; its file choice's
-/// candidate `QZXbad.lua` is not Lua.
 const MARKED: &str = "local skin = { type = 0, name = \"QZXname\", w = 1920, h = 1080, QZXfield = \"QZXvalue\",\n\
   property = { { name = \"QZXoption\", item = { { name = \"QZXitem\", op = 905 }, { name = \"QZXother\", op = 906 } } } },\n\
   filepath = { { name = \"QZXchoice\", path = \"QZXdir/*.lua\", def = \"QZXgood\" } } }\n\
@@ -1320,16 +1243,6 @@ skin.destination = { { id = -110, dst = { { w = 64, h = 64 } } },\n\
   { id = \"QZXid\", draw = m.f, dst = { { w = 8, h = 8 } } } }\n\
 return skin\n";
 
-/// The walk's records, its summary, every comparison's output and error
-/// text, and its panic hook's output hold nothing from a skin: no name,
-/// path, string, `id` or Lua error (each marked `QZX`), and no digest,
-/// though the records hold each skin's digest. The positive controls
-/// show the markers reach the importer: the catalogue prints the option,
-/// item, file-choice and candidate names; the `--local` report the
-/// module's file name and the `id`; the raw import error the entry's
-/// name; the panic's payload its message. The skin's own name, its
-/// unknown field and its string values, and the Lua error's message,
-/// reach no output of the report at all, so no channel controls them.
 #[test]
 fn walk_and_compare_output_hold_nothing_from_the_skin() {
     let base = tempfile::tempdir().unwrap();
@@ -1374,8 +1287,6 @@ fn walk_and_compare_output_hold_nothing_from_the_skin() {
     assert_eq!(first.code, 0, "{}", first.err);
     let hooked = String::from_utf8(hook.0.lock().unwrap().clone()).unwrap();
     assert_eq!(hooked, "panic\n");
-    // A refusal located in a module, the file choice's refusal and the
-    // panic's configuration, attempted again.
     let kept_records = Records::read("kept", &std::fs::read_to_string(&kept).unwrap()).unwrap();
     let skin0: Vec<&Record> = kept_records.record.iter().filter(|r| r.skin == 0).collect();
     assert!(
@@ -1395,7 +1306,6 @@ fn walk_and_compare_output_hold_nothing_from_the_skin() {
         "{}",
         first.out
     );
-    // A dependency damaged: the default stops importing.
     write(&root, &[("QZXdir/QZXgood.lua", b"QZX is not lua (")]);
     let second = super::walk_mode(new.to_str().unwrap(), &mut Disk(skins), &named, "build b");
     assert_eq!(second.code, 0, "{}", second.err);
@@ -1443,7 +1353,6 @@ fn walk_and_compare_output_hold_nothing_from_the_skin() {
             assert!(!p.contains(d.as_str()), "{p}");
         }
     }
-    // The positive controls.
     write(&root, &[("QZXdir/QZXgood.lua", b"return 1")]);
     let catalogue = super::catalogue(&[r.clone(), "QZXentry.luaskin".to_owned()]);
     for name in [

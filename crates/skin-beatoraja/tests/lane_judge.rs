@@ -1,9 +1,3 @@
-//! The lanes' visual states a play skin selects by (docs/stage3.md R3):
-//! image-index properties 500 (the scratch) to 507 (key 7), the source's
-//! per-lane judge value. Scripted input goes through the evaluator to an
-//! imported JSON and Lua skin's image groups, each selecting its frame by
-//! one lane's value.
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, Lane, TimeUs};
@@ -20,7 +14,6 @@ fn lane(n: u8) -> Lane {
     Lane::new(n).unwrap()
 }
 
-/// One source binding control `n` to lane `n`.
 fn device() -> DeviceProfile {
     DeviceProfile {
         sources: vec![SourceProfile {
@@ -36,7 +29,6 @@ fn device() -> DeviceProfile {
     }
 }
 
-/// Control `n` set to `value` at `ms`.
 fn set(ms: i64, n: u8, value: i32) -> PhysicalInputEvent {
     PhysicalInputEvent {
         received: TimeUs(ms * MS),
@@ -48,8 +40,6 @@ fn set(ms: i64, n: u8, value: i32) -> PhysicalInputEvent {
     }
 }
 
-/// The scratch's tap at 1 s; key 1's taps at 1, 2 and 3 s; key 2's long
-/// note from 4 to 4.5 s; key 3's taps at 5 and 5.5 s.
 fn chart() -> Chart {
     ChartBuilder::new(150_000)
         .tap(lane(0), TimeUs(1_000 * MS))
@@ -63,31 +53,21 @@ fn chart() -> Chart {
         .unwrap()
 }
 
-/// The scripted play, each press released 5 ms later unless said.
 fn inputs() -> Vec<PhysicalInputEvent> {
     let mut out = Vec::new();
     let mut tap = |ms: i64, n: u8| {
         out.push(set(ms, n, 1));
         out.push(set(ms + 5, n, 0));
     };
-    // Key 1 30 ms early: GREAT, early.
     tap(970, 1);
-    // The scratch on time: PERFECT.
     tap(1_000, 0);
-    // Key 1 40 ms late: GREAT, late.
     tap(2_040, 1);
-    // 100 ms after that note: an empty POOR against it, late.
     tap(2_100, 1);
-    // 300 ms before the third: an empty POOR, early; it is then missed.
     tap(2_700, 1);
-    // 400 ms after the third, the lane's last: a press matching nothing.
     tap(3_400, 1);
     let mut out2 = out;
-    // Key 2's head 10 ms early, held; released 140 ms before its end:
-    // GOOD under the chart's judge rank, the release farther, early.
     out2.push(set(3_990, 2, 1));
     out2.push(set(4_360, 2, 0));
-    // Key 3 100 ms late, GOOD; 150 ms early, BAD.
     out2.push(set(5_100, 3, 1));
     out2.push(set(5_105, 3, 0));
     out2.push(set(5_350, 3, 1));
@@ -96,8 +76,6 @@ fn inputs() -> Vec<PhysicalInputEvent> {
     out2
 }
 
-/// The evaluation of `inputs` over `chart` under the beatoraja-style
-/// preset.
 fn evaluate(chart: &Chart, inputs: &[PhysicalInputEvent]) -> eval::Evaluation {
     let input = EvalInput {
         events: inputs.to_vec(),
@@ -107,25 +85,19 @@ fn evaluate(chart: &Chart, inputs: &[PhysicalInputEvent]) -> eval::Evaluation {
     eval::evaluate(chart, &input, &rules::beatoraja_style()).unwrap()
 }
 
-/// A play of `skin` over the chart, its frames fed the events and the lane
-/// input up to each frame's time.
 struct Play {
     d: Drawn,
-    /// Per lane, the uv-table index of its group's first frame.
     zero: [usize; 8],
     events: Vec<JudgeEvent>,
     inputs: Vec<PhysicalInputEvent>,
-    /// The events and inputs already delivered.
     next: (usize, usize),
 }
 
 impl Play {
-    /// The scripted play of [`inputs`] over [`chart`].
     fn new(skin: Skin) -> Self {
         Self::of(skin, &chart(), inputs())
     }
 
-    /// The play of `inputs` over `chart`.
     fn of(skin: Skin, chart: &Chart, inputs: Vec<PhysicalInputEvent>) -> Self {
         let events = evaluate(chart, &inputs).events;
         let mut d = Drawn::over(skin, chart);
@@ -144,7 +116,6 @@ impl Play {
         }
     }
 
-    /// The group quads of lane `l`: 10 wide, at `x = 100 · l`.
     fn of_lane(quads: &[Quad], l: usize) -> Vec<&Quad> {
         quads
             .iter()
@@ -160,8 +131,6 @@ impl Play {
             .expect("a frame of the sheet")
     }
 
-    /// Each lane's selected frame in the frame at `ms`, with the events
-    /// and the lane edges up to it; `None` for a lane drawing nothing.
     fn at(&mut self, ms: i64) -> Vec<Option<usize>> {
         let us = ms * MS;
         let (e0, i0) = self.next;
@@ -197,8 +166,6 @@ impl Play {
             .collect()
     }
 
-    /// A fresh attempt over the chart, as a retry prepares it, its events
-    /// and input delivered again from the start.
     fn retry(&mut self) {
         self.d.notes = NoteFacts::new(&self.d.chart);
         self.d.input = InputFacts::NONE;
@@ -207,12 +174,10 @@ impl Play {
     }
 }
 
-/// Lane values, every lane drawn.
 fn lanes(v: [usize; 8]) -> Vec<Option<usize>> {
     v.into_iter().map(Some).collect()
 }
 
-/// The scripted play's frames, each just after its events.
 fn walk(p: &mut Play) {
     assert_eq!(p.at(500), lanes([0; 8]), "before any");
     assert_eq!(p.at(980), lanes([0, 2, 0, 0, 0, 0, 0, 0]), "early GREAT");
@@ -220,7 +185,6 @@ fn walk(p: &mut Play) {
     assert_eq!(p.at(2_040), lanes([1, 3, 0, 0, 0, 0, 0, 0]), "late GREAT");
     assert_eq!(p.at(2_100), lanes([1, 11, 0, 0, 0, 0, 0, 0]), "late empty");
     assert_eq!(p.at(2_700), lanes([1, 10, 0, 0, 0, 0, 0, 0]), "early empty");
-    // The third note's miss, at its late BAD edge, leaves it.
     assert_eq!(p.at(3_300), lanes([1, 10, 0, 0, 0, 0, 0, 0]), "miss");
     assert_eq!(p.at(3_400), lanes([1, 0, 0, 0, 0, 0, 0, 0]), "unmatched");
     assert_eq!(p.at(3_995), lanes([1, 0, 8, 0, 0, 0, 0, 0]), "held");
@@ -229,8 +193,6 @@ fn walk(p: &mut Play) {
     assert_eq!(p.at(5_350), lanes([1, 0, 4, 6, 0, 0, 0, 0]), "early BAD");
 }
 
-/// Eight image groups of twelve 10-wide frames, `ref` 500 to 507, lane
-/// `n`'s at `x = 100 · n`, and a 50-wide image on no condition.
 fn json_skin() -> common::Loaded {
     let images: Vec<String> = (0..8)
         .map(|n| {
@@ -264,21 +226,17 @@ fn json_skin() -> common::Loaded {
     loaded
 }
 
-/// The JSON skin's groups follow the evaluated play, lane by lane.
 #[test]
 fn a_json_skin_shows_each_lane() {
     walk(&mut Play::new(json_skin().ok().skin.clone()));
 }
 
-/// An empty POOR pressed at the exact time of its already judged note
-/// reads early (10), the side its count takes, not late (11).
 #[test]
 fn an_empty_poor_on_its_note_reads_early() {
     let c = ChartBuilder::new(150_000)
         .tap(lane(1), TimeUs(1_000 * MS))
         .build()
         .unwrap();
-    // A GREAT 30 ms early, then a press at the note's exact time.
     let ins = vec![set(970, 1, 1), set(975, 1, 0), set(1_000, 1, 1)];
     let tally = evaluate(&c, &ins).tally;
     assert_eq!(
@@ -291,7 +249,6 @@ fn an_empty_poor_on_its_note_reads_early() {
     assert_eq!(p.at(1_000), lanes([0, 10, 0, 0, 0, 0, 0, 0]), "on time");
 }
 
-/// A retry reads 0 on every lane, until the next judgment.
 #[test]
 fn a_retry_starts_at_zero() {
     let mut p = Play::new(json_skin().ok().skin.clone());
@@ -305,8 +262,6 @@ fn a_retry_starts_at_zero() {
     );
 }
 
-/// While loading, the lanes' states are unavailable: no group draws,
-/// while the unconditioned image, 50 wide, does.
 #[test]
 fn loading_draws_no_lane_state() {
     let mut l: Loader = json_skin().loading();
@@ -315,7 +270,6 @@ fn loading_draws_no_lane_state() {
     }
 }
 
-/// A Lua skin's image groups read the same fields.
 #[test]
 fn a_lua_skin_shows_each_lane() {
     let d = tempfile::tempdir().unwrap();

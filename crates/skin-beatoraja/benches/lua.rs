@@ -1,17 +1,3 @@
-//! CPU benchmarks of importing a Lua skin, each stage apart
-//! (docs/stage3.md §3, Lua evidence), on a generated skin: a header of
-//! 16 options, a configured pass that builds 1,000 images and their
-//! destinations through a local module (data only: a function in the
-//! definition is refused until S7-03).
-//!
-//! - `skin_beatoraja_lua_header_pass`: [`read_lua_header`], the header
-//!   pass's VM, its conversion and the header.
-//! - `skin_beatoraja_lua_configured_execution`, `_conversion`,
-//!   `_teardown` and `_common_import`: the stages of
-//!   [`LuaHeader::timed`], each timed inside the configured pass.
-//! - `skin_beatoraja_lua_refusal_instructions`: a header pass that loops
-//!   until the instruction cap refuses it.
-
 #[path = "../tests/common/mod.rs"]
 mod common;
 

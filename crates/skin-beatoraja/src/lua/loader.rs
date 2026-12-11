@@ -1,38 +1,3 @@
-//! The confined loaders and the source snapshots.
-//!
-//! Lua comes only as text through the skin folder's [`Root`], named as
-//! includes are ([`Root::check_name`]: no rooted, drive, UNC or `:`
-//! names, `..` never above the folder, the canonical path inside it, a
-//! regular file). Neither loader searches the working directory,
-//! environment paths or native modules.
-//!
-//! - `require(name)` loads the module `name`, whose dot-separated parts
-//!   (letters, digits, `_` and `-`) become folders of the entry's folder
-//!   and the last a `.lua` file, as the source's search path of the skin
-//!   folder does; it runs it once a pass, caching its value by the file's
-//!   canonical identity, and refuses a module that requires itself again
-//!   while it loads. `main_state`, `timer_util` and `event_util` are the
-//!   host's modules ([`super::host`]).
-//! - `dofile(name)` runs the file `name`, relative to the entry's folder,
-//!   on every call and returns its chunk's results: how skins compose
-//!   themselves from the selected local parts.
-//!
-//! Each invocation is charged before it does anything (one of
-//! [`MAX_INCLUDE_PARSES`], at most [`MAX_INCLUDE_DEPTH`] active), and
-//! each read of a source, a snapshot reused included, is charged its
-//! bytes. A loader that fails, its source or the chunk it runs, is a
-//! fault: a part that does not load never leaves a partial definition
-//! behind a protected call. The one exception is a `dofile` whose name
-//! leads to no regular file inside the skin folder: Lua's own `dofile`
-//! error, which a protected call catches, the skin going on without
-//! that part ([`dofile`]).
-//!
-//! In the configured pass each chunk is parsed by the analysis's parser
-//! first ([`super::syntax`], once a pass per file) and compiled
-//! instrumented ([`super::instrument`]); a chunk Lua compiles that the
-//! parser refuses is a fault ([`LuaWhy::Unbound`]), and one neither
-//! accepts is Lua's syntax error.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -48,32 +13,22 @@ use crate::error::{ImportError, InputLimit, Loc};
 use crate::limits::{MAX_FILE_BYTES, MAX_INCLUDE_DEPTH, MAX_INCLUDE_PARSES, MAX_INPUT_BYTES};
 use crate::lua::ledger::running;
 
-/// One source read: its identity and its bytes, found by the name it was
-/// asked by ([`Store::source`]).
 #[derive(Clone, Debug)]
 struct Snapshot {
     id: FileId,
     bytes: Arc<[u8]>,
 }
 
-/// The sources one candidate read, shared by its passes as they were
-/// first read, and the files consulted, in order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Store {
     snapshots: Vec<Snapshot>,
-    /// [`Self::snapshots`] by the name each was asked by, and by identity:
-    /// one hash a load.
     by_key: HashMap<String, usize>,
     by_id: HashMap<FileId, usize>,
     pub(crate) dependencies: Vec<String>,
-    /// [`Self::dependencies`] as a set.
     depended: HashSet<String>,
 }
 
 impl Store {
-    /// The source `key` names: its snapshot, or the file read through
-    /// `root` with what remains of the input allowance. Its bytes are
-    /// charged to `used` either way.
     pub(crate) fn source(
         &mut self,
         root: &Root,
@@ -105,8 +60,6 @@ impl Store {
                         source,
                     },
                 })?;
-                // Another spelling of a file already read shares its
-                // snapshot.
                 let bytes = match self.by_id.get(&id).and_then(|&i| self.snapshots.get(i)) {
                     Some(s) => Arc::clone(&s.bytes),
                     None => Arc::from(bytes),
@@ -135,7 +88,6 @@ impl Store {
         Ok((id, bytes))
     }
 
-    /// Records `name` among the files consulted, once.
     pub(crate) fn depend(&mut self, name: &str) {
         if self.depended.insert(name.to_owned()) {
             self.dependencies.push(name.to_owned());
@@ -143,7 +95,6 @@ impl Store {
     }
 }
 
-/// `name` joined to the entry's folder `dir`.
 fn join(dir: &str, name: &str) -> String {
     if dir.is_empty() {
         name.to_owned()
@@ -152,8 +103,6 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
-/// Whether `name` is a module name: dot-separated parts of ASCII letters,
-/// digits, `_` and `-`.
 fn module_name(name: &[u8]) -> Option<String> {
     let s = std::str::from_utf8(name).ok()?;
     let ok = s.split('.').all(|part| {
@@ -165,8 +114,6 @@ fn module_name(name: &[u8]) -> Option<String> {
     ok.then(|| format!("{}.lua", s.replace('.', "/")))
 }
 
-/// Reads and compiles the source `key` names, charging it: its chunk and
-/// identity, or a fault when it cannot be read or does not compile.
 pub(super) fn compile(lua: &Lua, pass: &Pass, key: &str) -> mlua::Result<(Function, FileId)> {
     pass.ledger.check(lua)?;
     let (id, bytes) = pass
@@ -175,8 +122,6 @@ pub(super) fn compile(lua: &Lua, pass: &Pass, key: &str) -> mlua::Result<(Functi
     compile_read(lua, pass, id, &bytes)
 }
 
-/// Compiles the source `id` already read as `bytes`: its chunk, or a
-/// fault when it does not compile.
 fn compile_read(
     lua: &Lua,
     pass: &Pass,
@@ -220,7 +165,6 @@ fn compile_read(
     if code.is_none() {
         return Ok((f, id));
     }
-    // The instrumented chunk returns the skin's chunk, given the tagger.
     let tagger: Function = lua.named_registry_value(sandbox::TAGGER)?;
     let inner = f.call::<Function>(tagger).map_err(|e| {
         let why = match e {
@@ -233,10 +177,6 @@ fn compile_read(
     Ok((inner, id))
 }
 
-/// The instrumented chunk of source `id`, parsed and charged on its first
-/// load in the pass; `None` when it has no constructor, or when neither
-/// the parser nor Lua reads it (Lua's own compilation then reports its
-/// syntax error): the source is compiled as it is.
 fn instrumented(
     lua: &Lua,
     pass: &Pass,
@@ -278,7 +218,6 @@ fn instrumented(
             };
         }
     };
-    // A chunk with no constructor makes no closure: it runs as written.
     if ast.funcs.len() <= 1 {
         pass.parsed.borrow_mut().insert(id.clone(), None);
         return Ok(None);
@@ -286,8 +225,6 @@ fn instrumented(
     let Ok(file) = u16::try_from(pass.files.borrow().len()) else {
         return Err(fail(0, LuaWhy::Limit(LuaLimit::AstNodes)));
     };
-    // The rewritten chunks the pass keeps share one allowance, checked
-    // before each is built.
     let used = pass.rewritten.get();
     let budget = usize::try_from(MAX_REWRITTEN_BYTES)
         .unwrap_or(usize::MAX)
@@ -309,8 +246,7 @@ fn instrumented(
     Ok(Some(code))
 }
 
-/// The line of a syntax error in chunk `name`: Lua prefixes its message
-/// with the chunk's name and the line (`ldebug.c`, `luaG_addinfo`).
+/// Lua prefixes a syntax error with the chunk's name and the line (`ldebug.c`, `luaG_addinfo`).
 fn syntax_loc(name: &str, message: &str) -> Option<Loc> {
     let rest = message.strip_prefix(name)?.strip_prefix(':')?;
     let digits = rest.split(':').next()?;
@@ -321,9 +257,6 @@ fn syntax_loc(name: &str, message: &str) -> Option<Loc> {
     })
 }
 
-/// Runs `f` with `args` through the base library's `xpcall` and the
-/// host's handler: its results, or a fault for any error, located where
-/// it was raised.
 pub(super) fn run(
     lua: &Lua,
     pass: &Pass,
@@ -376,8 +309,6 @@ pub(super) fn run(
         return Err(pass.ledger.fail_lua(lua, LuaWhy::Limit(LuaLimit::Memory)));
     }
     let at = pass.last_error();
-    // An absent `dofile` read that no protected call caught refuses as
-    // the read it is, named and located at its call.
     if let Some(Value::String(e)) = r.pop_front()
         && let Some((name, source)) = pass.escaped_absent(&e.as_bytes())
     {
@@ -389,8 +320,6 @@ pub(super) fn run(
     }))
 }
 
-/// Charges one load invocation and checks the depth, before anything is
-/// read.
 fn invocation(lua: &Lua, pass: &Pass) -> mlua::Result<()> {
     let loads = pass.ledger.counts().loads;
     if loads >= MAX_INCLUDE_PARSES {
@@ -409,7 +338,6 @@ fn invocation(lua: &Lua, pass: &Pass) -> mlua::Result<()> {
     Ok(())
 }
 
-/// Runs `f` one loader deeper.
 fn deeper(lua: &Lua, pass: &Pass, f: Function, args: MultiValue) -> mlua::Result<MultiValue> {
     pass.depth.set(pass.depth.get() + 1);
     let r = run(lua, pass, f, args);
@@ -417,7 +345,6 @@ fn deeper(lua: &Lua, pass: &Pass, f: Function, args: MultiValue) -> mlua::Result
     r
 }
 
-/// A name a loader refuses before reading.
 fn refused(lua: &Lua, pass: &Pass, name: String) -> mlua::Error {
     pass.ledger.fail(ImportError::Read {
         at: running(lua),
@@ -426,16 +353,13 @@ fn refused(lua: &Lua, pass: &Pass, name: String) -> mlua::Error {
     })
 }
 
-/// The string argument of a loader.
 fn name_arg(lua: &Lua, pass: &Pass, args: &MultiValue) -> mlua::Result<Vec<u8>> {
-    // The length is checked on the borrowed bytes, before any copy.
     match args.front() {
         Some(Value::String(s)) if s.as_bytes().len() <= MAX_PATH_BYTES => Ok(s.as_bytes().to_vec()),
         _ => Err(pass.ledger.fail_lua(lua, LuaWhy::LoaderName)),
     }
 }
 
-/// The confined `require`.
 pub(super) fn require(lua: &Lua, pass: &Arc<Pass>) -> mlua::Result<Function> {
     host(lua, pass, 1, |lua, pass, args| {
         pass.import_only(lua)?;
@@ -478,17 +402,8 @@ pub(super) fn require(lua: &Lua, pass: &Arc<Pass>) -> mlua::Result<Function> {
     })
 }
 
-/// The confined `dofile`. A name that passes every name and confinement
-/// rule and leads to no regular file inside the skin folder (no entry, a
-/// path through a file, a folder: [`RootError::Missing`] and
-/// [`RootError::NotAFile`]) is no fault: its face raises the ordinary
-/// error `cannot open <name>`, which a protected call catches, and which
-/// refuses the import as that read when it escapes ([`run`]). Every other
-/// failure, once a source is found its compilation and its chunk's
-/// errors included, is a fault.
 pub(super) fn dofile(lua: &Lua, pass: &Arc<Pass>) -> mlua::Result<Function> {
     sandbox::dofile_face(lua, pass, |lua, pass, args| {
-        // The runtime's phase raises first, before any read is classed.
         pass.import_only(lua)?;
         invocation(lua, pass)?;
         pass.ledger.update(|c| c.dofiles += 1);
@@ -496,7 +411,6 @@ pub(super) fn dofile(lua: &Lua, pass: &Arc<Pass>) -> mlua::Result<Function> {
         let Ok(name) = String::from_utf8(name) else {
             return Err(pass.ledger.fail_lua(lua, LuaWhy::LoaderName));
         };
-        // A wildcard is a file choice left unresolved.
         if name.contains('*') {
             return Err(refused(lua, pass, name));
         }
@@ -527,8 +441,6 @@ pub(super) fn dofile(lua: &Lua, pass: &Arc<Pass>) -> mlua::Result<Function> {
     })
 }
 
-/// What a `dofile` gives its face: the chunk's results, or the message
-/// of a name that leads to no file.
 pub(super) enum Loaded {
     Found(MultiValue),
     Absent(mlua::LuaString),

@@ -1,6 +1,3 @@
-//! Resolution of the header's wrapper-enabled fields: choices, conditions,
-//! conditional items, includes, and what is never read.
-
 mod common;
 
 use std::collections::BTreeSet;
@@ -9,7 +6,6 @@ use common::{header, names, play, skin};
 use skin_beatoraja::{Definition, ImportError, Syntax, read_header, resolve};
 use skin_model::RootError;
 
-/// The option names `body` resolves to with `enabled`.
 fn options(body: &str, extra: &[(&str, &str)], enabled: &[i32]) -> Vec<String> {
     let mut files = vec![("s.json", play(body))];
     files.extend(extra.iter().map(|&(n, t)| (n, t.to_owned())));
@@ -30,8 +26,6 @@ fn a_choice_takes_its_first_branch_that_holds() {
     ]]"#;
     assert_eq!(options(body, &[], &[]), ["any"]);
     assert_eq!(options(body, &[], &[1]), ["one"]);
-    // No branch holding, or one with no value, gives no record; an item
-    // that is no object holds with no value.
     assert!(
         options(
             r#""property": [[{"if": 1, "value": {"name": "a"}}]]"#,
@@ -49,7 +43,6 @@ fn a_choice_takes_its_first_branch_that_holds() {
         .is_empty()
     );
     assert!(options(r#""property": [[5, {"value": {"name": "a"}}]]"#, &[], &[]).is_empty());
-    // A choice's value may be a choice.
     let nested = r#""property": [[{"value": [{"if": 2, "value": {"name": "b"}}, {"value": {"name": "c"}}]}]]"#;
     assert_eq!(options(nested, &[], &[2]), ["b"]);
 }
@@ -70,13 +63,11 @@ fn conditions_take_four_forms() {
     assert!(!cond("[[901, 902], 911]", &[911]));
     assert!(cond("[[901, -902], -911]", &[]));
     assert!(!cond("[[901, -902], -911]", &[902]));
-    // Only number tokens are option numbers.
     assert!(!cond(r#""901""#, &[901]));
     assert!(!cond(r#"[901, "911"]"#, &[901, 911]));
     assert!(!cond(r#"[["901"]]"#, &[901]));
     assert!(!cond("{}", &[]));
     assert!(cond("[]", &[]));
-    // A fraction truncates; a number outside i32 is refused.
     assert!(cond("901.7", &[901]));
     let d = skin(&[(
         "s.json",
@@ -146,12 +137,10 @@ fn includes_supply_arrays_and_records() {
     let list = r#"[{"name": "a"}, {"if": 1, "value": {"name": "b"}}]"#;
     let one = r#"{"name": "single"}"#;
     let extra = [("list.json", list), ("one.json", one)];
-    // In place of the array.
     assert_eq!(
         options(r#""property": {"include": "list.json"}"#, &extra, &[1]),
         ["a", "b"]
     );
-    // As items.
     assert_eq!(
         options(
             r#""property": [{"include": "list.json"}, {"name": "c"}, {"include": "one.json"}]"#,
@@ -160,7 +149,6 @@ fn includes_supply_arrays_and_records() {
         ),
         ["a", "c", "single"]
     );
-    // As a record.
     assert_eq!(
         options(
             r#""property": [[{"value": {"include": "one.json"}}]]"#,
@@ -169,7 +157,6 @@ fn includes_supply_arrays_and_records() {
         ),
         ["single"]
     );
-    // An array included as a record is a choice.
     assert_eq!(
         options(
             r#""property": [[{"value": {"include": "choice.json"}}]]"#,
@@ -205,8 +192,6 @@ fn an_include_resolves_from_the_folder_of_the_file_naming_it() {
 
 #[test]
 fn nothing_is_read_where_wrappers_are_not_enabled() {
-    // Unknown fields, option items and unselected branches never read the
-    // files they name.
     let body = r#""image": {"include": "missing.json"},
         "destination": [{"include": "missing.json"}],
         "property": [
@@ -219,13 +204,11 @@ fn nothing_is_read_where_wrappers_are_not_enabled() {
     assert_eq!(names(&h), ["o"]);
     assert_eq!(h.options[0].items[0].name.as_deref(), Some("i"));
     assert_eq!(h.options[0].items[0].op, 3);
-    // Where they are, a missing file is an error.
     let d = skin(&[(
         "s.json",
         &play(r#""property": {"include": "missing.json"}"#),
     )]);
     let err = header(&d).map(|_| ()).unwrap_err();
-    // The message is this step; the cause is only its source.
     assert!(
         err.to_string().ends_with(": cannot read missing.json"),
         "{err}"
@@ -279,7 +262,6 @@ fn include_cycles_are_refused_before_parsing() {
         }
         other => panic!("{other:?}"),
     }
-    // The same file twice, not nested, is no cycle.
     let d = skin(&[
         (
             "s.json",
@@ -306,9 +288,6 @@ fn a_cycle_through_another_spelling_is_found_by_identity() {
     }
 }
 
-/// Include names that leave the skin folder are refused in the header's
-/// `property` and in every object array the import reads with them, the
-/// four the source registers no serializer for among them.
 #[test]
 fn include_names_leaving_the_folder_are_refused() {
     let outer = tempfile::tempdir().unwrap();
@@ -387,8 +366,6 @@ fn include_names_leaving_the_folder_are_refused() {
     }
 }
 
-/// Opening a FIFO with no writer blocks: the include must be refused from
-/// its type first. The read runs on a thread with a deadline.
 #[cfg(unix)]
 #[test]
 fn a_fifo_include_is_refused_without_opening_it() {

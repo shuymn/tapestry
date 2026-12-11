@@ -1,19 +1,8 @@
-//! Object tables by id, built on first use, in the source's lookup order
-//! (`JsonSkinObjectLoader.java:38-~560`, `PlaySkinObjectLoader.java` at
-//! `0.8.9`): the first record of an id wins in each table, and the first
-//! table that has the id wins, whether or not its object's file, texture
-//! or font loads (design.md "Differences from the source", imported
-//! skins). The play loader sets `note` and keeps looking, so a later play
-//! object of the same id overrides it (`JsonPlaySkinObjectLoader.java:
-//! 37-181`): `note` is looked up last. The selection loader looks up the
-//! common objects, the gauge among them, then its `songlist`
-//! (`JsonSelectSkinObjectLoader.java:30-37`): the play loader's own
-//! objects are never looked up there. The result and decision loaders
-//! look up the common objects alone. A play destination whose id the
-//! judge or the note also holds is refused by the caller
-//! (`Cx::destination`), which asks [`Objects::holds`]; so is failure
-//! presentation that draws nothing of its first object while a later
-//! table holds its id ([`Objects::held_after`]).
+//! The play loader sets `note` and keeps looking, so a later play object of the
+//! same id overrides it (`JsonPlaySkinObjectLoader.java:37-181`): `note` is
+//! looked up last. The selection loader looks up the common objects, the gauge
+//! among them, then its `songlist` (`JsonSelectSkinObjectLoader.java:30-37`):
+//! the play loader's own objects are never looked up there.
 
 use std::collections::HashMap;
 
@@ -23,13 +12,9 @@ use super::report::Object;
 use crate::error::ImportError;
 use crate::resolve::{ARRAYS, Definition, RECORDS, Tables};
 
-/// The common objects' entries of [`ORDER`]: up to the gauge.
 const COMMON: usize = 14;
-/// The selection loader's `songlist` entry of [`ORDER`].
 const SONG_LIST: usize = 21;
 
-/// The destination lookup order, by table name (an array field's or a
-/// record field's, [`records`]).
 const ORDER: [(&str, Object); 22] = [
     ("image", Object::Image),
     ("imageset", Object::ImageSet),
@@ -55,7 +40,6 @@ const ORDER: [(&str, Object); 22] = [
     ("songlist", Object::SongList),
 ];
 
-/// Whether a `kind` screen's loader looks up entry `slot` of [`ORDER`].
 fn looked_up(kind: ScreenKind, slot: usize) -> bool {
     match kind {
         ScreenKind::Selection => slot < COMMON || slot == SONG_LIST,
@@ -67,7 +51,6 @@ fn looked_up(kind: ScreenKind, slot: usize) -> bool {
     }
 }
 
-/// The records of a table: an array field's, or a record field's one.
 pub(crate) fn records<'t>(tables: &'t Tables, name: &str) -> &'t [u32] {
     if let Some(i) = ARRAYS.iter().position(|a| *a == name) {
         return tables.arrays.get(i).map_or(&[], Vec::as_slice);
@@ -82,7 +65,6 @@ pub(crate) fn records<'t>(tables: &'t Tables, name: &str) -> &'t [u32] {
     &[]
 }
 
-/// A record's `id`, decoded; `None` when it has none.
 pub(crate) fn id_of(def: &mut Definition, rec: u32) -> Result<Option<String>, ImportError> {
     match def.fields(rec, ["id"]) {
         [Some(f)] => def.string(f, "id"),
@@ -90,8 +72,6 @@ pub(crate) fn id_of(def: &mut Definition, rec: u32) -> Result<Option<String>, Im
     }
 }
 
-/// An id to record map over `recs`; with `last`, the last record of an
-/// id wins, else the first.
 pub(crate) fn index(
     def: &mut Definition,
     recs: &[u32],
@@ -110,16 +90,12 @@ pub(crate) fn index(
     Ok(map)
 }
 
-/// The lookup tables, each built when the walk first needs it.
 #[derive(Debug, Default)]
 pub(crate) struct Objects {
     maps: [Option<HashMap<String, u32>>; ORDER.len()],
 }
 
 impl Objects {
-    /// The object destination id `id` names on a `kind` screen: the kind
-    /// and its record, from the first table the screen looks up that has
-    /// a record of the id.
     pub(crate) fn lookup(
         &mut self,
         def: &mut Definition,
@@ -141,11 +117,6 @@ impl Objects {
         Ok(None)
     }
 
-    /// Whether `object`'s table has a record of id `id`. Unlike
-    /// [`Self::lookup`] it reports no record's error: a table that does
-    /// not index (an `id` that is an object, an array or a Lua float, or
-    /// the decoded-byte bound) is scanned record by record, uncached, its
-    /// error left to the lookup that reaches that table.
     pub(crate) fn holds(
         &mut self,
         def: &mut Definition,
@@ -173,8 +144,6 @@ impl Objects {
         map.as_ref().is_some_and(|m| m.contains_key(id))
     }
 
-    /// Whether a table a `kind` screen looks up after `first`'s has a
-    /// record of id `id` ([`Self::holds`], no record's error reported).
     pub(crate) fn held_after(
         &mut self,
         def: &mut Definition,
@@ -195,8 +164,6 @@ impl Objects {
     }
 }
 
-/// The table name of `object`'s records, `None` for an object no table
-/// holds (a built-in image, a movie).
 pub(crate) fn table_name(object: Object) -> Option<&'static str> {
     ORDER
         .iter()

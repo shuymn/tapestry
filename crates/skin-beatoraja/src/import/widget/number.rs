@@ -1,6 +1,3 @@
-//! Numbers: the effective property, the glyph set and its cut, and
-//! the strip's layout from each key's exact geometry.
-
 use skin_model::{
     Align, DigitsDef, GlyphSet, MAX_COORD, Native, NumberDef, Pad, Program, Source, Track, Ty,
 };
@@ -15,7 +12,6 @@ use super::super::{Common, Cx, Dst, Opts, Prop};
 use crate::error::ImportError;
 use crate::lua::residual::Conv;
 
-/// The most cells the model draws.
 const CELLS: i32 = skin_model::MAX_CELLS as i32;
 
 /// The grid of the first `keep` of a `div` grid's `frames` frames, when
@@ -46,10 +42,6 @@ pub(super) fn cells(digit: i32, pad: Pad) -> Option<(i32, i32)> {
     }
 }
 
-/// The model's space between cells for keys of `(x, rect, pitch)`: the
-/// rounded pitch less the rounded width while every key has the same
-/// width and pitch, else the rounded scaled `space` `sr`; `None` when it
-/// does not round or lies outside the model's coordinates.
 pub(super) fn cell_space(keys: &[(Q, Rect, Q)], sr: Q) -> Option<i128> {
     let same = keys
         .windows(2)
@@ -76,15 +68,12 @@ impl Cx<'_> {
         }
     }
 
-    /// A number object.
     pub(in super::super) fn number(&mut self, dst: Dst, rec: u32) -> Result<(), ImportError> {
         let at = dst.span;
         let [value, r] = self.def.fields(rec, ["value", "ref"]);
         let value = self.callback_prop(value, "value")?;
         let r = self.int_or(r, "ref", 0)?;
-        // Its role when what it shows has none of its own.
         let base = Role::Decorative.or_failure(dst.failure);
-        // A callable keeps its precedence over `ref`.
         let shown = if let Prop::Callable(id) = value {
             match self.value_callback(at, id, base, Conv::Int)? {
                 Some(v) => v,
@@ -130,7 +119,6 @@ impl Cx<'_> {
         else {
             return Ok(());
         };
-        // One D4 note for the value and the conditions.
         c.display_deviation |= shown.deviates;
         let index = u32::try_from(self.widgets.numbers.len()).unwrap_or(u32::MAX);
         self.widgets.numbers.push(NumberDef {
@@ -141,12 +129,6 @@ impl Cx<'_> {
         Ok(())
     }
 
-    /// Number record `rec`'s glyph strip for destination `dst` of `role`:
-    /// its glyph set, padding, cells, layout and track, its digit offsets
-    /// charged and kept, and with `value` its value compiled and its cells
-    /// charged as widget quads; `None` when the element was dropped or is
-    /// never drawn. A song list's level style shows the row's level, so it
-    /// compiles no value and its quads are charged with its song list.
     pub(in super::super) fn digits_style(
         &mut self,
         role: Role,
@@ -179,11 +161,6 @@ impl Cx<'_> {
         }
         let s = self.src_image(rec)?;
         let frames = self.grid_frames(at, s.div)?;
-        // A song list's level (no value given) takes the selection loader's
-        // strip: ten glyphs blank-padded when the frames are a multiple of
-        // ten, else eleven padded with the eleventh, its `padding` and
-        // `zeropadding` unread and no digit offsets
-        // (`JsonSelectSkinObjectLoader.java:181-196`).
         // Source: SF-004
         let (set, pad, d) = if value.is_none() {
             if frames.is_multiple_of(10) {
@@ -201,7 +178,6 @@ impl Cx<'_> {
         } else if frames.is_multiple_of(10) {
             let pad = match padding {
                 1 => Pad::Zero,
-                // The padding glyph of a ten-glyph set is out of range.
                 2 => {
                     self.drop_el(role, at, NoteKind::UnsupportedField { field: "padding" })?;
                     return Ok(None);
@@ -254,7 +230,6 @@ impl Cx<'_> {
             return Ok(None);
         };
 
-        // Layout, from each key's offset geometry.
         let range = |cx: &Self| cx.range(at, "dst");
         let sr = Q::int(spaces).mul(self.r).ok_or_else(|| range(self))?;
         let n = Q::int(cells - 1);
@@ -263,7 +238,6 @@ impl Cx<'_> {
         // offset (`skin/SkinNumber.java:191-205`); any other mode must
         // leave each key's cell, moved by each row, as it is.
         let native = c.stretch.native(cell);
-        // A level reads no digit offsets, so it has no rows to keep.
         let rows_kept = c.stretch == Stretch::Identity
             || value.is_none()
             || self.digit_rows_keep_aspect(rec, extra, cells, cell);
@@ -349,12 +323,10 @@ impl Cx<'_> {
     }
 }
 
-/// A number record's glyph strip ([`Cx::digits_style`]).
 pub(in super::super) struct DigitsStyle {
     pub(in super::super) c: Common,
     pub(in super::super) digits: DigitsDef,
     pub(in super::super) track: Track,
     pub(in super::super) native: Option<Native>,
-    /// The value, compiled when one was given.
     pub(in super::super) program: Option<Program>,
 }

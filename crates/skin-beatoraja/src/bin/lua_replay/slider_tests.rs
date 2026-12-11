@@ -1,15 +1,9 @@
-//! A play slider whose value is a function, against its closure (design.md
-//! "beatoraja Lua Skins", the reference executor): the value read only
-//! once the slider draws, after its conditions, its timer and its
-//! keyframes, as `tofloat()` gives it.
-
 use crate::observed::Cause;
 use crate::reference::{TimerRef, Timing, only_value, reaches, shown, timing};
 use crate::report::Report;
 use crate::script::Script;
 use crate::tests::{dst, options, run_with};
 
-/// A slider `id` whose value is `value`, on a destination with `fields`.
 fn slider(id: &str, value: &str, fields: &str) -> String {
     format!(
         "table.insert(skin.slider, {{ id = \"{id}\", src = \"a\", x = 0, y = 0, w = 8, h = 8, angle = 2, range = 100,\n\
@@ -25,8 +19,6 @@ fn run(sliders: &[String]) -> Report {
     )
 }
 
-/// Asserts `r` passes with `compiled` program callbacks and no listed
-/// slider.
 fn agrees(r: &Report, compiled: usize) {
     assert!(r.passes(), "{}", r.text(0, true, true));
     assert_eq!(r.compiled.len(), compiled, "{}", r.text(0, true, true));
@@ -34,8 +26,6 @@ fn agrees(r: &Report, compiled: usize) {
     assert!(r.matched > 0, "{}", r.text(0, true, true));
 }
 
-/// A fraction, a floor, and a `nil` branch: each value's `tofloat()`
-/// agrees with production's float on every frame.
 #[test]
 fn slider_values_agree_as_floats() {
     let r = run(&[
@@ -55,9 +45,6 @@ fn slider_values_agree_as_floats() {
     assert_eq!(r.matched, r.production_runs, "{}", r.text(0, true, true));
 }
 
-/// The value runs after the slider's draw and only while it holds
-/// (`SkinSlider.java:104-114`): production skips it on the frames the
-/// draw is false, and the reference reads it on the others alone.
 #[test]
 fn a_slider_value_runs_after_its_draw() {
     let value = "function() return ms.number(100) / 3 + 0.5 end";
@@ -69,7 +56,6 @@ fn a_slider_value_runs_after_its_draw() {
     )]);
     agrees(&open, 1);
     agrees(&gated, 2);
-    // The draw runs on every play frame; the value on some.
     assert!(
         gated.production_runs > open.production_runs
             && gated.production_runs < 2 * open.production_runs,
@@ -106,26 +92,16 @@ fn keyframes_reach_the_time() {
         looping,
         mouse: false,
     };
-    // Held at the end.
     assert!(reaches(&t(0, 1600, 1600), 0));
     assert!(reaches(&t(0, 1600, 1600), 60_000));
-    // Before the first key.
     assert!(!reaches(&t(500, 1000, 0), 400));
     assert!(reaches(&t(500, 1000, 0), 600));
-    // A loop of -1 ends at the last key.
     assert!(reaches(&t(0, 1000, -1), 1000));
     assert!(!reaches(&t(0, 1000, -1), 1001));
-    // A loop from 200 repeats into the gap before the first key at 500:
-    // 1100 is 300 again.
     assert!(!reaches(&t(500, 1000, 200), 1100));
     assert!(reaches(&t(500, 1000, 200), 1400));
 }
 
-/// A return the slider coerces (design.md "beatoraja Lua Skins", numbers
-/// and numeric strings): a numeral string, a hexadecimal one with a sign
-/// and whitespace, a string that is no numeral, booleans, a numeric −0
-/// (the source's integer zero, +0) and a string's −0 (its sign kept),
-/// each as its own slider. Every one agrees on every play frame.
 #[test]
 fn slider_returns_coerce_as_the_slider_reads_them() {
     let returns = [
@@ -166,8 +142,6 @@ fn a_boolean_timer_is_no_timer() {
     );
 }
 
-/// A mouse rectangle decides only once the keyframes reach the time
-/// (`SkinObject.java:591-607`): hidden before them, undecided after.
 #[test]
 fn a_mouse_rectangle_decides_after_the_keyframes() {
     let t = Timing {
@@ -202,8 +176,6 @@ fn a_minimum_key_time_is_the_one_before() {
     assert_eq!((t.first, t.last), (0, 300));
 }
 
-/// A slider is modelled only when its own `value` is its one function: a
-/// function anywhere else in its definition, nested too, lists it.
 #[test]
 fn only_a_lone_value_function_is_modelled() {
     let lua = mlua::Lua::new();
@@ -222,10 +194,6 @@ fn only_a_lone_value_function_is_modelled() {
     )));
 }
 
-/// A NaN agrees with any NaN: a slider dividing zero by zero, where the
-/// reference VM's native division may give another NaN than the
-/// program's, agrees on every play frame in its converted value and its
-/// output cells.
 #[test]
 fn a_nan_value_agrees_whatever_its_bits() {
     let r = run(&[slider(
@@ -237,8 +205,6 @@ fn a_nan_value_agrees_whatever_its_bits() {
     assert_eq!(r.matched, r.production_runs, "{}", r.text(0, true, true));
 }
 
-/// A slider whose definition nests deeper than the scan reads is listed:
-/// the scan cannot tell whether a function lies past it.
 #[test]
 fn a_definition_past_the_scan_is_listed() {
     let lua = mlua::Lua::new();
@@ -256,8 +222,6 @@ fn a_definition_past_the_scan_is_listed() {
     assert!(only_value(&def));
 }
 
-/// A timer string read as a number is that timer, `"0x29"` timer 41; a
-/// negative one is no timer, and any other string a script.
 #[test]
 fn a_numeric_timer_string_is_an_id() {
     let lua = mlua::Lua::new();

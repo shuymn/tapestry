@@ -1,11 +1,3 @@
-//! The production run: the production import's skin built frame by frame
-//! with `Skin::build`, the program's trace recorded (design.md "beatoraja
-//! Lua Skins", the reference executor; s7-06e-design.md §3.1, §3.5).
-//!
-//! [`ProductionRun`] owns the skin, the play and the trace; nothing
-//! outside this module and its child [`compare`] can read them. The
-//! reference gets only the frames' inputs ([`FrameInputs`]).
-
 pub mod compare;
 #[cfg(test)]
 mod readouts_tests;
@@ -27,21 +19,15 @@ use crate::script::{End, Phase, STEP, Script};
 
 #[cfg(test)]
 thread_local! {
-    /// A test's offset of the score input's EX score: a wrong model of
-    /// the source's score data, which the record loop must refuse.
     pub static SCORE_SKEW: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 thread_local! {
-    /// A test's best and target for the play: the score figures read
-    /// non-zero values, where a run has neither.
     pub static SCORE_BASIS: std::cell::Cell<Option<(u32, u32)>> =
         const { std::cell::Cell::new(None) };
 }
 
-/// The play's best and target, a test's ([`SCORE_BASIS`]), else none,
-/// with the whole chart's MAIN tempo `main`.
 fn play_score(main: Option<Tempo>) -> skin_model::PlayScore<'static> {
     #[cfg(test)]
     if let Some((best, target)) = SCORE_BASIS.with(std::cell::Cell::get) {
@@ -62,15 +48,6 @@ fn play_score(main: Option<Tempo>) -> skin_model::PlayScore<'static> {
     }
 }
 
-/// The script's chart's tempo readouts, prepared as the player prepares
-/// them for a real chart: the attempt's tempo provider over the chart as
-/// loaded (at 1×, so a playback tempo is the original one), the original
-/// BPM range as `player`'s `attempt_context::bpm_range` takes it from the
-/// timeline's extrema, and the whole chart's MAIN from `game`'s references
-/// over the whole chart. The references are all or nothing: a chart whose
-/// fine tempo makes any of them inexact leaves this MAIN unknown, where
-/// the player computes MAIN on its own and may know it. The scripts'
-/// charts use whole millibpm tempos, so for them the two agree.
 struct ChartTempo {
     provider: game::AttemptTempo,
     range: Option<BpmRange>,
@@ -85,8 +62,6 @@ impl ChartTempo {
         let range = x100(meta.min)
             .zip(x100(meta.max))
             .map(|(min_x100, max_x100)| BpmRange { min_x100, max_x100 });
-        // MAIN's exact ratio back to the tempo it came from: its
-        // denominator divides 10^18, so the units are exact.
         let main = provider.references().ok().and_then(|r| {
             let (num, den) = (u128::from(r.main.num()), u128::from(r.main.den()));
             Tempo::from_units(num.checked_mul(Tempo::UNITS_PER_BPM)? / den)
@@ -98,23 +73,18 @@ impl ChartTempo {
         }
     }
 
-    /// The current tempo at the display head `head` in floored
-    /// hundredths of a BPM, at most [`READOUT_MAX`], as
-    /// `render::presentation` projects the provider's tempo there.
     fn current_x100(&self, head: TimeUs) -> Option<u32> {
         let bpm = self.provider.bpm_at(head)?;
         readout(100 * u128::from(bpm.num()) / u128::from(bpm.den()))
     }
 }
 
-/// `n` as a readout, if it is at most [`READOUT_MAX`].
 fn readout(n: u128) -> Option<u32> {
     u32::try_from(n)
         .ok()
         .filter(|&v| i64::from(v) <= i64::from(READOUT_MAX))
 }
 
-/// The score input's EX-score offset: a test's, else 0.
 fn skew() -> i32 {
     #[cfg(test)]
     {
@@ -126,20 +96,16 @@ fn skew() -> i32 {
     }
 }
 
-/// Where a play frame stands in its round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Ready,
     Play,
     Tail,
-    /// A full play's fade-out, after its tail's hold.
     FadeOut,
     Failed,
     Closing,
 }
 
-/// What a frame is: a play frame of a round, or a frame production
-/// builds no play frame for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::production) enum FrameKind {
     Play { round: usize, stage: Stage },
@@ -148,7 +114,6 @@ pub(in crate::production) enum FrameKind {
 }
 
 impl FrameKind {
-    /// The label a report counts the frame under.
     pub(in crate::production) fn label(self) -> &'static str {
         match self {
             Self::Play { stage, .. } => match stage {
@@ -165,49 +130,30 @@ impl FrameKind {
     }
 }
 
-/// One frame's trace. Its fields, and [`ProductionRun`]'s, are
-/// `pub(in crate::production)`: readable here and in [`compare`] only, as
-/// `cargo xtask check-arch`'s privacy harness checks.
 pub(in crate::production) struct FrameTrace {
     pub(in crate::production) events: Vec<Event>,
     pub(in crate::production) now: TimeUs,
     pub(in crate::production) state_us: i64,
-    /// The program's output cells after the build: callback `k`'s value
-    /// at `2k`, whether it gave one at `2k + 1`, as expressions read them.
     pub(in crate::production) outs: Vec<i32>,
     pub(in crate::production) kind: FrameKind,
-    /// The play schema's fields and the timers' ms the frame's expressions
-    /// read (empty off play).
     pub(in crate::production) fields: Vec<i32>,
     pub(in crate::production) timers: Vec<i32>,
-    /// Each element's observation of the frame's draw: its index and its
-    /// timer's age when the draw reached its track, whether or not the
-    /// track gave a sample, `None` while the timer is off or when the draw
-    /// stopped before the track (none on a page).
     pub(in crate::production) element_timer_ages: Vec<(u32, Option<i64>)>,
 }
 
-/// One round as production played it.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::production) struct RoundTrace {
-    /// Its replayed ending was cut ([`crate::script::ENDING_SPAN`]).
     pub(in crate::production) ending_cut: bool,
 }
 
-/// What production did, owned and unreadable outside this module.
 pub struct ProductionRun {
     pub(in crate::production) recorded: Recorded,
     pub(in crate::production) frames: Vec<FrameTrace>,
-    /// Each timer callback's timer slot.
     pub(in crate::production) timer_slots: BTreeMap<u16, usize>,
-    /// The program's callbacks.
     pub(in crate::production) callbacks: usize,
-    /// The program's structure ([`skin_model::Skin::program_structure`]).
     pub(in crate::production) structure: String,
-    /// Per callback, whether it loads or stores a slot.
     pub(in crate::production) slotted: Vec<bool>,
     pub(in crate::production) rounds: Vec<RoundTrace>,
-    /// The skin's loading minimum, µs ([`game::loading_minimum`]).
     pub(in crate::production) loading_min_us: i64,
 }
 
@@ -217,8 +163,6 @@ const LIMITS: AtlasLimits = AtlasLimits {
     reserved_layers: 1,
 };
 
-/// The readouts of a frame: every cover on at 0, the script's hi-speed
-/// fix, the chart's current tempo `bpm_current_x100`, nothing else known.
 fn readouts(fix_hispeed: u8, bpm_current_x100: Option<u32>) -> FrameReadouts {
     FrameReadouts {
         fix_hispeed,
@@ -236,10 +180,6 @@ fn readouts(fix_hispeed: u8, bpm_current_x100: Option<u32>) -> FrameReadouts {
     }
 }
 
-/// The fields a loading frame's host answers (s7-06e-2-design.md §5):
-/// those loading gives with no gauge descriptor and only the chosen
-/// chart's play level (when known), and the point, 0 there as the
-/// source's fresh score data holds it.
 fn loading_allowed(level: bool) -> Vec<bool> {
     (0..field::COUNT)
         .map(|slot| {
@@ -256,22 +196,12 @@ fn loading_allowed(level: bool) -> Vec<bool> {
         .collect()
 }
 
-/// The fields a page frame's host answers: the point only, 0 there as the
-/// next round's fresh score data holds it.
 fn page_allowed() -> Vec<bool> {
     (0..field::COUNT)
         .map(|slot| u16::try_from(slot).is_ok_and(|s| s == field::POINT))
         .collect()
 }
 
-/// Plays `script` over `skin`, as production imported it, recording
-/// each frame: the run and the frames' inputs. Each round is prepared
-/// fresh, as every attempt is, and its first frame's inputs start a fresh
-/// reference ([`FrameInputs::starts_round`]).
-///
-/// # Errors
-///
-/// The atlas, a preparation, a frame's build or the evaluator failing.
 #[expect(clippy::too_many_lines, reason = "one loop over the phases")]
 pub fn record(
     skin: &Skin,
@@ -308,10 +238,6 @@ pub fn record(
     let mut inputs = Vec::new();
     let mut rounds = Vec::new();
     let mut clock = script.origin;
-    // The play state's screen origin on the state clock, as the player
-    // resolves it: the first loading phase's `since`, kept over later
-    // loading phases and rounds; with none, its first round anchors it the
-    // skin's loading minimum before READY opens.
     let mut screen_origin: Option<i64> = None;
     let mut pages = 0;
     let mut slots = 0;
@@ -421,8 +347,6 @@ pub fn record(
                     let section = script.section(starts);
                     let shown = if r.survival { survival } else { 0 };
                     let ctx = PlayContext {
-                        // The chart's gauge total, which a play text's
-                        // fold and the reference's number 368 read.
                         meta: ChartMetadata {
                             total: Some(game::song_total(
                                 &chart,
@@ -457,13 +381,10 @@ pub fn record(
                     let mut play = skin
                         .prepare(&chart, &ctx)
                         .map_err(|e| format!("prepare: {e:?}"))?;
-                    // Each round's score data starts afresh, as its
-                    // reference's does.
                     score.set(None);
                     let mut first = true;
                     let round = rounds.len();
                     let base = clock;
-                    // READY opens at the round's first frame, `base`.
                     let screen_origin = *screen_origin
                         .get_or_insert(base - game::loading_minimum(skin.loadend()).0);
                     let targets = skin_model::attempt_targets(&chart, ctx.ln_mode, &ctx.attempt);
@@ -517,7 +438,6 @@ pub fn record(
                                 playing,
                                 closing: st.closing,
                                 fading: st.fading,
-                                // The display offset is 0: the head is now.
                                 readouts: readouts(script.fix_hispeed, tempo.current_x100(now)),
                             };
                             batch.clear();
@@ -528,12 +448,6 @@ pub fn record(
                             let s = play.state();
                             let fields = s.fields.get(..field::COUNT).unwrap_or(s.fields);
                             let outs = s.fields.get(field::COUNT..).unwrap_or_default().to_vec();
-                            // The score input is the round's score data:
-                            // on every play frame production's score fields
-                            // must be it, and before the round's first
-                            // judgment the round's own for no judgment;
-                            // else the harness's model or production's
-                            // fresh round is wrong.
                             let want = score.get().or(fresh);
                             let own = [
                                 field::EX_SCORE,
@@ -613,9 +527,6 @@ pub fn record(
     ))
 }
 
-/// Each element's timer age in `batch`'s frame
-/// ([`FrameTrace::element_timer_ages`]); an error when the batch had no room for
-/// one.
 fn element_timer_ages(batch: &QuadBatch) -> Result<Vec<(u32, Option<i64>)>, String> {
     if batch.observations_dropped() > 0 {
         return Err(format!(
@@ -630,12 +541,8 @@ fn element_timer_ages(batch: &QuadBatch) -> Result<Vec<(u32, Option<i64>)>, Stri
         .collect())
 }
 
-/// An occurrence's identity: its destination, consumer, `op` index and
-/// node (s7-06e-1-r1-tables.md, A).
 type Identity = (Option<usize>, &'static str, u32, u32);
 
-/// Each occurrence's last record: a later record supersedes an earlier
-/// one of the same occurrence only.
 fn last_records(r: &Recorded) -> BTreeMap<Identity, &skin_beatoraja::lua::replay::Occurrence> {
     let mut out = BTreeMap::new();
     for o in &r.occurrences {
@@ -645,8 +552,6 @@ fn last_records(r: &Recorded) -> BTreeMap<Identity, &skin_beatoraja::lua::replay
 }
 
 impl ProductionRun {
-    /// Whether the reference import is production's: the same
-    /// occurrence records and the same program structure.
     pub fn same_import(&self, other: &Recorded, structure: &str) -> bool {
         self.recorded.occurrences == other.occurrences && self.structure == structure
     }

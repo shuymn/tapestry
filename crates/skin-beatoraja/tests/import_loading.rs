@@ -1,8 +1,3 @@
-//! Imported skins through the loading runtime: untimed destinations and
-//! image cycles run on `screen` from the loading state's origin, and the
-//! gauge-type conditions, image index 40 and the gauge's empty frame
-//! follow the loading frame's gauge descriptor (stage3.md R2, R3, D3, D4).
-
 mod common;
 
 use bms_model::TimeUs;
@@ -11,13 +6,11 @@ use common::play::{Loader, round};
 use skin_beatoraja::{DeviationId, NoteKind};
 use skin_model::{GaugeDesc, GaugeLook, LoadingGauge, Quad, UvTable, timer};
 
-/// A 10×10 still `i` and a cycled `c` (two 32×64 frames over 100 ms).
 const IMAGES: &str = r#""image": [
     {"id": "i", "src": "a", "w": 64, "h": 64},
     {"id": "c", "src": "a", "w": 64, "h": 64, "divx": 2, "cycle": 100}
 ]"#;
 
-/// Each quad's frame: its index in the uv table.
 fn frames(uvs: &UvTable, quads: &[Quad]) -> Vec<usize> {
     quads
         .iter()
@@ -30,15 +23,10 @@ fn frames(uvs: &UvTable, quads: &[Quad]) -> Vec<usize> {
         .collect()
 }
 
-/// The rect of the quad `w` wide, if one drew.
 fn of_width(rects: &[[i32; 4]], w: i32) -> Option<[i32; 4]> {
     rects.iter().copied().find(|r| r[2] == w)
 }
 
-/// The play level is the chosen chart's while loading: its digits follow
-/// the frame's level, draw nothing without one, whatever a frame gave
-/// before, and a condition on it reads false without one rather than
-/// inverted.
 #[test]
 fn the_play_level_follows_the_frames_chosen_chart() {
     let body = r#""value": [{"id": "v", "src": "n", "w": 120, "h": 20, "divx": 10, "digit": 4,
@@ -56,14 +44,8 @@ fn the_play_level_follows_the_frames_chosen_chart() {
     assert_eq!(l.frame(4).len(), 0);
 }
 
-/// Untimed destinations and image cycles draw while loading, from the
-/// loading state's origin, while those on an explicit `ready` (40) stay
-/// absent; a play runs them on from the play state's screen origin, here
-/// 1 234 ms before READY, never restarted at READY.
 #[test]
 fn untimed_elements_run_from_the_loading_origin() {
-    // Told apart by width: 10 untimed, 11 on ready, 12 moving untimed,
-    // 13 an untimed cycle, 14 a cycle on ready.
     let body = format!(
         r#"{IMAGES}, "destination": [
             {{"id": "i", "dst": [{{"x": 0, "y": 0, "w": 10, "h": 10}}]}},
@@ -80,7 +62,6 @@ fn untimed_elements_run_from_the_loading_origin() {
     assert_eq!(of_width(&rects, 11), None);
     assert_eq!(of_width(&rects, 14), None);
     assert_eq!(of_width(&rects, 12).map(|r| r[0]), Some(500));
-    // The cycle advances on the loading clock: frame 0, then 1 50 ms on.
     let cycle = |l: &mut Loader, ms: i64| {
         let quads = l.frame(ms);
         let at: Vec<_> = quads
@@ -95,10 +76,6 @@ fn untimed_elements_run_from_the_loading_origin() {
     assert_ne!(first, later);
     assert_eq!(l.loading.timer(timer::SCREEN), Some(bms_model::TimeUs(0)));
 
-    // In the play the same element runs on from the screen origin,
-    // 1 234 ms before READY: at READY + 500 ms it is 1 734 ms into its
-    // track, which loops from 0 at 1 000 ms, where a restart at READY
-    // would put it at 500.
     let mut d = import_body(&body).drawn();
     d.screen_from -= 1_234_000;
     d.frame(0, &[]);
@@ -113,10 +90,6 @@ fn untimed_elements_run_from_the_loading_origin() {
     assert_eq!(of_width(&rects, 12).map(|r| r[0]), Some(734));
 }
 
-/// Op 80 holds in every loading frame, whatever the load's progress, and
-/// op 81 from READY's first frame on, through the play: each the other's
-/// complement, a negative id negating it. Told apart by width: 10 on 80,
-/// 11 on 81, 12 on -80, 13 on -81.
 #[test]
 fn now_loading_and_loaded_follow_the_loading_state() {
     let body = format!(
@@ -156,7 +129,6 @@ fn now_loading_and_loaded_follow_the_loading_state() {
     assert_eq!(widths(&d.rects(ready + 5_000)), [11, 12], "in Closing");
 }
 
-/// The descriptor of a preset's gauge 0 with `look`, its border at 80 %.
 fn descriptor(look: GaugeLook) -> Option<LoadingGauge> {
     let desc = GaugeDesc {
         start: rules::GaugeValue(20 * rules::GaugeValue::PERCENT),
@@ -169,11 +141,8 @@ fn descriptor(look: GaugeLook) -> Option<LoadingGauge> {
 
 const D4: NoteKind = NoteKind::Deviation(DeviationId::D4);
 
-/// The gauge-type conditions, negated or not, follow the descriptor's
-/// look while loading, and draw nothing without one.
 #[test]
 fn gauge_type_conditions_follow_the_loading_descriptor() {
-    // Shown under a normal, then a hard look.
     for (op, normal, hard) in [
         ("42", true, false),
         ("-42", false, true),
@@ -197,11 +166,8 @@ fn gauge_type_conditions_follow_the_loading_descriptor() {
     }
 }
 
-/// Image index 40 selects the run of the descriptor's look while
-/// loading, and nothing without one.
 #[test]
 fn image_index_40_follows_the_loading_descriptor() {
-    // Five runs of two frames, cycled over 300 ms, untimed.
     let loaded = import_body(
         r#""image": [{"id": "g", "src": "a", "w": 50, "h": 20, "divx": 5, "divy": 2,
                       "cycle": 300, "len": 5, "ref": 40}],
@@ -220,12 +186,8 @@ fn image_index_40_follows_the_loading_descriptor() {
     assert_eq!(shown(&mut l, None, 48), []);
 }
 
-/// Image index 42 selects the run of the lane option the chart is loaded
-/// with while loading, as the play that follows reads it (design.md "Lane
-/// Options"; "Rendering and Skins", loading state).
 #[test]
 fn image_index_42_follows_the_loaded_lane_option() {
-    // Five runs of two frames, cycled over 300 ms, untimed.
     let loaded = import_body(
         r#""image": [{"id": "g", "src": "a", "w": 50, "h": 20, "divx": 5, "divy": 2,
                       "cycle": 300, "len": 5, "ref": 42}],
@@ -244,10 +206,6 @@ fn image_index_42_follows_the_loaded_lane_option() {
     }
 }
 
-/// The gauge draws the descriptor's start while loading, as a play draws
-/// its gauge at that value: those segments lit, the others unlit, below
-/// the border and at or above it with their own images; without a
-/// descriptor nothing.
 #[test]
 fn the_gauge_draws_its_start_while_loading() {
     let nodes: Vec<String> = (0..4)
@@ -267,15 +225,11 @@ fn the_gauge_draws_its_start_while_loading() {
     let quads = l.frame(100);
     assert_eq!(quads.len(), 10);
     let uvs = frames(&l.uvs, &quads);
-    // Border 80 % of 10 segments: segment i (from 1) is below when
-    // i·100 < 80·10, the last three at or above it with their own image.
     assert!(
         uvs[7..]
             .iter()
             .all(|&u| u == uvs[9] && !uvs[..7].contains(&u))
     );
-    // The frame a play draws of its gauge at that start of 20 %, which
-    // lights segments an empty gauge leaves unlit.
     let mut d = import_body(&body).drawn();
     d.gauges[0].value = rules::GaugeValue(20 * rules::GaugeValue::PERCENT);
     let start = d.frame(1_000, &[]);
@@ -288,9 +242,6 @@ fn the_gauge_draws_its_start_while_loading() {
     assert!(l.frame(116).is_empty());
 }
 
-/// Every sign of the BPM-change conditions draws nothing while loading,
-/// where no chart fact is given; so does SUDDEN+'s paint under one, while
-/// the same paint under the adjustment condition alone draws.
 #[test]
 fn bpm_change_conditions_draw_nothing_while_loading() {
     for op in ["176", "-176", "177", "-177"] {

@@ -1,8 +1,3 @@
-//! The presentation program runs a callback only on the play frames the
-//! source calls it (design.md "beatoraja Lua Skins", the program): never
-//! on an object the source removes at installation, and only past each
-//! kind's own prepare gates. Every fixture is a small self-made skin.
-
 mod common;
 
 #[cfg(feature = "dev-tools")]
@@ -15,7 +10,6 @@ use skin_beatoraja::{Cancel, Config, ImportError, LuaImported, read_lua_header};
 use skin_model::present::Val;
 use tempfile::TempDir;
 
-/// A skin folder whose `s.luaskin` is `entry`, with a 64×64 `a.png`.
 fn folder(entry: &str) -> TempDir {
     let d = tempfile::tempdir().unwrap();
     common::write(d.path(), "s.luaskin", entry.as_bytes());
@@ -23,10 +17,6 @@ fn folder(entry: &str) -> TempDir {
     d
 }
 
-/// A play skin with an option `fc` (items 905 and 906, 905 the default)
-/// running `body` with `ms` the host module, source `a`, images `i` and
-/// `g0`..`g6`, and `latch(n)`, a factory of a latch lit once the point
-/// reaches `n`.
 fn skin(body: &str) -> String {
     format!(
         "local skin = {{ type = 0, name = \"t\", w = 1920, h = 1080,\n\
@@ -52,23 +42,17 @@ fn skin(body: &str) -> String {
 }
 
 thread_local! {
-    /// The folders imported on this thread, kept while the test runs: a
-    /// skin reads its files when it is prepared.
     static FOLDERS: std::cell::RefCell<Vec<TempDir>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Imports `body`'s skin with the option `fc` at 905.
 fn import(body: &str) -> Result<LuaImported, ImportError> {
     import_files(body, &[])
 }
 
-/// [`import`], the skin's folder holding `files` too, each a name and its
-/// bytes.
 fn import_files(body: &str, files: &[(&str, &[u8])]) -> Result<LuaImported, ImportError> {
     import_in(body, files, skin_beatoraja::Bga::default())
 }
 
-/// [`import_files`] under the BGA setting `bga`.
 fn import_in(
     body: &str,
     files: &[(&str, &[u8])],
@@ -89,7 +73,6 @@ fn import_in(
     common::lua_play(&h, &config, &cancel)
 }
 
-/// Whether `r` refused critical callback `field` for `why`.
 fn refused(r: &Result<LuaImported, ImportError>, why: &'static str) -> bool {
     matches!(r, Err(ImportError::Lua {
         why: skin_beatoraja::LuaWhy::Critical { why: Unsupported::Construct(w), .. },
@@ -97,20 +80,17 @@ fn refused(r: &Result<LuaImported, ImportError>, why: &'static str) -> bool {
     }) if *w == why)
 }
 
-/// `body`'s skin imported, played over a chart of 4 notes.
 fn played(body: &str) -> Drawn {
     let i = import(body).unwrap_or_else(|e| panic!("{e:?}"));
     Drawn::new(i.imported.skin, 4)
 }
 
-/// A destination of `id` with `fields` and one key at 0.
 fn dst(id: &str, fields: &str) -> String {
     format!(
         "table.insert(skin.destination, {{ id = \"{id}\", {fields} dst = {{ {{ x = 0, y = 0, w = 8, h = 8 }} }} }})\n"
     )
 }
 
-/// The callbacks the program invokes on frame `ms` (dev-tools).
 #[cfg(feature = "dev-tools")]
 fn invoked(p: &mut Drawn, ms: i64, effects: &[eval::JudgeEvent]) -> u64 {
     let before = skin_model::present::invocations();
@@ -118,7 +98,6 @@ fn invoked(p: &mut Drawn, ms: i64, effects: &[eval::JudgeEvent]) -> u64 {
     skin_model::present::invocations() - before
 }
 
-/// `k` of the 4 notes a PERFECT: the point is `k` · 50 000.
 fn perfects(p: &mut Drawn, k: u32) {
     p.tally = tally(0, k);
     p.tally.counts.perfect = k;
@@ -128,16 +107,9 @@ fn construct(why: &'static str) -> Disposition {
     Disposition::Replaced(Unsupported::Construct(why))
 }
 
-/// An image set choosing nothing below a point of 100 000.
 const NEGATIVE_SET: &str = "skin.imageset = { { id = \"s\", images = { \"i\", \"i\" },\n\
        value = function() if ms.number(100) < 100000 then return -1 end return 0 end } }\n";
 
-// --- The source's discrepancies (§7 of the S7-06e design) -----------------
-
-/// A latch on an image set whose selector can be negative: the source
-/// skips it while the selector is negative, so it lights at 2 s, where the
-/// program ran it at 1 s. The program cannot gate a slot root, so the
-/// latch follows its role: dropped.
 #[test]
 fn a_latch_under_a_negative_selector_is_refused() {
     let i = import(&format!(
@@ -155,7 +127,6 @@ fn a_latch_under_a_negative_selector_is_refused() {
     assert!(!i.callbacks.contains(&Disposition::Compiled));
 }
 
-/// A stateless timer on the same set runs only while it selects.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_negative_selector_skips_its_timer() {
@@ -168,8 +139,6 @@ fn a_negative_selector_skips_its_timer() {
     assert_eq!(invoked(&mut p, 2_000, &[]), 1);
 }
 
-/// A judge of grades `g0`..`g6`, grade `k`'s destination with `fields`,
-/// the outer destination with `outer`.
 fn judge(fields: &[(usize, &str)], outer: &str, slots: usize) -> String {
     let images: String = (0..slots)
         .map(|k| {
@@ -193,12 +162,9 @@ fn at(ms: i64, j: Judgment) -> eval::JudgeEvent {
     judged(ms, j, 1)
 }
 
-/// A draw only the program runs.
 #[cfg(feature = "dev-tools")]
 const PROGRAM_DRAW: &str = "draw = function() return ms.time() >= 0 end,";
 
-/// Only the selected grade prepares: the GREAT part's draw runs while
-/// the latest judgment is a GREAT.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn only_the_selected_grade_runs() {
@@ -208,8 +174,6 @@ fn only_the_selected_grade_runs() {
     assert_eq!(invoked(&mut p, 2_100, &[]), 1);
 }
 
-/// Before any judgment the judge prepares nothing, its outer conditions
-/// included.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn no_judgment_runs_no_outer_callback() {
@@ -222,9 +186,6 @@ fn no_judgment_runs_no_outer_callback() {
     assert_eq!(invoked(&mut p, 1_000, &[at(1_000, Judgment::Great)]), 1);
 }
 
-/// A number whose object the source removes at installation never reads
-/// its value: not selected, undeclared, without keys; the one installed
-/// does.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn installation_removes_a_number_s_value() {
@@ -240,11 +201,6 @@ fn installation_removes_a_number_s_value() {
     assert_eq!(invoked(&mut p, 1_000, &[]), 1);
 }
 
-// --- R0: installation ------------------------------------------------------
-
-/// An image set every entry of which is a hole is removed before its
-/// unsupported blend is read; its latch is no site, so the same latch on a
-/// plain image after it is the only one, and runs once a frame.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_removed_site_does_not_hide_a_drop() {
@@ -257,12 +213,9 @@ fn a_removed_site_does_not_hide_a_drop() {
     let i = import(&body).unwrap();
     assert_eq!(i.callbacks, [Disposition::Compiled]);
     let mut p = Drawn::new(i.imported.skin, 4);
-    // Off: invoked once.
     assert_eq!(invoked(&mut p, 1_000, &[]), 1);
 }
 
-/// Latch A on a removed destination compiles nothing, so B takes the
-/// first slot and A, on a kept destination after it, its own.
 #[test]
 fn interleaved_latches_keep_their_own_slots() {
     let factory = |n: u32| {
@@ -291,9 +244,6 @@ fn interleaved_latches_keep_their_own_slots() {
     assert_eq!(bank(&p), [Val::Int(1_000_000), Val::Int(2_000_000)]);
 }
 
-/// A judge with no authored key keeps its constructor's key and its
-/// grades, but its own `op`, `draw` and `timer` are inert: an option it
-/// does not select does not remove it, and its draw never runs.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_judge_without_keys_is_installed_its_callbacks_inert() {
@@ -304,7 +254,6 @@ fn a_judge_without_keys_is_installed_its_callbacks_inert() {
     assert!(!p.rects(1_001).is_empty());
 }
 
-/// A chart fact the source prunes by gates the value for the attempt.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_chart_static_condition_gates_the_value() {
@@ -325,9 +274,6 @@ fn a_chart_static_condition_gates_the_value() {
     }
 }
 
-/// A chart image's presence (S10-12), a chart fact the source prunes by
-/// too, gates a value callback for the attempt: with op 191 the callback
-/// runs while the stage file is present, not while it is absent.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_chart_image_condition_gates_the_value() {
@@ -361,8 +307,6 @@ fn a_chart_image_condition_gates_the_value() {
     }
 }
 
-/// A false static condition removes the object, a name or negation
-/// keeping its property's class.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn static_folds_remove_the_object() {
@@ -374,7 +318,6 @@ fn static_folds_remove_the_object() {
         ("op = { -1008 },", 1),
         ("op = { \"!table_song\" },", 1),
         ("draw = 290,", 0),
-        // The course stages are static too (S10-13b), and false.
         ("op = { 281 },", 0),
         ("op = { \"course_stage_final\" },", 0),
         ("op = { -289 },", 1),
@@ -384,11 +327,6 @@ fn static_folds_remove_the_object() {
     }
 }
 
-/// The replay (84) and constant-mode (400) options fold false but stay
-/// dynamic, as the source evaluates them every frame: the object is kept
-/// and its number's value callback runs before the false condition hides
-/// it. Classifying either as static would remove the object and run
-/// nothing.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn dynamic_constants_keep_the_value_callback() {
@@ -406,8 +344,6 @@ fn dynamic_constants_keep_the_value_callback() {
     }
 }
 
-/// A system image with a program condition and a false static one: the
-/// source removes it, so the condition is never compiled.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_system_image_is_removed_too() {
@@ -423,12 +359,6 @@ fn a_system_image_is_removed_too() {
     assert_eq!(invoked(&mut p, 1_000, &[]), 1);
 }
 
-/// An image under `bgaon` or `bgaoff` (by name in `op`, or by number in
-/// `draw`) after a program condition, under each BGA setting: the source
-/// removes the one whose option is false at installation, so its
-/// condition, consumed first, is recorded as removed and never compiled,
-/// scheduled or invoked; the one whose option holds is kept, its
-/// condition invoked each frame.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn an_image_under_a_false_bga_option_is_removed() {
@@ -483,8 +413,6 @@ fn an_image_under_a_false_bga_option_is_removed() {
                 .contains("an object the source removes at installation");
             assert_eq!(removed, !holds, "{at}: {ops:?}");
             if !holds {
-                // Never compiled: the callable's own outcome stays
-                // classified.
                 assert_eq!(i.callbacks, [Disposition::ClassifiedOnly], "{at}");
                 let kinds = common::kinds(&i.imported.report);
                 assert!(
@@ -498,11 +426,6 @@ fn an_image_under_a_false_bga_option_is_removed() {
     }
 }
 
-/// An image whose `src` names no source, its id held by a later number
-/// too: the image is the destination's object, and the source makes none
-/// of it, so the destination draws nothing and its `draw` is never
-/// consumed: not compiled, and no schedule note. A judge holding that id
-/// would have no destination, so the skin is refused.
 #[test]
 fn a_shared_destination_without_a_source_compiles_nothing() {
     use skin_beatoraja::{CriticalPart, NoteKind, Object};
@@ -533,9 +456,6 @@ fn a_shared_destination_without_a_source_compiles_nothing() {
     );
 }
 
-/// A callable used by such a removed destination and by a kept one keeps
-/// the kept use's outcome, read before or after it, and runs once a frame,
-/// for the kept destination alone.
 #[test]
 fn a_removed_shared_destination_keeps_another_use() {
     let shared = "table.insert(skin.image, { id = \"x\", src = \"nope\", x = 0, y = 0, w = 8, h = 8 })\n\
@@ -555,8 +475,6 @@ fn a_removed_shared_destination_keeps_another_use() {
     }
 }
 
-/// A use on a kept destination keeps its outcome when the same callable
-/// is also on a removed one, read before or after it.
 #[test]
 fn a_kept_use_keeps_its_outcome() {
     for body in [
@@ -568,9 +486,6 @@ fn a_kept_use_keeps_its_outcome() {
     }
 }
 
-/// A slot root's consumer on a destination whose element the import does
-/// not retain (a missing file it could not prove before reading it) counts
-/// as a dropped destination's.
 #[test]
 fn an_uncertain_dropped_site_refuses_its_latch() {
     let body = format!(
@@ -589,9 +504,6 @@ fn an_uncertain_dropped_site_refuses_its_latch() {
     );
 }
 
-// --- Per-kind gates ----------------------------------------------------------
-
-/// A plain image's `ref` is inert: its latch needs no gate.
 #[test]
 fn a_plain_image_ignores_its_ref() {
     let i = import(
@@ -602,9 +514,6 @@ fn a_plain_image_ignores_its_ref() {
     assert_eq!(i.callbacks, [Disposition::Compiled]);
 }
 
-/// A grouped image selecting by the gauge's type can select nothing, so
-/// its latch has a gate and follows its role; one selecting by the cover
-/// switch never does.
 #[test]
 fn a_grouped_image_gates_on_its_selector() {
     for (r, want) in [(40, false), (330, true)] {
@@ -622,8 +531,6 @@ fn a_grouped_image_gates_on_its_selector() {
     }
 }
 
-/// An image set's `value` property overrides its `ref`: a value keeps the
-/// gate, a non-negative `ref` alone does not.
 #[test]
 fn an_image_set_gates_on_value_then_ref() {
     for (fields, want) in [
@@ -645,8 +552,6 @@ fn an_image_set_gates_on_value_then_ref() {
     }
 }
 
-/// A selector naming a hole entry still runs the conditions and the
-/// timer: the hole hides the object only after them.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn selecting_a_hole_still_runs_its_callbacks() {
@@ -658,10 +563,6 @@ fn selecting_a_hole_still_runs_its_callbacks() {
     assert!(p.rects(1_001).is_empty());
 }
 
-/// A timer function's start later than the state clock is not drawn, even
-/// within the same millisecond: at 2 000 µs a start 500 µs ahead is not
-/// drawn (two truncating divisions would make it 0 ms old), one 500 µs
-/// behind is.
 #[test]
 fn a_start_after_the_clock_is_not_drawn() {
     for (offset, shown) in [("+ 500", false), ("- 500", true)] {
@@ -674,10 +575,6 @@ fn a_start_after_the_clock_is_not_drawn() {
     }
 }
 
-/// A latch whose function returns 0 on the frame it sets and its slot
-/// afterwards ages from that one result: set at a state clock of 1.5 s,
-/// its element, keyed from x 0 at 0 to x 200 at 2 s, is at x 150 (a
-/// second run, returning the slot, would start it at 1.5 s, x 0).
 #[test]
 fn a_latch_ages_from_its_one_result() {
     let mut p = played(
@@ -694,14 +591,10 @@ fn a_latch_ages_from_its_one_result() {
     perfects(&mut p, 1);
     p.state_us = 1_500_000;
     assert_eq!(p.rects(1_500).first().map(|r| r[0]), Some(150));
-    // The next frame returns the slot, 1.5 s: 16 ms old.
     p.state_us = 1_516_000;
     assert_eq!(p.rects(1_516).first().map(|r| r[0]), Some(2));
 }
 
-/// A program callback after a read the source sees as a pre-judgment
-/// sentinel follows its role; a judge part's, gated after a judgment,
-/// does not.
 #[test]
 fn sentinel_reads_drop_later_program_callbacks() {
     let draw = "draw = function() return ms.time() >= 0 end,";
@@ -729,7 +622,6 @@ fn sentinel_reads_drop_later_program_callbacks() {
         let i = import(&body).unwrap();
         assert!(i.callbacks.contains(&sentinel), "{body}: {:?}", i.callbacks);
     }
-    // The EX score's number is critical: it refuses.
     assert!(refused(
         &import(&format!(
             "skin.value = {{ {{ id = \"m\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 4, ref = 101 }} }}\n{}",
@@ -737,14 +629,12 @@ fn sentinel_reads_drop_later_program_callbacks() {
         )),
         "a program callback behind a pre-judgment sentinel"
     ));
-    // The same with a lowered draw imports.
     let i = import(&format!(
         "skin.value = {{ {{ id = \"m\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 4, ref = 102 }} }}\n{}",
         dst("m", "draw = function() return ms.number(100) > 0 end,")
     ))
     .unwrap();
     assert!(!i.callbacks.contains(&sentinel));
-    // A grade's draw behind a read of the EX score.
     let i = import(&judge(
         &[(0, "op = { function() return ms.number(71) > 0 end }, draw = function() return ms.time() >= 0 end,")],
         "",
@@ -758,7 +648,6 @@ fn sentinel_reads_drop_later_program_callbacks() {
     );
 }
 
-/// The outer conditions do not gate the selected grade.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_false_outer_visibility_keeps_the_grade() {
@@ -770,12 +659,9 @@ fn a_false_outer_visibility_keeps_the_grade() {
     assert_eq!(invoked(&mut p, 1_000, &[at(1_000, Judgment::Perfect)]), 1);
 }
 
-/// A full gauge's PERFECT is slot 6's when the source has a part there,
-/// even one the import drops (its track never drawn).
 #[cfg(feature = "dev-tools")]
 #[test]
 fn perfect_at_max_selects_slot_six_or_perfect() {
-    // Every key after its loop point: never drawn.
     let never = "loop = 50, dst = { { time = 100, x = 0, y = 0, w = 8, h = 8 } }";
     for (slots, six, want) in [(1, "", 1), (7, "", 0), (7, never, 0)] {
         let mut fields = vec![(0, PROGRAM_DRAW)];
@@ -803,8 +689,6 @@ fn perfect_at_max_selects_slot_six_or_perfect() {
     }
 }
 
-/// A combo's program callback cannot be gated on its grade drawing: the
-/// judge refuses.
 #[test]
 fn a_judge_combo_program_callback_refuses() {
     let body = "skin.value = { { id = \"c\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 2 } }\n\
@@ -818,8 +702,6 @@ fn a_judge_combo_program_callback_refuses() {
     ));
 }
 
-/// A value slider: its value read only while it draws, for the shapes the
-/// program can gate; any other follows its role.
 fn slider(fields: &str, keys: &str) -> String {
     format!(
         "skin.slider = {{ {{ id = \"v\", src = \"a\", x = 0, y = 0, w = 8, h = 8, angle = 1, range = 100,\n\
@@ -833,7 +715,6 @@ const KEY0: &str = "{ x = 0, y = 0, w = 8, h = 8 }";
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_value_slider_reads_its_value_only_when_drawn() {
-    // Untimed: every frame its conditions hold.
     let mut p = played(&slider("", KEY0));
     assert_eq!(invoked(&mut p, 1_000, &[]), 1);
     let mut p = played(&slider(
@@ -843,7 +724,6 @@ fn a_value_slider_reads_its_value_only_when_drawn() {
     assert_eq!(invoked(&mut p, 1_000, &[]), 0);
     perfects(&mut p, 1);
     assert_eq!(invoked(&mut p, 1_016, &[]), 1);
-    // A program draw before it is its `after`.
     let mut p = played(&slider(
         "draw = function() return ms.time() >= 2000000 end,",
         KEY0,
@@ -854,7 +734,6 @@ fn a_value_slider_reads_its_value_only_when_drawn() {
     assert_eq!(invoked(&mut p, 1_016, &[]), 2);
 }
 
-/// On the last note's timer (143): not before the notes' end.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_value_slider_on_the_last_note() {
@@ -899,7 +778,6 @@ fn value_slider_shapes_without_a_gate_are_dropped() {
     }
 }
 
-/// A dropped kind compiles no callback.
 #[test]
 fn a_dropped_kind_compiles_no_callback() {
     let i = import(
@@ -915,9 +793,6 @@ fn a_dropped_kind_compiles_no_callback() {
     );
 }
 
-/// Slot 6's part exists when its texture loads, whatever the import makes
-/// of its track: a loaded part never drawn still takes a full gauge's
-/// PERFECT; an absent texture leaves it to slot 0.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn slot_six_exists_by_its_texture() {
@@ -945,7 +820,6 @@ fn slot_six_exists_by_its_texture() {
     }
 }
 
-/// The gauge full from 900 ms.
 #[cfg(feature = "dev-tools")]
 fn full_gauge(p: &mut Drawn) {
     p.gauges[0].value = GaugeValue::FULL;
@@ -962,9 +836,6 @@ fn full_gauge(p: &mut Drawn) {
     p.frame(900, &[max]);
 }
 
-/// A movie ignores `len`, so an empty run proves nothing: the image is
-/// uncertain, its timer a site, and a latch it shares with a kept image
-/// is refused once the import drops the movie.
 #[test]
 fn a_movie_grouped_image_is_not_removed() {
     let body = format!(
@@ -983,8 +854,6 @@ fn a_movie_grouped_image_is_not_removed() {
     );
 }
 
-/// A critical slider whose keys start at 1 s settles, but the source reads
-/// its value only from 1 s: it refuses.
 #[test]
 fn a_late_start_slider_refuses() {
     let body = "skin.slider = { { id = \"v\", src = \"a\", x = 0, y = 0, w = 8, h = 8, angle = 1, range = 100,\n\
@@ -997,9 +866,6 @@ fn a_late_start_slider_refuses() {
     ));
 }
 
-/// The accepted deviations are noted at their callbacks: a draw on an
-/// image whose declared file does not load (the source makes no object),
-/// and a set's timer behind a selector that waits for an availability.
 #[test]
 fn schedule_deviations_are_noted_at_their_callbacks() {
     use skin_beatoraja::{NoteKind, ScheduleWhy, Severity};
@@ -1034,7 +900,6 @@ fn schedule_deviations_are_noted_at_their_callbacks() {
         "timer",
         ScheduleWhy::Availability,
     );
-    // A kept element with a plain selector has no such note.
     let i = import(&dst("i", "draw = function() return ms.time() >= 0 end,")).unwrap();
     assert!(
         !i.imported
@@ -1045,7 +910,6 @@ fn schedule_deviations_are_noted_at_their_callbacks() {
     );
 }
 
-/// On READY (40) and PLAY (41): not before the attempt's start.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_value_slider_on_ready_and_play() {
@@ -1056,8 +920,6 @@ fn a_value_slider_on_ready_and_play() {
     }
 }
 
-/// A custom timer resolving to PLAY is no proven timer: the value follows
-/// its role.
 #[test]
 fn a_value_slider_on_a_custom_alias_is_dropped() {
     let body = "skin.customTimers = { { id = 10000, timer = 41 } }\n".to_owned()
@@ -1072,7 +934,6 @@ fn a_value_slider_on_a_custom_alias_is_dropped() {
     );
 }
 
-/// A 64x64 PNG whose header is whole and whose pixel data is corrupt.
 #[cfg(feature = "dev-tools")]
 fn corrupt_png() -> Vec<u8> {
     let d = tempfile::tempdir().unwrap();
@@ -1085,8 +946,6 @@ fn corrupt_png() -> Vec<u8> {
     bytes
 }
 
-/// A judge whose slot 6 is image `six`, of source `src`, never drawn, and
-/// whose slot 0 has a program draw.
 #[cfg(feature = "dev-tools")]
 fn six_judge(src: &str) -> String {
     let images: String = (0..6)
@@ -1107,12 +966,6 @@ fn six_judge(src: &str) -> String {
     )
 }
 
-/// Slot 6's texture decides PERFECT's part at a full gauge whatever the
-/// import makes of its track: one that decodes takes it from slot 0; a
-/// missing file, a movie (there or not), an unmatched pattern, a file
-/// whose pixels do not decode, a file choice naming a movie leave it to
-/// slot 0; a pattern some file matches is a random pick the import cannot
-/// tell, and PERFECT's program callbacks follow their role.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn slot_six_follows_its_texture() {
@@ -1134,9 +987,6 @@ fn slot_six_follows_its_texture() {
             "{src}"
         );
     }
-    // Not proven either way: a pattern some file matches, and a movie by
-    // its name that is there, whatever its bytes (the texture getter
-    // decodes it unless a movie object of it came first).
     let png = std::fs::read(FOLDERS.with(|f| f.borrow()[0].path().join("a.png"))).unwrap();
     for (src, files) in [
         ("pics/*.png", vec![("pics/one.png", png.as_slice())]),
@@ -1154,9 +1004,6 @@ fn slot_six_follows_its_texture() {
     }
 }
 
-/// A grouped image whose file choice names a movie is a movie: `len` does
-/// not remove it, its timer stays a site, and the latch it shares with a
-/// kept image is refused once the import drops the movie.
 #[test]
 fn a_movie_chosen_by_a_file_choice_is_not_removed() {
     let body = format!(
@@ -1175,8 +1022,6 @@ fn a_movie_chosen_by_a_file_choice_is_not_removed() {
     );
 }
 
-/// A set choosing by a guarded property, given as an id, a name or a
-/// callable, notes its program callbacks as skipped while unavailable.
 #[test]
 fn a_guarded_selector_is_noted_whatever_backs_it() {
     use skin_beatoraja::{NoteKind, ScheduleWhy};
@@ -1201,9 +1046,6 @@ fn a_guarded_selector_is_noted_whatever_backs_it() {
     }
 }
 
-/// A judge is installed whatever its grades: one whose grades the import
-/// never draws has no element, but its outer callbacks run where the
-/// source runs them, unnoted.
 #[test]
 fn a_judge_without_drawn_grades_is_not_noted() {
     use skin_beatoraja::NoteKind;
@@ -1223,7 +1065,6 @@ fn a_judge_without_drawn_grades_is_not_noted() {
     );
 }
 
-/// A refused slot root's consumers never run: no schedule note for them.
 #[test]
 fn a_refused_root_is_not_noted() {
     use skin_beatoraja::NoteKind;
@@ -1246,10 +1087,6 @@ fn a_refused_root_is_not_noted() {
     );
 }
 
-/// A pattern whose folder holds only a link out of the skin folder: the
-/// listing skips it where the source would pick it, so the import cannot
-/// prove the image absent. Its timer stays a site, and the latch it shares
-/// with a kept image is refused once the import drops it.
 #[test]
 fn a_pattern_with_a_skipped_entry_is_not_removed() {
     let outside = tempfile::tempdir().unwrap();
@@ -1284,8 +1121,6 @@ fn a_pattern_with_a_skipped_entry_is_not_removed() {
     );
 }
 
-/// Pattern listings are charged to the definition's folder entries (T08):
-/// two folders together past the bound stop the import.
 #[test]
 fn pattern_listings_share_the_entry_bound() {
     use skin_beatoraja::{ImportError, InputLimit};
@@ -1318,8 +1153,6 @@ fn pattern_listings_share_the_entry_bound() {
     ),);
 }
 
-/// A pattern's folder is listed and charged once, however many times the
-/// import resolves the pattern: one folder of most of the bound imports.
 #[test]
 fn a_pattern_folder_is_listed_once() {
     let body = format!(

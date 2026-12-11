@@ -1,15 +1,4 @@
-//! The header's record caps are checked before anything is gathered for
-//! a record: one option with far more items than the cap allows refuses
-//! with no allocation sized by the array. Likewise an image set's entries
-//! are charged before its table is gathered, a shared selector's ops
-//! before its copy is made, and the lanes' bar groups and each group's
-//! keys before their ids are copied, and a strip's digit offsets before they
-//! are copied.
-//!
-//! A global allocator records the largest single allocation made on a
-//! thread that opts in (a thread-local flag), and how many were of one
-//! watched size, so the test harness's own threads do not disturb it. This file holds a single test for the same
-//! reason.
+//! One test only: `LARGEST`, `WATCHED` and `SEEN` are process-wide.
 
 mod common;
 
@@ -71,7 +60,6 @@ unsafe impl GlobalAlloc for Largest {
 #[global_allocator]
 static GLOBAL: Largest = Largest;
 
-/// The largest single allocation `f` makes on this thread.
 fn largest<T>(f: impl FnOnce() -> T) -> (T, usize) {
     LARGEST.store(0, Ordering::Relaxed);
     TRACK.with(|t| t.set(true));
@@ -82,13 +70,11 @@ fn largest<T>(f: impl FnOnce() -> T) -> (T, usize) {
 
 #[test]
 fn option_items_are_counted_before_anything_is_gathered() {
-    // Positive control: an allocation of 2 MiB is seen.
     let ((), seen) = largest(|| {
         black_box(vec![0u8; 2 << 20]);
     });
     assert!(seen >= 2 << 20, "{seen}");
 
-    // One option whose item array is 64 times the cap.
     const ITEMS: usize = 64 * MAX_OPTION_ITEMS;
     let items = vec!["{}"; ITEMS].join(",");
     let d = skin(&[(
@@ -108,13 +94,9 @@ fn option_items_are_counted_before_anything_is_gathered() {
         ),
         "{result:?}"
     );
-    // The items kept up to the cap, doubled while they grow, bound every
-    // allocation; one id per item of the array would be 4 MiB.
     let bound = 2 * MAX_OPTION_ITEMS * size_of::<skin_beatoraja::OptionItem>();
     assert!(seen <= bound, "{seen} > {bound}");
 
-    // One image set of 16 times the choice cap: refused before its 4 MiB
-    // of item ids, or its entries, are gathered.
     const ENTRIES: usize = 16 * MAX_IMAGE_CHOICE_REFS;
     let items = vec!["null"; ENTRIES].join(",");
     let d = skin(&[(
@@ -141,10 +123,6 @@ fn option_items_are_counted_before_anything_is_gathered() {
     let bound = 1 << 20;
     assert!(seen <= bound, "{seen} > {bound}");
 
-    // The gauge type's selector (34 ops) kept by a set, image destinations
-    // of 7 ops each up to 3 short of the op cap, then the set again: its
-    // cached selector is refused before it is copied. A copy of the 34
-    // ops is watched: the compile and the cache's own copy make two.
     let scope = Scope::new(&PLAY);
     let one = compile("0", &scope, Ty::Int).unwrap();
     let ((), op) = largest(|| drop(black_box(one.clone())));
@@ -186,9 +164,6 @@ fn option_items_are_counted_before_anything_is_gathered() {
     );
     assert_eq!(SEEN.load(Ordering::Relaxed), 2);
 
-    // Bar groups 16 times their cap, then one group of 4 times the skin's
-    // keys: each list's ids are gathered once by the resolution and
-    // refused before the import copies them.
     let groups = vec!["{}"; 16 * MAX_BAR_GROUPS].join(",");
     let keys = vec![r#"{"w": 1, "h": 1}"#; 4 * MAX_SKIN_KEYS].join(",");
     for (group, n, want) in [
@@ -222,9 +197,6 @@ fn option_items_are_counted_before_anything_is_gathered() {
         assert_eq!(SEEN.load(Ordering::Relaxed), 1, "{want:?}");
     }
 
-    // A gauge naming 100 000 nodes: its unsupported count is refused from
-    // at most 37 entries, before the ids are read into a list of one
-    // entry each.
     const NODES: usize = 100_000;
     let nodes = vec![r#""n""#; NODES].join(",");
     let d = skin(&[(
@@ -264,10 +236,6 @@ fn option_items_are_counted_before_anything_is_gathered() {
     }
     assert_eq!(seen, [0, 0], "list sizes {watched:?}");
 
-    // Digit offsets: the last number's ten offsets (160 B) are copied
-    // when the cap admits them, and not when their charge passes it. The
-    // refused imports of nine and of ten make as many allocations of that
-    // size; the admitted one of ten makes more.
     let ten = 10 * size_of::<skin_model::DigitOffset>();
     let mut seen = Vec::new();
     for (judges, last, kept) in [(2_729, 10, true), (2_730, 10, false), (2_730, 9, false)] {

@@ -1,10 +1,3 @@
-//! The chart's metadata a play skin reads each frame (docs/stage3.md
-//! "Ops and conditions"): its difficulty through ops 150 to 155, whether
-//! it has a BGA through 170, its judgment class through 180 to 184 and its
-//! song total through number 368, from the play context, and while loading
-//! the difficulty and the BGA flag from the frame's chosen chart. JSON and
-//! Lua alike.
-
 mod common;
 
 use bms_model::ChartBuilder;
@@ -14,7 +7,6 @@ use skin_beatoraja::lua::Disposition;
 use skin_beatoraja::{Cancel, Config, LuaImported, read_lua_header};
 use skin_model::ChartMetadata;
 
-/// An image drawn `w` wide under each op of `ops`, by number or name.
 fn drawn_under(ops: &[(&str, i32)]) -> String {
     let dsts: Vec<String> = ops
         .iter()
@@ -34,16 +26,12 @@ fn widths(rects: &[[i32; 4]]) -> Vec<i32> {
     w
 }
 
-/// The widths drawn over a chart of metadata `meta`.
 fn drawn(body: &str, meta: ChartMetadata) -> Vec<i32> {
     let chart = ChartBuilder::new(150_000).build().unwrap();
     let mut d = Drawn::over_meta(import_body(body).ok().skin.clone(), &chart, meta);
     widths(&d.rects(0))
 }
 
-/// Ops 150 to 155 hold for the difficulty 0 to 5 alone, 150 for 0 (none
-/// or one outside 1 to 5); none holds while the difficulty is unknown,
-/// where every negation does.
 #[test]
 fn difficulty_ops_read_the_charts_difficulty() {
     let body = drawn_under(&[
@@ -70,14 +58,11 @@ fn difficulty_ops_read_the_charts_difficulty() {
         assert_eq!(drawn(&body, meta(Some(d))), want, "{d}");
     }
     assert_eq!(drawn(&body, meta(None)), [20, 21]);
-    // Out of the model's range: unknown.
     assert_eq!(drawn(&body, meta(Some(6))), [20, 21]);
     let report = import_body(&body).ok().report.clone();
     assert!(report.notes.is_empty(), "{:?}", report.notes);
 }
 
-/// 170 holds while the chart has no BGA and the flag is known; its
-/// negation draws otherwise.
 #[test]
 fn op_170_reads_the_bga_flag() {
     let body = drawn_under(&[("170", 10), ("\"!song_no_bga\"", 11)]);
@@ -90,8 +75,6 @@ fn op_170_reads_the_bga_flag() {
     assert_eq!(drawn(&body, meta(None)), [11]);
 }
 
-/// Number 368 shows the song total with no note, by id and name, and
-/// nothing while it is unknown or what a number reserves.
 #[test]
 fn number_368_shows_the_song_total() {
     for prop in [r#""ref": 368"#, r#""value": "chart_totalgauge""#] {
@@ -119,10 +102,6 @@ fn number_368_shows_the_song_total() {
     }
 }
 
-/// Ops 180 to 184 hold for the class 0 to 4 alone, by id and by name,
-/// with no note: the class is the reference's, from the chart's own rank.
-/// None holds for a chart in no class or an unknown class, where each
-/// negation does.
 #[test]
 fn class_ops_read_the_charts_class() {
     let body = drawn_under(&[
@@ -150,15 +129,11 @@ fn class_ops_read_the_charts_class() {
         assert_eq!(drawn(&body, meta(Some(c))), want, "{c}");
     }
     assert_eq!(drawn(&body, meta(None)), [20, 21]);
-    // Out of the model's range: none.
     assert_eq!(drawn(&body, meta(Some(5))), [20, 21]);
     let report = import_body(&body).ok().report.clone();
     assert!(report.notes.is_empty(), "{:?}", report.notes);
 }
 
-/// While loading, the difficulty and the BGA flag are the frame's chosen
-/// chart's, none holding without one; the song total and the class are
-/// unavailable, so 368, a class condition and its negation draw nothing.
 #[test]
 fn loading_reads_the_chosen_charts_difficulty_and_bga() {
     let body = format!(
@@ -190,8 +165,6 @@ fn loading_reads_the_chosen_charts_difficulty_and_bga() {
     assert_eq!(widths(&l.rects(30)), [13]);
 }
 
-/// A Lua callback's `option(152)`, `option(-170)` and `option(181)` and
-/// its `number(368)` lower and read the same fields at frame time.
 #[test]
 fn lua_callbacks_read_the_same_metadata() {
     let d = tempfile::tempdir().unwrap();

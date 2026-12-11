@@ -1,8 +1,3 @@
-//! Offsets: ids from both fields once each, values from the
-//! configuration in unscaled reference pixels, alpha deltas folded as
-//! their sum, clamped once, only on fixed colour, cover ids followed,
-//! other run-time ids refused.
-
 mod common;
 
 use std::f32::consts::PI;
@@ -11,7 +6,6 @@ use common::play::round;
 use common::{has, import_config};
 use skin_beatoraja::{Config, DeviationId, LaneApprox, NoteKind, OffsetValue};
 
-/// Offsets 40 (axis flags all off), 41 and 42 declared.
 const HEADER: &str = r#""offset": [
     {"name": "a", "id": 40, "x": false, "y": false, "w": false, "h": false},
     {"name": "b", "id": 41, "x": true, "w": true},
@@ -59,17 +53,13 @@ fn ids_apply_once_from_both_fields() {
         set(c, 40, ov(3, -2, 5, -3));
         set(c, 41, ov(1, 0, 1, 0));
     });
-    // x 100 + 4 − 3 = 101, w 26; y 100 − 2 + 1.5 = 99.5, h 17: the
-    // y-up edges 99.5 and 116.5 reflect to 980.5 and 963.5.
     assert_eq!(loaded.rects(0), [[101, 964, 26, 17]]);
 }
 
 #[test]
 fn signed_odd_deltas_are_unscaled_and_exact() {
     let dst = format!(r#""offset": 40, {RECT}"#);
-    // r = 3/2: (150, 150, 30, 30), then x + 3 − 2.5 and w + 5.
     let loaded = load([1_280, 720], &dst, |c| set(c, 40, ov(3, -2, 5, -3)));
-    // x 150.5..185.5, y-up 149.5..176.5: top 903.5, bottom 930.5.
     assert_eq!(loaded.rects(0), [[151, 904, 35, 27]]);
 }
 
@@ -103,15 +93,12 @@ fn alpha_folds_only_on_fixed_colour() {
     });
     let q = loaded.quads(0);
     assert!((q[0].color[3] - 120.0 / 255.0).abs() < 1e-6);
-    // Clamped at 0.
     let loaded = load([1_920, 1_080], fixed, |c| set(c, 40, alpha(-300)));
     assert!(loaded.ok().report.notes.is_empty());
-    // Animated colour: unsupported.
     let animated = r#""offset": 40, "dst": [{"time": 0, "w": 10, "h": 10, "a": 255},
                                              {"time": 100, "a": 100}]"#;
     let loaded = load([1_920, 1_080], animated, |c| set(c, 40, alpha(-10)));
     assert!(has(loaded.report(), NoteKind::OffsetAlpha));
-    // Without an alpha delta, animated colour takes the offset.
     let loaded = load([1_920, 1_080], animated, |c| set(c, 40, ov(5, 0, 0, 0)));
     assert!(loaded.report().notes.is_empty());
     // A colour that varies only on a key between two at one time, which
@@ -123,17 +110,12 @@ fn alpha_folds_only_on_fixed_colour() {
     let loaded = load([1_920, 1_080], hidden, |c| set(c, 40, alpha(50)));
     assert!(has(loaded.report(), NoteKind::OffsetAlpha));
     assert!(loaded.quads(0).is_empty());
-    // The same keys without that middle key take the offset.
     let plain = hidden.replace(r#"{"time": 100, "a": 200}, "#, "");
     let loaded = load([1_920, 1_080], &plain, |c| set(c, 40, alpha(50)));
     assert!(loaded.ok().report.notes.is_empty());
     assert!((loaded.quads(0)[0].color[3] - 150.0 / 255.0).abs() < 1e-6);
 }
 
-/// Alpha deltas of mixed sign on a fixed colour add up, and the key's
-/// alpha 200 plus their sum is clamped once to 0–255, in either order:
-/// clamping after each would give 205 for +100 then −50, 255 − 50 = 205
-/// for +400 then −50, and 50 for +50, −300, +50.
 #[test]
 fn mixed_alpha_offsets_sum_then_clamp_once() {
     let alpha = |a| OffsetValue {
@@ -174,8 +156,6 @@ fn mixed_alpha_offsets_sum_then_clamp_once() {
 
 #[test]
 fn runtime_and_unknown_offsets() {
-    // 4 follows the cover, which is closed without lanes; its configured
-    // y is ignored, but any other configured component is refused.
     let dst = format!(r#""offsets": [4, 4], {RECT}"#);
     let loaded = load([1_920, 1_080], &dst, |c| set(c, 4, ov(0, 30, 0, 0)));
     assert!(!has(loaded.report(), NoteKind::RuntimeOffset(4)));
@@ -183,7 +163,6 @@ fn runtime_and_unknown_offsets() {
     assert_eq!(loaded.rects(0), [[100, 960, 20, 20]]);
     let loaded = load([1_920, 1_080], &dst, |c| set(c, 4, ov(7, 0, 0, 0)));
     assert!(has(loaded.report(), NoteKind::RuntimeOffset(4)));
-    // 10 belongs to the player's settings; an undeclared id is ignored.
     let dst = format!(r#""offsets": [10, 50], {RECT}"#);
     let loaded = load([1_920, 1_080], &dst, |c| {
         set(c, 10, ov(7, 0, 0, 0));
@@ -202,8 +181,6 @@ fn runtime_and_unknown_offsets() {
 
 #[test]
 fn offset_five_without_lanes_neither_moves_nor_hides() {
-    // Without lanes the play sets no offset, as the source draws no lane
-    // renderer: the follower stays where it is, HIDDEN+ on or off.
     let dst = format!(r#""offset": 5, {RECT}"#);
     let loaded = load([1_920, 1_080], &dst, |_| {});
     assert!(!has(loaded.report(), NoteKind::RuntimeOffset(5)));

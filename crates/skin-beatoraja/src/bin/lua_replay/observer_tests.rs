@@ -1,10 +1,3 @@
-//! Construction-time observers in the reference executor (design.md
-//! "beatoraja Lua Skins", the reference executor): the host answers an
-//! observer's function with the source's state machine, its start carried
-//! across the rounds' references, and the comparator checks each observer
-//! occurrence against production's fold and its destination's own
-//! elements' ages on `screen`.
-
 use crate::inputs::{FrameInputs, Host};
 use crate::observed::Observed;
 use crate::rounds_tests::{pieces, rounds_of};
@@ -12,9 +5,6 @@ use crate::script::{Phase, Round, Script};
 use crate::tests::{dst, folder, options};
 use skin_beatoraja::lua::replay::Called;
 
-/// A true observer `on` (image `i` at x 0), a false one `off` (image `j`
-/// at x 100), and an untimed plain image at x 200 whose `screen` samples
-/// are not the observer's.
 pub(crate) fn twins() -> String {
     format!(
         "local tu = require(\"timer_util\")\n\
@@ -27,8 +17,6 @@ pub(crate) fn twins() -> String {
     )
 }
 
-/// The observer occurrences' starts on frame `i`, by destination: the
-/// timers of destinations 0 (`on`) and 1 (`off`).
 fn observer_starts(obs: &Observed, i: usize) -> [Option<Option<i64>>; 2] {
     let at = |d: usize| {
         obs.frames[i]
@@ -40,12 +28,6 @@ fn observer_starts(obs: &Observed, i: usize) -> [Option<Option<i64>>; 2] {
     [at(0), at(1)]
 }
 
-/// A practice session: the true observer starts at the play state's first
-/// frame (the first loading frame) and keeps that start through the page,
-/// and every round's fresh reference; the false one is
-/// off throughout; production's own elements agree on every loading and
-/// play frame, with no difference from the reference's age (the screen
-/// origin is the play state's first frame).
 #[test]
 fn an_observer_s_ages_agree_across_a_practice_session() {
     let (r, obs, inputs) = pieces(&twins(), Script::rounds());
@@ -71,10 +53,6 @@ fn an_observer_s_ages_agree_across_a_practice_session() {
     assert_eq!(r.observer_offsets.keys().copied().collect::<Vec<_>>(), [0]);
 }
 
-/// The host answers an observer's function with the source's state
-/// machine: a true predicate starts it at the frame's time if it is off
-/// and keeps that start while it stays true, a false one turns it off,
-/// and the next true one starts it again.
 #[test]
 fn the_observer_host_starts_on_true_and_stops_on_false() {
     let body = format!(
@@ -114,11 +92,6 @@ fn the_observer_host_starts_on_true_and_stops_on_false() {
     );
 }
 
-/// A true observer's track that draws nothing for a while is no finding:
-/// production's age is its element's timer age, recorded whether or not
-/// the track gives a sample, so a finite track past its end, a first key
-/// after the start and a loop wrapping into the gap before its first key
-/// agree on every frame as a track drawn throughout does.
 #[test]
 fn an_observer_s_track_gaps_are_no_finding() {
     let tu = "local tu = require(\"timer_util\")\n\
@@ -153,9 +126,6 @@ fn an_observer_s_track_gaps_are_no_finding() {
     }
 }
 
-/// A round-only script has no loading: production's `screen` starts the
-/// skin's loading minimum (2 500 ms declared) before READY, so its age
-/// exceeds the reference's by exactly that.
 #[test]
 fn a_round_only_observer_is_ahead_by_the_loading_minimum() {
     let body = format!("skin.loadend = 2500\n{}", twins());
@@ -167,10 +137,6 @@ fn a_round_only_observer_is_ahead_by_the_loading_minimum() {
     );
 }
 
-/// A later Start's loading frames run `screen` from their own lifetime
-/// (docs/stage3.md D3): there the difference is the play state's first
-/// frame less that lifetime's start, negative; on every play frame it is
-/// 0.
 #[test]
 fn a_later_loading_lifetime_s_observer_follows_its_own_origin() {
     let since = 3_210_000;
@@ -194,7 +160,6 @@ fn a_later_loading_lifetime_s_observer_follows_its_own_origin() {
     let (r, _, inputs) = pieces(&twins(), script);
     assert!(r.passes(), "{}", r.text(0, true, true));
     let loading = |f: &FrameInputs| matches!(f.host(), Host::Outside { page: None, .. });
-    // Each loading lifetime's first frame.
     let lifetimes: Vec<i64> = inputs
         .iter()
         .enumerate()

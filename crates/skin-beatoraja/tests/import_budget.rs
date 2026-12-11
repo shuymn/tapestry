@@ -1,8 +1,3 @@
-//! The importer's budgets through the mapping, each at its cap and one
-//! past it: the charged counters (`Report::usage`) and what the skin
-//! keeps (its sheet, ops and quads). The precedence witnesses show a
-//! limit wins over an asset failure met later.
-
 mod common;
 
 use std::fs;
@@ -18,8 +13,6 @@ fn as_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap()
 }
 
-/// Imports `body` with sources `a` (a 64×64 `a.png`), `bad` (`bad.png`)
-/// and `gone` (`gone.png`), after `setup` writes more files.
 fn load(body: &str, setup: impl FnOnce(&std::path::Path)) -> Loaded {
     let json = hd(&format!(
         r#""source": [{{"id": "a", "path": "a.png"}}, {{"id": "bad", "path": "bad.png"}},
@@ -80,7 +73,6 @@ fn keys() {
     limit(load(&body(true), |_| {}), ImportLimit::Keys);
 }
 
-/// Ops of a destination with `ops`, and of a two-cell count.
 fn ops_skin(big: usize, small: usize, extra: bool) -> String {
     let big_ops = join((230..=240).chain(-240..=-230).map(|i| i.to_string()));
     let mut dsts: Vec<String> = (0..big)
@@ -100,7 +92,6 @@ fn ops_skin(big: usize, small: usize, extra: bool) -> String {
 
 #[test]
 fn ops() {
-    // The ops of one condition list, and of one number's value.
     let big = load(&ops_skin(1, 0, false), |_| {}).report().usage.ops as usize;
     let small = load(&ops_skin(0, 1, false), |_| {}).report().usage.ops as usize;
     assert_eq!(small, 1);
@@ -127,12 +118,9 @@ fn images() {
         (as_u32(MAX_ELEMENTS), as_u32(MAX_ELEMENTS))
     );
     assert_eq!(l.ok().skin.sheet().image_count(), MAX_ELEMENTS);
-    // One more image needs one more element: the element cap comes first
-    // (the image cap past it is charged directly in `budget.rs`).
     limit(load(&body(MAX_ELEMENTS + 1), |_| {}), ImportLimit::Elements);
 }
 
-/// 32 images of 1,024 frames, each drawn with both filters, then `extra`.
 fn frames_skin(extra: &str) -> String {
     let images = join((0..32).map(|i| {
         format!(r#"{{"id": "{i}", "src": "a", "w": 64, "h": 64, "divx": 32, "divy": 32}}"#)
@@ -169,8 +157,6 @@ fn frames_with_filter_variants() {
 
 #[test]
 fn a_frame_overflow_wins_over_a_malformed_file() {
-    // A critical number of a malformed PNG: alone it is an asset error;
-    // after the frames are spent its image charge comes first.
     let bad = |d: &std::path::Path| fs::write(d.join("bad.png"), b"not a png").unwrap();
     let alone = r#""value": [{"id": "ex", "src": "bad", "w": 10, "h": 1, "divx": 10,
                                "digit": 4, "ref": 71}],
@@ -202,7 +188,6 @@ fn an_element_overflow_wins_over_a_missing_file() {
     limit(load(&body(MAX_ELEMENTS), |_| {}), ImportLimit::Elements);
 }
 
-/// `n` texts in font `f`, or in fonts 0..n when `fonts`.
 fn texts_skin(n: usize, fonts: bool) -> String {
     let font_list = if fonts {
         join((0..n).map(|i| format!(r#"{{"id": "{i}", "path": "f{i}.ttf"}}"#)))
@@ -246,7 +231,6 @@ fn fonts_cap() {
     );
 }
 
-/// `full` eleven-cell counts, a ten-cell one, and `extra` one-cell ones.
 fn quads_skin(full: usize, extra: usize) -> String {
     let dsts = join(
         std::iter::repeat_n("v11", full)
@@ -278,7 +262,6 @@ fn widget_quads() {
     limit(load(&quads_skin(full, 1), |_| {}), ImportLimit::WidgetQuads);
 }
 
-/// `n` images, each of its own file `p{i}.png`.
 fn files_skin(n: usize) -> String {
     let sources = join((0..n).map(|i| format!(r#"{{"id": "s{i}", "path": "p{i}.png"}}"#)));
     let images = join((0..n).map(|i| format!(r#"{{"id": "{i}", "src": "s{i}", "w": 1, "h": 1}}"#)));
@@ -286,7 +269,6 @@ fn files_skin(n: usize) -> String {
     format!(r#""source": [{sources}], "image": [{images}], "destination": [{dsts}]"#)
 }
 
-/// A folder of `n` one-texel PNGs.
 fn pngs(n: usize) -> impl Fn(&std::path::Path) {
     move |d: &std::path::Path| {
         for i in 0..n {
@@ -295,7 +277,6 @@ fn pngs(n: usize) -> impl Fn(&std::path::Path) {
     }
 }
 
-/// Imports `body` without the shared source `a`.
 fn load_bare(body: &str, setup: impl FnOnce(&std::path::Path)) -> Loaded {
     let dir = skin(&[("s.json", &hd(body))]);
     setup(dir.path());
@@ -320,8 +301,6 @@ fn file_attempts() {
 
 #[test]
 fn total_file_bytes() {
-    // Valid headers padded (sparsely) to the per-file maximum: eight reach
-    // the total exactly; a ninth, one byte or more, is past it.
     const N: usize = 8;
     let per = skin_model::MAX_FILE_BYTES;
     assert_eq!(per * N as u64, MAX_TOTAL_FILE_BYTES);
@@ -342,7 +321,6 @@ fn total_file_bytes() {
     assert_eq!(l.report().usage.files, as_u32(N));
     let small = fs::metadata(l.dir.path().join("p0.png")).unwrap().len();
     assert_eq!(small, per);
-    // The ninth is a one-texel PNG of its own length.
     let png_len = {
         let d = tempfile::tempdir().unwrap();
         png(d.path(), "x.png", 1, 1);
@@ -356,8 +334,6 @@ fn total_file_bytes() {
 
 #[test]
 fn grids_past_the_frames_are_the_limit() {
-    // 65 536 × 65 536 frames do not fit a `u32`: the grid is refused as
-    // the frame limit before its cycle or glyph set is read.
     let grid = r#""divx": 65536, "divy": 65536"#;
     let image = format!(
         r#""image": [{{"id": "i", "src": "a", "w": 64, "h": 64, {grid}, "timer": 41, "cycle": 100}}],
@@ -369,7 +345,6 @@ fn grids_past_the_frames_are_the_limit() {
            "destination": [{{"id": "v", "timer": 41, "dst": [{KEY}]}}]"#
     );
     limit(load(&number, |_| {}), ImportLimit::Frames);
-    // One grid one past the skin's frames.
     let past = format!(
         r#""image": [{{"id": "i", "src": "a", "w": 64, "h": 64, "divx": {}, "divy": 1}}],
            "destination": [{{"id": "i", "dst": [{KEY}]}}]"#,
@@ -378,7 +353,6 @@ fn grids_past_the_frames_are_the_limit() {
     limit(load(&past, |_| {}), ImportLimit::Frames);
 }
 
-/// Image `deco` destinations of `n` keys in all, 256 to an element.
 fn filler(n: usize) -> Vec<String> {
     let track = |k: usize| join((0..k).map(|t| format!(r#"{{"time": {t}, "w": 1, "h": 1}}"#)));
     let mut v: Vec<String> = (0..n / 256)
@@ -394,7 +368,6 @@ fn filler(n: usize) -> Vec<String> {
     v
 }
 
-/// The lanes' parts with `objects` and `dsts`.
 fn play(objects: &str, dsts: &[String]) -> Loaded {
     let dsts: Vec<&str> = dsts.iter().map(String::as_str).collect();
     load(&common::lanes::body("", objects, &dsts), |_| {})
@@ -402,7 +375,6 @@ fn play(objects: &str, dsts: &[String]) -> Loaded {
 
 #[test]
 fn the_lanes_charge_the_keys_they_emit() {
-    // One key at 500, hidden after it: the lanes emit keys at 0 and 500.
     let notes = |t: i32| {
         format!(
             r#"{{"id": "notes", "timer": 41, "loop": -1, "dst": [{{"time": {t}, "w": 0, "h": 0}}]}}"#
@@ -414,12 +386,9 @@ fn the_lanes_charge_the_keys_they_emit() {
         play(&common::lanes::note(""), &dsts)
     };
     limit(with(500), ImportLimit::Keys);
-    // At 0 they emit the one key.
     assert_eq!(with(0).report().usage.keys, as_u32(MAX_SKIN_KEYS));
 }
 
-/// A judge of one grade of `keys` keys and `op` conditions, drawn after
-/// `filler` keys.
 fn judge_skin(filler_keys: usize, keys: usize, op: &str) -> Loaded {
     let track = join((0..keys).map(|t| format!(r#"{{"time": {t}, "w": 8, "h": 8}}"#)));
     let objects = format!(
@@ -433,8 +402,6 @@ fn judge_skin(filler_keys: usize, keys: usize, op: &str) -> Loaded {
 
 #[test]
 fn a_key_overflow_wins_over_a_malformed_key() {
-    // Two keys, the second unreadable: alone a type error; past the
-    // keys their charge comes first, for an image and for the lanes.
     let keys = r#"{"time": 0, "w": 1, "h": 1}, {"time": [], "w": 1, "h": 1}"#;
     let deco = format!(r#"{{"id": "deco", "dst": [{keys}]}}"#);
     let notes = format!(r#"{{"id": "notes", "dst": [{keys}]}}"#);
@@ -449,8 +416,6 @@ fn a_key_overflow_wins_over_a_malformed_key() {
 
 #[test]
 fn offset_four_images_charge_their_keys() {
-    // An image listing offset 4 clear of the lanes follows SUDDEN+ and
-    // SUDDEN+ is mapped; each charges its key once.
     let deco = r#"{"id": "deco", "offset": 4, "dst": [{"x": 600, "w": 10, "h": 10}]}"#;
     for last in [deco.to_owned(), common::lanes::cover("")] {
         let with = |n: usize| {
@@ -467,7 +432,6 @@ fn offset_four_images_charge_their_keys() {
 
 #[test]
 fn judge_parts_charge_their_keys() {
-    // The outer track emits one key, the grade its 200.
     let l = judge_skin(MAX_SKIN_KEYS - 201, 200, "");
     assert_eq!(l.report().usage.keys, as_u32(MAX_SKIN_KEYS));
     limit(judge_skin(MAX_SKIN_KEYS - 200, 200, ""), ImportLimit::Keys);
@@ -477,7 +441,6 @@ fn judge_parts_charge_their_keys() {
 fn judge_parts_charge_their_ops() {
     let cost = judge_skin(0, 1, "240").report().usage.ops as usize;
     assert_eq!(cost, 7);
-    // Long condition lists, then numbers of 1 op each, fill the rest.
     let big_ops = join((230..=240).chain(-240..=-230).map(|i| i.to_string()));
     let big_dst = format!(r#"{{"id": "deco", "op": [{big_ops}], "dst": [{KEY}]}}"#);
     let big = play("", std::slice::from_ref(&big_dst)).report().usage.ops as usize;
@@ -501,9 +464,6 @@ fn judge_parts_charge_their_ops() {
     limit(skin(1), ImportLimit::Ops);
 }
 
-/// Sixteen draws of a 2,024-part flickering gauge (2,025 quads each),
-/// 122 judges of a grade and a 2-digit combo (3 each), and a last judge
-/// whose combo has `last` digits.
 fn quads_play(last: u32) -> Loaded {
     let judges = join((0..123).map(|i| {
         let v = if i < 122 { "v2" } else { "vl" };
@@ -533,8 +493,6 @@ fn judges_and_gauges_charge_their_quads() {
     limit(quads_play(2), ImportLimit::WidgetQuads);
 }
 
-/// `MAX_ELEMENTS - 1` destinations of a four-entry image set, then one
-/// of a set of `last` entries.
 fn choices_skin(last: usize) -> String {
     let items = |n: usize| join((0..n).map(|_| r#""i""#.to_owned()));
     let dsts = join(
@@ -554,9 +512,6 @@ fn choices_skin(last: usize) -> String {
 
 #[test]
 fn choice_refs() {
-    // Every entry counts, repeats included, and each destination keeps
-    // its own table: 16 384 × 4 at the cap, one entry more past it, the
-    // elements still within theirs.
     assert_eq!(MAX_ELEMENTS * 4, MAX_IMAGE_CHOICE_REFS);
     let l = load(&choices_skin(4), |_| {});
     let u = l.report().usage;
@@ -568,8 +523,6 @@ fn choice_refs() {
 
 #[test]
 fn a_shared_selector_is_charged_per_destination() {
-    // The gauge-type selector is compiled once and kept by each
-    // destination, the image set and the group alike.
     let body = |dsts: &[&str]| {
         let dsts = join(
             dsts.iter()
@@ -590,7 +543,6 @@ fn a_shared_selector_is_charged_per_destination() {
     }
 }
 
-/// The lanes with `n` bar groups of image `bar`, the first `first`.
 fn bar_groups(n: usize, first: &str) -> Loaded {
     let bar = r#"{"id": "bar", "dst": [{"x": 20, "y": 200, "w": 430, "h": 2}]}"#;
     let groups =
@@ -605,8 +557,6 @@ fn bar_groups_cap() {
     let l = bar_groups(MAX_BAR_GROUPS, bar);
     assert_eq!(l.report().usage.bar_groups, as_u32(MAX_BAR_GROUPS));
     assert_eq!(l.ok().skin.bar_group_count(), MAX_BAR_GROUPS);
-    // One group more is the limit before any group is read: a malformed
-    // key is never met.
     limit(bar_groups(MAX_BAR_GROUPS + 1, bar), ImportLimit::BarGroups);
     let malformed = r#"{"id": "bar", "dst": [{"time": [], "w": 1, "h": 1}]}"#;
     assert!(matches!(
@@ -621,7 +571,6 @@ fn bar_groups_cap() {
 
 #[test]
 fn bar_groups_charge_their_keys_before_reading_them() {
-    // The lanes emit one key, a group its two as written.
     let group = |keys: &str| format!(r#""group": [{{"id": "bar", "dst": [{keys}]}}]"#);
     let with = |n: usize, keys: &str| {
         let mut dsts = filler(n);
@@ -632,7 +581,6 @@ fn bar_groups_charge_their_keys_before_reading_them() {
     let l = with(MAX_SKIN_KEYS - 3, good);
     assert_eq!(l.report().usage.keys, as_u32(MAX_SKIN_KEYS));
     limit(with(MAX_SKIN_KEYS - 2, good), ImportLimit::Keys);
-    // Past the keys their charge comes before the unreadable key.
     let bad = r#"{"time": 0, "w": 1, "h": 1}, {"time": [], "w": 1, "h": 1}"#;
     assert!(matches!(with(0, bad).err(), ImportError::Type { .. }));
     limit(with(MAX_SKIN_KEYS - 2, bad), ImportLimit::Keys);

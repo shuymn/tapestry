@@ -1,8 +1,3 @@
-//! Session facts and scene constants a play skin reads each frame
-//! (docs/stage3.md "Ops and conditions"): the attempt's autoplay through
-//! ops 32 and 33, while loading too; course mode, 290, a constant false;
-//! the lane option, image index 42, the attempt's. JSON and Lua alike.
-
 mod common;
 
 use common::play::{Drawn, Loader, round};
@@ -10,7 +5,6 @@ use common::{import_body, write};
 use skin_beatoraja::lua::Disposition;
 use skin_beatoraja::{Cancel, Config, LuaImported, read_lua_header};
 
-/// An image drawn `w` wide under `ops`.
 fn drawn_under(ops: &[(i32, i32)]) -> String {
     let dsts: Vec<String> = ops
         .iter()
@@ -30,8 +24,6 @@ fn widths(rects: &[[i32; 4]]) -> Vec<i32> {
     w
 }
 
-/// 33 holds in an autoplay attempt and 32 in another, each the other's
-/// negation; 290 is false and -290 true whatever the attempt.
 #[test]
 fn ops_read_the_attempts_autoplay_and_fold_course_mode() {
     let body = drawn_under(&[
@@ -50,8 +42,6 @@ fn ops_read_the_attempts_autoplay_and_fold_course_mode() {
     }
 }
 
-/// A retry reads its own attempt's autoplay, here a play that is not
-/// autoplay after one that is.
 #[test]
 fn a_retry_takes_the_attempts_autoplay() {
     let body = drawn_under(&[(33, 10), (32, 11)]);
@@ -62,7 +52,6 @@ fn a_retry_takes_the_attempts_autoplay() {
     assert_eq!(widths(&d.rects(1_000)), [11], "retried");
 }
 
-/// While loading, the frame's autoplay is read: known, never hidden.
 #[test]
 fn loading_reads_the_frames_autoplay() {
     let body = drawn_under(&[(33, 10), (32, 11)]);
@@ -72,9 +61,6 @@ fn loading_reads_the_frames_autoplay() {
     assert_eq!(widths(&l.rects(100)), [10]);
 }
 
-/// Image index 42, the lane option, selects the entry of the one the
-/// attempt's chart was arranged by: 0 under OFF, 1 under MIRROR; never
-/// dropped (design.md "Lane Options").
 #[test]
 fn the_lane_option_follows_the_attempt() {
     let body = r#""source": [{"id": "a", "path": "a.png"}],
@@ -101,8 +87,6 @@ fn the_lane_option_follows_the_attempt() {
     }
 }
 
-/// A Lua callback's `option(33)` and `option(-290)` lower and read the same
-/// facts at frame time.
 #[test]
 fn lua_callbacks_read_the_same_facts() {
     let d = tempfile::tempdir().unwrap();

@@ -1,9 +1,3 @@
-//! Critical untimed tracks that settle (D3): each element kind that
-//! reaches the rule plays its authored keys on `screen` and holds the
-//! last, against the same destination authored as one key at each pose
-//! it reaches, with one D3 note; and what still refuses, each with its
-//! own note.
-
 mod common;
 
 use common::lanes::{NOTES, body, hidden, hidden_object, lift_object, note, with};
@@ -15,25 +9,18 @@ use skin_beatoraja::{
     TrackWhy,
 };
 
-/// The first key.
 const A: &str = r#""x": 20, "y": 800, "w": 430, "h": 600"#;
-/// Halfway from `A` to `B`.
 const MID: &str = r#""x": 20, "y": 750, "w": 430, "h": 550"#;
-/// The last key: moved and resized.
 const B: &str = r#""x": 20, "y": 700, "w": 430, "h": 500"#;
 
-/// `A` at 0 and `B` at 500 under `loop`.
 fn moving(looped: i32) -> String {
     format!(r#""loop": {looped}, "dst": [{{"time": 0, {A}}}, {{"time": 500, {B}}}]"#)
 }
 
-/// `pose` alone: what a settling track must show where it reaches it.
 fn still(pose: &str) -> String {
     format!(r#""dst": [{{{pose}}}]"#)
 }
 
-/// The rects shown at `ms` + 1, just after a judgment at `ms`, with
-/// SUDDEN+ at 500 ‰.
 fn rects(l: &Loaded, ms: i64) -> Vec<[i32; 4]> {
     let mut d = Drawn::new(l.ok().skin.clone(), 100);
     d.view.cover = 500;
@@ -50,7 +37,6 @@ fn refusal(l: Loaded) -> (CriticalPart, NoteKind) {
     }
 }
 
-/// The D3 notes of `l` at their destinations.
 fn d3_at(l: &Loaded) -> Vec<Option<skin_beatoraja::NoteLoc>> {
     let d3 = NoteKind::Deviation(DeviationId::D3);
     l.report()
@@ -61,8 +47,6 @@ fn d3_at(l: &Loaded) -> Vec<Option<skin_beatoraja::NoteLoc>> {
         .collect()
 }
 
-/// Imports with one located D3 note, and shows at each `(ms, pose)` what
-/// `pose`, authored alone, shows there: its entrance played, then held.
 #[track_caller]
 fn assert_plays(kind: fn(&str) -> Loaded, track: &str, poses: &[(i64, &str)], case: &str) {
     let l = kind(track);
@@ -83,12 +67,8 @@ fn assert_plays(kind: fn(&str) -> Loaded, track: &str, poses: &[(i64, &str)], ca
     }
 }
 
-/// A track settles at `loop` on its last key, and past it where its first
-/// key shows the last's values; it plays from its first key, a first key
-/// after 0 included, and holds the last.
 fn settling(kind: fn(&str) -> Loaded) {
     let (a, mid, b) = (still(A), still(MID), still(B));
-    // The poses differ, so a frozen track cannot pass.
     assert_ne!(rects(&kind(&a), 0), rects(&kind(&b), 0));
     assert_ne!(rects(&kind(&mid), 0), rects(&kind(&b), 0));
     let at_last = [(0, a.as_str()), (249, &mid), (500, &b), (5_000, &b)];
@@ -102,7 +82,6 @@ fn settling(kind: fn(&str) -> Loaded) {
     let unseen = format!(r#""dst": [{{"time": 100, {B}}}]"#);
     let from_100 = [(49, unseen.as_str()), (299, &mid), (500, &b), (5_000, &b)];
     assert_plays(kind, &late, &from_100, "a first key after 0");
-    // Two keys at the last time: the later one is the last key.
     let pair = format!(
         r#""loop": 500, "dst": [{{"time": 0, {A}}}, {{"time": 500, {A}}}, {{"time": 500, {B}}}]"#
     );
@@ -110,8 +89,6 @@ fn settling(kind: fn(&str) -> Loaded) {
     assert_plays(kind, &pair, &jump, "two keys at the last time");
 }
 
-/// A `loop` before the last key repeats and one of -1 hides, each still
-/// refused as untimed; a `loop` past the last key shows the first key.
 fn not_settling(kind: fn(&str) -> Loaded, part: CriticalPart) {
     let untimed = (part, NoteKind::Timer(TimerWhy::Untimed));
     assert_eq!(refusal(kind(&moving(200))), untimed, "before the last key");
@@ -124,7 +101,6 @@ fn not_settling(kind: fn(&str) -> Loaded, part: CriticalPart) {
     );
 }
 
-/// On a timer of its own a track plays as authored, with no note.
 fn timed(kind: fn(&str) -> Loaded) {
     let l = kind(&format!(r#""timer": 41, {}"#, moving(500)));
     assert_eq!(d3_notes(&l), 0);
@@ -133,7 +109,6 @@ fn timed(kind: fn(&str) -> Loaded) {
     assert_ne!(play_start, moved);
 }
 
-/// A gauge's images and record.
 const GAUGE: &str = r#""image": [{"id": "n0", "src": "a", "w": 8, "h": 8},
                                  {"id": "n1", "src": "a", "w": 8, "h": 8},
                                  {"id": "n2", "src": "a", "w": 8, "h": 8},
@@ -193,7 +168,6 @@ fn lift(track: &str) -> Loaded {
     )
 }
 
-/// A judge of `grade` and `combo`, its outer destination unmoving.
 fn judge(grade: &str, combo: &str) -> Loaded {
     import_body(&format!(
         r#""image": [{{"id": "g0", "src": "a", "w": 8, "h": 8}}],
@@ -212,8 +186,6 @@ fn judge_combo(track: &str) -> Loaded {
     judge(grade, &format!(r#"{{"id": "ten", {track}}}"#))
 }
 
-/// The three behaviours for each element kind that reaches the rule, each
-/// its own test so that a change shows every kind it breaks.
 macro_rules! each_kind {
     ($($kind:ident: $part:expr;)*) => {
         $(mod $kind {
@@ -250,7 +222,6 @@ each_kind! {
     judge_combo: CriticalPart::Judge;
 }
 
-/// The red of each quad at `ms`.
 fn reds(l: Loaded, ms: i64) -> Vec<f32> {
     l.quads(ms).iter().map(|q| q.color[0]).collect()
 }
@@ -260,7 +231,6 @@ fn a_colour_channel_settles_as_a_move_does() {
     let tinted =
         format!(r#""loop": 100, "dst": [{{"time": 0, {B}}}, {{"time": 100, {B}, "r": 0}}]"#);
     assert_eq!(d3_notes(&number(&tinted)), 1);
-    // 255 at 0, half of it at 50, 0 from 100 on.
     assert_eq!(reds(number(&tinted), 0), [1.0]);
     assert_eq!(reds(number(&tinted), 50), [127.5 / 255.0]);
     assert_eq!(reds(number(&tinted), 101), [0.0]);
@@ -272,13 +242,10 @@ fn a_colour_channel_settles_as_a_move_does() {
     );
 }
 
-/// The alpha of each quad at `ms`.
 fn alphas(l: Loaded, ms: i64) -> Vec<f32> {
     l.quads(ms).iter().map(|q| q.color[3]).collect()
 }
 
-/// An alpha in a moving track runs with its pose; a track changing only
-/// its alpha keeps its fade on `screen` (D3) as before.
 #[test]
 fn alpha_runs_with_the_pose_and_a_fade_alone_stays_d3() {
     let track = format!(
@@ -318,7 +285,6 @@ fn a_change_on_a_key_that_never_draws_still_counts() {
     }
 }
 
-/// A gauge in `track` under offset 41, set to `v`.
 fn offset_gauge(track: &str, v: OffsetValue) -> Loaded {
     import_config(
         [1_920, 1_080],
@@ -333,7 +299,6 @@ fn offset_gauge(track: &str, v: OffsetValue) -> Loaded {
     )
 }
 
-/// The offset `x` 7, alpha −102.
 const SHIFTED: OffsetValue = OffsetValue {
     x: 7,
     y: 0,
@@ -373,11 +338,9 @@ fn a_fading_move_with_an_alpha_offset_refuses() {
     assert_eq!(refusal(offset_gauge(&fading, SHIFTED)), offset_alpha);
     let looping = fading.replace(r#""loop": 500"#, r#""loop": 200"#);
     assert_eq!(refusal(offset_gauge(&looping, SHIFTED)), offset_alpha);
-    // Without the offset it plays.
     assert_eq!(d3_notes(&offset_gauge(&fading, OffsetValue::default())), 1);
 }
 
-/// A gauge's lit segments follow the live value through its entrance.
 #[test]
 fn a_settling_gauge_shows_the_live_value() {
     let skin = |track: &str| {
@@ -406,8 +369,6 @@ fn a_settling_gauge_shows_the_live_value() {
     }
 }
 
-/// A last key of alpha 0 or of no size shows nothing once the entrance
-/// ends, as at the source's rest; the entrance itself shows.
 #[test]
 fn a_final_pose_nothing_shows_ends_invisible() {
     let hidden = |q: &skin_model::Quad| q.color[3] == 0.0 || q.rect[2] <= 0.0 || q.rect[3] <= 0.0;
@@ -434,15 +395,12 @@ const WIDER: &str = r#""x": 20, "y": 800, "w": 700, "h": 300"#;
 const WIDE_MID: &str = r#""x": 20, "y": 800, "w": 650, "h": 300"#;
 const TALL: &str = r#""x": 20, "y": 800, "w": 300, "h": 600"#;
 
-/// A stretched cover from `from` at 0 to `to` at 500, settling.
 fn stretched(mode: i32, from: &str, to: &str) -> Loaded {
     cover_image(&format!(
         r#""stretch": {mode}, "loop": 500, "dst": [{{"time": 0, {from}}}, {{"time": 500, {to}}}]"#
     ))
 }
 
-/// Stretch 1 picks its branch per frame: keys taking different ones
-/// refuse with the stretch's note.
 #[test]
 fn a_stretch_crossing_a_branch_refuses() {
     assert_eq!(
@@ -451,19 +409,16 @@ fn a_stretch_crossing_a_branch_refuses() {
     );
 }
 
-/// Stretch 5 fits per frame: a moving one refuses with its note.
 #[test]
 fn a_moving_stretch_5_refuses() {
     assert_eq!(
         refusal(stretched(5, WIDE, TALL)),
         (CriticalPart::Cover, NoteKind::Stretch(5))
     );
-    // A static one still imports.
     let held = cover_image(&format!(r#""stretch": 5, {}"#, still(TALL)));
     assert!(held.result.is_ok());
 }
 
-/// Keys of one branch each bake the stretch.
 #[test]
 fn a_stretch_within_one_branch_bakes_into_each_key() {
     let l = stretched(1, WIDE, WIDER);
@@ -475,8 +430,6 @@ fn a_stretch_within_one_branch_bakes_into_each_key() {
     assert_ne!(rects(&l, 0), rects(&l, 500));
 }
 
-/// The cover's slide and a follower's motion stay live as the entrance
-/// plays.
 #[test]
 fn a_moving_pose_still_follows_the_covers() {
     let at_cover = |l: &Loaded, ms, cover| {
@@ -490,7 +443,6 @@ fn a_moving_pose_still_follows_the_covers() {
         assert_ne!(lowered, at_cover(&paint, ms, 0));
         assert_eq!(lowered, at_cover(&cover_image(&still(pose)), ms, 500));
     }
-    // A follower needs the lanes.
     let over_lanes = |track: &str| {
         let parts = r#"{"id": "n0", "src": "a", "w": 8, "h": 8},
                        {"id": "n1", "src": "a", "w": 8, "h": 8},
@@ -512,7 +464,6 @@ fn a_moving_pose_still_follows_the_covers() {
     }
 }
 
-/// A number following HIDDEN+ (offset 5) with `keys`, over the lanes.
 fn hidden_follower(keys: &str) -> Loaded {
     let number = r#""value": [{"id": "num", "src": "a", "w": 60, "h": 6, "divx": 10, "digit": 1, "ref": 71}]"#;
     let objects = format!("{}, {number}", note(""));
@@ -568,13 +519,10 @@ fn draw_order_stays() {
     }
 }
 
-/// One D3 note per destination, whatever else it carries: settling and
-/// an untimed cycle on one destination give one.
 #[test]
 fn one_note_per_destination_beside_d3() {
     let dsts = format!(r#"{{"id": "g", {t}}}, {{"id": "g", {t}}}"#, t = moving(500));
     let l = import_body(&format!(r#"{GAUGE}, "destination": [{dsts}]"#));
-    // Each stands at its own destination, where the gauge's D10 is.
     let d10: Vec<_> = l
         .report()
         .notes
@@ -599,8 +547,6 @@ fn one_note_per_destination_beside_d3() {
     assert_eq!(rects(&l, 249), rects(&cycling(&still(MID)), 249));
 }
 
-/// A judge's outer destination draws no values of its own, so nothing
-/// settles there: its keys stay and it is not noted.
 #[test]
 fn a_neutral_destination_never_settles() {
     let grade = r#"{"id": "g0", "dst": [{"x": 100, "y": 500, "w": 80, "h": 20}]}"#;
@@ -613,8 +559,6 @@ fn a_neutral_destination_never_settles() {
     assert_eq!(d3_notes(&l), 0);
 }
 
-/// Decorative elements animate as before: no note, no refusal, the
-/// motion kept.
 #[test]
 fn decorative_elements_are_unchanged() {
     let image = |track: &str| {
@@ -632,7 +576,6 @@ fn decorative_elements_are_unchanged() {
     let mut d = Drawn::new(l.ok().skin.clone(), 0);
     assert_eq!(d.shown(500), [[20, -120, 430, 500]]);
 
-    // HIDDEN+ is decorative too.
     let track = hidden(r#""loop": 500"#).replace(
         r#""dst": [{"x": 20, "y": -400, "w": 430, "h": 600}]"#,
         r#""dst": [{"time": 0, "x": 20, "y": -400, "w": 430, "h": 600},
@@ -641,11 +584,6 @@ fn decorative_elements_are_unchanged() {
     assert_eq!(d3_notes(&with(&hidden_object(""), &[&track])), 0);
 }
 
-/// Self-made in the shape of a real skin's entrance: a gauge growing from
-/// no height after a hold, eased, under a position offset and a lowering
-/// alpha offset with a fixed colour; and a SUDDEN+ slider sliding down
-/// after a hold. Both settle, pass the gate and every later check, and
-/// play their keys with one D3 note each.
 #[test]
 fn rm_shaped_gauge_and_cover_are_admitted() {
     let skin = |gauge: &str, cover: &str| {
@@ -702,8 +640,6 @@ fn rm_shaped_gauge_and_cover_are_admitted() {
     let d3 = d3_at(&l);
     assert_eq!(d3.len(), 2, "{kinds:?}");
     assert_ne!(d3[0], d3[1]);
-    // The gauge's alpha is 200 − 51 at every frame it shows: its ten
-    // parts, each 30 wide.
     for ms in [400, 5_000] {
         let a: Vec<f32> = Drawn::new(l.ok().skin.clone(), 100)
             .frame(ms, &[])
@@ -713,8 +649,6 @@ fn rm_shaped_gauge_and_cover_are_admitted() {
             .collect();
         assert_eq!(a, [149.0 / 255.0; 10], "{ms}");
     }
-    // At their keys, the poses authored alone; between, the cover on its
-    // way down.
     for (ms, h, y) in [
         (0, 0, 1_400),
         (99, 0, 1_400),

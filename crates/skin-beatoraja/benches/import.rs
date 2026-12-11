@@ -1,14 +1,3 @@
-//! CPU benchmarks of importing a JSON skin: `read_header` then `import`.
-//!
-//! `skin_beatoraja_import_typical` is a generated skin of about 2,000
-//! images, 64 numbers, 64 texts and 200 conditions over 16 files, with the
-//! lanes, one judge and a 36-node gauge.
-//! `skin_beatoraja_import_element_cap` is a skin at the element cap, each
-//! element its own image.
-//! `skin_beatoraja_import_bitmap_fonts` is 64 texts of 128 glyphs in 16
-//! bitmap `.fnt` fonts of 16 pages each, together at the sheet's glyph and
-//! kerning caps.
-
 #[path = "../tests/common/mod.rs"]
 mod common;
 
@@ -34,8 +23,6 @@ fn typical(root: &Path) {
                 r#"{"id": "a", "path": "a.png"}"#.to_owned(),
             ]),
     );
-    // The play objects: lanes of one part image, a judge of one grade and
-    // a 6-digit combo, a 36-node gauge.
     let eight = join((0..8).map(|_| r#""lp""#.to_owned()));
     let lists = join(
         [

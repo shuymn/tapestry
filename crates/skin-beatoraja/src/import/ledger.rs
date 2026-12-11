@@ -1,9 +1,3 @@
-//! The conversion report's destination ledger (dev-tools; docs/stage3.md §3,
-//! the conversion report): what an import made of each destination, in
-//! the destination list's order, however far the import got. It names what
-//! the skin wrote, so only a survey asked for developer-local detail arms
-//! it; an import it does not arm records nothing.
-
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
@@ -11,14 +5,10 @@ use super::Cx;
 use super::report::{self, NoteKind, Severity};
 
 thread_local! {
-    /// A survey asked for the ledger of this thread's next import.
     static ARMED: Cell<bool> = const { Cell::new(false) };
-    /// The ledger of this thread's last armed import.
     static LAST: RefCell<Vec<DestinationEntry>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Runs `f`, an import, and returns the ledger it left: empty if it stopped
-/// before its tables resolved, a row per destination from then on.
 pub(crate) fn recording<T>(f: impl FnOnce() -> T) -> (T, Vec<DestinationEntry>) {
     ARMED.with(|a| a.set(true));
     LAST.with(|l| l.borrow_mut().clear());
@@ -27,53 +17,35 @@ pub(crate) fn recording<T>(f: impl FnOnce() -> T) -> (T, Vec<DestinationEntry>) 
     (out, LAST.with(RefCell::take))
 }
 
-/// What the import made of a destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Became {
-    /// It has elements.
     Retained,
-    /// A condition folded false under the configuration: never drawn.
     Folded,
-    /// Dropped with a note: `Dropped` severity.
     Dropped,
-    /// It names nothing the source makes an object of: `Ignored` severity.
     Ignored,
-    /// No element and no note saying why.
     NoElement,
-    /// The import refused here.
     Refused,
-    /// The import ended before it.
     NotReached,
 }
 
-/// A note of a destination, located.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DestinationNote {
-    /// The definition file, and the line and column there; a converted
-    /// Lua value has line 0 and its ordinal as the column.
     pub at: Option<(String, u32, u32)>,
     pub severity: Severity,
     pub kind: NoteKind,
 }
 
-/// One destination of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DestinationEntry {
-    /// Its index in the destination list.
     pub index: usize,
-    /// Its `id`, when it has one and the import read it.
     pub id: Option<String>,
-    /// The kind of object its `id` names, when it was looked up.
     pub kind: Option<String>,
     pub became: Became,
-    /// Its elements in the skin's draw order.
     pub elements: Range<usize>,
     pub notes: Vec<DestinationNote>,
-    /// Its notes past the report's cap, counted only.
     pub suppressed: u32,
 }
 
-/// The row of a destination the import did not read.
 fn not_reached(index: usize, element: usize) -> DestinationEntry {
     DestinationEntry {
         index,
@@ -86,7 +58,6 @@ fn not_reached(index: usize, element: usize) -> DestinationEntry {
     }
 }
 
-/// One destination read, before its notes are located.
 struct Read {
     id: Option<String>,
     kind: Option<String>,
@@ -99,7 +70,6 @@ struct Read {
     suppressed: u32,
 }
 
-/// Follows an import's walk of the destinations. Inert unless armed.
 pub(super) struct Recorder {
     armed: bool,
     total: usize,
@@ -112,8 +82,6 @@ pub(super) struct Recorder {
 }
 
 impl Recorder {
-    /// A list of `total` destinations, its tables resolved: from here on the
-    /// ledger has a row for each, however the import ends.
     pub(super) fn new(total: usize) -> Self {
         let armed = ARMED.with(Cell::get);
         if armed {
@@ -132,7 +100,6 @@ impl Recorder {
         }
     }
 
-    /// Before `cx` reads the next destination.
     pub(super) fn begin(&mut self, cx: &mut Cx<'_>) {
         if self.armed {
             self.elements_at = cx.elements.len();
@@ -144,13 +111,10 @@ impl Recorder {
         }
     }
 
-    /// After `cx` read destination `index`, `refused` if it refused it:
-    /// then this is the import's end, as the destinations' end is.
     pub(super) fn end(&mut self, cx: &mut Cx<'_>, index: usize, refused: bool) {
         if !self.armed {
             return;
         }
-        // The current element is set only once the destination reads.
         let e = cx.element.as_ref().filter(|e| e.index == index);
         self.read.push(Read {
             id: e.and_then(|e| e.id.clone()),
@@ -168,7 +132,6 @@ impl Recorder {
         }
     }
 
-    /// Locates the notes, once, and leaves the ledger for [`recording`].
     pub(super) fn publish(&mut self, cx: &mut Cx<'_>) {
         if !self.armed {
             return;

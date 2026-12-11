@@ -1,7 +1,3 @@
-//! Asset names that step up with `..` from an entry file in a subfolder:
-//! resolved inside the skin folder, never above it, and every escape
-//! refused as before.
-
 mod common;
 
 use std::path::Path;
@@ -12,8 +8,6 @@ use skin_beatoraja::{
     read_lua_header,
 };
 
-/// A size-24 bitmap font `name` with an `A` glyph and one 64×32 page
-/// `<page>`, written relative to the font's folder.
 fn fnt(dir: &Path, name: &str, page: &str) {
     let s = format!(
         "info face=\"t\" size=24 padding=0,0,0,0\n\
@@ -24,9 +18,6 @@ fn fnt(dir: &Path, name: &str, page: &str) {
     write(dir, name, s.as_bytes());
 }
 
-/// A 1920×1080 play skin with `fonts` (the `font` array's items) and a
-/// literal text in font `t`, or no text when `fonts` is empty, and
-/// `sources` drawn as 16×16 images.
 fn json(fonts: &str, sources: &[&str]) -> String {
     let src: Vec<String> = sources
         .iter()
@@ -54,7 +45,6 @@ fn json(fonts: &str, sources: &[&str]) -> String {
     )
 }
 
-/// Imports `play/s.json` of `root` with its header's defaults.
 fn import_play(root: &Path) -> Result<Imported, ImportError> {
     let (mut def, h) = read_header(root, "play/s.json")?;
     import(
@@ -65,8 +55,6 @@ fn import_play(root: &Path) -> Result<Imported, ImportError> {
     )
 }
 
-/// A skin folder `skin` inside a temporary folder, with `play/s.json`
-/// holding `json`; the outer folder holds what lies beside the skin.
 fn layout(json: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let outer = tempfile::tempdir().unwrap();
     let root = outer.path().join("skin");
@@ -94,7 +82,6 @@ fn a_bitmap_font_and_its_fallback_above_the_entry_load_with_their_pages() {
     let i = import_play(&root).unwrap();
     assert!(i.report.notes.is_empty(), "{:?}", i.report.notes);
     assert_eq!(i.report.usage.fonts, 2);
-    // Both pages, each read from its font's folder.
     assert_eq!(i.report.usage.files, 2);
     assert_eq!(i.report.usage.texts, 1);
 }
@@ -110,13 +97,11 @@ fn a_font_file_above_the_entry_loads() {
 
 #[test]
 fn an_image_above_the_entry_loads_once_under_each_lexical_spelling() {
-    // JSON text: `\\` is one backslash.
     let sources = ["../img/a.png", r"..\\img\\a.png", "../play/../img/./a.png"];
     let (_outer, root) = layout(&json("", &sources));
     png(&root, "img/a.png", 16, 16);
     let i = import_play(&root).unwrap();
     assert!(i.report.notes.is_empty(), "{:?}", i.report.notes);
-    // One name, so one admitted file.
     assert_eq!(i.report.usage.files, 1);
 }
 
@@ -152,16 +137,10 @@ fn a_lua_entry_reads_a_script_and_an_image_above_it() {
     );
 }
 
-/// `name` as JSON string text: `\` and NUL escaped.
 fn esc(name: &str) -> String {
     name.replace('\\', r"\\").replace('\0', r"\u0000")
 }
 
-/// A skin folder whose `play/s.json` draws `name` as an image, with
-/// files where a lenient reading of an escaping name would lead:
-/// `x.png` beside the skin and inside it, `img/a.png`, `play/a.png`,
-/// `play/img/a.png` and `play/srv/s/a.png`, and the junction or link
-/// `link` to the folder `away` beside the skin, which holds `a.png`.
 fn image_layout(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let (outer, root) = layout(&json("", &[&esc(name)]));
     png(outer.path(), "x.png", 16, 16);
@@ -179,15 +158,12 @@ fn image_layout(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     (outer, root)
 }
 
-/// What importing image `name` from [`image_layout`] noted and admitted.
 fn image_outcome(name: &str) -> (Vec<(Severity, NoteKind)>, u32) {
     let (_outer, root) = image_layout(name);
     let i = import_play(&root).unwrap();
     (notes(&i), i.report.usage.files)
 }
 
-/// The names of `cases` whose outcome is not `expected`, each with what
-/// it gave: every case is checked, so each form fails on its own.
 fn mismatches<T: PartialEq + std::fmt::Debug>(
     cases: &[&str],
     expected: &T,
@@ -202,27 +178,20 @@ fn mismatches<T: PartialEq + std::fmt::Debug>(
         .collect()
 }
 
-/// The outcome of a refused image: one dropped element, no file.
 fn refused_image() -> (Vec<(Severity, NoteKind)>, u32) {
     (vec![(Severity::Dropped, NoteKind::MissingAsset)], 0)
 }
 
-/// Each image name leaving the skin folder is refused as a missing
-/// asset, and nothing admitted.
 #[test]
 fn image_names_leaving_the_skin_folder_are_refused() {
     let names = [
-        // Above the folder.
         "../../x.png",
         r"..\..\x.png",
         "../play/../../x.png",
-        // Rooted and UNC names, which joining to the entry's folder
-        // would lead to `play/img/a.png` and `play/srv/s/a.png`.
         "/img/a.png",
         r"\img\a.png",
         r"\\srv\s\a.png",
         "//srv/s/a.png",
-        // Drive, device, verbatim and stream names.
         "C:/x.png",
         "C:x.png",
         r"\\.\C:\x.png",
@@ -233,16 +202,12 @@ fn image_names_leaving_the_skin_folder_are_refused() {
         "../img/a.png:s",
         "a.png::$DATA",
         "../img/a.png\0",
-        // A junction or link to a folder outside the skin.
         "../link/a.png",
     ];
     let bad = mismatches(&names, &refused_image(), image_outcome);
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// Windows device names, with extensions and from a subfolder, and
-/// names ending in dots or spaces are refused as missing assets, and
-/// nothing admitted.
 #[cfg(windows)]
 #[test]
 fn windows_device_and_trailing_names_are_refused() {
@@ -254,7 +219,6 @@ fn windows_device_and_trailing_names_are_refused() {
         "CONIN$",
         "sub/CON.png",
         "../CON.png",
-        // `play/a.png` exists.
         "a.png.",
         "a.png ",
         "a.png. .",
@@ -263,9 +227,6 @@ fn windows_device_and_trailing_names_are_refused() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// A case alias and an 8.3 alias of the in-root `play/longfilename.png`
-/// are admitted: they reach that file, inside the folder. Normalising
-/// is lexical, so each alias is a cache entry of its own.
 #[cfg(windows)]
 #[test]
 fn windows_aliases_of_a_file_inside_the_folder_are_admitted() {
@@ -274,8 +235,6 @@ fn windows_aliases_of_a_file_inside_the_folder_are_admitted() {
     let (_outer, root) = layout(&json("", &[]));
     png(&root, "play/longfilename.png", 16, 16);
     let file = root.join("play").join("longfilename.png");
-    // The file's 8.3 name, when the volume makes one; cmd takes the
-    // quoted path as written.
     let out = std::process::Command::new("cmd")
         .raw_arg(format!(
             "/C for %I in (\"{}\") do @echo %~snxI",
@@ -303,9 +262,6 @@ fn windows_aliases_of_a_file_inside_the_folder_are_admitted() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// A bitmap font leaving the skin folder, or a device name, is refused
-/// as a missing asset, though a font lies where a lenient reading would
-/// lead.
 #[test]
 fn bitmap_fonts_leaving_the_skin_folder_are_refused() {
     let mut names = vec![

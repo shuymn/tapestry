@@ -1,8 +1,3 @@
-//! The top-level `finishmargin` and `fadeout` of a play skin: the play's
-//! declared ending (design.md "Play Lifecycle", Audio tail), read from
-//! JSON and Lua skins with or without a note destination, up to the
-//! source's largest `int` with no cap, a negative value read as 0.
-
 mod common;
 
 use bms_model::TimeUs;
@@ -10,19 +5,15 @@ use common::import_body;
 use skin_beatoraja::ImportError;
 use skin_model::PlayEnding;
 
-/// An image drawn once: a body with no note destination.
 const DRAWN: &str = r#""image": [{"id": "i", "src": "a", "w": 64, "h": 64}],
     "destination": [{"id": "i", "dst": [{"w": 10, "h": 10}]}]"#;
 
-/// The declared ending of a JSON play skin with `fields` before [`DRAWN`].
 fn json(fields: &str) -> Result<PlayEnding, ImportError> {
     import_body(&format!("{fields} {DRAWN}"))
         .result
         .map(|i| i.skin.play_ending())
 }
 
-/// The declared ending of a Lua play skin whose configured pass runs
-/// `body` on the table it returns, drawing image `i` once.
 fn lua(body: &str) -> Result<PlayEnding, ImportError> {
     let d = tempfile::tempdir().unwrap();
     let text = format!(
@@ -46,9 +37,6 @@ const fn ending(finish_margin_ms: i64, fadeout_ms: i64) -> PlayEnding {
     }
 }
 
-/// Each is its milliseconds in µs, widened before the product so the
-/// whole `i32` range fits with no cap; each is at least 0, a negative
-/// value read as 0. The skins have no note destination.
 #[test]
 fn a_play_skins_ending_is_read_in_microseconds() {
     for (margin, fadeout, read) in [
@@ -81,8 +69,6 @@ fn a_play_skins_ending_is_read_in_microseconds() {
     }
 }
 
-/// A malformed value is refused naming its field, as every top-level
-/// integer is.
 #[test]
 fn a_malformed_ending_is_refused_with_its_field() {
     for field in ["finishmargin", "fadeout"] {

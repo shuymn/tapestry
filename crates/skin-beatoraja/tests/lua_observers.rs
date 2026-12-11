@@ -1,11 +1,3 @@
-//! Construction-time observers through the public entries (design.md
-//! "beatoraja Lua Skins", observers): a `timer_util.timer_observe_boolean`
-//! function at a play destination's `timer` folds when its predicate is
-//! constant and writes nothing, false never drawing its destination and
-//! true drawing an unconditioned one untimed, from the first loading frame
-//! through READY and every practice round; any other is refused at its
-//! call. Every fixture is a small self-made skin.
-
 mod common;
 
 use common::play::{Drawn, Loader};
@@ -14,12 +6,8 @@ use skin_beatoraja::{Cancel, Config, ImportError, LuaImported, LuaWhy, NoteKind,
 use skin_model::timer;
 use tempfile::TempDir;
 
-/// The lines before a skin's body ([`skin`]): its first line is this
-/// plus one.
 const HEAD: u32 = 7;
 
-/// A play skin whose configured pass runs `body` with `ms` and `tu` the
-/// host modules, source `a` and image `i`.
 fn skin(body: &str) -> String {
     format!(
         "local skin = {{ type = 0, name = \"t\", w = 1920, h = 1080 }}\n\
@@ -34,8 +22,6 @@ fn skin(body: &str) -> String {
     )
 }
 
-/// A skin folder holding `s.luaskin` with `body` ([`skin`]), a 64×64
-/// `a.png` and `files`.
 fn folder(body: &str, files: &[(&str, &str)]) -> TempDir {
     let d = tempfile::tempdir().unwrap();
     common::write(d.path(), "s.luaskin", skin(body).as_bytes());
@@ -46,27 +32,22 @@ fn folder(body: &str, files: &[(&str, &str)]) -> TempDir {
     d
 }
 
-/// Imports `d`'s `s.luaskin` with its defaults.
 fn import(d: &TempDir) -> Result<LuaImported, ImportError> {
     let cancel = Cancel::new();
     let h = read_lua_header(d.path(), "s.luaskin", &cancel)?;
     common::lua_play(&h, &Config::defaults(h.header()), &cancel)
 }
 
-/// Imports `body` alone.
 fn import_body(body: &str) -> Result<LuaImported, ImportError> {
     import(&folder(body, &[]))
 }
 
-/// The skin `body` imports, with its folder, which its atlas reads.
 fn drawable(body: &str) -> (TempDir, skin_model::Skin) {
     let d = folder(body, &[]);
     let skin = import(&d).unwrap().imported.skin;
     (d, skin)
 }
 
-/// Image `i` at `x`, with `fields`, moving from y 1 103 at 0 ms through
-/// 600 at 200 ms to rest at 133 from 800 ms (its loop).
 fn moving(x: i32, fields: &str) -> String {
     format!(
         "table.insert(skin.destination, {{ id = \"i\", {fields} loop = 800, dst = {{\n\
@@ -74,12 +55,10 @@ fn moving(x: i32, fields: &str) -> String {
     )
 }
 
-/// The y of the rect drawn at `x`, if one is.
 fn y_at(rects: &[[i32; 4]], x: i32) -> Option<i32> {
     rects.iter().find(|r| r[0] == x).map(|r| r[1])
 }
 
-/// The refusal `r` gives: why and its line in `s.luaskin`.
 #[track_caller]
 fn refused<T: std::fmt::Debug>(r: Result<T, ImportError>) -> (LuaWhy, u32) {
     match r {
@@ -91,7 +70,6 @@ fn refused<T: std::fmt::Debug>(r: Result<T, ImportError>) -> (LuaWhy, u32) {
     }
 }
 
-/// [`refused`] for an observer the import does not fold.
 #[track_caller]
 fn observer_refused<T: std::fmt::Debug>(r: Result<T, ImportError>) -> (Unsupported, u32) {
     match refused(r) {
@@ -106,7 +84,6 @@ fn observer_refused<T: std::fmt::Debug>(r: Result<T, ImportError>) -> (Unsupport
     }
 }
 
-/// A practice round's section, 60 s from the chart's start.
 fn round() -> eval::Section {
     eval::Section {
         start: bms_model::TimeUs(0),
@@ -116,9 +93,6 @@ fn round() -> eval::Section {
     }
 }
 
-/// `p`'s rects at READY + 100 ms, its screen origin moved 1 234 ms before
-/// READY: an untimed element is at rest there, one restarted at READY is
-/// mid-way.
 fn at_ready(mut p: Drawn) -> Vec<[i32; 4]> {
     p.screen_from -= 1_234_000;
     p.frame(0, &[]);
@@ -126,8 +100,6 @@ fn at_ready(mut p: Drawn) -> Vec<[i32; 4]> {
     p.rects(ready + 100)
 }
 
-/// A true observer `O` (x 0) beside its untimed twin `U` (x 100) and a
-/// false observer (x 200).
 const TWINS: &str = "local on = tu.timer_observe_boolean(function() return true end)\n\
      local off = tu.timer_observe_boolean(function() return nil end)";
 
@@ -143,14 +115,12 @@ fn a_true_observer_moves_with_its_untimed_twin_and_a_false_one_never_draws() {
     let i = import(&d).unwrap();
     assert_eq!(i.callbacks, [Disposition::Lowered, Disposition::Lowered]);
     let skin = i.imported.skin;
-    // Loading, 100 ms from its origin: mid-way, the twins together.
     let mut l = Loader::new(skin.clone());
     let rects = l.rects(100);
     let (o, u) = (y_at(&rects, 0), y_at(&rects, 100));
     assert!(o.is_some() && o == u, "{rects:?}");
     assert_ne!(o, y_at(&l.rects(900), 0), "mid-way at 100 ms");
     assert_eq!(y_at(&rects, 200), None);
-    // READY + 100 ms, and practice round 2's: at rest, as the twin.
     for rects in [
         at_ready(Drawn::new(skin.clone(), 4)),
         at_ready(Drawn::over_section(skin.clone(), 4, &round())),
@@ -171,8 +141,6 @@ fn a_false_observer_never_draws_whatever_its_conditions() {
 
 #[test]
 fn a_minimal_observer_leaves_the_candidate_closed() {
-    // A decorative `draw` over a captured local lowers only while the
-    // candidate is closed: the observer's root does not open it.
     let body = format!(
         "local x = 1\n{TWINS}\n{}\n{}",
         moving(0, "timer = on,"),
@@ -184,7 +152,6 @@ fn a_minimal_observer_leaves_the_candidate_closed() {
 
 #[test]
 fn a_predicate_that_writes_is_refused_at_its_call() {
-    // Its own upvalue, and through a helper it calls.
     for pre in [
         "local n = 0\nlocal on = tu.timer_observe_boolean(function() n = n + 1 return true end)",
         "local c = 0\nlocal function bump() c = c + 1 end\n\
@@ -202,8 +169,6 @@ fn a_predicate_that_writes_is_refused_at_its_call() {
 
 #[test]
 fn a_later_construction_file_s_assignment_is_the_one_read() {
-    // `G` is set by a part run after the observe calls: the final binding
-    // folds, as the source reads it each frame.
     let body = format!(
         "local on = tu.timer_observe_boolean(function() return G end)\n\
          local off = tu.timer_observe_boolean(function() return not G end)\n\
@@ -220,8 +185,6 @@ fn a_later_construction_file_s_assignment_is_the_one_read() {
 
 #[test]
 fn another_root_s_write_of_the_predicate_s_binding_refuses_it() {
-    // A decorative `draw` assigning the global opens the candidate; one
-    // writing the predicate's upvalue cell voids the proof through it.
     for (pre, writer) in [
         (
             "G = 1\nlocal on = tu.timer_observe_boolean(function() return G end)",
@@ -272,9 +235,6 @@ fn a_true_observer_on_a_conditioned_destination_is_refused() {
 
 #[test]
 fn a_true_observer_whose_object_may_skip_its_timer_is_refused() {
-    // A number, at a sentinel value, and an image set whose selector may
-    // be negative (ref 40, the gauge kind) leave their preparation before
-    // the timer is read, so the source's observer may start late.
     let held = Unsupported::Observer("object may hold its timer back");
     let number = "skin.value = { { id = \"v\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, \
                   digit = 3, value = function() return 1 end } }\n\
@@ -293,8 +253,6 @@ fn a_true_observer_whose_object_may_skip_its_timer_is_refused() {
             "{body}"
         );
     }
-    // A selector never negative (ref 42, the random option) prepares on
-    // every frame: the observer folds.
     let body = format!("{TWINS}\n{}", set(42));
     assert_eq!(
         import_body(&body).unwrap().callbacks,
@@ -302,9 +260,6 @@ fn a_true_observer_whose_object_may_skip_its_timer_is_refused() {
     );
 }
 
-/// A `draw` is a use the import reads; a custom timer's `timer` is one
-/// the source reads and the import does not follow (it has no target),
-/// beside a play destination's timer use.
 #[test]
 fn an_observer_read_anywhere_but_a_timer_is_refused() {
     for body in [
@@ -325,9 +280,6 @@ fn an_observer_read_anywhere_but_a_timer_is_refused() {
     }
 }
 
-/// Each use of one observer is its own: a timer use elsewhere, at a
-/// destination the import keeps or drops, does not admit its use as a
-/// `draw` or an `op` entry, which the source reads as a number (truthy).
 #[test]
 fn every_use_of_an_observer_is_checked() {
     let dropped = "table.insert(skin.destination, { id = \"nope\", timer = on, dst = { { x = 0, y = 0, w = 8, h = 8 } } })";
@@ -354,13 +306,6 @@ fn every_use_of_an_observer_is_checked() {
     assert!(imported.is_empty(), "imported: {imported:#?}");
 }
 
-/// A predicate's every reached read is mapped and its operations checked
-/// as any lowering's, its value constant or not, a read whose value is
-/// discarded included (design.md "beatoraja Lua Skins", the expression
-/// acceptance proof): an image index the play has none of (-1) is
-/// refused where it is the value and where it is discarded, and so is a
-/// read whose availability the constant cannot keep (the maximum BPM,
-/// guarded while the range is unknown). A read always available folds.
 #[test]
 fn a_predicate_s_reads_are_checked_though_its_value_is_constant() {
     let api = u16::try_from(
@@ -402,8 +347,6 @@ fn a_predicate_s_reads_are_checked_though_its_value_is_constant() {
 
 #[test]
 fn an_observer_at_a_destination_the_import_drops_is_no_refusal() {
-    // A destination of an image no source defines is skipped, its
-    // observer never read.
     let body = format!(
         "{TWINS}
          table.insert(skin.destination, {{ id = \"nope\", timer = on, dst = {{ {{ x = 0, y = 0, w = 8, h = 8 }} }} }})
@@ -413,15 +356,6 @@ fn an_observer_at_a_destination_the_import_drops_is_no_refusal() {
     import_body(&body).unwrap();
 }
 
-/// A predicate that reads the BGA setting and discards it folds to its
-/// constant with no note, by a literal id (40) and by one only the
-/// evaluation folds (`39 + 1`), and draws: the setting is fixed for the
-/// session, so its options are constants of the lowering (design.md
-/// "Differences from the source", BGA setting). A predicate whose value
-/// is the setting is still refused: the observer fold checks the
-/// residual expression, where the setting is a static condition of the
-/// lowering rather than a constant of the capture proof, a limit of this
-/// fold rather than of the setting.
 #[test]
 fn a_predicate_reading_the_bga_setting_folds() {
     let mut body = String::new();
@@ -462,11 +396,6 @@ fn a_predicate_reading_the_bga_setting_folds() {
     );
 }
 
-/// An observer held where the source never reads a callback is inert
-/// (design.md "beatoraja Lua Skins": a function outside a callback
-/// position is inert): stored in the skin table, in a table there, or in
-/// a destination field the source does not read, beside its timer use,
-/// it refuses nothing.
 #[test]
 fn an_observer_held_outside_a_callback_position_is_inert() {
     let mut refused = Vec::new();
@@ -488,13 +417,6 @@ fn an_observer_held_outside_a_callback_position_is_inert() {
     assert!(refused.is_empty(), "refused: {refused:#?}");
 }
 
-/// A record an `if`/`value` wrapper chose is a destination the import
-/// reads, so an observer at its `draw` or in its `op` is a use there,
-/// refused at its call alone or beside a timer use; at its `timer` it is
-/// a play destination's, folding with the other timer use and drawing
-/// untimed with its twin (held only there, its predicate is not captured
-/// and it is refused). In a record no wrapper chose, or in a field the
-/// import does not read, it stays inert.
 #[test]
 fn an_observer_in_a_wrapper_s_chosen_record_is_a_use() {
     let wrapped = |x: i32, cond: &str, fields: &str| {

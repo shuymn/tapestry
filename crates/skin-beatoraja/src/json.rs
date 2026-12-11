@@ -1,6 +1,4 @@
-//! The reader: one file's bytes into arena nodes.
-//!
-//! It accepts the grammar of the pinned libGDX 1.9.9 reader
+//! The reader accepts the grammar of the pinned libGDX 1.9.9 reader
 //! (`gdx/src/com/badlogic/gdx/utils/JsonReader.rl:291-302` at tag
 //! `gdx-parent-1.9.9`), read as a format description:
 //!
@@ -11,55 +9,31 @@
 //!   an optional comma after it (`comma`, rl:294); a block comment's line
 //!   breaks separate nothing, and two values on one line with no comma
 //!   between them (`}{`) are refused;
-//! - one comma may open a container (`[,1]`) or close it (`[1,]`), but a
-//!   comma on the line after a value may not (`[1\n,]` is refused);
 //! - names and values may be unquoted (rl:296-297). An unquoted name ends
 //!   at `:`, a line break or a comment; an unquoted value at `}`, `]`, `,`,
 //!   a line break or a comment (rl:216-268). Inner spaces are kept and
 //!   trailing space, tab and form feed are trimmed;
 //! - a quoted string ends at the first `"` not after a backslash and may
 //!   span lines (rl:270-289). Escapes are those of rl:398-438.
-//!
-//! Intentional policies beyond the grammar: a UTF-8 byte order mark is
-//! skipped; the file must be UTF-8, checked before parsing; every escape,
-//! in strings and unquoted tokens alike, is checked while parsing and a
-//! `\u` escape must be four hex digits, half a surrogate pair refused; a
-//! value may not start with `}`, where the pinned reader produces an empty
-//! string or fails depending on the spacing before it.
-//!
-//! Every bound is checked before its node exists: the nesting depth before
-//! a container opens, the string length before the node is inserted, the
-//! node count before each insertion.
 
 use crate::error::{ImportError, InputLimit, Syntax};
 use crate::limits::{MAX_DEPTH, MAX_NODES, MAX_STRING_BYTES};
 use crate::tree::{Arena, BOM, ESCAPED, KEY_ESCAPED, KEYED, Kind, NONE, Node, check_escapes};
 
-/// Why parsing stopped, at a byte offset.
 enum Fail {
     Syntax(usize, Syntax),
     Limit(usize, InputLimit),
 }
 
-/// Where a container is between its members or items.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sep {
-    /// Just opened: a value, a comma or the close may follow.
     Start,
-    /// After a comma: a value or the close.
     Comma,
-    /// After a value: space and comments on the line, then a comma, a
-    /// line break or the close.
     Item,
-    /// After a line break that follows a value: a comma, a value or the
-    /// close.
     Newline,
-    /// After a line break and a comma: a value.
     NewlineComma,
 }
 
-/// An open container: its node, its last child so far (to link the next
-/// one in O(1)) and where it is.
 struct Frame {
     node: u32,
     last: u32,
@@ -67,7 +41,6 @@ struct Frame {
     sep: Sep,
 }
 
-/// A string's or token's content span and whether it holds escapes.
 #[derive(Clone, Copy)]
 struct Span {
     start: usize,
@@ -83,10 +56,6 @@ struct Parser<'a> {
     base_depth: u32,
 }
 
-/// Parses file `file` of `arena` into its nodes and returns the root's id.
-/// `base_depth` is the depth of the value the file stands for (an include
-/// sits at the depth of the object that names it); the file's root is one
-/// deeper.
 pub(crate) fn parse(arena: &mut Arena, file: u16, base_depth: u32) -> Result<u32, ImportError> {
     let Arena { nodes, files, .. } = arena;
     let b = &files[usize::from(file)].bytes;
@@ -161,8 +130,6 @@ impl Parser<'_> {
                     top.sep = Sep::NewlineComma;
                     self.pos += 1;
                 }
-                // In an object only `}` closes; a `]` where a name may
-                // start begins an unquoted name (rl:216-268).
                 (Sep::Start | Sep::Comma | Sep::Newline | Sep::NewlineComma, b']') if object => {
                     top.sep = Sep::Item;
                     let key = self.name()?;
@@ -195,7 +162,6 @@ impl Parser<'_> {
         Ok(root)
     }
 
-    /// Skips whitespace and comments; line breaks too when `newlines`.
     fn skip_ws(&mut self, newlines: bool) -> Result<(), Fail> {
         while let Some(c) = self.peek() {
             match c {
@@ -225,7 +191,6 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// `nameString ws* ':' ws*`.
     fn name(&mut self) -> Result<Span, Fail> {
         let span = match self.peek() {
             None => return Err(Fail::Syntax(self.pos, Syntax::UnexpectedEnd)),
@@ -243,8 +208,6 @@ impl Parser<'_> {
         Ok(span)
     }
 
-    /// A value: a container opens a frame; a string or token is one node.
-    /// Linked as the next child of the top frame, if any.
     fn value(&mut self, key: Option<Span>, stack: &mut Vec<Frame>) -> Result<u32, Fail> {
         let start = self.pos;
         let (kind, span) = match self.peek() {
@@ -313,8 +276,6 @@ impl Parser<'_> {
         Ok(id)
     }
 
-    /// Inserts a node after checking the count; grows the arena exactly,
-    /// doubling up to [`MAX_NODES`] and never past it.
     fn push(&mut self, at: usize, node: Node) -> Result<u32, Fail> {
         let len = self.nodes.len();
         if len >= MAX_NODES {
@@ -328,8 +289,6 @@ impl Parser<'_> {
         Ok(u32::try_from(len).unwrap_or(NONE))
     }
 
-    /// A string's or token's length and escapes, checked before its node
-    /// exists.
     fn checked(&self, span: Span) -> Result<Span, Fail> {
         if span.end - span.start > MAX_STRING_BYTES {
             return Err(Fail::Limit(span.start, InputLimit::StringBytes));
@@ -365,8 +324,6 @@ impl Parser<'_> {
         })
     }
 
-    /// An unquoted name or value from its first character (rl:216-268).
-    /// A backslash marks escapes but does not hide the next character.
     fn bare(&mut self, name: bool) -> Result<Span, Fail> {
         let start = self.pos;
         let mut i = start;

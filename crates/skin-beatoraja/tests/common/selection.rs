@@ -1,9 +1,3 @@
-//! Self-made selection skins and their frames: a JSON skin over one sheet
-//! whose every texel names its own place, imported through the production
-//! path (`import`, then `prepare_selection`, `update_selection` and
-//! `build_selection`), each drawn quad told apart by the texel at its
-//! middle.
-
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -20,12 +14,8 @@ use tempfile::TempDir;
 use super::play::{LIMITS, quad_texel};
 use super::{coord, font, png_with, write};
 
-/// The sheet `s.png`: 128×128 texels, each naming its column and row.
 pub const SHEET: u32 = 128;
 
-/// The images every fixture declares, each a cut of `s.png` at its own
-/// column and row so its middle texel names it: the bar images 0, 1 and 5,
-/// a lamp, a label, a ratio image and a plain image.
 pub const IMAGES: &str = r#"
     {"id": "b0", "src": "s", "x": 0, "y": 0, "w": 8, "h": 8},
     {"id": "b1", "src": "s", "x": 8, "y": 0, "w": 8, "h": 8},
@@ -35,7 +25,6 @@ pub const IMAGES: &str = r#"
     {"id": "bar", "src": "s", "x": 40, "y": 0, "w": 8, "h": 8},
     {"id": "dot", "src": "s", "x": 48, "y": 0, "w": 8, "h": 8}"#;
 
-/// The selection fixtures' images as a Lua table's entries.
 pub fn lua_images() -> String {
     [
         ("b0", 0),
@@ -52,13 +41,10 @@ pub fn lua_images() -> String {
     .join(", ")
 }
 
-/// The middle texel of an image's cut, by its left column: what
-/// [`Sel::drawn`] names a quad by.
 pub fn image_at(x: u32, y: u32) -> [u8; 2] {
     [u8::try_from(x + 4).unwrap(), u8::try_from(y + 4).unwrap()]
 }
 
-/// The bar images' names, by the middle texel of their cut.
 pub const B0: [u8; 2] = [4, 4];
 pub const B1: [u8; 2] = [12, 4];
 pub const B5: [u8; 2] = [20, 4];
@@ -67,17 +53,12 @@ pub const LABEL: [u8; 2] = [36, 4];
 pub const BAR: [u8; 2] = [44, 4];
 pub const DOT: [u8; 2] = [52, 4];
 
-/// The digit strip `d`: ten glyphs 4×8 from row 32, glyph `k` at column
-/// `4k`, and its middle texel's column `4k + 2`.
 pub const DIGITS: &str = r#""src": "s", "x": 0, "y": 32, "w": 40, "h": 8, "divx": 10"#;
 
-/// The glyph a digit quad shows, by its middle texel.
 pub fn digit_of(t: [u8; 2]) -> Option<u8> {
     (t[1] == 36 && t[0] >= 2 && t[0] < 40).then(|| (t[0] - 2) / 4)
 }
 
-/// A selection skin folder holding `s.json` with `body`, its members after
-/// the type, size, sources, fonts and [`IMAGES`]: `s.png` and `f.ttf`.
 pub fn folder(body: &str) -> TempDir {
     let d = tempfile::tempdir().unwrap();
     png_with(d.path(), "s.png", SHEET, SHEET, coord);
@@ -86,7 +67,6 @@ pub fn folder(body: &str) -> TempDir {
     d
 }
 
-/// The definition [`folder`] writes.
 pub fn json(body: &str) -> String {
     format!(
         r#"{{"type": 5, "w": 1920, "h": 1080,
@@ -96,13 +76,10 @@ pub fn json(body: &str) -> String {
     )
 }
 
-/// `s.json` of `root` imported into the selection slot with the default
-/// configuration.
 pub fn import_selection(root: &Path) -> Result<Imported, ImportError> {
     import_selection_with(root, |_| {})
 }
 
-/// [`import_selection`] with `edit` applied to the defaults.
 pub fn import_selection_with(
     root: &Path,
     edit: impl FnOnce(&mut Config),
@@ -113,9 +90,6 @@ pub fn import_selection_with(
     import(&mut def, &h, &config, ScreenKind::Selection)
 }
 
-/// A song list whose placements are `liston` and `listoff` (each a list
-/// of `dst` arrays drawing the image set `set`), center `center`, and
-/// further members `rest` (its `text`, `level`, `lamp`, `label`).
 pub fn song_list(liston: &[&str], listoff: &[&str], center: usize, rest: &str) -> String {
     let arm = |d: &&str| format!(r#"{{"id": "set", "dst": [{d}]}}"#);
     let on: Vec<String> = liston.iter().map(arm).collect();
@@ -132,17 +106,12 @@ pub fn song_list(liston: &[&str], listoff: &[&str], center: usize, rest: &str) -
     )
 }
 
-/// A title style `text[k]` entry list: style `t` at index 0.
 pub const TITLE: &str = r#""text": [{"id": "t", "dst": [{"x": 2, "y": 3, "w": 100, "h": 10}]}]"#;
 
-/// The text `t` the title styles name.
 pub const TEXT_T: &str = r#"{"id": "t", "font": "f", "size": 10, "ref": 10}"#;
 
-/// The image set every placement draws: images 0, 1 and 5.
 pub const SET: &str = r#"{"id": "set", "images": ["b0", "b1", "b0", "b0", "b0", "b5"]}"#;
 
-/// A minimal valid selection skin: one placement, its title, the list
-/// drawn once, and `more` members.
 pub fn minimal(more: &str) -> String {
     let list = song_list(
         &[r#"{"x": 100, "y": 500, "w": 300, "h": 40}"#],
@@ -161,13 +130,10 @@ pub fn minimal(more: &str) -> String {
     )
 }
 
-/// The player's labels the tests pass.
 pub fn labels() -> SelectionLabels {
     SelectionLabels {
         all_charts: "ALL".to_owned(),
         search_results: "FOUND".to_owned(),
-        // The chosen `C`, `P1` to `P10` before it and `N1` to `N10` after
-        // it, nearest first.
         targets: skin_model::TargetNames {
             chosen: "C".to_owned(),
             before: std::array::from_fn(|i| format!("P{}", i + 1)),
@@ -176,13 +142,10 @@ pub fn labels() -> SelectionLabels {
     }
 }
 
-/// A text element's line: its slot and string.
 pub type Line = (u16, String);
 
-/// A row's line: its slot, string and em in pixels.
 pub type RowLine = (u16, String, f32);
 
-/// An imported selection skin drawn: its atlas, state and batch.
 pub struct Sel {
     pub skin: Skin,
     pub atlas: Atlas,
@@ -190,9 +153,7 @@ pub struct Sel {
     pub sel: Selection,
     pub batch: QuadBatch,
     pub timers: SelectionTimers,
-    /// The application's readouts each frame gives.
     pub app: skin_model::AppReadouts,
-    /// The pointer each frame gives, in target pixels.
     pub pointer: Option<[f32; 2]>,
 }
 
@@ -217,7 +178,6 @@ impl Sel {
         }
     }
 
-    /// The skin of `root`'s `s.json`, imported, ready to draw.
     #[track_caller]
     pub fn of(root: &Path) -> Self {
         Self::new(
@@ -233,8 +193,6 @@ impl Sel {
             .unwrap();
     }
 
-    /// The lines the last view asks for: the text elements' strings, by
-    /// slot, and the rows' strings with their em, by row slot.
     pub fn requests(&self) -> (Vec<Line>, Vec<RowLine>) {
         let r = self
             .skin
@@ -248,7 +206,6 @@ impl Sel {
         )
     }
 
-    /// The quads of the frame at `ms`.
     pub fn frame(&mut self, ms: i64) -> Vec<Quad> {
         self.batch.clear();
         let frame = SelectionFrame {
@@ -265,8 +222,6 @@ impl Sel {
         self.batch.quads().to_vec()
     }
 
-    /// The frame at `ms`: each quad's middle texel (its image) and its
-    /// rect, exactly.
     pub fn drawn(&mut self, ms: i64) -> Vec<([u8; 2], [f32; 4])> {
         let quads = self.frame(ms);
         quads
@@ -278,12 +233,10 @@ impl Sel {
             .collect()
     }
 
-    /// The images drawn at `ms`, in order.
     pub fn images(&mut self, ms: i64) -> Vec<[u8; 2]> {
         self.drawn(ms).into_iter().map(|(t, _)| t).collect()
     }
 
-    /// The digits of the digit quads drawn at `ms`, in order.
     pub fn digits(&mut self, ms: i64) -> String {
         self.images(ms)
             .into_iter()
@@ -293,7 +246,6 @@ impl Sel {
     }
 }
 
-/// A chart row titled `title`.
 pub fn chart(title: &str) -> RowView {
     RowView {
         key: RowKey::Chart(PathBuf::from(format!("{title}.bms"))),
@@ -311,7 +263,6 @@ pub fn chart(title: &str) -> RowView {
     }
 }
 
-/// A folder row named `name` holding `charts`.
 pub fn folder_row(name: &str, charts: u32) -> RowView {
     RowView {
         key: RowKey::Folder(skin_model::FolderId::new(PathBuf::from(name))),
@@ -321,7 +272,6 @@ pub fn folder_row(name: &str, charts: u32) -> RowView {
     }
 }
 
-/// The "all charts" row of `charts`.
 pub fn all_row(charts: u32) -> RowView {
     RowView {
         key: RowKey::All,
@@ -330,7 +280,6 @@ pub fn all_row(charts: u32) -> RowView {
     }
 }
 
-/// A best of `ex`, `bp` and `plays`, cleared on a normal gauge.
 pub fn best(ex: u32, bp: u32, plays: u64) -> RowScore {
     RowScore::Best {
         plays,
@@ -344,8 +293,6 @@ pub fn best(ex: u32, bp: u32, plays: u64) -> RowScore {
     }
 }
 
-/// A summary of `taps` and `longs` lasting `length_s`, its tempos `min` to
-/// `max` BPM.
 pub fn summary(taps: u32, longs: u32, length_s: i64, min: u128, max: u128) -> ChartSummary {
     let bpm = |n: u128| Tempo::from_units(n * Tempo::UNITS_PER_BPM).unwrap();
     ChartSummary {
@@ -360,8 +307,6 @@ pub fn summary(taps: u32, longs: u32, length_s: i64, min: u128, max: u128) -> Ch
     }
 }
 
-/// A view of `rows`, the cursor on `cursor`, the selected chart from that
-/// row when it is a chart, with `max_ex` and `summary`.
 pub fn view(
     rows: Vec<RowView>,
     cursor: Option<usize>,
@@ -408,7 +353,6 @@ pub fn view(
     }
 }
 
-/// [`RowFeatures`] with long notes and mines as given, under LN.
 pub fn features(long_notes: bool, mines: bool) -> Option<RowFeatures> {
     Some(RowFeatures {
         long_notes,
@@ -417,12 +361,10 @@ pub fn features(long_notes: bool, mines: bool) -> Option<RowFeatures> {
     })
 }
 
-/// An exact ratio.
 pub fn ratio(n: u64, d: u64) -> Option<Ratio> {
     Ratio::new(n, d)
 }
 
-/// `x` as an `f32` rect component.
 #[expect(clippy::cast_precision_loss, reason = "small test values")]
 pub fn rect(r: [i32; 4]) -> [f32; 4] {
     r.map(|v| v as f32)

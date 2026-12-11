@@ -1,9 +1,3 @@
-//! A selection skin's notes graph (`judgegraph` type 0) and BPM graph
-//! (`bpmgraph`) draw the cursor's chart as play's widgets draw the same
-//! data (design.md "Rendering and Skins", the selection graphs): the same
-//! quads at the same place, each graph absent where the chart's previews
-//! are (design.md "Loading and Song Selection", Summaries).
-
 mod common;
 
 use std::sync::Arc;
@@ -18,15 +12,11 @@ use common::selection::{
 };
 use skin_model::{ChartGraphs, Filter, PlayScore, Quad};
 
-/// The notes graph's and the BPM graph's destinations, apart from the
-/// song list (left of x 400).
 const NG: &str = r#"{"id": "ng", "dst": [{"x": 1000, "y": 100, "w": 300, "h": 100}]}"#;
 const BG: &str = r#"{"id": "bg", "dst": [{"x": 1000, "y": 400, "w": 300, "h": 100}]}"#;
 
-/// When the frames are drawn: both graphs revealed (500 ms by default).
 const AT: i64 = 1_000;
 
-/// A selection skin with both graphs over a minimal song list.
 fn selection() -> Sel {
     let list = song_list(
         &[r#"{"x": 100, "y": 500, "w": 300, "h": 40}"#],
@@ -42,7 +32,6 @@ fn selection() -> Sel {
     Sel::of(d.path())
 }
 
-/// Play's frame at [`AT`] of the same two graphs over `chart`.
 fn play(chart: &Chart, profile: &ChartProfile, main: Tempo) -> Vec<Quad> {
     let l = common::import_sized(
         [1_920, 1_080],
@@ -63,10 +52,8 @@ fn play(chart: &Chart, profile: &ChartProfile, main: Tempo) -> Vec<Quad> {
     Drawn::over_score(skin, chart, score).frame(AT, &[])
 }
 
-/// A quad's place and colour.
 type Placed = ([f32; 4], [f32; 4]);
 
-/// The notes graph's chips (its bars, from the chip grid) in `quads`.
 fn chips(quads: &[Quad]) -> Vec<Placed> {
     quads
         .iter()
@@ -76,7 +63,6 @@ fn chips(quads: &[Quad]) -> Vec<Placed> {
         .collect()
 }
 
-/// The BPM graph's quads in `quads`.
 fn bpm(quads: &[Quad]) -> Vec<Placed> {
     quads
         .iter()
@@ -85,7 +71,6 @@ fn bpm(quads: &[Quad]) -> Vec<Placed> {
         .collect()
 }
 
-/// Every quad in either graph's place.
 fn graphs(quads: &[Quad]) -> Vec<Placed> {
     quads
         .iter()
@@ -94,8 +79,6 @@ fn graphs(quads: &[Quad]) -> Vec<Placed> {
         .collect()
 }
 
-/// Chart C: 150.5 BPM, 200 from 1 s; ten taps at 150.5 (so MAIN, a
-/// fractional tempo) and three at 200.
 fn chart_c() -> (Chart, ChartProfile, Tempo) {
     let lane = |l| Lane::new(l).unwrap();
     let mut b = ChartBuilder::new(150_500).bpm(TimeUs(1_000 * MS), 200_000);
@@ -114,7 +97,6 @@ fn chart_c() -> (Chart, ChartProfile, Tempo) {
     (chart, profile, main)
 }
 
-/// What the scan stores of `profile` with MAIN `main`.
 fn stored(profile: &ChartProfile, main: Option<Option<Tempo>>) -> Arc<ChartGraphs> {
     Arc::new(ChartGraphs {
         bins: profile.bins().to_vec(),
@@ -125,8 +107,6 @@ fn stored(profile: &ChartProfile, main: Option<Option<Tempo>>) -> Arc<ChartGraph
     })
 }
 
-/// The selection frame at [`AT`] with the cursor on a chart row whose
-/// graphs are `graphs`.
 fn on_chart(s: &mut Sel, graphs: Option<Arc<ChartGraphs>>) -> Vec<Quad> {
     let mut v = view(vec![chart("a"), folder_row("f", 3)], Some(0), None, None);
     v.selected.as_mut().unwrap().graphs = graphs;
@@ -134,11 +114,6 @@ fn on_chart(s: &mut Sel, graphs: Option<Arc<ChartGraphs>>) -> Vec<Quad> {
     s.frame(AT)
 }
 
-/// V8: the cursor's chart's graphs draw as play's: the notes graph's chips
-/// and the BPM graph's strokes are play's quads for chart C, whose MAIN is
-/// the fractional 150.5 (its rows 150.5, MAIN-coloured, and 200, the
-/// highest). Reading MAIN back from 92's whole 150 moves the strokes, so
-/// the exact MAIN is what draws.
 #[test]
 fn the_graphs_draw_as_plays_for_a_fractional_main() {
     let (chart, profile, main) = chart_c();
@@ -156,10 +131,8 @@ fn the_graphs_draw_as_plays_for_a_fractional_main() {
     assert!(!chips(&want).is_empty());
     assert_eq!(chips(&got), chips(&want));
     assert!(bpm(&want).len() >= 2, "{:?}", bpm(&want));
-    // The 150.5 row in the default MAIN colour, `00ff00`.
     assert!(bpm(&want).iter().any(|(_, c)| *c == [0.0, 1.0, 0.0, 1.0]));
     assert_eq!(bpm(&got), bpm(&want));
-    // MAIN from 92: 150 in whole BPM.
     let whole = Tempo::from_units(150 * Tempo::UNITS_PER_BPM).unwrap();
     let mut s = selection();
     let from_92 = on_chart(&mut s, Some(stored(&profile, Some(Some(whole)))));
@@ -167,10 +140,6 @@ fn the_graphs_draw_as_plays_for_a_fractional_main() {
     assert_ne!(bpm(&from_92), bpm(&want));
 }
 
-/// §6's graph rows: a chart without stored graphs, and a folder row, draw
-/// neither graph; rows left out past the bounds, an unknown MAIN and a
-/// chart whose notes weigh nothing (mines only, MAIN none) draw the notes
-/// graph alone.
 #[test]
 fn each_graph_is_absent_as_its_data_is() {
     let (_, profile, main) = chart_c();
@@ -196,8 +165,6 @@ fn each_graph_is_absent_as_its_data_is() {
         assert_eq!(chips(&q), notes, "{what}");
         assert_eq!(bpm(&q), [], "{what}");
     }
-    // A chart of mines alone: its stored MAIN is none, so no BPM graph,
-    // as play draws none for it.
     let lane = |l| Lane::new(l).unwrap();
     let mut mines = ChartBuilder::new(150_000)
         .mine(lane(1), TimeUs(100 * MS), 10)

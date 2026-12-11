@@ -1,17 +1,12 @@
 use skin_beatoraja::Header;
 use skin_beatoraja::lua::survey::Choice;
 
-/// A catalogue row: what `--catalogue` prints and the walk toggles alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
-    /// Item `item` of option `option`, by their indices in the header.
     Option { option: usize, item: usize },
-    /// Candidate `candidate` of file choice `file`.
     File { file: usize, candidate: usize },
 }
 
-/// `header`'s rows in catalogue order: each named item of each named
-/// option, then each candidate of each named file choice.
 pub fn rows(header: &Header) -> Vec<Row> {
     let mut rows = Vec::new();
     for (option, o) in header.options.iter().enumerate() {
@@ -35,11 +30,6 @@ pub fn rows(header: &Header) -> Vec<Row> {
     rows
 }
 
-/// The names `row` gives the configuration, as `--option` and `--file`
-/// take them: `None` for a row the selector cannot reach (an option or
-/// item whose name an earlier one already has, which `Config::named`
-/// would take instead, or a candidate of a file choice whose name an
-/// earlier one has and which that earlier one does not list).
 pub fn choice(header: &Header, row: &Row) -> Option<Choice> {
     let mut c = Choice::default();
     match *row {
@@ -64,9 +54,6 @@ pub fn choice(header: &Header, row: &Row) -> Option<Choice> {
             let f = header.files.get(file)?;
             let name = f.name.as_deref()?;
             let candidate = f.candidates.get(candidate)?;
-            // `Config::named` checks the candidate against the first file
-            // choice of that name; the selection then sets every choice of
-            // that name.
             let first = header
                 .files
                 .iter()

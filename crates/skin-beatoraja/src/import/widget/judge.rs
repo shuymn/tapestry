@@ -1,18 +1,10 @@
 //! The judge (`JsonPlaySkinObjectLoader.java:226-291`, `play/SkinJudge.
 //! java` at `0.8.9`): a grade image per slot and the combo beside it.
 //!
-//! The source keeps the grades of slots 0–6 and the combos of slots 0–2,
-//! with PERFECT's standing in for an empty full-gauge slot 6, each on its
-//! own (`SkinJudge.java:98-113`); the model's judge widget resolves its
-//! slots the same way. The combo is a relative number: its keys, once
-//! they inherit their omitted fields, are moved left by half their width
-//! times its digits, exactly, its user offsets change only its size, and
-//! it sits on the bottom edge of the
-//! grade's destination before its stretch, as the source attaches it to
-//! the grade's region and stretches only a copy at drawing
-//! (`SkinJudge.java:115-125`, `skin/SkinObject.java:649-667`): a grade
-//! whose stretch moves that edge or its left one keeps the unstretched
-//! keys as its attachment track, when a combo pairs with it.
+//! The source keeps the grades of slots 0–6 and the combos of slots 0–2, with
+//! PERFECT's standing in for an empty full-gauge slot 6, each on its own
+//! (`SkinJudge.java:98-113`); the model's judge widget resolves its slots the
+//! same way.
 
 use bms_model::TimeUs;
 use skin_model::{
@@ -31,8 +23,6 @@ use crate::import::prepare::{Load, Prepare};
 
 #[cfg(test)]
 thread_local! {
-    /// Each judge's retained keys this thread imported: the outer track's,
-    /// slot 0's combo's, slot 0's grade's and slot 0's grade attachment's.
     pub(crate) static RETAINED: std::cell::RefCell<Vec<[usize; 4]>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -51,17 +41,12 @@ fn retained(def: &JudgeDef, outer: &Track) -> [usize; 4] {
 /// The slots whose combo the source draws (`SkinJudge.java:104-111`).
 const COMBO_SLOTS: [usize; 4] = [0, 1, 2, 6];
 
-/// A grade admitted before the combos.
 struct PendingGrade {
     part: GradePart,
-    /// Its accepted destination, kept while its stretch moves the left or
-    /// bottom edge, to build its attachment track should a combo pair
-    /// with it; its visibility already moved into `part`.
     attachment_source: Option<Common>,
 }
 
 impl Cx<'_> {
-    /// A model track of neutral keys at 0 and at the last of `c`'s keys.
     pub(super) fn neutral_track(&self, c: &Common) -> Result<Track, ImportError> {
         let kn = c.track.keys.last().map_or(0, |k| k.at);
         let mut times = vec![0];
@@ -78,7 +63,6 @@ impl Cx<'_> {
         Track::new(&keys, Ease::Linear, c.track.end).map_err(|_| self.range(c.span, "dst"))
     }
 
-    /// A judge destination.
     pub(in super::super) fn judge(&mut self, dst: Dst, rec: u32) -> Result<(), ImportError> {
         let at = dst.span;
         let part = CriticalPart::Judge;
@@ -141,8 +125,6 @@ impl Cx<'_> {
                     Some(img) => match self.texture(img, true, at)? {
                         Load::Loads => Some(true),
                         Load::Absent => Some(false),
-                        // Neither is assumed: PERFECT's parts follow their
-                        // role ([`Prepare::before`]).
                         Load::Unknown => None,
                     },
                     None => Some(false),
@@ -155,8 +137,6 @@ impl Cx<'_> {
         if images.len() > JudgeSlot::COUNT {
             self.ignored(at, NoteKind::Ignored { field: "images" });
         }
-        // A drawn slot's grade, and the combo of a slot that draws one
-        // beside it, must name its record; the other entries are not read.
         for (k, &g) in images.iter().enumerate().take(JudgeSlot::COUNT) {
             let (id, gdst) = self.read_nested(g)?;
             let Some(id) = id else {
@@ -188,7 +168,6 @@ impl Cx<'_> {
         let mut combos: [Option<ComboPart>; JudgeSlot::COUNT] = Default::default();
         for (k, &n) in numbers.iter().enumerate().take(images.len()) {
             if !COMBO_SLOTS.contains(&k) {
-                // Never drawn, so not read: only a value it names is noted.
                 if let Ok(Some(id)) = super::super::object::id_of(self.def, n)
                     && self.value_rec(&id)?.is_some()
                 {
@@ -217,10 +196,6 @@ impl Cx<'_> {
             }
         }
 
-        // The source places the combo at the grade's region before its
-        // stretch: each grade an effective state pairs with a combo, the
-        // full-gauge slot's each falling back to PERFECT's, gets its
-        // unstretched keys as its attachment when its stretch moved them.
         let full = if grades[6].is_some() { 6 } else { 0 };
         let combo_at_full = combos[6].is_some() || combos[0].is_some();
         let pairs = [
@@ -268,8 +243,6 @@ impl Cx<'_> {
         Ok(None)
     }
 
-    /// A grade image, with its destination kept when its stretch moves its
-    /// left or bottom edge; `None` when it is never drawn.
     fn grade(&mut self, gdst: &Dst, img: u32) -> Result<Option<PendingGrade>, ImportError> {
         let at = gdst.span;
         let role = Role::Critical(CriticalPart::Judge);
@@ -287,9 +260,6 @@ impl Cx<'_> {
         let Some((image, cell)) = self.add_src_image(&c, img, &s, s.div)? else {
             return Ok(None);
         };
-        // Stretch 8 and 9 apply at placement, inside the destination the
-        // combo attaches to (`play/SkinJudge.java:124`), so the model's
-        // runtime fit keeps the attachment.
         let native = c.stretch.native(cell);
         let mut rects = Vec::with_capacity(c.track.keys.len());
         let mut shared = track::ANY_BRANCH;
@@ -329,9 +299,6 @@ impl Cx<'_> {
         }))
     }
 
-    /// A grade's attachment track: its destination's keys before the
-    /// stretch, each edge rounded on its own, timed as its paint. Its keys
-    /// are charged before anything is built.
     fn grade_attachment(&mut self, c: &Common) -> Result<Track, ImportError> {
         let n = c.track.keys.len();
         self.budget
@@ -345,7 +312,6 @@ impl Cx<'_> {
         self.model_track(c, &rects)
     }
 
-    /// A combo strip; `None` when it shows nothing.
     fn combo(&mut self, ndst: &Dst, value: u32) -> Result<Option<ComboPart>, ImportError> {
         let at = ndst.span;
         let role = Role::Critical(CriticalPart::Judge);
@@ -391,8 +357,6 @@ impl Cx<'_> {
             return Ok(None);
         };
 
-        // Layout, relative: from the grade's left and bottom edges, the
-        // extra cells' shift halved for the centre alignment.
         let range = |cx: &Self| cx.range(at, "dst");
         let sr = Q::int(spaces).mul(self.r).ok_or_else(|| range(self))?;
         let e = Q::int(extra);
@@ -403,9 +367,6 @@ impl Cx<'_> {
             || self.digit_rows_keep_aspect(value, extra, cells, cell);
         let mut keys = Vec::with_capacity(c.track.keys.len());
         for k in &c.track.keys {
-            // The inherited `x` moved left by half the inherited `w` times
-            // the digits (`JsonPlaySkinObjectLoader.java:268-270`), exactly:
-            // only the final edges round.
             let [_, _, raw_w, _] = k.rect;
             let rect = Rect::scaled(k.rect, self.r)
                 .and_then(|r| {
@@ -471,8 +432,6 @@ impl Cx<'_> {
     }
 }
 
-/// The quads one frame of `def` can push: over its effective states, the
-/// grade and its combo's cells (the model's own count).
 fn quads(def: &JudgeDef) -> u32 {
     let grade = |s: usize| {
         def.grades[s]

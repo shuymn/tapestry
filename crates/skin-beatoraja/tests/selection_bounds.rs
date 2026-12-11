@@ -1,19 +1,11 @@
-//! C25 (importer half): every song list count charged before what it
-//! bounds, at its cap and one past it, and two song list destinations
-//! sharing one definition while each is charged its own quads and ops.
-
 mod common;
 
 use common::selection::{SET, TEXT_T, TITLE, folder, import_selection, song_list};
 use skin_beatoraja::{ImportError, ImportLimit};
 use skin_model::{MAX_IMAGE_CHOICE_REFS, MAX_SKIN_KEYS, MAX_TRACK_KEYS, MAX_WIDGET_QUADS};
 
-/// The song list elements' visibilities count to the skin's operation
-/// cap: as many elements as fit are accepted, one more refuses.
 #[test]
 fn song_list_ops_count_to_the_cap() {
-    // Sixty slots, each arm and the title under long conditions, so the
-    // operations reach their cap before the quads do.
     let ops = "[2, 21, 22, 23, 101, 102, 103, 104, -105]";
     let place: Vec<String> = (0..60).map(|i| at(0, 10 * i, 300, 8)).collect();
     let arms: Vec<String> = place
@@ -52,7 +44,6 @@ fn at(x: i32, y: i32, w: i32, h: i32) -> String {
     format!(r#"{{"x": {x}, "y": {y}, "w": {w}, "h": {h}}}"#)
 }
 
-/// A destination of image `dot` with `n` keys, one a millisecond.
 fn filler(n: usize) -> String {
     let keys: Vec<String> = (0..n)
         .map(|t| format!(r#"{{"time": {t}, "x": 0, "y": 0, "w": 8, "h": 8}}"#))
@@ -60,9 +51,6 @@ fn filler(n: usize) -> String {
     format!(r#"{{"id": "dot", "dst": [{}]}}"#, keys.join(","))
 }
 
-/// A skin of one placement (`on` its `liston` keys), its title, `fillers`
-/// destinations before `lists` song list destinations, and `more`
-/// members.
 fn skin(on: &str, fillers: &[String], lists: usize, rest: &str, more: &str) -> String {
     let list = song_list(&[on], &[&at(0, 900, 300, 40)], 0, rest);
     let mut dsts: Vec<String> = fillers.to_vec();
@@ -82,7 +70,6 @@ fn skin(on: &str, fillers: &[String], lists: usize, rest: &str, more: &str) -> S
     )
 }
 
-/// The limit an import stopped at, and the line it was located on.
 #[track_caller]
 fn limit(r: Result<skin_beatoraja::Imported, ImportError>) -> (ImportLimit, Option<u32>) {
     match r {
@@ -91,8 +78,6 @@ fn limit(r: Result<skin_beatoraja::Imported, ImportError>) -> (ImportLimit, Opti
     }
 }
 
-/// The song list's keys reach the skin's key cap: accepted at it, refused
-/// one past it at the song list.
 #[test]
 fn song_list_keys_count_to_the_cap() {
     let on = at(0, 900, 300, 40);
@@ -112,7 +97,6 @@ fn song_list_keys_count_to_the_cap() {
         .collect();
     let i = import_selection(folder(&skin(&on, &fillers, 1, TITLE, "")).path()).unwrap();
     assert_eq!(i.report.usage.keys as usize, MAX_SKIN_KEYS);
-    // One key more on the placement: refused where the song list is read.
     let two = format!(
         "{}, {}",
         r#"{"time": 0, "x": 0, "y": 900, "w": 300, "h": 40}"#,
@@ -121,7 +105,6 @@ fn song_list_keys_count_to_the_cap() {
     let body = skin(&two, &fillers, 1, TITLE, "");
     let (l, line) = limit(import_selection(folder(&body).path()));
     assert_eq!(l, ImportLimit::Keys);
-    // Located at the placement, on the `songlist` member's line.
     let json = common::selection::json(&body);
     let songlist = json
         .lines()
@@ -130,9 +113,6 @@ fn song_list_keys_count_to_the_cap() {
     assert_eq!(line, u32::try_from(songlist + 1).ok());
 }
 
-/// An inactive arm that cannot be reproduced is a hidden copy of the
-/// active arm, its keys charged as the model counts them: at the key cap
-/// the import and the model both accept the skin.
 #[test]
 fn a_hidden_placement_s_keys_count_to_the_cap() {
     let on = format!(
@@ -169,8 +149,6 @@ fn a_hidden_placement_s_keys_count_to_the_cap() {
     assert_eq!(i.report.usage.keys as usize, MAX_SKIN_KEYS);
 }
 
-/// Two song list destinations: one definition, so one row text table,
-/// each charged its own quads and its parts' visibilities once per slot.
 #[test]
 fn two_song_list_destinations_are_each_charged() {
     let on = r#"{"x": 0, "y": 900, "w": 300, "h": 40}], "op": [2], "dummy": [0"#;
@@ -181,11 +159,8 @@ fn two_song_list_destinations_are_each_charged() {
     let one = import_selection(folder(&skin(on, &[], 1, &rest, "")).path()).unwrap();
     let two = import_selection(folder(&skin(on, &[], 2, &rest, "")).path()).unwrap();
     let (u1, u2) = (one.report.usage, two.report.usage);
-    // A slot pushes its bar, its text, its lamp, no level cells and its
-    // three labels: six quads.
     assert_eq!(u1.widget_quads, 6);
     assert_eq!(u2.widget_quads, 12);
-    // Each element charges the arm's op and the style's, once per slot.
     let per = u2.ops - u1.ops;
     assert!(per > 0);
     let three = import_selection(folder(&skin(on, &[], 3, &rest, "")).path()).unwrap();
@@ -195,10 +170,8 @@ fn two_song_list_destinations_are_each_charged() {
     assert_eq!(u2.elements, u1.elements + 1);
 }
 
-/// The widget quads of song list elements up to the cap, and one past.
 #[test]
 fn song_list_quads_count_to_the_cap() {
-    // A level of two cells: eight quads a slot, one slot.
     let rest = format!(
         r#"{TITLE}, "level": [{{"id": "lv", "dst": [{}]}}]"#,
         at(0, 0, 4, 8)
@@ -217,8 +190,6 @@ fn song_list_quads_count_to_the_cap() {
     assert_eq!(l, ImportLimit::WidgetQuads);
 }
 
-/// A placement's image set is charged its entries before any is looked
-/// up or admitted: past the cap, refused with no image admitted.
 #[test]
 fn image_set_entries_are_charged_before_they_are_read() {
     let on = at(0, 900, 300, 40);
@@ -231,14 +202,9 @@ fn image_set_entries_are_charged_before_they_are_read() {
     let body = skin(&on, &[], 1, TITLE, "")
         .replace(SET, &format!(r#"{{"id": "set", "images": [{names}]}}"#));
     let i = import_selection(folder(&body).path()).unwrap();
-    // Both arms charged.
     assert_eq!(i.report.usage.choice_refs as usize, MAX_IMAGE_CHOICE_REFS);
 }
 
-/// A bitmap row text charges a field's glyphs a slot: song list elements
-/// of one slot (its bar, 256 glyphs, its lamp and three labels) and
-/// numbers filling the rest reach the widget quad cap exactly, and one
-/// cell more refuses.
 #[test]
 fn bitmap_row_text_quads_count_to_the_cap() {
     let per_list = 2 + u32::try_from(skin_model::MAX_TEXT_BYTES).unwrap() + 3;
@@ -289,9 +255,6 @@ fn bitmap_row_text_quads_count_to_the_cap() {
     assert_eq!(l, ImportLimit::WidgetQuads);
 }
 
-/// A bitmap target text charges a target name's cap of glyphs, not a
-/// chart field's 256 (design.md "Personal Bests", Target): text 3 and a
-/// neighbour each add `MAX_TARGET_NAME_CHARS` widget quads, a title 256.
 #[test]
 fn bitmap_target_texts_charge_a_names_cap() {
     let quads = |refs: &[i32]| {

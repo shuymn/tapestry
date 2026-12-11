@@ -1,12 +1,3 @@
-//! The chart's own images on a result skin (S10-12): a destination of
-//! system image 100 or 101 becomes a chart image, as on play, and options
-//! 190, 191, 194 and 195 read the attempt's resolved availability
-//! (`chart.stagefile`, `chart.backbmp`) with no guard, in a frame's
-//! conditions and in a Lua callback alike. The trimmed stretches stay
-//! dropped. Shapes of real result skins are kept: an image under the
-//! clear, a custom option and 191, and an extend frame under 191 and a
-//! custom option.
-
 mod common;
 
 use common::result::{Res, folder, graph_json, import_result, ready};
@@ -22,7 +13,6 @@ const KEY: ChartKey = ChartKey {
     generation: 4,
 };
 
-/// A 1 600×1 200 stage file and a 512×384 back image in layer 9.
 const STAGE: ChartUv = ChartUv {
     uv: FrameUv {
         uv: [0.0, 0.0, 0.390_625, 0.292_968_75],
@@ -42,12 +32,10 @@ fn table(stage: bool, back: bool) -> ChartTable {
     ChartTable::new(stage.then_some(STAGE), back.then_some(BACK), None).keyed(KEY)
 }
 
-/// The model rect (y down, 1080 high) of a reference rect (y up).
 fn model([x, y, w, h]: [i32; 4]) -> [f32; 4] {
     [x as f32, (1_080 - y - h) as f32, w as f32, h as f32]
 }
 
-/// A ready view whose chart has `images`.
 fn view(images: ImageFacts) -> ResultView {
     let mut v = ready(
         1_234,
@@ -58,16 +46,10 @@ fn view(images: ImageFacts) -> ResultView {
     v
 }
 
-/// A mark of the fixture's dot under `op` at x `x`, y 500.
 fn mark(op: &str, x: i32) -> String {
     format!(r#"{{"id": "dot", "op": [{op}], "dst": [{{"x": {x}, "y": 500, "w": 8, "h": 8}}]}}"#)
 }
 
-/// −100 stretch 1 and −101 under 195 lower as chart images, a trimmed
-/// stretch (3) is dropped with its note, and 190, 191, 194 and 195 (and a
-/// negated 191) read the view's availability, not the table: with the
-/// table holding both images, a chart whose back image is absent draws
-/// the stage file and not the back image, and marks 191 and 194.
 #[test]
 fn result_chart_images_follow_the_attempts_availability() {
     let dsts = format!(
@@ -134,14 +116,10 @@ fn result_chart_images_follow_the_attempts_availability() {
         2,
         "the stage file draws from the table"
     );
-    // An absent table draws neither, whatever the facts say.
     r.res.set_chart_images(ChartTable::ABSENT);
     assert!(charts(&mut r).is_empty());
 }
 
-/// The shapes of real result skins are kept: the stage file under the
-/// clear (90), a custom option and 191, and an extend frame under 191 and
-/// another custom option; each draws once its options hold.
 #[test]
 fn real_result_shapes_keep_their_chart_images() {
     let body = format!(

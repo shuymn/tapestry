@@ -6,17 +6,9 @@
 //! model's gauge graph and timing distribution, each drawn on a white
 //! system image.
 //!
-//! Its destination keeps its track, timer, visibility, blend, colour,
-//! alpha and angle. A distribution's stretch fits the whole graph as the
-//! source fits its texture of `gx` × scale texels; a gauge graph's texture
-//! is its own rect (`SkinGaugeGraphObject.java:155-169`), which no
-//! stretch changes. A `filter` is noted and ignored: the graphs' quads are
-//! solid, with no texel to soften.
-//!
-//! A colour is an optional `#`, then exactly 6 or 8 hex digits
-//! (`rrggbb`, alpha ff, or `rrggbbaa`). Anything else draws opaque red, the
-//! distribution's own error colour (`SkinTimingVisualizer.java:185-191`),
-//! with a note; a bad gauge graph colour fails the source's skin instead.
+//! A distribution's stretch fits the whole graph as the source fits its texture
+//! of `gx` × scale texels; a gauge graph's texture is its own rect
+//! (`SkinGaugeGraphObject.java:155-169`), which no stretch changes.
 
 use skin_model::{GaugeGraphColors, GaugeGraphDef, GaugeLook, Rgba8, Source, TimingGraphDef};
 
@@ -26,15 +18,10 @@ use super::super::{Cx, Dst, Opts};
 use super::judge_graph::fit;
 use crate::error::ImportError;
 
-/// The most columns a distribution draws (owner decision H4): past it the
-/// graph drops with a note.
 pub(crate) const MAX_TIMING_COLUMNS: i32 = 4_096;
 
-/// The source's error colour: opaque red.
 const RED: Rgba8 = Rgba8([0xff, 0, 0, 0xff]);
 
-/// `s` as a colour: an optional `#`, then exactly 6 or 8 hex digits;
-/// `None` for anything else.
 pub(crate) fn colour(s: &str) -> Option<Rgba8> {
     let hex = s.strip_prefix('#').unwrap_or(s);
     if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -125,8 +112,6 @@ fn named_gauge(c: &[Rgba8; 14]) -> [GaugeGraphColors; GaugeLook::COUNT] {
 }
 
 impl Cx<'_> {
-    /// One colour of record field `name`, `default` when absent; red with
-    /// a note when it does not parse.
     fn graph_colour(
         &mut self,
         at: Span,
@@ -138,7 +123,6 @@ impl Cx<'_> {
         Ok(self.parsed(at, s.as_deref().unwrap_or(default), name))
     }
 
-    /// `s` as a colour, red with a note on `name` when it does not parse.
     fn parsed(&mut self, at: Span, s: &str, name: &'static str) -> Rgba8 {
         colour(s).unwrap_or_else(|| {
             self.note(
@@ -150,8 +134,6 @@ impl Cx<'_> {
         })
     }
 
-    /// The gauge graph record `rec` at `dst`: the 24-entry `color` array
-    /// when present (a missing entry `000000`), else the 14 named colours.
     pub(in super::super) fn gauge_graph(&mut self, dst: Dst, rec: u32) -> Result<(), ImportError> {
         let at = dst.span;
         let role = Role::Decorative;
@@ -160,7 +142,6 @@ impl Cx<'_> {
             let entries = self.opt_strings(Some(array), "color")?;
             let mut looks = [[RED; 4]; GaugeLook::COUNT];
             for (i, slot) in looks.iter_mut().flatten().enumerate() {
-                // Past the array, the source's black; a null entry, red.
                 let s = entries.get(i).map_or(Some("000000"), Option::as_deref);
                 *slot = self.parsed(at, s.unwrap_or(""), "color");
             }
@@ -195,9 +176,6 @@ impl Cx<'_> {
         self.push(c, Source::GaugeGraph(index), t)
     }
 
-    /// The timing distribution record `rec` at `dst`: `width / lineWidth`
-    /// columns (`lineWidth` clamped to `1..=width`, `width` at least 1),
-    /// dropped with a note past [`MAX_TIMING_COLUMNS`].
     pub(in super::super) fn timing_graph(&mut self, dst: Dst, rec: u32) -> Result<(), ImportError> {
         let at = dst.span;
         let role = Role::Decorative;
@@ -248,8 +226,6 @@ mod tests {
 
     use super::colour;
 
-    /// An optional `#`, then exactly 6 or 8 hex digits; anything else is
-    /// not a colour.
     #[test]
     fn the_colour_grammar_is_plain_hex() {
         assert_eq!(colour("ff00ff"), Some(Rgba8([0xff, 0, 0xff, 0xff])));

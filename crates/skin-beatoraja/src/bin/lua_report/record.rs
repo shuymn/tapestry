@@ -1,11 +1,3 @@
-//! The walk's records (docs/stage3.md §3, the conversion report): one
-//! TOML file per walk, one record per skin and configuration holding the
-//! default report's allowlisted values, without the values that differ
-//! between two runs of one build (the import's instruction count and peak
-//! memory, the runtime frame's wall time). Every string a record holds is
-//! a [`Label`]: one the default report prints, taken from the same
-//! function, or one of the walk's own words.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -13,21 +5,14 @@ use skin_beatoraja::lua::survey::Survey;
 
 use super::label::{self, Label};
 
-/// The records' format version; another is refused, never converted.
 pub const VERSION: u32 = 2;
 
-/// One walk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Records {
     pub version: u32,
-    /// The import facts, as the flags that give them.
     pub facts: String,
-    /// What a result skin adds to them.
     pub result_facts: String,
-    /// The walking build's identity: the SHA-256 of its executable (never
-    /// printed). Two runs of one build that disagree on an outcome are
-    /// not judged.
     pub build: String,
     pub skins: usize,
     pub records: usize,
@@ -37,35 +22,27 @@ pub struct Records {
     pub record: Vec<Record>,
 }
 
-/// A skin walked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkinEntry {
     pub index: usize,
-    /// Its catalogue digest (never printed).
     pub digest: String,
     pub kind: Label,
     pub configurations: usize,
 }
 
-/// A located value: a module index, a line and a column.
 pub type At = [u64; 3];
 
-/// One configuration of one skin.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
     pub skin: usize,
     pub configuration: usize,
-    /// `default`, `option` or `file`.
     pub toggle: Label,
-    /// The option and item, or file choice and candidate, by their
-    /// indices in the header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<[usize; 2]>,
     pub kind: Label,
     pub outcome: Label,
-    /// The attempts' outcomes of an `inconclusive` or `unstable` record.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attempts: Vec<Label>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,7 +66,6 @@ pub struct Record {
     pub effects_at: Option<At>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_ops: Option<[usize; 2]>,
-    /// The play ending's finish margin and fade-out, in ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_ending: Option<[i64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,7 +76,6 @@ pub struct Record {
     pub gauges: Vec<Label>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub atlas: Vec<Label>,
-    /// Widget charge, capacity, most quads, dropped, chips.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frames: Option<[u64; 5]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -109,14 +84,12 @@ pub struct Record {
     pub runtime: Option<Runtime>,
 }
 
-/// The survey's runtime frame, without its wall time.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Runtime {
     pub outputs: usize,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub status: BTreeMap<Label, u32>,
-    /// Its notes, by what they are.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub notes: BTreeMap<Label, u32>,
     pub dropped: u64,
@@ -133,7 +106,6 @@ fn at(a: Option<(usize, u32, u32)>) -> Option<At> {
 }
 
 impl Record {
-    /// The record of `s`, configuration `configuration` of skin `skin`.
     pub fn of(
         skin: usize,
         configuration: usize,
@@ -142,8 +114,6 @@ impl Record {
         attempts: Vec<Label>,
     ) -> Self {
         let u = s.usage;
-        // Left out: the import's instruction count and peak memory, which
-        // differ between two runs of one build.
         let usage: BTreeMap<Label, u64> = [
             ("host_calls", u64::from(u.host_calls)),
             ("native_work", u.native_work),
@@ -225,7 +195,6 @@ impl Record {
         }
     }
 
-    /// Its toggle as the summary and the comparison print it.
     pub fn toggle_label(&self) -> String {
         match self.position {
             Some([a, b]) => format!("{} {a} {b}", self.toggle),
@@ -233,8 +202,6 @@ impl Record {
         }
     }
 
-    /// The labels it took from its survey (not its toggle, its usage keys
-    /// or its attempts), each one the default report prints.
     #[cfg(test)]
     pub fn survey_labels(&self) -> Vec<&Label> {
         let mut v = vec![&self.kind, &self.outcome];
@@ -272,7 +239,6 @@ impl Records {
         }
     }
 
-    /// Adds a skin and its records.
     pub fn push_skin(&mut self, skin: SkinEntry, records: Vec<Record>) {
         self.skins += 1;
         self.records += records.len();
@@ -280,22 +246,10 @@ impl Records {
         self.record.extend(records);
     }
 
-    /// The text written: skins first, then records.
-    ///
-    /// # Errors
-    ///
-    /// The serializer's failure.
     pub fn to_text(&self) -> Result<String, String> {
         toml::to_string(self).map_err(|e| format!("the records could not be written: {e}"))
     }
 
-    /// Reads the records `name` (`kept` or `new`) holds in `text`,
-    /// checked for structure and counts.
-    ///
-    /// # Errors
-    ///
-    /// What is wrong, naming `name`, a line or the skin and configuration,
-    /// and never quoting the file.
     pub fn read(name: &str, text: &str) -> Result<Self, String> {
         #[derive(Deserialize)]
         struct Version {
@@ -317,7 +271,6 @@ impl Records {
         Ok(r)
     }
 
-    /// The structure and counts a walk writes.
     fn check(&self, name: &str) -> Result<(), String> {
         if self.skins != self.skin.len() {
             return Err(format!(
@@ -370,9 +323,6 @@ impl Records {
     }
 }
 
-/// A parse failure of `name`, located by line and by the table it is in
-/// when that is one of the records' own; the TOML library's message is
-/// not given (it quotes the input).
 fn malformed(name: &str, text: &str, span: Option<std::ops::Range<usize>>) -> String {
     let Some(span) = span else {
         return format!("{name}: not a records file of this version");

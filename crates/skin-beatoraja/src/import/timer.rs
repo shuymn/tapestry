@@ -1,6 +1,3 @@
-//! Timers: the built-in namespace 0..=2999, custom timers above
-//! it, and the rank timers as `when` conditions.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use skin_model::{LaneTimer, ScreenKind, TimerRef, timer};
@@ -25,8 +22,6 @@ pub(crate) const RANKS: [(i32, i32); 3] = [(348, 18), (349, 21), (350, 24)];
 /// computes, after the three rank timers.
 const REACHED: [(i32, &str); 2] = [(351, "best.reached"), (352, "target.reached")];
 
-/// The `when` timers the importer may add: the rank timers, then the
-/// best's and the target's.
 pub(crate) const WHEN_TIMERS: usize = RANKS.len() + REACHED.len();
 
 /// The per-lane timer blocks (`LaneProperty.java:46-51`,
@@ -42,36 +37,23 @@ const LANE_BLOCKS: [(i32, u16); 6] = [
     (270, LaneTimer::HcnDamage as u16),
 ];
 
-/// A timer as the importer maps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Timer {
-    /// A model built-in.
     Builtin(u16),
-    /// `when` timer `k`: rank timer `k` of [`RANKS`], or past them the
-    /// best's or the target's ([`rank_source`]).
     Rank(usize),
-    /// Proven never set: never drawn as a destination timer, frame 0
-    /// forever as a cycle timer.
     Unset,
-    /// No model timer.
     Unsupported,
 }
 
-/// Built-in timer `id`.
 pub(crate) fn builtin(id: i32) -> Timer {
     let slot = match id {
         // Proven unset: nothing sets timer 0 (`TimerPropertyFactory.java:
         // 6-10`, `JsonSkinSerializer.java:109`).
         0 => return Timer::Unset,
-        // Keys 8 and 9's key-on and key-off (`SkinProperty.java`): this
-        // 7-key mode has no such lanes, so they are never set and never
-        // alias another lane.
         108 | 109 | 128 | 129 => return Timer::Unset,
         // The fade-out: the source starts it only on an ending without a
-        // failure (`play/BMSPlayer.java:754, 947-967` at `0.8.9`), never on
-        // a failure or a quit with notes left (`:660, 968-970`). The
-        // player starts it at a full play's fade-out only, never in
-        // Closing or a practice round (docs/stage3.md D30).
+        // failure (`play/BMSPlayer.java:754, 947-967` at `0.8.9`), never on a
+        // failure or a quit with notes left (`:660, 968-970`).
         2 => timer::FADEOUT,
         40 => timer::READY,
         41 => timer::PLAY,
@@ -119,35 +101,24 @@ pub(crate) fn rank_source(k: usize) -> Option<String> {
     Some(format!("notes > 0 && 27 * ex_score >= {} * notes", 2 * i))
 }
 
-/// The declared custom timers: id to the timer it reads, or `None` when
-/// it is anything else (passive, a script).
 #[derive(Debug, Default)]
 pub(crate) struct Custom {
     pub(crate) aliases: BTreeMap<i32, Option<i32>>,
-    /// The custom ids whose numeric chain reaches `failed`
-    /// ([`Self::classify`]).
     failing: BTreeSet<i32>,
 }
 
 impl Custom {
-    /// Classifies the custom timers once they are declared: each one
-    /// whose chain of numeric targets reaches built-in 3 (`failed`) fails
-    /// with it. A custom timer reads its target's time
-    /// (`skin/CustomTimer.java:43-47`, `TimerManager.java:59-65`,
-    /// `skin/Skin.java:752-758`), a custom one among them, updated each
-    /// frame (`skin/Skin.java:783-785`), so a chain follows the failure; a
-    /// cycle, a passive or script timer, or an undeclared id never does.
-    /// Each id is walked once: the work is linear in the declared timers.
-    /// Classification only: [`Self::resolve`] still maps aliases of
-    /// built-ins alone.
+    /// A custom timer reads its target's time (`skin/CustomTimer.java:43-47`,
+    /// `TimerManager.java:59-65`, `skin/Skin.java:752-758`), a custom one among
+    /// them, updated each frame (`skin/Skin.java:783-785`), so a chain follows
+    /// the failure; a cycle, a passive or script timer, or an undeclared id
+    /// never does.
     pub(crate) fn classify(&mut self) {
         let mut done: BTreeMap<i32, bool> = BTreeMap::new();
         let mut path = Vec::new();
         let mut on_path = BTreeSet::new();
         for &start in self.aliases.keys() {
             let mut id = start;
-            // Follow the chain until a known outcome, a built-in, a dead
-            // end or a repeat on this path.
             let fails = loop {
                 if let Some(&f) = done.get(&id) {
                     break f;
@@ -174,8 +145,6 @@ impl Custom {
             .collect();
     }
 
-    /// Whether timer `id` (non-negative) resolves to `failed`: built-in 3,
-    /// or a custom timer whose chain reaches it ([`Self::classify`]).
     pub(crate) fn fails(&self, id: i32) -> bool {
         if id <= BUILTIN_MAX {
             id == FAILED
@@ -184,12 +153,6 @@ impl Custom {
         }
     }
 
-    /// Timer `id` (non-negative) on a `kind` screen, resolved through the
-    /// custom timers: play's ([`Self::resolve`]), or the selection,
-    /// decision or result profile's ([`super::selection::profile::timer`],
-    /// [`super::decision::profile::timer`],
-    /// [`super::result::profile::timer`]), where any other
-    /// built-in, play's among them, is undefined and 0 is never set.
     pub(crate) fn resolve_in(&self, kind: ScreenKind, id: i32) -> Timer {
         let builtin = |id: i32| match kind {
             ScreenKind::Result => super::result::profile::timer(id),
@@ -209,8 +172,6 @@ impl Custom {
         }
     }
 
-    /// Timer `id` (non-negative) resolved through the custom timers. An
-    /// alias of a timer never set is never set.
     pub(crate) fn resolve(&self, id: i32) -> Timer {
         if id <= BUILTIN_MAX {
             return builtin(id);
@@ -222,7 +183,6 @@ impl Custom {
     }
 }
 
-/// The model reference of a mapped timer, given the rank `when` indices.
 pub(crate) fn model_ref(t: Timer, whens: &[Option<u16>; WHEN_TIMERS]) -> Option<TimerRef> {
     match t {
         Timer::Builtin(slot) => Some(TimerRef::Builtin(slot)),
@@ -260,7 +220,6 @@ mod tests {
         assert_eq!(builtin(140), Timer::Builtin(timer::RHYTHM));
     }
 
-    /// Timer 2 is the play's fade-out (docs/stage3.md D30).
     #[test]
     fn timer_two_is_the_fade_out() {
         assert_eq!(builtin(2), Timer::Builtin(timer::FADEOUT));
@@ -296,8 +255,6 @@ mod tests {
                 (10_000, Some(3)),
                 (10_001, Some(10_000)),
                 (10_002, Some(10_001)),
-                // A cycle, one that enters it, a dead end and another
-                // built-in.
                 (10_003, Some(10_004)),
                 (10_004, Some(10_003)),
                 (10_005, Some(10_003)),
@@ -317,15 +274,12 @@ mod tests {
         ] {
             assert!(!c.fails(id), "{id}");
         }
-        // Classification only: a chain still resolves to no model timer.
         assert_eq!(c.resolve(10_000), Timer::Builtin(timer::FAILED));
         assert_eq!(c.resolve(10_001), Timer::Unsupported);
     }
 
     #[test]
     fn a_long_chain_is_walked_once() {
-        // 100 000 links to `failed`, declared in an order that meets each
-        // link before its target: each id is classified once.
         let n = 100_000;
         let mut aliases: BTreeMap<i32, Option<i32>> =
             (0..n).map(|i| (10_000 + i, Some(10_001 + i))).collect();

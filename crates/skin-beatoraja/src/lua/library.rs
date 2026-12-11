@@ -1,42 +1,3 @@
-//! The sandbox's library (`library.lua`): the base, `string`, `table` and
-//! `math` functions a skin may call, an allowlist of what the owner's
-//! skins use, every one implemented or wrapped in Lua.
-//!
-//! - base: `select`, `error`, `ipairs`, `tonumber` (a numeral of at most
-//!   200 bytes, or base 10) and `setmetatable` from the library;
-//!   `assert`, `getmetatable`, `next`, `pairs`, `tostring` and `type` as
-//!   Lua has them;
-//! - `string`: `len`, `sub`, `byte` (16 results at most), `char`,
-//!   `upper`, `lower`, `find`, `match`, `gsub` and `format` (`%d`, `%f`,
-//!   `%s` and `%%`, with `-`, `0`, a width and a precision of two digits,
-//!   32 conversions at most); strings' methods are these, and strings
-//!   have no other metamethod;
-//! - `table`: `insert`, `remove`, `concat` and `sort`;
-//! - `math`: `floor`, `ceil`, `abs`, `max` and `min`.
-//!
-//! Every loop whose length a skin chooses (a pattern match, a table
-//! shift, a sort, a format's scan, a metatable's copy, an `ipairs`
-//! step) runs as metered Lua and sees cancellation at each instruction
-//! step, except `next`'s scan of a table's empty slots, which VM memory
-//! bounds (the table below). A native function the library keeps is its private upvalue,
-//! called only with arguments of the exact Lua type it takes, checked
-//! first (a number passed for a string parameter is first made its text
-//! by the library's `number_text`, 24 bytes charged, as Lua's coercion
-//! reads it; a string is never read as a number), and only for a result
-//! whose size is known
-//! and charged in bytes to
-//! [`MAX_NATIVE_WORK`](super::limits::MAX_NATIVE_WORK) first, a result
-//! over [`MAX_PRIMITIVE_BYTES`](super::limits::MAX_PRIMITIVE_BYTES)
-//! refused. A table with a metatable, which Lua's own table functions
-//! would consult, is refused, as are `%b`, `%f`, `%z` and back
-//! references, an unsized format conversion and any other `tonumber`
-//! base. An ordinary error stays a Lua value raised in Lua; the host's
-//! primitives fail only with the ledger's fault. `get_path` takes its
-//! argument checked here, the loaders check their names in Rust before
-//! copying them, and no host function raises an error but `dofile` of a
-//! name that leads to no file inside the skin folder
-//! ([`super::loader::dofile`]).
-//!
 //! # The bound of every native
 //!
 //! Each native a skin reaches, directly or through the library, with the
@@ -85,32 +46,8 @@
 //! | VM: an error message (type errors, names) | the failing operation | O(message): constant names and `__name` | caught messages charged by the handler, `__name` at most 64 bytes | no |
 //! | VM: compilation, garbage collection | sources, VM memory | O(source), O(VM memory) | the read caps and VM memory | no |
 //!
-//! No host function returns a Rust error to Lua: each returns its status
-//! and its Lua face raises a fault as a fixed marker, so no error carries
-//! a traceback outside the VM's memory. Each takes a fixed number of
-//! arguments, at most four (the protected calls' `settle`), extras
-//! dropped in Lua before the call: mlua decodes and pins every argument
-//! before the host function runs, a failure there an error the host
-//! never sees, so the number it pins is bounded. A skin-facing host
-//! function decodes at most one reference. `loader::run` moves its
-//! packer, handler and chunk handles into the owned argument list it
-//! calls with, and mlua releases those references before Lua runs, so a
-//! load holds none of its own across the chunk and 16 nested loads pin no
-//! more than one does; any handle acquired after decoding is inside the
-//! status boundary, its failure a fault. The instruction hook raises its
-//! fault as mlua's own error, with no traceback; after it, the protected
-//! calls raise the marker as they unwind, and past a grace of 1 000 steps
-//! the hook raises the fault again at every step.
-//!
-//! Skin code never runs with the hook off: Lua runs the message handler
-//! where an error is raised, inside the instruction hook for a fault, so
-//! the protected calls' handlers check the ledger first and complete with
-//! the marker instead of running the skin's; finalizers (`__gc`) and
-//! to-be-closed variables (`__close`) are refused at the metatable, and
-//! the sandbox's own weak tables have neither. The strings' metatable is
-//! out of reach (`getmetatable` of a string gives `false`), so a skin adds
-//! no metamethod a native would call. Lua runs no other skin code
-//! itself.
+//! mlua decodes and pins every argument before a host function runs, and a
+//! failure there is an error the host never sees.
 
 use std::sync::Arc;
 
@@ -122,15 +59,10 @@ use skin_model::MAX_PATH_BYTES;
 use super::limits::MAX_PRIMITIVE_BYTES;
 use super::{LuaWhy, Pass};
 
-/// The library, compiled in the sandbox before any skin code.
 const LIBRARY: &str = include_str!("library.lua");
 
-/// The registry name of the library's wrapper for a host function taking
-/// one string.
 pub(super) const STRING_BRIDGE: &str = "tapestry.string_bridge";
 
-/// What `library.lua` refuses, by its refusal code (1 first); code 0 is a
-/// finalizer, [`LuaWhy::Finalizer`].
 pub(crate) const REFUSED: [&str; 10] = [
     "pattern %b",
     "pattern %f",
@@ -144,11 +76,8 @@ pub(crate) const REFUSED: [&str; 10] = [
     "bridge argument over the path limit",
 ];
 
-/// The code of a finalizer refusal.
 const FINALIZER: i64 = 0;
 
-/// Installs the library in `env`, from the natives of `base`, the VM's
-/// own globals, which no skin reaches.
 pub(super) fn install(lua: &Lua, pass: &Arc<Pass>, env: &Table, base: &Table) -> mlua::Result<()> {
     let string: Table = base.raw_get("string")?;
     let table: Table = base.raw_get("table")?;
@@ -179,8 +108,6 @@ pub(super) fn install(lua: &Lua, pass: &Arc<Pass>, env: &Table, base: &Table) ->
     native.raw_set("mathtype", math.raw_get::<Function>("type")?)?;
 
     let p = Arc::clone(pass);
-    // Each returns its status, never a Rust error: `library.lua` raises
-    // the fault in Lua.
     let charge = lua.create_function(move |lua, n: i64| {
         let n = u64::try_from(n).unwrap_or(0);
         Ok(p.ledger
@@ -219,7 +146,6 @@ pub(super) fn install(lua: &Lua, pass: &Arc<Pass>, env: &Table, base: &Table) ->
         .load(LIBRARY)
         .set_name("=library")
         .set_mode(ChunkMode::Text)
-        // No globals: every name the library uses is its own.
         .set_environment(lua.create_table()?)
         .call((
             native,
@@ -272,10 +198,6 @@ mod tests {
 
     #[test]
     fn a_number_s_text_is_charged_before_it_is_made() -> mlua::Result<()> {
-        // The library over the VM's own natives, its charge counting and
-        // the two natives that make a number's text (`format` for `%.14g`,
-        // `tostring` for an integer's digits) recording the work charged
-        // when they run: each conversion must find its 24 bytes charged.
         let lua = Lua::new();
         let charged = Arc::new(AtomicI64::new(0));
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -348,7 +270,6 @@ mod tests {
                 super::super::sandbox::FAULT,
             ))?;
         let len: Function = string_lib.get("len")?;
-        // A float by `%.14g`, an integer and a whole float by their digits.
         for (v, native, text) in [
             (mlua::Value::Number(0.5), "format", 3),
             (mlua::Value::Integer(-102), "tostring", 4),

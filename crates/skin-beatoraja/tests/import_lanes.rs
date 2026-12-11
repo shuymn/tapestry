@@ -1,7 +1,3 @@
-//! The lanes: the lane map and scratch side, the rects and the vertical
-//! mapping, the preconditions, the parts, the lifetime, the offsets, the
-//! bar line groups and the lane approximations, through `build`.
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, Lane, LnMode, TimeUs};
@@ -16,20 +12,16 @@ use skin_beatoraja::{
 };
 use skin_model::{BarGroupError, LanesError, LoadError, Side};
 
-/// The lanes skin with `note_extra` note fields and `dsts` after the
-/// note destination.
 fn lanes(note_extra: &str, dsts: &[&str]) -> Loaded {
     let mut all = vec![NOTES];
     all.extend_from_slice(dsts);
     import_body(&body("", &note(note_extra), &all))
 }
 
-/// The lanes skin whose note destination is `notes`.
 fn lanes_dst(notes: &str) -> Loaded {
     import_body(&body("", &note(""), &[notes]))
 }
 
-/// A chart of taps, each a model lane and a time in ms.
 fn taps(list: &[(u8, i64)]) -> Chart {
     list.iter()
         .fold(ChartBuilder::new(150_000), |b, &(l, ms)| {
@@ -39,12 +31,10 @@ fn taps(list: &[(u8, i64)]) -> Chart {
         .unwrap()
 }
 
-/// A tap on model lane `l` at `ms`.
 fn tap(l: u8, ms: i64) -> Chart {
     taps(&[(l, ms)])
 }
 
-/// The rects at `ms` of `loaded` played over `chart`.
 fn rects_over(loaded: &Loaded, chart: &Chart, ms: i64) -> Vec<[i32; 4]> {
     drawn(loaded, chart).rects(ms)
 }
@@ -69,7 +59,6 @@ fn refused(l: Loaded, field: &'static str) {
     );
 }
 
-/// The model's lanes error and the line it is located at.
 #[track_caller]
 fn model(l: Loaded) -> (LanesError, u32) {
     match l.err() {
@@ -81,7 +70,6 @@ fn model(l: Loaded) -> (LanesError, u32) {
     }
 }
 
-/// The source's lanes with lane `i` replaced by `rect`.
 fn rects_with(i: usize, rect: &str) -> String {
     let mut v: Vec<String> = lane_rects(200, 600)
         .split("}, ")
@@ -102,11 +90,8 @@ fn lanes_import_with_their_approximations() {
         assert!(!has(r, NoteKind::Deviation(DeviationId::D9(a))), "{a:?}");
     }
     assert_eq!(l.ok().scratch, Some(Side::Left));
-    // Six distinct part images and the judge area's white, one
-    // synthesized key.
     assert_eq!(r.usage.images, 7);
     assert_eq!(r.usage.keys, 1);
-    // `dst2` and an expansion are approximations too.
     let l = lanes(r#""dst2": 900, "expansionrate": [120, 100]"#, &[]);
     for a in [LaneApprox::Dst2, LaneApprox::Expansion] {
         assert!(has(l.report(), NoteKind::Deviation(DeviationId::D9(a))));
@@ -118,7 +103,6 @@ fn lanes_import_with_their_approximations() {
 
 #[test]
 fn lanes_map_source_seven_to_the_scratch() {
-    // r = 3/2: the keys from 150, 75 wide; the scratch at 30, 120 wide.
     let l = import_sized(
         [1_280, 720],
         &body(
@@ -139,13 +123,10 @@ fn lanes_map_source_seven_to_the_scratch() {
         [[30, 761, 120, 20], [150, 761, 75, 20], [600, 761, 75, 20]]
     );
     assert_eq!(l.ok().scratch, Some(Side::Left));
-    // The scratch right of the keys.
     let right = rects_with(7, r#"{"x": 450, "y": 200, "w": 80, "h": 600}"#);
     let l = import_body(&body("", &note_with(&right, ""), &[NOTES]));
     assert_eq!(l.ok().scratch, Some(Side::Right));
-    // Played with the scratch on the left, the model mirrors the lanes.
     assert_eq!(rects_over(&l, &tap(0, 1_000), 1_000), [[100, 860, 80, 20]]);
-    // The scratch between the keys: the model's refusal, at the note.
     let mut v: Vec<String> = (0..7)
         .map(|i| {
             let x = if i < 3 { 100 + 50 * i } else { 180 + 50 * i };
@@ -157,8 +138,6 @@ fn lanes_map_source_seven_to_the_scratch() {
     assert_eq!(model(l), (LanesError::ScratchNotAtSide, 20));
 }
 
-/// The default lanes with source key 0 widened over key 1, keys 2 and 3
-/// coincident at 200, and keys 4 and 5 swapped in x.
 fn overlapping() -> Loaded {
     let rects = [
         r#"{"x": 100, "y": 200, "w": 70, "h": 600}"#,
@@ -176,15 +155,11 @@ fn overlapping() -> Loaded {
 
 #[test]
 fn key_lanes_may_overlap_or_coincide() {
-    // Each key keeps its authored rect: no report but the lanes' own,
-    // the parts charged as without the overlap.
     let l = overlapping();
     let disjoint = lanes("", &[]);
     assert_eq!(l.report().notes, disjoint.report().notes);
     assert_eq!(l.report().usage, disjoint.report().usage);
     assert_eq!(l.ok().scratch, Some(Side::Left));
-    // A chord on every lane: painted keys 1 to 7, then the scratch,
-    // whatever their x order.
     let chord: Vec<(u8, i64)> = (0..8).map(|k| (k, 1_000)).collect();
     let xs: Vec<i32> = rects_over(&l, &taps(&chord), 900)
         .iter()
@@ -196,8 +171,6 @@ fn key_lanes_may_overlap_or_coincide() {
         .map(|r| r[2])
         .collect();
     assert_eq!(widths, [70, 50, 50, 50, 50, 50, 50, 80]);
-    // An earlier note on a later lane is painted first: key 2's at
-    // 1 000 ms under key 1's at 1 100 ms where they overlap.
     let xs: Vec<i32> = rects_over(&l, &taps(&[(1, 1_100), (2, 1_000)]), 900)
         .iter()
         .map(|r| r[0])
@@ -207,15 +180,10 @@ fn key_lanes_may_overlap_or_coincide() {
 
 #[test]
 fn a_scratch_reaching_a_key_refuses() {
-    // The scratch one pixel into the first key lane: the model's
-    // refusal, at the note.
     let wide = rects_with(7, r#"{"x": 20, "y": 200, "w": 81, "h": 600}"#);
     let l = import_body(&body("", &note_with(&wide, ""), &[NOTES]));
     assert_eq!(model(l).0, LanesError::ScratchNotAtSide);
-    // Touching lanes import (the default lanes touch).
     lanes("", &[]).ok();
-    // A configured width that makes each lane reach into the next, the
-    // scratch into the first key among them.
     let header = r#""offset": [{"name": "w", "id": 40, "x": true, "w": true}]"#;
     let objects = format!("{header}, {}", note(""));
     let notes = r#"{"id": "notes", "offset": 40, "dst": [{"x": 0, "y": 0, "w": 0, "h": 0}]}"#;
@@ -234,7 +202,6 @@ fn a_scratch_reaching_a_key_refuses() {
         ..OffsetValue::default()
     });
     assert_eq!(model(wide).0, LanesError::ScratchNotAtSide);
-    // The offsets apply as direct deltas: x moves, w widens to the right.
     let moved = with(OffsetValue {
         x: 10,
         w: -4,
@@ -248,9 +215,6 @@ fn a_scratch_reaching_a_key_refuses() {
 
 #[test]
 fn the_vertical_mapping_follows_the_source() {
-    // r = 3/2, y 200, h 400, size 13: top 170, line 770, bottom 780, a
-    // region 600 high and notes 19.5 high, kept unrounded: at its
-    // judgment time a note spans 760.5–780 (rounded here: 761, 20 high).
     let objects = |extra: &str| {
         note_with(
             &lane_rects(200, 400),
@@ -260,23 +224,15 @@ fn the_vertical_mapping_follows_the_source() {
     let at =
         |objects: String, dsts: &[&str]| import_sized([1_280, 720], &body("", &objects, dsts), &[]);
     let l = at(objects(""), &[NOTES]);
-    // A note on the line, and one 600 ms ahead with its lower edge on the
-    // region's top, cut at the lanes' top (D9 TopCrop).
     let chart = taps(&[(1, 1_000), (2, 1_600)]);
     assert_eq!(
         rects_over(&l, &chart, 1_000),
         [[150, 761, 75, 20], [225, 170, 75, 10]]
     );
-    // Nothing is drawn below the line.
     assert_eq!(
         rects_over(&l, &tap(1, 1_000), 1_005),
         Vec::<[i32; 4]>::new()
     );
-    // SUDDEN+'s share runs from the region's top (180), LIFT's from the
-    // bottom (780): the lift of 100 ‰ takes 60 px from 780, and a cover
-    // of 500 ‰ lowers SUDDEN+'s paint by half of the 540 px left, its
-    // lower edge to 450; the paint, 600 high, is drawn whole, and LIFT's,
-    // raised with the line, is cut at the lanes' bottom.
     let sudden =
         r#"{"id": "cover", "offset": 4, "dst": [{"x": 20, "y": 600, "w": 430, "h": 400}]}"#;
     let lift_dst = r#"{"id": "liftc", "dst": [{"x": 20, "y": 0, "w": 430, "h": 200}]}"#;
@@ -287,8 +243,6 @@ fn the_vertical_mapping_follows_the_source() {
     d.view.lift = 100;
     let r = d.shown(1_000);
     assert_eq!(r, [[30, -150, 645, 600], [30, 720, 645, 60]]);
-    // Without them, 100 ‰ of lift still raises the line by 60 px of the
-    // region: a note's lower edge on 720.
     let l = at(objects(""), &[NOTES]);
     let mut d = drawn(&l, &tap(1, 1_000));
     d.view.lift = 100;
@@ -297,14 +251,12 @@ fn the_vertical_mapping_follows_the_source() {
 
 #[test]
 fn note_heights_come_from_size_or_the_cell() {
-    // A 40 px tall note of two rows: one row, 20 px; size overrides.
     let tall = r#"{"id": "nt", "src": "a", "x": 0, "y": 0, "w": 8, "h": 40, "divy": 2}"#;
     let objects = note("").replace(r#""note": ["nt""#, r#""note": ["tall""#);
     let objects = objects.replace(r#", "nt""#, r#", "tall""#);
     let tall = tall.replace(r#""id": "nt""#, r#""id": "tall""#);
     let l = import_body(&body(&tall, &objects, &[NOTES]));
     assert_eq!(rects_over(&l, &tap(1, 1_000), 1_000), [[100, 860, 50, 20]]);
-    // Each lane's size is its own height, kept unrounded.
     let sizes = |s: &str| lanes(&format!(r#""size": [{s}]"#), &[]);
     let l = sizes("20.5, 20.5, 20.5, 20.5, 20.5, 20.5, 20.5, 20.5");
     let q = drawn(&l, &tap(1, 1_000)).frame(1_000, &[]);
@@ -312,17 +264,13 @@ fn note_heights_come_from_size_or_the_cell() {
         q.iter().map(|q| q.rect).collect::<Vec<_>>(),
         [[100.0, 859.5, 50.0, 20.5]]
     );
-    // Positive sizes only; a zero or negative one refuses.
     refused(sizes("0, 20, 20, 20, 20, 20, 20, 20"), "size");
     refused(sizes("20, 20, 20, -1, 20, 20, 20, 20"), "size");
-    // A size the rationals cannot hold, however small, is out of range.
     let tiny = sizes("20, 20, 20, 20, 20, 1e-60, 20, 20");
     assert!(
         matches!(tiny.err(), ImportError::Range { field: "size", .. }),
         "tiny"
     );
-    // −2^127 as `f32`, the rationals' negative boundary, is a negative
-    // size; beyond it, out of range.
     refused(
         sizes("-1.7014118346046923e38, 20, 20, 20, 20, 20, 20, 20"),
         "size",
@@ -334,8 +282,6 @@ fn note_heights_come_from_size_or_the_cell() {
             "{v}"
         );
     }
-    // A note taller than the lane still fits above its bottom: it loads,
-    // with SUDDEN+ or without, the covers free to hide the whole lane.
     for covers in [&[][..], &[cover("")][..]] {
         let dsts: Vec<&str> = covers.iter().map(String::as_str).collect();
         lanes(
@@ -346,7 +292,6 @@ fn note_heights_come_from_size_or_the_cell() {
     }
 }
 
-/// The height of every quad a frame at `ms` draws of `chart` over `l`.
 fn heights_over(l: &Loaded, chart: &Chart, ms: i64) -> Vec<f32> {
     drawn(l, chart)
         .frame(ms, &[])
@@ -358,18 +303,12 @@ fn heights_over(l: &Loaded, chart: &Chart, ms: i64) -> Vec<f32> {
 #[test]
 fn unequal_and_fractional_heights_map_to_their_lanes() {
     let sizes = |s: &str| lanes(&format!(r#""size": [{s}]"#), &[]);
-    // Source slots 0 to 6 are keys 1 to 7, slot 7 the scratch: each draws
-    // its own size, the reference (slot 0) keeping the common line.
     let l = sizes("11, 12, 13, 14, 15, 16, 17, 18.25");
     for (key, h) in [(1, 11.0), (4, 14.0), (7, 17.0), (0, 18.25)] {
         assert_eq!(heights_over(&l, &tap(key, 1_000), 1_000), [h], "lane {key}");
     }
-    // A note's lower edge stays on the region's at its time, whatever its
-    // height.
     let q = drawn(&l, &tap(7, 1_000)).frame(1_000, &[]);
     assert_eq!(q[0].rect[1] + q[0].rect[3], 880.0);
-    // Heights below a pixel, once refused by rounding, draw unrounded.
-    // Drawn in `f32` from the region's 880, within a float step.
     let near = |got: Vec<f32>, want: f32| {
         assert!(
             got.len() == 1 && (got[0] - want).abs() < 1e-3,
@@ -380,21 +319,12 @@ fn unequal_and_fractional_heights_map_to_their_lanes() {
     near(heights_over(&l, &tap(2, 1_000), 1_000), 0.4);
     let l = sizes("20, 20, 20, 20, 20, 20, 20, 20.4");
     near(heights_over(&l, &tap(0, 1_000), 1_000), 20.4);
-    // A lane's note past the lanes' top at its time refuses: the field
-    // is built on the reference (top = line − 600 − 20/2 here), so key 4
-    // at 611 ends above it and 610 fits.
     refused(sizes("20, 20, 20, 611, 20, 20, 20, 20"), "offset");
     sizes("20, 20, 20, 610, 20, 20, 20, 20").ok();
 }
 
 #[test]
 fn a_height_fitting_exactly_imports_whatever_its_float_rounding() {
-    // At 1600×900 (r = 1.2) lanes at y 202, 403 high: the bottom is 837.6
-    // and the top 342 exactly, so key 4 at 413 (495.6) fills the room to
-    // the top exactly and fits. Rounded on their own, the bottom
-    // (837.5999755859375) and the height (495.6000061035156) would leave
-    // 341.9999694… < 342: the importer's height is the model's tallest
-    // fitting one instead, one `f32` step down, and the skin loads.
     let skin = |size: &str| {
         let note = note_with(&lane_rects(202, 403), &format!(r#""size": [{size}]"#));
         import_sized([1_600, 900], &body("", &note, &[NOTES]), &[])
@@ -405,7 +335,6 @@ fn a_height_fitting_exactly_imports_whatever_its_float_rounding() {
     let h = q[0].rect[3];
     assert_eq!(h, 495.6_f32.next_down());
     assert!(f64::from(q[0].rect[1]) >= 342.0 - 1e-3, "{:?}", q[0].rect);
-    // Exactly too tall by 10^-8 of a skin pixel: refused.
     refused(skin("20, 20, 20, 413.00000001, 20, 20, 20, 20"), "offset");
 }
 
@@ -416,12 +345,10 @@ fn lane_rows_must_share_their_y() {
         import_body(&body("", &note_with(&off, ""), &[NOTES])),
         "dst",
     );
-    // Each lane's height is unused.
     let short = rects_with(3, r#"{"x": 250, "y": 200, "w": 50, "h": 10}"#);
     import_body(&body("", &note_with(&short, ""), &[NOTES])).ok();
 }
 
-/// Seven lane rects refuse; the part arrays are in `import_note_parts`.
 #[test]
 fn the_lane_rects_are_checked() {
     let all = lane_rects(200, 600);
@@ -435,15 +362,10 @@ fn the_lane_rects_are_checked() {
 
 #[test]
 fn bodies_follow_the_active_branch() {
-    // With `lnbodyActive`, the body pair is (lnbodyActive, lnbody);
-    // otherwise (lnbody, lnactive). The other three distinct images
-    // count either way, and `lnactive`'s through the HCN's `hcnactive`;
-    // the judge area's white is one more.
     let l = lanes("", &[]);
     assert_eq!(l.report().usage.images, 7);
     let l = lanes(&format!(r#""lnbodyActive": {}"#, eight("deco")), &[]);
     assert_eq!(l.report().usage.images, 8);
-    // A held long note draws the active body, an idle one the other.
     let chart = ChartBuilder::new(150_000)
         .long(
             Lane::new(1).unwrap(),
@@ -481,7 +403,6 @@ fn bodies_follow_the_active_branch() {
 
 #[test]
 fn the_lanes_track_is_neutral() {
-    // A coloured, moved note destination draws white at the lane rects.
     let notes = r#"{"id": "notes", "dst": [{"x": 5, "y": 5, "w": 9, "h": 9, "a": 100, "r": 0, "g": 0, "b": 0}]}"#;
     let l = lanes_dst(notes);
     let q = drawn(&l, &tap(1, 1_000)).frame(1_000, &[]);
@@ -490,9 +411,6 @@ fn the_lanes_track_is_neutral() {
     assert_eq!(q[0].color, [1.0; 4]);
 }
 
-/// Long-note bodies, idle and active, of two rows cycled every 266 ms
-/// without a timer run on `screen` (D3): frame 1 at 750 ms, frame 0 at
-/// 800 ms, noted once for the lanes however many parts cycle.
 #[test]
 fn untimed_body_cycles_run_on_screen() {
     let cycled =
@@ -534,14 +452,11 @@ fn the_lifetime_starts_at_zero() {
     let l = lanes_dst(timed);
     assert_eq!(l.report().usage.keys, 2);
     let chart = tap(1, 1_400);
-    // Shown from 0 (the constructor key), hidden after the last key.
     assert_eq!(rects_over(&l, &chart, 900), [[100, 360, 50, 20]]);
     assert_eq!(rects_over(&l, &chart, 1_001), Vec::<[i32; 4]>::new());
-    // No key: shown from 0 for good.
     let l = lanes_dst(r#"{"id": "notes", "dst": []}"#);
     assert_eq!(l.report().usage.keys, 1);
     assert_eq!(rects_over(&l, &tap(1, 5_000), 5_000), [[100, 860, 50, 20]]);
-    // Untimed and hidden after its keys: on `screen`, noted (D3).
     let untimed = r#"{"id": "notes", "loop": -1, "dst": [
         {"time": 500, "x": 0, "y": 0, "w": 0, "h": 0},
         {"time": 1000, "x": 0, "y": 0, "w": 0, "h": 0}]}"#;
@@ -549,7 +464,6 @@ fn the_lifetime_starts_at_zero() {
     assert_eq!(d3_notes(&l), 1);
     assert_eq!(rects_over(&l, &chart, 900), [[100, 360, 50, 20]]);
     assert_eq!(rects_over(&l, &chart, 1_001), Vec::<[i32; 4]>::new());
-    // A negative first key refuses.
     let early = r#"{"id": "notes", "dst": [{"time": -1, "x": 0, "y": 0, "w": 0, "h": 0}]}"#;
     assert_eq!(
         critical(lanes_dst(early)),
@@ -562,7 +476,6 @@ fn the_lifetime_starts_at_zero() {
 
 #[test]
 fn runtime_offsets_on_the_lanes_refuse() {
-    // The lanes take no run-time offset.
     for (id, part) in [
         (1, CriticalPart::Lanes),
         (3, CriticalPart::Lanes),
@@ -579,15 +492,12 @@ fn runtime_offsets_on_the_lanes_refuse() {
     }
 }
 
-/// The note member with a `group` of `groups` destinations.
 fn grouped(groups: &str) -> Loaded {
     lanes(&format!(r#""group": [{groups}]"#), &[])
 }
 
-/// The bar image across the lanes on their bottom edge (source y 200).
 const ACROSS: &str = r#""x": 20, "y": 200, "w": 430, "h": 2"#;
 
-/// A tap at 5 s and bars at `ms`.
 fn barred(ms: &[i64]) -> Chart {
     ms.iter()
         .fold(
@@ -598,7 +508,6 @@ fn barred(ms: &[i64]) -> Chart {
         .unwrap()
 }
 
-/// Whether `r` drops something for `kind`.
 fn drops(r: &skin_beatoraja::Report, kind: NoteKind) -> bool {
     r.notes
         .iter()
@@ -613,15 +522,10 @@ fn a_group_draws_where_its_destination_stands() {
     let r = l.report();
     assert!(has(r, BAR_LINE));
     assert_eq!(r.usage.bar_groups, 1);
-    // At its time the bar is drawn at its destination, not at the
-    // notes' centre line.
     assert_eq!(
         rects_over(&l, &barred(&[1_000]), 1_000),
         [[20, 878, 430, 2]]
     );
-    // A coming bar is higher by its distance, a passed one lower, kept
-    // while it overlaps the lanes: one pixel, then none, its top on
-    // their bottom.
     assert_eq!(
         rects_over(&l, &barred(&[1_100]), 1_000),
         [[20, 778, 430, 2]]
@@ -638,7 +542,6 @@ fn a_group_draws_where_its_destination_stands() {
         rects_over(&l, &barred(&[1_000]), 1_100),
         Vec::<[i32; 4]>::new()
     );
-    // During a STOP at the bar, it holds.
     let chart = ChartBuilder::new(150_000)
         .tap(Lane::new(1).unwrap(), TimeUs(5_000 * MS))
         .stop(TimeUs(1_000 * MS), TimeUs(500 * MS))
@@ -711,7 +614,6 @@ fn groups_on_timers_conditions_and_cycles_map() {
 
 #[test]
 fn an_image_of_an_image_group_gives_its_ordinary_frames() {
-    // `len` and `ref` are unused: no selector, the whole grid cycling.
     let frames = r#"{"id": "bars", "src": "a", "x": 0, "y": 20, "w": 8, "h": 8, "divy": 4, "len": 4, "ref": 500, "cycle": 400}"#;
     let l = import_body(&body(
         frames,
@@ -740,7 +642,6 @@ fn a_group_following_the_lift_moves_with_it() {
     assert_eq!(r.notes.iter().filter(|n| n.kind == motion).count(), 1);
     let mut d = drawn(&l, &barred(&[1_000]));
     d.view.lift = 250;
-    // LIFT raises the follower by its 150 px; the other stays.
     assert_eq!(d.rects(1_000), [[20, 728, 430, 2], [20, 878, 430, 2]]);
 }
 
@@ -758,9 +659,7 @@ fn a_group_following_hidden_plus_moves_with_it_and_hides_while_it_is_off() {
         d.readouts = Some(readouts);
         d.rects(1_000)
     };
-    // HIDDEN+ raises the follower by its 150 px; the other stays.
     assert_eq!(at(250, true), [[20, 728, 430, 2], [20, 878, 430, 2]]);
-    // Off, the follower is not drawn.
     assert_eq!(at(250, false), [[20, 878, 430, 2]]);
 }
 
@@ -805,7 +704,6 @@ fn groups_that_cannot_draw_drop_alone() {
             1,
             "{g}"
         );
-        // The kept group and the notes still draw.
         let chart = ChartBuilder::new(150_000)
             .tap(Lane::new(1).unwrap(), TimeUs(1_000 * MS))
             .bar(TimeUs(1_000 * MS))
@@ -835,8 +733,6 @@ fn a_group_without_keys_refuses() {
 
 #[test]
 fn a_native_group_of_an_empty_destination_draws_its_frame() {
-    // Stretch 9 keeps the 8×2 frame, centred on the empty rect at
-    // (100, 880).
     let l = grouped(&dst(
         "bar",
         r#""stretch": 9"#,
@@ -864,8 +760,6 @@ fn a_group_clip_is_ignored() {
 
 #[test]
 fn a_group_model_error_points_at_the_group() {
-    // A follower whose keys LIFT can move past the coordinate bound, on a
-    // line of its own, apart from the lanes' destination.
     let far = dst(
         "bar",
         r#""offset": 3"#,
@@ -874,7 +768,6 @@ fn a_group_model_error_points_at_the_group() {
     let groups = format!("{},\n{far}\n", dst("bar", "", ACROSS));
     let note = note(&format!(r#""group": [{groups}]"#));
     let src = body("", &note, &[NOTES]);
-    // The import's text starts its body on line 2.
     let line = 2 + src[..src.find("1049400").unwrap()].matches('\n').count();
     assert_eq!(
         model(import_body(&src)),
@@ -888,7 +781,6 @@ fn a_group_model_error_points_at_the_group() {
     );
 }
 
-/// Imports a 1920×1080 skin of `body` beside the files `files`.
 fn import_beside(body: &str, files: &[(&str, &str)]) -> Result<Imported, ImportError> {
     let json = format!(
         r#"{{"type": 0, "w": 1920, "h": 1080, "source": [{{"id": "a", "path": "a.png"}}], {body}}}"#
@@ -930,7 +822,6 @@ fn malformed_groups_refuse() {
         typed(r#"[{"id": "bar", "dst": [5]}]"#, &[]),
         ("dst", "an object")
     );
-    // A wrapper choosing nothing, or a null field, gives no group.
     for field in [
         format!(r#"[{{"if": 901, "value": {bar}}}]"#),
         r#"[{"if": 901, "values": 42}]"#.to_owned(),
@@ -940,7 +831,6 @@ fn malformed_groups_refuse() {
         let i = import_beside(&src, &[]).unwrap();
         assert_eq!(i.report.usage.bar_groups, 0, "{field}");
     }
-    // Chosen, a wrapper's group maps.
     let src = body(
         "",
         &note(&format!(r#""group": [{{"if": -901, "value": {bar}}}]"#)),
@@ -966,13 +856,10 @@ fn mine_hit(ms: i64, l: u8) -> JudgeEvent {
 fn taps_and_mines_stay_until_their_time() {
     let l = lanes("", &[]);
     let none = Vec::<[i32; 4]>::new();
-    // A late tap is not drawn below the line.
     assert_eq!(rects_over(&l, &tap(1, 1_000), 1_005), none);
-    // An early-judged tap stays until its time.
     let mut d = drawn(&l, &tap(1, 1_000));
     d.frame(900, &[judged(900, Judgment::Great, 1)]);
     assert_eq!(d.rects(950), [[100, 810, 50, 20]]);
-    // A mine leaves at its time, hit or not.
     let mines = ChartBuilder::new(150_000)
         .mine(Lane::new(2).unwrap(), TimeUs(1_000 * MS), 10)
         .build()
@@ -988,9 +875,6 @@ fn taps_and_mines_stay_until_their_time() {
 #[test]
 fn long_notes_draw_as_the_source_draws_them() {
     let l = lanes("", &[]);
-    // At 1.15 s the head is held on the line (860–880) and the end is
-    // 150 px ahead: the body runs from the end's lower edge (730) to the
-    // head's upper edge. A plain LN shows no end cap; CN and HCN do.
     for (mode, end) in [
         (None, false),
         (Some(LnMode::Ln), false),
@@ -1013,7 +897,6 @@ fn a_long_note_expires_at_its_end_time() {
         let chart = long_note(Some(LnMode::Cn), stop);
         let mut d = drawn(&l, &chart);
         assert_eq!(d.rects(1_250).len(), 3, "{stop}");
-        // Within a note of its end: its caps, no body (D9 LnBody).
         assert_eq!(d.rects(1_299).len(), 2, "{stop}");
         assert!(d.rects(1_300).is_empty(), "{stop}");
         assert!(d.rects(1_400).is_empty(), "{stop}");
@@ -1039,19 +922,13 @@ fn a_note_offset_off_the_lanes_refuses() {
         y,
         ..OffsetValue::default()
     };
-    // Below the lanes' bottom at its judgment time: refused.
     refused(with("", y(-1)), "offset");
-    // On it, or raised by the offset: drawn with the lower edge raised.
     let l = with("", y(0));
     assert_eq!(rects_over(&l, &tap(1, 1_000), 1_000), [[100, 860, 50, 20]]);
     let l = with("", y(30));
     assert_eq!(rects_over(&l, &tap(1, 1_000), 1_000), [[100, 830, 50, 20]]);
-    // Above the lanes' top at its judgment time (a note more than twice
-    // the region's height, with the top half a note above the region):
-    // refused at 1201, drawn at 1200.
     let size = |s: &str| format!(r#""size": [{s}, {s}, {s}, {s}, {s}, {s}, {s}, {s}]"#);
     refused(with(&size("1201"), y(0)), "offset");
-    // At 1200 the note spans the lanes from their top, −320, to 880.
     let l = with(&size("1200"), y(0));
     assert_eq!(
         rects_over(&l, &tap(1, 1_000), 1_000),
@@ -1059,7 +936,6 @@ fn a_note_offset_off_the_lanes_refuses() {
     );
 }
 
-/// The part and the object of a shared-id refusal.
 #[track_caller]
 fn id_taken(l: Loaded) -> (CriticalPart, Object) {
     match l.err() {
@@ -1068,9 +944,6 @@ fn id_taken(l: Loaded) -> (CriticalPart, Object) {
     }
 }
 
-/// Every table is looked up before the note, so one holding the note's
-/// id takes it, whatever its asset does, and the lanes would have no
-/// destination: the skin is refused at the note destination.
 #[test]
 fn a_table_before_the_note_taking_its_id_refuses() {
     let l = import_body(&body(
@@ -1081,8 +954,6 @@ fn a_table_before_the_note_taking_its_id_refuses() {
         ),
         &[NOTES],
     ));
-    // `NOTES` opens line 20 of the definition, after the parts and the
-    // note member.
     assert_eq!(
         l.err().to_string(),
         r#"s.json:20:466: the note lanes cannot be imported: its id "notes" is taken first by the `pmchara` table"#
@@ -1105,7 +976,6 @@ fn a_table_before_the_note_taking_its_id_refuses() {
             "{objects}"
         );
     }
-    // An image, whether or not its file loads.
     for src in ["a", "zz"] {
         let image = format!(r#"{{"id": "notes", "src": "{src}", "w": 8, "h": 8}}"#);
         assert_eq!(
@@ -1114,22 +984,15 @@ fn a_table_before_the_note_taking_its_id_refuses() {
             "{src}"
         );
     }
-    // A negative id is a built-in image before any object.
     let negative = note("").replace(r#""id": "notes""#, r#""id": "-111""#);
     let dst = r#"{"id": "-111", "dst": [{"x": 0, "y": 0, "w": 0, "h": 0}]}"#;
     assert_eq!(
         id_taken(import_body(&body("", &negative, &[dst]))),
         (CriticalPart::Lanes, Object::System)
     );
-    // A second note destination refuses.
     refused(lanes("", &[NOTES]), "note");
 }
 
-/// A judge or note record no drawable destination names changes nothing:
-/// a skin without them, one whose records no destination names, and one
-/// whose only destination of a shared id the configured options remove
-/// import as before, and a record's malformed `id` is reported only when
-/// a lookup reaches its table.
 #[test]
 fn unnamed_judge_or_notes_import_as_before() {
     let deco = r#"{"id": "deco", "dst": [{"x": 0, "y": 0, "w": 10, "h": 10}]}"#;
@@ -1149,7 +1012,6 @@ fn unnamed_judge_or_notes_import_as_before() {
         assert_eq!(l.ok().scratch, None, "{objects}");
         assert!(l.report().notes.is_empty(), "{objects}: {:?}", l.report());
     }
-    // An image `notes` with no `note` record is drawn.
     let l = import_body(&body(
         r#"{"id": "notes", "src": "a", "w": 8, "h": 8}"#,
         "",
@@ -1157,8 +1019,6 @@ fn unnamed_judge_or_notes_import_as_before() {
     ));
     assert_eq!(l.ok().scratch, None);
     assert!(l.report().notes.is_empty(), "{:?}", l.report());
-    // The lanes and a judge `good`, and an alternative of option item 901,
-    // not selected, whose image set takes the id of a second judge.
     let objects = format!(
         r#""property": [{{"name": "p", "item": [{{"name": "on", "op": 900}},
             {{"name": "off", "op": 901}}], "def": "on"}}], {},
@@ -1177,7 +1037,6 @@ fn unnamed_judge_or_notes_import_as_before() {
     ));
     assert!(l.ok().scratch.is_some());
     assert!(has(l.report(), NoteKind::Ignored { field: "op" }));
-    // Selected, the alternative takes the second judge's id.
     let on = |c: &mut Config| c.options = vec![Some(901)];
     let l = import_config(
         [1_920, 1_080],
@@ -1351,8 +1210,6 @@ fn long_uvs(loaded: &Loaded, mode: LnMode, body: Body) -> Vec<[f32; 4]> {
     d.frame(1_100, &[]).iter().map(|q| q.uv).collect()
 }
 
-/// The image heights a long note's quads draw, body first, each `hK`
-/// image `K` high: the LN held body (`lnbody`, 13 high) is the unit.
 fn heights(loaded: &Loaded, mode: LnMode, body: Body) -> Vec<String> {
     let h = |uv: &[f32; 4]| uv[3] - uv[1];
     let unit = h(&long_uvs(loaded, LnMode::Ln, Body::Held)[0]) / 13.0;

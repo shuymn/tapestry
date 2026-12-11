@@ -1,6 +1,3 @@
-//! Text: the effective string, the box, the fonts and the
-//! deviations D5, D6 and D13.
-
 mod common;
 
 use common::play::round;
@@ -16,9 +13,6 @@ const CHART: ChartText<'static> = ChartText {
     genre: "Genre",
 };
 
-/// A skin of size `size` with fonts `f` (f.ttf) and `b` (b.fnt, a
-/// distance-field font), and one
-/// text of `fields` drawn at `dst`.
 fn text(size: [u32; 2], fields: &str, dst: &str) -> Loaded {
     let [w, h] = size;
     let json = format!(
@@ -56,7 +50,6 @@ fn value_overrides_ref_which_overrides_the_constant() {
     assert_eq!(one(r#""value": 10, "ref": 14"#), ["Title"]);
     assert_eq!(one(r#""ref": 14, "constantText": "hi""#), ["Artist"]);
     assert_eq!(one(r#""ref": 12"#), ["Title Sub"]);
-    // A known unsupported property drops; nothing at all is ignored.
     let l = text([1_920, 1_080], r#""font": "f", "ref": 1010"#, BOX);
     assert_eq!(l.report().usage.texts, 0);
     assert!(!l.report().notes.is_empty());
@@ -102,8 +95,6 @@ fn literals_are_cleaned_and_cut() {
 
 #[test]
 fn the_box_moves_by_its_alignment() {
-    // A 300-wide box at 400 shifted by 0, 150 or 300, a 30-wide line
-    // (one em) at its left, middle or right.
     for (align, x) in [(0, 400), (1, 250 + 135), (2, 100 + 270)] {
         let l = text(
             [1_920, 1_080],
@@ -129,8 +120,6 @@ fn the_box_moves_by_its_alignment() {
 
 #[test]
 fn distance_field_fonts_draw_with_the_default_font_at_their_size() {
-    // r = 3/2: the em is 24 · 3/2 = 36, the box's top kept; no file is
-    // read.
     let l = text(
         [1_280, 720],
         r#""font": "b", "constantText": "x""#,
@@ -158,8 +147,6 @@ fn overflow_styles_and_ignored_fields() {
         BOX,
     );
     assert!(has(l.report(), d(DeviationId::D6)));
-    // A 20-em line (600 px) shrinks into the 300-wide box; spilling, it
-    // keeps its width.
     let width = |l: Loaded| {
         let mut d = l.drawn();
         d.attach_lines(20.0, 1.0);
@@ -216,7 +203,6 @@ fn fonts_and_boxes_that_cannot_draw() {
     let l = text([1_920, 1_080], r#""font": "m", "constantText": "x""#, BOX);
     assert!(has(l.report(), NoteKind::MissingAsset));
     assert_eq!(l.report().usage.texts, 0);
-    // A box the model cannot draw is the model's located refusal.
     for dst in [
         r#""dst": [{"x": 400, "y": 800, "w": 300, "h": 0}]"#,
         r#""dst": [{"x": 400, "y": 800, "w": -300, "h": 30}]"#,
@@ -234,7 +220,6 @@ fn fonts_and_boxes_that_cannot_draw() {
             other => panic!("{dst}: {other:?}"),
         }
     }
-    // The source file need not hold a text to be a play skin.
     let l = Loaded {
         result: import_dir(skin(&[("s.json", &hd(r#""text": []"#))]).path()),
         dir: tempfile::tempdir().unwrap(),
@@ -256,11 +241,9 @@ fn text_ignores_the_angle_and_blend_it_does_not_consume() {
         let mut d = l.drawn();
         d.attach_lines(1.0, 1.0);
         assert_eq!(d.frame(0, &[]).len(), 1, "{blend}");
-        // D5: alpha-blended, never multiplied.
         let blends: Vec<_> = d.batch.runs().iter().map(|r| r.key.blend).collect();
         assert_eq!(blends, [skin_model::Blend::Alpha], "{blend}");
     }
-    // Equal-time keys that differ only in angle are one key for text.
     let l = text(
         [1_920, 1_080],
         r#""font": "f", "constantText": "x""#,

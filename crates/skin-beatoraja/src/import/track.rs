@@ -1,7 +1,3 @@
-//! Tracks and stretch: a destination's keys read with the
-//! source's inheritance, sorted, accepted or refused, and the stretch
-//! modes baked into each key or, for 8 and 9, kept for placement.
-
 use skin_model::{End, MAX_KEY_US, Native};
 
 use super::asset::Axis;
@@ -10,9 +6,6 @@ use super::report::TrackWhy;
 use crate::error::ImportError;
 use crate::resolve::Definition;
 
-/// A key as the source keeps it after inheritance: its time in ms, its
-/// rect in source pixels (y up), its colour `[a, r, g, b]` clamped to
-/// 0..=255, and its angle in degrees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SrcKey {
     pub(crate) at: i64,
@@ -22,7 +15,6 @@ pub(crate) struct SrcKey {
 }
 
 impl SrcKey {
-    /// A key at 0 drawing nothing of its own: rect 0, white, opaque.
     pub(crate) const NEUTRAL: Self = Self {
         at: 0,
         rect: [0; 4],
@@ -35,16 +27,12 @@ impl SrcKey {
     }
 }
 
-/// A destination's keys, in source order, with what they set apart from
-/// the track.
 #[derive(Debug)]
 pub(crate) struct Keys {
     pub(crate) keys: Vec<SrcKey>,
     /// The first non-zero `acc` in source order (`SkinObject.java:217`).
     pub(crate) acc: i32,
-    /// Some key sets all four clip fields.
     pub(crate) clip: bool,
-    /// The first key whose colour was clamped.
     pub(crate) clamped: Option<u32>,
 }
 
@@ -120,23 +108,16 @@ pub(crate) fn read(def: &mut Definition, ids: &[u32]) -> Result<Keys, ImportErro
     })
 }
 
-/// An accepted track: keys non-decreasing from 0 or later, at most two
-/// at one time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Accepted {
     pub(crate) keys: Vec<SrcKey>,
     pub(crate) end: End,
-    /// What stays the same over every key as authored, keys `keys` no
-    /// longer holds included.
     fixed: Fixed,
 }
 
-/// What stays the same over a list of keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Fixed {
-    /// The colour, alpha included.
     color: bool,
-    /// The rect, the angle and the colour apart from alpha.
     but_alpha: bool,
 }
 
@@ -159,47 +140,29 @@ impl Fixed {
 }
 
 impl Accepted {
-    /// Whether every key shows the same values.
     pub(crate) fn identical(&self) -> bool {
-        // Between them the two cover the rect, the angle and the colour.
         self.fixed.color && self.fixed.but_alpha
     }
 
-    /// Whether the colour is the same at every key.
     pub(crate) fn fixed_color(&self) -> bool {
         self.fixed.color
     }
 
-    /// Whether every key shows the same placement (rect and angle) and
-    /// the same colour apart from alpha.
     pub(crate) fn fixed_but_alpha(&self) -> bool {
         self.fixed.but_alpha
     }
 }
 
-/// Sorts `keys` stably by time and accepts them with loop point `l`:
-/// `Ok(None)` for a track the source never draws.
-///
-/// # Errors
-///
-/// Why the model cannot show the track as the source does.
 pub(crate) fn accept(mut keys: Vec<SrcKey>, l: i32) -> Result<Option<Accepted>, TrackWhy> {
-    // `SkinObject.java:240-255` inserts before the first later key.
     keys.sort_by_key(|k| k.at);
     // The source decides what stays fixed over every key it was given
     // (`SkinObject.java:198-216`), the keys pruned below included.
     let fixed = Fixed::of(&keys);
-    // Of keys sharing a time, the source draws the last at it and moves
-    // toward the first before it (`SkinObject.java:545-575`): the keys
-    // between them never draw. A run whose first and last show the same
-    // values keeps one.
     let mut out: Vec<SrcKey> = Vec::with_capacity(keys.len());
     let mut iter = keys.into_iter().peekable();
     while let Some(k) = iter.next() {
         let keep = match out.last().filter(|p| p.at == k.at) {
-            // The first of its time.
             None => true,
-            // The last of its time, unless it shows the first's values.
             Some(first) => iter.peek().is_none_or(|n| n.at != k.at) && !first.same_values(&k),
         };
         if keep {
@@ -216,13 +179,9 @@ pub(crate) fn accept(mut keys: Vec<SrcKey>, l: i32) -> Result<Option<Accepted>, 
     if kn.saturating_mul(1000) > MAX_KEY_US {
         return Err(TrackWhy::Limits);
     }
-    // The source's sampler (`SkinObject.java:361-376`).
     let end = if l == -1 {
         End::Hide
     } else if kn == 0 || l > kn {
-        // No loop applies with the last key at 0, and none reaches past
-        // the last key: after it the source's search finds no segment and
-        // shows the first key.
         if first.same_values(last) {
             End::Hold
         } else {
@@ -231,12 +190,8 @@ pub(crate) fn accept(mut keys: Vec<SrcKey>, l: i32) -> Result<Option<Accepted>, 
     } else if l == kn {
         End::Hold
     } else if k0 == kn {
-        // Every key at one time after its loop point (`l < kn` here):
-        // every wrapped time is before it, so the source never draws it.
         return Ok(None);
     } else {
-        // A loop point before the first key, a negative one included,
-        // wraps into a gap where nothing draws (`SkinObject.java:358-374`).
         let from = l * 1000;
         if from < -MAX_KEY_US {
             return Err(TrackWhy::Limits);
@@ -255,7 +210,6 @@ pub(crate) fn accept(mut keys: Vec<SrcKey>, l: i32) -> Result<Option<Accepted>, 
 /// A stretch mode (`StretchType.java:16-105`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stretch {
-    /// −1, 0 and unknown modes.
     Identity,
     Inner,
     Outer,
@@ -263,14 +217,10 @@ pub(crate) enum Stretch {
     FitHeight,
     NoExpanding,
     NoResize,
-    /// 3, 5, 7, 10: they crop source columns or rows in `f32`.
     Trimmed,
 }
 
 impl Stretch {
-    /// A chart image's stretch at placement for this mode
-    /// ([`skin_model::chart_image::ChartStretch`]), which keeps every mode
-    /// but the trimmed ones: `None` for those.
     pub(crate) const fn chart(self) -> Option<skin_model::chart_image::ChartStretch> {
         use skin_model::chart_image::ChartStretch;
         match self {
@@ -300,11 +250,6 @@ impl Stretch {
 }
 
 impl Stretch {
-    /// The size a quad of a `cell`-texel frame keeps in target pixels:
-    /// stretch 8 and 9 size it after the source scales the destination
-    /// to the window (`skin/SkinObject.java:626-629`,
-    /// `skin/StretchType.java:85-98`), so the model applies them at
-    /// placement instead of baking them into the keys.
     pub(crate) fn native(self, cell: [u32; 2]) -> Option<Native> {
         match self {
             Self::NoExpanding => Some(Native::NoLarger(cell)),
@@ -314,11 +259,8 @@ impl Stretch {
     }
 }
 
-/// The branches a key's stretch can take, a bit per branch; an exact tie
-/// takes either.
 pub(crate) type Branches = u8;
 
-/// Every branch: where the intersection of the keys' branches starts.
 pub(crate) const ANY_BRANCH: Branches = 0xFF;
 
 fn fit_height(r: Rect, h: Q) -> Option<Rect> {
@@ -337,8 +279,6 @@ fn fit_width(r: Rect, w: Q) -> Option<Rect> {
     })
 }
 
-/// `r` stretched against a native frame of `[iw, ih]` texels, and the
-/// branches it took; `None` on overflow.
 pub(crate) fn stretch(mode: Stretch, r: Rect, [iw, ih]: [u32; 2]) -> Option<(Rect, Branches)> {
     let (iw, ih) = (Q::int(iw), Q::int(ih));
     let sx = r.w.div(iw)?;
@@ -369,7 +309,6 @@ pub(crate) fn stretch(mode: Stretch, r: Rect, [iw, ih]: [u32; 2]) -> Option<(Rec
         Stretch::NoExpanding => {
             let one = Q::int(1);
             let scale = one.min(sx).min(sy);
-            // Which of 1, sx, sy is the minimum, ties counting for each.
             let b = u8::from(scale == one)
                 | (u8::from(scale == sx) << 1)
                 | (u8::from(scale == sy) << 2);
@@ -380,15 +319,10 @@ pub(crate) fn stretch(mode: Stretch, r: Rect, [iw, ih]: [u32; 2]) -> Option<(Rec
     })
 }
 
-/// A trimmed stretch that maps (`StretchType.java:47-80`); 10, which
-/// crops at the frame's native size, has no case and stays unsupported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrimMode {
-    /// 3: the larger scale covers the destination.
     Cover,
-    /// 5: the width's scale.
     Width,
-    /// 7: the height's scale.
     Height,
 }
 
@@ -403,28 +337,12 @@ impl TrimMode {
     }
 }
 
-/// What a trimmed stretch makes of one key's destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Trim {
-    /// The scaled frame fits: the destination shrinks and recentres to
-    /// it, and the whole frame draws.
     Fit(Rect),
-    /// The scaled frame overflows `axis`: the destination stays, and the
-    /// frame keeps `kept` texels about its middle on that axis.
     Crop { axis: Axis, kept: Q },
 }
 
-/// The texels a frame `[i_len, i_other]` texels long keeps on the axis
-/// where the destination is `len` long, when a trimmed stretch takes its
-/// scale from the other axis, `other` long, exactly
-/// (`skin/StretchType.java:131-153`): it trims when the destination is
-/// shorter than the scaled frame, `len < other · i_len / i_other`, and
-/// keeps `len · i_other / other` of them. The test is made as
-/// `len · i_other < other · i_len`, so a negative or zero `other` takes
-/// the source's branch; a zero `other` trims only a negative `len`, which
-/// the source cuts by a zero scale: its kept texels are `len`, negative,
-/// a crop of nothing. `Some(None)` when nothing is trimmed; `None` on
-/// overflow.
 pub(crate) fn kept(len: Q, other: Q, [i_len, i_other]: [u32; 2]) -> Option<Option<Q>> {
     let (i_len, i_other) = (Q::int(i_len), Q::int(i_other));
     if len.mul(i_other)? >= other.mul(i_len)? {
@@ -436,10 +354,6 @@ pub(crate) fn kept(len: Q, other: Q, [i_len, i_other]: [u32; 2]) -> Option<Optio
     Some(Some(len.mul(i_other)?.div(other)?))
 }
 
-/// The texels a frame at `at`, `len` long on one axis, keeps when it
-/// keeps `kept` texels about its middle, its edges rounded half up as D1
-/// rounds where the source truncates in `f32`: the first and the count.
-/// `None` when nothing is left or on overflow.
 pub(crate) fn crop_middle(at: u32, len: u32, kept: Q) -> Option<[u32; 2]> {
     let first = Q::int(at).add(Q::int(len).sub(kept)?.half()?)?;
     let (start, end) = (first.round()?, first.add(kept)?.round()?);
@@ -449,11 +363,8 @@ pub(crate) fn crop_middle(at: u32, len: u32, kept: Q) -> Option<[u32; 2]> {
     Some([u32::try_from(start).ok()?, n])
 }
 
-/// `r` under trimmed stretch `mode` against a native frame of `[iw, ih]`
-/// texels (`skin/StretchType.java:47-80, 119-153`); `None` on overflow.
-/// Mode 3 takes the larger scale, the width's on a tie, and so always
-/// crops (or meets the destination exactly); 5 and 7 crop when the scaled
-/// frame overflows and fit otherwise, an exact meeting fitting.
+/// `r` under trimmed stretch `mode` against a native frame of `[iw, ih]` texels
+/// (`skin/StretchType.java:47-80, 119-153`); `None` on overflow.
 pub(crate) fn trim(mode: TrimMode, r: Rect, cell: [u32; 2]) -> Option<Trim> {
     let [iw, ih] = cell;
     let rows = |r: Rect| -> Option<Trim> {
@@ -475,16 +386,12 @@ pub(crate) fn trim(mode: TrimMode, r: Rect, cell: [u32; 2]) -> Option<Trim> {
         })
     };
     match mode {
-        // scaleX ≥ scaleY, `r.w / iw ≥ r.h / ih`.
         TrimMode::Cover if r.w.mul(Q::int(ih))? >= r.h.mul(Q::int(iw))? => rows(r),
         TrimMode::Cover | TrimMode::Height => cols(r),
         TrimMode::Width => rows(r),
     }
 }
 
-/// Whether the intersection of every key's branches keeps one: a
-/// piecewise mode is baked only then (the modes are continuous at branch
-/// boundaries).
 pub(crate) fn one_branch(shared: Branches) -> bool {
     shared != 0
 }
@@ -493,10 +400,6 @@ pub(crate) fn one_branch(shared: Branches) -> bool {
 mod tests {
     use super::*;
 
-    /// A chart image's stretch at placement (`skin_model::chart_image`)
-    /// meets a destination as an imported image's baked stretch does, for
-    /// every mode it keeps, wide and tall images, and boxes of every
-    /// aspect; 8 and 9 keep the same native size at placement.
     #[test]
     fn chart_image_stretches_agree_with_the_baked_ones() {
         use skin_model::chart_image::ChartStretch;
@@ -507,8 +410,6 @@ mod tests {
             (4, ChartStretch::FitWidth),
             (6, ChartStretch::FitHeight),
         ];
-        // Model boxes, y down. A 2 × 1 or 1 × 2 image in the small boxes
-        // puts an edge on a half pixel, which both round half up.
         let boxes = [
             [100, 100, 400, 100],
             [-30, 20, 100, 400],
@@ -516,8 +417,6 @@ mod tests {
             [5, 7, 333, 333],
             [10, 10, 2, 2],
             [11, 13, 3, 2],
-            // A square image in 7 × 8: the exact top is a half pixel that
-            // floating division misses.
             [0, 0, 7, 8],
         ];
         let natives = [
@@ -534,8 +433,6 @@ mod tests {
         for (mode, chart) in modes {
             for b in boxes {
                 for n in natives {
-                    // The importer bakes in the source's y up, then reflects
-                    // and rounds the edges into the model's integer rect.
                     let [x, y, w, h] = b;
                     let up = Rect {
                         x: Q::int(x),
@@ -591,8 +488,6 @@ mod tests {
             }
         );
         assert_eq!(two(30), Err(TrackWhy::FallbackToFirst));
-        // A loop point before the first key wraps into a gap the model
-        // samples as the source does.
         assert_eq!(
             two(5).unwrap().unwrap().end,
             End::Loop {
@@ -605,7 +500,6 @@ mod tests {
                 from: bms_model::TimeUs(0)
             }
         );
-        // Below −1 the source wraps into negative times too.
         assert_eq!(
             two(-5).unwrap().unwrap().end,
             End::Loop {
@@ -636,18 +530,14 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(xs(&t), [(0, 0), (10, 1), (10, 3), (20, 4)]);
-        // A run whose ends agree keeps one, whatever lies between.
         let t = accept(vec![key(10, 1), key(10, 2), key(10, 1)], 10)
             .unwrap()
             .unwrap();
         assert_eq!(xs(&t), [(10, 1)]);
-        // Every key at 0: the last shows at 0 and the first after, unless
-        // they agree or the track hides.
         let zero = |l| accept(vec![key(0, 0), key(0, 5)], l);
         assert_eq!(zero(0), Err(TrackWhy::FallbackToFirst));
         assert_eq!(zero(-5), Err(TrackWhy::FallbackToFirst));
         assert_eq!(zero(-1).unwrap().unwrap().end, End::Hide);
-        // Every key at one later time behaves as a single key there.
         let late = |l| accept(vec![key(10, 0), key(10, 5)], l);
         assert_eq!(late(10).unwrap().unwrap().end, End::Hold);
         assert_eq!(late(5), Ok(None));

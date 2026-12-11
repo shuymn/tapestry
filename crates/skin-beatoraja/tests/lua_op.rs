@@ -1,12 +1,3 @@
-//! A destination's `op` that is not a table, through the import path:
-//! one of a Lua skin's converted table reads as no condition, as the
-//! source's Lua loader reads any array field
-//! (`skin/lua/LuaSkinLoader.java:171-186` at `0.8.9`), with a scalar `op`
-//! note at the value. Tables and JSON values keep their handling: a Lua
-//! table with string keys, whose entries the source reads, and a JSON
-//! value, a file the Lua skin includes too, still fail the skin
-//! (`skin/json/JSONSkinLoader.java:109`).
-
 mod common;
 
 use skin_beatoraja::{
@@ -16,9 +7,6 @@ use skin_beatoraja::{
 use skin_model::ScreenKind;
 use tempfile::TempDir;
 
-/// A Lua play skin whose option `opt` has items 900 (the default) and
-/// 901, drawing a 64×64 image under the destination list `dst`, written
-/// as Lua. The header pass returns the list too, so both passes read it.
 fn lua_text(dst: &str) -> String {
     format!(
         "local skin = {{ type = 0, name = \"t\", w = 1920, h = 1080,\n\
@@ -31,7 +19,6 @@ fn lua_text(dst: &str) -> String {
     )
 }
 
-/// [`lua_text`]'s skin with one destination under `op`.
 fn lua_skin(op: &str) -> TempDir {
     let dst = format!(
         "{{ {{ id = \"i\", op = {op}, dst = {{ {{ x = 0, y = 0, w = 64, h = 64 }} }} }} }}"
@@ -39,27 +26,22 @@ fn lua_skin(op: &str) -> TempDir {
     skin(&lua_text(&dst))
 }
 
-/// A folder holding `s.luaskin` with `text` and its 64×64 `a.png`.
 fn skin(text: &str) -> TempDir {
     let d = common::skin(&[("s.luaskin", text)]);
     common::png(d.path(), "a.png", 64, 64);
     d
 }
 
-/// [`lua_text`]'s skin with its destination list read from an included
-/// `d.json` holding `dst`.
 fn included(dst: &str) -> TempDir {
     let d = skin(&lua_text("{ { include = \"d.json\" } }"));
     common::write(d.path(), "d.json", dst.as_bytes());
     d
 }
 
-/// Both passes of `d`'s skin with the default configuration.
 fn lua(d: &TempDir) -> Result<skin_beatoraja::LuaImported, ImportError> {
     common::lua_import(d.path())
 }
 
-/// The rects drawn at 0 ms by `d`'s Lua skin.
 fn drawn(d: &TempDir) -> Vec<[i32; 4]> {
     let i = lua(d).unwrap_or_else(|e| panic!("{e:?}"));
     common::play::Drawn::new(i.imported.skin, 100).rects(0)
@@ -68,7 +50,6 @@ fn drawn(d: &TempDir) -> Vec<[i32; 4]> {
 // Source: SF-001
 #[test]
 fn a_lua_op_that_is_not_a_table_is_no_condition() {
-    // The control: as a table, 901 is a condition the default leaves off.
     assert!(drawn(&lua_skin("{ 901 }")).is_empty());
     for op in [
         "901",
@@ -79,7 +60,6 @@ fn a_lua_op_that_is_not_a_table_is_no_condition() {
         "false",
         "901.5",
         "function() return false end",
-        // Never executed: the source does not call it either.
         "function() error(\"x\") end",
     ] {
         let d = lua_skin(op);
@@ -103,8 +83,6 @@ fn a_lua_op_note_is_located_at_the_value() {
     let [note] = i.imported.report.notes.as_slice() else {
         panic!("{:?}", i.imported.report.notes)
     };
-    // A converted table's location is its node's ordinal in file 0: the
-    // `op` value's, not its destination record's.
     let at = note.at.unwrap();
     assert_eq!((at.source, at.line, at.col), (0, 0, 11), "{at:?}");
 }
@@ -126,7 +104,6 @@ fn a_json_op_included_by_a_lua_skin_still_fails() {
     let dst = |op: &str| {
         format!(r#"{{"id": "i", "op": {op}, "dst": [{{"x": 0, "y": 0, "w": 64, "h": 64}}]}}"#)
     };
-    // The control: an array there reads as conditions.
     assert!(drawn(&included(&dst("[901]"))).is_empty());
     match lua(&included(&dst("901"))) {
         Err(ImportError::Type {
@@ -161,8 +138,6 @@ fn a_json_op_that_is_not_an_array_still_fails() {
     }
 }
 
-/// A Lua selection skin whose one song list placement, a destination
-/// nested in `songlist.liston`, has `op`.
 fn song_list(op: &str) -> Result<skin_beatoraja::LuaImported, ImportError> {
     let text = format!(
         "local skin = {{ type = 5, name = \"t\", w = 1920, h = 1080 }}\n\
@@ -190,12 +165,8 @@ fn song_list(op: &str) -> Result<skin_beatoraja::LuaImported, ImportError> {
     }
 }
 
-/// A nested destination the importer reads twice (the selected row, read
-/// for its slot and again for its placement) is noted once.
 #[test]
 fn a_lua_op_read_twice_is_noted_once() {
-    // The control: as a table, the undefined 901 hides the selected row,
-    // which the song list needs.
     match song_list("{ 901 }") {
         Err(ImportError::Essential {
             part: EssentialPart::SelectedRow,

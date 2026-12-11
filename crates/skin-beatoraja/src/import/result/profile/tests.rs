@@ -2,13 +2,10 @@ use skin_model::{RESULT, Scope, Ty, compile};
 
 use super::*;
 
-/// The class letters of the profile table (design §A; docs/stage3.md §3,
-/// Result): N, D, one row per id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum C {
     N,
     D,
-    /// A truthful constant (class D with its value).
     K(i32),
 }
 
@@ -19,7 +16,6 @@ fn of<T>(c: Option<Class<T>>) -> Option<C> {
     })
 }
 
-/// An image index's class: a bridge that is a whole number is a constant.
 fn of_index(c: Option<Class<&'static str>>) -> Option<C> {
     match c {
         Some(Class::Bridge(e)) => Some(e.parse().map_or(C::N, C::K)),
@@ -34,8 +30,6 @@ fn rows(spans: &[(i32, i32, C)]) -> Vec<(i32, C)> {
         .collect()
 }
 
-/// §A's numeric ids, the source's bundled skin's five more (S10-09i) and
-/// the ids equal to or derived from bridged ones (S7-07c).
 const NUMERIC: &[(i32, i32, C)] = &[
     (17, 19, C::N),
     (20, 29, C::N),
@@ -68,7 +62,6 @@ const NUMERIC: &[(i32, i32, C)] = &[
     (1163, 1164, C::N),
 ];
 
-/// §A's texts: 5 N, 12 D.
 const TEXT: &[(i32, i32, C)] = &[
     (3, 3, C::N),
     (10, 10, C::N),
@@ -80,7 +73,6 @@ const TEXT: &[(i32, i32, C)] = &[
     (1020, 1020, C::D),
 ];
 
-/// §A's image indices: 10 N, 1 constant.
 const IMAGE_INDEX: &[(i32, i32, C)] = &[
     (42, 42, C::N),
     (370, 371, C::N),
@@ -88,10 +80,6 @@ const IMAGE_INDEX: &[(i32, i32, C)] = &[
     (457, 457, C::K(0)),
 ];
 
-/// §A's built-in options: 59 N (180 to 184 the chart's judgment class,
-/// 190, 191, 194 and 195 its stage file and back image, 196 to 198 and
-/// 1196 to 1204 the replay slots, 352 to 354 the EX score against the
-/// play's target), then the 9 D constants with their values.
 const OPTION_N: &[(i32, i32)] = &[
     (90, 91),
     (150, 155),
@@ -119,8 +107,6 @@ const OPTION_D: &[(i32, i32, bool)] = &[
     (1008, 1008, false),
 ];
 
-/// C15: every id of §A gets its class, and no other id in a wide range has
-/// one: the explicit tables are exactly §A's.
 #[test]
 fn every_profile_id_has_its_class() {
     for (name, table, f) in [
@@ -147,7 +133,6 @@ fn every_profile_id_has_its_class() {
     assert_eq!((count(C::N), count(C::D)), (110, 23));
     let n = OPTION_N.iter().flat_map(|&(a, b)| a..=b);
     let d = OPTION_D.iter().flat_map(|&(a, b, _)| a..=b);
-    // 160 to 164 are N (constant per kind) with constant values.
     assert_eq!((n.clone().count(), d.clone().count()), (61, 9));
     for id in 0..=3_000 {
         let class = option(id);
@@ -163,15 +148,10 @@ fn every_profile_id_has_its_class() {
             assert_eq!(class, None, "option {id}");
         }
     }
-    // Each is a built-in the source's factory knows, so a numeric op
-    // reaches the profile before the declared items.
     for id in n.clone().chain(d.clone()) {
         assert!(crate::import::ops::is_builtin(id), "option {id}");
     }
     assert_eq!(option(160), Some(Class::Bridge(ResOption::Constant(true))));
-    // The judgment class reads the chart's field as play's does, 180 under
-    // its validity; no group guard, since the class is the chart's under
-    // every status.
     for (id, src) in [
         (180, "chart.judge_class_valid && chart.judge_class == 0"),
         (181, "chart.judge_class == 1"),
@@ -194,7 +174,6 @@ fn every_profile_id_has_its_class() {
         .filter(|&id| !matches!(timer(id), Timer::Unsupported))
         .count();
     assert_eq!(supported, 4);
-    // The essential parts: the EX score's numbers and the clear type.
     let part = |id| match number(id) {
         Some(Class::Bridge(v)) => v.part,
         _ => None,
@@ -210,8 +189,6 @@ fn every_profile_id_has_its_class() {
     assert!(status_index(370) && !status_index(371));
 }
 
-/// Every bridge compiles against the result schema with its type, its
-/// validity a boolean, and its declared range is its expression's.
 #[test]
 fn every_bridge_compiles_against_the_result_schema() {
     let scope = Scope::new(&RESULT);
@@ -294,7 +271,6 @@ fn the_mean_truncates_toward_zero() {
     assert_eq!(at(149), (Read::Value(1), Read::Value(49)));
     assert_eq!(at(-5), (Read::Value(0), Read::Value(-5)));
     assert_eq!(at(-14_900), (Read::Value(-149), Read::Value(0)));
-    // No samples: unavailable.
     let none = ResultFields([0; skin_model::result_field::COUNT]);
     let Some(Class::Bridge(v)) = number(374) else {
         panic!()
@@ -302,9 +278,6 @@ fn the_mean_truncates_toward_zero() {
     assert_eq!(read_number(&v, &none), Read::Unavailable);
 }
 
-/// 173 is the best max combo before this play and 175 this play's less
-/// it, each drawn only with a known best and hidden as `i32::MIN` while
-/// the comparison hides it (no play counts for the best).
 #[test]
 fn best_max_combo_reads_173_and_175() {
     use skin_model::result_field as f;
@@ -336,10 +309,6 @@ fn best_max_combo_reads_173_and_175() {
     );
 }
 
-/// The player's totals read as their fields in every view and status,
-/// without the result's validity: at 2 147 483 647 s, 17 reads 596 523, 18
-/// the minutes 14 and 19 the seconds 7; 30 to 37 and 333 the plays, clears,
-/// fails, PERFECT to POOR and PERFECT to BAD.
 #[test]
 fn the_player_totals_read_as_the_fields() {
     use skin_model::result_field as f;

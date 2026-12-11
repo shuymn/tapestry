@@ -1,8 +1,3 @@
-//! A selection or result skin's runtime through the production path: the
-//! header pass, the configured pass keeping its VM, the import routing
-//! each callback no expression represents to it, then frames run on the
-//! kept VM over the screen's fields (docs/stage3.md S7-07).
-
 mod common;
 
 use skin_beatoraja::lua::Disposition;
@@ -14,13 +9,10 @@ use skin_model::ScreenKind;
 #[cfg(feature = "dev-tools")]
 use skin_model::{RESULT, SELECTION};
 
-/// A Lua selection skin over the selection fixtures' sheet and font, its
-/// numbers' `value`s `values` and its `dot` image's `draw` `draw`.
 fn entry(prelude: &str, values: &[&str], draw: &str) -> String {
     entry_with(prelude, values, "nil", draw)
 }
 
-/// [`entry`], the first number's destination drawn by `number_draw`.
 fn entry_with(prelude: &str, values: &[&str], number_draw: &str, draw: &str) -> String {
     let numbers: String = values
         .iter()
@@ -64,17 +56,14 @@ fn entry_with(prelude: &str, values: &[&str], number_draw: &str, draw: &str) -> 
     )
 }
 
-/// The configured pass of `text` on a selection scene, keeping its VM.
 fn import(text: &str, budget: FrameBudget) -> LuaImported {
     import_in(text, budget).1
 }
 
-/// [`import`], with the skin's folder, which its sheet is read from.
 fn import_in(text: &str, budget: FrameBudget) -> (tempfile::TempDir, LuaImported) {
     import_with(text, &[], budget)
 }
 
-/// [`import_in`], with `files` (name and text) beside the skin.
 fn import_with(
     text: &str,
     files: &[(&str, &str)],
@@ -97,8 +86,6 @@ fn import_with(
     }
 }
 
-/// A selection state's fields for `skin`'s outputs, with `set` named
-/// fields given.
 #[cfg(feature = "dev-tools")]
 fn fields(outputs: usize, set: &[(&str, i32)]) -> Vec<i32> {
     let mut f = vec![0; SELECTION.fields.len() + 2 * outputs];
@@ -109,7 +96,6 @@ fn fields(outputs: usize, set: &[(&str, i32)]) -> Vec<i32> {
     f
 }
 
-/// Each output's value, after the schema's fields.
 #[cfg(feature = "dev-tools")]
 fn outputs(f: &[i32]) -> Vec<i32> {
     f[SELECTION.fields.len()..]
@@ -123,11 +109,6 @@ fn runtime(i: &mut LuaImported) -> &mut ScreenRuntime {
     i.runtime.as_mut().expect("a runtime")
 }
 
-/// Off play no program runs: a root that reaches integer arithmetic able
-/// to leave `i32` keeps `Range` from the expression proof, and with the
-/// kept VM the bounded runtime, while one whose large arithmetic is
-/// discarded lowers, as on play (the expressions emit only what the root
-/// reaches); the control, a read alone, lowers.
 #[test]
 fn large_arithmetic_off_play_lowers_only_when_discarded() {
     let values = [
@@ -138,7 +119,6 @@ fn large_arithmetic_off_play_lowers_only_when_discarded() {
     let text = entry("", &values, "nil");
     let numbers = |c: &[Disposition]| c.get(..3).map(<[Disposition]>::to_vec);
     let lowered = Disposition::Lowered;
-    // Without the kept VM: refused by role.
     let d = common::selection::folder("");
     common::write(d.path(), "s.luaskin", text.as_bytes());
     let cancel = Cancel::new();
@@ -161,7 +141,6 @@ fn large_arithmetic_off_play_lowers_only_when_discarded() {
         "{:?}",
         i.callbacks
     );
-    // With it: the bounded runtime.
     let i = import(&text, FrameBudget::Unlimited);
     assert_eq!(
         numbers(&i.callbacks),
@@ -171,12 +150,6 @@ fn large_arithmetic_off_play_lowers_only_when_discarded() {
     );
 }
 
-/// C1, C4, C8, C12: callbacks no expression represents run on the kept
-/// VM; their reads answer from the screen's fields through the profile,
-/// an omitted id with the source's value in the feature's absence; a
-/// loader reached through a captured alias or a table field raises the
-/// fault marker; an ordinary error gives the source's 0; results convert
-/// as the source's `toint` and `toboolean`.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn callbacks_run_on_the_kept_vm() {
@@ -213,8 +186,6 @@ fn callbacks_run_on_the_kept_vm() {
         ],
     );
     runtime(&mut i).frame(&mut f, &[]);
-    // 9 / 2 = 4.5 converts to 4; 0 + 7; the rival's count with no rival is
-    // hidden; the two loaders and the error give 0; the draw is true.
     let st = runtime(&mut i).status().to_vec();
     assert_eq!(outputs(&f), [4, 7, i32::MIN, 0, 0, 0, 1], "{st:?}");
     let status = runtime(&mut i).status().to_vec();
@@ -247,7 +218,6 @@ fn callbacks_run_on_the_kept_vm() {
             "{notes:?}"
         );
     }
-    // The runtime keeps running: the next frame answers the new fields.
     let mut f = fields(
         n,
         &[
@@ -258,12 +228,9 @@ fn callbacks_run_on_the_kept_vm() {
     );
     runtime(&mut i).frame(&mut f, &[]);
     assert_eq!(outputs(&f), [0, 7, i32::MIN, 0, 0, 0, 0]);
-    // One bridge per profile-known id read (77), kept across frames.
     assert_eq!(runtime(&mut i).counters().bridges, 1);
 }
 
-/// C3's gate: a draw whose `op` before it is false is not called; every
-/// slot is still written that frame.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_false_gate_skips_the_call() {
@@ -277,7 +244,6 @@ fn a_false_gate_skips_the_call() {
     );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[]);
-    // A stale output from an earlier frame is overwritten.
     let last = f.len() - 2;
     f[last] = 1;
     runtime(&mut i).frame(&mut f, &[]);
@@ -287,14 +253,9 @@ fn a_false_gate_skips_the_call() {
     runtime(&mut i).frame(&mut f, &[]);
     let mut f = fields(n, &[("cursor.chart", 1)]);
     runtime(&mut i).frame(&mut f, &[]);
-    // The draw ran once a frame on the two chart frames; the value read
-    // its count before the second.
     assert_eq!(outputs(&f), [1, 1]);
 }
 
-/// C8: a callback past the frame's budget gives its constant; after three
-/// such frames the runtime stops, every slot its constant from then on,
-/// and frames keep running.
 // Covers: T09
 #[cfg(feature = "dev-tools")]
 #[test]
@@ -333,9 +294,6 @@ fn the_budget_stops_the_runtime_after_three_frames() {
     assert!(runtime(&mut i).notes().stops.budget);
 }
 
-/// One frame of a runtime whose first callback is `body` and whose second
-/// reads a live id, with the frame time `time`: the statuses, and the
-/// instructions and host calls the frame spent.
 #[cfg(feature = "dev-tools")]
 fn over(body: &str, time: std::time::Duration) -> (Vec<CallStatus>, u64, u64) {
     let mut i = import(
@@ -359,10 +317,6 @@ fn over(body: &str, time: std::time::Duration) -> (Vec<CallStatus>, u64, u64) {
     )
 }
 
-/// C8, §3.5: each of the frame's caps stops a call on its own, the frame's
-/// later calls given their constants: the instructions with time to
-/// spare, the host calls within the instructions and time, the time with
-/// instructions to spare.
 // Covers: T09
 #[cfg(feature = "dev-tools")]
 #[test]
@@ -400,10 +354,6 @@ fn an_overflowing_wall_budget_fails_closed() {
     assert!(ins < RUNTIME_INSTRUCTIONS / 2, "{ins}");
 }
 
-/// C8: a panic while a host read holds the context's lock poisons it; the
-/// runtime stops through the panic, and the context is read through the
-/// poisoned lock from then on, with no second panic: frames, counters,
-/// notes and the drop.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_poisoned_context_is_read_through() {
@@ -432,10 +382,6 @@ fn a_poisoned_context_is_read_through() {
     drop(i);
 }
 
-/// The runtime's sampled high-water is the kept VM's own (dev-tools,
-/// the S7-07d gate): a large heap the import's passes left and freed is
-/// not reported as the runtime's, and a runtime frame holding more than
-/// the import's high-water is.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_runtime_high_water_is_the_kept_vms_own() {
@@ -474,7 +420,6 @@ fn the_runtime_high_water_is_the_kept_vms_own() {
     assert!(peak.is_some_and(|p| p >= 2 << 20), "{peak:?}");
 }
 
-/// C8: the kept VM's memory cap stops the runtime at once.
 // Covers: T09
 #[cfg(feature = "dev-tools")]
 #[test]
@@ -494,13 +439,9 @@ fn the_memory_cap_stops_the_runtime() {
     assert_eq!(outputs(&f), [0]);
 }
 
-/// C8, §4: a configured pass that leaves more than the runtime's memory
-/// cap reachable from a routed callback is refused at the import, its VM
-/// not kept; one whose large heap nothing reaches keeps its VM.
 // Covers: T09
 #[test]
 fn a_kept_heap_over_the_cap_refuses_the_import() {
-    // 64 distinct strings of 512 KiB: 32 MiB, under the import's cap.
     let big = "local s = \"x\" for _ = 1, 19 do s = s .. s end
                local t = {} for k = 1, 64 do t[k] = s .. k end";
     let text = entry(
@@ -531,7 +472,6 @@ fn a_kept_heap_over_the_cap_refuses_the_import() {
         ),
         "{e:?}"
     );
-    // The same heap, dropped before the callback is made, is collected.
     let freed = format!(
         "{big}
 t = nil"
@@ -547,8 +487,6 @@ t = nil"
     assert_eq!(runtime(&mut i).outputs(), 1);
 }
 
-/// C14: the notes are capped; further occurrences are counted, and a
-/// fresh id each frame keeps no more.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn notes_are_capped() {
@@ -562,8 +500,6 @@ fn notes_are_capped() {
     );
     let n = runtime(&mut i).outputs();
     let cap = skin_beatoraja::limits::MAX_NOTES;
-    // Each frame reads one fresh id: frames run until ten reads past the
-    // cap were counted (bounded).
     let mut frames = 0;
     while runtime(&mut i).notes().dropped < 10 && frames < 4 * cap {
         let mut f = fields(n, &[]);
@@ -574,14 +510,9 @@ fn notes_are_capped() {
     let (notes, dropped) = (book.list, book.dropped);
     assert_eq!(notes.len(), cap);
     assert!(dropped >= 10, "{dropped} after {frames} frames");
-    // Unknown ids are not cached: no bridge was kept for them.
     assert_eq!(runtime(&mut i).counters().bridges, 0);
 }
 
-/// C14, O6: the runtimes of one screen lifetime share its note book: a
-/// callback's error, keyed by its source site (not its index), is kept
-/// once whichever import's runtime raises it, and a fresh book (the next lifetime) keeps
-/// it again.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_shared_book_keeps_a_sites_error_once_per_lifetime() {
@@ -611,7 +542,6 @@ fn a_shared_book_keeps_a_sites_error_once_per_lifetime() {
         assert_eq!(runtime(i).status(), [CallStatus::Error]);
     }
     assert_eq!(errors(&book), 1);
-    // The same callback index at another line is another site.
     let mut c = import(
         &entry(
             "local k = 0
@@ -632,8 +562,6 @@ local pad = 1",
     assert_eq!((errors(&fresh), errors(&book)), (1, 2));
 }
 
-/// C14: the cap is the book's: once one runtime filled it, another's new
-/// note is counted, not kept.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_shared_book_caps_every_runtime_together() {
@@ -678,8 +606,6 @@ fn a_shared_book_caps_every_runtime_together() {
     );
 }
 
-/// C2: with no callback for the runtime, or through `import`, no VM is
-/// kept.
 #[test]
 fn no_runtime_without_a_routed_callback() {
     let i = import(
@@ -708,7 +634,6 @@ fn no_runtime_without_a_routed_callback() {
     assert!(!i.callbacks.contains(&Disposition::Runtime));
 }
 
-/// The runtime moves to the screen's thread.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_runtime_is_send() {
@@ -741,11 +666,6 @@ fn the_runtime_is_send() {
     assert_eq!(out, [4]);
 }
 
-/// C1: at runtime, every loader and import-only capability raises the
-/// fault marker however a callback reaches it: the global, a renamed
-/// local, an upvalue of a helper, a table field, and `require` of a module
-/// it already loaded, a host module or a file module the pass cached,
-/// refused before the cached return.
 // Covers: T09
 #[cfg(feature = "dev-tools")]
 #[test]
@@ -791,18 +711,10 @@ fn loaders_raise_at_runtime_however_reached() {
             .any(|n| matches!(n, RuntimeNote::ImportOnly { at: Some(_) })),
         "{notes:?}"
     );
-    // The phase stays: the next frame raises again.
     runtime(&mut i).frame(&mut f, &[]);
     assert_eq!(outputs(&f), [0, 0, 0, 0, 0, 0, 0, 0, 5, 5]);
 }
 
-/// At runtime a `dofile` of a name that leads to no file is the
-/// import-only fault, never the ordinary error the import gives: a
-/// protected call does not resume after it, through the global, a
-/// retained alias or an upvalue, and `xpcall` runs no handler. Each
-/// callback would return its own non-zero value if control came back;
-/// an ordinary error under `pcall` does resume (29), and a later
-/// callback still runs (5). Each fault is noted at its own callback.
 // Covers: T09
 #[cfg(feature = "dev-tools")]
 #[test]
@@ -848,9 +760,6 @@ fn a_runtime_absent_load_stays_the_fault_however_protected() {
     }
 }
 
-/// The source's object order (docs/stage3.md S7-07): a number's value is
-/// read first, and its draws run only when it is not a sentinel
-/// (`SkinNumber.java:138-150`).
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_sentinel_value_skips_its_draws() {
@@ -868,7 +777,6 @@ fn a_sentinel_value_skips_its_draws() {
     );
     let n = runtime(&mut i).outputs();
     assert_eq!(n, 3);
-    // No chart under the cursor: the plays are hidden, the draw not run.
     let mut f = fields(n, &[]);
     runtime(&mut i).frame(&mut f, &[]);
     assert_eq!(runtime(&mut i).status()[1], CallStatus::Skipped);
@@ -885,9 +793,6 @@ fn a_sentinel_value_skips_its_draws() {
     assert_eq!(outputs(&f), [3, 1, 1]);
 }
 
-/// The source hides a number whose value is a sentinel on every screen
-/// (`SkinNumber.java:135-147`): a selection number whose runtime value is
-/// `Integer.MIN_VALUE` draws no digit, beside one that draws its value.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_sentinel_number_draws_nothing_on_selection() {
@@ -923,10 +828,6 @@ fn a_sentinel_number_draws_nothing_on_selection() {
     assert_eq!(digits.trim_start_matches('0'), "42", "{digits}");
 }
 
-/// P12: a runtime value past `i32`, the integer `1 << 32` or the float
-/// `2^32`, converts to `i32::MAX`, truncated and saturated, which no
-/// number draws: its number shows no digit and its draws are skipped,
-/// where the low 32 bits (0) would draw a 0 and run them.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_value_past_i32_saturates_and_draws_nothing() {
@@ -960,14 +861,10 @@ fn a_value_past_i32_saturates_and_draws_nothing() {
         s.sel
             .outputs_mut()
             .copy_from_slice(&f[SELECTION.fields.len()..]);
-        // Only the second number's 5: no digit of the first.
         assert_eq!(s.digits(0), "5", "{value}");
     }
 }
 
-/// P6: a runtime value that is a string is read as a numeral, then
-/// converted as a number: whitespace trimmed (a tab too), a sign before
-/// `0x`; a string that is none, `0x[`, is 0.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_runtime_string_value_is_read_as_a_numeral() {
@@ -997,12 +894,6 @@ fn a_runtime_string_value_is_read_as_a_numeral() {
     assert_eq!(outputs(&f), [12, -16, 0]);
 }
 
-/// A value's string is charged one instruction per byte before it is read
-/// as a numeral (design.md "Threat Model", T09): `"1."` and 8 MiB of
-/// zeros, built once at load, is past the frame's instructions, so its
-/// call gives its constant with the budget's status, unread, and after
-/// three such frames the runtime stops. With no time budget in the way,
-/// only the charge refuses it.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_long_numeral_string_is_charged_before_it_is_read() {
@@ -1026,8 +917,6 @@ fn a_long_numeral_string_is_charged_before_it_is_read() {
     assert_eq!(runtime(&mut i).stopped(), Some(Stopped::Budget));
 }
 
-/// A numeral string within the frame's instructions is read whole: 65 536
-/// leading zeros and `123`.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_numeral_string_within_the_budget_is_read_whole() {
@@ -1046,8 +935,6 @@ fn a_numeral_string_within_the_budget_is_read_whole() {
     assert_eq!(outputs(&f), [123]);
 }
 
-/// `text` with two image sets of one `dot` appended, chosen by `a` and
-/// `b`, each drawn by its own draw callback.
 #[cfg(feature = "dev-tools")]
 fn with_sets(text: &str, a: &str, a_draw: &str, b: &str, b_draw: &str) -> String {
     text.replace(
@@ -1064,12 +951,6 @@ fn with_sets(text: &str, a: &str, a_draw: &str, b: &str, b_draw: &str) -> String
     )
 }
 
-/// The source checks an image set's selector before its draw conditions
-/// (`SkinImage.java:127-132`), whatever backs the selector: a negative
-/// lowered selector (a constant) or runtime one (a property hidden with no
-/// chart under the cursor) skips the set's runtime draw, so its side
-/// effect never reaches a later callback; a selector that is not negative
-/// lets it run.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_negative_selector_skips_its_runtime_draws() {
@@ -1086,8 +967,6 @@ fn a_negative_selector_skips_its_runtime_draws() {
     );
     let mut i = import(&text, FrameBudget::Unlimited);
     let n = runtime(&mut i).outputs();
-    // The two counters, the first set's draw, the second set's value and
-    // draw.
     assert_eq!(n, 5, "{:?}", i.callbacks);
     let set = |chart| {
         fields(
@@ -1108,7 +987,6 @@ fn a_negative_selector_skips_its_runtime_draws() {
         "{:?}",
         i.callbacks
     );
-    // No chart: both selectors negative.
     for _ in 0..2 {
         let mut f = set(0);
         runtime(&mut i).frame(&mut f, &[]);
@@ -1116,8 +994,6 @@ fn a_negative_selector_skips_its_runtime_draws() {
         let st = runtime(&mut i).status().to_vec();
         assert_eq!([st[2], st[4]], [CallStatus::Skipped; 2], "{st:?}");
     }
-    // A chart with 200 plays: the property-backed selector is 200, its
-    // draw runs.
     for _ in 0..2 {
         let mut f = set(1);
         runtime(&mut i).frame(&mut f, &[]);
@@ -1127,9 +1003,6 @@ fn a_negative_selector_skips_its_runtime_draws() {
     assert_eq!(outputs(&f), [0, 2, 0, 200, 1]);
 }
 
-/// The same with a selector from `ref` alone (image index 370, the selected
-/// row's clear type, −1 with no played chart under the cursor): its runtime
-/// draw runs only when the selector is not negative.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_negative_ref_selector_skips_its_runtime_draws() {
@@ -1148,7 +1021,6 @@ fn a_negative_ref_selector_skips_its_runtime_draws() {
     );
     let mut i = import(&text, FrameBudget::Unlimited);
     let n = runtime(&mut i).outputs();
-    // The counter and the draw.
     assert_eq!(n, 2, "{:?}", i.callbacks);
     let set = |played| fields(n, &[("selected.played", played), ("cursor.chart", 1)]);
     for _ in 0..2 {
@@ -1157,7 +1029,6 @@ fn a_negative_ref_selector_skips_its_runtime_draws() {
         assert_eq!(outputs(&f), [0, 0]);
         assert_eq!(runtime(&mut i).status()[1], CallStatus::Skipped);
     }
-    // A played chart: the selector is its lamp index, 0, so the draw runs.
     for _ in 0..2 {
         let mut f = set(1);
         runtime(&mut i).frame(&mut f, &[]);
@@ -1167,9 +1038,6 @@ fn a_negative_ref_selector_skips_its_runtime_draws() {
     assert_eq!(outputs(&f), [2, 1]);
 }
 
-/// A grouped image (`len` above 1) selects by its `ref` as an image set
-/// does (`SkinImage.java:127-132`): its runtime draw runs only when that
-/// selector is not negative.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_grouped_image_s_negative_ref_skips_its_runtime_draws() {
@@ -1205,9 +1073,6 @@ fn a_grouped_image_s_negative_ref_skips_its_runtime_draws() {
     assert_eq!(outputs(&f), [2, 1]);
 }
 
-/// C4 on a result screen: a read answers through the result profile's
-/// bridge over the result state, absent-feature ids with the source's
-/// value.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_result_skin_runs_its_callbacks() {
@@ -1251,15 +1116,9 @@ fn a_result_skin_runs_its_callbacks() {
         .step_by(2)
         .copied()
         .collect();
-    // 9 / 2; with no ranking data the IR score is `Integer.MIN_VALUE`, and
-    // the source's int arithmetic wraps where LuaJ's doubles convert.
     assert_eq!(out, [4, -2_147_482_648], "{:?}", runtime(&mut i).status());
 }
 
-/// The judgment class options read by callbacks kept in the result
-/// runtime (values the lowering cannot represent: a division): 181 holds
-/// only for class 1, and 180 only for a known class 0, though an unknown
-/// class's field reads 0; under an unavailable view as under a ready one.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_result_runtime_reads_the_judgment_class() {
@@ -1325,9 +1184,6 @@ fn a_result_runtime_reads_the_judgment_class() {
     }
 }
 
-/// A runtime's permit returns when the runtime is dropped, on the thread
-/// that drops it, after the VM: when the VM is destroyed the permit is
-/// still out.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_dropped_runtime_returns_its_permit() {
@@ -1351,8 +1207,6 @@ fn a_dropped_runtime_returns_its_permit() {
     assert_eq!((pool.free(), pool.releases()), (1, 1));
 }
 
-/// A runtime holds one permit: a second is refused and handed back, and
-/// the first stays out until the runtime is dropped.
 #[test]
 fn a_runtime_holds_one_permit() {
     let pool = Pool::new(2);
@@ -1374,8 +1228,6 @@ fn a_runtime_holds_one_permit() {
     assert_eq!((pool.free(), pool.releases()), (2, 2));
 }
 
-/// C8: a panic in a host function stops the runtime, even under a `pcall`;
-/// every slot is its constant from then on and frames keep running.
 // Covers: T09
 #[cfg(feature = "dev-tools")]
 #[test]
@@ -1412,10 +1264,6 @@ fn a_host_panic_stops_the_runtime() {
     );
 }
 
-/// C8: a frame whose time budget runs out part way (driven here, as a
-/// loaded machine's clock may) gives the call in progress and every later
-/// one the budget's constant, the earlier ones keeping their results; the
-/// next frame runs every call again.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_budget_spent_part_way_gives_the_rest_their_constant() {
@@ -1446,8 +1294,6 @@ fn a_budget_spent_part_way_gives_the_rest_their_constant() {
     assert_eq!(outputs(&f), [3, 4, 5]);
 }
 
-/// O6: two callbacks defined on one line are two sites: each one's error
-/// is kept.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn two_callbacks_on_one_line_are_two_sites() {
@@ -1470,9 +1316,6 @@ fn two_callbacks_on_one_line_are_two_sites() {
     assert_eq!(errors, 2, "{notes:?}");
 }
 
-/// s7-06f-design.md F6: on a screen's runtime `main_state.offset` reads
-/// live state: the callback calling it raises, as every unbridged host read
-/// does there, where the import's configured pass answers it.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_runtime_refuses_an_offset_read() {
@@ -1496,11 +1339,6 @@ fn the_runtime_refuses_an_offset_read() {
     assert_eq!(runtime(&mut i).status()[0], CallStatus::Error);
 }
 
-/// Number 27 through the kept VM on selection's production sequence: the
-/// frame prepared with the application's readouts at 3 725 999 ms of
-/// uptime, the runtime run over that state, then the build, which draws
-/// the callback's 1 (the uptime's whole hours); 7 200 000 ms gives 2
-/// (docs/stage3.md S10-09e, S7-07).
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_runtime_reads_number_27_from_the_prepared_frame() {
@@ -1543,11 +1381,6 @@ fn the_runtime_reads_number_27_from_the_prepared_frame() {
     }
 }
 
-/// Number 27 through the kept VM on the result's production sequence: a
-/// callback no expression represents (a division) is routed to the
-/// runtime; the frame prepared with the application's readouts, the
-/// runtime run over that state, then the build of the same frame draws
-/// the callback's whole hours, following each frame's readouts.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_result_runtime_reads_number_27_from_the_prepared_frame() {
@@ -1621,9 +1454,6 @@ fn a_result_runtime_reads_number_27_from_the_prepared_frame() {
     }
 }
 
-/// A result skin of [`common::result::graph_lua`] with `tables` after its
-/// numbers and one `dot` destination per `draws` entry, each on its own
-/// line, drawn by it.
 #[cfg(feature = "dev-tools")]
 fn result_entry(tables: &str, draws: &[&str]) -> String {
     let dsts: String = draws
@@ -1640,8 +1470,6 @@ fn result_entry(tables: &str, draws: &[&str]) -> String {
     )
 }
 
-/// `text` imported as `s.luaskin` into the result slot over the result
-/// fixtures' sheet, its VM kept for the runtime, with `files` beside it.
 #[cfg(feature = "dev-tools")]
 fn import_result_runtime(text: &[u8], files: &[(&str, &[u8])], budget: FrameBudget) -> LuaImported {
     let d = common::result::sheet();
@@ -1665,7 +1493,6 @@ fn import_result_runtime(text: &[u8], files: &[(&str, &[u8])], budget: FrameBudg
     }
 }
 
-/// One frame of `i`'s runtime over a result state whose fields are 0.
 #[cfg(feature = "dev-tools")]
 fn result_frame(i: &mut LuaImported) {
     let n = runtime(i).outputs();
@@ -1674,8 +1501,6 @@ fn result_frame(i: &mut LuaImported) {
     runtime(i).frame(&mut f, &timers);
 }
 
-/// The line and column (characters, from 1) where `needle` starts in
-/// `text`, its lines ended by `\n`.
 #[cfg(feature = "dev-tools")]
 fn place(text: &str, needle: &str) -> (u32, u32) {
     assert_eq!(text.matches(needle).count(), 1, "{needle:?} once");
@@ -1686,11 +1511,9 @@ fn place(text: &str, needle: &str) -> (u32, u32) {
     (u32::try_from(line).unwrap(), u32::try_from(col).unwrap())
 }
 
-/// A note's kind and its place, file, line and column.
 #[cfg(feature = "dev-tools")]
 type Located = (String, Option<(String, u32, u32)>);
 
-/// Each note's kind and where it was, in the book's order.
 #[cfg(feature = "dev-tools")]
 fn located(notes: &[RuntimeNote]) -> Vec<Located> {
     let at = |a: &skin_beatoraja::lua::runtime::SiteAt| (a.file.to_string(), a.line, a.col);
@@ -1709,10 +1532,6 @@ fn located(notes: &[RuntimeNote]) -> Vec<Located> {
         .collect()
 }
 
-/// An id the runtime does not answer is noted once per API and id, with
-/// what the skin read in its place (a number, false, the empty text), at
-/// its first reader in call order; a second reader of the same id adds
-/// nothing, and a later reader of other ids is named for those.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn an_unanswered_id_is_named_once_at_its_first_reader() {
@@ -1738,11 +1557,6 @@ fn an_unanswered_id_is_named_once_at_its_first_reader() {
     );
 }
 
-/// A callback is located at its constructor's first token, whatever its
-/// form: an expression whose `(` is on a later line, a `local function`
-/// split over lines, a function statement on a dotted name and a method;
-/// two callbacks on one line by their columns in characters, after a
-/// string of multi-byte characters.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn locations_follow_the_constructors_first_token() {
@@ -1774,10 +1588,6 @@ fn locations_follow_the_constructors_first_token() {
     assert_eq!(located(&runtime(&mut i).notes().list), want);
 }
 
-/// The same callback is at the same line and column whatever the file's
-/// line ends: `\n`, `\r\n`, `\r` or `\n\r`. A Lua file that starts with a
-/// byte order mark is refused as Lua's own loader refuses it, so no note
-/// is ever located in one.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn newline_variants_give_one_location() {
@@ -1830,9 +1640,6 @@ fn line_ends_give_one_location() {
     }
 }
 
-/// An import-only capability called at runtime is noted at the callback
-/// that called it, beside that call's error at the same place; the
-/// callback's file is the module that defines it.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn an_import_only_call_is_located() {
@@ -1858,10 +1665,6 @@ fn an_import_only_call_is_located() {
     );
 }
 
-/// A runtime that has stopped records its stop in a book it is given
-/// later, since it notes nothing more: a retained runtime that stopped in
-/// one lifetime shows the stop in the next one's book. The control, a
-/// runtime that never stopped, gives a fresh book no stop.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_stopped_runtime_reports_its_stop_in_a_new_book() {
@@ -1885,7 +1688,6 @@ fn a_stopped_runtime_reports_its_stop_in_a_new_book() {
     let held = fresh.notes();
     assert!(held.stops.budget, "{held:?}");
     assert!(held.list.is_empty() && held.complete(), "{held:?}");
-    // The control: an erroring runtime never stops.
     let raising = result_entry("local n = 0", &["function() n = n + 1 error(\"x\") end"]);
     let mut j = import_result_runtime(raising.as_bytes(), &[], FrameBudget::Unlimited);
     result_frame(&mut j);
@@ -1897,10 +1699,6 @@ fn a_stopped_runtime_reports_its_stop_in_a_new_book() {
     assert_eq!(held.list.len(), 1, "{held:?}");
 }
 
-/// A stop after the book is full is kept: the stops are apart from the
-/// capped notes. The book keeps the first `MAX_NOTES` notes and counts the
-/// occurrences past them. The control stops before the cap: every note
-/// kept, nothing counted, the stop kept too.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_stop_after_a_full_book_is_kept() {
@@ -1927,9 +1725,6 @@ fn a_stop_after_a_full_book_is_kept() {
     }
 }
 
-/// C10: callbacks on the kept VM read the player's totals as the fields
-/// the view filled: number 30 the plays, 19 the play time's seconds and
-/// 333 PERFECT to BAD, on any row, none of them absent.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_kept_vm_reads_the_player_totals() {
@@ -1961,12 +1756,9 @@ fn the_kept_vm_reads_the_player_totals() {
         ],
     );
     runtime(&mut i).frame(&mut f, &[]);
-    // No row is a chart here: the numbers are read all the same, and the
-    // draw, behind op 2, is skipped.
     let st = runtime(&mut i).status().to_vec();
     assert_eq!(outputs(&f), [7, 45, 1_010, 0], "{st:?}");
     assert_eq!(st[..3], [CallStatus::Ok; 3]);
-    // On a chart row, the draw reads 30 too.
     let mut f = fields(
         n,
         &[
@@ -1986,8 +1778,6 @@ fn the_kept_vm_reads_the_player_totals() {
     );
 }
 
-/// The BGA settings the runtime tests run under, each with whether it
-/// shows the BGA.
 #[cfg(feature = "dev-tools")]
 fn bga_settings() -> [(skin_beatoraja::Bga, bool); 4] {
     use skin_beatoraja::Bga;
@@ -2028,9 +1818,6 @@ fn bga_settings() -> [(skin_beatoraja::Bga, bool); 4] {
     ]
 }
 
-/// A selection skin's runtime and its configured pass read options 40
-/// and 41 from the BGA setting, autoplay or not, and 171 and 170 from the
-/// cursor chart's BGA flag (`selected.bga`), neither off a chart row.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_selection_runtime_reads_the_bga_setting() {
@@ -2079,7 +1866,6 @@ fn a_selection_runtime_reads_the_bga_setting() {
     }
 }
 
-/// A result skin's runtime reads options 40 and 41 from the BGA setting.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_result_runtime_reads_the_bga_setting() {
@@ -2125,9 +1911,6 @@ fn a_result_runtime_reads_the_bga_setting() {
     }
 }
 
-/// A Lua selection skin over the selection fixtures' sheet and font whose
-/// `dot` image is drawn once per entry of `draws`, by that `draw` callback,
-/// the `k`th at [`draw_at`]`(k)`.
 fn draws_skin(prelude: &str, draws: &[String]) -> String {
     let dsts: String = draws
         .iter()
@@ -2146,9 +1929,6 @@ fn draws_skin(prelude: &str, draws: &[String]) -> String {
     )
 }
 
-/// Where [`draws_skin`] places its `k`th draw: rows of 80 from
-/// `(1000, 0)`, 10 apart across and 20 down, clear of the song list and
-/// of each other however the build orients `y`.
 fn draw_at(k: usize) -> (u16, u16) {
     let (row, col) = (
         u16::try_from(k / 80).unwrap(),
@@ -2157,7 +1937,6 @@ fn draw_at(k: usize) -> (u16, u16) {
     (1000 + 10 * col, 20 * row)
 }
 
-/// Which of `n` draws of [`draws_skin`] the frame at 0 drew.
 fn drawn_of(s: &mut common::selection::Sel, n: usize) -> Vec<bool> {
     let rects: Vec<[f32; 4]> = s.drawn(0).into_iter().map(|(_, r)| r).collect();
     (0..n)
@@ -2172,7 +1951,6 @@ fn drawn_of(s: &mut common::selection::Sel, n: usize) -> Vec<bool> {
         .collect()
 }
 
-/// The selection settings in Classic, or in Floating with green 300.
 #[cfg(feature = "dev-tools")]
 fn speed_settings(floating: bool) -> skin_model::SelectionSettings {
     skin_model::SelectionSettings {
@@ -2200,13 +1978,6 @@ fn speed_settings(floating: bool) -> skin_model::SelectionSettings {
     }
 }
 
-/// The selected chart's record and facts, the cursor's row and the speed
-/// setting in each state a selection read can see, by name: no record,
-/// played with no best, a best of no plays and 0 EX, a best played, then
-/// "everything", a played best with its play's counts, the chart's
-/// summary and song information and Floating, where every unavailable
-/// number but a folder's charts (300) is available; a folder row, where
-/// only that one is; and no row, where none is.
 fn record_states() -> Vec<(&'static str, skin_model::SelectionView, bool)> {
     use common::selection::{best, chart, folder_row, summary, view};
     let chart_with = |score| {
@@ -2285,11 +2056,7 @@ fn record_states() -> Vec<(&'static str, skin_model::SelectionView, bool)> {
     ]
 }
 
-/// The source's value of each selection number that can be unavailable,
-/// with no score data, no song data or no folder under the cursor
-/// (`IntegerPropertyFactory.java` at `0.8.9`, `IPF`; `ScoreDataProperty.java`,
-/// `SDP`): the oracle the absent reads are held to, apart from the
-/// profile's table.
+/// `IPF`: `IntegerPropertyFactory.java` at `0.8.9`; `SDP`: `ScoreDataProperty.java`.
 #[cfg(feature = "dev-tools")]
 const SOURCE_ABSENT: [(i32, i32); 57] = {
     const MIN: i32 = i32::MIN;
@@ -2369,14 +2136,6 @@ const SOURCE_ABSENT: [(i32, i32); 57] = {
     ]
 };
 
-/// Every selection number that can be unavailable, each read three ways,
-/// `< 0`, `>= 0` and against its source absent value, lowered and on the
-/// runtime alike (the runtime twin of each draw writes a captured local,
-/// which no expression represents), through the production path in every
-/// state of [`record_states`]: the two agree, exactly one of the signs
-/// holds, and the absent read is exact: with no row every one reads its
-/// source value; on a folder row all but the folder's charts do; with
-/// everything only the folder's charts do.
 // Source: SF-020
 #[cfg(feature = "dev-tools")]
 #[test]
@@ -2520,12 +2279,6 @@ fn the_largest_ex_reads_zero_for_a_chart_with_no_record() {
     }
 }
 
-/// A selection skin shaped like the placeholders a skin draws for a chart
-/// with no record: one image drawn while the plays (77) or the best EX
-/// (150) is below 0, and one while either is above 0. Both lower; with no
-/// record the plays read the source's `Integer.MIN_VALUE` and only the
-/// placeholder draws; once played (with or without a best) only the
-/// other; with a best of no plays and 0 EX neither.
 #[test]
 fn a_no_record_placeholder_draws_for_a_chart_with_no_record() {
     let read = "local plays = main_state.number(77) local score = main_state.number(150)";

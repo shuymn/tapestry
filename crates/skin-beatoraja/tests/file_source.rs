@@ -1,8 +1,3 @@
-//! A Lua result skin's imports through a [`FileSource`] with a
-//! [`ResourceCache`] (design D13, C19 (a), (f), (g), (h) at the import
-//! level): what a run reads from the disk, counted at the source, and that
-//! a run served from the cache imports what a fresh one does.
-
 #![cfg(feature = "dev-tools")]
 
 mod common;
@@ -17,8 +12,6 @@ use skin_model::{
     CacheBounds, FileSource, FontReader, ResourceCache, ResultNumber, Root, SourceCounts,
 };
 
-/// A bitmap font `name` of size 8 over `pages`, its glyphs `A` and `B`
-/// `advance` wide.
 fn fnt(root: &Path, name: &str, pages: &[&str], advance: u32) {
     let mut s = format!(
         "info face=\"t\" size=8 padding=0,0,0,0\n\
@@ -39,8 +32,6 @@ fn fnt(root: &Path, name: &str, pages: &[&str], advance: u32) {
     write(root, name, s.as_bytes());
 }
 
-/// A result skin `s.luaskin` whose font list `fonts` (a Lua expression,
-/// which may read `nr`, number 154) and text list `texts` are given.
 fn skin(root: &Path, fonts: &str, texts: &str) {
     png(root, "s.png", 40, 16);
     let entry = format!(
@@ -66,15 +57,12 @@ fn skin(root: &Path, fonts: &str, texts: &str) {
     write(root, "s.luaskin", entry.as_bytes());
 }
 
-/// A view whose next-rank difference (154) is `nr`.
 fn view(nr: u32) -> skin_model::ResultView {
     let mut v = ready(1_000, true, best(ResultNumber::Shown(-3)));
     v.score.next_rank = nr;
     v
 }
 
-/// `root`'s skin imported for `nr` through `source`, or the disk for
-/// `None`.
 fn run(root: &Path, nr: u32, source: Option<FileSource>) -> LuaImported {
     let cancel = Cancel::new();
     let mut h = read_lua_header(root, "s.luaskin", &cancel).unwrap();
@@ -91,7 +79,6 @@ fn run(root: &Path, nr: u32, source: Option<FileSource>) -> LuaImported {
     }
 }
 
-/// [`run`], with the destination ledger the import left.
 fn run_ledgered(
     root: &Path,
     nr: u32,
@@ -119,19 +106,12 @@ fn cache(root: &Path) -> Arc<ResourceCache> {
     ResourceCache::new(&Root::new(root).unwrap())
 }
 
-/// One run for `nr` through a fresh source over `cache`, and what that
-/// run read from the disk.
 fn cached(root: &Path, cache: &Arc<ResourceCache>, nr: u32) -> (LuaImported, SourceCounts) {
     let source = FileSource::cached(Arc::clone(cache));
     let i = run(root, nr, Some(source.clone()));
     (i, source.counts())
 }
 
-/// C19 (a) at the import level: images, a two-page bitmap font and an
-/// outline font, imported for one view through the cache, then for
-/// another: the first run reads each kind from the disk, the second reads
-/// nothing and decodes nothing, and the outline font's bytes, once read
-/// for a pack, are served from the cache too.
 #[test]
 fn a_second_run_reads_no_image_or_font_file() {
     let d = tempfile::tempdir().unwrap();
@@ -156,7 +136,6 @@ fn a_second_run_reads_no_image_or_font_file() {
         "{n:?}"
     );
     assert_eq!((n.encoded_reads, n.decodes), (2, 2), "{n:?}");
-    // A pack's read of the outline font, through the first run's sheet.
     let sheet = first.imported.skin.sheet();
     let fonts = sheet.font_count();
     assert_eq!(fonts, 1, "the outline font is the sheet's");
@@ -175,8 +154,6 @@ fn a_second_run_reads_no_image_or_font_file() {
     assert_eq!(source.counts(), before, "the cached bytes, no read");
 }
 
-/// C19 (f): two `.fnt` files of other metrics over the same pages. The
-/// first run admits one; a view choosing the other reads its text alone.
 #[test]
 fn a_second_fnt_over_known_pages_reads_only_its_text() {
     let d = tempfile::tempdir().unwrap();
@@ -206,9 +183,6 @@ fn a_second_fnt_over_known_pages_reads_only_its_text() {
     );
 }
 
-/// C19 (h): a third `.fnt` over a page the cache has no verdict for: that
-/// page is read and decoded once, then served; with no room in the cache
-/// it is read and decoded on every run.
 #[test]
 fn a_page_without_a_verdict_is_read_and_decoded() {
     let d = tempfile::tempdir().unwrap();
@@ -251,17 +225,6 @@ fn a_page_without_a_verdict_is_read_and_decoded() {
     }
 }
 
-/// C19 (g): a run served from the cache, reading nothing from the disk,
-/// imports what a fresh import of the same view through the disk does:
-/// the report with its notes and their places, the usage, the
-/// dependencies, the facts, the destination ledger (what became of each
-/// destination, with its notes), the bytes each admission charged by the
-/// name asked for, the sheet, and the frame it draws for the view (each
-/// quad's place, size and uv: the glyphs' metrics and the images' and
-/// fonts' bindings and indices). The views admit fonts in
-/// another order, leave one out, and name one file under two names (a
-/// folder and an in-root link to it, charged per name), with notes to
-/// give (a font refused by its path).
 #[test]
 fn a_cached_run_imports_what_a_fresh_one_does() {
     let d = tempfile::tempdir().unwrap();
@@ -276,9 +239,6 @@ fn a_cached_run_imports_what_a_fresh_one_does() {
     png(&root.join("real"), "r0.png", 16, 16);
     fnt(&root.join("real"), "r.fnt", &["r0.png"], 5);
     link_dir(&root.join("alias"), &root.join("real"));
-    // 1: b, c, f; 2: c, b, f (reordered); 3: b, f (c left out);
-    // 4: one file under two names. Every view also names a font above the
-    // skin folder, refused by its path.
     skin(
         root,
         "add_x((nr == 2 and { { id = \"b\", path = \"c.fnt\" }, { id = \"c\", path = \"b.fnt\" }, \
@@ -365,9 +325,6 @@ fn a_cached_run_imports_what_a_fresh_one_does() {
     assert!(noted, "the views give notes");
 }
 
-/// D13's bounds: past its resolution entries, or its bitmap font or
-/// outline font bytes, a cache records nothing more of that kind, so each
-/// run reads it again; what it holds stays within the bounds.
 #[test]
 fn past_a_bound_a_miss_is_read_every_time() {
     let d = tempfile::tempdir().unwrap();

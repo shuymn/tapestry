@@ -1,41 +1,3 @@
-//! A fresh VM and its environment, built from an allowlist.
-//!
-//! The VM opens only the `string`, `table` and `math` libraries besides
-//! the base functions, under a memory limit set before any skin code
-//! runs and an instruction hook installed as the global hook, which every
-//! thread the host creates inherits. The globals are a new table holding
-//! only:
-//!
-//! - the base functions `assert`, `getmetatable`, `next`, `pairs`,
-//!   `tostring`, `type` and `_VERSION`, and `_G`;
-//! - the sandbox's own library ([`super::library`]), an allowlist of what
-//!   the owner's skins use: `select`, `error`, `ipairs`, `tonumber`,
-//!   `setmetatable` and parts of `string`, `table` and `math`, whose long
-//!   loops are metered Lua and never coerce a string to a number or back
-//!   (the VM's own `string`, `table` and `math` tables stay out of reach,
-//!   so `string.dump`, binary packing and random sources are absent);
-//!   `setmetatable` attaches a snapshot of the metatable the skin passes,
-//!   refusing one with `__gc` (a finalizer), `__mode` (weak references),
-//!   either of which lets the collector change what the skin computes,
-//!   or `__close` (code run while an error unwinds): a later change to
-//!   the skin's table never reaches the snapshot, and `getmetatable`
-//!   gives the skin its own table back;
-//! - `pcall` and `xpcall`, which return an ordinary error as Lua does but
-//!   raise a fault of the ledger again, never running the skin's handler
-//!   once one is recorded, and refuse an error no handler saw (an
-//!   allocation failure);
-//! - the confined loaders `require` and `dofile` ([`super::loader`]);
-//!   `dofile` of a name that leads to no file inside the skin folder is
-//!   the one host function that raises an ordinary error, from its own
-//!   face ([`DOFILE`]).
-//!
-//! There is no `io`, `os`, `debug`, `package`, `load`, `loadfile`,
-//! `collectgarbage`, `print`, `warn`, `coroutine` or `utf8`. Every
-//! function the host adds to the environment, and every one the
-//! protected calls use, charges one host call before its work; the
-//! library's private `charge`, `refuse` and `metatable` callbacks, O(1),
-//! do not.
-
 use std::sync::Arc;
 
 use mlua::chunk::ChunkMode;
@@ -44,34 +6,17 @@ use mlua::{Function, HookTriggers, Lua, LuaOptions, MultiValue, StdLib, Table, V
 use super::limits::{INSTRUCTION_STEP, MAX_LUA_MEMORY};
 use super::{LuaLimit, LuaWhy, Pass, loader};
 
-/// The registry name of the base library's `xpcall`.
 pub(super) const XPCALL: &str = "tapestry.xpcall";
-/// The registry name of the function that calls its first argument with
-/// the rest and returns the results packed in one table (`n` their
-/// count), for the host's protected runs.
 pub(super) const PACKED: &str = "tapestry.packed";
-/// The registry name of the handler the host's protected runs use.
 pub(super) const HANDLER: &str = "tapestry.handler";
-/// The registry name of the function that makes a host function's Lua
-/// face: it raises the fault in Lua when the host reports one.
 const SHIM: &str = "tapestry.shim";
 
-/// The registry names of a configured pass's tags: closures to their
-/// constructors' identities, and to their capture readers, both weak in
-/// their keys; and the tagger the instrumented chunks call
-/// ([`super::instrument`]).
 pub(super) const TAG_IDS: &str = "tapestry.tag_ids";
 pub(super) const TAG_READERS: &str = "tapestry.tag_readers";
 pub(super) const TAGGER: &str = "tapestry.tagger";
 
-/// The registry name of a configured pass's library functions, each to
-/// its index in [`LIBS`]: recorded before any skin code runs, and holding
-/// them, so a skin's own function never takes one's identity.
 pub(super) const LIB_IDS: &str = "tapestry.lib_ids";
 
-/// The library functions a capture knows by identity
-/// ([`super::callback::Captured::Lib`]): a global, or a member of a
-/// library table, as the sandbox installs them.
 pub(crate) const LIBS: [&str; 34] = [
     "assert",
     "dofile",
@@ -109,29 +54,17 @@ pub(crate) const LIBS: [&str; 34] = [
     "table.sort",
 ];
 
-/// The tagger: it records a closure's identity and reader and returns the
-/// closure; called with a fourth argument, it is the provenance marker
-/// ([`super::instrument`]), recording whether its value is the host
-/// module's proxy, ANDed over every call with that identity, and
-/// returning the value. The sandbox's own Lua: no skin can name it.
 const TAG: &str = "local ids, readers, marks, ms, rawequal = ...\n\
 return function(id, f, r, m)\n\
 if m then local v = marks[id] marks[id] = (v == nil or v) and rawequal(f, ms) return f end\n\
 ids[f] = id readers[f] = r return f end";
 
-/// The registry name of a configured pass's provenance records: each
-/// marked declaration's identity to whether every value it read
-/// `timer_off_value` from was the host module.
 pub(super) const TAG_MARKS: &str = "tapestry.tag_marks";
 
-/// The error value Lua carries once the ledger holds a fault: a fixed,
-/// small string, whatever the fault.
 pub(super) const FAULT: &str = "the import was refused";
 
-/// The host functions' Lua faces, compiled before any skin code. A host
-/// function returns its status first and never a Rust error, which mlua
-/// would wrap with a traceback outside the VM's memory limit: a fault
-/// is raised here, in Lua, as [`FAULT`].
+/// mlua wraps a Rust error from a host function with a traceback outside the
+/// VM's memory limit.
 const SHIMS: &str = r##"
 local error, fault = ...
 local function check(ok, ...)
@@ -155,13 +88,8 @@ return function(raw, arity)
 end
 "##;
 
-/// The most instruction steps the hook lets run after a fault before it
-/// raises the fault again: the protected calls raise it in Lua as they
-/// unwind, and the hook's own error (mlua raises it unwrapped, with no
-/// traceback) is raised again only past this grace, every step.
 const STEPS_AFTER_FAULT: u32 = 1_000;
 
-/// The base functions the environment keeps as they are.
 const BASE: [&str; 7] = [
     "assert",
     "getmetatable",
@@ -172,11 +100,6 @@ const BASE: [&str; 7] = [
     "_VERSION",
 ];
 
-/// The protected-call wrappers, compiled in the sandbox before any skin
-/// code: each call's handler marks the error as handled once it has
-/// completed, so an error no handler completed (Lua runs none for an
-/// allocation failure; a skin's handler can fail, recurse or exhaust its
-/// stack) is told apart and stays fatal.
 const PROTECTED: &str = r##"
 local xpcall_native, settle, select, unpack, note, error, fault = ...
 -- The protected function's results come back as one table: the native
@@ -228,22 +151,13 @@ end
 return pcall, xpcall, packed
 "##;
 
-/// The most results a protected call gives back: what fits in the 20
-/// free stack slots Lua gives a native call (`LUA_MINSTACK`), less
-/// `unpack`'s own.
 pub(super) const MAX_RESULTS: i64 = 16;
 
-/// The refusal of more than [`MAX_RESULTS`] results.
 pub(super) const TOO_MANY: &str = "protected call results";
 
 /// Lua's message for an allocation failure (`lstate.c`, `MEMERRMSG`).
 const MEMORY_ERROR: &str = "not enough memory";
 
-/// A host function as the sandbox calls it: `f` runs after one host call
-/// is charged, and the function returns `true` and `f`'s results, or
-/// `false` once a fault is recorded (any error of `f` becomes one: a
-/// failed allocation the memory fault, another a Lua error). It never
-/// returns a Rust error to Lua.
 pub(super) fn host_raw<F, R>(lua: &Lua, pass: &Arc<Pass>, f: F) -> mlua::Result<Function>
 where
     F: Fn(&Lua, &Pass, MultiValue) -> mlua::Result<R> + Send + 'static,
@@ -277,18 +191,9 @@ where
     })
 }
 
-/// The registry name of the marker `dofile`'s host returns before the
-/// message of a name that leads to no file: a table only the face
-/// compares with, never returned to skin code.
 const ABSENT: &str = "tapestry.absent";
-/// The registry name of the function that makes `dofile`'s face.
 const DOFILE_FACE: &str = "tapestry.dofile_face";
 
-/// `dofile`'s face, compiled before any skin code: [`SHIMS`]' with one
-/// more case, the only ordinary error a host function gives. A result
-/// starting with the private marker raises its message as an ordinary
-/// error, at level 0 as Lua's `dofile` adds no position; any other
-/// result is returned whole, its count and positions kept.
 const DOFILE: &str = r##"
 local error, fault, absent, select, rawequal = ...
 local function settle(ok, ...)
@@ -307,9 +212,6 @@ return function(raw)
 end
 "##;
 
-/// The confined `dofile`'s Lua face over `f`: as [`host`]'s with one
-/// argument, and a [`loader::Loaded::Absent`] raised in Lua as the
-/// ordinary error it carries.
 pub(super) fn dofile_face<F>(lua: &Lua, pass: &Arc<Pass>, f: F) -> mlua::Result<Function>
 where
     F: Fn(&Lua, &Pass, MultiValue) -> mlua::Result<loader::Loaded> + Send + 'static,
@@ -330,9 +232,6 @@ where
     face.call(raw)
 }
 
-/// A host function as a skin calls it: [`host_raw`]'s, given exactly
-/// `arity` (0 or 1) of the skin's arguments, its results returned and a
-/// fault raised in Lua.
 pub(super) fn host<F, R>(lua: &Lua, pass: &Arc<Pass>, arity: u8, f: F) -> mlua::Result<Function>
 where
     F: Fn(&Lua, &Pass, MultiValue) -> mlua::Result<R> + Send + 'static,
@@ -343,8 +242,6 @@ where
     shim.call((host_raw(lua, pass, f)?, arity))
 }
 
-/// The functions of [`LIBS`] as `env` holds them before any skin code,
-/// each to its index.
 fn lib_ids(lua: &Lua, env: &Table) -> mlua::Result<Table> {
     let ids = lua.create_table()?;
     for (i, name) in (0_i64..).zip(LIBS) {
@@ -362,11 +259,9 @@ fn lib_ids(lua: &Lua, env: &Table) -> mlua::Result<Table> {
     Ok(ids)
 }
 
-/// A fresh VM for one pass, its environment built and its caps set.
 pub(super) fn vm(pass: &Arc<Pass>) -> mlua::Result<Lua> {
     let lua = Lua::new_with(
         StdLib::STRING | StdLib::TABLE | StdLib::MATH,
-        // A panic in a host function is never a Lua error.
         LuaOptions::new().catch_rust_panics(false),
     )?;
     lua.set_memory_limit(MAX_LUA_MEMORY)?;
@@ -454,8 +349,6 @@ pub(super) fn vm(pass: &Arc<Pass>) -> mlua::Result<Lua> {
             base.raw_get::<Function>("select")?,
             base.raw_get::<Table>("table")?
                 .raw_get::<Function>("unpack")?,
-            // The error's message was formatted natively: its length is
-            // charged, whatever the handler then makes of it.
             host_raw(&lua, pass, |lua, pass, args| {
                 pass.ledger.check(lua)?;
                 if let Some(Value::String(s)) = args.front() {
@@ -471,8 +364,6 @@ pub(super) fn vm(pass: &Arc<Pass>) -> mlua::Result<Lua> {
     env.raw_set("pcall", pcall)?;
     env.raw_set("xpcall", xpcall_wrapped)?;
 
-    // The host's own runs' handler: it completes with the fault's marker
-    // once one is recorded, as the protected calls' do.
     let mark = host_raw(&lua, pass, |lua, pass, _| {
         pass.handled(super::ledger::running(lua));
         Ok(())

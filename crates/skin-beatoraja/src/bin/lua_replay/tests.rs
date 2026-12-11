@@ -1,6 +1,3 @@
-//! The harness on self-made skins (s7-06e-design.md §5.2): each runs both
-//! imports, the production frames, the reference and the comparator.
-
 use std::io::Write as _;
 use std::path::Path;
 
@@ -23,9 +20,6 @@ fn png(dir: &Path, name: &str, w: u32, h: u32) {
         .unwrap();
 }
 
-/// A play skin folder whose configured pass runs `body`, with `ms` the
-/// host module, an option `fc` (905 off, the default; 906 on), source
-/// `a` (64×64), images `i` and `j`.
 pub(crate) fn folder(body: &str) -> TempDir {
     let d = tempfile::tempdir().unwrap();
     let text = format!(
@@ -76,7 +70,6 @@ pub(crate) fn run_with(body: &str, o: &Options) -> Report {
     replay_in(d.path(), o)
 }
 
-/// The replay of the skin folder `dir`'s `s.luaskin` with `o`.
 fn replay_in(dir: &std::path::Path, o: &Options) -> Report {
     match replay(dir, "s.luaskin", o) {
         Ok(r) => r,
@@ -89,7 +82,6 @@ fn run(body: &str) -> Report {
     run_with(body, &options(Script::full()))
 }
 
-/// Asserts `r` passes, with `compiled` program callbacks, each compared.
 fn agrees(r: &Report, compiled: usize) {
     assert!(r.passes(), "{}", r.text(0, true, true));
     assert_eq!(r.compiled.len(), compiled, "{}", r.text(0, true, true));
@@ -102,11 +94,8 @@ pub(crate) fn dst(id: &str, x: i32, fields: &str) -> String {
     )
 }
 
-/// A draw only the program runs: the division keeps it out of the
-/// expressions.
 const HALF_POINT: &str = "function() return ms.number(100) / 2 >= 0 end";
 
-/// The latch: the state clock stored once the point reaches 200 000.
 pub(crate) const LATCH: &str = "local latch = (function()\n\
        local state = ms.timer_off_value\n\
        return function()\n\
@@ -115,8 +104,6 @@ pub(crate) const LATCH: &str = "local latch = (function()\n\
        end\n\
      end)()\n";
 
-/// R1: two destinations sharing a closure are two occurrences, each
-/// matched to its own program callback.
 #[test]
 fn shared_closures_are_two_occurrences() {
     let body = format!(
@@ -129,7 +116,6 @@ fn shared_closures_are_two_occurrences() {
     assert_eq!(r.matched, r.frames * 2);
 }
 
-/// R2: an element whose timer is off still runs its draw.
 #[test]
 fn a_timer_off_element_still_runs_its_draw() {
     let r = run(&dst(
@@ -141,8 +127,6 @@ fn a_timer_off_element_still_runs_its_draw() {
     assert_eq!(r.matched, r.frames);
 }
 
-/// R3: a sentinel value skips its draw on both sides; a negative value
-/// without a negative image set runs it.
 #[test]
 fn a_sentinel_value_skips_its_conditions() {
     let body = format!(
@@ -157,9 +141,6 @@ fn a_sentinel_value_skips_its_conditions() {
     agrees(&r, 4);
 }
 
-/// R4: the conditions run in the source's order, the first false
-/// stopping the rest. Each `op` function is a program callback (one per
-/// element); each `draw` lowers, and gates the reference's schedule.
 #[test]
 fn conditions_run_in_the_source_order() {
     let f = |b: bool| {
@@ -171,21 +152,15 @@ fn conditions_run_in_the_source_order() {
     let draw = "draw = function() return ms.number(100) >= 0 end,";
     let body = format!(
         "{}{}{}",
-        // autoplay_on (33) is false: the function does not run.
         dst("\"i\"", 0, &format!("op = {{ 33, {} }}, {draw}", f(true))),
-        // The function is false: the draw does not run.
         dst("\"i\"", 100, &format!("op = {{ {} }}, {draw}", f(false))),
-        // All true: the function and the draw run.
         dst("\"i\"", 200, &format!("op = {{ 32, {} }}, {draw}", f(true)))
     );
     let r = run(&body);
     agrees(&r, 3);
-    // Three program callbacks a frame (the first `op` skipped), and the
-    // third element's lowered draw, compared since e-3.
     assert_eq!(r.matched, r.frames * 4);
 }
 
-/// R5: a negative id is a system image, scheduled.
 #[test]
 fn a_system_image_is_an_object() {
     let body = format!("{LATCH}{}", dst("-111", 0, "timer = latch, loop = -1,"));
@@ -193,14 +168,6 @@ fn a_system_image_is_an_object() {
     agrees(&r, 1);
 }
 
-/// R6 and §7.1: a negative image-set selector stops the conditions and
-/// the timer in the source. Production gates the set's callbacks by the
-/// selector, and a latch under that gate is a slot root the program does
-/// not run on every play frame: refused, it runs nowhere, and every
-/// source invocation is attributed to that record. A control selecting 0
-/// through a function is gated and refused the same way; one with no
-/// selector (entry 0, never negative) has no gate, and agrees with the
-/// latch running.
 #[test]
 fn a_negative_selector_stops_the_conditions() {
     let set = |value: &str| {
@@ -236,11 +203,6 @@ fn a_negative_selector_stops_the_conditions() {
     agrees(&control, 1);
 }
 
-/// §7.1's stateless control: a timer that stores nothing, under the same
-/// negative selector, is compiled with the selector as its gate. The
-/// source skips it while the selector is negative, production's program
-/// skips it on those frames too, and both run it once the point reaches
-/// 100 000: the comparison agrees frame by frame.
 #[test]
 fn a_negative_selector_skips_a_stateless_timer() {
     let body = "skin.imageset = { { id = \"s\", images = { \"i\", \"j\" },\n\
@@ -249,7 +211,6 @@ fn a_negative_selector_skips_a_stateless_timer() {
            dst = { { time = 0, x = 0, y = 0, w = 10, h = 10 }, { time = 2000, x = 100, y = 0, w = 10, h = 10 } } })\n";
     let r = run(body);
     agrees(&r, 1);
-    // Skipped on the frames before 100 000 points, run after.
     assert!(r.production_runs > 0, "{}", r.text(0, true, true));
     assert!(
         r.production_runs < 2 * r.frames,
@@ -258,7 +219,6 @@ fn a_negative_selector_skips_a_stateless_timer() {
     );
 }
 
-/// R7: a threshold flips on the frame it is crossed, on both sides.
 #[test]
 fn a_threshold_flips_on_one_frame() {
     let r = run(&dst(
@@ -269,8 +229,6 @@ fn a_threshold_flips_on_one_frame() {
     agrees(&r, 1);
 }
 
-/// R8: zero divisors and negative integer modulo agree, raw and
-/// converted.
 #[test]
 fn zero_divisors_and_negative_modulo() {
     let body = format!(
@@ -287,9 +245,6 @@ fn zero_divisors_and_negative_modulo() {
     agrees(&run(&body), 3);
 }
 
-/// R9: a case where Lua 5.4 and LuaJ differ is a finding: a negated zero
-/// count divides to −inf in Lua 5.4 and to +inf in the source, which the
-/// program follows.
 #[test]
 fn luaj_differences_are_findings() {
     let body = format!(
@@ -307,10 +262,8 @@ fn luaj_differences_are_findings() {
     );
 }
 
-/// R11: a read whose guard is false is unavailable on both sides.
 #[test]
 fn an_unavailable_read_agrees() {
-    // The hi-speed (10) is unavailable: the frames give no readouts.
     let r = run(&dst(
         "\"i\"",
         0,
@@ -319,10 +272,6 @@ fn an_unavailable_read_agrees() {
     agrees(&r, 1);
 }
 
-/// The hi-speed fix (image index 55) a play callback reads agrees on both
-/// sides: the reference answers it as the program reads it. Each fix is
-/// given to every frame and the draw tests it exactly, so a reference
-/// answering any other value draws differently from the program.
 #[test]
 fn an_index_55_read_agrees() {
     for fix in 1..=4_u8 {
@@ -340,9 +289,6 @@ fn an_index_55_read_agrees() {
     }
 }
 
-/// R12: a latch agrees on every frame, its invocation, start, elapsed,
-/// installed start and sampled age; a latch returning its old value on
-/// two destinations agrees too.
 #[test]
 fn a_latch_agrees_across_frames() {
     let body = format!(
@@ -367,9 +313,6 @@ fn a_latch_agrees_across_frames() {
     agrees(&run(&body), 2);
 }
 
-/// R13's skin and script: a start with a sub-ms remainder, the latch set
-/// at the first judgment, pressed 999 µs late (a state clock of …999 µs),
-/// and a frame 1 µs later.
 pub(crate) fn sub_ms() -> (String, Script) {
     let latch = "local latch = (function()\n\
            local state = ms.timer_off_value\n\
@@ -388,10 +331,6 @@ pub(crate) fn sub_ms() -> (String, Script) {
     (body, s)
 }
 
-/// R13: the frame 1 µs after a start with a sub-ms remainder is 1 µs old,
-/// one subtraction, on both sides (the source's two truncating divisions
-/// say 1 ms); production's trace samples it at 1 µs
-/// (`production::compare`'s `a_sub_ms_start_is_sampled_at_1_us`).
 #[test]
 fn a_timer_age_with_a_sub_ms_start_agrees() {
     let (body, s) = sub_ms();
@@ -401,7 +340,6 @@ fn a_timer_age_with_a_sub_ms_start_agrees() {
     agrees(&r, 1);
 }
 
-/// R14: perturbing a compiled read is found.
 #[test]
 fn a_perturbed_read_is_found() {
     let body = format!("{LATCH}{}", dst("\"i\"", 0, "timer = latch, loop = -1,"));
@@ -411,16 +349,10 @@ fn a_perturbed_read_is_found() {
     assert!(!r.findings.is_empty(), "{}", r.text(0, true, true));
 }
 
-/// A number's value past `i32`: the point times 1e5, 2e10 at 200 000
-/// points.
 pub const PAST_I32: &str = "skin.value = { { id = \"v\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 2,\n\
        value = function() return ms.number(100) * 1e5 end } }\n\
      table.insert(skin.destination, { id = \"v\", dst = { { x = 0, y = 0, w = 64, h = 64 } } })\n";
 
-/// P13: a number's value past `i32` converts to `i32::MAX` on both sides,
-/// so nothing is drawn; where the source's `toint()` would keep the low
-/// 32 bits (2e10 at 200 000 points: −1 474 836 480), the run counts an
-/// intended difference and passes.
 #[test]
 fn a_value_past_i32_is_an_intended_difference() {
     let r = run(PAST_I32);
@@ -439,8 +371,6 @@ fn a_value_past_i32_is_an_intended_difference() {
     );
 }
 
-/// A writer stopped by a read the reference cannot answer, and a draw
-/// reading what it writes.
 const WRITER: &str = "local n\n\
      skin.value = { { id = \"v\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 2,\n\
        value = function() if ms.float_number(114) ~= 0 then n = 1 else n = 2 end return n end } }\n\
@@ -458,9 +388,6 @@ fn with_isolation(body: &str, text: &str) -> Report {
     run_with(body, &o)
 }
 
-/// R16: a stopped writer fails the run unless an entry names it, every
-/// cell it writes with its readers, each reader's record matching its
-/// disposition and reason.
 #[test]
 fn stopped_roots_need_reviewed_entries() {
     let bare = run(WRITER);
@@ -475,7 +402,6 @@ fn stopped_roots_need_reviewed_entries() {
         ),
     );
     assert!(ok.passes(), "{}", ok.text(0, true, true));
-    // The reader omitted: the cell has no reviewed readers.
     let omitted = with_isolation(WRITER, &format!("root s.luaskin {line} writes n\n"));
     assert!(!omitted.passes(), "{}", omitted.text(0, true, true));
     assert!(
@@ -486,7 +412,6 @@ fn stopped_roots_need_reviewed_entries() {
         "{}",
         omitted.text(0, true, true)
     );
-    // The wrong disposition, and the wrong reason.
     for wrong in ["dropped", "replaced Writes"] {
         let r = with_isolation(
             WRITER,
@@ -494,7 +419,6 @@ fn stopped_roots_need_reviewed_entries() {
         );
         assert!(!r.passes(), "{wrong}: {}", r.text(0, true, true));
     }
-    // A reader that is not there.
     let missing = with_isolation(
         WRITER,
         &format!(
@@ -505,7 +429,6 @@ fn stopped_roots_need_reviewed_entries() {
     assert!(!missing.passes(), "{}", missing.text(0, true, true));
 }
 
-/// R16: a write-free stopped root passes with an empty write set.
 #[test]
 fn a_write_free_entry_passes() {
     let body = dst(
@@ -522,13 +445,6 @@ fn a_write_free_entry_passes() {
     assert!(r.passes(), "{}", r.text(0, true, true));
 }
 
-/// R22 and s7-06e-design.md §7.3: the source's installation removes a
-/// number under a disabled option, an absent option, without a keyframe,
-/// and under a named static condition that is false (`table_song`
-/// outside a table), so it never reads their values; production's
-/// installation pass removes the same objects and compiles none of their
-/// values. A number under the selected option, or under the negated
-/// static condition, is installed and agrees on every frame.
 #[test]
 fn pruning_invokes_nothing() {
     let v = "value = function() return ms.number(100) / 2 end";
@@ -554,15 +470,6 @@ fn pruning_invokes_nothing() {
     assert_eq!(r.agreed, 2 * r.frames, "{}", r.text(0, true, true));
 }
 
-/// R22 (B1) and s7-06e-design.md §7.3: an image whose declared source
-/// does not load is removed by the source's installation, so its draw is
-/// never invoked. Production's installation pass claims removal only on
-/// evidence it sees without reading a file, so it keeps the compiled draw
-/// and runs it every frame (design.md "Differences from the source",
-/// play program schedule: noted at the callback, never drawn), found as
-/// invocations with no source point. A movie source, its file present
-/// (a missing one takes no movie slot and is dropped as an image's is),
-/// makes the object unmodelled: its compiled draw is one finding.
 #[test]
 fn an_unloadable_image_is_removed() {
     let body = format!(
@@ -603,12 +510,6 @@ fn an_unloadable_image_is_removed() {
     );
 }
 
-/// R23: a plain image ignores `ref` and `value`; an image set's numeric
-/// `value` overrides a conflicting `ref`, a named one (`"point"`) too, a
-/// numeric one the factory does not know falls back to `ref`, and a
-/// missing `ref` selects 0; a numeric `draw` is a condition; a hole
-/// chosen by the selector runs the conditions and the timer, and the
-/// object is not sampled.
 #[test]
 fn constructors_choose_by_their_own_fields() {
     let body = format!(
@@ -633,9 +534,6 @@ fn constructors_choose_by_their_own_fields() {
     assert_eq!(r.matched, r.frames * 6, "{}", r.text(0, true, true));
 }
 
-/// R23 and B4: an image set whose selected entry is a hole runs its
-/// conditions and its timer, and is never sampled; production's sampler
-/// agrees.
 #[test]
 fn a_hole_runs_the_timer_and_draws_nothing() {
     let body = format!(
@@ -653,9 +551,6 @@ fn a_hole_runs_the_timer_and_draws_nothing() {
     assert!(r.passes(), "{}", r.text(0, true, true));
 }
 
-/// Identity: two destinations of one number definition are two value
-/// occurrences; the same function twice in one `op` list is two `op`
-/// occurrences.
 #[test]
 fn occurrences_are_told_apart() {
     let body = format!(
@@ -671,8 +566,6 @@ fn occurrences_are_told_apart() {
     assert!(r.compiled.len() >= 2, "{}", r.text(0, true, true));
 }
 
-/// R17: an object of an unmodelled kind lists every callable it holds,
-/// its nested parts' included.
 #[test]
 fn nested_parts_are_listed() {
     let body = "skin.judge = { { id = \"jd\", index = 0, images = {\n\
@@ -688,7 +581,6 @@ fn nested_parts_are_listed() {
     assert_eq!(judge.callables.len(), 2, "{}", r.text(0, true, true));
 }
 
-/// The isolation file's lines.
 #[test]
 fn isolation_entries_parse() {
     let e: Vec<Entry> = isolation::parse(
@@ -714,8 +606,6 @@ fn isolation_entries_parse() {
     assert!(!isolation::same_file("@C:/x/play/xplay.lua", "play.lua"));
 }
 
-/// A3: a property skips a compiled condition (`Gate`), and the timer
-/// after it follows that condition, which did not run (`After`).
 #[test]
 fn a_skipped_condition_skips_the_timer_after_it() {
     let body = dst(
@@ -730,9 +620,6 @@ fn a_skipped_condition_skips_the_timer_after_it() {
     assert_eq!(r.matched, r.frames * 2, "{}", r.text(0, true, true));
 }
 
-/// B2: a numeric `draw` the boolean-property factory does not know (950,
-/// and the configured option 905) adds no condition in the source: the
-/// timer after it runs every frame on both sides.
 #[test]
 fn a_numeric_draw_the_factory_does_not_know_adds_no_condition() {
     let t = "timer = function() return ms.time() end, loop = -1,";
@@ -743,13 +630,9 @@ fn a_numeric_draw_the_factory_does_not_know_adds_no_condition() {
     );
     let r = run(&body);
     agrees(&r, 2);
-    // Two timers, each invoked once a frame.
     assert_eq!(r.matched, r.frames * 2, "{}", r.text(0, true, true));
 }
 
-/// B2: a grouped image with fewer cells than groups (`divx = divy = 1`,
-/// `len = 2`) builds empty arrays, fails validation and is removed: the
-/// reference invokes none of its callbacks.
 #[test]
 fn a_group_with_empty_arrays_is_removed() {
     let body = format!(
@@ -763,13 +646,9 @@ fn a_group_with_empty_arrays_is_removed() {
         r.text(0, true, true)
     );
     assert_eq!(r.points, 0, "{}", r.text(0, true, true));
-    // Production keeps no callback of it either.
     assert!(r.passes(), "{}", r.text(0, true, true));
 }
 
-/// B2: an image set whose selected entry's source fact is unknown (a
-/// glob) is never taken as a hole: sampling is undecided, a finding. Its
-/// timer is stateless: a latch under the set's selector gate is refused.
 #[test]
 fn an_unknown_entry_is_inconclusive() {
     let body = format!(
@@ -789,11 +668,6 @@ fn an_unknown_entry_is_inconclusive() {
     );
 }
 
-/// A4: a listed object's callables keep their consumer: the `value` of a
-/// slider holding another function (an `event`), which the reference
-/// does not model, is attributed to production's record of it when
-/// lowered, and is one located finding for the run when compiled; the
-/// listed object holds exactly its two consumers.
 #[test]
 fn listed_consumers_join_their_records() {
     let slider = |value: &str| {
@@ -825,8 +699,6 @@ fn listed_consumers_join_their_records() {
             .iter()
             .filter(|f| f.what.starts_with("compiled on a unmodelled object"))
             .count();
-        // Each listed value is either lowered and counted, or compiled and
-        // one finding, never per frame.
         assert!(attributed || found == 1, "{}", r.text(0, true, true));
         assert!(found <= 1, "{}", r.text(0, true, true));
         assert!(
@@ -837,9 +709,6 @@ fn listed_consumers_join_their_records() {
     }
 }
 
-/// A4: an isolation reader on a listed object is found by its consumer:
-/// the `value` of a slider holding an `event` reading what a stopped value
-/// writes.
 #[test]
 fn a_listed_reader_carries_its_evidence() {
     let body = "local n\n\
@@ -862,13 +731,6 @@ fn a_listed_reader_carries_its_evidence() {
     assert!(ok.passes(), "{}", ok.text(0, true, true));
 }
 
-/// B (r3): every integer field the source interprets goes through its
-/// serializer's `toint()` (LuaSkinLoader.java:103-104, 144-146): an `op`
-/// entry `906.5` is option 906, disabled, so the number is removed
-/// (R22); a group of `len = 2` with `divx = 2.5` has 2 cells and is kept,
-/// with `divx = 1.5` 1 cell and is removed (truncation, not rounding); a
-/// movie is classified before the grid rule (JsonSkinObjectLoader.java:46-49),
-/// so a movie with `len = 2` is an unmodelled movie, not removed.
 #[test]
 fn integer_fields_truncate_and_movies_come_first() {
     let v = "value = function() return ms.number(100) / 2 end";
@@ -882,7 +744,6 @@ fn integer_fields_truncate_and_movies_come_first() {
         disabled.text(0, true, true)
     );
     assert_eq!(disabled.points, 0, "{}", disabled.text(0, true, true));
-    // Production removes it too: no value compiled, none invoked.
     assert!(disabled.passes(), "{}", disabled.text(0, true, true));
     let group = |divx: &str| {
         run(&format!(
@@ -912,8 +773,6 @@ fn integer_fields_truncate_and_movies_come_first() {
     );
 }
 
-/// A judge object of parts `images` (after `pre`), with `f` a draw only
-/// the program runs.
 fn judge(pre: &str, images: &str) -> String {
     format!(
         "local f = {HALF_POINT}\n{pre}\n\
@@ -924,7 +783,6 @@ fn judge(pre: &str, images: &str) -> String {
 
 const PART: &str = "{ id = \"i\", draw = f, dst = { { x = 0, y = 0, w = 6, h = 6 } } }";
 
-/// The keys a listed judge holds, and the compiled findings on it.
 fn judge_keys(r: &Report) -> (Vec<crate::observed::Key>, usize) {
     let judge = r
         .unmodelled
@@ -939,8 +797,6 @@ fn judge_keys(r: &Report) -> (Vec<crate::observed::Key>, usize) {
                 .starts_with("compiled on a unmodelled object (judge)")
         })
         .count();
-    // Every compiled callback joins a listed key: no finding but the one
-    // per compiled callable.
     assert!(
         r.findings
             .iter()
@@ -958,9 +814,6 @@ fn judge_keys(r: &Report) -> (Vec<crate::observed::Key>, usize) {
     (judge.callables.clone(), found)
 }
 
-/// A4 (r3): two judge parts sharing one draw closure are two occurrences,
-/// told apart by their object paths on both sides; production's compiled
-/// callbacks join them one each.
 #[test]
 fn judge_parts_sharing_a_draw_are_two_occurrences() {
     let r = run(&judge("", &format!("{PART}, {PART}")));
@@ -979,8 +832,6 @@ fn judge_parts_sharing_a_draw_are_two_occurrences() {
     assert_eq!(found, 2, "{}", r.text(0, true, true));
 }
 
-/// A4 (r3): one part table met twice is two occurrences (a table is
-/// skipped only on the way down, as a cycle).
 #[test]
 fn a_shared_part_table_is_two_occurrences() {
     let r = run(&judge(&format!("local part = {PART}"), "part, part"));
@@ -995,8 +846,6 @@ fn a_shared_part_table_is_two_occurrences() {
     assert_eq!(found, 2, "{}", r.text(0, true, true));
 }
 
-/// A4 (r3): an `op` entry of a nested part keeps its position in its own
-/// list and its part's path on both sides.
 #[test]
 fn a_nested_op_keeps_its_index_and_path() {
     let r = run(&judge(
@@ -1012,13 +861,10 @@ fn a_nested_op_keeps_its_index_and_path() {
     assert_eq!(found, 1, "{}", r.text(0, true, true));
 }
 
-/// A fixture's production run and what the reference observed, apart, for
-/// the comparator's own tests.
 pub fn pieces(body: &str) -> (crate::production::ProductionRun, crate::observed::Observed) {
     pieces_over(body, Script::full())
 }
 
-/// [`pieces`] over `script`.
 pub fn pieces_over(
     body: &str,
     script: Script,
@@ -1053,8 +899,6 @@ pub fn pieces_over(
     (run, obs)
 }
 
-/// The latch on two destinations, a lowered draw, and a program draw its
-/// gate always skips (autoplay on, 33, is false).
 pub const TAMPERED: &str = "local latch = (function()\n\
        local state = ms.timer_off_value\n\
        return function()\n\

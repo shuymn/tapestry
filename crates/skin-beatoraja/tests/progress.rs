@@ -15,8 +15,6 @@ use common::{Loaded, import_sized, write};
 use skin_beatoraja::{Cancel, Config, DeviationId, NoteKind, Object, Severity, read_lua_header};
 use skin_model::{Attempt, PlayContext, Skin};
 
-/// One tap at 2 s, the chart's last object; the play finishes at 7 s
-/// ([`FINISH`]), so the progress is half at 3.5 s.
 fn chart() -> Chart {
     ChartBuilder::new(150_000)
         .tap(Lane::new(1).unwrap(), TimeUs(2_000 * MS))
@@ -24,10 +22,6 @@ fn chart() -> Chart {
         .unwrap()
 }
 
-/// Four type-6 sliders on a 1 280 × 720 skin, one per angle (0 up, 1
-/// right, 2 down, 3 left), ranges 200 down and 300 across, each drawn at
-/// `x 100, y 300, 20 × 10`: in reference pixels `[150, 615, 30, 15]`,
-/// ranges `1080 · 200 / 720 = 300` and `1080 · 300 / 720 = 450`.
 const SLIDERS: &str = r#""slider": [
     {"id": "u", "src": "a", "w": 8, "h": 8, "type": 6, "angle": 0, "range": 200},
     {"id": "r", "src": "a", "w": 8, "h": 8, "type": 6, "angle": 1, "range": 300},
@@ -43,7 +37,6 @@ fn sliders() -> Loaded {
     import_sized([1_280, 720], SLIDERS, &[])
 }
 
-/// The four sliders' rects with the progress at `p` of the whole.
 fn moved(p: f64) -> Vec<[i32; 4]> {
     let (down, across) = ((300.0 * p).round() as i32, (450.0 * p).round() as i32);
     vec![
@@ -54,7 +47,6 @@ fn moved(p: f64) -> Vec<[i32; 4]> {
     ]
 }
 
-/// Each slider is kept with a D4 note and nothing else.
 #[test]
 fn a_type_six_slider_is_kept_with_a_d4_note() {
     let l = sliders();
@@ -70,11 +62,8 @@ fn a_type_six_slider_is_kept_with_a_d4_note() {
     );
 }
 
-/// The play's finish point: the tap at 2 s plus 5 s.
 const FINISH: TimeUs = TimeUs(7_000 * MS);
 
-/// `skin` prepared over [`chart`] as a whole play finishing at
-/// [`FINISH`], after a READY of `lead_in_ms`.
 fn finishing(skin: Skin, lead_in_ms: i64) -> Drawn {
     let mut d = Drawn::over(skin.clone(), &chart());
     let ctx = PlayContext {
@@ -88,13 +77,8 @@ fn finishing(skin: Skin, lead_in_ms: i64) -> Drawn {
     d
 }
 
-/// The sliders move with the play's progress: nothing in READY and at the
-/// start, a fifth of their range at 1.4 s, half at 3.5 s, the whole range
-/// at the finish (7 s) and after; past the last object (2 s) they go on,
-/// three tenths at 2.1 s.
 #[test]
 fn the_sliders_follow_the_progress() {
-    // The import's folder lives until the atlas is built.
     let l = sliders();
     let mut d = finishing(l.ok().skin.clone(), 1_000);
     for (ms, p) in [
@@ -110,8 +94,6 @@ fn the_sliders_follow_the_progress() {
     }
 }
 
-/// While loading the progress reads 0: every slider draws where it
-/// stands.
 #[test]
 fn loading_draws_the_sliders_unmoved() {
     let mut l = sliders().loading();
@@ -120,9 +102,6 @@ fn loading_draws_the_sliders_unmoved() {
     }
 }
 
-/// A type-6 slider with an angle outside 0 to 3, a negative range, a
-/// value property or a numeric reference is dropped with a note; a range
-/// past the coordinates refuses.
 #[test]
 fn other_type_six_sliders_are_dropped() {
     let one = |fields: &str| {
@@ -162,7 +141,6 @@ fn other_type_six_sliders_are_dropped() {
         skin_beatoraja::ImportError::Range { field, .. } => assert_eq!(field, "range"),
         e => panic!("{e:?}"),
     }
-    // Another type stays unsupported.
     let l = import_sized(
         [1_920, 1_080],
         r#""slider": [{"id": "s", "src": "a", "w": 8, "h": 8, "type": 7, "angle": 1, "range": 10}],
@@ -175,9 +153,6 @@ fn other_type_six_sliders_are_dropped() {
         }));
 }
 
-/// A range scales exactly, as every length: range 7 of a 1 600×900 skin
-/// is `1080 · 7 / 900 = 8.4` reference pixels, so half the progress moves
-/// it 4.2, at 3.5 s of a play finishing at 7 s.
 #[test]
 fn a_progress_range_is_exact_at_900() {
     let l = import_sized(
@@ -197,7 +172,6 @@ fn a_progress_range_is_exact_at_900() {
     assert!((moved - still - 4.2).abs() < 1e-4, "{still} {moved}");
 }
 
-/// A Lua skin's type-6 slider takes the same path.
 #[test]
 fn a_lua_skins_slider_follows_the_progress() {
     let d = tempfile::tempdir().unwrap();

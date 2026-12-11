@@ -1,8 +1,3 @@
-//! The bridges over state the model already holds (docs/stage3.md §3,
-//! S7-06f), through the real import and frames: the judgment-count values
-//! and conditions, `main_state.judge`, and an image set's value. Every
-//! fixture is a small self-made skin.
-
 mod common;
 
 use common::play::{Drawn, Loader, context, round};
@@ -11,8 +6,6 @@ use skin_beatoraja::{Cancel, Config, ImportError, LuaImported, LuaWhy, NoteKind,
 use skin_model::{GaugeDesc, GaugeLook, LoadingGauge, PlayContext, PlayScore, Quad, ScoreBasis};
 use tempfile::TempDir;
 
-/// A skin folder whose `s.luaskin` runs `body` with `ms` the host module,
-/// `skin.source` `a` and images `i0` to `i8`, each a cell of its own.
 fn folder(body: &str) -> TempDir {
     let d = tempfile::tempdir().unwrap();
     let entry = format!(
@@ -39,18 +32,12 @@ fn import(d: &TempDir) -> Result<LuaImported, ImportError> {
     common::lua_play(&h, &Config::default(), &cancel)
 }
 
-/// `body`'s skin in a play of `notes` notes, its images read.
 fn drawn(body: &str, notes: u32) -> Drawn {
     let d = folder(body);
     let i = import(&d).unwrap();
     Drawn::new(i.imported.skin, notes)
 }
 
-/// A skin's end-of-play image on the last-note timer (143), drawn only
-/// after a combo break (425 above 0): its window 500 to 1450 ms after the
-/// notes' end, opaque from 750 to 1250, read at exact frame times. The
-/// first playing frame past the end starts the timer at the end itself,
-/// not at that frame: its first frame comes 600 ms late.
 #[test]
 fn a_finish_window_runs_from_the_notes_end_after_a_break() {
     let body = "skin.destination = { { id = \"i0\", timer = 143, loop = -1,\n\
@@ -62,32 +49,25 @@ fn a_finish_window_runs_from_the_notes_end_after_a_break() {
     let chart = common::play::chart(1);
     let end = bms_model::TimeUs(1_000_000);
     let alpha = |d: &mut Drawn, ms: i64| d.frame(ms, &[]).first().map(|q| q.color[3]);
-    // A miss: the window shows, opaque at 900 ms past the end.
     let mut missed = Drawn::over_ending(skin.clone(), &chart, end);
     missed.tally = counts(0, [1, 0], 0);
     assert_eq!(alpha(&mut missed, 999), None);
-    // 600 ms from the end, rising from 500 to 750: 0.4.
     let rising = alpha(&mut missed, 1_600).unwrap();
     assert!((rising - 0.4).abs() < 1e-3, "{rising}");
     assert_eq!(alpha(&mut missed, 1_900), Some(1.0));
-    // 1300 ms from the end, falling from 1250 to 1450: 0.75.
     let falling = alpha(&mut missed, 2_300).unwrap();
     assert!((falling - 0.75).abs() < 1e-3, "{falling}");
     assert_eq!(alpha(&mut missed, 2_600), None);
-    // A perfect play: nothing at the same time.
     let mut perfect = Drawn::over_ending(skin, &chart, end);
     assert_eq!(alpha(&mut perfect, 1_000), None);
     assert_eq!(alpha(&mut perfect, 1_900), None);
 }
 
-/// `body`'s skin while loading, its images read.
 fn loader(body: &str) -> Loader {
     let d = folder(body);
     Loader::new(import(&d).unwrap().imported.skin)
 }
 
-/// A tally of `bad` BADs, `poor` scored POORs, split early and late, and
-/// `empty` empty POORs not counted as POORs.
 fn counts(bad: u32, poor: [u32; 2], empty: u32) -> eval::Tally {
     let mut t = common::play::tally(0, 0);
     t.counts.bad = bad;
@@ -100,8 +80,6 @@ fn counts(bad: u32, poor: [u32; 2], empty: u32) -> eval::Tally {
     t
 }
 
-/// Images drawn `10 + k` wide while `expr == k`, for each `k` to 12, so a
-/// frame's width reads `expr`'s value.
 fn reading(expr: &str) -> String {
     (0..=12)
         .map(|k| {
@@ -115,13 +93,10 @@ fn reading(expr: &str) -> String {
         .collect()
 }
 
-/// What `reading` reads in `d`'s frame.
 fn read(d: &mut Drawn) -> Vec<i32> {
     d.rects(1_000).iter().map(|r| r[2] - 10).collect()
 }
 
-/// `expr`'s value over `tally`, in a play that counts empty POORs when
-/// `counted`.
 fn value_of(expr: &str, tally: eval::Tally, counted: bool) -> Vec<i32> {
     let mut d = drawn(&reading(expr), 20);
     if counted {
@@ -135,9 +110,6 @@ fn value_of(expr: &str, tally: eval::Tally, counted: bool) -> Vec<i32> {
     read(&mut d)
 }
 
-/// The digits a number of `prop` shows over `tally`, left to right, each
-/// glyph told by its uv against an EX score number cut from the same
-/// strip, drawn below it.
 fn digits(prop: &str, tally: eval::Tally) -> String {
     let mut d = drawn(
         &format!(
@@ -163,8 +135,6 @@ fn digits(prop: &str, tally: eval::Tally) -> String {
         .collect()
 }
 
-/// 425 is BAD and the scored POORs, 427 those and the empty POORs, by
-/// `ref`, by `value` and read in a callback.
 #[test]
 fn the_combo_break_counts_sum_the_scored_judgments() {
     for prop in ["ref = 425", "value = 425"] {
@@ -187,9 +157,6 @@ fn the_combo_break_counts_sum_the_scored_judgments() {
     assert_eq!(digits("ref = 425", counts(0, [0, 0], 5)), "0");
 }
 
-/// A sum's range is its terms': arithmetic that could leave `i32` over it
-/// is no expression, where the same factor stays inside over one count;
-/// within ±2^53 the program takes it.
 #[test]
 fn a_sums_range_bounds_a_callbacks_arithmetic() {
     let draw = |expr: &str| {
@@ -209,8 +176,6 @@ fn a_sums_range_bounds_a_callbacks_arithmetic() {
     }
 }
 
-/// One empty POOR alone under a preset that counts it as a POOR: `ref` 114
-/// keeps the preset's count, the rest the scored POORs.
 #[test]
 fn a_counted_empty_poor_is_no_scored_poor() {
     let empty = || {
@@ -236,7 +201,6 @@ fn a_counted_empty_poor_is_no_scored_poor() {
     assert!(d.rects(1_000).is_empty(), "2245 false");
 }
 
-/// Each condition 2242 to 2245 over its own count, and its negation.
 #[test]
 fn judgment_conditions_read_their_counts() {
     for (op, set) in [
@@ -262,8 +226,6 @@ fn judgment_conditions_read_their_counts() {
     }
 }
 
-/// Callbacks written as the surveyed skins write them: a `finish` image on
-/// the last note's timer that a miss turns on, and a missed line.
 #[test]
 fn callbacks_lower_the_count_bridges() {
     let dir = folder(
@@ -290,7 +252,6 @@ fn callbacks_lower_the_count_bridges() {
     assert_eq!(shown, [10, 11]);
 }
 
-/// `judge(n)` by index, 0 for an index with no count.
 #[test]
 fn judge_reads_the_counts_by_index() {
     let mut t = counts(4, [2, 3], 6);
@@ -312,7 +273,6 @@ fn judge_reads_the_counts_by_index() {
     let left =
         "ms.number(106) - (ms.judge(0) + ms.judge(1) + ms.judge(2) + ms.judge(3) + ms.judge(4))";
     assert_eq!(value_of(left, t, false), [5], "the shape of notes left");
-    // An argument not a known integer: no coercion.
     for arg in ["1.5", "\"1\"", "ms.number(110)"] {
         let i = import(&folder(&format!(
             "table.insert(skin.destination, {{ id = \"i0\", draw = function() return ms.judge({arg}) > 0 end,\n\
@@ -327,8 +287,6 @@ fn judge_reads_the_counts_by_index() {
     }
 }
 
-/// An image set of `value` drawn at x 0, and each of its images apart, to
-/// tell entries by their uv.
 fn image_set(value: &str, more: &str) -> String {
     let images: Vec<String> = (0..9).map(|k| format!("\"i{k}\"")).collect();
     let mut s = format!(
@@ -345,7 +303,6 @@ fn image_set(value: &str, more: &str) -> String {
     s
 }
 
-/// The entry the set's quad shows among `quads`, if it drew.
 fn entry(quads: &[Quad]) -> Option<i32> {
     let set = quads.iter().find(|q| round(q.rect)[2] == 10)?;
     quads
@@ -354,8 +311,6 @@ fn entry(quads: &[Quad]) -> Option<i32> {
         .map(|q| (round(q.rect)[0] - 1_000) / 10)
 }
 
-/// A bare `gauge_type()` chooses by the shown gauge's look, with its D4
-/// note.
 #[test]
 fn an_image_set_chooses_by_gauge_type() {
     let d = folder(&image_set("function() return ms.gauge_type() end", ""));
@@ -378,8 +333,6 @@ fn an_image_set_chooses_by_gauge_type() {
     }
 }
 
-/// A numeric callback chooses by its value, under its read's guard, and a
-/// past-the-end value entry 0 and a negative none, as the source's image.
 #[test]
 fn an_image_set_chooses_by_its_value() {
     let mut p = drawn(
@@ -407,9 +360,6 @@ fn an_image_set_chooses_by_its_value() {
     }
 }
 
-/// The part a selector's reads show is the element's role through the
-/// whole mapping: a valid one lowers, an unsupported dependency refuses
-/// it, where a decorative selector's drops with a note.
 #[test]
 fn an_image_sets_reads_carry_its_role_through_the_mapping() {
     let critical = "function() return ms.number(101) end";
@@ -432,9 +382,6 @@ fn an_image_sets_reads_carry_its_role_through_the_mapping() {
     assert_eq!(entry(&p.frame(1_000, &[])), None, "dropped");
 }
 
-/// A value that does not lower follows its role, never `ref`: its reason
-/// kept, whether decorative or critical. `gauge_type()` in arithmetic is
-/// still a type the expressions do not take.
 #[test]
 fn an_image_set_value_that_does_not_lower_follows_its_role() {
     for (value, why) in [
@@ -470,9 +417,6 @@ fn an_image_set_value_that_does_not_lower_follows_its_role() {
     }
 }
 
-/// While loading every count reads 0, its READY value, so a program
-/// reading one draws as a play frame at zero counts does, its negation
-/// included. The gauge's selector follows the descriptor.
 #[test]
 fn loading_reads_zero_counts_and_the_selector_follows_the_descriptor() {
     let body = "table.insert(skin.destination, { id = \"i0\", op = { -2244 }, dst = { { w = 10, h = 10 } } })\n\
@@ -500,8 +444,6 @@ fn loading_reads_zero_counts_and_the_selector_follows_the_descriptor() {
     assert_eq!(entry(&l.frame(300)), None, "no descriptor");
 }
 
-/// The bridges read each frame's snapshot: its counts, then the zero a
-/// later snapshot gives, then the next counts.
 #[test]
 fn combo_break_follows_each_snapshot() {
     let mut d = drawn(&reading("ms.number(425)"), 20);
@@ -513,11 +455,6 @@ fn combo_break_follows_each_snapshot() {
     assert_eq!(read(&mut d), [2]);
 }
 
-/// s7-06f-design.md F5: a frame-time `main_state.offset` read stays
-/// unsupported: a decorative value is replaced by its constant, the reason
-/// naming `main_state.offset`, and one that is critical (it reads the EX
-/// score) refuses the skin, where the analysis meets the read's table
-/// indexed as an unresolved callee.
 #[test]
 fn a_frame_time_offset_read_follows_its_role() {
     let offset = Unsupported::HostApi(4);
@@ -543,13 +480,10 @@ fn a_frame_time_offset_read_follows_its_role() {
     }
 }
 
-/// The play of s10-10-design.md §8: a chart of 7 notes (2n = 14), the best
-/// 11 and the target 13, both read; drawn as `#RANDOM` when `random`.
 fn scored(body: &str, random: bool) -> Drawn {
     scored_by(body, random, 11, 13)
 }
 
-/// [`scored`] with the best `best` (unread when 0) and the target `target`.
 fn scored_by(body: &str, random: bool, best: u32, target: u32) -> Drawn {
     let mut d = drawn(body, 7);
     if random {
@@ -571,7 +505,6 @@ fn scored_by(body: &str, random: bool, best: u32, target: u32) -> Drawn {
     d
 }
 
-/// §8's progress: 3 judged targets (2 PERFECT, 1 GREAT), EX 5.
 fn judged_five() -> eval::Tally {
     let mut t = common::play::tally(5, 3);
     t.counts.perfect = 2;
@@ -579,7 +512,6 @@ fn judged_five() -> eval::Tally {
     t
 }
 
-/// `ex` EX over `ex / 2` PERFECTs and, for an odd `ex`, one GREAT.
 fn judged_ex(ex: u32) -> eval::Tally {
     let mut t = common::play::tally(ex, ex / 2 + ex % 2);
     t.counts.perfect = ex / 2;
@@ -587,8 +519,6 @@ fn judged_ex(ex: u32) -> eval::Tally {
     t
 }
 
-/// The digits a number of `prop` shows in [`scored`] over `tally`, as
-/// [`digits`] reads them.
 fn score_digits(prop: &str, tally: eval::Tally, random: bool) -> String {
     let mut d = scored(
         &format!(
@@ -615,11 +545,6 @@ fn score_digits(prop: &str, tally: eval::Tally, random: bool) -> String {
         .collect()
 }
 
-/// s10-10-design.md C28: the best's and the target's numbers show §8's
-/// independent values, by `ref` and read by a callback: 150 the best 11,
-/// 151 and 121 the target 13, 152 the best's paced difference 1 (5 −
-/// ⌊11·3/7⌋), 153 the target's 0 (5 − ⌊13·3/7⌋), 122/123 the target's
-/// rate 92.85 and 183/184 the best's 78.57.
 #[test]
 fn the_score_figures_show_their_fields() {
     for (id, want) in [
@@ -642,9 +567,6 @@ fn the_score_figures_show_their_fields() {
     }
 }
 
-/// s10-10-design.md C28, G15: for a `#RANDOM` chart the best's paced
-/// difference and rate draw nothing (`best.valid`), by `ref` and in a
-/// callback, while the best itself and the target's figures still show.
 #[test]
 fn a_random_chart_hides_the_comparisons_with_the_best() {
     for id in [152, 183, 184] {
@@ -659,8 +581,6 @@ fn a_random_chart_hides_the_comparisons_with_the_best() {
     assert_eq!(score_digits("ref = 153", judged_five(), true), "0");
 }
 
-/// Images `i0` drawn `10 + k` wide under the `k`-th of `ops`, each on
-/// its own destination, so a frame's widths read which hold.
 fn conditions(ops: &[i32]) -> String {
     ops.iter()
         .enumerate()
@@ -674,10 +594,6 @@ fn conditions(ops: &[i32]) -> String {
         .collect()
 }
 
-/// s10-10-design.md C28: options 200 to 207 hold the current rate's band
-/// and 220 to 227 the whole-chart ranks reached, as the play computes
-/// them: none before the first judgment; over §8's progress (5/6 judged,
-/// 5/14 whole) only 201 (AA) and 225 to 227.
 #[test]
 fn the_rank_options_read_the_play_s_ranks() {
     let ops: Vec<i32> = (200..=207).chain(220..=227).collect();
@@ -691,9 +607,6 @@ fn the_rank_options_read_the_play_s_ranks() {
     assert_eq!(on, [201, 225, 226, 227]);
 }
 
-/// s10-10-design.md C28: timers 351 and 352 start at the update whose EX
-/// reaches the best (11) and the target (13): neither at EX 5, the best's
-/// alone at 12, both at 13.
 #[test]
 fn the_best_and_target_timers_start_on_reaching_them() {
     let body = "table.insert(skin.destination, { id = \"i0\", timer = 351,\n\
@@ -709,8 +622,6 @@ fn the_best_and_target_timers_start_on_reaching_them() {
     assert_eq!(read(&mut d), [1, 2]);
 }
 
-/// A `graph` of `ty` cutting image `i0`'s source 140 px wide from the
-/// left, drawn at y `y`.
 fn score_graph(ty: i32, y: i32) -> String {
     format!(
         "table.insert(skin.graph, {{ id = \"g{ty}\", src = \"a\", x = 0, y = 0, w = 64, h = 4, type = {ty}, angle = 0 }})\n\
@@ -718,10 +629,6 @@ fn score_graph(ty: i32, y: i32) -> String {
     )
 }
 
-/// s10-10-design.md C28, C29: graph types 110 to 115 are ratio bars of
-/// the play's score rates, each cut to §8's exact rate of 140 px: 110 5/14,
-/// 111 5/6, 112 4/14, 113 11/14, 114 5/14, 115 13/14; type 116 is dropped
-/// with the note every graph had.
 #[test]
 fn score_graphs_cut_to_their_rates() {
     let mut body = String::from("skin.graph = {}\n");
@@ -750,7 +657,6 @@ fn score_graphs_cut_to_their_rates() {
         .iter()
         .map(|q| (round(q.rect)[1], q.rect[2]))
         .collect();
-    // The destinations' `y` is from the top: the first graph is lowest.
     widths.sort_by_key(|&(y, _)| -y);
     let want = [
         140.0 * 5.0 / 14.0,
@@ -766,13 +672,6 @@ fn score_graphs_cut_to_their_rates() {
     }
 }
 
-/// s10-10-design.md C28 and design.md "Rendering and Skins": a
-/// `float_number` read is taken only as an operand of `==` or `~=` whose
-/// other operand is the literal 0 (parentheses aside). Every other use is
-/// refused as no expression's type, even where
-/// the use would fold to a constant (Lua's truthiness, `not`, arithmetic
-/// whose result is only tested for truth), through a local, or against a
-/// zero computed from literals.
 #[test]
 fn other_uses_of_the_best_rate_are_refused() {
     for draw in [
@@ -811,7 +710,6 @@ fn other_uses_of_the_best_rate_are_refused() {
             "{draw}"
         );
     }
-    // The literal may sit in parentheses, on either side.
     let body = "table.insert(skin.destination, { id = \"i0\",
                   draw = function() return (0) ~= (ms.float_number(113)) end,
                   dst = { { x = 0, y = 0, w = 11, h = 10 } } })
@@ -820,11 +718,6 @@ fn other_uses_of_the_best_rate_are_refused() {
     assert_eq!(i.callbacks, [Disposition::Lowered]);
 }
 
-/// s10-10-design.md C28: `float_number(113)` is the best's rate, read
-/// against 0: drawn as non-zero with a best (11), as zero with none and
-/// for a `#RANDOM` chart (G15). Any other use of it is no expression's
-/// type, and another id is unmapped: neither lowers, each follows its
-/// role.
 #[test]
 fn the_best_rate_reads_against_zero() {
     let body = "table.insert(skin.destination, { id = \"i0\",\n\

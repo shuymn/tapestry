@@ -1,8 +1,3 @@
-//! A play text whose value the import folded to a literal, against its
-//! closure (design.md "beatoraja Lua Skins", the reference executor): the
-//! literal cleaned as the widget cleans it, the closure's string respelled
-//! and then cleaned, the reference VM's whole floats counted.
-
 use skin_beatoraja::lua::facts::Fact;
 use skin_beatoraja::lua::replay::Recorded;
 use skin_beatoraja::lua::survey::Became;
@@ -16,19 +11,14 @@ use crate::script::Script;
 use crate::tests::{folder, options};
 use crate::{Options, Stop, replay};
 
-/// GenericTheme's TOTAL readout, written fresh.
 const READOUT: &str = "function() local t = ms.number(368) local n = ms.number(74) \
      local b = math.max(260.0, 7.605 * n / (0.01 * n + 6.5)) \
      local p = t / b * 100 p = math.ceil(p * 100) / 100 \
      return t .. \" (\" .. p .. \"%)\" end";
 
-/// A text whose empty field falls back to a string: lowered to a field,
-/// not to a literal.
 const FIELD_OR: &str = "function() local tx = ms.text(13) \
      if not tx or tx == \"\" then return \"none\" else return tx end end";
 
-/// A skin folder with one text per value, each on its own destination, in
-/// an outline font.
 fn texts_folder(values: &[&str]) -> TempDir {
     let texts: Vec<String> = values
         .iter()
@@ -53,7 +43,6 @@ fn texts_folder(values: &[&str]) -> TempDir {
     d
 }
 
-/// The replay of `values` under `o`, as `lua_replay` runs it.
 fn replayed(values: &[&str], o: &Options) -> Report {
     let d = texts_folder(values);
     match replay(d.path(), "s.luaskin", o) {
@@ -63,9 +52,6 @@ fn replayed(values: &[&str], o: &Options) -> Report {
     }
 }
 
-/// What the import of `values` under `o` gives the player: each text
-/// value's recorded literal, in record order, and the skin's text
-/// requests.
 fn imported(values: &[&str], o: &Options) -> (Vec<Option<String>>, Vec<String>) {
     let d = texts_folder(values);
     let (rec, skin) = import(&d, o);
@@ -88,7 +74,6 @@ fn import(d: &TempDir, o: &Options) -> (Recorded, skin_model::Skin) {
     (rec, i.imported.skin)
 }
 
-/// Each text value occurrence's literal, the last record of a node.
 fn literals(rec: &Recorded) -> Vec<Option<String>> {
     let mut by_node: Vec<(u32, Option<String>)> = Vec::new();
     for o in rec.occurrences.iter().filter(|o| o.field == "value") {
@@ -101,8 +86,6 @@ fn literals(rec: &Recorded) -> Vec<Option<String>> {
     by_node.into_iter().map(|(_, l)| l).collect()
 }
 
-/// [`replayed`] with production's record and the reference's observation
-/// changed before they are compared.
 fn tampered(
     values: &[&str],
     o: &Options,
@@ -135,7 +118,6 @@ fn tampered(
     crate::production::compare::compare(&run, &obs, &[])
 }
 
-/// The play frames a report built: every frame but loading and the page.
 fn play_frames(r: &Report) -> usize {
     r.kinds
         .iter()
@@ -144,13 +126,10 @@ fn play_frames(r: &Report) -> usize {
         .sum()
 }
 
-/// The text strings agreed, over every kind of frame.
 fn texts_agreed(r: &Report) -> usize {
     r.texts.values().sum()
 }
 
-/// Passes, with exactly one text agreed on each play frame, READY, play
-/// and the tail among them, the reference's whole floats counted.
 fn agrees_on_every_play_frame(r: &Report) {
     let text = r.text(0, true, true);
     assert!(r.passes(), "{text}");
@@ -164,11 +143,6 @@ fn agrees_on_every_play_frame(r: &Report) {
     );
 }
 
-/// GenericTheme's readout over the script chart's facts agrees with its
-/// closure on every play frame of `full`, `mixed` and every round of
-/// `rounds`, the reference writing the total as a float; the import's
-/// literal is the chart's string and the player is asked for it. A text
-/// lowered to a field with its fallback is counted, never compared.
 #[test]
 fn a_folded_text_agrees_with_its_closure() {
     for script in [Script::full(), Script::mixed(), Script::rounds()] {
@@ -183,35 +157,24 @@ fn a_folded_text_agrees_with_its_closure() {
             r.text(0, true, true)
         );
         if name == "rounds" {
-            // Every round's play frames are among those agreed above.
             assert!(r.rounds.len() > 1, "{}", r.text(0, true, true));
         }
     }
-    // 7 notes and no `#TOTAL`: 260, the whole chart's 100 %.
     let (lit, req) = imported(&[READOUT], &options(Script::full()));
     assert_eq!(lit, [Some("260 (100%)".to_owned())]);
     assert_eq!(req, ["260 (100%)"]);
-    // 13 notes: the same total, the same string.
     let (lit, _) = imported(&[READOUT], &options(Script::mixed()));
     assert_eq!(lit, [Some("260 (100%)".to_owned())]);
 }
 
-/// Whether `r` passes with exactly one text agreed on each play frame.
 fn agreed_on_every_play_frame(r: &Report) -> bool {
     r.passes() && texts_agreed(r) == play_frames(r)
 }
 
-/// Each cleaning twin: the record keeps the fold before cleaning, the
-/// player is asked for it cleaned, and the comparison agrees with the
-/// closure's string respelled before it is cleaned. Every case runs, and
-/// the ones whose replay disagrees are named together.
 #[test]
 fn a_folded_text_is_compared_as_the_player_receives_it() {
     let a = |n: usize| "a".repeat(n);
-    // Name, value, the fold, the request (none when it cleans away).
     let cases: Vec<(&str, String, String, Option<String>)> = vec![
-        // The request is cut to 256; the reference's 261 bytes respell to
-        // 257 before the same cut.
         (
             "257 bytes",
             format!(
@@ -227,7 +190,6 @@ fn a_folded_text_is_compared_as_the_player_receives_it() {
             "a\tb\u{7f}260".to_owned(),
             Some("ab260".to_owned()),
         ),
-        // A two-byte character past the cut is dropped whole.
         (
             "two-byte character dropped",
             format!(
@@ -237,8 +199,6 @@ fn a_folded_text_is_compared_as_the_player_receives_it() {
             format!("260/260{}é", a(248)),
             Some(format!("260/260{}", a(248))),
         ),
-        // One byte shorter, it stays; cleaning the reference's string
-        // before respelling it would cut it.
         (
             "two-byte character kept",
             format!(
@@ -248,8 +208,6 @@ fn a_folded_text_is_compared_as_the_player_receives_it() {
             format!("260/260{}é", a(247)),
             Some(format!("260/260{}é", a(247))),
         ),
-        // A fold the widget cleans away: no request, and the closure's
-        // string cleans away too.
         (
             "cleaned to empty",
             "function() return \"\\t\" .. \"\\n\" end".to_owned(),
@@ -261,7 +219,6 @@ fn a_folded_text_is_compared_as_the_player_receives_it() {
     for (name, value, literal, request) in cases {
         let o = options(Script::full());
         let (lit, req) = imported(&[&value], &o);
-        // The comparator's cleaning is the text the player is asked for.
         let cleaned = clean(&literal);
         assert_eq!(req, request.iter().cloned().collect::<Vec<_>>(), "{name}");
         assert_eq!(req.first().cloned().unwrap_or_default(), cleaned, "{name}");
@@ -274,15 +231,10 @@ fn a_folded_text_is_compared_as_the_player_receives_it() {
     assert!(disagree.is_empty(), "cases that disagree: {disagree:?}");
 }
 
-/// `rec` without any text value's occurrence: the import's record of
-/// the text lost, or joined under another key.
 fn unrecorded(rec: &mut Recorded) {
     rec.occurrences.retain(|o| o.field != "value");
 }
 
-/// A retained text whose value production has no record of is a finding
-/// on every play frame, not a text left unfolded; with its destination
-/// dropped, the destination explains the absence and nothing is found.
 #[test]
 fn a_text_with_no_record_is_found() {
     let o = options(Script::full());
@@ -298,7 +250,6 @@ fn a_text_with_no_record_is_found() {
     assert_eq!(missing, r.findings.len(), "{text}");
     assert!(r.texts.is_empty(), "{text}");
     assert_eq!(r.buckets.get(NOT_FOLDED), None, "{text}");
-    // The destination dropped: its own bucket on every play frame.
     let r = tampered(
         &[READOUT],
         &o,
@@ -321,7 +272,6 @@ fn a_text_with_no_record_is_found() {
     assert_eq!(r.buckets.get(NOT_FOLDED), None, "{text}");
 }
 
-/// The text findings of `r`, each with its detail.
 fn text_findings(r: &Report) -> Vec<(String, Option<String>)> {
     r.findings
         .iter()
@@ -330,11 +280,6 @@ fn text_findings(r: &Report) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-/// Wrong strings on either side are found: a chart's `#TOTAL` folds and
-/// agrees through the respelling, and a production string rounded the
-/// other way, a reference string written otherwise, and production facts
-/// from another chart are each a finding on every play frame; with the
-/// total unavailable nothing is compared.
 #[test]
 fn text_mutations_are_found() {
     let mut script = Script::full();
@@ -344,7 +289,6 @@ fn text_mutations_are_found() {
     agrees_on_every_play_frame(&r);
     let (lit, _) = imported(&[READOUT], &o);
     assert_eq!(lit, [Some("300 (115.39%)".to_owned())]);
-    // Production's ceil folded as floor.
     let r = tampered(
         &[READOUT],
         &o,
@@ -364,7 +308,6 @@ fn text_mutations_are_found() {
             "text: production and reference differ".to_owned(),
             Some("production `300 (115.38%)`, reference `300 (115.39%)`".to_owned())
         )));
-    // The reference's ` (` written `(`.
     let r = tampered(
         &[READOUT],
         &o,
@@ -387,8 +330,6 @@ fn text_mutations_are_found() {
     assert_eq!(found.len(), play_frames(&r), "{}", r.text(0, true, true));
     assert!(found.iter().all(|f| f.1.as_deref()
         == Some("production `300 (115.39%)`, reference `300(115.39%)`")));
-    // Production's facts from another chart, by the flag: 1 000 notes
-    // where the frames' chart has 7.
     let args: Vec<String> = ["--notes", "1000", "--script", "full"]
         .map(str::to_owned)
         .to_vec();
@@ -403,8 +344,6 @@ fn text_mutations_are_found() {
             .iter()
             .all(|f| f.1.as_deref() == Some("production `260 (56.42%)`, reference `260 (100%)`"))
     );
-    // The total unavailable, by the flag: the read stays, the text is not
-    // folded, and nothing is compared.
     let args: Vec<String> = ["--total", "unavailable"].map(str::to_owned).to_vec();
     let (mut o, _) = crate::parse(&args).unwrap();
     o.facts = options(Script::full()).facts;
@@ -420,8 +359,6 @@ fn text_mutations_are_found() {
     );
 }
 
-/// The respelling drops `.0` only from a whole float's digits: a digit,
-/// `.0`, then no digit.
 #[test]
 fn only_whole_floats_are_respelled() {
     use crate::production::compare::respell;

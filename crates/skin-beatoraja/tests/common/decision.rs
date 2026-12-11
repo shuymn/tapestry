@@ -1,9 +1,3 @@
-//! Self-made decision skins and their frames, over the selection
-//! fixtures' sheet (every texel naming its own place), imported through
-//! the production path (`import` or the Lua header's import, then
-//! `prepare_decision`, `update_decision`, the text attachments and
-//! `build_decision`).
-
 #![allow(dead_code)]
 
 use std::path::Path;
@@ -23,16 +17,12 @@ use super::play::{LIMITS, quad_texel};
 use super::selection::{IMAGES, SHEET, lua_images};
 use super::{coord, font, png_with, write};
 
-/// A decision skin folder holding `s.json` with `body` after the type,
-/// size, sources, fonts and the selection fixtures' images: `s.png`,
-/// `f.ttf` and the bitmap font `g.fnt`.
 pub fn folder(body: &str) -> TempDir {
     let d = sheet();
     write(d.path(), "s.json", json(body).as_bytes());
     d
 }
 
-/// A folder with only the sheet and the fonts.
 pub fn sheet() -> TempDir {
     let d = tempfile::tempdir().unwrap();
     png_with(d.path(), "s.png", SHEET, SHEET, coord);
@@ -41,7 +31,6 @@ pub fn sheet() -> TempDir {
     d
 }
 
-/// A bitmap font `name` of size 8 on `s.png`, its glyphs `A` and `B`.
 fn fnt(root: &Path, name: &str) {
     let mut s = String::from(
         "info face=\"t\" size=8 padding=0,0,0,0\n\
@@ -57,7 +46,6 @@ fn fnt(root: &Path, name: &str) {
     write(root, name, s.as_bytes());
 }
 
-/// The definition [`folder`] writes.
 pub fn json(body: &str) -> String {
     format!(
         r#"{{"type": 6, "w": 1920, "h": 1080,
@@ -67,21 +55,15 @@ pub fn json(body: &str) -> String {
     )
 }
 
-/// `s.json` of `root` imported into the decision slot with the defaults.
 pub fn import_decision(root: &Path) -> Result<Imported, ImportError> {
     let (mut def, h) = read_header(root, "s.json")?;
     import(&mut def, &h, &Config::defaults(&h), ScreenKind::Decision)
 }
 
-/// A Lua decision skin in `root`'s `s.luaskin`: `pre` statements after the
-/// sources, fonts and images (`ms` is `main_state`), then `body`
-/// statements setting the skin's tables.
 pub fn lua_folder(pre: &str, body: &str) -> TempDir {
     lua_folder_with("", pre, body)
 }
 
-/// [`lua_folder`] with `header` fields (each ending with a comma) in the
-/// header's table.
 pub fn lua_folder_with(header: &str, pre: &str, body: &str) -> TempDir {
     let d = sheet();
     let entry = format!(
@@ -100,16 +82,12 @@ pub fn lua_folder_with(header: &str, pre: &str, body: &str) -> TempDir {
     d
 }
 
-/// Both passes of the Lua decision skin `s.luaskin` in `root` against
-/// `facts`.
 pub fn lua_outcome(root: &Path, facts: &ImportFacts) -> Result<LuaOutcome, ImportError> {
     let cancel = Cancel::new();
     let h = read_lua_header(root, "s.luaskin", &cancel)?;
     h.import(&Config::defaults(h.header()), facts, &cancel)
 }
 
-/// [`lua_outcome`] on the decision scene with every fact unavailable,
-/// imported.
 #[track_caller]
 pub fn lua_decision(root: &Path) -> Result<LuaImported, ImportError> {
     match lua_outcome(root, &ImportFacts::unavailable(ScreenKind::Decision))? {
@@ -118,8 +96,6 @@ pub fn lua_decision(root: &Path) -> Result<LuaImported, ImportError> {
     }
 }
 
-/// The chosen chart's strings the tests pass, in the bitmap font's
-/// glyphs.
 pub fn labels() -> ResultLabels {
     ResultLabels {
         title: "AB".to_owned(),
@@ -131,8 +107,6 @@ pub fn labels() -> ResultLabels {
     }
 }
 
-/// An imported decision skin drawn: its atlas, state and batch, the
-/// labels of [`labels`] given.
 pub struct Dec {
     pub skin: Skin,
     pub atlas: Atlas,
@@ -160,7 +134,6 @@ impl Dec {
         }
     }
 
-    /// The outline-text lines the skin asks for, by slot.
     pub fn requests(&self) -> Vec<(u16, String)> {
         self.skin
             .decision_text_requests(&self.dec, [1_920, 1_080], &Layout::AUTHOR)
@@ -169,7 +142,6 @@ impl Dec {
             .collect()
     }
 
-    /// Attaches one line per requested slot, each an ink box 1×1 em.
     pub fn attach_lines(&mut self) {
         let mut lines = vec![None; self.skin.text_slots()];
         for (slot, _) in self.requests() {
@@ -184,12 +156,10 @@ impl Dec {
             .unwrap();
     }
 
-    /// The quads of the frame at `ms`.
     pub fn frame(&mut self, ms: i64) -> Vec<Quad> {
         self.frame_at(TimeUs(ms * 1_000))
     }
 
-    /// The quads of the frame at `now`.
     pub fn frame_at(&mut self, now: TimeUs) -> Vec<Quad> {
         self.batch.clear();
         let frame = DecisionFrame {
@@ -204,8 +174,6 @@ impl Dec {
         self.batch.quads().to_vec()
     }
 
-    /// The image quads of the frame at `ms` (layer 1 onwards holds the
-    /// sheet): each one's middle texel (its image) and its top.
     pub fn drawn(&mut self, ms: i64) -> Vec<([u8; 2], f32)> {
         let quads = self.frame(ms);
         quads
@@ -217,12 +185,10 @@ impl Dec {
             .collect()
     }
 
-    /// The tops of the quads drawn at `ms`, sorted.
     pub fn tops(&mut self, ms: i64) -> Vec<f32> {
         self.tops_at(TimeUs(ms * 1_000))
     }
 
-    /// The tops of the quads drawn at `now`, sorted.
     pub fn tops_at(&mut self, now: TimeUs) -> Vec<f32> {
         let mut t: Vec<f32> = self.frame_at(now).iter().map(|q| q.rect[1]).collect();
         t.sort_by(f32::total_cmp);

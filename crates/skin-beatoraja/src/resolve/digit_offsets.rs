@@ -3,21 +3,8 @@
 //! wrappers of an array field of records (`JsonSkinSerializer.java:43,
 //! 79, 220-268, 278-323`).
 //!
-//! Each row is a position: a wrapper inserts or removes rows, and a row
-//! the resolution selects but cannot read refuses the import rather
-//! than vanishing and moving the rows after it. So, beyond the generic
-//! array: a record choice that selects nothing where a row is required,
-//! a row that is no object, and a coordinate that is not an exact `i32`
-//! refuse (an intentional policy: the source keeps partial or default
-//! rows, or fails as it reads them). An absent or `null` table is empty,
-//! a false array-level condition adds no row, and an empty object `{}`
-//! is a zero row. Only `x`, `y`, `w` and `h` are read, as the source
-//! copies only them (`JsonSkinObjectLoader.java:127-136, 157-166`).
-//!
-//! Every row is charged against the expansion count and
-//! [`MAX_RESOLVED_DIGIT_OFFSETS`] before it is decoded or stored. The rows
-//! of all tables share one buffer, and a record whose table holds rows
-//! keeps their range in an index; an empty table keeps nothing.
+//! Only `x`, `y`, `w` and `h` are read, as the source copies only them
+//! (`JsonSkinObjectLoader.java:127-136, 157-166`).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -27,24 +14,19 @@ use crate::error::{ImportError, InputLimit};
 use crate::limits::MAX_RESOLVED_DIGIT_OFFSETS;
 use crate::tree::{Kind, NONE, Scalar};
 
-/// One resolved row as written: its node, for locations, and its `x`,
-/// `y`, `w` and `h`, each 0 when absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RawDigitOffset {
     pub(crate) node: u32,
     pub(crate) xywh: [i32; 4],
 }
 
-/// The resolved rows of every `value` record's table.
 #[derive(Debug, Default)]
 pub(crate) struct DigitOffsetTables {
     rows: Vec<RawDigitOffset>,
-    /// By value record: its rows' range in `rows`, for a nonempty table.
     index: HashMap<u32, Range<u32>>,
 }
 
 impl DigitOffsetTables {
-    /// The rows of value record `rec`, in order; none for an empty table.
     pub(crate) fn of(&self, rec: u32) -> &[RawDigitOffset] {
         self.index
             .get(&rec)
@@ -52,18 +34,14 @@ impl DigitOffsetTables {
             .unwrap_or_default()
     }
 
-    /// The rows resolved across every table.
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
     }
 }
 
-/// The field each refusal names.
 const FIELD: &str = "offset";
 
 impl Resolver<'_, '_> {
-    /// The `offset` table of each value record in `values` at `depth`,
-    /// into `out`; a record resolved before is not resolved again.
     pub(super) fn digit_offsets(
         &mut self,
         values: &[u32],
@@ -90,8 +68,6 @@ impl Resolver<'_, '_> {
         Ok(())
     }
 
-    /// A table at `depth`: an included array, an array's items, an object
-    /// as one row, `null` as none.
     fn offset_table(
         &mut self,
         id: u32,
@@ -102,7 +78,6 @@ impl Resolver<'_, '_> {
             return self.include(member, depth, |r, root, d| r.offset_table(root, d, out));
         }
         match self.arena().node(id).kind {
-            // An empty Lua table reads as no rows.
             Kind::Array | Kind::Empty => {
                 let mut next = self.arena().node(id).first_child;
                 while next != NONE {
@@ -121,8 +96,6 @@ impl Resolver<'_, '_> {
         }
     }
 
-    /// One item of a table, as [`Resolver::item`] reads it, except that a
-    /// row it selects must be read.
     fn offset_item(
         &mut self,
         item: u32,
@@ -152,14 +125,11 @@ impl Resolver<'_, '_> {
         self.offset_row(rec, out)
     }
 
-    /// The record `id` gives where a row is required: a choice that
-    /// selects nothing refuses.
     fn offset_record(&mut self, id: u32, depth: u32) -> Result<u32, ImportError> {
         self.record(id, depth)?
             .ok_or_else(|| self.def.type_error(id, FIELD, "a row"))
     }
 
-    /// Row `rec`: counted and charged, then read and stored.
     fn offset_row(&mut self, rec: u32, out: &mut DigitOffsetTables) -> Result<(), ImportError> {
         self.count(rec)?;
         if out.rows.len() >= MAX_RESOLVED_DIGIT_OFFSETS {

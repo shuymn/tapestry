@@ -16,10 +16,8 @@ use crate::error::ImportError;
 /// 2 back, 4 tip (`SkinGauge.java:179, 190-191`).
 const NODES: usize = 36;
 
-/// The node filling each of the 36 indices, for `nodes` nodes; `None` for
-/// a count the source does not index. For 4, 8 and 12 nodes these are the
-/// source's index lists (`JsonSkinObjectLoader.java:510-519`) by index;
-/// 36 nodes fill their own.
+/// For 4, 8 and 12 nodes these are the source's index lists
+/// (`JsonSkinObjectLoader.java:510-519`) by index; 36 nodes fill their own.
 pub(super) fn node_of(nodes: usize) -> Option<[usize; NODES]> {
     #[rustfmt::skip]
     const FOUR: [usize; NODES] = [
@@ -77,9 +75,6 @@ fn motion(kind: i32, range: i32, cycle: i32, parts: i32) -> Result<Option<Motion
         Ok(Some(make(r, period()?)))
     };
     match (kind, range) {
-        // A range of 0 or less is still for every kind the source draws
-        // (stage3.md, the gauge mapping); the source's arithmetic on a
-        // negative range is not reproduced.
         (0..=3, ..=0) => Ok(Some(Motion::Still)),
         (0, _) => moving(|range, step| Motion::Random { range, step }),
         (1, _) => moving(|range, step| Motion::Rise { range, step }),
@@ -90,7 +85,6 @@ fn motion(kind: i32, range: i32, cycle: i32, parts: i32) -> Result<Option<Motion
 }
 
 impl Cx<'_> {
-    /// A gauge destination.
     pub(in super::super) fn gauge(&mut self, dst: Dst, rec: u32) -> Result<(), ImportError> {
         let at = dst.span;
         let part = CriticalPart::Gauge;
@@ -117,8 +111,6 @@ impl Cx<'_> {
         let Some(nodes) = nodes else {
             return refuse(self, "nodes");
         };
-        // The array's shape and count first, from at most one child past
-        // the largest table, so an unsupported count gathers nothing.
         if !self.def.arena.is_array(nodes) {
             return Err(self.def.type_error(nodes, "nodes", "an array"));
         }
@@ -132,8 +124,6 @@ impl Cx<'_> {
         let Some(nodes) = nodes.into_iter().collect::<Option<Vec<String>>>() else {
             return refuse(self, "nodes");
         };
-        // Integers read exactly, as `JsonSkin.java:369-377` declares them:
-        // a fractional number refuses rather than truncates.
         let mut exact =
             |f: Option<u32>, name, or| f.map_or(Ok(or), |f| self.def.exact_int(f, name));
         let parts = exact(parts, "parts", 50)?;
@@ -168,8 +158,6 @@ impl Cx<'_> {
         let Some(mut c) = self.common_with(role, &dst, o)? else {
             return Ok(());
         };
-        // Its quads, every segment and the flicker's tip, before any node
-        // is looked up or admitted; spent if it is later refused.
         let segments = u16::try_from(parts).map_err(|_| self.range(at, "parts"))?;
         let tip = u32::from(matches!(motion, Motion::Flicker { .. }));
         self.budget
@@ -250,22 +238,15 @@ impl Cx<'_> {
 mod tests {
     use super::*;
 
-    /// The tables, pinned by inverting them: each index's node, as the
-    /// source lists them.
     #[test]
     fn node_tables_invert() {
-        // Every index of every table, by look (six indices each): front
-        // above and below, back above and below, tip above and below.
         let looks = |rows: [[usize; 6]; 6]| -> [usize; NODES] {
             std::array::from_fn(|i| rows[i / 6][i % 6])
         };
-        // Front and tip from nodes 0 and 1, back from 2 and 3.
         let four = [0, 1, 2, 3, 0, 1];
         assert_eq!(node_of(4), Some(looks([four; 6])));
-        // Looks 2 and 3 from nodes 0-3, the others from 4-7.
         let (a, b) = ([4, 5, 6, 7, 4, 5], [0, 1, 2, 3, 0, 1]);
         assert_eq!(node_of(8), Some(looks([a, a, b, b, a, a])));
-        // As eight, with the tips from 10 and 11, and 8 and 9.
         let (a, b) = ([4, 5, 6, 7, 10, 11], [0, 1, 2, 3, 8, 9]);
         assert_eq!(node_of(12), Some(looks([a, a, b, b, a, a])));
         let own: [usize; NODES] = std::array::from_fn(|i| i);
@@ -303,7 +284,6 @@ mod tests {
             motion(3, 1, 40, 50),
             Ok(Some(Motion::Flicker { period: us(40) }))
         );
-        // A range of 0 or less is still for every kind, whatever the cycle.
         for kind in 0..=3 {
             for range in [0, -1, -2, -3, i32::MIN] {
                 assert_eq!(

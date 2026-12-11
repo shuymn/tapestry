@@ -1,11 +1,3 @@
-//! The walk (docs/stage3.md §3, the conversion report): each skin's
-//! default configuration and each catalogue row toggled alone, under the
-//! decided import facts, written as records ([`super::record`]) and
-//! summarised per skin. A configuration that did not import, or whose
-//! import a wall-clock limit stopped, is attempted once more: two attempts
-//! that disagree make it `unstable`, two stopped by the clock
-//! `inconclusive`.
-
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -20,16 +12,11 @@ use super::catalogue::{Row, choice, rows};
 use super::label::{self, Label};
 use super::record::{Record, Records, SkinEntry};
 
-/// The import facts every configuration is walked under.
 pub const FACTS: &str = "--autoplay off --class normal --level 12";
-/// What a result skin's configurations add to [`FACTS`].
 pub const RESULT_FACTS: &str = "--result dense";
 
-/// The runtime frame's time while walking: out of reach, so its call
-/// statuses are not the clock's to decide.
 const FRAME_TIME: std::time::Duration = std::time::Duration::from_secs(3_600);
 
-/// A row's toggle and its position, as a record holds them.
 fn coordinates(row: Option<&Row>) -> (&'static str, Option<[usize; 2]>) {
     match row {
         None => ("default", None),
@@ -38,13 +25,11 @@ fn coordinates(row: Option<&Row>) -> (&'static str, Option<[usize; 2]>) {
     }
 }
 
-/// Appends `bytes` length-prefixed.
 fn put(buf: &mut Vec<u8>, bytes: &[u8]) {
     buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     buf.extend_from_slice(bytes);
 }
 
-/// Appends an optional string: a presence byte, then the string.
 fn put_opt(buf: &mut Vec<u8>, s: Option<&str>) {
     match s {
         None => buf.push(0),
@@ -59,7 +44,6 @@ fn put_num(buf: &mut Vec<u8>, n: i64) {
     buf.extend_from_slice(&n.to_le_bytes());
 }
 
-/// `bytes` in lower-case hexadecimal.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
@@ -67,9 +51,6 @@ pub fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// A skin as the walk names it: its folder's canonical path and its entry.
-/// Both go into its digest (never printed), so that two folders with one
-/// header and entry stay two skins whatever their order or their names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skin {
     pub folder: String,
@@ -77,8 +58,6 @@ pub struct Skin {
 }
 
 impl Skin {
-    /// The skin at `root` with `entry`: the folder's canonical path, or
-    /// `root` as given when it cannot be resolved.
     pub fn at(root: &str, entry: &str) -> Self {
         let folder = std::fs::canonicalize(root)
             .map(|p| p.to_string_lossy().into_owned())
@@ -95,9 +74,6 @@ impl Skin {
     }
 }
 
-/// The catalogue digest of `header` read as `skin`: SHA-256 over a
-/// length-prefixed encoding of the folder's path, the entry and every
-/// header field.
 pub fn digest(header: &Header, skin: &Skin) -> String {
     let mut b = Vec::new();
     put(&mut b, b"header");
@@ -138,8 +114,6 @@ pub fn digest(header: &Header, skin: &Skin) -> String {
     hex(&Sha256::digest(&b))
 }
 
-/// The digest standing for a header that was not read: its outcome and
-/// the skin, so that a stable refusal compares equal.
 fn refusal_digest(outcome: &str, skin: &Skin) -> String {
     let mut b = Vec::new();
     put(&mut b, b"refused");
@@ -148,17 +122,11 @@ fn refusal_digest(outcome: &str, skin: &Skin) -> String {
     hex(&Sha256::digest(&b))
 }
 
-/// What the walk imports through: a header read and a survey of it, so
-/// tests can supply both.
 pub trait Source {
-    /// One header read of skin `skin`: the header, or the survey of its
-    /// refusal.
     fn probe(&mut self, skin: usize) -> Result<Probe, Box<Survey>>;
-    /// The survey of `probe`'s header with `choice` under `facts`.
     fn survey(&mut self, probe: &mut Probe, facts: &ImportFacts, choice: &Choice) -> Survey;
 }
 
-/// The skins on disk, `(root, entry)` each.
 pub struct Disk(pub Vec<(String, String)>);
 
 impl Source for Disk {
@@ -185,7 +153,6 @@ impl Source for Disk {
     }
 }
 
-/// A panic's survey: the outcome `panic` alone.
 fn panicked() -> Survey {
     Survey {
         outcome: "panic".to_owned(),
@@ -193,8 +160,6 @@ fn panicked() -> Survey {
     }
 }
 
-/// One attempt: a header read, then (when read) the survey of `choice`;
-/// the digest the read gave (`None` when refused) and the survey.
 fn attempt(
     src: &mut dyn Source,
     index: usize,
@@ -213,8 +178,6 @@ fn attempt(
     (d, s)
 }
 
-/// Whether an attempt read another header than `digest`'s: another
-/// digest, or (unless the clock stopped the read) none.
 fn other_header(digest: &str, a: &(Option<String>, Survey)) -> bool {
     match a.0.as_deref() {
         Some(d) => d != digest,
@@ -222,11 +185,6 @@ fn other_header(digest: &str, a: &(Option<String>, Survey)) -> bool {
     }
 }
 
-/// Two attempts settled into one record's survey and outcome: two that
-/// read different headers are `unstable`, whether or not the clock
-/// stopped either; otherwise a timed-out attempt is no outcome, two that
-/// timed out are `inconclusive`, two completed ones that disagree are
-/// `unstable`, and else the first completed one is the record.
 fn settle(
     digest: &str,
     a: (Option<String>, Survey),
@@ -244,8 +202,6 @@ fn settle(
     }
 }
 
-/// A record that is neither attempt's: `outcome` (`unstable` or
-/// `inconclusive`), with both attempts' outcomes.
 fn undecided(outcome: &str, a: &Survey, b: &Survey) -> (Survey, Vec<Label>) {
     (
         Survey {
@@ -257,8 +213,6 @@ fn undecided(outcome: &str, a: &Survey, b: &Survey) -> (Survey, Vec<Label>) {
     )
 }
 
-/// The facts a skin of `kind` is walked under, and the configuration they
-/// carry (a result skin's dense view).
 fn facts_for(kind: ScreenKind) -> (ImportFacts, Choice) {
     let mut line = FACTS.to_owned();
     if kind == ScreenKind::Result {
@@ -272,9 +226,6 @@ fn facts_for(kind: ScreenKind) -> (ImportFacts, Choice) {
     }
 }
 
-/// A skin's header for the walk: its first read, read once more when a
-/// wall-clock limit refused it; the probe, or the survey a refusal gives
-/// (`inconclusive` when both reads timed out) and the attempts' outcomes.
 fn header_of(src: &mut dyn Source, skin: usize) -> Result<Probe, Box<(Survey, Vec<Label>)>> {
     let mut read = || match catch_unwind(AssertUnwindSafe(|| src.probe(skin))) {
         Ok(r) => r,
@@ -298,8 +249,6 @@ fn header_of(src: &mut dyn Source, skin: usize) -> Result<Probe, Box<(Survey, Ve
     }
 }
 
-/// Walks every skin of `src` (`skins`, in argument order) and returns
-/// the records, marked as `build`'s, and the summary to print.
 pub fn walk(src: &mut dyn Source, skins: &[Skin], build: &str) -> (Records, String) {
     let start = std::time::Instant::now();
     let mut records = Records::new(FACTS, RESULT_FACTS, build);
@@ -307,8 +256,6 @@ pub fn walk(src: &mut dyn Source, skins: &[Skin], build: &str) -> (Records, Stri
     let (mut walked, mut imported_total) = (0, 0);
     for (skin, named) in skins.iter().enumerate() {
         let mut list = Vec::new();
-        // A source's read that gives no header is a refusal like any other
-        // (a panic's), so the skin keeps its record.
         let read = header_of(src, skin).and_then(|p| match p.header().cloned() {
             Some(h) => Ok((p, h)),
             None => Err(Box::new((panicked(), Vec::new()))),
@@ -344,9 +291,6 @@ pub fn walk(src: &mut dyn Source, skins: &[Skin], build: &str) -> (Records, Stri
                         list.push(Record::of(skin, k, coordinates(row), &s, Vec::new()));
                         continue;
                     };
-                    // The first attempt reuses the walk's read of the
-                    // header; a refusal or a timeout is attempted again,
-                    // reading the header again.
                     let first = (
                         Some(d.clone()),
                         catch_unwind(AssertUnwindSafe(|| src.survey(&mut p, &facts, &choice)))

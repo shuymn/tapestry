@@ -1,8 +1,3 @@
-//! Import facts through the public entries: [`read_lua_header`], then
-//! [`LuaHeader::import`] against a snapshot. Each fixture is a small
-//! self-made play skin that reads `main_state.option` while it builds its
-//! definition.
-
 mod common;
 
 use common::play::Drawn;
@@ -14,12 +9,8 @@ use skin_beatoraja::{
 use skin_model::ScreenKind;
 use tempfile::TempDir;
 
-/// The line of a skin's `body` first line ([`folder`]).
 const BODY_LINE: u32 = 7;
 
-/// A play skin folder whose configured pass runs `body` with `ms` the
-/// host module, then draws image `i` (a 64×64 `a.png`) at `x`, which
-/// `body` may set.
 fn folder(body: &str) -> TempDir {
     let entry = format!(
         "local skin = {{ type = 0, name = \"t\", w = 1920, h = 1080 }}\n\
@@ -42,7 +33,6 @@ fn header(d: &TempDir) -> LuaHeader {
     read_lua_header(d.path(), "s.luaskin", &Cancel::new()).unwrap()
 }
 
-/// A play snapshot, the play level unavailable.
 fn play(autoplay: Fact<bool>, judge_class: Fact<Option<JudgeClass>>) -> ImportFacts {
     ImportFacts {
         scene: ScreenKind::Play,
@@ -56,7 +46,6 @@ fn play(autoplay: Fact<bool>, judge_class: Fact<Option<JudgeClass>>) -> ImportFa
     }
 }
 
-/// A play snapshot with the play level `level`, the rest unavailable.
 fn leveled(level: Fact<i32>) -> ImportFacts {
     ImportFacts {
         play_level: level,
@@ -64,7 +53,6 @@ fn leveled(level: Fact<i32>) -> ImportFacts {
     }
 }
 
-/// Both passes of `d` with the default configuration against `facts`.
 fn import(d: &TempDir, facts: &ImportFacts) -> Result<LuaOutcome, ImportError> {
     let h = header(d);
     h.import(&Config::defaults(h.header()), facts, &Cancel::new())
@@ -86,7 +74,6 @@ fn pending(r: Result<LuaOutcome, ImportError>) -> LuaPending {
     }
 }
 
-/// The Lua refusal of `r`, its file and line.
 #[track_caller]
 fn located(r: Result<LuaOutcome, ImportError>) -> (LuaWhy, String, u32) {
     match r {
@@ -95,7 +82,6 @@ fn located(r: Result<LuaOutcome, ImportError>) -> (LuaWhy, String, u32) {
     }
 }
 
-/// Where image `i` is drawn: its left edge.
 fn x(i: LuaImported) -> i32 {
     let rects = Drawn::new(i.imported.skin, 1).rects(1_000);
     assert_eq!(rects.len(), 1, "{rects:?}");
@@ -149,7 +135,6 @@ fn an_available_fact_is_answered_and_recorded() {
         assert!(i.facts.holds(&facts));
         assert_eq!(x(i), want, "{on}");
     }
-    // 32 is the fact's other face: the fact's value is recorded.
     let d = folder("x = ms.option(32) and 100 or 0");
     let facts = play(Fact::Known(true), Fact::Unavailable);
     let i = imported(import(&d, &facts));
@@ -173,7 +158,6 @@ fn a_negative_id_reads_the_negation_and_records_the_fact() {
 #[test]
 fn the_judgment_class_options_test_the_snapshot_s_class() {
     use JudgeClass::{Easy, Hard, Normal, VeryEasy, VeryHard};
-    // Each class option sets its own bit of x.
     let d = folder(
         "for k = 0, 4 do if ms.option(180 + k) then x = x + (1 << k) end end\n\
          x = x * 10",
@@ -225,11 +209,6 @@ fn an_unavailable_fact_refuses_at_the_read() {
     );
 }
 
-/// The ways a skin can call `main_state.<api>` with `call` under
-/// protection: `pcall` of the host function itself and of a closure, and
-/// `xpcall` with a handler that returns the error, each on the body's
-/// second line. That no skin code runs after the call is shown with a
-/// witness only the crate's own tests have (`lua::tests`).
 fn protected(api: &str, call: &str) -> [String; 3] {
     [
         format!("local a = 1\npcall(ms.{api}, {call})"),
@@ -304,7 +283,6 @@ fn an_integer_outside_i32_refuses() {
             );
         }
     }
-    // i32::MIN is within range: its magnitude is no built-in.
     let d = folder("assert(ms.option(-2147483648) == false)");
     assert_eq!(imported(import(&d, &known)).facts, deps(&[]));
 }
@@ -318,8 +296,6 @@ fn an_id_the_source_does_not_know_is_false_and_unrecorded() {
 
 #[test]
 fn another_scene_refuses_before_the_configured_pass() {
-    // A play skin imported into the result slot refuses on its header:
-    // the configured pass, which would fail, never runs.
     let d = folder("error(\"the configured pass ran\")");
     let mut facts = play(Fact::Known(true), Fact::Known(Some(JudgeClass::Normal)));
     facts.scene = ScreenKind::Result;
@@ -373,8 +349,6 @@ fn a_change_to_an_unread_fact_still_holds() {
     for c in classes {
         assert!(i.facts.holds(&play(Fact::Known(true), c)), "{c:?}");
     }
-    // The class read holds whatever the autoplay fact, which it did not
-    // read.
     let d = folder("x = ms.option(182) and 1 or 0");
     let normal = Fact::Known(Some(JudgeClass::Normal));
     let i = imported(import(&d, &play(Fact::Unavailable, normal)));
@@ -434,7 +408,6 @@ fn a_base_import_stops_pending_at_a_chart_fact() {
         !p.facts
             .holds(&ImportFacts::base(ScreenKind::Play, Fact::Known(false)))
     );
-    // The attempt's final snapshot imports.
     let i = imported(import(
         &d,
         &play(Fact::Known(true), Fact::Known(Some(JudgeClass::Normal))),
@@ -446,8 +419,6 @@ fn a_base_import_stops_pending_at_a_chart_fact() {
     assert_eq!(x(i), 1);
 }
 
-/// A chart with no rank header is in the class of `#RANK 2`, the source's
-/// default; one in no class answers none of 180 to 184 and records that.
 #[test]
 fn a_rankless_chart_is_normal_and_a_classless_one_holds_none() {
     assert_eq!(JudgeClass::of_headers(&[]), Some(JudgeClass::Normal));
@@ -479,7 +450,6 @@ fn a_base_import_stops_pending_at_the_play_level() {
     let p = pending(import(&d, &base));
     assert_eq!(p.pending, FactId::PlayLevel);
     assert_eq!(p.facts, deps(&[autoplay(true)]));
-    // Selection has no chart: its level is unavailable.
     let selection = ImportFacts::base(ScreenKind::Selection, Fact::Known(true));
     assert_eq!(selection.play_level, Fact::Unavailable);
 }
@@ -529,7 +499,6 @@ fn a_read_play_level_that_changes_no_longer_holds() {
     assert!(!i.facts.holds(&leveled(Fact::Known(11))));
     assert!(!i.facts.holds(&leveled(Fact::Pending)));
     assert!(!i.facts.holds(&leveled(Fact::Unavailable)));
-    // A level nothing read may change.
     let d = folder("x = ms.option(33) and 1 or 0");
     let i = imported(import(&d, &play(Fact::Known(true), Fact::Unavailable)));
     for l in [
@@ -574,7 +543,6 @@ fn the_play_level_s_argument_must_be_an_integer_within_i32() {
             "{arg}"
         );
     }
-    // Every other id reads play state.
     for arg in ["97", "-96", "71"] {
         let d = folder(&format!("local a = 1\nx = ms.number({arg})"));
         assert_eq!(
@@ -618,8 +586,6 @@ fn the_table_texts_are_empty_and_recorded_nowhere() {
 
 #[test]
 fn a_part_that_searches_the_table_level_completes() {
-    // A part loaded under protection reads the table texts as it is
-    // built and searches one: it completes, and the skin imports.
     let d = folder(
         "local ok, name = pcall(dofile, \"customize/table.lua\")\n\
          assert(ok and name == \"\")\n\

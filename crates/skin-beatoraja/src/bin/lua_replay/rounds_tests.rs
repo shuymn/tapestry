@@ -1,8 +1,3 @@
-//! Rounds of a play state and the frames production builds no play
-//! frame for (s7-06e-2-design.md §8): R20 and the e-2 claims. Every
-//! fixture uses system and plain images only (selector 0), no judge and
-//! no pruning, so none depends on the program's per-kind gates.
-
 use crate::Options;
 use crate::inputs::FrameInputs;
 use crate::isolation;
@@ -11,13 +6,10 @@ use crate::report::Report;
 use crate::script::{Phase, Round, Script};
 use crate::tests::{LATCH, dst, folder, options, run_with};
 
-/// Both imports, the production frames and the reference over `script`:
-/// the report, what the reference observed, and the frames' inputs.
 pub(crate) fn pieces(body: &str, script: Script) -> (Report, Observed, Vec<FrameInputs>) {
     pieces_with(body, &options(script))
 }
 
-/// [`pieces`] under `o`, its test controls included.
 fn pieces_with(body: &str, o: &Options) -> (Report, Observed, Vec<FrameInputs>) {
     let d = folder(body);
     let cancel = skin_beatoraja::Cancel::new();
@@ -49,7 +41,6 @@ fn pieces_with(body: &str, o: &Options) -> (Report, Observed, Vec<FrameInputs>) 
     (report, obs, inputs)
 }
 
-/// Each round's frame indices, in order: the runs of play frames.
 pub(crate) fn rounds_of(inputs: &[FrameInputs]) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = Vec::new();
     let mut open = false;
@@ -69,7 +60,6 @@ pub(crate) fn rounds_of(inputs: &[FrameInputs]) -> Vec<Vec<usize>> {
     out
 }
 
-/// The reference's timer starts on frame `i`, on timers only.
 fn starts(obs: &Observed, i: usize) -> Vec<Option<i64>> {
     obs.frames[i]
         .timers
@@ -78,8 +68,6 @@ fn starts(obs: &Observed, i: usize) -> Vec<Option<i64>> {
         .collect()
 }
 
-/// GenericTheme's shape, written fresh: the latch as the timer of a
-/// system image and of a plain image.
 fn latch_pair() -> String {
     format!(
         "{LATCH}{}{}",
@@ -88,8 +76,6 @@ fn latch_pair() -> String {
     )
 }
 
-/// A latch whose return reads the max combo, which no outside host
-/// answers.
 const MAX_COMBO_LATCH: &str = "local latch = (function()
        local state = ms.timer_off_value
        return function()
@@ -100,11 +86,6 @@ const MAX_COMBO_LATCH: &str = "local latch = (function()
      end)()
 ";
 
-/// Each round starts fresh on both sides (design.md "beatoraja Lua
-/// Skins", the reference executor): every round's first frame is dark;
-/// rounds 1 and 3, every note on time, light the latch at their own full
-/// score; round 2, quit after note 3, stays dark throughout; production
-/// and the reference agree.
 #[test]
 fn rounds_start_fresh() {
     let (r, obs, inputs) = pieces(&latch_pair(), Script::rounds());
@@ -139,8 +120,6 @@ fn rounds_start_fresh() {
     );
 }
 
-/// R20, C3: READY and the tail are play frames, compared; loading and the
-/// page are outside frames, bucketed.
 #[test]
 fn ready_frames_are_play_frames() {
     let body = dst(
@@ -161,12 +140,10 @@ fn ready_frames_are_play_frames() {
             r.text(0, true, true)
         );
     }
-    // One timer invocation an outside frame.
     assert_eq!(r.buckets.get("outside (loading)"), Some(&120));
     assert_eq!(r.buckets.get("outside (page)"), Some(&480));
 }
 
-/// O3, C3: FAILED and Closing frames are play frames, compared.
 #[test]
 fn failed_and_closing_frames_are_play_frames() {
     let body = format!(
@@ -190,8 +167,6 @@ fn failed_and_closing_frames_are_play_frames() {
     }
 }
 
-/// A slotted root stopped on an outside frame (a read no outside host
-/// answers) is a finding no entry waives.
 #[test]
 fn a_slotted_root_stopped_outside_is_found() {
     let body = format!(
@@ -210,11 +185,6 @@ fn a_slotted_root_stopped_outside_is_found() {
     );
 }
 
-/// A latch written on the page (its point perturbed there) stays in the
-/// reference of the round before it: the next round's fresh reference
-/// starts dark, and production agrees, so the run passes (design.md
-/// "beatoraja Lua Skins", the reference executor: an outside frame's
-/// write reaches no later round).
 #[test]
 fn a_page_write_does_not_leak_into_the_next_round() {
     let mut r1 = Round::on_time(7, true);
@@ -238,12 +208,10 @@ fn a_page_write_does_not_leak_into_the_next_round() {
     let (r, obs, inputs) = pieces_with(&body, &o);
     assert!(r.passes(), "{}", r.text(0, true, true));
     let rounds = rounds_of(&inputs);
-    // The control: the page wrote the latch, on its first frame.
     let page = rounds[0].last().unwrap() + 1;
     assert!(!inputs[page].is_play());
     let last_page = rounds[1][0] - 1;
     assert_eq!(starts(&obs, last_page), [Some(inputs[page].state_us())]);
-    // Round 2 starts dark and lights at its own full score.
     assert_eq!(starts(&obs, rounds[1][0]), [None]);
     assert!(
         rounds[1]
@@ -252,9 +220,6 @@ fn a_page_write_does_not_leak_into_the_next_round() {
     );
 }
 
-/// The draws of `outside_hosts_answer_only_their_fields`, one destination
-/// (and so one line) each: the cover (a setting), the point, the max combo, the
-/// loading timer through `option(80)`, the play level (its guard).
 fn host_reads() -> String {
     [
         "ms.number(14) >= 0",
@@ -275,14 +240,10 @@ fn host_reads() -> String {
     .collect()
 }
 
-/// C5: loading answers what loading gives and the point (0); the page
-/// only the point; a timer operand, a denied field and a guard on one are
-/// unanswered, each stopped root needing a reviewed entry.
 #[test]
 fn outside_hosts_answer_only_their_fields() {
     let body = host_reads();
     let r = run_with(&body, &options(Script::rounds()));
-    // Each read's line, in the order written, and its outside stops.
     let mut stops: Vec<(u32, &str, usize)> = r
         .stopped
         .iter()
@@ -297,8 +258,6 @@ fn outside_hosts_answer_only_their_fields() {
         "{}",
         r.text(0, true, true)
     );
-    // The cover, the max combo, which loading reads as 0, and the play
-    // level on the page only; the loading timer on both; the point never.
     assert_eq!(
         counts,
         [page, page, loading + page, page],
@@ -316,9 +275,6 @@ fn outside_hosts_answer_only_their_fields() {
     assert!(r.passes(), "{}", r.text(0, true, true));
 }
 
-/// C4: installation reads the first play frame's static facts: the
-/// difficulty, which loading does not give, removes one object and keeps
-/// the other; on a loading frame both would be unresolved.
 #[test]
 fn installation_reads_the_first_play_frame() {
     let body = format!(
@@ -338,12 +294,8 @@ fn installation_reads_the_first_play_frame() {
     assert_eq!(obs.installed.len(), 1);
 }
 
-/// O1, C6: an entry covering a root's outside stops leaves its play stops
-/// a finding, and no entry covers a stopped slotted root.
 #[test]
 fn outside_entries_waive_nothing_on_play_frames() {
-    // A compiled draw reading the max combo, made unanswered on play frames
-    // too.
     let body = dst(
         "\"i\"",
         0,
@@ -372,7 +324,6 @@ fn outside_entries_waive_nothing_on_play_frames() {
         r.text(0, true, true)
     );
     assert!(!r.passes());
-    // The latch reading the max combo, with an entry naming it.
     let body = format!(
         "{MAX_COMBO_LATCH}{}",
         dst("-111", 0, "timer = latch, loop = -1,")
@@ -391,8 +342,6 @@ fn outside_entries_waive_nothing_on_play_frames() {
     );
 }
 
-/// C9: a whole-chart script keeps e-1's frames: one round, its READY,
-/// play and tail only, on the state clock e-1 used.
 #[test]
 fn whole_chart_scripts_keep_their_frames() {
     use crate::script::{LEAD, STATE_AT_ZERO};
@@ -407,8 +356,6 @@ fn whole_chart_scripts_keep_their_frames() {
     assert_eq!(r.rounds.len(), 1);
 }
 
-/// Every page reads the point 0, the next round's fresh score data,
-/// after a full-score round as after a quit.
 #[test]
 fn pages_read_the_point_at_0() {
     let (r, _, inputs) = pieces(&latch_pair(), Script::rounds());
@@ -427,7 +374,6 @@ fn pages_read_the_point_at_0() {
     );
 }
 
-/// Each play frame's `screen` reading (ms) and state clock.
 fn screens(inputs: &[FrameInputs]) -> Vec<(i32, i64)> {
     let slot = usize::from(skin_model::timer::SCREEN);
     inputs
@@ -437,10 +383,6 @@ fn screens(inputs: &[FrameInputs]) -> Vec<(i32, i64)> {
         .collect()
 }
 
-/// A practice script's untimed elements run on the play state's screen
-/// origin, as the player resolves it: the first loading phase's `since`
-/// (the state clock at 3 210 ms, 1 234 ms of loading), kept through a
-/// round and over a later loading phase into the next round.
 #[test]
 fn a_practice_script_s_rounds_run_on_the_loading_origin() {
     let r1 = Round::on_time(7, true);
@@ -473,9 +415,6 @@ fn a_practice_script_s_rounds_run_on_the_loading_origin() {
     }
 }
 
-/// A round-only script has no loading phase: its screen is anchored as
-/// the player anchors it, reading the skin's loading minimum (2 500 ms
-/// declared) when READY opens.
 #[test]
 fn a_round_only_script_anchors_the_screen() {
     let body = format!("skin.loadend = 2500\n{}", dst("\"i\"", 0, ""));
@@ -489,10 +428,8 @@ fn a_round_only_script_anchors_the_screen() {
     }
 }
 
-/// The skin's declared ending: a 3 s finish margin and a 1 s fadeout.
 const ENDING: &str = "skin.finishmargin = 3000\nskin.fadeout = 1000\n";
 
-/// Each play frame's `fadeout` timer, off (-1) or its start.
 fn fade_timers(inputs: &[FrameInputs]) -> Vec<i32> {
     let slot = usize::from(skin_model::timer::FADEOUT);
     inputs
@@ -502,10 +439,6 @@ fn fade_timers(inputs: &[FrameInputs]) -> Vec<i32> {
         .collect()
 }
 
-/// A full play's frames run through its hold and its fade-out: timer 2,
-/// read by a draw callback, is off before the hold's end and on from it
-/// through the 1 s fade-out, in frames labelled `fadeout` that the reference VM
-/// answers alike; no frame of a failing script's Closing has it on.
 #[test]
 fn fade_out_frames_start_timer_2() {
     let body = format!(
@@ -521,15 +454,12 @@ fn fade_out_frames_start_timer_2() {
     let (frames, agreed) = r.kinds.get("fadeout").copied().unwrap_or_default();
     assert!(frames > 0 && agreed > 0, "{}", r.text(0, true, true));
     let timers = fade_timers(&inputs);
-    // Read as its age in ms: 0 at the hold's end, then rising with the
-    // frames, never off again.
     let first = timers.iter().position(|&t| t != -1).unwrap();
     assert!(timers[..first].iter().all(|&t| t == -1));
     assert_eq!(timers[first], 0);
     assert!(timers[first..].windows(2).all(|w| w[0] <= w[1]));
     assert!(*timers.last().unwrap() >= 995, "{timers:?}");
     assert_eq!(timers.len() - first, frames);
-    // Without the declaration the frames end at the 5 s hold, unfaded.
     let (plain, _, plain_inputs) = pieces(
         &dst(
             "\"i\"",
@@ -542,8 +472,6 @@ fn fade_out_frames_start_timer_2() {
     assert_eq!(plain.kinds.get("fadeout"), None);
     assert!(fade_timers(&plain_inputs).iter().all(|&t| t == -1));
     assert!(plain_inputs.len() < inputs.len());
-    // A failing practice script fades no frame. Its skin reads nothing in
-    // Lua, which the harness would stop on the page's outside frames.
     let declaring = format!("{ENDING}{}", dst("\"i\"", 0, ""));
     let (failing, _, failing_inputs) = pieces(&declaring, Script::closing());
     assert!(failing.passes(), "{}", failing.text(0, true, true));
@@ -551,11 +479,6 @@ fn fade_out_frames_start_timer_2() {
     assert!(fade_timers(&failing_inputs).iter().all(|&t| t == -1));
 }
 
-/// The longest declared ending, `finishmargin` and `fadeout` both at
-/// `i32::MAX` ms, which the player honours whole, is replayed only to 30 s
-/// past the last note: the hold's frames, not faded, as many as a 30 s
-/// ending gives, with the round's report saying its ending was cut; a
-/// declared ending that fits is not cut.
 #[test]
 fn the_longest_declared_ending_is_replayed_to_its_cap() {
     let body = |decl: &str| format!("{decl}{}", dst("\"i\"", 0, ""));
@@ -569,8 +492,6 @@ fn the_longest_declared_ending_is_replayed_to_its_cap() {
     );
     assert_eq!(cut.kinds.get("fadeout"), None);
     assert!(fade_timers(&inputs).iter().all(|&t| t == -1));
-    // A 25 s hold and a 5 s fade-out end exactly 30 s past the last note:
-    // the same frame times, the last 5 s faded, and nothing cut.
     let fits = "skin.finishmargin = 20000\nskin.fadeout = 5000\n";
     let (whole, _, whole_inputs) = pieces(&body(fits), Script::full());
     assert!(whole.passes(), "{}", whole.text(0, true, true));
@@ -582,14 +503,10 @@ fn the_longest_declared_ending_is_replayed_to_its_cap() {
     assert!(whole.kinds.get("fadeout").is_some_and(|k| k.0 > 0));
     let times = |i: &[FrameInputs]| i.iter().map(FrameInputs::state_us).collect::<Vec<_>>();
     let (cut_times, whole_times) = (times(&inputs), times(&whole_inputs));
-    // The fade-out's start adds one frame time of its own.
     assert_eq!(cut_times.len() + 1, whole_times.len());
     assert_eq!(cut_times.last(), whole_times.last());
 }
 
-/// A practice round never fades whatever the skin declares: no frame of
-/// the rounds script has timer 2 on or is labelled `fadeout`, and its
-/// frames are those of the same script with no declaration.
 #[test]
 fn a_practice_rounds_frames_never_fade() {
     let body = dst("\"i\"", 0, "");
