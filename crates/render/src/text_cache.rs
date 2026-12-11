@@ -340,7 +340,10 @@ impl TextCache {
             {
                 key = a.line.clone();
             }
-            let found = self.entry(&key).is_some();
+            let found = pins.contains(&key) || self.entry(&key).is_some_and(|e| e.published);
+            if !found && self.entry(&key).is_some() {
+                self.release(&key);
+            }
             if found {
                 counts.hits += 1;
                 if !pins.contains(&key) {
@@ -629,6 +632,26 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert_eq!(c.free(), free);
         assert!(c.entries.iter().all(|e| e.key.text == "A" && e.published));
+    }
+
+    #[test]
+    fn an_unsettled_placement_is_no_hit() {
+        let mut c = TextCache::new(SIDE, 2);
+        let small = |_: &TextRequest, em: f32, _: LineBounds| line(100, 50, em);
+        let free = c.free();
+        let reqs = [req(0, "A", 100.0), req(1, "A", 100.0)];
+        let dropped = c.place(&reqs, bounds(), &[], 0, small);
+        assert_eq!(dropped.new.len(), 1);
+        drop(dropped);
+        let p = c.place(&reqs, bounds(), &[], 0, small);
+        assert_eq!(
+            (p.counts.hits, p.new.len()),
+            (1, 1),
+            "only its own line hits"
+        );
+        assert_eq!((c.len(), c.unpublished()), (1, 1));
+        c.rollback(&p);
+        assert_eq!((c.len(), c.free()), (0, free));
     }
 
     #[test]
