@@ -1,9 +1,3 @@
-//! The system voices (design.md "Audio", system sounds): starts overlap in
-//! a fixed pool and are summed onto the chart's output at the system volume
-//! with one clamp; chart operations leave them alone; the decision tone's
-//! waveform is the one it always had; and each start resolves against the
-//! generation current at its number, taken only through the step's cutoff.
-
 mod system_rig;
 
 use std::sync::Arc;
@@ -17,7 +11,6 @@ use system_rig::{RATE, Rig, constant, mix};
 
 const PERIOD: u32 = 480;
 
-/// A generation `id` holding `kinds`.
 fn generation(id: u64, kinds: &[(SystemKind, Arc<Sound>)]) -> SystemGeneration {
     kinds
         .iter()
@@ -26,12 +19,8 @@ fn generation(id: u64, kinds: &[(SystemKind, Arc<Sound>)]) -> SystemGeneration {
         })
 }
 
-/// S7, S8: starts of one kind overlap, each in its own voice, summed at the
-/// system volume; a full pool refuses a start without touching the voices
-/// sounding; the sum is clamped once, after every voice.
 #[test]
 fn starts_overlap_the_pool_bounds_and_one_clamp() {
-    // Three starts of a constant 0.2 at volume 0.45: 0.27.
     let level = 6_554_i16;
     let mut voices = SystemVoices::new(RATE);
     let mut rig = Rig::new();
@@ -54,8 +43,6 @@ fn starts_overlap_the_pool_bounds_and_one_clamp() {
         &out[..4]
     );
 
-    // 32 voices at 32 phases of a ramp, then a 33rd start: refused and
-    // counted, and the 32 sound on exactly as without it.
     let ramp = Arc::new(Sound::mono(
         (0..48_000)
             .map(|i| i16::try_from(i % 3_000).unwrap() - 1_500)
@@ -92,7 +79,6 @@ fn starts_overlap_the_pool_bounds_and_one_clamp() {
         "a voice changed when the pool was full"
     );
 
-    // +0.75, +0.75, -0.75 at volume 1: 0.75 with one clamp at the end.
     let mut voices = SystemVoices::new(RATE);
     let mut rig = Rig::new();
     rig.install(
@@ -114,16 +100,11 @@ fn starts_overlap_the_pool_bounds_and_one_clamp() {
     assert!(out.iter().all(|&x| x == 0.75), "{:?}", &out[..4]);
 }
 
-/// An engine with nothing of a chart to play.
 fn silent_engine() -> AudioEngine {
     let empty = Arc::new(SoundBank::from_sounds(RATE, Vec::new()));
     AudioEngine::new(empty, &[], RATE, PERIOD, 64, 64).unwrap()
 }
 
-/// Steps a silent engine past its priming wakes, applies `setup` to its
-/// system voices, and steps it `steps` more times, calling `before(e, k,
-/// at)` before step `k` with the last timed wake: the samples from then
-/// on.
 fn system_run(
     setup: impl FnOnce(&mut SystemVoices, &mut Rig),
     steps: usize,
@@ -151,9 +132,6 @@ fn system_run(
     (e, out.samples()[from..].to_vec())
 }
 
-/// S8: a loop, a one-shot and the tone sound on, sample for sample,
-/// through a bank's replacement, a stop, a restart, a seek, and a
-/// ring-out to its end: none of them touches a system voice.
 #[test]
 fn system_voices_survive_chart_operations() {
     let setup = |voices: &mut SystemVoices, rig: &mut Rig| {
@@ -216,21 +194,12 @@ fn system_voices_survive_chart_operations() {
     assert_eq!(through.len(), alone.len());
 }
 
-/// FNV-1a over the samples' bits.
 fn checksum(samples: &[f32]) -> u64 {
     samples.iter().fold(0xcbf2_9ce4_8422_2325, |h, x| {
         (h ^ u64::from(x.to_bits())).wrapping_mul(0x0100_0000_01b3)
     })
 }
 
-/// S11: the decision tone, asked for through the control step, is the
-/// tone the engine synthesized before the system voices existed: 28 800
-/// frames at 48 kHz, at system volumes 1 and 0.45, against values captured
-/// from that engine (32 frames' left samples and a checksum of every
-/// sample), both channels alike, silent after its end. The values were
-/// captured on Windows, the platform the player ships on: the tone is
-/// `f32::sin`, whose last bits differ between platforms' maths libraries,
-/// so other platforms check the length, the channels and the silence.
 #[test]
 fn the_tone_waveform_is_unchanged() {
     let reference: [(f32, u64, [u32; 32]); 2] = [
@@ -342,11 +311,9 @@ fn the_tone_waveform_is_unchanged() {
     }
 }
 
-/// The decision sound's level in a generation's `decide`.
 const A_DECIDE: i16 = 8_192;
 const B_DECIDE: i16 = 16_384;
 
-/// The left sample the voices make now at volume 1.
 fn level(voices: &mut SystemVoices) -> f32 {
     mix(voices, 1, 1.0)[0]
 }
@@ -355,8 +322,6 @@ fn with_decide(id: u64, level: i16) -> SystemGeneration {
     generation(id, &[(SystemKind::Decide, constant(level, 48_000))])
 }
 
-/// Voices with generation A (id 1) installed, `decide` at `A_DECIDE` when
-/// `a_has` it.
 fn with_a(a_has: bool) -> (SystemVoices, Rig) {
     let mut voices = SystemVoices::new(RATE);
     let mut rig = Rig::new();
@@ -370,12 +335,6 @@ fn with_a(a_has: bool) -> (SystemVoices, Rig) {
     (voices, rig)
 }
 
-/// S7, S13: a decision sound plays the `decide` of the generation current
-/// at its number and the tone when that one has none, whichever ring its
-/// install and its start came in; starts and installs are taken in number
-/// order only up to the snapshot's cutoff, and a merge ends at an install
-/// that finds the retired slot taken, holding everything numbered above it
-/// and the tone request.
 #[test]
 fn decide_resolves_against_the_generation_it_plays_from() {
     let b = |has: bool| {
@@ -388,8 +347,6 @@ fn decide_resolves_against_the_generation_it_plays_from() {
     let a_level = f32::from(A_DECIDE) / 32_768.0;
     let b_level = f32::from(B_DECIDE) / 32_768.0;
 
-    // (i) A has it, B lacks it; start 10, install B 11: A's, from A
-    // retired.
     let (mut voices, mut rig) = with_a(true);
     rig.start(10, SystemKind::Decide);
     rig.install(11, b(false));
@@ -399,7 +356,6 @@ fn decide_resolves_against_the_generation_it_plays_from() {
     assert!(!voices.tone_sounding());
     assert_eq!(level(&mut voices), a_level);
 
-    // (ii) the same generations, install B 10, start 11: the tone.
     let (mut voices, mut rig) = with_a(true);
     rig.install(10, b(false));
     rig.start(11, SystemKind::Decide);
@@ -408,7 +364,6 @@ fn decide_resolves_against_the_generation_it_plays_from() {
     assert_eq!(voices.sounding(), 0);
     assert_eq!(rig.returned(), [GenId(1)]);
 
-    // (iii) A lacks it, B has it; start 10, install 11: the tone.
     let (mut voices, mut rig) = with_a(false);
     rig.start(10, SystemKind::Decide);
     rig.install(11, b(true));
@@ -416,7 +371,6 @@ fn decide_resolves_against_the_generation_it_plays_from() {
     assert!(voices.tone_sounding());
     assert_eq!(voices.sounding(), 0);
 
-    // (iv) install 10, start 11: B's.
     let (mut voices, mut rig) = with_a(false);
     rig.install(10, b(true));
     rig.start(11, SystemKind::Decide);
@@ -424,9 +378,6 @@ fn decide_resolves_against_the_generation_it_plays_from() {
     assert!(!voices.tone_sounding());
     assert_eq!(level(&mut voices), b_level);
 
-    // (v) two installs in one snapshot: B 10, decide 11, the empty install
-    // 12, decide 13. 11 is below the empty install's stop and sounds
-    // nothing; 13 is the tone; A and B both go back.
     let (mut voices, mut rig) = with_a(true);
     rig.install(10, b(true));
     rig.start(11, SystemKind::Decide);
@@ -439,11 +390,6 @@ fn decide_resolves_against_the_generation_it_plays_from() {
     assert!(voices.tone_sounding());
     assert_eq!(rig.returned(), [GenId(1), GenId(2)]);
 
-    // Again behind a taken retired slot: R (id 1) holds a loop, A (id 3)
-    // is current, the stops are raised to 12 and the tone is asked for.
-    // The step applies nothing of 10-13, ends R's loop, sends R back at
-    // its sweep and holds the tone; the next applies 10-13 and then starts
-    // it.
     let mut voices = SystemVoices::new(RATE);
     let mut rig = Rig::new();
     rig.install(
@@ -489,8 +435,6 @@ fn decide_resolves_against_the_generation_it_plays_from() {
     assert_eq!(voices.install_waits(), 1);
     assert_eq!(rig.returned(), [GenId(1), GenId(3), GenId(2)]);
 
-    // (vi) the cutoff: B 10 and decide 11 in their rings, cutoff 9:
-    // neither is taken; cutoff 11: B's.
     let (mut voices, mut rig) = with_a(true);
     rig.install(10, b(true));
     rig.start(11, SystemKind::Decide);
@@ -501,8 +445,6 @@ fn decide_resolves_against_the_generation_it_plays_from() {
     rig.apply(&mut voices, 11);
     assert_eq!(voices.current(), Some(GenId(2)));
     assert_eq!(level(&mut voices), b_level);
-    // A straddler numbered 9, from another producer, arriving the step
-    // after B's install: against B.
     let (mut voices, mut rig) = with_a(true);
     rig.install(10, b(true));
     rig.apply(&mut voices, 10);
@@ -512,12 +454,8 @@ fn decide_resolves_against_the_generation_it_plays_from() {
     assert_eq!(level(&mut voices), b_level);
 }
 
-/// The volume the reserved-voice tests mix at: 32 ramps and four more
-/// voices stay far below full scale, so no sample is clamped.
 const PART_VOLUME: f32 = 1.0 / 64.0;
 
-/// A ramp from `-amplitude` up to `amplitude` every `period` frames, a
-/// second long: a voice restarted or moved changes its samples.
 fn ramp(amplitude: i16, period: i16) -> Arc<Sound> {
     let step = 2 * i32::from(amplitude) / i32::from(period);
     Arc::new(Sound::mono(
@@ -527,8 +465,6 @@ fn ramp(amplitude: i16, period: i16) -> Arc<Sound> {
     ))
 }
 
-/// Generation `id` with a ramp for `f-open` and each reserved kind but
-/// `decide`, each of its own shape.
 fn reserved_kit(id: u64) -> SystemGeneration {
     generation(
         id,
@@ -541,7 +477,6 @@ fn reserved_kit(id: u64) -> SystemGeneration {
     )
 }
 
-/// Voices with `g` installed at 1, and the last number used.
 fn installed(g: SystemGeneration) -> (SystemVoices, Rig, u64) {
     let mut voices = SystemVoices::new(RATE);
     let mut rig = Rig::new();
@@ -550,8 +485,6 @@ fn installed(g: SystemGeneration) -> (SystemVoices, Rig, u64) {
     (voices, rig, 1)
 }
 
-/// Fills the one-shot part with `f-open` starts at 32 phases, each
-/// followed by three frames.
 fn fill(voices: &mut SystemVoices, rig: &mut Rig, seq: &mut u64) {
     for _ in 0..SYSTEM_VOICES {
         *seq += 1;
@@ -561,7 +494,6 @@ fn fill(voices: &mut SystemVoices, rig: &mut Rig, seq: &mut u64) {
     }
 }
 
-/// `start` numbered after `seq`, applied in a step of its own.
 fn step(voices: &mut SystemVoices, rig: &mut Rig, seq: &mut u64, start: SystemStart) {
     *seq += 1;
     rig.push(SystemStart { seq: *seq, ..start });
@@ -586,12 +518,10 @@ const fn looping(kind: SystemKind, generation: u64) -> SystemStart {
     }
 }
 
-/// Whether two outputs are the same, bit for bit.
 fn same(a: &[f32], b: &[f32]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
-/// Whether `sum` is `a` plus `b`, sample for sample, to rounding.
 fn sums(sum: &[f32], a: &[f32], b: &[f32]) -> bool {
     sum.len() == a.len()
         && a.len() == b.len()
@@ -601,12 +531,6 @@ fn sums(sum: &[f32], a: &[f32], b: &[f32]) -> bool {
             .all(|(s, (x, y))| (s - (x + y)).abs() < 1e-6)
 }
 
-/// S16: a loop kind's start takes its own reserved voice, so a burst that
-/// fills the one-shot part never refuses it, and the one-shots never take
-/// a reserved voice; a second start of a reserved kind while its voice
-/// sounds is dropped and counted, never restarting it, and a start above
-/// its kind's stop sounds; a loop waiting for its generation starts at the
-/// install whatever the one-shot part holds; and each part fills apart.
 #[test]
 fn a_one_shot_burst_never_refuses_a_loop() {
     let full = || {
@@ -625,8 +549,6 @@ fn a_one_shot_burst_never_refuses_a_loop() {
         (voices, rig, seq)
     };
 
-    // The part full, then a looped `select`: it sounds, and the 32 sound
-    // on as they would without it.
     let (mut voices, mut rig, mut seq) = with_select();
     let (mut part, _, _) = full();
     let (mut alone, mut alone_rig, mut alone_seq) = installed(reserved_kit(1));
@@ -650,7 +572,6 @@ fn a_one_shot_burst_never_refuses_a_loop() {
     assert!(select.iter().any(|&x| x != 0.0));
     assert!(sums(&both, &part, &select), "a voice changed");
 
-    // A 33rd `f-open`: refused and counted, `select` and the 32 unchanged.
     let (mut burst, mut burst_rig, mut burst_seq) = with_select();
     let (mut without, _, _) = with_select();
     step(
@@ -665,7 +586,6 @@ fn a_one_shot_burst_never_refuses_a_loop() {
         &mix(&mut without, 480, PART_VOLUME)
     ));
 
-    // A looped `clear` and a `fail` that does not loop: both sound.
     step(
         &mut voices,
         &mut rig,
@@ -682,8 +602,6 @@ fn a_one_shot_burst_never_refuses_a_loop() {
         (SYSTEM_VOICES + 3, 3, 0)
     );
 
-    // A second `select` while the first sounds: refused and counted, the
-    // first's samples unchanged.
     let second = |again: bool| {
         let (mut voices, mut rig, mut seq) = with_select();
         mix(&mut voices, 480, PART_VOLUME);
@@ -702,8 +620,6 @@ fn a_one_shot_burst_never_refuses_a_loop() {
     assert_eq!((refused, none), (1, 0));
     assert!(same(&again, &once_only), "the sounding select changed");
 
-    // A stop of `select`, then a `select` above it, in one snapshot: the
-    // new one sounds, from its start.
     let restarted = |stop: bool| {
         let (mut voices, mut rig, seq) = with_select();
         mix(&mut voices, 480, PART_VOLUME);
@@ -723,8 +639,6 @@ fn a_one_shot_burst_never_refuses_a_loop() {
     assert_eq!((refused, reserved), (0, 1));
     assert!(!same(&fresh, &on), "the new select starts from its start");
 
-    // The waiting loop: the 32 sound from A, a `select` bound to B waits,
-    // and B's install starts it from B.
     let (mut voices, mut rig, mut seq) = full();
     step(
         &mut voices,
@@ -748,8 +662,6 @@ fn a_one_shot_burst_never_refuses_a_loop() {
         "the loop started at the install"
     );
 
-    // Each part apart: with `select`, `clear` and `fail` sounding, 32
-    // `f-open` starts all sound and a 33rd is refused.
     let (mut voices, mut rig, mut seq) = installed(reserved_kit(1));
     step(
         &mut voices,
@@ -778,15 +690,9 @@ fn a_one_shot_burst_never_refuses_a_loop() {
     assert_eq!(voices.refused(), 1);
 }
 
-/// The decision sound's level and length in the reserved-voice test.
 const DECIDE_LEVEL: i16 = 9_830;
 const DECIDE_FRAMES: usize = 9_600;
 
-/// S16, S13: the decision sound takes its own reserved voice, so it sounds
-/// over a full one-shot part and beside the three loop kinds; a second one
-/// while it sounds is dropped and counted, never restarting it; one above
-/// its kind's stop sounds; and a decision that falls back to the tone takes
-/// no voice.
 #[test]
 fn decide_sounds_over_a_full_one_shot_part() {
     let kit =
@@ -803,8 +709,6 @@ fn decide_sounds_over_a_full_one_shot_part() {
         (voices, rig, seq)
     };
 
-    // Over the full part: the output gains the decision sound's level at
-    // the volume, the 32 unchanged.
     let (mut voices, _, _) = with_decide();
     let (mut part, _, _) = full();
     assert_eq!(
@@ -823,7 +727,6 @@ fn decide_sounds_over_a_full_one_shot_part() {
         without[0]
     );
 
-    // A 33rd `f-open`: refused, the decision sound unchanged to its end.
     let thirty_third = |start: bool| {
         let (mut voices, mut rig, mut seq) = with_decide();
         if start {
@@ -841,7 +744,6 @@ fn decide_sounds_over_a_full_one_shot_part() {
     assert_eq!((refused, none), (1, 0));
     assert!(same(&with, &without));
 
-    // Beside `select`, `clear` and `fail`, over the full part: it sounds.
     let (mut voices, mut rig, mut seq) = installed(kit(1));
     step(
         &mut voices,
@@ -872,8 +774,6 @@ fn decide_sounds_over_a_full_one_shot_part() {
         (SYSTEM_VOICES + 4, 4, 0)
     );
 
-    // A second decision sound while the first sounds: refused and counted,
-    // the first ending where it would have.
     let second = |again: bool| {
         let (mut voices, mut rig, mut seq) = with_decide();
         mix(&mut voices, 4_800, 1.0);
@@ -887,8 +787,6 @@ fn decide_sounds_over_a_full_one_shot_part() {
     assert_eq!((refused, none), (1, 0));
     assert!(same(&again, &once_only), "the sounding decide changed");
 
-    // A stop of `decide`, then one above it, in one snapshot: the new one
-    // sounds from its start, past where the first would have ended.
     let restarted = |stop: bool| {
         let (mut voices, mut rig, seq) = with_decide();
         mix(&mut voices, 4_800, 1.0);
@@ -908,8 +806,6 @@ fn decide_sounds_over_a_full_one_shot_part() {
     assert_eq!((refused, reserved), (0, 1));
     assert!(!same(&fresh, &on), "the new decide sounds from its start");
 
-    // The tone takes no reserved voice: B lacks `decide`, the part is full,
-    // and a decision sound is the tone.
     let (mut voices, mut rig, mut seq) = installed(reserved_kit(2));
     fill(&mut voices, &mut rig, &mut seq);
     step(&mut voices, &mut rig, &mut seq, once(SystemKind::Decide));
@@ -924,29 +820,21 @@ fn decide_sounds_over_a_full_one_shot_part() {
     );
 }
 
-/// The scroll floor at [`RATE`]: 20 ms.
 const FLOOR: usize = 960;
-/// A scroll step every 5 ms, one block each.
 const STEP_FRAMES: usize = 240;
 
-/// A sound whose frame `i` holds `i + 1`, so an output frame at volume 1
-/// names the frame of the sound it came from ([`frame_of`]).
 fn counting(frames: usize) -> Arc<Sound> {
     Arc::new(Sound::mono(
         (1..=frames).map(|i| i16::try_from(i).unwrap()).collect(),
     ))
 }
 
-/// Per output frame, the frame of a [`counting`] sound it holds (0 when
-/// silent).
 fn frame_of(out: &[f32]) -> Vec<usize> {
     out.chunks(2)
         .map(|f| usize::try_from((f[0] * 32_768.0).round() as i64).unwrap())
         .collect()
 }
 
-/// A generation with a 50 ms [`counting`] scroll sound, a decision sound
-/// and a long `f-open`.
 fn scroll_kit() -> SystemGeneration {
     generation(
         1,
@@ -958,10 +846,6 @@ fn scroll_kit() -> SystemGeneration {
     )
 }
 
-/// 400 blocks of 5 ms at volume 1, with a scroll start every `every`
-/// blocks when `every` is not 0 and each of `others` (block, kind) started
-/// in its block: the output, the most voices sounding after a step, and
-/// the starts refused.
 fn scroll_run(every: usize, others: &[(usize, SystemKind)]) -> (Vec<f32>, usize, u64) {
     let (mut voices, mut rig, mut seq) = installed(scroll_kit());
     let mut out = Vec::new();
@@ -984,11 +868,6 @@ fn scroll_run(every: usize, others: &[(usize, SystemKind)]) -> (Vec<f32>, usize,
     (out, most, voices.refused())
 }
 
-/// Selection's scroll restarts one voice of its own, never refused: a
-/// start every 5 ms for 2 s keeps one voice sounding, restarted from its
-/// first frame exactly every 20 ms of output frames, each restart cutting
-/// the sound before; starts further apart than the floor each restart it
-/// at once.
 #[test]
 fn a_scroll_burst_restarts_one_voice_at_the_floor() {
     let (out, most, refused) = scroll_run(1, &[]);
@@ -997,7 +876,6 @@ fn a_scroll_burst_restarts_one_voice_at_the_floor() {
     let want: Vec<usize> = (0..frames.len()).map(|f| f % FLOOR + 1).collect();
     assert_eq!(frames, want);
 
-    // A start every 30 ms: each sounds at its own block's first frame.
     let (out, most, refused) = scroll_run(6, &[]);
     assert_eq!((most, refused), (1, 0));
     let frames = frame_of(&out);
@@ -1007,9 +885,6 @@ fn a_scroll_burst_restarts_one_voice_at_the_floor() {
     assert_eq!(frames, want);
 }
 
-/// A scroll burst never refuses, delays or cuts another kind: a `decide`
-/// and an `f-open` started during it sound from their own block's first
-/// frame, and the output is the burst's plus each of theirs.
 #[test]
 fn a_scroll_burst_leaves_decide_and_the_one_shots_alone() {
     let others = [(37, SystemKind::Decide), (11, SystemKind::FolderOpen)];
@@ -1025,13 +900,8 @@ fn a_scroll_burst_leaves_decide_and_the_one_shots_alone() {
     assert!(sums(&all, &scroll, &rest), "a kind was cut or moved");
 }
 
-/// A restart waiting for the floor plays from the generation it was
-/// started against, which stays retired until it ends, even when the
-/// scroll's sound before it has ended; a stop of `scratch` above it drops
-/// it.
 #[test]
 fn a_waiting_restart_keeps_its_generation_and_a_stop_drops_it() {
-    // A 100-frame scroll sound, silent again well before the floor.
     let short = || generation(1, &[(SystemKind::Scratch, counting(100))]);
     let (mut voices, mut rig, _) = installed(short());
     rig.start(2, SystemKind::Scratch);
@@ -1059,7 +929,6 @@ fn a_waiting_restart_keeps_its_generation_and_a_stop_drops_it() {
     rig.sweep(&mut voices);
     assert_eq!(rig.returned(), [GenId(1)]);
 
-    // Waiting again, then stopped above it: nothing sounds.
     let (mut voices, mut rig, _) = installed(short());
     rig.start(2, SystemKind::Scratch);
     rig.apply(&mut voices, 2);

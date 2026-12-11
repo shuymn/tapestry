@@ -1,6 +1,3 @@
-//! Sound bank loading: dedupe, the caps of design.md "Audio", decoding and rate
-//! conversion. Every sound is generated here as WAV bytes.
-
 mod common;
 
 use std::thread;
@@ -32,9 +29,7 @@ fn identical_files_are_stored_once() {
     let b = put(dir.path(), "b.wav", &wav(RATE, 1, &a_samples));
     let c = put(dir.path(), "c.wav", &wav(RATE, 2, &c_samples));
     let junk = put(dir.path(), "junk.wav", b"not a sound");
-    // Sounds: a, b (same bytes as a), c, a again by path, unresolved.
     let mut chart = chart_of(&[Some(a.clone()), Some(b), Some(c), Some(a), None]);
-    // An unreferenced sound is never read: its junk would warn.
     chart.sounds.push(bms_model::SoundRef {
         name: "unused.wav".into(),
         path: Some(junk),
@@ -96,10 +91,6 @@ fn file_reads_follow_what_the_bank_read() {
     );
 }
 
-/// Four stereo sounds each declaring the 10-minute cap (28 800 000 frames at
-/// 48 kHz, 115 200 000 bytes) and a fifth declaring the rest of 512 MiB:
-/// 536 870 912 − 4 × 115 200 000 = 76 070 912 bytes = 19 017 728 frames
-/// (by hand). Each file carries only 16 frames.
 fn declared_bank(last_frames: u64) -> Vec<Vec<u8>> {
     (0..5)
         .map(|k| {
@@ -125,18 +116,13 @@ fn load_files(
 
 #[test]
 fn bank_over_memory_cap_is_refused_before_decoding() {
-    // One decode thread, so the declared sizes add up in sound order and
-    // the fifth sound is the one that crosses the cap.
     let limits = BankLimits {
         max_decode_threads: 1,
         ..BankLimits::default()
     };
-    // Exactly at the cap: accepted, and decoding finds the short data.
     let bank = load_files(&declared_bank(19_017_728), RATE, &limits).unwrap();
     assert_eq!(bank.stored_count(), 5);
     assert_eq!(bank.get(SoundId(4)).unwrap().frames(), 16);
-    // One frame over: refused from the declared counts. Decoding would have
-    // found only 16 frames per file, far under the cap.
     let err = load_files(&declared_bank(19_017_729), RATE, &limits).unwrap_err();
     assert_eq!(
         err,
@@ -166,9 +152,6 @@ fn sound_over_length_cap_is_refused_before_decoding() {
             limit: 28_800_000,
         }
     );
-    // The declared count is converted to the device rate first: 26 460 001
-    // frames at 44.1 kHz are ceil(26 460 001 × 48 000 / 44 100) =
-    // 28 800 002 at 48 kHz (by hand).
     let resampled = wav_declaring(44_100, 1, 26_460_001, &ramp(16, 7, 5));
     assert_eq!(
         load_files(&[resampled], RATE, &limits).unwrap_err(),
@@ -184,7 +167,6 @@ fn sound_over_length_cap_is_refused_before_decoding() {
 
 #[test]
 fn sound_without_declared_length_is_bounded_while_decoding() {
-    // A 1-second cap at 8 kHz is 8000 frames.
     let limits = BankLimits {
         max_sound_seconds: 1,
         ..BankLimits::default()
@@ -234,10 +216,6 @@ fn bank_without_declared_lengths_is_bounded_while_decoding() {
 
 #[test]
 fn source_and_converted_pcm_are_charged_while_converting() {
-    // 400 frames at 16 kHz become 200 at 8 kHz. Converting holds both, 800
-    // source bytes plus 400 converted bytes, and the stage's workspace
-    // bound W, so a cap of 1199 + W refuses it and 1200 + W does not,
-    // though the stored sound is only 400 bytes.
     let file = || vec![wav_streaming(16_000, 1, &ramp(400, 5, 9))];
     let limits = |max_bank_bytes| BankLimits {
         max_bank_bytes,
@@ -264,9 +242,6 @@ fn source_and_converted_pcm_are_charged_while_converting() {
 
 #[test]
 fn speed_stage_charges_its_input_output_and_workspace() {
-    // 400 frames at the device rate become 800 at 50 %: 800 input bytes,
-    // 1600 output bytes and the speed stage's workspace bound W, so a cap
-    // of 2399 + W refuses it and 2400 + W does not.
     let half = Speed::SLOWEST;
     let limits = |max_bank_bytes| BankLimits {
         max_bank_bytes,
@@ -296,11 +271,6 @@ fn speed_stage_charges_its_input_output_and_workspace() {
 
 #[test]
 fn pcm_is_charged_at_its_allocation_while_growing() {
-    // 20 000 mono frames are 40 000 bytes. Declared, they are allocated
-    // exactly once and fit a 40 000-byte bank. Streamed, the buffer grows
-    // packet by packet; while it reallocates, the old and new buffers are
-    // both charged, so the same bank refuses it, though the stored sound,
-    // shrunk to its length, is the same 40 000 bytes.
     let samples = ramp(20_000, -7, 3);
     let limits = |max_bank_bytes| BankLimits {
         max_bank_bytes,
@@ -325,8 +295,6 @@ fn pcm_is_charged_at_its_allocation_while_growing() {
 
 #[test]
 fn raw_bytes_held_at_once_stay_within_one_file_per_worker() {
-    // 32 files of 1 MiB padding and 16 frames of audio, each contents
-    // twice: 32 MiB read in all, 16 distinct sounds of 32 bytes.
     let pad = 1 << 20;
     let files: Vec<Vec<u8>> = (0..32)
         .map(|k| wav_padded(RATE, 1, &ramp(16, (k / 2) as i16 * 40 + 1, 1), pad))
@@ -351,8 +319,6 @@ fn raw_bytes_held_at_once_stay_within_one_file_per_worker() {
 
 #[test]
 fn file_over_size_cap_is_refused_before_decoding() {
-    // A WAV of n mono frames is 44 + 2n bytes: 478 frames are 1000 bytes.
-    // Reading stops one byte past the cap, so the excess reads as 1001.
     let limits = BankLimits {
         max_file_bytes: 1_000,
         ..BankLimits::default()
@@ -395,8 +361,6 @@ fn undecodable_files_are_left_silent_with_a_warning() {
 
 #[test]
 fn malformed_header_that_breaks_the_decoder_is_left_silent() {
-    // 32 768 channels of 16-bit samples: the block alignment the header
-    // implies does not fit in 16 bits.
     let huge = wav(RATE, 32_768, &ramp(64, 3, 1));
     let good = wav(RATE, 1, &ramp(64, 4, 1));
     let bank = load_files(&[huge, good], RATE, &BankLimits::default()).unwrap();
@@ -406,8 +370,6 @@ fn malformed_header_that_breaks_the_decoder_is_left_silent() {
 
 #[test]
 fn source_rate_outside_the_range_is_left_silent() {
-    // u32::MAX would size the resampler's FFT at gigabytes from a one-frame
-    // file. 8 kHz and 384 kHz are the edges of the range.
     let files: Vec<Vec<u8>> = [u32::MAX, 7_999, 8_000, 384_000, 384_001]
         .iter()
         .enumerate()
@@ -415,8 +377,6 @@ fn source_rate_outside_the_range_is_left_silent() {
         .collect();
     let bank = load_files(&files, RATE, &BankLimits::default()).unwrap();
     assert_eq!(warned(&bank), [SoundId(0), SoundId(1), SoundId(4)]);
-    // 16 frames: ceil(16 × 6) = 96 at 48 kHz from 8 kHz, ceil(16 / 8) = 2
-    // from 384 kHz (by hand).
     assert_eq!(bank.get(SoundId(2)).unwrap().frames(), 96);
     assert_eq!(bank.get(SoundId(3)).unwrap().frames(), 2);
 }
@@ -444,8 +404,6 @@ fn source_at_the_device_rate_is_copied_exactly() {
 
 #[test]
 fn source_at_another_rate_is_converted_with_its_length_and_onset() {
-    // One second of a 1 kHz tone at 44.1 kHz becomes exactly 48 000 frames
-    // of the same tone at 48 kHz, with no delay before its first cycle.
     let amp = 16_000.0;
     let tone = |rate: f64, n: usize| -> Vec<i16> {
         (0..n)
@@ -461,7 +419,6 @@ fn source_at_another_rate_is_converted_with_its_length_and_onset() {
     let got = bank.get(SoundId(0)).unwrap().samples();
     assert_eq!(got.len(), 48_000);
     let want = tone(48_000.0, 48_000);
-    // Away from the edges, where the clip starts and stops abruptly.
     let worst = (1_000..47_000)
         .map(|i| (i32::from(got[i]) - i32::from(want[i])).abs())
         .max()
@@ -471,13 +428,6 @@ fn source_at_another_rate_is_converted_with_its_length_and_onset() {
 
 #[test]
 fn bank_lengths_follow_the_two_stages() {
-    // A 60 s 441 Hz tone at 44.1 kHz, right at half the left: 2 880 000
-    // frames at 48 kHz, then floor(2 880 000 × 20/k) (by hand). Pitch
-    // follows speed: output frame j holds the source at j / 48 000 × k/20 s,
-    // with neither stage's delay left. The resampler centres its filter on
-    // the lower middle sample, so a stage whose transform takes an odd
-    // number of input frames (261 at 29:20) leads by half an input frame
-    // (0.5 / 48 000 s here); that offset is allowed.
     let amp = 16_000.0;
     let at = |t: f64| amp * (2.0 * std::f64::consts::PI * 441.0 * t).sin();
     let samples: Vec<i16> = (0..2_646_000)
@@ -498,7 +448,6 @@ fn bank_lengths_follow_the_two_stages() {
         assert_eq!(sound.frames(), frames, "{k}/20");
         assert_eq!(bank.bytes(), frames * 4);
         let got = sound.samples();
-        // Away from the edges, at the better of the two offsets.
         let worst = [0.0, 0.5 / 48_000.0]
             .map(|lead| {
                 (10_000..20_000)
@@ -523,9 +472,6 @@ fn bank_lengths_follow_the_two_stages() {
 
 #[test]
 fn fractional_lengths_round_up_then_down() {
-    // floor(ceil(frames × 48 000 / 44 100) × 20/k), by hand: 1000 frames
-    // are 1088.435 at 48 kHz, so 1089, then floor(1089 × 20/13) = 1675 at
-    // 65 %; one frame is 2, then 4 at 50 %.
     let dir = tmp();
     let long = put(dir.path(), "long.wav", &wav(44_100, 1, &ramp(1_000, 3, 5)));
     let one = put(dir.path(), "one.wav", &wav(44_100, 1, &[1_000]));
@@ -553,10 +499,6 @@ fn decode_pool_is_capped() {
             .stats()
             .decode_threads
     };
-    // The workers that decode at once depend on the scheduling: never past
-    // the limit or the cores, never none. That the pool reaches its cap is
-    // the unit tests' (`decode_threads_counts_the_workers_that_ran`), whose
-    // workers are held until they all decode.
     for max in [4, 2] {
         let n = threads(max, &files);
         assert!((1..=cores.min(max)).contains(&n), "{n} at {max}");
@@ -567,7 +509,6 @@ fn decode_pool_is_capped() {
 
 #[test]
 fn generated_bank_load_time_is_reported() {
-    // 200 half-second sounds, half of them at 44.1 kHz (converted).
     let files: Vec<Vec<u8>> = (0..200)
         .map(|k| {
             let rate = if k % 2 == 0 { RATE } else { 44_100 };

@@ -1,9 +1,3 @@
-//! Hand examples for section evaluation (design.md "Section Evaluation"):
-//! the half-open targets, the lead-in, conversion state carried across the
-//! start, the final deadline, the initial gauges and the gauge denominator.
-//! The preset is the tapestry preset (windows ±20/45/100/180 ms, empty POOR up
-//! to 500 ms before and 150 ms after a note).
-
 mod common;
 
 use bms_model::{Chart, ChartBuilder, NoteKind, SoundId, TimeUs};
@@ -20,7 +14,6 @@ const BPM: i64 = 150_000;
 const S: i64 = 1_000 * MS;
 const PCT: i64 = GaugeValue::PERCENT;
 
-/// `[start, end)` with a lead-in, every gauge at its preset start.
 fn section(start: i64, end: i64, lead_in: i64, preset: &RulePreset) -> Section {
     Section {
         start: TimeUs(start),
@@ -30,7 +23,6 @@ fn section(start: i64, end: i64, lead_in: i64, preset: &RulePreset) -> Section {
     }
 }
 
-/// The 10 s to 20 s section with a 2 s lead-in (lead-in start 8 s).
 fn ten_to_twenty(preset: &RulePreset) -> Section {
     section(10 * S, 20 * S, 2 * S, preset)
 }
@@ -66,7 +58,6 @@ fn empty_poors(events: &[JudgeEvent]) -> usize {
     count(events, |k| matches!(k, JudgeEventKind::EmptyPoor { .. }))
 }
 
-/// Gives every judgeable note sound 0.
 fn with_sounds(mut chart: Chart) -> Chart {
     for n in chart.lanes.iter_mut().flatten() {
         if !matches!(n.kind, NoteKind::Mine { .. }) {
@@ -78,10 +69,6 @@ fn with_sounds(mut chart: Chart) -> Chart {
 
 #[test]
 fn section_boundaries_follow_the_half_open_rule() {
-    // [10 s, 20 s): a tap at 10 s counts and one at 20 s does not; a long
-    // note ending at 20 s does not and one ending 1 µs earlier does; a mine
-    // at 10 s counts and one at 20 s does not. The tap at 19.9 s keeps
-    // the final deadline (its miss at 20.08 s) after the 20 s press.
     let chart = with_sounds(
         ChartBuilder::new(BPM)
             .sound("k.wav")
@@ -127,7 +114,6 @@ fn section_boundaries_follow_the_half_open_rule() {
             (5, 0, Poor, None)
         ]
     );
-    // The presses on lanes 2 and 3 have no target: no sound, no empty POOR.
     assert_eq!(sounds(&e.events), 2);
     assert_eq!(empty_poors(&e.events), 0);
     let mines: Vec<_> = e
@@ -143,8 +129,6 @@ fn section_boundaries_follow_the_half_open_rule() {
 
 #[test]
 fn section_targets_follow_the_table() {
-    // The five cases of design.md "Section Evaluation" for [10 s, 20 s),
-    // and a mine on each edge.
     let chart = ChartBuilder::new(BPM)
         .tap(lane(1), TimeUs(10 * S))
         .tap(lane(2), TimeUs(20 * S))
@@ -164,8 +148,6 @@ fn section_targets_follow_the_table() {
 
 #[test]
 fn ln_crossing_a_section_edge_is_excluded() {
-    // Each long note held for its whole length; only the one inside
-    // [10 s, 20 s) counts.
     let chart = ChartBuilder::new(BPM)
         .long(lane(1), TimeUs(9_900 * MS), TimeUs(15 * S))
         .long(lane(2), TimeUs(15 * S), TimeUs(20 * S))
@@ -202,7 +184,6 @@ fn ln_crossing_a_section_edge_is_excluded() {
         count(&e.events, |k| matches!(k, JudgeEventKind::LnHeld { .. })),
         1
     );
-    // The final deadline is the one long note's end.
     let ev = Evaluator::new(
         &chart,
         &preset,
@@ -216,8 +197,6 @@ fn ln_crossing_a_section_edge_is_excluded() {
     assert_eq!(ev.final_deadline(), TimeUs(20 * S - 1));
 }
 
-/// A tap with a sound on lane 1 at 10 s and one on lane 2 at 12 s, in the
-/// 10 s to 20 s section, with lane-1 presses at `presses`.
 fn lead_in(presses: &[i64], section: bool) -> Evaluation {
     let chart = with_sounds(
         ChartBuilder::new(BPM)
@@ -233,7 +212,6 @@ fn lead_in(presses: &[i64], section: bool) -> Evaluation {
         .iter()
         .flat_map(|&t| [press(t, 0, 1), release(t + 1, 0, 1)])
         .collect();
-    // Lane 2's first target is 2.1 s after this press.
     events.extend([press(9_900 * MS, 0, 2), release(9_910 * MS, 0, 2)]);
     events.sort_by_key(|e| e.received);
     let s = section.then(|| ten_to_twenty(&preset));
@@ -242,8 +220,6 @@ fn lead_in(presses: &[i64], section: bool) -> Evaluation {
 
 #[test]
 fn lead_in_press_outside_first_early_window_is_ignored() {
-    // Before the lead-in (7.9 s), and in it 500 ms early, inside the empty
-    // POOR distance, and 1 µs before the early BAD edge at 9.82 s.
     let presses = [7_900 * MS, 9_500 * MS, 9_820 * MS - 1];
     let e = lead_in(&presses, true);
     assert_eq!(empty_poors(&e.events), 0);
@@ -252,7 +228,6 @@ fn lead_in_press_outside_first_early_window_is_ignored() {
         judgments(&e.events),
         [(1, 0, Poor, None), (2, 0, Poor, None)]
     );
-    // The same presses in a whole-chart play: an empty POOR and sounds.
     let whole = lead_in(&presses, false);
     assert!(empty_poors(&whole.events) > 0);
     assert!(sounds(&whole.events) > 0);
@@ -270,10 +245,6 @@ fn lead_in_press_on_the_first_early_edge_is_judged() {
 
 #[test]
 fn lead_in_release_judges_a_long_note_taken_in_the_lead_in() {
-    // The first target is a long note from 10 s to 10.18 s. Pressed at
-    // 9.97 s (30 ms early, a GREAT head) and released at 9.99 s, still in
-    // the lead-in and before the head: 190 ms before its end, which the
-    // LN-end edges (100/150/200 ms) grade GOOD, the worse of the two.
     let chart = ChartBuilder::new(BPM)
         .long(lane(1), TimeUs(10 * S), TimeUs(10_180 * MS))
         .build()
@@ -315,9 +286,6 @@ fn lead_in_release_judges_a_long_note_taken_in_the_lead_in() {
 
 #[test]
 fn held_across_section_start_is_not_a_press() {
-    // Lane 1 pressed before the lead-in, lane 2 held in the snapshot, lane
-    // 3 pressed in the lead-in, all held across the start: neither the tap
-    // nor the long note's head is pressed, and the mine on lane 3 hits.
     let chart = with_sounds(
         ChartBuilder::new(BPM)
             .sound("k.wav")
@@ -376,8 +344,6 @@ fn turn(at: i64, by: i32) -> PhysicalInputEvent {
     }
 }
 
-/// A scratch tap at 10 s, a relative axis pressing after 2 and released
-/// 100 ms after it stops, and the axis turned at `turns`.
 fn scratch(turns: &[(i64, i32)]) -> Evaluation {
     let chart = with_sounds(
         ChartBuilder::new(BPM)
@@ -411,13 +377,9 @@ fn scratch(turns: &[(i64, i32)]) -> Evaluation {
 
 #[test]
 fn pending_scratch_release_at_lead_in_start_carries_over() {
-    // Pressed 50 ms before the lead-in start, released by its deadline 50
-    // ms into the lead-in, silently; the turn at 9.99 s is a new press.
     let e = scratch(&[(7_950 * MS, 2), (9_990 * MS, 2)]);
     assert_eq!(judgments(&e.events), [(0, 0, Perfect, Some(-10 * MS))]);
     assert_eq!(e.events.first().map(|ev| ev.time), Some(TimeUs(9_990 * MS)));
-    // Kept turning from before the lead-in through the note: the lane
-    // stays pressed, with no press edge, and the tap is missed.
     let held: Vec<_> = (0..45).map(|k| (7_950 * MS + k * 50 * MS, 2)).collect();
     let e = scratch(&held);
     assert_eq!(judgments(&e.events), [(0, 0, Poor, None)]);
@@ -426,8 +388,6 @@ fn pending_scratch_release_at_lead_in_start_carries_over() {
 
 #[test]
 fn section_finalizes_through_its_final_deadline() {
-    // The tap at 19.5 s misses at 19.68 s; the long note held through its
-    // end at 19.9 s is the final deadline.
     let chart = ChartBuilder::new(BPM)
         .tap(lane(1), TimeUs(19_500 * MS))
         .long(lane(2), TimeUs(18 * S), TimeUs(19_900 * MS))
@@ -435,8 +395,6 @@ fn section_finalizes_through_its_final_deadline() {
         .build()
         .unwrap();
     let mut preset = rules::tapestry();
-    // Wide enough that a press after the final deadline would be an empty
-    // POOR if it were judged.
     preset.tables.keys.empty_poor.behind = TimeUs(S);
     let dev = device(&[0]);
     let s = ten_to_twenty(&preset);
@@ -469,7 +427,6 @@ fn section_finalizes_through_its_final_deadline() {
         out.last().map(|e| (e.time, e.kind)),
         Some((TimeUs(19_900 * MS), JudgeEventKind::SongEnd))
     );
-    // A press 1 µs after the final deadline is not judged.
     let late = [press(19_900 * MS + 1, 0, 1), release(19_950 * MS, 0, 1)];
     let without = eval_with(
         &chart,
@@ -521,8 +478,6 @@ fn section_without_targets_completes_at_its_start() {
     assert_eq!(kinds, [(TimeUs(30 * S), JudgeEventKind::SongEnd)]);
 }
 
-/// The tapestry gauges (normal, survival) from `initial` after the section's
-/// one tap at 10 s, pressed on time or missed.
 fn gauges_after(press_it: bool, initial: [i64; 2]) -> Result<Vec<GaugeValue>, EvalError> {
     let chart = ChartBuilder::new(BPM)
         .tap(lane(1), TimeUs(10 * S))
@@ -560,8 +515,6 @@ fn gauges_after(press_it: bool, initial: [i64; 2]) -> Result<Vec<GaugeValue>, Ev
         events,
         Some(s),
     );
-    // Each gauge started at the section's value for it, and the axis ends
-    // at the section's final deadline, the tap's miss.
     let starts: Vec<_> = e.gauges.iter().map(|g| g.start).collect();
     assert_eq!(starts, initial.map(GaugeValue));
     assert_eq!(e.final_deadline, deadline);
@@ -571,15 +524,10 @@ fn gauges_after(press_it: bool, initial: [i64; 2]) -> Result<Vec<GaugeValue>, Ev
 
 #[test]
 fn initial_gauge_is_applied() {
-    // Two notes over the chart: a PERFECT adds floor(160,000 × 100 / 2)
-    // = 8,000,000 (80 %) to the normal gauge, 0.16 % to the survival one.
     assert_eq!(
         gauges_after(true, [10 * PCT, 50 * PCT]),
         Ok(vec![GaugeValue(90 * PCT), GaugeValue(50 * PCT + 16_000)])
     );
-    // At the limits: the normal gauge at its 100 % maximum stays there; at
-    // its 2 % minimum a POOR (−6 %) keeps it there. The survival gauge at
-    // 100 % loses 9 %.
     assert_eq!(
         gauges_after(true, [100 * PCT, 100 * PCT]),
         Ok(vec![GaugeValue(100 * PCT), GaugeValue(100 * PCT)])
@@ -588,7 +536,6 @@ fn initial_gauge_is_applied() {
         gauges_after(false, [2 * PCT, 100 * PCT]),
         Ok(vec![GaugeValue(2 * PCT), GaugeValue(91 * PCT)])
     );
-    // The smallest survival start, 1 unit, fails at the POOR.
     assert_eq!(
         gauges_after(false, [20 * PCT, 1]),
         Ok(vec![GaugeValue(14 * PCT), GaugeValue::EMPTY])
@@ -600,12 +547,9 @@ fn initial_gauges_outside_the_bounds_are_refused() {
     let refused = Err(EvalError::InvalidSection {
         field: "initial_gauges",
     });
-    // Below the normal gauge's 2 % minimum, above 100 %, and a survival
-    // gauge starting failed.
     assert_eq!(gauges_after(true, [2 * PCT - 1, 50 * PCT]), refused);
     assert_eq!(gauges_after(true, [100 * PCT + 1, 50 * PCT]), refused);
     assert_eq!(gauges_after(true, [20 * PCT, 0]), refused);
-    // One value for two gauges.
     let chart = ChartBuilder::new(BPM)
         .tap(lane(1), TimeUs(10 * S))
         .build()
@@ -634,8 +578,6 @@ fn initial_gauges_outside_the_bounds_are_refused() {
             field: "initial_gauges"
         })
     );
-    // An end before the start, a negative lead-in, and a lead-in start
-    // outside i64.
     let range = Section {
         end: TimeUs(10 * S - 1),
         ..ten_to_twenty(&preset)
@@ -656,7 +598,6 @@ fn initial_gauges_outside_the_bounds_are_refused() {
         ..ten_to_twenty(&preset)
     };
     assert_eq!(new(&overflow), lead);
-    // An empty range is a section.
     let empty = Section {
         end: TimeUs(10 * S),
         ..ten_to_twenty(&preset)
@@ -666,12 +607,6 @@ fn initial_gauges_outside_the_bounds_are_refused() {
 
 #[test]
 fn section_gauge_uses_the_chart_denominator() {
-    // #TOTAL 160 over 1,000 taps, one every 100 ms from 1 s: the increment
-    // is floor(160,000 × 100 / 1,000) = 16,000 (0.16 %), and the normal
-    // gauge's PERFECT adds all of it. The 100 taps from 10 s to 19.9 s,
-    // each pressed on time (and no other), all PERFECT from 20 %, end at
-    // 20 % + 100 × 0.16 % = 36 %. The
-    // section's own 100 notes would give 1.6 % each and end at 100 %.
     let mut b = ChartBuilder::new(BPM);
     let mut events = Vec::new();
     for i in 0..1_000 {

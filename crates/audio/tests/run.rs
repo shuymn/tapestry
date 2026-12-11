@@ -1,6 +1,3 @@
-//! The audio thread loop: it steps until stopped, and a stop requested
-//! while the output waits ends it after that step.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,12 +10,8 @@ use rtrb::RingBuffer;
 
 const RATE: u32 = 48_000;
 const PERIOD: u32 = 480;
-/// A loop that ignores its stop fails here, and one that ignores a failure
-/// stops here, instead of running forever.
 const BOUND: u32 = 100;
 
-/// A simulated device that sets `stop` during its `stop_at`th wait and
-/// fails the write of its `fail_at`th.
 struct Probe<'a> {
     inner: SimDevice,
     stop: &'a AtomicBool,
@@ -81,8 +74,6 @@ fn a_set_stop_ends_the_loop_before_any_wait() {
 #[test]
 fn a_stop_requested_during_a_wait_ends_the_loop_after_that_step() {
     let (r, waits) = run(5, BOUND, false);
-    // Two queued periods: the first step fills both, each later one tops
-    // up one (by hand: 960 + 4 × 480).
     assert_eq!(
         r,
         Ok(RunReport {

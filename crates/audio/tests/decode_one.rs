@@ -1,6 +1,3 @@
-//! One file decoded on its own for a pick of system sounds
-//! ([`audio::decode_one`]), under the budget the pick's files share.
-
 mod common;
 
 use audio::{BankLimits, Cap, Decoded, FileRefusal, PickBudget, decode_one};
@@ -13,11 +10,6 @@ fn sound(got: Result<Decoded, FileRefusal>) -> audio::Sound {
     }
 }
 
-/// ST6: the calls of one pick share its budget. Two files of 600 bytes of
-/// PCM each against 1 KiB: the first decodes and is charged, the second is
-/// over the cap and charges nothing. Garbage is undecodable. A 22 050 Hz
-/// sound is converted to 48 kHz with its length rounded up. A second file
-/// with the first's bytes is the same contents: nothing decoded or charged.
 #[test]
 fn decode_one_shares_its_budget() {
     let dir = tmp();
@@ -70,7 +62,6 @@ fn decode_one_shares_its_budget() {
     );
 }
 
-/// A charge fits in what remains or is refused whole.
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_budget_charge_past_what_remains_is_refused() {
@@ -103,9 +94,6 @@ fn a_folder_is_not_a_sound() {
     }
 }
 
-/// A device opened in a file's place is refused on its handle before it is
-/// read: unchecked, the null device reads as nothing and the endless one
-/// up to the file cap.
 #[test]
 fn a_device_is_not_a_sound() {
     let device = if cfg!(windows) { "NUL" } else { "/dev/zero" };
@@ -123,8 +111,6 @@ fn a_device_is_not_a_sound() {
     );
 }
 
-/// A file with the same bytes as a refused one is decoded and refused on
-/// its own, never taken as the same contents.
 #[test]
 fn a_copy_of_a_refused_file_is_refused_too() {
     let dir = tmp();
