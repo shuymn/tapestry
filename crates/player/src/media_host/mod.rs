@@ -349,6 +349,16 @@ impl Worker {
         self.beats.since()
     }
 
+    #[cfg(test)]
+    pub fn heartbeat_origin(&self) -> std::time::Instant {
+        self.beats.heartbeat_origin()
+    }
+
+    #[cfg(test)]
+    pub fn resumed(&self) -> std::time::Instant {
+        self.beats.origin
+    }
+
     /// The next reply other than a log line, waiting up to `timeout`.
     ///
     /// # Errors
@@ -575,6 +585,11 @@ impl Beats {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(at);
+    }
+
+    #[cfg(test)]
+    fn heartbeat_origin(&self) -> std::time::Instant {
+        self.origin + Duration::from_micros(self.last.load(Ordering::Acquire))
     }
 
     /// How long since the last beat.

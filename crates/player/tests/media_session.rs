@@ -198,20 +198,26 @@ impl Rig {
             .position(|(_, e)| *e == Event::Opened)
             .unwrap_or(events.len());
         let mut launched = None;
+        let mut unbeaten = None;
         let mut excused = false;
         let mut terminated = 0;
         for (i, (at, e)) in events.iter().enumerate() {
-            match e {
-                Event::Stage {
-                    name: "media_launch_start",
-                    ..
-                } => launched = Some(*at),
+            match *e {
+                Event::Launched { pid } => launched = Some(pid),
+                Event::Unbeaten {
+                    pid,
+                    since,
+                    resumed,
+                } => unbeaten = Some((pid, since, resumed)),
                 Event::Terminated {
+                    pid,
                     why: Loss::Heartbeat,
-                    ..
                 } if i < opened
                     && !excused
-                    && launched.is_some_and(|l| *at > l + Deadlines::GAME.heartbeat) =>
+                    && launched == Some(pid)
+                    && unbeaten.is_some_and(|(u, since, resumed)| {
+                        u == pid && since >= resumed && *at > since + Deadlines::GAME.heartbeat
+                    }) =>
                 {
                     excused = true;
                 }
@@ -938,18 +944,7 @@ fn decoder_stall_loses_only_its_player() {
     rig.open(&frozen, true);
     rig.open(&peer, true);
     let renders = [Render::start(&frozen, false), Render::start(&peer, false)];
-    let pending = std::cell::Cell::new(Duration::ZERO);
-    until(LAUNCH, || {
-        let now = rig.session.now();
-        let answered = frozen.status() != Status::Pending;
-        if !answered {
-            pending.set(now);
-        }
-        answered
-    })
-    .expect("never answered");
-    let pending = pending.get();
-    let seen_live = rig.session.now();
+    until(LAUNCH, || frozen.status() != Status::Pending).expect("never answered");
     lost(&frozen, Duration::from_secs(5)).expect("no loss within 5 s");
     assert_eq!(frozen.loss(), Some(Loss::Progress));
     let at = rig
@@ -959,15 +954,24 @@ fn decoder_stall_loses_only_its_player() {
             }
         })
         .expect("no progress loss recorded within 5 s");
-    let sent = rig.play_written(1);
+    let events = rig.session.events();
+    let armed = events
+        .iter()
+        .take_while(|(_, e)| {
+            *e != Event::Lost {
+                why: Loss::Progress,
+            }
+        })
+        .filter_map(|(_, e)| match *e {
+            Event::Progressed { player: 1, at } => Some(at),
+            _ => None,
+        })
+        .last()
+        .unwrap_or_else(|| panic!("player 1's progress never armed: {events:?}"));
     let deadline = Deadlines::GAME.progress;
     assert!(
-        at >= pending + deadline - SLACK
-            && at <= seen_live + deadline + SLACK
-            && at <= sent + Deadlines::GAME.answer + deadline + deadline + SLACK,
-        "the decoder's progress: lost at {at:?}, its play written at {sent:?}, \
-         pending at {pending:?}, seen live at {seen_live:?}: {:?}",
-        rig.session.events()
+        at >= armed + deadline - SLACK && at <= armed + deadline + SLACK,
+        "the decoder's progress: lost at {at:?}, last armed at {armed:?}: {events:?}"
     );
     playing(&peer, &renders[1]);
     assert!(renders[1].advances_over(Duration::from_secs(3)));
