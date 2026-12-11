@@ -271,7 +271,6 @@ fn export(name: &str, path: &Path) -> Result<(), String> {
     })?;
     rules_toml::user_preset_name(path).map_err(|e| chain(&e))?;
     let text = rules_toml::preset_to_toml(&preset);
-    // `create_new` refuses an existing file in the same step that creates it.
     let mut file = fs::File::options()
         .write(true)
         .create_new(true)
