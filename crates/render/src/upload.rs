@@ -277,9 +277,23 @@ impl InFlight {
         timeout: Duration,
         #[cfg(feature = "dev-tools")] delay: Option<Duration>,
     ) -> Result<bool, wgpu::PollError> {
+        self.wait_with(
+            timeout,
+            #[cfg(feature = "dev-tools")]
+            delay,
+            |kind| gpu.device().poll(kind),
+        )
+    }
+
+    fn wait_with(
+        &self,
+        timeout: Duration,
+        #[cfg(feature = "dev-tools")] delay: Option<Duration>,
+        poll: impl FnOnce(wgpu::PollType) -> Result<wgpu::PollStatus, wgpu::PollError>,
+    ) -> Result<bool, wgpu::PollError> {
         let start = std::time::Instant::now();
         if !self.done.load(Ordering::Acquire) {
-            let polled = gpu.device().poll(wgpu::PollType::Wait {
+            let polled = poll(wgpu::PollType::Wait {
                 submission_index: Some(self.index.clone()),
                 timeout: Some(timeout),
             });
@@ -302,5 +316,91 @@ impl InFlight {
         }
         let _ = start;
         Ok(self.done.load(Ordering::Acquire))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::{InFlight, Payload};
+
+    const TIMEOUT: Duration = Duration::from_millis(4);
+
+    fn in_flight(done: bool) -> InFlight {
+        let instance = crate::gpu::instance();
+        let adapter = crate::gpu::adapter(&instance, crate::AdapterChoice::Warp, None).unwrap();
+        let gpu = crate::gpu::device(&adapter).unwrap();
+        let index = gpu.queue().submit([]);
+        InFlight {
+            done: Arc::new(AtomicBool::new(done)),
+            index,
+            staged: (0, Payload::Staging),
+            #[cfg(feature = "dev-tools")]
+            at: std::time::Instant::now(),
+        }
+    }
+
+    fn wait(
+        f: &InFlight,
+        poll: impl FnOnce(wgpu::PollType) -> Result<wgpu::PollStatus, wgpu::PollError>,
+    ) -> Result<bool, wgpu::PollError> {
+        f.wait_with(
+            TIMEOUT,
+            #[cfg(feature = "dev-tools")]
+            None,
+            poll,
+        )
+    }
+
+    #[test]
+    fn a_wait_not_done_polls_its_submission_with_its_timeout() {
+        let f = in_flight(false);
+        let asked = RefCell::new(None);
+        let r = wait(&f, |kind| {
+            *asked.borrow_mut() = Some(kind);
+            Err(wgpu::PollError::Timeout)
+        });
+        assert!(
+            matches!(
+                asked.take(),
+                Some(wgpu::PollType::Wait {
+                    submission_index: Some(_),
+                    timeout: Some(TIMEOUT),
+                })
+            ),
+            "the poll asked"
+        );
+        assert!(matches!(r, Ok(false)), "{r:?}");
+    }
+
+    #[test]
+    fn a_poll_that_sees_the_step_done_answers_done() {
+        let f = in_flight(false);
+        let r = wait(&f, |_| {
+            f.done.store(true, Ordering::Release);
+            Ok(wgpu::PollStatus::WaitSucceeded)
+        });
+        assert!(matches!(r, Ok(true)), "{r:?}");
+    }
+
+    #[test]
+    fn a_step_already_done_is_not_polled() {
+        let f = in_flight(true);
+        let r = wait(&f, |_| panic!("polled a step already done"));
+        assert!(matches!(r, Ok(true)), "{r:?}");
+    }
+
+    #[test]
+    fn a_poll_error_other_than_its_timeout_is_returned() {
+        let f = in_flight(false);
+        let r = wait(&f, |_| Err(wgpu::PollError::WrongSubmissionIndex(2, 1)));
+        assert!(
+            matches!(r, Err(wgpu::PollError::WrongSubmissionIndex(2, 1))),
+            "{r:?}"
+        );
     }
 }

@@ -988,6 +988,21 @@ impl WindowShown {
         quitting: &dyn Fn() -> bool,
         render_failure: &dyn Fn() -> Option<String>,
     ) -> Result<(), StartEnd> {
+        self.wait_ready_with(
+            quitting,
+            render_failure,
+            Instant::now,
+            std::thread::park_timeout,
+        )
+    }
+
+    fn wait_ready_with(
+        &self,
+        quitting: &dyn Fn() -> bool,
+        render_failure: &dyn Fn() -> Option<String>,
+        mut now: impl FnMut() -> Instant,
+        mut park: impl FnMut(Duration),
+    ) -> Result<(), StartEnd> {
         loop {
             match self.0.readiness() {
                 Readiness::FirstPresent => return Ok(()),
@@ -1003,12 +1018,12 @@ impl WindowShown {
             {
                 continue;
             }
-            let now = Instant::now();
-            if now >= self.0.deadline {
+            let at = now();
+            if at >= self.0.deadline {
                 self.0.give_up(StartFailure::NoFrame(self.0.bound));
                 continue;
             }
-            std::thread::park_timeout(self.0.deadline - now);
+            park(self.0.deadline - at);
         }
     }
 
@@ -2243,17 +2258,72 @@ mod tests {
             s.wait_ready(&open, &never),
             Err(super::StartEnd::Failed(super::StartFailure::NoFrame(bound)))
         );
-        let late = Instant::now().saturating_duration_since(s.deadline());
         assert!(
-            late < Duration::from_millis(500),
-            "{late:?} past the deadline"
+            Instant::now() >= s.deadline(),
+            "given up before the deadline"
         );
+    }
+
+    fn waits_out_the_deadline(held: bool, woken_early: bool) {
+        use std::cell::{Cell, RefCell};
+        use std::time::{Duration, Instant};
+        let bound = Duration::from_millis(300);
+        let s = super::WindowShown(std::sync::Arc::new(super::Shared::new(bound)));
+        if held {
+            assert!(s.0.claim(Instant::now()));
+            assert_eq!(s.0.readiness(), super::Readiness::Showing);
+        }
+        let deadline = s.deadline();
+        let t = Cell::new(deadline - bound);
+        let parks = RefCell::new(Vec::new());
+        let r = s.wait_ready_with(
+            &|| false,
+            &|| None,
+            || t.get(),
+            |d| {
+                let at = t.get();
+                parks.borrow_mut().push((at, d));
+                let first = parks.borrow().len() == 1;
+                t.set(at + if woken_early && first { d / 3 } else { d });
+            },
+        );
+        assert_eq!(
+            r,
+            Err(super::StartEnd::Failed(super::StartFailure::NoFrame(bound)))
+        );
+        let parks = parks.take();
+        assert_eq!(parks.len(), if woken_early { 2 } else { 1 }, "{parks:?}");
+        for (at, d) in &parks {
+            assert_eq!(*d, deadline - *at, "a park not to the deadline: {parks:?}");
+        }
+        assert_eq!(t.get(), deadline, "ended off the deadline");
+        assert_eq!(
+            s.0.readiness(),
+            super::Readiness::Failed(super::StartFailure::NoFrame(bound))
+        );
+    }
+
+    #[test]
+    fn a_pending_wait_parks_to_the_deadline_and_fails_there() {
+        waits_out_the_deadline(false, false);
+    }
+
+    #[test]
+    fn a_held_show_s_wait_parks_to_the_deadline_and_fails_there() {
+        waits_out_the_deadline(true, false);
+    }
+
+    #[test]
+    fn a_wait_woken_early_parks_again_for_the_time_left() {
+        waits_out_the_deadline(false, true);
+        waits_out_the_deadline(true, true);
     }
 
     /// W5.1: a show the window thread still holds at the deadline (its
     /// show or focus call stalled) fails the startup there: the game's
-    /// wait publishes the failure itself and returns at the deadline; the
-    /// show, once it returns, hides the window again with no focus.
+    /// wait publishes the failure itself while the show is held and
+    /// returns no earlier than the deadline; the show, once it returns,
+    /// hides the window again with no focus.
     #[test]
     fn a_show_held_past_the_deadline_fails_the_startup() {
         use std::sync::atomic::Ordering;
@@ -2319,16 +2389,21 @@ mod tests {
             let _ = tx.send((r, Instant::now()));
         });
         let ended = rx.recv_timeout(Duration::from_secs(10));
+        let while_held = shared.readiness();
         release.send(()).unwrap();
-        let (r, at) = ended.expect("the wait did not end at the deadline");
+        let (r, at) = ended.expect("the wait did not end while the show was held");
         assert_eq!(
             r,
             Err(super::StartEnd::Failed(super::StartFailure::NoFrame(bound)))
         );
-        let late = at.saturating_duration_since(shared.deadline);
+        assert_eq!(
+            while_held,
+            super::Readiness::Failed(super::StartFailure::NoFrame(bound)),
+            "the failure not published by the wait while the show was held"
+        );
         assert!(
-            late < Duration::from_millis(500),
-            "{late:?} past the deadline"
+            at >= shared.deadline,
+            "the wait gave up before the deadline"
         );
         let (polled, done, focused) = window.join().unwrap();
         assert_eq!(polled, super::Polled::Settled);
