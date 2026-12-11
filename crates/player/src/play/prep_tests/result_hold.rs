@@ -1145,10 +1145,13 @@ fn a_staging_after_the_hand_over_steps_between_pending_frames() {
     });
 }
 
+const REBUILDS: u32 = 2;
+
 /// Waits until the frames from `from` on satisfy `want`, landing the
 /// result's layouts and building a failed screen again as the flow does,
 /// at most 20 s from the start or from the last screen built again (the
-/// build's own answer is bounded by the render link): those frames.
+/// build's own answer is bounded by the render link) and at most
+/// [`REBUILDS`] screens built again: those frames.
 fn until_rebuilt(
     rig: &mut PlayerRig<'_>,
     frames: &Frames,
@@ -1157,6 +1160,7 @@ fn until_rebuilt(
     want: impl Fn(&[Frame]) -> bool,
 ) -> Vec<Frame> {
     let mut end = Instant::now() + Duration::from_secs(20);
+    let mut rebuilt = 0;
     loop {
         let f = frames.since(from);
         if want(&f) {
@@ -1164,6 +1168,11 @@ fn until_rebuilt(
         }
         assert!(Instant::now() < end, "never {what}: {f:?}");
         if rig.screen_failed() {
+            rebuilt += 1;
+            assert!(
+                rebuilt <= REBUILDS,
+                "a screen built again {rebuilt} times waiting for {what}"
+            );
             rig.prepare_screen().unwrap();
             end = Instant::now() + Duration::from_secs(20);
         }
