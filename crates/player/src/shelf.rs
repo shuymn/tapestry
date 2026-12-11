@@ -231,6 +231,16 @@ fn running(bests: &library::BestsReport) -> Cow<'static, str> {
     }
 }
 
+/// What a [`Shelf::poll`] saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Polled {
+    Quiet,
+    /// A pass ended having written nothing: only the scan's status moved.
+    Status,
+    /// The listed charts or their bests may have changed.
+    List,
+}
+
 /// The library and its scan passes.
 pub struct Shelf {
     library: Library,
@@ -473,33 +483,39 @@ impl Shelf {
     }
 
     /// Looks at the scan at `now`: a pass's end is reported and logged, the
-    /// next starts when it is due. `true` when the listed charts may have
-    /// changed: a batch was committed or a pass ended.
-    pub fn poll(&mut self, now: Instant) -> bool {
+    /// next starts when it is due.
+    pub fn poll(&mut self, now: Instant) -> Polled {
         self.adopt();
-        if let Some(scan) = &self.scan {
-            if !scan.wait_finished(Duration::ZERO) {
-                let r = scan.report();
-                // Chart batches, and the bests phase's commits.
-                let batches = (r.read + r.removed) / library::BATCH as u64 + r.bests.commits;
-                let changed = batches != self.seen;
-                self.seen = batches;
-                #[cfg(feature = "dev-tools")]
-                if changed {
-                    println!(
-                        "dev: scan: pass {} committed {} read, {} removed",
-                        self.passes + 1,
-                        r.read,
-                        r.removed
-                    );
+        if let Some(scan) = &self.scan
+            && !scan.wait_finished(Duration::ZERO)
+        {
+            let r = scan.report();
+            // Chart batches, and the bests phase's commits.
+            let batches = (r.read + r.removed) / library::BATCH as u64 + r.bests.commits;
+            let changed = batches != self.seen;
+            self.seen = batches;
+            #[cfg(feature = "dev-tools")]
+            if changed {
+                println!(
+                    "dev: scan: pass {} committed {} read, {} removed",
+                    self.passes + 1,
+                    r.read,
+                    r.removed
+                );
+            }
+            return if changed { Polled::List } else { Polled::Quiet };
+        }
+        if let Some(scan) = self.scan.take() {
+            let done = scan.finish();
+            let polled = match &done {
+                Ok(r) if r.read + r.removed + r.bests.commits + r.bests.counted == 0 => {
+                    Polled::Status
                 }
-                return changed;
-            }
-            if let Some(scan) = self.scan.take() {
-                self.finished(scan.finish());
-            }
+                _ => Polled::List,
+            };
+            self.finished(done);
             self.ended = Some(now);
-            return true;
+            return polled;
         }
         let due = self
             .ended
@@ -507,7 +523,7 @@ impl Shelf {
         if !self.paused && due && !self.roots.is_empty() {
             self.start_pass();
         }
-        false
+        Polled::Quiet
     }
 
     fn finished(&mut self, done: Result<ScanReport, library::ScanError>) {

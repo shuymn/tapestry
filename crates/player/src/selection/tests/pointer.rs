@@ -303,9 +303,7 @@ fn quiet(rig: &mut PlayerRig<'_>) {
         || {},
     );
     for _ in 0..2 {
-        if sel.shelf.poll(Instant::now()) {
-            sel.refresh();
-        }
+        sel.take_scan(Instant::now());
     }
 }
 

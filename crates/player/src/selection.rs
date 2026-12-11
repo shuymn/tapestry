@@ -552,6 +552,14 @@ impl Selection {
         self.dirty = true;
     }
 
+    fn take_scan(&mut self, now: Instant) {
+        match self.shelf.poll(now) {
+            crate::shelf::Polled::Quiet => {}
+            crate::shelf::Polled::Status => self.dirty = true,
+            crate::shelf::Polled::List => self.refresh(),
+        }
+    }
+
     fn step_ln_mode(&mut self) {
         self.panel_edits
             .push(game::PanelEdit::LnMode(game::PanelStep::Next));
@@ -2851,9 +2859,7 @@ impl PlayerRig<'_> {
         self.reimports_on_selection();
         let sel = self.selection.as_mut()?;
         let before = sel.feed.published();
-        if sel.shelf.poll(Instant::now()) {
-            sel.refresh();
-        }
+        sel.take_scan(Instant::now());
         if let Some(why) = self.render.take_selection_refusal() {
             log::warn!("select: the selection skin was refused, the built-in page draws: {why}");
             sel.notice(crate::imports::notice(
@@ -8217,6 +8223,96 @@ pub(crate) mod tests {
         assert_ne!(cursor(&u.view), cursor(&prepared.view));
     }
 
+    fn first_update(sel: &mut Selection, now: TimeUs) -> crate::selection_skin::SelectionUpdate {
+        let shelf = sel.shelf.status();
+        let page = sel.screen.page(&shelf);
+        let mut update = sel.update_of(page, now);
+        sel.prefetched(&mut update);
+        update
+    }
+
+    fn passed(sel: &mut Selection, passes: u64) {
+        let target = sel.shelf.passes() + passes;
+        let begun = Instant::now();
+        while sel.shelf.passes() < target {
+            assert!(
+                begun.elapsed() < Duration::from_secs(600),
+                "the scan stopped passing"
+            );
+            sel.take_scan(Instant::now());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_scan_pass_that_writes_nothing_keeps_the_prepared_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut sel, _) = tree(dir.path(), &[&["a.bms", "b.bms"]]);
+        settle(&mut sel);
+        sel.feed.window = Some((3, 7));
+        let (id, prepared) = sel.prefetch_entry(TimeUs(1)).unwrap();
+        sel.entered(TimeUs(2));
+        let revision = sel.feed.list_revision;
+        sel.dirty = false;
+        passed(&mut sel, 2);
+        assert_eq!(sel.feed.list_revision, revision);
+        assert!(sel.dirty, "the page's scan status");
+        assert_eq!(sel.shelf.status(), "");
+        let u = first_update(&mut sel, TimeUs(3));
+        assert_eq!(u.prefetched, Some(id));
+        assert_eq!(u.view.list_revision, prepared.view.list_revision);
+        assert_eq!(u.view.list_revision, sel.feed.list_revision);
+    }
+
+    #[test]
+    fn a_scan_pass_that_writes_lets_the_prepared_entry_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = dir.path().join("records");
+        let root = dir.path().join("root0");
+        for file in ["a.bms", "b.bms", "hidden.bms"] {
+            write_chart(&root, file);
+        }
+        let (mut sel, _) = over_with(dir.path(), vec![root.clone()], Some(records.clone()));
+        sel.screen.set_bests_preset(Some(rules::tapestry()));
+        settle(&mut sel);
+        sel.feed.window = Some((3, 7));
+        let titles = |v: &skin_model::SelectionView| {
+            v.rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>()
+        };
+        let mut step = 0;
+        let mut written = |sel: &mut Selection, what: &str, change: &dyn Fn(&Selection)| {
+            step += 2;
+            let (_, prepared) = sel.prefetch_entry(TimeUs(step)).unwrap();
+            sel.entered(TimeUs(step));
+            let revision = sel.feed.list_revision;
+            change(sel);
+            passed(sel, 2);
+            assert!(sel.feed.list_revision > revision, "{what}");
+            let u = first_update(sel, TimeUs(step + 1));
+            assert_eq!(u.prefetched, None, "{what}");
+            assert_ne!(u.view.list_revision, prepared.view.list_revision, "{what}");
+            assert_eq!(u.view.list_revision, sel.feed.list_revision, "{what}");
+            (prepared, u)
+        };
+        let (before, after) = written(&mut sel, "added", &|_| write_chart(&root, "c.bms"));
+        assert!(!titles(&before.view).contains(&"c".to_owned()));
+        assert!(titles(&after.view).contains(&"c".to_owned()));
+        let (before, after) = written(&mut sel, "removed", &|_| {
+            std::fs::remove_file(root.join("c.bms")).unwrap();
+        });
+        assert!(titles(&before.view).contains(&"c".to_owned()));
+        assert!(!titles(&after.view).contains(&"c".to_owned()));
+        let (before, after) = written(&mut sel, "a best", &|sel| {
+            let text = std::fs::read_to_string(root.join("hidden.bms")).unwrap();
+            let record = crate::bests::common::record_of(&text, 0, Vec::new());
+            let folder = records.join(crate::bests::common::hex(&record.chart.identity.sha256));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("1-1.tprl"), replay::encode(&record)).unwrap();
+            sel.shelf.best_writer().unwrap().request_pass().unwrap();
+        });
+        assert_ne!(before.view.totals, after.view.totals);
+    }
+
     fn scanned(sel: &mut Selection) {
         let target = sel.shelf.passes() + 2;
         let begun = Instant::now();
@@ -8550,9 +8646,7 @@ pub(crate) mod tests {
                 begun.elapsed() < Duration::from_secs(600),
                 "the chart was not picked"
             );
-            if sel.shelf.poll(Instant::now()) {
-                sel.refresh();
-            }
+            sel.take_scan(Instant::now());
             if sel.script(&controls, 0, 0, None, None) {
                 assert!(sel.drain(&mut Pad::default()).is_none());
             }
