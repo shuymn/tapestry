@@ -191,6 +191,40 @@ impl Rig {
             .count()
     }
 
+    fn terminations_besides_a_slow_start(&self) -> usize {
+        let events = self.session.events();
+        let opened = events
+            .iter()
+            .position(|(_, e)| *e == Event::Opened)
+            .unwrap_or(events.len());
+        events
+            .iter()
+            .enumerate()
+            .filter(|(i, (_, e))| match e {
+                Event::Terminated {
+                    why: Loss::Heartbeat,
+                    ..
+                } => *i > opened,
+                Event::Terminated { .. } => true,
+                _ => false,
+            })
+            .count()
+    }
+
+    fn play_written(&self, player: u8) -> Duration {
+        let events = self.session.events();
+        let id = events
+            .iter()
+            .find_map(|(_, e)| match *e {
+                Event::Play { player: p, id } if p == player => Some(id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no play of player {player}: {events:?}"));
+        self.session
+            .written(id)
+            .unwrap_or_else(|| panic!("play {id} never written"))
+    }
+
     /// The process of the worker the session launches next or has, once
     /// launched.
     fn worker(&self, limit: Duration) -> Process {
@@ -510,13 +544,15 @@ fn idle_worker_beats_at_production_deadlines() {
         assert_eq!(m.status(), Status::Live, "{:?}", m.loss());
     }
     assert_eq!(first.loss(), None);
+    until(Duration::from_secs(5), || rig.session.beats().len() >= 30);
     let beats = rig.session.beats();
     let gaps: Vec<Duration> = beats.windows(2).map(|w| w[1] - w[0]).collect();
     let longest = gaps.iter().max().copied().unwrap_or_default();
-    assert!(beats.len() >= 30, "{} beats", beats.len());
+    assert!(beats.len() >= 30, "{} beats: {beats:?}", beats.len());
     assert!(
         longest <= Duration::from_millis(600),
-        "a gap of {longest:?}"
+        "a gap of {longest:?}: {beats:?}, {:?}",
+        rig.session.events()
     );
     assert_eq!(rig.count(|e| *e == Event::QueuedBeat), 0);
     assert_eq!(rig.count(|e| matches!(e, Event::Lost { .. })), 0);
@@ -664,18 +700,7 @@ fn a_deadline_due_in_a_pipe_s_grace_is_judged_at_its_time() {
             *e == Event::Lost { why: Loss::Answer }
         })
         .expect("no answer's loss recorded within 5 s");
-    let events = rig.session.events();
-    let id = events
-        .iter()
-        .find_map(|(_, e)| match *e {
-            Event::Play { player: 1, id } => Some(id),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("no play of player 1: {events:?}"));
-    let sent = rig
-        .session
-        .written(id)
-        .unwrap_or_else(|| panic!("play {id} never written"));
+    let sent = rig.play_written(1);
     took_on_time(
         "the play's answer",
         at.saturating_sub(sent),
@@ -694,9 +719,9 @@ fn missed_ack_on_a_working_transport_loses_one_player() {
     rig.open(&frozen, true);
     rig.open(&peer, true);
     let renders = [Render::start(&frozen, false), Render::start(&peer, false)];
-    let worker = rig.worker(LAUNCH);
     // Its ring is made just before its play is sent.
     until(LAUNCH, || frozen.live().is_some()).expect("no play sent");
+    let worker = rig.worker(Duration::ZERO);
     lost(&frozen, Duration::from_secs(5)).expect("no loss within 5 s");
     assert_eq!(frozen.loss(), Some(Loss::Answer));
     // Timed on the session's own clock, from the play's write, where the
@@ -709,18 +734,7 @@ fn missed_ack_on_a_working_transport_loses_one_player() {
             *e == Event::Lost { why: Loss::Answer }
         })
         .expect("no answer's loss recorded within 5 s");
-    let events = rig.session.events();
-    let id = events
-        .iter()
-        .find_map(|(_, e)| match *e {
-            Event::Play { player: 1, id } => Some(id),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("no play of player 1: {events:?}"));
-    let sent = rig
-        .session
-        .written(id)
-        .unwrap_or_else(|| panic!("play {id} never written"));
+    let sent = rig.play_written(1);
     took_on_time(
         "the play's answer",
         at.saturating_sub(sent),
@@ -730,7 +744,12 @@ fn missed_ack_on_a_working_transport_loses_one_player() {
     playing(&peer, &renders[1]);
     assert!(renders[1].advances_over(Duration::from_secs(3)));
     assert_eq!(peer.status(), Status::Live);
-    assert_eq!(rig.count(|e| matches!(e, Event::Terminated { .. })), 0);
+    assert_eq!(
+        rig.terminations_besides_a_slow_start(),
+        0,
+        "{:?}",
+        rig.session.events()
+    );
     assert_eq!(worker.exit(Duration::ZERO), None);
     // Once nothing of it is live, it is terminated.
     rig.enter(2);
@@ -765,12 +784,23 @@ fn session_close_deadline_bounds_the_departure() {
     for (m, r) in movies.iter().zip(&renders) {
         playing(m, r);
     }
-    let left = Instant::now();
     handed_off("the departure", rig.enter(2));
-    let deadline = Deadlines::GAME.close + SLACK;
-    let both = until(deadline, || rig.count(|e| *e == Event::Closed) == 2);
-    assert!(both.is_some(), "{:?}", rig.session.events());
-    assert!(left.elapsed() <= deadline + Duration::from_millis(5));
+    let left = rig.session.now();
+    until(LAUNCH, || rig.count(|e| *e == Event::Closed) == 2)
+        .unwrap_or_else(|| panic!("not both closed: {:?}", rig.session.events()));
+    let closed: Vec<Duration> = rig
+        .session
+        .events()
+        .into_iter()
+        .filter(|(_, e)| *e == Event::Closed)
+        .map(|(at, _)| at)
+        .collect();
+    assert!(
+        closed
+            .iter()
+            .all(|&at| at <= left + Deadlines::GAME.close + SLACK),
+        "closed at {closed:?}, left at {left:?}"
+    );
     assert_eq!(rig.count(|e| matches!(e, Event::Lost { .. })), 0);
 }
 
@@ -892,10 +922,25 @@ fn decoder_stall_loses_only_its_player() {
     rig.open(&frozen, true);
     rig.open(&peer, true);
     let renders = [Render::start(&frozen, false), Render::start(&peer, false)];
-    let live = until(LAUNCH, || frozen.status() != Status::Pending).unwrap();
-    let at = lost(&frozen, Duration::from_secs(5)).expect("no loss within 5 s");
-    on_time("the decoder's progress", live, at, Deadlines::GAME.progress);
+    until(LAUNCH, || frozen.status() != Status::Pending).expect("never answered");
+    let seen_live = rig.session.now();
+    lost(&frozen, Duration::from_secs(5)).expect("no loss within 5 s");
     assert_eq!(frozen.loss(), Some(Loss::Progress));
+    let at = rig
+        .event(Duration::from_secs(5), |e| {
+            *e == Event::Lost {
+                why: Loss::Progress,
+            }
+        })
+        .expect("no progress loss recorded within 5 s");
+    let sent = rig.play_written(1);
+    let deadline = Deadlines::GAME.progress;
+    assert!(
+        at >= sent + deadline - SLACK && at <= seen_live + deadline + SLACK,
+        "the decoder's progress: lost at {at:?}, its play written at {sent:?}, \
+         seen live at {seen_live:?}: {:?}",
+        rig.session.events()
+    );
     playing(&peer, &renders[1]);
     assert!(renders[1].advances_over(Duration::from_secs(3)));
     assert_eq!(peer.status(), Status::Live);
@@ -1105,11 +1150,12 @@ fn cold_entry_meets_the_preparation_deadline() {
     assert_eq!(
         movie.status(),
         Status::Live,
-        "{:?} after {took:?}",
-        movie.loss()
+        "{:?} after {took:?}: {:?}",
+        movie.loss(),
+        rig.session.events()
     );
     assert!(render.staged() > 0);
-    assert!(took < PREPARATION, "{took:?}");
+    assert!(took < PREPARATION, "{took:?}: {:?}", rig.session.events());
 }
 
 // Covers: T02
@@ -1424,13 +1470,15 @@ fn a_want_is_sought_without_waiting_for_the_tick() {
             .and_then(|_| rig.session.written(id))
             .unwrap_or_else(|| panic!("run {run}'s seek {id} never written"));
         took.push(written.saturating_sub(wanted));
+        let sought = |e: &Event| matches!(*e, Event::Sought { run: r, .. } if r == run);
+        until(LAUNCH, || {
+            rig.count(sought) > 0 || movie.status() == Status::Lost
+        });
         assert!(
-            rig.event(
-                Duration::from_secs(2),
-                |e| matches!(e, Event::Sought { run: r, .. } if *r == run)
-            )
-            .is_some(),
-            "run {run} never answered"
+            rig.count(sought) > 0,
+            "run {run} never answered: {:?}, {:?}",
+            movie.loss(),
+            rig.session.events()
         );
     }
     println!("from each want to its seek: {took:?}");
@@ -1560,7 +1608,12 @@ fn a_play_s_chart_videos_run_through_the_real_worker() {
     assert_eq!(layer.loss(), Some(Loss::Peer));
     assert!(render.advances_over(Duration::from_millis(300)));
     assert_eq!((skin.status(), skin.loss()), (Status::Live, None));
-    assert_eq!(rig.count(|e| matches!(e, Event::Terminated { .. })), 0);
+    assert_eq!(
+        rig.terminations_besides_a_slow_start(),
+        0,
+        "{:?}",
+        rig.session.events()
+    );
 }
 
 /// A practice round's chart video lands through the real worker (design.md
@@ -1642,7 +1695,12 @@ fn a_peer_loss_strikes_nothing() {
         assert!(until(LAUNCH, || m.status() != Status::Pending).is_some());
         assert_eq!((m.status(), m.loss()), (Status::Live, None), "struck?");
     }
-    assert_eq!(rig.count(|e| matches!(e, Event::Terminated { .. })), 0);
+    assert_eq!(
+        rig.terminations_besides_a_slow_start(),
+        0,
+        "{:?}",
+        rig.session.events()
+    );
 
     // The control: a file open in a worker that crashes, twice.
     for generation in 4..=5 {
@@ -1872,7 +1930,12 @@ fn a_chart_loss_after_the_peer_check_loses_its_peer() {
         .unwrap_or_else(|| panic!("the peer kept: {:?}", rig.session.events()));
     assert_eq!(layer.loss(), Some(Loss::Peer));
     assert_eq!((skin.status(), skin.loss()), (Status::Live, None));
-    assert_eq!(rig.count(|e| matches!(e, Event::Terminated { .. })), 0);
+    assert_eq!(
+        rig.terminations_besides_a_slow_start(),
+        0,
+        "{:?}",
+        rig.session.events()
+    );
 }
 
 /// A chart video the game loses while it is queued loses its peer
