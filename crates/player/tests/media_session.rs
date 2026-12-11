@@ -59,6 +59,11 @@ const LAUNCH: Duration = Duration::from_secs(40);
 /// The clip every test plays: 2 s of 320 × 240 at 30 frames a second.
 const CLIP: &str = "mpeg1video mpeg 320x240 30 60 15";
 
+const ROOMY: Deadlines = Deadlines {
+    heartbeat: Duration::from_secs(30),
+    ..Deadlines::GAME
+};
+
 /// A session over a stage of the test's own, and the clip it plays.
 struct Rig {
     // The session drops first, its worker before the stage's profile.
@@ -72,9 +77,19 @@ impl Rig {
     /// A session whose worker serves the control pipe with `options`
     /// (`--dev-serve`), at the game's deadlines.
     fn serving(options: &[&str]) -> Self {
+        Self::serving_at(options, Deadlines::GAME)
+    }
+
+    fn roomy(options: &[&str]) -> Self {
+        Self::serving_at(options, ROOMY)
+    }
+
+    fn serving_at(options: &[&str], deadlines: Deadlines) -> Self {
         let mut args = vec!["--dev-serve"];
         args.extend_from_slice(options);
-        Self::with_args(&args)
+        Self::starting(&args, |launching| {
+            Session::start(launching, deadlines).unwrap()
+        })
     }
 
     /// A session whose worker is passed `args`.
@@ -236,6 +251,19 @@ impl Rig {
         self.session
             .written(id)
             .unwrap_or_else(|| panic!("play {id} never written"))
+    }
+
+    fn launch_started(&self) {
+        self.event(LAUNCH, |e| {
+            matches!(
+                e,
+                Event::Stage {
+                    name: "media_launch_start",
+                    ..
+                }
+            )
+        })
+        .expect("no launch started");
     }
 
     /// The process of the worker the session launches next or has, once
@@ -441,10 +469,21 @@ fn until(limit: Duration, done: impl Fn() -> bool) -> Option<Instant> {
 
 /// Waits until `movie` is live and its render side has staged a frame.
 fn playing(movie: &Movie, render: &Render) -> Instant {
-    until(LAUNCH, || {
-        movie.status() == Status::Live && render.staged() > 0
-    })
-    .unwrap_or_else(|| panic!("never played: {:?}, {:?}", movie.status(), movie.loss()))
+    let deadline = Instant::now() + LAUNCH;
+    loop {
+        match movie.status() {
+            Status::Live if render.staged() > 0 => return Instant::now(),
+            Status::Lost => panic!("lost before it played: {:?}", movie.loss()),
+            _ => {}
+        }
+        assert!(
+            Instant::now() <= deadline,
+            "never played: {:?}, {:?}",
+            movie.status(),
+            movie.loss()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// Asserts `at` falls within `SLACK` past `deadline` after `from`.
@@ -642,7 +681,7 @@ fn deaf_worker_is_a_transport_failure_despite_beats() {
 fn a_pipe_that_ends_before_its_process_is_the_worker_s_end() {
     for (ms, why, code) in [(250, Loss::Ended, 1), (5_000, Loss::Transport, EXIT_HUNG)] {
         let option = format!("hangup=2:{ms}");
-        let rig = Rig::serving(&[&option]);
+        let rig = Rig::roomy(&[&option]);
         rig.session.enter(1);
         let movie = Movie::new(1);
         handed_off("an open", rig.open(&movie, true));
@@ -661,7 +700,7 @@ fn a_pipe_that_ends_before_its_process_is_the_worker_s_end() {
 // Covers: T02
 #[test]
 fn a_reply_that_does_not_decode_fails_the_transport_at_once() {
-    let rig = Rig::serving(&["hangup=2:250:bad"]);
+    let rig = Rig::roomy(&["hangup=2:250:bad"]);
     rig.session.enter(1);
     let movie = Movie::new(1);
     handed_off("an open", rig.open(&movie, true));
@@ -682,7 +721,7 @@ fn a_reply_that_does_not_decode_fails_the_transport_at_once() {
 // Covers: T02
 #[test]
 fn a_bad_reply_is_the_transport_s_failure_whatever_end_follows() {
-    let rig = Rig::serving(&["bad-reply=2"]);
+    let rig = Rig::roomy(&["bad-reply=2"]);
     rig.session.enter(1);
     let movie = Movie::new(1);
     handed_off("an open", rig.open(&movie, true));
@@ -705,7 +744,7 @@ fn a_bad_reply_is_the_transport_s_failure_whatever_end_follows() {
 // Covers: T02
 #[test]
 fn a_deadline_due_in_a_pipe_s_grace_is_judged_at_its_time() {
-    let rig = Rig::serving(&["freeze=1:play", "hangup=2:5000:wait=1700"]);
+    let rig = Rig::roomy(&["freeze=1:play", "hangup=2:5000:wait=1700"]);
     rig.session.enter(1);
     let movie = Movie::new(1);
     handed_off("an open", rig.open(&movie, true));
@@ -731,7 +770,7 @@ fn a_deadline_due_in_a_pipe_s_grace_is_judged_at_its_time() {
 #[test]
 fn missed_ack_on_a_working_transport_loses_one_player() {
     // Player 1 never answers its play.
-    let rig = Rig::serving(&["freeze=1:play"]);
+    let rig = Rig::roomy(&["freeze=1:play"]);
     rig.session.enter(1);
     let (frozen, peer) = (Movie::new(1), Movie::new(1));
     rig.open(&frozen, true);
@@ -789,7 +828,7 @@ fn missed_ack_on_a_working_transport_loses_one_player() {
 // Covers: T02
 #[test]
 fn session_close_deadline_bounds_the_departure() {
-    let rig = Rig::serving(&[]);
+    let rig = Rig::roomy(&[]);
     rig.session.enter(1);
     let movies = [Movie::new(1), Movie::new(1)];
     let renders: Vec<_> = movies
@@ -1140,6 +1179,7 @@ fn held_launch_expires_preparation_and_the_screen_commits() {
     for m in &movies {
         handed_off("an open", rig.open(m, true));
     }
+    rig.launch_started();
     let committed = prepare(&movies, start);
     on_time("the commit", start, committed, PREPARATION);
     for m in &movies {
@@ -1163,16 +1203,7 @@ fn departure_during_a_held_launch_opens_nothing() {
     rig.session.enter(1);
     let movie = Movie::new(1);
     rig.open(&movie, true);
-    rig.event(LAUNCH, |e| {
-        matches!(
-            e,
-            Event::Stage {
-                name: "media_launch_start",
-                ..
-            }
-        )
-    })
-    .expect("no launch started");
+    rig.launch_started();
     handed_off("the departure", rig.enter(2));
     drop(held);
     rig.worker(LAUNCH);
@@ -1207,7 +1238,7 @@ fn cold_entry_meets_the_preparation_deadline() {
 // Covers: T02
 #[test]
 fn live_movie_without_a_frame_is_lost_at_the_preparation_deadline() {
-    let rig = Rig::serving(&[]);
+    let rig = Rig::roomy(&[]);
     rig.session.enter(1);
     let movie = Movie::new(1);
     rig.open(&movie, true);
@@ -1232,7 +1263,7 @@ fn live_movie_without_a_frame_is_lost_at_the_preparation_deadline() {
 #[test]
 fn a_movie_past_the_total_maps_no_ring() {
     for (peer, refused) in [("1280x1024", true), ("1024x1024", false)] {
-        let rig = Rig::serving(&[]);
+        let rig = Rig::roomy(&[]);
         rig.session.enter(1);
         let big = Movie::new(1);
         rig.open_path(
@@ -1261,7 +1292,7 @@ fn a_movie_past_the_total_maps_no_ring() {
 // Covers: T02
 #[test]
 fn cancelled_preparation_closes_and_drops_late_results() {
-    let rig = Rig::serving(&[]);
+    let rig = Rig::roomy(&[]);
     rig.session.enter(1);
     let movie = Movie::new(1);
     rig.open(&movie, true);
@@ -1331,7 +1362,7 @@ fn starved_worker_blacks_its_movie_at_the_host_deadline() {
 // Covers: T02
 #[test]
 fn quitting_the_game_reaps_the_worker() {
-    let rig = Rig::serving(&[]);
+    let rig = Rig::roomy(&[]);
     rig.session.enter(1);
     let movie = Movie::new(1);
     rig.open(&movie, true);
@@ -1487,7 +1518,7 @@ impl Runs {
 // Covers: T02
 #[test]
 fn a_want_is_sought_without_waiting_for_the_tick() {
-    let rig = Rig::serving(&[]);
+    let rig = Rig::roomy(&[]);
     assert_eq!(Deadlines::GAME.tick, Duration::from_millis(100));
     rig.session.enter(1);
     let movie = Movie::new(1);
@@ -1543,7 +1574,7 @@ fn a_want_is_sought_without_waiting_for_the_tick() {
 // Covers: T02
 #[test]
 fn seeks_through_the_real_worker() {
-    let rig = Rig::serving(&[]);
+    let rig = Rig::roomy(&[]);
     rig.session.enter(1);
     let movie = Movie::new(1);
     rig.open(&movie, false);
@@ -1620,7 +1651,7 @@ fn seeks_through_the_real_worker() {
 // Covers: T02
 #[test]
 fn a_play_s_chart_videos_run_through_the_real_worker() {
-    let rig = Rig::serving(&[]);
+    let rig = Rig::roomy(&[]);
     rig.session.enter(1);
     let (base, layer, skin) = (Movie::chart(1), Movie::chart(1), Movie::new(1));
     rig.open_as(&base, "a.mpg", false);
@@ -1671,7 +1702,7 @@ fn a_play_s_chart_videos_run_through_the_real_worker() {
 // Covers: T02
 #[test]
 fn a_round_s_chart_video_lands_through_the_real_worker() {
-    let rig = Rig::serving(&[]);
+    let rig = Rig::roomy(&[]);
     rig.session.enter(1);
     let base = Movie::chart(1);
     rig.open_as(&base, "a.mpg", false);
@@ -1708,7 +1739,7 @@ fn a_round_s_chart_video_lands_through_the_real_worker() {
 // Covers: T02
 #[test]
 fn a_peer_loss_strikes_nothing() {
-    let rig = Rig::serving(&[]);
+    let rig = Rig::roomy(&[]);
     let reaped = || rig.count(|e| matches!(e, Event::Reaped { .. }));
     for generation in 1..=2 {
         rig.session.enter(generation);
@@ -1781,7 +1812,7 @@ fn a_peer_loss_strikes_nothing() {
 // Covers: T02
 #[test]
 fn a_peer_closed_when_its_worker_is_terminated_is_not_struck() {
-    let rig = Rig::serving(&["freeze=1:waiting", "deaf=5"]);
+    let rig = Rig::roomy(&["freeze=1:waiting", "deaf=5"]);
     let waker = rig.session.waker();
     let terminated = || {
         rig.count(|e| {
@@ -1884,7 +1915,7 @@ impl Holding {
         let rig = {
             let (armed, gate) = (Arc::clone(&armed), Arc::clone(&gate));
             Rig::starting(args, move |l| {
-                Session::start_held(l, Deadlines::GAME, move |at| {
+                Session::start_held(l, ROOMY, move |at| {
                     let hold = {
                         let mut armed = armed.lock().unwrap();
                         let hold = *armed == Some(at);
