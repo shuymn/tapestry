@@ -8,7 +8,7 @@ mod common;
 use skin_beatoraja::lua::Disposition;
 #[cfg(feature = "dev-tools")]
 use skin_beatoraja::lua::runtime::{CallStatus, Gave, RuntimeNote, Stopped};
-use skin_beatoraja::lua::runtime::{Pool, ScreenRuntime};
+use skin_beatoraja::lua::runtime::{FrameBudget, Pool, ScreenRuntime};
 use skin_beatoraja::{Cancel, Config, ImportFacts, LuaImported, LuaOutcome, read_lua_header};
 use skin_model::ScreenKind;
 #[cfg(feature = "dev-tools")]
@@ -65,17 +65,21 @@ fn entry_with(prelude: &str, values: &[&str], number_draw: &str, draw: &str) -> 
 }
 
 /// The configured pass of `text` on a selection scene, keeping its VM.
-fn import(text: &str) -> LuaImported {
-    import_in(text).1
+fn import(text: &str, budget: FrameBudget) -> LuaImported {
+    import_in(text, budget).1
 }
 
 /// [`import`], with the skin's folder, which its sheet is read from.
-fn import_in(text: &str) -> (tempfile::TempDir, LuaImported) {
-    import_with(text, &[])
+fn import_in(text: &str, budget: FrameBudget) -> (tempfile::TempDir, LuaImported) {
+    import_with(text, &[], budget)
 }
 
 /// [`import_in`], with `files` (name and text) beside the skin.
-fn import_with(text: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, LuaImported) {
+fn import_with(
+    text: &str,
+    files: &[(&str, &str)],
+    budget: FrameBudget,
+) -> (tempfile::TempDir, LuaImported) {
     let d = common::selection::folder("");
     for (name, body) in files {
         common::write(d.path(), name, body.as_bytes());
@@ -85,7 +89,7 @@ fn import_with(text: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, LuaImp
     let h = read_lua_header(d.path(), "s.luaskin", &cancel).unwrap();
     let facts = ImportFacts::unavailable(ScreenKind::Selection);
     match h
-        .import_runtime(&Config::defaults(h.header()), &facts, &cancel)
+        .import_runtime(&Config::defaults(h.header()), &facts, &cancel, budget)
         .unwrap()
     {
         LuaOutcome::Imported(i) => (d, i),
@@ -117,17 +121,6 @@ fn outputs(f: &[i32]) -> Vec<i32> {
 
 fn runtime(i: &mut LuaImported) -> &mut ScreenRuntime {
     i.runtime.as_mut().expect("a runtime")
-}
-
-/// Gives this thread's runtime frames a time budget no frame reaches
-/// (dev-tools): a test of something else than the time cap, whose outcome
-/// a loaded machine's clock must not decide. The tests that run frames
-/// therefore need dev-tools; the time cap itself is driven by
-/// [`vm_hooks::set_frame_time`](skin_beatoraja::lua::vm_hooks::set_frame_time)
-/// and [`vm_hooks::expire_frame_at`](skin_beatoraja::lua::vm_hooks::expire_frame_at).
-#[cfg(feature = "dev-tools")]
-fn untimed() {
-    skin_beatoraja::lua::vm_hooks::set_frame_time(Some(std::time::Duration::from_secs(3_600)));
 }
 
 /// Off play no program runs: a root that reaches integer arithmetic able
@@ -169,7 +162,7 @@ fn large_arithmetic_off_play_lowers_only_when_discarded() {
         i.callbacks
     );
     // With it: the bounded runtime.
-    let i = import(&text);
+    let i = import(&text, FrameBudget::Unlimited);
     assert_eq!(
         numbers(&i.callbacks),
         Some(vec![Disposition::Runtime, lowered, lowered]),
@@ -187,19 +180,21 @@ fn large_arithmetic_off_play_lowers_only_when_discarded() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn callbacks_run_on_the_kept_vm() {
-    untimed();
-    let mut i = import(&entry(
-        "local req = require\nlocal held = { d = dofile }",
-        &[
-            "function() return ms.number(77) / 2 end",
-            "function() return ms.number(354) + 7 end",
-            "function() return ms.number(283) end",
-            "function() req(\"x\") return 5 end",
-            "function() held.d(\"x\") return 5 end",
-            "function() error(\"boom\") end",
-        ],
-        "function() return ms.number(77) / 2 > 1 end",
-    ));
+    let mut i = import(
+        &entry(
+            "local req = require\nlocal held = { d = dofile }",
+            &[
+                "function() return ms.number(77) / 2 end",
+                "function() return ms.number(354) + 7 end",
+                "function() return ms.number(283) end",
+                "function() req(\"x\") return 5 end",
+                "function() held.d(\"x\") return 5 end",
+                "function() error(\"boom\") end",
+            ],
+            "function() return ms.number(77) / 2 > 1 end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let routed = i
         .callbacks
         .iter()
@@ -272,12 +267,14 @@ fn callbacks_run_on_the_kept_vm() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_false_gate_skips_the_call() {
-    untimed();
-    let mut i = import(&entry(
-        "local calls = 0",
-        &["function() return calls end"],
-        "function() calls = calls + 1 return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "local calls = 0",
+            &["function() return calls end"],
+            "function() calls = calls + 1 return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[]);
     // A stale output from an earlier frame is overwritten.
@@ -302,15 +299,17 @@ fn a_false_gate_skips_the_call() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_budget_stops_the_runtime_after_three_frames() {
-    untimed();
-    let mut i = import(&entry(
-        "",
-        &[
-            "function() while true do end end",
-            "function() return ms.number(77) / 1 end",
-        ],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "",
+            &[
+                "function() while true do end end",
+                "function() return ms.number(77) / 1 end",
+            ],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     for frame in 0..3 {
         let mut f = fields(n, &[("cursor.chart", 1)]);
@@ -339,17 +338,18 @@ fn the_budget_stops_the_runtime_after_three_frames() {
 /// instructions and host calls the frame spent.
 #[cfg(feature = "dev-tools")]
 fn over(body: &str, time: std::time::Duration) -> (Vec<CallStatus>, u64, u64) {
-    let mut i = import(&entry(
-        "",
-        &[body, "function() return ms.number(77) / 1 end"],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "",
+            &[body, "function() return ms.number(77) / 1 end"],
+            "function() return true end",
+        ),
+        FrameBudget::Wall(time),
+    );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[("cursor.chart", 1)]);
     let before = runtime(&mut i).counters();
-    skin_beatoraja::lua::vm_hooks::set_frame_time(Some(time));
     runtime(&mut i).frame(&mut f, &[]);
-    skin_beatoraja::lua::vm_hooks::set_frame_time(None);
     assert_eq!(outputs(&f), [0, 0]);
     let after = runtime(&mut i).counters();
     (
@@ -391,6 +391,15 @@ fn each_frame_cap_stops_a_call_alone() {
     assert!(ins < RUNTIME_INSTRUCTIONS / 2, "{ins}");
 }
 
+#[cfg(feature = "dev-tools")]
+#[test]
+fn an_overflowing_wall_budget_fails_closed() {
+    use skin_beatoraja::lua::limits::RUNTIME_INSTRUCTIONS;
+    let (st, ins, _) = over("function() while true do end end", std::time::Duration::MAX);
+    assert_eq!(st, [CallStatus::Budget, CallStatus::Budget]);
+    assert!(ins < RUNTIME_INSTRUCTIONS / 2, "{ins}");
+}
+
 /// C8: a panic while a host read holds the context's lock poisons it; the
 /// runtime stops through the panic, and the context is read through the
 /// poisoned lock from then on, with no second panic: frames, counters,
@@ -398,12 +407,14 @@ fn each_frame_cap_stops_a_call_alone() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_poisoned_context_is_read_through() {
-    untimed();
-    let mut i = import(&entry(
-        "",
-        &["function() pcall(function() return ms.number(77) end) return 3 end"],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "",
+            &["function() pcall(function() return ms.number(77) end) return 3 end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[("cursor.chart", 1)]);
     runtime(&mut i).frame(&mut f, &[]);
@@ -428,12 +439,14 @@ fn a_poisoned_context_is_read_through() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_runtime_high_water_is_the_kept_vms_own() {
-    untimed();
-    let mut i = import(&entry(
-        "local calls = 0 local big = {} for k = 1, 100000 do big[k] = k end big = nil",
-        &["function() calls = calls + 1 return 1 end"],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "local calls = 0 local big = {} for k = 1, 100000 do big[k] = k end big = nil",
+            &["function() calls = calls + 1 return 1 end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[("cursor.chart", 1)]);
     runtime(&mut i).frame(&mut f, &[]);
@@ -442,14 +455,17 @@ fn the_runtime_high_water_is_the_kept_vms_own() {
         None,
         "the import's peak is not the VM's"
     );
-    let mut i = import(&entry(
-        "",
-        &[
-            "function() local s = \"x\" for _ = 1, 21 do s = s .. s end \
+    let mut i = import(
+        &entry(
+            "",
+            &[
+                "function() local s = \"x\" for _ = 1, 21 do s = s .. s end \
            for _ = 1, 300 do end return #s > 0 and 1 or 0 end",
-        ],
-        "function() return true end",
-    ));
+            ],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[("cursor.chart", 1)]);
     runtime(&mut i).frame(&mut f, &[]);
@@ -463,12 +479,14 @@ fn the_runtime_high_water_is_the_kept_vms_own() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_memory_cap_stops_the_runtime() {
-    untimed();
-    let mut i = import(&entry(
-        "",
-        &["function() local s = \"x\" for _ = 1, 40 do s = s .. s end return 1 end"],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "",
+            &["function() local s = \"x\" for _ = 1, 40 do s = s .. s end return 1 end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[("cursor.chart", 1)]);
     runtime(&mut i).frame(&mut f, &[]);
@@ -496,7 +514,12 @@ fn a_kept_heap_over_the_cap_refuses_the_import() {
     let h = read_lua_header(d.path(), "s.luaskin", &cancel).unwrap();
     let facts = ImportFacts::unavailable(ScreenKind::Selection);
     let e = h
-        .import_runtime(&Config::defaults(h.header()), &facts, &cancel)
+        .import_runtime(
+            &Config::defaults(h.header()),
+            &facts,
+            &cancel,
+            FrameBudget::Unlimited,
+        )
         .unwrap_err();
     assert!(
         matches!(
@@ -513,11 +536,14 @@ fn a_kept_heap_over_the_cap_refuses_the_import() {
         "{big}
 t = nil"
     );
-    let mut i = import(&entry(
-        &freed,
-        &["function() return ms.number(77) / 2 end"],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            &freed,
+            &["function() return ms.number(77) / 2 end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     assert_eq!(runtime(&mut i).outputs(), 1);
 }
 
@@ -526,12 +552,14 @@ t = nil"
 #[cfg(feature = "dev-tools")]
 #[test]
 fn notes_are_capped() {
-    untimed();
-    let mut i = import(&entry(
-        "local k = 0",
-        &["function() k = k + 1 return ms.number(100000 + k) end"],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "local k = 0",
+            &["function() k = k + 1 return ms.number(100000 + k) end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     let cap = skin_beatoraja::limits::MAX_NOTES;
     // Each frame reads one fresh id: frames run until ten reads past the
@@ -558,13 +586,15 @@ fn notes_are_capped() {
 #[test]
 fn a_shared_book_keeps_a_sites_error_once_per_lifetime() {
     use skin_beatoraja::lua::runtime::NoteBook;
-    untimed();
     let text = entry(
         "local k = 0",
         &["function() k = k + 1 error(\"x\") end"],
         "function() return true end",
     );
-    let (mut a, mut b) = (import(&text), import(&text));
+    let (mut a, mut b) = (
+        import(&text, FrameBudget::Unlimited),
+        import(&text, FrameBudget::Unlimited),
+    );
     let errors = |book: &NoteBook| {
         book.notes()
             .list
@@ -582,12 +612,15 @@ fn a_shared_book_keeps_a_sites_error_once_per_lifetime() {
     }
     assert_eq!(errors(&book), 1);
     // The same callback index at another line is another site.
-    let mut c = import(&entry(
-        "local k = 0
+    let mut c = import(
+        &entry(
+            "local k = 0
 local pad = 1",
-        &["function() k = k + 1 error(\"x\") end"],
-        "function() return true end",
-    ));
+            &["function() k = k + 1 error(\"x\") end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     runtime(&mut c).use_notes(&book);
     let n = runtime(&mut c).outputs();
     runtime(&mut c).frame(&mut fields(n, &[]), &[]);
@@ -605,17 +638,22 @@ local pad = 1",
 #[test]
 fn a_shared_book_caps_every_runtime_together() {
     use skin_beatoraja::lua::runtime::NoteBook;
-    untimed();
-    let mut a = import(&entry(
-        "local k = 0",
-        &["function() k = k + 1 return ms.number(100000 + k) end"],
-        "function() return true end",
-    ));
-    let mut b = import(&entry(
-        "",
-        &["function() return ms.number(99999) / 2 end"],
-        "function() return true end",
-    ));
+    let mut a = import(
+        &entry(
+            "local k = 0",
+            &["function() k = k + 1 return ms.number(100000 + k) end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
+    let mut b = import(
+        &entry(
+            "",
+            &["function() return ms.number(99999) / 2 end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let book = NoteBook::new();
     runtime(&mut a).use_notes(&book);
     runtime(&mut b).use_notes(&book);
@@ -644,11 +682,14 @@ fn a_shared_book_caps_every_runtime_together() {
 /// kept.
 #[test]
 fn no_runtime_without_a_routed_callback() {
-    let i = import(&entry(
-        "",
-        &["function() return ms.number(77) end"],
-        "function() return ms.option(2) end",
-    ));
+    let i = import(
+        &entry(
+            "",
+            &["function() return ms.number(77) end"],
+            "function() return ms.option(2) end",
+        ),
+        FrameBudget::Unlimited,
+    );
     assert!(i.runtime.is_none());
     assert_eq!(i.imported.skin.outputs(), 0);
     let d = common::selection::folder("");
@@ -673,15 +714,17 @@ fn no_runtime_without_a_routed_callback() {
 fn the_runtime_is_send() {
     fn send<T: Send>() {}
     send::<ScreenRuntime>();
-    let mut i = import(&entry(
-        "",
-        &["function() return ms.number(77) / 2 end"],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "",
+            &["function() return ms.number(77) / 2 end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let mut rt = i.runtime.take().unwrap();
     let n = rt.outputs();
     let out = std::thread::spawn(move || {
-        untimed();
         let mut f = fields(
             n,
             &[
@@ -707,7 +750,6 @@ fn the_runtime_is_send() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn loaders_raise_at_runtime_however_reached() {
-    untimed();
     let (_d, mut i) = import_with(
         &entry(
             "local load = require\n\
@@ -731,6 +773,7 @@ fn loaders_raise_at_runtime_however_reached() {
             "function() return true end",
         ),
         &[("m.lua", "return { v = 1 }")],
+        FrameBudget::Unlimited,
     );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[("cursor.chart", 1)]);
@@ -764,7 +807,6 @@ fn loaders_raise_at_runtime_however_reached() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_runtime_absent_load_stays_the_fault_however_protected() {
-    untimed();
     let text = entry(
         "local held = { d = dofile }\n\
          local function via(f) return function(n) return f(n) end end\n\
@@ -780,7 +822,7 @@ fn a_runtime_absent_load_stays_the_fault_however_protected() {
         ],
         "function() return true end",
     );
-    let (_d, mut i) = import_with(&text, &[]);
+    let (_d, mut i) = import_with(&text, &[], FrameBudget::Unlimited);
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[("cursor.chart", 1)]);
     runtime(&mut i).frame(&mut f, &[]);
@@ -812,16 +854,18 @@ fn a_runtime_absent_load_stays_the_fault_however_protected() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_sentinel_value_skips_its_draws() {
-    untimed();
-    let mut i = import(&entry_with(
-        "local calls = 0",
-        &[
-            "function() return ms.number(77) / 1 end",
-            "function() return calls end",
-        ],
-        "function() calls = calls + 1 return true end",
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry_with(
+            "local calls = 0",
+            &[
+                "function() return ms.number(77) / 1 end",
+                "function() return calls end",
+            ],
+            "function() calls = calls + 1 return true end",
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     assert_eq!(n, 3);
     // No chart under the cursor: the plays are hidden, the draw not run.
@@ -847,15 +891,17 @@ fn a_sentinel_value_skips_its_draws() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_sentinel_number_draws_nothing_on_selection() {
-    untimed();
-    let (_d, mut i) = import_in(&entry(
-        "",
-        &[
-            "function() return ms.number(283) end",
-            "function() return ms.number(77) / 1 end",
-        ],
-        "function() return true end",
-    ));
+    let (_d, mut i) = import_in(
+        &entry(
+            "",
+            &[
+                "function() return ms.number(283) end",
+                "function() return ms.number(77) / 1 end",
+            ],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     let mut f = fields(
         n,
@@ -884,17 +930,19 @@ fn a_sentinel_number_draws_nothing_on_selection() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_value_past_i32_saturates_and_draws_nothing() {
-    untimed();
     for value in [
         "function() return ms.number(77) * 0 + (1 << 32) end",
         "function() return ms.number(77) * 0 + 2^32 end",
     ] {
-        let (_d, mut i) = import_in(&entry_with(
-            "local calls = 0",
-            &[value, "function() return calls + 5 end"],
-            "function() calls = calls + 1 return true end",
-            "function() return true end",
-        ));
+        let (_d, mut i) = import_in(
+            &entry_with(
+                "local calls = 0",
+                &[value, "function() return calls + 5 end"],
+                "function() calls = calls + 1 return true end",
+                "function() return true end",
+            ),
+            FrameBudget::Unlimited,
+        );
         let n = runtime(&mut i).outputs();
         assert_eq!(n, 3, "{value}");
         let mut f = fields(
@@ -923,16 +971,18 @@ fn a_value_past_i32_saturates_and_draws_nothing() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_runtime_string_value_is_read_as_a_numeral() {
-    untimed();
-    let (_d, mut i) = import_in(&entry(
-        "",
-        &[
-            "function() if ms.number(77) >= 0 then return \"\\t12\" end end",
-            "function() if ms.number(77) >= 0 then return \"-0x10\" end end",
-            "function() if ms.number(77) >= 0 then return \"0x[\" end end",
-        ],
-        "function() return true end",
-    ));
+    let (_d, mut i) = import_in(
+        &entry(
+            "",
+            &[
+                "function() if ms.number(77) >= 0 then return \"\\t12\" end end",
+                "function() if ms.number(77) >= 0 then return \"-0x10\" end end",
+                "function() if ms.number(77) >= 0 then return \"0x[\" end end",
+            ],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     assert_eq!(n, 3);
     let mut f = fields(
@@ -956,12 +1006,14 @@ fn a_runtime_string_value_is_read_as_a_numeral() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_long_numeral_string_is_charged_before_it_is_read() {
-    untimed();
-    let (_d, mut i) = import_in(&entry(
-        "local zeros = '0' for _ = 1, 23 do zeros = zeros .. zeros end local s = '1.' .. zeros zeros = nil",
-        &["function() return s end"],
-        "nil",
-    ));
+    let (_d, mut i) = import_in(
+        &entry(
+            "local zeros = '0' for _ = 1, 23 do zeros = zeros .. zeros end local s = '1.' .. zeros zeros = nil",
+            &["function() return s end"],
+            "nil",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     assert_eq!(n, 1);
     let mut f = fields(n, &[]);
@@ -979,12 +1031,14 @@ fn a_long_numeral_string_is_charged_before_it_is_read() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_numeral_string_within_the_budget_is_read_whole() {
-    untimed();
-    let (_d, mut i) = import_in(&entry(
-        "local z = '0' for _ = 1, 16 do z = z .. z end local s = z .. '123'",
-        &["function() return s end"],
-        "nil",
-    ));
+    let (_d, mut i) = import_in(
+        &entry(
+            "local z = '0' for _ = 1, 16 do z = z .. z end local s = z .. '123'",
+            &["function() return s end"],
+            "nil",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[]);
     runtime(&mut i).frame(&mut f, &[]);
@@ -1019,7 +1073,6 @@ fn with_sets(text: &str, a: &str, a_draw: &str, b: &str, b_draw: &str) -> String
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_negative_selector_skips_its_runtime_draws() {
-    untimed();
     let text = with_sets(
         &entry(
             "local ca, cb = 0, 0",
@@ -1031,7 +1084,7 @@ fn a_negative_selector_skips_its_runtime_draws() {
         "function() return ms.number(77) end",
         "function() cb = cb + 1 return true end",
     );
-    let mut i = import(&text);
+    let mut i = import(&text, FrameBudget::Unlimited);
     let n = runtime(&mut i).outputs();
     // The two counters, the first set's draw, the second set's value and
     // draw.
@@ -1080,7 +1133,6 @@ fn a_negative_selector_skips_its_runtime_draws() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_negative_ref_selector_skips_its_runtime_draws() {
-    untimed();
     let text = entry(
         "local c = 0",
         &["function() return c end"],
@@ -1094,7 +1146,7 @@ fn a_negative_ref_selector_skips_its_runtime_draws() {
            dst = { { x = 600, y = 0, w = 8, h = 8 } } }\n\
          return skin\n",
     );
-    let mut i = import(&text);
+    let mut i = import(&text, FrameBudget::Unlimited);
     let n = runtime(&mut i).outputs();
     // The counter and the draw.
     assert_eq!(n, 2, "{:?}", i.callbacks);
@@ -1121,7 +1173,6 @@ fn a_negative_ref_selector_skips_its_runtime_draws() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_grouped_image_s_negative_ref_skips_its_runtime_draws() {
-    untimed();
     let text = entry(
         "local c = 0",
         &["function() return c end"],
@@ -1135,7 +1186,7 @@ fn a_grouped_image_s_negative_ref_skips_its_runtime_draws() {
            dst = { { x = 600, y = 0, w = 8, h = 8 } } }\n\
          return skin\n",
     );
-    let mut i = import(&text);
+    let mut i = import(&text, FrameBudget::Unlimited);
     let n = runtime(&mut i).outputs();
     assert_eq!(n, 2, "{:?}", i.callbacks);
     let set = |played| fields(n, &[("selected.played", played), ("cursor.chart", 1)]);
@@ -1160,7 +1211,6 @@ fn a_grouped_image_s_negative_ref_skips_its_runtime_draws() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_result_skin_runs_its_callbacks() {
-    untimed();
     let tables = "local ms = require(\"main_state\")\n\
         skin.value[2] = { id = \"r\", src = \"s\", x = 0, y = 32, w = 40, h = 8, divx = 10, \
             digit = 4, value = function() return ms.number(71) / 2 end }\n\
@@ -1178,7 +1228,12 @@ fn a_result_skin_runs_its_callbacks() {
     let h = read_lua_header(d.path(), "s.luaskin", &cancel).unwrap();
     let facts = common::result::facts(None);
     let LuaOutcome::Imported(mut i) = h
-        .import_runtime(&Config::defaults(h.header()), &facts, &cancel)
+        .import_runtime(
+            &Config::defaults(h.header()),
+            &facts,
+            &cancel,
+            FrameBudget::Unlimited,
+        )
         .unwrap()
     else {
         panic!()
@@ -1208,7 +1263,6 @@ fn a_result_skin_runs_its_callbacks() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_result_runtime_reads_the_judgment_class() {
-    untimed();
     let tables = "local ms = require(\"main_state\")\n\
         skin.value[2] = { id = \"r\", src = \"s\", x = 0, y = 32, w = 40, h = 8, divx = 10, \
             digit = 4, value = function() return (ms.option(181) and 2 or 0) / 1 end }\n\
@@ -1226,7 +1280,12 @@ fn a_result_runtime_reads_the_judgment_class() {
     let h = read_lua_header(d.path(), "s.luaskin", &cancel).unwrap();
     let facts = common::result::facts(None);
     let LuaOutcome::Imported(mut i) = h
-        .import_runtime(&Config::defaults(h.header()), &facts, &cancel)
+        .import_runtime(
+            &Config::defaults(h.header()),
+            &facts,
+            &cancel,
+            FrameBudget::Unlimited,
+        )
         .unwrap()
     else {
         panic!()
@@ -1273,11 +1332,14 @@ fn a_result_runtime_reads_the_judgment_class() {
 #[test]
 fn a_dropped_runtime_returns_its_permit() {
     let pool = Pool::new(1);
-    let i = import(&entry(
-        "",
-        &["function() return ms.number(77) / 2 end"],
-        "function() return true end",
-    ));
+    let i = import(
+        &entry(
+            "",
+            &["function() return ms.number(77) / 2 end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let mut rt = i.runtime.unwrap();
     rt.attach_permit(pool.take().unwrap()).unwrap();
     assert_eq!(pool.free(), 0);
@@ -1294,11 +1356,14 @@ fn a_dropped_runtime_returns_its_permit() {
 #[test]
 fn a_runtime_holds_one_permit() {
     let pool = Pool::new(2);
-    let i = import(&entry(
-        "",
-        &["function() return ms.number(77) / 2 end"],
-        "function() return true end",
-    ));
+    let i = import(
+        &entry(
+            "",
+            &["function() return ms.number(77) / 2 end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let mut rt = i.runtime.unwrap();
     rt.attach_permit(pool.take().unwrap()).unwrap();
     let second = rt.attach_permit(pool.take().unwrap()).unwrap_err();
@@ -1315,15 +1380,17 @@ fn a_runtime_holds_one_permit() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_host_panic_stops_the_runtime() {
-    untimed();
-    let mut i = import(&entry(
-        "",
-        &[
-            "function() pcall(function() return ms.number(77) end) return 3 end",
-            "function() return ms.number(77) / 2 end",
-        ],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "",
+            &[
+                "function() pcall(function() return ms.number(77) end) return 3 end",
+                "function() return ms.number(77) / 2 end",
+            ],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[("cursor.chart", 1)]);
     runtime(&mut i).frame(&mut f, &[]);
@@ -1352,22 +1419,23 @@ fn a_host_panic_stops_the_runtime() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_budget_spent_part_way_gives_the_rest_their_constant() {
-    use skin_beatoraja::lua::vm_hooks;
-    untimed();
-    let mut i = import(&entry(
-        "",
-        &[
-            "function() return 3 + ms.number(77) / 1 * 0 end",
-            "function() return 4 + ms.number(77) / 1 * 0 end",
-            "function() return 5 + ms.number(77) / 1 * 0 end",
-        ],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "",
+            &[
+                "function() return 3 + ms.number(77) / 1 * 0 end",
+                "function() return 4 + ms.number(77) / 1 * 0 end",
+                "function() return 5 + ms.number(77) / 1 * 0 end",
+            ],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     let mut f = fields(n, &[("cursor.chart", 1)]);
-    vm_hooks::expire_frame_at(Some(1));
+    runtime(&mut i).expire_frame_at(Some(1));
     runtime(&mut i).frame(&mut f, &[]);
-    vm_hooks::expire_frame_at(None);
+    runtime(&mut i).expire_frame_at(None);
     assert_eq!(
         runtime(&mut i).status(),
         [CallStatus::Ok, CallStatus::Budget, CallStatus::Budget]
@@ -1383,12 +1451,14 @@ fn a_budget_spent_part_way_gives_the_rest_their_constant() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn two_callbacks_on_one_line_are_two_sites() {
-    untimed();
-    let mut i = import(&entry(
-        "local k = 0\nlocal e1, e2 = function() k = k + 1 error(\"a\") end, function() k = k + 1 error(\"b\") end",
-        &["e1", "e2"],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "local k = 0\nlocal e1, e2 = function() k = k + 1 error(\"a\") end, function() k = k + 1 error(\"b\") end",
+            &["e1", "e2"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let n = runtime(&mut i).outputs();
     assert_eq!(n, 2);
     runtime(&mut i).frame(&mut fields(n, &[]), &[]);
@@ -1406,12 +1476,14 @@ fn two_callbacks_on_one_line_are_two_sites() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_runtime_refuses_an_offset_read() {
-    untimed();
-    let mut i = import(&entry(
-        "",
-        &["function() return ms.offset(71).w + 1 end"],
-        "function() return true end",
-    ));
+    let mut i = import(
+        &entry(
+            "",
+            &["function() return ms.offset(71).w + 1 end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let routed = i
         .callbacks
         .iter()
@@ -1432,12 +1504,14 @@ fn the_runtime_refuses_an_offset_read() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_runtime_reads_number_27_from_the_prepared_frame() {
-    untimed();
-    let (_d, mut i) = import_in(&entry(
-        "",
-        &["function() return ms.number(27) / 1 end"],
-        "function() return true end",
-    ));
+    let (_d, mut i) = import_in(
+        &entry(
+            "",
+            &["function() return ms.number(27) / 1 end"],
+            "function() return true end",
+        ),
+        FrameBudget::Unlimited,
+    );
     assert_eq!(
         i.callbacks
             .iter()
@@ -1477,7 +1551,6 @@ fn the_runtime_reads_number_27_from_the_prepared_frame() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_result_runtime_reads_number_27_from_the_prepared_frame() {
-    untimed();
     let tables = "local ms = require(\"main_state\")\n\
         skin.value[2] = { id = \"r\", src = \"s\", x = 0, y = 32, w = 40, h = 8, divx = 10, \
             digit = 4, value = function() return ms.number(27) / 1 end }";
@@ -1492,7 +1565,12 @@ fn a_result_runtime_reads_number_27_from_the_prepared_frame() {
     let h = read_lua_header(d.path(), "s.luaskin", &cancel).unwrap();
     let facts = common::result::facts(None);
     let LuaOutcome::Imported(mut i) = h
-        .import_runtime(&Config::defaults(h.header()), &facts, &cancel)
+        .import_runtime(
+            &Config::defaults(h.header()),
+            &facts,
+            &cancel,
+            FrameBudget::Unlimited,
+        )
         .unwrap()
     else {
         panic!()
@@ -1565,7 +1643,7 @@ fn result_entry(tables: &str, draws: &[&str]) -> String {
 /// `text` imported as `s.luaskin` into the result slot over the result
 /// fixtures' sheet, its VM kept for the runtime, with `files` beside it.
 #[cfg(feature = "dev-tools")]
-fn import_result_runtime(text: &[u8], files: &[(&str, &[u8])]) -> LuaImported {
+fn import_result_runtime(text: &[u8], files: &[(&str, &[u8])], budget: FrameBudget) -> LuaImported {
     let d = common::result::sheet();
     for (name, body) in files {
         common::write(d.path(), name, body);
@@ -1578,6 +1656,7 @@ fn import_result_runtime(text: &[u8], files: &[(&str, &[u8])]) -> LuaImported {
             &Config::defaults(h.header()),
             &common::result::facts(None),
             &cancel,
+            budget,
         )
         .unwrap()
     {
@@ -1637,13 +1716,12 @@ fn located(notes: &[RuntimeNote]) -> Vec<Located> {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn an_unanswered_id_is_named_once_at_its_first_reader() {
-    untimed();
     let a = "function() n = n + 1 return ms.number(300) > 0 end";
     let b = "function() n = n + 2 return ms.number(300) > 0 end";
     let c = "function() n = n + 3 local o = ms.option(901) local t = ms.text(9001) \
              return o or t == \"\" end";
     let text = result_entry("local n = 0", &[a, b, c]);
-    let mut i = import_result_runtime(text.as_bytes(), &[]);
+    let mut i = import_result_runtime(text.as_bytes(), &[], FrameBudget::Unlimited);
     assert_eq!(runtime(&mut i).outputs(), 3);
     result_frame(&mut i);
     let at = |s: &str| {
@@ -1668,7 +1746,6 @@ fn an_unanswered_id_is_named_once_at_its_first_reader() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn locations_follow_the_constructors_first_token() {
-    untimed();
     let tables = "local n, M = 0, {}\n\
         local e1 = function\n  ()\n  n = n + 1 error(\"x1\") end\n\
         local\nfunction e2() n = n + 1 error(\"x2\") end\n\
@@ -1677,7 +1754,7 @@ fn locations_follow_the_constructors_first_token() {
         local s = \"譜面\" local e5, e6 = function() n = n + 1 error(\"x5\") end, \
         function() n = n + 1 error(\"x6\") end";
     let text = result_entry(tables, &["e1", "e2", "M.e3", "M.e4", "e5", "e6"]);
-    let mut i = import_result_runtime(text.as_bytes(), &[]);
+    let mut i = import_result_runtime(text.as_bytes(), &[], FrameBudget::Unlimited);
     assert_eq!(runtime(&mut i).outputs(), 6);
     result_frame(&mut i);
     let want: Vec<Located> = [
@@ -1704,7 +1781,6 @@ fn locations_follow_the_constructors_first_token() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn newline_variants_give_one_location() {
-    untimed();
     let parts = "\u{feff}local k = 0 return { e = function() k = k + 1 error(\"x\") end }\n";
     let text = result_entry("local parts = require(\"parts\")", &["parts.e"]);
     let d = common::result::sheet();
@@ -1716,6 +1792,7 @@ fn newline_variants_give_one_location() {
         &Config::defaults(h.header()),
         &common::result::facts(None),
         &cancel,
+        FrameBudget::Unlimited,
     );
     assert!(
         matches!(
@@ -1732,14 +1809,17 @@ fn newline_variants_give_one_location() {
 
 #[cfg(feature = "dev-tools")]
 fn line_ends_give_one_location() {
-    untimed();
     let text = result_entry(
         "local n = 0\nlocal e = function() n = n + 1 error(\"x\") end",
         &["e"],
     );
     let (l, c) = place(&text, "function() n = n + 1");
     for end in ["\n", "\r\n", "\r", "\n\r"] {
-        let mut i = import_result_runtime(text.replace('\n', end).as_bytes(), &[]);
+        let mut i = import_result_runtime(
+            text.replace('\n', end).as_bytes(),
+            &[],
+            FrameBudget::Unlimited,
+        );
         assert_eq!(runtime(&mut i).outputs(), 1, "{end:?}");
         result_frame(&mut i);
         assert_eq!(
@@ -1756,12 +1836,15 @@ fn line_ends_give_one_location() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn an_import_only_call_is_located() {
-    untimed();
     let parts = "local k = 0\nlocal M = {}\n\
         M.io = function() k = k + 1 return skin_config.get_path(\"s.png\") ~= nil end\n\
         return M\n";
     let text = result_entry("local parts = require(\"parts\")", &["parts.io"]);
-    let mut i = import_result_runtime(text.as_bytes(), &[("parts.lua", parts.as_bytes())]);
+    let mut i = import_result_runtime(
+        text.as_bytes(),
+        &[("parts.lua", parts.as_bytes())],
+        FrameBudget::Unlimited,
+    );
     assert_eq!(runtime(&mut i).outputs(), 1);
     result_frame(&mut i);
     let (l, c) = place(parts, "function() k = k + 1");
@@ -1783,12 +1866,11 @@ fn an_import_only_call_is_located() {
 #[test]
 fn a_stopped_runtime_reports_its_stop_in_a_new_book() {
     use skin_beatoraja::lua::runtime::NoteBook;
-    untimed();
     let looping = result_entry(
         "local n = 0",
         &["function() n = n + 1 while true do end end"],
     );
-    let mut i = import_result_runtime(looping.as_bytes(), &[]);
+    let mut i = import_result_runtime(looping.as_bytes(), &[], FrameBudget::Unlimited);
     assert_eq!(runtime(&mut i).outputs(), 1);
     let mut frames = 0;
     while runtime(&mut i).stopped().is_none() && frames < 10 {
@@ -1805,7 +1887,7 @@ fn a_stopped_runtime_reports_its_stop_in_a_new_book() {
     assert!(held.list.is_empty() && held.complete(), "{held:?}");
     // The control: an erroring runtime never stops.
     let raising = result_entry("local n = 0", &["function() n = n + 1 error(\"x\") end"]);
-    let mut j = import_result_runtime(raising.as_bytes(), &[]);
+    let mut j = import_result_runtime(raising.as_bytes(), &[], FrameBudget::Unlimited);
     result_frame(&mut j);
     let fresh = NoteBook::new();
     runtime(&mut j).use_notes(&fresh);
@@ -1822,7 +1904,6 @@ fn a_stopped_runtime_reports_its_stop_in_a_new_book() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_stop_after_a_full_book_is_kept() {
-    untimed();
     let cap = skin_beatoraja::limits::MAX_NOTES;
     for (after, kept, dropped) in [(cap + 4, cap, 4), (5, 5, 0)] {
         let draw = format!(
@@ -1830,7 +1911,7 @@ fn a_stop_after_a_full_book_is_kept() {
              return ms.number(100000 + c) > 0 end"
         );
         let text = result_entry("local c = 0", &[&draw]);
-        let mut i = import_result_runtime(text.as_bytes(), &[]);
+        let mut i = import_result_runtime(text.as_bytes(), &[], FrameBudget::Unlimited);
         assert_eq!(runtime(&mut i).outputs(), 1);
         let mut frames = 0;
         while runtime(&mut i).stopped().is_none() && frames < cap + 100 {
@@ -1852,16 +1933,18 @@ fn a_stop_after_a_full_book_is_kept() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_kept_vm_reads_the_player_totals() {
-    untimed();
-    let mut i = import(&entry(
-        "local req = require",
-        &[
-            "function() return ms.number(30) / 1 end",
-            "function() return ms.number(19) / 1 end",
-            "function() return ms.number(333) / 1 end",
-        ],
-        "function() return ms.number(30) / 1 > 0 end",
-    ));
+    let mut i = import(
+        &entry(
+            "local req = require",
+            &[
+                "function() return ms.number(30) / 1 end",
+                "function() return ms.number(19) / 1 end",
+                "function() return ms.number(333) / 1 end",
+            ],
+            "function() return ms.number(30) / 1 > 0 end",
+        ),
+        FrameBudget::Unlimited,
+    );
     let routed = i
         .callbacks
         .iter()
@@ -1951,7 +2034,6 @@ fn bga_settings() -> [(skin_beatoraja::Bga, bool); 4] {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_selection_runtime_reads_the_bga_setting() {
-    untimed();
     let text = entry(
         "local shown = ms.option(41) and not ms.option(40)",
         &[
@@ -1974,7 +2056,9 @@ fn a_selection_runtime_reads_the_bga_setting() {
             bga,
             ..Config::defaults(h.header())
         };
-        let LuaOutcome::Imported(mut i) = h.import_runtime(&config, &facts, &cancel).unwrap()
+        let LuaOutcome::Imported(mut i) = h
+            .import_runtime(&config, &facts, &cancel, FrameBudget::Unlimited)
+            .unwrap()
         else {
             panic!("{at}")
         };
@@ -1999,7 +2083,6 @@ fn a_selection_runtime_reads_the_bga_setting() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_result_runtime_reads_the_bga_setting() {
-    untimed();
     let tables = "local ms = require(\"main_state\")\n\
         skin.value[2] = { id = \"r\", src = \"s\", x = 0, y = 32, w = 40, h = 8, divx = 10, \
             digit = 4, value = function() return (ms.option(41) and 2 or 0) / 1 end }\n\
@@ -2022,7 +2105,9 @@ fn a_result_runtime_reads_the_bga_setting() {
             bga,
             ..Config::defaults(h.header())
         };
-        let LuaOutcome::Imported(mut i) = h.import_runtime(&config, &facts, &cancel).unwrap()
+        let LuaOutcome::Imported(mut i) = h
+            .import_runtime(&config, &facts, &cancel, FrameBudget::Unlimited)
+            .unwrap()
         else {
             panic!("{at}")
         };
@@ -2296,7 +2381,6 @@ const SOURCE_ABSENT: [(i32, i32); 57] = {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn a_lowered_selection_read_agrees_with_the_runtime_in_every_record_state() {
-    untimed();
     let is_absent = |a: i32| {
         if a == i32::MIN {
             "< -2147483647".to_owned()
@@ -2312,7 +2396,7 @@ fn a_lowered_selection_read_agrees_with_the_runtime_in_every_record_state() {
             draws.push(format!("function() w = 0 return ms.number({id}) {c} end"));
         }
     }
-    let (_d, mut i) = import_in(&draws_skin("local w = 0", &draws));
+    let (_d, mut i) = import_in(&draws_skin("local w = 0", &draws), FrameBudget::Unlimited);
     let count = |want: Disposition| i.callbacks.iter().filter(|d| **d == want).count();
     assert_eq!(
         count(Disposition::Lowered),
@@ -2377,7 +2461,6 @@ fn a_lowered_selection_read_agrees_with_the_runtime_in_every_record_state() {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_largest_ex_reads_zero_for_a_chart_with_no_record() {
-    untimed();
     let draws = [
         "function() return ms.number(72) == 0 end",
         "function() w = 0 return ms.number(72) == 0 end",
@@ -2396,7 +2479,7 @@ fn the_largest_ex_reads_zero_for_a_chart_with_no_record() {
             "skin.destination[#skin.destination + 1] = { id = \"v0\", \
              dst = { { x = 0, y = 100, w = 4, h = 8 } } }\nfor _, d in ipairs(",
         );
-    let (_d, mut i) = import_in(&text);
+    let (_d, mut i) = import_in(&text, FrameBudget::Unlimited);
     let count = |want: Disposition| i.callbacks.iter().filter(|d| **d == want).count();
     assert_eq!(
         (count(Disposition::Lowered), count(Disposition::Runtime)),
@@ -2450,10 +2533,10 @@ fn a_no_record_placeholder_draws_for_a_chart_with_no_record() {
         format!("function() {read} return plays < 0 or score < 0 end"),
         format!("function() {read} return plays > 0 or score > 0 end"),
     ];
-    let (_d, i) = import_in(&draws_skin(
-        "local main_state = require(\"main_state\")",
-        &draws,
-    ));
+    let (_d, i) = import_in(
+        &draws_skin("local main_state = require(\"main_state\")", &draws),
+        FrameBudget::Unlimited,
+    );
     assert_eq!(
         i.callbacks
             .iter()
@@ -2519,7 +2602,7 @@ fn absent_scores_read_zero_where_the_source_does() {
         "for k = 0, 2 do skin.destination[#skin.destination + 1] = { id = \"v\" .. k, \
          dst = { { x = 40 * k, y = 100, w = 4, h = 8 } } } end\nfor _, d in ipairs(",
     );
-    let (_d, i) = import_in(&text);
+    let (_d, i) = import_in(&text, FrameBudget::Unlimited);
     assert!(i.runtime.is_none(), "{:?}", i.callbacks);
     assert_eq!(
         i.callbacks

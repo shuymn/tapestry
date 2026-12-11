@@ -469,6 +469,7 @@ fn an_image_under_a_false_bga_option_is_removed() {
                 &Cancel::new(),
                 false,
                 &choice,
+                skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
             );
             let ops: Vec<(String, Option<String>)> = s
                 .consumers

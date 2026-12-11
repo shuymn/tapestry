@@ -14,6 +14,12 @@ use crate::import::selection::profile as sel;
 
 const HIDDEN: i32 = i32::MIN;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameBudget {
+    Wall(std::time::Duration),
+    Unlimited,
+}
+
 pub(crate) struct Kept {
     pub(crate) lua: Lua,
     pub(crate) pass: Arc<Pass>,
@@ -503,8 +509,9 @@ pub struct ScreenRuntime {
     import_peak: u64,
     #[cfg(feature = "dev-tools")]
     _open: Option<super::vm_hooks::Open>,
+    budget: FrameBudget,
     #[cfg(feature = "dev-tools")]
-    frame_time: Option<std::time::Duration>,
+    expire_at: Option<usize>,
     permit: Option<Permit>,
 }
 
@@ -537,6 +544,7 @@ impl ScreenRuntime {
         kind: ScreenKind,
         kept: Kept,
         sites: Vec<Site>,
+        budget: FrameBudget,
     ) -> Result<Option<Self>, ImportError> {
         if sites.is_empty() {
             kept.close();
@@ -604,8 +612,9 @@ impl ScreenRuntime {
             import_peak,
             #[cfg(feature = "dev-tools")]
             _open: open,
+            budget,
             #[cfg(feature = "dev-tools")]
-            frame_time: None,
+            expire_at: None,
             permit: None,
         }))
     }
@@ -624,8 +633,19 @@ impl ScreenRuntime {
     }
 
     #[cfg(feature = "dev-tools")]
-    pub fn set_frame_time(&mut self, t: Option<std::time::Duration>) {
-        self.frame_time = t;
+    #[must_use]
+    pub fn frame_budget(&self) -> FrameBudget {
+        self.budget
+    }
+
+    #[cfg(feature = "dev-tools")]
+    pub fn replace_frame_budget(&mut self, budget: FrameBudget) -> FrameBudget {
+        std::mem::replace(&mut self.budget, budget)
+    }
+
+    #[cfg(feature = "dev-tools")]
+    pub fn expire_frame_at(&mut self, site: Option<usize>) {
+        self.expire_at = site;
     }
 
     #[cfg(feature = "dev-tools")]
@@ -749,20 +769,14 @@ impl ScreenRuntime {
                 s.timers.extend_from_slice(timers);
             }
         }
-        #[cfg(feature = "dev-tools")]
-        match self.frame_time {
-            Some(t) => self.pass.ledger.begin_frame_within(t),
-            None => self.pass.ledger.begin_frame(),
-        }
-        #[cfg(not(feature = "dev-tools"))]
-        self.pass.ledger.begin_frame();
+        self.pass.ledger.begin_frame(self.budget);
         let mut out_of_budget = false;
         for k in 0..n {
             let Some((site, f)) = self.sites.get(k) else {
                 break;
             };
             #[cfg(feature = "dev-tools")]
-            if super::vm_hooks::expires_at(k) {
+            if self.expire_at == Some(k) {
                 self.pass.ledger.expire_frame();
             }
             let status = if out_of_budget {

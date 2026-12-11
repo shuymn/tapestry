@@ -542,9 +542,9 @@ impl ReferenceVm {
     /// [`REFERENCE_CALL_TIME`] of wall time, so a loaded machine's clock
     /// cannot stop it.
     pub fn call(&self, f: &Function) -> Called {
-        super::vm_hooks::set_frame_time(Some(REFERENCE_CALL_TIME));
-        self.pass.ledger.begin_frame();
-        super::vm_hooks::set_frame_time(None);
+        self.pass
+            .ledger
+            .begin_frame(super::runtime::FrameBudget::Wall(REFERENCE_CALL_TIME));
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.call::<Value>(())));
         let out = match r {
             Ok(Ok(v)) => Called::Value(v),

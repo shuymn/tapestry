@@ -8,6 +8,7 @@ use super::callback::{Analysis, Found, Site, Unused, callable_nodes};
 use super::convert::{callables, field};
 use super::facts::{FactRead, ImportFacts};
 use super::ledger::Stop;
+use super::runtime::FrameBudget;
 use super::{
     Cancel, Disposition, HOST_APIS, LAST_FACTS, LuaLimit, LuaUsage, LuaWhy, Unsupported,
     header_pass,
@@ -496,8 +497,17 @@ pub fn survey(
     facts: &ImportFacts,
     cancel: &Cancel,
     local: bool,
+    budget: FrameBudget,
 ) -> Survey {
-    survey_with(root, entry, facts, cancel, local, &Choice::default())
+    survey_with(
+        root,
+        entry,
+        facts,
+        cancel,
+        local,
+        &Choice::default(),
+        budget,
+    )
 }
 
 #[must_use]
@@ -508,6 +518,7 @@ pub fn survey_with(
     cancel: &Cancel,
     local: bool,
     choice: &Choice,
+    budget: FrameBudget,
 ) -> Survey {
     survey_probe(
         &mut lua_probe(root, entry, cancel),
@@ -515,6 +526,7 @@ pub fn survey_with(
         cancel,
         local,
         choice,
+        budget,
     )
 }
 
@@ -604,12 +616,15 @@ pub fn survey_probe(
     cancel: &Cancel,
     local: bool,
     choice: &Choice,
+    budget: FrameBudget,
 ) -> Survey {
     if let Some(refused) = probe.refused() {
         return refused;
     }
     match &mut probe.inner {
-        ProbeInner::Lua { result: Ok(h), .. } => survey_lua(h, facts, cancel, local, choice),
+        ProbeInner::Lua { result: Ok(h), .. } => {
+            survey_lua(h, facts, cancel, local, choice, budget)
+        }
         ProbeInner::Json(Ok((def, header))) => survey_json_header(def, header, choice),
         _ => Survey::default(),
     }
@@ -621,6 +636,7 @@ fn survey_lua(
     cancel: &Cancel,
     local: bool,
     choice: &Choice,
+    budget: FrameBudget,
 ) -> Survey {
     let config = match Config::named(
         h.header(),
@@ -681,11 +697,12 @@ fn survey_lua(
         s.resolved = Some(resolved(h.header(), &config));
     }
     let mut o = if local {
-        let (o, destinations) = ledger::recording(|| h.finish(def, counts, store, reads, &config));
+        let (o, destinations) =
+            ledger::recording(|| h.finish(def, counts, store, reads, &config, Some(budget)));
         s.destinations = destinations;
         o
     } else {
-        h.finish(def, counts, store, reads, &config)
+        h.finish(def, counts, store, reads, &config, Some(budget))
     };
     s.reads.clone_from(&o.reads);
     if let Some((label, at)) = &o.records.effects {
@@ -868,13 +885,13 @@ pub fn survey_json(root: &Path, entry: &str, choice: &Choice) -> Survey {
     let mut probe = Probe {
         inner: ProbeInner::Json(crate::read_header(root, entry)),
     };
-    survey_probe(
-        &mut probe,
-        &ImportFacts::unavailable(ScreenKind::Play),
-        &Cancel::new(),
-        false,
-        choice,
-    )
+    if let Some(refused) = probe.refused() {
+        return refused;
+    }
+    match &mut probe.inner {
+        ProbeInner::Json(Ok((def, header))) => survey_json_header(def, header, choice),
+        _ => Survey::default(),
+    }
 }
 
 fn survey_json_header(
@@ -913,6 +930,7 @@ fn survey_json_header(
 #[cfg(test)]
 mod tests {
     use super::Became;
+    use super::FrameBudget;
     use super::{
         Cancel, Choice, Element, ImportFacts, Local, Lowered, Resolved, survey, survey_with,
     };
@@ -956,6 +974,7 @@ mod tests {
             &ImportFacts::unavailable(ScreenKind::Play),
             &Cancel::new(),
             false,
+            FrameBudget::Unlimited,
         );
         assert_eq!(s.outcome, "imported");
         let got: Vec<_> = s
@@ -1056,6 +1075,7 @@ mod tests {
                 &ImportFacts::unavailable(ScreenKind::Play),
                 &Cancel::new(),
                 local,
+                FrameBudget::Unlimited,
             )
         };
         let s = run(true);
@@ -1146,6 +1166,7 @@ mod tests {
             &ImportFacts::unavailable(ScreenKind::Play),
             &Cancel::new(),
             false,
+            FrameBudget::Unlimited,
         );
         assert_eq!(s.outcome, "imported");
         let got: Vec<_> = s
@@ -1198,6 +1219,7 @@ mod tests {
             &Cancel::new(),
             local,
             choice,
+            FrameBudget::Unlimited,
         )
     }
 
@@ -1436,6 +1458,7 @@ mod tests {
             &ImportFacts::unavailable(ScreenKind::Play),
             &Cancel::new(),
             true,
+            FrameBudget::Unlimited,
         );
         assert_eq!(s.outcome, "imported");
         let elements: Vec<_> = s
@@ -1467,6 +1490,7 @@ mod tests {
             &ImportFacts::unavailable(ScreenKind::Play),
             &Cancel::new(),
             false,
+            FrameBudget::Unlimited,
         );
         assert_eq!(s.outcome, "lua Mixed");
         assert_eq!(s.effects, "open Construct an unread entry");
@@ -1489,6 +1513,7 @@ mod tests {
             &ImportFacts::unavailable(ScreenKind::Play),
             &Cancel::new(),
             false,
+            FrameBudget::Unlimited,
         );
         assert_eq!(s.outcome, "lua Error");
         assert_eq!(s.modules, 2);
@@ -1508,6 +1533,7 @@ mod tests {
             &ImportFacts::unavailable(ScreenKind::Play),
             &Cancel::new(),
             false,
+            FrameBudget::Unlimited,
         );
         assert_eq!(s.outcome, "header lua Sparse");
         let (module, line, col) = s.at.unwrap();
@@ -1529,6 +1555,7 @@ return { type = 0 }",
             &ImportFacts::unavailable(ScreenKind::Play),
             &Cancel::new(),
             false,
+            FrameBudget::Unlimited,
         );
         assert_eq!(crate::lua::tests::PASSES.with(std::cell::Cell::get), 2);
         assert!(s.usage.instructions >= 4_000_000 && s.usage.instructions < 5_000_000);
@@ -1549,6 +1576,7 @@ return { type = 0 }",
             &ImportFacts::unavailable(ScreenKind::Play),
             &Cancel::new(),
             false,
+            FrameBudget::Unlimited,
         );
         let kinds: Vec<(&str, u32)> = s
             .callables
@@ -1593,6 +1621,7 @@ return { type = 0 }",
                 &ImportFacts::unavailable(ScreenKind::Play),
                 &Cancel::new(),
                 false,
+                FrameBudget::Unlimited,
             )
         };
         let settled = run(&entry(250));
@@ -1613,6 +1642,7 @@ return { type = 0 }",
             &ImportFacts::unavailable(ScreenKind::Play),
             &Cancel::new(),
             false,
+            FrameBudget::Unlimited,
         );
         assert_eq!(s.outcome, "header include cycle");
         assert_eq!(
@@ -1639,6 +1669,7 @@ return { type = 0 }",
             &ImportFacts::unavailable(ScreenKind::Decision),
             &Cancel::new(),
             true,
+            FrameBudget::Unlimited,
         );
         let lowered: Vec<_> = s
             .consumers
@@ -1659,6 +1690,7 @@ return { type = 0 }",
                 &ImportFacts::unavailable(ScreenKind::Result),
                 &Cancel::new(),
                 false,
+                FrameBudget::Unlimited,
             )
         };
         let s = run("return { type = 1 }");
@@ -1703,7 +1735,14 @@ return { type = 0 }",
         use crate::lua::clock::{Phase, fake};
         let d = crate::lua::callback_tests::folder(&timed_header(906));
         let facts = ImportFacts::unavailable(ScreenKind::Play);
-        let plain = survey(d.path(), "s.luaskin", &facts, &Cancel::new(), false);
+        let plain = survey(
+            d.path(),
+            "s.luaskin",
+            &facts,
+            &Cancel::new(),
+            false,
+            FrameBudget::Unlimited,
+        );
         assert_eq!(plain.outcome, "imported");
         assert!(!plain.timed_out);
         crate::lua::tests::TIME_LIMIT.with(|t| t.set(Some(std::time::Duration::ZERO)));
@@ -1715,11 +1754,25 @@ return { type = 0 }",
         fake::at_phase(Phase::Walk, true, || {
             fake::advance(std::time::Duration::from_secs(6));
         });
-        let s = survey(d.path(), "s.luaskin", &facts, &Cancel::new(), false);
+        let s = survey(
+            d.path(),
+            "s.luaskin",
+            &facts,
+            &Cancel::new(),
+            false,
+            FrameBudget::Unlimited,
+        );
         assert_eq!(s.outcome, "lua Limit(AnalysisTime)");
         assert!(s.timed_out);
         let bad = folder(&[("s.luaskin", "this is not lua (")]);
-        let s = survey(bad.path(), "s.luaskin", &facts, &Cancel::new(), false);
+        let s = survey(
+            bad.path(),
+            "s.luaskin",
+            &facts,
+            &Cancel::new(),
+            false,
+            FrameBudget::Unlimited,
+        );
         assert_ne!(s.outcome, "imported");
         assert!(!s.timed_out, "{}", s.outcome);
     }
@@ -1735,7 +1788,14 @@ return { type = 0 }",
         };
         let facts = ImportFacts::unavailable(ScreenKind::Play);
         let op = |p: &mut super::Probe| {
-            let s = super::survey_probe(p, &facts, &Cancel::new(), true, &choice);
+            let s = super::survey_probe(
+                p,
+                &facts,
+                &Cancel::new(),
+                true,
+                &choice,
+                FrameBudget::Unlimited,
+            );
             s.resolved.unwrap().options[0].2
         };
         assert_eq!(op(&mut p), Some(906));

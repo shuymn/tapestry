@@ -723,8 +723,12 @@ fn a_pool_made_again_after_the_report_leaves_the_plain_probe() {
     let (_skin, p, kept, plain) = kept_only_skin();
     let fixture = crate::selection_skin::chart_fixture();
     let limits = crate::render_common::offscreen(1_920, 1_080).atlas_limits();
-    let (sel, script) =
-        crate::selection_skin::fixture_scripted(limits, fixture.path(), "chart.luaskin");
+    let (sel, script) = crate::selection_skin::fixture_scripted(
+        limits,
+        fixture.path(),
+        "chart.luaskin",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let side = u64::from(sel.side().max(skin_model::MIN_TEXT_SIDE));
     let firm = side * side;
     let room = render::SHARED_TEXELS - 2 * (skin_model::MAX_ATLAS_TEXELS + render::VM_TEXELS);

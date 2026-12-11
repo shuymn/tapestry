@@ -767,7 +767,14 @@ impl Set {
         Self::with_parts(
             entry,
             body,
-            Some(crate::render_side::tests::result::lua_skin_scripted("", RESULT_MARK).0),
+            Some(
+                crate::render_side::tests::result::lua_skin_scripted(
+                    "",
+                    RESULT_MARK,
+                    crate::screens::ScriptBudget::Unlimited,
+                )
+                .0,
+            ),
         )
     }
 
@@ -2884,7 +2891,12 @@ fn result_skin(scene: i64) -> TempDir {
     let places = format!(
         "{RESULT_MARK}\n{{ id = \"dot\", timer = 2, dst = {{ {{ x = 0, y = 500, w = 8, h = 8 }} }} }},"
     );
-    crate::render_side::tests::result::lua_skin_scripted(&head, &places).0
+    crate::render_side::tests::result::lua_skin_scripted(
+        &head,
+        &places,
+        crate::screens::ScriptBudget::Unlimited,
+    )
+    .0
 }
 
 /// The index and quads of the first skinned result frame at or after

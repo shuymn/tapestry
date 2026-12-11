@@ -7,8 +7,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use skin_beatoraja::lua::runtime::ScreenRuntime;
-use skin_beatoraja::vm_hooks;
+use skin_beatoraja::lua::runtime::{FrameBudget, ScreenRuntime};
 use skin_model::ScreenKind;
 
 /// What one visit's runtime frame cost: plain numbers, readable outside
@@ -88,7 +87,8 @@ pub(in crate::screens) fn off() -> bool {
 }
 
 /// Runs `frame` on `rt`, `kind`'s runtime of `generation`, under the
-/// switches: with no time budget when that kind's budget switch is on,
+/// switches: with no time budget when that kind's budget switch is on and
+/// the runtime's own budget is not unlimited,
 /// then one full collection when `collect` is; and notes the sample.
 /// Takes no script cell or barrier lock, and allocates nothing.
 pub(in crate::screens) fn run(
@@ -105,12 +105,11 @@ pub(in crate::screens) fn run(
     };
     let before = rt.counters();
     let started = Instant::now();
-    if budget {
-        vm_hooks::set_frame_time(Some(Duration::ZERO));
-    }
+    let kept = (budget && rt.frame_budget() != FrameBudget::Unlimited)
+        .then(|| rt.replace_frame_budget(FrameBudget::Wall(Duration::ZERO)));
     frame(rt);
-    if budget {
-        vm_hooks::set_frame_time(None);
+    if let Some(kept) = kept {
+        rt.replace_frame_budget(kept);
     }
     FRAMES.fetch_add(1, Ordering::SeqCst);
     let span = started.elapsed();

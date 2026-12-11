@@ -881,7 +881,7 @@ fn with_facts(entry: &str, facts: &super::facts::ImportFacts) -> (Captures, Lowe
     let an = def.arena.lua.as_deref().and_then(|l| l.analysis.as_deref());
     let captured = an.unwrap().captured.clone();
     LOWERED.with(|l| l.borrow_mut().clear());
-    let o = h.finish(Ok(def), counts, store, reads, &config);
+    let o = h.finish(Ok(def), counts, store, reads, &config, None);
     let r = match o.result {
         Ok(_) => Ok((o.callbacks, LOWERED.with(|l| l.borrow().clone()))),
         Err(super::ledger::Stop::Fault(e)) => Err(e),
@@ -988,7 +988,7 @@ fn a_cancellation_after_the_configured_pass_stays_a_cancellation() {
     };
     // Control: without the request, the text folds.
     let (def, counts, store, reads) = h.configured(&config, &facts, &probe);
-    let o = h.finish(def, counts, store, reads, &config);
+    let o = h.finish(def, counts, store, reads, &config, None);
     assert!(o.result.is_ok());
     // The request made at the first expansion, after the configured pass.
     let cancel = Cancel::new();
@@ -996,7 +996,7 @@ fn a_cancellation_after_the_configured_pass_stays_a_cancellation() {
     let def = def.unwrap_or_else(|_| panic!("the configured pass completes"));
     let remote = cancel.clone();
     super::tests::at_expansion(move || remote.cancel());
-    let o = h.finish(Ok(def), counts, store, reads, &config);
+    let o = h.finish(Ok(def), counts, store, reads, &config, None);
     assert!(
         matches!(
             o.result,
@@ -1023,6 +1023,6 @@ fn a_cancellation_after_the_configured_pass_stays_a_cancellation() {
     // The base facts: the same carrier, with the pending fact set.
     let base = ImportFacts::base(ScreenKind::Play, Fact::Known(true));
     let (def, counts, store, reads) = h.configured(&config, &base, &probe);
-    let o = h.finish(def, counts, store, reads, &config);
+    let o = h.finish(def, counts, store, reads, &config, None);
     assert!(matches!(o.result, Err(Stop::Pending(FactId::ChartTotal))));
 }

@@ -43,8 +43,15 @@ use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use skin_beatoraja::lua::runtime::{NoteBook, Permit, Pool, ScreenRuntime, Stopped};
+use skin_beatoraja::lua::limits::RUNTIME_FRAME_TIME;
+use skin_beatoraja::lua::runtime::{FrameBudget, NoteBook, Permit, Pool, ScreenRuntime, Stopped};
 use skin_model::ScreenKind;
+
+pub(crate) const FRAME_BUDGET: FrameBudget = FrameBudget::Wall(RUNTIME_FRAME_TIME);
+const _: () = assert!(matches!(
+    FRAME_BUDGET,
+    FrameBudget::Wall(t) if t.as_nanos() == RUNTIME_FRAME_TIME.as_nanos()
+));
 
 /// The kinds that keep a runtime, by their index in [`ScriptHost`].
 pub(in crate::screens) const fn index(kind: ScreenKind) -> Option<usize> {
@@ -1259,14 +1266,8 @@ impl ScriptSlot {
         }
     }
 
-    /// The slot with the runtime it holds, if any, given a frame time no
-    /// frame reaches, on whichever thread its frames run: a test of what
-    /// the callbacks give, whose outcome a loaded machine's clock must not
-    /// decide. Under the limit's a frame a busy machine delays past it
-    /// gives the rest of its callbacks their constants (design.md
-    /// "beatoraja Lua Skins", the runtime).
     #[must_use]
-    pub(crate) fn untimed(mut self) -> Self {
+    pub(crate) fn with_budget(mut self, budget: ScriptBudget) -> Self {
         let rt = match &mut self.0 {
             Slot::Staged(rt)
             | Slot::Result {
@@ -1276,10 +1277,20 @@ impl ScriptSlot {
             Slot::Empty | Slot::Result { .. } => None,
         };
         if let Some(rt) = rt {
-            rt.set_frame_time(Some(std::time::Duration::from_secs(3_600)));
+            rt.replace_frame_budget(match budget {
+                ScriptBudget::Unlimited => FrameBudget::Unlimited,
+                ScriptBudget::Wall(t) => FrameBudget::Wall(t),
+            });
         }
         self
     }
+}
+
+#[cfg(all(test, feature = "dev-tools"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ScriptBudget {
+    Unlimited,
+    Wall(std::time::Duration),
 }
 
 impl Drop for ScriptSlot {

@@ -285,6 +285,7 @@ fn the_walk_imports_under_the_decided_facts() {
         &Cancel::new(),
         false,
         &Choice::default(),
+        skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
     );
     assert_ne!(plain.outcome, "imported");
 }
@@ -311,7 +312,6 @@ const RUNTIME: &str = "local skin = { type = 7, name = \"t\", w = 1920, h = 1080
 fn the_walk_record_is_not_the_clocks() {
     let d = folder(&[("s.luaskin", RUNTIME.as_bytes()), ("a.png", &png())]);
     // The control: with no frame time, the frame's calls run out of it.
-    skin_beatoraja::vm_hooks::set_frame_time(Some(std::time::Duration::ZERO));
     let facts = ImportFacts::unavailable(ScreenKind::Result);
     let s = super::survey_entry(
         d.path().to_str().unwrap(),
@@ -320,11 +320,11 @@ fn the_walk_record_is_not_the_clocks() {
         &Cancel::new(),
         false,
         &Choice::default(),
+        skin_beatoraja::lua::runtime::FrameBudget::Wall(std::time::Duration::ZERO),
     );
     let status = &s.runtime.unwrap().status;
     assert!(status.contains_key("budget"), "{status:?}");
     // The walk takes the clock out of the frame.
-    skin_beatoraja::vm_hooks::set_frame_time(Some(std::time::Duration::ZERO));
     let (r, _) = walk_of(&[(d.path(), "s.luaskin")]);
     let rt = r.record[0].runtime.as_ref().unwrap();
     assert_eq!(rt.outputs, 2);
@@ -395,6 +395,7 @@ fn a_shared_file_selection_sets_every_choice_of_its_name() {
             &Cancel::new(),
             true,
             &choice,
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         );
         s.resolved.unwrap().files
     };
@@ -776,8 +777,17 @@ fn record_labels_are_the_default_reports() {
             &Cancel::new(),
             false,
             &Choice::default(),
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         ),
-        survey_with(w.path(), "s.luaskin", &play, &Cancel::new(), false, &bad),
+        survey_with(
+            w.path(),
+            "s.luaskin",
+            &play,
+            &Cancel::new(),
+            false,
+            &bad,
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
+        ),
         survey_with(
             runtime.path(),
             "s.luaskin",
@@ -785,6 +795,7 @@ fn record_labels_are_the_default_reports() {
             &Cancel::new(),
             false,
             &Choice::default(),
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         ),
         super::survey_entry(
             json.path().to_str().unwrap(),
@@ -793,6 +804,7 @@ fn record_labels_are_the_default_reports() {
             &Cancel::new(),
             false,
             &Choice::default(),
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         ),
         survey_with(
             library.path(),
@@ -801,6 +813,7 @@ fn record_labels_are_the_default_reports() {
             &Cancel::new(),
             false,
             &Choice::default(),
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         ),
         survey_with(
             gauge.path(),
@@ -809,6 +822,7 @@ fn record_labels_are_the_default_reports() {
             &Cancel::new(),
             false,
             &Choice::default(),
+            skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
         ),
     ];
     // The fixtures reach the channels a walk has seen most: timers, a
@@ -1449,6 +1463,7 @@ fn walk_and_compare_output_hold_nothing_from_the_skin() {
         &Cancel::new(),
         true,
         &Choice::default(),
+        skin_beatoraja::lua::runtime::FrameBudget::Unlimited,
     );
     let local = super::report(0, &local);
     for name in ["QZXmodule.lua", "QZXid"] {

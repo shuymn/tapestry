@@ -230,7 +230,12 @@ fn on_pointer_gated<R>(
         max_layers: 16,
         reserved_layers: render::RESERVED_LAYERS,
     };
-    let (skin, _) = crate::selection_skin::fixture_scripted(limits, dir.path(), "s.json");
+    let (skin, _) = crate::selection_skin::fixture_scripted(
+        limits,
+        dir.path(),
+        "s.json",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let screens = Installers::default();
     let render = screens.spawn_bare();
     assert_eq!(
@@ -1672,7 +1677,12 @@ fn pointer_dispatch_alloc() {
         max_layers: 16,
         reserved_layers: render::RESERVED_LAYERS,
     };
-    let (bundle, _) = crate::selection_skin::fixture_scripted(limits, fixture.path(), "s.json");
+    let (bundle, _) = crate::selection_skin::fixture_scripted(
+        limits,
+        fixture.path(),
+        "s.json",
+        crate::screens::ScriptBudget::Unlimited,
+    );
     let mut logic = crate::selection_skin::SelectionLogic::new(&bundle, 1);
     let skin = Arc::clone(bundle.skin());
     skin.update_selection(&mut logic.sel, &u.view, &u.labels)
