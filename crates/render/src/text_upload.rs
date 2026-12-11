@@ -223,8 +223,6 @@ pub(crate) fn prepare(
     let p_scoped = p_began.elapsed();
     report.upload_bytes = bytes;
     report.submission = submission.clone();
-    // On the pinned wgpu a destroyed device drops queued writes and the wait
-    // still returns, so a loss is not detected here.
     #[cfg(feature = "dev-tools")]
     let p_wait = crate::probe::Span::start();
     let waited = if submission.is_some() {
@@ -246,7 +244,8 @@ pub(crate) fn prepare(
         w
     } else {
         Ok(())
-    };
+    }
+    .and_then(|()| alive(p.gpu));
     #[cfg(feature = "dev-tools")]
     let p_waited = if submission.is_some() {
         p_wait.elapsed()
@@ -458,10 +457,12 @@ impl TextUpload {
 
     pub(crate) fn finish(
         self,
+        gpu: &Gpu,
         cache: &mut TextCache,
         held: &[&Holder],
     ) -> Result<(TextTable, Holder, TextReport), RenderError> {
-        if let Some(e) = self.failed {
+        let failed = self.failed.or_else(|| alive(gpu).err());
+        if let Some(e) = failed {
             cache.rollback(&self.placement);
             return Err(e);
         }
@@ -473,6 +474,14 @@ impl TextUpload {
 
     pub(crate) fn abort(self, cache: &mut TextCache) {
         cache.rollback(&self.placement);
+    }
+}
+
+fn alive(gpu: &Gpu) -> Result<(), RenderError> {
+    if gpu.lost() {
+        Err(RenderError::DeviceLost)
+    } else {
+        Ok(())
     }
 }
 

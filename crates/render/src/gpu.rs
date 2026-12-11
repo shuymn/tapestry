@@ -57,7 +57,7 @@ pub struct Gpu {
     /// Set by the device's lost callback: on the pinned wgpu a device lost
     /// or destroyed while writes are queued drops them and a wait still
     /// returns, so a write that must reach the GPU checks this after its
-    /// wait (the chart images' publication, S10-12).
+    /// wait.
     lost: Arc<AtomicBool>,
     /// The numbered submissions, shared by every clone of this device.
     submissions: Arc<Submissions>,
