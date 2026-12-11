@@ -304,6 +304,8 @@ impl ChartPool {
                 fault(gpu);
             }
         });
+        // Queued, whatever the scopes report: the next submission carries
+        // the writes.
         self.last_use.fetch_max(gpu.queued_use(), Ordering::AcqRel);
         if refused.is_some() {
             return Err(PoolWriteError::Refused);
