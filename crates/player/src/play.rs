@@ -1991,6 +1991,23 @@ pub(crate) fn until_fired<C: Copy>(
     Some(command)
 }
 
+/// `until`'s command once due at `now` and, when `after_fault`, the
+/// development fault `fired`: taken.
+#[cfg(feature = "dev-tools")]
+#[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+pub(crate) fn until_released<C: Copy>(
+    until: &mut Option<(TimeUs, C)>,
+    after_fault: bool,
+    fired: bool,
+    origin: Option<TimeUs>,
+    now: TimeUs,
+) -> Option<C> {
+    if after_fault && !fired {
+        return None;
+    }
+    until_fired(until, origin, now)
+}
+
 #[cfg(feature = "dev-tools")]
 #[deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 pub(crate) const fn until_due(origin: TimeUs, at: TimeUs, now: TimeUs) -> bool {
@@ -2010,9 +2027,16 @@ impl PlayerRig<'_> {
         self.serve_adjustments();
         #[cfg(feature = "dev-tools")]
         if let Some(sc) = &mut self.scenario
-            && let Some(command) = sc.until_due(self.origin, self.clock.now())
+            && let Some(command) = until_released(
+                &mut sc.until,
+                sc.after_fault,
+                crate::dev::scenario::FAULT_FIRED.load(std::sync::atomic::Ordering::Acquire),
+                self.origin,
+                self.clock.now(),
+            )
         {
             let at = TimeUs(self.clock.now().0 - self.origin.map_or(0, |o| o.0));
+            crate::dev::loop_probe::mark("until:sent", at.0);
             sc.sent = Some((command, at));
             self.controls.command(command.command());
         }

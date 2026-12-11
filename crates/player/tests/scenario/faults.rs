@@ -1519,14 +1519,19 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
         "capture = { at = 237, file = \"c237.png\" }",
         FAULT_SELECT,
     ];
-    let again = [1_185, 2_133];
     // The result holds the retry for 2 s: the return comes after the
     // departure's close deadline, so the session has given up on the
-    // worker before the next attempt's opens.
-    let mut retry = retried(237, true, "r", &again);
+    // worker before the next attempt's opens. The retry's second capture
+    // is 948 ms of chart time after the frame its first took, never that
+    // frame, however late the first was.
+    let mut retry = retried(237, true, "r", &[1_185]);
     retry.insert(
         1,
         "capture = { result_at = 2000, file = \"held.png\" }".to_owned(),
+    );
+    retry.insert(
+        3,
+        "capture = { since_previous = 948, file = \"r_later.png\" }".to_owned(),
     );
     steps.extend(retry.iter().map(String::as_str));
     steps.extend([FAULT_PLAY, "result = \"back\"", "quit = {}"]);
@@ -1549,12 +1554,12 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
         c.capture("r1185");
         second = c.worker();
         reaped = ends_within(first, REAP);
-        c.capture("r2133");
+        c.capture("r_later");
         after = settled(c.game, &before, first);
     });
     run.ok();
     assert!(reaped, "the hung worker is reaped: {}", run.stdout);
-    let retry = [run.taken("r1185", 0), run.taken("r2133", 0)];
+    let retry = [run.taken("r1185", 0), run.taken("r_later", 0)];
     check_advances("the retry", &retry);
     assert_ne!(first, second, "the retry's worker is a new process");
     assert_eq!(run.losses(), [LOSS_ANSWER + LOSS_CHART], "{}", run.stdout);
@@ -1578,6 +1583,28 @@ fn decoder_hang_with_healthy_heartbeat_then_departure_and_return() {
     assert!(
         after.sees(second),
         "{after:?} after the return, its worker {second}"
+    );
+}
+
+/// A play whose quit key waits for the development fault's fire
+/// (`after = "fault"`), with no fault to fire, fails the run at that play,
+/// saying the fault never fired.
+#[test]
+fn a_quit_after_a_fault_that_never_fires_fails_naming_the_fault() {
+    let fx = Fixture::new();
+    write_tail_chart(&fx.library());
+    let (out, stdout, stderr) = fx.run(&scenario(&[
+        "select = { path = \"library/tail/tail.bms\" }",
+        "play = { input = \"auto\", until = { at_ms = 1000, command = \"quit\", after = \"fault\" } }",
+        "result = \"back\"",
+        "quit = {}",
+    ]));
+    assert_eq!(out.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains(
+            "step 2 (play): the play ended before the development fault fired (after = \"fault\")"
+        ),
+        "{stderr}"
     );
 }
 

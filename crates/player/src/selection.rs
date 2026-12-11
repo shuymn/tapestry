@@ -3376,7 +3376,16 @@ impl PlayerRig<'_> {
         if sc.until.take().is_some()
             && let Some(o) = play
         {
-            script.fail_at(o, "the play ended before at_ms");
+            let unfired = sc.after_fault
+                && !crate::dev::scenario::FAULT_FIRED.load(std::sync::atomic::Ordering::Acquire);
+            script.fail_at(
+                o,
+                if unfired {
+                    "the play ended before the development fault fired (after = \"fault\")"
+                } else {
+                    "the play ended before at_ms"
+                },
+            );
             failed = true;
         }
         match sc.captures.settle(self.generation, self.figures.is_some()) {

@@ -48,7 +48,9 @@
 //! # the steps before it published; { movie_at = 250, file = … }: ms since
 //! # the first presented frame of the selection it is armed on that drew
 //! # a frame of its skin's movies, each such capture of that selection
-//! # timed from that one frame. Written on a result, { result_at = … }
+//! # timed from that one frame. After a play capture,
+//! # { since_previous = 900, file = … }: chart ms since the frame that
+//! # capture took, never that frame. Written on a result, { result_at = … }
 //! # is that result's, once it draws a view or page published after the
 //! # steps before it. A select_at, movie_at or result_at capture holds the
 //! # next step (and a result's leaving or view command) until it is
@@ -79,7 +81,9 @@
 //! # the quit key would leave the chart without one. `after = "fault"`
 //! # in the table: sent at at_ms or later, once the media worker's
 //! # development fault has fired (its `fault:fired` probe mark); the
-//! # probe's `until:sent` marks when it is sent, its play time the value
+//! # probe's `until:sent` marks when it is sent, its play time the value.
+//! # The fire is once per process and never reset, so only the first such
+//! # play waits.
 //!
 //! [[step]]
 //! result = "next-preset"         # "prev-preset" | "retry" | "back" | "stay"
@@ -639,6 +643,7 @@ struct CaptureSpec {
     loading_at: Option<i64>,
     select_at: Option<i64>,
     movie_at: Option<i64>,
+    since_previous: Option<i64>,
     result_at: Option<i64>,
     decision_at: Option<i64>,
     chart_lost: Option<bool>,
@@ -1245,6 +1250,7 @@ fn parse(text: &str, base: &Path) -> Result<Scenario, String> {
             local: c.local,
             state: CaptureState::Unarmed,
             reported: false,
+            taken: None,
         })
         .collect();
     Ok(Scenario {
@@ -1284,20 +1290,35 @@ fn capture_axis(c: &CaptureSpec) -> Result<(Axis, bool), String> {
             return Err("chart_lost and skin_lost: each stands alone".to_owned());
         }
     };
+    let given = [
+        c.at,
+        c.ready_at,
+        c.closing_at,
+        c.loading_at,
+        c.select_at,
+        c.movie_at,
+        c.since_previous,
+        c.result_at,
+        c.decision_at,
+    ]
+    .iter()
+    .filter(|v| v.is_some())
+    .count()
+        + [c.loading, c.chart_lost, c.skin_lost]
+            .iter()
+            .filter(|v| v.is_some())
+            .count();
+    if let Some(d) = c.since_previous {
+        if given > 1 {
+            return Err("since_previous stands alone".to_owned());
+        }
+        if c.hold.is_some() {
+            return Err("hold is for select_at, movie_at and result_at".to_owned());
+        }
+        return Ok((Axis::SincePrevious(ms(d, "since_previous")?), false));
+    }
     if let Some(m) = c.movie_at {
-        let others = [
-            c.at,
-            c.ready_at,
-            c.closing_at,
-            c.loading_at,
-            c.select_at,
-            c.result_at,
-            c.decision_at,
-        ]
-        .iter()
-        .any(Option::is_some)
-            || c.loading.is_some();
-        if others {
+        if given > 1 {
             return Err("movie_at stands alone".to_owned());
         }
         return Ok((
@@ -1661,6 +1682,13 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                 }
                 let k = u16::try_from(captures.len())
                     .map_err(|_| at("too many captures".to_owned()))?;
+                if matches!(axis, Axis::SincePrevious(_))
+                    && !captures.last().is_some_and(|p: &CompiledCapture| {
+                        p.origin.index + 1 == o.index && p.axis.of_play()
+                    })
+                {
+                    return Err(at("since_previous follows a play capture's step".to_owned()));
+                }
                 // A selection's needs the select screen; a result's written
                 // on a result is that result's, else the next play's.
                 let local = match (axis, seq) {
@@ -2095,6 +2123,9 @@ pub enum Axis {
     /// the first of the selection lifetime it was armed in that drew a
     /// frame of a skin movie: one origin for every such capture.
     SelectMovie(TimeUs),
+    /// The first presented frame of its play at or after this chart time
+    /// since the frame the capture before it took, never that frame.
+    SincePrevious(TimeUs),
     /// The first presented frame of its result at or after this time
     /// since that result's first presented frame.
     Result(TimeUs),
@@ -2125,6 +2156,7 @@ impl Axis {
             Self::LoadingAt(_) => "loading_at",
             Self::Select(_) => "select",
             Self::SelectMovie(_) => "movie",
+            Self::SincePrevious(_) => "since_previous",
             Self::Result(_) => "result",
             Self::Decision(_) => "decision",
             Self::Transition => "transition",
@@ -2141,10 +2173,24 @@ impl Axis {
             | Self::LoadingAt(t)
             | Self::Select(t)
             | Self::SelectMovie(t)
+            | Self::SincePrevious(t)
             | Self::Result(t)
             | Self::Decision(t) => t.0,
             Self::Loading | Self::Transition | Self::ChartLost | Self::SkinLost => 0,
         }
+    }
+
+    /// Whether a play's frame takes it.
+    const fn of_play(self) -> bool {
+        matches!(
+            self,
+            Self::Chart(_)
+                | Self::Ready(_)
+                | Self::Closing(_)
+                | Self::ChartLost
+                | Self::SkinLost
+                | Self::SincePrevious(_)
+        )
     }
 
     /// The screen whose leaving fails it, by name.
@@ -2212,6 +2258,8 @@ pub struct Capture {
     pub state: CaptureState,
     /// Whether the game thread has reported how it ended.
     reported: bool,
+    /// The play generation and chart time of the frame it took.
+    taken: Option<(u64, TimeUs)>,
 }
 
 /// The run's captures, shared by the game thread, which arms, binds and
@@ -2495,6 +2543,7 @@ impl Captures {
                     local: false,
                     state: CaptureState::Unarmed,
                     reported: false,
+                    taken: None,
                 })
                 .collect(),
         )))
@@ -3056,6 +3105,9 @@ impl FrameSink for ScenarioFrames {
     fn frame(&mut self, screen: &dyn Screen, drawn: &Drawn<'_>) {
         if !drawn.timing.presented() {
             self.recorder.unpresented();
+            if drawn.screen != ScreenKind::Selection {
+                self.movie_takes = skin_movie_takes();
+            }
             return;
         }
         let change = self.recorder.frame_stamped(
@@ -3101,21 +3153,32 @@ impl FrameSink for ScenarioFrames {
             .and_then(|(l, _, origin)| origin.map(|o| (l, o)));
         let due: Vec<(usize, PathBuf, Axis, u64, Stamp)> = {
             let mut list = self.captures.lock();
-            list.iter_mut()
-                .enumerate()
-                .filter_map(
-                    |(i, c)| match capture_due(c, drawn, result_origin, movie_origin)? {
-                        Due::Save(generation, stamp) => {
-                            c.state = CaptureState::Saving(generation);
-                            Some((i, c.path.clone(), c.axis, generation, stamp))
+            let mut due = Vec::new();
+            let mut previous = None;
+            for (i, c) in list.iter_mut().enumerate() {
+                let origins = Origins {
+                    result: result_origin,
+                    movie: movie_origin,
+                    previous,
+                };
+                match capture_due(c, drawn, origins) {
+                    Some(Due::Save(generation, stamp)) => {
+                        c.state = CaptureState::Saving(generation);
+                        if let Some(t) = drawn.play
+                            && drawn.generation == Some(generation)
+                        {
+                            c.taken = Some((generation, t));
                         }
-                        Due::Fail(why) => {
-                            c.state = CaptureState::Failed(format!("{}: {why}", c.path.display()));
-                            None
-                        }
-                    },
-                )
-                .collect()
+                        due.push((i, c.path.clone(), c.axis, generation, stamp));
+                    }
+                    Some(Due::Fail(why)) => {
+                        c.state = CaptureState::Failed(format!("{}: {why}", c.path.display()));
+                    }
+                    None => {}
+                }
+                previous = c.taken;
+            }
+            due
         };
         if due.is_empty() && shot.is_none() {
             return;
@@ -3225,6 +3288,17 @@ fn skin_movie_takes() -> u64 {
         .sum()
 }
 
+/// What a capture's time is counted from, besides its own frame: the
+/// newest result's number and first presented frame, the selection
+/// lifetime's first frame that drew a skin movie, and the play generation
+/// and chart time of the frame the capture before it took.
+#[derive(Clone, Copy, Default)]
+struct Origins {
+    result: Option<(u64, TimeUs)>,
+    movie: Option<(u64, TimeUs)>,
+    previous: Option<(u64, TimeUs)>,
+}
+
 /// What a frame means for a capture waiting on it.
 enum Due {
     /// It is the frame: saved under this generation, with what its capture
@@ -3271,12 +3345,12 @@ fn change_name(e: &Change) -> String {
 /// What `drawn` means for capture `c`, if anything: a selection capture's
 /// origin is set on the first frame that applied its update; a result
 /// capture's is its result's, `result_origin`.
-fn capture_due(
-    c: &mut Capture,
-    drawn: &Drawn<'_>,
-    result_origin: Option<(u64, TimeUs)>,
-    movie_origin: Option<(u64, TimeUs)>,
-) -> Option<Due> {
+fn capture_due(c: &mut Capture, drawn: &Drawn<'_>, origins: Origins) -> Option<Due> {
+    let Origins {
+        result: result_origin,
+        movie: movie_origin,
+        previous,
+    } = origins;
     match c.axis {
         // Armed, whether or not its play has started; its frames carry no
         // play to bind to.
@@ -3390,7 +3464,12 @@ fn capture_due(
         }
         // Taken by the sink at its change, never from the list.
         Axis::Transition => return None,
-        Axis::Chart(_) | Axis::Ready(_) | Axis::Closing(_) | Axis::ChartLost | Axis::SkinLost => {}
+        Axis::Chart(_)
+        | Axis::Ready(_)
+        | Axis::Closing(_)
+        | Axis::ChartLost
+        | Axis::SkinLost
+        | Axis::SincePrevious(_) => {}
     }
     let (Some(generation), Some(t)) = (drawn.generation, drawn.play) else {
         return None;
@@ -3400,6 +3479,11 @@ fn capture_due(
     }
     match c.axis {
         Axis::Chart(at) => (t >= at).then_some(Due::Save(generation, Stamp::Play)),
+        Axis::SincePrevious(since) => {
+            let (of, before) = previous?;
+            (of == generation && t.0 > before.0 && t.0 - before.0 >= since.0)
+                .then_some(Due::Save(generation, Stamp::Play))
+        }
         Axis::Ready(since) => {
             let (origin, end) = drawn.view?.ready?;
             if t >= end {
@@ -3870,33 +3954,6 @@ pub struct State {
 /// session's observer, read by a play whose `until` waits for it.
 pub static FAULT_FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-impl State {
-    /// The current play's `until` command once due at `now`, the play
-    /// started at `origin`, and the fault it waits for fired: taken, and
-    /// marked as the probe's `until:sent`.
-    pub fn until_due(&mut self, origin: Option<TimeUs>, now: TimeUs) -> Option<UntilCommand> {
-        let fired = FAULT_FIRED.load(std::sync::atomic::Ordering::Acquire);
-        let command = until_released(&mut self.until, self.after_fault, fired, origin, now)?;
-        super::loop_probe::mark("until:sent", now.0 - origin.map_or(0, |o| o.0));
-        Some(command)
-    }
-}
-
-/// `until`'s command once due at `now` and, when `after_fault`, the fault
-/// `fired`: taken.
-fn until_released(
-    until: &mut Option<(TimeUs, UntilCommand)>,
-    after_fault: bool,
-    fired: bool,
-    origin: Option<TimeUs>,
-    now: TimeUs,
-) -> Option<UntilCommand> {
-    if after_fault && !fired {
-        return None;
-    }
-    crate::play::until_fired(until, origin, now)
-}
-
 /// Runs the scenario of `args`: song selection, headless, on its steps.
 ///
 /// # Errors
@@ -4023,7 +4080,7 @@ pub(crate) mod tests {
 
     use super::{
         CaptureState, Captures, InputRef, Origin, PadControl, PadLands, PadOn, PadStep, PlayStep,
-        SelectStep, StepKind, UntilCommand, find, parse, until_released, write_new,
+        SelectStep, StepKind, UntilCommand, find, parse, write_new,
     };
 
     /// A scenario's song selection is headless with its session, and has
@@ -4334,6 +4391,7 @@ pub(crate) mod tests {
     /// development fault has fired; any other word is refused.
     #[test]
     fn an_until_after_the_fault_waits_for_its_fire() {
+        use crate::play::until_released;
         let dir = folder();
         let play = "play = { input = \"auto\", until = { at_ms = 3, command = \"quit\", after = \"fault\" } }";
         let s = parse(
@@ -5123,10 +5181,21 @@ pub(crate) mod tests {
             "skin_lost = false, ",
             "skin_lost = true, select_at = 1, ",
             "chart_lost = true, skin_lost = true, ",
+            "movie_at = 0, chart_lost = true, ",
+            "movie_at = 0, skin_lost = true, ",
+            "since_previous = 1, at = 1, ",
+            "since_previous = 1, chart_lost = true, ",
         ] {
             let e = capture(bad).unwrap_err();
             assert!(e.contains("stands alone"), "{bad}: {e}");
         }
+        let e = capture("since_previous = 1, hold = true, ").unwrap_err();
+        assert!(e.contains("hold is for"), "{e}");
+        let e = capture("since_previous = 1, ").unwrap_err();
+        assert!(
+            e.contains("since_previous follows a play capture's step"),
+            "{e}"
+        );
         for bad in ["closing_at = 1, at = 1, ", "closing_at = 1, ready_at = 1, "] {
             let e = capture(bad).unwrap_err();
             assert!(e.contains("give one of"), "{bad}: {e}");
@@ -5246,7 +5315,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let due = |c: &Captures, d: &crate::measure::Drawn<'_>| {
             let mut list = c.0.lock().unwrap();
-            super::capture_due(&mut list[0], d, None, None)
+            super::capture_due(&mut list[0], d, super::Origins::default())
         };
         let saves = |c: &Captures, d: &crate::measure::Drawn<'_>, g: u64| matches!(due(c, d), Some(super::Due::Save(s, _)) if s == g);
         // Pending: no play yet.
@@ -5317,7 +5386,7 @@ pub(crate) mod tests {
         let due = |d: &crate::measure::Drawn<'_>| {
             let mut list = c.0.lock().unwrap();
             matches!(
-                super::capture_due(&mut list[0], d, None, None),
+                super::capture_due(&mut list[0], d, super::Origins::default()),
                 Some(super::Due::Save(1, _))
             )
         };
@@ -5428,6 +5497,42 @@ pub(crate) mod tests {
             held: std::sync::Mutex::new(held),
         };
         (dir, c, sink, screen)
+    }
+
+    /// A `since_previous` capture takes a frame of its play later than the
+    /// one the capture before it took, by its chart time; never that frame,
+    /// nor one of another play.
+    #[test]
+    fn a_since_previous_capture_never_takes_the_previous_frame() {
+        use super::FrameSink as _;
+
+        let (_dir, c, mut sink, screen) = released_sink(2);
+        c.set_axis(1, super::Axis::SincePrevious(TimeUs(1_000)));
+        sink.frame(&screen, &drawn(1, 5));
+        assert_eq!(
+            c.states(),
+            [CaptureState::Saving(1), CaptureState::Bound(1)],
+            "the frame the previous capture took"
+        );
+        sink.frame(&screen, &drawn(1, 5));
+        assert_eq!(c.states()[1], CaptureState::Bound(1), "the same chart time");
+        sink.frame(&screen, &drawn(1, 6));
+        assert_eq!(c.states()[1], CaptureState::Saving(1), "a later frame");
+        sink.finish();
+
+        let other = Captures::of(vec![(TimeUs(0), PathBuf::from("/work/a.png"))]);
+        other.set_axis(0, super::Axis::SincePrevious(TimeUs(0)));
+        other.arm(0);
+        other.bind(2);
+        let mut list = other.0.lock().unwrap();
+        let origins = super::Origins {
+            previous: Some((1, TimeUs(0))),
+            ..super::Origins::default()
+        };
+        assert!(
+            super::capture_due(&mut list[0], &drawn(2, 900), origins).is_none(),
+            "another play's frame"
+        );
     }
 
     /// A captured frame is encoded and written off the render thread: while
@@ -6368,7 +6473,7 @@ pub(crate) mod tests {
         let due = |d: &crate::measure::Drawn<'_>| {
             let mut list = c.0.lock().unwrap();
             matches!(
-                super::capture_due(&mut list[0], d, None, None),
+                super::capture_due(&mut list[0], d, super::Origins::default()),
                 Some(super::Due::Save(super::SCREEN_SAVE, _))
             )
         };
@@ -6519,7 +6624,7 @@ pub(crate) mod tests {
         let due = |d: &crate::measure::Drawn<'_>| {
             let mut list = c.0.lock().unwrap();
             matches!(
-                super::capture_due(&mut list[0], d, None, None),
+                super::capture_due(&mut list[0], d, super::Origins::default()),
                 Some(super::Due::Save(super::SCREEN_SAVE, _))
             )
         };
@@ -6557,7 +6662,14 @@ pub(crate) mod tests {
         let due = |d: &crate::measure::Drawn<'_>, movie: Option<(u64, TimeUs)>| {
             let mut list = c.0.lock().unwrap();
             matches!(
-                super::capture_due(&mut list[0], d, None, movie),
+                super::capture_due(
+                    &mut list[0],
+                    d,
+                    super::Origins {
+                        movie,
+                        ..super::Origins::default()
+                    },
+                ),
                 Some(super::Due::Save(super::SCREEN_SAVE, _))
             )
         };
@@ -6667,11 +6779,14 @@ pub(crate) mod tests {
             }
             d
         };
+        let result_origin = super::Origins {
+            result: Some((1, TimeUs(0))),
+            ..super::Origins::default()
+        };
         {
             let mut list = c.0.lock().unwrap();
             assert!(
-                super::capture_due(&mut list[0], &pending(900), Some((1, TimeUs(0))), None)
-                    .is_none(),
+                super::capture_due(&mut list[0], &pending(900), result_origin).is_none(),
                 "a pending frame taken by a capture"
             );
         }
@@ -6697,10 +6812,14 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let c = screen_captures(dir.path(), &[(super::Axis::Result(TimeUs(0)), true)]);
         c.arm_result(0, 1, 3, Some(7));
+        let result_origin = super::Origins {
+            result: Some((1, TimeUs(0))),
+            ..super::Origins::default()
+        };
         let due = |d: &crate::measure::Drawn<'_>| {
             let mut list = c.0.lock().unwrap();
             matches!(
-                super::capture_due(&mut list[0], d, Some((1, TimeUs(0))), None),
+                super::capture_due(&mut list[0], d, result_origin),
                 Some(super::Due::Save(..))
             )
         };
