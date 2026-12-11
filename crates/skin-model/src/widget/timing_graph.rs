@@ -19,7 +19,7 @@
 
 #![deny(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
-use super::judge_graph::{GraphFit, cut, drawn_pivot, fitted_region};
+use super::judge_graph::{GraphFit, cut, drawn_pivot, fitted_region, placed};
 use super::{Brush, Frame, ImageRef, tint};
 use crate::atlas::uv::FrameUv;
 use crate::canvas::f32_of;
@@ -209,6 +209,10 @@ impl TimingGraph {
         out: &mut QuadBatch,
     ) {
         if !d.ready {
+            return;
+        }
+        let [.., pw, ph] = placed(rect, brush);
+        if !(pw > 0.0 && ph > 0.0) {
             return;
         }
         let Some(f) = self.solid.frame(d.at.starts, d.at.now, d.at.uvs) else {
