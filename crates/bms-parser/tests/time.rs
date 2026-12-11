@@ -1,6 +1,3 @@
-//! Exact time over many BPMs, decimal forms, and the time size cap (design.md
-//! "Chart Time").
-
 use std::time::Instant;
 
 use bms_model::{
@@ -9,13 +6,10 @@ use bms_model::{
 use bms_parser::{Limits, LoadError, LoadOptions, Loaded, Warning, WarningKind, load_bms};
 use sha2::{Digest, Sha256};
 
-/// Loads `text` from an empty folder, dropping the missing-sound warnings
-/// that follow.
 fn load(text: &str) -> Result<Loaded, LoadError> {
     load_with(text, Limits::default())
 }
 
-/// [`load`] with other limits.
 fn load_with(text: &str, limits: Limits) -> Result<Loaded, LoadError> {
     let dir = tempfile::tempdir().unwrap();
     let opts = LoadOptions {
@@ -33,15 +27,12 @@ fn times(notes: &[Note]) -> Vec<i64> {
     notes.iter().map(|n| n.time.0).collect()
 }
 
-/// A two-character base-36 object id.
 fn id(n: usize) -> String {
     const DIGITS: &[u8; 36] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     assert!((1..36 * 36).contains(&n));
     String::from_utf8(vec![DIGITS[n / 36], DIGITS[n % 36]]).unwrap()
 }
 
-/// Every time the chart holds that a clock is compared with, in one list:
-/// per lane each note's time (and a long note's end), then the BGM.
 fn fingerprint(chart: &Chart) -> Vec<i64> {
     let mut times = Vec::new();
     for lane in &chart.lanes {
@@ -66,8 +57,6 @@ fn digest(values: &[i64]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Few BPMs, STOPs at changes, measure lengths, long notes, BGM: every
-/// decimal within what loader version 1 accepted.
 const MIXED: &str = "\
 #BPM 137.5
 #BPM01 211.25
@@ -91,8 +80,6 @@ const MIXED: &str = "\
 #00513:01
 ";
 
-/// Sixty measures cycling three 6-digit BPMs, with notes at sevenths,
-/// ninths and elevenths, STOPs and short measures.
 fn cycling() -> String {
     let mut text = String::from(
         "#BPM 147.123456\n#BPM01 333.333333\n#BPM02 98.765432\n#BPM03 222.222\n\
@@ -117,11 +104,6 @@ fn cycling() -> String {
     text
 }
 
-/// What the evaluator and the audio see of a load, as text: the outcome,
-/// then per lane each note's time, kind, mine damage, sound and long-note
-/// end and end sound, the BGM, the sound names, the judgment-header
-/// declarations and LN mode, and
-/// the warnings in order. Display geometry is left out.
 fn projection(result: &Result<Loaded, LoadError>) -> String {
     use std::fmt::Write;
     let loaded = match result {
@@ -159,7 +141,6 @@ fn projection(result: &Result<Loaded, LoadError>) -> String {
     out
 }
 
-/// Every chart this file and `tests/charts` hold, by name.
 fn fixtures() -> Vec<(String, Vec<u8>)> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/charts");
     let mut files: Vec<_> = std::fs::read_dir(&dir)
@@ -186,9 +167,6 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// The evaluator-visible projection of each fixture, pinned. Display
-/// geometry never changes it; identity on exact positions changes only
-/// `growing`, whose notes sit 0.8 µs apart (see below).
 #[test]
 fn every_fixture_keeps_its_judgment_projection() {
     let got: Vec<(String, String)> = fixtures()
@@ -315,9 +293,6 @@ fn every_fixture_keeps_its_judgment_projection() {
 
 #[test]
 fn notes_closer_than_a_microsecond_all_stay() {
-    // Measures 41-999 of `growing(40, 3)` run near 10^8 BPM, 2.4 µs each,
-    // with notes a third of a measure apart: every one of their 3 × 959
-    // distinct positions, and the note at measure 40, is kept.
     let loaded = load(&growing(40, 3)).unwrap();
     assert_eq!(loaded.chart.lanes[1].len(), 1 + 3 * 959);
     assert!(
@@ -330,9 +305,6 @@ fn notes_closer_than_a_microsecond_all_stay() {
 
 #[test]
 fn few_bpm_charts_keep_their_old_times() {
-    // Both expectations were produced by loader version 1 (checked `i128`
-    // rationals) on these exact charts before the time representation
-    // changed, and kept since.
     let mixed = fingerprint(&load(MIXED).unwrap().chart);
     assert_eq!(
         mixed,
@@ -350,15 +322,11 @@ fn few_bpm_charts_keep_their_old_times() {
     );
 }
 
-/// Twenty distinct odd prime BPMs, one per measure. The time's denominator
-/// is their product, 144 bits, past what `i128` holds.
 const PRIMES: [u32; 20] = [
     101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181, 191, 193,
     197,
 ];
 
-/// One measure at each of [`PRIMES`], a note at the half of each, and one
-/// at measure 20.
 fn primes() -> String {
     let mut text = String::from("#BPM 199\n#WAV01 a.wav\n");
     for (m, bpm) in PRIMES.iter().enumerate() {
@@ -372,9 +340,6 @@ fn primes() -> String {
 #[test]
 fn many_distinct_bpms_keep_exact_time() {
     let loaded = load(&primes()).unwrap();
-    // Exact fractions in an independent script: a note at the half of each
-    // measure (2 beats at its BPM after the 4-beat measures before), and
-    // one at measure 20.
     assert_eq!(
         times(&loaded.chart.lanes[1]),
         vec![
@@ -385,8 +350,6 @@ fn many_distinct_bpms_keep_exact_time() {
     );
 }
 
-/// Decimals with exponents and many digits, a sub-measure STOP, and a
-/// measure 4 beats in 24 µs.
 const LONG_DECIMALS: &str = "\
 #BPM 1.5E+02
 #BPM02 98.7654321
@@ -408,24 +371,17 @@ const LONG_DECIMALS: &str = "\
 fn long_decimals_and_exponents_time_exactly() {
     let loaded = load(LONG_DECIMALS).unwrap();
     let chart = &loaded.chart;
-    // Exact fractions in an independent script. Measure 1 is 0.03125 beats
-    // at 150 (12_500 µs); measure 2 starts at 98.7654321 with a STOP of
-    // 0.0416 units (526.5... µs); measure 3 runs at 10_000_100 BPM, 4
-    // beats in 24 µs.
     assert_eq!(
         times(&chart.lanes[1]),
         vec![
             0, 800_000, 1_600_000, 1_606_250, 1_612_500, 2_423_026, 4_043_026, 4_043_038, 4_043_050
         ]
     );
-    // Bar lines at 0, 4, 4.03125, 8.03125 and 12.03125 beats.
     assert_eq!(
         chart.bar_lines,
         [0, 128, 129, 257, 385].map(|n| Position(BEAT * n / 32))
     );
-    // floor(2^80 × 150 / 60e6) units per µs.
     assert_eq!(chart.scroll.initial_rate(), BEAT / 400_000);
-    // Flat from the STOP's start through the last µs before its exact end.
     let pos = |t| chart.scroll.position_at(TimeUs(t));
     assert_eq!(pos(1_612_500), Position(BEAT * 129 / 32));
     assert_eq!(pos(1_612_500), pos(1_613_026));
@@ -435,9 +391,6 @@ fn long_decimals_and_exponents_time_exactly() {
 
 #[test]
 fn digits_past_eighteen_are_cut_off_and_a_length_cut_to_zero_is_refused() {
-    // 40 fractional digits; the time uses the first 18: floor(4 beats ×
-    // 0.765432109876543210 × 60e6 / 150) = 1_224_691 (an independent
-    // script).
     let text = "#BPM 150\n#00002:0.7654321098765432109876543210987654321098\n#00111:01\n";
     let loaded = load(text).unwrap();
     assert_eq!(times(&loaded.chart.lanes[1]), vec![1_224_691]);
@@ -492,8 +445,6 @@ fn total_and_defexrank_take_the_decimal_grammar() {
             vec![]
         )
     );
-    // A value outside the bounds is not a number, kept and warned: it does
-    // not change timing.
     for (text, name, what) in [
         ("#TOTAL 1e19", JudgmentHeaderName::Total, "#TOTAL"),
         (
@@ -539,9 +490,6 @@ fn bpm_below_one_millionth_is_refused() {
     );
 }
 
-/// A chart whose BPM changes at the start of each measure `m` in
-/// `0..=last` to the distinct odd value `99_999_999 - 2m`, with a note at
-/// the start of measure `last` and `notes` more in each measure after it.
 fn growing(last: usize, notes: usize) -> String {
     let mut text = String::from("#BPM 77777777\n#WAV01 a.wav\n");
     for m in 0..=last {
@@ -564,9 +512,6 @@ fn growing(last: usize, notes: usize) -> String {
 // Covers: T01
 #[test]
 fn time_size_cap_is_reached_at_the_computed_measure() {
-    // An independent script sums the exact fractions: entering measure 808
-    // the time's denominator has 16371 bits, within the 16384-bit cap, and
-    // entering 809 it has 16386.
     let loaded = load(&growing(808, 0)).unwrap();
     assert_eq!(times(&loaded.chart.lanes[1]), vec![1_939]);
     assert_eq!(
@@ -578,10 +523,6 @@ fn time_size_cap_is_reached_at_the_computed_measure() {
 // Covers: T01
 #[test]
 fn a_stop_that_overflows_the_time_cap_is_refused() {
-    // Measure 0 starts with a 1-unit STOP at BPM 3: 1_250_000 / 3 µs, a
-    // 2-bit denominator. Measure 1 adds 80_000_000 µs (4 beats at 3), then
-    // turns to BPM 7 and stops 1_250_000 / 7 µs: the denominator becomes
-    // 21, 5 bits, on the STOP's addition.
     let text = "#BPM 3\n#BPM01 7\n#STOP01 1\n#00009:01\n#00108:01\n#00109:01\n#00111:01\n";
     let with_bits = |max_time_bits| {
         load_with(
@@ -596,32 +537,20 @@ fn a_stop_that_overflows_the_time_cap_is_refused() {
     assert_eq!(with_bits(4), Err(LoadError::TimeOverflow { measure: 1 }));
 }
 
-/// A heavy load at the cap, timed: the time's denominator reaches 16371
-/// bits first, then each of 480,000 notes (2500 to a measure through
-/// measure 999) adds a segment at a BPM already in it, the path that takes
-/// both greatest common divisors. The notes sit far below 1 µs apart, many
-/// in one µs, but each at its own position, so every one is kept. The time
-/// measured here describes this fixture, not every chart the limits allow.
 #[test]
 #[ignore = "timing run of about 480,000 objects: cargo test --release -p bms-parser --test time -- --ignored --nocapture"]
 fn time_size_cap_worst_case_load_time() {
-    // The BPM changes stop at measure 807, so measure 808 enters at 16371
-    // bits; a note step of 4/2500 beat adds 96_000 / BPM µs, whose
-    // denominator divides the BPM.
     let text = growing(807, 2500);
     let start = Instant::now();
     let loaded = load(&text).unwrap();
     let elapsed = start.elapsed();
     assert_eq!(loaded.chart.bar_lines.len(), 1000);
-    // Every note was timed and kept.
     assert_eq!(loaded.chart.lanes[1].len(), 1 + 192 * 2500);
     let lane = &loaded.chart.lanes[1];
     assert!(lane.windows(2).any(|w| w[0].time == w[1].time));
     println!("heavy load: {elapsed:?}, {} notes kept", lane.len());
 }
 
-/// The heavy load's notes at one BPM, so the time's denominator stays
-/// small: the same events without the cost of a large running time.
 #[test]
 #[ignore = "timing run of about 480,000 objects: cargo test --release -p bms-parser --test time -- --ignored --nocapture"]
 fn small_denominator_load_time() {
@@ -640,10 +569,6 @@ fn small_denominator_load_time() {
     );
 }
 
-/// The scroll map's anchors at the cap, timed: the time's denominator
-/// reaches 16371 bits first, then 240,000 BPM changes alternating 150 and
-/// 151 BPM, each with a note, 1.6 ms apart, so every change anchors a
-/// segment on the running time and every note is kept.
 #[test]
 #[ignore = "timing run of about 480,000 objects: cargo test --release -p bms-parser --test time -- --ignored --nocapture"]
 fn anchor_heavy_load_time() {

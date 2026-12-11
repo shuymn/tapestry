@@ -1,9 +1,3 @@
-//! The timeline's construction charge measured (design.md "Chart Model",
-//! "Timeline"): the rows, bar rows and mapped times a load allocates are
-//! the counted sizes, and the load's peak and retained bytes are reported
-//! by the ignored `measure_` test (`cargo test --release -p bms-parser
-//! --test memory -- --ignored --nocapture`).
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,19 +5,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use bms_model::{Speed, TimelineId, TimelinePoint};
 use bms_parser::{Limits, LoadError, LoadOptions, Loaded, load_bms};
 
-/// Tracks live and peak bytes of every allocation, and on this thread
-/// whether an allocation of a watched size was made.
 struct Peak;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
-    /// Sizes to watch for on this thread, and whether each was allocated.
     static WATCH: Cell<[(usize, bool); 2]> = const { Cell::new([(0, false); 2]) };
 }
 
-/// Notes an allocation of `size` bytes against this thread's watch list.
 fn watch(size: usize) {
     let _ = WATCH.try_with(|w| {
         let mut list = w.get();
@@ -73,11 +63,7 @@ unsafe impl GlobalAlloc for Peak {
 #[global_allocator]
 static GLOBAL: Peak = Peak;
 
-/// A chart of `stops` positions each holding a STOP, and a tap with
-/// `taps`, 600 to a measure from measure 1, then a last tap: two rows per
-/// position.
 fn stop_heavy(stops: usize, taps: bool) -> String {
-    // 1000 BPM keeps the near-cap chart within the duration limit.
     let mut text = String::from("#BPM 1000\n#WAV01 a.wav\n#STOP01 1\n");
     let per = 600;
     let measures = stops.div_ceil(per);
@@ -93,8 +79,6 @@ fn stop_heavy(stops: usize, taps: bool) -> String {
     text
 }
 
-/// Loads `text` at `speed`, returning the chart with the load's peak and
-/// retained bytes above what was live before it.
 fn measured(text: &str, speed: Speed) -> (Loaded, usize, usize) {
     let dir = tempfile::tempdir().unwrap();
     let opts = LoadOptions {
@@ -115,9 +99,6 @@ fn the_timeline_is_held_at_its_counted_size() {
     for speed in [Speed::NORMAL, Speed::SLOWEST] {
         let (loaded, ..) = measured(&text, speed);
         let t = &loaded.chart.timeline;
-        // Measure 0's bar line, then per measure its bar line with the
-        // first position, two rows a position, and the last tap's measure.
-        // 4 002 rows of 48 bytes and 6 bar rows of 4: the charge's sizes.
         assert_eq!(t.points().len(), 1 + 2 * 2_000 + 1);
         assert_eq!(size_of_val(t.points()), 192_096);
         assert_eq!(size_of_val(t.bar_ids()), 24);
@@ -126,9 +107,6 @@ fn the_timeline_is_held_at_its_counted_size() {
 
 #[test]
 fn a_chart_past_the_row_limit_is_refused_before_its_rows_are_allocated() {
-    // 20 000 STOPs: 40 002 rows, whose table is 1 920 096 bytes and whose
-    // mapped times at 50 % are 320 016; the bar rows are sized in the same
-    // step, after the count.
     let text = stop_heavy(20_000, false);
     let rows = 1 + 2 * 20_000 + 1;
     let load = |limit: usize| {
@@ -151,8 +129,6 @@ fn a_chart_past_the_row_limit_is_refused_before_its_rows_are_allocated() {
         let seen = WATCH.with(|w| w.get().map(|(_, seen)| seen));
         (result, seen)
     };
-    // The positive control: at the limit both tables are allocated, at
-    // their counted sizes.
     assert_eq!(load(rows), (Ok(()), [true, true]));
     let (refused, seen) = load(rows - 1);
     assert!(
@@ -162,16 +138,11 @@ fn a_chart_past_the_row_limit_is_refused_before_its_rows_are_allocated() {
     assert_eq!(seen, [false, false]);
 }
 
-/// The base-36 id of `n`, two digits.
 fn id(n: usize) -> String {
     const DIGITS: &[u8; 36] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     String::from_utf8(vec![DIGITS[n / 36], DIGITS[n % 36]]).unwrap()
 }
 
-/// F17e: the time's denominator at its limit (`time.rs`'s heavy load):
-/// a distinct odd BPM at each of measures 0 to 807, so measure 808 enters
-/// at 16,371 bits, then 2,500 taps a measure through measure 999, each at
-/// its own position, many in one µs.
 fn denominator_limit() -> String {
     let mut text = String::from("#BPM 77777777\n#WAV01 a.wav\n");
     for m in 0..=807 {
@@ -189,9 +160,6 @@ fn denominator_limit() -> String {
     text
 }
 
-/// The chart ceiling: the largest combined peak below plus 25 %, a
-/// regression bound for the loader's own storage, apart from the skin
-/// import's.
 const CHART_CEILING: usize = 426_140_582;
 
 #[test]
@@ -222,9 +190,6 @@ fn measure_load_peaks() {
                 if speed == Speed::NORMAL { 0 } else { rows * 8 },
             );
         }
-        // The normal chart retained while the practice chart loads beside
-        // it, as a practice page keeps its 1x chart: one window, every
-        // allocation counted once.
         let dir = tempfile::tempdir().unwrap();
         let at = |speed| LoadOptions {
             speed,
