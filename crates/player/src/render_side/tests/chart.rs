@@ -625,14 +625,26 @@ fn a_job_held_back_begins_from_the_waits() {
 
 /// A publication for a staging the render thread does not hold is
 /// admitted nowhere: nothing reaches the committed installation, and the
-/// attempt gets no answer from it.
+/// attempt gets no answer from it, each look made once the render thread
+/// has answered the publication before it.
 #[test]
 fn a_publication_for_a_staging_gone_publishes_nothing() {
     let r = rig();
     let w = worker_with_a_set(&r.link);
-    for _ in 0..50 {
+    let generation = w.generation();
+    assert_eq!(w.publish(&r.link, Some(99)), Publish::Waiting);
+    for _ in 0..5 {
+        let later = r
+            .link
+            .publish_chart_images(generation, Some(99), None)
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the render thread never answered");
+        assert_eq!(
+            later.answer,
+            Err(render::ChartOutcome::Unavailable),
+            "{later:?}"
+        );
         assert_eq!(w.publish(&r.link, Some(99)), Publish::Waiting);
-        std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(
         r.charts.lock().unwrap().published,
