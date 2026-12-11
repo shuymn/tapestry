@@ -307,10 +307,11 @@ pub enum Event {
     Unbeaten {
         pid: u32,
         since: Duration,
-        resumed: Duration,
+        beaten: bool,
     },
     Progressed {
         player: u8,
+        progress: u64,
         at: Duration,
     },
     Accepted {
@@ -1129,9 +1130,20 @@ impl Supervisor {
             Some(_) => {}
             None => return Some(Loss::Transport),
         }
-        let beat_late = worker.since_beat() > self.deadlines.heartbeat;
+        let since_beat = worker.since_beat();
+        let beat_late = since_beat > self.deadlines.heartbeat;
+        #[cfg(test)]
+        let (pid, beaten) = (worker.pid(), worker.beaten_at_last_read());
         if pipe && let Some(why) = self.pipe_ended() {
             return Some(why);
+        }
+        #[cfg(test)]
+        if beat_late {
+            self.shared.event(Event::Unbeaten {
+                pid,
+                since: since_beat,
+                beaten,
+            });
         }
         beat_late.then_some(Loss::Heartbeat)
     }
@@ -1161,15 +1173,6 @@ impl Supervisor {
         let pid = self.worker.as_ref().map(Worker::pid);
         if let Some(worker) = self.worker.take() {
             self.shared.terminate(&worker);
-            #[cfg(test)]
-            if why == Loss::Heartbeat {
-                let origin = self.shared.origin;
-                self.shared.event(Event::Unbeaten {
-                    pid: worker.pid(),
-                    since: worker.heartbeat_origin().saturating_duration_since(origin),
-                    resumed: worker.resumed().saturating_duration_since(origin),
-                });
-            }
             event!(
                 self.shared,
                 Event::Terminated {
@@ -1369,6 +1372,7 @@ impl Supervisor {
             #[cfg(test)]
             self.shared.event(Event::Progressed {
                 player: p.id,
+                progress: p.progress.0,
                 at: p.progress.1.saturating_duration_since(self.shared.origin),
             });
         }
@@ -1753,6 +1757,7 @@ impl Supervisor {
             if p.progress.1 != armed {
                 self.shared.event(Event::Progressed {
                     player: p.id,
+                    progress: p.progress.0,
                     at: p.progress.1.saturating_duration_since(self.shared.origin),
                 });
             }

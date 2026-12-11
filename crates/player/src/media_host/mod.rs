@@ -350,13 +350,8 @@ impl Worker {
     }
 
     #[cfg(test)]
-    pub fn heartbeat_origin(&self) -> std::time::Instant {
-        self.beats.heartbeat_origin()
-    }
-
-    #[cfg(test)]
-    pub fn resumed(&self) -> std::time::Instant {
-        self.beats.origin
+    pub fn beaten_at_last_read(&self) -> bool {
+        self.beats.read.load(Ordering::Acquire) != 0
     }
 
     /// The next reply other than a log line, waiting up to `timeout`.
@@ -561,6 +556,8 @@ pub struct Beats {
     last: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     all: std::sync::Mutex<Vec<Duration>>,
+    #[cfg(test)]
+    read: std::sync::atomic::AtomicU64,
 }
 
 impl Beats {
@@ -570,6 +567,8 @@ impl Beats {
             last: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             all: std::sync::Mutex::new(Vec::new()),
+            #[cfg(test)]
+            read: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -587,16 +586,14 @@ impl Beats {
             .push(at);
     }
 
-    #[cfg(test)]
-    fn heartbeat_origin(&self) -> std::time::Instant {
-        self.origin + Duration::from_micros(self.last.load(Ordering::Acquire))
-    }
-
     /// How long since the last beat.
     fn since(&self) -> Duration {
+        let last = self.last.load(Ordering::Acquire);
+        #[cfg(test)]
+        self.read.store(last, Ordering::Release);
         self.origin
             .elapsed()
-            .saturating_sub(Duration::from_micros(self.last.load(Ordering::Acquire)))
+            .saturating_sub(Duration::from_micros(last))
     }
 }
 

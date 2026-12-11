@@ -201,22 +201,18 @@ impl Rig {
         let mut unbeaten = None;
         let mut excused = false;
         let mut terminated = 0;
-        for (i, (at, e)) in events.iter().enumerate() {
+        for (i, (_, e)) in events.iter().enumerate() {
             match *e {
                 Event::Launched { pid } => launched = Some(pid),
-                Event::Unbeaten {
-                    pid,
-                    since,
-                    resumed,
-                } => unbeaten = Some((pid, since, resumed)),
+                Event::Unbeaten { pid, since, beaten } => unbeaten = Some((pid, since, beaten)),
                 Event::Terminated {
                     pid,
                     why: Loss::Heartbeat,
                 } if i < opened
                     && !excused
                     && launched == Some(pid)
-                    && unbeaten.is_some_and(|(u, since, resumed)| {
-                        u == pid && since >= resumed && *at > since + Deadlines::GAME.heartbeat
+                    && unbeaten.is_some_and(|(u, since, beaten)| {
+                        u == pid && !beaten && since > Deadlines::GAME.heartbeat
                     }) =>
                 {
                     excused = true;
@@ -955,7 +951,7 @@ fn decoder_stall_loses_only_its_player() {
         })
         .expect("no progress loss recorded within 5 s");
     let events = rig.session.events();
-    let armed = events
+    let armings: Vec<(u64, Duration)> = events
         .iter()
         .take_while(|(_, e)| {
             *e != Event::Lost {
@@ -963,9 +959,19 @@ fn decoder_stall_loses_only_its_player() {
             }
         })
         .filter_map(|(_, e)| match *e {
-            Event::Progressed { player: 1, at } => Some(at),
+            Event::Progressed {
+                player: 1,
+                progress,
+                at,
+            } => Some((progress, at)),
             _ => None,
         })
+        .collect();
+    assert!(
+        armings.windows(2).all(|w| w[1].0 > w[0].0),
+        "player 1's window armed without progress: {events:?}"
+    );
+    let (_, armed) = *armings
         .last()
         .unwrap_or_else(|| panic!("player 1's progress never armed: {events:?}"));
     let deadline = Deadlines::GAME.progress;
