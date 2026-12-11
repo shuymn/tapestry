@@ -8273,7 +8273,10 @@ pub(crate) mod tests {
                 play_saved(&root, &records);
             }
             let roots = [root.clone()];
-            settle(&mut launched(dir.path(), &roots, Some(records.clone())));
+            let mut first = launched(dir.path(), &roots, Some(records.clone()));
+            settle(&mut first);
+            let baseline = first.screen.view(0, 0, false).totals;
+            drop(first);
             if counts {
                 play_saved(&root, &records);
             }
@@ -8295,12 +8298,43 @@ pub(crate) mod tests {
             if counts {
                 assert!(sel.feed.list_revision > revision, "{case}");
                 assert_eq!(u.prefetched, None, "{case}");
-                assert_ne!(u.view.totals, prepared.view.totals, "{case}");
+                assert_eq!(u.view.totals.plays, baseline.plays + 1, "{case}");
             } else {
                 assert_eq!(sel.feed.list_revision, revision, "{case}");
                 assert_eq!(u.prefetched, Some(id), "{case}");
                 assert_eq!(u.view.list_revision, prepared.view.list_revision, "{case}");
             }
+        }
+    }
+
+    #[test]
+    fn a_launch_over_a_changed_root_list_lets_the_prepared_entry_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("root0");
+        write_chart(&outer, "A/x.bms");
+        write_chart(&outer, "Z/q/w.bms");
+        let alone = [outer.clone()];
+        let nested = [outer.clone(), outer.join("A")];
+        settle(&mut launched(dir.path(), &alone, None));
+        for (what, roots, top_lists_roots) in
+            [("added", &nested[..], true), ("dropped", &alone, false)]
+        {
+            let mut sel = launched(dir.path(), roots, None);
+            sel.feed.window = Some((3, 7));
+            let (_, prepared) = sel.prefetch_entry(TimeUs(1)).unwrap();
+            sel.entered(TimeUs(2));
+            let revision = sel.feed.list_revision;
+            passed(&mut sel);
+            assert!(sel.feed.list_revision > revision, "{what}");
+            let u = first_update(&mut sel, TimeUs(3));
+            assert_eq!(u.prefetched, None, "{what}");
+            assert_ne!(u.view.list_revision, prepared.view.list_revision, "{what}");
+            assert_eq!(
+                list(&sel).contains(&folder_row("root0", 2)),
+                top_lists_roots,
+                "{what}: {:?}",
+                list(&sel)
+            );
         }
     }
 

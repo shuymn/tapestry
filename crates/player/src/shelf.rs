@@ -238,6 +238,16 @@ pub enum Polled {
     ListChanged,
 }
 
+fn writes(r: &ScanReport, ended: bool) -> u64 {
+    let charts = r.read + r.removed;
+    let committed = if ended {
+        charts
+    } else {
+        charts / library::BATCH as u64
+    };
+    committed + r.roots_written + r.bests.counted
+}
+
 /// The library and its scan passes.
 pub struct Shelf {
     library: Library,
@@ -249,8 +259,7 @@ pub struct Shelf {
     /// When the last pass ended.
     ended: Option<Instant>,
     rescan_after: Duration,
-    /// The running pass's writes last seen.
-    seen: u64,
+    writes_seen: u64,
     /// The latest pass's outcome, for the select screen.
     outcome: Outcome,
     /// The loaded chart's loudness.
@@ -338,7 +347,7 @@ impl Shelf {
             paused: false,
             ended: None,
             rescan_after,
-            seen: 0,
+            writes_seen: 0,
             outcome: Outcome::Ended,
             loudness: Loudness::default(),
             background,
@@ -462,7 +471,7 @@ impl Shelf {
         match self.library.scan(&self.roots, self.options.clone()) {
             Ok(scan) => {
                 self.scan = Some(scan);
-                self.seen = 0;
+                self.writes_seen = 0;
                 #[cfg(feature = "dev-tools")]
                 {
                     println!("dev: scan: pass {} started", self.passes + 1);
@@ -485,9 +494,9 @@ impl Shelf {
             && !scan.wait_finished(Duration::ZERO)
         {
             let r = scan.report();
-            let writes = (r.read + r.removed) / library::BATCH as u64 + r.bests.counted;
-            let changed = writes != self.seen;
-            self.seen = writes;
+            let writes = writes(&r, false);
+            let changed = writes != self.writes_seen;
+            self.writes_seen = writes;
             #[cfg(feature = "dev-tools")]
             if changed {
                 println!(
@@ -506,7 +515,7 @@ impl Shelf {
         if let Some(scan) = self.scan.take() {
             let done = scan.finish();
             let polled = match &done {
-                Ok(r) if r.read + r.removed + r.bests.counted == 0 => Polled::PassEndedUnchanged,
+                Ok(r) if writes(r, true) == 0 => Polled::PassEndedUnchanged,
                 _ => Polled::ListChanged,
             };
             self.finished(done);
@@ -1162,7 +1171,7 @@ pub(crate) mod tests {
     use game::coord::{Caps, Coordinator};
     use library::{Opened, Search, Sort};
 
-    use super::{OpenError, PAUSE_SLICE, Paused, Shelf, maintenance, open};
+    use super::{OpenError, PAUSE_SLICE, Paused, Shelf, maintenance, open, writes};
     use crate::priority::{PriorityError, ThreadMode, Unchanged};
 
     /// A coordinator with one speculative permit, whatever the machine.
@@ -1366,6 +1375,42 @@ pub(crate) mod tests {
         pass_ends(&mut shelf);
         assert!(holds(&shelf, "a.bms"));
         assert_eq!(coord.held(game::coord::Class::Maintenance), 0);
+    }
+
+    #[test]
+    fn only_writes_the_selection_reads_count() {
+        let completion_only = library::ScanReport {
+            found: 3,
+            unchanged: 3,
+            skipped: 1,
+            bests: library::BestsReport {
+                commits: 1,
+                already: 1,
+                skipped_unchanged: 1,
+                catch_up: true,
+                enumeration_complete: true,
+                ..library::BestsReport::default()
+            },
+            ..library::ScanReport::default()
+        };
+        for ended in [false, true] {
+            assert_eq!(writes(&completion_only, ended), 0, "ended {ended}");
+        }
+        let batch = library::BATCH as u64;
+        type Set = fn(&mut library::ScanReport, u64);
+        let alone: [(&str, Set); 4] = [
+            ("read", |r, n| r.read = n),
+            ("removed", |r, n| r.removed = n),
+            ("roots", |r, n| r.roots_written = n),
+            ("counted", |r, n| r.bests.counted = n),
+        ];
+        for (what, set) in alone {
+            let mut r = completion_only;
+            set(&mut r, 1);
+            assert_ne!(writes(&r, true), 0, "{what}");
+            set(&mut r, batch);
+            assert_ne!(writes(&r, false), 0, "{what}");
+        }
     }
 
     /// Each launch's opening requests a bests catch-up, which the first

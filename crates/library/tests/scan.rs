@@ -129,6 +129,7 @@ fn scan_reads_headers_of_new_files() {
         ScanReport {
             found: 3,
             read: 3,
+            roots_written: 1,
             ..ScanReport::default()
         }
     );

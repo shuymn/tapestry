@@ -60,6 +60,7 @@ pub struct ScanReport {
     pub read: u64,
     pub skipped: u64,
     pub removed: u64,
+    pub roots_written: u64,
     pub bests: BestsReport,
 }
 
@@ -598,8 +599,12 @@ impl<'a> Scanner<'a> {
             roots,
             known,
             removed,
+            roots_written,
         } = db::prepare(&mut self.conn, roots)?;
-        self.count(|report| report.removed += removed);
+        self.count(|report| {
+            report.removed += removed;
+            report.roots_written += roots_written;
+        });
         self.known = known;
         let mut folders: Vec<(i64, PathBuf)> = roots.into_iter().rev().collect();
         while let Some((root, folder)) = folders.pop() {

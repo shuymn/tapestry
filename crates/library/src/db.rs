@@ -457,6 +457,7 @@ pub struct Prepared {
     pub roots: Vec<(i64, PathBuf)>,
     pub known: HashMap<String, (i64, i64)>,
     pub removed: u64,
+    pub roots_written: u64,
 }
 
 pub fn prepare(conn: &mut Connection, roots: &[PathBuf]) -> rusqlite::Result<Prepared> {
@@ -466,7 +467,8 @@ pub fn prepare(conn: &mut Connection, roots: &[PathBuf]) -> rusqlite::Result<Pre
         let Some(text) = root.to_str() else {
             continue;
         };
-        tx.execute("INSERT OR IGNORE INTO roots (path) VALUES (?1)", [text])?;
+        let inserted = tx.execute("INSERT OR IGNORE INTO roots (path) VALUES (?1)", [text])?;
+        prepared.roots_written += u64::try_from(inserted).unwrap_or(u64::MAX);
         let id: i64 = tx.query_row("SELECT id FROM roots WHERE path = ?1", [text], |r| r.get(0))?;
         if prepared.roots.iter().all(|&(other, _)| other != id) {
             prepared.roots.push((id, root.clone()));
@@ -483,7 +485,8 @@ pub fn prepare(conn: &mut Connection, roots: &[PathBuf]) -> rusqlite::Result<Pre
     for id in stale {
         let removed = tx.execute("DELETE FROM charts WHERE root = ?1", [id])?;
         prepared.removed += u64::try_from(removed).unwrap_or(u64::MAX);
-        tx.execute("DELETE FROM roots WHERE id = ?1", [id])?;
+        let deleted = tx.execute("DELETE FROM roots WHERE id = ?1", [id])?;
+        prepared.roots_written += u64::try_from(deleted).unwrap_or(u64::MAX);
     }
     {
         let mut stmt = tx.prepare(
