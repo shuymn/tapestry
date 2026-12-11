@@ -45,11 +45,15 @@
 //! # { result_at = 400, file = … }: ms since the next play's result's first
 //! # presented frame. On the select screen, { select_at = 250, file = … }:
 //! # ms since the first presented selection frame that applied the update
-//! # the steps before it published. Written on a result, { result_at = … }
+//! # the steps before it published; { movie_at = 250, file = … }: ms since
+//! # the first presented frame of the selection it is armed on that drew
+//! # a frame of its skin's movies, each such capture of that selection
+//! # timed from that one frame. Written on a result, { result_at = … }
 //! # is that result's, once it draws a view or page published after the
-//! # steps before it. A select_at or result_at capture holds the next step
-//! # (and a result's leaving or view command) until it is written or has
-//! # failed, at most the render thread bound; `hold = false` does not.
+//! # steps before it. A select_at, movie_at or result_at capture holds the
+//! # next step (and a result's leaving or view command) until it is
+//! # written or has failed, at most the render thread bound; `hold =
+//! # false` does not.
 //! # Beside each PNG, a JSON file of the same name says what the frame was,
 //! # and a play frame of an imported skin a JSON lines file its display
 //! # list.
@@ -72,7 +76,10 @@
 //! # on its result; "skip": the quit key once it is complete, its tail
 //! # still sounding, which skips to its result. Both land on the result,
 //! # which a `result` step leaves; at_ms is never in READY, where
-//! # the quit key would leave the chart without one
+//! # the quit key would leave the chart without one. `after = "fault"`
+//! # in the table: sent at at_ms or later, once the media worker's
+//! # development fault has fired (its `fault:fired` probe mark); the
+//! # probe's `until:sent` marks when it is sent, its play time the value
 //!
 //! [[step]]
 //! result = "next-preset"         # "prev-preset" | "retry" | "back" | "stay"
@@ -233,6 +240,9 @@ pub struct PlayStep {
     pub input: InputRef,
     /// When, in chart time, and which command ends the play early.
     pub until: Option<(TimeUs, UntilCommand)>,
+    /// `after = "fault"`: the `until` waits for the development fault's
+    /// fire.
+    pub after_fault: bool,
     /// `until = { by = "pad", lands = … }`: the play's end is checked
     /// against it.
     pub pad: Option<PadLands>,
@@ -590,6 +600,13 @@ enum EndWord {
 struct AtSpec {
     at_ms: i64,
     command: CommandWord,
+    after: Option<AfterWord>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+enum AfterWord {
+    #[serde(rename = "fault")]
+    Fault,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -621,6 +638,7 @@ struct CaptureSpec {
     loading: Option<bool>,
     loading_at: Option<i64>,
     select_at: Option<i64>,
+    movie_at: Option<i64>,
     result_at: Option<i64>,
     decision_at: Option<i64>,
     chart_lost: Option<bool>,
@@ -1246,9 +1264,9 @@ fn parse(text: &str, base: &Path) -> Result<Scenario, String> {
 }
 
 /// The axis a `capture` step names, exactly one of `at`, `ready_at`,
-/// `closing_at`, `loading = true`, `select_at` and `result_at`, and
-/// whether it holds: `select_at` and `result_at` do unless `hold = false`;
-/// the others take no `hold`.
+/// `closing_at`, `loading = true`, `select_at`, `movie_at` and
+/// `result_at`, and whether it holds: `select_at`, `movie_at` and
+/// `result_at` do unless `hold = false`; the others take no `hold`.
 fn capture_axis(c: &CaptureSpec) -> Result<(Axis, bool), String> {
     let ms = |v: i64, name: &str| {
         if v < 0 && name != "at" {
@@ -1266,6 +1284,27 @@ fn capture_axis(c: &CaptureSpec) -> Result<(Axis, bool), String> {
             return Err("chart_lost and skin_lost: each stands alone".to_owned());
         }
     };
+    if let Some(m) = c.movie_at {
+        let others = [
+            c.at,
+            c.ready_at,
+            c.closing_at,
+            c.loading_at,
+            c.select_at,
+            c.result_at,
+            c.decision_at,
+        ]
+        .iter()
+        .any(Option::is_some)
+            || c.loading.is_some();
+        if others {
+            return Err("movie_at stands alone".to_owned());
+        }
+        return Ok((
+            Axis::SelectMovie(ms(m, "movie_at")?),
+            c.hold.unwrap_or(true),
+        ));
+    }
     if let Some((lost, axis, name)) = lost {
         let others = [
             c.at,
@@ -1273,6 +1312,7 @@ fn capture_axis(c: &CaptureSpec) -> Result<(Axis, bool), String> {
             c.closing_at,
             c.loading_at,
             c.select_at,
+            c.movie_at,
             c.result_at,
             c.decision_at,
         ]
@@ -1518,6 +1558,7 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                 // on its result.
                 let mut retried = false;
                 let mut pad = None;
+                let mut after_fault = false;
                 let until = match &p.until {
                     Until::End(EndWord::End) => None,
                     Until::By(b) => {
@@ -1545,10 +1586,19 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                             CommandWord::Quit => UntilCommand::Quit,
                             CommandWord::Skip => UntilCommand::Skip,
                         };
+                        after_fault = matches!(a.after, Some(AfterWord::Fault));
                         Some((TimeUs(us), command))
                     }
                 };
-                steps.push((SelectStep::Play(PlayStep { input, until, pad }), o));
+                steps.push((
+                    SelectStep::Play(PlayStep {
+                        input,
+                        until,
+                        after_fault,
+                        pad,
+                    }),
+                    o,
+                ));
                 waiting.clear();
                 // A quit, at chart time 0 or later, ends the play midway on
                 // its result, as a skip does once it is complete.
@@ -1617,6 +1667,9 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                     (Axis::Select(_), Seq::Result) => {
                         return Err(at("select_at needs the select screen".to_owned()));
                     }
+                    (Axis::SelectMovie(_), Seq::Result) => {
+                        return Err(at("movie_at needs the select screen".to_owned()));
+                    }
                     // The next choice's decision screen: only a choice on
                     // the select screen shows one.
                     (Axis::Decision(_), Seq::Result) => {
@@ -1626,7 +1679,7 @@ fn compile(file: &File, base: &Path, roots: &[(PathBuf, PathBuf)]) -> Result<Com
                         deciding.push(o);
                         false
                     }
-                    (Axis::Select(_), _) => false,
+                    (Axis::Select(_) | Axis::SelectMovie(_), _) => false,
                     (Axis::Result(_), Seq::Result) => {
                         if hold {
                             holds.push(o);
@@ -2038,6 +2091,10 @@ pub enum Axis {
     /// The first presented selection frame at or after this time since
     /// the first that applied the update its step was armed with.
     Select(TimeUs),
+    /// The first presented selection frame at or after this time since
+    /// the first of the selection lifetime it was armed in that drew a
+    /// frame of a skin movie: one origin for every such capture.
+    SelectMovie(TimeUs),
     /// The first presented frame of its result at or after this time
     /// since that result's first presented frame.
     Result(TimeUs),
@@ -2067,6 +2124,7 @@ impl Axis {
             Self::Loading => "loading",
             Self::LoadingAt(_) => "loading_at",
             Self::Select(_) => "select",
+            Self::SelectMovie(_) => "movie",
             Self::Result(_) => "result",
             Self::Decision(_) => "decision",
             Self::Transition => "transition",
@@ -2082,6 +2140,7 @@ impl Axis {
             | Self::Closing(t)
             | Self::LoadingAt(t)
             | Self::Select(t)
+            | Self::SelectMovie(t)
             | Self::Result(t)
             | Self::Decision(t) => t.0,
             Self::Loading | Self::Transition | Self::ChartLost | Self::SkinLost => 0,
@@ -2091,7 +2150,7 @@ impl Axis {
     /// The screen whose leaving fails it, by name.
     const fn screen(self) -> &'static str {
         match self {
-            Self::Select(_) => "selection",
+            Self::Select(_) | Self::SelectMovie(_) => "selection",
             _ => "result",
         }
     }
@@ -2287,7 +2346,9 @@ impl Captures {
     fn of_screen(c: &Capture, result: Option<u64>) -> bool {
         match (&c.state, result, c.axis) {
             (CaptureState::Selecting { .. }, None, _)
-            | (CaptureState::Saving(SCREEN_SAVE), None, Axis::Select(_)) => true,
+            | (CaptureState::Saving(SCREEN_SAVE), None, Axis::Select(_) | Axis::SelectMovie(_)) => {
+                true
+            }
             (CaptureState::Resulting { seq, .. }, Some(r), _) => *seq == r,
             (CaptureState::Saving(SCREEN_SAVE), Some(_), Axis::Result(_)) => true,
             _ => false,
@@ -2596,6 +2657,12 @@ pub struct ScenarioFrames {
     /// The newest result seen, by its number, and when its first frame
     /// was presented: its captures' origin.
     result_origin: Option<(u64, TimeUs)>,
+    /// The skin movies' frames taken by the last presented frame.
+    movie_takes: u64,
+    /// The newest selection lifetime seen, the skin movies' frames taken
+    /// before its first presented frame, and its first presented frame
+    /// that drew one since: its `movie_at` captures' origin.
+    movie_origin: Option<(u64, u64, Option<TimeUs>)>,
     /// The run's transition record.
     recorder: Recorder,
     /// The clock of the presents, which times the read-backs.
@@ -2825,6 +2892,8 @@ impl ScenarioFrames {
             #[cfg(test)]
             write_delay: Duration::ZERO,
             result_origin: None,
+            movie_takes: 0,
+            movie_origin: None,
             recorder: Recorder::new(transitions),
             clock,
             shots,
@@ -3013,20 +3082,39 @@ impl FrameSink for ScenarioFrames {
             self.result_origin = Some((id.seq, drawn.presented_at));
         }
         let result_origin = self.result_origin;
+        let takes = skin_movie_takes();
+        if drawn.screen == ScreenKind::Selection
+            && let Some((l, _)) = drawn.selection
+        {
+            if self.movie_origin.is_none_or(|(of, _, _)| of != l) {
+                self.movie_origin = Some((l, self.movie_takes, None));
+            }
+            if let Some((_, before, origin @ None)) = &mut self.movie_origin
+                && takes > *before
+            {
+                *origin = Some(drawn.presented_at);
+            }
+        }
+        self.movie_takes = takes;
+        let movie_origin = self
+            .movie_origin
+            .and_then(|(l, _, origin)| origin.map(|o| (l, o)));
         let due: Vec<(usize, PathBuf, Axis, u64, Stamp)> = {
             let mut list = self.captures.lock();
             list.iter_mut()
                 .enumerate()
-                .filter_map(|(i, c)| match capture_due(c, drawn, result_origin)? {
-                    Due::Save(generation, stamp) => {
-                        c.state = CaptureState::Saving(generation);
-                        Some((i, c.path.clone(), c.axis, generation, stamp))
-                    }
-                    Due::Fail(why) => {
-                        c.state = CaptureState::Failed(format!("{}: {why}", c.path.display()));
-                        None
-                    }
-                })
+                .filter_map(
+                    |(i, c)| match capture_due(c, drawn, result_origin, movie_origin)? {
+                        Due::Save(generation, stamp) => {
+                            c.state = CaptureState::Saving(generation);
+                            Some((i, c.path.clone(), c.axis, generation, stamp))
+                        }
+                        Due::Fail(why) => {
+                            c.state = CaptureState::Failed(format!("{}: {why}", c.path.display()));
+                            None
+                        }
+                    },
+                )
                 .collect()
         };
         if due.is_empty() && shot.is_none() {
@@ -3126,6 +3214,17 @@ impl FrameSink for ScenarioFrames {
     }
 }
 
+/// The frames taken into the skin movies' slots so far.
+fn skin_movie_takes() -> u64 {
+    let (takes, _, _) = crate::movie_frame::counts::now();
+    takes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !skin_model::movie::CHART_SLOTS.contains(i))
+        .map(|(_, n)| n)
+        .sum()
+}
+
 /// What a frame means for a capture waiting on it.
 enum Due {
     /// It is the frame: saved under this generation, with what its capture
@@ -3176,6 +3275,7 @@ fn capture_due(
     c: &mut Capture,
     drawn: &Drawn<'_>,
     result_origin: Option<(u64, TimeUs)>,
+    movie_origin: Option<(u64, TimeUs)>,
 ) -> Option<Due> {
     match c.axis {
         // Armed, whether or not its play has started; its frames carry no
@@ -3226,6 +3326,25 @@ fn capture_due(
                 origin: o,
             };
             return (drawn.presented_at.0 - o.0 >= since.0)
+                .then_some(Due::Save(SCREEN_SAVE, stamp));
+        }
+        Axis::SelectMovie(since) => {
+            let CaptureState::Selecting {
+                lifetime, revision, ..
+            } = c.state
+            else {
+                return None;
+            };
+            if drawn.screen != ScreenKind::Selection {
+                return None;
+            }
+            let (l, _) = drawn.selection?;
+            let (of, origin) = movie_origin?;
+            if l != lifetime || of != lifetime {
+                return None;
+            }
+            let stamp = Stamp::Select { revision, origin };
+            return (drawn.presented_at.0 - origin.0 >= since.0)
                 .then_some(Due::Save(SCREEN_SAVE, stamp));
         }
         Axis::Result(since) => {
@@ -3304,6 +3423,7 @@ fn capture_due(
         Axis::Loading
         | Axis::LoadingAt(_)
         | Axis::Select(_)
+        | Axis::SelectMovie(_)
         | Axis::Result(_)
         | Axis::Decision(_)
         | Axis::Transition => None,
@@ -3720,6 +3840,8 @@ pub struct State {
     pub pending: Option<Origin>,
     /// The current play's `until`, until it is sent.
     pub until: Option<(TimeUs, UntilCommand)>,
+    /// Whether it waits for the development fault's fire.
+    pub after_fault: bool,
     /// The current play's `until` command once sent, with the play time
     /// it was sent at, until its end is checked against it.
     pub sent: Option<(UntilCommand, TimeUs)>,
@@ -3742,6 +3864,37 @@ pub struct State {
     pub result_seq: u64,
     /// The controller its `pad` steps play.
     pub pad: Arc<Pad>,
+}
+
+/// The media worker's development fault has fired: set by the media
+/// session's observer, read by a play whose `until` waits for it.
+pub static FAULT_FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl State {
+    /// The current play's `until` command once due at `now`, the play
+    /// started at `origin`, and the fault it waits for fired: taken, and
+    /// marked as the probe's `until:sent`.
+    pub fn until_due(&mut self, origin: Option<TimeUs>, now: TimeUs) -> Option<UntilCommand> {
+        let fired = FAULT_FIRED.load(std::sync::atomic::Ordering::Acquire);
+        let command = until_released(&mut self.until, self.after_fault, fired, origin, now)?;
+        super::loop_probe::mark("until:sent", now.0 - origin.map_or(0, |o| o.0));
+        Some(command)
+    }
+}
+
+/// `until`'s command once due at `now` and, when `after_fault`, the fault
+/// `fired`: taken.
+fn until_released(
+    until: &mut Option<(TimeUs, UntilCommand)>,
+    after_fault: bool,
+    fired: bool,
+    origin: Option<TimeUs>,
+    now: TimeUs,
+) -> Option<UntilCommand> {
+    if after_fault && !fired {
+        return None;
+    }
+    crate::play::until_fired(until, origin, now)
 }
 
 /// Runs the scenario of `args`: song selection, headless, on its steps.
@@ -3870,7 +4023,7 @@ pub(crate) mod tests {
 
     use super::{
         CaptureState, Captures, InputRef, Origin, PadControl, PadLands, PadOn, PadStep, PlayStep,
-        SelectStep, StepKind, UntilCommand, find, parse, write_new,
+        SelectStep, StepKind, UntilCommand, find, parse, until_released, write_new,
     };
 
     /// A scenario's song selection is headless with its session, and has
@@ -4142,6 +4295,7 @@ pub(crate) mod tests {
             SelectStep::Play(PlayStep {
                 input: InputRef::Auto,
                 until,
+                after_fault: false,
                 pad: None,
             })
         };
@@ -4174,6 +4328,74 @@ pub(crate) mod tests {
         assert_eq!(got, expected);
         assert_eq!(origin(7, StepKind::Select).to_string(), "step 7 (select)");
         assert!(dir.path().join("out").is_dir());
+    }
+
+    /// `after = "fault"` holds a play's `until` past its time until the
+    /// development fault has fired; any other word is refused.
+    #[test]
+    fn an_until_after_the_fault_waits_for_its_fire() {
+        let dir = folder();
+        let play = "play = { input = \"auto\", until = { at_ms = 3, command = \"quit\", after = \"fault\" } }";
+        let s = parse(
+            &file(
+                None,
+                &[
+                    "select = { path = \"library/a/a.bms\" }",
+                    play,
+                    "result = \"back\"",
+                    "quit = {}",
+                ],
+            ),
+            dir.path(),
+        )
+        .unwrap();
+        let mut script = s.script;
+        let mut steps = Vec::new();
+        while let Some(step) = script.front().cloned() {
+            steps.push(step);
+            script.done();
+        }
+        let Some(SelectStep::Play(p)) =
+            steps.into_iter().find(|s| matches!(s, SelectStep::Play(_)))
+        else {
+            panic!("no play");
+        };
+        assert!(p.after_fault);
+        let quit = Some((TimeUs(3_000), UntilCommand::Quit));
+        assert_eq!(p.until, quit);
+        let origin = Some(TimeUs(1_000_000));
+        let mut until = quit;
+        assert_eq!(
+            until_released(&mut until, true, false, origin, TimeUs(9_000_000)),
+            None
+        );
+        assert_eq!(until, quit);
+        assert_eq!(
+            until_released(&mut until, true, true, origin, TimeUs(1_002_999)),
+            None
+        );
+        assert_eq!(
+            until_released(&mut until, true, true, origin, TimeUs(1_003_000)),
+            Some(UntilCommand::Quit)
+        );
+        assert_eq!(until, None);
+        let mut until = quit;
+        assert_eq!(
+            until_released(&mut until, false, false, origin, TimeUs(1_003_000)),
+            Some(UntilCommand::Quit)
+        );
+        let wrong = play.replace("\"fault\"", "\"crash\"");
+        let e = refused(
+            dir.path(),
+            None,
+            &[
+                "select = { path = \"library/a/a.bms\" }",
+                &wrong,
+                "result = \"back\"",
+                "quit = {}",
+            ],
+        );
+        assert!(e.contains("crash"), "{e}");
     }
 
     /// Version 9's controller steps compile: a `pad` step with its presses
@@ -4233,6 +4455,7 @@ pub(crate) mod tests {
             SelectStep::Play(PlayStep {
                 input: InputRef::Auto,
                 until: None,
+                after_fault: false,
                 pad: Some(pad),
             })
         };
@@ -4305,6 +4528,7 @@ pub(crate) mod tests {
         assert!(got.contains(&SelectStep::Play(PlayStep {
             input: InputRef::Auto,
             until: Some((TimeUs(5_000_000), UntilCommand::Skip)),
+            after_fault: false,
             pad: None,
         })));
         assert!(got.contains(&SelectStep::Back));
@@ -5022,7 +5246,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let due = |c: &Captures, d: &crate::measure::Drawn<'_>| {
             let mut list = c.0.lock().unwrap();
-            super::capture_due(&mut list[0], d, None)
+            super::capture_due(&mut list[0], d, None, None)
         };
         let saves = |c: &Captures, d: &crate::measure::Drawn<'_>, g: u64| matches!(due(c, d), Some(super::Due::Save(s, _)) if s == g);
         // Pending: no play yet.
@@ -5093,7 +5317,7 @@ pub(crate) mod tests {
         let due = |d: &crate::measure::Drawn<'_>| {
             let mut list = c.0.lock().unwrap();
             matches!(
-                super::capture_due(&mut list[0], d, None),
+                super::capture_due(&mut list[0], d, None, None),
                 Some(super::Due::Save(1, _))
             )
         };
@@ -6144,7 +6368,7 @@ pub(crate) mod tests {
         let due = |d: &crate::measure::Drawn<'_>| {
             let mut list = c.0.lock().unwrap();
             matches!(
-                super::capture_due(&mut list[0], d, None),
+                super::capture_due(&mut list[0], d, None, None),
                 Some(super::Due::Save(super::SCREEN_SAVE, _))
             )
         };
@@ -6295,7 +6519,7 @@ pub(crate) mod tests {
         let due = |d: &crate::measure::Drawn<'_>| {
             let mut list = c.0.lock().unwrap();
             matches!(
-                super::capture_due(&mut list[0], d, None),
+                super::capture_due(&mut list[0], d, None, None),
                 Some(super::Due::Save(super::SCREEN_SAVE, _))
             )
         };
@@ -6315,6 +6539,63 @@ pub(crate) mod tests {
                 ..
             }
         ));
+    }
+
+    /// A `movie_at` capture is timed from its selection lifetime's first
+    /// frame that drew a skin movie, whenever it was armed, and takes only
+    /// a selection frame of that lifetime; a result step refuses it, and it
+    /// stands alone.
+    #[test]
+    fn a_movie_capture_is_timed_from_the_movie_s_first_frame() {
+        use crate::measure::ScreenKind;
+        let dir = tempfile::tempdir().unwrap();
+        let c = screen_captures(
+            dir.path(),
+            &[(super::Axis::SelectMovie(TimeUs(250_000)), true)],
+        );
+        c.arm_select(0, 1, 5);
+        let due = |d: &crate::measure::Drawn<'_>, movie: Option<(u64, TimeUs)>| {
+            let mut list = c.0.lock().unwrap();
+            matches!(
+                super::capture_due(&mut list[0], d, None, movie),
+                Some(super::Due::Save(super::SCREEN_SAVE, _))
+            )
+        };
+        let shown = Some((1, TimeUs(10_000)));
+        assert!(!due(&selection_frame(1, 5, 900), None), "no movie drawn");
+        assert!(!due(&selection_frame(1, 5, 259), shown), "before its time");
+        assert!(
+            !due(&selection_frame(2, 5, 900), Some((2, TimeUs(10_000)))),
+            "another lifetime"
+        );
+        assert!(
+            !due(&selection_frame(1, 5, 900), Some((2, TimeUs(10_000)))),
+            "another lifetime's movie"
+        );
+        let mut other = selection_frame(1, 5, 900);
+        other.screen = ScreenKind::Page;
+        assert!(!due(&other, shown), "another screen");
+        assert!(due(&selection_frame(1, 2, 260), shown), "any revision");
+
+        let lib = folder();
+        let e = refused(
+            lib.path(),
+            Some("out"),
+            &[
+                "select = { path = \"library/a/a.bms\" }",
+                "play = { input = \"auto\", until = \"end\" }",
+                "capture = { movie_at = 0, file = \"m.png\" }",
+                "result = \"back\"",
+                "quit = {}",
+            ],
+        );
+        assert!(e.contains("movie_at needs the select screen"), "{e}");
+        let e = refused(
+            lib.path(),
+            Some("out"),
+            &["capture = { movie_at = 0, select_at = 0, file = \"m.png\" }"],
+        );
+        assert!(e.contains("movie_at stands alone"), "{e}");
     }
 
     /// I3 on the render side: a result's origin is its first presented
@@ -6389,7 +6670,8 @@ pub(crate) mod tests {
         {
             let mut list = c.0.lock().unwrap();
             assert!(
-                super::capture_due(&mut list[0], &pending(900), Some((1, TimeUs(0)))).is_none(),
+                super::capture_due(&mut list[0], &pending(900), Some((1, TimeUs(0))), None)
+                    .is_none(),
                 "a pending frame taken by a capture"
             );
         }
@@ -6418,7 +6700,7 @@ pub(crate) mod tests {
         let due = |d: &crate::measure::Drawn<'_>| {
             let mut list = c.0.lock().unwrap();
             matches!(
-                super::capture_due(&mut list[0], d, Some((1, TimeUs(0)))),
+                super::capture_due(&mut list[0], d, Some((1, TimeUs(0))), None),
                 Some(super::Due::Save(..))
             )
         };

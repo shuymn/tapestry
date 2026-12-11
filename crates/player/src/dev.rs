@@ -3421,8 +3421,9 @@ pub fn stage_busy(name: &'static str, took: Duration) {
 /// it, with `media:lost_freed`, the slots the game had freed, at the same
 /// time; the worker's launch and the chart videos' probes are load stages.
 /// A development fault's fire is `fault:fired`, the worker's performance
-/// counter at its seam; the waiting check's answer is, for each player,
-/// `media:waiting` (its number, plus 256 for a chart video's, plus its
+/// counter at its seam, and sets [`scenario::FAULT_FIRED`]; the waiting
+/// check's answer is, for each player, `media:waiting` (its number, plus
+/// 256 for a chart video's, plus its
 /// generation times 65 536), `media:waiting_published` and
 /// `media:waiting_freed`, at one time.
 pub fn observe_media() {
@@ -3441,7 +3442,10 @@ pub fn observe_media() {
                 i64::try_from(freed).unwrap_or(i64::MAX),
             );
         },
-        fired: |qpc| loop_probe::mark("fault:fired", qpc),
+        fired: |qpc| {
+            loop_probe::mark("fault:fired", qpc);
+            scenario::FAULT_FIRED.store(true, Ordering::Release);
+        },
         waiting: |w, at| {
             let Some(at) = at.or_else(|| loop_probe::stamp().map(|t| t.0)) else {
                 return;

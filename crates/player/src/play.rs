@@ -2010,7 +2010,7 @@ impl PlayerRig<'_> {
         self.serve_adjustments();
         #[cfg(feature = "dev-tools")]
         if let Some(sc) = &mut self.scenario
-            && let Some(command) = until_fired(&mut sc.until, self.origin, self.clock.now())
+            && let Some(command) = sc.until_due(self.origin, self.clock.now())
         {
             let at = TimeUs(self.clock.now().0 - self.origin.map_or(0, |o| o.0));
             sc.sent = Some((command, at));
