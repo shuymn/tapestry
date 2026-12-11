@@ -1,6 +1,3 @@
-//! `--walk`: one skin replayed in each configuration `lua_report --walk`
-//! walks, each result under its configuration index.
-
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -9,23 +6,15 @@ use crate::catalogue::{self, Row};
 use crate::report::Report;
 use crate::{Options, Stop, header, replay_named};
 
-/// One configuration's replay.
 #[derive(Debug)]
 pub enum Configured {
     Replayed(Box<Report>),
-    /// The row's names select another row ([`catalogue::choice`]).
     Unselectable,
     Stopped(Stop),
 }
 
-/// What a configuration's replay that panicked stopped with.
 const PANIC: &str = "panic";
 
-/// Each configuration of the skin at `entry` under `root`, by index: the
-/// default, then each catalogue row toggled alone, `each` called on each
-/// as it ends. A header that is not read is configuration 0, not
-/// compared; a panicking configuration is not compared and the walk goes
-/// on.
 pub fn walk(
     root: &Path,
     entry: &str,
@@ -79,8 +68,6 @@ pub fn walk(
     out
 }
 
-/// Configuration `k` of skin `index` as text; error texts only under
-/// `--local`.
 pub fn block(index: usize, k: usize, c: &Configured, o: &Options) -> String {
     let title = format!("skin {index} configuration {k}");
     match c {
@@ -95,9 +82,6 @@ pub fn block(index: usize, k: usize, c: &Configured, o: &Options) -> String {
     }
 }
 
-/// Skin `index`'s summary line, and its exit status: 2 when a
-/// configuration was unselectable or not compared, whether or not another
-/// disagrees, else 1 when one disagrees, else 0.
 pub fn summary(index: usize, configurations: &[Configured]) -> (String, i32) {
     let (mut agree, mut disagree, mut unselectable, mut stopped) =
         (0, Vec::new(), Vec::new(), Vec::new());
@@ -124,8 +108,6 @@ pub fn summary(index: usize, configurations: &[Configured]) -> (String, i32) {
     (out, status)
 }
 
-/// Every block of skin `index`'s walk, then its summary, and the exit
-/// status [`summary`] gives.
 #[cfg(test)]
 pub fn text(index: usize, configurations: &[Configured], o: &Options) -> (String, i32) {
     let mut out: String = configurations

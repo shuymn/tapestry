@@ -95,7 +95,6 @@ pub struct Options {
     pub local: bool,
     /// Every finding printed, not only the first [`report::SHOWN`].
     pub all: bool,
-    /// Every configuration replayed ([`walk`]).
     pub walk: bool,
     /// A test's override of one practice page's point (its ordinal, the
     /// point).
@@ -104,7 +103,6 @@ pub struct Options {
     /// `number` ids a test makes unanswered on every frame.
     #[cfg(test)]
     pub deny: Vec<i32>,
-    /// The `--walk` configuration a test makes panic.
     #[cfg(test)]
     pub panic_at: Option<usize>,
 }
@@ -259,21 +257,10 @@ pub fn replay(root: &Path, entry: &str, o: &Options) -> Result<Report, Stop> {
     replay_named(root, &h, &o.options, &o.files, o)
 }
 
-/// The Lua header of the skin at `entry` under `root`.
-///
-/// # Errors
-///
-/// [`Stop::Failed`] when it is not read.
 pub fn header(root: &Path, entry: &str) -> Result<LuaHeader, Stop> {
     read_lua_header(root, entry, &Cancel::new()).map_err(|e| Stop::Failed(format!("header: {e}")))
 }
 
-/// Replays `h`, read from `root`, with the options and file choices
-/// named, under `o`'s facts and script.
-///
-/// # Errors
-///
-/// [`Stop`].
 pub fn replay_named(
     root: &Path,
     h: &LuaHeader,

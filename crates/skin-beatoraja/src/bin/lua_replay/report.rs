@@ -88,7 +88,6 @@ impl Report {
         self.titled(&format!("skin {index}"), local, all)
     }
 
-    /// [`Self::text`] under the first line `title`.
     pub fn titled(&self, title: &str, local: bool, all: bool) -> String {
         let site = |s: &(String, u32)| {
             if local {

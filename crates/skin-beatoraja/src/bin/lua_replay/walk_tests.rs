@@ -3,8 +3,6 @@ use crate::tests::{dst, folder, options};
 use crate::walk::{self, Configured, text};
 use crate::{Options, parse, replay};
 
-/// A number whose value Lua 5.4 and LuaJ divide apart (a finding), shown
-/// only under option `fc`'s non-default item `on` (906).
 fn on_only() -> String {
     format!(
         "skin.value = {{ {{ id = \"z\", src = \"a\", x = 0, y = 0, w = 60, h = 6, divx = 10, digit = 2,\n\
@@ -24,15 +22,12 @@ fn findings(c: &Configured) -> usize {
     }
 }
 
-/// The words of `out`, split at every character that is not a letter,
-/// digit or underscore.
 fn words(out: &str) -> Vec<&str> {
     out.split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .filter(|w| !w.is_empty())
         .collect()
 }
 
-/// Asserts `out` names none of `folder`'s file and option strings.
 fn names_nothing(out: &str) {
     for name in ["s.luaskin", "a.png"] {
         assert!(!out.contains(name), "{name} in {out}");

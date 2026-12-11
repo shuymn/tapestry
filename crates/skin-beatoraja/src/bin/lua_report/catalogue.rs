@@ -1,7 +1,3 @@
-//! The catalogue's rows, shared by `lua_report`'s walk and `lua_replay`:
-//! a skin's configurations are its default and each row toggled alone,
-//! configuration `k + 1` toggling row `k`.
-
 use skin_beatoraja::Header;
 use skin_beatoraja::lua::survey::Choice;
 
