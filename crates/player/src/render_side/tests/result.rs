@@ -5222,7 +5222,20 @@ fn a_minimized_bitmap_frame_refills_the_allowance_for_a_second_creation() {
         wait_until(|| creations(&rig) >= 1),
         "the first view's creation"
     );
+    // Lifetime 1 stays pending until the test leaves it: each frame drawn
+    // here is a minimized bitmap frame, and one after the first creation
+    // ends its pass before the next bitmap frame begins.
+    let refilling = || rig.link.shared.refilling_frames.load(Ordering::SeqCst);
+    let refilled = refilling();
     let bitmap = rig.link.bitmap_frames();
+    assert!(
+        wait_until(|| rig.link.bitmap_frames() > bitmap + 1),
+        "no bitmap frame after the first creation"
+    );
+    assert!(
+        refilling() > refilled,
+        "a minimized bitmap frame refilled no allowance"
+    );
     rig.link.end_result();
     rig.link.hold_result(bms_model::TimeSource::now(&rig.clock));
     let next = rig.link.begin_result();
@@ -5243,7 +5256,16 @@ fn a_minimized_bitmap_frame_refills_the_allowance_for_a_second_creation() {
         );
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert!(rig.link.bitmap_frames() > bitmap, "no bitmap frame between");
+    let created: Vec<_> = rig
+        .link
+        .heavy_record()
+        .into_iter()
+        .filter(|r| r.kind == HeavyKind::ResultCreation)
+        .collect();
+    assert!(
+        created[1].refills > created[0].refills,
+        "the next result's creation admitted with no refill since the first's: {created:?}"
+    );
     rig.link.pause_result_staging(false);
     rig.gate.release();
     rig.link.exit();
